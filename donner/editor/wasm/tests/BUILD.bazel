@@ -340,9 +340,11 @@ js_test(
     ],
 )
 
+# Medium: the suite takes 20 to 35 s, and a case whose 30 s stall guard fires must still report its
+# reason inside the Bazel timeout rather than end as a target TIMEOUT.
 js_test(
     name = "browser_watchdog_tests",
-    size = "small",
+    size = "medium",
     copy_data_to_bin = False,
     data = [
         "browser-application-heartbeat.mjs",
@@ -575,6 +577,7 @@ js_test(
         "browser-stall-diagnostics.ts",
         "smoke.spec.ts",
         "standalone-geode-browser-renderer.spec.ts",
+        "test-timing.cjs",
     ],
     entry_point = "browser-stall-diagnostics.spec.mjs",
     node_options = ["--test"],
