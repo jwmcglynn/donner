@@ -7,7 +7,7 @@
 #include <ostream>
 #include <string>
 #include <string_view>
-#include <unordered_map>
+#include <vector>
 
 #include "donner/base/FileOffset.h"
 #include "donner/base/Utils.h"
@@ -223,6 +223,11 @@ private:
     SourceAnchorBias bias = SourceAnchorBias::Before;
   };
 
+  struct AnchorEntry {
+    std::uint32_t id = 0;
+    Anchor anchor;
+  };
+
   [[nodiscard]] bool isBoundary(std::size_t offset) const;
   [[nodiscard]] static bool IsValidUtf8(std::string_view value);
   [[nodiscard]] Anchor* findAnchor(SourceAnchorId id);
@@ -235,7 +240,7 @@ private:
   ResourceLimits resourceLimits_;
   std::uint64_t sourceVersion_ = 0;
   std::uint32_t nextAnchorId_ = 1;
-  std::unordered_map<std::uint32_t, Anchor> anchors_;
+  std::vector<AnchorEntry> anchors_;
   std::size_t peakLiveAnchorCount_ = 0;
   std::uint64_t totalCreatedAnchors_ = 0;
   std::uint64_t totalRetiredAnchors_ = 0;

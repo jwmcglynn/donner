@@ -3,11 +3,11 @@
 #include <algorithm>
 #include <array>
 #include <iterator>
-#include <map>
 #include <span>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
+#include "donner/base/VectorMap.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -230,6 +230,11 @@ private:
 }  // namespace
 
 struct DocumentLayerOrder::Data {
+  std::size_t findOrCreateSheet(const css::Stylesheet* sheet) {
+    auto [it, inserted] = sheets.tryEmplace(sheet);
+    return static_cast<std::size_t>(it - sheets.begin());
+  }
+
   css::LayerId append(css::LayerId parent, const RcString& name) {
     const auto id = static_cast<css::LayerId>(nodes.size());
     auto& previous = nodes[parent];
@@ -241,7 +246,7 @@ struct DocumentLayerOrder::Data {
     previous.lastChild = id;
     nodes.push_back({.depth = static_cast<std::uint16_t>(previous.depth + 1)});
     if (!name.empty()) {
-      names.emplace(std::pair(parent, name), id);
+      names.tryEmplace(std::pair(parent, name), id);
     }
     return id;
   }
@@ -255,7 +260,7 @@ struct DocumentLayerOrder::Data {
       if (name.empty()) {
         break;
       }
-      const auto existing = names.find({parent, name});
+      const auto* existing = names.find(std::pair(parent, name));
       if (existing == names.end()) {
         break;
       }
@@ -295,10 +300,11 @@ struct DocumentLayerOrder::Data {
   }
 
   void visitImport(const css::Stylesheet& sheet, const css::StylesheetLayers* syntax,
-                   SheetLayers& mapping, const ImportLinks& links, std::size_t occurrence,
+                   std::size_t mappingIndex, const ImportLinks& links, std::size_t occurrence,
                    std::size_t position) {
     const auto local = sheet.imports()[position].layer;
-    const auto target = syntax ? declare(*syntax, mapping, local) : mapping.base;
+    const auto target = syntax ? declare(*syntax, sheets.begin()[mappingIndex].second, local)
+                               : sheets.begin()[mappingIndex].second.base;
     // An applicable import establishes its layer at this point even if the URL failed to load.
     if (const auto child = links.child(occurrence, position)) {
       visit(links, *child, target);
@@ -309,25 +315,26 @@ struct DocumentLayerOrder::Data {
     const auto& imports = links.root.importedStylesheets;
     const auto& sheet = occurrence == imports.size() ? links.root.stylesheet : imports[occurrence];
     const auto* syntax = sheet.layers();
-    auto& mapping = sheets[&sheet];
+    const std::size_t mappingIndex = findOrCreateSheet(&sheet);
     if (base == kRefused || (syntax && !ValidLayerMetadata(sheet, *syntax))) {
       refused = true;
-      mapping.base = kRefused;
+      sheets.begin()[mappingIndex].second.base = kRefused;
       return;
     }
-    mapping.base = base;
+    sheets.begin()[mappingIndex].second.base = base;
     if (!syntax) {
       for (std::size_t i = 0; i < sheet.imports().size(); ++i) {
-        visitImport(sheet, nullptr, mapping, links, occurrence, i);
+        visitImport(sheet, nullptr, mappingIndex, links, occurrence, i);
       }
       return;
     }
-    mapping.bySheetId.resize(syntax->nodes.size(), kRefused);
+    sheets.begin()[mappingIndex].second.bySheetId.resize(syntax->nodes.size(), kRefused);
     for (const auto& event : syntax->events) {
       if (event.kind == css::LayerEvent::Kind::Import) {
-        visitImport(sheet, syntax, mapping, links, occurrence, event.index);
+        visitImport(sheet, syntax, mappingIndex, links, occurrence, event.index);
       } else {
-        declare(*syntax, mapping, static_cast<css::LayerId>(event.index));
+        declare(*syntax, sheets.begin()[mappingIndex].second,
+                static_cast<css::LayerId>(event.index));
       }
     }
   }
@@ -345,11 +352,13 @@ struct DocumentLayerOrder::Data {
     if (links.valid) {
       for (const auto& imported : sheet.importedStylesheets) {
         // An unreachable occurrence cannot contribute even its unlayered declarations.
-        sheets.emplace(&imported, SheetLayers{.base = kRefused, .bySheetId = {}});
+        const std::size_t index = findOrCreateSheet(&imported);
+        sheets.begin()[index].second.base = kRefused;
       }
     } else {
       refused = true;
-      sheets[&sheet.stylesheet].allowsImports = false;
+      const std::size_t index = findOrCreateSheet(&sheet.stylesheet);
+      sheets.begin()[index].second.allowsImports = false;
     }
     visit(links, sheet.importedStylesheets.size(), kRoot);
   }
@@ -366,14 +375,14 @@ struct DocumentLayerOrder::Data {
       sheet.base = rankOf(sheet.base);
       std::ranges::transform(sheet.bySheetId, sheet.bySheetId.begin(), rankOf);
     }
-    names.clear();
+    names = {};
     std::vector<LayerNode>().swap(nodes);
   }
 
   std::vector<LayerNode> nodes{1};
   std::vector<Entity> orderedSheets;
-  std::map<std::pair<css::LayerId, RcString>, css::LayerId> names;
-  std::unordered_map<const css::Stylesheet*, SheetLayers> sheets;
+  VectorMap<std::pair<css::LayerId, RcString>, css::LayerId> names;
+  VectorMap<const css::Stylesheet*, SheetLayers> sheets;
   std::uint16_t rootRank = 0;
   bool refused = false;
 };
@@ -415,7 +424,7 @@ std::unique_ptr<DocumentLayerOrder> DocumentLayerOrder::Build(const Registry& re
 #endif
 
 bool DocumentLayerOrder::allowsImportsOf(const css::Stylesheet& sheet) const {
-  const auto found = data_->sheets.find(&sheet);
+  const auto* found = data_->sheets.find(&sheet);
   return found == data_->sheets.end() || found->second.allowsImports;
 }
 
@@ -424,12 +433,11 @@ bool DocumentLayerOrder::hasRanks() const {
 }
 
 DocumentLayerOrder::SheetRanks DocumentLayerOrder::ranksFor(const css::Stylesheet& sheet) const {
-  const auto found = data_->sheets.find(&sheet);
+  const auto* found = data_->sheets.find(&sheet);
   if (found == data_->sheets.end()) {
     return {data_->rootRank, {}};
   }
-  const auto& mapping = found->second;
-  return {mapping.base, mapping.bySheetId};
+  return {found->second.base, found->second.bySheetId};
 }
 
 std::vector<Entity> DocumentLayerOrder::StylesheetsInDocumentOrder(const Registry& registry) {

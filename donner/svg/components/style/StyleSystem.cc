@@ -14,14 +14,13 @@
 #include <thread>
 #include <tuple>
 #include <type_traits>
-#include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Mutex.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/StringUtils.h"
+#include "donner/base/VectorMap.h"
 #include "donner/base/parser/LengthParser.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
@@ -1412,9 +1411,7 @@ void StyleResourceBudget::resetContextualAnimationWork() {
 
 StyleResourceBudget::ActiveRegistryScope::ActiveRegistryScope(StyleResourceBudget& budget,
                                                               Registry& registry)
-    : budget_(budget),
-      registry_(&registry),
-      inserted_(budget.activeRegistries_.insert(&registry).second) {
+    : budget_(budget), registry_(&registry), inserted_(budget.activeRegistries_.insert(&registry)) {
   if (!inserted_) {
     return;
   }
@@ -2333,7 +2330,7 @@ struct StyleSystem::PreparedBatch::Impl {
   const std::size_t contexts;
   StyleResourceBudget::Limits share;
   Mutex workerMutex;
-  std::unordered_map<std::thread::id, std::unique_ptr<Worker>> workers;
+  VectorMap<std::thread::id, std::unique_ptr<Worker>> workers;
   std::atomic<bool> abandoned = false;
   RuleTraces traces;
   std::size_t reservationBytes() const {
@@ -2437,8 +2434,7 @@ StyleSystem::PreparedBatch::~PreparedBatch() {
 StyleSystem::PreparedBatch::Worker* StyleSystem::PreparedBatch::bindWorker() {
   const std::lock_guard lock(impl_->workerMutex);
   const auto id = std::this_thread::get_id();
-  const auto it = impl_->workers.find(id);
-  if (it != impl_->workers.end()) {
+  if (const auto* it = impl_->workers.find(id); it != impl_->workers.end()) {
     return it->second.get();
   }
   const auto bytes = impl_->reservationBytes();
@@ -2453,7 +2449,8 @@ StyleSystem::PreparedBatch::Worker* StyleSystem::PreparedBatch::bindWorker() {
       impl_->enableFilter,
       static_cast<std::uint32_t>(impl_->workers.size() * StagedRecords::kMaximumRecords),
       impl_->layers.get());
-  return impl_->workers.emplace(id, std::move(worker)).first->second.get();
+  auto [it, inserted] = impl_->workers.tryEmplace(id, std::move(worker));
+  return it->second.get();
 }
 
 bool StyleSystem::PreparedBatch::prepareDocumentRoot() {
@@ -3374,6 +3371,8 @@ void ConsiderCustomProperty(CustomPropertyQueryEntry& entry, const css::Declarat
   }
 }
 
+using CustomPropertyEntryIndex = VectorMap<std::string_view, std::size_t>;
+
 struct CustomPropertySearch {
   const ShadowedElementAdapter& adapter;
   const RuleIndexElementView& keys;
@@ -3381,7 +3380,7 @@ struct CustomPropertySearch {
   CustomPropertyProvenanceWork& work;
   bool unindexed;
   std::span<CustomPropertyQueryEntry> entries;
-  const std::unordered_map<std::string_view, std::size_t>& entriesByName;
+  const CustomPropertyEntryIndex& entriesByName;
   std::vector<std::uint32_t> candidates;
 
   bool chargeCandidateCollection(std::span<const css::SelectorRule> rules, const RuleIndex& index) {
@@ -3413,8 +3412,8 @@ struct CustomPropertySearch {
       if (!ChargeDeclarationScan(work, declaration)) {
         return false;
       }
-      const auto found = entriesByName.find(std::string_view(declaration.name));
-      if (found != entriesByName.end()) {
+      if (const auto* found = entriesByName.find(std::string_view(declaration.name));
+          found != entriesByName.end()) {
         ConsiderCustomProperty(entries[found->second], declaration, priority, sourceEntity);
       }
     }
@@ -3452,11 +3451,11 @@ struct CustomPropertySearch {
   }
 };
 
-bool FindLocalCustomProperties(
-    const Registry& registry, Entity treeEntity, Entity dataEntity,
-    const DocumentLayerOrder* layers, std::span<CustomPropertyQueryEntry> entries,
-    const std::unordered_map<std::string_view, std::size_t>& entriesByName,
-    CustomPropertyProvenanceWork& work) {
+bool FindLocalCustomProperties(const Registry& registry, Entity treeEntity, Entity dataEntity,
+                               const DocumentLayerOrder* layers,
+                               std::span<CustomPropertyQueryEntry> entries,
+                               const CustomPropertyEntryIndex& entriesByName,
+                               CustomPropertyProvenanceWork& work) {
   const ShadowedElementAdapter adapter(registry, treeEntity, dataEntity);
   const RuleIndexElementView keys(registry, treeEntity, dataEntity);
   CustomPropertySearch search{
@@ -3512,7 +3511,7 @@ struct StylesheetSourceIndexEntry {
 struct StylesheetSourceIndexCache {
   std::weak_ptr<xml::XMLSourceStore> source;
   std::uint64_t sourceVersion = 0;
-  std::unordered_map<Entity, StylesheetSourceIndexEntry> entries;
+  VectorMap<Entity, StylesheetSourceIndexEntry> entries;
   std::size_t retainedBytes = 0;
   std::size_t maximumRetainedBytes = kMaximumStylesheetSourceIndexRetainedBytes;
   Entity transientEntity = entt::null;
@@ -3557,13 +3556,10 @@ struct StylesheetSourceIndexCache {
     if (budgetRefused) {
       mappingBytes = 0;
     }
-    auto inserted =
-        entries
-            .emplace(entity,
-                     StylesheetSourceIndexEntry{stylesheetRevision, mappingBytes,
-                                                budgetRefused ? std::nullopt : std::move(mapping),
-                                                budgetRefused})
-            .first;
+    auto [inserted, didInsert] = entries.tryEmplace(
+        entity, StylesheetSourceIndexEntry{stylesheetRevision, mappingBytes,
+                                           budgetRefused ? std::nullopt : std::move(mapping),
+                                           budgetRefused});
     if (budgetRefused && mode == StylesheetSourceMapMode::Exact) {
       transientEntity = entity;
       transientRevision = stylesheetRevision;
@@ -3580,19 +3576,18 @@ struct StylesheetSourceIndexCache {
     if (mode == StylesheetSourceMapMode::Bounded) {
       clearTransient();
     }
-    auto existing = entries.find(entity);
-    if (existing != entries.end() && existing->second.stylesheetRevision == stylesheetRevision) {
-      if (existing->second.mapping) {
-        return &*existing->second.mapping;
+    if (auto* it = entries.find(entity); it != entries.end()) {
+      auto& existing = it->second;
+      if (existing.stylesheetRevision == stylesheetRevision) {
+        if (existing.mapping) {
+          return &*existing.mapping;
+        }
+        return (existing.budgetRefused && mode == StylesheetSourceMapMode::Exact)
+                   ? transient(entity, stylesheetRevision, build)
+                   : nullptr;
       }
-      if (existing->second.budgetRefused && mode == StylesheetSourceMapMode::Exact) {
-        return transient(entity, stylesheetRevision, build);
-      }
-      return nullptr;
-    }
-    if (existing != entries.end()) {
-      retainedBytes -= existing->second.retainedBytes;
-      entries.erase(existing);
+      retainedBytes -= existing.retainedBytes;
+      entries.eraseUnsorted(it);
     }
     if (entries.size() >= kMaximumStylesheetSourceIndices) {
       return mode == StylesheetSourceMapMode::Exact ? transient(entity, stylesheetRevision, build)
@@ -3678,8 +3673,6 @@ std::optional<SourceRange> MapCustomPropertyWinner(Registry& registry,
              : std::nullopt;
 }
 
-using CustomPropertyEntryIndex = std::unordered_map<std::string_view, std::size_t>;
-
 enum class CustomPropertyQueryStatus {
   Complete,
   Unavailable,
@@ -3706,7 +3699,7 @@ bool BuildCustomPropertyQueryEntries(std::span<const std::string_view> names,
     if (name.size() <= 2 || !name.starts_with("--")) {
       continue;
     }
-    const auto [found, inserted] = entriesByName.try_emplace(name, entries.size());
+    const auto [found, inserted] = entriesByName.tryEmplace(name, entries.size());
     if (inserted) {
       entries.push_back(CustomPropertyQueryEntry{.name = name});
     }
@@ -3833,8 +3826,7 @@ bool ChargeCustomPropertySourceMapping(const Registry& registry, const CustomPro
   return !sheet || work.consume(sheet->text.size());
 }
 
-using InlineStyleSourceMaps =
-    std::unordered_map<Entity, std::optional<xml::XMLDecodedTextSourceMap>>;
+using InlineStyleSourceMaps = VectorMap<Entity, std::optional<xml::XMLDecodedTextSourceMap>>;
 
 const xml::XMLDecodedTextSourceMap* InlineStyleSourceMapFor(Registry& registry, Entity owner,
                                                             InlineStyleSourceMaps& maps,
@@ -3842,7 +3834,7 @@ const xml::XMLDecodedTextSourceMap* InlineStyleSourceMapFor(Registry& registry, 
   if (owner == entt::null) {
     return nullptr;
   }
-  const auto [entry, inserted] = maps.try_emplace(owner);
+  const auto [entry, inserted] = maps.tryEmplace(owner);
   if (inserted) {
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, owner));
     const xml::XMLQualifiedNameRef attr("style");
@@ -4324,8 +4316,14 @@ bool CrossesStyleEditBoundary(const Registry& registry, Entity entity) {
 
 bool ExpandChangedStyleSubtrees(Registry& registry, std::vector<Entity>& affected) {
   using Tree = donner::components::TreeComponent;
-  std::unordered_set<Entity> seen;
-  std::erase_if(affected, [&](Entity entity) { return !seen.insert(entity).second; });
+  entt::sparse_set seen;
+  std::erase_if(affected, [&](Entity entity) {
+    if (seen.contains(entity)) {
+      return true;
+    }
+    std::ignore = seen.push(entity);
+    return false;
+  });
   if (std::ranges::any_of(
           affected, [&](Entity entity) { return CrossesStyleEditBoundary(registry, entity); })) {
     return false;
@@ -4338,7 +4336,8 @@ bool ExpandChangedStyleSubtrees(Registry& registry, std::vector<Entity>& affecte
     }
     for (Entity child = registry.get<Tree>(entity).firstChild(); child != entt::null;
          child = registry.get<Tree>(child).nextSibling()) {
-      if (seen.insert(child).second) {
+      if (!seen.contains(child)) {
+        std::ignore = seen.push(child);
         affected.push_back(child);
       }
     }

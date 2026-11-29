@@ -1,9 +1,12 @@
 #pragma once
 /// @file
 
-#include <map>
+#include <optional>
+#include <string_view>
+#include <utility>
 
 #include "donner/base/RcStringOrRef.h"
+#include "donner/base/VectorMap.h"
 
 namespace donner::xml::components {
 
@@ -48,12 +51,12 @@ public:
    */
   void addEntityDeclaration(EntityType type, const RcStringOrRef& name, const RcString& value,
                             bool isExternal = false) {
-    RcString nameAllocated = name;
-    if (type == EntityType::General) {
-      entityDeclarations_[nameAllocated] = {value, isExternal};
-    } else if (type == EntityType::Parameter) {
-      parameterEntityDeclarations_[nameAllocated] = {value, isExternal};
+    if (type != EntityType::General && type != EntityType::Parameter) {
+      return;
     }
+    auto& declarations =
+        type == EntityType::General ? entityDeclarations_ : parameterEntityDeclarations_;
+    declarations.insertOrAssign(RcString(name), EntityDeclarationInfo{value, isExternal});
   }
 
   /**
@@ -65,28 +68,27 @@ public:
    */
   std::optional<std::pair<RcString, bool>> getEntityDeclaration(EntityType type,
                                                                 const RcStringOrRef& name) const {
-    const auto& declarationsMap =
+    const auto& declarations =
         type == EntityType::General ? entityDeclarations_ : parameterEntityDeclarations_;
 
-    auto it = declarationsMap.find(name);
-    if (it != declarationsMap.end()) {
+    if (const auto* it = declarations.find(std::string_view(name)); it != declarations.end()) {
       return std::make_pair(it->second.value, it->second.isExternal);
     }
     return std::nullopt;
   }
 
 private:
-  /// Information about an entity declaration
+  /// Information about an entity declaration.
   struct EntityDeclarationInfo {
-    RcString value;   ///< The replacement text or external identifier
-    bool isExternal;  ///< Whether this is an external entity
+    RcString value;           ///< The replacement text or external identifier.
+    bool isExternal = false;  ///< Whether this is an external entity.
   };
 
-  /// Mapping from entity name to its declaration
-  std::map<RcStringOrRef, EntityDeclarationInfo> entityDeclarations_;
+  /// Mapping from entity name to its declaration.
+  VectorMap<RcString, EntityDeclarationInfo> entityDeclarations_;
 
-  /// Mapping from parameter entity name to its declaration
-  std::map<RcStringOrRef, EntityDeclarationInfo> parameterEntityDeclarations_;
+  /// Mapping from parameter entity name to its declaration.
+  VectorMap<RcString, EntityDeclarationInfo> parameterEntityDeclarations_;
 };
 
 }  // namespace donner::xml::components
