@@ -190,12 +190,13 @@ class BcrPreflightTest(unittest.TestCase):
                 result, calls = self._run("cli", "--platform", platform)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 workspace = str(self.workspace)
+                release_flags = list(bcr_preflight.native_release_flags(platform))
                 expected = [
-                    ["bazelisk", "build", "--lockfile_mode=update", "-c", "opt", "--copt=-Os",
+                    ["bazelisk", "build", "--lockfile_mode=update", *release_flags,
                      *TARGETS, workspace],
-                    ["bazelisk", "build", "--lockfile_mode=error", "-c", "opt", "--copt=-Os",
+                    ["bazelisk", "build", "--lockfile_mode=error", *release_flags,
                      *TARGETS, workspace],
-                    ["bazelisk", "test", "--lockfile_mode=error", "-c", "opt", "--copt=-Os",
+                    ["bazelisk", "test", "--lockfile_mode=error", *release_flags,
                      "//tools/ci:release_svg_notice_coverage", workspace],
                     ["python3", "-B", "-m", "tools.release_cli", "package",
                      "--platform", platform, "--binary", "bazel-bin/donner/svg/tool/donner-cli",
@@ -206,7 +207,7 @@ class BcrPreflightTest(unittest.TestCase):
                      "--run-id", "1234", "--attempt", "2", workspace],
                 ]
                 if platform == "darwin-arm64":
-                    flags = ["-c", "opt", "--copt=-Os", "--config=geode", "--config=text-full",
+                    flags = [*release_flags, "--config=geode", "--config=text-full",
                              "--//build_defs:enable_tracy=false",
                              f"--//build_defs:release_source_commit={COMMIT}"]
                     targets = ["//donner/editor:editor_macos_app",

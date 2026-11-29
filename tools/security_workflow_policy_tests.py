@@ -2812,14 +2812,13 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                    "//tools/ci:release_compiler_identity", "//tools/ci:release_cli_resources")
         for platform in ("linux-x86-64", "darwin-arm64"):
             with self.subTest(platform=platform):
+                release_flags = bcr_preflight.native_release_flags(platform)
                 commands = [command.argv for command in bcr_preflight.cli_plan(
                     _BCR_LAYOUT, platform, _BCR_COMMIT, "7", "2")]
                 self.assertEqual(commands[:3], [
-                    ("bazelisk", "build", "--lockfile_mode=update", "-c", "opt",
-                     "--copt=-Os", *targets),
-                    ("bazelisk", "build", "--lockfile_mode=error", "-c", "opt",
-                     "--copt=-Os", *targets),
-                    ("bazelisk", "test", "--lockfile_mode=error", "-c", "opt", "--copt=-Os",
+                    ("bazelisk", "build", "--lockfile_mode=update", *release_flags, *targets),
+                    ("bazelisk", "build", "--lockfile_mode=error", *release_flags, *targets),
+                    ("bazelisk", "test", "--lockfile_mode=error", *release_flags,
                      "//tools/ci:release_svg_notice_coverage")])
                 self.assertEqual(len(commands), 8 if platform == "darwin-arm64" else 4,
                                  "each product packages only after its own build and checks")

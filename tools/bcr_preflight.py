@@ -43,7 +43,20 @@ RELEASE_TARGETS = ("//tools/ci:release_svg", "//tools/ci:release_svg_notice",
                    "//tools/ci:release_compiler_identity", "//tools/ci:release_cli_resources")
 # The NOTICE must attribute every third-party component in the CLI configuration's closure.
 NOTICE_COVERAGE = "//tools/ci:release_svg_notice_coverage"
-NATIVE_RELEASE_FLAGS = ("-c", "opt", "--copt=-Os")
+NATIVE_RELEASE_FLAGS = (
+    "-c", "opt", "--copt=-Os",
+    "--copt=-ffunction-sections", "--copt=-fdata-sections",
+    "--cxxopt=-fvisibility-inlines-hidden",
+)
+NATIVE_RELEASE_LINK_FLAGS = {
+    "darwin-arm64": ("--linkopt=-Wl,-dead_strip",),
+    "linux-x86-64": ("--linkopt=-Wl,--gc-sections",),
+}
+
+
+def native_release_flags(platform: str) -> tuple[str, ...]:
+    """Return the size-optimized release flags, including platform linker GC."""
+    return NATIVE_RELEASE_FLAGS + NATIVE_RELEASE_LINK_FLAGS[platform]
 # The Donner libraries a consumer builds, whose configured closure the consumer audit checks.
 CONSUMER_LIBRARIES = ("@donner//donner/base:base", "@donner//donner/css:css",
                       "@donner//donner/svg:svg", "@donner//donner/svg/renderer:renderer")
@@ -206,7 +219,7 @@ def cli_plan(layout: Layout, platform: str, commit: str, run_id: str,
              attempt: str, native: bool = False) -> list[Command]:
     """Build under the retained lock and optionally prepare paired fresh delivery copies."""
     bazel = ("bazelisk", "--nosystem_rc", "--nohome_rc") if native else ("bazelisk",)
-    flags = NATIVE_RELEASE_FLAGS + (_native_flags(platform) if native else ())
+    flags = native_release_flags(platform) + (_native_flags(platform) if native else ())
     build_flags = flags + (("--output_groups=+dsyms",) if native and platform == "darwin-arm64" else ())
     commands = []
     if native:
@@ -252,7 +265,7 @@ def editor_macos_plan(layout: Layout, commit: str, run_id: str, attempt: str,
     bazel = ("bazelisk", "--nosystem_rc", "--nohome_rc") if native else ("bazelisk",)
     targets = ("//donner/editor:editor_macos_app", "//third_party/licenses:notice_release_editor_txt",
                "//tools/ci:release_compiler_identity", "//donner/editor:editor_build_info_txt")
-    flags = (*NATIVE_RELEASE_FLAGS, "--config=geode", "--config=text-full",
+    flags = (*native_release_flags("darwin-arm64"), "--config=geode", "--config=text-full",
              "--//build_defs:enable_tracy=false", f"--//build_defs:release_source_commit={commit}")
     build_flags = flags
     delivery = ()
