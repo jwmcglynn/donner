@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "donner/base/ClassicNumberStream.h"
+#include "donner/base/FormatNumber.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
@@ -75,15 +76,28 @@ std::optional<std::string> SerializeDasharray(const StrokeDasharray& value,
       !budget->reserveSourceBytes(value.size() * 64)) {
     return std::string{};
   }
-  std::ostringstream out = MakeClassicNumberStream();
-  out << value;
-  return out.str();
+  std::string out;
+  for (std::size_t i = 0; i < value.size(); ++i) {
+    if (i > 0) {
+      out += ", ";
+    }
+    out.append(std::string_view(value[i].toRcString()));
+  }
+  return out;
 }
 
 template <typename T>
 std::optional<std::string> SerializeValue(const T& value, const AnimationValueContext& context,
                                           AnimationResourceBudget* budget = nullptr) {
-  if constexpr (std::is_arithmetic_v<T> || std::is_same_v<T, Lengthd> || std::is_enum_v<T>) {
+  if constexpr (std::is_arithmetic_v<T>) {
+    if constexpr (std::is_floating_point_v<T>) {
+      return donner::detail::FormatNumberForSVG(static_cast<double>(value));
+    } else {
+      return std::to_string(value);
+    }
+  } else if constexpr (std::is_same_v<T, Lengthd>) {
+    return std::string(std::string_view(value.toRcString()));
+  } else if constexpr (std::is_enum_v<T>) {
     std::ostringstream out = MakeClassicNumberStream();
     out << value;
     return out.str();
@@ -445,9 +459,8 @@ bool ResourceUsesBoundingBoxUnits(Registry& registry, Entity target,
 }
 
 std::string NumberPair(double first, double second) {
-  std::ostringstream output = MakeClassicNumberStream();
-  output << first << ' ' << second;
-  return output.str();
+  return donner::detail::FormatNumberForSVG(first) + " " +
+         donner::detail::FormatNumberForSVG(second);
 }
 
 template <typename Component>
@@ -476,16 +489,20 @@ std::string SerializeTextPositionBase(const Values& values, AnimationResourceBud
       !budget.reserveSourceBytes(values.size() * 64)) {
     return {};
   }
-  std::ostringstream output = MakeClassicNumberStream();
+  std::string output;
   bool first = true;
   for (const auto& value : values) {
     if (!first) {
-      output << ' ';
+      output.push_back(' ');
     }
-    output << value;
+    if constexpr (std::is_same_v<std::decay_t<decltype(value)>, Lengthd>) {
+      output.append(std::string_view(value.toRcString()));
+    } else {
+      output.append(donner::detail::FormatNumberForSVG(static_cast<double>(value)));
+    }
     first = false;
   }
-  return output.str();
+  return output;
 }
 
 template <typename Field>
@@ -551,10 +568,10 @@ std::optional<std::string> TypedPresentationBaseValue(Registry& registry, Entity
   }
   if (const auto* box = registry.try_get<ViewBoxComponent>(target);
       box && box->viewBox && name == "viewBox") {
-    std::ostringstream output = MakeClassicNumberStream();
-    output << box->viewBox->topLeft.x << ' ' << box->viewBox->topLeft.y << ' '
-           << box->viewBox->width() << ' ' << box->viewBox->height();
-    return output.str();
+    return donner::detail::FormatNumberForSVG(box->viewBox->topLeft.x) + " " +
+           donner::detail::FormatNumberForSVG(box->viewBox->topLeft.y) + " " +
+           donner::detail::FormatNumberForSVG(box->viewBox->width()) + " " +
+           donner::detail::FormatNumberForSVG(box->viewBox->height());
   }
   if (const auto* text = registry.try_get<TextComponent>(target);
       text && text->textLength && name == "textLength") {

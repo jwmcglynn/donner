@@ -3,13 +3,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <functional>
 #include <initializer_list>
 #include <limits>
-#include <map>
 #include <optional>
 #include <string>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
 #include "donner/base/StringUtils.h"
 #include "donner/base/parser/LengthParser.h"
@@ -66,12 +66,63 @@ Component InitialComponent(const Component& current) {
 
 enum class AttributeRestoreMode { Restore, Reset };
 
+class RestoreCallback {
+public:
+  using DispatchFn = void (*)(void*, Registry*, Entity, AttributeRestoreMode);
+
+  RestoreCallback() = default;
+  RestoreCallback(void* state, DispatchFn fn) noexcept : state_(state), fn_(fn) {}
+  RestoreCallback(const RestoreCallback&) = delete;
+  RestoreCallback& operator=(const RestoreCallback&) = delete;
+  RestoreCallback(RestoreCallback&& other) noexcept
+      : state_(std::exchange(other.state_, nullptr)), fn_(std::exchange(other.fn_, nullptr)) {}
+  RestoreCallback& operator=(RestoreCallback&& other) noexcept {
+    if (this != &other) {
+      reset();
+      state_ = std::exchange(other.state_, nullptr);
+      fn_ = std::exchange(other.fn_, nullptr);
+    }
+    return *this;
+  }
+  ~RestoreCallback() { reset(); }
+
+  void operator()(Registry& registry, Entity entity, AttributeRestoreMode mode) const {
+    if (fn_) {
+      fn_(state_, &registry, entity, mode);
+    }
+  }
+
+private:
+  void reset() noexcept {
+    if (fn_) {
+      fn_(state_, nullptr, entt::null, AttributeRestoreMode::Restore);
+      state_ = nullptr;
+      fn_ = nullptr;
+    }
+  }
+
+  void* state_ = nullptr;
+  DispatchFn fn_ = nullptr;
+};
+
 struct AttributeRestore {
   std::optional<RcString> source;
-  std::function<void(Registry&, Entity, AttributeRestoreMode)> restore;
+  RestoreCallback restore;
 };
+
 struct AnimationAttributeBackup {
-  std::map<std::string, AttributeRestore> fields;
+  AnimationAttributeBackup() = default;
+  AnimationAttributeBackup(const AnimationAttributeBackup&) = delete;
+  AnimationAttributeBackup& operator=(const AnimationAttributeBackup&) = delete;
+  AnimationAttributeBackup(AnimationAttributeBackup&&) noexcept = default;
+  AnimationAttributeBackup& operator=(AnimationAttributeBackup&&) noexcept = default;
+
+  std::vector<std::pair<std::string, AttributeRestore>> fields;
+
+  bool contains(std::string_view name) const {
+    return std::any_of(fields.begin(), fields.end(),
+                       [name](const auto& entry) { return entry.first == name; });
+  }
 };
 
 std::optional<RcString> SourceAttribute(Registry& registry, Entity entity, std::string_view name) {
@@ -141,7 +192,7 @@ bool OverrideField(Registry& registry, Entity entity, std::string_view name, con
     return true;
   }
   auto& backup = registry.get_or_emplace<AnimationAttributeBackup>(entity);
-  if (!backup.fields.contains(std::string(name))) {
+  if (!backup.contains(name)) {
     auto& budget = registry.ctx().get<AnimationResourceBudget>();
     const auto& original = read(*component);
     if (!budget.reserveOutput(RetainedValueBytes(original) + RetainedValueBytes(value))) {
@@ -150,23 +201,38 @@ bool OverrideField(Registry& registry, Entity entity, std::string_view name, con
       }
       return true;
     }
-    backup.fields.emplace(
-        name,
-        AttributeRestore{SourceAttribute(registry, entity, name),
-                         [original, value, read, write, created](
-                             Registry& destination, Entity target, AttributeRestoreMode mode) {
-                           if (auto* component = destination.try_get<Component>(target);
-                               component && (mode == AttributeRestoreMode::Reset ||
-                                             PresentationValueMatches(read(*component), value))) {
-                             if (created) {
-                               destination.remove<Component>(target);
-                             } else if (mode == AttributeRestoreMode::Reset) {
-                               write(*component, read(InitialComponent(*component)));
-                             } else {
-                               write(*component, original);
-                             }
-                           }
-                         }});
+    struct State {
+      std::decay_t<decltype(original)> original;
+      Value value;
+      Read read;
+      Write write;
+      bool created;
+    };
+    auto* state = new State{original, value, std::move(read), std::move(write), created};
+    auto dispatch =
+        +[](void* raw, Registry* destination, Entity target, AttributeRestoreMode mode) {
+          auto* s = static_cast<State*>(raw);
+          if (destination == nullptr) {
+            delete s;
+            return;
+          }
+          if (auto* comp = destination->try_get<Component>(target);
+              comp && (mode == AttributeRestoreMode::Reset ||
+                       PresentationValueMatches(s->read(*comp), s->value))) {
+            if (s->created) {
+              destination->remove<Component>(target);
+            } else if (mode == AttributeRestoreMode::Reset) {
+              s->write(*comp, s->read(InitialComponent(*comp)));
+            } else {
+              s->write(*comp, s->original);
+            }
+          }
+        };
+    backup.fields.emplace_back(std::string(name),
+                               AttributeRestore{SourceAttribute(registry, entity, name),
+                                                RestoreCallback(state, dispatch)});
+    state->write(*component, state->value);
+    return true;
   }
   write(*component, value);
   return true;
@@ -175,10 +241,65 @@ bool OverrideField(Registry& registry, Entity entity, std::string_view name, con
 template <typename Component, typename Field, typename Value>
 bool SimpleField(Registry& registry, Entity entity, std::string_view name, Field Component::* field,
                  const Value& value, bool create = false) {
-  return OverrideField<Component>(
-      registry, entity, name, Field(value),
-      [field](const Component& component) -> const Field& { return component.*field; },
-      [field](Component& component, const Field& value) { component.*field = value; }, create);
+  auto* component = registry.try_get<Component>(entity);
+  const bool created = component == nullptr;
+  if (!component) {
+    if constexpr (std::is_default_constructible_v<Component>) {
+      if (!create) {
+        return false;
+      }
+      component = &registry.emplace<Component>(entity);
+    } else {
+      return false;
+    }
+  }
+  Field applied(value);
+  if (registry.ctx().contains<AttributeRestoreContext>()) {
+    component->*field = std::move(applied);
+    return true;
+  }
+  auto& backup = registry.get_or_emplace<AnimationAttributeBackup>(entity);
+  if (!backup.contains(name)) {
+    auto& budget = registry.ctx().get<AnimationResourceBudget>();
+    const Field& original = component->*field;
+    if (!budget.reserveOutput(RetainedValueBytes(original) + RetainedValueBytes(applied))) {
+      if (created) {
+        registry.remove<Component>(entity);
+      }
+      return true;
+    }
+    struct State {
+      Field original;
+      Field value;
+      Field Component::* field;
+      bool created;
+    };
+    auto* state = new State{original, applied, field, created};
+    auto dispatch =
+        +[](void* raw, Registry* destination, Entity target, AttributeRestoreMode mode) {
+          auto* s = static_cast<State*>(raw);
+          if (destination == nullptr) {
+            delete s;
+            return;
+          }
+          if (auto* comp = destination->try_get<Component>(target);
+              comp && (mode == AttributeRestoreMode::Reset ||
+                       PresentationValueMatches(comp->*(s->field), s->value))) {
+            if (s->created) {
+              destination->remove<Component>(target);
+            } else if (mode == AttributeRestoreMode::Reset) {
+              comp->*(s->field) = InitialComponent(*comp).*(s->field);
+            } else {
+              comp->*(s->field) = s->original;
+            }
+          }
+        };
+    backup.fields.emplace_back(std::string(name),
+                               AttributeRestore{SourceAttribute(registry, entity, name),
+                                                RestoreCallback(state, dispatch)});
+  }
+  component->*field = std::move(applied);
+  return true;
 }
 
 std::optional<double> Number(std::string_view value) {
@@ -1152,7 +1273,7 @@ void RestoreAttributeBackup(Registry& registry, Entity entity,
     }
   }
   LayoutSystem().invalidate(EntityHandle(registry, entity),
-                            /*viewportChanged=*/backup.fields.contains("viewBox"));
+                            /*viewportChanged=*/backup.contains("viewBox"));
   InvalidateAnimatedText(registry, entity);
 }
 
