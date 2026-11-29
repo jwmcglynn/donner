@@ -1,9 +1,9 @@
 #include "donner/svg/renderer/SubDocumentWarnings.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <sstream>
 #include <string>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -15,6 +15,17 @@ namespace donner::svg::details {
 
 namespace {
 
+bool ContainsSortedString(const std::vector<std::string>& sorted, const std::string& key) {
+  return std::binary_search(sorted.begin(), sorted.end(), key);
+}
+
+void InsertSortedUniqueString(std::vector<std::string>& sorted, std::string key) {
+  const auto it = std::lower_bound(sorted.begin(), sorted.end(), key);
+  if (it == sorted.end() || *it != key) {
+    sorted.insert(it, std::move(key));
+  }
+}
+
 /**
  * Preparation warnings a sub-document has already delivered to a host sink. A child document is
  * prepared again for each external-use occurrence and each frame, and those preparations can repeat
@@ -22,16 +33,16 @@ namespace {
  * sub-document instead, so identical warnings without a location are merged.
  */
 struct ReportedSubDocumentWarnings {
-  std::unordered_set<std::string> keys;
+  std::vector<std::string> keys;
   /// Warnings dropped past the limit while the host sink was marked truncated for them, bounded
   /// like \ref keys. The host has received the truncation that stands for each of them.
-  std::unordered_set<std::string> droppedKeys;
+  std::vector<std::string> droppedKeys;
   /// Whether the host sink was marked truncated for this sub-document's warnings.
   bool truncationReported = false;
 
   /// Whether the host received @p key, or the truncation that stands for it.
   bool received(const std::string& key) const {
-    return keys.contains(key) || droppedKeys.contains(key);
+    return ContainsSortedString(keys, key) || ContainsSortedString(droppedKeys, key);
   }
 
   /// Whether delivering @p key would only drop it, after the truncation it causes was reported,
@@ -50,7 +61,7 @@ struct ReportedSubDocumentWarnings {
  */
 struct PendingSubDocumentWarnings {
   ParseWarningSink warnings;
-  std::unordered_set<std::string> keys;
+  std::vector<std::string> keys;
   /// The sub-document's mutation revision when the warnings were found.
   std::uint64_t documentRevision = 0;
 };
@@ -105,14 +116,14 @@ bool HoldSubDocumentWarning(Registry& registry, const ReportedSubDocumentWarning
     return true;
   }
   if ((reported != nullptr && reported->received(key)) ||
-      (pending != nullptr && pending->keys.contains(key))) {
+      (pending != nullptr && ContainsSortedString(pending->keys, key))) {
     return false;
   }
   PendingSubDocumentWarnings& held = EnsureHeldWarnings(registry, pending);
   const std::size_t count = held.warnings.warnings().size();
   held.warnings.add(ParseDiagnostic(warning));
   if (held.warnings.warnings().size() > count) {
-    held.keys.insert(std::move(key));
+    InsertSortedUniqueString(held.keys, std::move(key));
   }
   return false;
 }
@@ -154,17 +165,17 @@ void ReportSubDocumentWarnings(Registry& registry, const ParseWarningSink& warni
   bool truncated = warnings.resourceLimitExceeded();
   for (const ParseDiagnostic& warning : warnings.warnings()) {
     std::string key = SubDocumentWarningKey(warning);
-    if (reported.keys.contains(key)) {
+    if (ContainsSortedString(reported.keys, key)) {
       continue;
     }
     if (reported.keys.size() >= ParseWarningSink::kMaximumWarnings) {
       truncated = true;
       if (reported.droppedKeys.size() < ParseWarningSink::kMaximumWarnings) {
-        reported.droppedKeys.insert(std::move(key));
+        InsertSortedUniqueString(reported.droppedKeys, std::move(key));
       }
       continue;
     }
-    reported.keys.insert(std::move(key));
+    InsertSortedUniqueString(reported.keys, std::move(key));
     hostSink.add(ParseDiagnostic(warning));
   }
   if (truncated) {

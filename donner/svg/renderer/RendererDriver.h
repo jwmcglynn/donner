@@ -7,7 +7,6 @@
 #include <optional>
 #include <span>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
@@ -675,8 +674,8 @@ private:
   /// Prepare @p document, routing its warnings as described for the constructor's warning sink.
   void prepareDocument(SVGDocument& document);
   std::shared_ptr<components::FontResourceGraphCache> fontCollectionCache_;
-  std::shared_ptr<std::unordered_set<const DocumentState*>> activeFontSubDocuments_;
-  std::shared_ptr<std::unordered_set<const DocumentState*>> visitedFontSubDocuments_;
+  std::shared_ptr<std::vector<const DocumentState*>> activeFontSubDocuments_;
+  std::shared_ptr<std::vector<const DocumentState*>> visitedFontSubDocuments_;
   RendererInterface& renderer_;
   bool verbose_ = false;
   std::vector<DeferredPop> subtreeMarkers_;
@@ -720,7 +719,7 @@ private:
   /// Recursion guard for feImage fragment rendering. Tracks entity IDs currently being rendered
   /// as feImage fragments to prevent infinite recursion. Shared across nested RendererDriver
   /// instances via pointer.
-  std::unordered_set<entt::id_type>* feImageFragmentGuard_ = nullptr;
+  std::vector<entt::id_type>* feImageFragmentGuard_ = nullptr;
 
   /// Filter layers currently pushed on the renderer by this driver.
   std::size_t pushedFilterLayers_ = 0;
