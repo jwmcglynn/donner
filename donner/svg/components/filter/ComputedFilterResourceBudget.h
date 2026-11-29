@@ -4,10 +4,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/VectorMap.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 
 namespace donner::svg::components {
@@ -62,15 +63,14 @@ public:
   /// @return False if an increase exceeds either the local or shared family limit.
   bool reserve(Entity entity, std::size_t bytes) {
     pruneExpiredSharedImages();
-    const auto existing = reservations_.find(entity);
-    const std::size_t previous = existing == reservations_.end() ? 0 : existing->second;
+    const std::size_t previous = reservations_.valueOr(entity, 0);
     if (bytes <= previous) {
       const std::size_t released = previous - bytes;
       structuralBytes_ -= released;
       if (bytes == 0) {
         reservations_.erase(entity);
       } else {
-        reservations_.insert_or_assign(entity, bytes);
+        reservations_.insertOrAssign(entity, bytes);
       }
       releaseFamilyBytes(released);
       return true;
@@ -87,17 +87,16 @@ public:
       return false;
     }
     structuralBytes_ += additional;
-    reservations_.insert_or_assign(entity, bytes);
+    reservations_.insertOrAssign(entity, bytes);
     return true;
   }
 
   /// Release an entity's structural reservation and prune expired shared image entries.
   /// @param entity Owner whose structural reservation is removed.
   void release(Entity entity) {
-    const auto existing = reservations_.find(entity);
-    if (existing != reservations_.end()) {
-      const std::size_t bytes = existing->second;
-      reservations_.erase(existing);
+    if (auto* it = reservations_.find(entity); it != reservations_.end()) {
+      const std::size_t bytes = it->second;
+      reservations_.eraseUnsorted(it);
       structuralBytes_ -= bytes;
       releaseFamilyBytes(bytes);
     }
@@ -124,12 +123,8 @@ public:
     }
 
     const SharedImageKey key{sourceEntity, sourceRevision, nullptr, sourcePixels.size()};
-    if (const auto existing = sharedImages_.find(key); existing != sharedImages_.end()) {
-      if (std::shared_ptr<const void> pixels = existing->second.pixels.lock()) {
-        return std::static_pointer_cast<const std::vector<std::uint8_t>>(std::move(pixels));
-      }
-      sharedImageBytes_ -= existing->second.bytes;
-      sharedImages_.erase(existing);
+    if (auto existing = lockSharedImage(key)) {
+      return existing;
     }
 
     const std::size_t bytes = sourcePixels.size();
@@ -140,7 +135,7 @@ public:
     }
 
     auto pixels = makeSharedPixels(std::vector<std::uint8_t>(sourcePixels));
-    sharedImages_.insert_or_assign(key, SharedImageEntry{pixels, bytes});
+    upsertSharedImage(key, pixels, bytes);
     return pixels;
   }
 
@@ -166,7 +161,7 @@ public:
 
     auto pixels = makeSharedPixels(std::move(sourcePixels));
     const SharedImageKey key{entt::null, 0, pixels->data(), pixels->size()};
-    sharedImages_.insert_or_assign(key, SharedImageEntry{pixels, bytes});
+    upsertSharedImage(key, pixels, bytes);
     return pixels;
   }
 
@@ -186,7 +181,7 @@ public:
     }
     std::shared_ptr<const void> token = std::make_shared<FamilyReservation>(family_, bytes);
     const SharedImageKey key{entt::null, 0, static_cast<const std::uint8_t*>(token.get()), bytes};
-    sharedImages_.insert_or_assign(key, SharedImageEntry{token, bytes});
+    upsertSharedImage(key, token, bytes);
     sharedImageBytes_ += bytes;
     ++sharedImageMaterializations_;
     return token;
@@ -227,23 +222,29 @@ private:
     bool operator==(const SharedImageKey&) const = default;
   };
 
-  struct SharedImageKeyHash {
-    std::size_t operator()(const SharedImageKey& key) const {
-      std::size_t result = std::hash<Entity>{}(key.entity);
-      result ^=
-          std::hash<std::uint64_t>{}(key.revision) + 0x9e3779b9 + (result << 6) + (result >> 2);
-      result ^=
-          std::hash<const std::uint8_t*>{}(key.data) + 0x9e3779b9 + (result << 6) + (result >> 2);
-      result ^= std::hash<std::size_t>{}(key.size) + 0x9e3779b9 + (result << 6) + (result >> 2);
-      return result;
-    }
-  };
-
   struct SharedImageEntry {
     /// Shared pixels, or the token of an external image; the charge ends when it expires.
     std::weak_ptr<const void> pixels;
     std::size_t bytes = 0;
   };
+
+  std::shared_ptr<const std::vector<std::uint8_t>> lockSharedImage(const SharedImageKey& key) {
+    auto* it = sharedImages_.find(key);
+    if (it == sharedImages_.end()) {
+      return nullptr;
+    }
+    if (std::shared_ptr<const void> pixels = it->second.pixels.lock()) {
+      return std::static_pointer_cast<const std::vector<std::uint8_t>>(std::move(pixels));
+    }
+    sharedImageBytes_ -= it->second.bytes;
+    sharedImages_.eraseUnsorted(it);
+    return nullptr;
+  }
+
+  void upsertSharedImage(const SharedImageKey& key, const std::shared_ptr<const void>& pixels,
+                         std::size_t bytes) {
+    sharedImages_.insertOrAssign(key, SharedImageEntry{pixels, bytes});
+  }
 
   bool canReserveLocal(std::size_t additional) const {
     const std::size_t retained = structuralBytes_ + sharedImageBytes_;
@@ -267,14 +268,13 @@ private:
   }
 
   void pruneExpiredSharedImages() const {
-    for (auto it = sharedImages_.begin(); it != sharedImages_.end();) {
-      if (!it->second.pixels.expired()) {
-        ++it;
-        continue;
+    sharedImages_.eraseIf([this](const auto& entry) {
+      if (!entry.second.pixels.expired()) {
+        return false;
       }
-      sharedImageBytes_ -= it->second.bytes;
-      it = sharedImages_.erase(it);
-    }
+      sharedImageBytes_ -= entry.second.bytes;
+      return true;
+    });
   }
 
   void releaseFamilyBytes(std::size_t bytes) {
@@ -290,8 +290,8 @@ private:
   std::size_t sharedImageComparedBytes_ = 0;
   bool rejected_ = false;
   Limits limits_;
-  std::unordered_map<Entity, std::size_t> reservations_;
-  mutable std::unordered_map<SharedImageKey, SharedImageEntry, SharedImageKeyHash> sharedImages_;
+  VectorMap<Entity, std::size_t> reservations_;
+  mutable VectorMap<SharedImageKey, SharedImageEntry> sharedImages_;
 };
 
 }  // namespace donner::svg::components

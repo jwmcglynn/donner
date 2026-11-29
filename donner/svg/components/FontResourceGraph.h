@@ -6,11 +6,11 @@
 #include <memory>
 #include <optional>
 #include <span>
-#include <unordered_map>
-#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/VectorMap.h"
 #include "donner/svg/SVGDocumentHandle.h"
 #include "donner/svg/resources/FontCatalogTypes.h"
 
@@ -119,14 +119,14 @@ private:
   std::vector<std::size_t> collectSeeds(const Registry& registry, Entity target,
                                         Collection& result) const;
   struct DependencyAccumulator;
-  void appendCollectedInstance(Collection& result, std::size_t index,
-                               std::unordered_set<Entity>& textRoots, Purpose purpose,
+  void appendCollectedInstance(Collection& result, std::size_t index, Purpose purpose,
                                DependencyAccumulator& dependencies) const;
+  std::optional<std::size_t> findInstanceIndex(Entity entity) const;
   void addEdge(std::size_t consumer, std::size_t dependency);
   void addRange(std::size_t consumer, Entity first, Entity last);
 
   std::vector<Instance> instances_;
-  std::unordered_map<Entity, std::size_t> indices_;
+  std::vector<std::size_t> indices_;
   // Leaves [N, 2N) are instances; inner nodes represent intervals in draw order. Reference
   // edges cover a range with O(log N) nodes instead of copying its descendants per consumer.
   std::vector<std::vector<std::size_t>> dependencies_;
@@ -188,7 +188,7 @@ private:
       FontResourceGraph::Collection value;  ///< Owned dependency result.
       uint64_t renderScopeToken = 0;  ///< Render-scope token last associated with this result.
     };
-    std::array<std::unordered_map<Entity, TargetCollection>, 2> targets;
+    std::array<VectorMap<Entity, TargetCollection>, 2> targets;
     std::size_t collectionWork = 0;
     std::size_t buildWork = 0;
     bool matches(const SVGDocumentHandle& currentDocument, uint64_t epoch,
@@ -209,10 +209,11 @@ private:
    */
   std::optional<FontResourceGraph::Collection> collectFontIndependent(
       const Registry& registry, Entity target, FontResourceGraph::Purpose purpose);
+  Entry& findOrCreateEntry(const DocumentState* document);
   bool prepareEntry(Entry& entry, const SVGDocumentHandle& document);
   Stats ownedStats_;
   Stats* stats_;
-  std::unordered_map<const DocumentState*, Entry> entries_;
+  VectorMap<const DocumentState*, std::unique_ptr<Entry>> entries_;
 };
 
 }  // namespace donner::svg::components

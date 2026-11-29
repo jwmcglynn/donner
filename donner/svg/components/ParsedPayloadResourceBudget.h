@@ -5,10 +5,9 @@
 #include <cstddef>
 #include <limits>
 #include <memory>
-#include <type_traits>
-#include <unordered_map>
 
 #include "donner/base/EcsRegistry_fwd.h"
+#include "donner/base/VectorMap.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 
 namespace donner::svg::components {
@@ -80,8 +79,7 @@ public:
     if (index >= reservations_.size()) {
       return false;
     }
-    const auto it = reservations_[index].find(entity);
-    const std::size_t previous = it == reservations_[index].end() ? 0 : it->second;
+    const std::size_t previous = reservations_[index].valueOr(entity, 0);
     if (previous > stats_.retainedBytes) {
       return false;
     }
@@ -107,8 +105,7 @@ public:
 
     const std::size_t index = static_cast<std::size_t>(category);
     auto& categoryReservations = reservations_[index];
-    const auto it = categoryReservations.find(entity);
-    const std::size_t previous = it == categoryReservations.end() ? 0 : it->second;
+    const std::size_t previous = categoryReservations.valueOr(entity, 0);
     if (bytes > previous) {
       const std::size_t additional = bytes - previous;
       if (family_ &&
@@ -130,7 +127,7 @@ public:
     if (bytes == 0) {
       categoryReservations.erase(entity);
     } else {
-      categoryReservations.insert_or_assign(entity, bytes);
+      categoryReservations.insertOrAssign(entity, bytes);
     }
     return true;
   }
@@ -139,17 +136,15 @@ public:
   void release(Entity entity) {
     for (std::size_t index = 0; index < reservations_.size(); ++index) {
       auto& categoryReservations = reservations_[index];
-      const auto it = categoryReservations.find(entity);
-      if (it == categoryReservations.end()) {
-        continue;
+      if (auto* it = categoryReservations.find(entity); it != categoryReservations.end()) {
+        const std::size_t bytes = it->second;
+        stats_.retainedBytes -= bytes;
+        categoryBytes(static_cast<Category>(index)) -= bytes;
+        if (family_) {
+          family_->release(DocumentResourceFamilyBudget::Kind::ParsedPayload, bytes);
+        }
+        categoryReservations.eraseUnsorted(it);
       }
-      const std::size_t bytes = it->second;
-      stats_.retainedBytes -= bytes;
-      categoryBytes(static_cast<Category>(index)) -= bytes;
-      if (family_) {
-        family_->release(DocumentResourceFamilyBudget::Kind::ParsedPayload, bytes);
-      }
-      categoryReservations.erase(it);
     }
   }
 
@@ -218,13 +213,6 @@ public:
   }
 
 private:
-  struct EntityHash {
-    std::size_t operator()(Entity entity) const {
-      return std::hash<std::underlying_type_t<Entity>>{}(
-          static_cast<std::underlying_type_t<Entity>>(entity));
-    }
-  };
-
   std::size_t& categoryBytes(Category category) {
     switch (category) {
       case Category::Attribute: return stats_.attributeBytes;
@@ -237,7 +225,7 @@ private:
   Limits limits_;
   SecurityStats stats_;
   std::shared_ptr<DocumentResourceFamilyBudget> family_;
-  std::array<std::unordered_map<Entity, std::size_t, EntityHash>, 3> reservations_;
+  std::array<VectorMap<Entity, std::size_t>, 3> reservations_;
 };
 
 }  // namespace donner::svg::components

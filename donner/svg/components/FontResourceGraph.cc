@@ -1,12 +1,10 @@
 #include "donner/svg/components/FontResourceGraph.h"
 
 #include <algorithm>
-#include <iterator>
+#include <cstdint>
 #include <limits>
-#include <map>
 #include <numeric>
 #include <tuple>
-#include <unordered_set>
 #include <variant>
 
 #include "donner/base/xml/components/TreeComponent.h"
@@ -51,30 +49,17 @@ bool SameDependencyIdentity(const FontFaceDependency& a, const FontFaceDependenc
   return !DependencyLess(a, b) && !DependencyLess(b, a);
 }
 
-void AppendDependencies(std::vector<FontFaceDependency>& result,
-                        std::span<const FontFaceDependency> dependencies,
-                        std::span<const FontFaceDependency> current) {
-  std::map<std::tuple<std::string, int, int, int>, const FontFaceDependency*> currentByFace;
-  for (const auto& face : current) {
-    currentByFace.emplace(
-        std::make_tuple(face.family, face.request.weight, static_cast<int>(face.request.style),
-                        static_cast<int>(face.request.stretch)),
-        &face);
-  }
-  std::vector<FontFaceDependency> incoming;
-  incoming.reserve(dependencies.size());
-  for (const auto& dependency : dependencies) {
-    const auto found = currentByFace.find(std::make_tuple(
-        dependency.family, dependency.request.weight, static_cast<int>(dependency.request.style),
-        static_cast<int>(dependency.request.stretch)));
-    incoming.push_back(found == currentByFace.end() ? dependency : *found->second);
-  }
-  std::stable_sort(incoming.begin(), incoming.end(), DependencyLess);
-  std::vector<FontFaceDependency> merged;
-  merged.reserve(result.size() + incoming.size());
-  std::merge(result.begin(), result.end(), incoming.begin(), incoming.end(),
-             std::back_inserter(merged), DependencyLess);
-  result = std::move(merged);
+bool FaceIdentityLess(const FontFaceDependency& a, const FontFaceDependency& b) {
+  return std::tie(a.family, a.request.weight, a.request.style, a.request.stretch) <
+         std::tie(b.family, b.request.weight, b.request.style, b.request.stretch);
+}
+
+bool SameFaceIdentity(const FontFaceDependency& a, const FontFaceDependency& b) {
+  return !FaceIdentityLess(a, b) && !FaceIdentityLess(b, a);
+}
+
+void CompactDependencies(std::vector<FontFaceDependency>& result) {
+  std::stable_sort(result.begin(), result.end(), DependencyLess);
   auto output = result.begin();
   for (auto item = result.begin(); item != result.end(); ++item) {
     if (output != result.begin() && SameDependencyIdentity(*(output - 1), *item)) {
@@ -89,6 +74,26 @@ void AppendDependencies(std::vector<FontFaceDependency>& result,
     }
   }
   result.erase(output, result.end());
+}
+
+void AppendDependencies(std::vector<FontFaceDependency>& result,
+                        std::span<const FontFaceDependency> dependencies,
+                        std::span<const FontFaceDependency> current) {
+  if (dependencies.empty()) {
+    return;
+  }
+  result.reserve(result.size() + dependencies.size());
+  for (const auto& dependency : dependencies) {
+    const FontFaceDependency* matched = nullptr;
+    for (const auto& face : current) {
+      if (SameFaceIdentity(face, dependency)) {
+        matched = &face;
+        break;
+      }
+    }
+    result.push_back(matched ? *matched : dependency);
+  }
+  CompactDependencies(result);
 }
 
 bool HasUnpreparedFragment(const Registry& registry, const RenderingInstanceComponent& instance,
@@ -155,9 +160,11 @@ class TargetMembership {
 public:
   TargetMembership(const Registry& registry, Entity target)
       : registry_(registry),
+        target_(target),
         maximumHops_(registry.view<const donner::components::TreeComponent>().size()) {
-    membership_.emplace(target, true);
-    membership_.emplace(entt::null, false);
+    if (const auto* storage = registry.storage<Entity>()) {
+      state_.assign(storage->size(), 0);
+    }
   }
 
   bool contains(Entity entity) {
@@ -166,7 +173,12 @@ public:
     }
     std::vector<Entity> path;
     Entity current = entity;
-    while (!membership_.contains(current)) {
+    bool result = false;
+    while (true) {
+      if (const std::optional<bool> known = cachedResult(current)) {
+        result = *known;
+        break;
+      }
       if (path.size() > maximumHops_) {
         resourceLimit_ = true;
         return false;
@@ -175,9 +187,12 @@ public:
       const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
       current = tree ? tree->parent() : entt::null;
     }
-    const bool result = membership_.at(current);
+    const std::uint8_t encoded = result ? 2 : 1;
     for (const Entity visited : path) {
-      membership_.emplace(visited, result);
+      const auto index = static_cast<std::size_t>(entt::to_entity(visited));
+      if (index < state_.size()) {
+        state_[index] = encoded;
+      }
     }
     return result;
   }
@@ -185,9 +200,27 @@ public:
   bool resourceLimit() const { return resourceLimit_; }
 
 private:
+  std::optional<bool> cachedResult(Entity entity) const {
+    if (entity == target_) {
+      return true;
+    }
+    if (entity == entt::null || !registry_.valid(entity)) {
+      return false;
+    }
+    const auto index = static_cast<std::size_t>(entt::to_entity(entity));
+    if (index >= state_.size()) {
+      return false;
+    }
+    if (state_[index] != 0) {
+      return state_[index] == 2;
+    }
+    return std::nullopt;
+  }
+
   const Registry& registry_;
+  Entity target_ = entt::null;
   const std::size_t maximumHops_;
-  std::unordered_map<Entity, bool> membership_;
+  std::vector<std::uint8_t> state_;
   bool resourceLimit_ = false;
 };
 
@@ -416,8 +449,16 @@ bool FontResourceGraph::initializeIntervals() {
   }
   dependencies_.resize(count * 2);
   consumers_.resize(count * 2);
+  std::size_t maxSlot = 0;
+  for (const auto& instance : instances_) {
+    const auto slot = static_cast<std::size_t>(entt::to_entity(instance.storageEntity));
+    if (slot >= maxSlot) {
+      maxSlot = slot + 1;
+    }
+  }
+  indices_.assign(maxSlot, count);
   for (std::size_t i = 0; i < count; ++i) {
-    indices_.emplace(instances_[i].storageEntity, i);
+    indices_[static_cast<std::size_t>(entt::to_entity(instances_[i].storageEntity))] = i;
   }
   for (std::size_t i = 1; i < count; ++i) {
     addEdge(i, i * 2);
@@ -454,21 +495,35 @@ void FontResourceGraph::addInstanceReferences(const Registry& registry, std::siz
   }
 }
 
+std::optional<std::size_t> FontResourceGraph::findInstanceIndex(Entity entity) const {
+  if (entity == entt::null) {
+    return std::nullopt;
+  }
+  const auto slot = static_cast<std::size_t>(entt::to_entity(entity));
+  if (slot >= indices_.size()) {
+    return std::nullopt;
+  }
+  const std::size_t index = indices_[slot];
+  if (index >= instances_.size() || instances_[index].storageEntity != entity) {
+    return std::nullopt;
+  }
+  return index;
+}
+
 void FontResourceGraph::addEdge(std::size_t consumer, std::size_t dependency) {
   dependencies_[consumer].push_back(dependency);
   consumers_[dependency].push_back(consumer);
 }
 
 void FontResourceGraph::addRange(std::size_t consumer, Entity first, Entity last) {
-  const auto firstIndex = indices_.find(first);
-  const auto lastIndex = indices_.find(last);
-  if (firstIndex == indices_.end() || lastIndex == indices_.end() ||
-      firstIndex->second > lastIndex->second) {
+  const auto firstIndex = findInstanceIndex(first);
+  const auto lastIndex = findInstanceIndex(last);
+  if (!firstIndex || !lastIndex || *firstIndex > *lastIndex) {
     resourceLimit_ = true;
     return;
   }
-  std::size_t begin = instances_.size() + firstIndex->second;
-  std::size_t end = instances_.size() + lastIndex->second + 1;
+  std::size_t begin = instances_.size() + *firstIndex;
+  std::size_t end = instances_.size() + *lastIndex + 1;
   while (begin < end) {
     if (begin & 1) {
       addEdge(consumer, begin++);
@@ -492,9 +547,8 @@ std::optional<std::size_t> FontResourceGraph::containingTextRootIndex(const Regi
       result.resourceLimit = true;
       break;
     }
-    if (const auto found = indices_.find(ancestor);
-        found != indices_.end() && instances_[found->second].textRoot) {
-      return found->second;
+    if (const auto found = findInstanceIndex(ancestor); found && instances_[*found].textRoot) {
+      return *found;
     }
     const auto* tree = registry.try_get<donner::components::TreeComponent>(ancestor);
     ancestor = tree ? tree->parent() : entt::null;
@@ -527,40 +581,30 @@ std::vector<std::size_t> FontResourceGraph::collectSeeds(const Registry& registr
 }
 
 struct FontResourceGraph::DependencyAccumulator {
-  using Key = std::tuple<std::string, int, int, int, std::string, uint64_t>;
-  std::map<Key, FontFaceDependency> values;
+  std::vector<FontFaceDependency> values;
+  std::size_t compactThreshold = 64;
 
   void append(std::span<const FontFaceDependency> dependencies) {
-    for (const auto& face : dependencies) {
-      Key key{face.family,
-              face.request.weight,
-              static_cast<int>(face.request.style),
-              static_cast<int>(face.request.stretch),
-              face.availability.contentId,
-              face.availability.contentGeneration};
-      auto [entry, inserted] = values.try_emplace(std::move(key), face);
-      if (!inserted && ReadinessSeverity(face) > ReadinessSeverity(entry->second)) {
-        entry->second = face;
-      }
+    values.insert(values.end(), dependencies.begin(), dependencies.end());
+    if (values.size() >= compactThreshold) {
+      CompactDependencies(values);
+      compactThreshold = std::max<std::size_t>(64, values.size() * 2);
     }
   }
 
   std::vector<FontFaceDependency> finish() {
-    std::vector<FontFaceDependency> result;
-    result.reserve(values.size());
-    for (auto& [key, face] : values) {
-      result.push_back(std::move(face));
-    }
-    return result;
+    CompactDependencies(values);
+    return std::move(values);
   }
 };
 
 void FontResourceGraph::appendCollectedInstance(Collection& result, std::size_t index,
-                                                std::unordered_set<Entity>& textRoots,
                                                 Purpose purpose,
                                                 DependencyAccumulator& dependencies) const {
   const Instance& instance = instances_[index];
-  if (instance.visible && instance.textRoot && textRoots.insert(instance.geometryOwner).second) {
+  if (instance.visible && instance.textRoot &&
+      std::find(result.textRoots.begin(), result.textRoots.end(), instance.geometryOwner) ==
+          result.textRoots.end()) {
     result.textRoots.push_back(instance.geometryOwner);
   }
   // Container effects also apply to visibility-overriding descendants.
@@ -588,7 +632,6 @@ FontResourceGraph::Collection FontResourceGraph::collect(const Registry& registr
   for (const std::size_t seed : collectSeeds(registry, target, result)) {
     enqueue(seed);
   }
-  std::unordered_set<Entity> textRoots;
   DependencyAccumulator accumulated;
   while (!pending.empty()) {
     const std::size_t node = pending.back();
@@ -598,7 +641,7 @@ FontResourceGraph::Collection FontResourceGraph::collect(const Registry& registr
       if (purpose == Purpose::RenderedFrame && instances_[index].excludedFromRender) {
         continue;
       }
-      appendCollectedInstance(result, index, textRoots, purpose, accumulated);
+      appendCollectedInstance(result, index, purpose, accumulated);
     }
     for (const std::size_t dependency : dependencies_[node]) {
       enqueue(dependency);
@@ -622,7 +665,6 @@ void FontResourceGraph::invalidateDependents(Registry& registry,
   if (dependencies_.empty() || changedOwners.empty()) {
     return;
   }
-  const std::unordered_set<Entity> changed(changedOwners.begin(), changedOwners.end());
   std::vector<bool> visited(consumers_.size(), false);
   std::vector<std::size_t> pending;
   const auto enqueue = [&](std::size_t node) {
@@ -632,8 +674,11 @@ void FontResourceGraph::invalidateDependents(Registry& registry,
     }
   };
   for (std::size_t i = 0; i < instances_.size(); ++i) {
-    if (changed.contains(instances_[i].storageEntity) ||
-        changed.contains(instances_[i].geometryOwner)) {
+    const bool isChanged = std::find(changedOwners.begin(), changedOwners.end(),
+                                     instances_[i].storageEntity) != changedOwners.end() ||
+                           std::find(changedOwners.begin(), changedOwners.end(),
+                                     instances_[i].geometryOwner) != changedOwners.end();
+    if (isChanged) {
       enqueue(instances_.size() + i);
     }
   }
@@ -794,14 +839,23 @@ bool FontResourceGraphCache::prepareEntry(Entry& entry, const SVGDocumentHandle&
   return true;
 }
 
+FontResourceGraphCache::Entry& FontResourceGraphCache::findOrCreateEntry(
+    const DocumentState* document) {
+  auto [it, inserted] = entries_.tryEmplace(document);
+  if (inserted || !it->second) {
+    it->second = std::make_unique<Entry>();
+  }
+  return *it->second;
+}
+
 void FontResourceGraphCache::preserveBeforeRefresh(const SVGDocumentHandle& document) {
-  auto& entry = entries_[document.get()];
+  auto& entry = findOrCreateEntry(document.get());
   (void)prepareEntry(entry, document);
 }
 
 void FontResourceGraphCache::finishRefresh(const SVGDocumentHandle& document,
                                            std::span<const Entity> changedOwners) {
-  auto& entry = entries_[document.get()];
+  auto& entry = findOrCreateEntry(document.get());
   if (!entry.graph || !reserve(entry.buildWork)) {
     return;
   }
@@ -978,22 +1032,22 @@ FontResourceGraph::Collection FontResourceGraphCache::collect(const SVGDocumentH
           collectFontIndependent(document->registry(), target, purpose)) {
     return *std::move(independent);
   }
-  auto& entry = entries_[document.get()];
+  auto& entry = findOrCreateEntry(document.get());
   if (!prepareEntry(entry, document)) {
     return {.resourceLimit = true};
   }
   const auto* scope = document->registry().ctx().find<RenderedFontResourceScope>();
   const uint64_t token = scope ? scope->token : 0;
   auto& targets = entry.targets[static_cast<std::size_t>(purpose)];
-  if (const auto found = targets.find(target); found != targets.end()) {
+  if (auto* item = targets.find(target); item != targets.end()) {
     // prepareEntry already validated the epoch, including the completed exclusion set. Identical
     // immutable evidence may be rebound to this completed token without rescanning the child.
-    if (!reserve(found->second.value.dependencies.size())) {
+    if (!reserve(item->second.value.dependencies.size())) {
       return {.resourceLimit = true};
     }
-    found->second.renderScopeToken = token;
+    item->second.renderScopeToken = token;
     ++stats_->cacheHits;
-    return found->second.value;
+    return item->second.value;
   }
   if (!reserve(entry.collectionWork)) {
     return {.resourceLimit = true};
@@ -1002,7 +1056,7 @@ FontResourceGraph::Collection FontResourceGraphCache::collect(const SVGDocumentH
   // Layout-only root identities are not part of painted evidence. Keeping them would turn a
   // repeated-host cache hit back into an O(child scene size) copy.
   std::vector<Entity>().swap(result.textRoots);
-  targets.emplace(target, Entry::TargetCollection{result, token});
+  targets.tryEmplace(target, Entry::TargetCollection{result, token});
   ++stats_->targetCollections;
   return result;
 }

@@ -5,10 +5,12 @@
 #include <array>
 #include <cstring>
 #include <optional>
-#include <unordered_map>
-#include <unordered_set>
+#include <utility>
+#include <vector>
 
 #include "donner/base/Utf8.h"
+#include "donner/base/VectorMap.h"
+#include "donner/base/VectorSet.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
@@ -451,9 +453,11 @@ Entity findApplicableTextPathEntity(Registry& registry, Entity entity, bool& out
   return entt::null;
 }
 
+using EntityOffsetMap = VectorMap<Entity, size_t>;
+
 /// Resolves rotations from the nearest authored list, indexed across that element's subtree.
 void resolveInheritedRotations(EntityHandle handle, size_t charCount,
-                               const std::unordered_map<Entity, size_t>& subtreeCharOffsets,
+                               const EntityOffsetMap& subtreeCharOffsets,
                                SmallVector<double, 1>& rotations) {
   Registry& registry = *handle.registry();
   Entity current = handle.entity();
@@ -461,10 +465,8 @@ void resolveInheritedRotations(EntityHandle handle, size_t charCount,
     const auto* positioning = registry.try_get<TextPositioningComponent>(current);
     if (positioning && !registry.any_of<TextPathComponent>(current) &&
         !positioning->rotateDegrees.empty()) {
-      const auto offset = subtreeCharOffsets.find(current);
       const auto& values = positioning->rotateDegrees;
-      const size_t startIndex =
-          std::min(offset != subtreeCharOffsets.end() ? offset->second : 0, values.size() - 1);
+      const size_t startIndex = std::min(subtreeCharOffsets.valueOr(current, 0), values.size() - 1);
       const size_t valueCount = std::min(charCount, values.size() - startIndex);
       for (size_t ci = 0; ci < valueCount; ++ci) {
         rotations.push_back(values[startIndex + ci]);
@@ -675,7 +677,7 @@ Entity TextParent(Registry& registry, Entity entity) {
 }
 
 WhiteSpace CommonAncestorWhiteSpace(Registry& registry, Entity first, Entity second) {
-  std::unordered_set<Entity> ancestors;
+  VectorSet<Entity> ancestors;
   for (Entity entity = first; entity != entt::null; entity = TextParent(registry, entity)) {
     ancestors.insert(entity);
   }
@@ -805,8 +807,7 @@ private:
       const auto* positioning = registry_.try_get<TextPositioningComponent>(current);
       if (positioning && !registry_.any_of<TextPathComponent>(current)) {
         const auto& values = positioning->*member;
-        const auto offset = entitySubtreeCharOffset_.find(current);
-        const size_t startIndex = offset != entitySubtreeCharOffset_.end() ? offset->second : 0;
+        const size_t startIndex = entitySubtreeCharOffset_.valueOr(current, 0);
         if (startIndex < values.size() && charIndex < values.size() - startIndex) {
           return values[startIndex + charIndex];
         }
@@ -929,7 +930,7 @@ private:
   Registry& registry_;
   EntityHandle rootHandle_;
   ComputedTextComponent& computed_;
-  std::unordered_map<Entity, size_t> entitySubtreeCharOffset_;
+  EntityOffsetMap entitySubtreeCharOffset_;
   std::vector<PendingTextSpan> pendingSpans_;
   std::vector<RcString> userLanguages_;
   std::vector<RcString> supportedExtensions_;

@@ -5,7 +5,6 @@
 #include <limits>
 #include <memory>
 #include <string>
-#include <unordered_set>
 #include <utility>
 
 #include "donner/base/EcsRegistry.h"
@@ -54,12 +53,19 @@ private:
   ResourceLoaderInterface& loader_;
 };
 
+using CachedFetchResult = std::variant<std::vector<uint8_t>, ResourceLoaderError>;
+using ExternalFetchCache = VectorMap<std::string, CachedFetchResult>;
+
+bool ExceedsResourceBudget(const CachedFetchResult& result, size_t maximumResourceSize,
+                           size_t remainingResourceBytes) {
+  const auto* bytes = std::get_if<std::vector<uint8_t>>(&result);
+  return bytes != nullptr &&
+         (bytes->size() > maximumResourceSize || bytes->size() > remainingResourceBytes);
+}
+
 class BudgetedCachingResourceLoader : public ResourceLoaderInterface {
 public:
-  using CachedFetchResult = std::variant<std::vector<uint8_t>, ResourceLoaderError>;
-
-  BudgetedCachingResourceLoader(ResourceLoaderInterface& loader,
-                                std::unordered_map<std::string, CachedFetchResult>& cache,
+  BudgetedCachingResourceLoader(ResourceLoaderInterface& loader, ExternalFetchCache& cache,
                                 ResourceManagerContext::FetchSecurityStats& securityStats,
                                 size_t& remainingAttempts, size_t maximumResourceSize,
                                 size_t& remainingResourceBytes)
@@ -72,12 +78,9 @@ public:
 
   std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
       std::string_view url) override {
-    const std::string key(url);
-    if (const auto it = cache_.find(key); it != cache_.end()) {
+    if (const auto* it = cache_.find(url); it != cache_.end()) {
       ++securityStats_.cacheHits;
-      if (const auto* bytes = std::get_if<std::vector<uint8_t>>(&it->second);
-          bytes != nullptr &&
-          (bytes->size() > maximumResourceSize_ || bytes->size() > remainingResourceBytes_)) {
+      if (ExceedsResourceBudget(it->second, maximumResourceSize_, remainingResourceBytes_)) {
         // Inspect the resident vector before returning the variant by value. Otherwise a resource
         // that fit earlier in the document can be copied on every cache hit after the remaining
         // aggregate budget has fallen below its size, even though UrlLoader rejects each copy.
@@ -96,24 +99,22 @@ public:
     --remainingAttempts_;
     ++securityStats_.attempts;
     CachedFetchResult result = loader_.fetchExternalResource(url);
-    if (const auto* bytes = std::get_if<std::vector<uint8_t>>(&result);
-        bytes != nullptr &&
-        (bytes->size() > maximumResourceSize_ || bytes->size() > remainingResourceBytes_)) {
+    if (ExceedsResourceBudget(result, maximumResourceSize_, remainingResourceBytes_)) {
       // Validate before transferring ownership into the persistent cache. UrlLoader performs the
       // authoritative byte charge after this callback returns, but rejected positive results must
       // not remain resident merely because they never consume that downstream budget.
       securityStats_.rejected = true;
       result = ResourceLoaderError::TooLarge;
-    } else if (bytes != nullptr) {
+    } else if (const auto* bytes = std::get_if<std::vector<uint8_t>>(&result)) {
       securityStats_.cachedBytes += bytes->size();
     }
-    cache_.emplace(key, result);
+    cache_.tryEmplace(std::string(url), result);
     return result;
   }
 
 private:
   ResourceLoaderInterface& loader_;
-  std::unordered_map<std::string, CachedFetchResult>& cache_;
+  ExternalFetchCache& cache_;
   ResourceManagerContext::FetchSecurityStats& securityStats_;
   size_t& remainingAttempts_;
   size_t maximumResourceSize_;
@@ -195,10 +196,11 @@ bool HasExternalFontFacesToLoad(std::span<const css::FontFace> fontFaces,
   return false;
 }
 
-void RememberImageFailure(std::unordered_set<RcString>& failedUrls, const RcString& href) {
-  if (failedUrls.size() < ResourceManagerContext::kMaximumResourceFetchAttempts) {
-    failedUrls.insert(href);
+void RememberImageFailure(VectorSet<RcString>& failedUrls, const RcString& href) {
+  if (failedUrls.size() >= ResourceManagerContext::kMaximumResourceFetchAttempts) {
+    return;
   }
+  failedUrls.insert(href);
 }
 
 SubDocumentCache& PrepareSubDocumentCache(Registry& registry) {
@@ -233,7 +235,7 @@ bool AttachCachedSubDocument(Registry& registry, Entity entity, const RcString& 
 void LoadSvgImage(Registry& registry, Entity entity, const ImageComponent& image,
                   SvgImageContent& svgContent,
                   const SubDocumentCache::ParseCallback& svgParseCallback,
-                  size_t& remainingResourceBytes, std::unordered_set<RcString>& failedUrls,
+                  size_t& remainingResourceBytes, VectorSet<RcString>& failedUrls,
                   ParseWarningSink& warningSink) {
   if (!svgParseCallback) {
     warningSink.add(ParseDiagnostic::Error("SVG image references require an SVG parse callback",
@@ -334,7 +336,7 @@ bool PrepareDeferredImageRetry(Registry& registry, Entity entity, const RcString
 
 void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface& loader,
                      const SubDocumentCache::ParseCallback& svgParseCallback,
-                     size_t& remainingResourceBytes, std::unordered_set<RcString>& failedUrls,
+                     size_t& remainingResourceBytes, VectorSet<RcString>& failedUrls,
                      ResourceManagerContext::FetchSecurityStats& securityStats,
                      ParseWarningSink& warningSink) {
   if (registry.all_of<LoadedSVGImageComponent>(entity)) {
@@ -388,7 +390,7 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
 
 void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
                 const SubDocumentCache::ParseCallback& svgParseCallback,
-                size_t& remainingResourceBytes, std::unordered_set<RcString>& failedUrls,
+                size_t& remainingResourceBytes, VectorSet<RcString>& failedUrls,
                 ResourceManagerContext::FetchSecurityStats& securityStats,
                 bool allowExternalResources, ParseWarningSink& warningSink) {
   for (auto view = registry.view<ImageComponent>(); auto entity : view) {
@@ -451,11 +453,8 @@ const char* ExternalImportRefusal(ProcessingMode mode, bool hasLoader) {
 }
 
 /// Whether \p url has a positive (already charged) entry in the shared external-fetch cache.
-bool HasCachedBytes(
-    const std::unordered_map<std::string, std::variant<std::vector<uint8_t>, ResourceLoaderError>>&
-        cache,
-    std::string_view url) {
-  const auto it = cache.find(std::string(url));
+bool HasCachedBytes(const ExternalFetchCache& cache, std::string_view url) {
+  const auto* it = cache.find(url);
   return it != cache.end() && std::holds_alternative<std::vector<uint8_t>>(it->second);
 }
 
@@ -631,18 +630,18 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadAdmittedExternalSVG
     const auto* cache = registry_.ctx().find<SubDocumentCache>();
     return cache != nullptr ? cache->admissionFingerprint(document) : std::vector<uint64_t>();
   };
-  if (const auto found = admittedExternalSvgs_.find(RcString(url));
-      found != admittedExternalSvgs_.end() && found->second.cacheGeneration == cacheGeneration_ &&
-      found->second.fingerprint == fingerprint(found->second.document)) {
-    return found->second.document;
+  if (const auto* it = admittedExternalSvgs_.find(url);
+      it != admittedExternalSvgs_.end() && it->second.cacheGeneration == cacheGeneration_ &&
+      it->second.fingerprint == fingerprint(it->second.document)) {
+    return it->second.document;
   }
   std::optional<SVGDocumentHandle> document = loadExternalSVG(url, warningSink);
   if (document) {
-    admittedExternalSvgs_.insert_or_assign(
+    admittedExternalSvgs_.insertOrAssign(
         RcString(url), AdmittedExternalSvg{*document, cacheGeneration_, fingerprint(*document)});
   } else {
     // A refused document keeps no earlier verdict: the next request checks admission again.
-    admittedExternalSvgs_.erase(RcString(url));
+    admittedExternalSvgs_.erase(url);
   }
   return document;
 }
@@ -755,7 +754,8 @@ void ResourceManagerContext::queueFontFace(std::size_t index) {
 void ResourceManagerContext::addFontFaces(std::span<const css::FontFace> fontFaces) {
   for (const css::FontFace& fontFace : fontFaces) {
     std::string identity = css::FontFaceIdentityKey(fontFace);
-    if (auto it = fontFaceIndexByIdentity_.find(identity); it != fontFaceIndexByIdentity_.end()) {
+    if (const auto* it = fontFaceIndexByIdentity_.find(identity);
+        it != fontFaceIndexByIdentity_.end()) {
       // Already registered. Re-queue the stored copy so a source that has not resolved yet gets
       // another attempt; one that already resolved is skipped by the load pass.
       queueFontFace(it->second);
@@ -766,7 +766,7 @@ void ResourceManagerContext::addFontFaces(std::span<const css::FontFace> fontFac
       continue;
     }
 
-    fontFaceIndexByIdentity_.emplace(std::move(identity), fontFaces_.size());
+    fontFaceIndexByIdentity_.tryEmplace(std::move(identity), fontFaces_.size());
     queueFontFace(fontFaces_.size());
     programmaticFontFaces_.push_back(fontFaces_.size());
     layeredFontOrderRevision_.reset();
@@ -793,7 +793,7 @@ void ResourceManagerContext::synchronizeStylesheetFontFaces(
 std::optional<std::size_t> ResourceManagerContext::registerStylesheetFontFace(
     const css::FontFace& face) {
   std::string identity = css::FontFaceIdentityKey(face);
-  if (const auto found = fontFaceIndexByIdentity_.find(identity);
+  if (const auto* found = fontFaceIndexByIdentity_.find(identity);
       found != fontFaceIndexByIdentity_.end()) {
     queueFontFace(found->second);
     return found->second;
@@ -803,7 +803,7 @@ std::optional<std::size_t> ResourceManagerContext::registerStylesheetFontFace(
     return std::nullopt;
   }
   const std::size_t index = fontFaces_.size();
-  fontFaceIndexByIdentity_.emplace(std::move(identity), index);
+  fontFaceIndexByIdentity_.tryEmplace(std::move(identity), index);
   queueFontFace(index);
   fontFaces_.push_back(face);
   ++stylesheetFontFaceCount_;
