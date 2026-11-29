@@ -102,6 +102,15 @@ class OwnerAbortSiteProbeTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, transcript)
         self.assertIn("role-after-thread-reuse=none", errors, transcript)
 
+    def test_deferred_pulse_during_canvas_frame_renews_inline_budget_on_exit(self):
+        result, errors, records, transcript = self._run("deferred-pulse-across-canvas-frame")
+        self.assertEqual(result.returncode, 0, transcript)
+        self.assertEqual(records, [], transcript)
+        stats_lines = [line for line in errors if line.startswith("deferred-pulse-stats ")]
+        self.assertEqual(len(stats_lines), 1, transcript)
+        self.assertIn("inlineDispatches=33", stats_lines[0], transcript)
+        self.assertIn("pulseDispatches=0", stats_lines[0], transcript)
+
 
 if __name__ == "__main__":
     unittest.main(argv=sys.argv[:1])
