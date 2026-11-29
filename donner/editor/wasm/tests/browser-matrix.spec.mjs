@@ -3194,7 +3194,7 @@ test("Playwright evidence upload retries only transport while retaining terminal
   );
   assert.deepEqual(uploads.map(({ continueOnError }) => continueOnError), [true, true, false]);
   for (const upload of uploads) {
-    assert.equal(upload.action, "actions/upload-artifact@v7");
+    assert.match(upload.action, /^actions\/upload-artifact@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
     assert.equal(upload.path, "${{ runner.temp }}/editor-wasm-browser-evidence");
     assert.equal(upload.retention, "14");
     assert.equal(upload.missing, "warn");
