@@ -108,6 +108,19 @@ class ShippedConfigurationTest(unittest.TestCase):
         attributes = {item.arg: item.value for item in declaration.keywords}
         return namespace[function.name], attributes
 
+    def _assert_command_flags(self, command, phase, mode, expected_copts, expected_cxxopts,
+                              platform_link):
+        self.assertEqual(command[command.index("-c") + 1], mode, phase)
+        copts = [argument.removeprefix("--copt=") for argument in command
+                 if argument.startswith("--copt=")]
+        cxxopts = [argument.removeprefix("--cxxopt=") for argument in command
+                   if argument.startswith("--cxxopt=")]
+        linkopts = [argument.removeprefix("--linkopt=") for argument in command
+                    if argument.startswith("--linkopt=")]
+        self.assertEqual(copts, expected_copts, phase)
+        self.assertEqual(cxxopts, expected_cxxopts, phase)
+        self.assertEqual(linkopts, platform_link, phase)
+
     def _assert_release_optimization(self, source, plans):
         transition, attributes = self._read_transition(source)
         self.assertEqual(attributes["implementation"].id, transition.__name__)
@@ -140,17 +153,9 @@ class ShippedConfigurationTest(unittest.TestCase):
             self.assertEqual(result[mode], "opt")
             self.assertEqual(len(commands), 6 if platform == "darwin-arm64" else 3)
             for index, command in enumerate(commands):
-                phase = f"{platform} phase {index}"
-                self.assertEqual(command[command.index("-c") + 1], result[mode], phase)
-                copts = [argument.removeprefix("--copt=") for argument in command
-                         if argument.startswith("--copt=")]
-                cxxopts = [argument.removeprefix("--cxxopt=") for argument in command
-                           if argument.startswith("--cxxopt=")]
-                linkopts = [argument.removeprefix("--linkopt=") for argument in command
-                            if argument.startswith("--linkopt=")]
-                self.assertEqual(copts, expected_copts, phase)
-                self.assertEqual(cxxopts, expected_cxxopts, phase)
-                self.assertEqual(linkopts, platform_link, phase)
+                self._assert_command_flags(
+                    command, f"{platform} phase {index}", result[mode],
+                    expected_copts, expected_cxxopts, platform_link)
 
     def test_measurement_matches_every_native_build_and_notice_configuration(self):
         self._assert_release_optimization(self.source, self.plans)
