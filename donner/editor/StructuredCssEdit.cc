@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <ranges>
+#include <span>
+#include <vector>
 
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLEscape.h"
@@ -465,29 +467,61 @@ bool IsCurrent(EditorApp& app, std::string_view source, const StructuredCssTarge
   return FindStructuredCssTarget(app, source, target.selectionOffset) == target;
 }
 
-bool ApplyReplacement(EditorApp& app, DocumentSyncController& sync, TextEditor& editor,
-                      std::string_view source, const CssReplacement& edit,
-                      std::uint64_t sourceVersion) {
-  if (editor.hasPendingSourceEditIntents() || sync.hasPendingSourceTextSync() ||
-      edit.range.start > edit.range.end || edit.range.end > source.size() ||
-      source.substr(edit.range.start, edit.range.end - edit.range.start) == edit.bytes) {
+std::optional<std::vector<SourceEditIntent>> BuildReplacementIntents(
+    std::string_view source, std::span<const CssReplacement> edits) {
+  std::vector<SourceEditIntent> intents;
+  intents.reserve(edits.size());
+  bool changesSource = false;
+  for (std::size_t i = 0; i < edits.size(); ++i) {
+    const CssReplacement& edit = edits[i];
+    if (edit.range.start > edit.range.end || edit.range.end > source.size()) {
+      return std::nullopt;
+    }
+    if (i > 0 && edit.range.start < edits[i - 1].range.end) {
+      return std::nullopt;
+    }
+    if (source.substr(edit.range.start, edit.range.end - edit.range.start) != edit.bytes) {
+      changesSource = true;
+    }
+    intents.push_back(SourceEditIntent{.offset = edit.range.start,
+                                       .removedLength = edit.range.end - edit.range.start,
+                                       .replacement = edit.bytes});
+  }
+  if (!changesSource) {
+    return std::nullopt;
+  }
+  return intents;
+}
+
+bool ApplyReplacements(EditorApp& app, DocumentSyncController& sync, TextEditor& editor,
+                       std::string_view source, std::span<const CssReplacement> edits,
+                       std::uint64_t sourceVersion) {
+  if (edits.empty() || editor.hasPendingSourceEditIntents() || sync.hasPendingSourceTextSync()) {
+    return false;
+  }
+  const std::optional<std::vector<SourceEditIntent>> intents =
+      BuildReplacementIntents(source, edits);
+  if (!intents.has_value()) {
     return false;
   }
   const auto& document = app.document().document();
   auto before = captureDocumentSourceSnapshot(document.svgElement(), document.source());
-  const auto delta = CommitStructuredSourceEdit(app,
-                                                {.offset = edit.range.start,
-                                                 .removedLength = edit.range.end - edit.range.start,
-                                                 .replacement = edit.bytes},
-                                                sourceVersion);
-  if (!delta) {
+  const auto deltas = CommitStructuredSourceEdits(app, *intents, sourceVersion);
+  if (!deltas) {
     return false;
   }
   const auto& committed = app.document().document();
   auto after = captureDocumentSourceSnapshot(committed.svgElement(), committed.source());
   app.undoTimeline().record("Edit CSS", std::move(before), std::move(after));
-  std::ignore = sync.mirrorSourceDeltas(app, editor, {*delta});
+  std::ignore = sync.mirrorSourceDeltas(app, editor, *deltas);
   return true;
+}
+
+bool ApplyReplacement(EditorApp& app, DocumentSyncController& sync, TextEditor& editor,
+                      std::string_view source, const CssReplacement& edit,
+                      std::uint64_t sourceVersion) {
+  const CssReplacement single[1] = {edit};
+  return ApplyReplacements(app, sync, editor, source, single, sourceVersion);
 }
 
 bool IsCssTrivia(std::string_view text) {
@@ -564,16 +598,47 @@ CssReplacement SwapAdjacent(std::string_view source, SourceByteRange item, Sourc
   return {{left.start, right.end}, std::move(bytes)};
 }
 
-CssReplacement CutAndInsert(std::string_view source, SourceByteRange from,
-                            SourceByteRange insertion, std::string_view bytes) {
-  if (insertion.start < from.start) {
-    std::string replacement(bytes);
-    replacement += source.substr(insertion.end, from.start - insertion.end);
-    return {{insertion.start, from.end}, std::move(replacement)};
+std::optional<SourceByteRange> EnclosingElementRangeIfWholeTextRemoved(
+    const svg::SVGDocument& document, std::string_view source, SourceByteRange from) {
+  return document.withReadAccess([&](svg::DocumentReadAccess&) -> std::optional<SourceByteRange> {
+    const std::optional<xml::XMLNode> node = document.xmlDocument().nodeAtSourceOffset(from.start);
+    if (!node.has_value()) {
+      return std::nullopt;
+    }
+    const bool isData = node->type() == xml::XMLNode::Type::Data;
+    const std::optional<SourceByteRange> textRange =
+        ByteRange(isData ? node->getNodeLocation() : node->getValueLocation(), source.size());
+    if (!textRange.has_value() || textRange->start != from.start || textRange->end != from.end) {
+      return std::nullopt;
+    }
+    const std::optional<xml::XMLNode> owner = isData ? node->parentElement() : node;
+    if (!owner.has_value() || owner->type() != xml::XMLNode::Type::Element) {
+      return std::nullopt;
+    }
+    return ByteRange(owner->getNodeLocation(), source.size());
+  });
+}
+
+CssReplacement MakeCutReplacement(const svg::SVGDocument& document, std::string_view source,
+                                  SourceByteRange from) {
+  const std::optional<SourceByteRange> ownerRange =
+      EnclosingElementRangeIfWholeTextRemoved(document, source, from);
+  if (!ownerRange.has_value() || ownerRange->start >= from.start || ownerRange->end <= from.end) {
+    return CssReplacement{from, std::string()};
   }
-  std::string replacement(source.substr(from.end, insertion.start - from.end));
-  replacement += bytes;
-  return {{from.start, insertion.end}, std::move(replacement)};
+  std::string bytes(source.substr(ownerRange->start, from.start - ownerRange->start));
+  bytes.append(source.substr(from.end, ownerRange->end - from.end));
+  return CssReplacement{*ownerRange, std::move(bytes)};
+}
+
+std::vector<CssReplacement> CutAndInsert(const svg::SVGDocument& document, std::string_view source,
+                                         SourceByteRange from, SourceByteRange insertion,
+                                         std::string bytes) {
+  CssReplacement cut = MakeCutReplacement(document, source, from);
+  if (insertion.start < cut.range.start) {
+    return {CssReplacement{insertion, std::move(bytes)}, std::move(cut)};
+  }
+  return {std::move(cut), CssReplacement{insertion, std::move(bytes)}};
 }
 
 std::string TransferSeparator(std::string_view source, SourceByteRange destination) {
@@ -613,27 +678,28 @@ std::string TransferText(std::string_view source, std::string_view moved, Source
   return bytes;
 }
 
-std::optional<CssReplacement> PlanTransfer(std::string_view source, const StructuredCssTarget& from,
-                                           const StructuredCssTarget& destination,
-                                           SourceByteRange item, SourceByteRange anchor,
-                                           SourceByteRange insertion, bool after) {
+std::vector<CssReplacement> PlanTransfer(const svg::SVGDocument& document, std::string_view source,
+                                         const StructuredCssTarget& from,
+                                         const StructuredCssTarget& destination,
+                                         SourceByteRange item, SourceByteRange anchor,
+                                         SourceByteRange insertion, bool after) {
   const auto encoded = EncodeMovedCss(from, destination, Slice(source, item));
   if (!encoded) {
-    return std::nullopt;
+    return {};
   }
   const auto gap = Between(item, anchor);
   const bool adjacent = IsCssTrivia(Slice(source, gap));
   if (adjacent && after == (item.start > anchor.start)) {
-    return std::nullopt;
+    return {};
   }
   const bool declaration = from.declaration.has_value();
   if (adjacent && SameEncoding(from, destination) &&
       (!declaration ||
        (from.declarationIncludesSemicolon && destination.declarationIncludesSemicolon))) {
-    return SwapAdjacent(source, item, anchor, gap);
+    return {SwapAdjacent(source, item, anchor, gap)};
   }
-  const auto bytes = TransferText(source, *encoded, anchor, from, destination, after);
-  return CutAndInsert(source, item, insertion, bytes);
+  std::string bytes = TransferText(source, *encoded, anchor, from, destination, after);
+  return CutAndInsert(document, source, item, insertion, std::move(bytes));
 }
 
 bool CompatibleMoveTargets(const StructuredCssTarget& from, const StructuredCssTarget& to) {
@@ -641,26 +707,27 @@ bool CompatibleMoveTargets(const StructuredCssTarget& from, const StructuredCssT
          (from.declaration || (!from.inlineStyle && !to.inlineStyle));
 }
 
-std::optional<CssReplacement> PlanMove(EditorApp& app, std::string_view source,
-                                       const StructuredCssTarget& from,
-                                       const StructuredCssTarget& destination, bool after) {
+std::vector<CssReplacement> PlanMove(EditorApp& app, std::string_view source,
+                                     const StructuredCssTarget& from,
+                                     const StructuredCssTarget& destination, bool after) {
   if (!IsCurrent(app, source, from) || !IsCurrent(app, source, destination) ||
       !CompatibleMoveTargets(from, destination)) {
-    return std::nullopt;
+    return {};
   }
   const auto item = from.declaration.value_or(from.rule);
   const auto anchor = destination.declaration.value_or(destination.rule);
   if (Overlap(item, anchor)) {
-    return std::nullopt;
+    return {};
   }
   const auto position = after ? anchor.end : anchor.start;
   const SourceByteRange insertion = after && destination.declarationClosedForMove
                                         ? *destination.insertDeclaration
                                         : SourceByteRange{position, position};
   if (position == item.start || position == item.end) {
-    return std::nullopt;
+    return {};
   }
-  return PlanTransfer(source, from, destination, item, anchor, insertion, after);
+  return PlanTransfer(app.document().document(), source, from, destination, item, anchor, insertion,
+                      after);
 }
 
 std::optional<StructuredCssTarget> FindStructuredCssTargetInternal(EditorApp& app,
@@ -729,15 +796,15 @@ bool ApplyStructuredCssEdit(EditorApp& app, DocumentSyncController& sync, TextEd
 
 bool CanMoveStructuredCss(EditorApp& app, std::string_view source, const StructuredCssTarget& from,
                           const StructuredCssTarget& destination, bool after) {
-  return PlanMove(app, source, from, destination, after).has_value();
+  return !PlanMove(app, source, from, destination, after).empty();
 }
 
 bool MoveStructuredCss(EditorApp& app, DocumentSyncController& sync, TextEditor& editor,
                        const StructuredCssTarget& from, const StructuredCssTarget& destination,
                        bool after) {
   const std::string source = editor.getText();
-  const auto edit = PlanMove(app, source, from, destination, after);
-  return edit && ApplyReplacement(app, sync, editor, source, *edit, from.sourceVersion);
+  const auto edits = PlanMove(app, source, from, destination, after);
+  return !edits.empty() && ApplyReplacements(app, sync, editor, source, edits, from.sourceVersion);
 }
 
 }  // namespace donner::editor

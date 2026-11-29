@@ -744,8 +744,8 @@ TEST_F(DocumentSyncControllerTest, UiDeleteUndoRestoresDeletedElementAndSourceTe
   app.setSelection(*rect);
 
   ASSERT_TRUE(app.deleteSelectionWithUndo(textEditor.getText()));
-  ASSERT_TRUE(app.canUndo());
   ASSERT_TRUE(app.flushFrame());
+  ASSERT_TRUE(app.canUndo());
   controller.applyPendingWritebacks(app, tool, textEditor);
 
   EXPECT_FALSE(app.document().document().querySelector("#r1").has_value());

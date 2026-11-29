@@ -481,32 +481,107 @@ bool ProjectCommittedSource(EditorApp& app, const xml::ApplySourceEditResult& re
   return true;
 }
 
+bool ValidateStructuredSourceEdits(EditorApp& app, std::span<const SourceEditIntent> edits) {
+  if (edits.empty()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < edits.size(); ++i) {
+    if (!CanCommitDocumentSourceEdit(app, edits[i])) {
+      return false;
+    }
+    if (i > 0 && edits[i].offset < edits[i - 1].offset + edits[i - 1].removedLength) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void RollbackCommittedSource(EditorApp& app, std::string_view before) {
+  if (QueueEditorSourceRecovery(app, before)) {
+    std::ignore = app.flushFrame();
+  }
+}
+
+struct CommittedSourceStepResult {
+  bool ok = false;
+  bool needsRollback = false;
+  xml::XMLSourceDelta delta;
+};
+
+CommittedSourceStepResult ApplyCommittedSourceEditStep(
+    EditorApp& app, const SourceEditIntent& edit, std::ptrdiff_t offsetShift,
+    std::uint64_t expectedVersion, bool multiEdit, bool hasAppliedDeltas,
+    const std::vector<SelectionRemapTarget>& selection) {
+  const std::size_t shiftedOffset =
+      static_cast<std::size_t>(static_cast<std::ptrdiff_t>(edit.offset) + offsetShift);
+  auto result = app.document().applySourceEdit(xml::XMLEditIntent{
+      .range = {FileOffset::Offset(shiftedOffset),
+                FileOffset::Offset(shiftedOffset + edit.removedLength)},
+      .replacement = edit.replacement,
+      .sourceVersion = expectedVersion,
+  });
+  if (!result.applied || result.sourceDeltas.size() != 1) {
+    return CommittedSourceStepResult{
+        .ok = false,
+        .needsRollback = hasAppliedDeltas || result.applied,
+    };
+  }
+  if (multiEdit && result.scope == xml::ReparseScope::Document) {
+    return CommittedSourceStepResult{.ok = false, .needsRollback = true};
+  }
+  if (!ProjectCommittedSource(app, result, selection)) {
+    return CommittedSourceStepResult{.ok = false, .needsRollback = true};
+  }
+  return CommittedSourceStepResult{
+      .ok = true,
+      .needsRollback = false,
+      .delta = result.sourceDeltas.front(),
+  };
+}
+
 }  // namespace
+
+std::optional<std::vector<xml::XMLSourceDelta>> CommitStructuredSourceEdits(
+    EditorApp& app, std::span<const SourceEditIntent> edits, std::uint64_t sourceVersion) {
+  if (!ValidateStructuredSourceEdits(app, edits)) {
+    return std::nullopt;
+  }
+
+  const std::string before(app.document().document().source());
+  const auto selection = CaptureSelectionRemapTargets(app);
+  std::vector<xml::XMLSourceDelta> deltas;
+  deltas.reserve(edits.size());
+
+  std::ptrdiff_t offsetShift = 0;
+  std::uint64_t expectedVersion = sourceVersion;
+  const bool multiEdit = edits.size() > 1;
+  for (const SourceEditIntent& edit : edits) {
+    const CommittedSourceStepResult step = ApplyCommittedSourceEditStep(
+        app, edit, offsetShift, expectedVersion, multiEdit, !deltas.empty(), selection);
+    if (!step.ok) {
+      if (step.needsRollback) {
+        RollbackCommittedSource(app, before);
+      }
+      return std::nullopt;
+    }
+    offsetShift += static_cast<std::ptrdiff_t>(step.delta.insertedLength) -
+                   static_cast<std::ptrdiff_t>(step.delta.removedLength);
+    expectedVersion = app.document().document().sourceVersion();
+    deltas.push_back(step.delta);
+  }
+  return deltas;
+}
 
 std::optional<xml::XMLSourceDelta> CommitStructuredSourceEdit(EditorApp& app,
                                                               const SourceEditIntent& edit,
                                                               std::uint64_t sourceVersion) {
-  if (!CanCommitDocumentSourceEdit(app, edit)) {
+  const SourceEditIntent single[1] = {edit};
+  std::optional<std::vector<xml::XMLSourceDelta>> deltas =
+      CommitStructuredSourceEdits(app, single, sourceVersion);
+  if (!deltas.has_value() || deltas->size() != 1) {
     return std::nullopt;
   }
-  const std::string before(app.document().document().source());
-  const auto selection = CaptureSelectionRemapTargets(app);
-  auto result = app.document().applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(edit.offset),
-                FileOffset::Offset(edit.offset + edit.removedLength)},
-      .replacement = edit.replacement,
-      .sourceVersion = sourceVersion,
-  });
-  if (!result.applied) {
-    return std::nullopt;
-  }
-  if (result.sourceDeltas.size() != 1 || !ProjectCommittedSource(app, result, selection)) {
-    if (QueueEditorSourceRecovery(app, before)) {
-      std::ignore = app.flushFrame();
-    }
-    return std::nullopt;
-  }
-  return std::move(result.sourceDeltas.front());
+  return std::move(deltas->front());
 }
 
 }  // namespace donner::editor

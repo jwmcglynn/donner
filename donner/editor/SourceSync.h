@@ -5,6 +5,7 @@
 /// in sync when editor-owned code writes bytes back into the text buffer.
 
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -68,5 +69,18 @@ DispatchSourceTextChangeResult DispatchSourceEditIntents(
 std::optional<xml::XMLSourceDelta> CommitStructuredSourceEdit(EditorApp& app,
                                                               const SourceEditIntent& edit,
                                                               std::uint64_t sourceVersion);
+
+/// Commit an ordered batch of non-overlapping structured source edits against the current document.
+///
+/// Edits must be ordered by ascending original byte offset. Each edit is applied incrementally on
+/// the live DOM without escalating a multi-edit move across intervening XML elements into a
+/// document-wide reparse; on any failure, the document is restored to its pre-batch source.
+///
+/// @param app Active editor document owner.
+/// @param edits Non-overlapping byte edits in ascending offset order against the initial source.
+/// @param sourceVersion Expected initial document-source revision.
+/// @return Authoritative document deltas in application order, or std::nullopt on failure.
+std::optional<std::vector<xml::XMLSourceDelta>> CommitStructuredSourceEdits(
+    EditorApp& app, std::span<const SourceEditIntent> edits, std::uint64_t sourceVersion);
 
 }  // namespace donner::editor

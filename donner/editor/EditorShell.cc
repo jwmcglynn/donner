@@ -3891,53 +3891,16 @@ void EditorShell::pasteShapesFromClipboard(bool inFront) {
   std::optional<svg::SVGElement> selectedGroup;
   if (!inFront && app_.selectedElements().size() == 1u) {
     const svg::SVGElement& only = app_.selectedElements().front();
-    const xml::XMLQualifiedNameRef tag = only.tagName();
+    const xml::XMLQualifiedName tag = only.tagName();
     if (tag.name == "g" || tag.name == "svg") {
       selectedGroup = only;
     }
   }
 
-  const PastePlacement placement =
-      inFront ? PastePlacement::InFrontNoOffset : PastePlacement::EndOfRootOffset;
-  PreparePasteResult prepared = preparePaste(document, *payload, placement, selectedGroup);
-  if (!prepared.ok) {
-    // Surface the user-visible error; the document is left untouched.
-    std::cerr << prepared.error << '\n';
-    return;
-  }
-
   const std::string sourceBefore(document.source());
-
-  // Build selection-restore targets from a scratch parse of the merged source.
-  // The scratch tree is structurally identical to the post-reparse live tree,
-  // so path-based writeback targets captured here resolve after the live
-  // reparse - letting `restoreSelectionAfterNextDocumentReplace` select the
-  // pasted elements without a live handle that does not yet exist.
-  std::vector<AttributeWritebackTarget> selectionTargets;
-  {
-    ParseWarningSink sink;
-    auto scratch = svg::parser::SVGParser::ParseSVG(prepared.mergedSource, sink);
-    if (scratch.hasResult()) {
-      svg::SVGDocument scratchDoc = scratch.result();
-      for (const std::string& id : prepared.pastedElementIds) {
-        if (auto element = scratchDoc.querySelector("#" + id); element.has_value()) {
-          if (auto target = captureAttributeWritebackTarget(*element); target.has_value()) {
-            selectionTargets.push_back(std::move(*target));
-          }
-        }
-      }
-    }
-  }
-
-  // Record one undo entry spanning the whole paste, mirroring the structural
-  // source-edit undo used by delete / path operations.
-  const svg::SVGElement undoAnchor = document.svgElement();
-  app_.undoTimeline().record("Paste shapes",
-                             captureDocumentSourceSnapshot(undoAnchor, sourceBefore),
-                             captureDocumentSourceSnapshot(undoAnchor, prepared.mergedSource));
-
-  app_.restoreSelectionAfterNextDocumentReplace(std::move(selectionTargets));
-  app_.applyMutation(EditorCommand::PasteShapesCommand(std::move(prepared.mergedSource)));
+  app_.recordDocumentSourceUndoOnNextFlush("Paste shapes", document.svgElement(), sourceBefore);
+  app_.applyMutation(
+      EditorCommand::PasteShapesCommand(std::move(*payload), inFront, std::move(selectedGroup)));
 }
 
 bool EditorShell::selectionIsAllText() const {

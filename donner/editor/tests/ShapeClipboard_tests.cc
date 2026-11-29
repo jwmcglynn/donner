@@ -50,12 +50,10 @@ std::vector<svg::SVGElement> Select(svg::SVGDocument& document,
   return selection;
 }
 
-/// Matches a paste that succeeded, with no error, and whose merged source matches \p sourceMatcher.
-template <typename SourceMatcher>
-auto PasteSucceededWithSource(SourceMatcher sourceMatcher) {
-  return AllOf(Field("error", &PreparePasteResult::error, IsEmpty()),
-               Field("ok", &PreparePasteResult::ok, true),
-               Field("mergedSource", &PreparePasteResult::mergedSource, sourceMatcher));
+/// Matches a paste that succeeded with no error.
+auto PasteSucceeded() {
+  return AllOf(Field("error", &PasteShapesResult::error, IsEmpty()),
+               Field("ok", &PasteShapesResult::ok, true));
 }
 
 constexpr std::string_view kTwoRects =
@@ -295,24 +293,26 @@ TEST(ShapeClipboardCommands, PasteInsertsInsideRootAndOffsets) {
       copySelectionToPayload(document, Select(document, {"a"}));
   ASSERT_TRUE(payload.has_value());
 
-  PreparePasteResult result = preparePaste(document, *payload, PastePlacement::EndOfRootOffset);
+  PasteShapesResult result = pasteShapes(document, *payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
-  // Inserted before the root </svg>, not after it.
-  const std::size_t close = result.mergedSource.rfind("</svg>");
+  const std::string source(document.source());
+  const std::size_t close = source.rfind("</svg>");
   ASSERT_NE(close, std::string::npos);
-  EXPECT_THAT(result.mergedSource.substr(0, close), HasSubstr("translate(20,20)"));
-  EXPECT_EQ(result.mergedSource.find("</svg>", close + 1), std::string::npos)
+  EXPECT_THAT(source.substr(0, close), HasSubstr("translate(20,20)"));
+  EXPECT_EQ(source.find("</svg>", close + 1), std::string::npos)
       << "paste must not add content after the root close tag";
 
   // Colliding id "a" is renamed deterministically.
-  EXPECT_THAT(result.mergedSource, HasSubstr("id=\"a_pasted\""));
+  EXPECT_THAT(source, HasSubstr("id=\"a_pasted\""));
   EXPECT_THAT(result.pastedElementIds, ElementsAre("a_pasted"));
+  EXPECT_TRUE(document.querySelector("#a").has_value());
+  EXPECT_TRUE(document.querySelector("#a_pasted").has_value());
 
-  // The merged source still parses.
-  svg::SVGDocument pasted = Parse(result.mergedSource);
-  EXPECT_TRUE(pasted.querySelector("#a").has_value());
-  EXPECT_TRUE(pasted.querySelector("#a_pasted").has_value());
+  // The updated source still parses cleanly.
+  svg::SVGDocument reparsed = Parse(source);
+  EXPECT_TRUE(reparsed.querySelector("#a").has_value());
+  EXPECT_TRUE(reparsed.querySelector("#a_pasted").has_value());
 }
 
 TEST(ShapeClipboardCommands, PasteWithoutIdSelectsGeneratedWrapper) {
@@ -320,27 +320,28 @@ TEST(ShapeClipboardCommands, PasteWithoutIdSelectsGeneratedWrapper) {
   ShapeClipboardPayload payload;
   payload.svgFragment = R"(<circle cx="5" cy="6" r="4"/>)";
 
-  PreparePasteResult result = preparePaste(document, payload, PastePlacement::EndOfRootOffset);
+  PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
   ASSERT_EQ(result.pastedElementIds.size(), 1u);
   EXPECT_EQ(result.pastedElementIds[0], "donner-paste_pasted");
-  EXPECT_THAT(result.mergedSource, HasSubstr("id=\"donner-paste_pasted\""));
+  EXPECT_THAT(std::string(document.source()), HasSubstr("id=\"donner-paste_pasted\""));
 }
 
 TEST(ShapeClipboardCommands, PasteRegeneratesIdsDeterministically) {
-  svg::SVGDocument document = Parse(kTwoRects);
+  svg::SVGDocument doc1 = Parse(kTwoRects);
+  svg::SVGDocument doc2 = Parse(kTwoRects);
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(document, Select(document, {"a", "b"}));
+      copySelectionToPayload(doc1, Select(doc1, {"a", "b"}));
   ASSERT_TRUE(payload.has_value());
 
-  PreparePasteResult first = preparePaste(document, *payload, PastePlacement::EndOfRootOffset);
-  PreparePasteResult second = preparePaste(document, *payload, PastePlacement::EndOfRootOffset);
+  PasteShapesResult first = pasteShapes(doc1, *payload, PastePlacement::EndOfRootOffset);
+  PasteShapesResult second = pasteShapes(doc2, *payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(first.ok);
   ASSERT_TRUE(second.ok);
-  // Same inputs → identical id assignment and merged output.
+  // Same inputs produce identical id assignment and source output.
   EXPECT_EQ(first.pastedElementIds, second.pastedElementIds);
-  EXPECT_EQ(first.mergedSource, second.mergedSource);
+  EXPECT_EQ(std::string(doc1.source()), std::string(doc2.source()));
   EXPECT_THAT(first.pastedElementIds, ElementsAre("a_pasted", "b_pasted"));
 }
 
@@ -351,13 +352,14 @@ TEST(ShapeClipboardCommands, PasteUniqueIdsKeepsFragmentIdsAndIgnoresIdSubstring
       R"(<rect gradientid="ignored" id='fresh' x="1" y="2" width="3" height="4"/>)";
   payload.sourceElementIds = {"fresh"};
 
-  PreparePasteResult result = preparePaste(document, payload, PastePlacement::EndOfRootOffset);
+  PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
+  const std::string source(document.source());
   EXPECT_THAT(result.pastedElementIds, ::testing::ElementsAre("fresh"));
-  EXPECT_THAT(result.mergedSource, HasSubstr("gradientid=\"ignored\""));
-  EXPECT_THAT(result.mergedSource, HasSubstr("id='fresh'"));
-  EXPECT_THAT(result.mergedSource, Not(HasSubstr("fresh_pasted")));
+  EXPECT_THAT(source, HasSubstr("gradientid=\"ignored\""));
+  EXPECT_THAT(source, HasSubstr("id=\"fresh\""));
+  EXPECT_THAT(source, Not(HasSubstr("fresh_pasted")));
 }
 
 TEST(ShapeClipboardCommands, PasteIdRepairIgnoresNonReferenceAndEmptyReferenceTokens) {
@@ -367,14 +369,15 @@ TEST(ShapeClipboardCommands, PasteIdRepairIgnoresNonReferenceAndEmptyReferenceTo
       R"SVG(<rect data-id="ignored" id="a" fill="url(#)" href="not-a-fragment" x="1" y="2" width="3" height="4"/>)SVG";
   payload.sourceElementIds = {"a"};
 
-  PreparePasteResult result = preparePaste(document, payload, PastePlacement::EndOfRootOffset);
+  PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
+  const std::string source(document.source());
   EXPECT_THAT(result.pastedElementIds, ::testing::ElementsAre("a_pasted"));
-  EXPECT_THAT(result.mergedSource, HasSubstr("data-id=\"ignored\""));
-  EXPECT_THAT(result.mergedSource, HasSubstr("id=\"a_pasted\""));
-  EXPECT_THAT(result.mergedSource, HasSubstr("fill=\"url(#)\""));
-  EXPECT_THAT(result.mergedSource, HasSubstr("href=\"not-a-fragment\""));
+  EXPECT_THAT(source, HasSubstr("data-id=\"ignored\""));
+  EXPECT_THAT(source, HasSubstr("id=\"a_pasted\""));
+  EXPECT_THAT(source, HasSubstr("fill=\"url(#)\""));
+  EXPECT_THAT(source, HasSubstr("href=\"not-a-fragment\""));
 }
 
 TEST(ShapeClipboardCommands, PasteRepairsUrlAndHrefReferencesToRenamedIds) {
@@ -391,13 +394,14 @@ TEST(ShapeClipboardCommands, PasteRepairsUrlAndHrefReferencesToRenamedIds) {
 <use xlink:href='#shape'/>)SVG";
   payload.sourceElementIds = {"shape"};
 
-  PreparePasteResult result = preparePaste(document, payload, PastePlacement::EndOfRootOffset);
+  PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
+  const std::string source(document.source());
   EXPECT_THAT(result.pastedElementIds, ::testing::ElementsAre("shape_pasted"));
-  EXPECT_THAT(result.mergedSource, HasSubstr("id='grad_pasted'"));
-  EXPECT_THAT(result.mergedSource, HasSubstr("fill=\"url(#grad_pasted)\""));
-  EXPECT_THAT(result.mergedSource, HasSubstr("xlink:href='#shape_pasted'"));
+  EXPECT_THAT(source, HasSubstr("id=\"grad_pasted\""));
+  EXPECT_THAT(source, HasSubstr("fill=\"url(#grad_pasted)\""));
+  EXPECT_THAT(source, HasSubstr("xlink:href=\"#shape_pasted\""));
 }
 
 TEST(ShapeClipboardCommands, PasteRepairsReferencesWithIdTokenCharacters) {
@@ -414,14 +418,15 @@ TEST(ShapeClipboardCommands, PasteRepairsReferencesWithIdTokenCharacters) {
 <rect id="shape" x="1" y="1" width="10" height="10" fill="url(#a:b.c_d-1)" href="#shape"/>)SVG";
   payload.sourceElementIds = {"shape", ""};
 
-  PreparePasteResult result = preparePaste(document, payload, PastePlacement::EndOfRootOffset);
+  PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
+  const std::string source(document.source());
   EXPECT_THAT(result.pastedElementIds, ::testing::ElementsAre("shape_pasted"));
-  EXPECT_THAT(result.mergedSource, HasSubstr("id=\"a:b.c_d-1_pasted\""));
-  EXPECT_THAT(result.mergedSource, HasSubstr("fill=\"url(#a:b.c_d-1_pasted)\""));
-  EXPECT_THAT(result.mergedSource, HasSubstr("fill: url(#a:b.c_d-1_pasted)"));
-  EXPECT_THAT(result.mergedSource, HasSubstr("href=\"#shape_pasted\""));
+  EXPECT_THAT(source, HasSubstr("id=\"a:b.c_d-1_pasted\""));
+  EXPECT_THAT(source, HasSubstr("fill=\"url(#a:b.c_d-1_pasted)\""));
+  EXPECT_THAT(source, HasSubstr("fill: url(#a:b.c_d-1_pasted)"));
+  EXPECT_THAT(source, HasSubstr("href=\"#shape_pasted\""));
 }
 
 TEST(ShapeClipboardCommands, PasteRepairsReferencesToNonAsciiIds) {
@@ -437,9 +442,9 @@ TEST(ShapeClipboardCommands, PasteRepairsReferencesToNonAsciiIds) {
                         R"svg()"/>)svg";
   payload.sourceElementIds = {"shape"};
 
-  EXPECT_THAT(preparePaste(document, payload, PastePlacement::EndOfRootOffset),
-              PasteSucceededWithSource(AllOf(HasSubstr("id=\"" + id + "_pasted\""),
-                                             HasSubstr("fill=\"url(#" + id + "_pasted)\""))));
+  EXPECT_THAT(pasteShapes(document, payload, PastePlacement::EndOfRootOffset), PasteSucceeded());
+  EXPECT_THAT(std::string(document.source()), AllOf(HasSubstr("id=\"" + id + "_pasted\""),
+                                                    HasSubstr("fill=\"url(#" + id + "_pasted)\"")));
 }
 
 TEST(ShapeClipboardCommands, PasteIdRepairSkipsAlreadyTakenGeneratedIds) {
@@ -453,11 +458,11 @@ TEST(ShapeClipboardCommands, PasteIdRepairSkipsAlreadyTakenGeneratedIds) {
   payload.svgFragment = R"(<rect id="shape" x="1" y="1" width="10" height="10"/>)";
   payload.sourceElementIds = {"shape"};
 
-  PreparePasteResult result = preparePaste(document, payload, PastePlacement::EndOfRootOffset);
+  PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
   EXPECT_THAT(result.pastedElementIds, ::testing::ElementsAre("shape_pasted2"));
-  EXPECT_THAT(result.mergedSource, HasSubstr("id=\"shape_pasted2\""));
+  EXPECT_THAT(std::string(document.source()), HasSubstr("id=\"shape_pasted2\""));
 }
 
 TEST(ShapeClipboardCommands, PasteInFrontHasNoOffsetAndPaintsAfterSource) {
@@ -466,14 +471,15 @@ TEST(ShapeClipboardCommands, PasteInFrontHasNoOffsetAndPaintsAfterSource) {
       copySelectionToPayload(document, Select(document, {"a"}));
   ASSERT_TRUE(payload.has_value());
 
-  PreparePasteResult result = preparePaste(document, *payload, PastePlacement::InFrontNoOffset);
+  PasteShapesResult result = pasteShapes(document, *payload, PastePlacement::InFrontNoOffset);
   ASSERT_TRUE(result.ok) << result.error;
-  EXPECT_THAT(result.mergedSource, Not(HasSubstr("translate(20,20)")));
+  const std::string source(document.source());
+  EXPECT_THAT(source, Not(HasSubstr("translate(20,20)")));
 
-  // The pasted copy is the last child of the root → painted in front. Its id
+  // The pasted copy is the last child of the root -> painted in front. Its id
   // appears after the original #a in source order.
-  const std::size_t origPos = result.mergedSource.find("id=\"a\"");
-  const std::size_t pastedPos = result.mergedSource.find("id=\"a_pasted\"");
+  const std::size_t origPos = source.find("id=\"a\"");
+  const std::size_t pastedPos = source.find("id=\"a_pasted\"");
   ASSERT_NE(origPos, std::string::npos);
   ASSERT_NE(pastedPos, std::string::npos);
   EXPECT_LT(origPos, pastedPos);
@@ -492,13 +498,13 @@ TEST(ShapeClipboardCommands, PasteIntoSelectedGroupLandsInsideGroup) {
 
   std::optional<svg::SVGElement> group = document.querySelector("#grp");
   ASSERT_TRUE(group.has_value());
-  PreparePasteResult result =
-      preparePaste(document, *payload, PastePlacement::EndOfRootOffset, group);
+  PasteShapesResult result =
+      pasteShapes(document, *payload, PastePlacement::EndOfRootOffset, group);
   ASSERT_TRUE(result.ok) << result.error;
 
-  // The pasted wrapper id must appear before the group's closing </g>.
-  const std::size_t wrapperPos = result.mergedSource.find("loose_pasted");
-  const std::size_t groupClose = result.mergedSource.find("</g>");
+  const std::string source(document.source());
+  const std::size_t wrapperPos = source.find("loose_pasted");
+  const std::size_t groupClose = source.find("</g>");
   ASSERT_NE(wrapperPos, std::string::npos);
   ASSERT_NE(groupClose, std::string::npos);
   EXPECT_LT(wrapperPos, groupClose);
@@ -517,18 +523,14 @@ TEST(ShapeClipboardCommands, PasteIntoNestedSelectedGroupUsesMatchingCloseTag) {
 
   std::optional<svg::SVGElement> outer = document.querySelector("#outer");
   ASSERT_TRUE(outer.has_value());
-  PreparePasteResult result =
-      preparePaste(document, *payload, PastePlacement::EndOfRootOffset, outer);
+  PasteShapesResult result =
+      pasteShapes(document, *payload, PastePlacement::EndOfRootOffset, outer);
   ASSERT_TRUE(result.ok) << result.error;
 
-  const std::size_t wrapperPos = result.mergedSource.find("loose_pasted");
-  const std::size_t innerClose = result.mergedSource.find("</g>");
-  const std::size_t outerClose = result.mergedSource.find("</g>", innerClose + 4);
-  ASSERT_NE(wrapperPos, std::string::npos);
-  ASSERT_NE(innerClose, std::string::npos);
-  ASSERT_NE(outerClose, std::string::npos);
-  EXPECT_GT(wrapperPos, innerClose);
-  EXPECT_LT(wrapperPos, outerClose);
+  std::optional<svg::SVGElement> pastedRect = document.querySelector("#loose_pasted");
+  ASSERT_TRUE(pastedRect.has_value());
+  ASSERT_TRUE(pastedRect->parentElement().has_value());
+  EXPECT_EQ(pastedRect->parentElement()->parentElement(), outer);
 }
 
 TEST(ShapeClipboardCommands, PasteIntoSelectedGroupHandlesTabAndNewlineAfterTagName) {
@@ -552,15 +554,14 @@ TEST(ShapeClipboardCommands, PasteIntoSelectedGroupHandlesTabAndNewlineAfterTagN
 
     std::optional<svg::SVGElement> group = document.querySelector("#grp");
     ASSERT_TRUE(group.has_value());
-    PreparePasteResult result =
-        preparePaste(document, *payload, PastePlacement::EndOfRootOffset, group);
+    PasteShapesResult result =
+        pasteShapes(document, *payload, PastePlacement::EndOfRootOffset, group);
     ASSERT_TRUE(result.ok) << result.error;
 
-    const std::size_t wrapperPos = result.mergedSource.find("loose_pasted");
-    const std::size_t groupClose = result.mergedSource.find("</g>");
-    ASSERT_NE(wrapperPos, std::string::npos);
-    ASSERT_NE(groupClose, std::string::npos);
-    EXPECT_LT(wrapperPos, groupClose);
+    std::optional<svg::SVGElement> pastedRect = document.querySelector("#loose_pasted");
+    ASSERT_TRUE(pastedRect.has_value());
+    ASSERT_TRUE(pastedRect->parentElement().has_value());
+    EXPECT_EQ(pastedRect->parentElement()->parentElement(), group);
   }
 }
 
@@ -572,14 +573,13 @@ TEST(ShapeClipboardCommands, PasteWithNonGroupSelectedElementFallsBackToRoot) {
 
   std::optional<svg::SVGElement> rect = document.querySelector("#a");
   ASSERT_TRUE(rect.has_value());
-  PreparePasteResult result =
-      preparePaste(document, *payload, PastePlacement::EndOfRootOffset, rect);
+  PasteShapesResult result = pasteShapes(document, *payload, PastePlacement::EndOfRootOffset, rect);
   ASSERT_TRUE(result.ok) << result.error;
 
-  const std::size_t rectClose =
-      result.mergedSource.find("/>", result.mergedSource.find("id=\"a\""));
-  const std::size_t wrapperPos = result.mergedSource.find("b_pasted");
-  const std::size_t rootClose = result.mergedSource.rfind("</svg>");
+  const std::string source(document.source());
+  const std::size_t rectClose = source.find("/>", source.find("id=\"a\""));
+  const std::size_t wrapperPos = source.find("b_pasted");
+  const std::size_t rootClose = source.rfind("</svg>");
   ASSERT_NE(rectClose, std::string::npos);
   ASSERT_NE(wrapperPos, std::string::npos);
   ASSERT_NE(rootClose, std::string::npos);
@@ -598,12 +598,13 @@ TEST(ShapeClipboardCommands, PasteWithSelectedGroupFromAnotherDocumentFallsBackT
   std::optional<svg::SVGElement> otherGroup = otherDocument.querySelector("#elsewhere");
   ASSERT_TRUE(otherGroup.has_value());
 
-  PreparePasteResult result =
-      preparePaste(document, *payload, PastePlacement::EndOfRootOffset, otherGroup);
+  PasteShapesResult result =
+      pasteShapes(document, *payload, PastePlacement::EndOfRootOffset, otherGroup);
   ASSERT_TRUE(result.ok) << result.error;
 
-  const std::size_t wrapperPos = result.mergedSource.find("b_pasted");
-  const std::size_t rootClose = result.mergedSource.rfind("</svg>");
+  const std::string source(document.source());
+  const std::size_t wrapperPos = source.find("b_pasted");
+  const std::size_t rootClose = source.rfind("</svg>");
   ASSERT_NE(wrapperPos, std::string::npos);
   ASSERT_NE(rootClose, std::string::npos);
   EXPECT_LT(wrapperPos, rootClose);
@@ -612,19 +613,15 @@ TEST(ShapeClipboardCommands, PasteWithSelectedGroupFromAnotherDocumentFallsBackT
 TEST(ShapeClipboardCommands, FailedPasteLeavesDocumentUnchanged) {
   svg::SVGDocument document = Parse(kTwoRects);
 
-  // Fragment references an id that exists neither in the fragment nor the
-  // destination → unrepairable → must fail without producing merged source.
   ShapeClipboardPayload payload;
   payload.svgFragment =
       R"SVG(<rect id="needs-ref" x="0" y="0" width="5" height="5" fill="url(#missing-grad)"/>)SVG";
   payload.sourceElementIds = {"needs-ref"};
 
   const std::string sourceBefore(document.source());
-  PreparePasteResult result = preparePaste(document, payload, PastePlacement::EndOfRootOffset);
+  PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   EXPECT_FALSE(result.ok);
   EXPECT_THAT(result.error, HasSubstr("missing-grad"));
-  EXPECT_TRUE(result.mergedSource.empty());
-  // The destination document source is untouched (preparePaste never mutates).
   EXPECT_EQ(std::string(document.source()), sourceBefore);
 }
 
@@ -634,58 +631,50 @@ TEST(ShapeClipboardCommands, FailedPasteWithoutDestinationSourceText) {
   payload.svgFragment = R"(<rect id="shape" x="0" y="0" width="5" height="5"/>)";
   payload.sourceElementIds = {"shape"};
 
-  PreparePasteResult result = preparePaste(document, payload, PastePlacement::EndOfRootOffset);
+  PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
 
   EXPECT_FALSE(result.ok);
   EXPECT_THAT(result.error, HasSubstr("no source text"));
-  EXPECT_TRUE(result.mergedSource.empty());
 }
 
-TEST(ShapeClipboardCommands, FailedPasteWithoutExplicitRootCloseTag) {
+TEST(ShapeClipboardCommands, PasteIntoSelfClosingRootExpandsRootElement) {
   svg::SVGDocument document =
       Parse(R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"/>)");
   ShapeClipboardPayload payload;
   payload.svgFragment = R"(<rect id="shape" x="0" y="0" width="5" height="5"/>)";
   payload.sourceElementIds = {"shape"};
 
-  PreparePasteResult result = preparePaste(document, payload, PastePlacement::EndOfRootOffset);
+  PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
 
-  EXPECT_FALSE(result.ok);
-  EXPECT_THAT(result.error, HasSubstr("root <svg>"));
-  EXPECT_TRUE(result.mergedSource.empty());
+  ASSERT_TRUE(result.ok) << result.error;
+  EXPECT_TRUE(document.querySelector("#shape").has_value());
+  EXPECT_THAT(std::string(document.source()), HasSubstr("</svg>"));
 }
 
 TEST(ShapeClipboardCommands, FailedPasteOnMalformedFragment) {
   svg::SVGDocument document = Parse(kTwoRects);
+  const std::string sourceBefore(document.source());
   ShapeClipboardPayload payload;
   payload.svgFragment = "<rect <<< not valid";
-  PreparePasteResult result = preparePaste(document, payload, PastePlacement::EndOfRootOffset);
+  PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   EXPECT_FALSE(result.ok);
-  EXPECT_TRUE(result.mergedSource.empty());
+  EXPECT_EQ(std::string(document.source()), sourceBefore);
 }
 
 TEST(ShapeClipboardCommands, CopyModifyPasteRoundTripPreservesGeometryAtOffset) {
-  // Copy → (independently) modify the doc → paste the original payload back.
-  // The pasted geometry reflects the copied bytes, offset by translate(20,20),
-  // regardless of intervening edits.
   svg::SVGDocument document = Parse(kTwoRects);
   std::optional<ShapeClipboardPayload> payload =
       copySelectionToPayload(document, Select(document, {"a"}));
   ASSERT_TRUE(payload.has_value());
   const std::string copiedFragment = payload->svgFragment;
 
-  // Simulate a later edit by pasting into a different document with the same id
-  // present; the payload's geometry must be preserved verbatim in the output.
-  PreparePasteResult result = preparePaste(document, *payload, PastePlacement::EndOfRootOffset);
+  PasteShapesResult result = pasteShapes(document, *payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
-  svg::SVGDocument pasted = Parse(result.mergedSource);
-  std::optional<svg::SVGElement> pastedRect = pasted.querySelector("#a_pasted");
+  std::optional<svg::SVGElement> pastedRect = document.querySelector("#a_pasted");
   ASSERT_TRUE(pastedRect.has_value());
-  // The geometry attributes are unchanged from the original copy (offset is
-  // carried by the wrapper transform, not by mutating the rect).
   EXPECT_THAT(copiedFragment, HasSubstr("width=\"10\""));
-  EXPECT_THAT(result.mergedSource, HasSubstr("translate(20,20)"));
+  EXPECT_THAT(std::string(document.source()), HasSubstr("translate(20,20)"));
 }
 
 TEST(ShapeClipboardCommands, PasteIntoSelectedGroupContainingSelfClosingChildGroup) {
@@ -701,17 +690,14 @@ TEST(ShapeClipboardCommands, PasteIntoSelectedGroupContainingSelfClosingChildGro
 
   std::optional<svg::SVGElement> outer = document.querySelector("#outer");
   ASSERT_TRUE(outer.has_value());
-  PreparePasteResult result =
-      preparePaste(document, *payload, PastePlacement::EndOfRootOffset, outer);
+  PasteShapesResult result =
+      pasteShapes(document, *payload, PastePlacement::EndOfRootOffset, outer);
   ASSERT_TRUE(result.ok) << result.error;
 
-  svg::SVGDocument pasted = Parse(result.mergedSource);
-  std::optional<svg::SVGElement> pastedOuter = pasted.querySelector("#outer");
-  std::optional<svg::SVGElement> pastedRect = pasted.querySelector("#loose_pasted");
-  ASSERT_TRUE(pastedOuter.has_value());
+  std::optional<svg::SVGElement> pastedRect = document.querySelector("#loose_pasted");
   ASSERT_TRUE(pastedRect.has_value());
   ASSERT_TRUE(pastedRect->parentElement().has_value());
-  EXPECT_EQ(pastedRect->parentElement()->parentElement(), pastedOuter)
+  EXPECT_EQ(pastedRect->parentElement()->parentElement(), outer)
       << "pasted wrapper must land inside #outer even when #outer contains a self-closing <g/>";
 }
 
@@ -724,14 +710,19 @@ TEST(ShapeClipboardCommands, PasteDoesNotCorruptTextOrCommentContentOnIdCollisio
 <!-- id="a" url(#a) -->)SVG";
   payload.sourceElementIds = {"a", "label"};
 
-  PreparePasteResult result = preparePaste(document, payload, PastePlacement::EndOfRootOffset);
+  PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
+  const std::string source(document.source());
   EXPECT_THAT(result.pastedElementIds, ElementsAre("a_pasted", "label"));
-  EXPECT_THAT(result.mergedSource, HasSubstr(R"(id="a_pasted")"));
-  EXPECT_THAT(result.mergedSource,
-              HasSubstr(R"(<text id="label">id="a" url(#a) href="#a"</text>)"));
-  EXPECT_THAT(result.mergedSource, HasSubstr(R"(<!-- id="a" url(#a) -->)"));
+  EXPECT_THAT(source, HasSubstr(R"(id="a_pasted")"));
+  EXPECT_THAT(source, HasSubstr(R"(<!-- id="a" url(#a) -->)"));
+  std::optional<svg::SVGElement> label = document.querySelector("#label");
+  ASSERT_TRUE(label.has_value());
+  std::optional<xml::XMLNode> labelXml = xml::XMLNode::TryCast(label->entityHandle());
+  ASSERT_TRUE(labelXml.has_value());
+  ASSERT_TRUE(labelXml->firstChild().has_value());
+  EXPECT_EQ(labelXml->firstChild()->value(), RcString(R"(id="a" url(#a) href="#a")"));
 }
 
 TEST(ShapeClipboardCommands, PasteRepairsQuotedUrlAndStyleIdSelectorReferences) {
@@ -748,13 +739,27 @@ TEST(ShapeClipboardCommands, PasteRepairsQuotedUrlAndStyleIdSelectorReferences) 
 <rect id="box" x="1" y="1" width="10" height="10" stroke="url('#grad')"/>)SVG";
   payload.sourceElementIds = {"box"};
 
-  PreparePasteResult result = preparePaste(document, payload, PastePlacement::EndOfRootOffset);
+  PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
+  const std::string source(document.source());
   EXPECT_THAT(result.pastedElementIds, ElementsAre("box_pasted"));
-  EXPECT_THAT(result.mergedSource, HasSubstr(R"(#box_pasted)"));
-  EXPECT_THAT(result.mergedSource, HasSubstr(R"(url("#grad_pasted"))"));
-  EXPECT_THAT(result.mergedSource, HasSubstr(R"(url('#grad_pasted'))"));
+  EXPECT_THAT(source, HasSubstr(R"(#box_pasted)"));
+  EXPECT_THAT(source, HasSubstr(R"(url("#grad_pasted"))"));
+  EXPECT_THAT(source, HasSubstr(R"(url('#grad_pasted'))"));
+}
+
+TEST(ShapeClipboardCommands, PasteSucceedsUnderConcurrentDomThreadingMode) {
+  svg::SVGDocument document = Parse(kTwoRects);
+  std::optional<ShapeClipboardPayload> payload =
+      copySelectionToPayload(document, Select(document, {"a"}));
+  ASSERT_TRUE(payload.has_value());
+
+  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  PasteShapesResult result = pasteShapes(document, *payload, PastePlacement::EndOfRootOffset);
+  ASSERT_TRUE(result.ok) << result.error;
+  EXPECT_THAT(result.pastedElementIds, ElementsAre("a_pasted"));
+  EXPECT_TRUE(document.querySelector("#a_pasted").has_value());
 }
 
 }  // namespace donner::editor

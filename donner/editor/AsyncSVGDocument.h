@@ -54,6 +54,8 @@ public:
     bool removedElements = false;
     /// Entities whose existing rendered pixels may have changed because of an incremental command.
     std::vector<Entity> cacheInvalidatedElements;
+    /// Newly pasted elements to select after a DOM-first `PasteShapes` command.
+    std::vector<svg::SVGElement> pastedElements;
     std::vector<xml::XMLSourceDelta> sourceDeltas;
   };
 
@@ -260,6 +262,9 @@ private:
 
   /// Insert newly authored text and mirror its initial content into source.
   void applyInsertText(const EditorCommand& command);
+
+  /// Paste clipboard shapes into the document DOM and collect emitted source deltas.
+  void applyPasteShapes(const EditorCommand& command);
 
   /// Apply an admitted queued command; return true if rollback invalidated later handles.
   bool applyQueuedCommand(EditorCommand& command,

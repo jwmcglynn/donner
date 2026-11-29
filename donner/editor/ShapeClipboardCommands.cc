@@ -1,16 +1,22 @@
 #include "donner/editor/ShapeClipboardCommands.h"
 
+#include <algorithm>
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 #include "donner/base/FileOffset.h"
-#include "donner/base/ParseWarningSink.h"
 #include "donner/base/StringUtils.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLParser.h"
+#include "donner/css/Token.h"
+#include "donner/css/parser/details/Tokenizer.h"
 #include "donner/editor/EditorParseOptions.h"
+#include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGGeometryElement.h"
-#include "donner/svg/parser/SVGParser.h"
 
 namespace donner::editor {
 
@@ -60,146 +66,358 @@ void collectIds(const svg::SVGElement& element, std::unordered_set<std::string>&
   }
 }
 
-/// Whether \p c can appear in an SVG id / fragment identifier token. Bytes of a non-ASCII
-/// character are id bytes, so a reference such as `url(#caf\u00e9)` scans whole.
-bool isIdChar(char c) {
-  return StringUtils::IsAsciiAlnum(c) || static_cast<unsigned char>(c) >= 0x80 || c == '-' ||
-         c == '_' || c == '.' || c == ':';
-}
+struct TokenSpan {
+  css::Token token;
+  std::size_t start = 0;
+  std::size_t end = 0;
+  std::pair<std::size_t, std::size_t> urlRange = {0, 0};
+};
 
-/// Whether the byte before \p pos in \p text is a token boundary (start of
-/// string or ASCII whitespace) so `id=` is a standalone attribute rather than a
-/// suffix of e.g. `gradientid=`.
-bool boundaryBefore(std::string_view text, std::size_t pos) {
-  return pos == 0 || text[pos - 1] == ' ' || text[pos - 1] == '\t' || text[pos - 1] == '\n' ||
-         text[pos - 1] == '\r';
-}
-
-/// Scan \p text for every `id="..."` attribute value and append them to \p out.
-void scanDefinedIds(std::string_view text, std::vector<std::string>& out) {
-  std::size_t pos = 0;
-  while ((pos = text.find("id=", pos)) != std::string_view::npos) {
-    const std::size_t valueStart = pos + 3;
-    if (!boundaryBefore(text, pos) || valueStart >= text.size() ||
-        (text[valueStart] != '"' && text[valueStart] != '\'')) {
-      pos = valueStart;
-      continue;
-    }
-    const char quote = text[valueStart];
-    const std::size_t end = text.find(quote, valueStart + 1);
-    if (end == std::string_view::npos) {
+std::vector<TokenSpan> tokenizeCss(std::string_view cssText) {
+  std::vector<TokenSpan> tokens;
+  css::parser::details::Tokenizer tokenizer(cssText);
+  while (!tokenizer.isEOF()) {
+    css::Token token = tokenizer.next();
+    if (token.is<css::Token::EofToken>()) {
       break;
     }
-    out.emplace_back(text.substr(valueStart + 1, end - (valueStart + 1)));
-    pos = end + 1;
+    const std::size_t start = token.offset().offset.value_or(0);
+    const std::size_t end = tokenizer.endOffset();
+    const std::pair<std::size_t, std::size_t> urlRange =
+        token.is<css::Token::Url>() ? tokenizer.urlValueRange() : std::make_pair(start, end);
+    tokens.push_back(TokenSpan{
+        .token = std::move(token),
+        .start = start,
+        .end = end,
+        .urlRange = urlRange,
+    });
   }
+  return tokens;
 }
 
-/// Find every internal reference target (`#id`) used in \p text, via
-/// `href="#id"`, `xlink:href="#id"`, and `url(#id)`.
-void scanReferencedIds(std::string_view text, std::unordered_set<std::string>& out) {
-  // url(#id)
-  std::size_t pos = 0;
-  while ((pos = text.find("url(#", pos)) != std::string_view::npos) {
-    const std::size_t start = pos + 5;
-    std::size_t end = start;
-    while (end < text.size() && isIdChar(text[end])) {
-      ++end;
-    }
-    if (end > start) {
-      out.emplace(text.substr(start, end - start));
-    }
-    pos = end;
+bool isUrlFunction(const css::Token& token) {
+  return token.is<css::Token::Function>() &&
+         StringUtils::EqualsLowercase(token.get<css::Token::Function>().name,
+                                      std::string_view("url"));
+}
+
+/// Find the index of the quoted string argument of a `url("...")` function call at \p fnIndex.
+std::optional<std::size_t> findUrlFunctionStringArg(const std::vector<TokenSpan>& tokens,
+                                                    std::size_t fnIndex) {
+  std::size_t j = fnIndex + 1;
+  while (j < tokens.size() && tokens[j].token.is<css::Token::Whitespace>()) {
+    ++j;
   }
-  // href="#id" and xlink:href="#id" (both end in `href=`).
-  pos = 0;
-  while ((pos = text.find("href=", pos)) != std::string_view::npos) {
-    const std::size_t valueStart = pos + 5;
-    if (valueStart < text.size() && (text[valueStart] == '"' || text[valueStart] == '\'') &&
-        valueStart + 1 < text.size() && text[valueStart + 1] == '#') {
-      const char quote = text[valueStart];
-      const std::size_t start = valueStart + 2;
-      const std::size_t end = text.find(quote, start);
-      if (end != std::string_view::npos) {
-        out.emplace(text.substr(start, end - start));
+  if (j < tokens.size() && tokens[j].token.is<css::Token::String>()) {
+    return j;
+  }
+  return std::nullopt;
+}
+
+/// Collect every internal `#id` referenced by `url(#id)`, `url("#id")`, or `url('#id')`
+/// in \p cssText using the CSS tokenizer (which ignores CSS comments).
+void scanCssUrlReferences(std::string_view cssText, std::unordered_set<std::string>& out) {
+  const std::vector<TokenSpan> tokens = tokenizeCss(cssText);
+  for (std::size_t i = 0; i < tokens.size(); ++i) {
+    if (tokens[i].token.is<css::Token::Url>()) {
+      const std::string_view value = tokens[i].token.get<css::Token::Url>().value;
+      if (value.size() > 1 && value[0] == '#') {
+        out.emplace(value.substr(1));
+      }
+    } else if (isUrlFunction(tokens[i].token)) {
+      if (const std::optional<std::size_t> argIdx = findUrlFunctionStringArg(tokens, i)) {
+        const std::string_view value = tokens[*argIdx].token.get<css::Token::String>().value;
+        if (value.size() > 1 && value[0] == '#') {
+          out.emplace(value.substr(1));
+        }
       }
     }
-    pos = valueStart;
   }
 }
 
-/// Rewrite every `id="oldId"`, `url(#oldId)`, and `href="#oldId"` occurrence to
-/// the renamed id from \p renames. Tokens with no rename are left untouched.
-std::string applyRenames(std::string_view text,
-                         const std::unordered_map<std::string, std::string>& renames) {
+/// Whether `tokens[hashIndex]` is a selector `#id` rather than a hex color in a declaration value.
+bool isSelectorHashToken(const std::vector<TokenSpan>& tokens, std::size_t hashIndex) {
+  std::optional<std::size_t> colonIndex;
+  for (std::size_t i = hashIndex; i > 0; --i) {
+    const css::Token& prev = tokens[i - 1].token;
+    if (prev.is<css::Token::CurlyBracket>() || prev.is<css::Token::CloseCurlyBracket>() ||
+        prev.is<css::Token::Semicolon>()) {
+      return true;
+    }
+    if (prev.is<css::Token::Colon>()) {
+      colonIndex = i - 1;
+      break;
+    }
+  }
+  if (!colonIndex.has_value()) {
+    return true;
+  }
+  for (std::size_t i = *colonIndex + 1; i < tokens.size(); ++i) {
+    const css::Token& tok = tokens[i].token;
+    if (tok.is<css::Token::CurlyBracket>()) {
+      return true;
+    }
+    if (tok.is<css::Token::Semicolon>() || tok.is<css::Token::CloseCurlyBracket>()) {
+      return false;
+    }
+  }
+  return false;
+}
+
+struct CssTextReplacement {
+  std::size_t start = 0;
+  std::size_t end = 0;
+  std::string bytes;
+};
+
+std::optional<CssTextReplacement> makeUrlTokenReplacement(
+    const TokenSpan& span, const std::unordered_map<std::string, std::string>& renames) {
+  const std::string_view value = span.token.get<css::Token::Url>().value;
+  if (value.size() <= 1 || value[0] != '#') {
+    return std::nullopt;
+  }
+  auto it = renames.find(std::string(value.substr(1)));
+  if (it == renames.end()) {
+    return std::nullopt;
+  }
+  return CssTextReplacement{
+      .start = span.urlRange.first,
+      .end = span.urlRange.second,
+      .bytes = "#" + it->second,
+  };
+}
+
+std::optional<CssTextReplacement> makeUrlFunctionReplacement(
+    std::string_view cssText, const std::vector<TokenSpan>& tokens, std::size_t fnIndex,
+    const std::unordered_map<std::string, std::string>& renames) {
+  const std::optional<std::size_t> argIdx = findUrlFunctionStringArg(tokens, fnIndex);
+  if (!argIdx.has_value()) {
+    return std::nullopt;
+  }
+  const std::string_view value = tokens[*argIdx].token.get<css::Token::String>().value;
+  if (value.size() <= 1 || value[0] != '#') {
+    return std::nullopt;
+  }
+  auto it = renames.find(std::string(value.substr(1)));
+  if (it == renames.end()) {
+    return std::nullopt;
+  }
+  const TokenSpan& strTok = tokens[*argIdx];
+  const char quote = (strTok.start < cssText.size() &&
+                      (cssText[strTok.start] == '"' || cssText[strTok.start] == '\''))
+                         ? cssText[strTok.start]
+                         : '"';
+  return CssTextReplacement{
+      .start = strTok.start,
+      .end = strTok.end,
+      .bytes = std::string(1, quote) + "#" + it->second + quote,
+  };
+}
+
+std::optional<CssTextReplacement> makeHashSelectorReplacement(
+    const std::vector<TokenSpan>& tokens, std::size_t hashIndex,
+    const std::unordered_map<std::string, std::string>& renames) {
+  const auto& hash = tokens[hashIndex].token.get<css::Token::Hash>();
+  auto it = renames.find(hash.name.str());
+  if (it == renames.end() || !isSelectorHashToken(tokens, hashIndex)) {
+    return std::nullopt;
+  }
+  return CssTextReplacement{
+      .start = tokens[hashIndex].start,
+      .end = tokens[hashIndex].end,
+      .bytes = "#" + it->second,
+  };
+}
+
+std::string applyCssTextReplacements(std::string_view cssText,
+                                     const std::vector<CssTextReplacement>& replacements) {
+  if (replacements.empty()) {
+    return std::string(cssText);
+  }
   std::string out;
-  out.reserve(text.size());
-  std::size_t i = 0;
-  while (i < text.size()) {
-    bool rewrote = false;
-
-    // id="oldId" / id='oldId'
-    if (text.compare(i, 3, "id=") == 0 && boundaryBefore(text, i)) {
-      const std::size_t valueStart = i + 3;
-      if (valueStart < text.size() && (text[valueStart] == '"' || text[valueStart] == '\'')) {
-        const char quote = text[valueStart];
-        const std::size_t end = text.find(quote, valueStart + 1);
-        if (end != std::string_view::npos) {
-          const std::string value(text.substr(valueStart + 1, end - (valueStart + 1)));
-          auto it = renames.find(value);
-          out.append("id=");
-          out.push_back(quote);
-          out.append(it != renames.end() ? it->second : value);
-          out.push_back(quote);
-          i = end + 1;
-          rewrote = true;
-        }
-      }
+  out.reserve(cssText.size());
+  std::size_t cursor = 0;
+  for (const CssTextReplacement& rep : replacements) {
+    if (rep.start < cursor || rep.end > cssText.size()) {
+      continue;
     }
+    out.append(cssText.substr(cursor, rep.start - cursor));
+    out.append(rep.bytes);
+    cursor = rep.end;
+  }
+  out.append(cssText.substr(cursor));
+  return out;
+}
 
-    // url(#oldId)
-    if (!rewrote && text.compare(i, 5, "url(#") == 0) {
-      const std::size_t start = i + 5;
-      std::size_t end = start;
-      while (end < text.size() && isIdChar(text[end])) {
-        ++end;
-      }
-      const std::string value(text.substr(start, end - start));
-      auto it = renames.find(value);
-      out.append("url(#");
-      out.append(it != renames.end() ? it->second : value);
-      i = end;
-      rewrote = true;
+/// Rewrite CSS `url(#oldId)`, `url("#oldId")`, `url('#oldId')`, and (for `<style>` text)
+/// selector `#oldId` tokens according to \p renames.
+std::string rewriteCssReferences(std::string_view cssText,
+                                 const std::unordered_map<std::string, std::string>& renames,
+                                 bool rewriteHashSelectors) {
+  if (renames.empty()) {
+    return std::string(cssText);
+  }
+  const std::vector<TokenSpan> tokens = tokenizeCss(cssText);
+  std::vector<CssTextReplacement> replacements;
+
+  for (std::size_t i = 0; i < tokens.size(); ++i) {
+    std::optional<CssTextReplacement> replacement;
+    if (tokens[i].token.is<css::Token::Url>()) {
+      replacement = makeUrlTokenReplacement(tokens[i], renames);
+    } else if (isUrlFunction(tokens[i].token)) {
+      replacement = makeUrlFunctionReplacement(cssText, tokens, i, renames);
+    } else if (rewriteHashSelectors && tokens[i].token.is<css::Token::Hash>()) {
+      replacement = makeHashSelectorReplacement(tokens, i, renames);
     }
-
-    // href="#oldId" / xlink:href="#oldId"
-    if (!rewrote && text.compare(i, 5, "href=") == 0) {
-      const std::size_t valueStart = i + 5;
-      if (valueStart + 1 < text.size() && (text[valueStart] == '"' || text[valueStart] == '\'') &&
-          text[valueStart + 1] == '#') {
-        const char quote = text[valueStart];
-        const std::size_t start = valueStart + 2;
-        const std::size_t end = text.find(quote, start);
-        if (end != std::string_view::npos) {
-          const std::string value(text.substr(start, end - start));
-          auto it = renames.find(value);
-          out.append("href=");
-          out.push_back(quote);
-          out.push_back('#');
-          out.append(it != renames.end() ? it->second : value);
-          out.push_back(quote);
-          i = end + 1;
-          rewrote = true;
-        }
-      }
-    }
-
-    if (!rewrote) {
-      out.push_back(text[i]);
-      ++i;
+    if (replacement.has_value()) {
+      replacements.push_back(std::move(*replacement));
     }
   }
-  return out;
+
+  return applyCssTextReplacements(cssText, replacements);
+}
+
+bool isHrefAttribute(const xml::XMLQualifiedNameRef& attrName) {
+  return attrName.name == "href" &&
+         (attrName.namespacePrefix.empty() || attrName.namespacePrefix == "xlink");
+}
+
+bool isStyleElement(const xml::XMLNode& node) {
+  return node.type() == xml::XMLNode::Type::Element && node.tagName().name == "style";
+}
+
+bool isTextOrCDataNode(const xml::XMLNode& node) {
+  return node.type() == xml::XMLNode::Type::Data || node.type() == xml::XMLNode::Type::CData;
+}
+
+void collectElementAttributeIdsAndRefs(const xml::XMLNode& node,
+                                       std::vector<std::string>& definedIds,
+                                       std::unordered_set<std::string>& referencedIds) {
+  for (const xml::XMLQualifiedNameRef& attrName : node.attributes()) {
+    const std::optional<RcString> value = node.getAttribute(attrName);
+    if (!value.has_value()) {
+      continue;
+    }
+    const std::string_view sv(*value);
+    if (attrName.namespacePrefix.empty() && attrName.name == "id") {
+      if (!sv.empty()) {
+        definedIds.emplace_back(sv);
+      }
+    } else if (isHrefAttribute(attrName)) {
+      if (sv.size() > 1 && sv[0] == '#') {
+        referencedIds.emplace(sv.substr(1));
+      }
+    } else {
+      scanCssUrlReferences(sv, referencedIds);
+    }
+  }
+}
+
+/// Walk the parsed fragment XML subtree to collect defined element `id`s and referenced `#id`s.
+void collectFragmentIdsAndRefs(const xml::XMLNode& node, std::vector<std::string>& definedIds,
+                               std::unordered_set<std::string>& referencedIds) {
+  if (node.type() != xml::XMLNode::Type::Element) {
+    return;
+  }
+  collectElementAttributeIdsAndRefs(node, definedIds, referencedIds);
+
+  const bool inStyle = isStyleElement(node);
+  for (auto child = node.firstChild(); child.has_value(); child = child->nextSibling()) {
+    if (inStyle && isTextOrCDataNode(*child)) {
+      if (const std::optional<RcString> text = child->value()) {
+        scanCssUrlReferences(*text, referencedIds);
+      }
+    } else if (child->type() == xml::XMLNode::Type::Element) {
+      collectFragmentIdsAndRefs(*child, definedIds, referencedIds);
+    }
+  }
+}
+
+void copySingleAttributeWithRenames(xml::XMLNode& cloned, const xml::XMLQualifiedNameRef& attrName,
+                                    std::string_view sv,
+                                    const std::unordered_map<std::string, std::string>& renames) {
+  if (renames.empty()) {
+    cloned.setAttribute(attrName, sv);
+    return;
+  }
+  if (attrName.namespacePrefix.empty() && attrName.name == "id") {
+    auto it = renames.find(std::string(sv));
+    cloned.setAttribute(attrName, it != renames.end() ? std::string_view(it->second) : sv);
+    return;
+  }
+  if (isHrefAttribute(attrName)) {
+    if (sv.size() > 1 && sv[0] == '#') {
+      auto it = renames.find(std::string(sv.substr(1)));
+      if (it != renames.end()) {
+        cloned.setAttribute(attrName, "#" + it->second);
+        return;
+      }
+    }
+    cloned.setAttribute(attrName, sv);
+    return;
+  }
+  cloned.setAttribute(attrName, rewriteCssReferences(sv, renames, /*rewriteHashSelectors=*/false));
+}
+
+void copyElementAttributesWithRenames(const xml::XMLNode& srcNode, xml::XMLNode& cloned,
+                                      const std::unordered_map<std::string, std::string>& renames) {
+  for (const xml::XMLQualifiedNameRef& attrName : srcNode.attributes()) {
+    if (const std::optional<RcString> value = srcNode.getAttribute(attrName)) {
+      copySingleAttributeWithRenames(cloned, attrName, *value, renames);
+    }
+  }
+}
+
+xml::XMLNode cloneStyleTextNode(xml::XMLDocument& destXml, const xml::XMLNode& srcChild,
+                                const std::unordered_map<std::string, std::string>& renames) {
+  const RcString text = srcChild.value().value_or(RcString());
+  const std::string rewritten = rewriteCssReferences(text, renames, /*rewriteHashSelectors=*/true);
+  return srcChild.type() == xml::XMLNode::Type::CData
+             ? xml::XMLNode::CreateCDataNode(destXml, std::string_view(rewritten))
+             : xml::XMLNode::CreateDataNode(destXml, std::string_view(rewritten));
+}
+
+std::optional<xml::XMLNode> cloneXmlNodeWithRenames(
+    xml::XMLDocument& destXml, const xml::XMLNode& srcNode,
+    const std::unordered_map<std::string, std::string>& renames);
+
+xml::XMLNode cloneElementWithRenames(xml::XMLDocument& destXml, const xml::XMLNode& srcNode,
+                                     const std::unordered_map<std::string, std::string>& renames) {
+  xml::XMLNode cloned = xml::XMLNode::CreateElementNode(destXml, srcNode.tagName());
+  copyElementAttributesWithRenames(srcNode, cloned, renames);
+
+  const bool inStyle = isStyleElement(srcNode);
+  for (auto child = srcNode.firstChild(); child.has_value(); child = child->nextSibling()) {
+    if (inStyle && isTextOrCDataNode(*child)) {
+      cloned.appendChild(cloneStyleTextNode(destXml, *child, renames));
+    } else if (auto clonedChild = cloneXmlNodeWithRenames(destXml, *child, renames)) {
+      cloned.appendChild(*clonedChild);
+    }
+  }
+  return cloned;
+}
+
+/// Recursively clone \p srcNode from the scratch fragment document into \p destXml while applying
+/// \p renames to element `id`, `href`/`xlink:href`, CSS `url(#...)`, and `<style>` `#id` selectors.
+std::optional<xml::XMLNode> cloneXmlNodeWithRenames(
+    xml::XMLDocument& destXml, const xml::XMLNode& srcNode,
+    const std::unordered_map<std::string, std::string>& renames) {
+  switch (srcNode.type()) {
+    case xml::XMLNode::Type::Element: return cloneElementWithRenames(destXml, srcNode, renames);
+    case xml::XMLNode::Type::Data:
+      return xml::XMLNode::CreateDataNode(destXml, srcNode.value().value_or(RcString()));
+    case xml::XMLNode::Type::CData:
+      return xml::XMLNode::CreateCDataNode(destXml, srcNode.value().value_or(RcString()));
+    case xml::XMLNode::Type::Comment:
+      return xml::XMLNode::CreateCommentNode(destXml, srcNode.value().value_or(RcString()));
+    case xml::XMLNode::Type::ProcessingInstruction:
+      return xml::XMLNode::CreateProcessingInstructionNode(destXml, srcNode.tagName().name,
+                                                           srcNode.value().value_or(RcString()));
+    case xml::XMLNode::Type::Document:
+    case xml::XMLNode::Type::DocType:
+    case xml::XMLNode::Type::XMLDeclaration: return std::nullopt;
+  }
+  return std::nullopt;
 }
 
 /// Generate a unique id from \p base by appending `_pasted`, `_pasted2`, ... until
@@ -214,6 +432,44 @@ std::string makePastedId(const std::string& base, std::unordered_set<std::string
   }
   taken.insert(candidate);
   return candidate;
+}
+
+/// Resolve the paste container element DOM-first. Falls back to the root `<svg>` if
+/// \p selectedGroup is unset, not a `<g>`/`<svg>`, or does not belong to \p document.
+svg::SVGElement resolvePasteParent(const svg::SVGDocument& document, PastePlacement placement,
+                                   const std::optional<svg::SVGElement>& selectedGroup) {
+  const svg::SVGElement root = document.svgElement();
+  if (placement != PastePlacement::EndOfRootOffset || !selectedGroup.has_value()) {
+    return root;
+  }
+  if (selectedGroup->unsafeEntityHandle().registry() != &document.unsafeRegistry()) {
+    return root;
+  }
+  const xml::XMLQualifiedName tag = selectedGroup->tagName();
+  if (tag.name != "g" && tag.name != "svg") {
+    return root;
+  }
+  for (std::optional<svg::SVGElement> current = *selectedGroup; current.has_value();
+       current = current->parentElement()) {
+    if (*current == root) {
+      return *selectedGroup;
+    }
+  }
+  return root;
+}
+
+/// Find the first element with `id == targetId` inside the subtree rooted at \p root.
+std::optional<svg::SVGElement> findElementByIdInSubtree(const svg::SVGElement& root,
+                                                        std::string_view targetId) {
+  if (root.id() == targetId) {
+    return root;
+  }
+  for (auto child = root.firstChild(); child.has_value(); child = child->nextSibling()) {
+    if (auto found = findElementByIdInSubtree(*child, targetId)) {
+      return found;
+    }
+  }
+  return std::nullopt;
 }
 
 /// Combined world-space bounds of any geometry elements in \p selection.
@@ -239,6 +495,119 @@ std::optional<Box2d> combinedSelectionBounds(const std::vector<svg::SVGElement>&
   return combined;
 }
 
+struct ParsedClipboardFragment {
+  xml::XMLDocument document;
+  xml::XMLNode rootNode;
+};
+
+std::optional<ParsedClipboardFragment> parseClipboardFragment(std::string_view svgFragment) {
+  std::string wrapped =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" "
+      "xmlns:xlink=\"http://www.w3.org/1999/xlink\">";
+  wrapped += svgFragment;
+  wrapped += "</svg>";
+
+  const svg::parser::SVGParser::Options editorOptions = EditorParseOptions();
+  xml::XMLParser::Options xmlOptions = xml::XMLParser::Options::ParseAll();
+  xmlOptions.maximumInputSize = editorOptions.maximumInputSize;
+  xmlOptions.maxElements = editorOptions.maximumTreeNodes;
+  xmlOptions.maxNestingDepth = static_cast<int>(std::min(
+      editorOptions.maximumTreeDepth, static_cast<std::size_t>(std::numeric_limits<int>::max())));
+
+  auto parsed = xml::XMLParser::Parse(wrapped, xmlOptions);
+  if (parsed.hasError()) {
+    return std::nullopt;
+  }
+  xml::XMLDocument fragmentDoc = std::move(parsed).result();
+  const std::optional<xml::XMLNode> fragmentRootNode = fragmentDoc.root().firstChild();
+  if (!fragmentRootNode.has_value() || fragmentRootNode->type() != xml::XMLNode::Type::Element ||
+      fragmentRootNode->nextSibling().has_value()) {
+    return std::nullopt;
+  }
+  return ParsedClipboardFragment{
+      .document = std::move(fragmentDoc),
+      .rootNode = *fragmentRootNode,
+  };
+}
+
+std::optional<std::string> findMissingReference(
+    const std::unordered_set<std::string>& referencedIds,
+    const std::unordered_set<std::string>& fragmentIdSet,
+    const std::unordered_set<std::string>& existingIds) {
+  for (const auto& ref : referencedIds) {
+    if (fragmentIdSet.count(ref) == 0 && existingIds.count(ref) == 0) {
+      return ref;
+    }
+  }
+  return std::nullopt;
+}
+
+std::unordered_map<std::string, std::string> buildPasteIdRenames(
+    const std::vector<std::string>& fragmentIds, const std::unordered_set<std::string>& existingIds,
+    std::unordered_set<std::string>& taken) {
+  for (const std::string& id : fragmentIds) {
+    taken.insert(id);
+  }
+  std::unordered_map<std::string, std::string> renames;
+  for (const std::string& id : fragmentIds) {
+    if (existingIds.count(id) != 0 && renames.count(id) == 0) {
+      renames[id] = makePastedId(id, taken);
+    }
+  }
+  return renames;
+}
+
+std::vector<std::string> resolvePastedElementIds(
+    const std::vector<std::string>& sourceElementIds,
+    const std::unordered_map<std::string, std::string>& renames, const std::string& wrapperId) {
+  std::vector<std::string> pastedIds;
+  for (const std::string& id : sourceElementIds) {
+    if (id.empty()) {
+      continue;
+    }
+    auto it = renames.find(id);
+    pastedIds.push_back(it != renames.end() ? it->second : id);
+  }
+  if (pastedIds.empty()) {
+    pastedIds.push_back(wrapperId);
+  }
+  return pastedIds;
+}
+
+svg::SVGGElement buildPasteWrapperElement(
+    svg::SVGDocument& document, const xml::XMLNode& fragmentRootNode, PastePlacement placement,
+    const std::string& wrapperId, const std::unordered_map<std::string, std::string>& renames) {
+  svg::SVGGElement wrapper = svg::SVGGElement::Create(document);
+  xml::XMLDocument destXml = document.xmlDocument();
+  xml::XMLNode wrapperNode = xml::XMLNode::CreateElementNodeOn(destXml, wrapper.entityHandle(),
+                                                               xml::XMLQualifiedNameRef("g"));
+  wrapperNode.setAttribute("id", wrapperId);
+  if (placement == PastePlacement::EndOfRootOffset) {
+    wrapperNode.setAttribute("transform", "translate(20,20)");
+  }
+  for (auto child = fragmentRootNode.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    if (auto cloned = cloneXmlNodeWithRenames(destXml, *child, renames)) {
+      wrapperNode.appendChild(*cloned);
+    }
+  }
+  return wrapper;
+}
+
+std::vector<svg::SVGElement> collectPastedElements(
+    const svg::SVGGElement& wrapper, const std::vector<std::string>& pastedElementIds) {
+  std::vector<svg::SVGElement> elements;
+  for (const std::string& id : pastedElementIds) {
+    if (auto found = findElementByIdInSubtree(wrapper, id)) {
+      elements.push_back(*found);
+    }
+  }
+  if (elements.empty()) {
+    elements.push_back(wrapper);
+  }
+  return elements;
+}
+
 }  // namespace
 
 std::optional<ShapeClipboardPayload> copySelectionToPayload(
@@ -257,9 +626,6 @@ std::optional<ShapeClipboardPayload> copySelectionToPayload(
   for (const auto& element : selection) {
     auto range = elementSourceRange(element, source);
     if (!range.has_value()) {
-      // No source mapping for this element. Skip it; the payload still carries
-      // any siblings that did serialize. (A temporary-doc round-trip fallback
-      // can be wired in later for programmatic-only elements.)
       continue;
     }
     fragment.append(source.substr(range->first, range->second - range->first));
@@ -267,7 +633,7 @@ std::optional<ShapeClipboardPayload> copySelectionToPayload(
     payload.sourceElementIds.emplace_back(element.id().str());
     serializedAny = true;
 
-    const xml::XMLQualifiedNameRef tag = element.tagName();
+    const xml::XMLQualifiedName tag = element.tagName();
     if (tag.name != "g" && tag.name != "svg") {
       allGroups = false;
     }
@@ -283,151 +649,69 @@ std::optional<ShapeClipboardPayload> copySelectionToPayload(
   return payload;
 }
 
-PreparePasteResult preparePaste(const svg::SVGDocument& document,
-                                const ShapeClipboardPayload& payload, PastePlacement placement,
-                                const std::optional<svg::SVGElement>& selectedGroup) {
-  PreparePasteResult result;
+PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPayload& payload,
+                              PastePlacement placement,
+                              const std::optional<svg::SVGElement>& selectedGroup) {
+  PasteShapesResult result;
 
-  // Validate the fragment by parsing it inside a synthetic root first, so a
-  // malformed clipboard never mutates the destination document.
-  {
-    std::string wrapped =
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" "
-        "xmlns:xlink=\"http://www.w3.org/1999/xlink\">";
-    wrapped += payload.svgFragment;
-    wrapped += "</svg>";
-
-    ParseWarningSink sink;
-    // Validate with the same parse options the editor applies on paste, so
-    // validation and the actual insert agree on what is representable.
-    auto parsed = svg::parser::SVGParser::ParseSVG(wrapped, sink, EditorParseOptions());
-    if (parsed.hasError()) {
-      result.error = "Paste failed: clipboard does not contain valid SVG.";
-      return result;
-    }
-  }
-
-  // Enumerate ids defined in the fragment and ids referenced by the fragment.
-  std::vector<std::string> fragmentIds;
-  scanDefinedIds(payload.svgFragment, fragmentIds);
-  std::unordered_set<std::string> fragmentIdSet(fragmentIds.begin(), fragmentIds.end());
-
-  std::unordered_set<std::string> referencedIds;
-  scanReferencedIds(payload.svgFragment, referencedIds);
-
-  // Collect ids already present in the destination document.
-  std::unordered_set<std::string> existingIds;
-  collectIds(document.svgElement(), existingIds);
-
-  // A reference to an id that is neither defined in the fragment nor present in
-  // the destination document cannot be repaired safely → fail without mutating.
-  for (const auto& ref : referencedIds) {
-    if (fragmentIdSet.count(ref) == 0 && existingIds.count(ref) == 0) {
-      result.error = "Paste failed: clipboard references missing element '#" + ref + "'.";
-      return result;
-    }
-  }
-
-  // Rename colliding fragment ids deterministically. `taken` tracks ids that
-  // must stay unique across the destination and the freshly-assigned set.
-  std::unordered_set<std::string> taken = existingIds;
-  for (const std::string& id : fragmentIds) {
-    taken.insert(id);
-  }
-  std::unordered_map<std::string, std::string> renames;
-  for (const std::string& id : fragmentIds) {
-    if (existingIds.count(id) != 0) {
-      taken.erase(id);
-      renames[id] = makePastedId(id, taken);
-    }
-  }
-
-  const std::string repairedFragment =
-      renames.empty() ? payload.svgFragment : applyRenames(payload.svgFragment, renames);
-
-  // Wrapper group id, unique against everything else.
-  const std::string wrapperId = makePastedId("donner-paste", taken);
-
-  // Ids the caller should select after the reparse: the (possibly renamed) ids
-  // of the top-level fragment elements. If none have ids, select the wrapper.
-  for (const std::string& id : payload.sourceElementIds) {
-    if (id.empty()) {
-      continue;
-    }
-    auto it = renames.find(id);
-    result.pastedElementIds.push_back(it != renames.end() ? it->second : id);
-  }
-  if (result.pastedElementIds.empty()) {
-    result.pastedElementIds.push_back(wrapperId);
-  }
-
-  // Build the wrapper group carrying the repaired fragment.
-  std::string wrapperOpen = "<g id=\"" + wrapperId + "\"";
-  if (placement == PastePlacement::EndOfRootOffset) {
-    wrapperOpen += " transform=\"translate(20,20)\"";
-  }
-  wrapperOpen += ">";
-  const std::string wrapperBlock = wrapperOpen + "\n" + repairedFragment + "\n</g>\n";
-
-  // Splice the wrapper into the destination document source.
-  std::string source(document.source());
-  if (source.empty()) {
+  if (!document.hasSourceStore() || document.source().empty()) {
     result.error = "Paste failed: destination document has no source text.";
     return result;
   }
 
-  const std::size_t rootClose = source.rfind("</svg>");
-  if (rootClose == std::string::npos) {
-    result.error = "Paste failed: destination document has no root <svg> element.";
+  // Parse the fragment inside a synthetic root once; malformed clipboard never mutates destination.
+  std::optional<ParsedClipboardFragment> fragment = parseClipboardFragment(payload.svgFragment);
+  if (!fragment.has_value()) {
+    result.error = "Paste failed: clipboard does not contain valid SVG.";
     return result;
   }
-  std::size_t insertAt = rootClose;
 
-  // Default paste into a single selected group: insert just before that group's
-  // matching `</g>` so the paste lands inside the group's subtree.
-  if (placement == PastePlacement::EndOfRootOffset && selectedGroup.has_value() &&
-      !selectedGroup->id().empty()) {
-    const std::string anchor = "id=\"" + selectedGroup->id().str() + "\"";
-    const std::size_t idPos = source.find(anchor);
-    if (idPos != std::string::npos) {
-      const std::size_t tagOpen = source.rfind('<', idPos);
-      if (tagOpen != std::string::npos && source.compare(tagOpen, 2, "<g") == 0) {
-        std::size_t depth = 0;
-        std::size_t scan = tagOpen;
-        std::size_t matchedClose = std::string::npos;
-        while (scan < source.size()) {
-          if (source.compare(scan, 2, "<g") == 0 &&
-              (scan + 2 >= source.size() || source[scan + 2] == ' ' || source[scan + 2] == '>' ||
-               source[scan + 2] == '\t' || source[scan + 2] == '\n')) {
-            ++depth;
-            scan += 2;
-          } else if (source.compare(scan, 4, "</g>") == 0) {
-            --depth;
-            if (depth == 0) {
-              matchedClose = scan;
-              break;
-            }
-            scan += 4;
-          } else {
-            ++scan;
-          }
-        }
-        if (matchedClose != std::string::npos) {
-          insertAt = matchedClose;
-        }
-      }
-    }
+  // Enumerate ids defined in the fragment and ids referenced by the fragment from the parsed DOM.
+  std::vector<std::string> fragmentIds;
+  std::unordered_set<std::string> referencedIds;
+  for (auto child = fragment->rootNode.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    collectFragmentIdsAndRefs(*child, fragmentIds, referencedIds);
+  }
+  std::unordered_set<std::string> fragmentIdSet(fragmentIds.begin(), fragmentIds.end());
+
+  // Collect ids already present in the destination document and perform the DOM insertion under a
+  // single write-access guard so ConcurrentDom documents do not race with background render reads.
+  [[maybe_unused]] svg::DocumentWriteAccess writeAccess = document.writeAccess();
+  std::unordered_set<std::string> existingIds;
+  collectIds(document.svgElement(), existingIds);
+
+  // Reject unrepairable dangling references without mutating the destination document.
+  if (const std::optional<std::string> missingRef =
+          findMissingReference(referencedIds, fragmentIdSet, existingIds)) {
+    result.error = "Paste failed: clipboard references missing element '#" + *missingRef + "'.";
+    return result;
   }
 
-  // Paste-in-Front: insert above the source elements in paint order. The
-  // wrapper is appended at the end of the root (last sibling = painted last =
-  // in front), which already satisfies "in front" for the common case where the
-  // sources live in the root. We keep the no-offset wrapper at `insertAt`.
+  // Rename colliding fragment ids deterministically.
+  std::unordered_set<std::string> taken = existingIds;
+  const std::unordered_map<std::string, std::string> renames =
+      buildPasteIdRenames(fragmentIds, existingIds, taken);
+  const std::string wrapperId = makePastedId("donner-paste", taken);
+  result.pastedElementIds = resolvePastedElementIds(payload.sourceElementIds, renames, wrapperId);
 
-  source.insert(insertAt, wrapperBlock);
+  const svg::SVGElement parent = resolvePasteParent(document, placement, selectedGroup);
+  svg::SVGGElement wrapper =
+      buildPasteWrapperElement(document, fragment->rootNode, placement, wrapperId, renames);
+
+  xml::ApplySourceEditResult insertResult = document.insertElement(parent, wrapper);
+  if (!insertResult.applied || insertResult.diagnostic.has_value()) {
+    result.error =
+        insertResult.diagnostic.has_value()
+            ? "Paste failed: " + std::string(insertResult.diagnostic->reason)
+            : "Paste failed: could not insert pasted elements into destination document.";
+    return result;
+  }
 
   result.ok = true;
-  result.mergedSource = std::move(source);
+  result.wrapperElement = wrapper;
+  result.sourceDeltas = std::move(insertResult.sourceDeltas);
+  result.pastedElements = collectPastedElements(wrapper, result.pastedElementIds);
   return result;
 }
 

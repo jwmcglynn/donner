@@ -48,8 +48,7 @@ namespace donner::svg {
 namespace {
 
 /// Inline fixture: three disjoint primitives, no gradients/filters/layers.
-/// Exercises the pure `submitFillDraw` path - the Tier-1 hot path from
-/// design 0030.
+/// Exercises the pure `submitFillDraw` hot path.
 constexpr std::string_view kSimpleShapesSvg = R"SVG(
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
   <rect x="10" y="10" width="80" height="80" fill="red"/>

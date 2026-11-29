@@ -1295,6 +1295,8 @@ bool EditorApp::flushFrame() {
   if (pendingSelectionAfterFlush_.has_value()) {
     setSelection(std::move(*pendingSelectionAfterFlush_));
     pendingSelectionAfterFlush_.reset();
+  } else if (!documentFlush.pastedElements.empty()) {
+    setSelection(documentFlush.pastedElements);
   }
 
   resolvePendingReplacementSelection(documentReplaced);
@@ -1425,17 +1427,14 @@ void EditorApp::pruneHiddenElementDisplayCache() {
   });
 }
 
-bool EditorApp::deleteSelectionWithUndo(std::string_view currentSourceText) {
+bool EditorApp::deleteSelectionWithUndo(std::string_view /*currentSourceText*/) {
   if (selection_.empty()) {
     return false;
   }
 
   // Locked elements and the document root are protected from deletion. Filter
-  // them out before ANY delete side effect - source undo, remove writebacks,
-  // selection change. Gating only the DOM command (applyMutation's
-  // IsLockGatedCommand check, or the document's refusal to remove its root)
-  // would still let the already-enqueued remove writeback splice the element
-  // out of the source text.
+  // them out before ANY delete side effect - source undo, selection change, or
+  // DOM removal.
   DeletionPartition partition =
       PartitionSelectionForDeletion(selection_, document_.document().svgElement());
   std::vector<svg::SVGElement> lockedSelection = std::move(partition.kept);
@@ -1445,29 +1444,10 @@ bool EditorApp::deleteSelectionWithUndo(std::string_view currentSourceText) {
   const std::size_t deletedObjectCount = partition.deletable.size();
   std::vector<svg::SVGElement> selected = WithEmptiedGroups(
       std::move(partition.deletable), editingScope_.value_or(document_.document().svgElement()));
-  std::vector<std::optional<AttributeWritebackTarget>> writebackTargets;
-  writebackTargets.reserve(selected.size());
-
-  std::vector<TextPatch> removePatches;
-  removePatches.reserve(selected.size());
-  for (const auto& element : selected) {
-    std::optional<AttributeWritebackTarget> target = captureAttributeWritebackTarget(element);
-    if (target.has_value()) {
-      if (std::optional<TextPatch> patch = buildElementRemoveWriteback(currentSourceText, *target);
-          patch.has_value()) {
-        removePatches.push_back(std::move(*patch));
-      }
-    }
-    writebackTargets.push_back(std::move(target));
-  }
-
-  std::string sourceAfterDelete(currentSourceText);
-  const ApplyPatchesResult patchResult = applyPatches(sourceAfterDelete, removePatches);
-  if (!removePatches.empty() && patchResult.applied == removePatches.size() &&
-      patchResult.rejectedBounds == 0 && sourceAfterDelete != currentSourceText) {
+  if (document_.document().hasSourceStore()) {
     const char* label = deletedObjectCount == 1u ? "Delete element" : "Delete elements";
-    undoTimeline_.record(label, captureDocumentSourceSnapshot(selected.front(), currentSourceText),
-                         captureDocumentSourceSnapshot(selected.front(), sourceAfterDelete));
+    recordDocumentSourceUndoOnNextFlush(label, selected.front(),
+                                        std::string(document_.document().source()));
   }
 
   // Locked elements and the document root survive the delete and stay selected.
@@ -1476,13 +1456,8 @@ bool EditorApp::deleteSelectionWithUndo(std::string_view currentSourceText) {
   } else {
     setSelection(std::move(lockedSelection));
   }
-  for (std::size_t i = 0; i < selected.size(); ++i) {
-    if (writebackTargets[i].has_value()) {
-      enqueueElementRemoveWriteback(CompletedElementRemoveWriteback{
-          .target = std::move(*writebackTargets[i]),
-      });
-    }
-    applyMutation(EditorCommand::DeleteElementCommand(selected[i]));
+  for (const auto& element : selected) {
+    applyMutation(EditorCommand::DeleteElementCommand(element));
   }
 
   return true;

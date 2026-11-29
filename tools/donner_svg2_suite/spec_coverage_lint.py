@@ -77,8 +77,8 @@ ALL_EVIDENCE_STATES = PASSING_STATES | GAP_STATES | NOT_APPLICABLE_STATES
 COVERAGE_CLAIMING_STATES = frozenset({"covered-pass", "covered-fail"})
 
 # Corpora whose membership is not, by itself, a requirement mapping. Imported
-# base cases (design 0057, "Oracle governance") legitimately carry no mapping
-# until reviewed, so they are not treated as orphans.
+# base cases legitimately carry no mapping until reviewed, so they are not
+# treated as orphans.
 DEFAULT_BASE_CORPORA = frozenset({"resvg"})
 
 

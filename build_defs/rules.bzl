@@ -794,7 +794,7 @@ def donner_cc_binary(name, srcs = [], linkopts = [], deps = [], tags = [], **kwa
 # cc_test, transitioned via `donner_multi_transitioned_test` so the
 # renderer/text feature flags are flipped at test-graph configuration time.
 # This is what makes `bazel test //...` cover the `tiny` / `text-full` /
-# `geode` lanes by default - no `--config=` flag required (doc 0031 M2.3).
+# `geode` lanes by default - no `--config=` flag required.
 _VARIANT_SPECS = {
     "tiny": {
         "backend": "tiny_skia",

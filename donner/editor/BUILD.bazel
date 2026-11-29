@@ -454,6 +454,7 @@ donner_cc_library(
         "EditorCommand.h",
     ],
     deps = [
+        ":shape_clipboard_payload",
         "//donner/base",
         "//donner/svg",
     ],
@@ -467,6 +468,7 @@ donner_cc_library(
         ":command_queue",
         ":editor_parse_options",
         ":lock_state",
+        ":shape_clipboard_commands",
         "//donner/base",
         "//donner/base/xml",
         "//donner/svg",
@@ -547,6 +549,7 @@ donner_cc_library(
         ":shape_clipboard_payload",
         "//donner/base",
         "//donner/base/xml",
+        "//donner/css/parser",
         "//donner/svg",
         "//donner/svg/parser",
     ],

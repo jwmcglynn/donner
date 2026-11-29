@@ -1,8 +1,8 @@
 /// @file ShapeClipboardPaste_fuzzer.cc
 ///
 /// Headless libFuzzer target for the editor's shape-clipboard PASTE path: the
-/// deserialization of untrusted clipboard text and the string-spliced merge of
-/// that text into a destination document.
+/// deserialization of untrusted clipboard text and the DOM-first insertion of
+/// that fragment into a destination document.
 ///
 /// Clipboard content is fully attacker-controlled (a paste can carry any bytes
 /// from any source). The pipeline exercised here is:
@@ -11,21 +11,18 @@
 ///      a metadata block (bounds doubles, an escaped comma-separated id list, a
 ///      group-selection flag) followed by an SVG fragment. Header-less text is
 ///      accepted as a best-effort raw fragment.
-///   2. \ref preparePaste validates the fragment, then hand-builds a merged
-///      full-document SVG **as strings**: it wraps the untrusted fragment in a
-///      `<g id="...">...</g>`, textually renames colliding ids, rewrites
-///      `href` / `xlink:href` / `url(#id)` references, and splices the block
-///      into the destination document source. This is the same
-///      untrusted-content-into-hand-written-XML pattern as the exporter.
+///   2. \ref pasteShapes validates the fragment, repairs colliding ids/references
+///      on the parsed DOM/CSSOM, and inserts a wrapper `<g>` into the destination
+///      document via `SVGDocument::insertElement`.
 ///
 /// Oracles (both guarded behind successful upstream steps, never on failure):
 ///   - A payload that round-trips through \ref ShapeClipboardPayload::parse ->
 ///     toClipboardText -> parse must still yield a payload (the serializer must
 ///     not emit clipboard text its own parser rejects).
-///   - When \ref preparePaste succeeds, its `mergedSource` must re-parse
-///     cleanly with the engine parser. A crash or a re-parse failure means the
-///     paste splice/id-rewrite produced invalid XML from untrusted content - a
-///     real injection/correctness bug.
+///   - When \ref pasteShapes succeeds, the updated destination `source()` must
+///     re-parse cleanly with the engine parser. A crash or a re-parse failure
+///     means the paste insertion/id-rewrite produced invalid XML from untrusted
+///     content - a real injection/correctness bug.
 ///
 /// Parse and paste refusals (malformed clipboard, missing references, etc.) are
 /// expected and never asserted on.
@@ -87,7 +84,7 @@ void CheckMergedSourceReparses(std::string_view mergedSource) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
   ParseResult<SVGDocument> reparsed = SVGParser::ParseSVG(mergedSource, sink, EditorParseOptions());
   UTILS_RELEASE_ASSERT_MSG(!reparsed.hasError(),
-                           "preparePaste produced merged source that failed to re-parse");
+                           "pasteShapes produced updated source that failed to re-parse");
 }
 
 }  // namespace
@@ -116,17 +113,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                            "toClipboardText produced text that ShapeClipboardPayload::parse "
                            "rejected");
 
-  std::optional<SVGDocument> destination = ParseDestination();
-  if (!destination.has_value()) {
-    return 0;
-  }
-
-  // Exercise both placement modes; each hand-builds a merged source string.
+  // Exercise both placement modes; each inserts into a fresh DOM document.
   for (const PastePlacement placement :
        {PastePlacement::EndOfRootOffset, PastePlacement::InFrontNoOffset}) {
-    const PreparePasteResult result = preparePaste(*destination, *payload, placement);
+    std::optional<SVGDocument> destination = ParseDestination();
+    if (!destination.has_value()) {
+      return 0;
+    }
+    const PasteShapesResult result = pasteShapes(*destination, *payload, placement);
     if (result.ok) {
-      CheckMergedSourceReparses(result.mergedSource);
+      CheckMergedSourceReparses(destination->source());
     }
   }
 
