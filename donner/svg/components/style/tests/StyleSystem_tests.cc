@@ -3483,8 +3483,8 @@ TEST_F(StyleSystemTest, SelectorListCascadeUsesHighestMatchingSpecificity) {
     </svg>)svg");
 
   const auto target = document.querySelector("#target");
-  ASSERT_TRUE(target.has_value());
-  EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 128, 0)));
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  EXPECT_THAT(target->getComputedStyle().fill.get(), testing::Eq(Solid(css::RGBA::RGB(0, 128, 0))));
 }
 
 }  // namespace donner::svg::components
