@@ -300,35 +300,45 @@ class StoreTest(unittest.TestCase):
             counter[kind] += 1
             return f"{prefix}{counter[kind]:039x}"
 
+        def get_tree(endpoint):
+            tree_gets.append(endpoint)
+            ref = endpoint.split("/git/trees/", 1)[1]
+            if ref == root_tree_sha:
+                return root_tree_listing if root_tree_listing is not None else {
+                    "sha": root_tree_sha, "truncated": False, "tree": []}
+            if subtree_error is not None:
+                raise subtree_error
+            if ref in subtrees:
+                return {"sha": subtrees[ref], "truncated": False, "tree": []}
+            raise ValueError(f"GitHub request failed: GET {endpoint}; HTTP 404 (404)")
+
+        def post_tree(data):
+            sha = next_sha("d", "tree")
+            tree_posts.append((sha, copy.deepcopy(data)))
+            return {"sha": sha}
+
+        def update_ref(data):
+            tip_state["sha"] = data["sha"]
+            return {"object": {"sha": data["sha"]}}
+
+        routes = {
+            ("POST", store.REPO + "/git/blobs"): lambda _ep, _d: {"sha": next_sha("b", "blob")},
+            ("POST", store.REPO + "/git/trees"): lambda _ep, data: post_tree(data),
+            ("POST", store.REPO + "/git/commits"): lambda _ep, _d: {"sha": commit_sha},
+            ("PATCH", store.REPO + "/git/refs/heads/" + store.BRANCH): lambda _ep, d: update_ref(d),
+            ("POST", store.REPO + "/git/refs"): lambda _ep, d: update_ref(d),
+        }
+        if expected:
+            routes[("GET", store.REPO + "/git/commits/" + expected)] = (
+                lambda _ep, _d: {"tree": {"sha": root_tree_sha}})
+
         def api_call(endpoint, method="GET", data=None, raw=False, maximum=store.MAX_CONTROL):
             calls.append((method, endpoint, copy.deepcopy(data)))
-            if method == "POST" and endpoint == store.REPO + "/git/blobs":
-                return {"sha": next_sha("b", "blob")}
-            if method == "GET" and expected and endpoint == store.REPO + "/git/commits/" + expected:
-                return {"tree": {"sha": root_tree_sha}}
+            handler = routes.get((method, endpoint))
+            if handler is not None:
+                return handler(endpoint, data)
             if method == "GET" and endpoint.startswith(store.REPO + "/git/trees/"):
-                tree_gets.append(endpoint)
-                ref = endpoint.split("/git/trees/", 1)[1]
-                if ref == root_tree_sha:
-                    return root_tree_listing if root_tree_listing is not None else {
-                        "sha": root_tree_sha, "truncated": False, "tree": []}
-                if subtree_error is not None:
-                    raise subtree_error
-                if ref in subtrees:
-                    return {"sha": subtrees[ref], "truncated": False, "tree": []}
-                raise ValueError(f"GitHub request failed: GET {endpoint}; HTTP 404 (404)")
-            if method == "POST" and endpoint == store.REPO + "/git/trees":
-                sha = next_sha("d", "tree")
-                tree_posts.append((sha, copy.deepcopy(data)))
-                return {"sha": sha}
-            if method == "POST" and endpoint == store.REPO + "/git/commits":
-                return {"sha": commit_sha}
-            if method == "PATCH" and endpoint == store.REPO + "/git/refs/heads/" + store.BRANCH:
-                tip_state["sha"] = data["sha"]
-                return {"object": {"sha": data["sha"]}}
-            if method == "POST" and endpoint == store.REPO + "/git/refs":
-                tip_state["sha"] = data["sha"]
-                return {"object": {"sha": data["sha"]}}
+                return get_tree(endpoint)
             raise AssertionError(f"unexpected API call: {method} {endpoint}")
 
         api = mock.Mock()
@@ -379,27 +389,39 @@ class StoreTest(unittest.TestCase):
 
         # Existing objects/<existing_obj> subtree preserves its base_tree; new subtrees omit it.
         by_paths = {tuple(e["path"] for e in post["tree"]): (sha, post) for sha, post in tree_posts}
-        self.assertEqual(by_paths[("0001.part",)][1].get("base_tree"), "4" * 40)
-        self.assertNotIn("base_tree", by_paths[("0000.part",)][1])
-        self.assertNotIn("base_tree", by_paths[("manifest.json",)][1])
-        self.assertNotIn("base_tree", by_paths[("record.json",)][1])
+        existing_leaf_sha, existing_leaf_post = by_paths[("0001.part",)]
+        new_leaf_sha, new_leaf_post = by_paths[("0000.part",)]
+        comp_leaf_sha, comp_leaf_post = by_paths[("manifest.json",)]
+        rel_leaf_sha, rel_leaf_post = by_paths[("record.json",)]
+        self.assertEqual(existing_leaf_post.get("base_tree"), "4" * 40)
+        self.assertNotIn("base_tree", new_leaf_post)
+        self.assertNotIn("base_tree", comp_leaf_post)
+        self.assertNotIn("base_tree", rel_leaf_post)
 
-        # Existing top-level directories update against their existing tree SHAs.
-        obj_post = by_paths[tuple(sorted([existing_obj, new_obj]))][1]
+        # Existing top-level directories update against their existing tree SHAs and wire child SHAs.
+        obj_sha, obj_post = by_paths[tuple(sorted([existing_obj, new_obj]))]
         self.assertEqual(obj_post.get("base_tree"), "2" * 40)
         self.assertTrue(all(e["mode"] == "040000" and e["type"] == "tree" for e in obj_post["tree"]))
+        self.assertEqual({e["path"]: e["sha"] for e in obj_post["tree"]},
+                         {existing_obj: existing_leaf_sha, new_obj: new_leaf_sha})
 
-        comp_post = by_paths[(comp_id,)][1]
+        comp_sha, comp_post = by_paths[(comp_id,)]
         self.assertEqual(comp_post.get("base_tree"), "3" * 40)
+        self.assertEqual(comp_post["tree"][0]["sha"], comp_leaf_sha)
 
-        rel_post = by_paths[("0.8.0",)][1]
+        rel_sha, rel_post = by_paths[("0.8.0",)]
         self.assertNotIn("base_tree", rel_post)
+        self.assertEqual(rel_post["tree"][0]["sha"], rel_leaf_sha)
 
-        # Final root tree updates against root_tree_sha with single-segment entries.
+        # Final root tree updates against root_tree_sha with single-segment entries wired bottom-up.
         final_sha, final_post = tree_posts[-1]
         self.assertEqual(final_post.get("base_tree"), root_tree_sha)
         self.assertEqual([e["path"] for e in final_post["tree"]],
                          ["compositions", "index.json", "objects", "releases"])
+        root_entries = {e["path"]: e["sha"] for e in final_post["tree"]}
+        self.assertEqual(root_entries["objects"], obj_sha)
+        self.assertEqual(root_entries["compositions"], comp_sha)
+        self.assertEqual(root_entries["releases"], rel_sha)
         commit_calls = [data for method, ep, data in calls
                         if method == "POST" and ep == store.REPO + "/git/commits"]
         self.assertEqual(commit_calls[0]["tree"], final_sha)
@@ -433,6 +455,7 @@ class StoreTest(unittest.TestCase):
         obj_path.write_bytes(b"chunk")
         for label, listing in (
             ("truncated", {"sha": "1" * 40, "truncated": True, "tree": []}),
+            ("missing-tree", {"sha": "1" * 40, "truncated": False}),
             ("blob-collision", {"sha": "1" * 40, "truncated": False,
                                 "tree": [{"path": "objects", "type": "blob", "sha": "2" * 40}]}),
         ):
