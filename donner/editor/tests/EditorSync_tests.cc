@@ -785,6 +785,68 @@ TEST(EditorSyncTest, StructuredCssRuleMoveTransfersAcrossLayeredStylesheetOwners
   EXPECT_EQ(app.document().document().source(), original);
 }
 
+TEST(EditorSyncTest, StructuredCssCrossOwnerMovePreservesDocumentGenerationAndEntityIdentity) {
+  {
+    constexpr std::string_view authored = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+<style>#r { fill: red; }</style>
+<rect id="middle" width="10" height="10"/>
+<style>#other { stroke: black; }</style>
+</svg>)svg";
+    TextEditor text;
+    text.setText(authored);
+    const std::string original = text.getText();
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(original));
+    DocumentSyncController sync(original);
+
+    const std::uint64_t generationBefore = app.document().documentGeneration();
+    const std::optional<svg::SVGElement> middleBefore =
+        app.document().document().querySelector("#middle");
+    ASSERT_THAT(middleBefore, testing::Optional(testing::_));
+
+    const auto from = FindStructuredCssTarget(app, original, original.find("#r {"));
+    const auto to = FindStructuredCssTarget(app, original, original.find("#other {"));
+    ASSERT_THAT(from, testing::Optional(testing::_));
+    ASSERT_THAT(to, testing::Optional(testing::_));
+
+    ASSERT_TRUE(MoveStructuredCss(app, sync, text, *from, *to, /*after=*/false));
+    EXPECT_EQ(app.document().documentGeneration(), generationBefore)
+        << "cross-style rule move must not escalate to a full-document reparse";
+    EXPECT_EQ(app.document().document().querySelector("#middle"), middleBefore);
+    EXPECT_EQ(app.document().document().source(), text.getText());
+  }
+
+  {
+    constexpr std::string_view authored = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+<rect id="r" style="fill: red;"/>
+<rect id="middle" width="10" height="10"/>
+<style>#other { stroke: black; }</style>
+</svg>)svg";
+    TextEditor text;
+    text.setText(authored);
+    const std::string original = text.getText();
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(original));
+    DocumentSyncController sync(original);
+
+    const std::uint64_t generationBefore = app.document().documentGeneration();
+    const std::optional<svg::SVGElement> middleBefore =
+        app.document().document().querySelector("#middle");
+    ASSERT_THAT(middleBefore, testing::Optional(testing::_));
+
+    const auto from = FindStructuredCssTarget(app, original, original.find("fill: red"));
+    const auto to = FindStructuredCssTarget(app, original, original.find("stroke: black"));
+    ASSERT_THAT(from, testing::Optional(testing::_));
+    ASSERT_THAT(to, testing::Optional(testing::_));
+
+    ASSERT_TRUE(MoveStructuredCss(app, sync, text, *from, *to, /*after=*/false));
+    EXPECT_EQ(app.document().documentGeneration(), generationBefore)
+        << "moving a declaration between style attribute and <style> must not reparse the document";
+    EXPECT_EQ(app.document().document().querySelector("#middle"), middleBefore);
+    EXPECT_EQ(app.document().document().source(), text.getText());
+  }
+}
+
 TEST(EditorSyncTest, StructuredCssDeclarationMoveSeparatesAnUnterminatedDestination) {
   constexpr std::string_view authored = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
 <style>rect { fill:red; /* keep */ } circle {stroke:black}</style>

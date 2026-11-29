@@ -688,4 +688,73 @@ TEST(ShapeClipboardCommands, CopyModifyPasteRoundTripPreservesGeometryAtOffset) 
   EXPECT_THAT(result.mergedSource, HasSubstr("translate(20,20)"));
 }
 
+TEST(ShapeClipboardCommands, PasteIntoSelectedGroupContainingSelfClosingChildGroup) {
+  constexpr std::string_view kWithSelfClosingChild =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<g id="outer"><g id="empty"/><rect id="inside" x="0" y="0" width="4" height="4"/></g>
+<rect id="loose" x="50" y="50" width="4" height="4"/>
+</svg>)";
+  svg::SVGDocument document = Parse(kWithSelfClosingChild);
+  std::optional<ShapeClipboardPayload> payload =
+      copySelectionToPayload(document, Select(document, {"loose"}));
+  ASSERT_TRUE(payload.has_value());
+
+  std::optional<svg::SVGElement> outer = document.querySelector("#outer");
+  ASSERT_TRUE(outer.has_value());
+  PreparePasteResult result =
+      preparePaste(document, *payload, PastePlacement::EndOfRootOffset, outer);
+  ASSERT_TRUE(result.ok) << result.error;
+
+  svg::SVGDocument pasted = Parse(result.mergedSource);
+  std::optional<svg::SVGElement> pastedOuter = pasted.querySelector("#outer");
+  std::optional<svg::SVGElement> pastedRect = pasted.querySelector("#loose_pasted");
+  ASSERT_TRUE(pastedOuter.has_value());
+  ASSERT_TRUE(pastedRect.has_value());
+  ASSERT_TRUE(pastedRect->parentElement().has_value());
+  EXPECT_EQ(pastedRect->parentElement()->parentElement(), pastedOuter)
+      << "pasted wrapper must land inside #outer even when #outer contains a self-closing <g/>";
+}
+
+TEST(ShapeClipboardCommands, PasteDoesNotCorruptTextOrCommentContentOnIdCollision) {
+  svg::SVGDocument document = Parse(kTwoRects);
+  ShapeClipboardPayload payload;
+  payload.svgFragment =
+      R"SVG(<rect id="a" x="1" y="2" width="3" height="4"/>
+<text id="label">id="a" url(#a) href="#a"</text>
+<!-- id="a" url(#a) -->)SVG";
+  payload.sourceElementIds = {"a", "label"};
+
+  PreparePasteResult result = preparePaste(document, payload, PastePlacement::EndOfRootOffset);
+  ASSERT_TRUE(result.ok) << result.error;
+
+  EXPECT_THAT(result.pastedElementIds, ElementsAre("a_pasted", "label"));
+  EXPECT_THAT(result.mergedSource, HasSubstr(R"(id="a_pasted")"));
+  EXPECT_THAT(result.mergedSource,
+              HasSubstr(R"(<text id="label">id="a" url(#a) href="#a"</text>)"));
+  EXPECT_THAT(result.mergedSource, HasSubstr(R"(<!-- id="a" url(#a) -->)"));
+}
+
+TEST(ShapeClipboardCommands, PasteRepairsQuotedUrlAndStyleIdSelectorReferences) {
+  constexpr std::string_view kDestination =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<defs><linearGradient id="grad"/></defs>
+<rect id="box" x="0" y="0" width="10" height="10"/>
+</svg>)";
+  svg::SVGDocument document = Parse(kDestination);
+  ShapeClipboardPayload payload;
+  payload.svgFragment =
+      R"SVG(<defs><linearGradient id="grad"/></defs>
+<style>#box { fill: url("#grad"); }</style>
+<rect id="box" x="1" y="1" width="10" height="10" stroke="url('#grad')"/>)SVG";
+  payload.sourceElementIds = {"box"};
+
+  PreparePasteResult result = preparePaste(document, payload, PastePlacement::EndOfRootOffset);
+  ASSERT_TRUE(result.ok) << result.error;
+
+  EXPECT_THAT(result.pastedElementIds, ElementsAre("box_pasted"));
+  EXPECT_THAT(result.mergedSource, HasSubstr(R"(#box_pasted)"));
+  EXPECT_THAT(result.mergedSource, HasSubstr(R"(url("#grad_pasted"))"));
+  EXPECT_THAT(result.mergedSource, HasSubstr(R"(url('#grad_pasted'))"));
+}
+
 }  // namespace donner::editor
