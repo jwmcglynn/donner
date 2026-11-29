@@ -100,22 +100,41 @@
  */
 
 #ifdef NDEBUG
-#define UTILS_RELEASE_ASSERT(x)                                        \
-  do {                                                                 \
-    const bool _utilsResult = (x);                                     \
-    if (!_utilsResult) {                                               \
-      fprintf(stderr, "Error: UTILS_RELEASE_ASSERT failed: %s\n", #x); \
-      std::abort();                                                    \
-    }                                                                  \
+namespace donner::details {
+
+#if defined(__GNUC__) || defined(__clang__)
+#define DONNER_COLD_NOINLINE __attribute__((cold, noinline))
+#else
+#define DONNER_COLD_NOINLINE
+#endif
+
+[[noreturn]] DONNER_COLD_NOINLINE inline void ReleaseAssertFailed(const char* expr) {
+  std::fprintf(stderr, "Error: UTILS_RELEASE_ASSERT failed: %s\n", expr);
+  std::abort();
+}
+
+[[noreturn]] DONNER_COLD_NOINLINE inline void ReleaseAssertMsgFailed(const char* expr,
+                                                                     const char* msg) {
+  std::fprintf(stderr, "Error: UTILS_RELEASE_ASSERT failed: %s, %s\n", expr, msg);
+  std::abort();
+}
+
+#undef DONNER_COLD_NOINLINE
+
+}  // namespace donner::details
+
+#define UTILS_RELEASE_ASSERT(x)                   \
+  do {                                            \
+    if (UTILS_PREDICT_FALSE(!(x))) {              \
+      ::donner::details::ReleaseAssertFailed(#x); \
+    }                                             \
   } while (false)
 
-#define UTILS_RELEASE_ASSERT_MSG(x, msg)                                          \
-  do {                                                                            \
-    const bool _utilsResult = static_cast<bool>(x);                               \
-    if (!_utilsResult) {                                                          \
-      fprintf(stderr, "Error: UTILS_RELEASE_ASSERT failed: %s, %s\n", #x, (msg)); \
-      std::abort();                                                               \
-    }                                                                             \
+#define UTILS_RELEASE_ASSERT_MSG(x, msg)                    \
+  do {                                                      \
+    if (UTILS_PREDICT_FALSE(!static_cast<bool>(x))) {       \
+      ::donner::details::ReleaseAssertMsgFailed(#x, (msg)); \
+    }                                                       \
   } while (false)
 #else
 #define UTILS_RELEASE_ASSERT(x) assert(x)

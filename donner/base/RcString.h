@@ -54,14 +54,14 @@ public:
   RcString() = default;
 
   /// Destructor.
-  ~RcString() = default;
+  ~RcString();
 
   /**
    * Constructs a new RcString object by copying an existing string.
    *
    * @param data Input string to copy.
    */
-  explicit RcString(std::string_view data) { initializeStorage(data); }
+  explicit RcString(std::string_view data);
 
   /**
    * Constructs a new RcString object from a C-style string and optional length.
@@ -70,8 +70,7 @@ public:
    * @param len Length of the string, or npos to automatically measure, which requires that \p
    *   data is null-terminated.
    */
-  /* implicit */ RcString(const char* data, size_t len = npos)
-      : RcString(len == npos ? std::string_view(data) : std::string_view(data, len)) {}
+  /* implicit */ RcString(const char* data, size_t len = npos);
 
   /**
    * Constructs an RcString by consuming an existing vector.
@@ -94,27 +93,21 @@ public:
   }
 
   /// Copy constructor.
-  RcString(const RcString& other) = default;
+  RcString(const RcString& other);
   /// Move constructor.
-  RcString(RcString&& other) noexcept = default;
+  RcString(RcString&& other) noexcept;
 
   /// Copy assignment operator.
-  RcString& operator=(const RcString& other) = default;
+  RcString& operator=(const RcString& other);
 
   /// Move assignment operator.
-  RcString& operator=(RcString&& other) noexcept = default;
+  RcString& operator=(RcString&& other) noexcept;
 
   /// Assignment operator from a C-style string.
-  RcString& operator=(const char* data) {
-    initializeStorage(std::string_view(data));
-    return *this;
-  }
+  RcString& operator=(const char* data);
 
   /// Assignment operator from a `std::string_view`.
-  RcString& operator=(std::string_view data) {
-    initializeStorage(data);
-    return *this;
-  }
+  RcString& operator=(std::string_view data);
 
   /// Cast operator to `std::string_view`. With the small-string optimization the returned view can
   /// point into this object's inline buffer, so it must not outlive the \ref RcString. Annotated
@@ -294,13 +287,7 @@ public:
    * @param len The length of the substring, or `RcString::npos` to take the rest of the string.
    */
   RcString substr(size_t pos, size_t len = npos) const {
-    const std::string_view slice = std::string_view(*this).substr(pos, len);
-
-    if (data_.isLong() && slice.size() > kShortStringCapacity) {
-      return RcString(data_.long_.storage, slice);
-    } else {
-      return RcString(slice);
-    }
+    return fromSlice(std::string_view(*this).substr(pos, len));
   }
 
   /**
@@ -310,11 +297,7 @@ public:
    *
    * Has no effect if the string is short due to the short-string optimization.
    */
-  void dedup() {
-    if (data_.isLong()) {
-      *this = RcString(std::string_view(*this));
-    }
-  }
+  void dedup();
 
 private:
   // One bit is reserved.
@@ -372,90 +355,22 @@ private:
    *
    * @param data Vector to move into the RcString.
    */
-  explicit RcString(std::vector<char>&& data) {
-    assert(data.size() <= kMaxSize);
+  explicit RcString(std::vector<char>&& data);
 
-    const size_t originalSize = data.size();
-    // Null-terminate so data() is safe to use with strlen/string_view(const char*).
-    if (data.empty() || data.back() != '\0') {
-      data.push_back('\0');
-    }
-    auto storage = std::make_shared<std::vector<char>>(std::move(data));
-    const std::string_view view(storage->data(), originalSize);
-    data_.destroyActive();
-    std::construct_at(&data_.long_, std::move(storage), view);
-  }
+  RcString fromSlice(std::string_view slice) const;
 
   /**
-   * Since libc++ does not support std::basic_string_view::operator<=> yet, we need to implement it.
-   * Provides similar functionality to operator<=> using two std::string_views, so that it can be
-   * used to implement flavors for RcString, std::string, and std::string_view.
+   * Compares two `std::string_view`s, returning a `std::strong_ordering`.
    *
    * @param lhs Left-hand side of the comparison.
    * @param rhs Right-hand side of the comparison.
-   * @return std::strong_ordering representing the comparison result, similar to
-   *   std::string_view::compare but returning a std::strong_ordering instead of an int.
+   * @return std::strong_ordering representing the comparison result.
    */
-  constexpr static std::strong_ordering compareStringViews(std::string_view lhs,
-                                                           std::string_view rhs) {
-    const size_t lhsSize = lhs.size();
-    const size_t rhsSize = rhs.size();
-    const size_t sharedSize = std::min(lhsSize, rhsSize);
+  static std::strong_ordering compareStringViews(std::string_view lhs, std::string_view rhs);
 
-    const int retval = std::char_traits<char>::compare(
-        lhs.data(), rhs.data(), sharedSize);  // NOLINT(bugprone-suspicious-stringview-data-usage)
-    if (retval == 0) {
-      // The shared region matched, return a result based on which string is longer.
-      if (lhsSize == rhsSize) {
-        return std::strong_ordering::equal;
-      } else if (lhsSize < rhsSize) {
-        return std::strong_ordering::less;
-      } else {
-        return std::strong_ordering::greater;
-      }
-    } else if (retval < 0) {
-      return std::strong_ordering::less;
-    } else {
-      return std::strong_ordering::greater;
-    }
-  }
+  static std::string concatStringViews(std::string_view lhs, std::string_view rhs);
 
-  static std::string concatStringViews(std::string_view lhs, std::string_view rhs) {
-    std::string result;
-    result.reserve(lhs.size() + rhs.size());
-    result.append(lhs);
-    result.append(rhs);
-    return result;
-  }
-
-  void initializeStorage(std::string_view data) {
-    const size_t size = data.size();
-
-    if (size <= kShortStringCapacity) {
-      // Copy data before clearing, in case data points into our current storage (self-assignment).
-      char buf[kShortStringCapacity];
-      std::copy(data.begin(), data.end(), &buf[0]);
-
-      data_.destroyActive();
-      std::construct_at(&data_.short_, std::string_view(buf, size));
-    } else {
-      assert(size < kMaxSize);
-
-      // Allocate and copy into new storage before clearing, for self-assignment safety.
-      // Null-terminate so that data() returns a null-terminated pointer, matching
-      // std::string::data() semantics and enabling safe use in strlen/string_view(const char*).
-      const bool needsNullTerminator = data.back() != '\0';
-      auto storage = std::make_shared<std::vector<char>>(size + (needsNullTerminator ? 1 : 0));
-      std::copy(data.begin(), data.end(), storage->begin());
-      if (needsNullTerminator) {
-        (*storage)[size] = '\0';
-      }
-
-      const std::string_view view(storage->data(), size);
-      data_.destroyActive();
-      std::construct_at(&data_.long_, std::move(storage), view);
-    }
-  }
+  void initializeStorage(std::string_view data);
 
   union Storage {
     LongStringData long_;
@@ -465,42 +380,12 @@ private:
     explicit Storage(std::shared_ptr<std::vector<char>> storage, std::string_view view)
         : long_(std::move(storage), view) {}
 
-    ~Storage() { destroyActive(); }
+    ~Storage();
 
-    Storage(const Storage& other) {
-      if (other.isLong()) {
-        std::construct_at(&long_, other.long_);
-      } else {
-        constructShort(other.short_);
-      }
-    }
-
-    Storage(Storage&& other) noexcept {
-      if (other.isLong()) {
-        std::construct_at(&long_, std::move(other.long_));
-      } else {
-        constructShort(other.short_);
-      }
-      other.clear();
-    }
-
-    Storage& operator=(const Storage& other) {
-      if (this != &other) {
-        std::destroy_at(this);
-        std::construct_at(this, other);
-      }
-
-      return *this;
-    }
-
-    Storage& operator=(Storage&& other) noexcept {
-      if (this != &other) {
-        std::destroy_at(this);
-        std::construct_at(this, std::move(other));
-      }
-
-      return *this;
-    }
+    Storage(const Storage& other);
+    Storage(Storage&& other) noexcept;
+    Storage& operator=(const Storage& other);
+    Storage& operator=(Storage&& other) noexcept;
 
     void constructShort(const ShortStringData& source) {
       std::construct_at(&short_);
@@ -513,13 +398,7 @@ private:
       std::construct_at(&short_);
     }
 
-    void destroyActive() {
-      if (isLong()) {
-        std::destroy_at(&long_);
-      } else {
-        std::destroy_at(&short_);
-      }
-    }
+    void destroyActive();
 
     bool isLong() const { return (*reinterpret_cast<const unsigned char*>(this) & 1) != 0; }
   };
