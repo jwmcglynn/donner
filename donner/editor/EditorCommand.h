@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "donner/base/Transform.h"
+#include "donner/editor/ShapeClipboardPayload.h"
 #include "donner/svg/SVGElement.h"
 
 namespace donner::editor {
@@ -74,11 +75,8 @@ struct EditorCommand {
     /// valid. Not coalesced.
     DeleteElement,
 
-    /// Replace the entire document by reparsing the post-paste bytes for
-    /// a shape-clipboard Paste / Paste in Front. Behaves like
-    /// ReplaceDocument with `preserveUndoOnReparse=true`, but tags the
-    /// operation so undo / telemetry can label it "Paste shapes".
-    /// Exclusive: drains the queue of every prior command. See
+    /// Paste a shape-clipboard payload into the live document via DOM-first
+    /// insertion (`pasteShapes`). Not coalesced. See
     /// `donner/editor/ShapeClipboardCommands.h`.
     PasteShapes,
 
@@ -243,12 +241,19 @@ struct EditorCommand {
     return cmd;
   }
 
-  /// Builds a PasteShapes command from the post-paste source bytes.
-  static EditorCommand PasteShapesCommand(std::string bytes) {
+  /// PasteShapes payload: parsed clipboard fragment and placement mode.
+  ShapeClipboardPayload pastePayload;
+  bool pasteInFront = false;
+
+  /// Builds a PasteShapes command for DOM-first insertion.
+  static EditorCommand PasteShapesCommand(
+      ShapeClipboardPayload payload, bool inFront = false,
+      std::optional<svg::SVGElement> selectedGroup = std::nullopt) {
     EditorCommand cmd;
     cmd.kind = Kind::PasteShapes;
-    cmd.bytes = std::move(bytes);
-    cmd.preserveUndoOnReparse = true;
+    cmd.pastePayload = std::move(payload);
+    cmd.pasteInFront = inFront;
+    cmd.parentElement = std::move(selectedGroup);
     return cmd;
   }
 

@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <iostream>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/editor/EditorParseOptions.h"
 #include "donner/editor/LockState.h"
+#include "donner/editor/ShapeClipboardCommands.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGTextContentElement.h"
@@ -403,8 +405,9 @@ bool AsyncSVGDocument::applyQueuedCommand(
   if (DeferredCommandIsLocked(command)) {
     return false;
   }
-  // A replacement batch can be refused without changing the document.
-  if (command.kind != EditorCommand::Kind::ReplaceElements) {
+  // A replacement batch or paste can be refused without changing the document.
+  if (command.kind != EditorCommand::Kind::ReplaceElements &&
+      command.kind != EditorCommand::Kind::PasteShapes) {
     recordAppliedCommand(command);
   }
   applyOne(command);
@@ -412,8 +415,7 @@ bool AsyncSVGDocument::applyQueuedCommand(
     // The rollback replaced the document. Later handles belong to the old entity space.
     return true;
   }
-  if (command.kind == EditorCommand::Kind::ReplaceDocument ||
-      command.kind == EditorCommand::Kind::PasteShapes) {
+  if (command.kind == EditorCommand::Kind::ReplaceDocument) {
     activeStructuralRemap = pendingStructuralRemap_;
   }
   return false;
@@ -623,6 +625,25 @@ void AsyncSVGDocument::applyInsertText(const EditorCommand& command) {
   }
 }
 
+void AsyncSVGDocument::applyPasteShapes(const EditorCommand& command) {
+  if (!document_.has_value()) {
+    return;
+  }
+  const PastePlacement placement =
+      command.pasteInFront ? PastePlacement::InFrontNoOffset : PastePlacement::EndOfRootOffset;
+  PasteShapesResult pasteResult =
+      pasteShapes(*document_, command.pastePayload, placement, command.parentElement);
+  if (!pasteResult.ok) {
+    std::cerr << pasteResult.error << '\n';
+    return;
+  }
+  recordAppliedCommand(command);
+  lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
+                                       pasteResult.sourceDeltas.begin(),
+                                       pasteResult.sourceDeltas.end());
+  lastFlushResult_.pastedElements = std::move(pasteResult.pastedElements);
+}
+
 void AsyncSVGDocument::applyOne(const EditorCommand& command) {
   switch (command.kind) {
     case EditorCommand::Kind::SetTransform: {
@@ -734,21 +755,7 @@ void AsyncSVGDocument::applyOne(const EditorCommand& command) {
     }
 
     case EditorCommand::Kind::PasteShapes: {
-      // Shape-clipboard paste reparses `bytes` into a fresh
-      // document, exactly like ReplaceDocument(preserveUndoOnReparse=true).
-      // The kind discriminator is preserved at this layer purely for
-      // labelling - undo entries are recorded by the orchestrator
-      // (EditorShell), not here. On parse failure we leave the existing
-      // document in place and surface a diagnostic.
-      ParseWarningSink sink;
-      auto result = svg::parser::SVGParser::ParseSVG(command.bytes, sink, EditorParseOptions());
-      if (result.hasError()) {
-        publishParseDiagnostics(CopyWarnings(sink), std::move(result.error()));
-        return;
-      }
-      (void)setDocumentMaybeStructural(std::move(result).result());
-      captureSourceRecoveryPolicy();
-      publishParseDiagnostics(CopyWarnings(sink), std::nullopt);
+      applyPasteShapes(command);
       break;
     }
 

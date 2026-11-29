@@ -273,13 +273,10 @@ TEST(PreviewSourceCoherence, MatchesAfterEachCommittedOperation) {
     ExpectPreviewMatchesReloadedSource(async, "delete_dot");
   }
 
-  // NOTE ON COVERAGE: The shape-clipboard Paste path
-  // (`donner/editor/ShapeClipboardCommands.h` -> `PasteShapesCommand`) is NOT
-  // driven here. Its commit mechanism is the structural-reparse path
-  // (`AsyncSVGDocument::applyOne` handles PasteShapes by reparsing
-  // `bytes` via `setDocumentMaybeStructural`). Driving the clipboard helper
-  // itself requires selection-id plumbing that belongs to
-  // `shape_clipboard_tests`.
+  // Shape-clipboard Paste (`donner/editor/ShapeClipboardCommands.h` ->
+  // `PasteShapesCommand`) is DOM-first via `SVGDocument::insertElement` and is
+  // exercised with full selection-id coverage in `shape_clipboard_tests` and
+  // `editor_shell_tests`.
 }
 
 }  // namespace donner::editor

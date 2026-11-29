@@ -961,7 +961,7 @@ TEST(TextToOutlines, ThreeGlyphConversionWithinBudget) {
 }
 
 // ---------------------------------------------------------------------------
-// W4 paint-retention matrix (Design 0013). One case per styling form. Each
+// Paint-retention matrix. One case per styling form. Each
 // asserts the outlined result renders pixel-identical to the source text, so a
 // dropped or mis-resolved paint is a hard failure. Forms that historically lost
 // paint (CSS/inline style, per-tspan, currentColor, fill-opacity, CSS stroke)

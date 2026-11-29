@@ -976,5 +976,39 @@ const char* text = "it's quoted";
         self.assertIn("cannot resolve complexity baseline", completed.stderr)
 
 
+class CommentPlanningReferencesTest(unittest.TestCase):
+    def _check_temp(self, suffix: str, content: str):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / f"sample{suffix}"
+            path.write_text(content, encoding="utf-8")
+            return check_banned_patterns.check_file(path)
+
+    def test_flags_design_doc_and_milestone_citations_in_cpp_comments(self):
+        errors = self._check_temp(
+            ".cc",
+            "// See docs/design_docs/0049-structured_text_editing.md\n"
+            "/* Guard for design 0030 and Milestone 3 (M2.3). */\n"
+            "int ok() { return 0; }\n",
+        )
+        self.assertEqual([line for line, _, _ in errors], [1, 2])
+        self.assertIn("design-doc or milestone reference in code comment", errors[0][1])
+
+    def test_flags_citations_in_python_comments_but_ignores_strings(self):
+        errors = self._check_temp(
+            ".py",
+            'DOC_PATH = "docs/design_docs/0049-structured_text_editing.md"\n'
+            "# Tracking doc 0031 M2.3\n",
+        )
+        self.assertEqual([line for line, _, _ in errors], [2])
+
+    def test_allows_unicode_hex_ranges_and_numeric_decimals_in_comments(self):
+        errors = self._check_temp(
+            ".cc",
+            "// Arabic (0600-06FF) and rate ~0.0025-0.0083.\n"
+            "int ok() { return 0; }\n",
+        )
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

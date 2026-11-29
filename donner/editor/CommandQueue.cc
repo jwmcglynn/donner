@@ -14,7 +14,7 @@ namespace donner::editor {
 namespace {
 
 bool IsStructuralReplace(EditorCommand::Kind kind) {
-  return kind == EditorCommand::Kind::ReplaceDocument || kind == EditorCommand::Kind::PasteShapes;
+  return kind == EditorCommand::Kind::ReplaceDocument;
 }
 
 /// Coalescing key for attribute commands: the element plus the attribute's qualified name.

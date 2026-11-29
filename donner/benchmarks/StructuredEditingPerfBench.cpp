@@ -1,10 +1,8 @@
 /// @file StructuredEditingPerfBench.cpp
-/// @brief Baseline micro-benchmark for the structured-editing design doc.
+/// @brief Baseline micro-benchmark for structured text editing.
 ///
-/// Measures the performance of operations that the structured-editing M5/M6
-/// incremental fast path is designed to replace. The numbers from this harness
-/// ground every "needs measurement" row in the Performance table of
-/// `docs/design_docs/0049-structured_text_editing.md`.
+/// Measures the performance of full-reparse operations that the incremental
+/// structured-editing fast path is designed to replace.
 ///
 /// All benchmarks use **representative SVG inputs** - not contrived worst-cases
 /// - so the baseline reflects what editors actually encounter. Worst-case

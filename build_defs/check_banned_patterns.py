@@ -355,9 +355,72 @@ def _strip_comments_and_strings(text: str) -> str:
 
 _NOLINT_RE = re.compile(r"//\s*NOLINT\(banned_patterns(?::[^)]*)?\)")
 _CPP_EXTS = {".cc", ".cpp", ".h", ".hpp", ".mm"}
-_SOURCE_EXTS = _CPP_EXTS | {".bzl", ".css", ".html", ".js", ".py", ".sh", ".ts", ".tsx"}
+_C_COMMENT_EXTS = _CPP_EXTS | {".js", ".ts", ".tsx", ".wgsl"}
+_HASH_COMMENT_EXTS = {".bzl", ".py", ".sh"}
+_SOURCE_EXTS = _CPP_EXTS | {".bzl", ".css", ".html", ".js", ".py", ".sh", ".ts", ".tsx", ".wgsl"}
 _EXCLUDED_DIRECTORY_NAMES = {".git", "node_modules", "third_party"}
 _EXCLUDED_DIRECTORY_PREFIXES = ("bazel-",)
+
+_HASH_LEXEME_RE = re.compile(
+    r"(?P<comment>#[^\n]*)"
+    r'|"""(?:\\.|[^\\])*?"""'
+    r"|'''(?:\\.|[^\\])*?'''"
+    r'|"(?:\\.|[^"\\\n])*"'
+    r"|'(?:\\.|[^'\\\n])*'",
+    re.DOTALL,
+)
+_COMMENT_PLANNING_REF_RE = re.compile(
+    r"(?:docs/design_docs/\d{4}|design_docs/\d{4}"
+    r"|\b(?:design[- ]doc|design|doc)\s+0\d{3}\b"
+    r"|(?<![.\w])0\d{3}-[a-z][a-z0-9_]*\b"
+    r"|\bMilestone\s+\d+\b"
+    r"|\bM\d+\.\d+\b"
+    r"|\bM\d-[A-Z]\b)",
+    re.IGNORECASE,
+)
+_COMMENT_PLANNING_EXEMPT_PATHS = (
+    "build_defs/check_banned_patterns.py",
+    "build_defs/check_banned_patterns_tests.py",
+)
+_COMMENT_PLANNING_DESCRIPTION = "design-doc or milestone reference in code comment"
+_COMMENT_PLANNING_REMEDIATION = (
+    "State the invariant, constraint, or measured fact directly in the comment instead of citing "
+    "design-doc numbers or milestone labels."
+)
+
+
+def _check_comment_planning_references(
+    raw: str, raw_lines: List[str], suffix: str, posix_path: str
+) -> List[Tuple[int, str, str]]:
+    """Flag design-doc numbers and milestone labels inside source comments."""
+    if any(posix_path.endswith(path) for path in _COMMENT_PLANNING_EXEMPT_PATHS):
+        return []
+    if suffix in _C_COMMENT_EXTS:
+        lexeme_re = _CPP_LEXEME_RE
+    elif suffix in _HASH_COMMENT_EXTS:
+        lexeme_re = _HASH_LEXEME_RE
+    else:
+        return []
+
+    errors: List[Tuple[int, str, str]] = []
+    for lexeme in lexeme_re.finditer(raw):
+        comment = lexeme.group("comment")
+        if comment is None:
+            continue
+        match = _COMMENT_PLANNING_REF_RE.search(comment)
+        if match is None:
+            continue
+        line = raw.count("\n", 0, lexeme.start() + match.start()) + 1
+        if _is_suppressed(raw_lines, line):
+            continue
+        errors.append(
+            (
+                line,
+                f"{_COMMENT_PLANNING_DESCRIPTION} (`{match.group(0)}`)",
+                _COMMENT_PLANNING_REMEDIATION,
+            )
+        )
+    return errors
 
 
 def _is_suppressed(raw_lines: List[str], line: int) -> bool:
@@ -660,7 +723,6 @@ _XML_SCAN_ALLOWLIST: Dict[str, int] = {
     "donner/editor/DocumentSyncController.cc": 2,
     "donner/editor/FocusView.cc": 2,
     "donner/editor/FontPreviewCache.cc": 3,
-    "donner/editor/ShapeClipboardCommands.cc": 7,
     "donner/editor/SidebarPresenter.cc": 1,
     "donner/editor/StrokeMarkerPrefabs.cc": 1,
     "donner/editor/XmlAutocomplete.cc": 1,
@@ -834,12 +896,13 @@ def check_file(
         return []
 
     raw_lines = raw.splitlines()
+    posix_path = path.as_posix()
     errors = _check_banned_characters(raw, raw_lines)
+    errors.extend(_check_comment_planning_references(raw, raw_lines, path.suffix, posix_path))
     if path.suffix not in _CPP_EXTS:
         return sorted(errors)
 
     stripped = _strip_comments_and_strings(raw)
-    posix_path = path.as_posix()
 
     for rule in _RULES:
         if not _rule_applies_to_path(rule, posix_path):

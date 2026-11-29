@@ -333,7 +333,7 @@ public:
   void runFrame();
 
   /// Font catalog (embedded Google Fonts + macOS system fonts) backing document font resolution
-  /// and the font picker (Design 0013 W2 consumes this).
+  /// and the font picker.
   [[nodiscard]] svg::FontCatalog& fontCatalog() { return fontCatalog_; }
   /// Return the next idle-loop wake interval needed for throttled UI work.
   /// Registers worker-completion wakes for deferred viewport work before the host parks.
