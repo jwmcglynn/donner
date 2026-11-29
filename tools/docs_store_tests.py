@@ -284,6 +284,222 @@ class StoreTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "composition ID"):
             store.index(api, "a" * 40)
 
+    def _make_tree_api(self, expected, *, root_tree_listing=None, subtrees=None,
+                       subtree_error=None):
+        """Build a fake GitHub API that records all git-database calls."""
+        subtrees = dict(subtrees or {})
+        tip_state = {"sha": expected}
+        calls = []
+        tree_posts = []
+        tree_gets = []
+        counter = {"blob": 0, "tree": 0}
+        commit_sha = "c" * 40
+        root_tree_sha = "1" * 40
+
+        def next_sha(prefix, kind):
+            counter[kind] += 1
+            return f"{prefix}{counter[kind]:039x}"
+
+        def get_tree(endpoint):
+            tree_gets.append(endpoint)
+            ref = endpoint.split("/git/trees/", 1)[1]
+            if ref == root_tree_sha:
+                return root_tree_listing if root_tree_listing is not None else {
+                    "sha": root_tree_sha, "truncated": False, "tree": []}
+            if subtree_error is not None:
+                raise subtree_error
+            if ref in subtrees:
+                return {"sha": subtrees[ref], "truncated": False, "tree": []}
+            raise ValueError(f"GitHub request failed: GET {endpoint}; HTTP 404 (404)")
+
+        def post_tree(data):
+            sha = next_sha("d", "tree")
+            tree_posts.append((sha, copy.deepcopy(data)))
+            return {"sha": sha}
+
+        def update_ref(data):
+            tip_state["sha"] = data["sha"]
+            return {"object": {"sha": data["sha"]}}
+
+        routes = {
+            ("POST", store.REPO + "/git/blobs"): lambda _ep, _d: {"sha": next_sha("b", "blob")},
+            ("POST", store.REPO + "/git/trees"): lambda _ep, data: post_tree(data),
+            ("POST", store.REPO + "/git/commits"): lambda _ep, _d: {"sha": commit_sha},
+            ("PATCH", store.REPO + "/git/refs/heads/" + store.BRANCH): lambda _ep, d: update_ref(d),
+            ("POST", store.REPO + "/git/refs"): lambda _ep, d: update_ref(d),
+        }
+        if expected:
+            routes[("GET", store.REPO + "/git/commits/" + expected)] = (
+                lambda _ep, _d: {"tree": {"sha": root_tree_sha}})
+
+        def api_call(endpoint, method="GET", data=None, raw=False, maximum=store.MAX_CONTROL):
+            calls.append((method, endpoint, copy.deepcopy(data)))
+            handler = routes.get((method, endpoint))
+            if handler is not None:
+                return handler(endpoint, data)
+            if method == "GET" and endpoint.startswith(store.REPO + "/git/trees/"):
+                return get_tree(endpoint)
+            raise AssertionError(f"unexpected API call: {method} {endpoint}")
+
+        api = mock.Mock()
+        api.tip.side_effect = lambda: tip_state["sha"]
+        api.file.side_effect = ValueError("GitHub request failed: GET contents; HTTP 404 (404)")
+        api.call.side_effect = api_call
+        return api, calls, tree_gets, tree_posts, root_tree_sha, commit_sha
+
+    def test_commit_builds_incremental_single_segment_trees_for_nested_payloads(self):
+        expected = "a" * 40
+        existing_obj = "e" * 64
+        new_obj = "f" * 64
+        comp_id = "9" * 64
+        for rel, content in (
+            (f"objects/{existing_obj}/0001.part", b"part-one"),
+            (f"objects/{new_obj}/0000.part", b"part-zero"),
+            (f"compositions/{comp_id}/manifest.json", b"{}"),
+            ("releases/0.8.0/record.json", b"{}"),
+        ):
+            path = self.payload / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+
+        root_listing = {
+            "sha": "1" * 40,
+            "truncated": False,
+            "tree": [
+                {"path": "compositions", "type": "tree", "sha": "3" * 40},
+                {"path": "index.json", "type": "blob", "sha": "8" * 40},
+                {"path": "objects", "type": "tree", "sha": "2" * 40},
+            ],
+        }
+        existing_subtrees = {f"{expected}:objects/{existing_obj}": "4" * 40}
+        api, calls, tree_gets, tree_posts, root_tree_sha, commit_sha = self._make_tree_api(
+            expected, root_tree_listing=root_listing, subtrees=existing_subtrees)
+
+        result = store.commit(api, expected, self.payload, {"schema": 1})
+        self.assertEqual(result, commit_sha)
+
+        # Every POST /git/trees request must use only single-segment paths.
+        self.assertGreaterEqual(len(tree_posts), 7)
+        for _, post in tree_posts:
+            for entry in post["tree"]:
+                self.assertNotIn("/", entry["path"])
+
+        # Top-level releases/ did not exist yet, so its children are not queried.
+        self.assertNotIn(f"{store.REPO}/git/trees/{expected}:releases/0.8.0", tree_gets)
+
+        # Existing objects/<existing_obj> subtree preserves its base_tree; new subtrees omit it.
+        by_paths = {tuple(e["path"] for e in post["tree"]): (sha, post) for sha, post in tree_posts}
+        existing_leaf_sha, existing_leaf_post = by_paths[("0001.part",)]
+        new_leaf_sha, new_leaf_post = by_paths[("0000.part",)]
+        comp_leaf_sha, comp_leaf_post = by_paths[("manifest.json",)]
+        rel_leaf_sha, rel_leaf_post = by_paths[("record.json",)]
+        self.assertEqual(existing_leaf_post.get("base_tree"), "4" * 40)
+        self.assertNotIn("base_tree", new_leaf_post)
+        self.assertNotIn("base_tree", comp_leaf_post)
+        self.assertNotIn("base_tree", rel_leaf_post)
+
+        # Existing top-level directories update against their existing tree SHAs and wire child SHAs.
+        obj_sha, obj_post = by_paths[tuple(sorted([existing_obj, new_obj]))]
+        self.assertEqual(obj_post.get("base_tree"), "2" * 40)
+        self.assertTrue(all(e["mode"] == "040000" and e["type"] == "tree" for e in obj_post["tree"]))
+        self.assertEqual({e["path"]: e["sha"] for e in obj_post["tree"]},
+                         {existing_obj: existing_leaf_sha, new_obj: new_leaf_sha})
+
+        comp_sha, comp_post = by_paths[(comp_id,)]
+        self.assertEqual(comp_post.get("base_tree"), "3" * 40)
+        self.assertEqual(comp_post["tree"][0]["sha"], comp_leaf_sha)
+
+        rel_sha, rel_post = by_paths[("0.8.0",)]
+        self.assertNotIn("base_tree", rel_post)
+        self.assertEqual(rel_post["tree"][0]["sha"], rel_leaf_sha)
+
+        # Final root tree updates against root_tree_sha with single-segment entries wired bottom-up.
+        final_sha, final_post = tree_posts[-1]
+        self.assertEqual(final_post.get("base_tree"), root_tree_sha)
+        self.assertEqual([e["path"] for e in final_post["tree"]],
+                         ["compositions", "index.json", "objects", "releases"])
+        root_entries = {e["path"]: e["sha"] for e in final_post["tree"]}
+        self.assertEqual(root_entries["objects"], obj_sha)
+        self.assertEqual(root_entries["compositions"], comp_sha)
+        self.assertEqual(root_entries["releases"], rel_sha)
+        commit_calls = [data for method, ep, data in calls
+                        if method == "POST" and ep == store.REPO + "/git/commits"]
+        self.assertEqual(commit_calls[0]["tree"], final_sha)
+        self.assertEqual(commit_calls[0]["parents"], [expected])
+
+    def test_commit_fails_closed_on_non_404_subtree_lookup_error(self):
+        expected = "a" * 40
+        obj_path = self.payload / "objects" / ("e" * 64) / "0000.part"
+        obj_path.parent.mkdir(parents=True, exist_ok=True)
+        obj_path.write_bytes(b"chunk")
+        root_listing = {
+            "sha": "1" * 40,
+            "truncated": False,
+            "tree": [{"path": "objects", "type": "tree", "sha": "2" * 40}],
+        }
+        api, calls, _, tree_posts, _, _ = self._make_tree_api(
+            expected,
+            root_tree_listing=root_listing,
+            subtree_error=ValueError("GitHub request failed: GET trees; HTTP 500"),
+        )
+        with self.assertRaisesRegex(ValueError, "HTTP 500"):
+            store.commit(api, expected, self.payload, {"schema": 1})
+        self.assertEqual(tree_posts, [])
+        self.assertFalse(any(ep.endswith("/git/commits") and m == "POST" for m, ep, _ in calls))
+        self.assertFalse(any("/git/refs" in ep for _, ep, _ in calls))
+
+    def test_commit_fails_closed_on_truncated_root_tree_or_non_tree_collision(self):
+        expected = "a" * 40
+        obj_path = self.payload / "objects" / ("e" * 64) / "0000.part"
+        obj_path.parent.mkdir(parents=True, exist_ok=True)
+        obj_path.write_bytes(b"chunk")
+        for label, listing in (
+            ("truncated", {"sha": "1" * 40, "truncated": True, "tree": []}),
+            ("missing-tree", {"sha": "1" * 40, "truncated": False}),
+            ("blob-collision", {"sha": "1" * 40, "truncated": False,
+                                "tree": [{"path": "objects", "type": "blob", "sha": "2" * 40}]}),
+        ):
+            with self.subTest(case=label):
+                api, _, _, tree_posts, _, _ = self._make_tree_api(
+                    expected, root_tree_listing=listing)
+                with self.assertRaises(ValueError):
+                    store.commit(api, expected, self.payload, {"schema": 1})
+                self.assertEqual(tree_posts, [])
+
+    def test_index_only_activation_commit_makes_no_get_tree_calls(self):
+        expected = "a" * 40
+        api, _, tree_gets, tree_posts, root_tree_sha, commit_sha = self._make_tree_api(expected)
+        result = store.commit(api, expected, self.payload, {"schema": 1})
+        self.assertEqual(result, commit_sha)
+        self.assertEqual(tree_gets, [])
+        self.assertEqual(len(tree_posts), 1)
+        self.assertEqual(tree_posts[0][1]["base_tree"], root_tree_sha)
+        self.assertEqual([e["path"] for e in tree_posts[0][1]["tree"]], ["index.json"])
+
+    def test_bootstrap_commit_builds_nested_trees_without_base_tree_or_tree_reads(self):
+        for rel, content in (
+            (f"objects/{'e' * 64}/0000.part", b"chunk"),
+            (f"compositions/{'9' * 64}/manifest.json", b"{}"),
+        ):
+            path = self.payload / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+
+        api, calls, tree_gets, tree_posts, _, commit_sha = self._make_tree_api(None)
+        result = store.commit(api, None, self.payload, {"schema": 1})
+        self.assertEqual(result, commit_sha)
+        self.assertEqual(tree_gets, [])
+        self.assertFalse(any(m == "GET" and "/git/commits/" in ep for m, ep, _ in calls))
+        self.assertGreaterEqual(len(tree_posts), 5)
+        for _, post in tree_posts:
+            self.assertNotIn("base_tree", post)
+            for entry in post["tree"]:
+                self.assertNotIn("/", entry["path"])
+        commit_calls = [data for m, ep, data in calls
+                        if m == "POST" and ep == store.REPO + "/git/commits"]
+        self.assertEqual(commit_calls[0]["parents"], [])
+        self.assertTrue(any(m == "POST" and ep == store.REPO + "/git/refs" for m, ep, _ in calls))
+
 
 if __name__ == "__main__":
     unittest.main()

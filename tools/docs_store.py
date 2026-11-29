@@ -301,10 +301,84 @@ def _restore_v1(record: dict, output: Path, read) -> None:
                  "restored archive changed")
 
 
+def _require_sha(value: object, message: str) -> str:
+    site.require(isinstance(value, str) and bool(site.SHA.fullmatch(value)), message)
+    return value
+
+
+def _existing_subtree_sha(api: GitHub, expected: str, path: str) -> str | None:
+    try:
+        resp = api.call(REPO + "/git/trees/" + expected + ":" + quote(path, safe="/"))
+    except ValueError as error:
+        if str(error).endswith("(404)"):
+            return None
+        raise
+    sha = resp.get("sha") if isinstance(resp, dict) else None
+    return _require_sha(sha, "invalid snapshot subtree")
+
+
+def _root_subtrees(api: GitHub, root_tree: str, touched: set[str]) -> dict[str, str]:
+    listing = api.call(REPO + "/git/trees/" + root_tree)
+    site.require(isinstance(listing, dict) and listing.get("truncated") is False
+                 and isinstance(listing.get("tree"), list),
+                 "invalid or truncated snapshot root tree listing")
+    subtrees: dict[str, str] = {}
+    for entry in listing["tree"]:
+        name = entry.get("path") if isinstance(entry, dict) else None
+        if name not in touched:
+            continue
+        site.require(entry.get("type") == "tree", "snapshot root entry conflicts with directory")
+        subtrees[name] = _require_sha(entry.get("sha"), "invalid snapshot root subtree")
+    return subtrees
+
+
+def _partition_files(files: dict[str, str]) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+    blobs: dict[str, str] = {}
+    subdirs: dict[str, dict[str, str]] = {}
+    for path, sha in files.items():
+        if "/" not in path:
+            blobs[path] = sha
+        else:
+            head, tail = path.split("/", 1)
+            subdirs.setdefault(head, {})[tail] = sha
+    return blobs, subdirs
+
+
+def _child_base_tree(api: GitHub, expected: str | None, base_tree: str | None,
+                     prefix: str, head: str, root_children: dict[str, str]) -> str | None:
+    if not expected or not base_tree:
+        return None
+    if not prefix:
+        return root_children.get(head)
+    return _existing_subtree_sha(api, expected, f"{prefix}/{head}")
+
+
+def _write_tree(api: GitHub, expected: str | None, base_tree: str | None,
+                prefix: str, files: dict[str, str]) -> str:
+    blobs, subdirs = _partition_files(files)
+    site.require(not (set(blobs) & set(subdirs)), "conflicting file and directory paths")
+    root_children = (_root_subtrees(api, base_tree, set(subdirs))
+                     if (not prefix and subdirs and base_tree) else {})
+    tree_entries = [{"path": name, "mode": "100644", "type": "blob", "sha": sha}
+                    for name, sha in sorted(blobs.items())]
+    for head in sorted(subdirs):
+        child_prefix = f"{prefix}/{head}" if prefix else head
+        child_base = _child_base_tree(api, expected, base_tree, prefix, head, root_children)
+        child_sha = _write_tree(api, expected, child_base, child_prefix, subdirs[head])
+        tree_entries.append({"path": head, "mode": "040000", "type": "tree", "sha": child_sha})
+    tree_entries.sort(key=lambda entry: entry["path"])
+    payload: dict[str, object] = {"tree": tree_entries}
+    if base_tree is not None:
+        payload["base_tree"] = base_tree
+    created = api.call(REPO + "/git/trees", "POST", payload)
+    sha = created.get("sha") if isinstance(created, dict) else None
+    return _require_sha(sha, "invalid created snapshot tree")
+
+
 def commit(api: GitHub, expected: str | None, payload: Path, new_index: dict) -> str:
     site.require(api.tip() == expected, "snapshot branch advanced before write")
     api.require_protection()
-    entries = []
+    files: dict[str, str] = {}
     for path in sorted(payload.rglob("*")):
         if path.is_dir():
             continue
@@ -321,15 +395,15 @@ def commit(api: GitHub, expected: str | None, payload: Path, new_index: dict) ->
                 continue
         blob = api.call(REPO + "/git/blobs", "POST", {
             "encoding": "base64", "content": base64.b64encode(path.read_bytes()).decode()})
-        entries.append({"path": name, "mode": "100644", "type": "blob", "sha": blob["sha"]})
+        files[name] = blob["sha"]
     blob = api.call(REPO + "/git/blobs", "POST", {"encoding": "utf-8", "content": site.canonical(new_index).decode()})
-    entries.append({"path": "index.json", "mode": "100644", "type": "blob", "sha": blob["sha"]})
-    tree_data = {"tree": entries}
-    if expected:
-        tree_data["base_tree"] = api.call(REPO + "/git/commits/" + expected)["tree"]["sha"]
-    tree = api.call(REPO + "/git/trees", "POST", tree_data)
+    files["index.json"] = blob["sha"]
+    base_tree = (_require_sha(api.call(REPO + "/git/commits/" + expected)["tree"]["sha"],
+                              "invalid snapshot root tree")
+                 if expected else None)
+    tree_sha = _write_tree(api, expected, base_tree, "", files)
     created = api.call(REPO + "/git/commits", "POST", {
-        "message": "Retain verified documentation composition", "tree": tree["sha"],
+        "message": "Retain verified documentation composition", "tree": tree_sha,
         "parents": [expected] if expected else []})
     site.require(api.tip() == expected, "snapshot branch advanced before activation")
     if expected:
