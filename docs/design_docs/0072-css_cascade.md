@@ -22,7 +22,7 @@ documented in \ref EditorSourceFocus "Source Focus", edit transactions in
 \ref Multithreading "Multithreading". The worker scheduler is documented by
 [0073-task_scheduler](0073-task_scheduler.md).
 
-The [original full design](https://github.com/jwmcglynn/donner/blob/9803c89f3f48dbc7fcad402737e48edf35129eba/docs/design_docs/0072-css_cascade.md)
+The [original full design](https://github.com/jwmcglynn/donner/blob/cf0862913607db4dee8abb722f400cde5f94e0de/docs/design_docs/0072-css_cascade.md)
 is preserved in immutable Git history with its rationale, benchmark plan, milestone estimates and
 original anchors.
 
@@ -39,8 +39,11 @@ original anchors.
   affected by the old and new rules. Unbounded changes fall back to a full parse or style pass.
 - The source editor tokenizes CSS regions and completes selectors, properties, values and custom
   property names without replacing XML completion.
-- Large eligible native passes use prepared worker contexts and publish results in document order;
-  unsupported or refused work uses the serial cascade.
+- Large eligible native passes run in parallel when a caller supplies
+  `RendererOptions::scheduler` (pending default scheduler enablement in
+  [0073-task_scheduler](0073-task_scheduler.md)), using prepared worker contexts and publishing
+  results in document order; unsupported, default-constructed, or refused work uses the serial
+  cascade.
 
 ## Guarantees and Boundaries
 
@@ -75,7 +78,7 @@ Native Linux and Apple parallel style tasks require 64 KiB of live client-stack 
 scheduler's separate 32 KiB reporting reserve after their stylesheets and local declarations pass
 the shallow-input admission checks. This is an admission requirement, not a fixed stack
 allocation. Other platforms and unsupported inputs stay serial. See the
-[original stack-admission rationale](https://github.com/jwmcglynn/donner/blob/9803c89f3f48dbc7fcad402737e48edf35129eba/docs/design_docs/0072-css_cascade.md#scheduler-stack-admission)
+[original stack-admission rationale](https://github.com/jwmcglynn/donner/blob/cf0862913607db4dee8abb722f400cde5f94e0de/docs/design_docs/0072-css_cascade.md#scheduler-stack-admission)
 and [0073-task_scheduler](0073-task_scheduler.md).
 
 ## Remaining Work

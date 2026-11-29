@@ -29,6 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: refs/heads/main
           persist-credentials: false
           sparse-checkout: tools/check_pr_body.py
           sparse-checkout-cone-mode: false

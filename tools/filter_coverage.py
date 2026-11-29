@@ -2,7 +2,7 @@
 """
 Script to filter out LCOV exclusion ranges from an LCOV file based on LCOV annotations in source files.
 Only LCOV_EXCL_START and LCOV_EXCL_STOP annotations are supported.
-Now also updates summary counters so that excluded lines are marked as non‑executable.
+Now also updates summary counters so that excluded lines are marked as non-executable.
 Also filters out multiline C++ comment lines.
 """
 
@@ -269,7 +269,7 @@ def main() -> None:
                     # code entirely. Test target sources (`*_tests.cc`) are already
                     # absent from the report; this drops the test *helper* libraries
                     # (fixtures, mocks, golden-compare utils) that live under
-                    # `*/tests/` — they are test infrastructure, not product code,
+                    # `*/tests/` - they are test infrastructure, not product code,
                     # so counting them in the coverage denominator is misleading.
                     if (
                         "/third_party/" in source_path

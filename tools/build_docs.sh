@@ -4,7 +4,7 @@
 #
 # Doxygen generates the API docs under generated-doxygen/html/. The
 # pre-generated binary-size HTML and the coverage archive live under
-# docs/reports/ so that `doxygen Doxyfile` itself stays fast — we don't
+# docs/reports/ so that `doxygen Doxyfile` itself stays fast - we don't
 # regenerate coverage on every docs build.
 #
 # After Doxygen runs we:

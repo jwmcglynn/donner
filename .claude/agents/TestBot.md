@@ -66,8 +66,8 @@ Prefer `EXPECT_THAT(actual, matcher)` over `EXPECT_EQ` whenever the diff between
 - **`_tests.cc` file naming**: test files are named after the _class under test_ — UpperCamelCase
   matching the main class, plus `_tests.cc` (`AGENTS.md` §Naming). One `donner_cc_test` target
   typically aggregates many per-class files (e.g. `//donner/base:base_tests` has no `base_tests.cc`).
-  Separately, every `donner_cc_{library,test,binary}` auto-emits a `{name}_lint` banned-patterns
-  py_test over its srcs+hdrs (`build_defs/rules.bzl`).
+  Separately, run `tools/lint.sh` for the repo-wide banned-patterns, formatting, and complexity
+  checks (`build_defs/check_banned_patterns.py`).
 - **Quiet mode**: `LLM=1` (set by default for in-repo agents via `.bazelrc`) suppresses renderer
   test pixel dumps and terminal previews; re-enable with `DONNER_RENDERER_TEST_VERBOSE=1` when
   diagnosing a pixel failure.

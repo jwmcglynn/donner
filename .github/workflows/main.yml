@@ -64,7 +64,7 @@ jobs:
         name: Checkout trusted admission code
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          ref: refs/heads/main
           fetch-depth: 1
           persist-credentials: false
           submodules: false

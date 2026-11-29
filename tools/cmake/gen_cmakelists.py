@@ -1055,7 +1055,7 @@ def generate_root(output_dir: Path = Path(".")) -> None:
         f.write("project(donner LANGUAGES C CXX)\n\n")
         f.write("set(CMAKE_CXX_STANDARD 20)\n")
         f.write("set(CMAKE_CXX_STANDARD_REQUIRED ON)\n\n")
-        # Force static libraries — template specializations are spread across
+        # Force static libraries - template specializations are spread across
         # libraries and resolved at binary link time (like Bazel).
         f.write("set(BUILD_SHARED_LIBS OFF CACHE BOOL \"\" FORCE)\n\n")
         f.write("include(FetchContent)\n\n")
@@ -1232,7 +1232,7 @@ def generate_root(output_dir: Path = Path(".")) -> None:
         # Discover every internal Bazel package that contains at least one C++
         # target and emit a corresponding add_subdirectory() line.  This keeps
         # the root CMakeLists.txt in sync with the Bazel graph instead of
-        # relying on a hand‑maintained list.
+        # relying on a hand-maintained list.
         discovered_pkgs = {
             target.package
             for label, target in get_cmake_targets().items()
@@ -1243,7 +1243,7 @@ def generate_root(output_dir: Path = Path(".")) -> None:
             if label != "//:donner" and target.kind in _RESOURCE_KINDS
         }
 
-        # Skip third‑party packages that are handled manually elsewhere.
+        # Skip third-party packages that are handled manually elsewhere.
         discovered_pkgs = {pkg for pkg in discovered_pkgs if not _is_skipped_package(pkg)}
 
         for pkg in sorted(discovered_pkgs):
@@ -1982,7 +1982,7 @@ def _install_surface_errors(gen_root: Path, generated_files: Set[Path]) -> List[
 def _validate_generated_output(gen_root: Path, workspace: Path, generated_files: Set[Path]) -> List[str]:
     """Statically validate the generated CMakeLists.txt files.
 
-    Only the files in *generated_files* (relative paths) are validated — this
+    Only the files in *generated_files* (relative paths) are validated - this
     excludes vendored/untouched third-party CMakeLists.txt files.
 
     Checks:

@@ -28,7 +28,7 @@
 #   FUZZ_LOAD_THRESHOLD 1-min load average threshold (default: 0 = disabled)
 #   FUZZ_STEAL_THRESHOLD  CPU steal time % above which quiet mode activates
 #                       (default: 10). Steal time indicates the hypervisor is
-#                       giving CPU to other VMs/host processes — the best
+#                       giving CPU to other VMs/host processes - the best
 #                       signal that other users are active on the host.
 
 set -euo pipefail
@@ -156,7 +156,7 @@ check_new_commits() {
     fi
 
     if [ -z "$last_commit" ]; then
-        log "First run — no previous commit recorded"
+        log "First run - no previous commit recorded"
     else
         local count
         count=$(git -C "$FUZZ_REPO_DIR" rev-list --count "$last_commit".."$current_head" 2>/dev/null || echo "?")
@@ -222,7 +222,7 @@ check_quiet_hours() {
         return 0
     fi
 
-    # 1. CPU steal time — best signal for host contention in a VM.
+    # 1. CPU steal time - best signal for host contention in a VM.
     #    When the hypervisor gives CPU to other VMs, steal time rises.
     #    Set to -1 to disable this check entirely.
     if [ "$FUZZ_STEAL_THRESHOLD" -ge 0 ]; then
@@ -263,7 +263,7 @@ check_quiet_hours() {
         return 0
     fi
 
-    # Quiet mode is active — decide what to do
+    # Quiet mode is active - decide what to do
     case "$FUZZ_QUIET_MODE" in
         skip)
             log "Quiet hours: skipping fuzzing (FUZZ_QUIET_MODE=skip)"
@@ -366,7 +366,7 @@ main() {
         exit 0
     fi
 
-    # Check if VM is shared — may reduce workers or skip entirely
+    # Check if VM is shared - may reduce workers or skip entirely
     if ! check_quiet_hours; then
         exit 0
     fi

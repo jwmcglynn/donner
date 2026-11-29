@@ -174,7 +174,7 @@ class TestQuietHours:
 
     def test_no_contention_full_speed(self, tmp_path):
         """When no contention signals, run at full capacity."""
-        # Disable steal check (set to 100% — impossible to exceed) to test
+        # Disable steal check (set to 100% - impossible to exceed) to test
         # the no-contention path predictably
         result = run_trigger(
             tmp_path,

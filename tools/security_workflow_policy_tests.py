@@ -957,9 +957,9 @@ def _gatekeeper_source_violations(workflow):
         ([_step_key(step, "id", 8) for step in steps] ==
          ["admission_source", "comparison_source", "dup_push", "docs_only", "pr_trust"], "admission step order changed"),
         (_step_key(source, "uses", 8) == "actions/checkout@v7" and
-         _with_key(source, "ref", 8) == "${{ github.event.pull_request.base.sha || github.sha }}"
+         _with_key(source, "ref", 8) == "refs/heads/main"
          and _with_key(source, "path", 8) is None and
-         _with_key(source, "repository", 8) is None, "admission source is not the immutable base"),
+         _with_key(source, "repository", 8) is None, "admission source is not refs/heads/main"),
         (_step_values(source, "sparse-checkout") ==
          ["tools/ci/gatekeeper.py", "tools/ci/github_rate_limit.py", ".github/actions/pr-trust"],
          "admission checkout includes unexpected code"),
@@ -2430,7 +2430,10 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertIn("git rev-list --parents -1 HEAD", preflight)
         self.assertIn('"$checkout" == "$GITHUB_SHA"', preflight)
         self.assertIn('"$second" == "$PR_HEAD"', preflight)
-        self.assertIn("ref: ${{ steps.planner-ref.outputs.revision }}", preflight)
+        self.assertIn(
+            "ref: ${{ needs.trust.outputs.trusted_pr == 'true' && steps.planner-ref.outputs.revision || 'refs/heads/main' }}",
+            preflight,
+        )
         self.assertIn("steps.determine.outcome == 'success'", preflight)
         self.assertIn("|| 'full'", preflight)
         self.assertNotIn("secrets.", preflight)
@@ -4894,11 +4897,12 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         for path in (".github/workflows/editor_wasm.yml", ".github/workflows/sanitizers-pr.yml"):
             with self.subTest(workflow=path):
                 checkout, decision = _steps(_jobs(self.supply_chain_files[path])["trust"])
-                self.assertEqual(_with_key(checkout, "ref", 8),
-                                 "${{ github.event.pull_request.base.sha || github.sha }}")
+                self.assertEqual(_with_key(checkout, "ref", 8), "refs/heads/main")
                 self.assertEqual(_with_key(checkout, "sparse-checkout", 8), ".github/actions/pr-trust")
                 self.assertEqual(_with_key(checkout, "persist-credentials", 8), "false")
                 self.assertEqual(_step_key(decision, "uses", 8), "./.github/actions/pr-trust")
+        metadata_checkout, _ = _steps(_jobs(self.supply_chain_files[".github/workflows/pr_metadata.yml"])["pr-body"])
+        self.assertEqual(_with_key(metadata_checkout, "ref", 8), "refs/heads/main")
 
     def test_gatekeeper_uses_immutable_admission_code(self):
         for path in (".github/workflows/main.yml", ".github/workflows/cmake.yml"):
@@ -4907,7 +4911,8 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             self.assertEqual(_jobs(self.supply_chain_files[".github/workflows/main.yml"])["gatekeeper"],
                              _jobs(workflow)["gatekeeper"])
             for old, new in (
-                ("github.event.pull_request.base.sha || github.sha", "github.sha"),
+                ("ref: refs/heads/main", "ref: ${{ github.event.pull_request.base.sha || github.sha }}"),
+                ("ref: refs/heads/main", "ref: ${{ github.sha }}"),
                 ("path: pr-input", "path: ."),
                 ('python3 "$GITHUB_WORKSPACE/tools/ci/gatekeeper.py" docs-only',
                  "python3 tools/ci/gatekeeper.py docs-only"),

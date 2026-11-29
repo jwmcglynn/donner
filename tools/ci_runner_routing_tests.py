@@ -113,7 +113,7 @@ class CiRunnerRoutingTest(unittest.TestCase):
     def test_unified_canary_default_comes_from_the_base_trust_action(self):
         gate = self._job_body("gatekeeper")
         local = self._job_body("linux-self-hosted")
-        self.assertIn("ref: ${{ github.event.pull_request.base.sha || github.sha }}", gate)
+        self.assertIn("ref: refs/heads/main", gate)
         self.assertIn("unified_re_default: ${{ steps.pr_trust.outputs.unified_re_default }}", gate)
         output = self.trust_action.split("  unified_re_default:\n", 1)[1].split("  renovate_pr:", 1)[0]
         self.assertIn("value: ${{ steps.classify.outputs.trusted_pr }}", output)

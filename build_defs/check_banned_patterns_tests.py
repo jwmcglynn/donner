@@ -800,6 +800,7 @@ const char* text = "it's quoted";
             (repo / "tools").mkdir()
             (repo / "donner" / "base").mkdir(parents=True)
             (repo / "examples").mkdir()
+            (repo / "benchmarks").mkdir()
             shutil.copy2(_CHECKER_PATH, repo / "build_defs" / "check_banned_patterns.py")
             shutil.copy2(
                 Path(__file__).resolve().parents[1] / "tools" / "lint.sh",
