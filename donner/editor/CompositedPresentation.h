@@ -245,6 +245,18 @@ public:
            currentCommittedScene);
   }
 
+  /// Adopt updated presentation resources while preserving any accepted active entity/preview.
+  void notePreparedOverviewResources(
+      std::shared_ptr<const GlTextureCache::PresentationResources> resources, Entity fallbackEntity,
+      std::optional<SelectTool::ActiveDragPreview> fallbackPreview,
+      bool currentCommittedScene = false) {
+    const auto cache = currentCache();
+    notePreparedResources(
+        std::move(resources), cache.has_value() ? cache->entity : fallbackEntity,
+        cache.has_value() ? cache->representedPreview : std::move(fallbackPreview),
+        currentCommittedScene);
+  }
+
   /// Record a complete non-window raster cache, which does not own GPU registrations.
   void noteCachedTextures(
       Entity entity, std::uint64_t version, const Vector2i& canvasSize,

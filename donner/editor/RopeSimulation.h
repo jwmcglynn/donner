@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "donner/base/Path.h"
+#include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
 
 namespace donner::editor {
@@ -102,7 +103,7 @@ public:
               const RopeSimulationOptions& options);
 
   /// Return the simulated particle positions.
-  [[nodiscard]] std::span<const Vector2d> points() const { return positions_; }
+  [[nodiscard]] std::span<const Vector2d> points() const UTILS_LIFETIME_BOUND { return positions_; }
 
   /// Return true when this rope has no particles.
   [[nodiscard]] bool empty() const { return positions_.empty(); }

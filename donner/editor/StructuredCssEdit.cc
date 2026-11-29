@@ -55,6 +55,30 @@ bool AppendDecoded(std::string& destination, std::string_view decoded,
   return true;
 }
 
+StructuredCssSourceEncoding ClassifyEmbeddedCData(std::string_view raw, std::size_t relStart,
+                                                  std::size_t relEnd) {
+  bool cdata = false;
+  bool partialCData = false;
+  xml::Tokenize(raw, [&](const xml::XMLToken& token) {
+    if (token.type != xml::XMLTokenType::CData) {
+      return;
+    }
+    const auto range = ByteRange(token.range, raw.size());
+    if (!range) {
+      return;
+    }
+    if (range->start <= relStart && relEnd <= range->end) {
+      cdata = true;
+    } else if (range->start < relEnd && relStart < range->end) {
+      partialCData = true;
+    }
+  });
+  if (partialCData) {
+    return StructuredCssSourceEncoding::Unmapped;
+  }
+  return cdata ? StructuredCssSourceEncoding::CData : StructuredCssSourceEncoding::Text;
+}
+
 StructuredCssSourceEncoding EmbeddedEncoding(const svg::SVGStyleElement& stylesheet,
                                              std::string_view source, SourceByteRange item) {
   const auto node = xml::XMLNode::TryCast(stylesheet.entityHandle());
@@ -63,14 +87,7 @@ StructuredCssSourceEncoding EmbeddedEncoding(const svg::SVGStyleElement& stylesh
     return StructuredCssSourceEncoding::Unmapped;
   }
   const auto raw = source.substr(owner->start, owner->end - owner->start);
-  bool cdata = false;
-  xml::Tokenize(raw, [&](const xml::XMLToken& token) {
-    const auto range = ByteRange(token.range, raw.size());
-    if (token.type == xml::XMLTokenType::CData && range) {
-      cdata |= range->start <= item.start - owner->start && item.end - owner->start <= range->end;
-    }
-  });
-  return cdata ? StructuredCssSourceEncoding::CData : StructuredCssSourceEncoding::Text;
+  return ClassifyEmbeddedCData(raw, item.start - owner->start, item.end - owner->start);
 }
 
 std::optional<SourceRange> IncludeDecodedSemicolon(const std::optional<SourceRange>& authored,
@@ -354,9 +371,27 @@ bool AllowsEdit(const StructuredCssTarget& target, StructuredCssOperation operat
           operation != Operation::InsertRule);
 }
 
+bool IsCDataContent(std::string_view text);
+
+std::optional<RcString> EncodeCssForTarget(const StructuredCssTarget& target,
+                                           std::string_view css) {
+  using Encoding = StructuredCssSourceEncoding;
+  switch (target.encoding) {
+    case Encoding::Attribute: return xml::EscapeAttributeValue(css, target.attributeQuote);
+    case Encoding::Text: return xml::EscapeTextContent(css);
+    case Encoding::CData: return IsCDataContent(css) ? std::optional(RcString(css)) : std::nullopt;
+    case Encoding::Unmapped: return std::nullopt;
+  }
+  return std::nullopt;
+}
+
 std::optional<CssReplacement> InsertDeclaration(const StructuredCssTarget& target,
                                                 std::string_view replacement) {
   if (!target.insertDeclaration) {
+    return std::nullopt;
+  }
+  const auto encoded = EncodeCssForTarget(target, replacement);
+  if (!encoded) {
     return std::nullopt;
   }
   const bool beforeTail = target.declarationInsertionBeforeTail;
@@ -366,11 +401,41 @@ std::optional<CssReplacement> InsertDeclaration(const StructuredCssTarget& targe
   } else if (!beforeTail || target.insertDeclaration->start != target.rule.start) {
     bytes += ' ';
   }
-  bytes.append(replacement);
+  bytes.append(*encoded);
   if (beforeTail && !replacement.ends_with(';')) {
     bytes += ';';
   }
   return CssReplacement{*target.insertDeclaration, std::move(bytes)};
+}
+
+std::optional<CssReplacement> ReplaceEncodedExtent(const StructuredCssTarget& target,
+                                                   StructuredCssOperation operation,
+                                                   std::string_view replacement) {
+  const auto range = ReplacementExtent(target, operation);
+  const auto encoded = range ? EncodeCssForTarget(target, replacement) : std::nullopt;
+  return encoded ? std::optional(CssReplacement{*range, std::string(*encoded)}) : std::nullopt;
+}
+
+std::optional<CssReplacement> InsertEncodedRule(const StructuredCssTarget& target,
+                                                std::string_view replacement) {
+  const auto encoded = EncodeCssForTarget(target, replacement);
+  return encoded ? std::optional(CssReplacement{{target.rule.end, target.rule.end},
+                                                "\n" + std::string(*encoded)})
+                 : std::nullopt;
+}
+
+bool IsRemovalOperation(StructuredCssOperation operation) {
+  return operation == StructuredCssOperation::RemoveDeclaration ||
+         operation == StructuredCssOperation::RemoveRule ||
+         operation == StructuredCssOperation::RemoveImportant;
+}
+
+std::optional<CssReplacement> AddImportantReplacement(const StructuredCssTarget& target) {
+  if (target.priority || !target.value ||
+      target.encoding == StructuredCssSourceEncoding::Unmapped) {
+    return std::nullopt;
+  }
+  return CssReplacement{{target.value->end, target.value->end}, " !important"};
 }
 
 std::optional<CssReplacement> MakeReplacement(const StructuredCssTarget& target,
@@ -380,19 +445,20 @@ std::optional<CssReplacement> MakeReplacement(const StructuredCssTarget& target,
   if (!AllowsEdit(target, operation)) {
     return std::nullopt;
   }
-  switch (operation) {
-    case Operation::AddImportant:
-      if (target.priority || !target.value) {
-        return std::nullopt;
-      }
-      return CssReplacement{{target.value->end, target.value->end}, " !important"};
-    case Operation::InsertDeclaration: return InsertDeclaration(target, replacement);
-    case Operation::InsertRule:
-      return CssReplacement{{target.rule.end, target.rule.end}, "\n" + std::string(replacement)};
-    default: break;
+  if (operation == Operation::AddImportant) {
+    return AddImportantReplacement(target);
   }
-  const auto range = ReplacementExtent(target, operation);
-  return range ? std::optional(CssReplacement{*range, std::string(replacement)}) : std::nullopt;
+  if (operation == Operation::InsertDeclaration) {
+    return InsertDeclaration(target, replacement);
+  }
+  if (operation == Operation::InsertRule) {
+    return InsertEncodedRule(target, replacement);
+  }
+  if (IsRemovalOperation(operation)) {
+    const auto range = ReplacementExtent(target, operation);
+    return range ? std::optional(CssReplacement{*range, std::string()}) : std::nullopt;
+  }
+  return ReplaceEncodedExtent(target, operation, replacement);
 }
 
 bool IsCurrent(EditorApp& app, std::string_view source, const StructuredCssTarget& target) {
@@ -480,16 +546,7 @@ std::optional<RcString> EncodeMovedCss(const StructuredCssTarget& from,
   if (SameEncoding(from, destination) && !from.declarationClosedForMove) {
     return RcString(original);
   }
-  switch (destination.encoding) {
-    case Encoding::Attribute:
-      return xml::EscapeAttributeValue(from.decodedMoveText, destination.attributeQuote);
-    case Encoding::Text: return xml::EscapeTextContent(from.decodedMoveText);
-    case Encoding::CData:
-      return IsCDataContent(from.decodedMoveText) ? std::optional(RcString(from.decodedMoveText))
-                                                  : std::nullopt;
-    case Encoding::Unmapped: return std::nullopt;
-  }
-  return std::nullopt;
+  return EncodeCssForTarget(destination, from.decodedMoveText);
 }
 
 SourceByteRange Between(SourceByteRange first, SourceByteRange second) {

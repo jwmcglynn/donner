@@ -101,16 +101,16 @@ int main(int argc, char** argv) {
         postMessage: () => { globalThis.__heldPulses += 1; }
       };
     });
-    // clang-format on
-    gWorker1 = std::make_unique<std::thread>([] {
-      for (int i = 0; i < 32; ++i) {
-        donner::gpu::browser::RunOnBrowserGpuOwner([] {});
-      }
-      gWorker1Done.store(1, std::memory_order_release);
-    });
-    emscripten_set_timeout(&PollWorker1, 5.0, nullptr);
-    emscripten_exit_with_live_runtime();
-    return 0;
+// clang-format on
+gWorker1 = std::make_unique<std::thread>([] {
+  for (int i = 0; i < 32; ++i) {
+    donner::gpu::browser::RunOnBrowserGpuOwner([] {});
   }
-  return 2;
+  gWorker1Done.store(1, std::memory_order_release);
+});
+emscripten_set_timeout(&PollWorker1, 5.0, nullptr);
+emscripten_exit_with_live_runtime();
+return 0;
+}
+return 2;
 }

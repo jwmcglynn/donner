@@ -1199,13 +1199,11 @@ TEST(EditorSyncTest, StructuredCssEditEscapesXmlAttributeTextAndRejectsCDataTerm
                                        StructuredCssOperation::InsertDeclaration,
                                        R"(font-family: "Open Sans" & <tag>)"));
     EXPECT_THAT(text.getText(),
-                testing::HasSubstr(
-                    "font-family: &quot;Open Sans&quot; &amp; &lt;tag&gt;"));
+                testing::HasSubstr("font-family: &quot;Open Sans&quot; &amp; &lt;tag&gt;"));
     const auto rect = app.document().document().querySelector("#r");
     ASSERT_THAT(rect, testing::Optional(testing::_));
     EXPECT_THAT(rect->getAttribute("style"),
-                testing::Optional(
-                    testing::HasSubstr(R"(font-family: "Open Sans" & <tag>)")));
+                testing::Optional(testing::HasSubstr(R"(font-family: "Open Sans" & <tag>)")));
   }
 
   {

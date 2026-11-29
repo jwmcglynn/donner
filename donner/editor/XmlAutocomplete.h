@@ -8,6 +8,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "donner/base/Utils.h"
+
 namespace donner::editor {
 
 /// XML/SVG source context at an editor cursor offset.
@@ -65,9 +67,9 @@ public:
   /// True once either shared limit prevents collecting another distinct value.
   bool full() const { return full_; }
   /// Sorted class names without a leading dot.
-  std::span<const std::string> classNames() const { return classNames_; }
+  std::span<const std::string> classNames() const UTILS_LIFETIME_BOUND { return classNames_; }
   /// Sorted IDs without a leading hash.
-  std::span<const std::string> ids() const { return ids_; }
+  std::span<const std::string> ids() const UTILS_LIFETIME_BOUND { return ids_; }
 
 private:
   // Index the owning vector by integer position so vector reallocation never invalidates a key.

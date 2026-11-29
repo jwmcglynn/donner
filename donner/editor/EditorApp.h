@@ -27,6 +27,7 @@
 
 #include "donner/base/Box.h"
 #include "donner/base/Transform.h"
+#include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
 #include "donner/editor/AsyncSVGDocument.h"
 #include "donner/editor/AttributeWriteback.h"
@@ -154,7 +155,9 @@ public:
   }
 
   /// The last source text known to be in sync with the DOM.
-  [[nodiscard]] std::string_view cleanSourceText() const { return cleanSourceText_; }
+  [[nodiscard]] std::string_view cleanSourceText() const UTILS_LIFETIME_BOUND {
+    return cleanSourceText_;
+  }
 
   /// Reload the last clean source baseline and clear transient document state.
   [[nodiscard]] bool revertToCleanSource();
