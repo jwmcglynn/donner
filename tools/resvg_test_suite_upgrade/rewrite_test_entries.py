@@ -10,8 +10,8 @@ Consumes:
   - rename_map.json (from build_rename_map.py)
 
 Produces:
-  - resvg_test_suite.cc.new   — draft rewritten source
-  - migration_report.md       — migrated / orphaned / ambiguous / low-confidence
+  - resvg_test_suite.cc.new   - draft rewritten source
+  - migration_report.md       - migrated / orphaned / ambiguous / low-confidence
                                 counts and per-entry details
 
 The new file uses `getTestsInCategory("painting/fill", { ... })` style discovery
@@ -66,7 +66,7 @@ def sanitize_suite_name(category: str) -> str:
 
 # Custom golden override files have names like "resvg-a-fill-010.png". In the
 # source these can be expressed as a single string literal or as adjacent
-# C++ string literals (implicit concatenation) — handle both.
+# C++ string literals (implicit concatenation) - handle both.
 #
 # Matches `Params::WithGoldenOverride("..." "..." ...)` with one or more
 # adjacent string literals, capturing the literals span so we can replace it.
@@ -99,7 +99,7 @@ def rewrite_golden_override(
 
 
 # Match factory calls where we can inject a reason argument as the last positional arg.
-# Keep this conservative — only rewrite the exact forms we know the codemod emits.
+# Keep this conservative - only rewrite the exact forms we know the codemod emits.
 SKIP_RE = re.compile(r"Params::Skip\(\)")
 RENDER_ONLY_RE = re.compile(r"Params::RenderOnly\(\)")
 RETIRED_RENDER_ONLY_NOTE = (
@@ -147,7 +147,7 @@ def inject_reason(params: str, comment: str) -> str:
             f'Params::WithThreshold({m1.group(1)}, kDefaultMismatchedPixels, "{reason}")'
         ) + params[m1.end():]
 
-    # Everything else (WithGoldenOverride, chained Params() builders) — append
+    # Everything else (WithGoldenOverride, chained Params() builders) - append
     # .withReason("...") so the reason lands on the final object. This works
     # regardless of how the object was constructed.
     return params + f'.withReason("{reason}")'
@@ -191,7 +191,7 @@ def build_new_suites(
             })
 
         # Flag entries whose params expression contains '//' (inline comments
-        # that got smushed by the extractor) — these need manual cleanup.
+        # that got smushed by the extractor) - these need manual cleanup.
         if "//" in new_params:
             ambiguous.append({
                 "old_filename": old_filename,
@@ -220,7 +220,7 @@ def emit_source(
     blocks, one per directory in sorted order.
 
     The entries inside each suite are sorted by new filename for stability.
-    This is a DRAFT — it assumes the file header, getTestsInCategory helper,
+    This is a DRAFT - it assumes the file header, getTestsInCategory helper,
     and TEST_P function already exist elsewhere in the file. The caller must
     splice this output in place of the old INSTANTIATE_TEST_SUITE_P section.
 
@@ -243,7 +243,7 @@ def emit_source(
         suite_name = sanitize_suite_name(category)
 
         if not entries:
-            # No overrides in this category — emit a one-liner default suite.
+            # No overrides in this category - emit a one-liner default suite.
             lines.append(f"INSTANTIATE_TEST_SUITE_P({suite_name}, ImageComparisonTestFixture,")
             lines.append(f'                         ValuesIn(getTestsInCategory("{category}")),')
             lines.append(f"                         TestNameFromFilename);")
@@ -307,7 +307,7 @@ def emit_report(
     else:
         for o in orphaned:
             lines.append(
-                f"- `{o['old_filename']}` — `{o['params']}` // {o['comment']} "
+                f"- `{o['old_filename']}` - `{o['params']}` // {o['comment']} "
                 f"(was in {o['suite_name']})")
     lines.append("")
 

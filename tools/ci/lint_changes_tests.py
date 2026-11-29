@@ -183,6 +183,19 @@ class LintChangesTest(unittest.TestCase):
         self.assertIn("Check retained source exemptions", phases)
         self.assertEqual(list(lint.commands([], self.base)), [])
 
+    def test_changed_non_cpp_source_in_governed_tree_runs_banned_patterns(self):
+        Path("tools").mkdir(parents=True, exist_ok=True)
+        Path("tools/example.py").write_text("value = 1\n")
+        git("config", "user.email", "tests@example.invalid")
+        git("config", "user.name", "Test")
+        git("add", "tools/example.py")
+        git("commit", "-m", "add governed python file")
+        phases = dict(lint.commands(["tools/example.py"], self.head))
+        self.assertEqual(
+            phases["Check changed non-C++ source for banned patterns"],
+            [sys.executable, "build_defs/check_banned_patterns.py", "--", "tools/example.py"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -69,7 +69,7 @@ if [ "$ONE_SHOT" = "1" ]; then
     exit $?
 fi
 
-# Loop mode — long-lived container that replaces systemd timer.
+# Loop mode - long-lived container that replaces systemd timer.
 # Runs indefinitely, checking for new commits every LOOP_INTERVAL.
 while true; do
     update_repo

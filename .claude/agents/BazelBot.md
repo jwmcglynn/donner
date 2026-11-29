@@ -30,10 +30,11 @@ variant lanes, `donner-fuzzing` for the fuzzer workflow, `donner-pr-ci` for CI m
 
 ## Custom rules — what they do
 
-`donner_cc_library` (and `_test`, `_binary`) auto-emit a `{name}_lint` py_test that runs
-`check_banned_patterns.py` on all string-form `srcs`/`hdrs`. If a user hits a `*_lint` failure,
-they tripped one of the `_RULES` (enforced on file content, not dep graph). Currently 8 rules —
-**always read the script for the authoritative list**; the highlights:
+`tools/lint.sh` runs `build_defs/check_banned_patterns.py` across the repository source trees
+(`donner/`, `examples/`, `tools/`, `benchmarks/`, `build_defs/`), replacing the old per-target
+`{name}_lint` py_tests. If a user hits a banned-patterns failure, they tripped one of the `_RULES`
+(enforced on file content, not dep graph) — **always read the script for the authoritative list**;
+the highlights:
 
 - `long long` — use `std::int64_t`/`std::uint64_t`/`std::size_t` (`long long` != `int64_t` on
   macOS, see PR #415).
@@ -103,10 +104,11 @@ The single source of truth for local validation is `bazel test //...`. It runs:
 1. All unit tests at the default config (`tiny_skia` backend, basic text ON, filters ON).
 2. The `tiny`, `text_full`, and `geode` variant lanes via the auto-emitted `*_tiny` /
    `*_text_full` / `*_geode` wrappers from `donner_cc_test(variants=…)` in `build_defs/rules.bzl`.
-3. All auto-emitted `*_lint` py_tests (tagged `lint`, `banned_patterns`).
 
 Plus, separately:
 
+- `tools/lint.sh` — repo-wide banned-patterns, formatting, and complexity checks (replaced the old
+  per-target `*_lint` py_tests).
 - `python3 tools/cmake/gen_cmakelists.py --check` — regenerates and statically validates the CMake
   output. Runs **outside** Bazel because it uses `bazel query`/`cquery`. Add `--build` for the
   opt-in compile gate.
@@ -125,10 +127,11 @@ exists for third-party integrators who can't take a Bazel dep.
 
 ## Common tasks
 
-**"Add a new `cc_library`"** — use `donner_cc_library` (not raw `cc_library`) so the lint gets
-emitted. Follow the pattern in neighboring BUILD files for visibility and deps.
+**"Add a new `cc_library`"** — use `donner_cc_library` (not raw `cc_library`) so the standard
+Donner flags and visibility checks apply. Follow the pattern in neighboring BUILD files for
+visibility and deps.
 
-**"Why is my `*_lint` test failing?"** — read `build_defs/check_banned_patterns.py`, match the
+**"Why is `tools/lint.sh` failing?"** — read `build_defs/check_banned_patterns.py`, match the
 regex against their file, suggest the remediation text from the rule. Consider
 `// NOLINT(banned_patterns: <reason>)` if they have a legitimate exception.
 

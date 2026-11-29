@@ -2,7 +2,7 @@
 """Web dashboard for Donner continuous fuzzing.
 
 Serves a live HTML dashboard showing fuzzing status, coverage trends,
-corpus growth, and crash history. Zero external dependencies — uses
+corpus growth, and crash history. Zero external dependencies - uses
 only Python stdlib.
 
 Usage:
@@ -523,7 +523,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def log_message(self, format, *args):
-        # Quieter logging — just method + path
+        # Quieter logging - just method + path
         sys.stderr.write(f"[dashboard] {args[0]}\n")
 
 

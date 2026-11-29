@@ -137,7 +137,7 @@ def build_rename_chains(
             current = ev.dst
             hops += 1
             if current in visited:
-                # Shouldn't happen — git history is a DAG — but guard anyway.
+                # Shouldn't happen - git history is a DAG - but guard anyway.
                 break
             visited.add(current)
 

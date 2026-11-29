@@ -89,7 +89,7 @@ def main() -> int:
         after_needle = idx + len(needle)
 
         if source[after_needle] == ")":
-            # Form A — no overrides. Upgrade to Form B.
+            # Form A - no overrides. Upgrade to Form B.
             # Build the new override block.
             indent = "                                    "  # matches codemod output
             entries = [
@@ -112,7 +112,7 @@ def main() -> int:
             category_not_found += len(filenames)
             continue
 
-        # Form B — existing override map. Find the '{' that opens it.
+        # Form B - existing override map. Find the '{' that opens it.
         open_brace = source.find("{", after_needle)
         # Balance braces to find the matching close.
         depth = 0

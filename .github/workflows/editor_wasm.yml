@@ -88,7 +88,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          ref: refs/heads/main
           sparse-checkout: .github/actions/pr-trust
 
       - id: pr_trust
@@ -131,7 +131,7 @@ jobs:
       - name: Checkout the trusted planner
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.planner-ref.outputs.revision }}
+          ref: ${{ needs.trust.outputs.trusted_pr == 'true' && steps.planner-ref.outputs.revision || 'refs/heads/main' }}
           path: hosted-planner
           persist-credentials: false
           submodules: false

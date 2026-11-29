@@ -13,6 +13,9 @@ from build_defs.check_text_tier_defines import is_governed as text_tier_governed
 from tools.rust_boundary.rust_scopes import is_build_graph_path, is_rust_source_path
 
 CPP = (".cc", ".h", ".cpp", ".hpp", ".mm")
+NON_CPP_BANNED = (".bzl", ".css", ".html", ".js", ".py", ".sh", ".ts", ".tsx")
+BANNED_ROOTS = ("donner/", "examples/", "tools/", "benchmarks/", "build_defs/")
+BANNED_EXCLUDED_PATHS = ("examples/render_test.cc", "examples/wasm_reproducer.cc")
 JS = (".js", ".jsx", ".es6", ".mjs")
 ZERO = "0" * 40
 
@@ -145,19 +148,19 @@ def commands(paths, base):
     yield from relationship_commands(paths)
 
 
-def tracked_cpp():
+def tracked_sources(suffixes):
     paths = (os.fsdecode(p) for p in git("ls-files", "-z").split(b"\0") if p)
-    return [p for p in paths if p.endswith(CPP) and not p.startswith("third_party/")
+    return [p for p in paths if p.endswith(suffixes) and not p.startswith("third_party/")
             and Path(p).is_file() and not Path(p).is_symlink()]
 
 
 def source_commands(paths, regular, base):
     policy = {"build_defs/check_banned_patterns.py", ".clang-format", "tools/format/clang_format.sh"}
     if policy.intersection(paths):
-        cpp = tracked_cpp()
+        cpp = tracked_sources(CPP)
         if "build_defs/check_banned_patterns.py" in paths:
-            banned = [p for p in cpp if p.startswith(("donner/", "tools/", "examples/"))
-                      and Path(p).name not in ("render_test.cc", "wasm_reproducer.cc")]
+            banned = [p for p in tracked_sources(CPP + NON_CPP_BANNED)
+                      if p.startswith(BANNED_ROOTS) and p not in BANNED_EXCLUDED_PATHS]
             yield from file_commands("Check sources against changed banned patterns",
                                      [sys.executable, "build_defs/check_banned_patterns.py", "--"], banned)
         if ".clang-format" in paths or "tools/format/clang_format.sh" in paths:
@@ -165,6 +168,9 @@ def source_commands(paths, regular, base):
                                      "--dry-run", "--Werror", "--style=file", "--"], cpp)
     yield from file_commands("Check changed C++ source and formatting",
                              ["tools/lint.sh", "--changed-cpp", base], [p for p in regular if p.endswith(CPP)])
+    yield from file_commands("Check changed non-C++ source for banned patterns",
+                             [sys.executable, "build_defs/check_banned_patterns.py", "--"],
+                             [p for p in regular if p.endswith(NON_CPP_BANNED) and p.startswith(BANNED_ROOTS)])
     if set(paths) & (policy | {"tools/lint.sh", "tools/lint_braces_tests.py"}):
         yield "Check brace lint regression", [sys.executable, "tools/lint_braces_tests.py"]
 

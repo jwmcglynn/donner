@@ -66,7 +66,7 @@ def extract_category_from_path(svg_path: str) -> Optional[str]:
     The post-upgrade layout places every test at
     ``<runfiles root>/tests/<category>/<feature>/<name>.svg``. The category
     is the relative directory portion (everything between ``tests/`` and the
-    final filename) — e.g. ``text/textPath`` or ``painting/fill``.
+    final filename) - e.g. ``text/textPath`` or ``painting/fill``.
 
     Examples:
         ".../resvg-test-suite/tests/painting/fill/rgb-int-int-int.svg"
@@ -379,7 +379,7 @@ def identify_missing_features(skip_map: dict[str, str], category: Optional[str] 
     (e.g. ``simple-case.svg``) without the category directory, the
     ``category`` filter is advisory: callers should scope the skip_map
     themselves before calling if they want strict category filtering.
-    A passed ``category`` is therefore ignored here — preserved as a
+    A passed ``category`` is therefore ignored here - preserved as a
     parameter for backwards compatibility.
 
     Args:

@@ -63,5 +63,5 @@ synchronized with source.
 
 See the [v0.8 showcase retrospective](0059-v0_8_showcase_retrospective.md) for review findings and
 remaining release actions. The
-[original design and implementation plan](https://github.com/jwmcglynn/donner/blob/d09105003fda24cac5de05e3a364879acbed182a/docs/design_docs/0047-v0_8_showcase.md)
+[original design and implementation plan](https://github.com/jwmcglynn/donner/blob/774b16240fa9b240fb41497829ecc3381805a497/docs/design_docs/0047-v0_8_showcase.md)
 remain available in git history.

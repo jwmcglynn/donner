@@ -94,7 +94,7 @@ class TestMinimizeTarget:
         (persistent / "test_fuzzer").mkdir(parents=True)
         (persistent / "test_fuzzer" / "p1").write_bytes(b"x")
 
-        # Use a fake binary that will fail — we just want to check counting
+        # Use a fake binary that will fail - we just want to check counting
         fake_binary = tmp_path / "fake"
         fake_binary.write_text("#!/bin/bash\nexit 1\n")
         fake_binary.chmod(0o755)
@@ -353,7 +353,7 @@ class TestUpdateIntreeLogic:
         (intree / "kept").write_bytes(b"keep")
         (intree / "extra").write_bytes(b"extra")
 
-        # Don't prune — just copy new files
+        # Don't prune - just copy new files
         persistent_files = {f.name: f for f in persistent.iterdir() if f.is_file()}
         for name, src in persistent_files.items():
             dest = intree / name

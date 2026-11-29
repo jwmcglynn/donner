@@ -133,6 +133,53 @@ def _rect(x: int, y: int, w: int, h: int, color: Color) -> str:
     )
 
 
+def _render_subrow_rects(
+    row: list[tuple[Color, Color, int]],
+    subrow: int,
+    grid_ox: int,
+    y: int,
+    subpx_w: int,
+    subpx_h: int,
+) -> list[str]:
+    rects: list[str] = []
+    x_start = 0
+    current_color: Color | None = None
+    for col_idx, cell in enumerate(row):
+        for subcol in (0, 1):  # 0 = left (UL/LL), 1 = right (UR/LR)
+            quadrant = subrow * 2 + subcol
+            color = _subpixel_color(cell, quadrant)
+            pixel_x = col_idx * 2 + subcol  # in sub-pixel units
+            if color != current_color:
+                if current_color is not None:
+                    run_w = (pixel_x - x_start) * subpx_w
+                    rects.append(
+                        _rect(
+                            grid_ox + x_start * subpx_w,
+                            y,
+                            run_w,
+                            subpx_h,
+                            current_color,
+                        )
+                    )
+                current_color = color
+                x_start = pixel_x
+    if current_color is not None:
+        # Flush trailing run using *this row's* width, not the global
+        # max `cols` - otherwise shorter rows smear their last color
+        # across the missing trailing cells.
+        run_w = (len(row) * 2 - x_start) * subpx_w
+        rects.append(
+            _rect(
+                grid_ox + x_start * subpx_w,
+                y,
+                run_w,
+                subpx_h,
+                current_color,
+            )
+        )
+    return rects
+
+
 def render_svg(
     rows: list[list[tuple[Color, Color, int]]],
     prompt: str,
@@ -144,7 +191,7 @@ def render_svg(
     Each character cell is ``char_w × char_h`` pixels (defaults to 12×24, the
     standard ~1:2 terminal cell aspect), so each 2×2 sub-pixel within a cell
     is ``char_w/2 × char_h/2``. This matches how the preview actually looks
-    in a terminal — the grid has the same overall aspect as the source SVG.
+    in a terminal - the grid has the same overall aspect as the source SVG.
 
     A prompt line is drawn above the grid in a monospace font. No window
     chrome is drawn; the output is just a dark background + prompt + grid.
@@ -228,41 +275,7 @@ def render_svg(
     for row_idx, row in enumerate(rows):
         for subrow in (0, 1):  # 0 = top (UL/UR), 1 = bottom (LL/LR)
             y = grid_oy + row_idx * char_h + subrow * subpx_h
-            x_start = 0
-            current_color: Color | None = None
-            for col_idx, cell in enumerate(row):
-                for subcol in (0, 1):  # 0 = left (UL/LL), 1 = right (UR/LR)
-                    quadrant = subrow * 2 + subcol
-                    color = _subpixel_color(cell, quadrant)
-                    pixel_x = col_idx * 2 + subcol  # in sub-pixel units
-                    if color != current_color:
-                        if current_color is not None:
-                            run_w = (pixel_x - x_start) * subpx_w
-                            out.append(
-                                _rect(
-                                    grid_ox + x_start * subpx_w,
-                                    y,
-                                    run_w,
-                                    subpx_h,
-                                    current_color,
-                                )
-                            )
-                        current_color = color
-                        x_start = pixel_x
-            if current_color is not None:
-                # Flush trailing run using *this row's* width, not the global
-                # max `cols` — otherwise shorter rows smear their last color
-                # across the missing trailing cells.
-                run_w = (len(row) * 2 - x_start) * subpx_w
-                out.append(
-                    _rect(
-                        grid_ox + x_start * subpx_w,
-                        y,
-                        run_w,
-                        subpx_h,
-                        current_color,
-                    )
-                )
+            out.extend(_render_subrow_rects(row, subrow, grid_ox, y, subpx_w, subpx_h))
 
     # Trailing prompt line after the command output. The block cursor is
     # drawn as a "█" text glyph in the same font as the "$" so it inherits

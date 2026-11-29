@@ -26,6 +26,7 @@ from tools.ci import lanes
 # The editor Wasm payload ceilings CI enforces. Changing one means editing the size test's
 # arguments and this table together, so a widened ceiling is always a reviewed change.
 ENFORCED_PAYLOAD_CEILINGS = {
+    "--max-deployment-raw-bytes": 21200000,
     "--max-js-gzip-bytes": 63000,
     "--max-js-raw-bytes": 227000,
     "--max-total-raw-bytes": 14880000,
@@ -114,15 +115,24 @@ def _assignment_block(build_text, name):
 def _declared_payload_ceilings(size_test_arguments, enforced=ENFORCED_PAYLOAD_CEILINGS):
     """The payload ceilings the size test declares, read from its build-graph arguments.
 
-    A flag declared twice is dropped rather than reported: argparse keeps the
-    last value, so a single reading of a repeated flag would bless a ceiling the
-    test does not enforce.
+    Scans every `--max-*` flag declared on the size test in addition to `enforced`, so an
+    unregistered ceiling flag fails equality checks instead of bypassing review. A flag
+    declared twice is dropped rather than reported: argparse keeps the last value, so a
+    single reading of a repeated flag would bless a ceiling the test does not enforce.
     """
+    flags = set(enforced) | set(
+        re.findall(r'"(--max-[a-z0-9-]+)(?:=[^"]*)?"', size_test_arguments)
+    )
     ceilings = {}
-    for flag in enforced:
-        values = re.findall(r'"%s",\s*"(\d+)"' % re.escape(flag), size_test_arguments)
-        if len(values) == 1:
-            ceilings[flag] = int(values[0])
+    for flag in sorted(flags):
+        values = re.findall(
+            r'"%s"(?:,\s*"(\d+)"|="(\d+)")' % re.escape(flag), size_test_arguments
+        )
+        parsed = [a or b for a, b in values]
+        if len(parsed) == 1:
+            ceilings[flag] = int(parsed[0])
+        elif flag not in enforced:
+            ceilings[flag] = None
     return ceilings
 
 
@@ -2107,6 +2117,11 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         )
         repeated = self.wasm_size_test_arguments.replace(declared, declared + ", " + declared)
         self.assertNotIn(flag, _declared_payload_ceilings(repeated))
+        untracked = self.wasm_size_test_arguments.replace(
+            declared, declared + ', "--max-untracked-bytes", "100"'
+        )
+        self.assertEqual(100, _declared_payload_ceilings(untracked)["--max-untracked-bytes"])
+        self.assertNotEqual(_declared_payload_ceilings(untracked), ENFORCED_PAYLOAD_CEILINGS)
 
     def _renderer_size_test_definition(self):
         marker = 'name = "wasm_size_tests"'
