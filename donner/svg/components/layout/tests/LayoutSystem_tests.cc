@@ -1293,4 +1293,66 @@ TEST_F(LayoutSystemTest, ZeroHeightViewBoxDoesNotCrash) {
   (void)contentTransform;
 }
 
+TEST_F(LayoutSystemTest, CssTransformDoesNotMutateSharedPrototypeOrPersistAfterClassRemoval) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <style>
+        .shifted { transform: translate(100px, 0); }
+      </style>
+      <rect id="target" class="shifted" width="10" height="10" transform="translate(5, 0)"/>
+    </svg>
+  )svg");
+
+  auto target = document.querySelector("#target");
+  ASSERT_TRUE(target.has_value());
+  EntityHandle handle = target->entityHandle();
+
+  // First layout evaluation sees the CSS rule `translate(100px, 0)`.
+  EXPECT_THAT(layoutSystem.getEntityFromParentTransform(handle),
+              TransformEq(Transform2d::Translate({100.0, 0.0})));
+
+  // Removing the class must restore the authored `transform="translate(5, 0)"` attribute instead
+  // of retaining the previously applied CSS transform.
+  target->setClassName("");
+  StyleSystem().invalidateComputed(handle);
+  layoutSystem.invalidate(handle);
+  EXPECT_THAT(layoutSystem.getEntityFromParentTransform(handle),
+              TransformEq(Transform2d::Translate({5.0, 0.0})));
+}
+
+TEST_F(LayoutSystemTest, InstantiateAllComputedComponentsInvalidatesCachedAbsoluteTransform) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <style>
+        .moved { transform: translate(40px, 0); }
+      </style>
+      <g id="parent" class="moved">
+        <rect id="child" width="10" height="10"/>
+      </g>
+    </svg>
+  )svg");
+
+  auto parent = document.querySelector("#parent");
+  auto child = document.querySelector("#child");
+  ASSERT_TRUE(parent.has_value());
+  ASSERT_TRUE(child.has_value());
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  layoutSystem.instantiateAllComputedComponents(document.registry(), warnings);
+
+  // Prime the cached ComputedAbsoluteTransformComponent on parent and child.
+  EXPECT_THAT(layoutSystem.getAbsoluteTransformComponent(child->entityHandle()).worldFromEntity,
+              TransformEq(Transform2d::Translate({40.0, 0.0})));
+
+  // Remove the CSS class and recompute styles + all computed layout components.
+  parent->setClassName("");
+  StyleSystem().invalidateComputed(parent->entityHandle());
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  layoutSystem.instantiateAllComputedComponents(document.registry(), warnings);
+
+  EXPECT_THAT(layoutSystem.getAbsoluteTransformComponent(child->entityHandle()).worldFromEntity,
+              TransformEq(Transform2d()));
+}
+
 }  // namespace donner::svg::components

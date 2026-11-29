@@ -1765,7 +1765,7 @@ std::optional<ParseDiagnostic> ValidateIncrementalTreeLimits(XMLDocument& docume
 
 XMLParser::Options IncrementalReparseOptions(XMLDocument& document, std::size_t maximumInputSize) {
   const auto& context = document.registry().ctx().get<XMLDocumentContext>();
-  XMLParser::Options options;
+  XMLParser::Options options = XMLParser::SourceOptions(document).value_or(XMLParser::Options());
   // Source-backed edits retain authored nodes even when the initial parse filtered them.
   options.parseComments = true;
   options.parseProcessingInstructions = true;
@@ -2103,6 +2103,10 @@ std::optional<ParseDiagnostic> IncrementalLimitParseDiagnostic(const ParseDiagno
   if (reason == "Maximum total attribute count exceeded") {
     return MakeEditDiagnostic("Incremental source edit exceeds the document total-attribute limit",
                               range);
+  }
+  if (reason == "Maximum attributes-per-element count exceeded") {
+    return MakeEditDiagnostic(
+        "Incremental source edit exceeds the document per-element attribute limit", range);
   }
   if (reason == "XML source exceeds maximum input size") {
     return MakeEditDiagnostic("Incremental source edit exceeds the document input-size limit",
@@ -2651,8 +2655,10 @@ ApplySourceEditResult ApplyRawTextSourceEdit(XMLDocument& document, const XMLEdi
     return result;
   }
 
+  const std::string_view nodeFragment =
+      document.source().substr(updatedRange->start, updatedRange->end - updatedRange->start);
   ParseResult<XMLDocument> parsed = XMLIncrementalParser::ParseTextLikeNode(
-      document.source().substr(updatedRange->start, updatedRange->end - updatedRange->start));
+      nodeFragment, IncrementalReparseOptions(document, nodeFragment.size()));
   if (parsed.hasError()) {
     result.diagnostic = RebaseDiagnosticToDirtyRange(std::move(parsed).error(), *updatedRange);
     return result;
@@ -2696,8 +2702,10 @@ ApplySourceEditResult ApplyParsedTextSourceEdit(XMLDocument& document, const XML
     return result;
   }
 
+  const std::string_view textFragment =
+      document.source().substr(updatedRange->start, updatedRange->end - updatedRange->start);
   ParseResult<XMLDocument> parsed = XMLIncrementalParser::ParsePcdata(
-      document.source().substr(updatedRange->start, updatedRange->end - updatedRange->start));
+      textFragment, IncrementalReparseOptions(document, textFragment.size()));
   if (parsed.hasError()) {
     result.diagnostic = RebaseDiagnosticToDirtyRange(std::move(parsed).error(), *updatedRange);
     return result;
@@ -2846,8 +2854,10 @@ ApplySourceEditResult ApplyAttributeValueSourceEdit(XMLDocument& document,
     return result;
   }
 
-  ParseResult<XMLDocument> parsed = XMLIncrementalParser::ParseAttribute(document.source().substr(
-      ranges.attribute->start, ranges.attribute->end - ranges.attribute->start));
+  const std::string_view attributeFragment = document.source().substr(
+      ranges.attribute->start, ranges.attribute->end - ranges.attribute->start);
+  ParseResult<XMLDocument> parsed = XMLIncrementalParser::ParseAttribute(
+      attributeFragment, IncrementalReparseOptions(document, attributeFragment.size()));
   if (parsed.hasError()) {
     const SourceEditRange diagnosticRange =
         ranges.value.has_value() ? *ranges.value : *ranges.attribute;

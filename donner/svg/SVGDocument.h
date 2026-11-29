@@ -328,7 +328,7 @@ public:
    * thread needs read access. The view is valid until the source next changes, through a source
    * edit or \ref donner::xml::XMLDocument::setSource; copy it to keep it longer.
    */
-  std::string_view source() const;
+  std::string_view source() const UTILS_LIFETIME_BOUND;
 
   /// Return the current XML source version, or 0 for documents without source text.
   std::uint64_t sourceVersion() const;

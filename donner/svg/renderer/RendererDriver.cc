@@ -4596,10 +4596,11 @@ bool SafeMaskProofPoint(const Vector2d& point) {
          std::abs(point.y) <= kMaximumMaskProofCoordinate;
 }
 
-bool SafeMaskProofTransform(const Transform2d& transform) {
-  return transform.data[1] == 0 && transform.data[2] == 0 && transform.data[0] >= 0.0625 &&
-         transform.data[0] <= 16 && transform.data[3] >= 0.0625 && transform.data[3] <= 16 &&
-         SafeMaskProofPoint(transform.translation());
+bool SafeMaskProofTransform(const Transform2d& surfaceFromEntity) {
+  return surfaceFromEntity.data[1] == 0 && surfaceFromEntity.data[2] == 0 &&
+         surfaceFromEntity.data[0] >= 0.0625 && surfaceFromEntity.data[0] <= 16 &&
+         surfaceFromEntity.data[3] >= 0.0625 && surfaceFromEntity.data[3] <= 16 &&
+         SafeMaskProofPoint(surfaceFromEntity.translation());
 }
 
 bool HullMissesMaskViewport(std::span<const Vector2d> points, const Box2d& viewport) {

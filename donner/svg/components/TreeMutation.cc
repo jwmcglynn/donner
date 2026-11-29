@@ -15,6 +15,7 @@
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/style/MatchedPropertiesCache.h"
 
 namespace donner::svg::components {
@@ -67,12 +68,17 @@ components::RenderTreeState& GetRenderTreeState(EntityHandle handle) {
 
 void MarkNeedsFullRebuild(EntityHandle handle) {
   MatchedPropertiesCache::discardComputedStyles(*handle.registry());
+  handle.registry()->clear<components::ComputedAbsoluteTransformComponent>();
   auto& renderState = GetRenderTreeState(handle);
   renderState.needsFullRebuild = true;
   renderState.needsFullStyleRecompute = true;
 }
 
 void MarkDirty(EntityHandle handle, uint16_t flags) {
+  if ((flags & (components::DirtyFlagsComponent::Transform |
+                components::DirtyFlagsComponent::WorldTransform)) != 0) {
+    handle.remove<components::ComputedAbsoluteTransformComponent>();
+  }
   handle.get_or_emplace<components::DirtyFlagsComponent>().mark(flags);
 }
 

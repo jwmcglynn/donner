@@ -193,10 +193,10 @@ public:
   std::optional<ParseDiagnostic> sourceDiagnostic() const;
 
   /// Get the mutable source store, or `nullptr` if this document does not own source text.
-  XMLSourceStore* sourceStore();
+  XMLSourceStore* sourceStore() UTILS_LIFETIME_BOUND;
 
   /// Get the immutable source store, or `nullptr` if this document does not own source text.
-  const XMLSourceStore* sourceStore() const;
+  const XMLSourceStore* sourceStore() const UTILS_LIFETIME_BOUND;
 
   /// Owning read-only handle to the current source store, for identity-bound recovery.
   std::shared_ptr<const XMLSourceStore> sharedSourceStore() const;

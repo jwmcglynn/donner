@@ -5,6 +5,7 @@
 
 #include "donner/base/EcsRegistry_fwd.h"
 #include "donner/base/ParseResult.h"
+#include "donner/base/Utils.h"
 #include "donner/css/Declaration.h"
 #include "donner/css/Specificity.h"
 #include "donner/svg/ElementType.h"
@@ -99,7 +100,7 @@ struct PropertyParseFnParams {
   bool invalidAtComputedValueOnError = false;
 
   /// Get the list of \ref css::ComponentValue for the property value.
-  std::span<const css::ComponentValue> components() const;
+  std::span<const css::ComponentValue> components() const UTILS_LIFETIME_BOUND;
 
   /// Returns true if user units are allowed for the property.
   bool allowUserUnits() const { return parseBehavior == PropertyParseBehavior::AllowUserUnits; }

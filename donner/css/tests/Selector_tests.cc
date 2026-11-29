@@ -1014,4 +1014,17 @@ TEST_F(SelectorTests, Specificity) {
   EXPECT_THAT(computeSpecificity(":has(> a#b, > c)"), SpecificityIs(Specificity::FromABC(1, 0, 1)));
 }
 
+TEST_F(SelectorTests, SelectorListMatchesReturnsHighestSpecificity) {
+  FakeElement rect("rect");
+  rect.setId("target");
+  rect.setClassName("cls");
+
+  auto parsed = SelectorParser::Parse("rect, .cls, #target");
+  ASSERT_THAT(parsed, NoParseError());
+
+  const SelectorMatchResult match = parsed.result().matches(rect);
+  EXPECT_TRUE(match.matched);
+  EXPECT_THAT(match.specificity, SpecificityIs(Specificity::FromABC(1, 0, 0)));
+}
+
 }  // namespace donner::css::parser

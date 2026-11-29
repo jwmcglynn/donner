@@ -3472,4 +3472,19 @@ TEST_F(StyleSystemTest, AncestorFilterSavesTraversalBudgetForLaterRules) {
             Solid(css::RGBA::RGB(255, 0, 0)));
 }
 
+TEST_F(StyleSystemTest, SelectorListCascadeUsesHighestMatchingSpecificity) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        rect, #target { fill: rgb(0, 128, 0); }
+        .cls { fill: rgb(0, 0, 255); }
+      </style>
+      <rect id="target" class="cls" width="10" height="10"/>
+    </svg>)svg");
+
+  const auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  EXPECT_THAT(target->getComputedStyle().fill.get(), testing::Eq(Solid(css::RGBA::RGB(0, 128, 0))));
+}
+
 }  // namespace donner::svg::components

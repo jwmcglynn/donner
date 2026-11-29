@@ -4,6 +4,7 @@
 #include <span>
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/Utils.h"
 #include "donner/svg/components/shadow/ShadowBranch.h"
 
 // TODO(jwmcglynn): Automatically delete ComputedShadowTreeComponent when ShadowTreeComponent is
@@ -36,7 +37,7 @@ struct ComputedShadowTreeComponent {
    * @param index The index of the offscreen shadow tree, must be less than \ref
    * offscreenShadowCount().
    */
-  std::span<const Entity> offscreenShadowEntities(size_t index) const {
+  std::span<const Entity> offscreenShadowEntities(size_t index) const UTILS_LIFETIME_BOUND {
     assert(index < offscreenShadowCount());
     return std::span<const Entity>(branches[index].shadowEntities);
   }
