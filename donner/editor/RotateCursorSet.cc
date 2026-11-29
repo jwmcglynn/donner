@@ -26,11 +26,7 @@
 #include "donner/editor/ScaleCursorSvg.h"
 #include "donner/editor/SelectCursorSvg.h"
 #include "donner/svg/parser/SVGParser.h"
-#ifndef __EMSCRIPTEN__
-#include "donner/svg/renderer/RendererTinySkia.h"
-#else
 #include "donner/svg/renderer/Renderer.h"
-#endif
 
 namespace donner::editor {
 
@@ -406,64 +402,79 @@ bool ApplyBrowserCursorVariant(EditorCursor cursor, SelectionTransformCorner cor
 }
 #endif
 
-std::optional<std::vector<unsigned char>> DownsampleToStraightAlphaTightRgba(
-    const svg::RendererBitmap& bitmap, int rasterScale) {
-  if (bitmap.empty() || rasterScale <= 0 || bitmap.dimensions.x != kCursorSizePx * rasterScale ||
-      bitmap.dimensions.y != kCursorSizePx * rasterScale ||
-      bitmap.rowBytes < static_cast<std::size_t>(bitmap.dimensions.x) * 4u) {
+bool IsValidAtlasRegion(const svg::RendererBitmap& bitmap, Vector2i originPx, int rasterScale) {
+  if (bitmap.empty() || rasterScale <= 0 || originPx.x < 0 || originPx.y < 0) {
+    return false;
+  }
+  const int tileSizePx = kCursorSizePx * rasterScale;
+  return originPx.x + tileSizePx <= bitmap.dimensions.x &&
+         originPx.y + tileSizePx <= bitmap.dimensions.y &&
+         bitmap.rowBytes >= static_cast<std::size_t>(bitmap.dimensions.x) * 4u;
+}
+
+void SampleOutputCursorPixel(const svg::RendererBitmap& bitmap, Vector2i originPx, int rasterScale,
+                             int x, int y, unsigned char* dst) {
+  int premulR = 0;
+  int premulG = 0;
+  int premulB = 0;
+  int alphaSum = 0;
+  for (int dy = 0; dy < rasterScale; ++dy) {
+    const int srcY = originPx.y + y * rasterScale + dy;
+    const auto* srcRow = bitmap.pixels.data() + static_cast<std::size_t>(srcY) * bitmap.rowBytes;
+    for (int dx = 0; dx < rasterScale; ++dx) {
+      const int srcX = originPx.x + x * rasterScale + dx;
+      const auto* src = srcRow + srcX * 4;
+      const int alpha = src[3];
+      alphaSum += alpha;
+      if (bitmap.alphaType == svg::AlphaType::Premultiplied) {
+        premulR += src[0];
+        premulG += src[1];
+        premulB += src[2];
+      } else {
+        premulR += (static_cast<int>(src[0]) * alpha + 127) / 255;
+        premulG += (static_cast<int>(src[1]) * alpha + 127) / 255;
+        premulB += (static_cast<int>(src[2]) * alpha + 127) / 255;
+      }
+    }
+  }
+
+  const int sourcePixelsPerOutputPixel = rasterScale * rasterScale;
+  const int alpha = (alphaSum + sourcePixelsPerOutputPixel / 2) / sourcePixelsPerOutputPixel;
+  if (alpha > 0) {
+    const int avgPremulR = (premulR + sourcePixelsPerOutputPixel / 2) / sourcePixelsPerOutputPixel;
+    const int avgPremulG = (premulG + sourcePixelsPerOutputPixel / 2) / sourcePixelsPerOutputPixel;
+    const int avgPremulB = (premulB + sourcePixelsPerOutputPixel / 2) / sourcePixelsPerOutputPixel;
+    dst[0] = static_cast<unsigned char>(std::clamp((avgPremulR * 255 + alpha / 2) / alpha, 0, 255));
+    dst[1] = static_cast<unsigned char>(std::clamp((avgPremulG * 255 + alpha / 2) / alpha, 0, 255));
+    dst[2] = static_cast<unsigned char>(std::clamp((avgPremulB * 255 + alpha / 2) / alpha, 0, 255));
+  }
+  dst[3] = static_cast<unsigned char>(std::clamp(alpha, 0, 255));
+}
+
+std::optional<std::vector<unsigned char>> DownsampleRegionToStraightAlphaTightRgba(
+    const svg::RendererBitmap& bitmap, Vector2i originPx, int rasterScale) {
+  if (!IsValidAtlasRegion(bitmap, originPx, rasterScale)) {
     return std::nullopt;
   }
 
   std::vector<unsigned char> result(kCursorSizePx * kCursorSizePx * 4u);
-  const int sourcePixelsPerOutputPixel = rasterScale * rasterScale;
   for (int y = 0; y < kCursorSizePx; ++y) {
     for (int x = 0; x < kCursorSizePx; ++x) {
-      int premulR = 0;
-      int premulG = 0;
-      int premulB = 0;
-      int alphaSum = 0;
-      for (int dy = 0; dy < rasterScale; ++dy) {
-        const int srcY = y * rasterScale + dy;
-        const auto* srcRow =
-            bitmap.pixels.data() + static_cast<std::size_t>(srcY) * bitmap.rowBytes;
-        for (int dx = 0; dx < rasterScale; ++dx) {
-          const int srcX = x * rasterScale + dx;
-          const auto* src = srcRow + srcX * 4;
-          const int alpha = src[3];
-          alphaSum += alpha;
-          if (bitmap.alphaType == svg::AlphaType::Premultiplied) {
-            premulR += src[0];
-            premulG += src[1];
-            premulB += src[2];
-          } else {
-            premulR += (static_cast<int>(src[0]) * alpha + 127) / 255;
-            premulG += (static_cast<int>(src[1]) * alpha + 127) / 255;
-            premulB += (static_cast<int>(src[2]) * alpha + 127) / 255;
-          }
-        }
-      }
-
-      const int alpha = (alphaSum + sourcePixelsPerOutputPixel / 2) / sourcePixelsPerOutputPixel;
       const std::size_t dstOffset = (static_cast<std::size_t>(y) * kCursorSizePx + x) * 4u;
-      if (alpha > 0) {
-        const int avgPremulR =
-            (premulR + sourcePixelsPerOutputPixel / 2) / sourcePixelsPerOutputPixel;
-        const int avgPremulG =
-            (premulG + sourcePixelsPerOutputPixel / 2) / sourcePixelsPerOutputPixel;
-        const int avgPremulB =
-            (premulB + sourcePixelsPerOutputPixel / 2) / sourcePixelsPerOutputPixel;
-        result[dstOffset + 0] =
-            static_cast<unsigned char>(std::clamp((avgPremulR * 255 + alpha / 2) / alpha, 0, 255));
-        result[dstOffset + 1] =
-            static_cast<unsigned char>(std::clamp((avgPremulG * 255 + alpha / 2) / alpha, 0, 255));
-        result[dstOffset + 2] =
-            static_cast<unsigned char>(std::clamp((avgPremulB * 255 + alpha / 2) / alpha, 0, 255));
-      }
-      result[dstOffset + 3] = static_cast<unsigned char>(std::clamp(alpha, 0, 255));
+      SampleOutputCursorPixel(bitmap, originPx, rasterScale, x, y, result.data() + dstOffset);
     }
   }
 
   return result;
+}
+
+std::optional<std::vector<unsigned char>> DownsampleToStraightAlphaTightRgba(
+    const svg::RendererBitmap& bitmap, int rasterScale) {
+  if (bitmap.dimensions.x != kCursorSizePx * rasterScale ||
+      bitmap.dimensions.y != kCursorSizePx * rasterScale) {
+    return std::nullopt;
+  }
+  return DownsampleRegionToStraightAlphaTightRgba(bitmap, Vector2i::Zero(), rasterScale);
 }
 
 std::optional<RotateCursorImage> RenderImageFromSvg(
@@ -475,19 +486,7 @@ std::optional<RotateCursorImage> RenderImageFromSvg(
   }
 
   svg::SVGDocument document = std::move(parseResult.result());
-#ifndef __EMSCRIPTEN__
-  // Cursor SVGs always need a CPU bitmap for GLFW. Rendering them through the
-  // selected Geode backend would submit GPU work and synchronously read it back
-  // during editor startup, before the first document frame. Keep this small,
-  // fixed-size rasterization on TinySkia even when document rendering uses
-  // Geode.
-  (void)geodeDevice;
-  svg::RendererTinySkia renderer;
-#else
-  // Unreachable in practice: the browser registers CSS cursors instead. Kept
-  // compiling against the Geode-only dependency set.
-  svg::Renderer renderer(std::move(geodeDevice));
-#endif
+  svg::Renderer renderer = geodeDevice ? svg::Renderer(std::move(geodeDevice)) : svg::Renderer();
   renderer.draw(document);
   svg::RendererBitmap bitmap = renderer.takeSnapshot();
   std::optional<std::vector<unsigned char>> rgba =
@@ -619,26 +618,15 @@ bool RotateCursorSet::initialize(GLFWwindow* window,
   valid_ = true;
   return true;
 #else
-  // Render an image and create a GLFW cursor with the given hotspot, storing it
-  // in @p slot. Returns false (and leaves the caller to `destroy()`) on any
-  // failure, so a partial cursor set never goes live.
-  const auto createCursor = [&](std::optional<RotateCursorImage> image, int hotspotX, int hotspotY,
-                                GLFWcursor*& slot) -> bool {
-    if (!image.has_value()) {
-      return false;
-    }
-    GLFWimage glfwImage{
-        .width = image->width,
-        .height = image->height,
-        .pixels = image->rgba.data(),
-    };
-    GLFWcursor* cursor = glfwCreateCursor(&glfwImage, hotspotX, hotspotY);
-    if (cursor == nullptr) {
-      return false;
-    }
-    slot = cursor;
-    return true;
+  struct NativeCursorSpec {
+    std::string svg;
+    int hotspotX = 0;
+    int hotspotY = 0;
+    GLFWcursor** slot = nullptr;
   };
+
+  std::vector<NativeCursorSpec> specs;
+  specs.reserve(16);
 
   const std::array<SelectionTransformCorner, 4> corners = {
       SelectionTransformCorner::TopLeft,
@@ -646,42 +634,81 @@ bool RotateCursorSet::initialize(GLFWwindow* window,
       SelectionTransformCorner::BottomRight,
       SelectionTransformCorner::BottomLeft,
   };
-
   for (SelectionTransformCorner corner : corners) {
-    if (!createCursor(RenderRotateCursorImage(corner, geodeDevice), kCursorHotspotPx,
-                      kCursorHotspotPx, rotateCursors_[CornerIndex(corner)]) ||
-        !createCursor(RenderScaleCursorImage(corner, geodeDevice), kCursorHotspotPx,
-                      kCursorHotspotPx, scaleCursors_[CornerIndex(corner)])) {
-      destroy();
-      return false;
-    }
+    specs.push_back({SizedRotatedCursorSvg(embedded::kRotateCursorSvg, corner), kCursorHotspotPx,
+                     kCursorHotspotPx, &rotateCursors_[CornerIndex(corner)]});
+    specs.push_back({SizedRotatedCursorSvg(embedded::kScaleCursorSvg, corner), kCursorHotspotPx,
+                     kCursorHotspotPx, &scaleCursors_[CornerIndex(corner)]});
   }
-
   for (PanCursorKind kind : {PanCursorKind::OpenHand, PanCursorKind::ClosedHand}) {
-    if (!createCursor(RenderPanCursorImage(kind, geodeDevice), kPanCursorHotspotPx,
-                      kPanCursorHotspotPx, panCursors_[PanCursorIndex(kind)])) {
-      destroy();
-      return false;
-    }
+    specs.push_back({SizedCursorSvg(PanCursorSvgBytes(kind)), kPanCursorHotspotPx,
+                     kPanCursorHotspotPx, &panCursors_[PanCursorIndex(kind)]});
   }
-
   for (PenCursorHint hint :
        {PenCursorHint::Base, PenCursorHint::Add, PenCursorHint::Remove, PenCursorHint::Close}) {
-    if (!createCursor(RenderPenCursorImage(hint, geodeDevice), kPenCursorHotspotXPx,
-                      kPenCursorHotspotYPx, penCursors_[PenCursorIndex(hint)])) {
+    specs.push_back({SizedCursorSvg(PenCursorSvgBytes(hint)), kPenCursorHotspotXPx,
+                     kPenCursorHotspotYPx, &penCursors_[PenCursorIndex(hint)]});
+  }
+  const CursorHotspot selectHotspot = HotspotForCursor(EditorCursor::Select);
+  const CursorHotspot pathModifyHotspot = HotspotForCursor(EditorCursor::PathModify);
+  specs.push_back({SizedCursorSvg(embedded::kSelectCursorSvg), selectHotspot.x, selectHotspot.y,
+                   &selectCursor_});
+  specs.push_back({SizedCursorSvg(embedded::kPathModifyCursorSvg), pathModifyHotspot.x,
+                   pathModifyHotspot.y, &pathModifyCursor_});
+
+  // Batch all cursor SVGs into one atlas pass so startup pays a single GPU submission and readback.
+  std::vector<svg::SVGDocument> documents;
+  documents.reserve(specs.size());
+  for (const NativeCursorSpec& spec : specs) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto parseResult = svg::parser::SVGParser::ParseSVG(spec.svg, warnings);
+    if (parseResult.hasError()) {
       destroy();
       return false;
     }
+    documents.push_back(std::move(parseResult.result()));
   }
 
-  const CursorHotspot selectHotspot = HotspotForCursor(EditorCursor::Select);
-  const CursorHotspot pathModifyHotspot = HotspotForCursor(EditorCursor::PathModify);
-  if (!createCursor(RenderSelectCursorImage(geodeDevice), selectHotspot.x, selectHotspot.y,
-                    selectCursor_) ||
-      !createCursor(RenderPathModifyCursorImage(geodeDevice), pathModifyHotspot.x,
-                    pathModifyHotspot.y, pathModifyCursor_)) {
+  constexpr int kAtlasColumns = 4;
+  const int atlasRows = (static_cast<int>(documents.size()) + kAtlasColumns - 1) / kAtlasColumns;
+  std::vector<svg::AtlasDocumentPlacement> placements;
+  placements.reserve(documents.size());
+  for (std::size_t i = 0; i < documents.size(); ++i) {
+    const int col = static_cast<int>(i) % kAtlasColumns;
+    const int row = static_cast<int>(i) / kAtlasColumns;
+    placements.push_back(svg::AtlasDocumentPlacement{
+        .document = &documents[i],
+        .originPx = Vector2i(col * kCursorRasterSizePx, row * kCursorRasterSizePx),
+    });
+  }
+
+  svg::Renderer renderer = geodeDevice ? svg::Renderer(std::move(geodeDevice)) : svg::Renderer();
+  const svg::RendererBitmap atlas = svg::RenderDocumentsToAtlasBitmap(
+      renderer, placements,
+      Vector2i(kAtlasColumns * kCursorRasterSizePx, atlasRows * kCursorRasterSizePx));
+  if (atlas.empty()) {
     destroy();
     return false;
+  }
+
+  for (std::size_t i = 0; i < specs.size(); ++i) {
+    std::optional<std::vector<unsigned char>> rgba =
+        DownsampleRegionToStraightAlphaTightRgba(atlas, placements[i].originPx, kCursorRasterScale);
+    if (!rgba.has_value()) {
+      destroy();
+      return false;
+    }
+    GLFWimage glfwImage{
+        .width = kCursorSizePx,
+        .height = kCursorSizePx,
+        .pixels = rgba->data(),
+    };
+    GLFWcursor* cursor = glfwCreateCursor(&glfwImage, specs[i].hotspotX, specs[i].hotspotY);
+    if (cursor == nullptr) {
+      destroy();
+      return false;
+    }
+    *specs[i].slot = cursor;
   }
 
   valid_ = true;

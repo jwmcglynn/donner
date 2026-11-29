@@ -195,10 +195,7 @@ donner_cc_library(
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "@glfw",
-    ] + select({
-        ":wasm_geode_enabled": [],
-        "//conditions:default": ["//donner/svg/renderer:renderer_tiny_skia"],
-    }),
+    ],
 )
 
 donner_cc_library(
