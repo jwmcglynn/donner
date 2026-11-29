@@ -147,9 +147,13 @@ struct type_info final {
     template<typename Type>
     // NOLINTBEGIN(modernize-use-transparent-functors)
     constexpr type_info(stl::in_place_type_t<Type>) noexcept
+#if !defined(ENTT_KEEP_TYPE_NAMES) && defined(ENTT_PRETTY_FUNCTION)
+        : identifier{type_hash<stl::remove_cvref_t<Type>>::value()} {}
+#else
         : seq{type_index<stl::remove_cvref_t<Type>>::value()},
           identifier{type_hash<stl::remove_cvref_t<Type>>::value()},
           alias{type_name<stl::remove_cvref_t<Type>>::value()} {}
+#endif
     // NOLINTEND(modernize-use-transparent-functors)
 
     /**
@@ -157,7 +161,11 @@ struct type_info final {
      * @return Type index.
      */
     [[nodiscard]] constexpr id_type index() const noexcept {
+#if !defined(ENTT_KEEP_TYPE_NAMES) && defined(ENTT_PRETTY_FUNCTION)
+        return identifier;
+#else
         return seq;
+#endif
     }
 
     /**
@@ -173,7 +181,11 @@ struct type_info final {
      * @return Type name.
      */
     [[nodiscard]] constexpr stl::string_view name() const noexcept {
+#if !defined(ENTT_KEEP_TYPE_NAMES) && defined(ENTT_PRETTY_FUNCTION)
+        return {};
+#else
         return alias;
+#endif
     }
 
     /**
@@ -191,13 +203,21 @@ struct type_info final {
      * @return The relative order between the two type info objects.
      */
     [[nodiscard]] constexpr auto operator<=>(const type_info &other) const noexcept {
+#if !defined(ENTT_KEEP_TYPE_NAMES) && defined(ENTT_PRETTY_FUNCTION)
+        return identifier <=> other.identifier;
+#else
         return seq <=> other.seq;
+#endif
     }
 
 private:
+#if !defined(ENTT_KEEP_TYPE_NAMES) && defined(ENTT_PRETTY_FUNCTION)
+    id_type identifier;
+#else
     id_type seq;
     id_type identifier;
     stl::string_view alias;
+#endif
 };
 
 /**
@@ -214,7 +234,11 @@ private:
 template<typename Type>
 [[nodiscard]] const type_info &type_id() noexcept {
     if constexpr(stl::is_same_v<Type, stl::remove_cvref_t<Type>>) {
+#if !defined(ENTT_KEEP_TYPE_NAMES) && defined(ENTT_PRETTY_FUNCTION)
+        static constexpr type_info instance{stl::in_place_type<Type>};
+#else
         static const type_info instance{stl::in_place_type<Type>};
+#endif
         return instance;
     } else {
         return type_id<stl::remove_cvref_t<Type>>();

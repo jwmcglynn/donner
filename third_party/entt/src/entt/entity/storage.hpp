@@ -2,6 +2,8 @@
 #define ENTT_ENTITY_STORAGE_HPP
 
 #include <compare>
+#include <cstring>
+#include <new>
 #include "../config/config.h"
 #include "../core/bit.hpp"
 #include "../core/iterator.hpp"
@@ -186,6 +188,446 @@ private:
     stl::tuple<It, Other...> it;
 };
 
+struct raw_storage_descriptor {
+    stl::size_t elem_size;
+    stl::size_t elem_align;
+    stl::size_t page_size;
+    deletion_policy policy;
+    bool is_pinned;
+    bool trivial_value_init;
+    void (*destroy_one)(void *) noexcept;
+    void (*move_assign_and_destroy)(void *dst, void *src) noexcept;
+    void (*move_construct_and_destroy)(void *dst, void *src) noexcept;
+    void (*swap_elements)(void *lhs, void *rhs) noexcept;
+    bool (*try_emplace_raw)(void *dst, const void *src);
+};
+
+template<typename Type, typename Entity>
+[[nodiscard]] const raw_storage_descriptor &storage_descriptor_for() noexcept {
+    using traits_type = component_traits<Type, Entity>;
+    constexpr bool is_pinned = !(stl::is_move_constructible_v<Type> && stl::is_move_assignable_v<Type>);
+    constexpr bool trivial_copy = std::is_trivially_copyable_v<Type>;
+    constexpr bool trivial_dtor = stl::is_trivially_destructible_v<Type>;
+    constexpr bool trivial_init = trivial_copy && std::is_trivially_default_constructible_v<Type>;
+
+    static constexpr raw_storage_descriptor desc{
+        sizeof(Type),
+        alignof(Type),
+        traits_type::page_size,
+        deletion_policy{traits_type::in_place_delete},
+        is_pinned,
+        trivial_init,
+        trivial_dtor ? nullptr : +[](void *ptr) noexcept {
+            std::destroy_at(static_cast<Type *>(ptr));
+        },
+        (trivial_copy || is_pinned) ? nullptr : +[](void *dst, void *src) noexcept {
+            auto &d = *static_cast<Type *>(dst);
+            auto &s = *static_cast<Type *>(src);
+            d = stl::move(s);
+            std::destroy_at(stl::addressof(s));
+        },
+        (trivial_copy || is_pinned) ? nullptr : +[](void *dst, void *src) noexcept {
+            auto &s = *static_cast<Type *>(src);
+            ::new(dst) Type(stl::move(s));
+            std::destroy_at(stl::addressof(s));
+        },
+        (trivial_copy || is_pinned) ? nullptr : +[](void *lhs, void *rhs) noexcept {
+            using stl::swap;
+            swap(*static_cast<Type *>(lhs), *static_cast<Type *>(rhs));
+        },
+        trivial_init ? nullptr : +[](void *dst, const void *src) -> bool {
+            if(src != nullptr) {
+                if constexpr(stl::is_copy_constructible_v<Type>) {
+                    ::new(dst) Type(*static_cast<const Type *>(src));
+                    return true;
+                } else {
+                    return false;
+                }
+            } else {
+                if constexpr(stl::is_default_constructible_v<Type>) {
+                    ::new(dst) Type();
+                    return true;
+                } else {
+                    return false;
+                }
+            }
+        }};
+    return desc;
+}
+
+template<typename Type, auto Page>
+class raw_storage_iterator final {
+    template<typename, auto>
+    friend class raw_storage_iterator;
+
+public:
+    using value_type = stl::remove_const_t<Type>;
+    using pointer = Type *;
+    using reference = Type &;
+    using difference_type = stl::ptrdiff_t;
+    using iterator_category = stl::random_access_iterator_tag;
+
+    constexpr raw_storage_iterator() noexcept = default;
+
+    constexpr raw_storage_iterator(void *const *ref, const difference_type idx) noexcept
+        : pages{ref},
+          offset{idx} {}
+
+    template<stl::same_as<stl::remove_const_t<Type>> Other>
+    requires stl::is_const_v<Type>
+    constexpr raw_storage_iterator(const raw_storage_iterator<Other, Page> &other) noexcept
+        : raw_storage_iterator{other.pages, other.offset} {}
+
+    constexpr raw_storage_iterator &operator++() noexcept {
+        return --offset, *this;
+    }
+
+    constexpr raw_storage_iterator operator++(int) noexcept {
+        const raw_storage_iterator orig = *this;
+        return ++(*this), orig;
+    }
+
+    constexpr raw_storage_iterator &operator--() noexcept {
+        return ++offset, *this;
+    }
+
+    constexpr raw_storage_iterator operator--(int) noexcept {
+        const raw_storage_iterator orig = *this;
+        return operator--(), orig;
+    }
+
+    constexpr raw_storage_iterator &operator+=(const difference_type value) noexcept {
+        offset -= value;
+        return *this;
+    }
+
+    constexpr raw_storage_iterator operator+(const difference_type value) const noexcept {
+        raw_storage_iterator copy = *this;
+        return (copy += value);
+    }
+
+    constexpr raw_storage_iterator &operator-=(const difference_type value) noexcept {
+        return (*this += -value);
+    }
+
+    constexpr raw_storage_iterator operator-(const difference_type value) const noexcept {
+        return (*this + -value);
+    }
+
+    [[nodiscard]] constexpr reference operator[](const difference_type value) const noexcept {
+        const auto pos = static_cast<stl::size_t>(index() - value);
+        return static_cast<pointer>(pages[pos / Page])[fast_mod(pos, Page)];
+    }
+
+    [[nodiscard]] constexpr pointer operator->() const noexcept {
+        return stl::addressof(operator[](0));
+    }
+
+    [[nodiscard]] constexpr reference operator*() const noexcept {
+        return operator[](0);
+    }
+
+    template<typename Other, auto Arg>
+    [[nodiscard]] constexpr stl::ptrdiff_t operator-(const raw_storage_iterator<Other, Arg> &other) const noexcept {
+        return other.offset - offset;
+    }
+
+    template<typename Other, auto Arg>
+    [[nodiscard]] constexpr bool operator==(const raw_storage_iterator<Other, Arg> &other) const noexcept {
+        return offset == other.offset;
+    }
+
+    template<typename Other, auto Arg>
+    [[nodiscard]] constexpr auto operator<=>(const raw_storage_iterator<Other, Arg> &other) const noexcept {
+        return other.offset <=> offset;
+    }
+
+    [[nodiscard]] constexpr difference_type index() const noexcept {
+        return offset - 1;
+    }
+
+private:
+    void *const *pages{nullptr};
+    difference_type offset{};
+};
+
+template<typename Entity>
+class raw_paged_storage: public basic_sparse_set<Entity, stl::allocator<Entity>> {
+    using base_type = basic_sparse_set<Entity, stl::allocator<Entity>>;
+    using underlying_iterator = base_type::basic_iterator;
+
+    [[nodiscard]] static void *alloc_page(const stl::size_t bytes, const stl::size_t align) {
+        if(align > __STDCPP_DEFAULT_NEW_ALIGNMENT__) {
+            return ::operator new(bytes, std::align_val_t{align});
+        }
+        return ::operator new(bytes);
+    }
+
+    static void free_page(void *ptr, const stl::size_t align) noexcept {
+        if(align > __STDCPP_DEFAULT_NEW_ALIGNMENT__) {
+            ::operator delete(ptr, std::align_val_t{align});
+        } else {
+            ::operator delete(ptr);
+        }
+    }
+
+    static void raw_swap_bytes(void *lhs, void *rhs, stl::size_t n) noexcept {
+        auto *a = static_cast<unsigned char *>(lhs);
+        auto *b = static_cast<unsigned char *>(rhs);
+        unsigned char buf[64];
+        while(n > 0u) {
+            const stl::size_t chunk = (n < sizeof(buf)) ? n : sizeof(buf);
+            std::memcpy(buf, a, chunk);
+            std::memcpy(a, b, chunk);
+            std::memcpy(b, buf, chunk);
+            a += chunk;
+            b += chunk;
+            n -= chunk;
+        }
+    }
+
+    void grow_page_table(const stl::size_t needed) {
+        if(needed <= page_cap) {
+            return;
+        }
+        stl::size_t new_cap = (page_cap == 0u) ? 4u : page_cap * 2u;
+        while(new_cap < needed) {
+            new_cap *= 2u;
+        }
+        auto **new_pages = static_cast<void **>(::operator new(new_cap * sizeof(void *)));
+        if(page_count > 0u) {
+            std::memcpy(new_pages, pages, page_count * sizeof(void *));
+        }
+        ::operator delete(pages);
+        pages = new_pages;
+        page_cap = new_cap;
+    }
+
+    [[nodiscard]] void *raw_element_at(const stl::size_t pos) const noexcept {
+        const auto page_idx = pos / desc->page_size;
+        const auto elem_idx = pos & (desc->page_size - 1u);
+        return static_cast<unsigned char *>(pages[page_idx]) + elem_idx * desc->elem_size;
+    }
+
+    void pop_one_no_signal(const Entity entt) {
+        const auto pos = base_type::index(entt);
+        void *elem = raw_element_at(pos);
+
+        if(desc->policy == deletion_policy::in_place) {
+            base_type::in_place_pop(entt);
+            if(desc->destroy_one != nullptr) {
+                desc->destroy_one(elem);
+            }
+        } else {
+            const auto last_pos = base_type::size() - 1u;
+            void *other = raw_element_at(last_pos);
+            base_type::swap_and_pop(entt);
+            if(pos == last_pos) {
+                if(desc->destroy_one != nullptr) {
+                    desc->destroy_one(elem);
+                }
+            } else if(desc->move_assign_and_destroy != nullptr) {
+                desc->move_assign_and_destroy(elem, other);
+            } else {
+                std::memcpy(elem, other, desc->elem_size);
+            }
+        }
+    }
+
+    [[nodiscard]] const void *get_at(const stl::size_t pos) const final {
+        return raw_element_at(pos);
+    }
+
+    void swap_or_move(const stl::size_t from, const stl::size_t to) final {
+        ENTT_ASSERT((from + 1u) && !desc->is_pinned, "Pinned type");
+        if(desc->is_pinned) {
+            return;
+        }
+        if(desc->policy == deletion_policy::in_place && base_type::operator[](to) == tombstone) {
+            void *src = raw_element_at(from);
+            void *dst = assure_raw_at(to);
+            if(desc->move_construct_and_destroy != nullptr) {
+                desc->move_construct_and_destroy(dst, src);
+            } else {
+                std::memcpy(dst, src, desc->elem_size);
+            }
+        } else {
+            void *lhs = raw_element_at(from);
+            void *rhs = raw_element_at(to);
+            if(desc->swap_elements != nullptr) {
+                desc->swap_elements(lhs, rhs);
+            } else {
+                raw_swap_bytes(lhs, rhs, desc->elem_size);
+            }
+        }
+    }
+
+protected:
+    void *assure_raw_at(const stl::size_t pos) {
+        const auto idx = pos / desc->page_size;
+        if(!(idx < page_count)) {
+            grow_page_table(idx + 1u);
+            const stl::size_t page_bytes = desc->page_size * desc->elem_size;
+            for(stl::size_t curr = page_count; curr <= idx; ++curr) {
+                pages[curr] = alloc_page(page_bytes, desc->elem_align);
+                page_count = curr + 1u;
+            }
+        }
+        const auto elem_idx = pos & (desc->page_size - 1u);
+        return static_cast<unsigned char *>(pages[idx]) + elem_idx * desc->elem_size;
+    }
+
+    void shrink_to_size(const stl::size_t sz) {
+        const auto from = (sz + desc->page_size - 1u) / desc->page_size;
+
+        if(desc->destroy_one != nullptr) {
+            for(stl::size_t pos = sz, length = base_type::size(); pos < length; ++pos) {
+                if(desc->policy != deletion_policy::in_place || base_type::data()[pos] != tombstone) {
+                    desc->destroy_one(raw_element_at(pos));
+                }
+            }
+        }
+
+        for(stl::size_t pos = from; pos < page_count; ++pos) {
+            free_page(pages[pos], desc->elem_align);
+        }
+        page_count = from;
+
+        if(from == 0u) {
+            ::operator delete(pages);
+            pages = nullptr;
+            page_cap = 0u;
+        } else if(from < page_cap) {
+            auto **new_pages = static_cast<void **>(::operator new(from * sizeof(void *)));
+            std::memcpy(new_pages, pages, from * sizeof(void *));
+            ::operator delete(pages);
+            pages = new_pages;
+            page_cap = from;
+        }
+    }
+
+    void pop(underlying_iterator first, underlying_iterator last) final {
+        if(base_type::has_destruction_signals()) {
+            for(; first != last; ++first) {
+                const auto entt = *first;
+                base_type::publish_destroy(entt);
+                if(base_type::contains(entt)) {
+                    pop_one_no_signal(entt);
+                }
+            }
+        } else {
+            for(; first != last; ++first) {
+                pop_one_no_signal(*first);
+            }
+        }
+    }
+
+    void pop_all() final {
+        if(base_type::has_destruction_signals()) {
+            for(auto entt: static_cast<base_type &>(*this)) {
+                if(desc->policy != deletion_policy::in_place || entt != tombstone) {
+                    base_type::publish_destroy(entt);
+                }
+            }
+        }
+
+        if(desc->destroy_one == nullptr) {
+            base_type::pop_all_no_signal();
+        } else {
+            for(auto first = base_type::begin(); !(first.index() < 0); ++first) {
+                if(desc->policy == deletion_policy::in_place) {
+                    if(*first != tombstone) {
+                        const auto idx = static_cast<stl::size_t>(first.index());
+                        base_type::in_place_pop(*first);
+                        desc->destroy_one(raw_element_at(idx));
+                    }
+                } else {
+                    const auto idx = static_cast<stl::size_t>(first.index());
+                    base_type::swap_and_pop(*first);
+                    desc->destroy_one(raw_element_at(idx));
+                }
+            }
+        }
+    }
+
+    underlying_iterator try_emplace(const Entity entt, const bool force_back, const void *value) final {
+        if(desc->trivial_value_init) {
+            const auto it = base_type::try_emplace_entity(entt, force_back);
+            void *elem = assure_raw_at(static_cast<stl::size_t>(it.index()));
+            if(value != nullptr) {
+                std::memcpy(elem, value, desc->elem_size);
+            } else {
+                std::memset(elem, 0, desc->elem_size);
+            }
+            base_type::publish_construct(*it);
+            return it;
+        }
+
+        const auto it = base_type::try_emplace_entity(entt, force_back);
+        void *elem = assure_raw_at(static_cast<stl::size_t>(it.index()));
+        if(!desc->try_emplace_raw(elem, value)) {
+            base_type::pop_no_signal(it, it + 1u);
+            return base_type::end();
+        }
+        base_type::publish_construct(*it);
+        return it;
+    }
+
+    raw_paged_storage(const type_info &info, const raw_storage_descriptor &descriptor, const stl::allocator<Entity> &allocator)
+        : base_type{info, descriptor.policy, allocator},
+          desc{&descriptor} {}
+
+    raw_paged_storage(raw_paged_storage &&other) noexcept
+        : base_type{static_cast<base_type &&>(other)},
+          pages{stl::exchange(other.pages, nullptr)},
+          page_count{stl::exchange(other.page_count, 0u)},
+          page_cap{stl::exchange(other.page_cap, 0u)},
+          desc{other.desc} {}
+
+    raw_paged_storage(raw_paged_storage &&other, const stl::allocator<Entity> &allocator)
+        : base_type{static_cast<base_type &&>(other), allocator},
+          pages{stl::exchange(other.pages, nullptr)},
+          page_count{stl::exchange(other.page_count, 0u)},
+          page_cap{stl::exchange(other.page_cap, 0u)},
+          desc{other.desc} {}
+
+    void swap(raw_paged_storage &other) noexcept {
+        using stl::swap;
+        swap(pages, other.pages);
+        swap(page_count, other.page_count);
+        swap(page_cap, other.page_cap);
+        swap(desc, other.desc);
+        base_type::swap(other);
+    }
+
+public:
+    ~raw_paged_storage() override {
+        shrink_to_size(0u);
+    }
+
+    void reserve(const stl::size_t cap) final {
+        if(cap != 0u) {
+            base_type::reserve(cap);
+            assure_raw_at(cap - 1u);
+        }
+    }
+
+    [[nodiscard]] stl::size_t capacity() const noexcept final {
+        return page_count * desc->page_size;
+    }
+
+    void shrink_to_fit() final {
+        base_type::shrink_to_fit();
+        shrink_to_size(base_type::size());
+    }
+
+protected:
+    void **pages{nullptr};
+    stl::size_t page_count{0u};
+    stl::size_t page_cap{0u};
+    const raw_storage_descriptor *desc;
+};
+
 } // namespace internal
 /*! @endcond */
 
@@ -241,14 +683,14 @@ class basic_storage: public basic_sparse_set<Entity, typename stl::allocator_tra
 
     template<typename... Args>
     auto emplace_element(const Entity entt, const bool force_back, Args &&...args) {
-        const auto it = base_type::try_emplace(entt, force_back);
+        const auto it = base_type::try_emplace_entity(entt, force_back);
 
         ENTT_TRY {
             auto *elem = stl::to_address(assure_at_least(static_cast<size_type>(it.index())));
             entt::uninitialized_construct_using_allocator(elem, get_allocator(), stl::forward<Args>(args)...);
         }
         ENTT_CATCH {
-            base_type::pop(it, it + 1u);
+            base_type::pop_no_signal(it, it + 1u);
             ENTT_THROW;
         }
 
@@ -770,6 +1212,242 @@ private:
     container_type payload;
 };
 
+template<typename Type, typename Entity>
+requires (component_traits<Type, Entity>::page_size != 0u && !stl::is_same_v<Type, Entity>)
+class basic_storage<Type, Entity, stl::allocator<Type>>
+    : public internal::raw_paged_storage<Entity> {
+    using raw_base_type = internal::raw_paged_storage<Entity>;
+    using underlying_type = basic_sparse_set<Entity, stl::allocator<Entity>>;
+    using traits_type = component_traits<Type, Entity>;
+
+    [[nodiscard]] Type &element_at(const stl::size_t pos) const noexcept {
+        return static_cast<Type *>(this->pages[pos / traits_type::page_size])[fast_mod(pos, traits_type::page_size)];
+    }
+
+    template<typename... Args>
+    auto emplace_element(const Entity entt, const bool force_back, Args &&...args) {
+        const auto it = base_type::try_emplace_entity(entt, force_back);
+
+        ENTT_TRY {
+            void *elem = this->assure_raw_at(static_cast<size_type>(it.index()));
+            ::new(elem) Type(stl::forward<Args>(args)...);
+        }
+        ENTT_CATCH {
+            base_type::pop_no_signal(it, it + 1u);
+            ENTT_THROW;
+        }
+
+        return it;
+    }
+
+public:
+    /*! @brief Allocator type. */
+    using allocator_type = stl::allocator<Type>;
+    /*! @brief Base type. */
+    using base_type = underlying_type;
+    /*! @brief Element type. */
+    using element_type = Type;
+    /*! @brief Type of the objects assigned to entities. */
+    using value_type = element_type;
+    /*! @brief Underlying entity identifier. */
+    using entity_type = Entity;
+    /*! @brief Unsigned integer type. */
+    using size_type = stl::size_t;
+    /*! @brief Signed integer type. */
+    using difference_type = stl::ptrdiff_t;
+    /*! @brief Pointer type to contained elements. */
+    using pointer = Type **;
+    /*! @brief Constant pointer type to contained elements. */
+    using const_pointer = const Type *const *;
+    /*! @brief Random access iterator type. */
+    using iterator = internal::raw_storage_iterator<Type, traits_type::page_size>;
+    /*! @brief Constant random access iterator type. */
+    using const_iterator = internal::raw_storage_iterator<const Type, traits_type::page_size>;
+    /*! @brief Reverse iterator type. */
+    using reverse_iterator = stl::reverse_iterator<iterator>;
+    /*! @brief Constant reverse iterator type. */
+    using const_reverse_iterator = stl::reverse_iterator<const_iterator>;
+    /*! @brief Extended iterable storage proxy. */
+    using iterable = iterable_adaptor<internal::extended_storage_iterator<typename base_type::iterator, iterator>>;
+    /*! @brief Constant extended iterable storage proxy. */
+    using const_iterable = iterable_adaptor<internal::extended_storage_iterator<typename base_type::const_iterator, const_iterator>>;
+    /*! @brief Extended reverse iterable storage proxy. */
+    using reverse_iterable = iterable_adaptor<internal::extended_storage_iterator<typename base_type::reverse_iterator, reverse_iterator>>;
+    /*! @brief Constant extended reverse iterable storage proxy. */
+    using const_reverse_iterable = iterable_adaptor<internal::extended_storage_iterator<typename base_type::const_reverse_iterator, const_reverse_iterator>>;
+    /*! @brief Storage deletion policy. */
+    static constexpr deletion_policy storage_policy{traits_type::in_place_delete};
+
+    /*! @brief Default constructor. */
+    basic_storage()
+        : basic_storage{allocator_type{}} {}
+
+    /*! @brief Constructs an empty storage with a given allocator. */
+    explicit basic_storage(const allocator_type &allocator)
+        : raw_base_type{type_id<element_type>(), internal::storage_descriptor_for<Type, Entity>(), stl::allocator<Entity>{allocator}} {}
+
+    /*! @brief Default copy constructor, deleted on purpose. */
+    basic_storage(const basic_storage &) = delete;
+
+    /*! @brief Move constructor. */
+    basic_storage(basic_storage &&other) noexcept = default;
+
+    /*! @brief Allocator-extended move constructor. */
+    basic_storage(basic_storage &&other, const allocator_type &allocator)
+        : raw_base_type{static_cast<raw_base_type &&>(other), stl::allocator<Entity>{allocator}} {}
+
+    /*! @brief Default destructor. */
+    ~basic_storage() override = default;
+
+    /*! @brief Default copy assignment operator, deleted on purpose. */
+    basic_storage &operator=(const basic_storage &) = delete;
+
+    /*! @brief Move assignment operator. */
+    basic_storage &operator=(basic_storage &&other) noexcept {
+        swap(other);
+        return *this;
+    }
+
+    /*! @brief Exchanges the contents with those of a given storage. */
+    void swap(basic_storage &other) noexcept {
+        raw_base_type::swap(other);
+    }
+
+    /*! @brief Returns the associated allocator. */
+    [[nodiscard]] constexpr allocator_type get_allocator() const noexcept {
+        return allocator_type{};
+    }
+
+    /*! @brief Direct access to the array of objects. */
+    [[nodiscard]] const_pointer raw() const noexcept {
+        return reinterpret_cast<const_pointer>(this->pages);
+    }
+
+    /*! @copydoc raw */
+    [[nodiscard]] pointer raw() noexcept {
+        return reinterpret_cast<pointer>(this->pages);
+    }
+
+    [[nodiscard]] const_iterator cbegin() const noexcept {
+        const auto pos = static_cast<difference_type>(base_type::size());
+        return const_iterator{this->pages, pos};
+    }
+
+    [[nodiscard]] const_iterator begin() const noexcept {
+        return cbegin();
+    }
+
+    [[nodiscard]] iterator begin() noexcept {
+        const auto pos = static_cast<difference_type>(base_type::size());
+        return iterator{this->pages, pos};
+    }
+
+    [[nodiscard]] const_iterator cend() const noexcept {
+        return const_iterator{this->pages, {}};
+    }
+
+    [[nodiscard]] const_iterator end() const noexcept {
+        return cend();
+    }
+
+    [[nodiscard]] iterator end() noexcept {
+        return iterator{this->pages, {}};
+    }
+
+    [[nodiscard]] const_reverse_iterator crbegin() const noexcept {
+        return stl::make_reverse_iterator(cend());
+    }
+
+    [[nodiscard]] const_reverse_iterator rbegin() const noexcept {
+        return crbegin();
+    }
+
+    [[nodiscard]] reverse_iterator rbegin() noexcept {
+        return stl::make_reverse_iterator(end());
+    }
+
+    [[nodiscard]] const_reverse_iterator crend() const noexcept {
+        return stl::make_reverse_iterator(cbegin());
+    }
+
+    [[nodiscard]] const_reverse_iterator rend() const noexcept {
+        return crend();
+    }
+
+    [[nodiscard]] reverse_iterator rend() noexcept {
+        return stl::make_reverse_iterator(begin());
+    }
+
+    [[nodiscard]] const value_type &get(const entity_type entt) const noexcept {
+        return element_at(base_type::index(entt));
+    }
+
+    [[nodiscard]] value_type &get(const entity_type entt) noexcept {
+        return const_cast<value_type &>(stl::as_const(*this).get(entt));
+    }
+
+    [[nodiscard]] stl::tuple<const value_type &> get_as_tuple(const entity_type entt) const noexcept {
+        return stl::forward_as_tuple(get(entt));
+    }
+
+    [[nodiscard]] stl::tuple<value_type &> get_as_tuple(const entity_type entt) noexcept {
+        return stl::forward_as_tuple(get(entt));
+    }
+
+    template<typename... Args>
+    value_type &emplace(const entity_type entt, Args &&...args) {
+        if constexpr(stl::is_aggregate_v<value_type> && (sizeof...(Args) != 0u || !stl::is_default_constructible_v<value_type>)) {
+            const auto it = emplace_element(entt, false, Type{stl::forward<Args>(args)...});
+            return element_at(static_cast<size_type>(it.index()));
+        } else {
+            const auto it = emplace_element(entt, false, stl::forward<Args>(args)...);
+            return element_at(static_cast<size_type>(it.index()));
+        }
+    }
+
+    template<typename... Func>
+    value_type &patch(const entity_type entt, Func &&...func) {
+        const auto idx = base_type::index(entt);
+        auto &elem = element_at(idx);
+        (stl::forward<Func>(func)(elem), ...);
+        return elem;
+    }
+
+    iterator insert(stl::input_iterator auto first, stl::input_iterator auto last, const value_type &value = {}) {
+        for(; first != last; ++first) {
+            emplace_element(*first, true, value);
+        }
+
+        return begin();
+    }
+
+    template<stl::input_iterator It>
+    requires stl::same_as<typename stl::iterator_traits<It>::value_type, value_type>
+    iterator insert(stl::input_iterator auto first, stl::input_iterator auto last, It from) {
+        for(; first != last; ++first, ++from) {
+            emplace_element(*first, true, *from);
+        }
+
+        return begin();
+    }
+
+    [[nodiscard]] iterable each() noexcept {
+        return iterable{{base_type::begin(), begin()}, {base_type::end(), end()}};
+    }
+
+    [[nodiscard]] const_iterable each() const noexcept {
+        return const_iterable{{base_type::cbegin(), cbegin()}, {base_type::cend(), cend()}};
+    }
+
+    [[nodiscard]] reverse_iterable reach() noexcept {
+        return reverse_iterable{{base_type::rbegin(), rbegin()}, {base_type::rend(), rend()}};
+    }
+
+    [[nodiscard]] const_reverse_iterable reach() const noexcept {
+        return const_reverse_iterable{{base_type::crbegin(), crbegin()}, {base_type::crend(), crend()}};
+    }
+};
+
 /*! @copydoc basic_storage */
 template<typename Type, typename Entity, typename Allocator>
 requires (component_traits<Type, Entity>::page_size == 0u)
@@ -890,7 +1568,7 @@ public:
      * @param entt A valid identifier.
      */
     void emplace(const entity_type entt, const auto &...) {
-        base_type::try_emplace(entt, false);
+        base_type::try_emplace_entity(entt, false);
     }
 
     /**
@@ -912,7 +1590,7 @@ public:
      */
     void insert(stl::input_iterator auto first, stl::input_iterator auto last, const auto &...) {
         for(; first != last; ++first) {
-            base_type::try_emplace(*first, true);
+            base_type::try_emplace_entity(*first, true);
         }
     }
 
@@ -992,7 +1670,9 @@ protected:
      * @return Iterator pointing to the emplaced element.
      */
     underlying_iterator try_emplace(const Entity hint, const bool, const void *) override {
-        return base_type::find(generate(hint));
+        const auto entt = generate(hint);
+        base_type::publish_construct(entt);
+        return base_type::find(entt);
     }
 
 public:

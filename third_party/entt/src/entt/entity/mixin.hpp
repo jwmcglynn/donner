@@ -383,6 +383,154 @@ private:
     sigh_type update;
 };
 
+template<typename Type, typename Entity, typename Allocator>
+class basic_sigh_mixin<Type, basic_registry<Entity, Allocator>> final: public Type {
+    using underlying_type = Type;
+    using owner_type = basic_registry<Entity, Allocator>;
+
+    [[nodiscard]] owner_type &owner_or_assert() const noexcept {
+        return underlying_type::signal_owner_or_assert();
+    }
+
+public:
+    /*! @brief Allocator type. */
+    using allocator_type = underlying_type::allocator_type;
+    /*! @brief Underlying entity identifier. */
+    using entity_type = underlying_type::entity_type;
+    /*! @brief Expected registry type. */
+    using registry_type = owner_type;
+
+    /*! @brief Default constructor. */
+    basic_sigh_mixin()
+        : basic_sigh_mixin{allocator_type{}} {}
+
+    /**
+     * @brief Constructs an empty storage with a given allocator.
+     * @param allocator The allocator to use.
+     */
+    explicit basic_sigh_mixin(const allocator_type &allocator)
+        : underlying_type{allocator} {
+        if constexpr(internal::has_on_construct<typename underlying_type::element_type, owner_type>::value) {
+            on_construct().template connect<&underlying_type::element_type::on_construct>();
+        }
+
+        if constexpr(internal::has_on_update<typename underlying_type::element_type, owner_type>::value) {
+            on_update().template connect<&underlying_type::element_type::on_update>();
+        }
+
+        if constexpr(internal::has_on_destroy<typename underlying_type::element_type, owner_type>::value) {
+            on_destroy().template connect<&underlying_type::element_type::on_destroy>();
+        }
+    }
+
+    /*! @brief Default copy constructor, deleted on purpose. */
+    basic_sigh_mixin(const basic_sigh_mixin &) = delete;
+
+    /**
+     * @brief Move constructor.
+     * @param other The instance to move from.
+     */
+    basic_sigh_mixin(basic_sigh_mixin &&other) noexcept = default;
+
+    /**
+     * @brief Allocator-extended move constructor.
+     * @param other The instance to move from.
+     * @param allocator The allocator to use.
+     */
+    basic_sigh_mixin(basic_sigh_mixin &&other, const allocator_type &allocator)
+        : underlying_type{static_cast<underlying_type &&>(other), allocator} {}
+
+    /*! @brief Default destructor. */
+    ~basic_sigh_mixin() override = default;
+
+    /*! @brief Default copy assignment operator, deleted on purpose. */
+    basic_sigh_mixin &operator=(const basic_sigh_mixin &) = delete;
+
+    /*! @brief Move assignment operator. */
+    basic_sigh_mixin &operator=(basic_sigh_mixin &&other) noexcept {
+        swap(other);
+        return *this;
+    }
+
+    /*! @brief Exchanges the contents with those of a given storage. */
+    void swap(basic_sigh_mixin &other) noexcept {
+        underlying_type::swap(other);
+    }
+
+    [[nodiscard]] auto on_construct() {
+        return sink{underlying_type::ensure_signals().construction};
+    }
+
+    [[nodiscard]] auto on_update() {
+        return sink{underlying_type::ensure_signals().update};
+    }
+
+    [[nodiscard]] auto on_destroy() {
+        return sink{underlying_type::ensure_signals().destruction};
+    }
+
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return (underlying_type::signal_owner_ptr() != nullptr);
+    }
+
+    [[nodiscard]] const registry_type &registry() const noexcept {
+        return owner_or_assert();
+    }
+
+    [[nodiscard]] registry_type &registry() noexcept {
+        return owner_or_assert();
+    }
+
+    auto generate() {
+        const auto entt = underlying_type::generate();
+        underlying_type::publish_construct(entt);
+        return entt;
+    }
+
+    entity_type generate(const entity_type hint) {
+        const auto entt = underlying_type::generate(hint);
+        underlying_type::publish_construct(entt);
+        return entt;
+    }
+
+    template<stl::output_iterator<entity_type> It>
+    void generate(It first, It last) {
+        underlying_type::generate(first, last);
+
+        if(underlying_type::has_construction_signals()) {
+            for(; first != last; ++first) {
+                underlying_type::publish_construct(*first);
+            }
+        }
+    }
+
+    template<typename... Args>
+    decltype(auto) emplace(const entity_type entt, Args &&...args) {
+        underlying_type::emplace(entt, stl::forward<Args>(args)...);
+        underlying_type::publish_construct(entt);
+        return this->get(entt);
+    }
+
+    template<typename... Func>
+    decltype(auto) patch(const entity_type entt, Func &&...func) {
+        underlying_type::patch(entt, stl::forward<Func>(func)...);
+        underlying_type::publish_update(entt);
+        return this->get(entt);
+    }
+
+    template<typename... Args>
+    void insert(stl::input_iterator auto first, stl::input_iterator auto last, Args &&...args) {
+        auto from = underlying_type::size();
+        underlying_type::insert(first, last, stl::forward<Args>(args)...);
+
+        if(underlying_type::has_construction_signals()) {
+            for(const auto to = underlying_type::size(); from != to; ++from) {
+                underlying_type::publish_construct(underlying_type::operator[](from));
+            }
+        }
+    }
+};
+
 /**
  * @brief Mixin type used to add _reactive_ support to storage types.
  * @tparam Type Underlying storage type.

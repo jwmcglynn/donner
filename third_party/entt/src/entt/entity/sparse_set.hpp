@@ -7,6 +7,7 @@
 #include "../core/any.hpp"
 #include "../core/bit.hpp"
 #include "../core/type_info.hpp"
+#include "../signal/sigh.hpp"
 #include "../stl/concepts.hpp"
 #include "../stl/cstddef.hpp"
 #include "../stl/iterator.hpp"
@@ -264,12 +265,7 @@ protected:
         packed[pos] = traits_type::combine(static_cast<traits_type::entity_type>(stl::exchange(head, pos)), tombstone);
     }
 
-    /**
-     * @brief Erases entities from a sparse set.
-     * @param first An iterator to the first element of the range of entities.
-     * @param last An iterator past the last element of the range of entities.
-     */
-    virtual void pop(basic_iterator first, basic_iterator last) {
+    void pop_no_signal(basic_iterator first, basic_iterator last) {
         switch(mode) {
         case deletion_policy::swap_and_pop:
             for(; first != last; ++first) {
@@ -289,8 +285,7 @@ protected:
         }
     }
 
-    /*! @brief Erases all entities of a sparse set. */
-    virtual void pop_all() {
+    void pop_all_no_signal() {
         if(!packed.empty()) {
             // suboptimal with few entities, but exploits cache way more with many
             for(auto &&elem: sparse) {
@@ -306,13 +301,7 @@ protected:
         packed.clear();
     }
 
-    /**
-     * @brief Assigns an entity to a sparse set.
-     * @param entt A valid identifier.
-     * @param force_back Force back insertion.
-     * @return Iterator pointing to the emplaced element.
-     */
-    virtual basic_iterator try_emplace(const Entity entt, const bool force_back, const void * = nullptr) {
+    basic_iterator try_emplace_entity(const Entity entt, const bool force_back) {
         ENTT_ASSERT(entt != null && entt != tombstone, "Invalid element");
         auto &elem = assure_at_least(entt);
         auto pos = size();
@@ -349,9 +338,123 @@ protected:
         return iterator{packed, static_cast<difference_type>(++pos)};
     }
 
+    /**
+     * @brief Erases entities from a sparse set.
+     * @param first An iterator to the first element of the range of entities.
+     * @param last An iterator past the last element of the range of entities.
+     */
+    virtual void pop(basic_iterator first, basic_iterator last) {
+        if(has_destruction_signals()) {
+            for(; first != last; ++first) {
+                const auto entt = *first;
+                publish_destroy(entt);
+                if(const auto it = find(entt); it != end()) {
+                    pop_no_signal(it, it + 1u);
+                }
+            }
+        } else {
+            pop_no_signal(first, last);
+        }
+    }
+
+    /*! @brief Erases all entities of a sparse set. */
+    virtual void pop_all() {
+        if(has_destruction_signals()) {
+            if(mode == deletion_policy::swap_only) {
+                for(size_type pos{}, last = head; pos < last; ++pos) {
+                    publish_destroy(packed[pos]);
+                }
+            } else {
+                for(auto entt: *this) {
+                    if(mode != deletion_policy::in_place || entt != tombstone) {
+                        publish_destroy(entt);
+                    }
+                }
+            }
+        }
+
+        pop_all_no_signal();
+    }
+
+    /**
+     * @brief Assigns an entity to a sparse set.
+     * @param entt A valid identifier.
+     * @param force_back Force back insertion.
+     * @return Iterator pointing to the emplaced element.
+     */
+    virtual basic_iterator try_emplace(const Entity entt, const bool force_back, const void * = nullptr) {
+        const auto it = try_emplace_entity(entt, force_back);
+        if(it != end()) {
+            publish_construct(*it);
+        }
+        return it;
+    }
+
     /*! @brief Forwards variables to derived classes, if any. */
     // NOLINTNEXTLINE(performance-unnecessary-value-param)
-    virtual void bind_any(any) noexcept {}
+    virtual void bind_any(any value) noexcept {
+        signal_owner = any_cast<basic_registry<Entity, Allocator>>(&value);
+    }
+
+    using signal_registry_type = basic_registry<Entity, Allocator>;
+    using pool_sigh_type = sigh<void(signal_registry_type &, const Entity), Allocator>;
+
+    struct pool_signals final {
+        explicit pool_signals(const Allocator &allocator)
+            : construction{allocator},
+              destruction{allocator},
+              update{allocator} {}
+
+        pool_sigh_type construction;
+        pool_sigh_type destruction;
+        pool_sigh_type update;
+    };
+
+    [[nodiscard]] pool_signals &ensure_signals() {
+        if(signals == nullptr) {
+            signals = stl::make_unique<pool_signals>(get_allocator());
+        }
+        return *signals;
+    }
+
+    [[nodiscard]] bool has_construction_signals() const noexcept {
+        return signals != nullptr && !signals->construction.empty();
+    }
+
+    [[nodiscard]] bool has_destruction_signals() const noexcept {
+        return signals != nullptr && !signals->destruction.empty();
+    }
+
+    [[nodiscard]] bool has_update_signals() const noexcept {
+        return signals != nullptr && !signals->update.empty();
+    }
+
+    [[nodiscard]] signal_registry_type *signal_owner_ptr() const noexcept {
+        return signal_owner;
+    }
+
+    [[nodiscard]] signal_registry_type &signal_owner_or_assert() const noexcept {
+        ENTT_ASSERT(signal_owner != nullptr, "Invalid pointer to registry");
+        return *signal_owner;
+    }
+
+    void publish_construct(const Entity entt) {
+        if(signals != nullptr && !signals->construction.empty()) {
+            signals->construction.publish(signal_owner_or_assert(), entt);
+        }
+    }
+
+    void publish_update(const Entity entt) {
+        if(signals != nullptr && !signals->update.empty()) {
+            signals->update.publish(signal_owner_or_assert(), entt);
+        }
+    }
+
+    void publish_destroy(const Entity entt) {
+        if(signals != nullptr && !signals->destruction.empty()) {
+            signals->destruction.publish(signal_owner_or_assert(), entt);
+        }
+    }
 
 public:
     /*! @brief Allocator type. */
@@ -422,7 +525,9 @@ public:
           packed{stl::move(other.packed)},
           descriptor{other.descriptor},
           mode{other.mode},
-          head{stl::exchange(other.head, policy_to_head())} {}
+          head{stl::exchange(other.head, policy_to_head())},
+          signal_owner{other.signal_owner},
+          signals{stl::move(other.signals)} {}
 
     /**
      * @brief Allocator-extended move constructor.
@@ -434,7 +539,9 @@ public:
           packed{stl::move(other.packed), allocator},
           descriptor{other.descriptor},
           mode{other.mode},
-          head{stl::exchange(other.head, policy_to_head())} {
+          head{stl::exchange(other.head, policy_to_head())},
+          signal_owner{other.signal_owner},
+          signals{stl::move(other.signals)} {
         ENTT_ASSERT(alloc_traits::is_always_equal::value || get_allocator() == other.get_allocator(), "Copying a sparse set is not allowed");
     }
 
@@ -471,6 +578,8 @@ public:
         swap(descriptor, other.descriptor);
         swap(mode, other.mode);
         swap(head, other.head);
+        swap(signal_owner, other.signal_owner);
+        swap(signals, other.signals);
     }
 
     /**
@@ -1069,6 +1178,8 @@ private:
     const type_info *descriptor;
     deletion_policy mode;
     size_type head;
+    signal_registry_type *signal_owner{nullptr};
+    stl::unique_ptr<pool_signals> signals{};
 };
 
 } // namespace entt

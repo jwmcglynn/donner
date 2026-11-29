@@ -212,10 +212,33 @@ class basic_registry {
     using base_type = basic_sparse_set<Entity, Allocator>;
     using alloc_traits = stl::allocator_traits<Allocator>;
     static_assert(stl::is_same_v<typename alloc_traits::value_type, Entity>, "Invalid value type");
-    // stl::shared_ptr because of its type erased allocator which is useful here
-    using pool_container_type = dense_map<id_type, stl::shared_ptr<base_type>, stl::identity, stl::equal_to<>, typename alloc_traits::template rebind_alloc<stl::pair<const id_type, stl::shared_ptr<base_type>>>>;
+    // stl::unique_ptr for default allocator avoids per-type shared_ptr control blocks
+    using pool_ptr_type = stl::conditional_t<stl::is_same_v<Allocator, stl::allocator<Entity>>, stl::unique_ptr<base_type>, stl::shared_ptr<base_type>>;
+    using pool_container_type = dense_map<id_type, pool_ptr_type, stl::identity, stl::equal_to<>, typename alloc_traits::template rebind_alloc<stl::pair<const id_type, pool_ptr_type>>>;
     using group_container_type = dense_map<id_type, stl::shared_ptr<internal::group_descriptor>, stl::identity, stl::equal_to<>, typename alloc_traits::template rebind_alloc<stl::pair<const id_type, stl::shared_ptr<internal::group_descriptor>>>>;
     using traits_type = entt_traits<Entity>;
+
+    [[nodiscard]] const base_type *find_pool(const id_type id) const {
+        const auto it = pools.find(id);
+        return it == pools.cend() ? nullptr : it->second.get();
+    }
+
+    [[nodiscard]] base_type *find_pool(const id_type id) {
+        const auto it = pools.find(id);
+        return it == pools.end() ? nullptr : it->second.get();
+    }
+
+    [[nodiscard]] base_type &assure_pool(const id_type id, base_type *(*create)()) {
+        if(auto it = pools.find(id); it != pools.cend()) {
+            return *it->second;
+        }
+
+        pool_ptr_type cpool{create()};
+        base_type &ref = *cpool;
+        pools.emplace(id, stl::move(cpool));
+        ref.bind(*this);
+        return ref;
+    }
 
     template<cvref_unqualified Type>
     [[nodiscard]] auto &assure([[maybe_unused]] const id_type id = type_hash<Type>::value()) {
@@ -225,16 +248,22 @@ class basic_registry {
         } else {
             using storage_type = storage_for_type<Type>;
 
-            if(auto it = pools.find(id); it != pools.cend()) {
-                ENTT_ASSERT(it->second->info() == type_id<Type>(), "Unexpected type");
-                return static_cast<storage_type &>(*it->second);
+            if constexpr(stl::is_same_v<Allocator, stl::allocator<Entity>>) {
+                auto &cpool = assure_pool(id, +[]() -> base_type * { return new storage_type{}; });
+                ENTT_ASSERT(cpool.info() == type_id<Type>(), "Unexpected type");
+                return static_cast<storage_type &>(cpool);
+            } else {
+                if(auto it = pools.find(id); it != pools.cend()) {
+                    ENTT_ASSERT(it->second->info() == type_id<Type>(), "Unexpected type");
+                    return static_cast<storage_type &>(*it->second);
+                }
+
+                typename pool_container_type::mapped_type cpool = stl::allocate_shared<storage_type>(get_allocator(), get_allocator());
+                pools.emplace(id, cpool);
+                cpool->bind(*this);
+
+                return static_cast<storage_type &>(*cpool);
             }
-
-            typename pool_container_type::mapped_type cpool = stl::allocate_shared<storage_type>(get_allocator(), get_allocator());
-            pools.emplace(id, cpool);
-            cpool->bind(*this);
-
-            return static_cast<storage_type &>(*cpool);
         }
     }
 
@@ -244,9 +273,9 @@ class basic_registry {
             ENTT_ASSERT(id == type_hash<Type>::value(), "User entity storage not allowed");
             return &entities;
         } else {
-            if(const auto it = pools.find(id); it != pools.cend()) {
-                ENTT_ASSERT(it->second->info() == type_id<Type>(), "Unexpected type");
-                return static_cast<const storage_for_type<Type> *>(it->second.get());
+            if(const auto *cpool = find_pool(id); cpool != nullptr) {
+                ENTT_ASSERT(cpool->info() == type_id<Type>(), "Unexpected type");
+                return static_cast<const storage_for_type<Type> *>(cpool);
             }
 
             return static_cast<const storage_for_type<Type> *>(nullptr);
@@ -675,7 +704,15 @@ public:
      */
     template<typename Type, typename... Other>
     size_type remove(const entity_type entt) {
-        return (assure<Type>().remove(entt) + ... + assure<Other>().remove(entt));
+        auto remove_one = [this, entt]<typename Curr>() -> size_type {
+            if constexpr(stl::is_same_v<Curr, entity_type>) {
+                return entities.remove(entt);
+            } else {
+                auto *cpool = find_pool(type_hash<Curr>::value());
+                return cpool != nullptr ? cpool->remove(entt) : 0u;
+            }
+        };
+        return (remove_one.template operator()<Type>() + ... + remove_one.template operator()<Other>());
     }
 
     /**
@@ -928,7 +965,14 @@ public:
             const auto elem = entities.each();
             entities.erase(elem.begin().base(), elem.end().base());
         } else {
-            (assure<Type>().clear(), ...);
+            auto clear_one = [this]<typename Curr>() {
+                if constexpr(stl::is_same_v<Curr, entity_type>) {
+                    entities.clear();
+                } else if(auto *cpool = find_pool(type_hash<Curr>::value()); cpool != nullptr) {
+                    cpool->clear();
+                }
+            };
+            (clear_one.template operator()<Type>(), ...);
         }
     }
 

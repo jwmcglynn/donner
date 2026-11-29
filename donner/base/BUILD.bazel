@@ -295,6 +295,7 @@ donner_cc_test(
         "tests/CompileTimeMap_tests.cc",
         "tests/ContinuousIntegrationMarkers_tests.cc",
         "tests/DiagnosticRenderer_tests.cc",
+        "tests/EcsRegistry_tests.cc",
         "tests/EnvironmentCapabilityGate_tests.cc",
         "tests/FileUtils_tests.cc",
         "tests/Length_tests.cc",
