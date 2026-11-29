@@ -2,13 +2,23 @@
 
 load("//build_defs:rules.bzl", "DonnerTransitionedBinaryInfo")
 
-def _shipped_configuration_impl(settings, _attr):
-    # Use size optimization, Geode, basic text and no Tracy profiler client. Products apply their
-    # own transitions on top, as the editor does for full text.
+def _shipped_configuration_impl(settings, attr):
+    # Use size optimization, section GC / dead-stripping, Geode, basic text and no Tracy profiler
+    # client. Products apply their own transitions on top, as the editor does for full text.
     return {
         "//build_defs:enable_tracy": False,
         "//command_line_option:compilation_mode": "opt",
-        "//command_line_option:copt": settings["//command_line_option:copt"] + ["-Os"],
+        "//command_line_option:copt": settings["//command_line_option:copt"] + [
+            "-Os",
+            "-ffunction-sections",
+            "-fdata-sections",
+        ],
+        "//command_line_option:cxxopt": settings["//command_line_option:cxxopt"] + [
+            "-fvisibility-inlines-hidden",
+        ],
+        "//command_line_option:linkopt": settings["//command_line_option:linkopt"] + (
+            attr.linkopts if attr else []
+        ),
         "//donner/svg/renderer/geode:enable_geode": True,
         "//donner/svg/renderer:renderer_backend": "geode",
         "//donner/svg/renderer:text": True,
@@ -17,11 +27,17 @@ def _shipped_configuration_impl(settings, _attr):
 
 _shipped_configuration = transition(
     implementation = _shipped_configuration_impl,
-    inputs = ["//command_line_option:copt"],
+    inputs = [
+        "//command_line_option:copt",
+        "//command_line_option:cxxopt",
+        "//command_line_option:linkopt",
+    ],
     outputs = [
         "//build_defs:enable_tracy",
         "//command_line_option:compilation_mode",
         "//command_line_option:copt",
+        "//command_line_option:cxxopt",
+        "//command_line_option:linkopt",
         "//donner/svg/renderer/geode:enable_geode",
         "//donner/svg/renderer:renderer_backend",
         "//donner/svg/renderer:text",
@@ -53,6 +69,7 @@ shipped_product = rule(
     implementation = _shipped_product_impl,
     doc = "Exposes `product`'s linked executable built optimized for size with Geode and without Tracy.",
     attrs = {
+        "linkopts": attr.string_list(default = []),
         "product": attr.label(
             cfg = _shipped_configuration,
             executable = True,

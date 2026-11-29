@@ -108,46 +108,82 @@ class ShippedConfigurationTest(unittest.TestCase):
         attributes = {item.arg: item.value for item in declaration.keywords}
         return namespace[function.name], attributes
 
+    def _assert_command_flags(self, command, phase, mode, expected_copts, expected_cxxopts,
+                              platform_link):
+        self.assertEqual(command[command.index("-c") + 1], mode, phase)
+        copts = [argument.removeprefix("--copt=") for argument in command
+                 if argument.startswith("--copt=")]
+        cxxopts = [argument.removeprefix("--cxxopt=") for argument in command
+                   if argument.startswith("--cxxopt=")]
+        linkopts = [argument.removeprefix("--linkopt=") for argument in command
+                    if argument.startswith("--linkopt=")]
+        self.assertEqual(copts, expected_copts, phase)
+        self.assertEqual(cxxopts, expected_cxxopts, phase)
+        self.assertEqual(linkopts, platform_link, phase)
+
     def _assert_release_optimization(self, source, plans):
         transition, attributes = self._read_transition(source)
         self.assertEqual(attributes["implementation"].id, transition.__name__)
         copt = "//command_line_option:copt"
+        cxxopt = "//command_line_option:cxxopt"
+        linkopt = "//command_line_option:linkopt"
         mode = "//command_line_option:compilation_mode"
-        self.assertIn(copt, ast.literal_eval(attributes["inputs"]))
-        self.assertIn(copt, ast.literal_eval(attributes["outputs"]))
-        self.assertIn(mode, ast.literal_eval(attributes["outputs"]))
+        inputs = ast.literal_eval(attributes["inputs"])
+        outputs = ast.literal_eval(attributes["outputs"])
+        for setting in (copt, cxxopt, linkopt):
+            self.assertIn(setting, inputs)
+            self.assertIn(setting, outputs)
+        self.assertIn(mode, outputs)
         inherited = ["-DKEEP_CALLER_SETTING=1", "-gline-tables-only", "-O2"]
-        result = transition({copt: inherited}, None)
-        self.assertEqual(result[copt], [*inherited, "-Os"])
-        self.assertEqual(inherited, ["-DKEEP_CALLER_SETTING=1", "-gline-tables-only", "-O2"])
-        self.assertEqual(result[mode], "opt")
+        inherited_cxx = ["-DKEEP_CXX=1"]
+        inherited_link = ["-Wl,-keep"]
+        expected_copts = ["-Os", "-ffunction-sections", "-fdata-sections"]
+        expected_cxxopts = ["-fvisibility-inlines-hidden"]
         for platform, commands in plans.items():
+            platform_link = [
+                flag.removeprefix("--linkopt=")
+                for flag in bcr_preflight.NATIVE_RELEASE_LINK_FLAGS[platform]
+            ]
+            attr = type("Attr", (), {"linkopts": platform_link})()
+            result = transition({copt: inherited, cxxopt: inherited_cxx, linkopt: inherited_link}, attr)
+            self.assertEqual(result[copt], [*inherited, *expected_copts])
+            self.assertEqual(result[cxxopt], [*inherited_cxx, *expected_cxxopts])
+            self.assertEqual(result[linkopt], [*inherited_link, *platform_link])
+            self.assertEqual(inherited, ["-DKEEP_CALLER_SETTING=1", "-gline-tables-only", "-O2"])
+            self.assertEqual(result[mode], "opt")
             self.assertEqual(len(commands), 6 if platform == "darwin-arm64" else 3)
             for index, command in enumerate(commands):
-                phase = f"{platform} phase {index}"
-                self.assertEqual(command[command.index("-c") + 1], result[mode], phase)
-                copts = [argument.removeprefix("--copt=") for argument in command
-                         if argument.startswith("--copt=")]
-                self.assertEqual(copts, [result[copt][-1]], phase)
+                self._assert_command_flags(
+                    command, f"{platform} phase {index}", result[mode],
+                    expected_copts, expected_cxxopts, platform_link)
 
     def test_measurement_matches_every_native_build_and_notice_configuration(self):
         self._assert_release_optimization(self.source, self.plans)
 
     def test_contract_rejects_lost_copts_and_ineffective_size_optimization(self):
-        original = 'settings["//command_line_option:copt"] + ["-Os"]'
+        original = (
+            'settings["//command_line_option:copt"] + [\n'
+            '            "-Os",\n'
+            '            "-ffunction-sections",\n'
+            '            "-fdata-sections",\n'
+            '        ]'
+        )
         self.assertIn(original, self.source)
         mutations = {
-            "lost caller flags": self.source.replace(original, '["-Os"]', 1),
+            "lost caller flags": self.source.replace(
+                original, '["-Os", "-ffunction-sections", "-fdata-sections"]', 1),
             "caller optimization wins": self.source.replace(
-                original, '["-Os"] + settings["//command_line_option:copt"]', 1),
+                original,
+                '["-Os", "-ffunction-sections", "-fdata-sections"] + '
+                'settings["//command_line_option:copt"]', 1),
             "missing optimization": self.source.replace(
                 original, 'settings["//command_line_option:copt"]', 1),
             "different implementation": self.source.replace(
                 'implementation = _shipped_configuration_impl', 'implementation = other', 1),
             "undeclared input": self.source.replace(
-                'inputs = ["//command_line_option:copt"]', 'inputs = []', 1),
-            "undeclared output": self.source.replace(
                 '        "//command_line_option:copt",\n', '', 1),
+            "undeclared output": self.source.replace(
+                '        "//command_line_option:cxxopt",\n', '', 2),
         }
         for name, source in mutations.items():
             with self.subTest(mutation=name), self.assertRaises(AssertionError):

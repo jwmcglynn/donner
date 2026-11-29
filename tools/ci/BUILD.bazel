@@ -800,10 +800,17 @@ py_test(
     deps = ["//tools:bcr_preflight"],
 )
 
+_SHIPPED_LINKOPTS = select({
+    ":macos_arm64": ["-Wl,-dead_strip"],
+    ":linux_x86_64": ["-Wl,--gc-sections"],
+    "//conditions:default": [],
+})
+
 # The shipped native products, optimized for size with Geode and without the Tracy profiler client.
 shipped_product(
     name = "shipped_editor",
     testonly = True,
+    linkopts = _SHIPPED_LINKOPTS,
     product = "//donner/editor:editor_binary",
     tags = ["manual"],
 )
@@ -811,15 +818,17 @@ shipped_product(
 shipped_product(
     name = "shipped_svg_to_png",
     testonly = True,
+    linkopts = _SHIPPED_LINKOPTS,
     product = "//examples:svg_to_png",
     tags = ["manual"],
 )
 
 # The released `donner-cli` CLI. It links the CPU renderer under every configuration, so the
-# shipped configuration uses the release build's `-c opt --copt=-Os` optimization.
+# shipped configuration uses the release build's `-c opt --copt=-Os` and linker-GC optimization.
 shipped_product(
     name = "shipped_donner_svg",
     testonly = True,
+    linkopts = _SHIPPED_LINKOPTS,
     product = "//donner/svg/tool:donner-cli",
     tags = ["manual"],
 )
