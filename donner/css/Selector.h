@@ -116,17 +116,18 @@ struct Selector {
     if (boundedOptions.traversalBudget == nullptr) {
       boundedOptions.traversalBudget = &localBudget;
     }
+    SelectorMatchResult bestMatch = SelectorMatchResult::None();
     for (const auto& entry : entries) {
       const SelectorMatchResult result = entry.matches(targetElement, boundedOptions);
       if (boundedOptions.traversalBudget->rejected()) {
         return SelectorMatchResult::None();
       }
-      if (result) {
-        return result;
+      if (result && (!bestMatch || result.specificity > bestMatch.specificity)) {
+        bestMatch = result;
       }
     }
 
-    return SelectorMatchResult::None();
+    return bestMatch;
   }
 
   /// Ostream output operator for \ref Selector, prints a debug representation of the selector, e.g.

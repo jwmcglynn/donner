@@ -14,6 +14,7 @@
 #include "donner/base/BloomFilter.h"
 #include "donner/base/RcString.h"
 #include "donner/base/SmallVector.h"
+#include "donner/base/Utils.h"
 #include "donner/css/Stylesheet.h"
 #include "donner/css/selectors/ComplexSelector.h"
 
@@ -70,9 +71,9 @@ struct RuleIndexElementKeys {
   SmallVector<std::string_view, 8> attributeLocalNames;  //!< Local names of its attributes.
 
   /// \ref RuleIndexElement accessors.
-  std::string_view id() const { return idName; }
+  std::string_view id() const UTILS_LIFETIME_BOUND { return idName; }
   /// \ref RuleIndexElement accessors.
-  std::string_view typeName() const { return tag; }
+  std::string_view typeName() const UTILS_LIFETIME_BOUND { return tag; }
   /// \ref RuleIndexElement accessors.
   template <typename Visitor>
   void forEachClassName(Visitor&& visit) const {
@@ -154,7 +155,7 @@ public:
    *
    * @param rule Rule position, less than \ref ruleCount.
    */
-  std::span<const AncestorHashGroup> ancestorHashes(std::uint32_t rule) const {
+  std::span<const AncestorHashGroup> ancestorHashes(std::uint32_t rule) const UTILS_LIFETIME_BOUND {
     return std::span<const AncestorHashGroup>(hashGroups_)
         .subspan(hashGroupFirst_[rule], hashGroupFirst_[rule + 1] - hashGroupFirst_[rule]);
   }

@@ -739,6 +739,8 @@ Transform2d LayoutSystem::elementContentFromViewBoxTransform(
 
 void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
                                                     ParseWarningSink& warningSink) {
+  registry.clear<ComputedAbsoluteTransformComponent>();
+
   for (auto view = registry.view<SizedElementComponent, ComputedStyleComponent>();
        auto entity : view) {
     auto [component, style] = view.get(entity);
@@ -790,6 +792,7 @@ void LayoutSystem::recomputeInvalidatedLayout(EntityHandle entity, ParseWarningS
   if (entity.all_of<TransformComponent>()) {
     createComputedLocalTransformComponentWithStyle(entity, style, FontMetrics(), warningSink);
   }
+  invalidateAbsoluteTransforms(entity);
   std::ignore = getViewBox(entity);
 }
 
@@ -831,22 +834,19 @@ const ComputedSizedElementComponent& LayoutSystem::createComputedSizedElementCom
 const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransformComponentWithStyle(
     EntityHandle handle, const ComputedStyleComponent& style, const FontMetrics& fontMetrics,
     ParseWarningSink& warningSink) {
-  std::optional<TransformComponent> substitutedTransform;
   EntityHandle lightEntity = handle;
   if (const auto* shadowComponent = lightEntity.try_get<ShadowEntityComponent>()) {
     lightEntity = EntityHandle(*handle.registry(), shadowComponent->lightEntity);
   }
 
-  auto* transform = &lightEntity.get<TransformComponent>();
+  // Work on a local copy so CSS `transform` rules never mutate the authored TransformComponent
+  // on the light-tree element or contaminate sibling `<use>` shadow instances.
+  TransformComponent effectiveTransform = lightEntity.get<TransformComponent>();
 
   // TODO(jwmcglynn): This should avoid recomputing the transform each request.
   const auto& properties = style.properties()->unparsedProperties;
   if (auto it = properties.find("transform"); it != properties.end()) {
     const parser::UnparsedProperty& property = it->second;
-    if (property.substituted) {
-      // Computed values can differ between shadow occurrences and disappear after an edit.
-      transform = &substitutedTransform.emplace(*transform);
-    }
     const auto params = DeferredTransformParams(property);
 
     auto maybeError = Parse(
@@ -861,7 +861,7 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
           }
           return result;
         },
-        &transform->transform);
+        &effectiveTransform.transform);
 
     if (maybeError) {
       warningSink.add(std::move(maybeError.value()));
@@ -869,7 +869,7 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
   }
 
   auto& computedTransform = handle.get_or_emplace<ComputedLocalTransformComponent>();
-  if (const auto* raw = transform->transform.getStoredValue()) {
+  if (const auto* raw = effectiveTransform.transform.getStoredValue()) {
     computedTransform.rawCssTransform = *raw;
     const TransformOrigin originValue = style.properties()->transformOrigin.get().value();
 

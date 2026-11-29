@@ -11,12 +11,27 @@
 namespace donner::xml {
 
 ParseResult<XMLDocument> XMLIncrementalParser::ParseAttribute(std::string_view attributeSource) {
+  return ParseAttribute(attributeSource, XMLParser::Options());
+}
+
+ParseResult<XMLDocument> XMLIncrementalParser::ParseAttribute(std::string_view attributeSource,
+                                                              const XMLParser::Options& options) {
+  if (attributeSource.size() > options.maximumInputSize) {
+    return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0));
+  }
+  constexpr std::size_t kWrapperBytes = 8;  // "<node " + "/>"
   std::string fragment;
-  fragment.reserve(attributeSource.size() + 9);
+  fragment.reserve(attributeSource.size() + kWrapperBytes);
   fragment.append("<node ");
   fragment.append(attributeSource);
   fragment.append("/>");
-  return XMLParser::Parse(fragment);
+  XMLParser::Options fragmentOptions = options;
+  if (fragmentOptions.maximumInputSize <= std::numeric_limits<std::size_t>::max() - kWrapperBytes) {
+    fragmentOptions.maximumInputSize += kWrapperBytes;
+  } else {
+    fragmentOptions.maximumInputSize = std::numeric_limits<std::size_t>::max();
+  }
+  return XMLParser::Parse(fragment, fragmentOptions);
 }
 
 ParseResult<XMLDocument> XMLIncrementalParser::ParseOpeningTag(std::string_view openingTagSource) {
@@ -50,16 +65,39 @@ ParseResult<XMLDocument> XMLIncrementalParser::ParseOpeningTag(std::string_view 
 }
 
 ParseResult<XMLDocument> XMLIncrementalParser::ParsePcdata(std::string_view textSource) {
+  return ParsePcdata(textSource, XMLParser::Options());
+}
+
+ParseResult<XMLDocument> XMLIncrementalParser::ParsePcdata(std::string_view textSource,
+                                                           const XMLParser::Options& options) {
+  if (textSource.size() > options.maximumInputSize) {
+    return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0));
+  }
+  constexpr std::size_t kWrapperBytes = 13;  // "<node>" + "</node>"
   std::string fragment;
-  fragment.reserve(textSource.size() + 13);
+  fragment.reserve(textSource.size() + kWrapperBytes);
   fragment.append("<node>");
   fragment.append(textSource);
   fragment.append("</node>");
-  return XMLParser::Parse(fragment);
+  XMLParser::Options fragmentOptions = options;
+  if (fragmentOptions.maximumInputSize <= std::numeric_limits<std::size_t>::max() - kWrapperBytes) {
+    fragmentOptions.maximumInputSize += kWrapperBytes;
+  } else {
+    fragmentOptions.maximumInputSize = std::numeric_limits<std::size_t>::max();
+  }
+  return XMLParser::Parse(fragment, fragmentOptions);
 }
 
 ParseResult<XMLDocument> XMLIncrementalParser::ParseTextLikeNode(std::string_view nodeSource) {
-  return XMLParser::Parse(nodeSource, XMLParser::Options::ParseAll());
+  return ParseTextLikeNode(nodeSource, XMLParser::Options::ParseAll());
+}
+
+ParseResult<XMLDocument> XMLIncrementalParser::ParseTextLikeNode(
+    std::string_view nodeSource, const XMLParser::Options& options) {
+  XMLParser::Options fragmentOptions = options;
+  fragmentOptions.parseComments = true;
+  fragmentOptions.parseProcessingInstructions = true;
+  return XMLParser::Parse(nodeSource, fragmentOptions);
 }
 
 ParseResult<XMLDocument> XMLIncrementalParser::ParseElement(std::string_view elementSource) {

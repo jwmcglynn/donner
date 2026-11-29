@@ -320,6 +320,14 @@ std::vector<Declaration> DeclarationListParser::ParseRuleDeclarations(
       if (maybeDeclaration.has_value()) {
         result.emplace_back(std::move(maybeDeclaration.value()));
       }
+    } else {
+      // Discard malformed declaration starting with a function or simple block up to ';'.
+      while (!declarationTokenizer.isEOF()) {
+        auto skipped = declarationTokenizer.next();
+        if (skipped.template isToken<Token::Semicolon>()) {
+          break;
+        }
+      }
     }
 
     // Note that this does not need to handle AtRules, since those are parsed by the RuleParser

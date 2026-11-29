@@ -11245,10 +11245,10 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
         continue;  // No vector outline.
       }
 
-      const Transform2d glyphFromLocal = GlyphPlacementTransform(glyph);
-      runGlyphOccurrences.push_back(RunGlyphOccurrence{entry, glyphFromLocal});
+      const Transform2d localFromGlyph = GlyphPlacementTransform(glyph);
+      runGlyphOccurrences.push_back(RunGlyphOccurrence{entry, localFromGlyph});
       if (glyphModes.placedPaths) {
-        runGlyphPaths.push_back(impl_->materializePlacedGlyph(entry->outline, glyphFromLocal));
+        runGlyphPaths.push_back(impl_->materializePlacedGlyph(entry->outline, localFromGlyph));
       }
     }
 

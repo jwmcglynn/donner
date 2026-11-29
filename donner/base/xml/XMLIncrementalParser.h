@@ -27,6 +27,10 @@ public:
    */
   static ParseResult<XMLDocument> ParseAttribute(std::string_view attributeSource);
 
+  /** Parse one attribute source fragment using explicit XML parser resource limits. */
+  static ParseResult<XMLDocument> ParseAttribute(std::string_view attributeSource,
+                                                 const XMLParser::Options& options);
+
   /**
    * Parse one opening tag source fragment.
    *
@@ -60,6 +64,10 @@ public:
    */
   static ParseResult<XMLDocument> ParsePcdata(std::string_view textSource);
 
+  /** Parse parsed-character-data source using explicit XML parser resource limits. */
+  static ParseResult<XMLDocument> ParsePcdata(std::string_view textSource,
+                                              const XMLParser::Options& options);
+
   /**
    * Parse one raw text-like node source fragment.
    *
@@ -69,6 +77,10 @@ public:
    * @return Parsed temporary XML document, or a parse diagnostic.
    */
   static ParseResult<XMLDocument> ParseTextLikeNode(std::string_view nodeSource);
+
+  /** Parse one raw text-like node source fragment using explicit XML parser resource limits. */
+  static ParseResult<XMLDocument> ParseTextLikeNode(std::string_view nodeSource,
+                                                    const XMLParser::Options& options);
 
   /**
    * Parse one element subtree source fragment.

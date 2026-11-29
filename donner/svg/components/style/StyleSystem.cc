@@ -998,6 +998,7 @@ std::optional<MatchedSelectorEntry> MatchSelectorRule(const css::SelectorRule& r
                                                       std::uint32_t position = 0) {
   css::SelectorMatchOptions<ShadowedElementAdapter> options;
   options.traversalBudget = budget;
+  std::optional<MatchedSelectorEntry> bestMatch;
   for (std::size_t i = 0; i < rule.selector.entries.size(); ++i) {
     if (budget != nullptr && budget->rejected()) {
       return std::nullopt;
@@ -1008,15 +1009,18 @@ std::optional<MatchedSelectorEntry> MatchSelectorRule(const css::SelectorRule& r
       return std::nullopt;
     }
     if (matched) {
-      return MatchedSelectorEntry{
-          .selectorEntryIndex = i,
-          .specificity = css::Specificity(index ? index->specificity(position, i)
-                                                : entry.computeSpecificity()),
-      };
+      const css::Specificity specificity(index ? index->specificity(position, i)
+                                               : entry.computeSpecificity());
+      if (!bestMatch.has_value() || specificity > bestMatch->specificity) {
+        bestMatch = MatchedSelectorEntry{
+            .selectorEntryIndex = i,
+            .specificity = specificity,
+        };
+      }
     }
   }
 
-  return std::nullopt;
+  return bestMatch;
 }
 
 std::optional<MatchedSelectorEntry> MatchCascadeCandidate(const css::SelectorRule& rule,

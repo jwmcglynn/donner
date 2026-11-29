@@ -834,13 +834,13 @@ bool CompositorController::rasterizeLayerDamage(CompositorLayer& layer,
   const RendererResourceStats beforePatchStats = offscreen->resourceStats();
   RenderViewport patchViewport = geometry.viewport;
   patchViewport.size = Vector2d(rect->right - rect->left, rect->bottom - rect->top);
-  const Transform2d patchSurface =
+  const Transform2d patchSurfaceFromCanvas =
       geometry.surfaceFromCanvas * Transform2d::Translate(Vector2d(-rect->left, -rect->top));
   RendererDriver patchDriver(*offscreen, false, nullptr, styleWork_);
   patchDriver.setConservativeEarlyLeafCulling(true);
   patchDriver.setDamageMaskElisionEnabled(true);
   if (!patchDriver.drawEntityRangeInterruptibly(registry, layer.firstEntity(), layer.lastEntity(),
-                                                patchViewport, patchSurface,
+                                                patchViewport, patchSurfaceFromCanvas,
                                                 [this]() { return isCancelled(); })) {
     return false;
   }

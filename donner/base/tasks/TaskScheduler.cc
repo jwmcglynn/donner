@@ -245,9 +245,13 @@ std::optional<std::size_t> TaskScheduler::claimAdoptedSlot() {
 AdoptedThread TaskScheduler::adopt() {
   UTILS_RELEASE_ASSERT_MSG(tCurrentScheduler == nullptr, "A scheduler worker cannot adopt a slot");
   UTILS_RELEASE_ASSERT_MSG(threadScopeCount_ == 0, "A thread cannot adopt with a live TaskScope");
+  const auto stack = TryCurrentThreadStackBounds();
+  if (!stack.has_value()) {
+    return {};
+  }
   if (const auto index = claimAdoptedSlot()) {
     AdoptedSlot& slot = *adoptedSlots_[*index];
-    slot.stack = CurrentThreadStackBounds();
+    slot.stack = *stack;
     slot.previousOnThread = adoptedOnThread_;
     adoptedOnThread_ = &slot;
     return AdoptedThread(*this, *index);

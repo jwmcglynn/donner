@@ -475,7 +475,7 @@ public:
    * @param handle A valid FontHandle.
    * @return Span of the raw font data, or empty span if the handle is invalid.
    */
-  std::span<const uint8_t> fontData(FontHandle handle) const;
+  std::span<const uint8_t> fontData(FontHandle handle) const UTILS_LIFETIME_BOUND;
 
   /// Requested catalog face attributes for a loaded provider font, if any.
   [[nodiscard]] std::optional<FontFaceRequest> providerFaceRequest(FontHandle handle) const;
