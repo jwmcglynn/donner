@@ -5,7 +5,9 @@
 **Created:** 2026-05-16
 
 > **This design shipped.** It is summarized here; the living documentation is in
-> [docs/multithreading.md](../multithreading.md) and the developer docs linked below.
+> [docs/multithreading.md](../multithreading.md) and the developer docs linked below. The full
+> pre-summary design document is preserved in Git history at
+> [`ec3f77461058:docs/design_docs/0033-dom_lifetime_and_concurrency.md`](https://github.com/jwmcglynn/donner/blob/ec3f774610581e4972381cca5a99bb183f7f24c0/docs/design_docs/0033-dom_lifetime_and_concurrency.md).
 
 ## What this design was
 
