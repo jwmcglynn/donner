@@ -78,7 +78,10 @@ donner_cc_fuzzer(
     name = "decompress_fuzzer",
     srcs = ["tests/Decompress_fuzzer.cc"],
     corpus = "tests/decompress_corpus",
-    deps = [":decompress"],
+    deps = [
+        ":decompress",
+        "//donner/base",
+    ],
 )
 
 donner_cc_fuzzer(

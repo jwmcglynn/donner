@@ -3253,3 +3253,41 @@ test("Chromium context diagnostics stay bounded, manual, and independent of the 
   assert.match(source, /\.\.\.baseConfig\.use\.launchOptions/);
   assert.doesNotMatch(source, /DONNER_WASM_PACKAGE|error\.stack|error\.message|process\.getuid/);
 });
+
+test("uncensoredDragInputLatencies penalizes dropped inputs instead of omitting them", async () => {
+  const stream = await import("./drag-input-stream.mjs");
+  const deadlineMs = stream.kReleaseFrameTimeoutMs;
+  const lost = await sampleScriptedDrag({
+    releaseFrameTimeoutMs: deadlineMs,
+    releaseAfterMs: null,
+  });
+  const lostUncensored = stream.uncensoredDragInputLatencies(lost, 1);
+  assert.equal(
+    lostUncensored.length,
+    lost.dispatchPoints.length,
+    "every dropped input must still contribute a latency sample",
+  );
+  assert.ok(
+    Math.min(...lostUncensored) >= deadlineMs,
+    "every dropped input must carry at least the release deadline wait",
+  );
+
+  const partial = await sampleScriptedDrag({
+    releaseFrameTimeoutMs: deadlineMs,
+    releaseAfterMs: 100,
+    releasePoint: { x: Math.round(400 + 0.25 * 120 * 0.75), y: Math.round(300 + 0.25 * 72 * 0.75) },
+  });
+  const completedCount = stream.dragInputLatencies(partial, 1).length;
+  const partialUncensored = stream.uncensoredDragInputLatencies(partial, 1);
+  assert.equal(partialUncensored.length, partial.dispatchPoints.length);
+  assert.ok(completedCount < partialUncensored.length);
+  assert.ok(
+    Math.max(...partialUncensored) >= deadlineMs,
+    "dropped tail inputs must raise the tail latency to the release deadline",
+  );
+
+  const spec = readFileSync(path.join(testDirectory, "browser-responsiveness.perf.ts"), "utf8");
+  assert.match(spec, /inputToGpuCompletedFrameMs:\s*distribution\(uncensoredLatencies\)/);
+  assert.match(spec, /else\s*\{\s*latencies\.push\(10000\);\s*\}/);
+  assert.match(spec, /"cold-press-and-drag"/);
+});

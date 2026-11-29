@@ -5076,6 +5076,26 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         workflows[path] = bumped
         self.assertEqual([], _secret_use_violations(workflows))
 
+    def test_bazelrc_enforces_dangling_errors_and_hermetic_clang_tidy(self):
+        lines = _read(".bazelrc").splitlines()
+        self.assertIn(
+            "build --per_file_copt=^(donner|tools|examples|benchmarks)/.*@-Werror=dangling",
+            lines,
+        )
+        self.assertIn(
+            "build:clang-tidy --//build_defs:share_variant_neutral_compiles=false",
+            lines,
+        )
+        self.assertIn(
+            "build:clang-tidy --@bazel_clang_tidy//:clang_tidy_executable="
+            "@llvm_toolchain_llvm//:clang-tidy",
+            lines,
+        )
+        self.assertIn(
+            "build:clang-tidy --copt=-Wno-pragma-once-outside-header",
+            lines,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

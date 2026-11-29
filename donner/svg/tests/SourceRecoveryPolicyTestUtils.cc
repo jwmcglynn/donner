@@ -35,7 +35,8 @@ void ChangeSourceRecoveryPolicy(SVGDocument& document, int mode, int& callbacks)
             });
         break;
       case 3: {
-        auto* store = document.xmlDocument().sourceStore();
+        xml::XMLDocument xmlDoc = document.xmlDocument();
+        auto* store = xmlDoc.sourceStore();
         auto limits = store->resourceLimits();
         limits.maximumSourceSize = store->source().size() + 1024;
         ASSERT_TRUE(store->setResourceLimits(limits));

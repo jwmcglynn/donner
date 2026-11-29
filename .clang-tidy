@@ -17,6 +17,7 @@ Checks: >
     -cppcoreguidelines-avoid-c-arrays,
     -cppcoreguidelines-avoid-const-or-ref-data-members,
     -cppcoreguidelines-pro-type-reinterpret-cast,
+    -cppcoreguidelines-explicit-constructor,
     google-*,
     -google-readability-casting,
     -google-explicit-constructor,

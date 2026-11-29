@@ -100,6 +100,9 @@ build --per_file_copt=external/freetype[+]/.*@-Wno-macro-redefined
 build --per_file_copt=external/brotli[+]/.*@-Wno-macro-redefined
 build --per_file_copt=external/imgui[+]/.*@-Wno-missing-braces
 
+# Enforce UTILS_LIFETIME_BOUND / [[clang::lifetimebound]] on Donner-owned code.
+build --per_file_copt=^(donner|tools|examples|benchmarks)/.*@-Werror=dangling
+
 # Use registered clang toolchain.
 build --incompatible_enable_cc_toolchain_resolution
 
@@ -616,6 +619,11 @@ test:fuzz-lane-production-soak --config=fuzz-lane-base
 # Required for bazel_clang_tidy to operate as expected
 build:clang-tidy --aspects @bazel_clang_tidy//clang_tidy:clang_tidy.bzl%clang_tidy_aspect
 build:clang-tidy --output_groups=report
+# Disable variant-neutral sharing so clang_tidy_aspect visits Donner's .cc targets directly,
+# and bind clang-tidy to the hermetic LLVM toolchain binary.
+build:clang-tidy --//build_defs:share_variant_neutral_compiles=false
+build:clang-tidy --@bazel_clang_tidy//:clang_tidy_executable=@llvm_toolchain_llvm//:clang-tidy
+build:clang-tidy --copt=-Wno-pragma-once-outside-header
 
 # Optionally override the .clang-tidy config file target
 build:clang-tidy --@bazel_clang_tidy//:clang_tidy_config=//:clang_tidy_config

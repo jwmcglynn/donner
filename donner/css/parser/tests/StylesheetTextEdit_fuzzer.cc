@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -145,10 +146,11 @@ std::size_t U16(const uint8_t* bytes) {
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, std::size_t size) {
-  if (size < 6 || size > 8192) {
+  if (size < 6) {
     return 0;
   }
-  const std::string_view payload(reinterpret_cast<const char*>(data + 6), size - 6);
+  const std::size_t clampedSize = std::min<std::size_t>(size, 8192);
+  const std::string_view payload(reinterpret_cast<const char*>(data + 6), clampedSize - 6);
   const std::size_t split = U16(data) % (payload.size() + 1);
   const auto before = payload.substr(0, split);
   const auto inserted = payload.substr(split);
