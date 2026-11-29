@@ -1972,13 +1972,22 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
 
     def _assert_editor_wasm_source_checkout(self, workflow):
         build = self._job_body("build", workflow)
-        self.assertIn("    steps:\n      - uses: actions/checkout@v7\n        with:\n"
-                      "          persist-credentials: false\n\n      - name: Select pinned Xcode", build)
+        self.assertRegex(
+            build,
+            r"    steps:\n      - uses: actions/checkout@[0-9a-f]{40} # v[0-9.]+\n"
+            r"        with:\n          persist-credentials: false\n\n"
+            r"      - name: Select pinned Xcode",
+        )
         self.assertEqual(build.count("uses: actions/checkout@"), 1)
 
     def test_editor_wasm_uses_the_event_commit_for_its_source_checkout(self):
         self._assert_editor_wasm_source_checkout(self.editor_wasm)
-        checkout = "      - uses: actions/checkout@v7\n        with:\n"
+        match = re.search(
+            r"      - uses: actions/checkout@[0-9a-f]{40} # v[0-9.]+\n        with:\n",
+            self.editor_wasm,
+        )
+        self.assertIsNotNone(match)
+        checkout = match.group(0)
         for override in ("          ref: another-branch\n", "          repository: other/project\n"):
             changed = self.editor_wasm.replace(checkout, checkout + override)
             with self.assertRaises(AssertionError):

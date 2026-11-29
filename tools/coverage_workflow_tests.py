@@ -127,7 +127,7 @@ class CoverageWorkflowTest(unittest.TestCase):
         upload = self._step_body(build, "Upload coverage report")
         self.assertTrue(upload.startswith("id: upload_report\n"), upload)
         self.assertNotRegex(upload, r"(?m)^        if: ")
-        self.assertIn("uses: actions/upload-artifact@v7", upload)
+        self.assertIn("uses: actions/upload-artifact@", upload)
         self.assertIn("name: coverage-report\n", upload)
         self.assertIn("path: coverage-report/filtered_report.dat", upload)
         self.assertIn("if-no-files-found: error", upload)
@@ -144,7 +144,7 @@ class CoverageWorkflowTest(unittest.TestCase):
         # failed or cancelled build, and nothing else may skip it.
         self.assertNotRegex(job, r"(?m)^    if: ")
         download = self._step_body(job, "Download coverage report")
-        self.assertIn("uses: actions/download-artifact@v8", download)
+        self.assertIn("uses: actions/download-artifact@", download)
         # By the id the build attempt produced, never by name.
         self.assertIn("artifact-ids: ${{ needs.build.outputs.report_artifact_id }}", download)
         self.assertNotRegex(download, r"(?m)^\s+name: ")

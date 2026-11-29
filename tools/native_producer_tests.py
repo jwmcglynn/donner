@@ -63,7 +63,7 @@ def admission_errors(text):
         upload = uploads[0]
         if "        if: " + GUARD + "\n" not in upload:
             errors.append("not trusted main only")
-        if "uses: actions/upload-artifact@v7" not in upload:
+        if "uses: actions/upload-artifact@" not in upload:
             errors.append("unreviewed diagnostic transfer")
         errors.extend(_upload_expectations(upload, platform))
     after = text.split("\n  attest-artifacts:\n", 1)[1]

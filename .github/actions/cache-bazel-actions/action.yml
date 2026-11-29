@@ -56,7 +56,7 @@ runs:
     - name: Restore main action cache
       id: restore
       if: inputs.mode == 'restore'
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/bazel-disk
         key: bazel-actions-v3-${{ runner.os }}-${{ runner.arch }}-${{ inputs.namespace }}-${{ hashFiles('.bazelversion') }}-${{ github.sha }}
@@ -115,7 +115,7 @@ runs:
 
     - name: Save main action cache
       if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && inputs.mode == 'save' && env.BAZEL_DISK_CACHE_EXACT_HIT != 'true' && steps.bound.outputs.save == 'true'
-      uses: actions/cache/save@v6
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/bazel-disk
         key: bazel-actions-v3-${{ runner.os }}-${{ runner.arch }}-${{ inputs.namespace }}-${{ hashFiles('.bazelversion') }}-${{ github.sha }}

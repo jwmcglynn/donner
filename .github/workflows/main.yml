@@ -62,7 +62,7 @@ jobs:
     steps:
       - id: admission_source
         name: Checkout trusted admission code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/heads/main
           fetch-depth: 1
@@ -78,7 +78,7 @@ jobs:
       - id: comparison_source
         name: Checkout PR files for comparison
         if: github.event_name == 'pull_request'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: pr-input
           fetch-depth: 0
@@ -120,7 +120,7 @@ jobs:
       wgpu_reference: ${{ steps.select_wgpu_resvg.outputs.run }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -146,7 +146,7 @@ jobs:
       # A failed pre-warm removes its partial file; saving a missing path only warns.
       - name: Save main bazel-diff base hashes
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.pr-meta.outputs.base_sha != '' && steps.base-hashes.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/bazel-diff-base-hashes/${{ steps.pr-meta.outputs.base_sha }}.json
           key: ${{ steps.base-hashes.outputs.cache-primary-key }}
@@ -178,7 +178,7 @@ jobs:
       TARGETS_AFFECTED: ${{ needs.determine-targets.outputs.affected }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -191,7 +191,7 @@ jobs:
             libgl1-mesa-dev libosmesa6 clang-tidy-19 xvfb xauth
 
       - name: Setup Bazel
-        uses: bazel-contrib/setup-bazel@0.19.2
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
           bazelisk-cache: true
           repository-cache: true
@@ -291,7 +291,7 @@ jobs:
     timeout-minutes: 165
     steps:
       - name: Checkout turnstile action
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -355,7 +355,7 @@ jobs:
       TARGETS_AFFECTED: ${{ needs.determine-targets.outputs.affected }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -512,7 +512,7 @@ jobs:
 
       - name: Upload coverage receipt
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-receipt-linux-self-hosted
           path: ${{ runner.temp }}/coverage-receipt/coverage-receipt.json
@@ -535,7 +535,7 @@ jobs:
 
       - name: Upload CI diagnostics
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-diagnostics-${{ github.job }}-${{ github.run_attempt }}
           # Derived files only; see the job environment comment above.
@@ -572,7 +572,7 @@ jobs:
       TARGETS_AFFECTED: ${{ needs.determine-targets.outputs.affected }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -591,7 +591,7 @@ jobs:
         run: tools/ci/free_hosted_macos_disk.sh
 
       - name: Install clang-tidy
-        uses: nick-fields/retry@v4
+        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         with:
           timeout_minutes: 10
           max_attempts: 3
@@ -601,7 +601,7 @@ jobs:
             echo "/opt/homebrew/opt/llvm@19/bin" >> "$GITHUB_PATH"
 
       - name: Setup Bazel
-        uses: bazel-contrib/setup-bazel@0.19.2
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
           bazelisk-cache: true
           repository-cache: true
@@ -739,7 +739,7 @@ jobs:
 
       - name: Upload browser stall system log
         if: ${{ !cancelled() && (steps.test.outcome == 'failure' || steps.browser_test.outcome == 'failure') }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-stall-system-log-${{ github.job }}
           path: ${{ runner.temp }}/browser-stall-system-log
@@ -797,7 +797,7 @@ jobs:
 
       - name: Upload bounded browser GPU timing summaries
         if: ${{ !cancelled() && steps.browser_gpu_failure.outputs.run_probe == 'true' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-gpu-timings-${{ github.job }}
           path: |
@@ -833,7 +833,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -842,7 +842,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Download coverage receipts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-receipt-*
           path: ${{ runner.temp }}/coverage-receipts

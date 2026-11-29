@@ -1,13 +1,19 @@
 # Updating Dependencies {#UpdatingDependencies}
 
-Pin every third-party dependency to an upstream release tag or version, never to a commit.
-Renovate follows releases, and for a dependency it tracks, a commit pin makes it propose every
+Pin third-party dependencies to an upstream release tag or version rather than a bare commit.
+Renovate follows releases, and for a dependency it tracks, a bare commit pin makes it propose every
 upstream commit instead. Bazel modules take `bazel_dep` versions from the Bazel Central Registry.
 A dependency fetched outside the registry, in `third_party/bazel/non_bcr_deps.bzl`, names its
 release tag or release asset; `renovate.json` ignores `third_party/`, so those fetches are bumped
 by hand under the same rule. When one also needs a content pin, fetch the release's published
 asset, or its tag source archive if it publishes none, with its `sha256` rather than replacing the
 tag with a commit.
+
+GitHub Actions `uses:` references in `.github/` follow Renovate's digest-plus-SemVer pattern: pin
+each external action to the immutable 40-character commit SHA of its release tag with an inline
+version comment (`uses: owner/action@<40-char-sha> # vX.Y.Z`), paired with
+`"helpers:pinGitHubActionDigestsToSemver"` in `renovate.json`. That prevents mutable-tag supply
+chain drift while keeping Renovate tracking SemVer releases rather than arbitrary upstream commits.
 
 A few older pins still name a commit: the `git_override` blocks for `bloaty`,
 `imgui` and `glfw` in `MODULE.bazel` and for `stb`, `imgui` and `glfw` in

@@ -85,7 +85,7 @@ jobs:
       unified_macos: ${{ steps.pr_trust.outputs.unified_macos }}
     steps:
       - name: Checkout trust action
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: refs/heads/main
@@ -111,7 +111,7 @@ jobs:
       browser-targets: ${{ steps.determine.outputs.hosted_editor_browser_targets }}
     steps:
       - name: Checkout the tested PR merge
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -129,7 +129,7 @@ jobs:
           echo "revision=$first" >> "$GITHUB_OUTPUT"
 
       - name: Checkout the trusted planner
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.trust.outputs.trusted_pr == 'true' && steps.planner-ref.outputs.revision || 'refs/heads/main' }}
           path: hosted-planner
@@ -173,7 +173,7 @@ jobs:
       name: ${{ ((github.event_name != 'pull_request' && github.ref == 'refs/heads/main') || needs.trust.outputs.trusted_pr == 'true') && 'buildbuddy-write' || '' }}
       deployment: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -188,7 +188,7 @@ jobs:
         run: tools/ci/free_hosted_macos_disk.sh
 
       - name: Setup Bazel for native browser comparison and Wasm build
-        uses: bazel-contrib/setup-bazel@0.19.2
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
           bazelisk-cache: true
           repository-cache: true
@@ -274,7 +274,7 @@ jobs:
 
       - name: Upload Geode package artifact
         if: env.HOSTED_EDITOR_BROWSER_TARGETS == ''
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: editor-wasm-package-geode-${{ github.sha }}
           path: ${{ steps.stage-package.outputs.handoff_dir }}
@@ -306,7 +306,7 @@ jobs:
 
       - name: Upload quarantined case evidence
         if: ${{ !cancelled() && github.event_name == 'schedule' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: editor-wasm-quarantine-report-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/editor-wasm-browser-evidence/firefox-quarantine-report
@@ -319,7 +319,7 @@ jobs:
         id: upload-playwright-evidence-1
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: editor-wasm-playwright-evidence-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/editor-wasm-browser-evidence
@@ -330,7 +330,7 @@ jobs:
         id: upload-playwright-evidence-2
         if: ${{ !cancelled() && steps.upload-playwright-evidence-1.outcome == 'failure' }}
         continue-on-error: true
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: editor-wasm-playwright-evidence-${{ github.sha }}-${{ github.run_attempt }}-upload-2
           path: ${{ runner.temp }}/editor-wasm-browser-evidence
@@ -339,7 +339,7 @@ jobs:
 
       - name: Upload Playwright evidence (attempt 3)
         if: ${{ !cancelled() && steps.upload-playwright-evidence-1.outcome == 'failure' && steps.upload-playwright-evidence-2.outcome == 'failure' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: editor-wasm-playwright-evidence-${{ github.sha }}-${{ github.run_attempt }}-upload-3
           path: ${{ runner.temp }}/editor-wasm-browser-evidence
@@ -356,7 +356,7 @@ jobs:
       - name: Upload Geode deployment candidate
         if: env.HOSTED_EDITOR_BROWSER_TARGETS == ''
         id: upload-candidate
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: donner-editor-wasm-geode-${{ github.sha }}
           path: ${{ steps.stage-candidate.outputs.candidate_dir }}
