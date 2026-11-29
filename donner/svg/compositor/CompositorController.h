@@ -300,7 +300,7 @@ struct CompositorConfig {
   /// a bound of twice the CPU, GPU, or memory cost. Intended for CI and compositor-debug runs.
   /// Cancellation is sampled around drawing/capture/comparison; an operation already running
   /// is not preempted, and the style allowance does not provide a time guarantee.
-  /// This option does not configure the separate DualPathVerifier.
+  /// This option controls the in-compositor pixel-identity verification pass.
   /// Default is false.
   bool verifyPixelIdentity = false;
 

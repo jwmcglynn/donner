@@ -16,6 +16,7 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererTinySkia.h"
 #include "donner/svg/tests/ParserTestUtils.h"
@@ -54,28 +55,10 @@ std::vector<RendererBitmap> renderFrames(SVGDocument& document, int frames, bool
   return bitmaps;
 }
 
-::testing::AssertionResult BitmapsEqual(const RendererBitmap& lhs, const RendererBitmap& rhs) {
-  if (lhs.dimensions != rhs.dimensions || lhs.rowBytes != rhs.rowBytes) {
-    return ::testing::AssertionFailure()
-           << "dimensions differ: " << lhs.dimensions << " (row " << lhs.rowBytes << ") vs "
-           << rhs.dimensions << " (row " << rhs.rowBytes << ")";
-  }
-  if (lhs.pixels.size() != rhs.pixels.size()) {
-    return ::testing::AssertionFailure()
-           << "pixel buffer sizes differ: " << lhs.pixels.size() << " vs " << rhs.pixels.size();
-  }
-
-  for (std::size_t i = 0; i < lhs.pixels.size(); ++i) {
-    if (lhs.pixels[i] != rhs.pixels[i]) {
-      const std::size_t pixel = i / 4;
-      const int x = static_cast<int>(pixel % static_cast<std::size_t>(lhs.dimensions.x));
-      const int y = static_cast<int>(pixel / static_cast<std::size_t>(lhs.dimensions.x));
-      return ::testing::AssertionFailure()
-             << "first difference at pixel (" << x << ", " << y << ") channel " << (i % 4) << ": "
-             << static_cast<int>(lhs.pixels[i]) << " vs " << static_cast<int>(rhs.pixels[i]);
-    }
-  }
-  return ::testing::AssertionSuccess();
+void ExpectBitmapsEqual(const RendererBitmap& expected, const RendererBitmap& actual,
+                        std::string_view label = "retained_spans") {
+  editor::tests::CompareBitmapToBitmap(actual, expected, label,
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 /// Renders the same document with and without retention and compares every frame.
@@ -84,7 +67,8 @@ void ExpectRetainedFramesMatchFresh(SVGDocument& document, int frames = 3) {
   const std::vector<RendererBitmap> retained = renderFrames(document, frames, /*retained=*/true);
   ASSERT_EQ(fresh.size(), retained.size());
   for (std::size_t i = 0; i < fresh.size(); ++i) {
-    EXPECT_TRUE(BitmapsEqual(fresh[i], retained[i])) << "frame " << i;
+    SCOPED_TRACE(i);
+    ExpectBitmapsEqual(fresh[i], retained[i], "retained_spans_frame_" + std::to_string(i));
   }
 }
 
@@ -132,7 +116,7 @@ TEST(RendererRetainedSpans, UnchangedFrameReplaysInsteadOfRasterizing) {
   EXPECT_EQ(afterSecond.capturedDraws, 0u) << "an unchanged frame must not rasterize anything";
   EXPECT_EQ(afterSecond.invalidatedDraws, 0u);
   EXPECT_EQ(afterSecond.refusedReplays, 0u);
-  EXPECT_TRUE(BitmapsEqual(first, second));
+  ExpectBitmapsEqual(first, second, "retained_spans_2");
   EXPECT_GT(afterSecond.liveBytes, 0u);
 }
 
@@ -304,7 +288,7 @@ MutationResult renderThroughMutation(SVGDocument& document, MutateFn&& mutate) {
 void ExpectRasterizedAndCorrect(const MutationResult& result) {
   EXPECT_GT(result.stats.capturedDraws, 0u)
       << "the changed shape must rasterize instead of replaying retained coverage";
-  EXPECT_TRUE(BitmapsEqual(result.fresh, result.retained));
+  ExpectBitmapsEqual(result.fresh, result.retained, "retained_spans_3");
 }
 
 }  // namespace
@@ -409,7 +393,7 @@ TEST(RendererRetainedSpans, SurfaceResizeFallsBackToRasterizing) {
 
   EXPECT_GT(stats.capturedDraws, 0u);
   EXPECT_EQ(resized.dimensions, Vector2i(140, 140));
-  EXPECT_TRUE(BitmapsEqual(renderFresh(document), resized));
+  ExpectBitmapsEqual(renderFresh(document), resized, "retained_spans_4");
 }
 
 /// The surface binding is a memory-safety boundary, not bookkeeping: recorded runs are
@@ -477,7 +461,7 @@ TEST(RendererRetainedSpans, ReplayRefusesRunsRecordedAgainstAnotherSurface) {
   // anything, which is what proves the fallback painted the shape.
   RendererTinySkia reference;
   drawOneFrame(reference, 60);
-  EXPECT_TRUE(BitmapsEqual(reference.takeSnapshot(), shrunk));
+  ExpectBitmapsEqual(reference.takeSnapshot(), shrunk, "retained_spans_5");
 }
 
 TEST(RendererRetainedSpans, InstancedShapeStopsRetaining) {
@@ -494,7 +478,7 @@ TEST(RendererRetainedSpans, InstancedShapeStopsRetaining) {
 
   EXPECT_GT(stats.bypassedDraws, 0u)
       << "one entity drawn twice in a frame cannot be described by one retained entry";
-  EXPECT_TRUE(BitmapsEqual(renderFresh(document), renderer.takeSnapshot()));
+  ExpectBitmapsEqual(renderFresh(document), renderer.takeSnapshot(), "retained_spans_6");
 }
 
 TEST(RendererRetainedSpans, PatternPaintIsNotRetained) {
@@ -511,7 +495,7 @@ TEST(RendererRetainedSpans, PatternPaintIsNotRetained) {
 
   EXPECT_EQ(stats.replayedDraws, 0u)
       << "a pattern's pixels live outside the paint, so its coverage is never replayed";
-  EXPECT_TRUE(BitmapsEqual(renderFresh(document), renderer.takeSnapshot()));
+  ExpectBitmapsEqual(renderFresh(document), renderer.takeSnapshot(), "retained_spans_7");
 }
 
 TEST(RendererRetainedSpans, BudgetEvictsColdestEntries) {
@@ -539,7 +523,7 @@ TEST(RendererRetainedSpans, BudgetEvictsColdestEntries) {
       << stats.capturedDraws << ", replayed " << stats.replayedDraws << ", bypassed "
       << stats.bypassedDraws << ")";
   EXPECT_LE(stats.liveBytes, settledBytes / 4);
-  EXPECT_TRUE(BitmapsEqual(renderFresh(document), bounded.takeSnapshot()));
+  ExpectBitmapsEqual(renderFresh(document), bounded.takeSnapshot(), "retained_spans_8");
 }
 
 TEST(RendererRetainedSpans, BudgetRaiseLetsTheDocumentRetainAgain) {
@@ -559,7 +543,7 @@ TEST(RendererRetainedSpans, BudgetRaiseLetsTheDocumentRetainAgain) {
 
   EXPECT_FALSE(stats.documentDisabled);
   EXPECT_GT(stats.replayedDraws, 0u);
-  EXPECT_TRUE(BitmapsEqual(renderFresh(document), renderer.takeSnapshot()));
+  ExpectBitmapsEqual(renderFresh(document), renderer.takeSnapshot(), "retained_spans_9");
 }
 
 TEST(RendererRetainedSpans, EvictedShapeRendersFromRasterization) {
@@ -586,7 +570,7 @@ TEST(RendererRetainedSpans, EvictedShapeRendersFromRasterization) {
       << "settled " << settledBytes << " bytes, budget " << (settledBytes / 2) << ", live "
       << stats.liveBytes << ", captured " << stats.capturedDraws << ", replayed "
       << stats.replayedDraws << ", bypassed " << stats.bypassedDraws;
-  EXPECT_TRUE(BitmapsEqual(renderFresh(document), renderer.takeSnapshot()));
+  ExpectBitmapsEqual(renderFresh(document), renderer.takeSnapshot(), "retained_spans_10");
 }
 
 TEST(RendererRetainedSpans, TurningRetentionOffHandsBackWhatTheDocumentHeld) {
@@ -607,7 +591,7 @@ TEST(RendererRetainedSpans, TurningRetentionOffHandsBackWhatTheDocumentHeld) {
   const auto* state = document.registry().ctx().find<RetainedSpanDocumentState>();
   ASSERT_NE(state, nullptr);
   EXPECT_EQ(state->liveBytes, 0u);
-  EXPECT_TRUE(BitmapsEqual(renderFresh(document), renderer.takeSnapshot()));
+  ExpectBitmapsEqual(renderFresh(document), renderer.takeSnapshot(), "retained_spans_11");
 }
 
 TEST(RendererRetainedSpans, RetainedBytesCountThePaintsKeptBesideTheCoverage) {
@@ -677,7 +661,7 @@ TEST(RendererRetainedSpans, SettledFrameConvertsNothingWithRetentionEnabled) {
   EXPECT_EQ(renderer.frameCounters().imagePremultiplies, 0u)
       << "images bypass retention, so their cache has to keep serving them";
   EXPECT_GT(renderer.retainedSpanStats().replayedDraws, 0u);
-  EXPECT_TRUE(BitmapsEqual(renderFresh(document), renderer.takeSnapshot()));
+  ExpectBitmapsEqual(renderFresh(document), renderer.takeSnapshot(), "retained_spans_12");
 }
 
 TEST(RendererRetainedSpans, RecaptureTakesTheCachedOutlineInsteadOfConvertingAgain) {
@@ -701,7 +685,7 @@ TEST(RendererRetainedSpans, RecaptureTakesTheCachedOutlineInsteadOfConvertingAga
   EXPECT_GT(renderer.retainedSpanStats().capturedDraws, 0u);
   EXPECT_EQ(renderer.frameCounters().pathConversions, 0u)
       << "re-rasterizing must not bypass the conversion cache";
-  EXPECT_TRUE(BitmapsEqual(renderFresh(document), renderer.takeSnapshot()));
+  ExpectBitmapsEqual(renderFresh(document), renderer.takeSnapshot(), "retained_spans_13");
 }
 
 TEST(RendererRetainedSpans, GeometryEditDropsBothCachesForTheSameEntity) {
@@ -726,7 +710,7 @@ TEST(RendererRetainedSpans, GeometryEditDropsBothCachesForTheSameEntity) {
       << "the conversion cache kept the pre-edit outline";
   EXPECT_GT(renderer.retainedSpanStats().capturedDraws, 0u)
       << "the retained cache kept the pre-edit coverage";
-  EXPECT_TRUE(BitmapsEqual(renderFresh(document), renderer.takeSnapshot()));
+  ExpectBitmapsEqual(renderFresh(document), renderer.takeSnapshot(), "retained_spans_14");
 }
 
 TEST(RendererRetainedSpans, AnimatedDocumentStaysCorrectAcrossTimeSamples) {
@@ -741,6 +725,7 @@ TEST(RendererRetainedSpans, AnimatedDocumentStaysCorrectAcrossTimeSamples) {
   RendererTinySkia renderer;
   renderer.setRetainedSpansEnabled(true);
 
+  std::size_t sampleIndex = 0;
   for (const double time : {0.0, 0.5, 1.0, 1.0, 3.0}) {
     SCOPED_TRACE(time);
     document.setTime(time);
@@ -753,7 +738,8 @@ TEST(RendererRetainedSpans, AnimatedDocumentStaysCorrectAcrossTimeSamples) {
            </rect>)svg",
         options, Vector2i(16, 16));
     reference.setTime(time);
-    EXPECT_TRUE(BitmapsEqual(renderFresh(reference), retained));
+    ExpectBitmapsEqual(renderFresh(reference), retained,
+                       "retained_spans_anim_" + std::to_string(sampleIndex++));
   }
 }
 

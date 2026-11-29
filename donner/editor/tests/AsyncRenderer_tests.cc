@@ -5583,34 +5583,27 @@ TEST(AsyncRendererE2ETest, ClickThenDragOnSplashShapeMeetsLatencyBudget) {
   EXPECT_LT(stats.steadyMaxMs, kDragFrameBudgetMs * 3)
       << "a steady-state drag frame spiked past 3x the 120Hz budget";
 
-  // Golden validation: after the drag frames, the compositor-rendered
-  // output must match a full-document reference render of the same DOM
-  // state. If the surgical segment-preservation on the click promote
-  // left a stale segment in place (e.g., we failed to rasterize the
-  // two halves of a split segment correctly), the user would see
-  // visual corruption - the letter drawn twice, or the segment showing
-  // its pre-split content. This assertion catches that.
-  //
-  // Approach: drive one more drag frame via the compositor, capture
-  // the main renderer's snapshot, then run a full (non-composited)
-  // render of the same DOM into a fresh renderer and diff.
+  // Golden validation: after the drag frames, the compositor-rendered output must match a fresh
+  // non-composited full-document render of the same DOM state.
   SetGraphicsElementTranslation(*target, Vector2d(50.0, 0.0));
-  // Toggle skipMainCompose off for this frame via a fresh AsyncRenderer
-  // cycle that populates a non-skipped compositor, OR render directly
-  // with a fresh non-composited renderer for the reference side. We
-  // use the latter - simpler and doesn't disturb the `AsyncRenderer`
-  // worker state.
+  svg::Renderer compositedRenderer;
   svg::Renderer referenceRenderer;
   {
     svg::DocumentWriteAccess access = asyncDoc.document().writeAccess();
-    svg::compositor::CompositorController refCompositor(asyncDoc.document(), referenceRenderer);
-    refCompositor.renderFrame(
+    svg::compositor::CompositorController compositor(asyncDoc.document(), compositedRenderer);
+    ASSERT_TRUE(compositor.promoteEntity(targetEntity));
+    compositor.renderFrame(
         svg::RenderViewport{.size = Vector2d(892, 512), .devicePixelRatio = 1.0});
+    referenceRenderer.draw(asyncDoc.document());
   }
+  const auto compositedBitmap = compositedRenderer.takeSnapshot();
   const auto referenceBitmap = referenceRenderer.takeSnapshot();
+  ASSERT_FALSE(compositedBitmap.empty()) << "composited render produced empty bitmap";
   ASSERT_FALSE(referenceBitmap.empty()) << "reference render produced empty bitmap";
-  EXPECT_EQ(referenceBitmap.dimensions.x, 892);
-  EXPECT_EQ(referenceBitmap.dimensions.y, 512);
+  EXPECT_THAT(compositedBitmap.dimensions, testing::Eq(Vector2i(892, 512)));
+  EXPECT_THAT(referenceBitmap.dimensions, testing::Eq(Vector2i(892, 512)));
+  tests::CompareBitmapToBitmap(compositedBitmap, referenceBitmap, "splash_click_then_drag",
+                               tests::ApprovedPixelToleranceParams(0.025f, 0, true));
 }
 
 TEST(AsyncRendererE2ETest, EndToEndDragHarnessOnSplashShape) {

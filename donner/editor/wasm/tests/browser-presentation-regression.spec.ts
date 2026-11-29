@@ -20,13 +20,11 @@ import {
   isSplashCaptureUsable,
   type PixelBounds,
   readCanvasColorStats,
-  readCssPngPixelDifferenceStats,
   readEditorBackgroundCoverage,
   readEditorPixelBounds,
   readEditorPixelBoundsFromPng,
   readEditorResizePixelBounds,
   readElementColorStats,
-  readPngPixelDifferenceStats,
   readSplashCompositeFrameStats,
   type ScreenshotTimeoutStage,
   type SplashPresentationFrame,
@@ -38,7 +36,11 @@ import {
 } from "./failure-canvas-evidence";
 import { waitForAppliedPointer } from "./gesture-streams";
 import { echoGpuSessionConsole } from "./gpu-session-console";
-import { compareOverlayBitmap, type OverlayBitmapComparison } from "./overlay-bitmap-compare";
+import {
+  compareOverlayBitmap,
+  comparePngBuffers,
+  type OverlayBitmapComparison,
+} from "./overlay-bitmap-compare";
 import { cropCapturedPng, normalizeOverlayGeneration, overlayGenerationMask } from "./png-crop";
 import {
   boundFailureDiagnostic,
@@ -2078,23 +2080,24 @@ test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edg
   // The screenshot clip includes a few pixels of animated render-pane chrome
   // around the document. Compare only the document's own extent; Firefox may
   // change those unrelated chrome pixels while menus close.
-  let lastRestoreDifference = "";
+  let lastRestoreDetail = "";
   let restoredPng: Buffer | null = null;
+  const baselineDocumentCrop = cropCapturedPng(baseline, documentClip, documentPixelsInClip);
+  const restoreCompareDir = test.info().outputPath("overlay-restore-compare");
   await expect
     .poll(
       async () => {
         const shot = await captureOverlay();
-        const difference = readCssPngPixelDifferenceStats(
-          baseline,
-          shot,
-          documentClip,
-          documentPixelsInClip,
+        const comparison = comparePngBuffers(
+          cropCapturedPng(shot, documentClip, documentPixelsInClip),
+          baselineDocumentCrop,
+          restoreCompareDir,
         );
-        lastRestoreDifference = JSON.stringify(difference);
-        if (difference.changedPixels === 0) {
+        lastRestoreDetail = comparison.detail;
+        if (comparison.matched) {
           restoredPng = shot;
         }
-        return difference.changedPixels;
+        return comparison.matched;
       },
       {
         message: "Disabling Compositor Tile Overlay must restore document pixels",
@@ -2106,8 +2109,8 @@ test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edg
           : [50, 100, 250],
       },
     )
-    .toBe(0);
-  await attachEvidenceFile("overlay-restore-difference", lastRestoreDifference, "application/json");
+    .toBe(true);
+  await attachEvidenceFile("overlay-restore-difference", lastRestoreDetail, "text/plain");
   if (restoredPng === null) {
     throw new Error("overlay restore passed without a verified document capture");
   }
@@ -2141,51 +2144,51 @@ test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edg
     geometryOverlay.equals(geometryBaseline),
     "Geometry Debug Overlay was checked and accepted, but contributed no visible canvas pixels",
   ).toBe(false);
-  const edgeDifference = readCssPngPixelDifferenceStats(
-    geometryBaseline,
-    geometryOverlay,
-    documentClip,
-    {
-      x: sharedTriangleEdge.x - 3,
-      y: sharedTriangleEdge.y - 3,
-      width: 7,
-      height: 7,
-    },
+  const sharedEdgeRegion = {
+    x: sharedTriangleEdge.x - 3,
+    y: sharedTriangleEdge.y - 3,
+    width: 7,
+    height: 7,
+  };
+  const edgeComparison = comparePngBuffers(
+    cropCapturedPng(geometryOverlay, documentClip, sharedEdgeRegion),
+    cropCapturedPng(geometryBaseline, documentClip, sharedEdgeRegion),
+    test.info().outputPath("geometry-shared-edge-compare"),
   );
   expect(
-    edgeDifference.changedPixels,
+    edgeComparison.matched,
     "Geometry Debug Overlay must expose the shared edge from the actual Slug triangles",
-  ).toBeGreaterThan(0);
-  const outerEdgeDifference = readCssPngPixelDifferenceStats(
-    geometryBaseline,
-    geometryOverlay,
-    documentClip,
-    {
-      x: dilatedOuterTriangleEdge.x - 4,
-      y: dilatedOuterTriangleEdge.y - 4,
-      width: 9,
-      height: 9,
-    },
+  ).toBe(false);
+  const outerEdgeRegion = {
+    x: dilatedOuterTriangleEdge.x - 4,
+    y: dilatedOuterTriangleEdge.y - 4,
+    width: 9,
+    height: 9,
+  };
+  const outerEdgeComparison = comparePngBuffers(
+    cropCapturedPng(geometryOverlay, documentClip, outerEdgeRegion),
+    cropCapturedPng(geometryBaseline, documentClip, outerEdgeRegion),
+    test.info().outputPath("geometry-outer-edge-compare"),
   );
   expect(
-    outerEdgeDifference.changedPixels,
+    outerEdgeComparison.matched,
     "Geometry Debug Overlay must expose the dynamically-dilated outer Slug edge",
-  ).toBeGreaterThan(0);
-  const interiorDifference = readCssPngPixelDifferenceStats(
-    geometryBaseline,
-    geometryOverlay,
-    documentClip,
-    {
-      x: untouchedBlueInterior.x - 6,
-      y: untouchedBlueInterior.y - 6,
-      width: 13,
-      height: 13,
-    },
+  ).toBe(false);
+  const interiorRegion = {
+    x: untouchedBlueInterior.x - 6,
+    y: untouchedBlueInterior.y - 6,
+    width: 13,
+    height: 13,
+  };
+  const interiorComparison = comparePngBuffers(
+    cropCapturedPng(geometryOverlay, documentClip, interiorRegion),
+    cropCapturedPng(geometryBaseline, documentClip, interiorRegion),
+    test.info().outputPath("geometry-interior-compare"),
   );
   expect(
-    interiorDifference.changedPixels,
+    interiorComparison.matched,
     "Geometry Debug Overlay must preserve normal document colors between triangle edges",
-  ).toBe(0);
+  ).toBe(true);
   expect(failures).toEqual([]);
 });
 
@@ -2839,23 +2842,29 @@ test("Geode crown face paints at each held pointer position before release", asy
       // the face and away from its teal bounds and the pointer tooltip; the settled frame shows
       // the same dark underlying facet here.
       const oldFaceInterior = { x: 40, y: 40, width: 15, height: 12 };
-      const signal = readCssPngPixelDifferenceStats(baseline, held, crop, oldFaceInterior);
+      const signalComparison = comparePngBuffers(
+        cropCapturedPng(held, crop, oldFaceInterior),
+        cropCapturedPng(baseline, crop, oldFaceInterior),
+        test.info().outputPath(`crown-face-compare-${delta}`),
+        "overlay",
+      );
       expect.soft(
-        signal.changedPixelsAbove8,
+        signalComparison.matched,
         `Geode crown content did not leave its old interior during held move ${delta}`,
       )
-        .toBeGreaterThan(100);
-      const staticControl = readCssPngPixelDifferenceStats(
-        baseline,
-        held,
-        crop,
-        { x: 115, y: 70, width: 15, height: 15 },
+        .toBe(false);
+      const staticControlRegion = { x: 115, y: 70, width: 15, height: 15 };
+      const staticControlComparison = comparePngBuffers(
+        cropCapturedPng(held, crop, staticControlRegion),
+        cropCapturedPng(baseline, crop, staticControlRegion),
+        test.info().outputPath(`crown-static-compare-${delta}`),
+        "overlay",
       );
       expect(
-        staticControl.changedPixelsAbove8,
+        staticControlComparison.matched,
         "a blank or stale screenshot cannot count as a moved crown face: "
           + JSON.stringify({ baseline: baselineState.overlay, held: heldState.overlay }),
-      ).toBeLessThanOrEqual(5);
+      ).toBe(true);
     }
   } finally {
     await page.mouse.up();

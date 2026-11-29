@@ -29,11 +29,9 @@
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/compositor/CompositorController.h"
-#include "donner/svg/compositor/DualPathVerifier.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
-#include "donner/svg/renderer/RendererImageIO.h"
 #include "donner/svg/renderer/common/RenderingInstanceView.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 
@@ -60,6 +58,21 @@ Pixel getPixel(const RendererBitmap& bitmap, int x, int y) {
   const size_t offset = static_cast<size_t>(y) * bitmap.rowBytes + static_cast<size_t>(x) * 4;
   return {bitmap.pixels[offset], bitmap.pixels[offset + 1], bitmap.pixels[offset + 2],
           bitmap.pixels[offset + 3]};
+}
+
+/// Renders one composited frame and one fresh full-document reference render through \p renderer,
+/// then compares the snapshots via pixelmatch.
+void ExpectCompositorMatchesFullRender(CompositorController& compositor,
+                                       RendererInterface& renderer, const RenderViewport& viewport,
+                                       std::string_view label,
+                                       const editor::tests::BitmapGoldenCompareParams& params =
+                                           editor::tests::PixelmatchIdentityParams()) {
+  compositor.renderFrame(viewport);
+  const RendererBitmap composited = renderer.takeSnapshot();
+  RendererDriver driver(renderer);
+  driver.draw(compositor.document());
+  const RendererBitmap reference = renderer.takeSnapshot();
+  editor::tests::CompareBitmapToBitmap(composited, reference, label, params);
 }
 
 MATCHER(IsRed, "") {
@@ -539,12 +552,8 @@ TEST_F(CompositorGoldenTest, PixelIdentityOnSimpleDocument) {
   )svg");
 
   CompositorController compositor(document, renderer_);
-  DualPathVerifier verifier(compositor, renderer_);
-  const auto result = verifier.renderAndVerify(viewport_);
-
-  EXPECT_TRUE(result.isExact()) << result;
-  EXPECT_EQ(result.mismatchCount, 0u);
-  EXPECT_EQ(result.maxChannelDiff, 0);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_unpromoted_matches_full");
 }
 
 // With an entity explicitly promoted to its own layer, compositor output is
@@ -564,10 +573,8 @@ TEST_F(CompositorGoldenTest, PromotedEntityMatchesFullRender) {
   CompositorController compositor(document, renderer_);
   ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
 
-  DualPathVerifier verifier(compositor, renderer_);
-  const auto result = verifier.renderAndVerify(viewport_);
-
-  EXPECT_TRUE(result.isExact()) << result;
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_promoted_matches_full");
 }
 
 // Translation-only drag: composited fast path produces the same pixels as a
@@ -605,8 +612,9 @@ TEST_F(CompositorGoldenTest, TranslationOnlyDragProducesCorrectPixels) {
 // RotationDragCarriesAffineInCanvasFromBitmapForLockstep), so the composite is
 // that cached bitmap transformed as a rotated quad. For a solid fill that
 // composites identically to a crisp re-render in the interior; pixelmatch
-// excludes the AA edge band. DualPathVerifier requires an exact match, guarding
-// that the reused affine quad lands on the right pixels.
+// excludes the AA edge band. `ExpectCompositorMatchesFullRender` compares
+// against a full render, guarding that the reused affine quad lands on the
+// right pixels.
 TEST_F(CompositorGoldenTest, RotationDragProducesCorrectPixels) {
   SVGDocument document = parseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
@@ -631,10 +639,7 @@ TEST_F(CompositorGoldenTest, RotationDragProducesCorrectPixels) {
       Transform2d::Translate(center) * Transform2d::Rotate(0.5) * Transform2d::Translate(-center);
   target->cast<SVGGraphicsElement>().setTransform(documentFromElement);
 
-  DualPathVerifier verifier(compositor, renderer_);
-  const auto result = verifier.renderAndVerify(viewport_);
-  EXPECT_TRUE(result.isExact()) << result;
-  EXPECT_EQ(result.mismatchCount, 0u);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_, "compositor_rotation_drag");
 }
 
 // Scale analog of RotationDragProducesCorrectPixels: a scale drag also reuses
@@ -662,10 +667,7 @@ TEST_F(CompositorGoldenTest, ScaleDragProducesCorrectPixels) {
                                           Transform2d::Translate(-center);
   target->cast<SVGGraphicsElement>().setTransform(documentFromElement);
 
-  DualPathVerifier verifier(compositor, renderer_);
-  const auto result = verifier.renderAndVerify(viewport_);
-  EXPECT_TRUE(result.isExact()) << result;
-  EXPECT_EQ(result.mismatchCount, 0u);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_, "compositor_scale_drag");
 }
 
 // Editor-reported QA regression ("first resize of the group is misaligned"):
@@ -696,10 +698,8 @@ TEST_F(CompositorGoldenTest, GroupTransformChangeAfterCachedFrameProducesCorrect
                                                  Transform2d::Scale(1.5, 1.5) *
                                                  Transform2d::Translate(Vector2d(-100.0, 0.0)));
 
-  DualPathVerifier verifier(compositor, renderer_);
-  const auto result = verifier.renderAndVerify(viewport_);
-  EXPECT_TRUE(result.isExact()) << result;
-  EXPECT_EQ(result.mismatchCount, 0u);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_group_transform_change");
 }
 
 // Promoted-group variant of the above: the editor promotes the selected
@@ -728,10 +728,8 @@ TEST_F(CompositorGoldenTest, PromotedGroupTransformChangeAfterCachedFrameProduce
                                                  Transform2d::Scale(1.5, 1.5) *
                                                  Transform2d::Translate(Vector2d(-100.0, 0.0)));
 
-  DualPathVerifier verifier(compositor, renderer_);
-  const auto result = verifier.renderAndVerify(viewport_);
-  EXPECT_TRUE(result.isExact()) << result;
-  EXPECT_EQ(result.mismatchCount, 0u);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_promoted_group_transform_change");
 }
 
 // Editor-reported QA regression ("first resize of a converted-outlines group
@@ -779,9 +777,9 @@ TEST_F(CompositorGoldenTest, GroupScaleDragSettleRerasterUsesCurrentChildTransfo
   // layer's entity range from the RenderingInstanceComponents - which must
   // reflect the CURRENT group transform, not the pre-drag one.
   //
-  // Probe the composited pixels directly (no DualPathVerifier here: its
-  // reference render re-prepares the registry and would repair the stale
-  // descendant RICs before the compositor composes, masking the bug).
+  // Probe the composited pixels directly (do not run a reference full render
+  // here: re-preparing the registry would repair the stale descendant RICs
+  // before the compositor composes, masking the bug).
   compositor.markPromotedLayerDirty(entity);
   compositor.renderFrame(viewport_);
 
@@ -797,9 +795,9 @@ TEST_F(CompositorGoldenTest, GroupScaleDragSettleRerasterUsesCurrentChildTransfo
 // an element to display:none must drop its pixels from the next composited
 // frame. The bug: the cached static segment / layer holding the element's
 // pixels was not invalidated by the `display` attribute change, so the hidden
-// element persisted as a ghost over the (now transparent) area. DualPathVerifier
-// compares the composite against a full re-render - which correctly omits a
-// display:none element - so a stale tile shows up as a non-zero mismatch.
+// element persisted as a ghost over the (now transparent) area. Comparing the
+// composite against a full re-render - which correctly omits a display:none
+// element - catches any stale tile as a non-zero mismatch.
 TEST_F(CompositorGoldenTest, HidingElementClearsItsPixelsFromComposite) {
   SVGDocument document = parseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
@@ -820,10 +818,8 @@ TEST_F(CompositorGoldenTest, HidingElementClearsItsPixelsFromComposite) {
   // Hide it - mirrors EditorApp::setElementVisible(false).
   target->setAttribute(xml::XMLQualifiedNameRef("display"), "none");
 
-  DualPathVerifier verifier(compositor, renderer_);
-  const auto result = verifier.renderAndVerify(viewport_);
-  EXPECT_TRUE(result.isExact()) << result;
-  EXPECT_EQ(result.mismatchCount, 0u);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_hide_display_none");
   EXPECT_THAT(getPixel(renderer_.takeSnapshot(), 35, 35), IsWhite())
       << "hidden rect must not leave a ghost";
 }
@@ -1353,13 +1349,9 @@ TEST_F(CompositorGoldenTest, MultiBucketCompositionMatchesFullRender) {
   CompositorConfig config;
   config.complexityBucketing = true;
   CompositorController compositor(document, renderer_, config);
-
-  DualPathVerifier verifier(compositor, renderer_);
-  const auto result = verifier.renderAndVerify(viewport_);
-
-  EXPECT_LE(result.maxChannelDiff, 2) << result;
-  EXPECT_LE(result.mismatchCount, result.totalPixels / 100u)
-      << "at most 1% mismatched pixels (AA tolerance at bucket edges): " << result;
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_complexity_bucketing",
+                                    editor::tests::ApprovedPixelToleranceParams(0.025f, 0, true));
 }
 
 // Mandatory auto-promotion of an `opacity<1` entity produces pixel-identical
@@ -1981,14 +1973,9 @@ TEST_F(CompositorGoldenTest, OpacityLessThanOneAutoPromotionMatchesFullRender) {
   )svg");
 
   CompositorController compositor(document, renderer_);
-  DualPathVerifier verifier(compositor, renderer_);
-  const auto result = verifier.renderAndVerify(viewport_);
-  // AA-tolerance: off-by-one at bitmap boundaries due to integer rounding in
-  // the unpremultiply step. Allow a small fraction of pixels to differ by up
-  // to 1 channel unit.
-  EXPECT_LE(result.maxChannelDiff, 2) << result;
-  EXPECT_LE(result.mismatchCount, result.totalPixels / 100u)
-      << "at most 1% mismatched pixels (AA tolerance around semi-transparent edges): " << result;
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_auto_promote_opacity",
+                                    editor::tests::ApprovedPixelToleranceParams(0.025f, 0, true));
 }
 
 // CI coverage: explicit promotion at identity composition. This is what a
@@ -2010,9 +1997,11 @@ TEST_F(CompositorGoldenTest, DualPathGate_ExplicitPromoteAtIdentity) {
   ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
 
   compositor.renderFrame(viewport_);
+  EXPECT_THAT(compositor.lastRenderFrameStats().pixelIdentityVerification,
+              testing::Eq(PixelIdentityVerificationStatus::Compared));
   compositor.renderFrame(viewport_);
-
-  SUCCEED() << "Explicit promote at identity: dual-path held";
+  EXPECT_THAT(compositor.lastRenderFrameStats().pixelIdentityVerification,
+              testing::Eq(PixelIdentityVerificationStatus::Compared));
 }
 
 TEST_F(CompositorGoldenTest, VerifyPixelIdentityGateCatchesNoDriftOnValidScene) {
@@ -2038,13 +2027,12 @@ TEST_F(CompositorGoldenTest, VerifyPixelIdentityGateCatchesNoDriftOnValidScene) 
   ASSERT_TRUE(compositor.promoteEntity(entity));
 
   // DOM is at identity - the compositor and reference paths render the same
-  // pixels. Each renderFrame internally dual-paths and asserts. Survival to
-  // the end = no drift detected.
-  compositor.renderFrame(viewport_);
-  compositor.renderFrame(viewport_);
-  compositor.renderFrame(viewport_);
-
-  SUCCEED() << "Dual-path verification passed across all rendered frames";
+  // pixels. Each renderFrame internally dual-paths and asserts.
+  for (int i = 0; i < 3; ++i) {
+    compositor.renderFrame(viewport_);
+    EXPECT_THAT(compositor.lastRenderFrameStats().pixelIdentityVerification,
+                testing::Eq(PixelIdentityVerificationStatus::Compared));
+  }
 }
 
 // Regression: dragging a Gaussian-blurred shape in the editor caused the blur
@@ -2071,20 +2059,9 @@ TEST_F(CompositorGoldenTest, GaussianBlurredShapeMatchesFullRenderAfterPromotion
   CompositorController compositor(document, renderer_);
   ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
 
-  DualPathVerifier verifier(compositor, renderer_);
-  const auto result = verifier.renderAndVerify(viewport_);
-
-  // Blur produces semi-transparent edge pixels over a wide radius; the tolerance
-  // here is looser than the identity-composition cases because the blur kernel
-  // itself has sub-pixel variation and the unpremul round-trip may amplify it.
-  // The compose path blits the layer's cached bitmap rather than re-rendering
-  // the filter into the frame, which adds one 8-bit quantization boundary
-  // (filter output -> premultiplied bitmap -> blit), spreading off-by-one
-  // channel values across the blur skirt. Observed: about 2.8% of pixels at a
-  // channel diff of exactly 1.
-  EXPECT_LE(result.maxChannelDiff, 3) << result;
-  EXPECT_LE(result.mismatchCount, result.totalPixels / 25u)  // 4%
-      << "blurred shape should match full-render within AA tolerance: " << result;
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_gaussian_blur_promoted",
+                                    editor::tests::ApprovedPixelToleranceParams(0.025f, 0, true));
 }
 
 // A group with opacity composes from its cached layer bitmap instead of
@@ -2128,8 +2105,9 @@ TEST_F(CompositorGoldenTest, OpacityGroupComposesFromCachedBitmapWithoutRerender
   // latency; the steady-state document case is the one this test pins.
   CompositorController compositor(document, renderer_);
 
-  DualPathVerifier verifier(compositor, renderer_);
-  const auto result = verifier.renderAndVerify(viewport_);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_opacity_group_cached_1",
+                                    editor::tests::ApprovedPixelToleranceParams(0.025f, 0, true));
 
   EXPECT_NE(compositor.fallbackReasonsOf(entity) & FallbackReason::IsolatedLayer,
             FallbackReason::None);
@@ -2137,11 +2115,11 @@ TEST_F(CompositorGoldenTest, OpacityGroupComposesFromCachedBitmapWithoutRerender
   // A zero here proves the compose blitted the cached bitmap rather than
   // direct-rendering the subtree every composed frame.
   EXPECT_EQ(compositor.lastRenderFrameStats().immediateRasterizeMs, 0.0);
-  EXPECT_LE(result.maxChannelDiff, 1) << result;
 
-  const auto second = verifier.renderAndVerify(viewport_);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_opacity_group_cached_2",
+                                    editor::tests::ApprovedPixelToleranceParams(0.025f, 0, true));
   EXPECT_EQ(compositor.lastRenderFrameStats().immediateRasterizeMs, 0.0);
-  EXPECT_LE(second.maxChannelDiff, 1) << second;
 }
 
 // A non-normal mix-blend-mode reads the live backdrop at blend time, which a
@@ -2165,14 +2143,13 @@ TEST_F(CompositorGoldenTest, BlendModeGroupStillComposesDirectly) {
   CompositorController compositor(document, renderer_);
   ASSERT_TRUE(compositor.promoteEntity(entity));
 
-  DualPathVerifier verifier(compositor, renderer_);
-  const auto result = verifier.renderAndVerify(viewport_);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_blend_mode_direct");
 
   EXPECT_NE(compositor.fallbackReasonsOf(entity) & FallbackReason::BlendMode, FallbackReason::None);
   // Direct compose accrues immediate-rasterize time; a zero would mean the
   // blend group was blitted source-over, silently dropping the blend.
   EXPECT_GT(compositor.lastRenderFrameStats().immediateRasterizeMs, 0.0);
-  EXPECT_TRUE(result.isExact()) << result;
 }
 
 // A filter that reads BackgroundImage sees what was painted before the element, back to its
@@ -2305,16 +2282,6 @@ std::string BackdropArtifactName(std::string_view prefix, std::string_view step)
   return name;
 }
 
-/// Renders a frame through @p verifier and requires the compositor's frame to match the full
-/// render it takes alongside, through the canonical bitmap comparison.
-void ExpectComposedFrameMatchesFullRender(DualPathVerifier& verifier,
-                                          const RenderViewport& viewport, std::string_view step) {
-  (void)verifier.renderAndVerify(viewport);
-  editor::tests::CompareBitmapToBitmap(verifier.compositorSnapshot(), verifier.referenceSnapshot(),
-                                       BackdropArtifactName("backdrop_frame", step),
-                                       editor::tests::PixelmatchIdentityParams());
-}
-
 struct BackdropFilterCase {
   const char* name;
   const char* body;
@@ -2330,8 +2297,8 @@ protected:
   /// Checks the main frame and the editor's composed upload tiles against a full render.
   void expectPresentsTheFullRender(CompositorController& compositor, SVGDocument& document,
                                    const char* when) {
-    DualPathVerifier verifier(compositor, renderer_);
-    ExpectComposedFrameMatchesFullRender(verifier, viewport_, when);
+    ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                      BackdropArtifactName("backdrop_frame", when));
     EXPECT_EQ(compositor.snapshotState().layerCount, 0u) << when;
     ASSERT_TRUE(compositor.hasCompleteTileSetForPresentation()) << when;
 
@@ -2429,8 +2396,8 @@ TEST_F(CompositorGoldenTest, BackdropFilterPresenceControlsLayers) {
     </svg>
   )svg");
   CompositorController compositor(document, renderer_);
-  DualPathVerifier verifier(compositor, renderer_);
-  ExpectComposedFrameMatchesFullRender(verifier, viewport_, "reading");
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    BackdropArtifactName("backdrop_frame", "reading"));
   EXPECT_EQ(compositor.snapshotState().layerCount, 0u);
 
   auto target = document.querySelector("#target");
@@ -2439,12 +2406,14 @@ TEST_F(CompositorGoldenTest, BackdropFilterPresenceControlsLayers) {
   ASSERT_TRUE(backdrop.has_value());
   target->setAttribute("filter", "url(#plain)");
   backdrop->remove();
-  ExpectComposedFrameMatchesFullRender(verifier, viewport_, "removed");
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    BackdropArtifactName("backdrop_frame", "removed"));
   EXPECT_EQ(compositor.snapshotState().layerCount, 1u);
 
   document.svgElement().appendChild(*backdrop);
   target->setAttribute("filter", "url(#backdrop)");
-  ExpectComposedFrameMatchesFullRender(verifier, viewport_, "readded");
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    BackdropArtifactName("backdrop_frame", "readded"));
   EXPECT_EQ(compositor.snapshotState().layerCount, 0u);
 }
 
@@ -2468,13 +2437,14 @@ TEST_F(CompositorGoldenTest, OpacityChangeRefreshesTheComposedResult) {
   CompositorController compositor(document, renderer_);
   ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
 
-  DualPathVerifier verifier(compositor, renderer_);
-  const auto before = verifier.renderAndVerify(viewport_);
-  EXPECT_LE(before.maxChannelDiff, 1) << before;
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_opacity_change_before",
+                                    editor::tests::ApprovedPixelToleranceParams(0.025f, 0, true));
 
   target->setAttribute("opacity", "0.9");
-  const auto after = verifier.renderAndVerify(viewport_);
-  EXPECT_LE(after.maxChannelDiff, 1) << after;
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_opacity_change_after",
+                                    editor::tests::ApprovedPixelToleranceParams(0.025f, 0, true));
 }
 
 // Regression variant: the blurred shape is dragged (composition transform set
@@ -3472,17 +3442,8 @@ TEST_F(CompositorGoldenTest, TightBoundedSegmentsProducePixelIdentityWithMultipl
   viewport.devicePixelRatio = 1.0;
 
   CompositorController compositor(document, renderer_);
-  DualPathVerifier verifier(compositor, renderer_);
-
-  // Frame 1 - no drag, no explicit promote. Any mandatory layers
-  // (filter groups) get auto-promoted on the first render. This is
-  // the cleanest dual-path scenario: every layer's composition
-  // transform is identity, so the full-render reference and the
-  // composited output are supposed to be byte-for-byte equal.
-  const auto result = verifier.renderAndVerify(viewport);
-  EXPECT_TRUE(result.isExact()) << "multi-segment scene with tight-bounded segments: " << result;
-  EXPECT_EQ(result.mismatchCount, 0u);
-  EXPECT_EQ(result.maxChannelDiff, 0);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport,
+                                    "compositor_tight_bounded_multi_segment");
 }
 
 // Stronger variant: explicit drag-target promotion on top of the
@@ -3521,20 +3482,13 @@ TEST_F(CompositorGoldenTest, TightBoundedSegmentsSurviveExplicitDragTargetPromot
   CompositorController compositor(document, renderer_);
   // Leaving `skipMainComposeDuringSplit` at its default (`false`) so
   // the main renderer actually composes bg + drag + fg onto its
-  // framebuffer - `DualPathVerifier::renderAndVerify` reads that
+  // framebuffer - `ExpectCompositorMatchesFullRender` reads that
   // framebuffer back. With the flag on, the main renderer would be
   // untouched (the editor path) and the comparison would land on
   // whatever stale pixels were there before.
   ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
-  DualPathVerifier verifier(compositor, renderer_);
-
-  // DOM is at identity (no drag motion). Composition transform is
-  // also identity - composited and reference paths render the same
-  // scene, so they must produce pixel-identical output.
-  const auto result = verifier.renderAndVerify(viewport);
-  EXPECT_TRUE(result.isExact()) << "explicit drag promote with tight segments: " << result;
-  EXPECT_EQ(result.mismatchCount, 0u);
-  EXPECT_EQ(result.maxChannelDiff, 0);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport,
+                                    "compositor_tight_bounded_explicit_drag_promote");
 }
 
 // Drives the ACTUAL `donner_splash.svg` through the tight-bound
@@ -3585,34 +3539,11 @@ TEST_F(CompositorGoldenTest, TightBoundedSegmentsPixelIdentityOnRealSplashWithDr
   // + segments (tight or full-canvas), composites main target.
   compositor.renderFrame(viewport);
 
-  // Second render at the same DOM state - composition transform for
-  // the drag target is still identity relative to its stamp (the
-  // bitmap was stamped on the first render). Both paths
-  // (composited and full-render reference) see the same scene, so
-  // DualPathVerifier can meaningfully compare.
-  DualPathVerifier verifier(compositor, renderer_);
-  const auto result = verifier.renderAndVerify(viewport);
-
-  // Tolerance 5: the layer-composite path (layer rasterized into an
-  // offscreen → unpremul → composite into main) has an unavoidable
-  // 1-3 channel rounding drift on the premultiply/unpremultiply
-  // round-trip vs the direct-to-main full-render reference. That
-  // drift is the same regardless of tight-bounding (measured at
-  // 19,746 mismatches @ max diff 3 WITHOUT tight-bound, 19,747 @
-  // max diff 3 WITH - indistinguishable). Tight-bound shift/crop
-  // bugs, by contrast, show up as max channel diff 200+ (dark bg
-  // leaking through where content should be). Tolerance 5 catches
-  // the shift/crop class of regression without flaking on the
-  // premul round-trip drift.
-  EXPECT_TRUE(result.isWithinTolerance(5))
-      << "real-splash tight-bounds pixel identity under drag failed. Mismatch count="
-      << result.mismatchCount << " max channel diff=" << int(result.maxChannelDiff)
-      << ". If non-zero, tight-bound bounds are cropping or shifting "
-         "content during the drag composite. Likely candidates: "
-         "(a) bounds computed in doc space without applying canvasFromDoc, "
-         "(b) bounds applied in canvas space but offset preserved in doc units, "
-         "(c) filter-group bounds not expanded by filter region (blur spills "
-         "beyond the source geometry extent).";
+  // Second render at the same DOM state compares composited output against the full-render
+  // reference within the premultiply/unpremultiply rounding tolerance.
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport,
+                                    "compositor_real_splash_tight_drag",
+                                    editor::tests::ApprovedPixelToleranceParams(0.025f, 0, true));
 }
 
 // Browser direct-surface regression: the accepted surface kept the selected Donner letter at its
@@ -3691,28 +3622,8 @@ TEST_F(CompositorGoldenTest, TightBoundedSegmentsPixelIdentityOnRealSplash) {
   viewport.devicePixelRatio = 1.0;
 
   CompositorController compositor(document, renderer_);
-  DualPathVerifier verifier(compositor, renderer_);
-
-  // No drag promoted - mandatory filter groups auto-promote via the
-  // first-frame detector path, which triggers eager segment warmup
-  // (so every segment goes through `rasterizeDirtyStaticSegments`).
-  const auto result = verifier.renderAndVerify(viewport);
-
-  // Exact pixel identity is the strictest gate: tight-bound bounds
-  // must produce bit-identical composited output to the full-render
-  // reference. Any mismatch is either a bounds miscalculation or an
-  // offset misapplication. If this flakes in CI, loosen to
-  // `isWithinTolerance(1)` for anti-aliasing drift across backends
-  // - but only after confirming the diff is AA-noise, not a
-  // cropping/shifting regression.
-  EXPECT_TRUE(result.isExact())
-      << "real-splash tight-bounds pixel identity failed. Mismatch count=" << result.mismatchCount
-      << " max channel diff=" << int(result.maxChannelDiff)
-      << ". If non-zero, tight-bound bounds are cropping content the reference renders "
-         "outside the computed bounds. Candidates: strokes on paths, filter regions "
-         "extending beyond geometry, or clip-path-expanded bounds. Widen the padding "
-         "in `rasterizeDirtyStaticSegments` or fall back to full-canvas for paths "
-         "with strokes.";
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport,
+                                    "compositor_real_splash_tight_identity");
 }
 
 // Minimal reproduction of the radial-gradient-in-dragged-group artifact:
@@ -3777,33 +3688,9 @@ TEST_F(CompositorGoldenTest, DragGroupWithRadialGradientChild_NoArtifact) {
   driver.draw(refDoc);
   const RendererBitmap reference = renderer_.takeSnapshot();
 
-  int maxDiff = 0;
-  int mismatchesOver5 = 0;
-  int worstX = -1;
-  int worstY = -1;
-  for (int y = 0; y < composited.dimensions.y; ++y) {
-    for (int x = 0; x < composited.dimensions.x; ++x) {
-      const size_t off = static_cast<size_t>(y) * composited.rowBytes + static_cast<size_t>(x) * 4;
-      int worst = 0;
-      for (int c = 0; c < 4; ++c) {
-        worst = std::max(worst, std::abs(static_cast<int>(composited.pixels[off + c]) -
-                                         static_cast<int>(reference.pixels[off + c])));
-      }
-      if (worst > 5) {
-        ++mismatchesOver5;
-      }
-      if (worst > maxDiff) {
-        maxDiff = worst;
-        worstX = x;
-        worstY = y;
-      }
-    }
-  }
-
-  EXPECT_LE(mismatchesOver5, 10)
-      << "radial-gradient circle in dragged group diverges from reference. " << mismatchesOver5
-      << " pixels with diff>5, maxDiff=" << maxDiff << " at (" << worstX << "," << worstY
-      << "). Expected near-zero (only premul round-trip drift ≤ 3 channels).";
+  editor::tests::CompareBitmapToBitmap(
+      composited, reference, "compositor_drag_group_radial_gradient",
+      editor::tests::ApprovedPixelToleranceParams(0.025f, 0, true));
 }
 
 // Next hypothesis: rotated `<ellipse>` (via an element-level
@@ -3853,30 +3740,8 @@ TEST_F(CompositorGoldenTest, TightBoundsRotatedEllipseNoClip) {
   };
   const auto on = render(true);
   const auto off = render(false);
-  int diff = 0;
-  int maxDiff = 0;
-  int worstX = -1, worstY = -1;
-  for (int y = 0; y < on.dimensions.y; ++y) {
-    for (int x = 0; x < on.dimensions.x; ++x) {
-      const size_t o = static_cast<size_t>(y) * on.rowBytes + static_cast<size_t>(x) * 4;
-      int worst = 0;
-      for (int c = 0; c < 4; ++c) {
-        worst = std::max(worst, std::abs(static_cast<int>(on.pixels[o + c]) -
-                                         static_cast<int>(off.pixels[o + c])));
-      }
-      if (worst > 5) {
-        ++diff;
-      }
-      if (worst > maxDiff) {
-        maxDiff = worst;
-        worstX = x;
-        worstY = y;
-      }
-    }
-  }
-  std::cerr << "[rot-ellipse] tight-on vs tight-off: diff>5=" << diff << " maxDiff=" << maxDiff
-            << " at (" << worstX << "," << worstY << ")\n";
-  EXPECT_LE(diff, 10);
+  editor::tests::CompareBitmapToBitmap(on, off, "compositor_tight_bounds_rotated_ellipse",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 // Next hypothesis: rotating gradient + clip-path sibling mandatory-
@@ -3920,30 +3785,9 @@ TEST_F(CompositorGoldenTest, TightBoundsGradientWithClipPathSublayer) {
   };
   const auto on = render(true);
   const auto off = render(false);
-  int diff = 0;
-  int maxDiff = 0;
-  int worstX = -1, worstY = -1;
-  for (int y = 0; y < on.dimensions.y; ++y) {
-    for (int x = 0; x < on.dimensions.x; ++x) {
-      const size_t o = static_cast<size_t>(y) * on.rowBytes + static_cast<size_t>(x) * 4;
-      int worst = 0;
-      for (int c = 0; c < 4; ++c) {
-        worst = std::max(worst, std::abs(static_cast<int>(on.pixels[o + c]) -
-                                         static_cast<int>(off.pixels[o + c])));
-      }
-      if (worst > 5) {
-        ++diff;
-      }
-      if (worst > maxDiff) {
-        maxDiff = worst;
-        worstX = x;
-        worstY = y;
-      }
-    }
-  }
-  std::cerr << "[clip+grad] tight-on vs tight-off: diff>5=" << diff << " maxDiff=" << maxDiff
-            << " at (" << worstX << "," << worstY << ")\n";
-  EXPECT_LE(diff, 10);
+  editor::tests::CompareBitmapToBitmap(
+      on, off, "compositor_tight_bounds_clip_grad",
+      editor::tests::ApprovedPixelToleranceParams(0.025f, 0, true));
 }
 
 // Isolated hypothesis test: a userSpaceOnUse radial gradient with a
@@ -4004,31 +3848,9 @@ TEST_F(CompositorGoldenTest, TightBoundsWithRotatingGradientNoDrift) {
 
   const auto tightOn = renderVariant(true);
   const auto tightOff = renderVariant(false);
-  int diff = 0;
-  int maxDiff = 0;
-  int worstX = -1, worstY = -1;
-  for (int y = 0; y < tightOn.dimensions.y; ++y) {
-    for (int x = 0; x < tightOn.dimensions.x; ++x) {
-      const size_t off = static_cast<size_t>(y) * tightOn.rowBytes + static_cast<size_t>(x) * 4;
-      int worst = 0;
-      for (int c = 0; c < 4; ++c) {
-        worst = std::max(worst, std::abs(static_cast<int>(tightOn.pixels[off + c]) -
-                                         static_cast<int>(tightOff.pixels[off + c])));
-      }
-      if (worst > 5) {
-        ++diff;
-      }
-      if (worst > maxDiff) {
-        maxDiff = worst;
-        worstX = x;
-        worstY = y;
-      }
-    }
-  }
-  std::cerr << "[rot-grad] tight-on vs tight-off: diff>5=" << diff << " maxDiff=" << maxDiff
-            << " at (" << worstX << "," << worstY << ")\n";
-  EXPECT_LE(diff, 10) << "rotating userSpaceOnUse gradient drifted under tight-bound segment: "
-                      << diff << " px, maxDiff=" << maxDiff;
+  editor::tests::CompareBitmapToBitmap(
+      tightOn, tightOff, "compositor_tight_bounds_rot_grad",
+      editor::tests::ApprovedPixelToleranceParams(0.025f, 0, true));
 }
 
 // Regression test for a tight-bounded-segment bug: an element with a
@@ -4084,39 +3906,15 @@ TEST_F(CompositorGoldenTest, TightBoundsRotatedEllipseWithRotatingGradient) {
 
   const auto on = render(true);
   const auto off = render(false);
-  int diff = 0;
-  int maxDiff = 0;
-  int worstX = -1, worstY = -1;
-  for (int y = 0; y < on.dimensions.y; ++y) {
-    for (int x = 0; x < on.dimensions.x; ++x) {
-      const size_t o = static_cast<size_t>(y) * on.rowBytes + static_cast<size_t>(x) * 4;
-      int worst = 0;
-      for (int c = 0; c < 4; ++c) {
-        worst = std::max(worst, std::abs(static_cast<int>(on.pixels[o + c]) -
-                                         static_cast<int>(off.pixels[o + c])));
-      }
-      if (worst > 5) {
-        ++diff;
-      }
-      if (worst > maxDiff) {
-        maxDiff = worst;
-        worstX = x;
-        worstY = y;
-      }
-    }
-  }
-  std::cerr << "[rot-ellipse+grad] tight-on vs tight-off: diff>5=" << diff << " maxDiff=" << maxDiff
-            << " at (" << worstX << "," << worstY << ")\n";
-  EXPECT_LE(diff, 10) << "rotated ellipse with rotating userSpaceOnUse gradient drifted under "
-                         "tight-bounded segment (likely drawEntityRange CTM composition order)";
+  editor::tests::CompareBitmapToBitmap(
+      on, off, "compositor_tight_bounds_rot_ellipse_grad",
+      editor::tests::ApprovedPixelToleranceParams(0.025f, 0, true));
 }
 
-// Reproduction of the user's recorded scenario in
-// `/tmp/clouds_bug.donner-repro`: click a DONNER letter, then click a
-// yellow cloud orb (`cls-64` / `cls-8`-region) inside
-// `#Clouds_with_gradients`. No drag - just Selection-hint promotion
-// of two different entities. Assert the compositor render matches a
-// reference full-render, within premul noise.
+// Click a DONNER letter, then click a yellow cloud orb (`cls-64`) inside
+// `#Clouds_with_gradients`. No drag - just Selection-hint promotion of two
+// different entities. Assert the compositor render matches a reference full
+// render within premultiply/unpremultiply rounding tolerance.
 TEST_F(CompositorGoldenTest, SplashLetterThenCloudOrbSelection) {
   const donner::tests::RequiredRunfile splashFile =
       donner::tests::ReadRequiredRunfile("donner_splash.svg");
@@ -4162,121 +3960,13 @@ TEST_F(CompositorGoldenTest, SplashLetterThenCloudOrbSelection) {
   const RendererBitmap tightOn = renderCompositor(true);
   const RendererBitmap tightOff = renderCompositor(false);
   const RendererBitmap reference = renderReference();
-  const auto& composited = tightOn;
-  int onVsOffDiff = 0;
-  int onVsOffMax = 0;
-  for (std::size_t p = 0; p + 3 < tightOn.pixels.size(); p += 4) {
-    int worst = 0;
-    for (int c = 0; c < 4; ++c) {
-      worst = std::max(worst, std::abs(static_cast<int>(tightOn.pixels[p + c]) -
-                                       static_cast<int>(tightOff.pixels[p + c])));
-    }
-    if (worst > 0) {
-      ++onVsOffDiff;
-    }
-    if (worst > onVsOffMax) {
-      onVsOffMax = worst;
-    }
-  }
-  std::cerr << "[repro] tight-on vs tight-off diff=" << onVsOffDiff << " maxDiff=" << onVsOffMax
-            << "\n";
-  // Also check tight-off vs reference directly.
-  int offVsRefDiff = 0;
-  int offVsRefMax = 0;
-  for (std::size_t p = 0; p + 3 < tightOff.pixels.size(); p += 4) {
-    int worst = 0;
-    for (int c = 0; c < 4; ++c) {
-      worst = std::max(worst, std::abs(static_cast<int>(tightOff.pixels[p + c]) -
-                                       static_cast<int>(reference.pixels[p + c])));
-    }
-    if (worst > 5) {
-      ++offVsRefDiff;
-    }
-    if (worst > offVsRefMax) {
-      offVsRefMax = worst;
-    }
-  }
-  std::cerr << "[repro] tight-off vs reference diff>5=" << offVsRefDiff
-            << " maxDiff=" << offVsRefMax << "\n";
 
-  int diffOver5 = 0;
-  int maxDiff = 0;
-  int worstX = -1, worstY = -1;
-  // Report what happens specifically in the cls-8 region since the
-  // user flagged it (x=497±30, y=122±30 → [467..527, 92..152]).
-  int cls8DiffOver5 = 0;
-  int cls8MaxDiff = 0;
-  for (int y = 0; y < composited.dimensions.y; ++y) {
-    for (int x = 0; x < composited.dimensions.x; ++x) {
-      const size_t off = static_cast<size_t>(y) * composited.rowBytes + static_cast<size_t>(x) * 4;
-      int worst = 0;
-      for (int c = 0; c < 4; ++c) {
-        worst = std::max(worst, std::abs(static_cast<int>(composited.pixels[off + c]) -
-                                         static_cast<int>(reference.pixels[off + c])));
-      }
-      if (worst > 5) {
-        ++diffOver5;
-      }
-      if (worst > maxDiff) {
-        maxDiff = worst;
-        worstX = x;
-        worstY = y;
-      }
-      if (x >= 467 && x < 527 && y >= 92 && y < 152) {
-        if (worst > 5) {
-          ++cls8DiffOver5;
-        }
-        if (worst > cls8MaxDiff) {
-          cls8MaxDiff = worst;
-        }
-      }
-    }
-  }
-  std::cerr << "[repro] click-orb scenario: total diff>5=" << diffOver5 << " maxDiff=" << maxDiff
-            << " at (" << worstX << "," << worstY << ") | cls-8 region diff>5=" << cls8DiffOver5
-            << " maxDiff=" << cls8MaxDiff << "\n";
-  RendererImageIO::writeRgbaPixelsToPngFile("/tmp/splash_click_orb_compositor.png",
-                                            composited.pixels, composited.dimensions.x,
-                                            composited.dimensions.y);
-  RendererImageIO::writeRgbaPixelsToPngFile("/tmp/splash_click_orb_reference.png", reference.pixels,
-                                            reference.dimensions.x, reference.dimensions.y);
-  RendererImageIO::writeRgbaPixelsToPngFile("/tmp/splash_click_orb_tightoff.png", tightOff.pixels,
-                                            tightOff.dimensions.x, tightOff.dimensions.y);
-  // Tight-on vs tight-off heatmap: isolates the tight-specific artifact.
-  std::vector<std::uint8_t> tightHeat(tightOn.pixels.size(), 0);
-  for (std::size_t p = 0; p + 3 < tightOn.pixels.size(); p += 4) {
-    int worst = 0;
-    for (int c = 0; c < 4; ++c) {
-      worst = std::max(worst, std::abs(static_cast<int>(tightOn.pixels[p + c]) -
-                                       static_cast<int>(tightOff.pixels[p + c])));
-    }
-    if (worst > 5) {
-      tightHeat[p + 0] = 255;
-      tightHeat[p + 1] = static_cast<std::uint8_t>(255 - std::min(worst * 2, 255));
-      tightHeat[p + 3] = 255;
-    }
-  }
-  RendererImageIO::writeRgbaPixelsToPngFile("/tmp/splash_click_orb_tightdiff.png", tightHeat,
-                                            tightOn.dimensions.x, tightOn.dimensions.y);
-  std::vector<std::uint8_t> heat(composited.pixels.size(), 0);
-  for (std::size_t p = 0; p + 3 < composited.pixels.size(); p += 4) {
-    int worst = 0;
-    for (int c = 0; c < 4; ++c) {
-      worst = std::max(worst, std::abs(static_cast<int>(composited.pixels[p + c]) -
-                                       static_cast<int>(reference.pixels[p + c])));
-    }
-    if (worst > 5) {
-      heat[p + 0] = 255;
-      heat[p + 1] = static_cast<std::uint8_t>(255 - std::min(worst * 2, 255));
-      heat[p + 2] = 0;
-      heat[p + 3] = 255;
-    }
-  }
-  RendererImageIO::writeRgbaPixelsToPngFile("/tmp/splash_click_orb_heat.png", heat,
-                                            composited.dimensions.x, composited.dimensions.y);
-  EXPECT_LE(diffOver5, 100) << "click-then-click-orb scenario diverges from reference: "
-                            << diffOver5 << " px > 5ch, maxDiff=" << maxDiff << " at (" << worstX
-                            << "," << worstY << "). Expected near-zero (only premul noise).";
+  editor::tests::CompareBitmapToBitmap(
+      tightOn, tightOff, "compositor_splash_click_orb_tight",
+      editor::tests::ApprovedPixelToleranceParams(0.03f, 10, false));
+  editor::tests::CompareBitmapToBitmap(
+      tightOn, reference, "compositor_splash_click_orb_reference",
+      editor::tests::ApprovedPixelToleranceParams(0.03f, 10, false));
 }
 
 // Splash regression: dragging `#Clouds_with_gradients` must match the
@@ -4329,32 +4019,9 @@ TEST_F(CompositorGoldenTest, SplashCloudsDragMatchesReference) {
   const RendererBitmap composited = renderCompositor();
   const RendererBitmap reference = renderReference();
 
-  int diffOver5 = 0;
-  int maxDiff = 0;
-  int worstX = -1, worstY = -1;
-  for (int y = 0; y < composited.dimensions.y; ++y) {
-    for (int x = 0; x < composited.dimensions.x; ++x) {
-      const size_t off = static_cast<size_t>(y) * composited.rowBytes + static_cast<size_t>(x) * 4;
-      int worst = 0;
-      for (int c = 0; c < 4; ++c) {
-        worst = std::max(worst, std::abs(static_cast<int>(composited.pixels[off + c]) -
-                                         static_cast<int>(reference.pixels[off + c])));
-      }
-      if (worst > 5) {
-        ++diffOver5;
-      }
-      if (worst > maxDiff) {
-        maxDiff = worst;
-        worstX = x;
-        worstY = y;
-      }
-    }
-  }
-  EXPECT_LE(diffOver5, 100) << "#Clouds_with_gradients drag divergence: " << diffOver5
-                            << " px with diff>5, maxDiff=" << maxDiff << " at (" << worstX << ","
-                            << worstY
-                            << "). Expected near-zero "
-                               "(only premul round-trip drift ≤ 3).";
+  editor::tests::CompareBitmapToBitmap(
+      composited, reference, "compositor_splash_clouds_drag",
+      editor::tests::ApprovedPixelToleranceParams(0.03f, 10, false));
 }
 
 TEST_F(CompositorGoldenTest, SplashDonnerLetterDragKeepsCheapGradientSpansImmediate) {
@@ -4461,49 +4128,9 @@ TEST_F(CompositorGoldenTest, DragGroupWithClipPathSiblingAndGradient) {
   driver.draw(refDoc);
   const RendererBitmap reference = renderer_.takeSnapshot();
 
-  int maxDiff = 0;
-  int mismatchesOver5 = 0;
-  int worstX = -1, worstY = -1;
-  for (int y = 0; y < composited.dimensions.y; ++y) {
-    for (int x = 0; x < composited.dimensions.x; ++x) {
-      const size_t off = static_cast<size_t>(y) * composited.rowBytes + static_cast<size_t>(x) * 4;
-      int worst = 0;
-      for (int c = 0; c < 4; ++c) {
-        worst = std::max(worst, std::abs(static_cast<int>(composited.pixels[off + c]) -
-                                         static_cast<int>(reference.pixels[off + c])));
-      }
-      if (worst > 5) {
-        ++mismatchesOver5;
-      }
-      if (worst > maxDiff) {
-        maxDiff = worst;
-        worstX = x;
-        worstY = y;
-      }
-    }
-  }
-  std::cerr << "[DIAG ClipPathSibling] mismatchesOver5=" << mismatchesOver5
-            << " maxDiff=" << maxDiff << " at (" << worstX << "," << worstY << ")\n";
-  RendererImageIO::writeRgbaPixelsToPngFile("/tmp/clip_sibling_comp.png", composited.pixels,
-                                            composited.dimensions.x, composited.dimensions.y);
-  RendererImageIO::writeRgbaPixelsToPngFile("/tmp/clip_sibling_ref.png", reference.pixels,
-                                            reference.dimensions.x, reference.dimensions.y);
-  // Post-phase2 RIC snapshot.
-  {
-    auto& reg = document.registry();
-    svg::RenderingInstanceView v(reg);
-    while (!v.done()) {
-      const Entity e = v.currentEntity();
-      const auto& inst = reg.get<components::RenderingInstanceComponent>(e);
-      std::cerr << "[POST2 RIC] e=" << static_cast<unsigned>(e)
-                << " tx=" << inst.worldFromEntityTransform.translation().x
-                << " ty=" << inst.worldFromEntityTransform.translation().y << "\n";
-      v.advance();
-    }
-  }
-  EXPECT_LE(mismatchesOver5, 10) << "compositor diverges from reference: " << mismatchesOver5
-                                 << " px with diff>5, maxDiff=" << maxDiff << " at (" << worstX
-                                 << "," << worstY << ")";
+  editor::tests::CompareBitmapToBitmap(
+      composited, reference, "compositor_drag_group_clip_sibling_gradient",
+      editor::tests::ApprovedPixelToleranceParams(0.025f, 0, true));
 }
 
 // Minimal reproduction of the two-phase Selection→ActiveDrag bug:
@@ -4614,25 +4241,8 @@ TEST_F(CompositorGoldenTest, SetTightBoundedSegmentsEnabledTogglesAtRuntime) {
   compositorRef.renderFrame(viewport_);
   const RendererBitmap reference = renderer_.takeSnapshot();
 
-  ASSERT_EQ(afterFlip.dimensions, reference.dimensions);
-  ASSERT_EQ(afterFlip.pixels.size(), reference.pixels.size());
-  int mismatchCount = 0;
-  int maxDiff = 0;
-  for (size_t i = 0; i < afterFlip.pixels.size(); ++i) {
-    const int diff =
-        std::abs(static_cast<int>(afterFlip.pixels[i]) - static_cast<int>(reference.pixels[i]));
-    if (diff > 0) {
-      ++mismatchCount;
-      maxDiff = std::max(maxDiff, diff);
-    }
-  }
-  EXPECT_EQ(mismatchCount, 0)
-      << "runtime toggle off did not converge to same pixels as construct-time off. "
-         "mismatchCount="
-      << mismatchCount << " maxDiff=" << maxDiff
-      << ". If non-zero, `setTightBoundedSegmentsEnabled(false)` is not fully "
-         "invalidating prior tight-bound caches - likely a missing "
-         "`markAllSegmentsDirty` call in the setter.";
+  editor::tests::CompareBitmapToBitmap(afterFlip, reference, "compositor_tight_bounds_toggle_off",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 // Isolates the gradient + filter interaction. Single frame, no drag - does
@@ -4864,12 +4474,9 @@ TEST_F(CompositorGoldenTest, FilteredGroupWithChildrenRasterizesIncludingChildre
   ASSERT_TRUE(compositor.promoteEntity(glow->unsafeEntityHandle().entity()))
       << "the filter-bearing group itself should promote (it IS the compositing root)";
 
-  DualPathVerifier verifier(compositor, renderer_);
-  const auto result = verifier.renderAndVerify(viewport_);
-
-  EXPECT_LE(result.maxChannelDiff, 10)
-      << "filtered group with children must render its children: " << result;
-  EXPECT_LE(result.mismatchCount, result.totalPixels / 20u) << result;  // 5% AA tolerance
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_filtered_group_promoted",
+                                    editor::tests::ApprovedPixelToleranceParams(0.04f, 0, true));
 }
 
 TEST_F(CompositorGoldenTest, ChildOfFilteredGroupRequiresOwningTiles) {
@@ -4987,11 +4594,9 @@ TEST_F(CompositorGoldenTest, RadialGradientShapeMatchesFullRenderAfterPromotion)
   CompositorController compositor(document, renderer_);
   ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
 
-  DualPathVerifier verifier(compositor, renderer_);
-  const auto result = verifier.renderAndVerify(viewport_);
-
-  EXPECT_LE(result.maxChannelDiff, 3) << result;
-  EXPECT_LE(result.mismatchCount, result.totalPixels / 50u) << result;
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_radial_gradient_promoted",
+                                    editor::tests::ApprovedPixelToleranceParams(0.025f, 0, true));
 }
 
 // The ancestor-clip safety check (committed earlier) should prevent
@@ -5013,14 +4618,8 @@ TEST_F(CompositorGoldenTest, ClippedGroupWithOpacityChildRendersCorrectly) {
   )svg");
 
   CompositorController compositor(document, renderer_);
-  DualPathVerifier verifier(compositor, renderer_);
-  const auto result = verifier.renderAndVerify(viewport_);
-
-  // Pixel identity with the full-render path. If the child were auto-promoted
-  // despite the ancestor clip, the composited path would leak rect content
-  // past x=100 and this assertion would catch it.
-  EXPECT_TRUE(result.isExact()) << result;
-  EXPECT_EQ(result.mismatchCount, 0u);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_clipped_group_opacity_child");
 }
 
 // Splash-shape document, real Skia-backed renderer, full-size 892×512
@@ -6495,9 +6094,12 @@ TEST_P(CompositorDrawnContentTest, ComposedFramesMatchFreshRender) {
   const auto expectMatchesFreshRender = [&](const std::string& label) {
     svg::Renderer referenceRenderer;
     RendererDriver(referenceRenderer).draw(reference, viewport, Transform2d());
-    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
-                                         std::string(item.name) + "_" + label,
-                                         editor::tests::PixelmatchIdentityParams());
+    // Circular mask edges can differ by 1 LSB on 8-bit UNORM GPU targets between a flat draw and
+    // a tile composite.
+    editor::tests::CompareBitmapToBitmap(
+        renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
+        std::string(item.name) + "_" + label,
+        editor::tests::ApprovedPixelToleranceParams(0.01f, 0, true));
   };
   for (int frame = 0; frame < 3; ++frame) {
     if (frame == 1 && item.promote != nullptr) {

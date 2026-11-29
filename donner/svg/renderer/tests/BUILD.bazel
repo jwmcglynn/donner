@@ -509,6 +509,7 @@ donner_cc_test(
         "//donner/svg/renderer/testdata",
     ],
     deps = [
+        "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/parser",
         "//donner/svg/renderer:renderer_tiny_skia",
         "//donner/svg/tests:parser_test_utils",

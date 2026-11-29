@@ -32,15 +32,6 @@ export interface PixelBounds {
   pixels: number;
 }
 
-export interface PngPixelDifferenceStats {
-  comparedPixels: number;
-  changedPixels: number;
-  changedBounds: PixelBounds | null;
-  changedPixelsAbove8: number;
-  maxChannelDelta: number;
-  totalChannelDelta: number;
-}
-
 export interface TextStyleGlyphStats {
   backgroundPixels: number;
   glyphPixels: number;
@@ -437,106 +428,6 @@ function decodePng(buffer: Buffer): PngImage {
 /** Exact opaque editor.css page background, with no canvas or other visible content. */
 export function isOnlyEditorPageBackground(png: Buffer): boolean {
   return isEditorBackgroundImage(decodePng(png));
-}
-
-export function readPngPixelDifferenceStats(
-  beforeBuffer: Buffer,
-  afterBuffer: Buffer,
-  region?: CssRegion,
-): PngPixelDifferenceStats {
-  const before = decodePng(beforeBuffer);
-  const after = decodePng(afterBuffer);
-  if (
-    before.width !== after.width
-    || before.height !== after.height
-    || before.channels !== after.channels
-  ) {
-    throw new Error(
-      `PNG dimensions differ: ${before.width}x${before.height}x${before.channels}`
-        + ` vs ${after.width}x${after.height}x${after.channels}`,
-    );
-  }
-
-  const minX = Math.max(0, Math.floor(region?.x ?? 0));
-  const minY = Math.max(0, Math.floor(region?.y ?? 0));
-  const maxX = Math.min(
-    before.width,
-    Math.ceil((region?.x ?? 0) + (region?.width ?? before.width)),
-  );
-  const maxY = Math.min(
-    before.height,
-    Math.ceil((region?.y ?? 0) + (region?.height ?? before.height)),
-  );
-  let changedPixels = 0;
-  let changedPixelsAbove8 = 0;
-  let maxChannelDelta = 0;
-  let totalChannelDelta = 0;
-  let changedMinX = before.width;
-  let changedMinY = before.height;
-  let changedMaxX = -1;
-  let changedMaxY = -1;
-  for (let y = minY; y < maxY; ++y) {
-    for (let x = minX; x < maxX; ++x) {
-      const offset = (y * before.width + x) * before.channels;
-      let pixelChanged = false;
-      let pixelMaxDelta = 0;
-      for (let channel = 0; channel < before.channels; ++channel) {
-        const delta = Math.abs(before.data[offset + channel] - after.data[offset + channel]);
-        maxChannelDelta = Math.max(maxChannelDelta, delta);
-        pixelMaxDelta = Math.max(pixelMaxDelta, delta);
-        totalChannelDelta += delta;
-        pixelChanged ||= delta !== 0;
-      }
-      if (pixelChanged) {
-        ++changedPixels;
-        changedPixelsAbove8 += pixelMaxDelta > 8 ? 1 : 0;
-        changedMinX = Math.min(changedMinX, x);
-        changedMinY = Math.min(changedMinY, y);
-        changedMaxX = Math.max(changedMaxX, x);
-        changedMaxY = Math.max(changedMaxY, y);
-      }
-    }
-  }
-
-  return {
-    comparedPixels: Math.max(0, maxX - minX) * Math.max(0, maxY - minY),
-    changedPixels,
-    changedBounds: changedPixels > 0
-      ? {
-        minX: changedMinX,
-        minY: changedMinY,
-        maxX: changedMaxX,
-        maxY: changedMaxY,
-        pixels: changedPixels,
-      }
-      : null,
-    changedPixelsAbove8,
-    maxChannelDelta,
-    totalChannelDelta,
-  };
-}
-
-export function readCssPngPixelDifferenceStats(
-  beforeBuffer: Buffer,
-  afterBuffer: Buffer,
-  screenshotCssSize: Pick<CssRegion, "width" | "height">,
-  region?: CssRegion,
-): PngPixelDifferenceStats {
-  const image = decodePng(beforeBuffer);
-  const scaleX = image.width / screenshotCssSize.width;
-  const scaleY = image.height / screenshotCssSize.height;
-  return readPngPixelDifferenceStats(
-    beforeBuffer,
-    afterBuffer,
-    region === undefined
-      ? undefined
-      : {
-        x: region.x * scaleX,
-        y: region.y * scaleY,
-        width: region.width * scaleX,
-        height: region.height * scaleY,
-      },
-  );
 }
 
 function measureImage(image: PngImage, region: CssRegion): CanvasColorStats {
