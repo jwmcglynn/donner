@@ -12,6 +12,7 @@ donner_cc_library(
         "ParseDiagnostic.cc",
         "Path.cc",
         "PathOps.cc",
+        "RcString.cc",
         "Transform.cc",
     ],
     hdrs = [
