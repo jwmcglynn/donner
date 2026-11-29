@@ -275,5 +275,57 @@ TEST(XMLIncrementalLimits, OpeningTagInputLimitPreservesOtherCallerLimits) {
               ParseErrorIs("Maximum total attribute count exceeded"));
 }
 
+TEST(XMLIncrementalLimits, ParsedPerElementAttributeLimitRejectsGrowthTransactionally) {
+  XMLParser::Options options;
+  options.maxAttributesPerElement = 2;
+  XMLDocument document = ParseWithOptions(R"(<root a="1"><child/></root>)", options);
+
+  const std::string_view marker = R"(a="1")";
+  const std::size_t insertPos = document.source().find(marker) + marker.size();
+  const std::string sourceBefore(document.source());
+  const std::uint64_t versionBefore = document.sourceVersion();
+
+  ApplySourceEditResult rejected = document.applySourceEdit(XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(insertPos), FileOffset::Offset(insertPos)},
+      .replacement = R"( b="2" c="3")",
+      .sourceVersion = versionBefore,
+  });
+
+  EXPECT_FALSE(rejected.applied);
+  ASSERT_TRUE(rejected.diagnostic.has_value());
+  EXPECT_THAT(rejected.diagnostic->reason, HasSubstr("attribute"));
+  EXPECT_EQ(document.source(), sourceBefore);
+  EXPECT_EQ(document.sourceVersion(), versionBefore);
+}
+
+TEST(XMLIncrementalLimits, DefaultPerElementAttributeLimitRejectsEditTransactionally) {
+  XMLDocument document = ParseWithOptions(R"(<root keep="1"><child/></root>)", {});
+
+  const std::string_view marker = R"(keep="1")";
+  const std::size_t insertPos = document.source().find(marker) + marker.size();
+  const std::string sourceBefore(document.source());
+  const std::uint64_t versionBefore = document.sourceVersion();
+
+  std::string extraAttrs;
+  extraAttrs.reserve(1005 * 10);
+  for (int i = 0; i < 1005; ++i) {
+    extraAttrs += " a" + std::to_string(i) + R"(="1")";
+  }
+
+  ApplySourceEditResult rejected = document.applySourceEdit(XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(insertPos), FileOffset::Offset(insertPos)},
+      .replacement = extraAttrs,
+      .sourceVersion = versionBefore,
+  });
+
+  EXPECT_FALSE(rejected.applied);
+  ASSERT_TRUE(rejected.diagnostic.has_value());
+  EXPECT_EQ(document.source(), sourceBefore);
+  EXPECT_EQ(document.sourceVersion(), versionBefore);
+  ASSERT_TRUE(document.root().firstChild().has_value());
+  ASSERT_TRUE(document.root().firstChild()->firstChild().has_value());
+  EXPECT_EQ(document.root().firstChild()->firstChild()->tagName(), XMLQualifiedNameRef("child"));
+}
+
 }  // namespace
 }  // namespace donner::xml

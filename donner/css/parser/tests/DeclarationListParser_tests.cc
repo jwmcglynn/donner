@@ -235,4 +235,30 @@ TEST(DeclarationListParser, RecordsEditableNameValuePriorityAndNestedReferenceSp
   EXPECT_EQ(emptyValue->start, emptyValue->end);
 }
 
+TEST(DeclarationListParser, ParseRuleDeclarationsRecoversAfterLeadingFunctionOrBlock) {
+  std::vector<ComponentValue> components;
+  // Malformed declaration starting with a function: `foo() color: red;` must be discarded up to
+  // `;`, NOT parsed as `color: red`.
+  components.emplace_back(Function("foo", FileOffset::Offset(0)));
+  components.emplace_back(Token(Token::Ident("color"), 6));
+  components.emplace_back(Token(Token::Colon(), 11));
+  components.emplace_back(Token(Token::Ident("red"), 13));
+  components.emplace_back(Token(Token::Semicolon(), 16));
+  // Malformed declaration starting with a simple block: `[] fill: blue;` must be discarded up to
+  // `;`, leaving only `display: block`.
+  components.emplace_back(
+      SimpleBlock(Token::indexOf<Token::SquareBracket>(), FileOffset::Offset(18)));
+  components.emplace_back(Token(Token::Ident("fill"), 21));
+  components.emplace_back(Token(Token::Colon(), 25));
+  components.emplace_back(Token(Token::Ident("blue"), 27));
+  components.emplace_back(Token(Token::Semicolon(), 31));
+  components.emplace_back(Token(Token::Ident("display"), 33));
+  components.emplace_back(Token(Token::Colon(), 40));
+  components.emplace_back(Token(Token::Ident("block"), 42));
+
+  const auto declarations = DeclarationListParser::ParseRuleDeclarations(components);
+  EXPECT_THAT(declarations,
+              ElementsAre(DeclarationIs("display", ElementsAre(TokenIsIdent("block")))));
+}
+
 }  // namespace donner::css::parser
