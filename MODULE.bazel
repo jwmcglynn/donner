@@ -101,9 +101,10 @@ bazel_dep(name = "sheenbidi", version = "3.0.0")
 bazel_dep(name = "freetype", version = "2.13.3.bcr.1")
 bazel_dep(name = "libpng", version = "1.6.59.bcr.1")
 
-# Enable FreeType's PNG support for CBDT color emoji bitmaps, and drop the font drivers and
-# renderers Donner cannot reach: FontManager admits only sfnt, WOFF and WOFF2 data, so the PFR,
-# Type 42, Windows FNT, PCF and BDF drivers never match, and nothing requests SDF rendering.
+# Enable FreeType's PNG support for CBDT color emoji bitmaps, and drop font drivers, hinters, and
+# rasterizers Donner cannot reach: FontManager admits only sfnt, WOFF, and WOFF2 data, and
+# TextBackendFull always loads unhinted outlines (FT_LOAD_NO_HINTING + FT_Outline_Decompose) or
+# color bitmap strikes (FT_LOAD_COLOR) rather than FreeType glyph rasterizers.
 single_version_override(
     module_name = "freetype",
     patch_strip = 1,

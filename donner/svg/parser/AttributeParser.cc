@@ -56,10 +56,6 @@ using xml::XMLQualifiedNameRef;
 
 namespace {
 
-template <typename T>
-concept HasPathLength =
-    requires(T element, std::optional<double> value) { element.setPathLength(value); };
-
 bool IsAlwaysGenericAttribute(const XMLQualifiedNameRef& name) {
   return name == XMLQualifiedNameRef("id") || name == XMLQualifiedNameRef("class") ||
          name == XMLQualifiedNameRef("style");
@@ -241,19 +237,17 @@ std::optional<components::FilterInput> ParseOptionalFilterInput(std::string_view
 }
 
 /**
- * Parses the `in` and `result` attributes common to all filter primitives.
+ * Parses the `in`, `in2`, and `result` attributes common to all filter primitives.
  * Returns true if the attribute was handled.
  *
- * @tparam T Element type deriving from SVGFilterPrimitiveStandardAttributes.
- * @param element The element to set the values on.
+ * @param element The filter primitive element to set the values on.
  * @param name The attribute name.
  * @param value The attribute value.
- * @return True if the attribute was `in` or `result`.
+ * @return True if the attribute was `in`, `in2`, or `result`.
  */
-template <typename T>
-bool ParseFilterPrimitiveAttributes(T element, const XMLQualifiedNameRef& name,
+bool ParseFilterPrimitiveAttributes(SVGElement& element, const XMLQualifiedNameRef& name,
                                     std::string_view value) {
-  auto& primitive = element.entityHandle().template get<components::FilterPrimitiveComponent>();
+  auto& primitive = element.entityHandle().get<components::FilterPrimitiveComponent>();
   if (name == XMLQualifiedNameRef("in")) {
     primitive.in = ParseOptionalFilterInput(value);
     return true;
@@ -296,12 +290,10 @@ bool ParseFilterRegionAttribute(SVGParserContext& context, Region& region,
 }
 
 /// \ref ParseFilterRegionAttribute for a filter primitive's subregion.
-template <typename T>
-bool ParsePrimitiveSubregion(SVGParserContext& context, T element, const XMLQualifiedNameRef& name,
-                             std::string_view value) {
+bool ParsePrimitiveSubregion(SVGParserContext& context, SVGElement& element,
+                             const XMLQualifiedNameRef& name, std::string_view value) {
   return ParseFilterRegionAttribute(
-      context, element.entityHandle().template get<components::FilterPrimitiveComponent>(), name,
-      value);
+      context, element.entityHandle().get<components::FilterPrimitiveComponent>(), name, value);
 }
 
 /**
@@ -443,31 +435,40 @@ void ParseUnconditionalCommonAttribute(SVGParserContext& context, SVGElement& el
   }
 }
 
-template <typename T>
-std::optional<ParseDiagnostic> ParseCommonAttribute(SVGParserContext& context, T& element,
+std::optional<ParseDiagnostic> ParseCommonAttribute(SVGParserContext& context, SVGElement& element,
                                                     const XMLQualifiedNameRef& name,
                                                     std::string_view value) {
   if (context.typedAttributesOnly()) {
     context.noteCommonAttributeFallThrough();
     return std::nullopt;
   }
-  if constexpr (HasPathLength<T>) {
-    if (name == XMLQualifiedNameRef("pathLength")) {
-      // Parse the attribute as a number, and if it resolves set the length.
-      if (auto maybeNumber = ParseNumberNoSuffix(value)) {
-        element.setPathLength(maybeNumber.value());
-      } else {
-        ParseDiagnostic err;
-        err.reason = "Invalid pathLength value '" + std::string(value) + "'";
-        context.addSubparserWarning(std::move(err), context.parserOriginFrom(value));
-      }
-
-      return std::nullopt;
-    }
-  }
 
   parser::ParseUnconditionalCommonAttribute(context, element, name, value);
   return std::nullopt;
+}
+
+std::optional<ParseDiagnostic> ParseCommonAttribute(SVGParserContext& context,
+                                                    SVGGeometryElement& element,
+                                                    const XMLQualifiedNameRef& name,
+                                                    std::string_view value) {
+  if (context.typedAttributesOnly()) {
+    context.noteCommonAttributeFallThrough();
+    return std::nullopt;
+  }
+  if (name == XMLQualifiedNameRef("pathLength")) {
+    // Parse the attribute as a number, and if it resolves set the length.
+    if (auto maybeNumber = ParseNumberNoSuffix(value)) {
+      element.setPathLength(maybeNumber.value());
+    } else {
+      ParseDiagnostic err;
+      err.reason = "Invalid pathLength value '" + std::string(value) + "'";
+      context.addSubparserWarning(std::move(err), context.parserOriginFrom(value));
+    }
+
+    return std::nullopt;
+  }
+
+  return ParseCommonAttribute(context, static_cast<SVGElement&>(element), name, value);
 }
 
 std::optional<ParseDiagnostic> ParseGradientCommonAttribute(SVGParserContext& context,

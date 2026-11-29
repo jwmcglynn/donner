@@ -47,7 +47,6 @@ cc_library(
     ],
     includes = ["src"],
     visibility = ["//visibility:public"],
-    alwayslink = True,
     deps = [
         "@freetype//:freetype",
     ],
