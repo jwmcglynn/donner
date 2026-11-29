@@ -18,6 +18,7 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/base/MathUtils.h"
 #include "donner/base/StringUtils.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/svg/renderer/RendererImageIO.h"
@@ -150,7 +151,7 @@ void write256Color(std::ostream& output, int selector, const css::RGBA& color) {
 uint8_t medianAlpha(const QuarterBlock& block) {
   std::array<uint8_t, 4> alphas = {block.topLeft.a, block.topRight.a, block.bottomLeft.a,
                                    block.bottomRight.a};
-  std::sort(alphas.begin(), alphas.end());
+  donner::CompactSort(alphas.begin(), alphas.end());
   const int medianSum = static_cast<int>(alphas[1]) + static_cast<int>(alphas[2]);
   return static_cast<uint8_t>(medianSum / 2);
 }
@@ -158,7 +159,7 @@ uint8_t medianAlpha(const QuarterBlock& block) {
 double medianLuminance(const QuarterBlock& block) {
   std::array<double, 4> luminances = {luminance(block.topLeft), luminance(block.topRight),
                                       luminance(block.bottomLeft), luminance(block.bottomRight)};
-  std::sort(luminances.begin(), luminances.end());
+  donner::CompactSort(luminances.begin(), luminances.end());
   return (luminances[1] + luminances[2]) / 2.0;
 }
 

@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "donner/base/FillRule.h"
+#include "donner/base/MathUtils.h"
 #include "donner/base/Path.h"
 #include "donner/base/Vector2.h"
 #include "donner/svg/renderer/geode/GeodePathEncoder.h"
@@ -325,8 +326,8 @@ public:
         candidates.emplace_back(entry->lastUsedFrame, &key);
       }
     }
-    std::sort(candidates.begin(), candidates.end(),
-              [](const auto& a, const auto& b) { return a.first < b.first; });
+    donner::CompactSort(candidates.begin(), candidates.end(),
+                        [](const auto& a, const auto& b) { return a.first < b.first; });
 
     size_t evicted = 0;
     for (const auto& [unusedFrame, keyPtr] : candidates) {

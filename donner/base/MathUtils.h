@@ -5,6 +5,8 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <functional>
+#include <iterator>
 #include <limits>
 #include <type_traits>
 #include <utility>
@@ -278,6 +280,79 @@ QuadraticSolution<T> SolveQuadratic(T a, T b, T c) {
   res.solution[1] = (-b - sqrtContent) / (T(2) * a);
   res.hasSolution = true;
   return res;
+}
+
+namespace details {
+
+/// Restores the max-heap invariant for a subtree rooted at \p root in `[first, first + count)`.
+/// @tparam RandomIt Random-access iterator type.
+/// @tparam Compare Strict weak ordering comparator.
+/// @param first Start of the heap range.
+/// @param root Root index to sift down.
+/// @param count Number of elements in the heap.
+/// @param comp Strict weak ordering comparator.
+template <typename RandomIt, typename Compare>
+void CompactSiftDown(RandomIt first, std::size_t root, std::size_t count, Compare& comp) {
+  auto value = std::move(*(first + static_cast<std::ptrdiff_t>(root)));
+  while (true) {
+    std::size_t child = root * 2 + 1;
+    if (child >= count) {
+      break;
+    }
+    if (child + 1 < count && comp(*(first + static_cast<std::ptrdiff_t>(child)),
+                                  *(first + static_cast<std::ptrdiff_t>(child + 1)))) {
+      ++child;
+    }
+    if (!comp(value, *(first + static_cast<std::ptrdiff_t>(child)))) {
+      break;
+    }
+    *(first + static_cast<std::ptrdiff_t>(root)) =
+        std::move(*(first + static_cast<std::ptrdiff_t>(child)));
+    root = child;
+  }
+  *(first + static_cast<std::ptrdiff_t>(root)) = std::move(value);
+}
+
+}  // namespace details
+
+/**
+ * In-place unstable sort with guaranteed \f$O(n \log n)\f$ worst-case time and minimal code size.
+ *
+ * Uses iterative heapsort instead of `std::sort` to avoid multi-kilobyte unrolled introsort
+ * instantiations on cold, metadata, eviction, and UI sorting paths.
+ *
+ * @tparam RandomIt Random-access iterator type.
+ * @tparam Compare Strict weak ordering comparator.
+ * @param first Beginning of the range to sort.
+ * @param last End of the range to sort.
+ * @param comp Comparator returning true when its first argument precedes its second.
+ */
+template <typename RandomIt, typename Compare>
+void CompactSort(RandomIt first, RandomIt last, Compare comp) {
+  const auto diff = last - first;
+  if (diff <= 1) {
+    return;
+  }
+  const auto count = static_cast<std::size_t>(diff);
+  for (std::size_t i = count / 2; i > 0; --i) {
+    details::CompactSiftDown(first, i - 1, count, comp);
+  }
+  for (std::size_t end = count - 1; end > 0; --end) {
+    std::iter_swap(first, first + static_cast<std::ptrdiff_t>(end));
+    details::CompactSiftDown(first, 0, end, comp);
+  }
+}
+
+/**
+ * Overload of \ref CompactSort using `std::less<>`.
+ *
+ * @tparam RandomIt Random-access iterator type.
+ * @param first Beginning of the range to sort.
+ * @param last End of the range to sort.
+ */
+template <typename RandomIt>
+void CompactSort(RandomIt first, RandomIt last) {
+  CompactSort(first, last, std::less<>{});
 }
 
 }  // namespace donner

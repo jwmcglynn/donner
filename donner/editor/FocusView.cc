@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "donner/base/FileOffset.h"
+#include "donner/base/MathUtils.h"
 #include "donner/base/StringUtils.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/css/parser/DeclarationListParser.h"
@@ -1729,7 +1730,7 @@ bool AddAncestorTagLineRanges(std::string_view source, const std::vector<std::si
 
 void Normalize(std::vector<LineRange>* ranges) {
   std::erase_if(*ranges, [](const LineRange& range) { return range.endLine <= range.startLine; });
-  std::sort(ranges->begin(), ranges->end(), [](const LineRange& a, const LineRange& b) {
+  donner::CompactSort(ranges->begin(), ranges->end(), [](const LineRange& a, const LineRange& b) {
     return a.startLine != b.startLine ? a.startLine < b.startLine : a.endLine < b.endLine;
   });
 

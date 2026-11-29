@@ -8,6 +8,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "donner/base/MathUtils.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/EvaluatedReferenceComponent.h"
@@ -120,8 +121,8 @@ void EvictDecodedImagesForMiss(Registry& registry, std::size_t requiredBytes) {
       }
     }
   }
-  std::sort(candidates.begin(), candidates.end(),
-            [](const Candidate& a, const Candidate& b) { return a.lastUse < b.lastUse; });
+  donner::CompactSort(candidates.begin(), candidates.end(),
+                      [](const Candidate& a, const Candidate& b) { return a.lastUse < b.lastUse; });
 
   for (const Candidate& candidate : candidates) {
     if (familyContext->budget->availableBytes(DocumentResourceFamilyBudget::Kind::DecodedImage) >=

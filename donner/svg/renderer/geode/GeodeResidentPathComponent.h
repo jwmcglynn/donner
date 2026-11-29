@@ -36,6 +36,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/MathUtils.h"
 #include "donner/base/Utils.h"
 #include "donner/gpu/Descriptors.h"
 #include "donner/gpu/Handles.h"
@@ -158,7 +159,7 @@ public:
     freeIndices_.erase(freeIndices_.begin(),
                        freeIndices_.begin() + static_cast<std::ptrdiff_t>(freeHead_));
     freeHead_ = 0;
-    std::sort(pendingFrees_.begin(), pendingFrees_.end());
+    donner::CompactSort(pendingFrees_.begin(), pendingFrees_.end());
     const auto merged = static_cast<std::ptrdiff_t>(freeIndices_.size());
     freeIndices_.insert(freeIndices_.end(), pendingFrees_.begin(), pendingFrees_.end());
     std::inplace_merge(freeIndices_.begin(), freeIndices_.begin() + merged, freeIndices_.end());

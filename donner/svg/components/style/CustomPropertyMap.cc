@@ -4,6 +4,7 @@
 #include <concepts>
 #include <type_traits>
 
+#include "donner/base/MathUtils.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 
 namespace donner::svg::components {
@@ -176,7 +177,7 @@ std::vector<const Change*> SortedChanges(std::span<const Change> changes) {
     }
     sorted.push_back(&change);
   }
-  std::ranges::sort(sorted, [](const Change* a, const Change* b) {
+  donner::CompactSort(sorted.begin(), sorted.end(), [](const Change* a, const Change* b) {
     const int order = std::string_view(a->name).compare(std::string_view(b->name));
     return order == 0 ? a < b : order < 0;
   });

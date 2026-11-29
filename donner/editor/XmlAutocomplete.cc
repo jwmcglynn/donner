@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "donner/base/MathUtils.h"
 #include "donner/base/StringUtils.h"
 #include "donner/base/xml/XMLTokenizer.h"
 #include "donner/css/Serialize.h"
@@ -800,7 +801,7 @@ void XmlAutocompleteSelectorCatalog::addId(std::string_view id) {
 
 void XmlAutocompleteSelectorCatalog::sortAndIndex(std::vector<std::string>& names,
                                                   NameIndex& index) {
-  std::ranges::sort(names);
+  donner::CompactSort(names.begin(), names.end());
   index.clear();
   for (std::size_t i = 0; i < names.size(); ++i) {
     index.emplace(std::hash<std::string_view>{}(names[i]), i);

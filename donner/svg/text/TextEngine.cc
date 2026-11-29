@@ -1995,7 +1995,7 @@ LengthAnchorIndex IndexLengthAnchors(std::span<const ChunkBoundary> chunks, size
     result[chunk.visualFirstGlyph->first].push_back(index);
   }
   for (auto& indexes : result) {
-    std::sort(indexes.begin(), indexes.end(), [&](size_t a, size_t b) {
+    donner::CompactSort(indexes.begin(), indexes.end(), [&](size_t a, size_t b) {
       return chunks[a].visualFirstGlyph->second < chunks[b].visualFirstGlyph->second;
     });
   }
@@ -4271,7 +4271,7 @@ public:
 
   void finish() {
     for (size_t index = spans_; index < tree_.size(); ++index) {
-      std::sort(tree_[index].begin(), tree_[index].end());
+      donner::CompactSort(tree_[index].begin(), tree_[index].end());
     }
     for (size_t index = spans_; index-- > 1;) {
       const auto& left = tree_[index * 2];
@@ -4448,7 +4448,7 @@ void PruneLengthOwnerAncestors(const std::vector<LengthOwnerRange>& owners,
 
 bool ContainsUnsupportedLengthOwner(std::vector<LengthOwnerRange> owners,
                                     const VisualOwnerIndex& index) {
-  std::sort(owners.begin(), owners.end(), [](const auto& a, const auto& b) {
+  donner::CompactSort(owners.begin(), owners.end(), [](const auto& a, const auto& b) {
     if (a.begin != b.begin) {
       return a.begin < b.begin;
     }
@@ -4647,7 +4647,7 @@ public:
       }
       result.push_back(context);
     }
-    std::sort(result.begin(), result.end());
+    donner::CompactSort(result.begin(), result.end());
     return result;
   }
 
@@ -5756,8 +5756,8 @@ std::vector<EmergencyCluster> EmergencyClusters(const TextBackend::ShapedRun& sh
         codepoint, EndsShapingPositioningGroup(shaped, index, text, group), options);
     previousGroup = group;
   }
-  std::sort(result.begin(), result.end(),
-            [](const auto& lhs, const auto& rhs) { return lhs.start < rhs.start; });
+  donner::CompactSort(result.begin(), result.end(),
+                      [](const auto& lhs, const auto& rhs) { return lhs.start < rhs.start; });
   NormalizeEmergencyGaps(result, BackwardShapedGroups(shaped));
   return result;
 }
@@ -6132,7 +6132,7 @@ private:
     for (const auto& glyph : node.shaped.glyphs) {
       clusters.push_back(glyph.cluster);
     }
-    std::sort(clusters.begin(), clusters.end());
+    donner::CompactSort(clusters.begin(), clusters.end());
     return std::all_of(cuts.begin(), cuts.end(), [&clusters](uint32_t cut) {
       return std::binary_search(clusters.begin(), clusters.end(), cut);
     });
@@ -6216,7 +6216,7 @@ private:
   }
 
   void trimCollapsedSpaces(Node& node, std::vector<uint32_t> clusters) {
-    std::sort(clusters.begin(), clusters.end());
+    donner::CompactSort(clusters.begin(), clusters.end());
     options_.trimmed.insert(options_.trimmed.end(), clusters.begin(), clusters.end());
     for (auto& glyph : node.shaped.glyphs) {
       if (std::binary_search(clusters.begin(), clusters.end(), glyph.cluster)) {
@@ -6356,7 +6356,7 @@ private:
   }
 
   std::vector<Node> normalLines(std::vector<Node> complete) {
-    std::sort(complete.begin(), complete.end(), [](const Node& lhs, const Node& rhs) {
+    donner::CompactSort(complete.begin(), complete.end(), [](const Node& lhs, const Node& rhs) {
       return lhs.range.byteStart < rhs.range.byteStart;
     });
     std::vector<Node> result;
@@ -6382,7 +6382,7 @@ private:
       return {};
     }
     complete = normalLines(std::move(complete));
-    std::sort(complete.begin(), complete.end(), [](const Node& lhs, const Node& rhs) {
+    donner::CompactSort(complete.begin(), complete.end(), [](const Node& lhs, const Node& rhs) {
       return lhs.range.byteStart < rhs.range.byteStart;
     });
     TextBackend::ShapedRun result;
@@ -7165,10 +7165,11 @@ private:
     if (state.emergency.rejected || normalBidi_.budget.rejected || normalBidi_.work.rejected) {
       return rejectEmergencySpan();
     }
-    std::sort(state.emergency.visualLineStarts.begin(), state.emergency.visualLineStarts.end());
-    std::sort(state.emergency.hanging.begin(), state.emergency.hanging.end());
-    std::sort(state.emergency.trimmed.begin(), state.emergency.trimmed.end());
-    std::sort(state.emergency.blocked.begin(), state.emergency.blocked.end());
+    donner::CompactSort(state.emergency.visualLineStarts.begin(),
+                        state.emergency.visualLineStarts.end());
+    donner::CompactSort(state.emergency.hanging.begin(), state.emergency.hanging.end());
+    donner::CompactSort(state.emergency.trimmed.begin(), state.emergency.trimmed.end());
+    donner::CompactSort(state.emergency.blocked.begin(), state.emergency.blocked.end());
     state.emergency.blocked.erase(
         std::unique(state.emergency.blocked.begin(), state.emergency.blocked.end()),
         state.emergency.blocked.end());
@@ -7747,7 +7748,7 @@ private:
       clusters.push_back(GetPositioningCluster(glyph));
     }
     clusters.push_back(static_cast<uint32_t>(state.text.size()));
-    std::sort(clusters.begin(), clusters.end());
+    donner::CompactSort(clusters.begin(), clusters.end());
     clusters.erase(std::unique(clusters.begin(), clusters.end()), clusters.end());
     const auto& mapping = state.indexMappings.byteToCharIdx;
     for (size_t index = 0; index < state.run.glyphs.size(); ++index) {
@@ -7852,7 +7853,7 @@ private:
       return rank(a) < rank(b);
     };
     if (!std::is_sorted(clusters.begin(), clusters.end(), precedes)) {
-      std::sort(clusters.begin(), clusters.end(), precedes);
+      donner::CompactSort(clusters.begin(), clusters.end(), precedes);
     }
     // Even an already visual run needs the logical origin attached to its first visual cluster.
     double advance = 0.0;

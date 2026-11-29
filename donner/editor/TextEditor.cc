@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "donner/base/Box.h"
+#include "donner/base/MathUtils.h"
 #include "donner/base/StringUtils.h"
 #include "donner/base/Utf8.h"
 #include "donner/base/Utils.h"
@@ -1271,8 +1272,8 @@ void TextEditor::calculateFolds(int currentLine, int totalLines) {
 
   if (currentTime - foldLastIteration_ > 3000) {
     if (!foldSorted_) {
-      std::sort(foldBegin_.begin(), foldBegin_.end());
-      std::sort(foldEnd_.begin(), foldEnd_.end());
+      donner::CompactSort(foldBegin_.begin(), foldBegin_.end());
+      donner::CompactSort(foldEnd_.begin(), foldEnd_.end());
       foldSorted_ = true;
     }
 
@@ -2630,7 +2631,7 @@ void TextEditor::renderPendingReferenceChipSnapshots(ImDrawList* drawList) {
     }
   }
   const auto end = snapshots.begin() + count;
-  std::sort(snapshots.begin(), end, [](const auto& left, const auto& right) {
+  donner::CompactSort(snapshots.begin(), end, [](const auto& left, const auto& right) {
     return std::tie(left.targetHeader.start, left.targetHeader.end) <
            std::tie(right.targetHeader.start, right.targetHeader.end);
   });
@@ -2879,10 +2880,10 @@ bool TextEditor::setHoverSourceRanges(std::vector<SourceByteRange> ranges) {
     range.end = std::min(range.end, bufferSize);
   }
   std::erase_if(ranges, [](const SourceByteRange& range) { return range.end <= range.start; });
-  std::sort(ranges.begin(), ranges.end(),
-            [](const SourceByteRange& lhs, const SourceByteRange& rhs) {
-              return lhs.start != rhs.start ? lhs.start < rhs.start : lhs.end < rhs.end;
-            });
+  donner::CompactSort(ranges.begin(), ranges.end(),
+                      [](const SourceByteRange& lhs, const SourceByteRange& rhs) {
+                        return lhs.start != rhs.start ? lhs.start < rhs.start : lhs.end < rhs.end;
+                      });
   ranges.erase(std::unique(ranges.begin(), ranges.end()), ranges.end());
 
   if (hoverSourceRanges_ == ranges) {
@@ -2908,16 +2909,16 @@ bool TextEditor::setSourceDiagnostics(std::vector<SourceDiagnostic> diagnostics)
   std::erase_if(diagnostics, [](const SourceDiagnostic& diagnostic) {
     return diagnostic.range.end <= diagnostic.range.start;
   });
-  std::sort(diagnostics.begin(), diagnostics.end(),
-            [](const SourceDiagnostic& lhs, const SourceDiagnostic& rhs) {
-              if (lhs.range.start != rhs.range.start) {
-                return lhs.range.start < rhs.range.start;
-              }
-              if (lhs.range.end != rhs.range.end) {
-                return lhs.range.end < rhs.range.end;
-              }
-              return lhs.id < rhs.id;
-            });
+  donner::CompactSort(diagnostics.begin(), diagnostics.end(),
+                      [](const SourceDiagnostic& lhs, const SourceDiagnostic& rhs) {
+                        if (lhs.range.start != rhs.range.start) {
+                          return lhs.range.start < rhs.range.start;
+                        }
+                        if (lhs.range.end != rhs.range.end) {
+                          return lhs.range.end < rhs.range.end;
+                        }
+                        return lhs.id < rhs.id;
+                      });
 
   if (sourceDiagnostics_ == diagnostics) {
     return false;
@@ -3098,16 +3099,16 @@ bool TextEditor::setSourceStyleDecorations(std::vector<SourceStyleDecoration> de
   std::erase_if(decorations, [](const SourceStyleDecoration& decoration) {
     return decoration.range.end <= decoration.range.start;
   });
-  std::sort(decorations.begin(), decorations.end(),
-            [](const SourceStyleDecoration& lhs, const SourceStyleDecoration& rhs) {
-              if (lhs.range.start != rhs.range.start) {
-                return lhs.range.start < rhs.range.start;
-              }
-              if (lhs.range.end != rhs.range.end) {
-                return lhs.range.end < rhs.range.end;
-              }
-              return lhs.id < rhs.id;
-            });
+  donner::CompactSort(decorations.begin(), decorations.end(),
+                      [](const SourceStyleDecoration& lhs, const SourceStyleDecoration& rhs) {
+                        if (lhs.range.start != rhs.range.start) {
+                          return lhs.range.start < rhs.range.start;
+                        }
+                        if (lhs.range.end != rhs.range.end) {
+                          return lhs.range.end < rhs.range.end;
+                        }
+                        return lhs.id < rhs.id;
+                      });
   decorations.erase(std::unique(decorations.begin(), decorations.end()), decorations.end());
 
   if (sourceStyleDecorations_ == decorations) {

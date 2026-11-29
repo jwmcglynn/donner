@@ -4,6 +4,7 @@
 #include <array>
 #include <span>
 
+#include "donner/base/MathUtils.h"
 #include "donner/base/StringUtils.h"
 #ifndef __EMSCRIPTEN__
 #include "embed_resources/GoogleFontsData.h"
@@ -61,8 +62,9 @@ std::vector<FontFamilyInfo> EmbeddedFontProvider::families() const {
   for (const auto& asset : CatalogFontAssets()) {
     result.push_back({asset.family, FontSource::Bundled, asset.category});
   }
-  std::sort(result.begin(), result.end(),
-            [](const FontFamilyInfo& a, const FontFamilyInfo& b) { return a.family < b.family; });
+  donner::CompactSort(
+      result.begin(), result.end(),
+      [](const FontFamilyInfo& a, const FontFamilyInfo& b) { return a.family < b.family; });
   return result;
 }
 

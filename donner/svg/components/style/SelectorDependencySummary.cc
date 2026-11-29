@@ -4,6 +4,7 @@
 #include <array>
 #include <variant>
 
+#include "donner/base/MathUtils.h"
 #include "donner/svg/components/style/SelectorWalk.h"
 
 namespace donner::svg::components {
@@ -45,8 +46,9 @@ std::uint8_t RelationsLeftOf(css::Combinator combinator) {
 /// Sort \p entries by name with \p compare and merge repeated names, combining their relations.
 template <typename Compare>
 void SortAndMerge(std::vector<Entry>& entries, Compare compare) {
-  std::sort(entries.begin(), entries.end(),
-            [&](const Entry& lhs, const Entry& rhs) { return compare(lhs.name, rhs.name) < 0; });
+  donner::CompactSort(entries.begin(), entries.end(), [&](const Entry& lhs, const Entry& rhs) {
+    return compare(lhs.name, rhs.name) < 0;
+  });
   std::vector<Entry> merged;
   for (Entry& entry : entries) {
     if (!merged.empty() && compare(merged.back().name, entry.name) == 0) {

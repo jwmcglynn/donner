@@ -4,6 +4,8 @@
 #include <string>
 #include <string_view>
 
+#include "donner/base/MathUtils.h"
+
 #ifdef __APPLE__
 
 #include <CoreFoundation/CoreFoundation.h>
@@ -320,7 +322,7 @@ const std::vector<std::string>& SystemFontProvider::enumeratedFamilies() const {
       }
       familyNames_.push_back(std::move(utf8));
     }
-    std::sort(familyNames_.begin(), familyNames_.end());
+    donner::CompactSort(familyNames_.begin(), familyNames_.end());
     familyNamesLower_.reserve(familyNames_.size());
     for (const std::string& name : familyNames_) {
       familyNamesLower_.insert(StringUtils::ToLowerAscii(name));

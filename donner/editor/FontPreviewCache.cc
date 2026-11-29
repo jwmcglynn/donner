@@ -8,6 +8,8 @@
 #include <sstream>
 #include <vector>
 
+#include "donner/base/MathUtils.h"
+
 namespace donner::editor {
 namespace {
 
@@ -317,7 +319,7 @@ void FontPreviewCache::trim() const {
   if (error || entries.size() <= kMaxEntries) {
     return;
   }
-  std::sort(entries.begin(), entries.end(), [](const auto& left, const auto& right) {
+  donner::CompactSort(entries.begin(), entries.end(), [](const auto& left, const auto& right) {
     std::error_code leftError;
     std::error_code rightError;
     return left.last_write_time(leftError) < right.last_write_time(rightError);

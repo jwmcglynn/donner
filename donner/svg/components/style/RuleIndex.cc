@@ -7,6 +7,7 @@
 #include <utility>
 #include <variant>
 
+#include "donner/base/MathUtils.h"
 #include "donner/svg/components/style/SelectorWalk.h"
 
 namespace donner::svg::components {
@@ -75,8 +76,9 @@ std::vector<FiledEntry> FileEntries(std::span<const css::SelectorRule> rules) {
   const auto order = [](const FiledEntry& entry) {
     return std::make_tuple(entry.key.kind, std::string_view(entry.key.name), entry.rule);
   };
-  std::sort(filed.begin(), filed.end(),
-            [&](const FiledEntry& lhs, const FiledEntry& rhs) { return order(lhs) < order(rhs); });
+  donner::CompactSort(
+      filed.begin(), filed.end(),
+      [&](const FiledEntry& lhs, const FiledEntry& rhs) { return order(lhs) < order(rhs); });
   filed.erase(std::unique(filed.begin(), filed.end(),
                           [&](const FiledEntry& lhs, const FiledEntry& rhs) {
                             return order(lhs) == order(rhs);
@@ -303,7 +305,7 @@ const RuleIndex::Bucket* RuleIndex::findBucket(const std::vector<Bucket>& bucket
 }
 
 void RuleIndex::RemoveRepeatedHits(BucketHits& hits) {
-  std::sort(hits.begin(), hits.end());
+  donner::CompactSort(hits.begin(), hits.end());
   hits.resize(static_cast<std::size_t>(std::unique(hits.begin(), hits.end()) - hits.begin()));
 }
 
@@ -321,7 +323,7 @@ std::size_t RuleIndex::gatherHits(BucketHits& hits, std::vector<std::uint32_t>& 
   }
   const std::size_t gathered = candidates.size();
   // A rule can sit in several of the element's buckets, as in `.a, rect`; it is tested once.
-  std::sort(candidates.begin(), candidates.end());
+  donner::CompactSort(candidates.begin(), candidates.end());
   candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
   return gathered;
 }

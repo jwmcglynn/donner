@@ -27,7 +27,7 @@ namespace {
 /// Maximum number of stack frames to capture.
 constexpr int kMaxStackFrames = 64;
 /// Size of the fixed demangling buffer used to avoid per-crash heap allocations.
-constexpr size_t kDemangleBufferSize = 64 * 1024;
+constexpr size_t kDemangleBufferSize = 4 * 1024;
 
 /// Signals to handle and their names.
 struct SignalEntry {

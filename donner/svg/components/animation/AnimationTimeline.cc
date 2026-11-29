@@ -7,6 +7,7 @@
 #include <limits>
 #include <unordered_map>
 
+#include "donner/base/MathUtils.h"
 #include "donner/base/StringUtils.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/animation/AnimationReference.h"
@@ -178,7 +179,7 @@ bool ResolveInstances(Registry& registry, const NodeIndices& indices,
       }
     }
   }
-  std::sort(times.begin(), times.end());
+  donner::CompactSort(times.begin(), times.end());
   return true;
 }
 

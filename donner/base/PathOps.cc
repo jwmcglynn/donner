@@ -570,7 +570,7 @@ std::vector<double> CubicRootsInUnitInterval(double a, double b, double c, doubl
       bounds.push_back(t);
     }
   }
-  std::sort(bounds.begin(), bounds.end());
+  donner::CompactSort(bounds.begin(), bounds.end());
   bounds.erase(
       std::unique(bounds.begin(), bounds.end(),
                   [&](double lhs, double rhs) { return std::abs(lhs - rhs) <= rootTolerance; }),
@@ -608,7 +608,7 @@ std::vector<double> CubicRootsInUnitInterval(double a, double b, double c, doubl
     }
   }
 
-  std::sort(roots.begin(), roots.end());
+  donner::CompactSort(roots.begin(), roots.end());
   return roots;
 }
 
@@ -1411,7 +1411,7 @@ std::vector<std::size_t> CandidateNextEdges(const std::vector<TraceEdge>& edges,
     candidates.push_back(i);
   }
 
-  std::sort(candidates.begin(), candidates.end(), [&](std::size_t lhs, std::size_t rhs) {
+  donner::CompactSort(candidates.begin(), candidates.end(), [&](std::size_t lhs, std::size_t rhs) {
     const double lhsTurn = PositiveAngleDiff(previousAngle, EdgeStartAngle(edges[lhs].edge));
     const double rhsTurn = PositiveAngleDiff(previousAngle, EdgeStartAngle(edges[rhs].edge));
     if (!NearEquals(lhsTurn, rhsTurn, 1e-12)) {
@@ -1652,8 +1652,9 @@ PathBooleanResult ApplyPathBoolean(PathBooleanOp op, std::span<const PathBoolean
 
   std::vector<Edge> classifiedEdges;
   for (Segment& segment : segments) {
-    std::sort(segment.splits.begin(), segment.splits.end(),
-              [](const SegmentSplit& lhs, const SegmentSplit& rhs) { return lhs.t < rhs.t; });
+    donner::CompactSort(
+        segment.splits.begin(), segment.splits.end(),
+        [](const SegmentSplit& lhs, const SegmentSplit& rhs) { return lhs.t < rhs.t; });
     for (std::size_t i = 1; i < segment.splits.size(); ++i) {
       std::optional<Edge> edge =
           SplitSegmentSpan(segment, segment.splits[i - 1], segment.splits[i], tolerance);
