@@ -6,9 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
-#include <deque>
 #include <functional>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -16,6 +14,7 @@
 #include <vector>
 
 #include "donner/base/Utils.h"
+#include "donner/base/VectorMap.h"
 #include "donner/gpu/Device.h"
 #include "donner/svg/renderer/geode/GeodeCounters.h"
 #include "donner/svg/renderer/geode/GeodeGpuContext.h"
@@ -1110,14 +1109,17 @@ private:
   // alive until drainDeferredDestroys() drops them at the next frame boundary.
   std::vector<gpu::BindGroup> pendingBindGroups_;
 
-  // Scene-batch bind groups cached across frames (see
-  // SceneBatchBindGroupKey). Bounded by kSceneBatchBindGroupCacheCap, with
-  // `sceneBatchBindGroupOrder_` ordering keys from least to most recently
-  // used (a hit moves its key to the back), so the eviction at the cap drops
-  // the least recently used entries instead of everything.
+  // Scene-batch bind groups cached across frames (see SceneBatchBindGroupKey).
+  // Bounded by kSceneBatchBindGroupCacheCap; each entry records a monotonic
+  // last-use tick so eviction at the cap drops the least recently used entry
+  // instead of clearing the cache.
+  struct SceneBatchBindGroupEntry {
+    gpu::BindGroup group;
+    uint64_t lastUsedTick = 0;
+  };
   static constexpr std::size_t kSceneBatchBindGroupCacheCap = 256;
-  std::map<SceneBatchBindGroupKey, gpu::BindGroup> sceneBatchBindGroups_;
-  std::deque<SceneBatchBindGroupKey> sceneBatchBindGroupOrder_;
+  VectorMap<SceneBatchBindGroupKey, SceneBatchBindGroupEntry> sceneBatchBindGroups_;
+  uint64_t sceneBatchBindGroupTick_ = 0;
 };
 
 }  // namespace donner::geode

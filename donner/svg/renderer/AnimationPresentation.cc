@@ -1,12 +1,13 @@
 #include "donner/svg/renderer/AnimationPresentation.h"
 
 #include <array>
-#include <map>
 #include <optional>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "donner/base/RcString.h"
+#include "donner/base/VectorMap.h"
 #include "donner/base/parser/LengthParser.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -60,12 +61,20 @@ struct AnimationBaseBackup {
   std::vector<Vector2d> appliedPoints;
   std::optional<SizedElementComponent> sized;
   std::array<std::optional<RcString>, 4> lineSources;
-  std::map<std::string, std::optional<RcString>> authored;
+  /// Authored attribute values captured before animation overrides.
+  VectorMap<std::string, std::optional<RcString>> authored;
   std::string transformAttribute;
   bool transformCaptured = false;
   bool transformExisted = false;
   std::optional<TransformComponent> transform;
 };
+
+const std::optional<RcString>& AuthoredAttributeOrEmpty(
+    const VectorMap<std::string, std::optional<RcString>>& authored, std::string_view name) {
+  static const std::optional<RcString> kEmpty;
+  const auto* found = authored.find(name);
+  return found != authored.end() ? found->second : kEmpty;
+}
 
 /// Remove the computed shape components for an entity so they are recomputed from the (restored or
 /// overridden) base shape components on the next shape pass.
@@ -86,8 +95,9 @@ AnimationBaseBackup& AnimationBackupFor(Registry& registry, Entity entity) {
   auto& backup = registry.get_or_emplace<AnimationBaseBackup>(entity);
   if (backup.authored.empty()) {
     if (const auto* values = registry.try_get<AnimatedValuesComponent>(entity)) {
+      backup.authored.reserve(values->overrides.size());
       for (const auto& [name, value] : values->overrides) {
-        backup.authored.emplace(name, AuthoredAnimationAttribute(registry, entity, name));
+        backup.authored.tryEmplace(name, AuthoredAnimationAttribute(registry, entity, name));
       }
     }
   }
@@ -111,7 +121,7 @@ void RestoreAnimatedProperties(Registry& registry, Entity entity, AnimationBaseB
       return;
     }
     property = base;
-    const auto savedSource = backup.authored.find(std::string(property.name));
+    const auto* savedSource = backup.authored.find(property.name);
     const auto currentSource = AuthoredAnimationAttribute(registry, entity, property.name);
     if (savedSource != backup.authored.end() && savedSource->second != currentSource) {
       property.clear();
@@ -182,7 +192,7 @@ void RestoreAnimatedPath(Registry& registry, Entity entity, AnimationBaseBackup&
     return;
   }
   const auto source = AuthoredAnimationAttribute(registry, entity, "d");
-  if (source != backup.authored["d"]) {
+  if (source != AuthoredAttributeOrEmpty(backup.authored, "d")) {
     path->d.clear();
     if (source) {
       path->d.set(*source, css::Specificity());
@@ -222,7 +232,7 @@ void RestoreAnimatedTransform(Registry& registry, Entity entity, AnimationBaseBa
     return;
   }
   const auto source = AuthoredAnimationAttribute(registry, entity, backup.transformAttribute);
-  if (source != backup.authored[backup.transformAttribute]) {
+  if (source != AuthoredAttributeOrEmpty(backup.authored, backup.transformAttribute)) {
     transform->transform.clear();
     if (source) {
       const auto parsed = parser::TransformParser::Parse(*source);

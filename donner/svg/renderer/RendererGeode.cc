@@ -21,8 +21,6 @@
 #include <span>
 #include <thread>
 #include <type_traits>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -33,6 +31,8 @@
 #include "donner/base/Transform.h"
 #include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
+#include "donner/base/VectorMap.h"
+#include "donner/base/VectorSet.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
@@ -933,7 +933,7 @@ public:
     evictStalePoolBuckets();
     (void)evictPoolEntriesToFit(0);
     // A texture kept out longer than a bucket stays alive comes back with no hand-out order.
-    std::erase_if(handedOut_, [&](const auto& entry) {
+    handedOut_.eraseIf([&](const auto& entry) {
       return currentFrameIndex_ - entry.second.frame > kBucketEvictAfterFrames;
     });
   }
@@ -1002,7 +1002,7 @@ public:
   uint64_t addDestroyListener(DestroyListener listener) {
     std::lock_guard lock(mutex_);
     const uint64_t token = ++destroyListenerTokens_;
-    destroyListeners_.emplace(token, std::move(listener));
+    destroyListeners_.tryEmplace(token, std::move(listener));
     return token;
   }
 
@@ -1010,7 +1010,9 @@ public:
   /// @param token Token \ref addDestroyListener returned.
   void removeDestroyListener(uint64_t token) {
     std::lock_guard lock(mutex_);
-    destroyListeners_.erase(token);
+    if (auto* it = destroyListeners_.find(token); it != destroyListeners_.end()) {
+      destroyListeners_.eraseOrdered(it);
+    }
   }
 
   /**
@@ -1068,13 +1070,13 @@ public:
 
     std::lock_guard lock(mutex_);
     TextureHandOutStamp stamp;
-    if (const auto handOut = handedOut_.find(IdentityOf(texture)); handOut != handedOut_.end()) {
+    if (auto* handOut = handedOut_.find(IdentityOf(texture)); handOut != handedOut_.end()) {
       stamp = handOut->second;
-      handedOut_.erase(handOut);
+      handedOut_.eraseUnsorted(handOut);
     }
 
     const RendererGeodeTextureKey key = RendererGeodeTextureKey::From(desc);
-    const auto existingBucket = buckets_.find(key);
+    const auto* existingBucket = buckets_.find(key);
     const uint64_t textureBytes = textureByteSize(key);
     releasedSinceFrameStart_ += textureBytes;
     lastActivityTime_ = clock_();
@@ -1202,26 +1204,26 @@ private:
       pooledTextureBytes_ -= textureByteSize(victim->first);
       --pooledTextureCount_;
       if (victim->second.free.empty()) {
-        buckets_.erase(victim);
+        buckets_.eraseUnsorted(victim);
       }
     }
     return true;
   }
 
   void evictStalePoolBuckets() {
-    for (auto it = buckets_.begin(); it != buckets_.end();) {
-      if (currentFrameIndex_ - it->second.lastUsedFrame > kBucketEvictAfterFrames) {
-        destroyPoolBucket(it->first, it->second);
-        it = buckets_.erase(it);
-      } else {
-        ++it;
+    buckets_.eraseIf([this](auto& entry) {
+      if (currentFrameIndex_ - entry.second.lastUsedFrame > kBucketEvictAfterFrames) {
+        destroyPoolBucket(entry.first, entry.second);
+        return true;
       }
-    }
+      return false;
+    });
   }
 
   /// Records that \p texture was handed out now, so its return can be ordered by it.
   void recordHandOut(const gpu::Texture& texture) {
-    handedOut_[IdentityOf(texture)] = TextureHandOutStamp{currentFrameIndex_, ++handOutCount_};
+    handedOut_.insertOrAssign(IdentityOf(texture),
+                              TextureHandOutStamp{currentFrameIndex_, ++handOutCount_});
   }
 
   static uint64_t IdentityOf(const gpu::Texture& texture) {
@@ -1230,9 +1232,9 @@ private:
 
   std::shared_ptr<geode::GeodeDevice> device_;
   mutable std::mutex mutex_;
-  std::map<RendererGeodeTextureKey, RendererGeodeTextureBucket> buckets_;
+  VectorMap<RendererGeodeTextureKey, RendererGeodeTextureBucket> buckets_;
   /// When each texture now out of the pool was handed out, keyed by its runtime identity.
-  std::unordered_map<uint64_t, TextureHandOutStamp> handedOut_;
+  VectorMap<uint64_t, TextureHandOutStamp> handedOut_;
   /// Hand-outs so far, the source of \ref TextureHandOutStamp::order.
   uint64_t handOutCount_ = 0;
   uint64_t pooledTextureBytes_ = 0;
@@ -1250,8 +1252,8 @@ private:
   };
   /// When a frame last began or a texture was last returned.
   std::chrono::steady_clock::time_point lastActivityTime_ = std::chrono::steady_clock::now();
-  /// Listeners told of each texture before it is destroyed, by registration token.
-  std::map<uint64_t, DestroyListener> destroyListeners_;
+  /// Listeners told of each texture before it is destroyed, sorted by registration token.
+  VectorMap<uint64_t, DestroyListener> destroyListeners_;
   /// Tokens handed out so far.
   uint64_t destroyListenerTokens_ = 0;
 };
@@ -1263,25 +1265,24 @@ private:
 std::shared_ptr<RendererGeodeTexturePool> TexturePoolForDevice(
     const std::shared_ptr<geode::GeodeDevice>& device) {
   static std::mutex registryMutex;
-  static std::map<geode::GeodeDevice*, std::weak_ptr<RendererGeodeTexturePool>> pools;
+  static VectorMap<geode::GeodeDevice*, std::weak_ptr<RendererGeodeTexturePool>> pools;
 
   std::lock_guard lock(registryMutex);
-  for (auto it = pools.begin(); it != pools.end();) {
-    if (it->second.expired()) {
-      it = pools.erase(it);
-    } else {
-      ++it;
-    }
-  }
+  pools.eraseIf([](const auto& entry) { return entry.second.expired(); });
 
-  if (const auto existing = pools.find(device.get()); existing != pools.end()) {
+  auto* existing = pools.find(device.get());
+  if (existing != pools.end()) {
     if (std::shared_ptr<RendererGeodeTexturePool> pool = existing->second.lock()) {
       return pool;
     }
   }
 
   auto pool = std::make_shared<RendererGeodeTexturePool>(device);
-  pools[device.get()] = pool;
+  if (existing != pools.end()) {
+    existing->second = pool;
+  } else {
+    pools.tryEmplace(device.get(), pool);
+  }
   // Textures the device's retirement releases, such as decoded images kept across frames, reach
   // the same listeners as the pool's own, so every renderer drops its views of them first.
   // One live pool per device (this registry), so this replaces only a listener whose pool is gone.
@@ -1738,18 +1739,18 @@ public:
   /// @return The view, or null when the runtime refuses one.
   const gpu::TextureView* view(gpu::Device& runtime, const gpu::Texture& texture) {
     const Key key{texture.slotIndex(), texture.generation()};
-    Entry& entry = views_[key];
-    if (!entry.view.isValid()) {
-      gpu::Result<gpu::TextureView> created =
-          runtime.createTextureView(texture, gpu::TextureViewDescriptor{label_});
-      if (created.hasError()) {
-        views_.erase(key);
-        return nullptr;
-      }
-      entry.view = std::move(created).result();
+    if (auto* it = views_.find(key); it != views_.end()) {
+      it->second.lastUsedFrame = frame_;
+      return it->second.view.get();
     }
-    entry.lastUsedFrame = frame_;
-    return &entry.view;
+    gpu::Result<gpu::TextureView> created =
+        runtime.createTextureView(texture, gpu::TextureViewDescriptor{label_});
+    if (created.hasError()) {
+      return nullptr;
+    }
+    auto [it, inserted] = views_.tryEmplace(
+        key, Entry{std::make_unique<gpu::TextureView>(std::move(created).result()), frame_});
+    return it->second.view.get();
   }
 
   /// Starts a frame: drops the views the finished frame did not use.
@@ -1757,14 +1758,13 @@ public:
   template <typename OnDrop>
   void beginFrame(OnDrop&& onDrop) {
     ++frame_;
-    for (auto it = views_.begin(); it != views_.end();) {
-      if (it->second.lastUsedFrame + 1 < frame_) {
-        onDrop(IdentityOf(it->second.view));
-        it = views_.erase(it);
-      } else {
-        ++it;
+    views_.eraseIf([&](const auto& entry) {
+      if (entry.second.lastUsedFrame + 1 < frame_) {
+        onDrop(IdentityOf(*entry.second.view));
+        return true;
       }
-    }
+      return false;
+    });
   }
 
   /// Drops the view of \p texture, if one is kept. Called when the texture is about to be
@@ -1774,10 +1774,10 @@ public:
   /// @param onDrop Called with the runtime identity of the view before it is dropped.
   template <typename OnDrop>
   void forget(const gpu::ResourceIdentity& texture, OnDrop&& onDrop) {
-    const auto it = views_.find(Key{texture.slotIndex, texture.generation});
-    if (it != views_.end()) {
-      onDrop(IdentityOf(it->second.view));
-      views_.erase(it);
+    const Key key{texture.slotIndex, texture.generation};
+    if (auto* it = views_.find(key); it != views_.end()) {
+      onDrop(IdentityOf(*it->second.view));
+      views_.eraseUnsorted(it);
     }
   }
 
@@ -1795,13 +1795,12 @@ public:
 private:
   using Key = std::pair<uint32_t, uint32_t>;
   struct Entry {
-    gpu::TextureView view;       //!< View of the texture.
-    uint64_t lastUsedFrame = 0;  //!< Last frame that used the texture.
+    std::unique_ptr<gpu::TextureView> view;  //!< Heap-stable view address until entry drop.
+    uint64_t lastUsedFrame = 0;              //!< Last frame that used the texture.
   };
   const char* label_;
-  /// Views by texture slot and generation. A map, so a view's address stays valid until its entry
-  /// is dropped at a frame start.
-  std::map<Key, Entry> views_;
+  /// Views by texture slot and generation; heap-allocated views keep addresses stable until drop.
+  VectorMap<Key, Entry> views_;
   /// The owning renderer's own frame count. Every renderer of a device advances the device's frame
   /// generation, so this, not that, measures how many of the owner's frames a view went unused.
   uint64_t frame_ = 0;
@@ -2455,9 +2454,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   std::deque<std::unique_ptr<gpu::CommandEncoder>> frameGpuEncoders;
   gpu::CommandEncoder* frameGpuEncoder = nullptr;
 
-  std::unordered_set<std::shared_ptr<RendererGeodeTextureSnapshot::Backing>> frameSnapshotBackings;
-  /// Consumer-local borrowed registrations; the retained backing owns the source texture.
-  std::unordered_map<const RendererGeodeTextureSnapshot::Backing*, gpu::Texture>
+  /// Backings kept alive until the frame submits.
+  VectorSet<std::shared_ptr<RendererGeodeTextureSnapshot::Backing>> frameSnapshotBackings;
+  /// Consumer-local borrowed registrations; heap-allocated textures keep addresses stable across
+  /// registrations in the same frame.
+  VectorMap<const RendererGeodeTextureSnapshot::Backing*, std::unique_ptr<gpu::Texture>>
       frameSnapshotImports;
 
   /// This context's registration of another context's snapshot for the rest of the frame, made
@@ -2466,16 +2467,17 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// @param exported The snapshot's export.
   const gpu::Texture* registerFrameSnapshot(const RendererGeodeTextureSnapshot::Backing* key,
                                             const gpu::TextureExport& exported) {
-    auto found = frameSnapshotImports.find(key);
-    if (found == frameSnapshotImports.end()) {
-      gpu::Result<gpu::Texture> registered =
-          geode::RegisterOrderedTexture(device->runtimeDevice(), exported);
-      if (registered.hasError()) {
-        return nullptr;
-      }
-      found = frameSnapshotImports.emplace(key, std::move(registered).result()).first;
+    if (const auto* it = frameSnapshotImports.find(key); it != frameSnapshotImports.end()) {
+      return it->second.get();
     }
-    return &found->second;
+    gpu::Result<gpu::Texture> registered =
+        geode::RegisterOrderedTexture(device->runtimeDevice(), exported);
+    if (registered.hasError()) {
+      return nullptr;
+    }
+    auto [it, inserted] = frameSnapshotImports.tryEmplace(
+        key, std::make_unique<gpu::Texture>(std::move(registered).result()));
+    return it->second.get();
   }
 
   /// Samples a prepared `feImage` texture in this frame: keeps its backing alive until the frame
@@ -2862,8 +2864,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     SpanPatternSlots(SpanPatternSlots&&) noexcept = default;
     SpanPatternSlots& operator=(SpanPatternSlots&&) noexcept = default;
 
-    std::unordered_map<std::uint64_t, PatternPaintSlot> fill;    ///< Tiles of span fills.
-    std::unordered_map<std::uint64_t, PatternPaintSlot> stroke;  ///< Tiles of span strokes.
+    VectorMap<std::uint64_t, PatternPaintSlot> fill;    ///< Tiles of span fills.
+    VectorMap<std::uint64_t, PatternPaintSlot> stroke;  ///< Tiles of span strokes.
   };
   static_assert(!std::is_copy_constructible_v<SpanPatternSlots>,
                 "Copyable span pattern slots would let a container copy their tile handles.");
@@ -2962,11 +2964,12 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     restoreSavedPatternPaints(frame);
     if (spanSlot.has_value()) {
       auto& tiles = forStroke ? spanPatternPaints.stroke : spanPatternPaints.fill;
-      if (const auto found = tiles.find(*spanSlot); found != tiles.end()) {
+      if (auto* found = tiles.find(*spanSlot); found != tiles.end()) {
         releaseTextureAtFrameEnd(std::move(found->second.tile), found->second.tileDesc);
-        tiles.erase(found);
+        found->second = std::move(slot);
+        return;
       }
-      tiles.emplace(*spanSlot, std::move(slot));
+      tiles.tryEmplace(*spanSlot, std::move(slot));
       return;
     }
     std::optional<PatternPaintSlot>& targetSlot = forStroke ? patternStrokePaint : patternFillPaint;
@@ -2984,7 +2987,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// Hand every tile of \p slots back to the pool and empty them.
   void releaseSpanPatternPaints(SpanPatternSlots& slots) {
     for (auto* tiles : {&slots.fill, &slots.stroke}) {
-      for (auto& [slot, tile] : *tiles) {
+      for (auto& [unusedSlot, tile] : *tiles) {
+        (void)unusedSlot;
         releaseTextureAtFrameEnd(std::move(tile.tile), tile.tileDesc);
       }
       tiles->clear();
@@ -3006,7 +3010,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return element.has_value() ? &*element : nullptr;
     }
     const auto& tiles = forStroke ? spanPatternPaints.stroke : spanPatternPaints.fill;
-    const auto found = tiles.find(*slot);
+    const auto* found = tiles.find(*slot);
     return found != tiles.end() ? &found->second : nullptr;
   }
 
