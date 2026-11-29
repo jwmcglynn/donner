@@ -9812,7 +9812,10 @@ void EditorShell::queueIdleRenderRefreshIfNeeded() {
   if (app_.hasDocument() && viewportInitialized_ &&
       (renderCoordinator_.presentationRefreshPending() ||
        ((!showSamplePicker_ || samplePresentationPending_) &&
-        renderCoordinator_.frameRepairPending())) &&
+        (renderCoordinator_.frameRepairPending() ||
+         renderCoordinator_.needsOverviewInfillForViewport(
+             app_, interactionController_.viewport().rasterViewport(),
+             selectTool_.activeDragPreview().has_value(), &textures_)))) &&
       !renderCoordinator_.asyncRenderer().isBusy()) {
     requestRenderAtEndOfFrame_ = true;
   }

@@ -1181,6 +1181,78 @@ TEST(EditorSyncTest, StructuredCssDoesNotUseInnerBraceAsTheRuleInsertionPoint) {
   check("}");
 }
 
+TEST(EditorSyncTest, StructuredCssEditEscapesXmlAttributeTextAndRejectsCDataTerminator) {
+  {
+    constexpr std::string_view authored = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+<rect id="r" style="fill: red" width="10" height="10"/>
+</svg>)svg";
+    TextEditor text;
+    text.setText(authored);
+    const std::string original = text.getText();
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(original));
+    DocumentSyncController sync(original);
+
+    const auto target = FindStructuredCssTarget(app, original, original.find("red"));
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    ASSERT_TRUE(ApplyStructuredCssEdit(app, sync, text, *target,
+                                       StructuredCssOperation::InsertDeclaration,
+                                       R"(font-family: "Open Sans" & <tag>)"));
+    EXPECT_THAT(text.getText(),
+                testing::HasSubstr("font-family: &quot;Open Sans&quot; &amp; &lt;tag&gt;"));
+    const auto rect = app.document().document().querySelector("#r");
+    ASSERT_THAT(rect, testing::Optional(testing::_));
+    EXPECT_THAT(rect->getAttribute("style"),
+                testing::Optional(testing::HasSubstr(R"(font-family: "Open Sans" & <tag>)")));
+  }
+
+  {
+    constexpr std::string_view authored = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+<style>rect { fill: red; }</style>
+<rect id="r" width="10" height="10"/>
+</svg>)svg";
+    TextEditor text;
+    text.setText(authored);
+    const std::string original = text.getText();
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(original));
+    DocumentSyncController sync(original);
+
+    const auto target = FindStructuredCssTarget(app, original, original.find("red"));
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    ASSERT_TRUE(ApplyStructuredCssEdit(app, sync, text, *target,
+                                       StructuredCssOperation::InsertDeclaration,
+                                       R"(content: "a < b & c")"));
+    EXPECT_THAT(text.getText(), testing::HasSubstr(R"(content: "a &lt; b &amp; c")"));
+    const auto style = app.document().document().querySelector("style");
+    ASSERT_THAT(style, testing::Optional(testing::_));
+  }
+
+  {
+    constexpr std::string_view authored = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+<style><![CDATA[rect { fill: red; }]]></style>
+<rect id="r" width="10" height="10"/>
+</svg>)svg";
+    TextEditor text;
+    text.setText(authored);
+    const std::string original = text.getText();
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(original));
+    DocumentSyncController sync(original);
+
+    const auto target = FindStructuredCssTarget(app, original, original.find("red"));
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EXPECT_FALSE(ApplyStructuredCssEdit(app, sync, text, *target,
+                                        StructuredCssOperation::InsertDeclaration,
+                                        R"(content: "a]]>b")"));
+    EXPECT_EQ(text.getText(), original);
+    ASSERT_TRUE(ApplyStructuredCssEdit(app, sync, text, *target,
+                                       StructuredCssOperation::InsertDeclaration,
+                                       R"(content: "a < b & c")"));
+    EXPECT_THAT(text.getText(), testing::HasSubstr(R"(content: "a < b & c")"));
+  }
+}
+
 TEST(EditorSyncTest, StructuredSourceEditAppliesThroughXMLDocumentWithoutCommand) {
   constexpr std::string_view kSvg =
       R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" fill="red"/></svg>)";

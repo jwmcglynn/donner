@@ -369,6 +369,12 @@ public:
   [[nodiscard]] bool presentationRefreshPending() const { return pendingPresentationRefresh_; }
   /// Request a missing coherent frame without invalidating already-running work.
   [[nodiscard]] bool frameRepairPending() const { return presentationNeedsRender_; }
+
+  /// Whether a zoomed viewport still needs a full-document overview infill render.
+  [[nodiscard]] bool needsOverviewInfillForViewport(EditorApp& app,
+                                                    const EditorRasterViewport& rasterViewport,
+                                                    bool activeDrag,
+                                                    const GlTextureCache* textures);
   /// Missing proof currently keeping a newly captured frame from presentation.
   [[nodiscard]] FramePresentationFailure frameRepairFailureForDiagnostics() const {
     return pendingRepair_ ? pendingRepair_->failure : FramePresentationFailure::None;
@@ -763,8 +769,6 @@ private:
   /// Consume stale staging and determine whether full-document coverage needs refreshing.
   bool requiresFreshOverview(bool available, std::uint64_t currentVersion) const;
   void discardStalePendingOverview(const EditorApp& app);
-  bool needsOverviewInfillForViewport(EditorApp& app, const EditorRasterViewport& rasterViewport,
-                                      bool activeDrag, const GlTextureCache* textures);
 
   PresentationRenderScheduler renderScheduler_;
   /// Live selected display:none entity whose stale promoted layer is currently hidden.

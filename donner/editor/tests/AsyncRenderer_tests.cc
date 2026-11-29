@@ -7564,6 +7564,82 @@ TEST(RenderCoordinatorTest, ZoomedPaintChangesRefreshOverviewAndSettle) {
   }
 }
 
+TEST(RenderCoordinatorTest, TranslationReleaseAdoptsOverviewInfillOverSettledVisibleTiles) {
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <rect id="target" x="20" y="20" width="20" height="20" fill="red"/>
+      <rect id="bg" x="60" y="60" width="20" height="20" fill="blue"/>
+    </svg>
+  )svg"),
+              testing::IsTrue());
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  app.setSelection(*target);
+
+  ViewportState viewport;
+  viewport.paneSize = Vector2d(200.0, 120.0);
+  viewport.documentViewBox = Box2d::FromXYWH(0.0, 0.0, 100.0, 100.0);
+  viewport.devicePixelRatio = 2.0;
+  viewport.resetTo100Percent();
+  viewport.zoomAround(32.0, viewport.paneCenter());
+  ASSERT_THAT(viewport.rasterViewport().viewportBounded, testing::IsTrue());
+  const Vector2i semanticCanvas = viewport.rasterViewport().semanticCanvasSizePx;
+  app.document().document().setCanvasSize(semanticCanvas.x, semanticCanvas.y);
+
+  SelectTool selectTool;
+  GlTextureCache textures;
+  RenderCoordinator coordinator;
+  if (!coordinator.renderer().requiresTextureSnapshotPresentation()) {
+    GTEST_SKIP() << "Requires native texture presentation";
+  }
+  const auto render = [&]() {
+    if (!coordinator.maybeRequestRender(app, selectTool, viewport, &textures)) {
+      return false;
+    }
+    return DrainCoordinator(coordinator, app, viewport, textures);
+  };
+  ASSERT_THAT(render(), testing::IsTrue());
+  ASSERT_THAT(textures.overviewTiles(), testing::Not(testing::IsEmpty()));
+  RenderCoordinatorTestAccess::makeRasterViewportSettled(coordinator);
+  ASSERT_THAT(render(), testing::IsTrue());
+  ASSERT_THAT(textures.tiles(), testing::Not(testing::IsEmpty()));
+
+  const Vector2d releaseDelta(19.0, 19.0);
+  app.applyMutation(
+      EditorCommand::SetTransformCommand(*target, Transform2d::Translate(releaseDelta)));
+  ASSERT_THAT(app.flushFrame(), testing::IsTrue());
+  const auto releasedVersion = app.document().currentFrameVersion();
+  coordinator.compositedPresentation().beginSettling(
+      SelectTool::ActiveDragPreview{
+          .entity = target->unsafeEntityHandle().entity(),
+          .translation = releaseDelta,
+          .documentFromCachedDocument = Transform2d::Translate(releaseDelta),
+          .dragGeneration = 1,
+      },
+      releasedVersion);
+
+  ASSERT_THAT(render(), testing::IsTrue());
+  const auto settledAttempt = RenderCoordinatorTestAccess::lastPostedAttempt(coordinator);
+  ASSERT_THAT(settledAttempt, testing::Optional(testing::_));
+  EXPECT_THAT(settledAttempt->overviewInfillOnly, testing::IsFalse());
+  EXPECT_EQ(coordinator.displayedDocVersion(), releasedVersion);
+
+  ASSERT_THAT(render(), testing::IsTrue());
+  const auto overviewAttempt = RenderCoordinatorTestAccess::lastPostedAttempt(coordinator);
+  ASSERT_THAT(overviewAttempt, testing::Optional(testing::_));
+  EXPECT_THAT(overviewAttempt->overviewInfillOnly, testing::IsTrue());
+  EXPECT_EQ(overviewAttempt->version, releasedVersion);
+
+  ASSERT_THAT(textures.tiles(), testing::Not(testing::IsEmpty()));
+  ASSERT_THAT(textures.presentationResources(), testing::NotNull());
+  ASSERT_THAT(textures.presentationResources()->overviewCapture(), testing::NotNull());
+  EXPECT_EQ(textures.presentationResources()->overviewCapture()->identity().version,
+            releasedVersion);
+  EXPECT_THAT(coordinator.maybeRequestRender(app, selectTool, viewport, &textures),
+              testing::IsFalse());
+}
+
 TEST(RenderCoordinatorTest, UnsupportedTextSelectionDoesNotRepeatIdlePrewarm) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(

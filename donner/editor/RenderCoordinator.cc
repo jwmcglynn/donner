@@ -1805,17 +1805,41 @@ bool RenderCoordinator::canReplaceWithOverview(const RenderResult& result,
           !app.document().hasPendingMutations());
 }
 
+bool HasCurrentVisibleTilesForOverview(const GlTextureCache& textures,
+                                       std::uint64_t displayedDocVersion,
+                                       const RenderResult& result) {
+  if (textures.tiles().empty() || displayedDocVersion != result.version ||
+      result.capturedPresentation == nullptr) {
+    return false;
+  }
+  const auto currentResources = textures.presentationResources();
+  const auto currentCapture = currentResources ? currentResources->capture() : nullptr;
+  return currentCapture != nullptr &&
+         currentCapture->identity().sameContent(result.capturedPresentation->identity()) &&
+         currentCapture->identity().version == result.capturedPresentation->identity().version;
+}
+
+bool IsCurrentCommittedScene(const RenderResult& result,
+                             const PresentationIdentity& currentIdentity,
+                             bool hasPendingMutations) {
+  return result.capturedPresentation != nullptr &&
+         result.capturedPresentation->identity().sameScene(currentIdentity) && !hasPendingMutations;
+}
+
 void RenderCoordinator::acceptOverviewResult(RenderResult result, EditorApp& app,
                                              GlTextureCache& textures) {
   const bool replacement = canReplaceWithOverview(result, app);
   if (result.version != app.document().currentFrameVersion() && !replacement) {
     return;
   }
-  if (!textures.tiles().empty() && replacement) {
+  const bool hasTiles = !textures.tiles().empty();
+  if (hasTiles && replacement) {
     presentCompositedResult(result, app, result.viewport, textures);
     return;
   }
-  if (!textures.tiles().empty()) {
+  const bool visibleAlreadyCurrent =
+      HasCurrentVisibleTilesForOverview(textures, displayedDocVersion_, result);
+  if (hasTiles && !visibleAlreadyCurrent) {
     pendingOverviewResult_ = std::move(result);
     return;
   }
@@ -1828,12 +1852,19 @@ void RenderCoordinator::acceptOverviewResult(RenderResult result, EditorApp& app
   adoptionFailure_ = FramePresentationFailure::None;
   acceptedRepairAttempt_ = lastPostedAttempt_;
   lastFrameCostBreakdown_.compositedUpload = textures.lastCompositedUploadCost();
-  compositedPresentation_.notePreparedResources(
-      textures.presentationResources(), result.compositedPreview->entity,
-      DragPreviewFromRenderRequest(result.compositedPreview->representedDragPreview),
-      result.capturedPresentation != nullptr &&
-          result.capturedPresentation->identity().sameScene(currentPresentationIdentity(app)) &&
-          !app.document().hasPendingMutations());
+  const bool currentScene = IsCurrentCommittedScene(result, currentPresentationIdentity(app),
+                                                    app.document().hasPendingMutations());
+  const auto fallbackPreview =
+      DragPreviewFromRenderRequest(result.compositedPreview->representedDragPreview);
+  if (visibleAlreadyCurrent) {
+    compositedPresentation_.notePreparedOverviewResources(textures.presentationResources(),
+                                                          result.compositedPreview->entity,
+                                                          fallbackPreview, currentScene);
+  } else {
+    compositedPresentation_.notePreparedResources(textures.presentationResources(),
+                                                  result.compositedPreview->entity, fallbackPreview,
+                                                  currentScene);
+  }
   overviewDocVersion_ = result.version;
   displayedDocVersion_ = result.version;
 #ifdef __EMSCRIPTEN__

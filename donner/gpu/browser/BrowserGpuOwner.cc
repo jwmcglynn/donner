@@ -87,6 +87,7 @@ em_proxying_queue* gNotificationQueue = nullptr;
 BrowserGpuTaskQueue gReady;
 bool gProcessingBatch = false;
 bool gPulseScheduled = false;
+bool gPulseDeferredByCanvasFrame = false;
 bool gCanvasFrameActive = false;
 double gCanvasFrameStartedMs = 0.0;
 constexpr std::size_t kMaximumInlineCalls = 32;
@@ -291,12 +292,14 @@ extern "C" EMSCRIPTEN_KEEPALIVE void donner_browser_gpu_pulse() {
   }
   gPulseScheduled = false;
   if (gCanvasFrameActive) {
+    gPulseDeferredByCanvasFrame = true;
     return;
   }
   if (gProcessingBatch) {
     SchedulePulse();
     return;
   }
+  gPulseDeferredByCanvasFrame = false;
   gInlineCalls = 0;
   gInlineMs = 0.0;
   gOwnerWaitStats[kPulses].fetch_add(1, std::memory_order_relaxed);
@@ -533,7 +536,11 @@ void SetBrowserGpuOwnerCanvasFrameActive([[maybe_unused]] bool active) {
     AddPhase(kCanvasFrameActiveUs, gCanvasFrameStartedMs, nowMs);
     gOwnerWaitStats[kCanvasFrames].fetch_add(1, std::memory_order_relaxed);
   }
-  if (!active && !gReady.empty()) {
+  const bool deferredPulse = !active && gPulseDeferredByCanvasFrame;
+  if (!active) {
+    gPulseDeferredByCanvasFrame = false;
+  }
+  if (!active && (!gReady.empty() || deferredPulse)) {
     SchedulePulse();
   }
 #endif
@@ -555,6 +562,7 @@ void StopBrowserGpuOwner() {
   // All clients have joined and released resources before the pulse ports close.
   EM_ASM({ globalThis['__donnerCloseGpuPulse'](); });
   gPulseScheduled = false;
+  gPulseDeferredByCanvasFrame = false;
   gStopped.store(true, std::memory_order_release);
 #endif
 }

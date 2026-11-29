@@ -1799,6 +1799,21 @@ public:
 
   static void QueueIdleRenderRefresh(EditorShell& shell) { shell.queueIdleRenderRefreshIfNeeded(); }
 
+  static void PrepareZoomedOverviewInfillWithoutOverview(EditorShell& shell) {
+    shell.viewportInitialized_ = true;
+    shell.showSamplePicker_ = false;
+    shell.samplePresentationPending_ = false;
+    shell.interactionController_.updatePaneLayout(Vector2d(20.0, 30.0), Vector2d(400.0, 260.0),
+                                                  Box2d::FromXYWH(0.0, 0.0, 100.0, 100.0));
+    shell.interactionController_.viewport().zoom = 8.0;
+  }
+
+  static bool NeedsOverviewInfill(EditorShell& shell) {
+    return shell.renderCoordinator_.needsOverviewInfillForViewport(
+        shell.app_, shell.interactionController_.viewport().rasterViewport(),
+        shell.selectTool_.activeDragPreview().has_value(), &shell.textures_);
+  }
+
   static std::optional<float> ViewportRenderWake(EditorShell& shell) {
     return shell.nextViewportRenderWakeSeconds();
   }
@@ -10583,6 +10598,20 @@ TEST(EditorShellTest, IdleViewportSettleWakeQueuesRenderAndWaitsBehindPicker) {
   EditorShellTestAccess::SetShowSamplePicker(shell, false);
   EXPECT_THAT(EditorShellTestAccess::ViewportRenderWake(shell),
               testing::Optional(testing::Eq(0.0f)));
+}
+
+TEST(EditorShellTest, IdleOverviewInfillQueuesRenderRefresh) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  EditorShellTestAccess::ClearRequestRenderAtEndOfFrame(shell);
+  EditorShellTestAccess::PrepareZoomedOverviewInfillWithoutOverview(shell);
+  ASSERT_THAT(EditorShellTestAccess::NeedsOverviewInfill(shell), testing::IsTrue());
+  EditorShellTestAccess::QueueIdleRenderRefresh(shell);
+  EXPECT_THAT(EditorShellTestAccess::RequestRenderAtEndOfFrame(shell), testing::IsTrue());
 }
 
 TEST(EditorShellTest, IdleEyedropperArmingAndCanvasCommitWakeDispatchRender) {
