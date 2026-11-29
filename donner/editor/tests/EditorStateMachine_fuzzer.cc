@@ -607,11 +607,8 @@ extern "C" int LLVMFuzzerInitialize(int* /*argc*/, char*** argv) {
 }
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  if (size > kMaxInputSize) {
-    return 0;
-  }
-
-  FuzzedDataProvider provider(data, size);
+  const size_t clampedSize = std::min(size, kMaxInputSize);
+  FuzzedDataProvider provider(data, clampedSize);
   HeadlessEditorFuzzSession session(provider);
   session.Run();
   return 0;

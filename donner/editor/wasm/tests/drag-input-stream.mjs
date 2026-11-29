@@ -233,6 +233,34 @@ export function dragInputLatencies(stream, baselineSerial) {
 }
 
 /**
+ * For each dispatched input, the time from its dispatch to completion, or to fallbackEndMs
+ * (defaulting to stream.finishedAtMs) when no sampled frame completed it, so dropped inputs
+ * contribute their full wait duration to latency distributions instead of being omitted.
+ * @param {DragStream} stream The drag's stream.
+ * @param {number} baselineSerial Completed serial before the drag started.
+ * @param {number} [fallbackEndMs] End timestamp used for uncompleted inputs.
+ * @returns {number[]} One latency in milliseconds per dispatched input, in dispatch order.
+ */
+export function uncensoredDragInputLatencies(
+  stream,
+  baselineSerial,
+  fallbackEndMs = stream.finishedAtMs,
+) {
+  return stream.dispatchPoints.map((point, index) => {
+    const frame = stream.frames.find((sample) =>
+      completesThisDrag(sample, stream, baselineSerial)
+      && stream.dispatchPoints.findLastIndex((applied, appliedIndex) =>
+          matchesDispatchedPoint(applied, sample.presentation)
+          && stream.dispatchTimes[appliedIndex] <= sample.presentation.completedAtMs
+        ) >= index
+      && sample.presentation.completedAtMs >= stream.dispatchTimes[index]
+    );
+    const endMs = frame ? frame.presentation.completedAtMs : fallbackEndMs;
+    return Math.max(0, endMs - stream.dispatchTimes[index]);
+  });
+}
+
+/**
  * The sampled frames that completed one of the drag's inputs, one per completed serial, in
  * completion order.
  * @param {DragStream} stream The drag's stream.

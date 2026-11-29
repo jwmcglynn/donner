@@ -26,6 +26,7 @@ import {
   kPresentationSamplePollMs,
   kReleaseFrameTimeoutMs,
   streamDragInputs,
+  uncensoredDragInputLatencies,
 } from "./drag-input-stream.mjs";
 import { firstClickBreakdown } from "./first-click-breakdown.mjs";
 import { inspectGpuImageTransfer } from "./gpu-image-transfer-canary";
@@ -512,6 +513,7 @@ async function continuousDrag(
   const gaps = (times: number[]) => times.slice(1).map((time, index) => time - times[index]);
   const baselineSerial = before.presentation?.completedSerial ?? 0;
   const latencies = dragInputLatencies(stream, baselineSerial);
+  const uncensoredLatencies = uncensoredDragInputLatencies(stream, baselineSerial);
   const completedFrames = completedDragFrames(stream, baselineSerial);
   const stampedHeldPositions = heldDragPositionCount(completedFrames);
   const physicalHeldPositions = physicallyHeldDragPositionCount(stream, completedFrames);
@@ -523,7 +525,7 @@ async function continuousDrag(
     inputDispatchGapsMs: distribution(gaps(stream.dispatchTimes)),
     observedFrames: stream.frames.length,
     presentedInputCount: latencies.length,
-    inputToGpuCompletedFrameMs: distribution(latencies),
+    inputToGpuCompletedFrameMs: distribution(uncensoredLatencies),
     completedFrameGapsMs: distribution(cadence),
     baselineSerial,
     physicalHeldPositions,
@@ -800,8 +802,12 @@ test(
           } else {
             await stepPresents();
           }
-          // A reported miss leaves this step without a presented frame to measure.
-          if (presented) latencies.push(presented.frameLoop!.lastFrameAtMs - presented.input!.atMs);
+          // Record a timed-out step at its full wait duration instead of omitting it from percentiles.
+          if (presented) {
+            latencies.push(presented.frameLoop!.lastFrameAtMs - presented.input!.atMs);
+          } else {
+            latencies.push(10000);
+          }
         }
         report[phase] = phaseReport(before, await snapshot(page), latencies);
         console.log(
@@ -857,11 +863,24 @@ test(
       });
       await zoomAtDraggedShape(page, secondDrag.stream.end, 1.93);
       await waitForIdle(page);
-      report["settled-zoom-third-drag"] = await continuousDrag(
+      const thirdDrag = await continuousDrag(
         page,
         secondDrag.stream.end,
         -1,
         "settled-zoom-third-drag",
+      );
+      report["settled-zoom-third-drag"] = thirdDrag;
+      // Clear selection and immediately press-and-drag without a pre-selection click or sleep.
+      await page.keyboard.press("Escape");
+      await waitForIdle(page);
+      report["cold-press-and-drag"] = await continuousDrag(
+        page,
+        thirdDrag.stream.end,
+        1,
+        "cold-press-and-drag",
+      );
+      console.log(
+        `responsiveness cold-press-and-drag ${info.project.name} ${JSON.stringify(report["cold-press-and-drag"])}`,
       );
       expect(failures).toEqual([]);
     } finally {

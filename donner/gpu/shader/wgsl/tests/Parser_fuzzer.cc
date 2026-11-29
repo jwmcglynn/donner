@@ -66,9 +66,6 @@ bool IsCapacityLimit(ErrorCode code) {
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* bytes, size_t size) {
   using namespace donner::gpu::shader::wgsl;
-  if (size > ModuleLimits::kMaxSourceBytes) {
-    return 0;
-  }
 
   const ParseResult parsed = Parse(std::string_view(reinterpret_cast<const char*>(bytes), size));
   if (!parsed.hasResult()) {

@@ -32,6 +32,7 @@
 
 #include <fuzzer/FuzzedDataProvider.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -79,11 +80,9 @@ ViewportState FixedViewport() {
 
 /// Fuzzer entry point, see https://llvm.org/docs/LibFuzzer.html.
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  if (size > kMaxInputSize) {
-    return 0;
-  }
+  const size_t clampedSize = std::min(size, kMaxInputSize);
 
-  FuzzedDataProvider provider(data, size);
+  FuzzedDataProvider provider(data, clampedSize);
 
   // Consume a couple of option bits up front so the export-option code paths
   // (background rect, empty overlay group) are exercised without eating into

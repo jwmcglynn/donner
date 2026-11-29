@@ -8,6 +8,7 @@
 
 #include <fuzzer/FuzzedDataProvider.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -312,11 +313,12 @@ extern "C" int LLVMFuzzerInitialize(int* /*argc*/, char*** argv) {
 }
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
-  if (data == nullptr || size == 0 || size > kMaxInputSize) {
+  if (data == nullptr || size == 0) {
     return 0;
   }
 
-  FuzzedDataProvider provider(data, size);
+  const std::size_t clampedSize = std::min(size, kMaxInputSize);
+  FuzzedDataProvider provider(data, clampedSize);
   InspectorUiFuzzSession session(provider);
   session.Run();
   return 0;

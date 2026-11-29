@@ -32,6 +32,7 @@
 
 #include <fuzzer/FuzzedDataProvider.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -94,12 +95,10 @@ void CheckMergedSourceReparses(std::string_view mergedSource) {
 
 /// Fuzzer entry point, see https://llvm.org/docs/LibFuzzer.html.
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  if (size > kMaxInputSize) {
-    return 0;
-  }
+  const size_t clampedSize = std::min(size, kMaxInputSize);
 
   // NOLINTNEXTLINE: Allow reinterpret_cast, matches SVGParser_fuzzer.cc.
-  const std::string_view clipboardText(reinterpret_cast<const char*>(data), size);
+  const std::string_view clipboardText(reinterpret_cast<const char*>(data), clampedSize);
 
   const std::optional<ShapeClipboardPayload> payload = ShapeClipboardPayload::parse(clipboardText);
   if (!payload.has_value()) {

@@ -383,8 +383,9 @@ TEST(FontSynthesisStyleSnapshotTest, SameBytesKeepDistinctRequestsAcrossAllPrepa
         EXPECT_THAT(fonts.providerFaceRequest(face), testing::Optional(requests[index]));
         EXPECT_THAT(fonts.providerFaceRequest(run.font), testing::Optional(FontFaceRequest{}));
         ASSERT_THAT(text.spans.front().decorations, NotNull());
-        ASSERT_THAT(text.spans.front().decorations->origins(), SizeIs(1));
-        const auto& decorationFont = text.spans.front().decorations->origins().front().font;
+        const auto decorationOrigins = text.spans.front().decorations->origins();
+        ASSERT_THAT(decorationOrigins, SizeIs(1));
+        const auto& decorationFont = decorationOrigins.front().font;
         ASSERT_THAT(decorationFont, testing::Optional(_));
         EXPECT_THAT(decorationFont->font, Eq(face));
         const auto& engine = replay.ctx().get<TextEngine>();
@@ -495,7 +496,9 @@ TEST(FontSynthesisStyleSnapshotTest, RefusedDomainDoesNotBorrowPreparedFaceOrSou
         EXPECT_THAT(&replay, testing::Ne(&registry));
         ASSERT_THAT(replayText.spans, SizeIs(1));
         ASSERT_THAT(replayText.spans.front().decorations, NotNull());
-        const auto& origin = replayText.spans.front().decorations->origins().front();
+        const auto replayOrigins = replayText.spans.front().decorations->origins();
+        ASSERT_THAT(replayOrigins, testing::Not(testing::IsEmpty()));
+        const auto& origin = replayOrigins.front();
         ASSERT_THAT(origin.font, testing::Optional(_));
         EXPECT_THAT(static_cast<bool>(origin.font->font), Eq(false));
         ASSERT_THAT(replayParams.preparedTextDraw, NotNull());

@@ -164,7 +164,7 @@ TEST(InvisibleFilterWorkTest, GraphPastTheFrameWorkLeavesLaterGraphsRunning) {
   const Frame actual = Draw(WithKernel(Document(HeavyShapes(12))));
   ExpectVisibleFilterDrawn(actual);
   if (!actual.stats.filterBudgetSupported) {
-    return;
+    GTEST_SKIP() << "Renderer backend does not report filter budget stats.";
   }
   if (actual.stats.filterReducedRasterSupported) {
     EXPECT_THAT(
