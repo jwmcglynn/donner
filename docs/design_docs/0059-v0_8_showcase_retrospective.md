@@ -23,7 +23,7 @@ asset policy, Doxygen and release documentation, and the tests that enforce thos
 does not redesign the editor tools used during the live authoring session.
 
 The complete milestone plan and workstream ledger remain available in the
-[original design revision](https://github.com/jwmcglynn/donner/blob/d09105003fda24cac5de05e3a364879acbed182a/docs/design_docs/0047-v0_8_showcase.md).
+[original design revision](https://github.com/jwmcglynn/donner/blob/774b16240fa9b240fb41497829ecc3381805a497/docs/design_docs/0047-v0_8_showcase.md).
 
 ## Outcome
 

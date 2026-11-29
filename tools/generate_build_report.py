@@ -18,21 +18,21 @@ from pathlib import Path
 # Link modes control how the build report references coverage / binary-size
 # HTML artifacts:
 #
-#   "docs"  — used when regenerating the checked-in ``docs/build_report.md``.
+#   "docs"  - used when regenerating the checked-in ``docs/build_report.md``.
 #             Binary-size links are relative (``reports/binary-size/...``) so
 #             they render from GitHub's web view of the repo and from the
 #             Doxygen site alike. Coverage is too large to ship unzipped
-#             (26M / hundreds of files — noisy for fuzzy file search) so it
+#             (26M / hundreds of files - noisy for fuzzy file search) so it
 #             is packaged as ``docs/reports/coverage.zip`` and extracted by
 #             ``tools/build_docs.sh`` during the GitHub Pages build; the
 #             coverage link therefore points at the absolute docs-site URL
 #             (the only place the extracted tree is actually browsable).
 #
-#   "local" — point at the raw generator output (``coverage-report/``,
+#   "local" - point at the raw generator output (``coverage-report/``,
 #             ``build-binary-size/``). Useful for devs regenerating the report
 #             locally without touching ``docs/``.
 #
-#   "site"  — absolute URLs to the published docs site for every artifact.
+#   "site"  - absolute URLs to the published docs site for every artifact.
 LINK_MODE_DOCS = "docs"
 LINK_MODE_LOCAL = "local"
 LINK_MODE_SITE = "site"
@@ -503,7 +503,7 @@ def make_lines_of_code_section(runner: CommandRunner) -> SectionResult:
     # the section deterministically.
     failure_hint = None
     if not result.success and shutil.which("cloc") is None:
-        failure_hint = "(cloc not available — install `cloc` to populate this section)"
+        failure_hint = "(cloc not available - install `cloc` to populate this section)"
 
     return SectionResult(
         "Lines of Code",
@@ -1356,7 +1356,7 @@ def _format_dependency_line(dependency: str, entry: typing.Optional[LicenseEntry
     name = f"[{dependency}]({entry.license_url})" if entry.license_url else dependency
     kinds = ", ".join(entry.license_kinds)
     if kinds:
-        return f"- {name} — {kinds}"
+        return f"- {name} - {kinds}"
     return f"- {name}"
 
 
@@ -1553,7 +1553,7 @@ def _default_reports_root(
     save_path: typing.Optional[Path], link_mode: str
 ) -> typing.Optional[Path]:
     # Only populate docs/reports/ when we're actually writing the checked-in
-    # build_report.md in docs-link mode — otherwise stay out of the way.
+    # build_report.md in docs-link mode - otherwise stay out of the way.
     if link_mode != LINK_MODE_DOCS:
         return None
     if save_path is None:

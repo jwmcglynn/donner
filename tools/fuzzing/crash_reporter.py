@@ -198,7 +198,7 @@ def save_known_crashes(crashes: dict) -> None:
 
 def file_github_issue(crash: CrashInfo, repo: str = "jwmcglynn/donner") -> Optional[str]:
     """File a GitHub Issue for a crash via `gh` CLI. Returns the issue URL or None."""
-    title = f"Fuzzing crash: {crash.fuzzer_name} — {crash.crash_type} in {crash.top_frame}"
+    title = f"Fuzzing crash: {crash.fuzzer_name} - {crash.crash_type} in {crash.top_frame}"
     if len(title) > 120:
         title = title[:117] + "..."
 

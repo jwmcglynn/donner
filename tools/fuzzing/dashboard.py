@@ -125,16 +125,24 @@ def print_run_summary(reports: list[dict]) -> None:
     print("=" * 90)
 
 
+def _fuzzer_peak_coverage(report: dict, fuzzer_name: str) -> int:
+    for f in report.get("fuzzers", []):
+        if f["name"] == fuzzer_name:
+            return f.get("peak_coverage", 0)
+    return 0
+
+
 def print_coverage_trends(reports: list[dict]) -> None:
     """Print per-fuzzer coverage trends across recent runs."""
     if not reports:
         return
 
     # Collect all fuzzer names
-    all_fuzzers = set()
-    for report in reports:
-        for f in report.get("fuzzers", []):
-            all_fuzzers.add(f["name"])
+    all_fuzzers = {
+        f["name"]
+        for report in reports
+        for f in report.get("fuzzers", [])
+    }
 
     print("\nCOVERAGE TRENDS (peak edges per run)")
     print("=" * 90)
@@ -148,15 +156,8 @@ def print_coverage_trends(reports: list[dict]) -> None:
     for fuzzer_name in sorted(all_fuzzers):
         row = f"{fuzzer_name:<40}"
         for report in reversed(reports):
-            cov = 0
-            for f in report.get("fuzzers", []):
-                if f["name"] == fuzzer_name:
-                    cov = f.get("peak_coverage", 0)
-                    break
-            if cov > 0:
-                row += f"{cov:>10,}"
-            else:
-                row += f"{'—':>10}"
+            cov = _fuzzer_peak_coverage(report, fuzzer_name)
+            row += f"{cov:>10,}" if cov > 0 else f"{'-':>10}"
         print(row)
 
     print("=" * 90)

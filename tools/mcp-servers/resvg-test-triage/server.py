@@ -254,7 +254,7 @@ def find_related_tests(features: list[SVGFeature], all_tests: list[str]) -> list
     Find tests that likely exercise the same feature.
 
     In the new directory-based layout there's no useful filename-prefix
-    heuristic — a test like ``text/textPath/simple-case.svg`` and
+    heuristic - a test like ``text/textPath/simple-case.svg`` and
     ``text/textPath/nested.svg`` are related because they share a
     category directory, not because they share a numeric prefix.
 

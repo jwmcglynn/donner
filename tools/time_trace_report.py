@@ -14,7 +14,7 @@ This tool aggregates those traces and prints markdown tables of:
   * total time by Clang phase (Frontend / PerformPendingInstantiations /
     Backend / ...).
 
-Raw traces stay local — only this summary is meant to be persisted. Measure
+Raw traces stay local - only this summary is meant to be persisted. Measure
 first; keep raw trace artifacts out of git.
 
 Usage:

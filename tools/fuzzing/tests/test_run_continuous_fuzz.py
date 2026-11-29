@@ -463,7 +463,7 @@ class TestRunFuzzerIntegration:
             #!/bin/bash
             echo "#5	INITED cov: 100 ft: 200 corp: 3/50b exec/s: 1000 rss: 30Mb" >&2
             echo "#50	NEW    cov: 200 ft: 400 corp: 8/120b exec/s: 5000 rss: 30Mb" >&2
-            # Stall — keep emitting same coverage
+            # Stall - keep emitting same coverage
             i=0
             while true; do
                 i=$((i + 1))

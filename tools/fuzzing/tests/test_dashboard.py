@@ -140,7 +140,7 @@ class TestLoadKnownCrashes:
 
 
 # ============================================================================
-# Display functions (smoke tests — verify they don't crash)
+# Display functions (smoke tests - verify they don't crash)
 # ============================================================================
 
 class TestDisplayFunctions:

@@ -235,7 +235,7 @@ class GenerateBuildReportTests(unittest.TestCase):
                 bazel_bin=bazel_bin,
             )
             self.assertIn(
-                "- [entt](https://github.com/skypjack/entt) — MIT",
+                "- [entt](https://github.com/skypjack/entt) - MIT",
                 section.content,
             )
 
@@ -348,7 +348,7 @@ class GenerateBuildReportTests(unittest.TestCase):
         # so the checked-in markdown points at the deployed docs-site URL.
         self.assertTrue(docs.coverage_index.startswith("https://"))
         self.assertTrue(docs.coverage_index.endswith("/reports/coverage/index.html"))
-        # Binary-size is a tiny directory of pre-rendered HTML/SVG — ship
+        # Binary-size is a tiny directory of pre-rendered HTML/SVG - ship
         # in-tree and link relatively so the GitHub web view renders it.
         self.assertEqual(
             docs.binary_size_report,
@@ -473,7 +473,7 @@ class GenerateBuildReportTests(unittest.TestCase):
                 )
                 section = generate_build_report.make_binary_size_section(
                     runner,
-                    None,  # reports_root — not used in local mode
+                    None,  # reports_root - not used in local mode
                     generate_build_report._resolve_link_targets(
                         generate_build_report.LINK_MODE_LOCAL
                     ),

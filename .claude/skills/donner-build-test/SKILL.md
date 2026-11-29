@@ -4,7 +4,7 @@ description: >
   Run, scope, and configure Donner's Bazel build/test surface: choosing a --config, the variant
   lanes (*_tiny/*_text_full/*_geode), authoring BUILD.bazel targets with the donner_* macros,
   sanitizers (asan/ubsan/tsan), coverage, WASM/Emscripten builds, and the CMake mirror. Use when
-  running bazel test/build, debugging a *_lint or variant-lane failure, adding or modifying
+  running bazel test/build, debugging a `tools/lint.sh` or variant-lane failure, adding or modifying
   BUILD.bazel targets, running the presubmit ritual before pushing a PR, or reading a sanitizer
   report.
 ---
@@ -22,13 +22,14 @@ beyond this how-to: `docs/building.md` (setup + FAQ), `build_defs/rules.bzl` (ma
 bazel test //...                      # full local qualification gate
 bazel test //donner/base/...         # scope while iterating (renderer tests are slow)
 bazel build //donner/...             # build everything
-bazel test --test_tag_filters=lint //...           # just the banned-pattern lint tests
+tools/lint.sh                        # repo-wide banned-patterns, formatting, and complexity gate
 bazel test //donner/svg/renderer/tests:renderer_regression_tests_geode   # one variant lane
 ```
 
 `bazel test //...` covers, with NO extra flags: unit tests at the default config, the auto-emitted
-`*_tiny` / `*_text_full` / `*_geode` variant wrappers, per-target `*_lint` banned-pattern tests,
-and fuzzer corpus-replay tests. There is no separate presubmit script — a `tools/presubmit.sh`
+`*_tiny` / `*_text_full` / `*_geode` variant wrappers, and fuzzer corpus-replay tests. Run
+`tools/lint.sh` separately for banned-pattern, formatting, and complexity checks (it replaced the
+per-target `*_lint` py_tests). There is no separate presubmit script — a `tools/presubmit.sh`
 wrapper used to exist but was retired; do not reference it.
 
 Timing: with a warm disk/remote cache an incremental `bazel test //...` finishes in minutes; a
@@ -55,14 +56,15 @@ terminal previews. Missing diagnostics means quiet mode, not a broken harness �
      | xargs -r tools/format/clang_format.sh -i
    git diff --name-only <base-ref> | grep -E '(BUILD|\.bzl)$' | xargs -r buildifier
    ```
-3. `bazel test //...` — must be fully green before merge readiness. It remains the default pre-push
+3. `tools/lint.sh` — runs the repo-wide banned-patterns, clang-format, and complexity checks.
+4. `bazel test //...` — must be fully green before merge readiness. It remains the default pre-push
    gate; the requested early-delivery policy in `AGENTS.md` permits earlier publication only after
    its narrower review and affected-check gates, with full qualification scheduled and completed.
    Commands here describe test scope and do not authorize execution in an undesignated venue.
-4. If you touched `tools/cmake/` or the dependency graph:
+5. If you touched `tools/cmake/` or the dependency graph:
    `python3 tools/cmake/gen_cmakelists.py --check --build` — plain `--check` is static-only and
    misses real compile breaks; `--build` is the local compile gate (`--build` requires `--check`).
-5. Fuzzer-sensitive changes — any change under a package whose BUILD.bazel has a
+6. Fuzzer-sensitive changes — any change under a package whose BUILD.bazel has a
    `donner_cc_fuzzer` target (grep the directory): `bazel test --config=asan-fuzzer <fuzzer target>` (see donner-fuzzing skill). Required on macOS because Apple Clang lacks
    `libclang_rt.fuzzer_osx.a`; the config activates the LLVM toolchain that provides it.
 
@@ -97,7 +99,7 @@ live in the donner-pr-ci skill.
 `donner_cc_test(variants = ["tiny", "text_full", "geode"])` in `build_defs/rules.bzl` emits one
 transitioned `{name}_{variant}` wrapper per entry via `donner_multi_transitioned_test`, plus the
 plain `{name}` target which inherits whatever config is on the command line. The specs
-(`_VARIANT_SPECS`): `tiny` = tiny_skia/no text, `text_full` = tiny_skia/full text, `geode` =
+(`_VARIANT_SPECS`): `tiny` = tiny_skia/no text, `text_full` = geode/full text, `geode` =
 geode backend/basic text. Each wrapper is tagged `variant_<name>`, so
 `--test_tag_filters=variant_geode` selects a lane.
 
@@ -123,9 +125,9 @@ Never use raw `cc_library`/`cc_test`/`cc_binary` under `donner/` — the `donner
 
 | Macro                              | Adds                                                                                                                                                                                                                                                       |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `donner_cc_library`                | `include_prefix`, `-I.`, `{name}_lint` test (no libc-compat deps — those are test/binary-only). Only legal under `donner/` or `experimental/` (the macro `fail()`s elsewhere; experimental targets are auto-tagged and must stay `//experimental`-visible) |
-| `donner_cc_test`                   | macOS sanitizer-runtime rpaths, libc-compat deps, `{name}_lint`, optional `variants`                                                                                                                                                                       |
-| `donner_cc_binary`                 | same defaults as the test macro, plus `{name}_lint`                                                                                                                                                                                                        |
+| `donner_cc_library`                | `include_prefix`, `-I.` (no libc-compat deps — those are test/binary-only). Only legal under `donner/` or `experimental/` (the macro `fail()`s elsewhere; experimental targets are auto-tagged and must stay `//experimental`-visible) |
+| `donner_cc_test`                   | macOS sanitizer-runtime rpaths, libc-compat deps, optional `variants`                                                                                                                                                                     |
+| `donner_cc_binary`                 | same defaults as the test macro                                                                                                                                                                                                           |
 | `donner_perf_cc_test`              | emits `{name}_correctness` (PR-gated) + `{name}_wallclock` (tagged `manual` + `perf`, nightly only) — see donner-bugfix-discipline                                                                                                                         |
 | `donner_cc_fuzzer`                 | three targets per fuzzer — see donner-fuzzing                                                                                                                                                                                                              |
 | `donner_perf_sensitive_cc_library` | compiles its own srcs optimized by requesting the `opt` feature via `cc_common` — deps' configuration is unchanged, so no cross-config duplicate symbols (it is NOT a transition; `--config=no-perf-opt` does not affect it)                               |
@@ -162,8 +164,8 @@ Rules of thumb:
 - Runtime feature guards inside tests: `ActiveRendererBackend()` /
   `ActiveRendererSupportsFeature(...)` from `donner/svg/renderer/tests/RendererTestBackend.h`,
   paired with `GTEST_SKIP()`.
-- The `{name}_lint` py_test runs `build_defs/check_banned_patterns.py` over the target's
-  srcs+hdrs (tags: `lint`, `banned_patterns`). Reproduce a failure locally with
+- `tools/lint.sh` runs `build_defs/check_banned_patterns.py` across the repository source trees
+  (plus formatting and complexity checks). Reproduce a failure locally with
   `python3 build_defs/check_banned_patterns.py <files>`; fix the SOURCE, never the lint (see
   donner-cpp-conventions for the banned-pattern list and rationale).
 
@@ -274,7 +276,7 @@ standalone consumer project for the exported `donner` target.
 
 | Signature                                                       | Meaning / action                                                                                                                                                                                                                                                         |
 | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `{target}_lint` red                                             | Banned pattern in source. `python3 build_defs/check_banned_patterns.py <files>` to reproduce; fix the source (donner-cpp-conventions)                                                                                                                                    |
+| `tools/lint.sh` red                                             | Banned pattern, formatting, or complexity violation. `python3 build_defs/check_banned_patterns.py <files>` to reproduce; fix the source (donner-cpp-conventions)                                                                                         |
 | `*_geode` wrapper red, default lane green                       | Real backend divergence. "Anti-aliasing" is a banned explanation (CLAUDE.md); see donner-geode-backend + donner-pixel-diff                                                                                                                                               |
 | Duplicate-symbol link error mentioning two configurations       | Two configurations of the same dep in one link — find the transition that duplicated it (e.g. a variant wrapper mixing transitioned and untransitioned deps). `--config=no-perf-opt` is NOT the fix: perf-sensitive libs no longer transition (§5), so the flag is inert |
 | Fuzzer link error on macOS (`libclang_rt.fuzzer_osx.a` missing) | Build with `--config=asan-fuzzer` (activates hermetic LLVM)                                                                                                                                                                                                              |

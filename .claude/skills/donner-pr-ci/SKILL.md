@@ -18,17 +18,19 @@ description: >
    only a branch you own, and never run Git commands in another worker's checkout. Stale bases hide
    merge conflicts and let bazel-diff pick the wrong targets.
 2. `bazel test //...` — the default single source of truth for full local validation. It includes the
-   `*_tiny` / `*_text_full` / `*_geode` variant wrappers and the `*_lint` banned-pattern tests.
+   `*_tiny` / `*_text_full` / `*_geode` variant wrappers.
    See the `donner-build-test` skill for flags and variant details.
-3. `python3 tools/cmake/gen_cmakelists.py --check` — validates the generated CMake mirror. If your
+3. `tools/lint.sh` — runs the repo-wide banned-patterns scan, pinned clang-format check, and
+   changed-method complexity gate.
+4. `python3 tools/cmake/gen_cmakelists.py --check` — validates the generated CMake mirror. If your
    change touches the mirror — anything under `tools/cmake/`, a generated `CMakeLists.txt`, or a
    `BUILD.bazel` change that adds/removes/renames targets or deps — also run it with
    `--check --build` (`--build` requires `--check`); plain `--check` is static and misses real
    compile drift that CI's CMake consumer builds (`main.yml` on Linux, `cmake.yml` on macOS)
    will catch.
-4. `tools/format/clang_format.sh -i` on every modified C/C++ file: the pinned clang-format
-   21.1.6 that `bazel test //...` and the Lint lane check with. Other versions can differ.
-5. For fuzzer-sensitive changes (anything matching `fuzz.yml`'s PR paths:
+5. `tools/format/clang_format.sh -i` on every modified C/C++ file: the pinned clang-format
+   21.1.6 that `tools/lint.sh` and the Lint lane check with. Other versions can differ.
+6. For fuzzer-sensitive changes (anything matching `fuzz.yml`'s PR paths:
    `**/*_fuzzer.{cc,cpp,h}`, `**/corpus/**`, `build_defs/rules.bzl`, or the workflow itself):
    `bazel test --config=asan-fuzzer <fuzzer target>`. On macOS this
    config is mandatory for fuzzers — Apple Clang lacks `libclang_rt.fuzzer_osx.a`, so without it
@@ -206,7 +208,7 @@ Failure signatures and what they mean:
 | Fuzzer failure on Linux only                            | Fuzzers don't link on macOS without the LLVM toolchain (doc 0016 Category 3) | `bazel test --config=asan-fuzzer <target>` locally; see `donner-fuzzing`                                                        |
 | Geode/Vulkan test fails on an Intel Arc Xe host locally | Hardware ICD picked over software rasterizer                                 | Add `--test_env=VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json --test_env=XDG_RUNTIME_DIR=/tmp` to fall back to llvmpipe |
 | Pixel-diff failure                                      | Real rendering regression — never "anti-aliasing"                            | Pull the `actual_*/expected_*/diff_*.png` artifacts; see `donner-pixel-diff`                                                    |
-| `sanitizers-pr.yml` warning annotations                 | ASan finding under `--config=asan --config=geode` (informational lane)       | Reproduce locally with the same configs; see `donner-geode-backend`                                                             |
+| `sanitizers-pr.yml` failure                             | ASan finding under `--config=asan --config=geode` (blocking gate)            | Reproduce locally with the same configs; see `donner-geode-backend`                                                             |
 
 ## 7. Evidence gathering — download artifacts before theorizing
 

@@ -19,7 +19,7 @@
 # supported out-of-line method definition above the local decision-point complexity limit.
 #
 # Usage:
-#   tools/lint.sh                 # lint donner/, examples/ and tools/ C++
+#   tools/lint.sh                 # lint donner/, examples/, tools/, benchmarks/, build_defs/
 #   tools/lint.sh path [path...]  # lint specific files or directories
 
 set -euo pipefail
@@ -30,21 +30,23 @@ cd "${repo_root}"
 
 readonly kChecker="build_defs/check_banned_patterns.py"
 
-# `render_test.cc` and `wasm_reproducer.cc` are excluded for the same reason the
+# `examples/render_test.cc` and `examples/wasm_reproducer.cc` are excluded for the same reason the
 # Lint workflow excluded them before this script existed.
-readonly kExcludedBasenames=(
-  "render_test.cc"
-  "wasm_reproducer.cc"
+readonly kExcludedPaths=(
+  "examples/render_test.cc"
+  "examples/wasm_reproducer.cc"
 )
 
 collect_sources() {
   local root="$1"
-  local find_args=("${root}" -type f \( -name '*.cc' -o -name '*.h' -o -name '*.cpp' -o -name '*.hpp' \
-    -o -name '*.mm' \))
+  local find_args=("${root}" \( -name .git -o -name node_modules -o -name third_party -o -name 'bazel-*' \) -prune -o -type f \( -name '*.cc' -o -name '*.h' -o -name '*.cpp' -o -name '*.hpp' \
+    -o -name '*.mm' -o -name '*.bzl' -o -name '*.css' -o -name '*.html' -o -name '*.js' \
+    -o -name '*.py' -o -name '*.sh' -o -name '*.ts' -o -name '*.tsx' \))
   local excluded
-  for excluded in "${kExcludedBasenames[@]}"; do
-    find_args+=(! -name "${excluded}")
+  for excluded in "${kExcludedPaths[@]}"; do
+    find_args+=(! -path "${excluded}")
   done
+  find_args+=(-print)
   find "${find_args[@]}"
 }
 
@@ -58,7 +60,7 @@ fi
 lint_explicit_roots=$#
 roots=("$@")
 if [[ ${#roots[@]} -eq 0 ]]; then
-  roots=(donner examples tools)
+  roots=(donner examples tools benchmarks build_defs)
 fi
 
 sources=()
@@ -77,9 +79,16 @@ for root in "${roots[@]}"; do
 done
 
 if [[ ${#sources[@]} -eq 0 ]]; then
-  echo "lint.sh: no C++ sources found under: ${roots[*]}" >&2
+  echo "lint.sh: no sources found under: ${roots[*]}" >&2
   exit 1
 fi
+
+cpp_sources=()
+for path in "${sources[@]}"; do
+  case "$path" in
+    *.cc|*.h|*.cpp|*.hpp|*.mm) cpp_sources+=("$path") ;;
+  esac
+done
 
 # Formatting covers every tracked first-party C++ file. The banned-pattern policy covers
 # the same source directories and exclusions as a full-tree run.
@@ -88,8 +97,8 @@ if [[ -n "$selected_base" ]]; then
   banned=()
   for path in "${sources[@]}"; do
     case "$path" in
-      */render_test.cc|*/wasm_reproducer.cc) ;;
-      donner/*|examples/*|tools/*) banned+=("$path") ;;
+      examples/render_test.cc|examples/wasm_reproducer.cc) ;;
+      donner/*|examples/*|tools/*|benchmarks/*|build_defs/*) banned+=("$path") ;;
     esac
   done
 fi
@@ -105,7 +114,7 @@ fi
 # Bazel target reachability. Include tracked C++ utilities outside donner/ and examples/ while
 # leaving vendored code alone. DONNER_CLANG_FORMAT overrides the command, for example with
 # "xcrun clang-format" on Xcode 27.1, which matched the pinned binary when it was pinned.
-format_sources=("${sources[@]}")
+format_sources=(${cpp_sources[@]+"${cpp_sources[@]}"})
 if [[ ${lint_explicit_roots} -eq 0 ]]; then
   format_sources=()
   while IFS= read -r -d '' path; do
@@ -114,18 +123,20 @@ if [[ ${lint_explicit_roots} -eq 0 ]]; then
     fi
   done < <(git ls-files -z -- '*.cc' '*.h' '*.cpp' '*.hpp' '*.mm')
 fi
-# An executable path is one word even with spaces; anything else is a command line.
-if [[ -n "${DONNER_CLANG_FORMAT:-}" && -x "${DONNER_CLANG_FORMAT}" ]]; then
-  formatter=("${DONNER_CLANG_FORMAT}")
-else
-  read -r -a formatter <<<"${DONNER_CLANG_FORMAT:-tools/format/clang_format.sh}"
+if [[ ${#format_sources[@]} -gt 0 ]]; then
+  # An executable path is one word even with spaces; anything else is a command line.
+  if [[ -n "${DONNER_CLANG_FORMAT:-}" && -x "${DONNER_CLANG_FORMAT}" ]]; then
+    formatter=("${DONNER_CLANG_FORMAT}")
+  else
+    read -r -a formatter <<<"${DONNER_CLANG_FORMAT:-tools/format/clang_format.sh}"
+  fi
+  if ! command -v "${formatter[0]:-}" >/dev/null 2>&1; then
+    echo "lint.sh: formatter not found: ${DONNER_CLANG_FORMAT:-tools/format/clang_format.sh}" >&2
+    exit 1
+  fi
+  "${formatter[@]}" --dry-run --Werror --style="file:${repo_root}/.clang-format" \
+    -- "${format_sources[@]}"
 fi
-if ! command -v "${formatter[0]:-}" >/dev/null 2>&1; then
-  echo "lint.sh: formatter not found: ${DONNER_CLANG_FORMAT:-tools/format/clang_format.sh}" >&2
-  exit 1
-fi
-"${formatter[@]}" --dry-run --Werror --style="file:${repo_root}/.clang-format" \
-  -- "${format_sources[@]}"
 
 # CodeFactor evaluates complexity only on changed methods. Mirror that locally without making
 # existing repository debt block every lint run. The target branch can be overridden for stacked
@@ -160,7 +171,7 @@ fi
 # Vendored code under third_party/ keeps its upstream style; the full-tree scan above skips it too.
 complexity_sources=()
 if [[ ${lint_explicit_roots} -gt 0 ]]; then
-  complexity_sources=("${sources[@]}")
+  complexity_sources=(${cpp_sources[@]+"${cpp_sources[@]}"})
 else
   while IFS= read -r path; do
     if [[ -f "${path}" ]]; then

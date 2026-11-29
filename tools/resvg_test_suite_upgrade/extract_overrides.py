@@ -29,7 +29,7 @@ Output schema:
       ]
     }
 
-Intentionally uses regex + line walking rather than a C++ parser — the file is
+Intentionally uses regex + line walking rather than a C++ parser - the file is
 mechanically structured enough that regex works, and we want to preserve the
 exact spelling of Params expressions and comments.
 """
@@ -46,7 +46,7 @@ SUITE_START_RE = re.compile(
     r"INSTANTIATE_TEST_SUITE_P\(\s*(?P<name>\w+)\s*,\s*ImageComparisonTestFixture,"
 )
 PREFIX_RE = re.compile(r'getTestsWithPrefix\(\s*"(?P<prefix>[^"]+)"')
-# Match {"filename.svg", Params::Something(...)} — handle balanced parens in params.
+# Match {"filename.svg", Params::Something(...)} - handle balanced parens in params.
 # Comment (trailing // text) is optional and captured separately.
 ENTRY_START_RE = re.compile(r'\{\s*"(?P<filename>[^"]+\.svg)"\s*,')
 COMMENT_RE = re.compile(r"//\s*(?P<text>.*)$")

@@ -338,7 +338,7 @@ class TestProcessCrashes:
         monkeypatch.setattr("crash_reporter.CONFIG_FILE", tmp_path / "config.json")
         monkeypatch.setattr("crash_reporter.file_github_issue", lambda crash, **kw: "https://github.com/test/issues/1")
 
-        # First run — new crash
+        # First run - new crash
         results1 = process_crashes(run_with_crash, [fake_target], dry_run=False)
         assert len(results1) == 1
         sig = results1[0].signature
@@ -347,7 +347,7 @@ class TestProcessCrashes:
         known = load_known_crashes()
         assert sig in known
 
-        # Second run — should be deduplicated
+        # Second run - should be deduplicated
         results2 = process_crashes(run_with_crash, [fake_target], dry_run=False)
         assert len(results2) == 1
         # The crash was found but it's a duplicate

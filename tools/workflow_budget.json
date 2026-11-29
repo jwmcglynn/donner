@@ -1,6 +1,6 @@
 {
   "tree": {
-    "lines": 5175,
+    "lines": 5176,
     "comment_lines": 534,
     "multiline_runs": 66,
     "longest_run": 194,
@@ -121,7 +121,7 @@
       "longest_if": 32
     },
     ".github/workflows/pr_metadata.yml": {
-      "lines": 37,
+      "lines": 38,
       "comment_lines": 7,
       "multiline_runs": 0,
       "longest_run": 0,

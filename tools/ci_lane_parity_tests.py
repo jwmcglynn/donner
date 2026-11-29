@@ -1919,7 +1919,7 @@ class CiLaneParityTest(unittest.TestCase):
         trust = _jobs(hosted)["trust"]
         self.assertEqual(trust["outputs"]["unified_macos"], "${{ steps.pr_trust.outputs.unified_macos }}")
         checkout, decision = trust["steps"]
-        self.assertEqual(checkout["with"]["ref"], "${{ github.event.pull_request.base.sha || github.sha }}")
+        self.assertEqual(checkout["with"]["ref"], "refs/heads/main")
         self.assertEqual(decision["uses"], "./.github/actions/pr-trust")
         policy = next(s for s in _jobs(main)["gatekeeper"]["steps"] if s.get("id") == "pr_trust")
         self.assertEqual(decision["with"], policy["with"])

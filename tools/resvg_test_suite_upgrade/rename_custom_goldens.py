@@ -22,26 +22,15 @@ import sys
 from pathlib import Path
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--goldens-dir", type=Path, required=True)
-    parser.add_argument("--rename-map", type=Path, required=True)
-    parser.add_argument("--execute", action="store_true",
-                        help="Actually perform the renames (default: dry-run)")
-    args = parser.parse_args()
-
-    rename_data = json.loads(args.rename_map.read_text())
-    mapping = rename_data["mapping"]
-
-    golden_files = sorted(args.goldens_dir.glob("resvg-*.png"))
-    print(f"Found {len(golden_files)} custom goldens.", file=sys.stderr)
-
+def _plan_renames(
+    golden_files: list[Path], mapping: dict
+) -> tuple[list[tuple[Path, Path]], list[Path], list[Path]]:
     planned: list[tuple[Path, Path]] = []
     missing: list[Path] = []
     orphaned: list[Path] = []
 
     for g in golden_files:
-        # Extract the old stem: resvg-a-fill-010.png → a-fill-010
+        # Extract the old stem: resvg-a-fill-010.png -> a-fill-010
         stem = g.stem[len("resvg-"):]
         old_svg = f"svg/{stem}.svg"
         new_rel = mapping.get(old_svg)
@@ -60,6 +49,25 @@ def main() -> int:
             continue  # identity rename
         planned.append((g, new_path))
 
+    return planned, missing, orphaned
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--goldens-dir", type=Path, required=True)
+    parser.add_argument("--rename-map", type=Path, required=True)
+    parser.add_argument("--execute", action="store_true",
+                        help="Actually perform the renames (default: dry-run)")
+    args = parser.parse_args()
+
+    rename_data = json.loads(args.rename_map.read_text())
+    mapping = rename_data["mapping"]
+
+    golden_files = sorted(args.goldens_dir.glob("resvg-*.png"))
+    print(f"Found {len(golden_files)} custom goldens.", file=sys.stderr)
+
+    planned, missing, orphaned = _plan_renames(golden_files, mapping)
+
     print(f"\nPlanned renames: {len(planned)}", file=sys.stderr)
     for old, new in planned:
         print(f"  {old.name} → {new.name}", file=sys.stderr)
@@ -68,13 +76,13 @@ def main() -> int:
         for g in missing:
             print(f"  {g.name}", file=sys.stderr)
     if orphaned:
-        print(f"\nOrphaned goldens (test deleted upstream — delete these by hand): {len(orphaned)}",
+        print(f"\nOrphaned goldens (test deleted upstream - delete these by hand): {len(orphaned)}",
               file=sys.stderr)
         for g in orphaned:
             print(f"  {g.name}", file=sys.stderr)
 
     if not args.execute:
-        print("\n(dry-run — pass --execute to actually rename)", file=sys.stderr)
+        print("\n(dry-run - pass --execute to actually rename)", file=sys.stderr)
         return 0
 
     for old, new in planned:

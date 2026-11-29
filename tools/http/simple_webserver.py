@@ -49,7 +49,7 @@ parser.add_argument(
 args = parser.parse_args()
 serve_dir = os.path.abspath(args.dir)
 # Bazel's `serve_http` rule passes the first file of its `dir` filegroup as
-# `--dir` — which is a file, not a directory. Treat a file arg as its
+# `--dir` - which is a file, not a directory. Treat a file arg as its
 # containing directory, AND remember the file name so requests for `/` map
 # to that file (the typical case for `serve_http(dir=":test_page")`).
 default_index: str | None = None
@@ -65,12 +65,12 @@ class CrossOriginHandler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
         return super().end_headers()
 
-    def do_GET(self) -> None:  # noqa: N802 — overriding stdlib method name
+    def do_GET(self) -> None:  # noqa: N802 - overriding stdlib method name
         if default_index and self.path in ("/", ""):
             self.path = "/" + default_index
         return super().do_GET()
 
-    def do_HEAD(self) -> None:  # noqa: N802 — overriding stdlib method name
+    def do_HEAD(self) -> None:  # noqa: N802 - overriding stdlib method name
         if default_index and self.path in ("/", ""):
             self.path = "/" + default_index
         return super().do_HEAD()
