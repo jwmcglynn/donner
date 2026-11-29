@@ -116,7 +116,7 @@ single_version_override(
 )
 
 # entt is vendored as a git subtree under third_party/entt (pinned at upstream
-# tag v3.16.0). Using local_repository keeps entt's own BUILD.bazel, which
+# tag v4.0.0). Using local_repository keeps entt's own BUILD.bazel, which
 # already exposes an `//:entt` alias to `//src:entt`. When we need to bump
 # entt, use `git subtree pull --prefix=third_party/entt https://github.com/skypjack/entt <tag> --squash`.
 local_repository(

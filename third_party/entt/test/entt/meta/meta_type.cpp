@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <gtest/gtest.h>
@@ -20,108 +21,108 @@
 #include "../../common/config.h"
 #include "../../common/meta_traits.h"
 
-template<typename Type>
-void set(Type &elem, Type value) {
-    elem = value;
-}
-
-template<typename Type>
-Type get(Type &elem) {
-    return elem;
-}
-
-struct base {
-    char value{'c'};
-
-    static int f() {
-        return 0;
-    }
-};
-
-struct derived: base {
-    derived()
-        : base{} {}
-};
-
-struct abstract {
-    virtual ~abstract() = default;
-
-    virtual void func(int) {}
-    void base_only(int) {}
-};
-
-struct concrete: base, abstract {
-    void func(int val) override {
-        abstract::func(val);
-        value = val;
-    }
-
-    int value{3};
-};
-
-struct clazz {
-    clazz() = default;
-
-    clazz(const base &, int val)
-        : value{val} {}
-
-    void member() {}
-    static void func() {}
-
-    [[nodiscard]] operator int() const {
-        return value;
-    }
-
-    int value{};
-};
-
-struct overloaded_func {
-    [[nodiscard]] int f(const base &, int first, int second) {
-        return f(first, second);
-    }
-
-    [[nodiscard]] int f(int first, const int second) {
-        value = first;
-        return second * second;
-    }
-
-    [[nodiscard]] int f(int val) {
-        return 2 * std::as_const(*this).f(val);
-    }
-
-    [[nodiscard]] int f(int val) const {
-        return val * value;
-    }
-
-    [[nodiscard]] float f(int first, const float second) {
-        value = first;
-        return second + second;
-    }
-
-    int value{};
-};
-
-struct from_void_callback {
-    from_void_callback(bool &ref)
-        : cb{&ref} {}
-
-    from_void_callback(const from_void_callback &) = delete;
-    from_void_callback &operator=(const from_void_callback &) = delete;
-
-    ~from_void_callback() {
-        *cb = !*cb;
-    }
-
-private:
-    bool *cb;
-};
-
-enum class property_type : std::uint8_t {
-    value,
-    other
-};
-
 struct MetaType: ::testing::Test {
+    template<typename Type>
+    static void set(Type &elem, Type value) {
+        elem = value;
+    }
+
+    template<typename Type>
+    static Type get(Type &elem) {
+        return elem;
+    }
+
+    struct base {
+        char value{'c'};
+
+        static int f() {
+            return 0;
+        }
+    };
+
+    struct derived: base {
+        derived()
+            : base{} {}
+    };
+
+    struct abstract {
+        virtual ~abstract() = default;
+
+        virtual void func(int) {}
+        void base_only(int) {}
+    };
+
+    struct concrete: base, abstract {
+        void func(int val) override {
+            abstract::func(val);
+            value = val;
+        }
+
+        int value{3};
+    };
+
+    struct clazz {
+        clazz() = default;
+
+        clazz(const base &, int val)
+            : value{val} {}
+
+        void member() {}
+        static void func() {}
+
+        [[nodiscard]] operator int() const {
+            return value;
+        }
+
+        int value{};
+    };
+
+    struct overloaded_func {
+        [[nodiscard]] int f(const base &, int first, int second) {
+            return f(first, second);
+        }
+
+        [[nodiscard]] int f(int first, const int second) {
+            value = first;
+            return second * second;
+        }
+
+        [[nodiscard]] int f(int val) {
+            return 2 * std::as_const(*this).f(val);
+        }
+
+        [[nodiscard]] int f(int val) const {
+            return val * value;
+        }
+
+        [[nodiscard]] float f(int first, const float second) {
+            value = first;
+            return second + second;
+        }
+
+        int value{};
+    };
+
+    struct from_void_callback {
+        from_void_callback(bool &ref)
+            : cb{&ref} {}
+
+        from_void_callback(const from_void_callback &) = delete;
+        from_void_callback &operator=(const from_void_callback &) = delete;
+
+        ~from_void_callback() {
+            *cb = !*cb;
+        }
+
+    private:
+        bool *cb;
+    };
+
+    enum class property_type : std::uint8_t {
+        value,
+        other
+    };
+
     void SetUp() override {
         using namespace entt::literals;
 
@@ -200,7 +201,7 @@ TEST_F(MetaType, Resolve) {
     ASSERT_FALSE(entt::resolve(entt::type_id<void>()));
 
     auto range = entt::resolve();
-    const auto it = std::find_if(range.begin(), range.end(), [](auto curr) { return curr.second.id() == "class"_hs; });
+    const auto it = std::find_if(range.begin(), range.end(), [](auto curr) { return curr.second.alias() == "class"_hs; });
 
     ASSERT_NE(it, range.end());
     ASSERT_EQ(it->second, entt::resolve<clazz>());
@@ -223,7 +224,7 @@ TEST_F(MetaType, SafeWhenEmpty) {
     ASSERT_FALSE(type);
     ASSERT_EQ(type, entt::meta_type{});
     ASSERT_EQ(type.info(), entt::type_id<void>());
-    ASSERT_EQ(type.id(), entt::type_id<void>().hash());
+    ASSERT_EQ(type.alias(), entt::type_id<void>().hash());
     ASSERT_EQ(type.size_of(), 0u);
     ASSERT_FALSE(type.is_arithmetic());
     ASSERT_FALSE(type.is_integral());
@@ -306,17 +307,17 @@ TEST_F(MetaType, IdAndInfo) {
 
     ASSERT_TRUE(type);
     ASSERT_NE(type, entt::meta_type{});
-    ASSERT_EQ(type.id(), "class"_hs);
+    ASSERT_EQ(type.alias(), "class"_hs);
     ASSERT_EQ(type.info(), entt::type_id<clazz>());
 }
 
 TEST_F(MetaType, Name) {
     using namespace entt::literals;
 
-    ASSERT_EQ(entt::resolve<base>().name(), nullptr);
-    ASSERT_STREQ(entt::resolve<derived>().name(), "derived");
-    ASSERT_STREQ(entt::resolve<unsigned int>().name(), "uint");
-    ASSERT_EQ(entt::resolve<void>().name(), nullptr);
+    ASSERT_EQ(entt::resolve<base>().name(), std::string_view{});
+    ASSERT_EQ(entt::resolve<derived>().name(), std::string_view{"derived"});
+    ASSERT_EQ(entt::resolve<unsigned int>().name(), std::string_view{"uint"});
+    ASSERT_EQ(entt::resolve<void>().name(), std::string_view{});
 }
 
 TEST_F(MetaType, SizeOf) {
@@ -356,7 +357,7 @@ TEST_F(MetaType, Traits) {
     ASSERT_TRUE(entt::resolve<int *>().is_pointer());
     ASSERT_FALSE(entt::resolve<int>().is_pointer());
 
-    ASSERT_TRUE(entt::resolve<int *>().is_pointer_like());
+    ASSERT_FALSE(entt::resolve<int *>().is_pointer_like());
     ASSERT_TRUE(entt::resolve<std::shared_ptr<int>>().is_pointer_like());
     ASSERT_FALSE(entt::resolve<int>().is_pointer_like());
 
@@ -422,7 +423,7 @@ TEST_F(MetaType, Base) {
 
     for(auto curr: type.base()) {
         ASSERT_EQ(curr.first, entt::type_id<base>().hash());
-        ASSERT_EQ(curr.second, entt::resolve<base>());
+        ASSERT_EQ(curr.second.type(), entt::resolve<base>());
     }
 }
 
@@ -782,7 +783,7 @@ TEST_F(MetaType, Reset) {
     using namespace entt::literals;
 
     ASSERT_TRUE(entt::resolve("class"_hs));
-    ASSERT_EQ(entt::resolve<clazz>().id(), "class"_hs);
+    ASSERT_EQ(entt::resolve<clazz>().alias(), "class"_hs);
     ASSERT_TRUE(entt::resolve<clazz>().data("value"_hs));
     ASSERT_TRUE((entt::resolve<clazz>().construct(derived{}, clazz{})));
     // implicitly generated default constructor
@@ -791,7 +792,7 @@ TEST_F(MetaType, Reset) {
     entt::meta_reset("class"_hs);
 
     ASSERT_FALSE(entt::resolve("class"_hs));
-    ASSERT_NE(entt::resolve<clazz>().id(), "class"_hs);
+    ASSERT_NE(entt::resolve<clazz>().alias(), "class"_hs);
     ASSERT_FALSE(entt::resolve<clazz>().data("value"_hs));
     ASSERT_FALSE((entt::resolve<clazz>().construct(derived{}, clazz{})));
     // implicitly generated default constructor is not cleared
@@ -803,7 +804,7 @@ TEST_F(MetaType, Reset) {
 }
 
 TEST_F(MetaType, ResetLast) {
-    auto id = (entt::resolve().cend() - 1u)->second.id();
+    auto id = (entt::resolve().cend() - 1u)->second.alias();
 
     ASSERT_TRUE(entt::resolve(id));
 
@@ -906,7 +907,7 @@ TEST_F(MetaType, Variables) {
 TEST_F(MetaType, ResetAndReRegistrationAfterReset) {
     using namespace entt::literals;
 
-    ASSERT_FALSE(entt::internal::meta_context::from(entt::locator<entt::meta_ctx>::value_or()).value.empty());
+    ASSERT_FALSE(entt::internal::meta_context::from(entt::locator<entt::meta_ctx>::value_or()).bucket.empty());
 
     entt::meta_reset<double>();
     entt::meta_reset<unsigned int>();
@@ -923,7 +924,7 @@ TEST_F(MetaType, ResetAndReRegistrationAfterReset) {
     ASSERT_FALSE(entt::resolve("derived"_hs));
     ASSERT_FALSE(entt::resolve("class"_hs));
 
-    ASSERT_TRUE(entt::internal::meta_context::from(entt::locator<entt::meta_ctx>::value_or()).value.empty());
+    ASSERT_TRUE(entt::internal::meta_context::from(entt::locator<entt::meta_ctx>::value_or()).bucket.empty());
 
     // implicitly generated default constructor is not cleared
     ASSERT_TRUE(entt::resolve<clazz>().construct());
@@ -979,7 +980,7 @@ TEST_F(MetaType, ReRegistration) {
     // this should not overwrite traits and custom data
     entt::meta_factory<double>{}.type("real"_hs);
 
-    ASSERT_FALSE(entt::resolve("double"_hs));
+    ASSERT_TRUE(entt::resolve("double"_hs));
     ASSERT_TRUE(entt::resolve("real"_hs));
     ASSERT_TRUE(entt::resolve("real"_hs).data("var"_hs));
 

@@ -3,7 +3,7 @@
 #include <gtest/gtest.h>
 #include <entt/core/hashed_string.hpp>
 #include <entt/signal/dispatcher.hpp>
-#include "../../common/empty.h"
+#include "../../common/value_type.h"
 
 // makes the type non-aggregate
 struct non_aggregate {
@@ -11,8 +11,14 @@ struct non_aggregate {
 };
 
 struct receiver {
-    static void forward(entt::dispatcher &dispatcher, test::empty &event) {
+    static void forward_empty(entt::dispatcher &dispatcher, test::empty &event) {
         dispatcher.enqueue(event);
+    }
+
+    static void forward_int(entt::dispatcher &owner, int &value) {
+        for(int next{}; next < value; ++next) {
+            owner.enqueue<int>(value);
+        }
     }
 
     void receive(const test::empty &) {
@@ -42,7 +48,7 @@ TEST(Dispatcher, Functionalities) {
     dispatcher.update<non_aggregate>();
 
     dispatcher.sink<test::empty>().connect<&receiver::receive>(receiver);
-    dispatcher.trigger<test::empty>();
+    dispatcher.trigger(test::empty{});
     dispatcher.enqueue<test::empty>();
 
     ASSERT_EQ(dispatcher.size<non_aggregate>(), 0u);
@@ -59,7 +65,7 @@ TEST(Dispatcher, Functionalities) {
     ASSERT_EQ(receiver.cnt, 1);
 
     dispatcher.update<test::empty>();
-    dispatcher.trigger<test::empty>();
+    dispatcher.trigger(test::empty{});
 
     ASSERT_EQ(dispatcher.size<test::empty>(), 0u);
     ASSERT_EQ(dispatcher.size(), 0u);
@@ -82,7 +88,7 @@ TEST(Dispatcher, Functionalities) {
     test::empty event{};
 
     dispatcher.sink<test::empty>().disconnect<&receiver::receive>(receiver);
-    dispatcher.trigger<test::empty>();
+    dispatcher.trigger(test::empty{});
     dispatcher.enqueue(event);
     dispatcher.update();
     dispatcher.trigger(std::as_const(event));
@@ -120,7 +126,7 @@ TEST(Dispatcher, StopAndGo) {
     entt::dispatcher dispatcher{};
     receiver receiver{};
 
-    dispatcher.sink<test::empty>().connect<&receiver::forward>(dispatcher);
+    dispatcher.sink<test::empty>().connect<&receiver::forward_empty>(dispatcher);
     dispatcher.sink<test::empty>().connect<&receiver::receive>(receiver);
 
     dispatcher.enqueue<test::empty>();
@@ -128,7 +134,7 @@ TEST(Dispatcher, StopAndGo) {
 
     ASSERT_EQ(receiver.cnt, 1);
 
-    dispatcher.sink<test::empty>().disconnect<&receiver::forward>(dispatcher);
+    dispatcher.sink<test::empty>().disconnect<&receiver::forward_empty>(dispatcher);
     dispatcher.update();
 
     ASSERT_EQ(receiver.cnt, 2);
@@ -139,12 +145,12 @@ TEST(Dispatcher, OpaqueDisconnect) {
     receiver receiver{};
 
     dispatcher.sink<test::empty>().connect<&receiver::receive>(receiver);
-    dispatcher.trigger<test::empty>();
+    dispatcher.trigger(test::empty{});
 
     ASSERT_EQ(receiver.cnt, 1);
 
     dispatcher.disconnect(receiver);
-    dispatcher.trigger<test::empty>();
+    dispatcher.trigger(test::empty{});
 
     ASSERT_EQ(receiver.cnt, 1);
 }
@@ -156,7 +162,7 @@ TEST(Dispatcher, NamedQueue) {
     receiver receiver{};
 
     dispatcher.sink<test::empty>("named"_hs).connect<&receiver::receive>(receiver);
-    dispatcher.trigger<test::empty>();
+    dispatcher.trigger(test::empty{});
 
     ASSERT_EQ(receiver.cnt, 0);
 
@@ -182,6 +188,22 @@ TEST(Dispatcher, NamedQueue) {
     dispatcher.update<test::empty>("named"_hs);
 
     ASSERT_EQ(receiver.cnt, 3);
+}
+
+TEST(Dispatcher, AutoQueue) {
+    entt::dispatcher dispatcher{};
+
+    // enqueueing the same event type does not invalidate references - see #1303
+    dispatcher.sink<int>().connect<&receiver::forward_int>(dispatcher);
+
+    dispatcher.enqueue<int>(4);
+    dispatcher.update<int>();
+
+    ASSERT_EQ(dispatcher.size<int>(), 4u);
+
+    dispatcher.update<int>();
+
+    ASSERT_EQ(dispatcher.size<int>(), 16u);
 }
 
 TEST(Dispatcher, CustomAllocator) {

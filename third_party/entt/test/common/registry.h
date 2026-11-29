@@ -21,10 +21,10 @@ public:
 
     using base_type::base_type;
 
-    using base_type::storage;
     using base_type::create;
     using base_type::emplace;
     using base_type::insert;
+    using base_type::storage;
 };
 
 } // namespace test
