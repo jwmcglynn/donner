@@ -489,13 +489,19 @@ TEST(ImageCompareEdgeCoverageTest, CountsColorDifferencesAtEdgePixels) {
               Eq(EdgeCoverageOutcome{5, 0, 0, ""}));
 }
 
-// Deliberate: the color condition runs at the smaller alpha, at pixelmatch's sensitivity for that
-// coverage, so a black-to-white difference at alpha 2 is accepted while the same colors at alpha
-// 100 are counted.
-TEST(ImageCompareEdgeCoverageTest, ComparesColorAtTheSmallerAlpha) {
+// Color agreement is evaluated at the larger alpha so a near-transparent pixel cannot hide a
+// black-to-white color inversion inside the coverage tolerance.
+TEST(ImageCompareEdgeCoverageTest, RejectsColorInversionAcrossSmallAndModerateAlpha) {
   EXPECT_THAT(CompareLine({0, 0, 0, 2}, {255, 255, 255, 30}, EdgeCoverageOptions(0.02)),
-              Eq(EdgeCoverageOutcome{0, 5, 28, ""}));
+              Eq(EdgeCoverageOutcome{5, 0, 0, ""}));
   EXPECT_THAT(CompareLine({0, 0, 0, 100}, {255, 255, 255, 128}, EdgeCoverageOptions(0.02)),
+              Eq(EdgeCoverageOutcome{5, 0, 0, ""}));
+}
+
+TEST(ImageCompareEdgeCoverageTest, RejectsIsolatedOnePixelTranslucentStroke) {
+  const Image expected = RowsImage({kEmpty, kEmpty, {0, 0, 0, 128}, kEmpty, kEmpty});
+  const Image actual = RowsImage({kEmpty, kEmpty, {0, 0, 0, 159}, kEmpty, kEmpty});
+  EXPECT_THAT(Compare(expected, actual, EdgeCoverageOptions()),
               Eq(EdgeCoverageOutcome{5, 0, 0, ""}));
 }
 
