@@ -1,8 +1,5 @@
 #include "donner/css/parser/SelectorParser.h"
 
-#include <iomanip>
-#include <sstream>
-
 #include "donner/base/Utils.h"
 #include "donner/css/Selector.h"
 #include "donner/css/parser/AnbMicrosyntaxParser.h"
@@ -930,10 +927,12 @@ private:
             foundStr = " ";
             foundStr[0] = maybeDelim.value();
           } else {
-            std::stringstream ss;
-            ss << std::hex << std::setw(2) << std::setfill('0')
-               << static_cast<int>(static_cast<unsigned char>(maybeDelim.value()));
-            foundStr = std::string("<non-printable: 0x") + ss.str() + ">";
+            constexpr char kHexDigits[] = "0123456789abcdef";
+            const auto byte = static_cast<unsigned char>(maybeDelim.value());
+            foundStr = "<non-printable: 0x";
+            foundStr.push_back(kHexDigits[byte >> 4]);
+            foundStr.push_back(kHexDigits[byte & 0xF]);
+            foundStr.push_back('>');
           }
 
           setError("Expected ident or string after '=', found '=" + foundStr +

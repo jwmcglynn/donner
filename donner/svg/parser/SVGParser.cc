@@ -3,8 +3,6 @@
 #include <array>
 #include <limits>
 #include <memory>
-#include <ostream>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -40,6 +38,20 @@ using xml::XMLQualifiedNameRef;
 namespace {
 
 constexpr std::size_t kEstimatedProjectionBytesPerChunk = 64;
+
+std::string_view XmlNodeTypeName(XMLNode::Type type) {
+  switch (type) {
+    case XMLNode::Type::Document: return "Document";
+    case XMLNode::Type::Element: return "Element";
+    case XMLNode::Type::Data: return "Data";
+    case XMLNode::Type::CData: return "CData";
+    case XMLNode::Type::Comment: return "Comment";
+    case XMLNode::Type::DocType: return "DocType";
+    case XMLNode::Type::ProcessingInstruction: return "ProcessingInstruction";
+    case XMLNode::Type::XMLDeclaration: return "XMLDeclaration";
+  }
+  return "Unknown";
+}
 
 bool CheckedAdd(std::size_t& total, std::size_t value) {
   if (value > std::numeric_limits<std::size_t>::max() - total) {
@@ -230,11 +242,8 @@ std::optional<ParseDiagnostic> ParseNodeContents<SVGStyleElement>(SVGParserConte
         }
       } else {
         ParseDiagnostic err;
-        std::ostringstream ss;
-        ss << "Unexpected <style> element contents, expected text or CDATA, "
-              "found '"
-           << child->type() << "'";
-        err.reason = ss.str();
+        err.reason = "Unexpected <style> element contents, expected text or CDATA, found '" +
+                     std::string(XmlNodeTypeName(child->type())) + "'";
         if (auto sourceOffset = child->sourceStartOffset()) {
           err.range.start = sourceOffset.value();
         }
@@ -578,17 +587,20 @@ std::optional<ParseDiagnostic> ParseAttributeList(SVGParserContext& context, SVG
           continue;
         }
 
-        std::ostringstream ss;
         if (namespaceUri == "http://www.w3.org/1999/xlink") {
           // XLink attributes are interpreted by their literal `xlink` prefix.
-          ss << "Retaining XLink attribute '" << attributeName
-             << "' without interpretation; only the 'xlink' prefix is interpreted";
-          WarnRetainedAttribute(context, element, attributeName, ss.str());
+          WarnRetainedAttribute(
+              context, element, attributeName,
+              "Retaining XLink attribute '" + attributeName.toString() +
+                  "' without interpretation; only the 'xlink' prefix is interpreted");
         } else if (!namespaceUri.has_value() && attributeName.namespacePrefix != "xml") {
           // The `xml` prefix is bound by the XML Namespaces specification without a declaration.
-          ss << "Retaining attribute '" << attributeName << "' with undeclared namespace prefix '"
-             << attributeName.namespacePrefix << "' without SVG interpretation";
-          WarnRetainedAttribute(context, element, attributeName, ss.str());
+          std::string message = "Retaining attribute '";
+          message += attributeName.toString();
+          message += "' with undeclared namespace prefix '";
+          message += attributeName.namespacePrefix;
+          message += "' without SVG interpretation";
+          WarnRetainedAttribute(context, element, attributeName, std::move(message));
         }
         continue;
       }
@@ -851,11 +863,15 @@ public:
       return isSvgNamespace;
     }
 
-    std::ostringstream ss;
-    ss << "Retaining element <" << name << "> with an unsupported namespace as unknown. "
-       << "Expected '" << context_.namespacePrefix() << "', found '" << name.namespacePrefix << "'";
+    std::string message = "Retaining element <";
+    message += name.toString();
+    message += "> with an unsupported namespace as unknown. Expected '";
+    message += context_.namespacePrefix();
+    message += "', found '";
+    message += name.namespacePrefix;
+    message.push_back('\'');
     context_.addWarning(ParseDiagnostic::Warning(
-        RcString(ss.str()), child.sourceStartOffset().value_or(FileOffset::Offset(0))));
+        RcString(message), child.sourceStartOffset().value_or(FileOffset::Offset(0))));
     return false;
   }
 
@@ -934,15 +950,18 @@ public:
               child->setAttribute("xmlns", "http://www.w3.org/2000/svg");
             } else {
               ParseDiagnostic err;
-              std::ostringstream ss;
-              ss << "<" << name << "> has an ";
+              std::string message = "<";
+              message += name.toString();
+              message += "> has an ";
               if (maybeUri) {
-                ss << "unexpected namespace URI '" << maybeUri.value() << "'. ";
+                message += "unexpected namespace URI '";
+                message += std::string_view(maybeUri.value());
+                message += "'. ";
               } else {
-                ss << "empty namespace URI. ";
+                message += "empty namespace URI. ";
               }
-              ss << "Expected 'http://www.w3.org/2000/svg'";
-              err.reason = ss.str();
+              message += "Expected 'http://www.w3.org/2000/svg'";
+              err.reason = std::move(message);
               if (auto sourceOffset = child->sourceStartOffset()) {
                 err.range.start = sourceOffset.value();
               }
@@ -983,9 +1002,8 @@ public:
           }
         } else {
           ParseDiagnostic err;
-          std::ostringstream ss;
-          ss << "Unexpected element <" << name << "> at root, first element must be <svg>";
-          err.reason = ss.str();
+          err.reason =
+              "Unexpected element <" + name.toString() + "> at root, first element must be <svg>";
           if (auto sourceOffset = child->sourceStartOffset()) {
             err.range.start = sourceOffset.value();
           }

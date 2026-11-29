@@ -4,10 +4,10 @@
 #include <array>
 #include <cmath>
 #include <limits>
-#include <sstream>
+#include <string>
 #include <vector>
 
-#include "donner/base/ClassicNumberStream.h"
+#include "donner/base/FormatNumber.h"
 #include "donner/base/StringUtils.h"
 #include "donner/base/parser/LengthParser.h"
 #include "donner/css/parser/ColorParser.h"
@@ -138,9 +138,7 @@ std::optional<std::string> CombineAngles(std::string_view first, std::string_vie
   if (!std::isfinite(result)) {
     return std::nullopt;
   }
-  std::ostringstream output = MakeClassicNumberStream();
-  output << result << "rad";
-  return output.str();
+  return donner::detail::FormatNumberForSVG(result) + "rad";
 }
 
 }  // namespace
@@ -246,7 +244,7 @@ std::optional<std::string> CombineLengths(const std::vector<Lengthd>& first,
   if (first.size() != second.size()) {
     return std::nullopt;
   }
-  std::ostringstream output = MakeClassicNumberStream();
+  std::string output;
   for (std::size_t i = 0; i < first.size(); ++i) {
     const bool sameUnit = first[i].unit == second[i].unit;
     const double a = sameUnit ? first[i].value : ResolveAnimationLength(first[i], context, false);
@@ -257,16 +255,14 @@ std::optional<std::string> CombineLengths(const std::vector<Lengthd>& first,
       return std::nullopt;
     }
     if (i != 0) {
-      output << ' ';
+      output.push_back(' ');
     }
-    output << value;
-    if (sameUnit) {
-      output << first[i].unit;
-    } else if (context.mappedLengths) {
-      output << Lengthd::Unit::Px;
-    }
+    const Lengthd::Unit unit =
+        sameUnit ? first[i].unit
+                 : (context.mappedLengths ? Lengthd::Unit::Px : Lengthd::Unit::None);
+    output.append(std::string_view(Lengthd(value, unit).toRcString()));
   }
-  return output.str();
+  return output;
 }
 
 }  // namespace

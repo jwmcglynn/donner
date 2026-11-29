@@ -5,13 +5,13 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
-#include <sstream>
+#include <ostream>
+#include <streambuf>
 #include <tuple>
 #include <type_traits>
 #include <unordered_set>
 #include <utility>
 
-#include "donner/base/ClassicNumberStream.h"
 #include "donner/base/FormatNumber.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -86,6 +86,35 @@ std::optional<std::string> SerializeDasharray(const StrokeDasharray& value,
   return out;
 }
 
+class StringAppendStreamBuf final : public std::streambuf {
+public:
+  explicit StringAppendStreamBuf(std::string& out) : out_(out) {}
+
+protected:
+  int_type overflow(int_type ch) override {
+    if (ch != traits_type::eof()) {
+      out_.push_back(static_cast<char>(ch));
+    }
+    return ch;
+  }
+
+  std::streamsize xsputn(const char* data, std::streamsize count) override {
+    out_.append(data, static_cast<std::size_t>(count));
+    return count;
+  }
+
+private:
+  std::string& out_;
+};
+
+std::string StreamValueToString(void (*write)(std::ostream&, const void*), const void* value) {
+  std::string out;
+  StringAppendStreamBuf buf(out);
+  std::ostream stream(&buf);
+  write(stream, value);
+  return out;
+}
+
 template <typename T>
 std::optional<std::string> SerializeValue(const T& value, const AnimationValueContext& context,
                                           AnimationResourceBudget* budget = nullptr) {
@@ -98,9 +127,8 @@ std::optional<std::string> SerializeValue(const T& value, const AnimationValueCo
   } else if constexpr (std::is_same_v<T, Lengthd>) {
     return std::string(std::string_view(value.toRcString()));
   } else if constexpr (std::is_enum_v<T>) {
-    std::ostringstream out = MakeClassicNumberStream();
-    out << value;
-    return out.str();
+    return StreamValueToString(
+        [](std::ostream& out, const void* ptr) { out << *static_cast<const T*>(ptr); }, &value);
   } else if constexpr (std::is_same_v<T, css::Color>) {
     return value.resolve(context.currentColor, 1).toHexString();
   } else if constexpr (std::is_same_v<T, PaintServer>) {

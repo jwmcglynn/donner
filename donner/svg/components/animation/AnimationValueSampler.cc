@@ -4,11 +4,13 @@
 #include <cmath>
 #include <iterator>
 #include <limits>
-#include <sstream>
+#include <span>
+#include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
-#include "donner/base/ClassicNumberStream.h"
+#include "donner/base/FormatNumber.h"
 #include "donner/base/parser/NumberParser.h"
 #include "donner/svg/components/animation/AnimationPathValue.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
@@ -156,36 +158,43 @@ void padToExpected(std::vector<double>& nums, TransformAnimationType type) {
   }
 }
 
+std::string_view TransformFunctionName(TransformAnimationType type) {
+  switch (type) {
+    case TransformAnimationType::Translate: return "translate";
+    case TransformAnimationType::Scale: return "scale";
+    case TransformAnimationType::Rotate: return "rotate";
+    case TransformAnimationType::SkewX: return "skewX";
+    case TransformAnimationType::SkewY: return "skewY";
+  }
+  return "";
+}
+
+std::size_t TransformArgumentCount(TransformAnimationType type, const std::vector<double>& values) {
+  if (type == TransformAnimationType::Translate) {
+    return values.size() > 1 && values[1] != 0.0 ? 2 : 1;
+  }
+  if (type == TransformAnimationType::Scale) {
+    return values.size() > 1 && values[1] != values[0] ? 2 : 1;
+  }
+  if (type == TransformAnimationType::Rotate) {
+    return values.size() > 2 && (values[1] != 0.0 || values[2] != 0.0) ? 3 : 1;
+  }
+  return 1;
+}
+
 /// Format a transform string from type and interpolated values.
 std::string formatTransform(TransformAnimationType type, const std::vector<double>& values) {
-  std::ostringstream oss = MakeClassicNumberStream();
-
-  switch (type) {
-    case TransformAnimationType::Translate:
-      oss << "translate(" << values[0];
-      if (values.size() > 1 && values[1] != 0.0) {
-        oss << ", " << values[1];
-      }
-      oss << ")";
-      break;
-    case TransformAnimationType::Scale:
-      oss << "scale(" << values[0];
-      if (values.size() > 1 && values[1] != values[0]) {
-        oss << ", " << values[1];
-      }
-      oss << ")";
-      break;
-    case TransformAnimationType::Rotate:
-      oss << "rotate(" << values[0];
-      if (values.size() > 2 && (values[1] != 0.0 || values[2] != 0.0)) {
-        oss << ", " << values[1] << ", " << values[2];
-      }
-      oss << ")";
-      break;
-    case TransformAnimationType::SkewX: oss << "skewX(" << values[0] << ")"; break;
-    case TransformAnimationType::SkewY: oss << "skewY(" << values[0] << ")"; break;
+  const std::size_t count = TransformArgumentCount(type, values);
+  std::string out(TransformFunctionName(type));
+  out.push_back('(');
+  for (std::size_t i = 0; i < count; ++i) {
+    if (i != 0) {
+      out += ", ";
+    }
+    out += donner::detail::FormatNumberForSVG(values[i]);
   }
-  return oss.str();
+  out.push_back(')');
+  return out;
 }
 
 /// The additive zero tuple, including scale(0) for by-only scale animation.
@@ -318,18 +327,18 @@ std::string RoundAnimationIntegers(const std::string& input, double maximum) {
   if (!numbers) {
     return {};
   }
-  std::ostringstream output = MakeClassicNumberStream();
+  std::string output;
   for (std::size_t i = 0; i < numbers->size(); ++i) {
     if ((*numbers)[i].unit != Lengthd::Unit::None) {
       return {};
     }
     if (i != 0) {
-      output << ' ';
+      output.push_back(' ');
     }
     const double value = (*numbers)[i].value;
-    output << (value > maximum ? value : std::floor(value + 0.5));
+    output += donner::detail::FormatNumberForSVG(value > maximum ? value : std::floor(value + 0.5));
   }
-  return output.str();
+  return output;
 }
 
 bool AddRecipeSourceBytes(std::size_t& total, std::size_t bytes) {

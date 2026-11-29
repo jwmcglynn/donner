@@ -5,10 +5,10 @@
 #include <initializer_list>
 #include <limits>
 #include <span>
-#include <sstream>
+#include <string>
 #include <utility>
 
-#include "donner/base/ClassicNumberStream.h"
+#include "donner/base/FormatNumber.h"
 #include "donner/base/MathUtils.h"
 #include "donner/base/Path.h"
 #include "donner/base/parser/NumberParser.h"
@@ -398,12 +398,17 @@ bool AccumulateMotion(const AnimateMotionComponent& motion, const Path& path, do
 }
 
 std::string FormatMotionTransform(const Vector2d& point, double angle) {
-  std::ostringstream result = MakeClassicNumberStream();
-  result << "translate(" << point.x << ", " << point.y << ")";
+  std::string result = "translate(";
+  result += donner::detail::FormatNumberForSVG(point.x);
+  result += ", ";
+  result += donner::detail::FormatNumberForSVG(point.y);
+  result.push_back(')');
   if (angle != 0) {
-    result << " rotate(" << angle << ")";
+    result += " rotate(";
+    result += donner::detail::FormatNumberForSVG(angle);
+    result.push_back(')');
   }
-  return result.str();
+  return result;
 }
 
 }  // namespace
