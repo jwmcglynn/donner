@@ -172,20 +172,68 @@ bool PresentationValueMatches(const Property<Value, Cascade>& current,
          current.get() == applied.get();
 }
 
+template <typename Component>
+Component* ResolveTargetComponent(Registry& registry, Entity entity, bool create, bool& created) {
+  auto* component = registry.try_get<Component>(entity);
+  created = component == nullptr;
+  if (component != nullptr) {
+    return component;
+  }
+  if constexpr (std::is_default_constructible_v<Component>) {
+    return create ? &registry.emplace<Component>(entity) : nullptr;
+  }
+  return nullptr;
+}
+
+template <typename Component, typename State>
+void DispatchOverrideRestore(void* raw, Registry* destination, Entity target,
+                             AttributeRestoreMode mode) {
+  auto* s = static_cast<State*>(raw);
+  if (destination == nullptr) {
+    delete s;
+    return;
+  }
+  if (auto* comp = destination->try_get<Component>(target);
+      comp &&
+      (mode == AttributeRestoreMode::Reset || PresentationValueMatches(s->read(*comp), s->value))) {
+    if (s->created) {
+      destination->remove<Component>(target);
+    } else if (mode == AttributeRestoreMode::Reset) {
+      s->write(*comp, s->read(InitialComponent(*comp)));
+    } else {
+      s->write(*comp, s->original);
+    }
+  }
+}
+
+template <typename Component, typename State>
+void DispatchSimpleFieldRestore(void* raw, Registry* destination, Entity target,
+                                AttributeRestoreMode mode) {
+  auto* s = static_cast<State*>(raw);
+  if (destination == nullptr) {
+    delete s;
+    return;
+  }
+  if (auto* comp = destination->try_get<Component>(target);
+      comp && (mode == AttributeRestoreMode::Reset ||
+               PresentationValueMatches(comp->*(s->field), s->value))) {
+    if (s->created) {
+      destination->remove<Component>(target);
+    } else if (mode == AttributeRestoreMode::Reset) {
+      comp->*(s->field) = InitialComponent(*comp).*(s->field);
+    } else {
+      comp->*(s->field) = s->original;
+    }
+  }
+}
+
 template <typename Component, typename Value, typename Read, typename Write>
 bool OverrideField(Registry& registry, Entity entity, std::string_view name, const Value& value,
                    Read read, Write write, bool create = false) {
-  auto* component = registry.try_get<Component>(entity);
-  const bool created = component == nullptr;
-  if (!component) {
-    if constexpr (std::is_default_constructible_v<Component>) {
-      if (!create) {
-        return false;
-      }
-      component = &registry.emplace<Component>(entity);
-    } else {
-      return false;
-    }
+  bool created = false;
+  auto* component = ResolveTargetComponent<Component>(registry, entity, create, created);
+  if (component == nullptr) {
+    return false;
   }
   if (registry.ctx().contains<AttributeRestoreContext>()) {
     write(*component, value);
@@ -209,28 +257,10 @@ bool OverrideField(Registry& registry, Entity entity, std::string_view name, con
       bool created;
     };
     auto* state = new State{original, value, std::move(read), std::move(write), created};
-    auto dispatch =
-        +[](void* raw, Registry* destination, Entity target, AttributeRestoreMode mode) {
-          auto* s = static_cast<State*>(raw);
-          if (destination == nullptr) {
-            delete s;
-            return;
-          }
-          if (auto* comp = destination->try_get<Component>(target);
-              comp && (mode == AttributeRestoreMode::Reset ||
-                       PresentationValueMatches(s->read(*comp), s->value))) {
-            if (s->created) {
-              destination->remove<Component>(target);
-            } else if (mode == AttributeRestoreMode::Reset) {
-              s->write(*comp, s->read(InitialComponent(*comp)));
-            } else {
-              s->write(*comp, s->original);
-            }
-          }
-        };
-    backup.fields.emplace_back(std::string(name),
-                               AttributeRestore{SourceAttribute(registry, entity, name),
-                                                RestoreCallback(state, dispatch)});
+    backup.fields.emplace_back(
+        std::string(name),
+        AttributeRestore{SourceAttribute(registry, entity, name),
+                         RestoreCallback(state, &DispatchOverrideRestore<Component, State>)});
     state->write(*component, state->value);
     return true;
   }
@@ -241,17 +271,10 @@ bool OverrideField(Registry& registry, Entity entity, std::string_view name, con
 template <typename Component, typename Field, typename Value>
 bool SimpleField(Registry& registry, Entity entity, std::string_view name, Field Component::* field,
                  const Value& value, bool create = false) {
-  auto* component = registry.try_get<Component>(entity);
-  const bool created = component == nullptr;
-  if (!component) {
-    if constexpr (std::is_default_constructible_v<Component>) {
-      if (!create) {
-        return false;
-      }
-      component = &registry.emplace<Component>(entity);
-    } else {
-      return false;
-    }
+  bool created = false;
+  auto* component = ResolveTargetComponent<Component>(registry, entity, create, created);
+  if (component == nullptr) {
+    return false;
   }
   Field applied(value);
   if (registry.ctx().contains<AttributeRestoreContext>()) {
@@ -275,28 +298,10 @@ bool SimpleField(Registry& registry, Entity entity, std::string_view name, Field
       bool created;
     };
     auto* state = new State{original, applied, field, created};
-    auto dispatch =
-        +[](void* raw, Registry* destination, Entity target, AttributeRestoreMode mode) {
-          auto* s = static_cast<State*>(raw);
-          if (destination == nullptr) {
-            delete s;
-            return;
-          }
-          if (auto* comp = destination->try_get<Component>(target);
-              comp && (mode == AttributeRestoreMode::Reset ||
-                       PresentationValueMatches(comp->*(s->field), s->value))) {
-            if (s->created) {
-              destination->remove<Component>(target);
-            } else if (mode == AttributeRestoreMode::Reset) {
-              comp->*(s->field) = InitialComponent(*comp).*(s->field);
-            } else {
-              comp->*(s->field) = s->original;
-            }
-          }
-        };
-    backup.fields.emplace_back(std::string(name),
-                               AttributeRestore{SourceAttribute(registry, entity, name),
-                                                RestoreCallback(state, dispatch)});
+    backup.fields.emplace_back(
+        std::string(name),
+        AttributeRestore{SourceAttribute(registry, entity, name),
+                         RestoreCallback(state, &DispatchSimpleFieldRestore<Component, State>)});
   }
   component->*field = std::move(applied);
   return true;
