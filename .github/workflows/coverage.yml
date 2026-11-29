@@ -51,7 +51,7 @@ jobs:
           echo "::error::Coverage measures the main baseline; dispatch it on main, not $GITHUB_REF."
           exit 1
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -60,13 +60,13 @@ jobs:
         run: tools/ci/free_runner_disk.sh
 
       - name: Set up JDK 11
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: 11
           distribution: "microsoft"
 
       - name: Setup Bazel
-        uses: bazel-contrib/setup-bazel@0.19.2
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
           bazelisk-cache: true
           # Coverage already keeps large instrumented objects, profraw files,
@@ -110,7 +110,7 @@ jobs:
 
       - name: Upload coverage diagnostics
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-diagnostics-${{ github.job }}-${{ github.run_attempt }}
           path: coverage-report/*.log
@@ -118,7 +118,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload coverage proof
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-proof-${{ github.job }}-${{ github.run_attempt }}
           path: coverage-report/coverage-proof.json
@@ -139,7 +139,7 @@ jobs:
       # supersedes it.
       - id: upload_report
         name: Upload coverage report
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-report
           path: coverage-report/filtered_report.dat
@@ -156,7 +156,7 @@ jobs:
     steps:
       # The Codecov uploader maps report paths onto the repository's tracked
       # files, so it needs the source tree that produced the report.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -165,14 +165,14 @@ jobs:
       # `merge-multiple` states that outright instead of relying on how the
       # action treats a selection of exactly one.
       - name: Download coverage report
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.report_artifact_id }}
           path: coverage-report
           merge-multiple: true
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage-report/filtered_report.dat

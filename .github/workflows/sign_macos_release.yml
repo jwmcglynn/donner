@@ -24,7 +24,7 @@ jobs:
       contents: read
       attestations: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -35,7 +35,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B -m tools.release_macos_signing prepare --work "$RUNNER_TEMP/editor-signing"
       - name: Preserve original release bytes before signing
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: original-editor-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/editor-signing/original/
@@ -51,7 +51,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: python3 -B -m tools.release_macos_signing sign --work "$RUNNER_TEMP/editor-signing"
       - name: Preserve signed files for isolated verification
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-editor-input-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/editor-signing/signed/
@@ -60,7 +60,7 @@ jobs:
           compression-level: 0
       - name: Preserve signing and notarization diagnostics
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: editor-notarization-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -76,19 +76,19 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
       - name: Select pinned Xcode
         run: tools/ci_select_macos_xcode.sh
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signed-editor-input-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/signed-editor
       - name: Verify signed package without Apple credentials
         run: python3 -B -m tools.release_macos_signing verify --work "$RUNNER_TEMP/signed-editor"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-editor-verification-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/signed-editor/verification.json
@@ -97,7 +97,7 @@ jobs:
 
       - name: Preserve isolated verification diagnostics
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: editor-verification-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/signed-editor/signing-errors.json
@@ -113,29 +113,29 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signed-editor-input-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/signed-editor
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signed-editor-verification-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/signed-editor
       - name: Bind verification to the bytes being attested
         run: python3 -B -m tools.release_macos_signing check-verification --work "$RUNNER_TEMP/signed-editor"
       - name: Attest the signed ZIP, checksum, derivation receipt and verification
-        uses: actions/attest-build-provenance@v4.2.2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             ${{ runner.temp }}/signed-editor/donner-editor_darwin_arm64.zip
             ${{ runner.temp }}/signed-editor/donner-editor_darwin_arm64.zip.sha256
             ${{ runner.temp }}/signed-editor/receipt.json
             ${{ runner.temp }}/signed-editor/verification.json
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-editor-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/signed-editor/

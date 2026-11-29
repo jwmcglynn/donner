@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 10
     if: github.event.deleted != true
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # On a PR this includes both parents of GitHub's tested merge.
           fetch-depth: 2
@@ -50,7 +50,7 @@ jobs:
       - name: Restore Bazel
         if: steps.changes.outputs.needs_bazel == 'true'
         id: bazel-cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/bazel
           key: ${{ runner.os }}-bazel-lint-${{ hashFiles('.bazelversion', '.bazelrc', 'MODULE.bazel') }}
@@ -66,7 +66,7 @@ jobs:
 
       - name: Save main Bazel
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.bazel-cache.outputs.cache-hit != 'true' && steps.changes.outputs.needs_bazel == 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/bazel
           key: ${{ steps.bazel-cache.outputs.cache-primary-key }}

@@ -38,7 +38,7 @@ jobs:
       attestations: write
       id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -53,7 +53,7 @@ jobs:
             --archive "$RUNNER_TEMP/artifact.tar"
       - name: Upload the complete Pages site
         id: pages
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: github-pages
           path: ${{ runner.temp }}/artifact.tar
@@ -67,12 +67,12 @@ jobs:
           python3 -B -m tools.docs_publish finalize --work "$RUNNER_TEMP/docs-site" \
             --archive "$RUNNER_TEMP/artifact.tar" --artifact-id "$PAGES_ARTIFACT_ID"
       - name: Attest the composition record and exact Pages archive
-        uses: actions/attest-build-provenance@v4.2.2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             ${{ runner.temp }}/docs-site/payload/composition.json
             ${{ runner.temp }}/artifact.tar
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docs-site-payload-${{ github.run_attempt }}
           path: ${{ runner.temp }}/docs-site/payload/
@@ -93,7 +93,7 @@ jobs:
       group: pages-publish
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -102,7 +102,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DOCS_REQUEST: ${{ inputs.request }}
         run: python3 -B -m tools.docs_publish seed --work "$RUNNER_TEMP/docs-seed"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: docs-seed-evidence-${{ github.run_attempt }}
@@ -126,7 +126,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -144,7 +144,7 @@ jobs:
         run: python3 -B -m tools.docs_publish rollback-preflight --work "$RUNNER_TEMP/docs-publish"
       - name: Retain the verified prior Pages archive for recovery
         id: previous
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docs-rollback-${{ github.run_attempt }}
           path: ${{ runner.temp }}/docs-publish/previous-pages/artifact.tar
@@ -153,7 +153,7 @@ jobs:
           compression-level: 0
       - name: Upload the verified publication candidate
         id: candidate
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docs-candidate-${{ github.run_attempt }}
           path: ${{ runner.temp }}/docs-publish/pages/artifact.tar
@@ -179,7 +179,7 @@ jobs:
           python3 -B -m tools.docs_publish rollback --work "$RUNNER_TEMP/docs-publish" \
             --artifact-id "$VERIFIED_PREVIOUS_ARTIFACT_ID"
       - name: Retain publication and recovery evidence
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: docs-promotion-evidence-${{ github.run_attempt }}
@@ -210,7 +210,7 @@ jobs:
       ready: ${{ steps.prepare.outputs.ready }}
       record_sha256: ${{ steps.finalize.outputs.record_sha256 }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -227,7 +227,7 @@ jobs:
       - name: Upload the complete automatic Pages archive
         id: pages
         if: steps.prepare.outputs.ready == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: github-pages
           path: ${{ runner.temp }}/artifact.tar
@@ -245,7 +245,7 @@ jobs:
       - name: Attest the automatic composition and exact archive
         id: attest
         if: steps.prepare.outputs.ready == 'true'
-        uses: actions/attest-build-provenance@v4.2.2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             ${{ runner.temp }}/docs-auto/candidate/payload/composition.json
@@ -257,14 +257,14 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/docs-auto-proof"
           cp "$BUNDLE_PATH" "$RUNNER_TEMP/docs-auto-proof/bundle.json"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.prepare.outputs.ready == 'true'
         with:
           name: docs-site-attestation-${{ github.run_attempt }}
           path: ${{ runner.temp }}/docs-auto-proof/
           if-no-files-found: error
           retention-days: 90
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.prepare.outputs.ready == 'true'
         with:
           name: docs-site-payload-${{ github.run_attempt }}
@@ -295,7 +295,7 @@ jobs:
       pages: write
       id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -308,7 +308,7 @@ jobs:
       - name: Retain the verified automatic recovery archive
         id: previous
         if: steps.prepare.outputs.ready == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docs-rollback-${{ github.run_attempt }}
           path: ${{ runner.temp }}/docs-auto-publish/previous-pages/artifact.tar
@@ -318,7 +318,7 @@ jobs:
       - name: Upload the verified publication candidate
         id: candidate
         if: steps.prepare.outputs.ready == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docs-candidate-${{ github.run_attempt }}
           path: ${{ runner.temp }}/docs-auto-publish/pages/artifact.tar
@@ -336,7 +336,7 @@ jobs:
             --artifact-id "$VERIFIED_PREVIOUS_ARTIFACT_ID"
       - name: Retain automatic publication and recovery evidence
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docs-automatic-evidence-${{ github.run_attempt }}
           path: |

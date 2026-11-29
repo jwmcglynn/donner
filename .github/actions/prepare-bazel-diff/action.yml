@@ -18,13 +18,13 @@ runs:
   using: composite
   steps:
     - name: Setup Java
-      uses: actions/setup-java@v6
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
       with:
         distribution: temurin
         java-version: "25"
 
     - name: Setup Bazel
-      uses: bazel-contrib/setup-bazel@0.19.2
+      uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
       with:
         bazelisk-cache: true
         repository-cache: true
@@ -42,7 +42,7 @@ runs:
     - name: Restore bazel-diff base hashes
       id: base-hashes
       if: inputs.base-sha != ''
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/bazel-diff-base-hashes/${{ inputs.base-sha }}.json
         key: bazel-diff-base-hashes-tt-v18.1.0-${{ inputs.base-sha }}

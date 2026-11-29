@@ -54,7 +54,7 @@ SECRET_USES = {
     (".github/workflows/badges.yaml", "update-badges", "Publish badges", None, "<run>"): {
          "GIST_SECRET"},
     (".github/workflows/coverage.yml", "upload-coverage", "Upload coverage to Codecov", None,
-     "codecov/codecov-action@v7"): {"CODECOV_TOKEN"},
+     "codecov/codecov-action"): {"CODECOV_TOKEN"},
     (".github/workflows/editor_wasm.yml", "build", "Configure BuildBuddy remote cache", None,
      "./.github/actions/buildbuddy-cache"): {"BUILDBUDDY_API_KEY"},
     (".github/workflows/editor_wasm.yml", "build", "Configure BuildBuddy read-only cache", None,
@@ -956,14 +956,14 @@ def _gatekeeper_source_violations(workflow):
     return _failed([
         ([_step_key(step, "id", 8) for step in steps] ==
          ["admission_source", "comparison_source", "dup_push", "docs_only", "pr_trust"], "admission step order changed"),
-        (_step_key(source, "uses", 8) == "actions/checkout@v7" and
+        (_step_action(source, 8) == "actions/checkout" and
          _with_key(source, "ref", 8) == "${{ github.event.pull_request.base.sha || github.sha }}"
          and _with_key(source, "path", 8) is None and
          _with_key(source, "repository", 8) is None, "admission source is not the immutable base"),
         (_step_values(source, "sparse-checkout") ==
          ["tools/ci/gatekeeper.py", "tools/ci/github_rate_limit.py", ".github/actions/pr-trust"],
          "admission checkout includes unexpected code"),
-        (_step_key(comparison, "uses", 8) == "actions/checkout@v7" and
+        (_step_action(comparison, 8) == "actions/checkout" and
          _step_key(comparison, "if", 8) == "github.event_name == 'pull_request'" and
          _with_key(comparison, "path", 8) == "pr-input" and
          _with_key(comparison, "fetch-depth", 8) == "0" and
@@ -1253,9 +1253,10 @@ def _step_secret_consumers(path, workflow):
         for step in _steps(job):
             secrets = _secret_reads(step)
             if secrets:
+                raw_uses = _step_identity_value(step, "uses") or "<run>"
+                action = raw_uses.split("@", 1)[0]
                 identity = (path, name, _step_identity_value(step, "name"),
-                            _step_identity_value(step, "id"),
-                            _step_identity_value(step, "uses") or "<run>")
+                            _step_identity_value(step, "id"), action)
                 yield identity, secrets
 
 
@@ -1799,6 +1800,55 @@ def _candidate_input_names(workflow):
     return names if required == len(names) else names + ["<optional input>"]
 
 
+EXTERNAL_USES_LINE = re.compile(r"^\s*(?:-\s+)?uses:\s*(.+?)\s*$")
+FLOW_USES_PATTERN = re.compile(r"\{[^}\n]*\buses:\s*([^,}\n]+)")
+BLOCK_SCALAR_HEADER = re.compile(r"^(\s*)[^#\n]+:\s*[|>][+-]?\d*\s*(?:#.*)?$")
+RENOVATE_DIGEST_USES = re.compile(
+    r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40} # v?\d+\.\d+\.\d+$"
+)
+
+
+def _uses_target_in_line(line):
+    match = EXTERNAL_USES_LINE.match(line)
+    if match:
+        return match.group(1)
+    flow = FLOW_USES_PATTERN.search(line)
+    return flow.group(1).strip() if flow else None
+
+
+def _iter_yaml_uses_targets(text):
+    """Yield (lineno, target) for every `uses:` entry outside YAML block scalars."""
+    block_indent = None
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        stripped = line.lstrip(" ")
+        indent = len(line) - len(stripped)
+        if block_indent is not None and (not stripped or indent > block_indent):
+            continue
+        block_indent = None
+        if not stripped or stripped.startswith("#"):
+            continue
+        header = BLOCK_SCALAR_HEADER.match(line)
+        if header:
+            block_indent = len(header.group(1))
+            continue
+        target = _uses_target_in_line(line)
+        if target is not None:
+            yield lineno, target
+
+
+def _action_digest_pin_violations(files):
+    """Require every external GitHub Action `uses:` to pin a 40-char SHA with a SemVer comment."""
+    violations = []
+    for path, text in sorted(files.items()):
+        for lineno, target in _iter_yaml_uses_targets(text):
+            if target.startswith("./"):
+                continue
+            if not RENOVATE_DIGEST_USES.fullmatch(target):
+                violations.append("%s:%d uses unpinned or non-SemVer action ref: %s" %
+                                  (path, lineno, target))
+    return violations
+
+
 def _candidate_workflow_violations(workflow):
     scripts = _run_bodies(workflow)
     return _failed([
@@ -1811,9 +1861,9 @@ def _candidate_workflow_violations(workflow):
         (not _build_steps(workflow), "assembly builds: %s" % _build_steps(workflow)),
         (not _untrusted_script_contexts(workflow) and not any("${{" in body for body in scripts),
          "assembly interpolates inputs into a script"),
-        (not re.search(r"uses: [^\n]+@[0-9a-f]{40}", workflow) and
+        (not _action_digest_pin_violations({".github/workflows/release_candidate.yml": workflow}) and
          "continue-on-error" not in workflow,
-         "assembly pins an action by commit or ignores a failure"),
+         "assembly pins an action without a SemVer digest comment or ignores a failure"),
     ]) + ["assembly publishes: %s" % item for item in ASSEMBLY_PUBLICATIONS if item in workflow]
 
 
@@ -2196,8 +2246,8 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         reader = action.split("    - name: Restore main action cache\n", 1)[1].split("\n\n", 1)[0]
         writer = action.split("    - name: Save main action cache\n", 1)[1].split("\n\n", 1)[0]
         self.assertIn("if: inputs.mode == 'restore'\n", reader)
-        self.assertIn("uses: actions/cache/restore@v6", reader)
-        self.assertIn("uses: actions/cache/save@v6", writer)
+        self.assertIn("uses: actions/cache/restore@", reader)
+        self.assertIn("uses: actions/cache/save@", writer)
         # Only a main push saves, and only a snapshot the bound step checked against its budget.
         condition = re.search(r"^      if: (.+)$", writer, re.MULTILINE).group(1)
         self.assertTrue(_main_write_only(condition), condition)
@@ -2295,8 +2345,8 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                 "lets setup-bazel save outside main"),
             "setup-bazel always saves": (wasm, files[wasm].replace(
                 main_save, "cache-save: true", 1), "lets setup-bazel save outside main"),
-            "combined cache step": (cmake, files[cmake].replace(
-                "uses: actions/cache/restore@v6", "uses: actions/cache@v6", 1),
+            "combined cache step": (cmake, re.sub(
+                r"uses: actions/cache/restore@[^\n]+", "uses: actions/cache@v6", files[cmake], count=1),
                 "saves an Actions cache outside main"),
             "ungated save": (lint, files[lint].replace(
                 "        " + save_if + " && steps.bazel-cache.outputs.cache-hit != 'true' && steps.changes.outputs.needs_bazel == 'true'\n",
@@ -2323,14 +2373,14 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "literal cache-save string": (bcr, files[bcr].replace(
                 main_save, "cache-save: " + MAIN_CACHE_WRITE, 1),
                 "lets setup-bazel save outside main"),
-            "quoted combined cache": (cmake, files[cmake].replace(
-                "uses: actions/cache/restore@v6", 'uses: "Actions/Cache@v6"', 1),
+            "quoted combined cache": (cmake, re.sub(
+                r"uses: actions/cache/restore@[^\n]+", 'uses: "Actions/Cache@v6"', files[cmake], count=1),
                 "saves an Actions cache outside main"),
-            "unreviewed cache action": (cmake, files[cmake].replace(
-                "uses: actions/cache/restore@v6", "uses: example/other-cache-action@v1", 1),
+            "unreviewed cache action": (cmake, re.sub(
+                r"uses: actions/cache/restore@[^\n]+", "uses: example/other-cache-action@v1", files[cmake], count=1),
                 "unreviewed cache behavior"),
-            "self-caching action without cache in its name": (cmake, files[cmake].replace(
-                "uses: actions/cache/restore@v6", "uses: example/setup-tool@v1", 1),
+            "self-caching action without cache in its name": (cmake, re.sub(
+                r"uses: actions/cache/restore@[^\n]+", "uses: example/setup-tool@v1", files[cmake], count=1),
                 "unreviewed cache behavior"),
             "cache-save outside the with block": (bcr, files[bcr].replace(
                 "          " + main_save + "\n", "", 1).replace(
@@ -2367,19 +2417,17 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                     self.assertNotIn("x-buildbuddy-api-key=", text)
 
     def test_external_actions_use_released_version_tags(self):
-        """External actions use Renovate-compatible release tags, never branches."""
-        action_line = re.compile(r"^\s*(?:-\s*)?uses:\s*(?P<target>\S+)\s*$")
-        released_version = re.compile(r"^v?\d+(?:\.\d+){0,2}$")
+        """External actions pin immutable 40-char commit SHAs with Renovate SemVer comments."""
+        released_version = re.compile(r"^[0-9a-f]{40} # v?\d+\.\d+\.\d+$")
         pins = {}
         seen = 0
 
         for path, contents in self.supply_chain_files.items():
-            for line_number, line in enumerate(contents.splitlines(), start=1):
-                match = action_line.match(line)
-                if not match or "@" not in match.group("target"):
+            for line_number, raw_target in _iter_yaml_uses_targets(contents):
+                if "@" not in raw_target:
                     continue
 
-                target, revision = match.group("target").rsplit("@", 1)
+                target, revision = raw_target.split("@", 1)
                 if target.startswith("./") or target.startswith("docker://"):
                     continue
 
@@ -2387,7 +2435,8 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                     self.assertRegex(
                         revision,
                         released_version,
-                        "%s:%d must use a released action version" % (path, line_number),
+                        "%s:%d must use a 40-char digest with a SemVer comment" %
+                        (path, line_number),
                     )
 
                 pins.setdefault(target, set()).add(revision)
@@ -2627,8 +2676,8 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "build": (path, workflow.replace(
                 step, "          bazelisk build //tools/ci:editor_wasm_package\n" + step, 1),
                 "assembly builds"),
-            "commit pin": (path, workflow.replace(
-                "actions/upload-artifact@v7", "actions/upload-artifact@" + "0" * 40, 1),
+            "commit pin": (path, re.sub(
+                r"actions/upload-artifact@[^\n]+", "actions/upload-artifact@" + "0" * 40, workflow, count=1),
                 "pins an action"),
             "short retention": (path, workflow.replace(
                 "          retention-days: 90\n", "          retention-days: 30\n", 1),
@@ -2949,15 +2998,16 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             downloads = []
             for step_id, platform in (("cli-linux-artifact", "linux-x86-64"),
                                       ("cli-macos-artifact", "darwin-arm64")):
-                download = (
-                    "      - id: %s\n"
-                    "        uses: actions/download-artifact@v8\n"
-                    "        with:\n"
-                    "          name: donner-cli-%s-${{ needs.prepare.outputs.source_commit }}"
-                    "-${{ github.run_attempt }}\n" % (step_id, platform)
+                download_re = re.compile(
+                    r"      - id: %s\n"
+                    r"        uses: actions/download-artifact@[0-9a-f]{40} # v[0-9.]+\n"
+                    r"        with:\n"
+                    r"          name: donner-cli-%s-\$\{\{ needs\.prepare\.outputs\.source_commit \}\}"
+                    r"-\$\{\{ github\.run_attempt \}\}\n" % (re.escape(step_id), re.escape(platform))
                 )
-                self.assertEqual(job.count(download), 1, "%s %s" % (job_name, step_id))
-                downloads.append(job.index(download))
+                matches = list(download_re.finditer(job))
+                self.assertEqual(len(matches), 1, "%s %s" % (job_name, step_id))
+                downloads.append(matches[0].start())
             explain_at = job.index("      - name: Explain missing CLI artifacts\n")
             self.assertLess(max(downloads), explain_at, job_name)
             # A download can also fail for transient reasons, so the explanation is conditional.
@@ -3154,10 +3204,10 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertNotIn("secrets.", generate)
         # Submission promotes the entry preflight validated; it never runs the generator.
         self.assertNotIn("publish-to-bcr", workflow)
-        self.assertIn("actions/upload-artifact@v7", generate)
-        self.assertIn("actions/download-artifact@v8", prepare)
-        self.assertEqual(workflow.count("actions/checkout@v7"), 7)
-        self.assertNotRegex(workflow, r"uses: [^\n]+@[0-9a-f]{40}(?:\s|$)")
+        self.assertIn("actions/upload-artifact@", generate)
+        self.assertIn("actions/download-artifact@", prepare)
+        self.assertEqual(workflow.count("actions/checkout@"), 7)
+        self.assertEqual([], _action_digest_pin_violations({".github/workflows/publish_bcr.yml": workflow}))
         self.assertIn("tools.bcr_release bundle-entry", generate)
         self.assertIn('--bundle "$GITHUB_WORKSPACE/bcr-entry.bundle"', generate)
         self.assertIn("path: bcr-entry.bundle", generate)
@@ -3621,9 +3671,14 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                         "          trusted-pr: ${{ needs.gatekeeper.outputs.trusted_pr }}\n"
                         "          renovate-pr: ${{ needs.gatekeeper.outputs.renovate_pr }}\n"
                         "          download-outputs: minimal\n\n")
-        linux_checkout = ("    steps:\n      - name: Checkout\n        uses: actions/checkout@v7\n"
-                          "        with:\n          persist-credentials: false\n\n"
-                          "      - name: Record target selection\n")
+        checkout_match = re.search(
+            r"    steps:\n      - name: Checkout\n        uses: actions/checkout@[0-9a-f]{40} # v[0-9.]+\n"
+            r"        with:\n          persist-credentials: false\n\n"
+            r"      - name: Record target selection\n",
+            files[main],
+        )
+        self.assertIsNotNone(checkout_match)
+        linux_checkout = checkout_match.group(0)
         self.assertEqual(1, files[main].count(linux_checkout))
         self._assert_rejected(lambda files, path: _buildbuddy_violations(files), {
             "another self-hosted lane": (main, files[main].replace(
@@ -4989,6 +5044,32 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertNotEqual(changed, job)
         self.assertTrue(_docs_candidate_handoff_violations(changed, "docs-publish",
             "Publish the verified complete site with approved recovery", False))
+
+    def test_external_actions_use_renovate_semver_digest_pins(self):
+        renovate = json.loads(_read("renovate.json"))
+        self.assertIn("helpers:pinGitHubActionDigestsToSemver", renovate.get("extends", []))
+        self.assertEqual([], _action_digest_pin_violations(self.supply_chain_files))
+        for bad_line in (
+            "      - uses: actions/checkout@v7\n",
+            "      - uses: actions/checkout@" + "a" * 40 + "\n",
+            "      - uses: actions/checkout@" + "a" * 40 + " # main\n",
+            "      - { uses: actions/checkout@v7 }\n",
+        ):
+            with self.subTest(bad_line=bad_line.strip()):
+                self.assertTrue(_action_digest_pin_violations({".github/workflows/t.yml": bad_line}))
+
+    def test_secret_uses_matches_bumped_action_digest(self):
+        path = ".github/workflows/coverage.yml"
+        bumped = re.sub(
+            r"codecov/codecov-action@[^\n]+",
+            "codecov/codecov-action@" + "f" * 40 + " # v7.2.0",
+            self.supply_chain_files[path],
+            count=1,
+        )
+        self.assertNotEqual(bumped, self.supply_chain_files[path])
+        workflows = dict(_workflows(self.supply_chain_files))
+        workflows[path] = bumped
+        self.assertEqual([], _secret_use_violations(workflows))
 
 
 if __name__ == "__main__":

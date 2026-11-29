@@ -17,7 +17,7 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -43,7 +43,7 @@ jobs:
       # was spent. tools/docs_publish.py verifies the Pages environment when it deploys.
       - name: Upload retained Pages artifact
         id: pages
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: "./generated-doxygen/html"
           retention-days: 90
@@ -54,7 +54,7 @@ jobs:
         run: python3 -B -m tools.pages_artifact summary --archive "$RUNNER_TEMP/artifact.tar"
 
       - name: Setup Bazel for the module graph record
-        uses: bazel-contrib/setup-bazel@0.19.2
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
           bazelisk-cache: true
           repository-cache: true
@@ -69,7 +69,7 @@ jobs:
         run: tools/ci/docs_lane.sh record-dependencies
 
       - name: Retain the docs build provenance
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: donner-docs-provenance-${{ github.run_attempt }}
           path: ${{ runner.temp }}/docs-provenance/
