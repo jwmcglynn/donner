@@ -12,67 +12,7 @@
 #include <entt/meta/pointer.hpp>
 #include <entt/meta/resolve.hpp>
 #include <entt/meta/template.hpp>
-#include "../../common/empty.h"
-
-struct base {
-    base() = default;
-
-    base(char cv)
-        : value{cv} {}
-
-    [[nodiscard]] char get() const {
-        return value;
-    }
-
-    char value;
-};
-
-struct clazz: base {
-    clazz()
-        : base{} {}
-
-    clazz(int iv)
-        : base{},
-          value{iv} {}
-
-    clazz(char cv, int iv) // NOLINT
-        : base{cv},
-          value{iv} {}
-
-    [[nodiscard]] int func(int iv) {
-        return (value = iv);
-    }
-
-    [[nodiscard]] int cfunc(int) const {
-        return value;
-    }
-
-    static void move_to_bucket(const clazz &instance) {
-        bucket = instance.value;
-    }
-
-    int value{};
-    inline static int bucket{}; // NOLINT
-};
-
-struct argument {
-    argument(int val)
-        : value{val} {}
-
-    [[nodiscard]] int get() const {
-        return value;
-    }
-
-    [[nodiscard]] int get_mul() const {
-        return value * 2;
-    }
-
-private:
-    int value{};
-};
-
-template<typename...>
-struct template_clazz {};
+#include "../../common/value_type.h"
 
 class MetaContext: public ::testing::Test {
     static void init_global_context() {
@@ -94,6 +34,9 @@ class MetaContext: public ::testing::Test {
 
         entt::meta_factory<template_clazz<int>>{}
             .type("template"_hs);
+
+        entt::meta_factory<void>("global"_hs)
+            .data<1>("value"_hs);
     }
 
     void init_local_context() {
@@ -123,9 +66,72 @@ class MetaContext: public ::testing::Test {
 
         entt::meta_factory<template_clazz<int, char>>{context}
             .type("template"_hs);
+
+        entt::meta_factory<void>(context, "local"_hs)
+            .data<2>("value"_hs);
     }
 
 public:
+    struct base {
+        base() = default;
+
+        base(char cv)
+            : value{cv} {}
+
+        [[nodiscard]] char get() const {
+            return value;
+        }
+
+        char value;
+    };
+
+    struct clazz: base {
+        clazz()
+            : base{} {}
+
+        clazz(int iv)
+            : base{},
+              value{iv} {}
+
+        clazz(char cv, int iv) // NOLINT
+            : base{cv},
+              value{iv} {}
+
+        [[nodiscard]] int func(int iv) {
+            return (value = iv);
+        }
+
+        [[nodiscard]] int cfunc(int) const {
+            return value;
+        }
+
+        static void move_to_bucket(const clazz &instance) {
+            bucket = instance.value;
+        }
+
+        int value{};
+        inline static int bucket{}; // NOLINT
+    };
+
+    struct argument {
+        argument(int val)
+            : value{val} {}
+
+        [[nodiscard]] int get() const {
+            return value;
+        }
+
+        [[nodiscard]] int get_mul() const {
+            return value * 2;
+        }
+
+    private:
+        int value{};
+    };
+
+    template<typename...>
+    struct template_clazz {};
+
     void SetUp() override {
         init_global_context();
         init_local_context();
@@ -175,8 +181,20 @@ TEST_F(MetaContext, Resolve) {
     ASSERT_FALSE(entt::resolve("quux"_hs));
     ASSERT_TRUE(entt::resolve(ctx(), "quux"_hs));
 
-    ASSERT_EQ((std::distance(entt::resolve().cbegin(), entt::resolve().cend())), 4);
-    ASSERT_EQ((std::distance(entt::resolve(ctx()).cbegin(), entt::resolve(ctx()).cend())), 6);
+    ASSERT_TRUE(entt::resolve("global"_hs));
+    ASSERT_FALSE(entt::resolve(ctx(), "global"_hs));
+
+    ASSERT_FALSE(entt::resolve("local"_hs));
+    ASSERT_TRUE(entt::resolve(ctx(), "local"_hs));
+
+    ASSERT_FALSE(entt::resolve(entt::type_hash<void>::value()));
+    ASSERT_FALSE(entt::resolve(ctx(), entt::type_hash<void>::value()));
+
+    ASSERT_TRUE(entt::resolve(entt::type_hash<int>::value()));
+    ASSERT_TRUE(entt::resolve(ctx(), entt::type_hash<int>::value()));
+
+    ASSERT_EQ((std::distance(entt::resolve().cbegin(), entt::resolve().cend())), 5);
+    ASSERT_EQ((std::distance(entt::resolve(ctx()).cbegin(), entt::resolve(ctx()).cend())), 7);
 }
 
 TEST_F(MetaContext, MetaType) {
@@ -193,8 +211,8 @@ TEST_F(MetaContext, MetaType) {
     ASSERT_EQ(global, entt::resolve("foo"_hs));
     ASSERT_EQ(local, entt::resolve(ctx(), "bar"_hs));
 
-    ASSERT_EQ(global.id(), "foo"_hs);
-    ASSERT_EQ(local.id(), "bar"_hs);
+    ASSERT_EQ(global.alias(), "foo"_hs);
+    ASSERT_EQ(local.alias(), "bar"_hs);
 
     clazz instance{'c', 8};
     const argument value{2};
@@ -211,6 +229,27 @@ TEST_F(MetaContext, MetaType) {
     ASSERT_EQ(local.invoke("get"_hs, instance).cast<char>(), 'c');
 }
 
+TEST_F(MetaContext, MetaOverloadedType) {
+    using namespace entt::literals;
+
+    const auto global = entt::resolve("global"_hs);
+    const auto local = entt::resolve(ctx(), "local"_hs);
+
+    ASSERT_TRUE(global);
+    ASSERT_TRUE(local);
+
+    ASSERT_NE(global, local);
+
+    ASSERT_EQ(global.alias(), "global"_hs);
+    ASSERT_EQ(local.alias(), "local"_hs);
+
+    clazz instance{'c', 8};
+    const argument value{2};
+
+    ASSERT_EQ(global.get("value"_hs, {}).cast<int>(), 1);
+    ASSERT_EQ(local.get("value"_hs, {}).cast<int>(), 2);
+}
+
 TEST_F(MetaContext, MetaBase) {
     const auto global = entt::resolve<clazz>();
     const auto local = entt::resolve<clazz>(ctx());
@@ -218,7 +257,7 @@ TEST_F(MetaContext, MetaBase) {
     ASSERT_EQ((std::distance(global.base().cbegin(), global.base().cend())), 0);
     ASSERT_EQ((std::distance(local.base().cbegin(), local.base().cend())), 1);
 
-    ASSERT_EQ(local.base().cbegin()->second.info(), entt::type_id<base>());
+    ASSERT_EQ(local.base().cbegin()->second.type().info(), entt::type_id<base>());
 
     ASSERT_FALSE(entt::resolve(entt::type_id<base>()));
     ASSERT_TRUE(entt::resolve(ctx(), entt::type_id<base>()));
@@ -239,8 +278,8 @@ TEST_F(MetaContext, MetaData) {
     ASSERT_EQ(global.data("value"_hs).type().data("marker"_hs).get({}).cast<int>(), global_marker);
     ASSERT_EQ(local.data("value"_hs).type().data("marker"_hs).get({}).cast<int>(), local_marker);
 
-    ASSERT_EQ(global.data("rw"_hs).arg(0u).data("marker"_hs).get({}).cast<int>(), global_marker);
-    ASSERT_EQ(local.data("rw"_hs).arg(0u).data("marker"_hs).get({}).cast<int>(), local_marker);
+    ASSERT_EQ(global.data("rw"_hs).set_arg(0u).data("marker"_hs).get({}).cast<int>(), global_marker);
+    ASSERT_EQ(local.data("rw"_hs).set_arg(0u).data("marker"_hs).get({}).cast<int>(), local_marker);
 
     clazz instance{'c', 8};
     const argument value{2};
@@ -305,17 +344,17 @@ TEST_F(MetaContext, MetaCtor) {
     ASSERT_EQ(any.cast<const clazz &>().value, 0);
     ASSERT_EQ(other.cast<const clazz &>().value, 0);
 
-    const argument argument{2};
+    const argument value{2};
 
-    any = global.construct(argument);
-    other = local.construct(argument);
+    any = global.construct(value);
+    other = local.construct(value);
 
     ASSERT_TRUE(any);
     ASSERT_FALSE(other);
     ASSERT_EQ(any.cast<const clazz &>().value, 2);
 
-    any = global.construct('c', argument);
-    other = local.construct('c', argument);
+    any = global.construct('c', value);
+    other = local.construct('c', value);
 
     ASSERT_FALSE(any);
     ASSERT_TRUE(other);
@@ -379,8 +418,8 @@ TEST_F(MetaContext, MetaPointer) {
     ASSERT_TRUE(global.type().is_pointer());
     ASSERT_TRUE(local.type().is_pointer());
 
-    ASSERT_TRUE(global.type().is_pointer_like());
-    ASSERT_TRUE(local.type().is_pointer_like());
+    ASSERT_FALSE(global.type().is_pointer_like());
+    ASSERT_FALSE(local.type().is_pointer_like());
 
     ASSERT_EQ((*global).type().data("marker"_hs).get({}).cast<int>(), global_marker);
     ASSERT_EQ((*local).type().data("marker"_hs).get({}).cast<int>(), local_marker);

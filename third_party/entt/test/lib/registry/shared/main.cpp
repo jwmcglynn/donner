@@ -4,11 +4,10 @@
 #include <entt/entity/mixin.hpp>
 #include <entt/entity/registry.hpp>
 #include <entt/entity/view.hpp>
-#include "../../../common/boxed_type.h"
-#include "../../../common/empty.h"
+#include "../../../common/value_type.h"
 #include "lib.h"
 
-TEST(Lib, Registry) {
+TEST(Registry, Shared) {
     constexpr auto count = 3;
     entt::registry registry;
 

@@ -1,6 +1,6 @@
 # EnTT
 
-cmake_minimum_required(VERSION 3.15.7)
+cmake_minimum_required(VERSION 3.28)
 
 # Read project version
 
@@ -22,10 +22,10 @@ project(
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Debug)
 endif()
-
+    
 message(VERBOSE "*")
 message(VERBOSE "* ${PROJECT_NAME} v${PROJECT_VERSION} (${CMAKE_BUILD_TYPE})")
-message(VERBOSE "* Copyright (c) 2017-2025 Michele Caini <michele.caini@gmail.com>")
+message(VERBOSE "* Copyright (c) 2017-2026 Michele Caini <michele.caini@gmail.com>")
 message(VERBOSE "*")
 
 # CMake stuff
@@ -93,7 +93,7 @@ target_include_directories(
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
-target_compile_features(EnTT INTERFACE cxx_std_17)
+target_compile_features(EnTT INTERFACE cxx_std_20)
 
 if(ENTT_HAS_LIBCPP)
     target_compile_options(EnTT BEFORE INTERFACE -stdlib=libc++)
@@ -133,6 +133,7 @@ if(ENTT_INCLUDE_HEADERS)
         core/any.hpp
         core/bit.hpp
         core/compressed_pair.hpp
+        core/concepts.hpp
         core/enum.hpp
         core/family.hpp
         core/fwd.hpp
@@ -194,6 +195,27 @@ if(ENTT_INCLUDE_HEADERS)
         signal/emitter.hpp
         signal/fwd.hpp
         signal/sigh.hpp
+        stl/algorithm.hpp
+        stl/array.hpp
+        stl/atomic.hpp
+        stl/bit.hpp
+        stl/cmath.hpp
+        stl/concepts.hpp
+        stl/cstddef.hpp
+        stl/cstdint.hpp
+        stl/functional.hpp
+        stl/ios.hpp
+        stl/iterator.hpp
+        stl/limits.hpp
+        stl/memory.hpp
+        stl/ostream.hpp
+        stl/sstream.hpp
+        stl/string.hpp
+        stl/string_view.hpp
+        stl/tuple.hpp
+        stl/type_traits.hpp
+        stl/utility.hpp
+        stl/vector.hpp
         tools/davey.hpp
         entt.hpp
         fwd.hpp
@@ -330,17 +352,17 @@ option(ENTT_BUILD_TESTBED "Enable building testbed." OFF)
 
 if(ENTT_BUILD_TESTING OR ENTT_BUILD_TESTBED)
     set(ENTT_ID_TYPE std::uint32_t CACHE STRING "Type of identifiers to use for tests and testbed")
-    set(ENTT_CXX_STD cxx_std_17 CACHE STRING "C++ standard revision to use for tests and testbed")
+    set(ENTT_CXX_STD cxx_std_20 CACHE STRING "C++ standard revision to use for tests and testbed")
 
     # Tests and tesetbed do not work together because SDL gets confused with EnTT tests
     if(ENTT_BUILD_TESTING)
         option(ENTT_FIND_GTEST_PACKAGE "Enable finding gtest package." OFF)
-
+    
         option(ENTT_BUILD_BENCHMARK "Build benchmark." OFF)
         option(ENTT_BUILD_EXAMPLE "Build examples." OFF)
         option(ENTT_BUILD_LIB "Build lib tests." OFF)
         option(ENTT_BUILD_SNAPSHOT "Build snapshot test with Cereal." OFF)
-
+    
         include(CTest)
         enable_testing()
         add_subdirectory(test)
