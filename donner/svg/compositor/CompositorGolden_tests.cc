@@ -810,7 +810,7 @@ struct IdRetargetCase {
 // frame: it matches a full render whether the referencing element is in the static content, in its
 // own promoted layer, or beside another element's promoted layer. The edits rename the referenced
 // definition away (`removed`), give the name to the other definition (`moved`), or give it to a
-// definition when nothing had it (`added`).
+// definition when nothing had it (`added`), or move it while the target moves in the same frame.
 TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingElement) {
   constexpr std::array<IdRetargetCase, 6> kCases = {{
       {"fill", R"svg(<linearGradient id="%s"><stop offset="0" stop-color="red"/></linearGradient>
@@ -843,7 +843,7 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingEle
     const char* initialId;  ///< The id `#a` starts with.
     void (*apply)(SVGDocument& document);
   };
-  const std::array<Edit, 3> edits = {{
+  const std::array<Edit, 4> edits = {{
       {"removed", "ref", [](SVGDocument& d) { d.querySelector("#ref")->setId("a-def"); }},
       {"moved", "ref",
        [](SVGDocument& d) {
@@ -851,6 +851,14 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingEle
          d.querySelector("#b-def")->setId("ref");
        }},
       {"added", "a-def", [](SVGDocument& d) { d.querySelector("#b-def")->setId("ref"); }},
+      // The same frame also moves the target, which alone takes the transform-only fast path.
+      {"moved_and_translated", "ref",
+       [](SVGDocument& d) {
+         d.querySelector("#ref")->setId("a-def");
+         d.querySelector("#b-def")->setId("ref");
+         d.querySelector("#target")->cast<SVGGraphicsElement>().setTransform(
+             Transform2d::Translate(Vector2d(6, 4)));
+       }},
   }};
   for (const IdRetargetCase& item : kCases) {
     for (const char* promoted : {"", "#target", "#other"}) {
