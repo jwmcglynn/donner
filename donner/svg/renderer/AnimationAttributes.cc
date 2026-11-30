@@ -242,21 +242,21 @@ bool OverrideField(Registry& registry, Entity entity, std::string_view name, con
   auto& backup = registry.get_or_emplace<AnimationAttributeBackup>(entity);
   if (!backup.contains(name)) {
     auto& budget = registry.ctx().get<AnimationResourceBudget>();
-    const auto& original = read(*component);
-    if (!budget.reserveOutput(RetainedValueBytes(original) + RetainedValueBytes(value))) {
+    const auto& current = read(*component);
+    if (!budget.reserveOutput(RetainedValueBytes(current) + RetainedValueBytes(value))) {
       if (created) {
         registry.remove<Component>(entity);
       }
       return true;
     }
     struct State {
-      std::decay_t<decltype(original)> original;
+      std::decay_t<decltype(current)> original;
       Value value;
       Read read;
       Write write;
       bool created;
     };
-    auto* state = new State{original, value, std::move(read), std::move(write), created};
+    auto* state = new State{current, value, std::move(read), std::move(write), created};
     backup.fields.emplace_back(
         std::string(name),
         AttributeRestore{SourceAttribute(registry, entity, name),
