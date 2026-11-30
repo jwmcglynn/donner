@@ -30,6 +30,7 @@
 #include "donner/svg/components/filter/FilterSystem.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
+#include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
@@ -1977,7 +1978,9 @@ bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, 
     return false;
   }
   geometry.documentBounds = bounds->inflatedBy(geometry.strokeWidth);
-  geometry.boundsOnly = pointerEvents == PointerEvents::BoundingBox;
+  // A frame bound to a `foreignObject` paints the whole rectangle.
+  geometry.boundsOnly = pointerEvents == PointerEvents::BoundingBox ||
+                        instance->dataHandle(registry_).all_of<RenderTargetComponent>();
   if (const auto* computed = ShapeSystem().createComputedPathIfShape(
           EntityHandle(registry_, entity), FontMetrics(), sink)) {
     path = &computed->spline;

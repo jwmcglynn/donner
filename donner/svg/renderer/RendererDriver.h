@@ -534,6 +534,14 @@ private:
   std::shared_ptr<const FontManager::HostFontOverlay> hostFontOverlay(Registry& host,
                                                                       Registry& child);
 
+  /**
+   * Draw the frame a host bound to the `foreignObject` element @p instance draws, stretched over
+   * its rectangle and clipped to it when its `overflow` hides content. Draws nothing when no
+   * frame is bound. A GPU frame paints nothing and is counted.
+   */
+  void drawRenderTarget(Registry& registry, const components::RenderingInstanceComponent& instance,
+                        const components::ComputedStyleComponent& style);
+
   void drawExternalUse(SVGDocument& subDocument, std::string_view fragment,
                        const components::RenderingInstanceComponent& instance,
                        const components::ComputedStyleComponent& style, Registry& hostRegistry,

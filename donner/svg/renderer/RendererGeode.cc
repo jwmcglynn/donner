@@ -44,6 +44,7 @@
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/paint/RadialGradientComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/core/Gradient.h"
 #include "donner/svg/core/Stroke.h"
@@ -5787,9 +5788,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// `this`.
   static void onComputedPathChanged(Registry& registry, Entity entity);
 
-  /// Drop an entity's resident image textures when its `LoadedImageComponent` is replaced or
-  /// destroyed. Connected to entt's `on_update` / `on_destroy` signals like
-  /// \ref onComputedPathChanged.
+  /// Drop an entity's resident image textures when its `LoadedImageComponent` or
+  /// `RenderTargetComponent` is replaced or destroyed. Connected to entt's `on_update` /
+  /// `on_destroy` signals like \ref onComputedPathChanged.
   static void onLoadedImageChanged(Registry& registry, Entity entity);
 
   /// Drop an entity's cached clip geometry when its computed clip paths are created, replaced or
@@ -7353,18 +7354,19 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
    * This device's resident texture for \p image, uploading it when the entity keeps none for the
    * image's current pixels.
    *
-   * Only an image drawn from its source entity's `LoadedImageComponent` is kept: the texture is
-   * keyed by that component's revision and the image size, both compared before every draw, so a
-   * texture uploaded from other pixels is never drawn. Returns null, leaving the draw to upload a
-   * texture for this frame only, when there is no such entity, when the document's resident limit
-   * refuses the texture's bytes, or when the device refuses the texture.
+   * Only an image drawn from pixels its source entity owns is kept: the decoded image of its
+   * `LoadedImageComponent`, or the frame of its `RenderTargetComponent`. The texture is keyed by
+   * the owner's revision and the image size, both compared before every draw, so a texture
+   * uploaded from other pixels is never drawn. Returns null, leaving the draw to upload a texture
+   * for this frame only, when there is no such entity, when the document's resident limit refuses
+   * the texture's bytes, or when the device refuses the texture.
    *
-   * @param source Entity the image was loaded onto, or null.
+   * @param source Entity the image was loaded or bound onto, or null.
    * @param image Pixels being drawn; the encoder accepts them.
    */
   const gpu::Texture* residentImageTexture(EntityHandle source, const ImageResource& image) {
-    const components::LoadedImageComponent* loaded = LoadedImageDrawnAs(source, image);
-    if (loaded == nullptr) {
+    const std::optional<std::uint64_t> revision = OwnedImageRevision(source, image);
+    if (!revision.has_value()) {
       return nullptr;
     }
     Registry& registry = *source.registry();
@@ -7374,14 +7376,14 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         source.get_or_emplace<geode::GeodeResidentImageComponent>().devices.forDevice(deviceKey());
     if (const geode::GeodeResidentImage* current = residency.image();
         current != nullptr && residency.slab() == slab &&
-        keptImageMatches(*current, loaded->revision(), image)) {
+        keptImageMatches(*current, *revision, image)) {
       return &current->texture;
     }
     // Stale or absent: let go of the old texture first, so its charge does not count against the
     // replacement once the frames that sampled it are done.
     residency.replace(slab, nullptr);
     std::shared_ptr<geode::GeodeResidentImage> kept =
-        uploadKeptImage(slab->documentBudget(), loaded->revision(), image);
+        uploadKeptImage(slab->documentBudget(), *revision, image);
     if (kept == nullptr) {
       return nullptr;
     }
@@ -7390,19 +7392,24 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return texture;
   }
 
-  /// The loaded image component of \p source when \p image is its decoded image, or null.
-  /// @param source Entity the image was loaded onto, or null.
+  /// The revision of the pixels \p source owns when \p image is them: its decoded image, or the
+  /// frame bound to it. Empty when \p source owns no such pixels.
+  /// @param source Entity the image was loaded or bound onto, or null.
   /// @param image Pixels being drawn.
-  static const components::LoadedImageComponent* LoadedImageDrawnAs(EntityHandle source,
-                                                                    const ImageResource& image) {
+  static std::optional<std::uint64_t> OwnedImageRevision(EntityHandle source,
+                                                         const ImageResource& image) {
     if (!source) {
-      return nullptr;
+      return std::nullopt;
     }
-    const auto* loaded = source.try_get<components::LoadedImageComponent>();
-    if (loaded == nullptr || !loaded->image.has_value() || &*loaded->image != &image) {
-      return nullptr;
+    if (const auto* loaded = source.try_get<components::LoadedImageComponent>();
+        loaded != nullptr && loaded->image.has_value() && &*loaded->image == &image) {
+      return loaded->revision();
     }
-    return loaded;
+    if (const auto* target = source.try_get<components::RenderTargetComponent>();
+        target != nullptr && target->frame->pixels.has_value() && &*target->frame->pixels == &image) {
+      return target->frame->revision;
+    }
+    return std::nullopt;
   }
 
   /// Whether \p kept holds the pixels of \p image at \p revision, on this renderer's device.
@@ -9209,6 +9216,9 @@ void RendererGeode::Impl::ensureCacheInvalidationWired(Registry& registry) {
   registry.on_destroy<components::ComputedPathComponent>().connect<&Impl::onComputedPathChanged>();
   registry.on_update<components::LoadedImageComponent>().connect<&Impl::onLoadedImageChanged>();
   registry.on_destroy<components::LoadedImageComponent>().connect<&Impl::onLoadedImageChanged>();
+  // A bound `foreignObject` frame keeps its texture the same way, replaced with the frame.
+  registry.on_update<components::RenderTargetComponent>().connect<&Impl::onLoadedImageChanged>();
+  registry.on_destroy<components::RenderTargetComponent>().connect<&Impl::onLoadedImageChanged>();
   // A clip's cached geometry goes whenever its computed clip paths are made, replaced or dropped.
   registry.on_construct<components::ComputedClipPathsComponent>()
       .connect<&Impl::onComputedClipPathsChanged>();

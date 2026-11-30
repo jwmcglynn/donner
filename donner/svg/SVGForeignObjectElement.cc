@@ -30,14 +30,6 @@ void InvalidateGeometry(EntityHandle handle) {
   components::RenderingContext(*handle.registry()).invalidateRenderTree();
 }
 
-/// The document's render target counters, created on first use.
-RenderTargetCounters& Counters(Registry& registry) {
-  if (auto* counters = registry.ctx().find<RenderTargetCounters>()) {
-    return *counters;
-  }
-  return registry.ctx().emplace<RenderTargetCounters>();
-}
-
 /// Record that \p handle draws different content, without touching any style or layout input.
 void MarkContentFrameChanged(EntityHandle handle) {
   handle.get_or_emplace<components::DirtyFlagsComponent>().mark(
@@ -175,7 +167,8 @@ bool SVGForeignObjectElement::setRenderTarget(RendererImage frame) {
 
   DocumentMutationBatch mutation = handle_.mutationBatch();
   EntityHandle handle = handle_;
-  RenderTargetCounters& counters = Counters(*handle.registry());
+  // Emplacing returns the document's counters when they already exist.
+  RenderTargetCounters& counters = handle.registry()->ctx().emplace<RenderTargetCounters>();
   std::shared_ptr<const RenderTargetFrame> bound =
       MakeFrame(*handle.registry(), std::move(frame), counters);
   if (bound == nullptr) {
