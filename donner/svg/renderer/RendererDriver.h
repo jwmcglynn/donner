@@ -321,12 +321,15 @@ public:
    * Returns `std::nullopt` when:
    *   - The range is empty / renders nothing.
    *   - Any entity uses a bound-expander the visitor doesn't yet model
-   *     precisely (text, marker geometry, images, external `<use>`
-   *     content, and masks unless `allowMaskSuperset` is set) and no
-   *     filter region bounds it. Callers must treat `nullopt` as "fall
-   *     back to full-canvas render", NOT as "empty segment"; the
-   *     compositor refuses an interaction promotion of such a range,
-   *     since its layer must hold the complete raster.
+   *     precisely (text, marker geometry, images, and masks unless
+   *     `allowMaskSuperset` is set) and no filter region bounds it.
+   *     Callers must treat `nullopt` as "fall back to full-canvas
+   *     render", NOT as "empty segment"; the compositor refuses an
+   *     interaction promotion of such a range, since its layer must hold
+   *     the complete raster.
+   *
+   * External `<use>` content is drawn from its sub-document and adds
+   * nothing to the bounds, so a range holding only such content has none.
    *
    * Safe to call on a `RendererDriver` whose renderer holds persistent
    * state - the traversal never invokes renderer methods.

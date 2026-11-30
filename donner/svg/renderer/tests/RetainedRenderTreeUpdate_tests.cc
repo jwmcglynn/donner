@@ -1242,8 +1242,8 @@ TEST(RetainedRenderTreeUpdateTest, CrossDocumentRetargetsMatchFullRebuild) {
 /// and returns the composited frame that follows. With no edit, renders the same steps on an
 /// unedited document, which is the uncached reference for the edited state.
 ///
-/// The request is refused: the range bounds do not model external `<use>` content, so the use has
-/// no complete interaction tile and is drawn and moved from its owning tiles. The frames still
+/// The request is refused: external `<use>` content adds nothing to the range bounds, so the use
+/// has no complete interaction tile and is drawn and moved from its owning tiles. The frames still
 /// compose from cached tiles, which is what these tests compare.
 RendererBitmap CompositeAfterPromotion(SVGDocument& document,
                                        const std::function<void(SVGUseElement&)>& edit,
