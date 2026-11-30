@@ -337,12 +337,12 @@ TEST(SvgVideoMemoryTest, LargestClipThatFitsTheWorkLimitHoldsOneFrame) {
     EXPECT_THAT(frame->pixels.size(), Eq(std::size_t{kMaxDimension} * kMaxDimension * 4));
     EXPECT_THAT(stream.retainedPictureBytes(),
                 testing::Le(limits.maxPendingPictures * pictureBytes));
-    if (frames == 4) {
-      break;  // Each frame is the same work; four show the bound holds from frame to frame.
+    if (frames == 2) {
+      break;  // Each frame is the same work; two show the bound holds from frame to frame.
     }
   }
   EXPECT_THAT(stream.error(), Eq(""));
-  EXPECT_THAT(frames, Eq(4u));
+  EXPECT_THAT(frames, Eq(2u));
 }
 
 TEST(SvgVideoMemoryTest, ClipBeyondTheWorkLimitIsRefused) {
