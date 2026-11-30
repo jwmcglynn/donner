@@ -2202,14 +2202,15 @@ TEST(PropertyRegistry, MaskKeepsTheFirstReferenceOfAValidLayerList) {
   for (const std::string value :
        {"url(#m) alpha", "url(#m) no-repeat border-box", "url('#m') center / contain",
         "url(#m) 10px 20% / auto", "url(#m), url(#n)", "url(#m) luminance, none",
-        "url(#m) add, url(#n) subtract"}) {
+        "url(#m) add, url(#n) subtract", "url(#m) alpha, 10px", "url(#m), alpha",
+        "url(#m), no-repeat url(#n)"}) {
     SCOPED_TRACE(value);
     PropertyRegistry registry;
     registry.parseStyle("mask: " + value);
     EXPECT_THAT(registry.mask.get(), Optional(Reference("#m")));
   }
-  for (const std::string value :
-       {"url(#n) url(#o)", "url(#n) alpha junk", "url(#n),", "url(#n), ,", "url(#n) alpha, 10px"}) {
+  for (const std::string value : {"url(#n) url(#o)", "url(#n) alpha junk", "url(#n),", "url(#n), ,",
+                                  "url(#n), url(#o) url(#p)", "url(#n) none"}) {
     SCOPED_TRACE(value);
     PropertyRegistry registry;
     registry.parseStyle("mask: url(#m); mask: " + value);

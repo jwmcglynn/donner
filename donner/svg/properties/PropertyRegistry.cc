@@ -1331,44 +1331,49 @@ bool IsMaskLayerKeyword(const css::ComponentValue& component) {
 
 /**
  * Whether \p components, which follow the first `<mask-reference>` of a `mask` value, can belong
- * to a valid CSS Masking 1 `<mask-layer>#`: longhand keywords, numbers, lengths, percentages and a
- * `/` between position and size, and, after each `,`, one image
- * (`none`, a URL or an image function) that starts the next layer. Math functions in a position or
- * size are not recognized.
+ * to a valid CSS Masking 1 `<mask-layer>#`. Each layer is a `||` combination, so its components
+ * may come in any order and any may be omitted, but a layer holds at most one image (`none`, a URL
+ * or a function) and cannot be empty. The other components accepted are the longhand keywords,
+ * numbers, lengths, percentages and the `/` between position and size. This is a superset check:
+ * it does not reject repeated or conflicting components, and it does not recognize math functions
+ * in a position or size.
  */
 bool IsMaskLayerTail(std::span<const css::ComponentValue> components) {
-  bool expectImage = false;
+  // The first layer already holds the first reference, which is its image.
+  bool layerHasComponent = true;
+  bool layerHasImage = true;
   for (const css::ComponentValue& component : components) {
     if (component.isToken<css::Token::Whitespace>()) {
       continue;
     }
     if (component.isToken<css::Token::Comma>()) {
-      if (expectImage) {
+      if (!layerHasComponent) {
         return false;
       }
-      expectImage = true;
+      layerHasComponent = false;
+      layerHasImage = false;
       continue;
     }
     const auto* ident = component.tryGetToken<css::Token::Ident>();
-    const bool image = component.isToken<css::Token::Url>() || component.is<css::Function>() ||
-                       (ident != nullptr && ident->value.equalsLowercase("none"));
-    if (expectImage) {
-      if (!image) {
+    if (component.isToken<css::Token::Url>() || component.is<css::Function>() ||
+        (ident != nullptr && ident->value.equalsLowercase("none"))) {
+      if (layerHasImage) {
         return false;
       }
-      expectImage = false;
+      layerHasImage = true;
+      layerHasComponent = true;
       continue;
     }
     const auto* delim = component.tryGetToken<css::Token::Delim>();
-    const bool layerComponent =
-        IsMaskLayerKeyword(component) || component.isToken<css::Token::Number>() ||
+    if (IsMaskLayerKeyword(component) || component.isToken<css::Token::Number>() ||
         component.isToken<css::Token::Percentage>() || component.isToken<css::Token::Dimension>() ||
-        (delim != nullptr && delim->value == '/');
-    if (!layerComponent) {
-      return false;
+        (delim != nullptr && delim->value == '/')) {
+      layerHasComponent = true;
+      continue;
     }
+    return false;
   }
-  return !expectImage;
+  return layerHasComponent;
 }
 
 /**
