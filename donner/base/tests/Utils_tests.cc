@@ -3,6 +3,29 @@
 #include <gtest/gtest.h>
 
 namespace donner {
+namespace {
+
+UTILS_NOINLINE int NoInlineAdd(int a, int b) {
+  return a + b;
+}
+
+[[nodiscard]] UTILS_NOINLINE int NoInlineMultiply(int a, int b) {
+  return a * b;
+}
+
+template <typename T>
+UTILS_NOINLINE T NoInlineDouble(T value) {
+  return value + value;
+}
+
+}  // namespace
+
+TEST(Utils, NoInline) {
+  EXPECT_EQ(NoInlineAdd(2, 3), 5);
+  EXPECT_EQ(NoInlineMultiply(4, 5), 20);
+  EXPECT_EQ(NoInlineDouble(7), 14);
+  EXPECT_EQ(NoInlineDouble(2.5), 5.0);
+}
 
 TEST(Utils, ReleaseAssert) {
   UTILS_RELEASE_ASSERT(true);
