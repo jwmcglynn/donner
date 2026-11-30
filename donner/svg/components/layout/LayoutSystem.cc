@@ -241,13 +241,22 @@ Box2d GetViewBoxInternal(Registry& registry, Entity rootEntity, std::optional<Bo
   }
 }
 
+bool IsElementType(EntityHandle entity, ElementType type) {
+  const auto* elementType = entity.try_get<ElementTypeComponent>();
+  return elementType && elementType->type() == type;
+}
+
 /// Resolve omitted dimensions without treating an SVG viewBox as its viewport size.
 Vector2d DefaultSizedElementExtent(EntityHandle entity, const SizedElementProperties& properties,
                                    const Box2d& inheritedViewBox) {
+  // `auto` resolves to zero for `foreignObject`, which never takes the size of its content.
+  if (IsElementType(entity, ElementType::ForeignObject)) {
+    return Vector2d::Zero();
+  }
+
   Vector2d size = inheritedViewBox.size();
   if (const auto* viewBox = entity.try_get<ViewBoxComponent>()) {
-    const auto* elementType = entity.try_get<ElementTypeComponent>();
-    const bool isSvg = elementType && elementType->type() == ElementType::SVG;
+    const bool isSvg = IsElementType(entity, ElementType::SVG);
     if (!isSvg && !properties.width.get() && !properties.height.get() && viewBox->viewBox) {
       size = viewBox->viewBox->size();
     }
@@ -941,6 +950,9 @@ Box2d LayoutSystem::calculateSizedElementBounds(EntityHandle entity,
       properties.y.get().value().toPixels(inheritedViewBox, fontMetrics, Lengthd::Extent::Y));
   if (registry.all_of<ImageComponent>(entity)) {
     size = ResolveIntrinsicImageExtent(entity, properties, inheritedViewBox, fontMetrics, size);
+  } else if (IsElementType(entity, ElementType::ForeignObject)) {
+    // A negative width or height is invalid, so it computes to `auto`, which is zero here.
+    size = Vector2d(std::max(size.x, 0.0), std::max(size.y, 0.0));
   } else if (registry.all_of<MaskComponent>(entity)) {
     // The bounds of a shadow entity are determined by the light entity.
     return Box2d(origin, origin + size);

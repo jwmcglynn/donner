@@ -42,6 +42,7 @@ std::ostream& operator<<(std::ostream& os, ElementType type) {
     case ElementType::FeTile: return os << "FeTile";
     case ElementType::FeTurbulence: return os << "FeTurbulence";
     case ElementType::Filter: return os << "Filter";
+    case ElementType::ForeignObject: return os << "ForeignObject";
     case ElementType::G: return os << "G";
     case ElementType::Image: return os << "Image";
     case ElementType::Line: return os << "Line";

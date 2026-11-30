@@ -1,0 +1,178 @@
+#include "donner/svg/SVGForeignObjectElement.h"
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <string>
+#include <vector>
+
+#include "donner/base/ParseWarningSink.h"
+#include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGRectElement.h"
+#include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/tests/ParserTestUtils.h"
+
+using testing::AllOf;
+using testing::ElementsAre;
+using testing::Eq;
+using testing::IsEmpty;
+using testing::Ne;
+using testing::Optional;
+
+namespace donner::svg {
+namespace {
+
+auto XEq(auto valueMatcher, auto unitMatcher) {
+  return testing::Property("x", &SVGForeignObjectElement::x, LengthIs(valueMatcher, unitMatcher));
+}
+
+auto YEq(auto valueMatcher, auto unitMatcher) {
+  return testing::Property("y", &SVGForeignObjectElement::y, LengthIs(valueMatcher, unitMatcher));
+}
+
+auto WidthEq(auto valueMatcher, auto unitMatcher) {
+  return testing::Property("width", &SVGForeignObjectElement::width,
+                           Optional(LengthIs(valueMatcher, unitMatcher)));
+}
+
+auto HeightEq(auto valueMatcher, auto unitMatcher) {
+  return testing::Property("height", &SVGForeignObjectElement::height,
+                           Optional(LengthIs(valueMatcher, unitMatcher)));
+}
+
+auto WidthIsAuto() {
+  return testing::Property("width", &SVGForeignObjectElement::width, Eq(std::nullopt));
+}
+
+auto HeightIsAuto() {
+  return testing::Property("height", &SVGForeignObjectElement::height, Eq(std::nullopt));
+}
+
+MATCHER_P(ForeignObjectHas, matchers, "") {
+  return testing::ExplainMatchResult(matchers, arg.element, result_listener);
+}
+
+/// Element types of the direct children of \p element, in document order.
+std::vector<ElementType> ChildTypes(const SVGElement& element) {
+  std::vector<ElementType> types;
+  for (std::optional<SVGElement> child = element.firstChild(); child;
+       child = child->nextSibling()) {
+    types.push_back(child->type());
+  }
+  return types;
+}
+
+TEST(SVGForeignObjectElementTests, CreateAndCast) {
+  auto element = instantiateSubtreeElementAs<SVGForeignObjectElement>("<foreignObject />");
+
+  EXPECT_THAT(element->type(), Eq(ElementType::ForeignObject));
+  EXPECT_THAT(element->tagName(), Eq(xml::XMLQualifiedNameRef("foreignObject")));
+  EXPECT_THAT(element->tryCast<SVGGraphicsElement>(), Ne(std::nullopt));
+  EXPECT_THAT(element->tryCast<SVGForeignObjectElement>(), Ne(std::nullopt));
+}
+
+TEST(SVGForeignObjectElementTests, Defaults) {
+  EXPECT_THAT(instantiateSubtreeElementAs<SVGForeignObjectElement>("<foreignObject />"),
+              ForeignObjectHas(AllOf(XEq(0.0, Lengthd::Unit::None),  //
+                                     YEq(0.0, Lengthd::Unit::None),  //
+                                     WidthIsAuto(),                  //
+                                     HeightIsAuto())));
+}
+
+TEST(SVGForeignObjectElementTests, ParseAttributes) {
+  EXPECT_THAT(instantiateSubtreeElementAs<SVGForeignObjectElement>(
+                  R"(<foreignObject x="10" y="20" width="100" height="50" />)"),
+              ForeignObjectHas(AllOf(XEq(10.0, Lengthd::Unit::None),       //
+                                     YEq(20.0, Lengthd::Unit::None),       //
+                                     WidthEq(100.0, Lengthd::Unit::None),  //
+                                     HeightEq(50.0, Lengthd::Unit::None))));
+}
+
+TEST(SVGForeignObjectElementTests, ParseUnitsAndPercentages) {
+  EXPECT_THAT(instantiateSubtreeElementAs<SVGForeignObjectElement>(
+                  R"(<foreignObject x="5px" y="2em" width="50%" height="1cm" />)"),
+              ForeignObjectHas(AllOf(XEq(5.0, Lengthd::Unit::Px),             //
+                                     YEq(2.0, Lengthd::Unit::Em),             //
+                                     WidthEq(50.0, Lengthd::Unit::Percent),  //
+                                     HeightEq(1.0, Lengthd::Unit::Cm))));
+}
+
+TEST(SVGForeignObjectElementTests, Setters) {
+  auto element = instantiateSubtreeElementAs<SVGForeignObjectElement>(
+      R"(<foreignObject x="1" y="2" width="3" height="4" />)");
+
+  element->setX(Lengthd(10.0, Lengthd::Unit::Px));
+  element->setY(Lengthd(20.0, Lengthd::Unit::Percent));
+  element->setWidth(Lengthd(30.0, Lengthd::Unit::None));
+  element->setHeight(std::nullopt);
+
+  EXPECT_THAT(element, ForeignObjectHas(AllOf(XEq(10.0, Lengthd::Unit::Px),        //
+                                              YEq(20.0, Lengthd::Unit::Percent),   //
+                                              WidthEq(30.0, Lengthd::Unit::None),  //
+                                              HeightIsAuto())));
+}
+
+TEST(SVGForeignObjectElementTests, CreateViaDocument) {
+  SVGDocument document;
+  SVGForeignObjectElement element = SVGForeignObjectElement::Create(document);
+
+  EXPECT_THAT(element.type(), Eq(ElementType::ForeignObject));
+  EXPECT_THAT(element.width(), Eq(std::nullopt));
+
+  element.setWidth(Lengthd(100.0, Lengthd::Unit::None));
+  element.setHeight(Lengthd(50.0, Lengthd::Unit::None));
+  EXPECT_THAT(element.width(), Optional(LengthIs(100.0, Lengthd::Unit::None)));
+  EXPECT_THAT(element.height(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
+}
+
+TEST(SVGForeignObjectElementTests, ChildrenAreRetained) {
+  auto element = instantiateSubtreeElementAs<SVGForeignObjectElement>(
+      R"(<foreignObject width="10" height="10">)"
+      R"(<p xmlns="http://www.w3.org/1999/xhtml">Text</p>)"
+      R"(<rect width="4" height="4"/>)"
+      R"(</foreignObject>)");
+
+  EXPECT_THAT(ChildTypes(element->element),
+              ElementsAre(ElementType::Unknown, ElementType::Rect));
+  ASSERT_THAT(element->firstChild(), Ne(std::nullopt));
+  EXPECT_THAT(element->firstChild()->tagName(), Eq(xml::XMLQualifiedNameRef("p")));
+}
+
+TEST(SVGForeignObjectElementTests, ForeignContentDoesNotWarn) {
+  ParseWarningSink warnings;
+  auto result = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+      R"(<foreignObject width="10" height="10">)"
+      R"(<div xmlns="http://www.w3.org/1999/xhtml"><p>Text</p></div>)"
+      R"(</foreignObject></svg>)",
+      warnings);
+  ASSERT_THAT(result, NoParseError());
+
+  std::vector<std::string> messages;
+  for (const ParseDiagnostic& warning : warnings.warnings()) {
+    messages.emplace_back(warning.reason);
+  }
+  EXPECT_THAT(messages, IsEmpty());
+}
+
+TEST(SVGForeignObjectElementTests, ForeignContentOutsideForeignObjectStillWarns) {
+  ParseWarningSink warnings;
+  auto result = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+      R"(<g><div xmlns="http://www.w3.org/1999/xhtml"/></g></svg>)",
+      warnings);
+  ASSERT_THAT(result, NoParseError());
+
+  std::vector<std::string> messages;
+  for (const ParseDiagnostic& warning : warnings.warnings()) {
+    messages.emplace_back(warning.reason);
+  }
+  EXPECT_THAT(messages,
+              ElementsAre(testing::HasSubstr("Retaining element <div> with an unsupported "
+                                             "namespace")));
+}
+
+}  // namespace
+}  // namespace donner::svg

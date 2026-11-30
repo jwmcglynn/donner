@@ -854,12 +854,16 @@ public:
    *
    * @param child XML node being converted.
    * @param name Qualified tag name of \p child, already read by the caller.
+   * @param parent SVG element that contains \p child. Foreign content is the expected content of
+   *   a `foreignObject`, so it is retained there without a warning.
    * @return True when the tag name's prefix resolves to the SVG namespace.
    */
-  bool resolveSvgNamespace(const XMLNode& child, const XMLQualifiedNameRef& name) {
+  bool resolveSvgNamespace(const XMLNode& child, const XMLQualifiedNameRef& name,
+                           const SVGElement& parent) {
     const std::optional<RcString> maybeUri = child.getNamespaceUri(name.namespacePrefix);
     const bool isSvgNamespace = maybeUri == "http://www.w3.org/2000/svg";
-    if (isSvgNamespace || foreignSubtreeDepth_ > 0) {
+    if (isSvgNamespace || foreignSubtreeDepth_ > 0 ||
+        parent.type() == ElementType::ForeignObject) {
       return isSvgNamespace;
     }
 
@@ -926,7 +930,7 @@ public:
         // the shared XML tree stays complete for whole-tree consumers and their SVG-namespace
         // children still project. The resolved answer feeds both the factory lookup and the
         // non-rendering marking inside createElement.
-        const bool isSvgNamespace = resolveSvgNamespace(child.value(), name);
+        const bool isSvgNamespace = resolveSvgNamespace(child.value(), name, *element);
         const ForeignSubtreeScope foreignScope(this, !isSvgNamespace);
 
         auto maybeNewElement = createElement(child->tagName(), child.value(), isSvgNamespace);

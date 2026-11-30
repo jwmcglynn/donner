@@ -732,12 +732,15 @@ TEST(SVGParser, BrowserActiveMarkupIsInertInProjectionButRetainedInSource) {
   ASSERT_THAT(result, NoParseError());
   SVGDocument& document = result.result();
 
-  for (const char* id : {"html-frame", "html-iframe", "foreign", "script"}) {
+  for (const char* id : {"html-frame", "html-iframe", "script"}) {
     SCOPED_TRACE(id);
     auto element = document.querySelector(std::string("#") + id);
     ASSERT_THAT(element, testing::Ne(std::nullopt));
     EXPECT_THAT(element->type(), testing::Eq(ElementType::Unknown));
   }
+  const auto foreign = document.querySelector("#foreign");
+  ASSERT_THAT(foreign, testing::Ne(std::nullopt));
+  EXPECT_THAT(foreign->type(), testing::Eq(ElementType::ForeignObject));
   const auto nested = document.querySelector("#nested");
   ASSERT_THAT(nested, testing::Ne(std::nullopt));
   EXPECT_THAT(nested->type(), testing::Eq(ElementType::SVG));
