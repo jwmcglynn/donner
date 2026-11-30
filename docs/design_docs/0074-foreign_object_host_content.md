@@ -188,9 +188,13 @@ Layout resolves the rectangle against the parent viewport. Unlike nested `<svg>`
 value, which SVG 2 treats as invalid and therefore `auto`, also resolves to zero. Rendering skips
 the element when the rectangle is empty, which already happens for every sized element.
 
-The rectangle is the element's content box and its object bounding box. The bounds accumulator that
-gives `<image>` its box includes `foreignObject`, so `filter`, `mask` and `clip-path` with
-`objectBoundingBox` units resolve against it even when nothing is painted.
+The rectangle is the element's content box and its object bounding box, in the element's own user
+space: like `<image>`, `foreignObject` adds no viewBox mapping of its own, and its `transform-box`
+reference is the view box. The bounds accumulator that gives `<image>` its box includes
+`foreignObject`, so an ancestor's `objectBoundingBox` filter, mask or clip path includes the
+rectangle. An element with nothing bound draws nothing, and like an `<image>` without loaded pixels
+its own filter does not run; once a frame is bound (stage 3) the element draws and its effects
+apply to that frame.
 
 Children: an XHTML subtree directly under `foreignObject` is the normal case, so the parser does not
 warn about the foreign namespace there. SVG-namespace children are created as their own element
