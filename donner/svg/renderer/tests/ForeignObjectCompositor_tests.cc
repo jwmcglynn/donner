@@ -44,6 +44,7 @@ using editor::tests::CompareBitmapToBitmap;
 using editor::tests::PixelmatchIdentityParams;
 using testing::Eq;
 using testing::Ge;
+using testing::IsFalse;
 using testing::IsTrue;
 
 const RenderViewport kViewport{.size = Vector2d(32, 16)};
