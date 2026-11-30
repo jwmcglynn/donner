@@ -39,7 +39,8 @@ int main(int argc, char* argv[]) {
     std::cerr << "USAGE: svg_video_clip_frames <clip.svg> <output.y4m>\n";
     return 1;
   }
-  auto file = donner::ReadFileBounded(argv[1], donner::svg::parser::SVGParser::kDefaultMaximumInputSize);
+  auto file =
+      donner::ReadFileBounded(argv[1], donner::svg::parser::SVGParser::kDefaultMaximumInputSize);
   const auto* source = std::get_if<std::string>(&file);
   if (source == nullptr) {
     std::cerr << donner::FileReadErrorMessage(std::get<donner::FileReadError>(file)) << ": "
@@ -70,8 +71,7 @@ int main(int argc, char* argv[]) {
       std::cerr << "Frame " << frame << " did not render at an even size\n";
       return 1;
     }
-    const donner::example::DecodedPicture picture =
-        donner::example::ConvertToBt709Yuv420(bitmap);
+    const donner::example::DecodedPicture picture = donner::example::ConvertToBt709Yuv420(bitmap);
     if (frame == 0) {
       out << "YUV4MPEG2 W" << bitmap.dimensions.x << " H" << bitmap.dimensions.y << " F"
           << kFramesPerSecond << ":1 Ip A1:1 C420jpeg XCOLORRANGE=LIMITED\n";

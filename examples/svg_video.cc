@@ -46,8 +46,8 @@
 #include "donner/svg/SVGForeignObjectElement.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererImageIO.h"
-#include "examples/svg_video_media.h"
 #include "embedded/svg_video_notice_embedded.h"
+#include "examples/svg_video_media.h"
 
 #ifdef DONNER_EXAMPLE_VIDEO_WINDOW
 #include <cmath>
@@ -241,8 +241,8 @@ int RunHeadless(donner::svg::SVGDocument& document, const Clip& clip, const Opti
       return 1;
     }
   }
-  std::cout << "Rendered " << clip.frames.size() << " frames of " << clip.frames.front().dimensions.x
-            << "x" << clip.frames.front().dimensions.y << "\n";
+  std::cout << "Rendered " << clip.frames.size() << " frames of "
+            << clip.frames.front().dimensions.x << "x" << clip.frames.front().dimensions.y << "\n";
   return 0;
 }
 
@@ -451,8 +451,8 @@ int RunWindow(donner::svg::SVGDocument& document, const Clip& clip, const Option
     while (!glfwWindowShouldClose(session.window)) {
       glfwPollEvents();
       //! [lend_frame]
-      const auto index = static_cast<std::size_t>(
-          std::floor((glfwGetTime() - start) * clip.framesPerSecond)) %
+      const auto index =
+          static_cast<std::size_t>(std::floor((glfwGetTime() - start) * clip.framesPerSecond)) %
           clip.frames.size();
       if (index != bound) {
         std::optional<donner::svg::RendererImage> frame = pool.lend(clip.frames[index]);

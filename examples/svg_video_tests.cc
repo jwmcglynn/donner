@@ -98,8 +98,7 @@ RendererBitmap Composed(RendererBitmap backdrop, const RendererBitmap& frame, Ve
     std::copy_n(frame.pixels.begin() + static_cast<std::ptrdiff_t>(y * frame.rowBytes),
                 frame.dimensions.x * 4,
                 backdrop.pixels.begin() +
-                    static_cast<std::ptrdiff_t>((origin.y + y) * backdrop.rowBytes +
-                                                origin.x * 4));
+                    static_cast<std::ptrdiff_t>((origin.y + y) * backdrop.rowBytes + origin.x * 4));
   }
   return backdrop;
 }
@@ -254,7 +253,8 @@ TEST(SvgVideoIvfTest, RejectsMalformedFiles) {
       {"truncated frame header", valid.substr(0, 32 + 6), "truncated frame header"},
       {"truncated frame data", valid.substr(0, valid.size() - 1), "truncated frame data"},
       {"empty frame", IvfBytes(1, 0), "empty or larger"},
-      {"frame over the limit", IvfBytes(1, 64), "empty or larger", VideoLimits{.maxFrameBytes = 63}},
+      {"frame over the limit", IvfBytes(1, 64), "empty or larger",
+       VideoLimits{.maxFrameBytes = 63}},
       {"frame size past the file", patched(valid, 32, std::string("\xff\xff\xff\x7f", 4)),
        "truncated frame data"},
       {"too many frames", IvfBytes(3, 1), "more frames", VideoLimits{.maxFrames = 2}},
@@ -284,8 +284,8 @@ TEST(SvgVideoIvfTest, DecoderRejectsCorruptAndOversizedFrames) {
   std::unique_ptr<VideoDecoder> small = CreateAv1Decoder(Vector2i(64, 36));
   ASSERT_THAT(small, testing::NotNull());
   pictures.clear();
-  const bool decoded = small->decode(std::get<IvfFile>(parsed).frames[0], pictures) &&
-                       small->flush(pictures);
+  const bool decoded =
+      small->decode(std::get<IvfFile>(parsed).frames[0], pictures) && small->flush(pictures);
   EXPECT_THAT(decoded, IsFalse());
   EXPECT_THAT(pictures, SizeIs(0));
 }

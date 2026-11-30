@@ -175,8 +175,10 @@ DecodedPicture ConvertToBt709Yuv420(const svg::RendererBitmap& bitmap) {
           ++samples;
         }
       }
-      picture.u[cy * chromaWidth + cx] = Clamp8(static_cast<int>(128.0 + 224.0 * cb / samples + 0.5));
-      picture.v[cy * chromaWidth + cx] = Clamp8(static_cast<int>(128.0 + 224.0 * cr / samples + 0.5));
+      picture.u[cy * chromaWidth + cx] =
+          Clamp8(static_cast<int>(128.0 + 224.0 * cb / samples + 0.5));
+      picture.v[cy * chromaWidth + cx] =
+          Clamp8(static_cast<int>(128.0 + 224.0 * cr / samples + 0.5));
     }
   }
   return picture;

@@ -20,8 +20,7 @@ public:
   Av1Decoder(const Av1Decoder&) = delete;
   Av1Decoder& operator=(const Av1Decoder&) = delete;
 
-  bool decode(std::span<const std::uint8_t> frame,
-              std::vector<DecodedPicture>& pictures) override {
+  bool decode(std::span<const std::uint8_t> frame, std::vector<DecodedPicture>& pictures) override {
     Dav1dData data{};
     std::uint8_t* buffer = dav1d_data_create(&data, frame.size());
     if (buffer == nullptr) {
@@ -95,8 +94,8 @@ private:
     copyPlane(out.u.data(), picture.data[1], picture.stride[1], chromaWidth, chromaHeight);
     copyPlane(out.v.data(), picture.data[2], picture.stride[1], chromaWidth, chromaHeight);
     const Dav1dSequenceHeader* sequence = picture.seq_hdr;
-    out.matrix = sequence != nullptr && (sequence->mtrx == DAV1D_MC_BT601 ||
-                                         sequence->mtrx == DAV1D_MC_BT470BG)
+    out.matrix = sequence != nullptr &&
+                         (sequence->mtrx == DAV1D_MC_BT601 || sequence->mtrx == DAV1D_MC_BT470BG)
                      ? YuvMatrix::Bt601
                      : YuvMatrix::Bt709;
     out.fullRange = sequence != nullptr && sequence->color_range != 0;
@@ -120,7 +119,8 @@ std::unique_ptr<VideoDecoder> CreateAv1Decoder(Vector2i dimensions) {
   settings.max_frame_delay = 1;
   // Refuse any frame larger than the size the container declared, so a hostile stream cannot make
   // the decoder allocate more than that.
-  settings.frame_size_limit = static_cast<unsigned>(dimensions.x) * static_cast<unsigned>(dimensions.y);
+  settings.frame_size_limit =
+      static_cast<unsigned>(dimensions.x) * static_cast<unsigned>(dimensions.y);
   settings.all_layers = 0;
   //! [decoder_settings]
   Dav1dContext* context = nullptr;
