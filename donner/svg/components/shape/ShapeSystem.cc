@@ -794,13 +794,11 @@ public:
       return false;
     }
     accumulateSizedElement(child, worldFromChild * targetFromWorld_);
-    if (failed_) {
+    if (failed_ || accumulateText(child) || failed_) {
       return false;
     }
-    if (RendersWithoutChildren(LightElement(child).try_get<RenderingBehaviorComponent>())) {
-      return false;
-    }
-    return !accumulateText(child) && !failed_;
+    // Children that are never rendered on their own, such as foreignObject content, add nothing.
+    return !RendersWithoutChildren(LightElement(child).try_get<RenderingBehaviorComponent>());
   }
 
   std::optional<Box2d> result() const { return failed_ ? std::nullopt : bounds_; }
