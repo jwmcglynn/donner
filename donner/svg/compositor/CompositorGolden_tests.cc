@@ -872,11 +872,13 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingEle
         if (*promoted != '\0') {
           // A path with markers has no range bounds, so its promotion is refused and the case
           // compares its owning tiles instead.
-          // A `<use>` that references nothing yet draws nothing, so it has no bounds either.
-          const bool expectLayer =
-              std::string_view(promoted) == "#other" ||
-              (std::string_view(item.name) != "marker" &&
-               !(std::string_view(item.name) == "use" && std::string_view(edit.name) == "added"));
+          // Before the `added` edit, a `<use>` or a filter reference resolves to nothing, so the
+          // target draws nothing and has no bounds either.
+          const std::string_view kind(item.name);
+          const bool refersToNothing =
+              std::string_view(edit.name) == "added" && (kind == "use" || kind == "filter");
+          const bool expectLayer = std::string_view(promoted) == "#other" ||
+                                   (kind != "marker" && !refersToNothing);
           ASSERT_EQ(compositor
                         .promoteEntity(document.querySelector(promoted)->unsafeEntityHandle().entity(),
                                        InteractionHint::Selection)
