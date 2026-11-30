@@ -225,11 +225,8 @@ FrameSpec Rect(int left, int top, int width, int height, std::uint8_t index, int
 /// A frame declaring \p width x \p height pixels whose image data is \p data, for rectangles too
 /// large to list their indices.
 FrameSpec Declared(int left, int top, int width, int height, std::vector<std::uint8_t> data) {
-  return FrameSpec{.left = left,
-                   .top = top,
-                   .width = width,
-                   .height = height,
-                   .rawImageData = std::move(data)};
+  return FrameSpec{
+      .left = left, .top = top, .width = width, .height = height, .rawImageData = std::move(data)};
 }
 
 /// A straight-alpha bitmap of \p size filled with \p fill.

@@ -598,8 +598,8 @@ std::optional<std::size_t> GifRetainedBytes(Vector2i screen, std::uint64_t large
                                             bool restorePrevious, std::uint64_t sizeMax) {
   // The screen's sides are 16-bit fields and the frame pixels lie within it, so these products
   // and sums fit in 64 bits; only the narrowing to the caller's size range can fail.
-  const std::uint64_t canvas = std::uint64_t(std::max(screen.x, 0)) *
-                               std::uint64_t(std::max(screen.y, 0)) * 4u;
+  const std::uint64_t canvas =
+      std::uint64_t(std::max(screen.x, 0)) * std::uint64_t(std::max(screen.y, 0)) * 4u;
   const std::uint64_t total = canvas * (restorePrevious ? 2u : 1u) + largestFramePixels;
   if (total > sizeMax) {
     return std::nullopt;

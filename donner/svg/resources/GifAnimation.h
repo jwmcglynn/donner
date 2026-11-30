@@ -126,9 +126,7 @@ public:
   /// Bytes this index holds: the shared encoded file and the frame entries.
   [[nodiscard]] std::size_t heldBytes() const;
   /// The encoded bytes the frame offsets refer to.
-  [[nodiscard]] std::span<const std::uint8_t> bytes() const UTILS_LIFETIME_BOUND {
-    return *bytes_;
-  }
+  [[nodiscard]] std::span<const std::uint8_t> bytes() const UTILS_LIFETIME_BOUND { return *bytes_; }
   /**
    * Color of logical-screen pixels the first frame does not cover. It reproduces the single-image
    * decode, which fills them with the background entry of the global color table with red and
