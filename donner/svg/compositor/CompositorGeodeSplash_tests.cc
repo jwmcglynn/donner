@@ -1634,13 +1634,13 @@ TEST(CompositorGeodeSplashTest, MaskedChildDragFollowsSingleActiveDragAcrossProm
   // A selection promoted alongside the drag, in either order, leaves the drag on the fast path.
   for (int step = 1; step <= 4; ++step) {
     if (step % 2 == 0) {
-      (void)compositor.promoteEntity(other, InteractionHint::Selection);
+      ASSERT_TRUE(compositor.promoteEntity(other, InteractionHint::Selection).promotedLayer());
       ASSERT_TRUE(
           compositor.promoteEntity(target, InteractionHint::ActiveDrag).owningTilesRequired());
     } else {
       ASSERT_TRUE(
           compositor.promoteEntity(target, InteractionHint::ActiveDrag).owningTilesRequired());
-      (void)compositor.promoteEntity(other, InteractionHint::Selection);
+      ASSERT_TRUE(compositor.promoteEntity(other, InteractionHint::Selection).promotedLayer());
     }
     targetElement.setTransform(Transform2d::Translate(Vector2d(2.0 * step, 0)));
     compositor.renderFrame(viewport);
@@ -1649,7 +1649,7 @@ TEST(CompositorGeodeSplashTest, MaskedChildDragFollowsSingleActiveDragAcrossProm
 
   // Two active-drag entities are a multi-selection drag: the owner renders from source.
   ASSERT_TRUE(compositor.promoteEntity(target, InteractionHint::ActiveDrag).owningTilesRequired());
-  (void)compositor.promoteEntity(other2, InteractionHint::ActiveDrag);
+  ASSERT_TRUE(compositor.promoteEntity(other2, InteractionHint::ActiveDrag).promotedLayer());
   targetElement.setTransform(Transform2d::Translate(Vector2d(10, 0)));
   compositor.renderFrame(viewport);
   EXPECT_EQ(compositor.lastRenderFrameStats().maskedChildComposeTileCount, 0);

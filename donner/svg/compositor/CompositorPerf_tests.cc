@@ -151,6 +151,9 @@ TEST_F(CompositorPerfTest, PromoteDemoteCycle_1kNodes) {
   const Entity entity = target->unsafeEntityHandle().entity();
 
   constexpr int kCycles = 1000;
+  // The timed loop measures promotions that succeed, not refusals.
+  ASSERT_EQ(compositor.promoteEntity(entity), CompositorController::PromoteResult::PromotedLayer);
+  compositor.demoteEntity(entity);
   auto start = Clock::now();
   for (int i = 0; i < kCycles; ++i) {
     compositor.promoteEntity(entity);
