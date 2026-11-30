@@ -585,11 +585,63 @@ def _method_complexities(stripped: str) -> Dict[str, int]:
     return result
 
 
+_ROLE_SUFFIXES = ("_tests", "_test", "_fuzzer", "_fuzz", "_benchmarks", "_benchmark", "_bench")
+_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _strip_role_suffix(stem: str) -> Tuple[str, str]:
+    """Split a known trailing file-role suffix such as `_tests` from a file stem."""
+    for suffix in _ROLE_SUFFIXES:
+        if stem.endswith(suffix):
+            return stem[: -len(suffix)], suffix
+    return stem, ""
+
+
+def _renamed_identifier(old_path: str, new_path: str) -> Tuple[str, str] | None:
+    """Return the (old, new) identifier implied by a file rename, such as Foo.cc -> Bar.cc.
+
+    Matching file-role suffixes (`_tests`, `_fuzzer`, etc.) are stripped so
+    `FooFilter_tests.cc` -> `BarFilter_tests.cc` implies `FooFilter` -> `BarFilter`.
+    """
+    old_base, old_role = _strip_role_suffix(Path(old_path).stem)
+    new_base, new_role = _strip_role_suffix(Path(new_path).stem)
+    if old_role != new_role or old_base == new_base:
+        return None
+    if not all(_IDENTIFIER_RE.fullmatch(name) for name in (old_base, new_base)):
+        return None
+    return old_base, new_base
+
+
+def _renamed_complexities(
+    complexities: Dict[str, int], renamed_identifier: Tuple[str, str] | None
+) -> Dict[str, int]:
+    """Add baseline keys with a renamed file's class name replaced by its new name."""
+    if renamed_identifier is None:
+        return complexities
+    old_name, new_name = renamed_identifier
+    old_name_re = re.compile(rf"\b{re.escape(old_name)}(?=$|[^A-Za-z0-9_]|Tests?\b)")
+    result = dict(complexities)
+    for signature, decision_points in complexities.items():
+        renamed = old_name_re.sub(new_name, signature)
+        result[renamed] = max(result.get(renamed, 0), decision_points)
+    return result
+
+
 def _check_method_complexity(
-    stripped: str, baseline_stripped: str | None = None
+    stripped: str,
+    baseline_stripped: str | None = None,
+    baseline_renamed_identifier: Tuple[str, str] | None = None,
 ) -> List[Tuple[int, str, str]]:
-    """Flag supported C++ definitions with too many decision points."""
-    baseline = _method_complexities(baseline_stripped) if baseline_stripped is not None else {}
+    """Flag supported C++ definitions with too many decision points.
+
+    `baseline_renamed_identifier` is the (old, new) class name implied when the baseline came from
+    a file this one was renamed from; baseline definitions then also match under the new name.
+    """
+    baseline = (
+        _renamed_complexities(_method_complexities(baseline_stripped), baseline_renamed_identifier)
+        if baseline_stripped is not None
+        else {}
+    )
     errors: List[Tuple[int, str, str]] = []
     for match in _method_definitions(stripped):
         opening_brace = stripped.find("{", match.start(), match.end())
@@ -884,6 +936,7 @@ def check_file(
     *,
     check_method_complexity: bool = False,
     method_complexity_baseline: str | None = None,
+    method_complexity_baseline_renamed_identifier: Tuple[str, str] | None = None,
 ) -> List[Tuple[int, str, str]]:
     """Check a single file; return list of (line_number, description, remediation).
 
@@ -916,7 +969,13 @@ def check_file(
     errors.extend(_check_ref_return_types(stripped, raw_lines, posix_path))
     errors.extend(_check_xml_scanning(raw, raw_lines, posix_path))
     if check_method_complexity:
-        errors.extend(_check_method_complexity(stripped, method_complexity_baseline))
+        errors.extend(
+            _check_method_complexity(
+                stripped,
+                method_complexity_baseline,
+                method_complexity_baseline_renamed_identifier,
+            )
+        )
 
     return sorted(errors)
 
@@ -965,7 +1024,8 @@ def main(argv: List[str]) -> int:
         "--complexity-baseline-ref",
         help=(
             "Git ref used to suppress definitions that already exceeded the complexity limit. "
-            "Requires --check-method-complexity."
+            "A file renamed since the ref is compared with its baseline path, and a class "
+            "renamed with the file matches under its new name. Requires --check-method-complexity."
         ),
     )
     parser.add_argument(
@@ -984,6 +1044,90 @@ def main(argv: List[str]) -> int:
     return _check_requested_paths(args)
 
 
+def _resolve_baseline_commit(baseline_ref: str) -> str | None:
+    """Resolve `baseline_ref` to a commit SHA, rejecting option-like or unknown refs."""
+    completed = subprocess.run(
+        ["git", "rev-parse", "--verify", "--end-of-options", f"{baseline_ref}^{{commit}}"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode != 0:
+        return None
+    return completed.stdout.strip()
+
+
+def _renamed_sources(baseline_commit: str) -> Dict[str, str]:
+    """Map each C++ file renamed since `baseline_commit` in the working tree to its old path."""
+    completed = subprocess.run(
+        [
+            "git",
+            "diff",
+            "-M",
+            "-l0",
+            "-z",
+            "--name-status",
+            "--diff-filter=R",
+            "--end-of-options",
+            baseline_commit,
+            "--",
+        ]
+        + [f"*{extension}" for extension in sorted(_CPP_EXTS)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode != 0:
+        return {}
+    fields = completed.stdout.split("\0")
+    # Each rename is a status (R<similarity>), the old path, and the new path.
+    return {
+        fields[index + 2]: fields[index + 1]
+        for index in range(0, len(fields) - 2, 3)
+        if fields[index].startswith("R")
+    }
+
+
+def _complexity_baseline(
+    baseline_commit: str | None, file_path: Path, renames: Dict[str, str]
+) -> Tuple[str | None, Tuple[str, str] | None]:
+    """Return the stripped baseline source and any class rename implied by a file rename."""
+    if baseline_commit is None or file_path.suffix not in _CPP_EXTS:
+        return None, None
+    relative_path = Path(os.path.relpath(file_path, Path.cwd())).as_posix()
+    if relative_path not in renames and relative_path in renames.values():
+        return None, None
+    baseline_path = renames.get(relative_path, relative_path)
+    completed = subprocess.run(
+        ["git", "show", f"{baseline_commit}:{baseline_path}"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode != 0:
+        return None, None
+    renamed_identifier = (
+        _renamed_identifier(baseline_path, relative_path)
+        if baseline_path != relative_path
+        else None
+    )
+    return _strip_comments_and_strings(completed.stdout), renamed_identifier
+
+
+def _prepare_complexity_baseline(args) -> Tuple[str | None, Dict[str, str], bool]:
+    """Resolve the baseline commit and rename map when method-complexity baselining is active."""
+    if not (args.check_method_complexity and args.complexity_baseline_ref):
+        return None, {}, True
+    baseline_commit = _resolve_baseline_commit(args.complexity_baseline_ref)
+    if baseline_commit is None:
+        print(
+            f"ERROR: invalid --complexity-baseline-ref: {args.complexity_baseline_ref}",
+            file=sys.stderr,
+        )
+        return None, {}, False
+    return baseline_commit, _renamed_sources(baseline_commit), True
+
+
 def _check_requested_paths(args) -> int:
     inputs = [Path(p) for p in args.paths] if args.paths else [Path("donner"), Path("examples")]
     files = _iter_source_files(inputs)
@@ -992,22 +1136,16 @@ def _check_requested_paths(args) -> int:
         return 0
 
     total_errors = _report_invalid_xml_scan_list_entries() if args.require_allowlisted_files else 0
+    baseline_commit, renames, baseline_ok = _prepare_complexity_baseline(args)
+    if not baseline_ok:
+        return 1
     for f in files:
-        baseline = None
-        if args.check_method_complexity and args.complexity_baseline_ref:
-            relative_path = os.path.relpath(f, Path.cwd())
-            completed = subprocess.run(
-                ["git", "show", f"{args.complexity_baseline_ref}:{relative_path}"],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-            if completed.returncode == 0:
-                baseline = _strip_comments_and_strings(completed.stdout)
+        baseline, renamed_identifier = _complexity_baseline(baseline_commit, f, renames)
         errors = check_file(
             f,
             check_method_complexity=args.check_method_complexity,
             method_complexity_baseline=baseline,
+            method_complexity_baseline_renamed_identifier=renamed_identifier,
         )
         for line, desc, remediation in errors:
             total_errors += 1
