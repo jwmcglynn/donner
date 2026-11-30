@@ -1058,10 +1058,27 @@ TEST_F(CompositorGoldenTest, OnlyEditsThatMayRetargetReferencesRedrawEveryTile) 
     compositor.renderFrame(viewport_);
     compositor.renderFrame(viewport_);
     std::map<uint64_t, uint64_t> generations;
-    for (const CompositorTile& tile : compositor.snapshotTilesForUpload()) {
-      generations[tile.tileId] = tile.generation;
-    }
-    const uint64_t fastPathFrames = compositor.fastPathCountersForTesting().fastPathFrames;
+    const auto recordGenerations = [&] {
+      generations.clear();
+      for (const CompositorTile& tile : compositor.snapshotTilesForUpload()) {
+        generations[tile.tileId] = tile.generation;
+      }
+    };
+    int tiles = 0;
+    const auto countRedrawn = [&] {
+      int redrawn = 0;
+      tiles = 0;
+      for (const CompositorTile& tile : compositor.snapshotTilesForUpload()) {
+        ++tiles;
+        const auto it = generations.find(tile.tileId);
+        if (it == generations.end() || it->second != tile.generation) {
+          ++redrawn;
+        }
+      }
+      return redrawn;
+    };
+    recordGenerations();
+    uint64_t fastPathFrames = compositor.fastPathCountersForTesting().fastPathFrames;
 
     edit.apply(document);
     const auto& state = document.unsafeRegistry().ctx().get<components::RenderTreeState>();
@@ -1071,15 +1088,7 @@ TEST_F(CompositorGoldenTest, OnlyEditsThatMayRetargetReferencesRedrawEveryTile) 
               << "\n";
     compositor.renderFrame(viewport_);
 
-    int redrawn = 0;
-    int tiles = 0;
-    for (const CompositorTile& tile : compositor.snapshotTilesForUpload()) {
-      ++tiles;
-      const auto it = generations.find(tile.tileId);
-      if (it == generations.end() || it->second != tile.generation) {
-        ++redrawn;
-      }
-    }
+    const int redrawn = countRedrawn();
     std::cout << "[restyle-cost] " << edit.name << ": " << redrawn << " of " << tiles
               << " tiles re-rasterized, rasterize "
               << compositor.lastRenderFrameStats().cachedRasterizeMs +
@@ -1098,6 +1107,18 @@ TEST_F(CompositorGoldenTest, OnlyEditsThatMayRetargetReferencesRedrawEveryTile) 
     editor::tests::CompareBitmapToBitmap(renderer_.takeSnapshot(), referenceRenderer.takeSnapshot(),
                                          std::string("restyle_cost_") + edit.name,
                                          editor::tests::PixelmatchIdentityParams());
+
+    if (edit.redrawsEverything) {
+      // The invalidation lasts one frame: the next drag move takes the fast path again and
+      // reuses every tile.
+      recordGenerations();
+      fastPathFrames = compositor.fastPathCountersForTesting().fastPathFrames;
+      document.querySelector("#drag")->cast<SVGGraphicsElement>().setTransform(
+          Transform2d::Translate(Vector2d(9, 4)));
+      compositor.renderFrame(viewport_);
+      EXPECT_EQ(compositor.fastPathCountersForTesting().fastPathFrames, fastPathFrames + 1u);
+      EXPECT_EQ(countRedrawn(), 0) << "the frame after the edit reuses every tile";
+    }
   }
 }
 
