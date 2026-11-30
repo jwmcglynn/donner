@@ -278,8 +278,7 @@ Vector2d ApplySpecifiedDimensions(EntityHandle entity, const SizedElementPropert
   // content an element hosts, have no main branch and never change the host's own size.
   const ComputedShadowTreeComponent* shadowTree = entity.try_get<ComputedShadowTreeComponent>();
   const Entity mainLightRoot = shadowTree ? shadowTree->mainLightRoot() : Entity(entt::null);
-  if (mainLightRoot == entt::null ||
-      entity.registry()->all_of<ViewBoxComponent>(mainLightRoot)) {
+  if (mainLightRoot == entt::null || entity.registry()->all_of<ViewBoxComponent>(mainLightRoot)) {
     if (const std::optional<Lengthd> width = properties.width.get()) {
       size.x = width->toPixels(inheritedViewBox, fontMetrics, Lengthd::Extent::X);
     }
