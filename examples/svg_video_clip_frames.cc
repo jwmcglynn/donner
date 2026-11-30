@@ -33,7 +33,8 @@ constexpr int kFramesPerSecond = 24;
 constexpr int kFrameCount = 48;  // Two seconds, one loop of the clip's animations.
 
 std::optional<donner::svg::SVGDocument> LoadDocument(const char* path) {
-  auto file = donner::ReadFileBounded(path, donner::svg::parser::SVGParser::kDefaultMaximumInputSize);
+  auto file =
+      donner::ReadFileBounded(path, donner::svg::parser::SVGParser::kDefaultMaximumInputSize);
   const auto* source = std::get_if<std::string>(&file);
   if (source == nullptr) {
     std::cerr << donner::FileReadErrorMessage(std::get<donner::FileReadError>(file)) << ": "
