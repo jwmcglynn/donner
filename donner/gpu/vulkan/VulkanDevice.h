@@ -608,6 +608,10 @@ public:
   /// Test/diagnostic accessor.
   std::string lastErrorForTest() const;
 
+  /// Whether this build checks that one thread at a time is inside a device, aborting at the entry
+  /// point a second thread uses. True in debug and sanitizer builds. Test accessor.
+  static bool ChecksExclusiveUseForTest();
+
 protected:
   Status onCreateBuffer(uint32_t slotIndex, const BufferDescriptor& descriptor) override;
   Status onCreateTexture(uint32_t slotIndex, const TextureDescriptor& descriptor) override;

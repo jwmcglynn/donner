@@ -240,6 +240,12 @@ void ExpectTestWindowScale(const gui::EditorWindow& window, const Vector2i& logi
                      static_cast<int>(std::lround(logicalSize.y * contentScale))));
 }
 
+/// Creates the hidden window that hosts a test's shells.
+///
+/// A window hosts at most one live EditorShell, as in the shipped editor: each shell's async
+/// render worker owns the window's render device, so two live shells would use that device from
+/// two threads. Tests that need several shells construct them one after another, ending each
+/// shell's scope before the next shell is constructed.
 gui::EditorWindow MakeHiddenWindow(double contentScale = kTestContentScale) {
   return gui::EditorWindow(TestWindowOptions(
       {
@@ -1109,6 +1115,10 @@ public:
 
   static ImFont* UiBoldFont(const EditorShell& shell) { return shell.uiFontBold_; }
   static ImFont* CodeFont(const EditorShell& shell) { return shell.codeFont_; }
+
+  static bool RotateCursorSetValid(const EditorShell& shell) {
+    return shell.rotateCursorSet_.valid();
+  }
 
   static void RequestFontPreviews(EditorShell& shell, std::vector<std::string> families) {
     shell.visibleFontPreviewFamilies_.insert(families.begin(), families.end());
@@ -3986,14 +3996,17 @@ TEST(EditorShellTest, ConstructsFromSvgPathAndKeepsInvalidSourceEditable) {
   const std::filesystem::path validPath = TempPathForTest("valid.svg");
   WriteTextFile(validPath, kInitialSvg);
 
-  EditorShellOptions pathOptions;
-  pathOptions.svgPath = validPath.string();
-  EditorShell pathShell(window, std::move(pathOptions));
+  // A window hosts one live shell at a time: end this one before the next.
+  {
+    EditorShellOptions pathOptions;
+    pathOptions.svgPath = validPath.string();
+    EditorShell pathShell(window, std::move(pathOptions));
 
-  ASSERT_TRUE(pathShell.valid());
-  EXPECT_TRUE(EditorShellTestAccess::App(pathShell).hasDocument());
-  ASSERT_TRUE(EditorShellTestAccess::App(pathShell).currentFilePath().has_value());
-  EXPECT_EQ(*EditorShellTestAccess::App(pathShell).currentFilePath(), validPath.string());
+    ASSERT_TRUE(pathShell.valid());
+    EXPECT_TRUE(EditorShellTestAccess::App(pathShell).hasDocument());
+    ASSERT_TRUE(EditorShellTestAccess::App(pathShell).currentFilePath().has_value());
+    EXPECT_EQ(*EditorShellTestAccess::App(pathShell).currentFilePath(), validPath.string());
+  }
 
   EditorShell invalidShell(window, OptionsWithSource("<svg><rect></svg>", "broken.svg"));
 
@@ -4107,12 +4120,20 @@ TEST(EditorShellTest, OpenSaveAndRevertUpdateDocumentAndSourceState) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
+  std::string error;
+  {
+    EditorShell invalidSaveShell(window, OptionsWithSource("<svg><rect></svg>", "broken-save.svg"));
+    ASSERT_TRUE(invalidSaveShell.valid());
+    EXPECT_FALSE(EditorShellTestAccess::TrySavePath(invalidSaveShell, "ignored.svg", &error));
+    EXPECT_EQ(error, "No SVG document is loaded.");
+  }
+
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell.valid());
 
   EditorShellTestAccess::SetShowSamplePicker(shell, true);
 
-  std::string error;
+  error.clear();
   EXPECT_FALSE(
       EditorShellTestAccess::TryOpenPath(shell, TempPathForTest("missing.svg").string(), &error));
   EXPECT_EQ(error, "Could not open file.");
@@ -4137,12 +4158,6 @@ TEST(EditorShellTest, OpenSaveAndRevertUpdateDocumentAndSourceState) {
   error.clear();
   EXPECT_FALSE(EditorShellTestAccess::TrySavePath(shell, "", &error));
   EXPECT_EQ(error, "Choose a file path.");
-
-  EditorShell invalidSaveShell(window, OptionsWithSource("<svg><rect></svg>", "broken-save.svg"));
-  ASSERT_TRUE(invalidSaveShell.valid());
-  error.clear();
-  EXPECT_FALSE(EditorShellTestAccess::TrySavePath(invalidSaveShell, "ignored.svg", &error));
-  EXPECT_EQ(error, "No SVG document is loaded.");
 
   const std::filesystem::path savePath = TempPathForTest("saved.svg");
   error.clear();
@@ -4457,17 +4472,23 @@ TEST(EditorShellTest, RevertRequestIgnoresGuardStates) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
-  EditorShell invalidShell(window, OptionsWithSource("<svg><rect></svg>", "broken.svg"));
-  ASSERT_TRUE(invalidShell.valid());
-  EditorShellTestAccess::RequestRevert(invalidShell);
-  EXPECT_FALSE(EditorShellTestAccess::App(invalidShell).hasDocument());
+  // Each guard state gets its own shell, ended before the next because a window hosts one live
+  // shell at a time.
+  {
+    EditorShell invalidShell(window, OptionsWithSource("<svg><rect></svg>", "broken.svg"));
+    ASSERT_TRUE(invalidShell.valid());
+    EditorShellTestAccess::RequestRevert(invalidShell);
+    EXPECT_FALSE(EditorShellTestAccess::App(invalidShell).hasDocument());
+  }
 
-  EditorShell cleanShell(window, OptionsWithSource(kInitialSvg, "clean.svg"));
-  ASSERT_TRUE(cleanShell.valid());
-  const std::string cleanSource = EditorShellTestAccess::Source(cleanShell).getText();
-  EditorShellTestAccess::RequestRevert(cleanShell);
-  EXPECT_EQ(EditorShellTestAccess::Source(cleanShell).getText(), cleanSource);
-  EXPECT_FALSE(EditorShellTestAccess::App(cleanShell).isDirty());
+  {
+    EditorShell cleanShell(window, OptionsWithSource(kInitialSvg, "clean.svg"));
+    ASSERT_TRUE(cleanShell.valid());
+    const std::string cleanSource = EditorShellTestAccess::Source(cleanShell).getText();
+    EditorShellTestAccess::RequestRevert(cleanShell);
+    EXPECT_EQ(EditorShellTestAccess::Source(cleanShell).getText(), cleanSource);
+    EXPECT_FALSE(EditorShellTestAccess::App(cleanShell).isDirty());
+  }
 
   EditorShell dirtyWithoutCleanSource(window, OptionsWithSource(kInitialSvg, "dirty.svg"));
   ASSERT_TRUE(dirtyWithoutCleanSource.valid());
@@ -4535,12 +4556,15 @@ TEST(EditorShellTest, SaveRequestsUseCurrentPathAndFallbackToSaveAs) {
   }
 
   const std::filesystem::path savePath = TempPathForTest("request_save.svg");
-  EditorShell shell(window, OptionsWithSource(kInitialSvg, savePath.string()));
-  ASSERT_TRUE(shell.valid());
+  // A window hosts one live shell at a time: end this one before the next.
+  {
+    EditorShell shell(window, OptionsWithSource(kInitialSvg, savePath.string()));
+    ASSERT_TRUE(shell.valid());
 
-  EditorShellTestAccess::RequestSave(shell);
-  EXPECT_TRUE(std::filesystem::exists(savePath));
-  EXPECT_NE(ReadTextFile(savePath).find("target"), std::string::npos);
+    EditorShellTestAccess::RequestSave(shell);
+    EXPECT_TRUE(std::filesystem::exists(savePath));
+    EXPECT_NE(ReadTextFile(savePath).find("target"), std::string::npos);
+  }
 
   EditorShell untitledShell(window, OptionsWithSource(kInitialSvg, ""));
   ASSERT_TRUE(untitledShell.valid());
@@ -4645,6 +4669,16 @@ TEST(EditorShellTest, ViewportSvgExportRequestsAndWritesCroppedSvg) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
+  const std::filesystem::path exportPath = TempPathForTest("viewport.svg");
+  std::string error;
+  {
+    EditorShell invalidShell(window, OptionsWithSource("<svg><rect></svg>", "broken.svg"));
+    ASSERT_TRUE(invalidShell.valid());
+    EXPECT_FALSE(EditorShellTestAccess::TryExportViewportSvgToPath(invalidShell,
+                                                                   exportPath.string(), &error));
+    EXPECT_EQ(error, "No document is open to export.");
+  }
+
   const std::filesystem::path sourcePath = TempPathForTest("source.svg");
   EditorShell shell(window, OptionsWithSource(kInitialSvg, sourcePath.string()));
   ASSERT_TRUE(shell.valid());
@@ -4658,8 +4692,7 @@ TEST(EditorShellTest, ViewportSvgExportRequestsAndWritesCroppedSvg) {
   EXPECT_TRUE(EditorShellTestAccess::PendingViewportExport(shell));
   EXPECT_TRUE(EditorShellTestAccess::PendingViewportExportOverlay(shell));
 
-  const std::filesystem::path exportPath = TempPathForTest("viewport.svg");
-  std::string error;
+  error.clear();
   EXPECT_TRUE(EditorShellTestAccess::TryExportViewportSvgToPath(shell, exportPath.string(), &error))
       << error;
   EXPECT_FALSE(EditorShellTestAccess::PendingViewportExport(shell));
@@ -4667,13 +4700,6 @@ TEST(EditorShellTest, ViewportSvgExportRequestsAndWritesCroppedSvg) {
   const std::string exported = ReadTextFile(exportPath);
   EXPECT_NE(exported.find("<svg"), std::string::npos);
   EXPECT_NE(exported.find("target"), std::string::npos);
-
-  EditorShell invalidShell(window, OptionsWithSource("<svg><rect></svg>", "broken.svg"));
-  ASSERT_TRUE(invalidShell.valid());
-  error.clear();
-  EXPECT_FALSE(
-      EditorShellTestAccess::TryExportViewportSvgToPath(invalidShell, exportPath.string(), &error));
-  EXPECT_EQ(error, "No document is open to export.");
 
   error.clear();
   EXPECT_FALSE(EditorShellTestAccess::TryExportViewportSvgToPath(
@@ -5156,15 +5182,18 @@ TEST(EditorShellTest, RenderContextMenuOpenStoresPointAndHitElement) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
-  EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
-  ASSERT_TRUE(shell.valid());
+  // A window hosts one live shell at a time: end this one before the next.
+  {
+    EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
+    ASSERT_TRUE(shell.valid());
 
-  EditorShellTestAccess::OpenRenderPaneContextMenu(shell, Vector2d(12.0, 14.0));
+    EditorShellTestAccess::OpenRenderPaneContextMenu(shell, Vector2d(12.0, 14.0));
 
-  EXPECT_TRUE(EditorShellTestAccess::RenderContextMenuOpenRequested(shell));
-  ASSERT_TRUE(EditorShellTestAccess::RenderContextMenuDocumentPoint(shell).has_value());
-  EXPECT_EQ(*EditorShellTestAccess::RenderContextMenuDocumentPoint(shell), Vector2d(12.0, 14.0));
-  EXPECT_TRUE(EditorShellTestAccess::RenderContextMenuHasHitElement(shell));
+    EXPECT_TRUE(EditorShellTestAccess::RenderContextMenuOpenRequested(shell));
+    ASSERT_TRUE(EditorShellTestAccess::RenderContextMenuDocumentPoint(shell).has_value());
+    EXPECT_EQ(*EditorShellTestAccess::RenderContextMenuDocumentPoint(shell), Vector2d(12.0, 14.0));
+    EXPECT_TRUE(EditorShellTestAccess::RenderContextMenuHasHitElement(shell));
+  }
 
   EditorShell invalidShell(window, OptionsWithSource("<svg><rect></svg>", "broken.svg"));
   ASSERT_TRUE(invalidShell.valid());
@@ -5179,17 +5208,19 @@ TEST(EditorShellTest, RenderContextMenuRendersHitEmptyAndNoDocumentStates) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
-  EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
-  ASSERT_TRUE(shell.valid());
-  EditorShellTestAccess::OpenRenderPaneContextMenu(shell, Vector2d(12.0, 14.0));
-  RenderContextMenuFrame(window, shell);
-  EXPECT_FALSE(EditorShellTestAccess::RenderContextMenuOpenRequested(shell));
-  EXPECT_TRUE(EditorShellTestAccess::RenderContextMenuHasHitElement(shell));
+  {
+    EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
+    ASSERT_TRUE(shell.valid());
+    EditorShellTestAccess::OpenRenderPaneContextMenu(shell, Vector2d(12.0, 14.0));
+    RenderContextMenuFrame(window, shell);
+    EXPECT_FALSE(EditorShellTestAccess::RenderContextMenuOpenRequested(shell));
+    EXPECT_TRUE(EditorShellTestAccess::RenderContextMenuHasHitElement(shell));
 
-  EditorShellTestAccess::OpenRenderPaneContextMenu(shell, Vector2d(400.0, 300.0));
-  RenderContextMenuFrame(window, shell);
-  EXPECT_FALSE(EditorShellTestAccess::RenderContextMenuOpenRequested(shell));
-  EXPECT_FALSE(EditorShellTestAccess::RenderContextMenuHasHitElement(shell));
+    EditorShellTestAccess::OpenRenderPaneContextMenu(shell, Vector2d(400.0, 300.0));
+    RenderContextMenuFrame(window, shell);
+    EXPECT_FALSE(EditorShellTestAccess::RenderContextMenuOpenRequested(shell));
+    EXPECT_FALSE(EditorShellTestAccess::RenderContextMenuHasHitElement(shell));
+  }
 
   EditorShell invalidShell(window, OptionsWithSource("<svg><rect></svg>", "broken.svg"));
   ASSERT_TRUE(invalidShell.valid());
@@ -5205,20 +5236,22 @@ TEST(EditorShellTest, DocumentSpaceReplayInputSelectsHitElementAndHandlesGuards)
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
+  {
+    EditorShell invalidShell(window, OptionsWithSource("<svg><rect></svg>", "broken.svg"));
+    ASSERT_TRUE(invalidShell.valid());
+    invalidShell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
+        .documentPoint = Vector2d(12.0, 14.0),
+        .hitElementId = std::string("target"),
+    });
+    EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(invalidShell);
+    EXPECT_TRUE(EditorShellTestAccess::App(invalidShell).selectedElements().empty());
+  }
+
   EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
   ASSERT_TRUE(shell.valid());
 
   EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
   EXPECT_TRUE(EditorShellTestAccess::App(shell).selectedElements().empty());
-
-  EditorShell invalidShell(window, OptionsWithSource("<svg><rect></svg>", "broken.svg"));
-  ASSERT_TRUE(invalidShell.valid());
-  invalidShell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
-      .documentPoint = Vector2d(12.0, 14.0),
-      .hitElementId = std::string("target"),
-  });
-  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(invalidShell);
-  EXPECT_TRUE(EditorShellTestAccess::App(invalidShell).selectedElements().empty());
 
   shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
       .documentPoint = Vector2d(12.0, 14.0),
@@ -7581,40 +7614,58 @@ TEST(EditorShellTest, PrivateUiRenderHelpersCoverPaneToolbarAndPanelStates) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
-  EditorShell shell(window, OptionsWithSource(kReferencedSvg));
-  ASSERT_TRUE(shell.valid());
-  auto target = EditorShellTestAccess::App(shell).document().document().querySelector("#target");
-  ASSERT_TRUE(target.has_value());
-  EditorShellTestAccess::App(shell).setSelection(*target);
-  EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0));
-
-  if (!ImGui::GetIO().Fonts->IsBuilt()) {
-    ImGui::GetIO().Fonts->Build();
-  }
-  window.beginFrame();
-  ImGuiIO& io = ImGui::GetIO();
-  ASSERT_FALSE(io.Fonts->Fonts.empty());
-  EditorShellTestAccess::RenderSourcePane(shell, /*paneOriginY=*/0.0f, /*paneHeight=*/180.0f,
-                                          /*paneWidth=*/260.0f, io.Fonts->Fonts[0]);
-
   constexpr ImGuiWindowFlags kHostFlags =
       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
-  ImGui::SetNextWindowPos(ImVec2(280.0f, 0.0f), ImGuiCond_Always);
-  ImGui::SetNextWindowSize(ImVec2(340.0f, 220.0f), ImGuiCond_Always);
-  ImGui::Begin("EditorShellPrivateUiHost", nullptr, kHostFlags);
-  EditorShellTestAccess::RenderFillStrokeToolbarWidget(shell);
-  EditorShellTestAccess::RenderLayerPanelContents(shell);
-  ImGui::End();
+  ImTextureID fontTextureBeforeSecondShell = 0;
+  // The collapsed-pane splitter frame runs on the first shell before it ends; the invalid shell's
+  // toolbar and layer panel then render in a frame of their own, since a window hosts one live
+  // shell at a time.
+  {
+    EditorShell shell(window, OptionsWithSource(kReferencedSvg));
+    ASSERT_TRUE(shell.valid());
+    auto target = EditorShellTestAccess::App(shell).document().document().querySelector("#target");
+    ASSERT_TRUE(target.has_value());
+    EditorShellTestAccess::App(shell).setSelection(*target);
+    EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0));
 
-  EditorShellTestAccess::RenderSourcePaneSplitter(shell, /*windowWidth=*/640.0f,
-                                                  /*paneOriginY=*/0.0f, /*paneHeight=*/220.0f,
-                                                  /*sourcePaneWidth=*/260.0f);
-  window.endFrame();
-  const ImTextureID fontTextureBeforeSecondShell = ImGui::GetIO().Fonts->TexID;
-  ASSERT_NE(fontTextureBeforeSecondShell, 0u);
+    if (!ImGui::GetIO().Fonts->IsBuilt()) {
+      ImGui::GetIO().Fonts->Build();
+    }
+    window.beginFrame();
+    ImGuiIO& io = ImGui::GetIO();
+    ASSERT_FALSE(io.Fonts->Fonts.empty());
+    EditorShellTestAccess::RenderSourcePane(shell, /*paneOriginY=*/0.0f, /*paneHeight=*/180.0f,
+                                            /*paneWidth=*/260.0f, io.Fonts->Fonts[0]);
 
-  EditorShellTestAccess::SetSourcePaneVisible(shell, false);
-  EditorShellTestAccess::SetSourceFocusMode(shell, true);
+    ImGui::SetNextWindowPos(ImVec2(280.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(340.0f, 220.0f), ImGuiCond_Always);
+    ImGui::Begin("EditorShellPrivateUiHost", nullptr, kHostFlags);
+    EditorShellTestAccess::RenderFillStrokeToolbarWidget(shell);
+    EditorShellTestAccess::RenderLayerPanelContents(shell);
+    ImGui::End();
+
+    EditorShellTestAccess::RenderSourcePaneSplitter(shell, /*windowWidth=*/640.0f,
+                                                    /*paneOriginY=*/0.0f, /*paneHeight=*/220.0f,
+                                                    /*sourcePaneWidth=*/260.0f);
+    window.endFrame();
+    fontTextureBeforeSecondShell = ImGui::GetIO().Fonts->TexID;
+    ASSERT_NE(fontTextureBeforeSecondShell, 0u);
+
+    EditorShellTestAccess::SetSourcePaneVisible(shell, false);
+    EditorShellTestAccess::SetSourceFocusMode(shell, true);
+
+    if (!ImGui::GetIO().Fonts->IsBuilt()) {
+      ImGui::GetIO().Fonts->Build();
+    }
+    window.beginFrame();
+    EditorShellTestAccess::RenderSourcePaneSplitter(shell, /*windowWidth=*/640.0f,
+                                                    /*paneOriginY=*/0.0f, /*paneHeight=*/220.0f,
+                                                    /*sourcePaneWidth=*/0.0f);
+    window.endFrame();
+
+    EXPECT_TRUE(shell.valid());
+  }
+
   EditorShell invalidShell(window, OptionsWithSource("<svg><rect></svg>"));
   ASSERT_TRUE(invalidShell.valid());
   EXPECT_EQ(ImGui::GetIO().Fonts->TexID, fontTextureBeforeSecondShell)
@@ -7630,12 +7681,8 @@ TEST(EditorShellTest, PrivateUiRenderHelpersCoverPaneToolbarAndPanelStates) {
   EditorShellTestAccess::RenderFillStrokeToolbarWidget(invalidShell);
   EditorShellTestAccess::RenderLayerPanelContents(invalidShell);
   ImGui::End();
-  EditorShellTestAccess::RenderSourcePaneSplitter(shell, /*windowWidth=*/640.0f,
-                                                  /*paneOriginY=*/0.0f, /*paneHeight=*/220.0f,
-                                                  /*sourcePaneWidth=*/0.0f);
   window.endFrame();
 
-  EXPECT_TRUE(shell.valid());
   EXPECT_TRUE(invalidShell.valid());
 }
 
@@ -7645,20 +7692,29 @@ TEST(EditorShellTest, SecondShellReusesAtlasFontsWithoutRenaming) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
-  EditorShell shell(window, OptionsWithSource(kInitialSvg));
-  ASSERT_TRUE(shell.valid());
+  // The atlas and its fonts belong to the window and outlive each shell, so the first shell's
+  // font pointers stay comparable after it ends. A window hosts one live shell at a time, so the
+  // second shell is constructed only after the first ends.
   ImFontAtlas& atlas = *ImGui::GetIO().Fonts;
-  const int fontCount = atlas.Fonts.size();
-  ASSERT_GT(fontCount, 0);
-  ImFont* const codeFont = EditorShellTestAccess::CodeFont(shell);
-  ASSERT_NE(codeFont, nullptr);
+  int fontCount = 0;
+  ImFont* codeFont = nullptr;
+  ImFont* uiBoldFont = nullptr;
+  {
+    EditorShell shell(window, OptionsWithSource(kInitialSvg));
+    ASSERT_TRUE(shell.valid());
+    fontCount = atlas.Fonts.size();
+    ASSERT_GT(fontCount, 0);
+    codeFont = EditorShellTestAccess::CodeFont(shell);
+    ASSERT_NE(codeFont, nullptr);
+    uiBoldFont = EditorShellTestAccess::UiBoldFont(shell);
+  }
 
   EditorShell second(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(second.valid());
   EXPECT_EQ(atlas.Fonts.size(), fontCount)
       << "A second shell must reuse the atlas fonts, not insert duplicates";
   EXPECT_EQ(EditorShellTestAccess::CodeFont(second), codeFont);
-  EXPECT_EQ(EditorShellTestAccess::UiBoldFont(second), EditorShellTestAccess::UiBoldFont(shell));
+  EXPECT_EQ(EditorShellTestAccess::UiBoldFont(second), uiBoldFont);
 
   for (ImFont* font : atlas.Fonts) {
     ASSERT_NE(font, nullptr);
@@ -7673,6 +7729,55 @@ TEST(EditorShellTest, SecondShellReusesAtlasFontsWithoutRenaming) {
   ASSERT_EQ(codeFont->ConfigDataCount, 2);
   EXPECT_TRUE(codeFont->ConfigData[1].MergeMode)
       << "The code font must keep its merged symbol range";
+}
+
+#ifdef DONNER_EDITOR_WGPU
+// The shell rasterizes its cursors on the UI thread while it is constructed, so it must use the UI
+// thread's framebuffer device, like the embedded icons. The primary device belongs to the render
+// worker, and UI-thread work on it races that worker. Construction submits nothing to it. (The UI
+// device's own submissions are not a cursor signal: the embedded icons also render on it.)
+TEST(EditorShellTest, ConstructionRasterizesCursorsOnTheUiDevice) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  ASSERT_NE(window.geodeDevice(), nullptr);
+  ASSERT_NE(window.geodeFramebufferDevice(), nullptr);
+  const std::uint64_t primaryBefore = window.geodeDevice()->runtimeDevice().lastSubmittedSerial();
+
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  ASSERT_TRUE(EditorShellTestAccess::RotateCursorSetValid(shell));
+
+  EXPECT_EQ(window.geodeDevice()->runtimeDevice().lastSubmittedSerial(), primaryBefore)
+      << "construction rendered on the render worker's device from the UI thread";
+}
+#endif
+
+// Each shell's render worker owns its window's render device, which is used from one thread at a
+// time, so a window hosts one live shell at a time. A second live shell over the same window would
+// drive that device from a second thread and corrupt it, failing much later in the allocator;
+// constructing one must instead abort at once. The window stays reusable once its shell ends.
+TEST(EditorShellDeathTest, SecondLiveShellOverOneWindowAborts) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EXPECT_FALSE(window.hasAttachedShell());
+  {
+    EditorShell shell(window, OptionsWithSource(kInitialSvg));
+    ASSERT_TRUE(shell.valid());
+    EXPECT_TRUE(window.hasAttachedShell());
+    EXPECT_DEATH(
+        { EditorShell second(window, OptionsWithSource(kInitialSvg)); },
+        "hosts at most one live EditorShell");
+  }
+  EXPECT_FALSE(window.hasAttachedShell());
+
+  EditorShell next(window, OptionsWithSource(kInitialSvg));
+  EXPECT_TRUE(next.valid());
+  EXPECT_TRUE(window.hasAttachedShell());
 }
 
 TEST(EditorShellTest, SourcePaneSplitterDragCollapsesPane) {
@@ -8409,16 +8514,26 @@ TEST(EditorShellTest, SourceHoverRangeGuardsRejectEmptyNoDocumentAndDirtySource)
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
+  // The shell without a document is queried with an element from a document it does not own. That
+  // document lives in a plain EditorApp because a window hosts one live shell at a time.
+  {
+    EditorApp foreignApp;
+    ASSERT_TRUE(foreignApp.loadFromString(kStyledSvg));
+    auto foreignTarget = foreignApp.document().document().querySelector("#target");
+    ASSERT_TRUE(foreignTarget.has_value());
+
+    EditorShell invalidShell(window, OptionsWithSource("<svg><rect></svg>", "broken.svg"));
+    ASSERT_TRUE(invalidShell.valid());
+    EXPECT_TRUE(EditorShellTestAccess::SourceHoverRangesForElements(invalidShell, {*foreignTarget})
+                    .empty());
+  }
+
   EditorShell shell(window, OptionsWithSource(kStyledSvg, "styled.svg"));
   ASSERT_TRUE(shell.valid());
   auto target = EditorShellTestAccess::App(shell).document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
   EXPECT_TRUE(EditorShellTestAccess::SourceHoverRangesForElements(shell, {}).empty());
-
-  EditorShell invalidShell(window, OptionsWithSource("<svg><rect></svg>", "broken.svg"));
-  ASSERT_TRUE(invalidShell.valid());
-  EXPECT_TRUE(EditorShellTestAccess::SourceHoverRangesForElements(invalidShell, {*target}).empty());
 
   EditorShellTestAccess::Source(shell).insertText(" ");
   EXPECT_TRUE(EditorShellTestAccess::SourceHoverRangesForElements(shell, {*target}).empty());
@@ -8449,21 +8564,24 @@ TEST(EditorShellTest, SelectAllCanvasAndTextSelectionPreconditions) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
-  EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
-  ASSERT_TRUE(shell.valid());
+  // A window hosts one live shell at a time: end this one before the next.
+  {
+    EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
+    ASSERT_TRUE(shell.valid());
 
-  EXPECT_TRUE(EditorShellTestAccess::CanvasHasSelectableElements(shell));
-  EditorShellTestAccess::SelectAllCanvasElements(shell);
-  EXPECT_GT(EditorShellTestAccess::App(shell).selectedElements().size(), 1u);
-  EXPECT_FALSE(EditorShellTestAccess::SelectionIsAllText(shell));
+    EXPECT_TRUE(EditorShellTestAccess::CanvasHasSelectableElements(shell));
+    EditorShellTestAccess::SelectAllCanvasElements(shell);
+    EXPECT_GT(EditorShellTestAccess::App(shell).selectedElements().size(), 1u);
+    EXPECT_FALSE(EditorShellTestAccess::SelectionIsAllText(shell));
 
-  auto label = EditorShellTestAccess::App(shell).document().document().querySelector("#label");
-  ASSERT_TRUE(label.has_value());
-  EditorShellTestAccess::App(shell).setSelection(*label);
-  EXPECT_TRUE(EditorShellTestAccess::SelectionIsAllText(shell));
+    auto label = EditorShellTestAccess::App(shell).document().document().querySelector("#label");
+    ASSERT_TRUE(label.has_value());
+    EditorShellTestAccess::App(shell).setSelection(*label);
+    EXPECT_TRUE(EditorShellTestAccess::SelectionIsAllText(shell));
 
-  EditorShellTestAccess::App(shell).clearSelection();
-  EXPECT_FALSE(EditorShellTestAccess::SelectionIsAllText(shell));
+    EditorShellTestAccess::App(shell).clearSelection();
+    EXPECT_FALSE(EditorShellTestAccess::SelectionIsAllText(shell));
+  }
 
   EditorShell invalidShell(window, OptionsWithSource("<svg><rect></svg>", "broken.svg"));
   ASSERT_TRUE(invalidShell.valid());

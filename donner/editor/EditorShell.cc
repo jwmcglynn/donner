@@ -1605,7 +1605,7 @@ void EditorShell::configureEditorFonts() {
   ImGuiIO& io = ImGui::GetIO();
   const gui::EditorWindowFonts& existingFonts = window_.editorFonts();
   if (existingFonts.complete()) {
-    // Multiple EditorShell instances can share one EditorWindow in tests and
+    // A window outlives its shells and can host one after another, in tests and
     // document-replacement workflows. Re-adding fonts after the WGPU backend
     // has uploaded the atlas clears its texture id, leaving the next draw with
     // a null texture view. Reuse the window-owned context-local pointers
@@ -1643,8 +1643,17 @@ void EditorShell::configureEditorFonts() {
   io.FontDefault = window_.editorFonts().uiRegular;
 }
 
+EditorShell::WindowClaim::WindowClaim(gui::EditorWindow& host) : window(host) {
+  window.attachShell();
+}
+
+EditorShell::WindowClaim::~WindowClaim() {
+  window.detachShell();
+}
+
 EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
     : window_(window),
+      windowClaim_(window),
       options_(std::move(options)),
       app_(),
       selectTool_(),
@@ -1734,7 +1743,9 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   textures_.initialize();
   initializePresentationRenderers();
   PrewarmEditorIcons();
-  if (!rotateCursorSet_.initialize(window_.rawHandle(), window_.geodeDevice())) {
+  // Cursors are rasterized here, on the UI thread, so they use the UI thread's framebuffer device
+  // like the embedded icons above. The primary device belongs to the render worker.
+  if (!rotateCursorSet_.initialize(window_.rawHandle(), UiGeodeDevice(window_))) {
     std::fprintf(stderr, "[editor] custom rotate cursor unavailable; using fallback cursor\n");
   }
 
