@@ -44,6 +44,7 @@ donner_cc_library(
         "PathOps.cc",
         "RcString.cc",
         "Transform.cc",
+        "VectorMap.cc",
     ],
     hdrs = [
         "BezierUtils.h",
@@ -76,6 +77,8 @@ donner_cc_library(
         "Utf8.h",
         "Utils.h",
         "Vector2.h",
+        "VectorMap.h",
+        "VectorSet.h",
     ],
     visibility = ["//visibility:public"],
     deps = [
@@ -348,6 +351,8 @@ donner_cc_test(
         "tests/Utf8_tests.cc",
         "tests/Utils_tests.cc",
         "tests/Vector2_tests.cc",
+        "tests/VectorMap_tests.cc",
+        "tests/VectorSet_tests.cc",
     ],
     data = [
         ":base_tests_testdata",
