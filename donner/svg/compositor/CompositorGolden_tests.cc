@@ -1008,15 +1008,15 @@ TEST_F(CompositorGoldenTest, IdEditAfterAStructuralRemapRedrawsTheReferencingEle
     </svg>)svg";
   SVGDocument document = parseDocument(kSource);
   CompositorController compositor(document, renderer_);
-  ASSERT_EQ(compositor.promoteEntity(document.querySelector("#other")->unsafeEntityHandle().entity(),
-                                     InteractionHint::Selection),
-            CompositorController::PromoteResult::PromotedLayer);
+  ASSERT_EQ(
+      compositor.promoteEntity(document.querySelector("#other")->unsafeEntityHandle().entity(),
+                               InteractionHint::Selection),
+      CompositorController::PromoteResult::PromotedLayer);
   compositor.renderFrame(viewport_);
   compositor.renderFrame(viewport_);
 
   SVGDocument reparsed = parseDocument(kSource);
-  EXPECT_FALSE(
-      reparsed.unsafeRegistry().ctx().get<components::RenderTreeState>().idsChanged)
+  EXPECT_FALSE(reparsed.unsafeRegistry().ctx().get<components::RenderTreeState>().idsChanged)
       << "the ids a parse assigns are not edits";
   const std::unordered_map<Entity, Entity> remap = BuildStructuralEntityRemap(document, reparsed);
   ASSERT_FALSE(remap.empty());
@@ -1029,10 +1029,9 @@ TEST_F(CompositorGoldenTest, IdEditAfterAStructuralRemapRedrawsTheReferencingEle
     compositor.renderFrame(viewport_);
     svg::Renderer referenceRenderer;
     RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
-    editor::tests::CompareBitmapToBitmap(
-        renderer_.takeSnapshot(), referenceRenderer.takeSnapshot(),
-        "id_edit_after_structural_remap_" + std::to_string(frame),
-        editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(renderer_.takeSnapshot(), referenceRenderer.takeSnapshot(),
+                                         "id_edit_after_structural_remap_" + std::to_string(frame),
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
