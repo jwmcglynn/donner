@@ -7,7 +7,7 @@ load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
 load("@rules_python//python:defs.bzl", "py_test")
 load("//build_defs:dep_audit.bzl", "configured_dependency_audit_test")
 load("//build_defs:packaged_resources.bzl", "packaged_resource_bundle")
-load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_test", "donner_multi_transitioned_test", "identical_code_folding_linkopts")
+load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_fuzzer", "donner_cc_test", "donner_multi_transitioned_test", "identical_code_folding_linkopts")
 load("//tools/rust_boundary:dependency_audit.bzl", "no_rust_dependency_audit_test")
 
 config_setting(
@@ -402,19 +402,40 @@ selects.config_setting_group(
     ],
 )
 
+# The IVF reader and color conversion; the decoder seam is declared here and implemented below.
 cc_library(
     name = "svg_video_media",
-    srcs = [
-        "svg_video_av1.cc",
-        "svg_video_media.cc",
-    ],
+    srcs = ["svg_video_media.cc"],
     hdrs = ["svg_video_media.h"],
     target_compatible_with = _NATIVE_ONLY,
     deps = [
         "//donner/base",
         "//donner/svg/renderer:renderer_image",
+    ],
+)
+
+# The AV1 decoder behind the seam: the only target that names dav1d.
+cc_library(
+    name = "svg_video_av1",
+    srcs = ["svg_video_av1.cc"],
+    target_compatible_with = _NATIVE_ONLY,
+    deps = [
+        ":svg_video_media",
         "@dav1d",
     ],
+)
+
+filegroup(
+    name = "svg_video_ivf_corpus",
+    srcs = ["video/clip.ivf"],
+)
+
+donner_cc_fuzzer(
+    name = "svg_video_ivf_fuzzer",
+    srcs = ["svg_video_ivf_fuzzer.cc"],
+    corpus = ":svg_video_ivf_corpus",
+    target_compatible_with = _NATIVE_ONLY,
+    deps = [":svg_video_media"],
 )
 
 # Everything the player links besides its notice, so the notice can be derived from it.
@@ -423,6 +444,7 @@ cc_library(
     target_compatible_with = _NATIVE_ONLY,
     visibility = ["//third_party/licenses:__pkg__"],
     deps = [
+        ":svg_video_av1",
         ":svg_video_media",
         "//donner/base",
         "@donner",
@@ -523,6 +545,7 @@ donner_cc_test(
         "geode",
     ],
     deps = [
+        ":svg_video_av1",
         ":svg_video_media",
         "//donner/base",
         "//donner/base:runfiles",
