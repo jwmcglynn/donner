@@ -704,4 +704,130 @@ wasm_ci_test(
     profile = "editor-wasm",
 )
 
+# The editor's scheduler configuration in its threaded WebAssembly build. The shipped editor does
+# not create a scheduler yet; the probe modules below are its only users.
+cc_library(
+    name = "editor_task_scheduler",
+    srcs = ["EditorTaskScheduler.cc"],
+    hdrs = ["EditorTaskScheduler.h"],
+    deps = ["//donner/base/tasks:task_scheduler"],
+)
+
+# Threaded modules built like the editor's that create its scheduler: one with every worker
+# starting, one that refuses the second worker's start. They are tests, never shipped.
+[
+    cc_binary(
+        name = name,
+        testonly = True,
+        srcs = [
+            "BrowserGpuOwnerWait.cc",
+            "BrowserGpuOwnerWait.h",
+            "EditorSchedulerProbe.cc",
+        ],
+        copts = ["-pthread"] + extra_copts,
+        linkopts = [
+            "-pthread",
+            "-sPROXY_TO_PTHREAD",
+            "-sEXIT_RUNTIME=1",
+            "-sENVIRONMENT=node,worker",
+            # The application pthread and the scheduler's workers.
+            "-sPTHREAD_POOL_SIZE=3",
+            "-Wl,--wrap=emscripten_futex_wait",
+            "-Wl,--wrap=_ZN6donner3gpu7browser23IsBrowserGpuOwnerThreadEv",
+            "-Wl,--wrap=_ZN6donner3gpu7browser26ProcessBrowserGpuOwnerWaitEv",
+        ] + extra_linkopts,
+        tags = [
+            "manual",
+            "wasm",
+        ],
+        target_compatible_with = select({
+            ":wasm_enabled": [],
+            "//conditions:default": ["@platforms//:incompatible"],
+        }),
+        deps = [
+            ":editor_task_scheduler",
+            "//donner/base:fatal_abort",
+            "//donner/base:stall_guard",
+            "//donner/base/tasks:task_scheduler",
+            "//donner/gpu",
+            "//donner/gpu/browser:browser_device",
+            "//donner/gpu/browser:emscripten_browser_bridge",
+        ],
+    )
+    for name, extra_copts, extra_linkopts in [
+        ("editor_scheduler_probe_module", [], []),
+        (
+            "editor_scheduler_failed_start_probe_module",
+            ["-DDONNER_PROBE_STARTS_ALLOWED=1"],
+            ["-Wl,--wrap=pthread_create"],
+        ),
+    ]
+]
+
+[
+    wasm_cc_binary(
+        name = "_{}_wasm".format(name),
+        testonly = True,
+        cc_target = ":" + name,
+        # The glue loads the module by the linked binary's name.
+        outputs = [
+            name + ".js",
+            name + ".wasm",
+        ],
+        tags = [
+            "manual",
+            "wasm",
+        ],
+        target_compatible_with = select({
+            ":wasm_enabled": [],
+            "//conditions:default": ["@platforms//:incompatible"],
+        }),
+    )
+    for name in [
+        "editor_scheduler_probe_module",
+        "editor_scheduler_failed_start_probe_module",
+    ]
+]
+
+editor_wasm_geode_transitioned_target(
+    name = "_editor_scheduler_probes",
+    testonly = True,
+    browser_backend = True,
+    dep = ":_editor_scheduler_probe_module_wasm",
+    visibility = ["//visibility:private"],
+)
+
+editor_wasm_geode_transitioned_target(
+    name = "_editor_scheduler_failed_start_probes",
+    testonly = True,
+    browser_backend = True,
+    dep = ":_editor_scheduler_failed_start_probe_module_wasm",
+    visibility = ["//visibility:private"],
+)
+
+[
+    py_test(
+        name = name,
+        size = "small",
+        srcs = ["editor_scheduler_probe_test.py"],
+        args = [mode, "$(rlocationpaths %s)" % probes],
+        data = [
+            probes,
+            "@rules_nodejs//nodejs:current_node_runtime",
+        ],
+        env = {"DONNER_NODE_PATH": "$(NODE_PATH)"},
+        main = "editor_scheduler_probe_test.py",
+        toolchains = ["@rules_nodejs//nodejs:current_node_runtime"],
+        deps = ["@rules_python//python/runfiles"],
+    )
+    for name, mode, probes in [
+        ("editor_scheduler_probe_test", "full", ":_editor_scheduler_probes"),
+        (
+            "editor_scheduler_failed_start_probe_test",
+            "failed-start",
+            ":_editor_scheduler_failed_start_probes",
+        ),
+    ]
+]
+
 ci_darwin_targets()
