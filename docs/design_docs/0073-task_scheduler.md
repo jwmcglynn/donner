@@ -306,16 +306,19 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
     tests in CI, and a consumer-module build with `threading = False` builds `@donner//:donner`.
 - [ ] Milestone S8: Renderer threading and the render worker (13 days). After S5 and S7.
   - [ ] The Donner lock type and the conversions in the software path (`PackagedResource`,
-        `SubDocumentAdmission`, `CatalogEncodedFontStore`, `SystemFontProvider`'s once flag),
-        `-fno-threadsafe-statics` for Donner's sources when compiled out, and
-        `ThreadingMode::ConcurrentDom` rejected when compiled out (1.5 days).
+        `SubDocumentAdmission`, `CatalogEncodedFontStore`, `DocumentResourceFamilyBudget`, the
+        style pass's worker registry, the scheduler's own mutexes, `SystemFontProvider`'s once
+        flag), and `-fno-threadsafe-statics` for Donner's sources when compiled out (1.5 days).
   - [ ] `svg::RendererOptions` replacing the two `Renderer` constructors, with the scheduler
         field, and the `--threads` option of `donner-cli`, which configures the default scheduler
         that field falls back to (0.5 day).
   - [ ] `AsyncRenderer` renamed `editor::RenderWorker` with `RenderWorkerOptions`, across the
         editor, the editor-control tool, the replay tool and the tests (1.5 days).
   - [ ] The shared iteration function, `Inline` mode, `runIdleWork` slices, and the
-        style-source annotation parse run inline when compiled out (4.5 days).
+        style-source annotation parse run inline when compiled out, with `DocumentState`'s locks
+        converted and `ThreadingMode::ConcurrentDom` rejected when compiled out (4.5 days). They
+        land with `Inline` mode because until then the editor's render thread selects
+        `ConcurrentDom`, so the document needs real locks in both builds.
   - [ ] The editor Wasm build creates its scheduler at start-up on the application pthread from
         `EditorWasmTaskSchedulerOptions()` and raises `PTHREAD_POOL_SIZE` by its worker count; an
         editor smoke test records the worker count it obtained and the peak heap with the scheduler
@@ -757,11 +760,13 @@ same results. The tests that reach the threaded scheduler's internals (the sleep
 protocol, scopes on workers, adoption, worker stacks and policy, and the parker pool) use
 `scheduler_test_utils`, which is incompatible with the compiled-out setting, so a broad build with
 threading compiled out skips them, as it skips the style pass's `style_parallel_tests`; the cases
-of `css_cascade_renderer_options_tests` that assert scheduled work skip themselves. The deque,
-parker and record-pool tests do not depend on the setting and run in both. Each compiled-out
-variant also has a macOS form, `ci_darwin_ci_no_threads_<test>`. Each client's
-differential tests compare serial and threaded output in the default build and run serially in
-the compiled-out variant.
+of `css_cascade_renderer_options_tests` that assert scheduled work skip themselves, so its
+compiled-out variant builds and links it with every current case skipped. The deque, parker and
+record-pool tests do not depend on the setting and run in both.
+`//donner/base:threading_default_test` fails when the shipped default (threading compiled in, in
+Bazel and in the generated CMake build) changes without it. Each compiled-out variant also has a
+macOS form, `ci_darwin_ci_no_threads_<test>`. Each client's differential tests compare serial and
+threaded output in the default build and run serially in the compiled-out variant.
 
 ### Renderer Threading
 
@@ -828,12 +833,13 @@ Questions. No API in `donner/svg/renderer` is asynchronous by contract.
 
 | Site | Today | With threading compiled out |
 | ---- | ----- | --------------------------- |
-| Scheduler | workers | inline implementation |
+| Scheduler | workers; mutexes on the default scheduler and the coroutine frame pool | inline implementation; the mutexes are the Donner lock type |
 | `AsyncRenderer` `std::thread` | render worker | `RenderWorker` in `Inline`; no thread compiled |
 | `EditorShell` `std::async` | detached style-source annotation parse | runs inline at the request point |
-| `DocumentState` | `ConcurrentDom` mutex and condition variables | removed; selecting `ConcurrentDom` fails a release assertion |
-| `SystemFontProvider` | `std::call_once` (`pthread_once` on libstdc++) | a plain once flag |
+| `DocumentState` | `ConcurrentDom` reader and writer gate (two mutexes and a condition variable); the mutation-log mutex | the mutexes are the Donner lock type; the condition variable is removed; selecting `ConcurrentDom` fails a release assertion. Converted with `Inline` mode: until then the editor's render thread selects `ConcurrentDom`, so the document keeps the standard mutexes in both builds |
+| `SystemFontProvider` | `std::call_once` (`pthread_once` on libstdc++) | `donner::CallOnce`, a plain flag |
 | `PackagedResource`, `SubDocumentAdmission`, `CatalogEncodedFontStore` | mutexes on process-wide state | the Donner lock type, a no-op |
+| `DocumentResourceFamilyBudget`, the style pass's worker registry in `StyleSystem` | mutexes on per-document and per-pass state | the Donner lock type, a no-op |
 | Function-local statics | guard calls | none (`-fno-threadsafe-statics`) |
 | Relaxed counters, `thread_local` roles, `CompositorController` cancel flag | atomics without wait | unchanged |
 | Geode common: `RendererGeode` texture-pool registry, `HeadlessDevicePool`, `GeodeFilterEngine`, `GeodeHandleRetirement`, `GeodeDevice` (a mutex and a `timed_mutex`); `gpu/DeviceLost`, `gpu/TextureExport.h`, `gpu/shader/LinkedProjection.cc` | mutexes | the lock type, in Milestone S9 |
@@ -845,6 +851,17 @@ Questions. No API in `donner/svg/renderer` is asynchronous by contract.
 | Wasm owner-wait and abort probes (`pthread_create`, `std::thread`) | test probes | not in compiled-out targets |
 | `EditorShell` catalog font wake target | a mutex (`catalogFontWakeTarget_->mutex`) | unchanged; the editor is not in the symbol check |
 | `NativeMenuMac.h` | `pendingMutex_` (native macOS editor) | unchanged; the editor is not in the symbol check |
+
+The Donner lock type is `donner::Mutex` in `donner/base/Mutex.h`: `std::mutex` with threading
+compiled in, and with it compiled out a lock that does nothing, constant-initialized and trivially
+destructible, so a function-local static one needs no guard. The same header gives
+`donner::OnceFlag` and `donner::CallOnce`, `std::call_once` or a plain flag.
+`//donner/base:mutex_tests` runs in both builds and under ThreadSanitizer. A lock that does
+nothing is correct only while no Donner code starts a thread, so the two editor libraries that
+start their own threads, `//donner/editor:async_renderer` (the render thread) and
+`//donner/editor:editor_shell` (a background parse), are incompatible with
+`//donner/base:threading_disabled` until the render worker runs `Inline`, and a broad
+compiled-out build skips the editor products that link them.
 
 With threading compiled out, the threading library dependency is gone from the scheduler, the
 library's caches, `DocumentState` and the render worker. A symbol check verifies it, scoped to

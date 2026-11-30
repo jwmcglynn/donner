@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/Mutex.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
@@ -19,8 +20,8 @@ constexpr size_t kMaximumFamilies = 64;
 constexpr size_t kMaximumGraphWork = 128 * 1024;
 
 // Only admission metadata is protected. Registry traversal and parser callbacks stay outside.
-std::mutex& AdmissionMutex() {
-  static std::mutex mutex;
+Mutex& AdmissionMutex() {
+  static Mutex mutex;
   return mutex;
 }
 

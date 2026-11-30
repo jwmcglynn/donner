@@ -11,6 +11,7 @@
 #include <sstream>
 
 #include "donner/base/MathUtils.h"
+#include "donner/base/Mutex.h"
 #include "donner/base/PackagedResourcePaths.h"
 #ifndef __EMSCRIPTEN__
 #include <dirent.h>
@@ -59,8 +60,8 @@ std::vector<const PackagedResource*>& Registry() {
   static std::vector<const PackagedResource*> resources;
   return resources;
 }
-std::mutex& SessionMutex() {
-  static std::mutex mutex;
+Mutex& SessionMutex() {
+  static Mutex mutex;
   return mutex;
 }
 std::shared_ptr<PackagedResourceSession>& ApplicationSession() {
@@ -274,7 +275,7 @@ struct InstalledDirectory {
     }
   }
   std::string path;
-  std::mutex mutex;
+  Mutex mutex;
   int directory = -1;
   bool checked = false;
   bool valid = false;
@@ -387,7 +388,7 @@ PackagedResourceProvider PackagedResourceDirectoryProvider(std::string root) {
 
 struct PackagedResourceSession::Impl {
   explicit Impl(PackagedResourceProvider source) : provider(std::move(source)) {}
-  mutable std::mutex mutex;
+  mutable Mutex mutex;
   PackagedResourceProvider provider;
   std::map<std::string, ResourceBytes> bytes;
   std::set<std::string> failures;

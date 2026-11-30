@@ -1,5 +1,6 @@
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@donner_config//:config.bzl", "DONNER_CONFIG")
+load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//build_defs:rules.bzl", "ci_platform_test")
 load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
@@ -31,6 +32,15 @@ donner_cc_library(
         "//conditions:default": [],
     }),
     visibility = ["//visibility:public"],
+)
+
+# The lock and once-flag types of Donner's own shared state: the standard ones, or with threading
+# compiled out, ones that do nothing.
+donner_cc_library(
+    name = "mutex",
+    hdrs = ["Mutex.h"],
+    visibility = ["//visibility:public"],
+    deps = [":threading_config"],
 )
 
 donner_cc_library(
@@ -262,6 +272,42 @@ donner_cc_test(
         ":gtest_timeout_budget",
         "@com_google_gtest//:gtest_main",
     ],
+)
+
+# Also runs with threading compiled out, as ci_no_threads_mutex_tests, and under ThreadSanitizer.
+donner_cc_test(
+    name = "mutex_tests",
+    srcs = ["tests/Mutex_tests.cc"],
+    # The build the test expects; a header that disagrees with the setting fails it.
+    env = select({
+        ":threading_disabled": {"DONNER_EXPECT_THREADING_ENABLED": "0"},
+        "//conditions:default": {"DONNER_EXPECT_THREADING_ENABLED": "1"},
+    }),
+    deps = [
+        ":mutex",
+        ":threading_config",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+# Fails when the shipped default of :threading changes without this test changing with it.
+py_test(
+    name = "threading_default_test",
+    size = "small",
+    srcs = ["tests/threading_default_test.py"],
+    args = [
+        "$(rlocationpath //config:extensions.bzl)",
+        "$(rlocationpath @donner_config//:config.bzl)",
+        "$(rlocationpath :BUILD.bazel)",
+        "$(rlocationpath //tools/cmake:gen_cmakelists.py)",
+    ],
+    data = [
+        ":BUILD.bazel",
+        "//config:extensions.bzl",
+        "//tools/cmake:gen_cmakelists.py",
+        "@donner_config//:config.bzl",
+    ],
+    deps = ["@rules_python//python/runfiles"],
 )
 
 # Test cases that stall on request, run in a subprocess by the watchdog tests below.
@@ -520,7 +566,10 @@ donner_cc_library(
     ],
     hdrs = ["PackagedResource.h"],
     visibility = ["//visibility:public"],
-    deps = [":base"],
+    deps = [
+        ":base",
+        ":mutex",
+    ],
 )
 
 donner_cc_test(

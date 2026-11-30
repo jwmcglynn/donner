@@ -1,7 +1,11 @@
 # This package provides config/extensions.bzl for the donner module extension.
 
-# //tools:supply_chain_policy_tests reads every module extension that MODULE.bazel declares.
+# //tools:supply_chain_policy_tests reads every module extension that MODULE.bazel declares, and
+# //donner/base:threading_default_test reads the threading default from this one.
 exports_files(
     ["extensions.bzl"],
-    visibility = ["//tools:__pkg__"],
+    visibility = [
+        "//donner/base:__pkg__",
+        "//tools:__pkg__",
+    ],
 )

@@ -7,5 +7,7 @@ pass in both: the compiled-out form runs every task inline on the calling thread
 """
 
 THREADING_DISABLED_VARIANT_TESTS = {
+    "donner/base": ("mutex_tests",),
     "donner/base/tasks": ("default_task_scheduler_tests", "scheduler_api_tests"),
+    "donner/benchmarks": ("css_cascade_renderer_options_tests",),
 }

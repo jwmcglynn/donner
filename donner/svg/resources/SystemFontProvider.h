@@ -1,11 +1,11 @@
 #pragma once
 /// @file
 
-#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_set>
 
+#include "donner/base/Mutex.h"
 #include "donner/svg/resources/FontCatalogTypes.h"
 
 namespace donner::svg {
@@ -43,7 +43,7 @@ private:
   /// Lazily enumerate + cache the system family names (canonical, display-cased).
   const std::vector<std::string>& enumeratedFamilies() const;
 
-  mutable std::once_flag enumeratedOnce_;
+  mutable OnceFlag enumeratedOnce_;
   mutable std::vector<std::string> familyNames_;
 
   /// Lowercased copies of \ref familyNames_, built in the same enumeration, so \ref hasFamily is a

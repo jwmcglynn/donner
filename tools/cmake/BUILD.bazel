@@ -1,6 +1,12 @@
 load("//build_defs:rules.bzl", "ci_darwin_targets")
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
+# //donner/base:threading_default_test reads the DONNER_THREADING default from the generator.
+exports_files(
+    ["gen_cmakelists.py"],
+    visibility = ["//donner/base:__pkg__"],
+)
+
 py_library(
     name = "gen_cmakelists_lib",
     srcs = ["gen_cmakelists.py"],

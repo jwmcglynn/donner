@@ -200,6 +200,7 @@ donner_cc_library(
     deps = [
         ":font_catalog_types",
         "//donner/base",
+        "//donner/base:mutex",
         "//donner/base/fonts:sfnt_utils",
         "//third_party/google_fonts:google_fonts_catalog_inc",
     ] + select({

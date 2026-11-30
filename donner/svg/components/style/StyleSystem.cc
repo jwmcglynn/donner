@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/Mutex.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/StringUtils.h"
 #include "donner/base/parser/LengthParser.h"
@@ -2331,7 +2332,7 @@ struct StyleSystem::PreparedBatch::Impl {
   const std::unique_ptr<DocumentLayerOrder> layers;
   const std::size_t contexts;
   StyleResourceBudget::Limits share;
-  std::mutex workerMutex;
+  Mutex workerMutex;
   std::unordered_map<std::thread::id, std::unique_ptr<Worker>> workers;
   std::atomic<bool> abandoned = false;
   RuleTraces traces;
