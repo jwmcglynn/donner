@@ -1,7 +1,37 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load("@donner_config//:config.bzl", "DONNER_CONFIG")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//build_defs:rules.bzl", "ci_platform_test")
 load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
 load("//build_defs:visibility.bzl", "donner_internal_visibility")
+
+# Whether Donner is built with threading. False compiles threading out of the task scheduler:
+# every task runs inline on its calling thread and no thread is started. Override with
+# --//donner/base:threading=false, or in a consuming module with
+# donner.configure(threading = False).
+bool_flag(
+    name = "threading",
+    build_setting_default = DONNER_CONFIG.get("threading", True),
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "threading_disabled",
+    flag_values = {":threading": "false"},
+    visibility = ["//visibility:public"],
+)
+
+# DONNER_THREADING_ENABLED, from the setting above and the Emscripten pthreads macro. The define
+# reaches every library that depends on this one, so their compiles follow the setting.
+donner_cc_library(
+    name = "threading_config",
+    hdrs = ["ThreadingConfig.h"],
+    defines = select({
+        ":threading_disabled": ["DONNER_THREADING_DISABLED"],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+)
 
 donner_cc_library(
     name = "base",

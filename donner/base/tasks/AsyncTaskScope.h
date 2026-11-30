@@ -2,6 +2,11 @@
 /// @file
 /// A task scope joined once by its creating coroutine.
 
+#include "donner/base/tasks/TaskScheduler.h"
+
+// With threading compiled out, TaskScheduler.h defines this header's types inline.
+#if DONNER_THREADING_ENABLED
+
 #include <atomic>
 #include <coroutine>
 #include <cstdint>
@@ -100,3 +105,5 @@ private:
 };
 
 }  // namespace donner::tasks
+
+#endif  // DONNER_THREADING_ENABLED

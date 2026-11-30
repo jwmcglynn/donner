@@ -2,10 +2,12 @@
 """Fails on a raw transition() that writes a product variant setting without review.
 
 Native test-variant transitions are declared through `variant_transition` in
-build_defs/variant_settings.bzl, which checks their outputs against VARIANT_SETTINGS. A raw
-`transition()` that writes one of those settings bypasses that check, so each one must be listed
-in REVIEWED_SITES below with the reason it stays outside. A listed site that no longer exists or
-no longer writes a variant setting is reported too, so the list stays exact.
+build_defs/variant_settings.bzl, which checks their outputs against VARIANT_SETTINGS and
+CARRIED_VARIANT_SETTINGS. A raw `transition()` that writes one of those settings bypasses that
+check, so each one must be listed in REVIEWED_SITES below with the reason it stays outside. A listed
+site that no longer exists or no longer writes a variant setting is reported too, so the list stays
+exact. Each carried setting must be written by some `variant_transition`, and a setting may not be
+both reset (VARIANT_SETTINGS) and carried over (CARRIED_VARIANT_SETTINGS).
 
 A site writes a variant setting when its `outputs` argument names one, directly or through a
 top-level constant defined in any scanned .bzl file.
@@ -42,6 +44,7 @@ REVIEWED_SITES = {
 }
 
 _CALL = re.compile(r"(?<![\w.])transition\(")
+_VARIANT_CALL = re.compile(r"(?<![\w.])variant_transition\(")
 _ASSIGNED = re.compile(r"(\w+)\s*=\s*$")
 _DEFINITION = re.compile(r"^([A-Za-z_]\w*)\s*=", re.MULTILINE)
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
@@ -82,11 +85,23 @@ def _argument(call: str, name: str) -> str:
     return call[match.end():_end(call, match.end(), stop_at_comma=True)] if match else ""
 
 
+def _dict_keys(text: str, name: str) -> list[str]:
+    """The setting labels that are keys of the top-level dict `name`."""
+    match = re.search(r"^%s = \{" % name, text, re.MULTILINE)
+    if match is None:
+        return []
+    body = text[match.start():_balanced(text, match.end() - 1)]
+    return re.findall(r'^\s*"(//[^"]+)"\s*:', body, re.MULTILINE)
+
+
 def variant_settings(text: str) -> list[str]:
     """The setting labels of the VARIANT_SETTINGS dict in variant_settings.bzl."""
-    start = text.index("VARIANT_SETTINGS = {")
-    body = text[start:_balanced(text, text.index("{", start))]
-    return re.findall(r'"(//[^"]+)"\s*:', body)
+    return _dict_keys(text, "VARIANT_SETTINGS")
+
+
+def carried_settings(text: str) -> list[str]:
+    """The setting labels of the CARRIED_VARIANT_SETTINGS dict in variant_settings.bzl."""
+    return _dict_keys(text, "CARRIED_VARIANT_SETTINGS")
 
 
 def definitions(sources: dict[str, str]) -> dict[str, str]:
@@ -112,9 +127,9 @@ def _expand(text: str, constants: dict[str, str], depth: int = 4) -> str:
     return text + "".join(_expand(constants[name], constants, depth - 1) for name in sorted(names))
 
 
-def transition_sites(path: str, text: str):
+def transition_sites(path: str, text: str, pattern: re.Pattern = _CALL):
     """Yields (name, call text) for each raw transition() call outside comments."""
-    for match in _CALL.finditer(text):
+    for match in pattern.finditer(text):
         line_start = text.rfind("\n", 0, match.start()) + 1
         prefix = text[line_start:match.start()]
         if "#" in prefix or "`" in prefix or prefix.count('"') % 2:
@@ -128,9 +143,32 @@ def transition_sites(path: str, text: str):
         yield name, text[match.start():_balanced(text, match.end() - 1)]
 
 
-def check(sources: dict[str, str], settings: list[str]) -> list[str]:
+def _carried_problems(sources: dict[str, str], settings: list[str], carried: list[str],
+                      constants: dict[str, str]) -> list[str]:
+    """Carried settings that are also reset, or that no variant_transition writes."""
+    problems = [
+        "%s is in both VARIANT_SETTINGS and CARRIED_VARIANT_SETTINGS; a variant setting is either "
+        "reset or carried over." % setting for setting in sorted(set(settings) & set(carried))
+    ]
+    variant_outputs = [
+        _expand(_argument(call, "outputs"), constants)
+        for path, text in sources.items()
+        for _, call in transition_sites(path, text, _VARIANT_CALL)
+    ]
+    problems += [
+        "%s is in CARRIED_VARIANT_SETTINGS but no variant_transition writes it; remove it or "
+        "declare its variant." % setting
+        for setting in sorted(set(carried) - set(settings))
+        if not any('"%s"' % setting in outputs for outputs in variant_outputs)
+    ]
+    return problems
+
+
+def check(sources: dict[str, str], settings: list[str],
+          carried: tuple[str, ...] | list[str] = ()) -> list[str]:
     constants = definitions(sources)
-    problems = []
+    problems = _carried_problems(sources, settings, carried, constants)
+    settings = sorted(set(settings) | set(carried))
     writers = set()
     for path, text in sorted(sources.items()):
         for name, call in transition_sites(path, text):
@@ -158,7 +196,7 @@ def main(argv: list[str]) -> int:
     ]
     sources = {path: Path(path).read_text(encoding="utf-8") for path in paths}
     settings_text = sources.get(SETTINGS_FILE) or Path(SETTINGS_FILE).read_text(encoding="utf-8")
-    problems = check(sources, variant_settings(settings_text))
+    problems = check(sources, variant_settings(settings_text), carried_settings(settings_text))
     for problem in problems:
         print(problem, file=sys.stderr)
     if not problems:

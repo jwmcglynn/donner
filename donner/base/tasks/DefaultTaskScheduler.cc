@@ -1,10 +1,11 @@
 #include "donner/base/tasks/DefaultTaskScheduler.h"
 
 #include <atomic>
-#include <mutex>
+#include <mutex>  // std::lock_guard
 #include <optional>
 
 #include "donner/base/Utils.h"
+#include "donner/base/tasks/SchedulerMutex.h"
 
 namespace donner::tasks {
 
@@ -13,7 +14,7 @@ namespace {
 /// Creation state, guarded by its mutex. Allocated once and never destroyed, so no static
 /// destructor runs at exit while the default scheduler's workers are parked.
 struct DefaultState {
-  std::mutex mutex;
+  SchedulerMutex mutex;
   std::optional<TaskSchedulerOptions> options;
   bool shutDown = false;
   void (*creationHook)() = nullptr;

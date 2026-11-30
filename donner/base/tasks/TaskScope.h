@@ -2,6 +2,11 @@
 /// @file
 /// Synchronous scopes, joined on the thread that created them, and `Join`.
 
+#include "donner/base/tasks/TaskScheduler.h"
+
+// With threading compiled out, TaskScheduler.h defines this header's types inline.
+#if DONNER_THREADING_ENABLED
+
 #include <atomic>
 #include <cstdint>
 #include <thread>
@@ -166,3 +171,5 @@ void Join(TaskScheduler& scheduler, A&& a, B&& b) {
 }
 
 }  // namespace donner::tasks
+
+#endif  // DONNER_THREADING_ENABLED

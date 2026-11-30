@@ -3,7 +3,8 @@
 Tests run in several product variants (renderer backend, text tier, Darwin test profile), each in
 its own configuration, so every library below a variant test compiles once per variant even when
 its commands are identical. `donner_cc_library` compiles a library's own sources once per platform
-by default (see variant_neutral.bzl), resetting the settings below at its compile edge.
+by default (see variant_neutral.bzl), resetting the settings of VARIANT_SETTINGS at its compile
+edge and keeping those of CARRIED_VARIANT_SETTINGS.
 
 The native test-variant transitions are declared through `variant_transition`, which fails at load
 time when an output is neither a variant setting here nor a platform option, so a new variant
@@ -21,6 +22,16 @@ VARIANT_SETTINGS = {
     "//donner/svg/renderer:text": True,
     "//donner/svg/renderer:text_full": False,
     "//donner/svg/renderer/geode:enable_geode": False,
+}
+
+# Variant settings that the variant-neutral configuration carries over unchanged instead of
+# resetting, each with the reason. A setting whose define reaches public headers belongs here: it
+# cannot be reset at a library's compile edge without opting every dependent library out of
+# sharing. Libraries still share their compiles across the product variants above, separately for
+# each value of these settings. A setting is in this dict or in VARIANT_SETTINGS, never both.
+CARRIED_VARIANT_SETTINGS = {
+    "//donner/base:threading": "Its define reaches the task scheduler's public headers, and through " +
+                               "them every library above the scheduler.",
 }
 
 # Packages, with their subpackages, whose donner_cc_library targets compile in place by default
@@ -77,7 +88,7 @@ _NEUTRAL_PLATFORM_SETTINGS = {
 }
 
 def unclassified_variant_outputs(outputs):
-    """Returns the transition outputs that are neither variant settings nor platform options.
+    """Returns the transition outputs that are not variant settings or platform options.
 
     Args:
       outputs: Transition output setting names.
@@ -85,7 +96,19 @@ def unclassified_variant_outputs(outputs):
     Returns:
       The unclassified outputs, in order.
     """
-    return [output for output in outputs if output not in VARIANT_SETTINGS and output not in PLATFORM_OPTIONS]
+    return [
+        output
+        for output in outputs
+        if output not in VARIANT_SETTINGS and output not in CARRIED_VARIANT_SETTINGS and
+           output not in PLATFORM_OPTIONS
+    ]
+
+def _check_carried_settings():
+    both = [setting for setting in CARRIED_VARIANT_SETTINGS if setting in VARIANT_SETTINGS]
+    if both:
+        fail("A variant setting is reset or carried over, not both: " + ", ".join(both))
+
+_check_carried_settings()
 
 def variant_transition(implementation, inputs, outputs):
     """Declares a transition that creates native product variants.
@@ -93,7 +116,8 @@ def variant_transition(implementation, inputs, outputs):
     Args:
       implementation: The transition implementation.
       inputs: Transition inputs.
-      outputs: Transition outputs. Each must be in VARIANT_SETTINGS or PLATFORM_OPTIONS.
+      outputs: Transition outputs. Each must be in VARIANT_SETTINGS, CARRIED_VARIANT_SETTINGS or
+        PLATFORM_OPTIONS.
 
     Returns:
       The transition.
@@ -101,7 +125,8 @@ def variant_transition(implementation, inputs, outputs):
     unclassified = unclassified_variant_outputs(outputs)
     if unclassified:
         fail("Add each new variant setting to VARIANT_SETTINGS in build_defs/variant_settings.bzl " +
-             "(or to PLATFORM_OPTIONS if it selects the platform): " + ", ".join(unclassified))
+             "(CARRIED_VARIANT_SETTINGS if the neutral configuration keeps it, PLATFORM_OPTIONS " +
+             "if it selects the platform): " + ", ".join(unclassified))
     return transition(implementation = implementation, inputs = inputs, outputs = outputs)
 
 def _variant_neutral_impl(settings, _attr):

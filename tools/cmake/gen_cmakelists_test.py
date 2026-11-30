@@ -657,6 +657,26 @@ class ConditionDerivationTest(unittest.TestCase):
             "DONNER_FILTERS",
         )
 
+    def test_threading_off_is_sampled_and_guarded(self):
+        threaded = self._configs_where(lambda c: c.threading)
+        compiled_out = self._configs_where(lambda c: not c.threading)
+        self.assertEqual(len(threaded), len(compiled_out))
+        for config in g.CMAKE_CONFIGS:
+            self.assertEqual("--//donner/base:threading=false" in config.bazel_args,
+                             not config.threading, config.name)
+        self.assertEqual(g._condition_for_config_names(threaded), "DONNER_THREADING")
+        self.assertEqual(g._condition_for_config_names(compiled_out), "NOT DONNER_THREADING")
+
+    def test_thread_library_links_only_with_threading(self):
+        out = io.StringIO()
+        g._emit_threading_link(out, g._THREADING_CONFIG_TARGET, "INTERFACE")
+        self.assertEqual(out.getvalue(), "if(DONNER_THREADING)\n"
+                         "  target_link_libraries(donner_base_threading_config INTERFACE "
+                         "Threads::Threads)\nendif()\n")
+        other = io.StringIO()
+        g._emit_threading_link(other, "donner_base_tasks_task_scheduler", "PUBLIC")
+        self.assertEqual(other.getvalue(), "")
+
     def test_values_for_target_uses_feature_conditions(self):
         target = g.CMakeTarget(
             label="//donner/svg/renderer:renderer_tiny_skia",

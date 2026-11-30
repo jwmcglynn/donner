@@ -7,6 +7,7 @@
 #include <iosfwd>
 #include <ostream>
 
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/Utils.h"
 
 namespace donner::tasks {
@@ -25,7 +26,10 @@ inline std::ostream& operator<<(std::ostream& os, WorkerQos qos) {
 }
 
 /// Number of workers for the CPUs available to the caller, reserving one for the caller itself.
+/// Zero with threading compiled out.
 std::size_t DefaultWorkerCount();
+
+#if DONNER_THREADING_ENABLED
 
 namespace detail {
 
@@ -44,4 +48,5 @@ std::size_t CgroupLimitedProcessors(std::size_t affinity, std::istream& membersh
 int TrySetCurrentWorkerQos(WorkerQos qos);
 
 }  // namespace detail
+#endif  // DONNER_THREADING_ENABLED
 }  // namespace donner::tasks

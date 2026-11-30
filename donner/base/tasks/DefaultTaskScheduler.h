@@ -14,7 +14,9 @@ namespace donner::tasks {
  * it stays reachable from a static pointer. A program that wants a clean exit calls
  * \ref ShutdownDefaultTaskScheduler.
  *
- * Safe to call from several threads at once; they all get the same scheduler. Fails a release
+ * Safe to call from several threads at once; they all get the same scheduler. With threading
+ * compiled out (see `donner/base/ThreadingConfig.h`) Donner takes no locks, and a program that
+ * calls it from several threads must serialize those calls itself. Fails a release
  * assertion after \ref ShutdownDefaultTaskScheduler: the default scheduler is not re-created.
  * Options that the scheduler rejects fail its release assertions here, at first use.
  *

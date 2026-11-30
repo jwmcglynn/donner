@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/tasks/TaskScheduler.h"
 #include "donner/base/tasks/TaskScope.h"
 #include "donner/base/tests/StallGuard.h"
@@ -29,7 +30,17 @@ std::string WideRenderFixture() {
   return source + "</svg>";
 }
 
-TEST(CascadeRendererOptions, SchedulingIsSelectedByTheCaller) {
+/// These cases assert that the pass scheduled work, which needs threading compiled in.
+class CascadeRendererOptions : public testing::Test {
+protected:
+  void SetUp() override {
+    if (!kThreadingEnabled) {
+      GTEST_SKIP() << "Threading is compiled out, so no work is scheduled";
+    }
+  }
+};
+
+TEST_F(CascadeRendererOptions, SchedulingIsSelectedByTheCaller) {
   const auto source = WideRenderFixture();
   auto serial = ParseCascadeDocument(source);
   auto scheduled = ParseCascadeDocument(source);
@@ -48,7 +59,7 @@ TEST(CascadeRendererOptions, SchedulingIsSelectedByTheCaller) {
   EXPECT_TRUE(actual.counters.sameLogicalWork(reference.counters));
 }
 
-TEST(CascadeRendererOptions, WorkerDrawFallsBackOnlyForItsOwnScheduler) {
+TEST_F(CascadeRendererOptions, WorkerDrawFallsBackOnlyForItsOwnScheduler) {
   tasks::TaskScheduler caller({.workerCount = 2});
   tasks::TaskScheduler other({.workerCount = 2});
   tasks::TaskScope scope(caller);
@@ -71,7 +82,7 @@ TEST(CascadeRendererOptions, WorkerDrawFallsBackOnlyForItsOwnScheduler) {
   }
 }
 
-TEST(CascadeRendererOptions, SeededDrawLeavesOtherScopeQueued) {
+TEST_F(CascadeRendererOptions, SeededDrawLeavesOtherScopeQueued) {
   tasks::TaskScheduler scheduler({.workerCount = 0, .seed = 7123});
   auto document = ParseCascadeDocument(WideRenderFixture());
   ASSERT_TRUE(document);
@@ -87,7 +98,7 @@ TEST(CascadeRendererOptions, SeededDrawLeavesOtherScopeQueued) {
   EXPECT_TRUE(earlierRan);
 }
 
-TEST(CascadeRendererOptions, AdoptedDrawLeavesOlderDequeWorkQueued) {
+TEST_F(CascadeRendererOptions, AdoptedDrawLeavesOlderDequeWorkQueued) {
   tasks::TaskScheduler scheduler({.workerCount = 1});
   auto document = ParseCascadeDocument(WideRenderFixture());
   ASSERT_TRUE(document);

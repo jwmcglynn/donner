@@ -51,7 +51,10 @@ donner_cc_library(
     name = "worker_stack",
     srcs = ["WorkerStack.cc"],
     hdrs = ["WorkerStack.h"],
-    deps = ["//donner/base"],
+    deps = [
+        "//donner/base",
+        "//donner/base:threading_config",
+    ],
 )
 
 donner_cc_library(
@@ -69,6 +72,7 @@ donner_cc_library(
         "CoroutineFramePool.h",
         "DefaultTaskScheduler.h",
         "ParallelFor.h",
+        "SchedulerMutex.h",
         "Task.h",
         "TaskScheduler.h",
         "TaskScope.h",
@@ -82,12 +86,16 @@ donner_cc_library(
     deps = [
         ":false_sharing",
         ":parker",
-        ":parker_pool",
         ":task_record",
         ":work_stealing_deque",
         ":worker_stack",
         "//donner/base",
-    ],
+        "//donner/base:threading_config",
+    ] + select({
+        # With threading compiled out, nothing parks a thread that is not a worker.
+        "//donner/base:threading_disabled": [],
+        "//conditions:default": [":parker_pool"],
+    }),
 )
 
 donner_cc_test(
@@ -111,6 +119,7 @@ donner_cc_test(
     ],
 )
 
+# Reaches the threaded scheduler's internals, so the tests that use it build only with threading.
 donner_cc_library(
     name = "scheduler_test_utils",
     testonly = 1,
@@ -118,6 +127,10 @@ donner_cc_library(
         "tests/CoroutineTestUtils.h",
         "tests/SchedulerTestUtils.h",
     ],
+    target_compatible_with = select({
+        "//donner/base:threading_disabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     deps = [
         ":task_scheduler",
         "//donner/base:stall_guard",
@@ -136,13 +149,33 @@ donner_cc_test(
     ],
 )
 
+# Also runs with threading compiled out, as ci_no_threads_default_task_scheduler_tests.
 donner_cc_test(
     name = "default_task_scheduler_tests",
     srcs = ["tests/DefaultTaskScheduler_tests.cc"],
     deps = [
-        ":scheduler_test_utils",
         ":task_scheduler",
         "//donner/base:gtest_timeout_main",
+        "//donner/base:stall_guard",
+        "//donner/base:threading_config",
+        "@com_google_gtest//:gtest",
+    ],
+)
+
+# Also runs with threading compiled out, as ci_no_threads_scheduler_api_tests.
+donner_cc_test(
+    name = "scheduler_api_tests",
+    srcs = ["tests/SchedulerApi_tests.cc"],
+    # The build the test expects; a header that disagrees with the setting fails it.
+    env = select({
+        "//donner/base:threading_disabled": {"DONNER_EXPECT_THREADING_ENABLED": "0"},
+        "//conditions:default": {"DONNER_EXPECT_THREADING_ENABLED": "1"},
+    }),
+    deps = [
+        ":task_scheduler",
+        "//donner/base:gtest_timeout_main",
+        "//donner/base:stall_guard",
+        "//donner/base:threading_config",
         "@com_google_gtest//:gtest",
     ],
 )

@@ -1,13 +1,17 @@
 /// @file
 /// The process-wide default scheduler. Its state is global to the process, so every case runs its
-/// scenario in a child process of its own and reports through the exit status.
+/// scenario in a child process of its own and reports through the exit status. The cases also run
+/// with threading compiled out, where the scheduler starts no worker whatever it is configured
+/// with.
 
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <thread>
 
 #if defined(__linux__)
@@ -17,9 +21,10 @@
 #include <string>
 #endif
 
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/tasks/DefaultTaskScheduler.h"
 #include "donner/base/tasks/TaskScope.h"
-#include "donner/base/tasks/tests/SchedulerTestUtils.h"
+#include "donner/base/tests/StallGuard.h"
 
 namespace donner::tasks {
 namespace {
@@ -31,6 +36,11 @@ void Require(bool condition, const char* what) {
     std::fflush(stderr);
     std::_Exit(1);
   }
+}
+
+/// The worker count a scheduler configured with \p requested workers starts.
+constexpr std::size_t Started(std::size_t requested) {
+  return kThreadingEnabled ? requested : 0;
 }
 
 #if defined(__linux__)
@@ -67,7 +77,7 @@ void ShutdownJoinsWorkersScenario() {
 #endif
   Require(ConfigureDefaultTaskScheduler({.workerCount = 2}), "configuration is stored");
   TaskScheduler& scheduler = DefaultTaskScheduler();
-  Require(scheduler.workerCount() == 2, "two workers started");
+  Require(scheduler.workerCount() == Started(2), "the workers started");
 #if defined(__linux__)
   std::set<std::string> workers;
   for (const std::string& id : ThreadIds()) {
@@ -75,7 +85,7 @@ void ShutdownJoinsWorkersScenario() {
       workers.insert(id);
     }
   }
-  Require(workers.size() == 2, "the two workers are new threads of this process");
+  Require(workers.size() == Started(2), "the workers are new threads of this process");
 #endif
   std::atomic<int> ran{0};
   {
@@ -133,10 +143,11 @@ TEST_F(DefaultTaskSchedulerTest, LastConfigurationBeforeFirstUseIsUsed) {
         Require(ConfigureDefaultTaskScheduler({.workerCount = 2, .workerStackBytes = 1024 * 1024}),
                 "a second configuration before first use is stored");
         TaskScheduler& scheduler = DefaultTaskScheduler();
-        Require(scheduler.workerCount() == 2, "worker count from the last configuration");
+        Require(scheduler.workerCount() == Started(2), "worker count from the last configuration");
         Require(scheduler.workerStackBytes() == 1024 * 1024,
                 "stack size from the last configuration");
-        Require(!scheduler.threadingDisabledByConfiguration(), "workers were requested");
+        Require(scheduler.threadingDisabledByConfiguration() == !kThreadingEnabled,
+                "disabled only when threading is compiled out");
         ShutdownDefaultTaskScheduler();
         std::exit(0);
       },
@@ -202,11 +213,35 @@ TEST_F(DefaultTaskSchedulerTest, ShutdownWithALiveScopeFails) {
       "destroyed with a live TaskScope");
 }
 
+#if DONNER_THREADING_ENABLED
+// Concurrent first use; with threading compiled out, callers do not overlap.
+
+/// A one-shot signal, waited for under the hang guard.
+class Signal {
+public:
+  void set() {
+    std::lock_guard lock(mutex_);
+    set_ = true;
+    cv_.notify_all();
+  }
+
+  /// @return False if the signal was not set within the hang guard.
+  [[nodiscard]] bool wait() {
+    std::unique_lock lock(mutex_);
+    return cv_.wait_for(lock, tests::kHangGuard, [this] { return set_; });
+  }
+
+private:
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  bool set_ = false;
+};
+
 // Holds the first creator inside the creation lock until a second caller has started, then
 // delays it, so the second caller's fast path has already missed when the first one publishes.
 std::atomic<int> gCreations{0};
-Event* gFirstInCreation = nullptr;
-Event* gSecondCalling = nullptr;
+Signal* gFirstInCreation = nullptr;
+Signal* gSecondCalling = nullptr;
 
 void HoldFirstCreation() {
   if (gCreations.fetch_add(1) == 0) {
@@ -219,8 +254,8 @@ void HoldFirstCreation() {
 TEST_F(DefaultTaskSchedulerTest, ConcurrentFirstUseCreatesOneScheduler) {
   EXPECT_EXIT(
       {
-        Event firstInCreation;
-        Event secondCalling;
+        Signal firstInCreation;
+        Signal secondCalling;
         gFirstInCreation = &firstInCreation;
         gSecondCalling = &secondCalling;
         detail::SetDefaultTaskSchedulerCreationHook(&HoldFirstCreation);
@@ -293,6 +328,8 @@ TEST_F(DefaultTaskSchedulerTest, ConfigurationReachesAnotherThreadsFirstUse) {
       },
       ::testing::ExitedWithCode(0), "");
 }
+
+#endif  // DONNER_THREADING_ENABLED
 
 }  // namespace
 }  // namespace donner::tasks

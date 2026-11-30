@@ -108,6 +108,7 @@ donner_cc_test(
     deps = [
         ":css_cascade_scenes",
         "//donner/base:stall_guard",
+        "//donner/base:threading_config",
         "//donner/base/tasks:task_scheduler",
         "//donner/svg/renderer",
         "@com_google_gtest//:gtest_main",
