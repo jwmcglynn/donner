@@ -115,7 +115,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     }
     const std::uint64_t canvasBytes =
         std::uint64_t(animation->size().x) * std::uint64_t(animation->size().y) * 4u;
-    if (canvasBytes <= fuzzCanvasCap) {
+    const std::uint64_t maxFuzzPassBytes = std::uint64_t{fuzzCanvasCap} * 4u;
+    if (canvasBytes <= fuzzCanvasCap && animation->decodedBytesPerPass() <= maxFuzzPassBytes) {
       DecodeEveryFrame(std::make_shared<const GifAnimation>(std::move(*animation)));
     }
   }
