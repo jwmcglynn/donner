@@ -53,6 +53,21 @@ public:
         new DecodedImageReservation(std::move(family), bytes));
   }
 
+  /**
+   * Reserve bytes when they fit, without latching the family budget on a refusal; see
+   * DocumentResourceFamilyBudget::tryReserve. Null means the bytes do not fit.
+   * @param family Shared budget owning the reservation.
+   * @param bytes Bytes to reserve.
+   */
+  static std::shared_ptr<DecodedImageReservation> TryCreate(
+      std::shared_ptr<DocumentResourceFamilyBudget> family, std::size_t bytes) {
+    if (!family || !family->tryReserve(DocumentResourceFamilyBudget::Kind::DecodedImage, bytes)) {
+      return nullptr;
+    }
+    return std::shared_ptr<DecodedImageReservation>(
+        new DecodedImageReservation(std::move(family), bytes));
+  }
+
   ~DecodedImageReservation() {
     family_->release(DocumentResourceFamilyBudget::Kind::DecodedImage, bytes_);
   }

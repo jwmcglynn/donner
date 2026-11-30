@@ -153,8 +153,9 @@ public:
    * A CPU frame (a \ref RendererBitmap) must have positive dimensions of at most 16384 pixels per
    * side, and a row stride that covers its width and fits its pixel buffer. Its pixels are kept
    * with straight alpha, converted once when bound if needed, and are charged to the decoded-image
-   * budget the document's `<image>` elements share. While a frame is replaced, both frames are
-   * charged. A GPU frame (a \ref RendererTextureSnapshot) can be bound but paints nothing yet.
+   * budget the document's `<image>` elements share. A replacement is charged for both frames at
+   * once, until the previous frame is released, so a frame larger than the room left beside the
+   * bound frame is refused. A GPU frame (a \ref RendererTextureSnapshot) can be bound but paints nothing yet.
    *
    * @param frame Frame to bind.
    * @return False, leaving the previous binding, when the frame is invalid or a CPU frame would
