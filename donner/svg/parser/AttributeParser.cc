@@ -2404,6 +2404,43 @@ bool IsHrefAttribute(const XMLQualifiedNameRef& name) {
   return name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href");
 }
 
+/// After an edit of \p editedName, one of `href` and `xlink:href`, reapplies the link that takes
+/// effect: `href` when present, since it takes precedence, otherwise `xlink:href`. Both set the
+/// same state.
+void ReapplyRemainingLink(SVGParserContext& context, SVGElement& element,
+                          const XMLQualifiedNameRef& editedName) {
+  const XMLQualifiedNameRef plain("href");
+  const XMLQualifiedNameRef xlink("xlink", "href");
+  const std::optional<RcString> plainValue = element.getAttribute(plain);
+  const std::optional<RcString> xlinkValue = element.getAttribute(xlink);
+  if (plainValue && editedName != plain) {
+    (void)AttributeParser::ParseAndSetAttribute(context, element, plain, *plainValue);
+  } else if (!plainValue && xlinkValue && editedName != xlink) {
+    (void)AttributeParser::ParseAndSetAttribute(context, element, xlink, *xlinkValue);
+  }
+  (void)context.takeCommonAttributeFallThrough();
+}
+
+/// The diagnostic an edit to \p editedValue reports: the parse error, or else the first warning
+/// the parse added after \p warningsBefore, as a warning, since the edit still applies with the
+/// default value like a fresh parse does. A removal parses an empty value, whose warnings mean
+/// nothing to the caller.
+std::optional<ParseDiagnostic> EditDiagnostic(const SVGParserContext& context,
+                                              const std::optional<RcString>& editedValue,
+                                              std::optional<ParseDiagnostic> diagnostic,
+                                              std::size_t warningsBefore,
+                                              std::size_t editedWarningsEnd) {
+  if (!editedValue.has_value()) {
+    return std::nullopt;
+  }
+  if (diagnostic.has_value() || editedWarningsEnd <= warningsBefore) {
+    return diagnostic;
+  }
+  ParseDiagnostic warning = context.warnings()[warningsBefore];
+  warning.severity = DiagnosticSeverity::Warning;
+  return warning;
+}
+
 }  // namespace
 
 components::TypedAttributeEdit AttributeParser::ReapplyTypedAttribute(
@@ -2431,36 +2468,17 @@ components::TypedAttributeEdit AttributeParser::ReapplyTypedAttribute(
   // Warnings past this point come from reapplying the other link, not from the edited value.
   const std::size_t editedWarningsEnd = context.warnings().size();
   if (typed && IsHrefAttribute(editedName)) {
-    // `href` and `xlink:href` set the same state and `href` takes precedence, so the link that
-    // remains after the edit is reapplied: `href` when present, otherwise `xlink:href`.
-    const XMLQualifiedNameRef plain("href");
-    const XMLQualifiedNameRef xlink("xlink", "href");
-    const std::optional<RcString> plainValue = element.getAttribute(plain);
-    const std::optional<RcString> xlinkValue = element.getAttribute(xlink);
-    if (plainValue && editedName != plain) {
-      (void)ParseAndSetAttribute(context, element, plain, *plainValue);
-    } else if (!plainValue && xlinkValue && editedName != xlink) {
-      (void)ParseAndSetAttribute(context, element, xlink, *xlinkValue);
-    }
-    (void)context.takeCommonAttributeFallThrough();
+    ReapplyRemainingLink(context, element, editedName);
   }
   context.setTypedAttributesOnly(wasTypedOnly);
   if (!typed) {
     return {};
   }
 
-  components::TypedAttributeEdit result{.typed = true};
-  // A value the parser rejects with a warning, such as an unparsable length, takes the default
-  // like a fresh parse does; the edit still applies, so report that warning as a warning. A
-  // removal parses an empty value, whose warnings mean nothing to the caller.
-  if (editedValue.has_value()) {
-    if (diagnostic.has_value()) {
-      result.diagnostic = std::move(diagnostic);
-    } else if (editedWarningsEnd > warningsBefore) {
-      result.diagnostic = context.warnings()[warningsBefore];
-      result.diagnostic->severity = DiagnosticSeverity::Warning;
-    }
-  }
+  components::TypedAttributeEdit result{
+      .typed = true,
+      .diagnostic = EditDiagnostic(context, editedValue, std::move(diagnostic), warningsBefore,
+                                   editedWarningsEnd)};
 
   const auto* edited = handle.try_get<components::ImageComponent>();
   if ((edited ? edited->href : RcString()) != previousImageHref) {

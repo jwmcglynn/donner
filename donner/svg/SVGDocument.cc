@@ -1071,6 +1071,32 @@ bool SVGDocument::endAnimation(const SVGElement& animation, double offset) {
 
 namespace {
 
+/// Whether an edit of \p name may change typed state the generic attribute projection does not
+/// derive. `id`, `class` and `style` are handled by that projection. While an animation overrides
+/// the attribute, the animation owns its typed state and applies the edited value as the new base
+/// once the animation no longer overrides it.
+bool HasTypedStateToReapply(const SVGElement& element, const xml::XMLQualifiedNameRef& name) {
+  if (name == xml::XMLQualifiedNameRef("id") || name == xml::XMLQualifiedNameRef("class") ||
+      name == xml::XMLQualifiedNameRef("style")) {
+    return false;
+  }
+  const auto* animated = element.entityHandle().try_get<components::AnimatedValuesComponent>();
+  return animated == nullptr || !animated->overrides.contains(name.toString());
+}
+
+/// Drops the computed graph of the filter that owns \p element and invalidates the render tree,
+/// since a computed filter graph otherwise survives into later frames.
+void DropComputedFilterGraph(Registry& registry, const SVGElement& element) {
+  std::optional<SVGElement> owner = element;
+  while (owner.has_value() && owner->type() != ElementType::Filter) {
+    owner = owner->parentElement();
+  }
+  if (owner.has_value()) {
+    owner->entityHandle().remove<components::ComputedFilterComponent>();
+  }
+  components::RenderingContext(registry).invalidateRenderTree();
+}
+
 /**
  * Re-derives the typed state of an element's attribute after it was set or removed, with the same
  * per-element-type attribute parser that built the document, so that the element's type-specific
@@ -1088,14 +1114,7 @@ namespace {
 std::optional<ParseDiagnostic> ReapplyTypedAttribute(std::string_view source,
                                                      const SVGElement& element,
                                                      const xml::XMLQualifiedNameRef& name) {
-  if (name == xml::XMLQualifiedNameRef("id") || name == xml::XMLQualifiedNameRef("class") ||
-      name == xml::XMLQualifiedNameRef("style")) {
-    return std::nullopt;
-  }
-  // While an animation overrides the attribute, the animation owns its typed state and applies the
-  // edited value as the new base once the animation no longer overrides it.
-  if (const auto* animated = element.entityHandle().try_get<components::AnimatedValuesComponent>();
-      animated != nullptr && animated->overrides.contains(name.toString())) {
+  if (!HasTypedStateToReapply(element, name)) {
     return std::nullopt;
   }
   const bool filterFamily = IsFilterElementFamily(element.type());
@@ -1116,14 +1135,7 @@ std::optional<ParseDiagnostic> ReapplyTypedAttribute(std::string_view source,
     return std::nullopt;
   }
   if (filterFamily) {
-    std::optional<SVGElement> owner = element;
-    while (owner.has_value() && owner->type() != ElementType::Filter) {
-      owner = owner->parentElement();
-    }
-    if (owner.has_value()) {
-      owner->entityHandle().remove<components::ComputedFilterComponent>();
-    }
-    components::RenderingContext(registry).invalidateRenderTree();
+    DropComputedFilterGraph(registry, element);
   }
   return std::move(edit.diagnostic);
 }
