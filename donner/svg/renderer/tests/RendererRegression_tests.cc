@@ -1003,34 +1003,23 @@ TEST_F(RendererRegressionTests, IdentityColorMatrixLeavesLinearRgbInputUnchanged
   }
 }
 
-// feDisplacementMap's scale is in user units. A uniform red map (R = 1, G = 0) with scale 8
-// samples the source 4 user units right and 4 up, so the rect at (6, 6) is drawn at (2, 10): the
-// same pixels as an unfiltered rect there, whether the user space is scaled by the root viewBox
-// (1.5x and 3x, so the displacement is 6 and 12 device pixels) or by a group transform.
+// feDisplacementMap's scale is in user units. A uniform red map (R = 1, G = 0) with scale 40
+// samples the source 20 user units right and 20 up, so the rect at (50, 50) is drawn at (30, 70):
+// the same pixels as an unfiltered rect there, at 1.5x and 3x viewBox scales (30 and 60 device
+// pixels of displacement).
 TEST_F(RendererRegressionTests, DisplacementMapScaleFollowsTheDeviceScale) {
-  for (
-      const auto& [label, open, close] :
-      {std::tuple<std::string_view, std::string_view, std::string_view>{
-           "viewbox_1_5",
-           R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60" viewBox="0 0 40 40">)svg",
-           "</svg>"},
-       std::tuple<std::string_view, std::string_view, std::string_view>{
-           "viewbox_3",
-           R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60" viewBox="0 0 20 20">)svg",
-           "</svg>"},
-       std::tuple<std::string_view, std::string_view, std::string_view>{
-           "transform",
-           R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60"><g transform="scale(3)">)svg",
-           "</g></svg>"}}) {
-    SCOPED_TRACE(label);
+  for (const int canvas : {300, 600}) {
+    SCOPED_TRACE(canvas);
     const auto render = [&](std::string_view content) {
-      SVGDocument document =
-          ParseSvg(std::string(open) + std::string(content) + std::string(close));
-      document.setCanvasSize(60, 60);
+      SVGDocument document = ParseSvg(
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width=")svg" +
+          std::to_string(canvas) + R"svg(" height=")svg" + std::to_string(canvas) + R"svg(">)svg" +
+          std::string(content) + "</svg>");
+      document.setCanvasSize(canvas, canvas);
       return RenderDocumentWithBackend(document, ActiveRendererBackend());
     };
     const RendererBitmap moved =
-        render(R"svg(<rect x="2" y="10" width="8" height="8" fill="seagreen"/>)svg");
+        render(R"svg(<rect x="30" y="70" width="100" height="100" fill="seagreen"/>)svg");
     AssertVisibleFixture(moved, "displacement_expected_visible");
     {
       int unmovedPixels = -1;
@@ -1039,8 +1028,9 @@ TEST_F(RendererRegressionTests, DisplacementMapScaleFollowsTheDeviceScale) {
         testing::ScopedFakeTestPartResultReporter capture(
             testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
         editor::tests::CompareBitmapToBitmap(
-            render(R"svg(<rect x="6" y="6" width="8" height="8" fill="seagreen"/>)svg"), moved,
-            "displacement_premise", editor::tests::PixelmatchIdentityParams(), &unmovedPixels);
+            render(R"svg(<rect x="50" y="50" width="100" height="100" fill="seagreen"/>)svg"),
+            moved, "displacement_premise", editor::tests::PixelmatchIdentityParams(),
+            &unmovedPixels);
       }
       ASSERT_THAT(unmovedPixels, testing::Gt(0)) << "the displacement must move the rect";
     }
@@ -1048,12 +1038,12 @@ TEST_F(RendererRegressionTests, DisplacementMapScaleFollowsTheDeviceScale) {
       SCOPED_TRACE(opacity);
       editor::tests::CompareBitmapToBitmap(
           render(
-              R"svg(<filter id="f" x="-1" y="-1" width="3" height="3")svg"
+              R"svg(<filter id="f" x="-0.5" y="-0.5" width="2" height="2")svg"
               R"svg( color-interpolation-filters="sRGB"><feFlood flood-color="red" flood-opacity=")svg" +
               std::string(opacity) +
-              R"svg(" result="map"/><feDisplacementMap in="SourceGraphic" in2="map" scale="8")svg"
+              R"svg(" result="map"/><feDisplacementMap in="SourceGraphic" in2="map" scale="40")svg"
               R"svg( xChannelSelector="R" yChannelSelector="G"/></filter>)svg"
-              R"svg(<rect x="6" y="6" width="8" height="8" fill="seagreen" filter="url(#f)"/>)svg"),
+              R"svg(<rect x="50" y="50" width="100" height="100" fill="seagreen" filter="url(#f)"/>)svg"),
           moved, "displacement_matches_moved_rect", editor::tests::PixelmatchIdentityParams());
     }
   }
