@@ -794,7 +794,7 @@ clipping_masking	val:clip-rule/evenodd	conformant	-	-	yes
 clipping_masking	prop:mask	partial	medium	L	yes
 clipping_masking	val:mask/none	conformant	-	-	yes
 clipping_masking	val:mask/<mask-source> url()	conformant	-	-	yes
-clipping_masking	val:mask/<mask-layer> full grammar	missing	medium	L	no
+clipping_masking	val:mask/<mask-layer> full grammar	missing	medium	L	yes
 clipping_masking	val:mask/resets mask-border	not-applicable	-	-	no
 clipping_masking	prop:mask-image	missing	medium	XL	no
 clipping_masking	val:mask-image/none	missing	low	S	no
@@ -2811,7 +2811,7 @@ styling_properties	feat:css-cascade-5/keyword-revert-layer	missing	low	M	no
 styling_properties	feat:css-cascade-4/keywords-case-insensitive	conformant-untested	-	-	no
 styling_properties	feat:css-cascade-4/keywords-on-resource-colors	conformant	-	-	yes
 styling_properties	feat:css-cascade-4/keywords-on-geometry-and-deferred-properties	partial	low	S	no
-styling_properties	feat:css-cascade-4/keywords-on-shorthands	partial	low	S	yes
+styling_properties	feat:css-cascade-4/keywords-on-shorthands	conformant	-	-	yes
 styling_properties	feat:css-cascade-4/all-property	missing	low	S	no
 styling_properties	feat:svg2/styling-required-context-style-sheet	conformant	-	-	yes
 styling_properties	feat:svg2/styling-required-context-style-attribute	conformant	-	-	yes
@@ -3314,7 +3314,7 @@ selectors_cascade	feat:css-cascade-4/at-import-processing	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/at-import-content-type	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/shorthand-expansion	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/shorthand-reset-only-sub-properties	conformant	-	-	yes
-selectors_cascade	feat:css-cascade-4/shorthand-css-wide-keywords	partial	low	S	yes
+selectors_cascade	feat:css-cascade-4/shorthand-css-wide-keywords	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/property-aliasing	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/all-property	missing	low	S	no
 selectors_cascade	feat:css-cascade-4/value-stage-declared	conformant	-	-	yes

@@ -32,9 +32,9 @@ The matrix has 4,140 rows in 17 ledgers:
 
 | Class                 | Rows  | Meaning                                                                |
 | --------------------- | ----- | ---------------------------------------------------------------------- |
-| `conformant`          | 1,778 | The code was read and a named test asserts the behavior.               |
+| `conformant`          | 1,780 | The code was read and a named test asserts the behavior.               |
 | `conformant-untested` | 345   | The code was read and matches; no test asserts it.                     |
-| `partial`             | 537   | Implemented with named missing values, cases or sub-features.          |
+| `partial`             | 535   | Implemented with named missing values, cases or sub-features.          |
 | `divergent`           | 210   | Implemented, and behaves differently from the specification.           |
 | `missing`             | 829   | Not implemented.                                                       |
 | `not-applicable`      | 363   | Outside what a script-free XML renderer must do, with a stated reason. |
@@ -42,8 +42,8 @@ The matrix has 4,140 rows in 17 ledgers:
 | `legacy`              | 33    | Donner implements something the CR or the dependent TR removed.        |
 
 These counts are not a conformance percentage;
-[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,576
-`partial`, `divergent` and `missing` rows, 35 are rated high impact, 196 medium and 1,345 low. The
+[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,574
+`partial`, `divergent` and `missing` rows, 35 are rated high impact, 196 medium and 1,343 low. The
 35 high rows describe 13 distinct defects.
 
 The findings that matter most:
@@ -558,13 +558,13 @@ Per ledger:
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)   | 233   | 55           | 6                     | 69        | 9           | 25        | 68               | 1                | 0        | 0                    | 6      | 97    |
 | [painting_properties](../spec_audit/painting_properties.md)                   | 191   | 128          | 15                    | 21        | 8           | 10        | 4                | 3                | 2        | 1                    | 1      | 37    |
 | [text_font_properties](../spec_audit/text_font_properties.md)                 | 566   | 142          | 5                     | 112       | 8           | 261       | 23               | 1                | 14       | 5                    | 71     | 305   |
-| [styling_properties](../spec_audit/styling_properties.md)                     | 374   | 118          | 137                   | 17        | 12          | 63        | 22               | 2                | 3        | 3                    | 8      | 81    |
+| [styling_properties](../spec_audit/styling_properties.md)                     | 374   | 119          | 137                   | 16        | 12          | 63        | 22               | 2                | 3        | 3                    | 8      | 80    |
 | [css_syntax_values](../spec_audit/css_syntax_values.md)                       | 355   | 114          | 14                    | 25        | 17          | 155       | 30               | 0                | 0        | 4                    | 13     | 180   |
-| [selectors_cascade](../spec_audit/selectors_cascade.md)                       | 200   | 77           | 5                     | 18        | 17          | 33        | 50               | 0                | 0        | 3                    | 11     | 54    |
+| [selectors_cascade](../spec_audit/selectors_cascade.md)                       | 200   | 78           | 5                     | 17        | 17          | 33        | 50               | 0                | 0        | 3                    | 11     | 53    |
 | [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 127          | 37                    | 18        | 15          | 102       | 46               | 5                | 1        | 1                    | 10     | 124   |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 112          | 29                    | 37        | 14          | 19        | 39               | 4                | 0        | 7                    | 9      | 54    |
 | [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 57           | 5                     | 33        | 35          | 20        | 10               | 2                | 0        | 9                    | 7      | 72    |
-| **Total**                                                                     | 4,140 | 1,778        | 345                   | 537       | 210         | 829       | 363              | 45               | 33       | 35                   | 196    | 1,345 |
+| **Total**                                                                     | 4,140 | 1,780        | 345                   | 535       | 210         | 829       | 363              | 45               | 33       | 35                   | 196    | 1,343 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
@@ -573,14 +573,14 @@ Per ledger:
 | ------ | ----- | --------- | ----------- | --------- |
 | high   | 35    | 17        | 12          | 6         |
 | medium | 196   | 83        | 39          | 74        |
-| low    | 1,345 | 437       | 159         | 749       |
+| low    | 1,343 | 435       | 159         | 749       |
 
 | Size | S     | M   | L   | XL |
 | ---- | ----- | --- | --- | -- |
-| Rows | 1,162 | 299 | 108 | 7  |
+| Rows | 1,160 | 299 | 108 | 7  |
 
-602 of these 1,576 rows have a test that touches the area; 974 have none. Of the 2,123 rows in the
-two conformant classes, 1,778 name an asserting test and 345 do not.
+601 of these 1,574 rows have a test that touches the area; 973 have none. Of the 2,125 rows in the
+two conformant classes, 1,780 name an asserting test and 345 do not.
 
 ## Audit Method
 
@@ -620,7 +620,7 @@ and each row it did not cover as not covered. The same re-read sampled 42 rows c
   the cited lines.
 - The sample puts the rate of `conformant` rows that are not actually conformant at about 5 percent
   (2 of 42), and the rate of rows whose named test does not assert the behavior at about 5 percent
-  more. The 1,778 `conformant` total should be read with that error rate: outside the sample, the
+  more. The 1,780 `conformant` total should be read with that error rate: outside the sample, the
   class was read once.
 - Test evidence is a named test read far enough to see what it asserts. For resvg cases it is the
   registration in `donner/svg/renderer/tests/resvg_test_suite.cc` (compared, thresholded,
@@ -777,7 +777,7 @@ covered" means it was read once. Line numbers are at revision `b39a524a2`.
 | `clip-rule` on the clipped element changes the clip                                  | `clip-rule` applies only to graphics elements inside a `clipPath`.                                                             | The referencing element's `clip-rule` is combined into every child that has none of its own.                                                                                                                                                       | `<rect clip-path="url(#c)" clip-rule="evenodd">` switches the children of `#c` to evenodd. | `donner/svg/renderer/RendererDriver.cc:1034-1037`                                                                                                  | none                                                                                                      | confirmed                                       | `prop:clip-rule`, `feat:css-masking-1/clip-rule-referencing-element-ignored` in [clipping_masking](../spec_audit/clipping_masking.md)                                                                                                                                                                                                                                                                                    |
 | `objectBoundingBox` clip paths apply child transforms in the wrong order             | The child transform applies in bounding-box units.                                                                             | The bounding-box matrix is applied before the child's transform. Only an identity child transform is safe in general.                                                                                                                              | A child `transform="translate(.5 0)"` moves 0.5 user units, not half the box width.        | `donner/svg/renderer/RendererDriver.cc:983-989`; `donner/svg/renderer/RendererTinySkia.cc:1099-1100`                                               | none                                                                                                      | confirmed                                       | `val:clipPathUnits/objectBoundingBox` in [clipping_masking](../spec_audit/clipping_masking.md)                                                                                                                                                                                                                                                                                                                           |
 | Mask content does not inherit from the mask's ancestors; `display` applies to `mask` | Properties inherit into the mask from its own ancestors; `display`, `opacity` and `filter` do not apply to the `mask` element. | The offscreen mask root has no parent, so nothing above the `mask` is inherited. `display="none"` on the `mask` leaves the element unmasked.                                                                                                       | `<g fill="white"><mask id="m"><rect .../></mask></g>` paints the rect black.               | `donner/svg/components/style/StyleSystem.cc:850-869`; `donner/svg/renderer/RenderingContext.cc:443-446`                                            | none                                                                                                      | confirmed                                       | `feat:css-masking-1/mask-property-inheritance`, `feat:css-masking-1/mask-display-opacity-filter-not-applied` in [clipping_masking](../spec_audit/clipping_masking.md)                                                                                                                                                                                                                                                    |
-| CSS `mask` is one `url()` or `none`                                                  | `mask` is a shorthand over layered longhands with image sources.                                                               | Only `none` or a single `url()` works. No longhand is registered; `mask-image: url(#m)` has no effect.                                                                                                                                             | `mask: url(#m) alpha` is ignored as invalid.                                               | `donner/svg/properties/PropertyRegistry.cc:1289-1314`                                                                                              | none                                                                                                      | not covered                                     | `prop:mask`, `prop:mask-image`, `val:mask-image/<image>` in [clipping_masking](../spec_audit/clipping_masking.md)                                                                                                                                                                                                                                                                                                        |
+| CSS `mask` applies one reference                                                     | `mask` is a shorthand over layered longhands with image sources.                                                               | Only the first `none` or `url()` of the value is applied. The rest of a valid layer list is accepted and not rendered; no longhand is registered and `mask-image: url(#m)` has no effect.                                                          | `mask: url(#m) alpha` uses the element's own `mask-type`.                                  | `donner/svg/properties/PropertyRegistry.cc:1316-1389`                                                                                              | none                                                                                                      | not covered                                     | `prop:mask`, `prop:mask-image`, `val:mask-image/<image>` in [clipping_masking](../spec_audit/clipping_masking.md)                                                                                                                                                                                                                                                                                                        |
 | Hit testing misses images and ignores clipping                                       | Images hit on their rectangle; clipped-away area must not capture events.                                                      | An `image` has no hit path, so it is hit only with `pointer-events: bounding-box`. Hit geometry never reads the clip path. Text hits on one ink box for the whole `text` root.                                                                     | A link around a bitmap never resolves.                                                     | `donner/svg/renderer/RenderingContext.cc:1711-1727`, `:1760-1794`                                                                                  | `TextPathHitTestUsesTransformedGlyphBounds` (text)                                                        | confirmed for image and clip                    | `feat:svg2/interact-hit-image-rectangle`, `feat:svg2/interact-hit-clip-path`, `feat:svg2/interact-hit-text-character-cells` in [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)                                                                                                                                                                                                               |
 | `viewBox` with surrounding white space is dropped                                    | Attributes with CSS value syntax allow leading and trailing white space.                                                       | The attribute is an error and is ignored, which changes the whole document scale.                                                                                                                                                                  | `viewBox=" 0 0 100 100"`                                                                   | `donner/svg/parser/AttributeParser.cc:280-285`                                                                                                     | `ViewBoxParser.ExtraData`                                                                                 | not covered                                     | `feat:svg2/coords-viewbox-surrounding-whitespace` in [transforms_coordinates](../spec_audit/transforms_coordinates.md)                                                                                                                                                                                                                                                                                                   |
 | Root `transform` applied inside the `viewBox` mapping                                | A transform on the outermost `svg` applies outside the element.                                                                | It is applied in `viewBox` user units, while its origin is computed from the canvas box.                                                                                                                                                           | Wrong whenever the root `viewBox` scale is not 1 or its origin is not 0.                   | `donner/svg/components/layout/LayoutSystem.cc:458-459`; `donner/svg/renderer/RenderingContext.cc:474-480`                                          | none                                                                                                      | confirmed                                       | `feat:svg2/coords-transform-on-outermost-svg` in [transforms_coordinates](../spec_audit/transforms_coordinates.md)                                                                                                                                                                                                                                                                                                       |
@@ -876,8 +876,8 @@ boxes are solid on both text backends. The gaps are bidi scope and the rules for
 
 ### Paint servers, markers and images
 
-Ledger: [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md). 199 rows: 126
-`conformant`, 16 `conformant-untested`, 30 `partial`, 12 `divergent`, 8 `missing`, 4
+Ledger: [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md). 199 rows: 129
+`conformant`, 16 `conformant-untested`, 28 `partial`, 11 `divergent`, 8 `missing`, 4
 `not-applicable`, 2 `spec-ambiguity`, 1 `legacy`.
 
 Gradient geometry and units, the radial focal rules including the SVG 2 cone, stop rules, pattern
@@ -915,7 +915,7 @@ resvg cases on both renderers. 65 of the 76 `missing` rows are the CSS `mask` lo
 | `val:clipPathUnits/objectBoundingBox`                                                                                                      | divergent        | medium | S       | Child transforms apply in the wrong order.                                                               |
 | `feat:css-masking-1/mask-property-inheritance`                                                                                             | divergent        | medium | M       | Mask content inherits nothing from above the `mask` element.                                             |
 | `feat:css-masking-1/mask-display-opacity-filter-not-applied`                                                                               | divergent        | medium | S       | `display`, `opacity` and `filter` on the `mask` element take effect.                                     |
-| `prop:mask`, `val:mask/<mask-layer> full grammar`, `prop:mask-image`, `val:mask-image/<image>`, `feat:css-masking-1/mask-image-css-images` | partial, missing | medium | L to XL | No shorthand grammar, longhands, layers or image sources.                                                |
+| `prop:mask`, `val:mask/<mask-layer> full grammar`, `prop:mask-image`, `val:mask-image/<image>`, `feat:css-masking-1/mask-image-css-images` | partial, missing | medium | L to XL | Only the first reference of a layer list is applied; no longhands, further layers or image sources.      |
 | `prop:clip-path`, `val:clip-path/<geometry-box> alone`                                                                                     | partial, missing | medium | S to M  | A box keyword alone, `rect()`, `xywh()`, `shape()` and rounded polygons are missing.                     |
 | `feat:css-masking-1/clip-pointer-events`                                                                                                   | missing          | medium | M       | Clipped-away regions still receive hits.                                                                 |
 | `prop:clip`, `feat:svg2-render/stacking-context-clip-property`                                                                             | missing          | low    | S       | The legacy `clip` property, which CSS Masking still requires.                                            |
@@ -950,8 +950,8 @@ parse test and no render test, and are conformant by reading only: `val:mode/ove
 
 ### Filter Effects: generators, lighting and the remaining primitives
 
-Ledger: [filters_generators_lighting](../spec_audit/filters_generators_lighting.md). 151 rows: 93
-`conformant`, 19 `partial`, 22 `divergent`, 7 `missing`, 2 `not-applicable`, 6 `spec-ambiguity`, 2
+Ledger: [filters_generators_lighting](../spec_audit/filters_generators_lighting.md). 151 rows: 94
+`conformant`, 18 `partial`, 22 `divergent`, 7 `missing`, 2 `not-applicable`, 6 `spec-ambiguity`, 2
 `legacy`.
 
 `feFlood`, `feGaussianBlur`, `feImage`, `feMerge`, `feMorphology`, `feOffset`, `feTile`, both
@@ -1074,8 +1074,8 @@ properties that do not exist: the `font-variant` longhands (60), text alignment 
 
 ### Styling chapter and its properties
 
-Ledger: [styling_properties](../spec_audit/styling_properties.md). 374 rows: 118 `conformant`, 137
-`conformant-untested`, 17 `partial`, 12 `divergent`, 63 `missing`, 22 `not-applicable`, 2
+Ledger: [styling_properties](../spec_audit/styling_properties.md). 374 rows: 119 `conformant`, 137
+`conformant-untested`, 16 `partial`, 12 `divergent`, 63 `missing`, 22 `not-applicable`, 2
 `spec-ambiguity`, 3 `legacy`.
 
 160 of the rows are registration cross-checks, which is why 137 rows are `conformant-untested`. The
@@ -1130,8 +1130,8 @@ custom properties (13), the Values 4 units (28) and nesting (7).
 
 ### Selectors and the cascade
 
-Ledger: [selectors_cascade](../spec_audit/selectors_cascade.md). 200 rows: 77 `conformant`, 5
-`conformant-untested`, 18 `partial`, 17 `divergent`, 33 `missing`, 50 `not-applicable`.
+Ledger: [selectors_cascade](../spec_audit/selectors_cascade.md). 200 rows: 78 `conformant`, 5
+`conformant-untested`, 17 `partial`, 17 `divergent`, 33 `missing`, 50 `not-applicable`.
 
 Compound and complex selectors, attribute selector operators, the logical combinations `:is()`,
 `:where()`, `:not()` and `:has()`, the tree-structural pseudo-classes (12 of 14 rows conformant),
@@ -1448,7 +1448,7 @@ coverage gain.
 ### Tests named by the ledgers
 
 Each implementation ledger ends with a "Tests to create" list: one item per finding that has no
-test, with the row key, the anchor, the minimal content and the expected result. There are 760 items
+test, with the row key, the anchor, the minimal content and the expected result. There are 758 items
 in all. The `conformant-untested` column counts rows where the code matches the specification and
 nothing asserts it; in [styling_properties](../spec_audit/styling_properties.md) 122 of those are
 registration cross-check rows whose tests belong to the owning ledger.
@@ -1466,13 +1466,13 @@ registration cross-check rows whose tests belong to the owning ledger.
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md#tests-to-create)   | 27              | 6                          |
 | [painting_properties](../spec_audit/painting_properties.md#tests-to-create)                   | 21              | 15                         |
 | [text_font_properties](../spec_audit/text_font_properties.md#tests-to-create)                 | 291             | 5                          |
-| [styling_properties](../spec_audit/styling_properties.md#tests-to-create)                     | 34              | 137                        |
+| [styling_properties](../spec_audit/styling_properties.md#tests-to-create)                     | 33              | 137                        |
 | [css_syntax_values](../spec_audit/css_syntax_values.md#tests-to-create)                       | 27              | 14                         |
-| [selectors_cascade](../spec_audit/selectors_cascade.md#tests-to-create)                       | 29              | 5                          |
+| [selectors_cascade](../spec_audit/selectors_cascade.md#tests-to-create)                       | 28              | 5                          |
 | [color_compositing](../spec_audit/color_compositing.md#tests-to-create)                       | 35              | 37                         |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md#tests-to-create)             | 32              | 29                         |
 | [xml_data_formats](../spec_audit/xml_data_formats.md#tests-to-create)                         | 62              | 5                          |
-| **Total**                                                                                     | 760             | 345                        |
+| **Total**                                                                                     | 758             | 345                        |
 
 ### Reference conflicts
 
