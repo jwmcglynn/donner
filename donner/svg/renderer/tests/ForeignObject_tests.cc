@@ -158,6 +158,22 @@ TEST(ForeignObjectTests, OwnClipPathUsesTheRectangle) {
       "foreign_object_own_clip_path", PixelmatchIdentityParams());
 }
 
+TEST(ForeignObjectTests, OwnMaskAppliesToFilterOutput) {
+  // The mask applies to the filter output over the rectangle, as for an empty shape.
+  constexpr std::string_view kHalf =
+      "<mask id='half' maskContentUnits='objectBoundingBox'>"
+      "<rect width='.5' height='1' fill='white'/></mask>";
+  const RendererBitmap expected =
+      Render(std::string(kHalf) +
+             "<rect x='4' y='3' width='8' height='6' fill='none' filter='url(#box)' "
+             "mask='url(#half)'/>");
+  ASSERT_THAT(test::PixelAt(expected, 5, 5), test::RgbaEq(0x20, 0xc0, 0x40, 0xff));
+  CompareBitmapToBitmap(Render(std::string(kHalf) +
+                               "<foreignObject x='4' y='3' width='8' height='6' filter='url(#box)' "
+                               "mask='url(#half)'/>"),
+                        expected, "foreign_object_own_mask", PixelmatchIdentityParams());
+}
+
 TEST(ForeignObjectTests, UseInstanceKeepsRectangleAndSkipsChildren) {
   CompareBitmapToBitmap(
       Render("<defs><foreignObject id='fo' x='4' y='3' width='8' height='6'>"
