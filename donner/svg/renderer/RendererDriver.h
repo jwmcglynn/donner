@@ -27,6 +27,8 @@ namespace donner::svg {
 namespace components {
 class StyleResourceBudget;
 struct ComputedStyleComponent;
+struct LoadedImageComponent;
+struct LoadedSVGImageComponent;
 struct MaskComponent;
 }  // namespace components
 
@@ -320,15 +322,12 @@ public:
    * Returns `std::nullopt` when:
    *   - The range is empty / renders nothing.
    *   - Any entity uses a bound-expander the visitor doesn't yet model
-   *     precisely (text, marker geometry, images, and masks unless
-   *     `allowMaskSuperset` is set) and no filter region bounds it.
-   *     Callers must treat `nullopt` as "fall back to full-canvas
-   *     render", NOT as "empty segment"; the compositor refuses an
-   *     interaction promotion of such a range, since its layer must hold
-   *     the complete raster.
-   *
-   * External `<use>` content is drawn from its sub-document and adds
-   * nothing to the bounds, so a range holding only such content has none.
+   *     precisely (text, marker geometry, images, external `<use>`
+   *     content, and masks unless `allowMaskSuperset` is set) and no
+   *     filter region bounds it. Callers must treat `nullopt` as "fall
+   *     back to full-canvas render", NOT as "empty segment"; the
+   *     compositor refuses an interaction promotion of such a range,
+   *     since its layer must hold the complete raster.
    *
    * Safe to call on a `RendererDriver` whose renderer holds persistent
    * state - the traversal never invokes renderer methods.
@@ -538,6 +537,24 @@ private:
    */
   std::shared_ptr<const FontManager::HostFontOverlay> hostFontOverlay(Registry& host,
                                                                       Registry& child);
+
+  /**
+   * Draw what \p entity itself paints: its path with markers, its text, the image or SVG image it
+   * places in its viewport, or the external `<use>` content it references. Shared by every
+   * traversal, so each draws an element kind the same way.
+   */
+  void drawElementContent(RenderingInstanceView& view, Registry& registry,
+                          const components::RenderingInstanceComponent& instance, Entity entity,
+                          const components::ComputedStyleComponent& style,
+                          const PaintParams& paint);
+  /// Draw the SVG document an `<image>` references into its viewport.
+  void drawElementSvgImage(Registry& registry,
+                           const components::RenderingInstanceComponent& instance, Entity entity,
+                           const components::LoadedSVGImageComponent& svgImage);
+  /// Draw a raster `<image>` placed in, and clipped to, its viewport.
+  void drawElementImage(Registry& registry, const components::RenderingInstanceComponent& instance,
+                        const components::ComputedStyleComponent& style,
+                        const components::LoadedImageComponent& image);
 
   void drawExternalUse(SVGDocument& subDocument, std::string_view fragment,
                        const components::RenderingInstanceComponent& instance,
