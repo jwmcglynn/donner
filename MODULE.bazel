@@ -165,6 +165,15 @@ bazel_dep(name = "re2", version = "2025-11-05.bcr.1", dev_dependency = True)
 bazel_dep(name = "googletest", version = "1.18.0.bcr.1", dev_dependency = True, repo_name = "com_google_gtest")
 bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.2", dev_dependency = True)
 bazel_dep(name = "google_benchmark", version = "1.10.0", dev_dependency = True)
+
+# Benchmark-only peer schedulers for //donner/benchmarks/tasks; no shipped target may link them
+# (//donner/benchmarks/tasks:peer_dependency_audit_test).
+scheduler_peers = use_extension(
+    "//third_party/scheduler_peers:peers.bzl",
+    "scheduler_peers",
+    dev_dependency = True,
+)
+use_repo(scheduler_peers, "enkits", "filament_utils", "libfork", "taskflow")
 # Shared code-generation rules load the shell rule set.
 bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "pixelmatch-cpp17", version = "2.0.0", dev_dependency = True)

@@ -1,0 +1,18 @@
+# Filament's JobSystem and the libs/utils files it needs, for the scheduler peer benchmark only.
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])  # Apache-2.0
+
+cc_library(
+    name = "job_system",
+    srcs = glob(["libs/utils/src/*.cpp"]) + ["libs/utils/src/ostream_.h"],
+    hdrs = glob(["libs/utils/include/**/*.h"]),
+    copts = ["-w"],
+    defines = [
+        "FILAMENT_APPLE_SYSTRACE=0",
+        "FILAMENT_TRACING_ENABLED=false",
+    ],
+    includes = ["libs/utils/include"],
+    linkopts = ["-pthread"],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,55 @@
+"""Benchmarks of the task scheduler against peer schedulers. The peers are benchmark-only."""
+
+load("//build_defs:dep_audit.bzl", "configured_dependency_audit_test")
+load("//build_defs:rules.bzl", "donner_cc_test")
+
+package(default_visibility = ["//visibility:private"])
+
+# Every peer scheduler library that builds here, from //third_party/scheduler_peers:peers.bzl.
+PEER_LIBRARIES = [
+    "@enkits//:enkits",
+    "@filament_utils//:job_system",
+    "@libfork//:libfork",
+    "@taskflow//:taskflow",
+]
+
+# Each peer builds with the repository's flags and computes a parallel sum or a fork-join
+# correctly, so the benchmark's adapters start from a working peer.
+donner_cc_test(
+    name = "peer_smoke_tests",
+    srcs = ["PeerSmoke_tests.cc"],
+    deps = PEER_LIBRARIES + [
+        "//donner/base:gtest_timeout_main",
+        "@com_google_gtest//:gtest",
+    ],
+)
+
+# No shipped product reaches a peer.
+[
+    configured_dependency_audit_test(
+        name = "peer_dependency_audit_%s_test" % name,
+        size = "small",
+        forbidden = PEER_LIBRARIES,
+        required = [required],
+        target = target,
+        target_compatible_with = compatible,
+    )
+    for name, target, required, compatible in [
+        ("donner", "//:donner", "//:donner", []),
+        ("cli", "//donner/svg/tool:donner-cli", "//donner/svg/tool:donner-cli", []),
+        ("editor", "//donner/editor", "//donner/editor:editor_impl", select({
+            "@platforms//os:macos": [],
+            "@platforms//os:linux": [],
+            "//conditions:default": ["@platforms//:incompatible"],
+        })),
+    ]
+]
+
+test_suite(
+    name = "peer_dependency_audit_test",
+    tests = [
+        ":peer_dependency_audit_cli_test",
+        ":peer_dependency_audit_donner_test",
+        ":peer_dependency_audit_editor_test",
+    ],
+)
