@@ -792,8 +792,8 @@ clipping_masking	prop:clip-rule	divergent	medium	S	yes
 clipping_masking	val:clip-rule/nonzero	conformant	-	-	yes
 clipping_masking	val:clip-rule/evenodd	conformant	-	-	yes
 clipping_masking	prop:mask	partial	medium	L	yes
-clipping_masking	val:mask/none	divergent	medium	S	yes
-clipping_masking	val:mask/<mask-source> url()	partial	medium	S	yes
+clipping_masking	val:mask/none	conformant	-	-	yes
+clipping_masking	val:mask/<mask-source> url()	conformant	-	-	yes
 clipping_masking	val:mask/<mask-layer> full grammar	missing	medium	L	no
 clipping_masking	val:mask/resets mask-border	not-applicable	-	-	no
 clipping_masking	prop:mask-image	missing	medium	XL	no
@@ -1691,10 +1691,10 @@ painting_properties	prop:fill	conformant	-	-	yes
 painting_properties	prop:fill-opacity	conformant	-	-	yes
 painting_properties	prop:fill-rule	conformant	-	-	yes
 painting_properties	prop:image-rendering	conformant	-	-	yes
-painting_properties	prop:marker	divergent	medium	S	yes
-painting_properties	prop:marker-start	divergent	medium	S	yes
-painting_properties	prop:marker-mid	divergent	medium	S	yes
-painting_properties	prop:marker-end	divergent	medium	S	yes
+painting_properties	prop:marker	conformant	-	-	yes
+painting_properties	prop:marker-start	conformant	-	-	yes
+painting_properties	prop:marker-mid	conformant	-	-	yes
+painting_properties	prop:marker-end	conformant	-	-	yes
 painting_properties	prop:paint-order	conformant	-	-	yes
 painting_properties	prop:pointer-events	conformant	-	-	yes
 painting_properties	prop:shape-rendering	missing	low	S	no
@@ -1765,14 +1765,14 @@ painting_properties	val:stroke-dashoffset/<number>	conformant	-	-	yes
 painting_properties	val:stroke-dashoffset/<length>	conformant	-	-	yes
 painting_properties	val:stroke-dashoffset/<percentage>	conformant	-	-	yes
 painting_properties	val:stroke-dashoffset/negative	conformant	-	-	yes
-painting_properties	val:marker-start/none	divergent	medium	S	no
-painting_properties	val:marker-start/url	partial	low	S	yes
-painting_properties	val:marker-mid/none	divergent	medium	S	no
-painting_properties	val:marker-mid/url	partial	low	S	yes
-painting_properties	val:marker-end/none	divergent	medium	S	no
-painting_properties	val:marker-end/url	partial	low	S	yes
-painting_properties	val:marker/none	divergent	medium	S	no
-painting_properties	val:marker/url	partial	low	S	yes
+painting_properties	val:marker-start/none	conformant	-	-	yes
+painting_properties	val:marker-start/url	conformant	-	-	yes
+painting_properties	val:marker-mid/none	conformant	-	-	yes
+painting_properties	val:marker-mid/url	conformant	-	-	yes
+painting_properties	val:marker-end/none	conformant	-	-	yes
+painting_properties	val:marker-end/url	conformant	-	-	yes
+painting_properties	val:marker/none	conformant	-	-	yes
+painting_properties	val:marker/url	conformant	-	-	yes
 painting_properties	val:paint-order/normal	conformant	-	-	yes
 painting_properties	val:paint-order/fill	conformant	-	-	yes
 painting_properties	val:paint-order/stroke	conformant	-	-	yes
@@ -2983,7 +2983,7 @@ css_syntax_values	feat:css-values-4/custom-ident	conformant-untested	low	S	no
 css_syntax_values	feat:css-values-4/dashed-ident	not-applicable	-	-	no
 css_syntax_values	feat:css-values-4/string	conformant	-	-	yes
 css_syntax_values	feat:css-values-4/url-unquoted	conformant	-	-	yes
-css_syntax_values	feat:css-values-4/url-quoted	partial	medium	S	yes
+css_syntax_values	feat:css-values-4/url-quoted	conformant	-	-	yes
 css_syntax_values	feat:css-values-4/url-src-function	missing	low	S	no
 css_syntax_values	feat:css-values-4/url-modifiers	conformant-untested	low	S	no
 css_syntax_values	feat:css-values-4/url-fragment-only	conformant	-	-	yes
