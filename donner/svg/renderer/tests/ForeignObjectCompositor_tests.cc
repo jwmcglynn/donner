@@ -385,10 +385,10 @@ TEST(ForeignObjectCompositorTests, HostTextureFrameStaysGpuResident) {
   SVGForeignObjectElement element = document->querySelector("#fo")->cast<SVGForeignObjectElement>();
   const auto bind = [&](test::Texel color) {
     return element.setRenderTarget(
-        geode::WrapHostTexture(*device,
-                               test::MakeHostTexture(*device, Vector2i(4, 3),
-                                                     [color](int, int) { return color; }),
-                               Vector2i(4, 3))
+        geode::WrapHostTexture(
+            *device,
+            test::MakeHostTexture(*device, Vector2i(4, 3), [color](int, int) { return color; }),
+            Vector2i(4, 3))
             .frame);
   };
   ASSERT_THAT(bind({200, 40, 40, 255}), IsTrue());
@@ -413,8 +413,9 @@ TEST(ForeignObjectCompositorTests, HostTextureFrameStaysGpuResident) {
     CompareBitmapToBitmap(composited, renderer.takeSnapshot(),
                           "foreign_object_compositor_host_texture", PixelmatchIdentityParams());
   }
-  EXPECT_THAT(document->registry().ctx().get<components::RenderTargetCounters>().skippedTextureDraws,
-              Eq(0u));
+  EXPECT_THAT(
+      document->registry().ctx().get<components::RenderTargetCounters>().skippedTextureDraws,
+      Eq(0u));
 }
 #endif
 
