@@ -1338,40 +1338,75 @@ bool IsMaskLayerKeyword(const css::ComponentValue& component) {
  * it does not reject repeated or conflicting components, and it does not recognize math functions
  * in a position or size.
  */
+/// How a component after the first `<mask-reference>` fits a `<mask-layer>#` value.
+enum class MaskLayerPart {
+  Ignored,    //!< Whitespace between components.
+  Separator,  //!< The comma that starts the next layer.
+  Image,      //!< A layer's image: `none`, a URL or a function.
+  Component,  //!< A longhand keyword, number, length, percentage or the `/` before a size.
+  Invalid,    //!< A component no mask layer can contain.
+};
+
+/// Whether \p component is the image of a `<mask-layer>`: `none`, a URL or a function.
+bool IsMaskLayerImage(const css::ComponentValue& component) {
+  if (component.isToken<css::Token::Url>() || component.is<css::Function>()) {
+    return true;
+  }
+  const auto* ident = component.tryGetToken<css::Token::Ident>();
+  return ident != nullptr && ident->value.equalsLowercase("none");
+}
+
+/// Whether \p component is a numeric value of a `<mask-layer>` position or size, or the `/`
+/// between them.
+bool IsMaskLayerNumericOrSlash(const css::ComponentValue& component) {
+  if (component.isToken<css::Token::Number>() || component.isToken<css::Token::Percentage>() ||
+      component.isToken<css::Token::Dimension>()) {
+    return true;
+  }
+  const auto* delim = component.tryGetToken<css::Token::Delim>();
+  return delim != nullptr && delim->value == '/';
+}
+
+MaskLayerPart ClassifyMaskLayerPart(const css::ComponentValue& component) {
+  if (component.isToken<css::Token::Whitespace>()) {
+    return MaskLayerPart::Ignored;
+  }
+  if (component.isToken<css::Token::Comma>()) {
+    return MaskLayerPart::Separator;
+  }
+  if (IsMaskLayerImage(component)) {
+    return MaskLayerPart::Image;
+  }
+  if (IsMaskLayerKeyword(component) || IsMaskLayerNumericOrSlash(component)) {
+    return MaskLayerPart::Component;
+  }
+  return MaskLayerPart::Invalid;
+}
+
 bool IsMaskLayerTail(std::span<const css::ComponentValue> components) {
   // The first layer already holds the first reference, which is its image.
   bool layerHasComponent = true;
   bool layerHasImage = true;
   for (const css::ComponentValue& component : components) {
-    if (component.isToken<css::Token::Whitespace>()) {
-      continue;
+    switch (ClassifyMaskLayerPart(component)) {
+      case MaskLayerPart::Ignored: break;
+      case MaskLayerPart::Separator:
+        if (!layerHasComponent) {
+          return false;
+        }
+        layerHasComponent = false;
+        layerHasImage = false;
+        break;
+      case MaskLayerPart::Image:
+        if (layerHasImage) {
+          return false;
+        }
+        layerHasImage = true;
+        layerHasComponent = true;
+        break;
+      case MaskLayerPart::Component: layerHasComponent = true; break;
+      case MaskLayerPart::Invalid: return false;
     }
-    if (component.isToken<css::Token::Comma>()) {
-      if (!layerHasComponent) {
-        return false;
-      }
-      layerHasComponent = false;
-      layerHasImage = false;
-      continue;
-    }
-    const auto* ident = component.tryGetToken<css::Token::Ident>();
-    if (component.isToken<css::Token::Url>() || component.is<css::Function>() ||
-        (ident != nullptr && ident->value.equalsLowercase("none"))) {
-      if (layerHasImage) {
-        return false;
-      }
-      layerHasImage = true;
-      layerHasComponent = true;
-      continue;
-    }
-    const auto* delim = component.tryGetToken<css::Token::Delim>();
-    if (IsMaskLayerKeyword(component) || component.isToken<css::Token::Number>() ||
-        component.isToken<css::Token::Percentage>() || component.isToken<css::Token::Dimension>() ||
-        (delim != nullptr && delim->value == '/')) {
-      layerHasComponent = true;
-      continue;
-    }
-    return false;
   }
   return layerHasComponent;
 }
