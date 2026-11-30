@@ -4,6 +4,7 @@ donner_cc_library(
     name = "components",
     hdrs = [
         "ImageComponent.h",
+        "RenderTargetComponent.h",
     ],
     visibility = [
         "//donner/svg:__pkg__",
@@ -13,6 +14,7 @@ donner_cc_library(
         "//donner/base",
         "//donner/svg:svg_document_handle",
         "//donner/svg/properties:property_parsing",
+        "//donner/svg/renderer:renderer_image",
         "//donner/svg/resources:image_resource",
     ],
 )

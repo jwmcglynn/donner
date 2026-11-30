@@ -204,6 +204,8 @@ donner_cc_library(
         "//donner/svg/parser:parser_core",
         "//donner/svg/properties:presentation_attribute_parsing_headers",
         "//donner/svg/properties:property_parsing",
+        "//donner/svg/renderer:pixel_format_utils",
+        "//donner/svg/renderer:renderer_image",
         "//donner/svg/renderer:rendering_context_headers",
         "//donner/svg/resources:font_catalog_types",
         "//donner/svg/resources:resource_loader_interface",

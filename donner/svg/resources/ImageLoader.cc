@@ -10,8 +10,6 @@ namespace donner::svg {
 
 namespace {
 
-constexpr int kMaxImageDimension = 16384;
-
 /// Detect if file contents look like SVG (XML starting with '<') or SVGZ (gzip magic bytes).
 bool LooksLikeSvgContent(const std::vector<uint8_t>& data) {
   // Skip leading whitespace.

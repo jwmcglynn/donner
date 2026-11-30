@@ -6,6 +6,7 @@
 
 #include "donner/base/Length.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/renderer/RendererImage.h"
 
 namespace donner::svg {
 
@@ -24,7 +25,9 @@ namespace donner::svg {
  *
  * Donner does not lay out or render foreign content: the element's children stay in the document
  * tree and in the source, but are never drawn, including any SVG elements among them, and they
- * never count toward a bounding box. The rectangle is the element's object bounding box: an
+ * never count toward a bounding box. Instead, the host application can bind a frame of pixels to
+ * the element with \ref SVGForeignObjectElement::setRenderTarget, which the element draws stretched
+ * to fill its rectangle. The rectangle is the element's object bounding box: an
  * ancestor's `filter`, `mask` and `clip-path` with `objectBoundingBox` units include it, and the
  * element's own `filter` and `clip-path` size against it. A `mask` applied directly to the element
  * does not yet show the element's filter output. The element is an eligible child of \ref
@@ -134,6 +137,37 @@ public:
    * Get the height, or \c std::nullopt when it is `auto`.
    */
   std::optional<Lengthd> height() const;
+
+  /**
+   * Bind the frame shown in this element's rectangle, replacing any previous frame. The frame is
+   * stretched to fill the rectangle, and is drawn with the element's transform, opacity, filter,
+   * clip path and mask. When the computed `overflow` is `hidden`, `scroll` or `clip`, the drawing
+   * is clipped to the rectangle. Each `<use>` of the element draws the same frame. An empty image
+   * clears the binding.
+   *
+   * Binding is a document write, so it is safe under \ref ThreadingMode::ConcurrentDom, and a draw
+   * that is under way keeps the frame it started with. It changes no style, layout or geometry,
+   * and does not change the document source: serializing the document, or parsing its source
+   * again, yields an element without a frame. The element holds the frame until it is replaced,
+   * cleared or the element is destroyed.
+   *
+   * A CPU frame (a \ref RendererBitmap) must have positive dimensions of at most 16384 pixels per
+   * side, and a row stride that covers its width and fits its pixel buffer. Its pixels are kept
+   * with straight alpha, converted once when bound if needed, and are charged to the decoded-image
+   * budget the document's `<image>` elements share. While a frame is replaced, both frames are
+   * charged. A GPU frame (a \ref RendererTextureSnapshot) can be bound but paints nothing yet.
+   *
+   * @param frame Frame to bind.
+   * @return False, leaving the previous binding, when the frame is invalid or a CPU frame would
+   *   exceed the document's decoded-image budget.
+   */
+  bool setRenderTarget(RendererImage frame);
+
+  /// Remove the bound frame; the element paints nothing.
+  void clearRenderTarget();
+
+  /// Whether a frame is bound.
+  bool hasRenderTarget() const;
 };
 
 }  // namespace donner::svg

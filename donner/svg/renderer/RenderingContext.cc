@@ -1737,6 +1737,35 @@ bool IsProvablySameContextPaint(const std::optional<ResolvedPaintServer>& lhs,
   return lhs.has_value() == rhs.has_value() && (!lhs || IsProvablySamePaint(*lhs, *rhs));
 }
 
+/**
+ * Drop every \ref DirtyFlagsComponent::ContentFrame mark. A changed frame needs no preparation:
+ * the next draw reads the bound frame. Elements that draw a marked element through a reference
+ * (an `feImage`, clip path or mask) are marked as redrawing it first.
+ *
+ * @param registry Document registry.
+ * @return Whether any mark was dropped.
+ */
+bool ConsumeContentFrameMarks(Registry& registry) {
+  const auto dirtyView = registry.view<const DirtyFlagsComponent>();
+  const bool marked = std::any_of(dirtyView.begin(), dirtyView.end(), [&](Entity entity) {
+    return dirtyView.get<const DirtyFlagsComponent>(entity).test(DirtyFlagsComponent::ContentFrame);
+  });
+  if (!marked) {
+    return false;
+  }
+
+  InvalidateReferenceDependents(registry);
+  std::vector<Entity> clean;
+  for (const auto& [entity, dirty] : registry.view<DirtyFlagsComponent>().each()) {
+    dirty.clear(DirtyFlagsComponent::ContentFrame);
+    if (dirty.flags == DirtyFlagsComponent::None) {
+      clean.push_back(entity);
+    }
+  }
+  registry.remove<DirtyFlagsComponent>(clean.begin(), clean.end());
+  return true;
+}
+
 }  // namespace
 
 void RenderingContext::setInitialContextPaint(const ResolvedPaintServer& fill,
@@ -1768,16 +1797,19 @@ void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& war
   }
 
   auto& renderState = getRenderTreeState(registry_);
+  const bool contentFramesChanged = ConsumeContentFrameMarks(registry_);
   const bool hasDirtyEntities = !registry_.view<DirtyFlagsComponent>().empty();
 
   // Fast path: if the render tree has been built, nothing is dirty, and no rebuild is required,
   // skip all recomputation.
   if (renderState.hasBeenBuilt && !renderState.needsFullStyleRecompute &&
       !renderState.needsFullRebuild && !renderState.needsInstanceRebuild && !hasDirtyEntities) {
+    renderState.counters.contentFrameOnlyPrepares += contentFramesChanged ? 1 : 0;
     return;
   }
 
   ensureComputedComponents(warningSink, scheduler);
+  ++renderState.counters.instanceRebuilds;
   instantiateRenderTreeWithPrecomputedTree(verbose);
 
   renderState.needsFullRebuild = false;
