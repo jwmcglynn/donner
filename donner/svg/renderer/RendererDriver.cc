@@ -3208,23 +3208,7 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
     DrawInstanceText(renderer_, registry, instance, entity, textRootEntity, style, paint,
                      *textFrameCache_, textPreparationStats_);
   } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
-    // SVG sub-document referenced by <image>.
-    if (svgImage->subDocument) {
-      const auto* sizedElement = data.try_get<components::ComputedSizedElementComponent>();
-      if (verbose_) {
-        std::cout << "[svg-image] sizedElement=" << (sizedElement != nullptr);
-        if (sizedElement) {
-          std::cout << " bounds=" << sizedElement->bounds;
-        }
-        std::cout << "\n";
-      }
-      if (sizedElement != nullptr) {
-        SVGDocument subDoc = SVGDocument::CreateFromHandle(svgImage->subDocument);
-        drawSubDocument(subDoc, sizedElement->bounds, ElementPreserveAspectRatio(data),
-                        instance.worldFromEntityTransform * surfaceFromCanvasTransform_, registry,
-                        entity);
-      }
-    }
+    drawElementSvgImage(registry, instance, entity, *svgImage);
   } else if (const auto* externalUse = data.try_get<components::ExternalUseComponent>()) {
     // External SVG sub-document referenced by <use>.
     if (externalUse->subDocument) {
@@ -3232,25 +3216,58 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
       drawExternalUse(subDoc, externalUse->fragment, instance, style, registry, entity);
     }
   } else if (const auto* image = data.try_get<components::LoadedImageComponent>()) {
-    const std::optional<ImageParams> imageParams = toImageParams(instance, style, *image, registry);
-    if (!imageParams.has_value()) {
-      return;
-    }
-    const auto* sizedElement = data.try_get<components::ComputedSizedElementComponent>();
-    if (sizedElement == nullptr) {
-      renderer_.drawImage(*image->image, *imageParams);
-      return;
-    }
-    // The image is placed in, and clipped to, its viewport.
-    ResolvedClip imageClip;
-    imageClip.clipRect = sizedElement->bounds;
-    renderer_.pushClip(imageClip);
-    renderer_.pushTransform(ElementPreserveAspectRatio(data).elementContentFromViewBoxTransform(
-        sizedElement->bounds, imageParams->targetRect));
-    renderer_.drawImage(*image->image, *imageParams);
-    renderer_.popTransform();
-    renderer_.popClip();
+    drawElementImage(registry, instance, style, *image);
   }
+}
+
+void RendererDriver::drawElementSvgImage(Registry& registry,
+                                         const components::RenderingInstanceComponent& instance,
+                                         Entity entity,
+                                         const components::LoadedSVGImageComponent& svgImage) {
+  // SVG sub-document referenced by <image>.
+  if (!svgImage.subDocument) {
+    return;
+  }
+  const EntityHandle data = instance.dataHandle(registry);
+  const auto* sizedElement = data.try_get<components::ComputedSizedElementComponent>();
+  if (verbose_) {
+    std::cout << "[svg-image] sizedElement=" << (sizedElement != nullptr);
+    if (sizedElement) {
+      std::cout << " bounds=" << sizedElement->bounds;
+    }
+    std::cout << "\n";
+  }
+  if (sizedElement != nullptr) {
+    SVGDocument subDoc = SVGDocument::CreateFromHandle(svgImage.subDocument);
+    drawSubDocument(subDoc, sizedElement->bounds, ElementPreserveAspectRatio(data),
+                    instance.worldFromEntityTransform * surfaceFromCanvasTransform_, registry,
+                    entity);
+  }
+}
+
+void RendererDriver::drawElementImage(Registry& registry,
+                                      const components::RenderingInstanceComponent& instance,
+                                      const components::ComputedStyleComponent& style,
+                                      const components::LoadedImageComponent& image) {
+  const std::optional<ImageParams> imageParams = toImageParams(instance, style, image, registry);
+  if (!imageParams.has_value()) {
+    return;
+  }
+  const EntityHandle data = instance.dataHandle(registry);
+  const auto* sizedElement = data.try_get<components::ComputedSizedElementComponent>();
+  if (sizedElement == nullptr) {
+    renderer_.drawImage(*image.image, *imageParams);
+    return;
+  }
+  // The image is placed in, and clipped to, its viewport.
+  ResolvedClip imageClip;
+  imageClip.clipRect = sizedElement->bounds;
+  renderer_.pushClip(imageClip);
+  renderer_.pushTransform(ElementPreserveAspectRatio(data).elementContentFromViewBoxTransform(
+      sizedElement->bounds, imageParams->targetRect));
+  renderer_.drawImage(*image.image, *imageParams);
+  renderer_.popTransform();
+  renderer_.popClip();
 }
 
 bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEntity,

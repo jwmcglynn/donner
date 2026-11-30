@@ -27,6 +27,8 @@ namespace donner::svg {
 namespace components {
 class StyleResourceBudget;
 struct ComputedStyleComponent;
+struct LoadedImageComponent;
+struct LoadedSVGImageComponent;
 struct MaskComponent;
 }  // namespace components
 
@@ -545,6 +547,14 @@ private:
                           const components::RenderingInstanceComponent& instance, Entity entity,
                           const components::ComputedStyleComponent& style,
                           const PaintParams& paint);
+  /// Draw the SVG document an `<image>` references into its viewport.
+  void drawElementSvgImage(Registry& registry,
+                           const components::RenderingInstanceComponent& instance, Entity entity,
+                           const components::LoadedSVGImageComponent& svgImage);
+  /// Draw a raster `<image>` placed in, and clipped to, its viewport.
+  void drawElementImage(Registry& registry, const components::RenderingInstanceComponent& instance,
+                        const components::ComputedStyleComponent& style,
+                        const components::LoadedImageComponent& image);
 
   void drawExternalUse(SVGDocument& subDocument, std::string_view fragment,
                        const components::RenderingInstanceComponent& instance,
