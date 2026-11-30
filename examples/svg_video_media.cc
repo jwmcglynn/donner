@@ -54,56 +54,78 @@ YuvToRgb CoefficientsFor(YuvMatrix matrix, bool fullRange) {
 
 }  // namespace
 
-IvfParseResult ParseIvf(std::span<const std::uint8_t> bytes, const VideoLimits& limits) {
+namespace {
+
+bool DimensionsWithinLimits(int width, int height, const VideoLimits& limits) {
+  return width > 0 && height > 0 && width <= limits.maxDimension && height <= limits.maxDimension;
+}
+
+/// Reads the file header into \p file. @return An error, or an empty string when it is valid.
+std::string ReadIvfHeader(std::span<const std::uint8_t> bytes, const VideoLimits& limits,
+                          IvfFile& file, std::size_t& headerBytes) {
   if (bytes.size() < kIvfFileHeaderBytes) {
-    return std::string("file is shorter than the 32-byte IVF header");
+    return "file is shorter than the 32-byte IVF header";
   }
   if (std::memcmp(bytes.data(), "DKIF", 4) != 0) {
-    return std::string("missing the DKIF signature");
+    return "missing the DKIF signature";
   }
   if (ReadLe16(bytes, 4) != 0) {
-    return std::string("unsupported IVF version");
+    return "unsupported IVF version";
   }
-  const std::size_t headerBytes = ReadLe16(bytes, 6);
+  headerBytes = ReadLe16(bytes, 6);
   if (headerBytes < kIvfFileHeaderBytes || headerBytes > bytes.size()) {
-    return std::string("header length is outside the file");
+    return "header length is outside the file";
   }
-
-  IvfFile file;
   file.fourcc.assign(reinterpret_cast<const char*>(bytes.data() + 8), 4);
   const int width = ReadLe16(bytes, 12);
   const int height = ReadLe16(bytes, 14);
-  if (width <= 0 || height <= 0 || width > limits.maxDimension || height > limits.maxDimension) {
-    return std::string("frame dimensions are zero or larger than the limit");
+  if (!DimensionsWithinLimits(width, height, limits)) {
+    return "frame dimensions are zero or larger than the limit";
   }
   file.dimensions = Vector2i(width, height);
   file.rateNumerator = ReadLe32(bytes, 16);
   file.rateDenominator = ReadLe32(bytes, 20);
   if (file.rateNumerator == 0 || file.rateDenominator == 0) {
-    return std::string("frame rate is zero");
+    return "frame rate is zero";
   }
+  return {};
+}
 
-  std::size_t offset = headerBytes;
+/// Reads the frames that follow the header at \p offset. @return An error, or an empty string.
+std::string ReadIvfFrames(std::span<const std::uint8_t> bytes, std::size_t offset,
+                          const VideoLimits& limits, IvfFile& file) {
   while (offset < bytes.size()) {
     if (bytes.size() - offset < kIvfFrameHeaderBytes) {
-      return std::string("truncated frame header");
+      return "truncated frame header";
     }
     const std::size_t frameBytes = ReadLe32(bytes, offset);
     offset += kIvfFrameHeaderBytes;
     if (frameBytes == 0 || frameBytes > limits.maxFrameBytes) {
-      return std::string("frame is empty or larger than the limit");
+      return "frame is empty or larger than the limit";
     }
     if (frameBytes > bytes.size() - offset) {
-      return std::string("truncated frame data");
+      return "truncated frame data";
     }
     if (file.frames.size() == limits.maxFrames) {
-      return std::string("more frames than the limit");
+      return "more frames than the limit";
     }
     file.frames.push_back(bytes.subspan(offset, frameBytes));
     offset += frameBytes;
   }
-  if (file.frames.empty()) {
-    return std::string("no frames");
+  return file.frames.empty() ? "no frames" : std::string();
+}
+
+}  // namespace
+
+IvfParseResult ParseIvf(std::span<const std::uint8_t> bytes, const VideoLimits& limits) {
+  IvfFile file;
+  std::size_t headerBytes = 0;
+  std::string error = ReadIvfHeader(bytes, limits, file, headerBytes);
+  if (error.empty()) {
+    error = ReadIvfFrames(bytes, headerBytes, limits, file);
+  }
+  if (!error.empty()) {
+    return error;
   }
   return file;
 }

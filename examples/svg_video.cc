@@ -391,13 +391,7 @@ struct WindowSession {
     }
     donner::gpu::SurfaceTexture frame = std::move(acquired).result();
     if (frame.status != donner::gpu::SurfaceStatus::Success || !frame.texture.isValid()) {
-      if (frame.texture.isValid()) {
-        (void)device.abandonCurrentTexture(surface);
-      }
-      if (frame.status == donner::gpu::SurfaceStatus::Outdated) {
-        return device.configureSurface(surface, config).hasError() ? -1 : 0;
-      }
-      return frame.status == donner::gpu::SurfaceStatus::Timeout ? 0 : -1;
+      return skipUnavailable(device, frame);
     }
     renderer.setTargetTexture(frame.texture);
     renderer.draw(document);
@@ -408,6 +402,17 @@ struct WindowSession {
       return -1;
     }
     return presented.result() == donner::gpu::SurfaceStatus::Success ? 1 : 0;
+  }
+
+  /// Gives back a frame the surface could not supply. @return 0 to try again, -1 failed.
+  int skipUnavailable(donner::gpu::Device& device, const donner::gpu::SurfaceTexture& frame) {
+    if (frame.texture.isValid()) {
+      (void)device.abandonCurrentTexture(surface);
+    }
+    if (frame.status == donner::gpu::SurfaceStatus::Outdated) {
+      return device.configureSurface(surface, config).hasError() ? -1 : 0;
+    }
+    return frame.status == donner::gpu::SurfaceStatus::Timeout ? 0 : -1;
   }
 
   int close(int code) {
@@ -430,6 +435,25 @@ struct WindowSession {
   }
 };
 
+/// Binds the clip frame due at \p seconds of playback, unless it is already bound.
+/// @return False if the frame could not be uploaded or bound.
+bool BindDueFrame(HostTexturePool& pool, donner::svg::SVGForeignObjectElement& video,
+                  const Clip& clip, double seconds, std::size_t& bound) {
+  //! [lend_frame]
+  const auto index =
+      static_cast<std::size_t>(std::floor(seconds * clip.framesPerSecond)) % clip.frames.size();
+  if (index == bound) {
+    return true;
+  }
+  std::optional<donner::svg::RendererImage> frame = pool.lend(clip.frames[index]);
+  if (!frame || !video.setRenderTarget(std::move(*frame))) {
+    return false;
+  }
+  bound = index;
+  return true;
+  //! [lend_frame]
+}
+
 int RunWindow(donner::svg::SVGDocument& document, const Clip& clip, const Options& options) {
   std::optional<donner::svg::SVGForeignObjectElement> video = VideoElement(document);
   if (!video) {
@@ -450,19 +474,10 @@ int RunWindow(donner::svg::SVGDocument& document, const Clip& clip, const Option
     const double start = glfwGetTime();
     while (!glfwWindowShouldClose(session.window)) {
       glfwPollEvents();
-      //! [lend_frame]
-      const auto index =
-          static_cast<std::size_t>(std::floor((glfwGetTime() - start) * clip.framesPerSecond)) %
-          clip.frames.size();
-      if (index != bound) {
-        std::optional<donner::svg::RendererImage> frame = pool.lend(clip.frames[index]);
-        if (!frame || !video->setRenderTarget(std::move(*frame))) {
-          code = 1;
-          break;
-        }
-        bound = index;
+      if (!BindDueFrame(pool, *video, clip, glfwGetTime() - start, bound)) {
+        code = 1;
+        break;
       }
-      //! [lend_frame]
       const int presented = session.present(renderer, document);
       if (presented < 0) {
         code = 1;
