@@ -1605,36 +1605,48 @@ private:
   std::map<Entity, Entity> offscreenSubtreeLastEntity_;
 };
 
-void InstantiatePaintShadowTree(Registry& registry, Entity entity, ShadowBranchType branchType,
-                                const PaintServer& paint, ParseWarningSink& warningSink) {
-  if (paint.is<PaintServer::ElementReference>()) {
-    const PaintServer::ElementReference& ref = paint.get<PaintServer::ElementReference>();
-
-    if (auto resolvedRef = ref.reference.resolve(registry);
-        resolvedRef && resolvedRef->handle.all_of<PatternComponent>()) {
-      auto& offscreenShadowComponent =
-          registry.get_or_emplace<OffscreenShadowTreeComponent>(entity);
-      offscreenShadowComponent.setBranchHref(branchType, ref.reference.href);
+/**
+ * Points \p entity's offscreen shadow tree branch \p branchType at \p reference when it names an
+ * element that has \p TargetComponent, and otherwise drops the branch. A branch therefore follows
+ * an edit that retargets or removes the reference after an earlier render built it.
+ */
+template <typename TargetComponent>
+void SyncOffscreenBranch(Registry& registry, Entity entity, ShadowBranchType branchType,
+                         const Reference* reference) {
+  if (reference != nullptr) {
+    if (auto resolvedRef = reference->resolve(registry);
+        resolvedRef && resolvedRef->handle.all_of<TargetComponent>()) {
+      registry.get_or_emplace<OffscreenShadowTreeComponent>(entity).setBranchHref(branchType,
+                                                                                  reference->href);
+      return;
     }
+  }
+  if (auto* offscreen = registry.try_get<OffscreenShadowTreeComponent>(entity)) {
+    offscreen->clearBranch(branchType);
   }
 }
 
-void InstantiateMaskShadowTree(Registry& registry, Entity entity, const Reference& reference,
+void InstantiatePaintShadowTree(Registry& registry, Entity entity, ShadowBranchType branchType,
+                                const std::optional<PaintServer>& paint,
+                                ParseWarningSink& warningSink) {
+  const Reference* reference = paint && paint->is<PaintServer::ElementReference>()
+                                   ? &paint->get<PaintServer::ElementReference>().reference
+                                   : nullptr;
+  SyncOffscreenBranch<PatternComponent>(registry, entity, branchType, reference);
+}
+
+void InstantiateMaskShadowTree(Registry& registry, Entity entity,
+                               const std::optional<Reference>& reference,
                                ParseWarningSink& warningSink) {
-  if (auto resolvedRef = reference.resolve(registry);
-      resolvedRef && resolvedRef->handle.all_of<MaskComponent>()) {
-    auto& offscreenShadowComponent = registry.get_or_emplace<OffscreenShadowTreeComponent>(entity);
-    offscreenShadowComponent.setBranchHref(ShadowBranchType::OffscreenMask, reference.href);
-  }
+  SyncOffscreenBranch<MaskComponent>(registry, entity, ShadowBranchType::OffscreenMask,
+                                     reference ? &*reference : nullptr);
 }
 
 void InstantiateMarkerShadowTree(Registry& registry, Entity entity, ShadowBranchType branchType,
-                                 const Reference& reference, ParseWarningSink& warningSink) {
-  if (auto resolvedRef = reference.resolve(registry);
-      resolvedRef && resolvedRef->handle.all_of<MarkerComponent>()) {
-    auto& offscreenShadowComponent = registry.get_or_emplace<OffscreenShadowTreeComponent>(entity);
-    offscreenShadowComponent.setBranchHref(branchType, reference.href);
-  }
+                                 const std::optional<Reference>& reference,
+                                 ParseWarningSink& warningSink) {
+  SyncOffscreenBranch<MarkerComponent>(registry, entity, branchType,
+                                       reference ? &*reference : nullptr);
 }
 
 /// Configuration for hit-testing based on the pointer-events property.
@@ -2106,34 +2118,19 @@ void InstantiateStyledPaintTrees(Registry& registry, ParseWarningSink& warningSi
 
     const auto& properties = *styleComponent.properties();
 
-    if (auto fill = StyleSystem::localPaintForInstantiation(styleComponent, false)) {
-      InstantiatePaintShadowTree(registry, entity, ShadowBranchType::OffscreenFill, fill.value(),
-                                 warningSink);
-    }
-
-    if (auto stroke = StyleSystem::localPaintForInstantiation(styleComponent, true)) {
-      InstantiatePaintShadowTree(registry, entity, ShadowBranchType::OffscreenStroke,
-                                 stroke.value(), warningSink);
-    }
-
-    if (auto mask = properties.mask.get()) {
-      InstantiateMaskShadowTree(registry, entity, mask.value(), warningSink);
-    }
-
-    if (auto markerStart = properties.markerStart.get()) {
-      InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerStart,
-                                  markerStart.value(), warningSink);
-    }
-
-    if (auto markerMid = properties.markerMid.get()) {
-      InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerMid,
-                                  markerMid.value(), warningSink);
-    }
-
-    if (auto markerEnd = properties.markerEnd.get()) {
-      InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerEnd,
-                                  markerEnd.value(), warningSink);
-    }
+    InstantiatePaintShadowTree(registry, entity, ShadowBranchType::OffscreenFill,
+                               StyleSystem::localPaintForInstantiation(styleComponent, false),
+                               warningSink);
+    InstantiatePaintShadowTree(registry, entity, ShadowBranchType::OffscreenStroke,
+                               StyleSystem::localPaintForInstantiation(styleComponent, true),
+                               warningSink);
+    InstantiateMaskShadowTree(registry, entity, properties.mask.get(), warningSink);
+    InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerStart,
+                                properties.markerStart.get(), warningSink);
+    InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerMid,
+                                properties.markerMid.get(), warningSink);
+    InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerEnd,
+                                properties.markerEnd.get(), warningSink);
   }
 }
 
