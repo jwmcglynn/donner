@@ -2793,16 +2793,16 @@ TEST(FilterInputMarginTest, ReachRoundsEachPrimitiveUpToWholePixels) {
       testing::Eq(Vector2d(2.0, 2.0)));
 }
 
-// A displacement reads at most half its device scale away, plus the bilinear neighbor: scale 10
-// reads 5 + 1 pixels at identity and 15 + 1 under scale(3), where both backends displace by 30
-// device pixels.
+// A displacement reads at most half its device scale away, plus the bilinear neighbor and the
+// graph's rounding pixel: scale 10 reads 5 + 2 pixels at identity and 15 + 2 under scale(3), where
+// both backends displace by up to 15 device pixels.
 TEST(FilterInputMarginTest, DisplacementReachFollowsTheDeviceScale) {
   using namespace components;
   const FilterGraph graph = SinglePrimitiveGraph(filter_primitive::DisplacementMap{.scale = 10.0});
   EXPECT_THAT(ComputeFilterSamplingReach(graph, Transform2d()).pixels,
-              testing::Eq(Vector2d(6.0, 6.0)));
+              testing::Eq(Vector2d(7.0, 7.0)));
   EXPECT_THAT(ComputeFilterSamplingReach(graph, Transform2d::Scale(3.0)).pixels,
-              testing::Eq(Vector2d(16.0, 16.0)));
+              testing::Eq(Vector2d(17.0, 17.0)));
 }
 
 // The transformed blur path runs offsets on a local raster whose scale is each filter axis's

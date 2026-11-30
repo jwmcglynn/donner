@@ -1005,12 +1005,15 @@ TEST_F(RendererRegressionTests, IdentityColorMatrixLeavesLinearRgbInputUnchanged
 
 // feDisplacementMap's scale is in user units. A uniform red map (R = 1, G = 0) with scale 8
 // samples the source 4 user units right and 4 up, so the rect at (6, 6) is drawn at (2, 10): the
-// same pixels as an unfiltered rect there, whether the user space is scaled by the root viewBox or
-// by a group transform.
+// same pixels as an unfiltered rect there, whether the user space is scaled by the root viewBox
+// (1.5x and 3x, so the displacement is 6 and 12 device pixels) or by a group transform.
 TEST_F(RendererRegressionTests, DisplacementMapScaleFollowsTheDeviceScale) {
   for (const auto& [label, open, close] :
        {std::tuple<std::string_view, std::string_view, std::string_view>{
-            "viewbox", R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">)svg",
+            "viewbox_1_5", R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">)svg",
+            "</svg>"},
+        std::tuple<std::string_view, std::string_view, std::string_view>{
+            "viewbox_3", R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">)svg",
             "</svg>"},
         std::tuple<std::string_view, std::string_view, std::string_view>{
             "transform",
