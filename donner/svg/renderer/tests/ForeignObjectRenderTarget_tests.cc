@@ -23,8 +23,8 @@
 #include "donner/svg/SVG.h"
 #include "donner/svg/SVGForeignObjectElement.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
-#include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RenderSnapshot.h"
+#include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 
