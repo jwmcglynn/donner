@@ -246,6 +246,12 @@ bool IsElementType(EntityHandle entity, ElementType type) {
   return elementType && elementType->type() == type;
 }
 
+/// Whether \p entity is an `image` or `foreignObject`, whose rectangle positions content in the
+/// element's own user space instead of establishing a viewBox mapping for its children.
+bool PlacesContentInUserSpace(EntityHandle entity) {
+  return entity.all_of<ImageComponent>() || IsElementType(entity, ElementType::ForeignObject);
+}
+
 /// Resolve omitted dimensions without treating an SVG viewBox as its viewport size.
 Vector2d DefaultSizedElementExtent(EntityHandle entity, const SizedElementProperties& properties,
                                    const Box2d& inheritedViewBox) {
@@ -734,8 +740,9 @@ Transform2d LayoutSystem::elementContentFromViewBoxTransform(
   if (const auto* viewBox = entity.try_get<ViewBoxComponent>()) {
     return preserveAspectRatio.elementContentFromViewBoxTransform(computedSizedElement.bounds,
                                                                   viewBox->viewBox);
-  } else if (entity.all_of<ImageComponent>()) {
-    // Images compute their transform based on the image's intrinsic size, not the viewBox.
+  } else if (PlacesContentInUserSpace(entity)) {
+    // Images compute their transform based on the image's intrinsic size, not the viewBox, and
+    // foreignObject content is not rendered.
     // TODO: This should be based on the image's intrinsic size; move this transform computation
     // into layout rather than leaving it in the renderer.
     return Transform2d();
@@ -884,7 +891,7 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
 
     // The transform-origin is relative to the element's bounding box.
     Box2d bounds;
-    if (handle.all_of<SizedElementComponent>() && !handle.all_of<ImageComponent>()) {
+    if (handle.all_of<SizedElementComponent>() && !PlacesContentInUserSpace(handle)) {
       // For sized elements, we need to compute the size first to get the bounding box. The bounds
       // of an element are defined in the parent's coordinate system, which is what we need.
       const ComputedSizedElementComponent& sizedElement =
