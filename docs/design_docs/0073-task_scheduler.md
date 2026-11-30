@@ -727,8 +727,8 @@ same results. The tests that reach the threaded scheduler's internals (the sleep
 protocol, scopes on workers, adoption, worker stacks and policy, and the parker pool) use
 `scheduler_test_utils`, which is incompatible with the compiled-out setting, so a broad build with
 threading compiled out skips them, as it skips the style pass's `style_parallel_tests`; the cases
-of `css_cascade_perf_tests` that assert scheduled work skip themselves. The deque, parker and
-record-pool tests do not depend on the setting and run in both. Each compiled-out
+of `css_cascade_renderer_options_tests` that assert scheduled work skip themselves. The deque,
+parker and record-pool tests do not depend on the setting and run in both. Each compiled-out
 variant also has a macOS form, `ci_darwin_ci_no_threads_<test>`. Each client's
 differential tests compare serial and threaded output in the default build and run serially in
 the compiled-out variant.
