@@ -7,6 +7,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
+#include <cstdlib>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -183,6 +185,26 @@ TEST(SvgVideoTest, YuvConversionUsesTheStatedMatrix) {
   EXPECT_THAT(encoded.y[0], Eq(63));
   EXPECT_THAT(encoded.u[0], Eq(102));
   EXPECT_THAT(encoded.v[0], Eq(240));
+}
+
+TEST(SvgVideoTest, UnsaturatedColorsRoundTrip) {
+  // Colors away from the gamut edges, where every coefficient changes the result.
+  for (const std::array<std::uint8_t, 3> color :
+       {std::array<std::uint8_t, 3>{180, 90, 40}, {40, 160, 200}, {128, 128, 128},
+        {90, 200, 120}}) {
+    SCOPED_TRACE(testing::PrintToString(color));
+    RendererBitmap bitmap;
+    bitmap.dimensions = Vector2i(2, 2);
+    bitmap.rowBytes = 8;
+    for (int i = 0; i < 4; ++i) {
+      bitmap.pixels.insert(bitmap.pixels.end(), {color[0], color[1], color[2], 255});
+    }
+    const RendererBitmap decoded = ConvertToRgba(ConvertToBt709Yuv420(bitmap));
+    for (int channel = 0; channel < 3; ++channel) {
+      EXPECT_THAT(std::abs(decoded.pixels[channel] - color[channel]), testing::Le(2))
+          << "channel " << channel;
+    }
+  }
 }
 
 /// A well-formed IVF file of \p frames, each \p frameBytes long, with the given header fields.
