@@ -1,4 +1,4 @@
-#include "donner/editor/AsyncRenderer.h"
+#include "donner/editor/RenderWorker.h"
 
 #include <algorithm>
 #include <cassert>
@@ -636,13 +636,13 @@ PresentationSnapshotPlan ChoosePresentationSnapshotPlan(bool hasCompositedPrevie
   };
 }
 
-AsyncRenderer::AsyncRenderer(AsyncRendererStartMode startMode) {
-  if (startMode == AsyncRendererStartMode::Immediate) {
+RenderWorker::RenderWorker(RenderWorkerOptions options) {
+  if (options.startMode == RenderWorkerStartMode::Immediate) {
     start();
   }
 }
 
-void AsyncRenderer::start() {
+void RenderWorker::start() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (std::holds_alternative<ShutdownState>(workerState_)) {
     return;
@@ -663,11 +663,11 @@ void AsyncRenderer::start() {
   });
 }
 
-AsyncRenderer::~AsyncRenderer() {
+RenderWorker::~RenderWorker() {
   shutdown();
 }
 
-void AsyncRenderer::shutdown() {
+void RenderWorker::shutdown() {
   bool initiatedShutdown = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -708,7 +708,7 @@ void AsyncRenderer::shutdown() {
   }
 }
 
-void AsyncRenderer::setIdleMaintenance(std::function<void()> poll, std::function<bool()> hasWork) {
+void RenderWorker::setIdleMaintenance(std::function<void()> poll, std::function<bool()> hasWork) {
   {
     std::lock_guard lock(mutex_);
     idlePoll_ = std::move(poll);
@@ -717,14 +717,14 @@ void AsyncRenderer::setIdleMaintenance(std::function<void()> poll, std::function
   requestIdleMaintenance();
 }
 
-void AsyncRenderer::requestIdleMaintenance() {
+void RenderWorker::requestIdleMaintenance() {
   // A retirement may happen while the renderer mutex is held (for example while replacing a
   // staged document). Do not take that mutex from the mailbox callback.
   idleWakeRequested_.store(true, std::memory_order_release);
   cv_.notify_one();
 }
 
-void AsyncRenderer::noteGpuWaitOutcome(const svg::RendererReadbackStats& readbackStats) {
+void RenderWorker::noteGpuWaitOutcome(const svg::RendererReadbackStats& readbackStats) {
   if (!readbackStats.deviceLost) {
     return;
   }
@@ -744,7 +744,7 @@ void AsyncRenderer::noteGpuWaitOutcome(const svg::RendererReadbackStats& readbac
   ++gpuWaitFailure_.generation;
 }
 
-void AsyncRenderer::notePublishedCompositedPreview(
+void RenderWorker::notePublishedCompositedPreview(
     const std::optional<RenderResult::CompositedPreview>& compositedPreview) {
   if (!compositedPreview.has_value() || !compositedPreview->valid()) {
     return;
@@ -779,22 +779,22 @@ void AsyncRenderer::notePublishedCompositedPreview(
   publishedCompositedTiles_ = std::move(nextPublished);
 }
 
-bool AsyncRenderer::workerStateBusy(const WorkerState& state) {
+bool RenderWorker::workerStateBusy(const WorkerState& state) {
   return std::holds_alternative<RenderingState>(state) ||
          std::holds_alternative<CancellingState>(state) || std::holds_alternative<DoneState>(state);
 }
 
-bool AsyncRenderer::workerStateRenderInFlight(const WorkerState& state) {
+bool RenderWorker::workerStateRenderInFlight(const WorkerState& state) {
   return std::holds_alternative<RenderingState>(state) ||
          std::holds_alternative<CancellingState>(state);
 }
 
-bool AsyncRenderer::isBusy() const {
+bool RenderWorker::isBusy() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return workerStateBusy(workerState_) || pendingCompositorWarmup_ || compositorWarmupActive_;
 }
 
-bool AsyncRenderer::isBusyWithIdleWake() {
+bool RenderWorker::isBusyWithIdleWake() {
   std::lock_guard<std::mutex> lock(mutex_);
   const bool warmupBusy = pendingCompositorWarmup_ || compositorWarmupActive_;
   if (warmupBusy) {
@@ -804,26 +804,26 @@ bool AsyncRenderer::isBusyWithIdleWake() {
   return warmupBusy || workerStateBusy(workerState_);
 }
 
-bool AsyncRenderer::isFontResourceAdoptionSafe() const {
+bool RenderWorker::isFontResourceAdoptionSafe() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return !workerStateBusy(workerState_) && !pendingCompositorWarmup_ && !compositorWarmupActive_ &&
          !pendingSampleThumbnail_ && !sampleThumbnailActive_ && !sampleThumbnailResult_ &&
          !sampleThumbnailRendererCreationActive_;
 }
 
-bool AsyncRenderer::hasRenderInFlightForTesting() const {
+bool RenderWorker::hasRenderInFlightForTesting() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return workerStateRenderInFlight(workerState_) || pendingCompositorWarmup_ ||
          compositorWarmupActive_;
 }
 
-bool AsyncRenderer::hasPendingRenderForTesting() const {
+bool RenderWorker::hasPendingRenderForTesting() const {
   std::lock_guard<std::mutex> lock(mutex_);
   const auto* rendering = std::get_if<RenderingState>(&workerState_);
   return rendering != nullptr && rendering->pendingRequest.has_value();
 }
 
-bool AsyncRenderer::waitUntilNoRenderInFlightForTesting(
+bool RenderWorker::waitUntilNoRenderInFlightForTesting(
     std::chrono::steady_clock::time_point deadline) {
   std::unique_lock<std::mutex> lock(mutex_);
   return cv_.wait_until(lock, deadline, [this] {
@@ -832,12 +832,12 @@ bool AsyncRenderer::waitUntilNoRenderInFlightForTesting(
   });
 }
 
-void AsyncRenderer::setReplayRenderDelayForTesting(std::chrono::milliseconds delay) {
+void RenderWorker::setReplayRenderDelayForTesting(std::chrono::milliseconds delay) {
   const std::chrono::milliseconds clampedDelay = std::max(delay, std::chrono::milliseconds(0));
   replayRenderDelayMsForTesting_.store(clampedDelay.count(), std::memory_order_release);
 }
 
-bool AsyncRenderer::runReplayRenderDelay() {
+bool RenderWorker::runReplayRenderDelay() {
   const std::chrono::milliseconds replayDelay(
       replayRenderDelayMsForTesting_.load(std::memory_order_acquire));
   if (replayDelay.count() <= 0) {
@@ -858,7 +858,7 @@ bool AsyncRenderer::runReplayRenderDelay() {
   return !cancelRender_.isCancelled();
 }
 
-void AsyncRenderer::setReplayDocumentAccessBlockedForTesting(bool blocked) {
+void RenderWorker::setReplayDocumentAccessBlockedForTesting(bool blocked) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
     replayDocumentAccessBlockedForTesting_.store(blocked, std::memory_order_release);
@@ -866,12 +866,12 @@ void AsyncRenderer::setReplayDocumentAccessBlockedForTesting(bool blocked) {
   cv_.notify_all();
 }
 
-void AsyncRenderer::setReplayResultHoldFramesForTesting(int frameCount) {
+void RenderWorker::setReplayResultHoldFramesForTesting(int frameCount) {
   std::lock_guard<std::mutex> lock(mutex_);
   replayResultHoldFramesForTesting_ = std::max(frameCount, 0);
 }
 
-void AsyncRenderer::releaseReplayResultHoldForTesting() {
+void RenderWorker::releaseReplayResultHoldForTesting() {
   std::function<void()> wake;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -887,30 +887,30 @@ void AsyncRenderer::releaseReplayResultHoldForTesting() {
 }
 
 namespace {
-std::atomic<AsyncRenderer::CompletionBarrier> g_completionBarrierForTesting{
-    AsyncRenderer::CompletionBarrier::Off};
+std::atomic<RenderWorker::CompletionBarrier> g_completionBarrierForTesting{
+    RenderWorker::CompletionBarrier::Off};
 }  // namespace
 
-AsyncRenderer::CompletionBarrier AsyncRenderer::requestCompletionBarrierForTesting() {
+RenderWorker::CompletionBarrier RenderWorker::requestCompletionBarrierForTesting() {
   CompletionBarrier previous = CompletionBarrier::Off;
   g_completionBarrierForTesting.compare_exchange_strong(previous, CompletionBarrier::Requested);
   return previous;
 }
 
-void AsyncRenderer::armRequestedCompletionBarrierForTesting() {
+void RenderWorker::armRequestedCompletionBarrierForTesting() {
   CompletionBarrier expected = CompletionBarrier::Requested;
   g_completionBarrierForTesting.compare_exchange_strong(expected, CompletionBarrier::Armed);
 }
 
-AsyncRenderer::CompletionBarrier AsyncRenderer::releaseCompletionBarrierForTesting() {
+RenderWorker::CompletionBarrier RenderWorker::releaseCompletionBarrierForTesting() {
   return g_completionBarrierForTesting.exchange(CompletionBarrier::Off);
 }
 
-AsyncRenderer::CompletionBarrier AsyncRenderer::completionBarrierForTesting() {
+RenderWorker::CompletionBarrier RenderWorker::completionBarrierForTesting() {
   return g_completionBarrierForTesting.load();
 }
 
-void AsyncRenderer::waitAtCompletionBarrierForTesting() {
+void RenderWorker::waitAtCompletionBarrierForTesting() {
   if (g_completionBarrierForTesting.load(std::memory_order_relaxed) != CompletionBarrier::Armed) {
     return;
   }
@@ -940,15 +940,15 @@ void AsyncRenderer::waitAtCompletionBarrierForTesting() {
 /// barrier and 2 releases it. @return The state before the command, as a number.
 extern "C" EMSCRIPTEN_KEEPALIVE std::uint32_t donner_render_completion_barrier_for_testing(
     int command) {
-  const AsyncRenderer::CompletionBarrier previous =
-      command == 1   ? AsyncRenderer::requestCompletionBarrierForTesting()
-      : command == 2 ? AsyncRenderer::releaseCompletionBarrierForTesting()
-                     : AsyncRenderer::completionBarrierForTesting();
+  const RenderWorker::CompletionBarrier previous =
+      command == 1   ? RenderWorker::requestCompletionBarrierForTesting()
+      : command == 2 ? RenderWorker::releaseCompletionBarrierForTesting()
+                     : RenderWorker::completionBarrierForTesting();
   return static_cast<std::uint32_t>(previous);
 }
 #endif
 
-void AsyncRenderer::requestRender(const RenderRequest& request) {
+void RenderWorker::requestRender(const RenderRequest& request) {
   bool signalCancel = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -1014,7 +1014,7 @@ void AsyncRenderer::requestRender(const RenderRequest& request) {
   cv_.notify_one();
 }
 
-void AsyncRenderer::cancelInFlight() {
+void RenderWorker::cancelInFlight() {
   bool signalCancel = false;
   std::function<void()> wakeAfterSettledCancellation;
   {
@@ -1062,7 +1062,7 @@ void AsyncRenderer::cancelInFlight() {
   }
 }
 
-std::optional<RenderResult> AsyncRenderer::pollResult() {
+std::optional<RenderResult> RenderWorker::pollResult() {
   std::unique_lock<std::mutex> lock(mutex_);
   if (auto* done = std::get_if<DoneState>(&workerState_)) {
     if (done->presentationHoldPollsRemaining > 0) {
@@ -1109,7 +1109,7 @@ std::optional<RenderResult> AsyncRenderer::pollResult() {
   return std::nullopt;
 }
 
-void AsyncRenderer::discardUnpresentedResult(const RenderResult& result) {
+void RenderWorker::discardUnpresentedResult(const RenderResult& result) {
   std::lock_guard<std::mutex> lock(mutex_);
   UTILS_RELEASE_ASSERT(!workerStateRenderInFlight(workerState_));
   if (result.overviewInfillOnly || !result.compositedPreview.has_value()) {
@@ -1122,7 +1122,7 @@ void AsyncRenderer::discardUnpresentedResult(const RenderResult& result) {
   }
 }
 
-void AsyncRenderer::noteOverviewPresentedAsActive(const RenderResult& result) {
+void RenderWorker::noteOverviewPresentedAsActive(const RenderResult& result) {
   std::lock_guard<std::mutex> lock(mutex_);
   UTILS_RELEASE_ASSERT(!workerStateRenderInFlight(workerState_));
   UTILS_RELEASE_ASSERT(result.overviewInfillOnly && result.compositedPreview.has_value() &&
@@ -1130,7 +1130,7 @@ void AsyncRenderer::noteOverviewPresentedAsActive(const RenderResult& result) {
   notePublishedCompositedPreview(result.compositedPreview);
 }
 
-bool AsyncRenderer::requestSampleThumbnail(SampleThumbnailRenderRequest request) {
+bool RenderWorker::requestSampleThumbnail(SampleThumbnailRenderRequest request) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (std::holds_alternative<ShutdownState>(workerState_) ||
@@ -1145,7 +1145,7 @@ bool AsyncRenderer::requestSampleThumbnail(SampleThumbnailRenderRequest request)
   return true;
 }
 
-std::optional<SampleThumbnailRenderResult> AsyncRenderer::pollSampleThumbnailResult() {
+std::optional<SampleThumbnailRenderResult> RenderWorker::pollSampleThumbnailResult() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (!sampleThumbnailResult_.has_value()) {
     return std::nullopt;
@@ -1155,7 +1155,7 @@ std::optional<SampleThumbnailRenderResult> AsyncRenderer::pollSampleThumbnailRes
   return result;
 }
 
-void AsyncRenderer::cancelSampleThumbnailWork() {
+void RenderWorker::cancelSampleThumbnailWork() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (pendingSampleThumbnail_.has_value()) {
     pendingSampleThumbnail_.reset();
@@ -1173,7 +1173,7 @@ void AsyncRenderer::cancelSampleThumbnailWork() {
   }
 }
 
-SampleThumbnailRenderStats AsyncRenderer::sampleThumbnailRenderStats() const {
+SampleThumbnailRenderStats RenderWorker::sampleThumbnailRenderStats() const {
   std::lock_guard<std::mutex> lock(mutex_);
   SampleThumbnailRenderStats stats = sampleThumbnailCounters_;
   stats.pending = pendingSampleThumbnail_.has_value();
@@ -1182,12 +1182,12 @@ SampleThumbnailRenderStats AsyncRenderer::sampleThumbnailRenderStats() const {
   return stats;
 }
 
-void AsyncRenderer::setSampleThumbnailRenderDelayForTesting(std::chrono::milliseconds delay) {
+void RenderWorker::setSampleThumbnailRenderDelayForTesting(std::chrono::milliseconds delay) {
   const std::chrono::milliseconds clamped = std::max(delay, std::chrono::milliseconds(0));
   sampleThumbnailRenderDelayMsForTesting_.store(clamped.count(), std::memory_order_release);
 }
 
-void AsyncRenderer::setWakeCallback(std::function<void()> callback) {
+void RenderWorker::setWakeCallback(std::function<void()> callback) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (std::holds_alternative<ShutdownState>(workerState_)) {
     return;
@@ -1195,7 +1195,7 @@ void AsyncRenderer::setWakeCallback(std::function<void()> callback) {
   wakeCallback_ = std::move(callback);
 }
 
-void AsyncRenderer::setSampleThumbnailRendererCreationPlanForTesting(
+void RenderWorker::setSampleThumbnailRendererCreationPlanForTesting(
     int requestNumber, std::chrono::milliseconds delay) {
   constexpr int kMaximumRequestNumber = 64;
   constexpr std::chrono::milliseconds kMaximumDelay(5000);
@@ -1206,7 +1206,7 @@ void AsyncRenderer::setSampleThumbnailRendererCreationPlanForTesting(
       std::memory_order_release);
 }
 
-bool AsyncRenderer::prepareSampleThumbnailRendererForRequest(
+bool RenderWorker::prepareSampleThumbnailRendererForRequest(
     std::unique_ptr<svg::RendererInterface>& renderer, svg::RendererInterface*& rendererRoot,
     svg::RendererInterface* requestedRoot) {
   const int nextRequest = static_cast<int>(sampleThumbnailCounters_.started + 1);
@@ -1221,8 +1221,8 @@ bool AsyncRenderer::prepareSampleThumbnailRendererForRequest(
   return forceRecreate;
 }
 
-void AsyncRenderer::delaySampleThumbnailRendererCreationForTesting(bool shouldDelay,
-                                                                   int constructionStart) const {
+void RenderWorker::delaySampleThumbnailRendererCreationForTesting(bool shouldDelay,
+                                                                  int constructionStart) const {
   if (!shouldDelay) {
     return;
   }
@@ -1254,7 +1254,7 @@ void AsyncRenderer::delaySampleThumbnailRendererCreationForTesting(bool shouldDe
 #endif
 }
 
-void AsyncRenderer::finishSampleThumbnailRendererCreation() {
+void RenderWorker::finishSampleThumbnailRendererCreation() {
   bool cancelAfterRendererCreation = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -1282,8 +1282,8 @@ bool NeedsTimedIdleWake(bool hasOwnerPoll) {
 }
 }  // namespace
 
-bool AsyncRenderer::waitForRenderOrIdleMaintenance(std::unique_lock<std::mutex>& lock,
-                                                   RenderResult::WorkerTimingBreakdown& timing) {
+bool RenderWorker::waitForRenderOrIdleMaintenance(std::unique_lock<std::mutex>& lock,
+                                                  RenderResult::WorkerTimingBreakdown& timing) {
   const auto elapsedMs = [](std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
         .count();
@@ -1335,7 +1335,7 @@ bool AsyncRenderer::waitForRenderOrIdleMaintenance(std::unique_lock<std::mutex>&
   return ready();
 }
 
-bool AsyncRenderer::finishCancelledBeforeRender(std::unique_lock<std::mutex>& lock) {
+bool RenderWorker::finishCancelledBeforeRender(std::unique_lock<std::mutex>& lock) {
   if (!std::holds_alternative<CancellingState>(workerState_)) {
     return false;
   }
@@ -1349,7 +1349,7 @@ bool AsyncRenderer::finishCancelledBeforeRender(std::unique_lock<std::mutex>& lo
   return true;
 }
 
-void AsyncRenderer::waitForReplayDocumentAccess(std::unique_lock<std::mutex>& lock) {
+void RenderWorker::waitForReplayDocumentAccess(std::unique_lock<std::mutex>& lock) {
   cv_.wait(lock, [this] {
     return !replayDocumentAccessBlockedForTesting_.load(std::memory_order_acquire) ||
            !std::holds_alternative<RenderingState>(workerState_);
@@ -1387,7 +1387,7 @@ void PublishRasterWorkPhase(RasterWorkPhase phase) {
 }
 }  // namespace
 
-void AsyncRenderer::workerLoop() {
+void RenderWorker::workerLoop() {
 #if defined(__EMSCRIPTEN__)
   // C++ renderer state belongs to this worker; browser GPU primitives run on the app owner.
   svg::Renderer workerRenderer = CreateSerialRenderer();
@@ -1616,7 +1616,7 @@ void AsyncRenderer::workerLoop() {
 
     // Execute the render outside the lock so the UI thread can poll
     // `isBusy()` / `pollResult()` while we work.
-    ZoneScopedN("AsyncRenderer::workerIteration");
+    ZoneScopedN("RenderWorker::workerIteration");
     // Stage brackets for the byte attribution (see
     // `donner/base/MemoryAttribution.h`). `WorkerOther` spans the whole
     // iteration; the three inner stages are disjoint and are subtracted from it
@@ -1738,7 +1738,7 @@ void AsyncRenderer::workerLoop() {
       // publishing so a cold frame cannot fall back to a monolithic full-canvas payload.
       compositorConfig.deferFirstFrameWarmup = false;
       // CompositorController stores its SVGDocument by reference. Bind that reference to the
-      // AsyncRenderer-owned value before constructing the controller: RenderLease is destroyed
+      // RenderWorker-owned value before constructing the controller: RenderLease is destroyed
       // after this request, while deferred warmup and later frames intentionally outlive it.
       compositor_.reset();
       compositorDocument_.emplace(requestDocument);  // Cheap: refcount bump on the Registry.
@@ -2457,7 +2457,7 @@ void AsyncRenderer::workerLoop() {
           // Snapshot the callback under the lock so a concurrent
           // `setWakeCallback` swap can't tear the invocation. Fire it
           // outside the lock to keep the hook cheap and avoid any
-          // chance of deadlock if the caller re-enters AsyncRenderer.
+          // chance of deadlock if the caller re-enters RenderWorker.
           wake = wakeCallback_;
           notifyStateChange = true;
         }

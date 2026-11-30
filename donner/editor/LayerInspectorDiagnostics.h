@@ -67,7 +67,7 @@ struct CompositorHeuristicTelemetryContext {
 
 /// Serialize the current compositor span heuristic state as one JSON object.
 ///
-/// @param tiles Paint-order composite tile snapshot from the async renderer.
+/// @param tiles Paint-order composite tile snapshot from the render worker.
 /// @param context Viewport, canvas, and aggregate compositor state.
 /// @return JSON object ending with a trailing newline, suitable for JSONL append.
 [[nodiscard]] std::string BuildCompositorHeuristicTelemetryJson(

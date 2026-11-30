@@ -1834,7 +1834,7 @@ async function captureGeometryOverlayWithAccount(
 // busy worker - a real app fragility tracked separately - and the drag that
 // follows runs as a marquee that never produces a document render. That
 // precondition is stated explicitly here instead of being approximated by a
-// fixed sleep: readiness means the async renderer is idle, no click is still
+// fixed sleep: readiness means the render worker is idle, no click is still
 // pending, and the worker result count has not moved for a continuous settle
 // window (so a queued follow-up render cannot land between the check and the
 // press).

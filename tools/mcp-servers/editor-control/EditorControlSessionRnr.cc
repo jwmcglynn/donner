@@ -882,20 +882,20 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
     PresentationRenderScheduler renderScheduler;
 
     const auto pollRenderResult = [&]() {
-      std::optional<RenderResult> result = asyncRenderer_.pollResult();
+      std::optional<RenderResult> result = renderWorker_.pollResult();
       if (!result.has_value()) {
         return false;
       }
 
       recordDisplayFrame(*result);
-      renderScheduler.noteRenderCompleted(result->version, asyncRenderer_.lastDocumentCanvasSize(),
+      renderScheduler.noteRenderCompleted(result->version, renderWorker_.lastDocumentCanvasSize(),
                                           result->rasterViewport);
       ++renderedFrameCount;
       return true;
     };
 
     const auto maybeRequestGuiRender = [&]() {
-      if (asyncRenderer_.isBusy() || !app_.hasDocument() || viewport.paneSize.x <= 0.0 ||
+      if (renderWorker_.isBusy() || !app_.hasDocument() || viewport.paneSize.x <= 0.0 ||
           viewport.paneSize.y <= 0.0) {
         return false;
       }
@@ -931,7 +931,7 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
       if (schedule.dragPreview.has_value()) {
         request.dragPreview = *schedule.dragPreview;
       }
-      asyncRenderer_.requestRender(request);
+      renderWorker_.requestRender(request);
       return true;
     };
 
@@ -947,7 +947,7 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
 
       ++processedFrameCount;
       const bool polledAtFrameStart = pollRenderResult();
-      if (!asyncRenderer_.isBusy()) {
+      if (!renderWorker_.isBusy()) {
         (void)DrainWritebackAndReparseSource(&app_, selectTool_.get(), &liveSource);
         (void)app_.flushFrame();
       }
@@ -968,11 +968,11 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
       bool frameHadAction = false;
       bool frameHadLeftMouseDown = false;
       bool cancelledForPendingClick = false;
-      if (!frame.actions.empty() && asyncRenderer_.isBusy()) {
-        asyncRenderer_.cancelInFlight();
+      if (!frame.actions.empty() && renderWorker_.isBusy()) {
+        renderWorker_.cancelInFlight();
         cancelledForPendingClick = true;
       }
-      if (!asyncRenderer_.isBusy()) {
+      if (!renderWorker_.isBusy()) {
         for (const repro::ReproAction& action : frame.actions) {
           if (!reserveAction(frame, action)) {
             return MakeErrorResult(error);
@@ -1007,12 +1007,12 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
           };
         }
       }
-      if (pendingClick.has_value() && !pendingClick->dispatched && asyncRenderer_.isBusy()) {
-        asyncRenderer_.cancelInFlight();
+      if (pendingClick.has_value() && !pendingClick->dispatched && renderWorker_.isBusy()) {
+        renderWorker_.cancelInFlight();
         cancelledForPendingClick = true;
       }
 
-      if (!asyncRenderer_.isBusy()) {
+      if (!renderWorker_.isBusy()) {
         if (pendingClick.has_value() && !pendingClick->dispatched) {
           replayMouseDown(pendingClick->documentPoint, pendingClick->modifiers);
           pendingClick->dispatched = true;
@@ -1058,7 +1058,7 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
           {"events", ReproEventsJson(frame.events)},
           {"had_action", frameHadAction},
           {"left_mouse_down_ordinal", frameHadLeftMouseDown ? leftMouseDownCount : 0},
-          {"worker_busy_after_frame", asyncRenderer_.isBusy()},
+          {"worker_busy_after_frame", renderWorker_.isBusy()},
           {"pending_click",
            pendingClick.has_value()
                ? json{{"left_mouse_down_ordinal", pendingClick->leftMouseDownOrdinal},

@@ -924,7 +924,7 @@ public:
 
   /// Post an empty event into the window's queue, waking a concurrent
   /// `waitEvents()` call. Safe to call from any thread. Used by the
-  /// async renderer worker to wake the UI thread when a render result
+  /// render worker to wake the UI thread when a render result
   /// becomes available.
   ///
   /// On Emscripten, sets the atomic gate consumed by the next browser animation frame.

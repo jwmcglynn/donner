@@ -5603,7 +5603,7 @@ TEST_F(CompositorGoldenTest, RealSplashBlueCenterBurstEllipseDragLatency) {
 // The editor's drag-end path: source-pane writeback fires a
 // `ReplaceDocumentCommand`, `AsyncSVGDocument::setDocument` replaces the
 // inner SVGDocument in place (bumping `documentGeneration`), and
-// `AsyncRenderer` responds by calling `resetAllLayers(documentReplaced=
+// `RenderWorker` responds by calling `resetAllLayers(documentReplaced=
 // true)` + a fresh render. That sequence is what the user feels as a
 // multi-second freeze at mouse-up on a complex document. This test
 // reproduces that exact scenario against the real renderer so we can
@@ -5669,7 +5669,7 @@ TEST_F(CompositorGoldenTest, SplashDragEndReplaceDocumentReplayLatency) {
   // the "4-second hang on mouse-up" the user reports.
   compositor.resetAllLayers(/*documentReplaced=*/true);
 
-  // Re-promote (AsyncRenderer does this because compositorEntity_ is
+  // Re-promote (RenderWorker does this because compositorEntity_ is
   // cleared after reset).
   ASSERT_TRUE(compositor.promoteEntity(letter2Entity));
 

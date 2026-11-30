@@ -10,11 +10,11 @@
 #include <vector>
 
 #include "donner/base/Vector2.h"
-#include "donner/editor/AsyncRenderer.h"
 #include "donner/editor/FrameCostBreakdown.h"
 #include "donner/editor/FramePresentation.h"
 #include "donner/editor/GlTextureCache.h"
 #include "donner/editor/LayerInspectorDiagnostics.h"
+#include "donner/editor/RenderWorker.h"
 #include "donner/editor/SelectTool.h"
 
 namespace donner::editor::repro {

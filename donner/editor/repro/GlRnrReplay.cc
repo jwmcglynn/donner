@@ -412,7 +412,7 @@ std::optional<TexturePixelStats> TexturePixelStatsForSnapshot(
 
   constexpr std::chrono::seconds kReplayWorkerTimeout(30);
   const auto deadline = std::chrono::steady_clock::now() + kReplayWorkerTimeout;
-  if (shell.asyncRendererForReplay().waitUntilNoRenderInFlightForTesting(deadline)) {
+  if (shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(deadline)) {
     return true;
   }
 
@@ -594,7 +594,7 @@ bool RunGlRnrReplay(const GlRnrReplayOptions& options, GlRnrReplayResult* result
   }
   shell.setSourcePaneVisibleForReplay(options.sourcePaneVisible);
 
-  AsyncRenderer& replayRenderer = shell.asyncRendererForReplay();
+  RenderWorker& replayRenderer = shell.renderWorkerForReplay();
   if (options.compositedOff) {
     replayRenderer.setCompositedRenderingMode(CompositedRenderingMode::Off);
   }

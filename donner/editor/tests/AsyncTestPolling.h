@@ -28,7 +28,7 @@ constexpr std::chrono::milliseconds kUnelapsedDelay = std::chrono::hours(1);
 /**
  * Waits under the stall guard until `renderer` reports it is no longer busy.
  *
- * @param renderer An \ref AsyncRenderer, or anything else with `isBusy()`.
+ * @param renderer An \ref RenderWorker, or anything else with `isBusy()`.
  * @return Whether it went idle before the guard expired.
  */
 template <typename Renderer>
@@ -39,7 +39,7 @@ bool WaitForIdle(const Renderer& renderer) {
 /**
  * Waits under the stall guard until `renderer` has no render in flight.
  *
- * @param renderer An \ref AsyncRenderer.
+ * @param renderer An \ref RenderWorker.
  * @return Whether the in-flight render finished before the guard expired.
  */
 template <typename Renderer>

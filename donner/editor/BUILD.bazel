@@ -654,9 +654,9 @@ _REQUIRES_THREADING = select({
 })
 
 donner_cc_library(
-    name = "async_renderer",
-    srcs = ["AsyncRenderer.cc"],
-    hdrs = ["AsyncRenderer.h"],
+    name = "render_worker",
+    srcs = ["RenderWorker.cc"],
+    hdrs = ["RenderWorker.h"],
     deps = [
         ":captured_presentation",
         ":composited_rendering_mode",
@@ -726,7 +726,7 @@ donner_cc_library(
         "//conditions:default": [],
     }),
     deps = [
-        ":async_renderer",
+        ":render_worker",
         ":captured_presentation",
         ":frame_cost_breakdown",
         ":imgui_headers",
@@ -1159,7 +1159,7 @@ donner_cc_library(
         "//conditions:default": [],
     }),
     deps = [
-        ":async_renderer",
+        ":render_worker",
         ":frame_presentation",
         ":gl_texture_cache",
         ":render_pane_presenter",
@@ -1239,7 +1239,7 @@ donner_cc_library(
     srcs = ["PresentationRenderScheduler.cc"],
     hdrs = ["PresentationRenderScheduler.h"],
     deps = [
-        ":async_renderer",
+        ":render_worker",
         ":composited_presentation",
         ":select_tool",
         "//donner/base",
@@ -1252,7 +1252,7 @@ donner_cc_library(
     srcs = ["RenderCoordinator.cc"],
     hdrs = ["RenderCoordinator.h"],
     deps = [
-        ":async_renderer",
+        ":render_worker",
         ":composited_presentation",
         ":document_pixel_sampler",
         ":frame_cost_breakdown",

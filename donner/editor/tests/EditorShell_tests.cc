@@ -1037,7 +1037,7 @@ public:
   }
   static bool PreviewInputReady(const EditorShell& shell) {
     return shell.animationFramePresented() && !shell.animationResetPending_ &&
-           !shell.renderCoordinator_.asyncRenderer().isBusy();
+           !shell.renderCoordinator_.renderWorker().isBusy();
   }
   static void SetPreviewStart(EditorShell& shell, double seconds) {
     shell.animationPreviewStartSeconds_ = seconds;
@@ -1153,7 +1153,7 @@ public:
   }
 
   static std::size_t RequestedAuxiliaryPreviewCount(const EditorShell& shell) {
-    return shell.renderCoordinator_.asyncRenderer().sampleThumbnailRenderStats().requested;
+    return shell.renderCoordinator_.renderWorker().sampleThumbnailRenderStats().requested;
   }
 
   static std::size_t LayerThumbnailRefreshCount(const EditorShell& shell) {
@@ -1458,8 +1458,8 @@ public:
     (void)shell.interactionController_.resetToActualSize();
   }
 
-  static AsyncRenderer& BeginDelayedRender(EditorShell& shell, std::chrono::milliseconds delay) {
-    AsyncRenderer& renderer = shell.renderCoordinator_.asyncRenderer();
+  static RenderWorker& BeginDelayedRender(EditorShell& shell, std::chrono::milliseconds delay) {
+    RenderWorker& renderer = shell.renderCoordinator_.renderWorker();
     renderer.setReplayRenderDelayForTesting(delay);
     shell.renderCoordinator_.maybeRequestRender(
         shell.app_, shell.selectTool_, shell.interactionController_.viewport(), &shell.textures_);
@@ -1513,7 +1513,7 @@ public:
   static RenderCoordinator& Coordinator(EditorShell& shell) { return shell.renderCoordinator_; }
 
   static void HoldRenderResultsForPolls(EditorShell& shell, int polls) {
-    shell.renderCoordinator_.asyncRenderer().setReplayResultHoldFramesForTesting(polls);
+    shell.renderCoordinator_.renderWorker().setReplayResultHoldFramesForTesting(polls);
   }
 
   static std::vector<svg::SVGElement> ReferenceHighlightElements(const EditorShell& shell) {
@@ -1923,7 +1923,7 @@ public:
   }
 
   static bool RendererBusy(const EditorShell& shell) {
-    return shell.renderCoordinator_.asyncRenderer().isBusy();
+    return shell.renderCoordinator_.renderWorker().isBusy();
   }
 
   static int RenderRequestsPosted(const EditorShell& shell) {
@@ -2181,7 +2181,7 @@ void RunIdleFramesToQuiescence(gui::EditorWindow& window, EditorShell& shell, in
   if (::testing::Test::HasFatalFailure()) {
     return;  // An earlier call already hung; do not spend another guard window.
   }
-  AsyncRenderer& renderer = EditorShellTestAccess::Coordinator(shell).asyncRenderer();
+  RenderWorker& renderer = EditorShellTestAccess::Coordinator(shell).renderWorker();
   const tests::HangGuard guard;
   for (int frame = 0; frame < frames; ++frame) {
     RunShellFrame(window, shell);
@@ -3040,7 +3040,7 @@ TEST(EditorShellTest, SelectToolDragsAUseInstanceAndUndoRestoresIt) {
   // Keep the render worker inside its document access across the input below, as raster work that
   // has not reached a cancellation check does. A selected <use> has no cached selection bounds, so
   // the shell buffers the press until it can hit-test the document.
-  AsyncRenderer& renderer = shell.asyncRendererForReplay();
+  RenderWorker& renderer = shell.renderWorkerForReplay();
   renderer.setReplayRenderDelayIgnoresCancellationForTesting(true);
   renderer.setReplayRenderDelayForTesting(std::chrono::milliseconds(1000));
   app.setSelection(*use);
@@ -3222,7 +3222,7 @@ TEST(EditorShellTest, CpuAdoptionDoesNotStartPreviewsBeforeForegroundPresentatio
   EditorShellTestAccess::InstallFramePresentation(shell, nullptr);
   EXPECT_FALSE(EditorShellTestAccess::ForegroundPresentationAcknowledged(shell));
   EditorShellTestAccess::InstallFramePresentation(shell, acceptedFrame);
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.asyncRendererForReplay()));
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
 
   const std::uint64_t blockedWakeSerial = window.wakeEventLoopRequestSerialForTesting();
   for (int frame = 0; frame < 3; ++frame) {
@@ -3415,7 +3415,7 @@ TEST(EditorShellTest, NewShellInvalidatesPriorProducerPresentationAck) {
   ASSERT_TRUE(secondIdentity.has_value());
   ASSERT_EQ(*secondIdentity, firstIdentity);
   EXPECT_EQ(EditorShellTestAccess::RenderedLayerThumbnailCount(second), layerRendersBefore);
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(second.asyncRendererForReplay()));
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(second.renderWorkerForReplay()));
 
   EditorShellTestAccess::PrepareSingleFontPreviewRequest(second, "Bebas Neue");
   ASSERT_EQ(EditorShellTestAccess::PendingFontPreviewCount(second), 1u);
@@ -3457,7 +3457,7 @@ TEST(EditorShellTest, NothingToPresentRetriesPostFromIdleFrames) {
   ASSERT_TRUE(shell.valid());
   RenderCoordinator& coordinator = EditorShellTestAccess::Coordinator(shell);
   RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator);
-  coordinator.asyncRenderer().setWithholdCompositorTilesForTesting(true);
+  coordinator.renderWorker().setWithholdCompositorTilesForTesting(true);
   // The shell queues a background preview of every catalog font at startup. Idle frames would
   // start them one at a time on the render worker, and a retry render posted behind one waits for
   // it. Keep the worker to this test's own renders.
@@ -3513,7 +3513,7 @@ TEST(EditorShellTest, DueNothingToPresentRetryWaitsForTheSamplePickerWithoutWaki
   ASSERT_TRUE(shell.valid());
   RenderCoordinator& coordinator = EditorShellTestAccess::Coordinator(shell);
   RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator);
-  coordinator.asyncRenderer().setWithholdCompositorTilesForTesting(true);
+  coordinator.renderWorker().setWithholdCompositorTilesForTesting(true);
   EditorShellTestAccess::DropBackgroundFontPreviews(shell);
   const auto runIdleFrames = [&](int frames) {
     RunIdleFramesToQuiescence(window, shell, frames);
@@ -3665,7 +3665,7 @@ TEST(EditorShellTest, LayerInspectorReadbackIncludesSelectedStyleAndPathDiagnost
   (void)target->getComputedStyle();
   RunFramesUntilDisplayedSelectionBounds(window, shell);
   const tests::HangGuard initialRenderGuard;
-  ASSERT_TRUE(coordinator.asyncRenderer().waitUntilNoRenderInFlightForTesting(
+  ASSERT_TRUE(coordinator.renderWorker().waitUntilNoRenderInFlightForTesting(
       initialRenderGuard.deadline()));
   RunShellFrame(window, shell);
   EXPECT_EQ(coordinator.documentCanvasCommitTotal(), 0u);
@@ -3673,7 +3673,7 @@ TEST(EditorShellTest, LayerInspectorReadbackIncludesSelectedStyleAndPathDiagnost
             Vector2i(120, 80));
   const tests::HangGuard rebuildGuard;
   ASSERT_THAT(
-      coordinator.asyncRenderer().waitUntilNoRenderInFlightForTesting(rebuildGuard.deadline()),
+      coordinator.renderWorker().waitUntilNoRenderInFlightForTesting(rebuildGuard.deadline()),
       testing::IsTrue());
   RunShellFrame(window, shell);
 
@@ -4590,7 +4590,7 @@ TEST(EditorShellTest, NativeViewportExportRetainsChosenPathUntilRendererIsReady)
   ASSERT_TRUE(EditorShellTestAccess::SaveFileModalRequested(shell));
   EditorShellTestAccess::QueueNativeSaveSelection(shell, exportPath.string());
   ASSERT_FALSE(EditorShellTestAccess::SaveFileModalRequested(shell));
-  AsyncRenderer& renderer =
+  RenderWorker& renderer =
       EditorShellTestAccess::BeginDelayedRender(shell, std::chrono::milliseconds(500));
   ASSERT_TRUE(renderer.isBusy());
 
@@ -4966,7 +4966,7 @@ TEST(EditorShellTest, ValidStyleSourceEditRequestsCanvasRenderWithoutCanvasClick
   EXPECT_THAT(EditorShellTestAccess::RequestRenderAtEndOfFrame(shell), testing::Eq(true));
 
   RunShellFrame(window, shell);
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.asyncRendererForReplay()));
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
   RunShellFrame(window, shell);
   EXPECT_THAT(EditorShellTestAccess::DisplayedDocVersion(shell),
               testing::Eq(EditorShellTestAccess::App(shell).document().currentFrameVersion()));
@@ -5045,7 +5045,7 @@ TEST(EditorShellTest, TypingStylesheetColorKeepsSourceFocusAndReferenceRopes) {
     RunShellFrame(window, shell);
   }
 
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.asyncRendererForReplay()));
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
   RunShellFrame(window, shell);
   EXPECT_THAT(EditorShellTestAccess::DisplayedDocVersion(shell),
               testing::Eq(EditorShellTestAccess::App(shell).document().currentFrameVersion()));
@@ -5129,7 +5129,7 @@ TEST(EditorShellTest, SelectedSplashStylesheetEditPresentsWithoutCanvasClick) {
       break;
     }
     ASSERT_TRUE(
-        shell.asyncRendererForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline()));
+        shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline()));
   }
   EXPECT_EQ(EditorShellTestAccess::DisplayedDocVersion(shell),
             app.document().currentFrameVersion());
@@ -5508,14 +5508,14 @@ TEST(EditorShellTest, PartlyOffscreenSplashShineEllipseFirstHeldMoveMatchesSettl
       window.beginFrame();
       shell.runFrame();
       window.endFrame();
-      if (!shell.asyncRendererForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline())) {
+      if (!shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline())) {
         ADD_FAILURE() << "The splash render did not complete within the hang guard at " << stage
                       << " frame=" << frame
-                      << " rendererBusy=" << shell.asyncRendererForReplay().isBusy()
+                      << " rendererBusy=" << shell.renderWorkerForReplay().isBusy()
                       << " renderInFlight="
-                      << shell.asyncRendererForReplay().hasRenderInFlightForTesting()
+                      << shell.renderWorkerForReplay().hasRenderInFlightForTesting()
                       << " heldResultPolls="
-                      << shell.asyncRendererForReplay().replayResultHoldPollCountForTesting();
+                      << shell.renderWorkerForReplay().replayResultHoldPollCountForTesting();
         return false;
       }
       if (requireSelectedCache && frame == 0) {
@@ -5525,7 +5525,7 @@ TEST(EditorShellTest, PartlyOffscreenSplashShineEllipseFirstHeldMoveMatchesSettl
         RenderCoordinatorTestAccess::makeRasterViewportSettled(coordinator);
         continue;
       }
-      if (!app.document().hasPendingMutations() && !shell.asyncRendererForReplay().isBusy() &&
+      if (!app.document().hasPendingMutations() && !shell.renderWorkerForReplay().isBusy() &&
           app.document().currentFrameVersion() >= minimumVersion &&
           EditorShellTestAccess::DisplayedDocVersion(shell) ==
               app.document().currentFrameVersion() &&
@@ -5548,9 +5548,9 @@ TEST(EditorShellTest, PartlyOffscreenSplashShineEllipseFirstHeldMoveMatchesSettl
                   << " rendererBusy=" << EditorShellTestAccess::RendererBusy(shell)
                   << " pendingMutations=" << app.document().hasPendingMutations()
                   << " renderInFlight="
-                  << shell.asyncRendererForReplay().hasRenderInFlightForTesting()
+                  << shell.renderWorkerForReplay().hasRenderInFlightForTesting()
                   << " heldResultPolls="
-                  << shell.asyncRendererForReplay().replayResultHoldPollCountForTesting()
+                  << shell.renderWorkerForReplay().replayResultHoldPollCountForTesting()
                   << " requireRequestedDensity=" << requireRequestedDensity
                   << " presentedRect=" << (frame != nullptr ? frame->rasterDocumentRect() : Box2d())
                   << " presentedPixels="
@@ -5625,7 +5625,7 @@ TEST(EditorShellTest, PartlyOffscreenSplashShineEllipseFirstHeldMoveMatchesSettl
   const svg::RendererBitmap firstMove = captureFrame(/*contentOnly=*/true);
   ASSERT_THAT(firstMove.empty(), testing::IsFalse());
 
-  shell.asyncRendererForReplay().releaseReplayResultHoldForTesting();
+  shell.renderWorkerForReplay().releaseReplayResultHoldForTesting();
   const std::uint64_t heldDragVersion = app.document().currentFrameVersion();
   shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
       .documentPoint = Vector2d(300.0, 380.0),
@@ -5645,10 +5645,9 @@ TEST(EditorShellTest, PartlyOffscreenSplashShineEllipseFirstHeldMoveMatchesSettl
   EXPECT_NEAR(movedWorldBounds->bottomRight.x, originalWorldBounds->bottomRight.x, 1e-6);
   EXPECT_NEAR(movedWorldBounds->topLeft.y - originalWorldBounds->topLeft.y, 300.0, 1e-6)
       << " pendingMutations=" << app.document().hasPendingMutations()
-      << " rendererBusy=" << shell.asyncRendererForReplay().isBusy()
-      << " renderInFlight=" << shell.asyncRendererForReplay().hasRenderInFlightForTesting()
-      << " heldResultPolls="
-      << shell.asyncRendererForReplay().replayResultHoldPollCountForTesting();
+      << " rendererBusy=" << shell.renderWorkerForReplay().isBusy()
+      << " renderInFlight=" << shell.renderWorkerForReplay().hasRenderInFlightForTesting()
+      << " heldResultPolls=" << shell.renderWorkerForReplay().replayResultHoldPollCountForTesting();
   EXPECT_NEAR(movedWorldBounds->bottomRight.y - originalWorldBounds->bottomRight.y, 300.0, 1e-6);
   const svg::RendererBitmap settled = captureFrame(/*contentOnly=*/true);
   ASSERT_EQ(beforeMove.dimensions, firstMove.dimensions);
@@ -5727,13 +5726,13 @@ TEST(EditorShellTest, ColdSplashShineDragGetsFullTileBeforeMouseUp) {
     const tests::HangGuard guard;
     for (int frame = 0; guard.active(); ++frame) {
       (void)captureContent();
-      if (!shell.asyncRendererForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline())) {
+      if (!shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline())) {
         ADD_FAILURE() << "Cold shine render did not complete within the hang guard at frame "
-                      << frame << " rendererBusy=" << shell.asyncRendererForReplay().isBusy()
+                      << frame << " rendererBusy=" << shell.renderWorkerForReplay().isBusy()
                       << " renderInFlight="
-                      << shell.asyncRendererForReplay().hasRenderInFlightForTesting()
+                      << shell.renderWorkerForReplay().hasRenderInFlightForTesting()
                       << " heldResultPolls="
-                      << shell.asyncRendererForReplay().replayResultHoldPollCountForTesting();
+                      << shell.renderWorkerForReplay().replayResultHoldPollCountForTesting();
         return false;
       }
       const LayerInspectorStatusReadback status = shell.layerInspectorStatusForReadback();
@@ -5742,7 +5741,7 @@ TEST(EditorShellTest, ColdSplashShineDragGetsFullTileBeforeMouseUp) {
           std::ranges::any_of(status.tiles, [](const LayerInspectorStatusReadback::Tile& tile) {
             return tile.isDragTarget;
           });
-      if (!app.document().hasPendingMutations() && !shell.asyncRendererForReplay().isBusy() &&
+      if (!app.document().hasPendingMutations() && !shell.renderWorkerForReplay().isBusy() &&
           EditorShellTestAccess::DisplayedDocVersion(shell) ==
               app.document().currentFrameVersion() &&
           CachedRasterCoversVisibleArtboard(shell, shell.viewportForReadback(),
@@ -5764,9 +5763,9 @@ TEST(EditorShellTest, ColdSplashShineDragGetsFullTileBeforeMouseUp) {
         << std::ranges::count_if(
                status.tiles,
                [](const LayerInspectorStatusReadback::Tile& tile) { return tile.isDragTarget; })
-        << " renderInFlight=" << shell.asyncRendererForReplay().hasRenderInFlightForTesting()
+        << " renderInFlight=" << shell.renderWorkerForReplay().hasRenderInFlightForTesting()
         << " heldResultPolls="
-        << shell.asyncRendererForReplay().replayResultHoldPollCountForTesting()
+        << shell.renderWorkerForReplay().replayResultHoldPollCountForTesting()
         << " requireRequestedDensity=" << requireRequestedDensity
         << " presentedRect=" << (frame != nullptr ? frame->rasterDocumentRect() : Box2d())
         << " presentedPixels="
@@ -5857,7 +5856,7 @@ TEST(EditorShellTest, GeodeMaskedChildrenUpdateCanvasThroughTwoHeldMoves) {
   const auto awaitPresentation = [&] {
     for (const tests::HangGuard guard; guard.active();) {
       (void)captureContent();
-      if (!shell.asyncRendererForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline())) {
+      if (!shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline())) {
         break;
       }
       if (!app.document().hasPendingMutations() &&
@@ -6025,7 +6024,7 @@ void RunGeodeColdDirectRetinaDrag(std::string_view id, bool selectFromLayers,
   };
   for (const tests::HangGuard coldGuard; coldGuard.active();) {
     (void)frame(Vector2d(-100.0, -100.0), false, false);
-    if (!shell.asyncRendererForReplay().waitUntilNoRenderInFlightForTesting(coldGuard.deadline())) {
+    if (!shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(coldGuard.deadline())) {
       break;
     }
     if (EditorShellTestAccess::DisplayedDocVersion(shell) == app.document().currentFrameVersion()) {
@@ -6079,7 +6078,7 @@ void RunGeodeColdDirectRetinaDrag(std::string_view id, bool selectFromLayers,
       CropDocumentRect(before, viewport, window.displayScale(), crop);
   ASSERT_FALSE(beforeCrop.empty());
   if (selectFromLayers) {
-    shell.asyncRendererForReplay().setReplayRenderDelayForTesting(std::chrono::milliseconds(45));
+    shell.renderWorkerForReplay().setReplayRenderDelayForTesting(std::chrono::milliseconds(45));
     app.setSelection(*target);
     EditorShellTestAccess::SetRequestRenderAtEndOfFrame(shell);
     (void)frame(*hitPoint, false, false);
@@ -6087,7 +6086,7 @@ void RunGeodeColdDirectRetinaDrag(std::string_view id, bool selectFromLayers,
       const auto awaitSelectedPrewarm = [&] {
         for (const tests::HangGuard settledGuard; settledGuard.active();) {
           (void)frame(*hitPoint, false, false);
-          if (!shell.asyncRendererForReplay().waitUntilNoRenderInFlightForTesting(
+          if (!shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(
                   settledGuard.deadline())) {
             break;
           }
@@ -6175,7 +6174,7 @@ void RunGeodeColdDirectRetinaDrag(std::string_view id, bool selectFromLayers,
                         << " displayed=" << status.displayedDocVersion
                         << " pendingTransform=" << pendingTransform
                         << " rendererBusy=" << rendererBusy;
-        (void)shell.asyncRendererForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline());
+        (void)shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline());
         continue;
       }
       svg::RendererBitmap held = frame(pointer, true, true);
@@ -6322,7 +6321,7 @@ TEST(EditorShellTest, DragMutationWaitsForQueuedRenderToConsumeItsDocument) {
   {
     // Hold the worker before document acquisition while same-thread UI guards remain available.
     const auto holdWorkerAccess = document.writeAccess();
-    AsyncRenderer& renderer =
+    RenderWorker& renderer =
         EditorShellTestAccess::BeginDelayedRender(shell, std::chrono::milliseconds(0));
     ASSERT_THAT(renderer.isBusy(), testing::IsTrue());
     EXPECT_THAT(EditorShellTestAccess::MoveSelectedShapeDrag(shell, Vector2d(60.0, 40.0)),
@@ -6330,7 +6329,7 @@ TEST(EditorShellTest, DragMutationWaitsForQueuedRenderToConsumeItsDocument) {
     EXPECT_EQ(app.document().currentFrameVersion(), submittedVersion);
     EXPECT_THAT(app.document().hasPendingMutations(), testing::IsTrue());
   }
-  AsyncRenderer& renderer = shell.asyncRendererForReplay();
+  RenderWorker& renderer = shell.renderWorkerForReplay();
   ASSERT_THAT(tests::WaitForNoRenderInFlight(renderer), testing::IsTrue());
   std::ignore = renderer.pollResult();
   EXPECT_THAT(EditorShellTestAccess::MoveSelectedShapeDrag(shell, Vector2d(60.0, 40.0)),
@@ -6380,7 +6379,7 @@ TEST(EditorShellTest, CoalescedFinalPointerAndReleaseCommitTheFinalPoseAndUndo) 
   EXPECT_EQ(presentation.settlingPreview->translation, Vector2d(32, 20));
   ASSERT_EQ(presentation.settlingPreview->poses.size(), 1u);
   EXPECT_EQ(presentation.settlingPreview->poses.front().documentFromElement, expected);
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.asyncRendererForReplay()));
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
   std::ignore = app.flushFrame();
   EXPECT_EQ(target->cast<svg::SVGGraphicsElement>().transform(), expected);
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
@@ -6736,23 +6735,23 @@ TEST(EditorShellTest, PenPreviewTracksLatestPointerBeforeBusyRendererPublishes) 
   const auto oldFrame = EditorShellTestAccess::Coordinator(shell).framePresentation();
   ASSERT_NE(oldFrame, nullptr);
   ASSERT_THAT(oldFrame->replacementPaint(), testing::Ne(std::nullopt));
-  using Barrier = AsyncRenderer::CompletionBarrier;
+  using Barrier = RenderWorker::CompletionBarrier;
   struct ReleaseBarrier {
-    ~ReleaseBarrier() { (void)AsyncRenderer::releaseCompletionBarrierForTesting(); }
+    ~ReleaseBarrier() { (void)RenderWorker::releaseCompletionBarrierForTesting(); }
   } releaseBarrier;
-  EXPECT_EQ(AsyncRenderer::requestCompletionBarrierForTesting(), Barrier::Off);
-  AsyncRenderer::armRequestedCompletionBarrierForTesting();
+  EXPECT_EQ(RenderWorker::requestCompletionBarrierForTesting(), Barrier::Off);
+  RenderWorker::armRequestedCompletionBarrierForTesting();
   // Change an off-canvas sibling, preserving the selected path's captured paint and geometry.
   app.applyMutation(EditorCommand::SetAttributeCommand(
       *app.document().document().querySelector("#render-demand"), "x", "-101"));
   ASSERT_TRUE(app.flushFrame());
-  AsyncRenderer& renderer =
+  RenderWorker& renderer =
       EditorShellTestAccess::BeginDelayedRender(shell, std::chrono::milliseconds(0));
   for (const tests::HangGuard guard;
-       AsyncRenderer::completionBarrierForTesting() != Barrier::Holding && guard.active();) {
+       RenderWorker::completionBarrierForTesting() != Barrier::Holding && guard.active();) {
     std::this_thread::sleep_for(tests::kPollInterval);
   }
-  ASSERT_EQ(AsyncRenderer::completionBarrierForTesting(), Barrier::Holding);
+  ASSERT_EQ(RenderWorker::completionBarrierForTesting(), Barrier::Holding);
   ASSERT_TRUE(renderer.isBusy());
   const auto began = std::chrono::steady_clock::now();
   input({60, 40}, true, false, false);
@@ -6791,7 +6790,7 @@ TEST(EditorShellTest, PenPreviewTracksLatestPointerBeforeBusyRendererPublishes) 
   EXPECT_TRUE(EditorShellTestAccess::HasPendingClick(shell));
   EXPECT_THAT(*EditorShellTestAccess::PenPreviewPath(shell), testing::Eq(released));
   RunShellFrame(window, shell);
-  EXPECT_EQ(AsyncRenderer::releaseCompletionBarrierForTesting(), Barrier::Holding);
+  EXPECT_EQ(RenderWorker::releaseCompletionBarrierForTesting(), Barrier::Holding);
   ASSERT_TRUE(tests::WaitForNoRenderInFlight(renderer));
   for (const tests::HangGuard guard; guard.active();) {
     RunShellFrame(window, shell);
@@ -6836,22 +6835,22 @@ TEST(EditorShellTest, DeferredExistingPenEditsSettleBeforeTheNextPressAndKeepSep
       break;
     }
   }
-  using Barrier = AsyncRenderer::CompletionBarrier;
+  using Barrier = RenderWorker::CompletionBarrier;
   struct ReleaseBarrier {
-    ~ReleaseBarrier() { (void)AsyncRenderer::releaseCompletionBarrierForTesting(); }
+    ~ReleaseBarrier() { (void)RenderWorker::releaseCompletionBarrierForTesting(); }
   } releaseBarrier;
-  EXPECT_EQ(AsyncRenderer::requestCompletionBarrierForTesting(), Barrier::Off);
-  AsyncRenderer::armRequestedCompletionBarrierForTesting();
+  EXPECT_EQ(RenderWorker::requestCompletionBarrierForTesting(), Barrier::Off);
+  RenderWorker::armRequestedCompletionBarrierForTesting();
   app.applyMutation(EditorCommand::SetAttributeCommand(
       *app.document().document().querySelector("#render-demand"), "x", "-101"));
   ASSERT_TRUE(app.flushFrame());
-  AsyncRenderer& renderer =
+  RenderWorker& renderer =
       EditorShellTestAccess::BeginDelayedRender(shell, std::chrono::milliseconds(0));
   for (const tests::HangGuard guard;
-       AsyncRenderer::completionBarrierForTesting() != Barrier::Holding && guard.active();) {
+       RenderWorker::completionBarrierForTesting() != Barrier::Holding && guard.active();) {
     std::this_thread::sleep_for(tests::kPollInterval);
   }
-  ASSERT_EQ(AsyncRenderer::completionBarrierForTesting(), Barrier::Holding);
+  ASSERT_EQ(RenderWorker::completionBarrierForTesting(), Barrier::Holding);
   input({20, 20}, true, false, false);
   input({30, 20}, false, false, true);
   EditorShellTestAccess::BufferPendingClick(shell, {50, 20}, MouseModifiers{.command = true});
@@ -6859,7 +6858,7 @@ TEST(EditorShellTest, DeferredExistingPenEditsSettleBeforeTheNextPressAndKeepSep
   EXPECT_TRUE(EditorShellTestAccess::HasPendingClick(shell));
   EXPECT_THAT(app.document().document().querySelector("#p")->getAttribute("d"),
               testing::Optional(testing::Eq(RcString("M10 20 L50 20"))));
-  EXPECT_EQ(AsyncRenderer::releaseCompletionBarrierForTesting(), Barrier::Holding);
+  EXPECT_EQ(RenderWorker::releaseCompletionBarrierForTesting(), Barrier::Holding);
   ASSERT_TRUE(tests::WaitForNoRenderInFlight(renderer));
   const Vector2d nextScreen = shell.viewportForReadback().documentToScreen({50, 20});
   ImGui::GetIO().AddMousePosEvent(nextScreen.x, nextScreen.y);
@@ -7025,7 +7024,7 @@ TEST(EditorShellTest, ReferenceHighlightWaitsForRendererWakeInsteadOfRequestingF
 
   EditorShell shell(window, OptionsWithSource(kReferencedSvg, "referenced.svg"));
   ASSERT_TRUE(shell.valid());
-  AsyncRenderer& renderer = shell.asyncRendererForReplay();
+  RenderWorker& renderer = shell.renderWorkerForReplay();
   const tests::HangGuard settleGuard;
   for (int frame = 0; frame < 40; ++frame) {
     RunShellFrame(window, shell);
@@ -7106,7 +7105,7 @@ TEST(EditorShellTest, SidebarRefreshWaitsForRendererWakeInsteadOfRequestingFrame
                                                         .preferTouch = false,
                                                     }));
   ASSERT_FALSE(EditorShellTestAccess::AdaptiveUiLayout(shell).compactTouch());
-  AsyncRenderer& renderer = shell.asyncRendererForReplay();
+  RenderWorker& renderer = shell.renderWorkerForReplay();
   // An idle renderer does not prove the installed presentation was acknowledged: the frame that
   // installs it submits it to the GPU asynchronously, and only a later observation of that
   // submission's completion acknowledges it. Drain each frame's GPU work the way the native event
@@ -7501,7 +7500,7 @@ TEST(EditorShellTest, AnimationPreviewCancelsAndPreservesActiveFontPreview) {
       window,
       OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"/>)"));
   ASSERT_TRUE(shell.valid());
-  auto& worker = EditorShellTestAccess::Coordinator(shell).asyncRenderer();
+  auto& worker = EditorShellTestAccess::Coordinator(shell).renderWorker();
   worker.setSampleThumbnailRenderDelayForTesting(std::chrono::seconds(5));
   EditorShellTestAccess::PrepareSingleFontPreviewRequest(shell, "Bebas Neue");
   EditorShellTestAccess::AdvanceVisiblePreviews(shell);
@@ -7997,7 +7996,7 @@ TEST(EditorShellTest, FillStrokeSwapAppearanceDoesNotTrackWorkerBusyState) {
     };
     RenderToolbarFrame(window, shell, kCursor, ImVec2(-100, -100), false);
     checkAppearance();
-    AsyncRenderer& renderer = shell.asyncRendererForReplay();
+    RenderWorker& renderer = shell.renderWorkerForReplay();
     renderer.setReplayDocumentAccessBlockedForTesting(true);
     EditorShellTestAccess::BeginDelayedRender(shell, std::chrono::milliseconds(0));
     ASSERT_THAT(renderer.isBusy(), testing::IsTrue());
@@ -8032,7 +8031,7 @@ TEST(EditorShellTest, FillStrokeToolbarKeepsChosenPaintVisibleWhileRendererIsBus
   RenderToolbarFrame(window, shell, kCursor, ImVec2(-100.0f, -100.0f), /*mouseDown=*/false);
   const std::uint64_t liveSelectionReadsBeforeHandoff =
       EditorShellTestAccess::ToolbarLiveSelectionIdentityReads(shell);
-  AsyncRenderer& renderer =
+  RenderWorker& renderer =
       EditorShellTestAccess::BeginDelayedRender(shell, std::chrono::milliseconds(500));
   ASSERT_TRUE(renderer.isBusy());
 
@@ -8061,7 +8060,7 @@ TEST(EditorShellTest, ReplayCostEstimatesReadTheDocumentWhileTheWorkerRendersIt)
   EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
   ASSERT_TRUE(shell.valid());
   EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0));
-  AsyncRenderer& renderer =
+  RenderWorker& renderer =
       EditorShellTestAccess::BeginDelayedRender(shell, std::chrono::milliseconds(20));
   ASSERT_TRUE(renderer.isBusy());
 
@@ -8414,13 +8413,13 @@ TEST(EditorShellTest, TextMovePositionChipTracksPresentedBoundsWhileWorkerIsHeld
   }
   EXPECT_THAT(sawRetainedRaster, testing::Eq(true))
       << "The regression must exercise held text pixels, rather than only an affine tile preview";
-  EXPECT_GT(shell.asyncRendererForReplay().replayResultHoldPollCountForTesting(), 0u)
+  EXPECT_GT(shell.renderWorkerForReplay().replayResultHoldPollCountForTesting(), 0u)
       << "A real worker result must be held during the observed motion frames";
-  shell.asyncRendererForReplay().releaseReplayResultHoldForTesting();
+  shell.renderWorkerForReplay().releaseReplayResultHoldForTesting();
   bool advanced = false;
   for (const tests::HangGuard guard; guard.active();) {
     capture(start + Vector2d(60.0, 36.0), false, {});
-    if (!shell.asyncRendererForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline())) {
+    if (!shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline())) {
       break;
     }
     frame = EditorShellTestAccess::Coordinator(shell).framePresentation();
@@ -9102,7 +9101,7 @@ rect { fill:blue; }
   EXPECT_THAT(target->getComputedStyle().fill.get(),
               testing::Optional(svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)))));
   RunShellFrame(window, shell);
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.asyncRendererForReplay()));
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
   RunShellFrame(window, shell);
   EXPECT_EQ(EditorShellTestAccess::DisplayedDocVersion(shell),
             app.document().currentFrameVersion());
@@ -10139,7 +10138,7 @@ TEST(EditorShellTest, MainDocumentRenderTakesPriorityOverNewCarouselThumbnailWor
   // On the next picker frame a low-priority thumbnail may be submitted. A simultaneous main
   // document request must still enter the normal busy state immediately and no thumbnail result
   // may have been synchronously generated on the UI thread.
-  shell.asyncRendererForReplay().setReplayRenderDelayForTesting(std::chrono::milliseconds(75));
+  shell.renderWorkerForReplay().setReplayRenderDelayForTesting(std::chrono::milliseconds(75));
   EditorShellTestAccess::SetRequestRenderAtEndOfFrame(shell);
   window.beginFrame();
   shell.runFrame();
@@ -10147,7 +10146,7 @@ TEST(EditorShellTest, MainDocumentRenderTakesPriorityOverNewCarouselThumbnailWor
 
   EXPECT_TRUE(EditorShellTestAccess::RendererBusy(shell));
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailGeneratedCount(shell), 0u);
-  shell.asyncRendererForReplay().setReplayRenderDelayForTesting(std::chrono::milliseconds(0));
+  shell.renderWorkerForReplay().setReplayRenderDelayForTesting(std::chrono::milliseconds(0));
 }
 
 TEST(EditorShellTest, TeardownKeepsFontProviderUntilTextThumbnailWorkerStopsAndDetachesWake) {
@@ -10171,14 +10170,14 @@ TEST(EditorShellTest, TeardownKeepsFontProviderUntilTextThumbnailWorkerStopsAndD
   bool wakeEntered = false;
   bool releaseWake = false;
   std::atomic<int> wakeCount{0};
-  shell->asyncRendererForReplay().setWakeCallback([&] {
+  shell->renderWorkerForReplay().setWakeCallback([&] {
     wakeCount.fetch_add(1, std::memory_order_relaxed);
     std::unique_lock<std::mutex> lock(wakeMutex);
     wakeEntered = true;
     wakeCv.notify_all();
     wakeCv.wait(lock, [&] { return releaseWake; });
   });
-  ASSERT_TRUE(shell->asyncRendererForReplay().requestSampleThumbnail(SampleThumbnailRenderRequest{
+  ASSERT_TRUE(shell->renderWorkerForReplay().requestSampleThumbnail(SampleThumbnailRenderRequest{
       .key = 91u,
       .source = std::string(textSample->source),
       .dimensions = Vector2i(192, 120),
@@ -10210,7 +10209,7 @@ TEST(EditorShellTest, TeardownKeepsFontProviderUntilTextThumbnailWorkerStopsAndD
     std::this_thread::yield();
   }
   EXPECT_EQ(svg::FontManager::DefaultFontProvider(), shellProvider)
-      << "EditorShell detached/destroyed its font provider before AsyncRenderer joined";
+      << "EditorShell detached/destroyed its font provider before RenderWorker joined";
   EXPECT_FALSE(destroyFinished.load(std::memory_order_acquire));
 
   {
@@ -10292,7 +10291,7 @@ const DocumentPixelCapture* WaitForDocumentPixelCapture(gui::EditorWindow& windo
                                                         EditorShell& shell) {
   for (const tests::HangGuard guard; guard.active();) {
     RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), false);
-    if (!shell.asyncRendererForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline())) {
+    if (!shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline())) {
       return nullptr;
     }
     RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), false);
@@ -10453,10 +10452,10 @@ TEST(EditorShellTest, CompactUndoRedoButtonsDriveDocumentHistory) {
   ASSERT_TRUE(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell));
   ASSERT_TRUE(EditorShellTestAccess::App(shell).canUndo());
 
-  shell.asyncRendererForReplay().setReplayRenderDelayForTesting(std::chrono::milliseconds(200));
+  shell.renderWorkerForReplay().setReplayRenderDelayForTesting(std::chrono::milliseconds(200));
   RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
   ASSERT_TRUE(EditorShellTestAccess::AdaptiveUiLayout(shell).compactTouch());
-  ASSERT_TRUE(shell.asyncRendererForReplay().isBusy());
+  ASSERT_TRUE(shell.renderWorkerForReplay().isBusy());
 
   // Undo requested while the renderer owns the document is deferred until the worker releases
   // its read access, then removes the pasted shape from the document history.
@@ -10491,9 +10490,9 @@ TEST(EditorShellTest, DeferredHistoryPreservesRepeatedCommands) {
     ASSERT_TRUE(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell));
   }
 
-  shell.asyncRendererForReplay().setReplayRenderDelayForTesting(std::chrono::milliseconds(200));
+  shell.renderWorkerForReplay().setReplayRenderDelayForTesting(std::chrono::milliseconds(200));
   RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
-  ASSERT_TRUE(shell.asyncRendererForReplay().isBusy());
+  ASSERT_TRUE(shell.renderWorkerForReplay().isBusy());
 
   EditorShellTestAccess::RequestUndo(shell);
   EditorShellTestAccess::RequestUndo(shell);
@@ -10501,7 +10500,7 @@ TEST(EditorShellTest, DeferredHistoryPreservesRepeatedCommands) {
   ASSERT_TRUE(RunFramesUntilHistoryState(window, shell, HistoryAvailability::RedoOnly));
   EXPECT_EQ(EditorShellTestAccess::PendingHistoryActionCount(shell), 0u);
 
-  ASSERT_TRUE(shell.asyncRendererForReplay().isBusy());
+  ASSERT_TRUE(shell.renderWorkerForReplay().isBusy());
   EditorShellTestAccess::RequestRedo(shell);
   EditorShellTestAccess::RequestRedo(shell);
   EXPECT_EQ(EditorShellTestAccess::PendingHistoryActionCount(shell), 2u);
@@ -10658,7 +10657,7 @@ TEST(EditorShellTest, DeferredRenderRegistersWarmupReleaseWake) {
   std::atomic<int> wakes = 0;
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell.valid());
-  auto& renderer = shell.asyncRendererForReplay();
+  auto& renderer = shell.renderWorkerForReplay();
   renderer.setWakeCallback([&] { ++wakes; });
   renderer.stageCompositorWarmupForTesting(/*pending=*/false, /*active=*/true);
   EditorShellTestAccess::SetRequestRenderAtEndOfFrame(shell);
@@ -10678,7 +10677,7 @@ TEST(EditorShellTest, ViewportDeadlineRegistersWarmupWakeWithoutPendingRenderReq
   std::atomic<int> wakes = 0;
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell.valid());
-  auto& renderer = shell.asyncRendererForReplay();
+  auto& renderer = shell.renderWorkerForReplay();
   renderer.setWakeCallback([&] { ++wakes; });
   EditorShellTestAccess::ClearRequestRenderAtEndOfFrame(shell);
   EditorShellTestAccess::ExpireViewportSettleWake(shell);
@@ -10740,7 +10739,7 @@ TEST(EditorShellTest, IdleEyedropperArmingAndCanvasCommitWakeDispatchRender) {
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_THAT(shell.valid(), testing::Eq(true));
   RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), false);
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.asyncRendererForReplay()));
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
   RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), false);
   EditorShellTestAccess::ClearRequestRenderAtEndOfFrame(shell);
 
@@ -10751,7 +10750,7 @@ TEST(EditorShellTest, IdleEyedropperArmingAndCanvasCommitWakeDispatchRender) {
   ASSERT_NE(capture, nullptr) << "The idle arm did not produce a document pixel capture.";
 
   // Represent the next idle frame after the first capture request has cleared its one-shot flag.
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.asyncRendererForReplay()));
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
   EditorShellTestAccess::ClearRequestRenderAtEndOfFrame(shell);
   ASSERT_THAT(EditorShellTestAccess::RequestRenderAtEndOfFrame(shell), testing::Eq(false));
   EditorShellTestAccess::SetExpiredEyedropperCanvasCommitWake(shell);
@@ -10759,8 +10758,8 @@ TEST(EditorShellTest, IdleEyedropperArmingAndCanvasCommitWakeDispatchRender) {
   RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), false);
   EXPECT_THAT(EditorShellTestAccess::EyedropperCanvasCommitWakePending(shell), testing::Eq(false))
       << "A timer-driven idle frame must reach RenderCoordinator::maybeRequestRender.";
-  shell.asyncRendererForReplay().cancelInFlight();
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.asyncRendererForReplay()));
+  shell.renderWorkerForReplay().cancelInFlight();
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
 }
 
 TEST(EditorShellTest, CancelledIdleEyedropperCaptureRepostsThroughShellFrame) {
@@ -10771,7 +10770,7 @@ TEST(EditorShellTest, CancelledIdleEyedropperCaptureRepostsThroughShellFrame) {
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_THAT(shell.valid(), testing::Eq(true));
   RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), false);
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.asyncRendererForReplay()));
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
   RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), false);
   ASSERT_THAT(EditorShellTestAccess::ArmEyedropper(shell, /*stroke=*/false), testing::Eq(true));
   const DocumentPixelCapture* capture = WaitForDocumentPixelCapture(window, shell);
@@ -10779,17 +10778,17 @@ TEST(EditorShellTest, CancelledIdleEyedropperCaptureRepostsThroughShellFrame) {
 
   EditorShellTestAccess::RestartEyedropperCapture(shell);
   EditorShellTestAccess::ClearRequestRenderAtEndOfFrame(shell);
-  shell.asyncRendererForReplay().setReplayRenderDelayForTesting(std::chrono::milliseconds(500));
+  shell.renderWorkerForReplay().setReplayRenderDelayForTesting(std::chrono::milliseconds(500));
   RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), false);
   ASSERT_THAT(EditorShellTestAccess::EyedropperCaptureRequestPending(shell), testing::Eq(true));
   ASSERT_THAT(EditorShellTestAccess::RendererBusy(shell), testing::Eq(true));
 
-  shell.asyncRendererForReplay().cancelInFlight();
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.asyncRendererForReplay()));
+  shell.renderWorkerForReplay().cancelInFlight();
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
   RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), false);
   EXPECT_THAT(EditorShellTestAccess::RendererBusy(shell), testing::Eq(true))
       << "A cancelled same-identity capture must repost from the completion-woken shell frame.";
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.asyncRendererForReplay()));
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
   RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), false);
   EXPECT_NE(EditorShellTestAccess::PixelCapture(shell), nullptr);
 }
@@ -11294,7 +11293,7 @@ TEST(EditorShellTest, EyedropperSamplesDonnerTextAndShowsEdgeLoupe) {
   RunShellFrame(window, shell);
   ImGui::GetIO().AddInputCharactersUTF8("SVG");
   RunShellFrame(window, shell);
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.asyncRendererForReplay()));
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
   RunShellFrame(window, shell);
   ASSERT_THAT(EditorShellTestAccess::App(shell).selectedElements(), testing::SizeIs(1));
   const svg::SVGElement& newText = EditorShellTestAccess::App(shell).selectedElements().front();
@@ -11361,13 +11360,13 @@ std::string DescribeFocusLines(const TextEditor& source) {
   return description;
 }
 
-/// Run frames until the async renderer is idle and every queued writeback reached the source pane.
+/// Run frames until the render worker is idle and every queued writeback reached the source pane.
 void SettleShellFrames(gui::EditorWindow& window, EditorShell& shell) {
   const tests::HangGuard guard;
   for (int attempt = 0; attempt < 6; ++attempt) {
     RunShellFrame(window, shell);
     ASSERT_TRUE(
-        shell.asyncRendererForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline()));
+        shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline()));
   }
   RunShellFrame(window, shell);
 }

@@ -8,11 +8,11 @@ import {
 
 const source = await readFile(new URL("../../gui/EditorWindow.cc", import.meta.url), "utf8");
 const workerRendererSource = await readFile(
-  new URL("../../AsyncRenderer.cc", import.meta.url),
+  new URL("../../RenderWorker.cc", import.meta.url),
   "utf8",
 );
 const workerRendererHeader = await readFile(
-  new URL("../../AsyncRenderer.h", import.meta.url),
+  new URL("../../RenderWorker.h", import.meta.url),
   "utf8",
 );
 const renderCoordinatorSource = await readFile(
@@ -1521,9 +1521,9 @@ test("browser readback yields bounded event-loop slices for mapping completion",
 
 test("renderer thread startup waits for cursor setup and wake wiring", () => {
   const constructor = workerRendererSource.match(
-    /AsyncRenderer::AsyncRenderer\([^)]*\)([\s\S]*?)\n}\n\nvoid AsyncRenderer::start/,
+    /RenderWorker::RenderWorker\([^)]*\)([\s\S]*?)\n}\n\nvoid RenderWorker::start/,
   );
-  assert.ok(constructor, "expected the AsyncRenderer constructor");
+  assert.ok(constructor, "expected the RenderWorker constructor");
   assert.doesNotMatch(
     constructor[1],
     /thread_ = std::thread/,
@@ -1531,7 +1531,7 @@ test("renderer thread startup waits for cursor setup and wake wiring", () => {
   );
 
   const startup = workerRendererSource.match(
-    /void AsyncRenderer::start\(\)([\s\S]*?)\n}\n\nAsyncRenderer::~AsyncRenderer/,
+    /void RenderWorker::start\(\)([\s\S]*?)\n}\n\nRenderWorker::~RenderWorker/,
   );
   assert.ok(startup, "expected explicit renderer-worker startup");
   assert.match(startup[1], /thread_ = std::thread/);
@@ -1539,14 +1539,14 @@ test("renderer thread startup waits for cursor setup and wake wiring", () => {
   // independently of the single-canvas ownership contract.
   assert.doesNotMatch(workerRendererSource, /pthread_create/);
   const startMode = renderCoordinatorSource.match(
-    /constexpr AsyncRendererStartMode EditorRenderWorkerStartMode\(\) \{\s*#ifdef __EMSCRIPTEN__([\s\S]*?)#else([\s\S]*?)#endif\s*}/,
+    /constexpr RenderWorkerStartMode EditorRenderWorkerStartMode\(\) \{\s*#ifdef __EMSCRIPTEN__([\s\S]*?)#else([\s\S]*?)#endif\s*}/,
   );
   assert.ok(startMode, "expected the coordinator's platform-specific worker startup mode");
-  assert.match(startMode[1], /return AsyncRendererStartMode::Deferred;/);
-  assert.match(startMode[2], /return AsyncRendererStartMode::Immediate;/);
+  assert.match(startMode[1], /return RenderWorkerStartMode::Deferred;/);
+  assert.match(startMode[2], /return RenderWorkerStartMode::Immediate;/);
   assert.match(
     renderCoordinatorSource,
-    /RenderWorkerBundle::RenderWorkerBundle\([\s\S]*?asyncRenderer\(EditorRenderWorkerStartMode\(\)\)/,
+    /RenderWorkerBundle::RenderWorkerBundle\([\s\S]*?worker\(RenderWorkerOptions\{\.startMode = EditorRenderWorkerStartMode\(\)\}\)/,
     "the actual worker bundle must use the platform startup mode",
   );
 
@@ -1556,7 +1556,7 @@ test("renderer thread startup waits for cursor setup and wake wiring", () => {
   assert.ok(shellConstructor, "expected the EditorShell constructor body");
   const cursorInitialization = shellConstructor[1].indexOf("rotateCursorSet_.initialize");
   const wakeCallback = shellConstructor[1].indexOf("setWakeCallback");
-  const workerStartup = shellConstructor[1].indexOf("asyncRenderer().start()");
+  const workerStartup = shellConstructor[1].indexOf("renderWorker().start()");
   assert.ok(cursorInitialization >= 0, "expected main-thread cursor initialization");
   assert.ok(wakeCallback > cursorInitialization, "wake callback should follow UI GPU setup");
   assert.ok(

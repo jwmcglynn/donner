@@ -11,7 +11,7 @@ _SPECIAL = {
     },
     "donner/editor/tests": {
         "geode": [
-            "async_renderer_tests_geode",
+            "render_worker_tests_geode",
             "editor_window_tests_geode",
             "gl_rnr_replay_tests_geode",
             "layer_thumbnail_golden_tests_geode",

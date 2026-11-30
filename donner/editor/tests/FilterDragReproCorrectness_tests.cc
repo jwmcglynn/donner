@@ -63,7 +63,7 @@ TEST(FilterDragReproCorrectnessTest, ReplayReSelectsAndHitsFastPathWhenEligible)
   // the selection, and produce a visible drag preview - the user's
   // "I can't select any other elements" complaint is exactly the
   // failure mode where the first drag's selection sticks because the
-  // new mouse-down was dropped (async renderer busy / first drag
+  // new mouse-down was dropped (render worker busy / first drag
   // layer never demoted).
   EXPECT_THAT(r, SelectionChangedAcrossDrags());
 

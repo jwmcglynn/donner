@@ -100,5 +100,5 @@ Focused checks:
 ```sh
 bazel test --config=tsan //donner/svg/tests:svg_document_concurrency_tests
 bazel test --config=tsan //donner/svg/renderer/tests:renderer_snapshot_tests
-bazel test //donner/editor/tests:async_renderer_tests
+bazel test //donner/editor/tests:render_worker_tests
 ```

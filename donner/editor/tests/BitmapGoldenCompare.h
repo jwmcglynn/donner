@@ -2,7 +2,7 @@
 /// @file
 ///
 /// Tiny golden-image comparison helper for editor replay tests. Takes
-/// a `RendererBitmap` (the format the async renderer hands back) and
+/// a `RendererBitmap` (the format the render worker hands back) and
 /// compares against a committed PNG on disk using `pixelmatch-cpp17`,
 /// mirroring the threshold / diff conventions already in use by
 /// `ImageComparisonTestFixture` in the renderer suite.

@@ -139,7 +139,7 @@ When creating a pull request:
      Also run, separately:
    - **Geode editor integration:** for renderer changes, also run `bazel test --config=geode`
      with `//donner/editor/tests:editor_window_tests_geode`, `//donner/editor/tests:layer_thumbnail_golden_tests_geode`,
-     `//donner/editor/tests:async_renderer_tests_geode`, `//donner/editor/tests:rnr_replay_tests_geode`, and
+     `//donner/editor/tests:render_worker_tests_geode`, `//donner/editor/tests:rnr_replay_tests_geode`, and
      `//donner/editor/tests:gl_rnr_replay_tests_geode`. This matches the separate CI editor lane;
      run it explicitly in addition to the Geode variants covered by the default `//...` gate.
    - **`tools/lint.sh`** (~3 s) - the banned-patterns gate over `donner/`, `examples/` and `tools/` C++ (`.cc`, `.h`, `.cpp`, `.hpp`, `.mm`): `long long`, `std::aligned_storage`, user-defined literal operators, hidden Unicode whitespace/punctuation, and hand-rolled XML markup searches. This is one repo-wide scan, not a bazel test; it replaced 476 per-target `*_lint` py_tests that cost 31% of the suite's CPU to do the same work.

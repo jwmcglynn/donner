@@ -152,7 +152,7 @@ These are build targets with public visibility, not a recommendation to use inte
 //donner/base:test_crash_handler
 //donner/benchmarks:css_parser_bench_inputs
 //donner/css:css
-//donner/editor:async_renderer
+//donner/editor:render_worker
 //donner/editor:async_svg_document
 //donner/editor:attached_numeric_stepper
 //donner/editor:attribute_writeback

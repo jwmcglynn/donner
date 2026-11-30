@@ -79,7 +79,7 @@ test_suite(
     name = "editor_geode",
     tags = ["manual"],
     tests = [
-        "//donner/editor/tests:async_renderer_tests_geode",
+        "//donner/editor/tests:render_worker_tests_geode",
         "//donner/editor/tests:editor_window_tests_geode",
         "//donner/editor/tests:gl_rnr_replay_tests_geode",
         "//donner/editor/tests:layer_thumbnail_golden_tests_geode",
@@ -1088,7 +1088,7 @@ test_suite(
     name = "unified_editor_geode",
     tags = ["manual"],
     tests = [
-        "//donner/editor/tests:ci_darwin_geode_async_renderer_tests_geode",
+        "//donner/editor/tests:ci_darwin_geode_render_worker_tests_geode",
         "//donner/editor/tests:ci_darwin_geode_editor_window_tests_geode",
         "//donner/editor/tests:ci_darwin_geode_gl_rnr_replay_tests_geode",
         "//donner/editor/tests:ci_darwin_geode_layer_thumbnail_golden_tests_geode",

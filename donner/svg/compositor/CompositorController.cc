@@ -3179,7 +3179,7 @@ void CompositorController::recoverFailedExclusivePromotion() {
   }
   // The editor keeps its last complete published tiles when this render cannot be presented.
   // Restore the previous mandatory-layer topology now, so the next worker turn can rebuild a
-  // complete owning-tile frame. Remember this refusal at the same raster size: AsyncRenderer may
+  // complete owning-tile frame. Remember this refusal at the same raster size: RenderWorker may
   // retry promotion after its first render, which would otherwise repeat the failed allocation.
   failedExclusiveInteractionRoot_ = exclusiveInteractionRoot_;
   failedExclusiveCanvasSize_ =

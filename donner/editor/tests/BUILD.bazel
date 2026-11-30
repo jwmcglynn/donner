@@ -212,7 +212,7 @@ donner_cc_test(
     name = "temporary_font_resources_tests",
     srcs = ["TemporaryFontResources_tests.cc"],
     deps = [
-        "//donner/editor:async_renderer",
+        "//donner/editor:render_worker",
         "//donner/svg/resources:font_catalog",
         "//donner/svg/resources:font_manager",
         "@com_google_gtest//:gtest_main",
@@ -317,7 +317,7 @@ donner_cc_test(
     deps = [
         ":async_test_polling",
         "//donner/base",
-        "//donner/editor:async_renderer",
+        "//donner/editor:render_worker",
         "//donner/editor:editor_sample_catalog",
         "//donner/svg/parser",
         "//donner/svg/renderer",
@@ -354,7 +354,7 @@ donner_cc_test(
         "//donner/svg/renderer:renderer_backend_geode": [
             ":compositor_debug_panel_test_access",
             "//donner/base:base_test_utils",
-            "//donner/editor:async_renderer",
+            "//donner/editor:render_worker",
             "//donner/editor:compositor_debug_panel",
             "//donner/editor:document_sync_controller",
             "//donner/editor:editor_app",
@@ -744,7 +744,7 @@ donner_perf_cc_test(
     deps = [
         "//donner/base",
         "//donner/base:base_test_utils",
-        "//donner/editor:async_renderer",
+        "//donner/editor:render_worker",
         "//donner/editor:async_svg_document",
         "//donner/editor:editor_app",
         "//donner/editor:render_coordinator",
@@ -758,13 +758,13 @@ donner_perf_cc_test(
     ],
 )
 
-_ASYNC_RENDERER_TEST_DEPS = [
+_RENDER_WORKER_TEST_DEPS = [
     ":async_test_polling",
     ":bitmap_golden_compare",
     ":frame_presentation_test_access",
     ":render_coordinator_test_access",
     "//donner/base:base_test_utils",
-    "//donner/editor:async_renderer",
+    "//donner/editor:render_worker",
     "//donner/editor:async_svg_document",
     "//donner/editor:captured_presentation",
     "//donner/editor:command_queue",
@@ -783,18 +783,18 @@ _ASYNC_RENDERER_TEST_DEPS = [
 ]
 
 donner_cc_test(
-    name = "async_renderer_tests",
-    srcs = ["AsyncRenderer_tests.cc"],
+    name = "render_worker_tests",
+    srcs = ["RenderWorker_tests.cc"],
     data = [
         "//:donner_splash.svg",
         "//:geode_splash.svg",
     ],
     opens_gpu_device = True,
     # 75 independent gtest cases (wall-clock-sensitive cases live in the
-    # separate async_renderer_wallclock_tests target); shard for parallelism.
+    # separate render_worker_wallclock_tests target); shard for parallelism.
     shard_count = 4,
     variants = ["geode"],
-    deps = _ASYNC_RENDERER_TEST_DEPS,
+    deps = _RENDER_WORKER_TEST_DEPS,
 )
 
 # Browser GPU owner round trips per held masked-child drag frame, counted over fake browser bridges
@@ -827,7 +827,7 @@ donner_cc_test(
         ":frame_presentation_test_access",
         ":render_coordinator_test_access",
         "//donner/base:base_test_utils",
-        "//donner/editor:async_renderer",
+        "//donner/editor:render_worker",
         "//donner/editor:composited_presentation",
         "//donner/editor:editor_app",
         "//donner/editor:gl_texture_cache",
@@ -843,17 +843,17 @@ donner_cc_test(
 )
 
 donner_cc_test(
-    name = "async_renderer_wallclock_tests",
-    srcs = ["AsyncRenderer_tests.cc"],
+    name = "render_worker_wallclock_tests",
+    srcs = ["RenderWorker_tests.cc"],
     data = [
         "//:donner_splash.svg",
     ],
-    defines = ["DONNER_ASYNC_RENDERER_WALLCLOCK_TESTS"],
+    defines = ["DONNER_RENDER_WORKER_WALLCLOCK_TESTS"],
     tags = [
         "manual",
         "perf",
     ],
-    deps = _ASYNC_RENDERER_TEST_DEPS,
+    deps = _RENDER_WORKER_TEST_DEPS,
 )
 
 donner_cc_test(
@@ -903,7 +903,7 @@ donner_cc_test(
     srcs = ["EditorLayerStress_tests.cc"],
     deps = [
         ":bitmap_golden_compare",
-        "//donner/editor:async_renderer",
+        "//donner/editor:render_worker",
         "//donner/editor:attribute_writeback",
         "//donner/editor:editor_app",
         "//donner/editor:select_tool",
@@ -921,7 +921,7 @@ donner_cc_test(
     srcs = ["StructuredEditingStress_tests.cc"],
     deps = [
         ":bitmap_golden_compare",
-        "//donner/editor:async_renderer",
+        "//donner/editor:render_worker",
         "//donner/editor:attribute_writeback",
         "//donner/editor:command_queue",
         "//donner/editor:document_sync_controller",
@@ -1013,20 +1013,20 @@ donner_cc_fuzzer(
 )
 
 donner_perf_cc_test(
-    name = "async_renderer_filter_group_perf_tests",
+    name = "render_worker_filter_group_perf_tests",
     srcs = [
-        "AsyncRendererFilterGroupPerfTestUtils.cc",
-        "AsyncRendererFilterGroupPerfTestUtils.h",
+        "RenderWorkerFilterGroupPerfTestUtils.cc",
+        "RenderWorkerFilterGroupPerfTestUtils.h",
     ],
-    correctness_srcs = ["AsyncRendererFilterGroupCorrectness_tests.cc"],
+    correctness_srcs = ["RenderWorkerFilterGroupCorrectness_tests.cc"],
     data = [
         "//:donner_splash.svg",
     ],
-    wallclock_srcs = ["AsyncRendererFilterGroupWallclock_tests.cc"],
+    wallclock_srcs = ["RenderWorkerFilterGroupWallclock_tests.cc"],
     deps = [
         "//donner/base:base_test_utils",
         "//donner/base:stall_guard",
-        "//donner/editor:async_renderer",
+        "//donner/editor:render_worker",
         "//donner/editor:async_svg_document",
         "//donner/svg/compositor",
         "//donner/svg/renderer",
@@ -1458,7 +1458,7 @@ donner_cc_test(
     deps = [
         ":bitmap_golden_compare",
         "//donner/base:base_test_utils",
-        "//donner/editor:async_renderer",
+        "//donner/editor:render_worker",
         "//donner/editor:attribute_writeback",
         "//donner/editor:editor_app",
         "//donner/editor:imgui_headers",

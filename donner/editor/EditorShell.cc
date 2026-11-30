@@ -1460,7 +1460,7 @@ std::shared_ptr<geode::GeodeDevice> UiGeodeDevice(gui::EditorWindow& window) {
 #endif
 }
 
-void ConfigureNativeGpuIdleMaintenance(AsyncRenderer& worker,
+void ConfigureNativeGpuIdleMaintenance(RenderWorker& worker,
                                        std::shared_ptr<geode::GeodeDevice> context) {
 #if defined(DONNER_EDITOR_WGPU) && !defined(__EMSCRIPTEN__)
   if (!context) {
@@ -1685,7 +1685,7 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
       browserDialogs_([this] { window_.wakeEventLoop(); }) {
 #ifdef __EMSCRIPTEN__
   const bool workerStartedBeforeUiSetup =
-      renderCoordinator_.asyncRenderer().workerStartedForTesting();
+      renderCoordinator_.renderWorker().workerStartedForTesting();
 #endif
 #ifdef DONNER_EDITOR_WGPU
   window_.clearLastFullyPresentedDocumentFrame();
@@ -1696,7 +1696,7 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
       std::make_unique<DocumentPresenter>([this](std::shared_ptr<const FramePresentation> frame) {
         installFramePresentation(std::move(frame));
       });
-  renderCoordinator_.asyncRenderer().setCompositorDiagnosticsEnabled(false);
+  renderCoordinator_.renderWorker().setCompositorDiagnosticsEnabled(false);
 #ifdef __EMSCRIPTEN__
   gBrowserOverlayStateRequest.store(0, std::memory_order_release);
   gBrowserOverlayControlEnabled.store(BrowserOverlayControlEnabledForTesting(),
@@ -1705,7 +1705,7 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   // before the first frame: the query waits for the main thread, and a frame-time wait can
   // deadlock against a canvas snapshot that waits for this thread.
   (void)BrowserEyedropperControlEnabledForTesting();
-  renderCoordinator_.asyncRenderer().setSampleThumbnailRendererCreationPlanForTesting(
+  renderCoordinator_.renderWorker().setSampleThumbnailRendererCreationPlanForTesting(
       SampleThumbnailRendererCreationRequestForTesting(),
       std::chrono::milliseconds(SampleThumbnailRendererCreationDelayMsForTesting()));
 #endif
@@ -1755,13 +1755,13 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   // directly, not `this`: EditorWindow is required to outlive EditorShell, and shutdown detaches
   // then joins this callback before shell member teardown begins.
   gui::EditorWindow* const wakeWindow = &window_;
-  renderCoordinator_.asyncRenderer().setWakeCallback([wakeWindow]() {
+  renderCoordinator_.renderWorker().setWakeCallback([wakeWindow]() {
     wakeWindow->wakeEventLoop();
 #ifdef DONNER_EDITOR_WHOLE_APP_WORKER
     whole_app_worker::RequestFrame();
 #endif
   });
-  ConfigureNativeGpuIdleMaintenance(renderCoordinator_.asyncRenderer(), window_.geodeDevice());
+  ConfigureNativeGpuIdleMaintenance(renderCoordinator_.renderWorker(), window_.geodeDevice());
 #ifndef __EMSCRIPTEN__
   if (options_.reproOutputPath.has_value()) {
     repro::ReproRecorderOptions recorderOptions;
@@ -1790,9 +1790,9 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   // that setup and its wake callback are ready, so the worker's device requests can progress.
 #ifdef __EMSCRIPTEN__
   const bool workerStartedBeforeExplicitStart =
-      renderCoordinator_.asyncRenderer().workerStartedForTesting();
+      renderCoordinator_.renderWorker().workerStartedForTesting();
 #endif
-  renderCoordinator_.asyncRenderer().start();
+  renderCoordinator_.renderWorker().start();
 #ifdef __EMSCRIPTEN__
   // clang-format off: this startup receipt records actual constructor and explicit-start state.
   MAIN_THREAD_ASYNC_EM_ASM({
@@ -1802,7 +1802,7 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
       'afterExplicitStart': Boolean($2),
     });
   }, workerStartedBeforeUiSetup, workerStartedBeforeExplicitStart,
-     renderCoordinator_.asyncRenderer().workerStartedForTesting());
+     renderCoordinator_.renderWorker().workerStartedForTesting());
   // clang-format on
 #endif
   // Background work runs one family at a time only when the foreground renderer is idle.
@@ -1905,7 +1905,7 @@ EditorShell::~EditorShell() {
   // The worker borrows both the window wake target and FontCatalog. Detach/cancel/join it while
   // those dependencies are still alive, before clearing the process-wide provider or allowing
   // reverse-order member destruction to begin.
-  renderCoordinator_.asyncRenderer().shutdown();
+  renderCoordinator_.renderWorker().shutdown();
   // Detach our font catalog from the global default before it is destroyed.
   if (svg::FontManager::DefaultFontProvider() == &fontCatalog_) {
     svg::FontManager::SetDefaultFontProvider(nullptr);
@@ -2043,11 +2043,11 @@ std::optional<std::string> EditorShell::documentSourceForReadback() const {
 LayerInspectorStatusReadback EditorShell::layerInspectorStatusForReadback() const {
   const auto& viewport = interactionController_.viewport();
   const Vector2i viewportDesiredCanvas = viewport.desiredCanvasSize();
-  const bool workerBusy = renderCoordinator_.asyncRenderer().isBusy();
+  const bool workerBusy = renderCoordinator_.renderWorker().isBusy();
   const Vector2i documentCanvas = (!workerBusy && app_.hasDocument())
                                       ? app_.document().document().canvasSize()
-                                      : renderCoordinator_.asyncRenderer().lastDocumentCanvasSize();
-  const Vector2i compositorCanvas = renderCoordinator_.asyncRenderer().compositorState().canvasSize;
+                                      : renderCoordinator_.renderWorker().lastDocumentCanvasSize();
+  const Vector2i compositorCanvas = renderCoordinator_.renderWorker().compositorState().canvasSize;
   const CanvasFreshness freshness =
       ClassifyCanvasFreshness(viewportDesiredCanvas, documentCanvas, compositorCanvas);
   FrameCostBreakdown frameCost = latestFrameCostForReadback_;
@@ -2239,7 +2239,7 @@ void EditorShell::applyReplayPointerMove(const EditorShellDocumentReplayInput& i
     moveReplayTextPointer(input);
   } else if (input.leftMouseDown && (selectTool_.isDragging() || selectTool_.isMarqueeing())) {
     selectTool_.onMouseMove(app_, input.documentPoint, /*buttonHeld=*/true, input.modifiers);
-    if (!renderCoordinator_.asyncRenderer().isBusy()) {
+    if (!renderCoordinator_.renderWorker().isBusy()) {
       app_.flushFrame();
     }
     refreshSelectionAfterPointerInput();
@@ -2270,7 +2270,7 @@ void EditorShell::applyReplayPointerRelease(const EditorShellDocumentReplayInput
     return;
   }
   if (activeTool_ == ActiveTool::Pen) {
-    if (renderCoordinator_.asyncRenderer().isBusy()) {
+    if (renderCoordinator_.renderWorker().isBusy()) {
       penTool_.deferMouseUp(app_, input.documentPoint);
     } else {
       penTool_.onMouseUp(app_, input.documentPoint);
@@ -2295,7 +2295,7 @@ void EditorShell::releaseReplaySelectionPointer(const EditorShellDocumentReplayI
     renderCoordinator_.compositedPresentation().beginSettling(previewBeforeRelease,
                                                               settleTargetVersion);
   }
-  if (!renderCoordinator_.asyncRenderer().isBusy()) {
+  if (!renderCoordinator_.renderWorker().isBusy()) {
     app_.flushFrame();
   } else if (previewBeforeRelease.has_value() && previewHadVisualChange) {
     // Same wake obligation as the live-pointer release: a busy renderer defers
@@ -2511,7 +2511,7 @@ void EditorShell::requestNewDocument() {
   // The blank document supersedes the current document frame. Start cancellation in the click
   // frame so the next UI frame can claim the DOM as soon as SVG traversal reaches a safe point.
   cancelSampleThumbnailGeneration();
-  renderCoordinator_.asyncRenderer().cancelInFlight();
+  renderCoordinator_.renderWorker().cancelInFlight();
   window_.wakeEventLoop();
 }
 
@@ -2524,7 +2524,7 @@ void EditorShell::queuePendingSampleLoad(std::string sampleId) {
   // The selected sample supersedes the current document frame. Start cancellation in the click
   // frame so the next UI frame can claim the DOM as soon as SVG traversal reaches a safe point.
   cancelSampleThumbnailGeneration();
-  renderCoordinator_.asyncRenderer().cancelInFlight();
+  renderCoordinator_.renderWorker().cancelInFlight();
 }
 
 void EditorShell::cancelPendingSampleLoad() {
@@ -2576,7 +2576,7 @@ void EditorShell::createPendingNewDocument() {
 #endif
   // If the previous render is packaging a result after releasing the DOM, ensure that result is
   // dropped instead of landing over the replacement document.
-  renderCoordinator_.asyncRenderer().cancelInFlight();
+  renderCoordinator_.renderWorker().cancelInFlight();
   std::string error;
   if (tryLoadSource(kNewDocumentSvg, std::nullopt, &error)) {
     activeSampleId_.clear();
@@ -2608,14 +2608,14 @@ void EditorShell::applyPendingSampleDocument() {
 #endif
   // If the previous render is packaging a result after releasing the DOM, ensure that result is
   // dropped instead of landing over the replacement document.
-  renderCoordinator_.asyncRenderer().cancelInFlight();
+  renderCoordinator_.renderWorker().cancelInFlight();
   std::string error;
   const auto sampleSource = sample->source.lease();
   if (tryLoadSource(sampleSource.text(), std::nullopt, &error)) {
     activeSampleId_ = sampleId;
     // Test-only: a completion barrier a test requested holds only this sample's renders. The
     // previous document's render was cancelled above, so it cannot be the one held.
-    AsyncRenderer::armRequestedCompletionBarrierForTesting();
+    RenderWorker::armRequestedCompletionBarrierForTesting();
 #ifdef __EMSCRIPTEN__
     PublishActiveSampleId(activeSampleId_.c_str());
 #endif
@@ -2663,7 +2663,7 @@ void EditorShell::processPendingSampleLoad() {
 }
 
 bool EditorShell::tryApplyGroupOperation(bool ungroup) {
-  const bool rendererBusy = renderCoordinator_.asyncRenderer().isBusy();
+  const bool rendererBusy = renderCoordinator_.renderWorker().isBusy();
   const GroupOperationAvailability availability =
       rendererBusy
           ? GroupOperationAvailability{.reason = "Renderer busy"}
@@ -2728,7 +2728,7 @@ void EditorShell::resetPresentationForLoadedDocument(std::string_view canonicalS
 bool EditorShell::synchronizeSourceBeforeSave(std::string* error, bool* retryWhenReady) {
   documentSyncController_.handleTextEdits(app_, textEditor_, /*deltaSeconds=*/1.0f);
 
-  if (renderCoordinator_.asyncRenderer().isBusy()) {
+  if (renderCoordinator_.renderWorker().isBusy()) {
     if (retryWhenReady != nullptr) {
       *retryWhenReady = true;
     }
@@ -3103,7 +3103,7 @@ void EditorShell::servicePendingBrowserSave() {
     source = std::string(app_.document().document().source());
   }
   if (retry) {
-    if (!renderCoordinator_.asyncRenderer().isBusyWithIdleWake()) {
+    if (!renderCoordinator_.renderWorker().isBusyWithIdleWake()) {
       window_.wakeEventLoop();
     }
     return;
@@ -3286,7 +3286,7 @@ void EditorShell::requestHistoryAction(HistoryAction action) {
 }
 
 void EditorShell::applyPendingHistoryActions() {
-  if (pendingHistoryActions_.empty() || renderCoordinator_.asyncRenderer().isBusy()) {
+  if (pendingHistoryActions_.empty() || renderCoordinator_.renderWorker().isBusy()) {
     return;
   }
 
@@ -3430,7 +3430,7 @@ void EditorShell::applyMenuActions(const MenuBarActions& menuActions) {
   if (compositedRenderingMode_ != compositedRenderingModeBeforeMenu) {
     // Push the new mode to the worker and post a render; the worker tears
     // down or reconstructs the compositor at the start of that iteration.
-    renderCoordinator_.asyncRenderer().setCompositedRenderingMode(compositedRenderingMode_);
+    renderCoordinator_.renderWorker().setCompositedRenderingMode(compositedRenderingMode_);
     // Reconstruction restarts compositor tile generations, so a refreshed
     // tile can arrive carrying an id+generation the texture cache has already
     // seen with different pixels. Drop uploaded textures the same way a
@@ -3455,7 +3455,7 @@ void EditorShell::applyMenuActions(const MenuBarActions& menuActions) {
       perfOverlayMode_ != perfOverlayModeBeforeMenu ||
       geometryDebugOverlay_ != geometryDebugOverlayBeforeMenu) {
     if (showCompositorDebugPanel_ != showCompositorDebugPanelBeforeMenu) {
-      renderCoordinator_.asyncRenderer().setCompositorDiagnosticsEnabled(showCompositorDebugPanel_);
+      renderCoordinator_.renderWorker().setCompositorDiagnosticsEnabled(showCompositorDebugPanel_);
       if (showCompositorDebugPanel_) {
         requestRenderAtEndOfFrame_ = true;
       }
@@ -3470,7 +3470,7 @@ void EditorShell::applyOverlayStateChanges(bool compositorTileOverlayBefore,
     // Push the new overlay state to the worker and post a render. Geometry
     // debug uses a flat full-document pass while enabled; disabling it resets
     // that state and restores normal retained selection promotion.
-    renderCoordinator_.asyncRenderer().setGeometryDebugOverlayEnabled(geometryDebugOverlay_);
+    renderCoordinator_.renderWorker().setGeometryDebugOverlayEnabled(geometryDebugOverlay_);
     // A composited tile's uploaded texture is keyed on the document frame version, on the
     // assumption that identical version plus identical dimensions means identical pixels. This
     // toggle breaks that assumption: it repaints the same document version with a renderer-side
@@ -4081,7 +4081,7 @@ bool EditorShell::applyTextEditingFormatToggles(const FormatBarActions& actions)
 }
 
 bool EditorShell::requireCatalogFontsForSelection() {
-  if (!renderCoordinator_.asyncRenderer().isFontResourceAdoptionSafe()) {
+  if (!renderCoordinator_.renderWorker().isFontResourceAdoptionSafe()) {
     lastConvertTextError_ = "Fonts or rendering are still being prepared. Try outlining again.";
     return false;
   }
@@ -4562,7 +4562,7 @@ void EditorShell::handleEyedropperCanvasClick(bool toolEligible, bool spaceHeld,
     cancelEyedropper(true);
     return;
   }
-  if (capture != nullptr && !renderCoordinator_.asyncRenderer().isBusy()) {
+  if (capture != nullptr && !renderCoordinator_.renderWorker().isBusy()) {
     if (const std::optional<css::RGBA> sampled = ReadDocumentPixel(capture->bitmap, *pixel)) {
       applyPaintColor(eyedropperTarget_, *sampled, /*recordUndo=*/true);
       cancelEyedropper(true);
@@ -4594,7 +4594,7 @@ void EditorShell::publishEyedropperShortcutProbeIfEnabled(bool anyPopupOpen,
 }
 
 void EditorShell::publishEyedropperTestStateIfEnabled() {
-  if (!BrowserEyedropperControlEnabledForTesting() || renderCoordinator_.asyncRenderer().isBusy()) {
+  if (!BrowserEyedropperControlEnabledForTesting() || renderCoordinator_.renderWorker().isBusy()) {
     return;
   }
   EyedropperSelectedTestFields selectedFields;
@@ -4949,7 +4949,7 @@ void EditorShell::renderToolbarPaintPopup(const char* popupId, const char* picke
 }
 
 void EditorShell::renderFillStrokeToolbarWidget() {
-  const bool rendererBusy = renderCoordinator_.asyncRenderer().isBusy();
+  const bool rendererBusy = renderCoordinator_.renderWorker().isBusy();
   const bool canvasInteractionActive = selectTool_.isDragging() || selectTool_.isMarqueeing() ||
                                        penTool_.isDraggingAnchor() || textTool_.isDraggingBox() ||
                                        textTool_.isAdjustingFrame();
@@ -5195,7 +5195,7 @@ SelectionTransformHandleIntent EditorShell::updateRenderPaneToolCursor(
                                                          : SelectionTransformHandleKind::Resize;
       textFrameIntent.corner = textTool_.frameCorner();
     } else if (textTool_.isEditing() && !ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
-               !renderCoordinator_.asyncRenderer().isBusy()) {
+               !renderCoordinator_.renderWorker().isBusy()) {
       textFrameIntent = textTool_.frameHandleIntentAt(screenToDocument(ImGui::GetMousePos()),
                                                       pointerHitTestPixelsPerDocUnit,
                                                       /*includeRotate=*/!ImGui::GetIO().KeyShift);
@@ -5396,7 +5396,7 @@ void EditorShell::dispatchBufferedRenderPaneClick(bool selectToolActive, bool pe
       dispatchIdleBufferedClick(selectToolActive, penToolActive, textToolActive, intent);
       break;
     case PendingClickBusyAction::CancelBusyRender:
-      renderCoordinator_.asyncRenderer().cancelInFlight();
+      renderCoordinator_.renderWorker().cancelInFlight();
       break;
   }
 }
@@ -5415,7 +5415,7 @@ void EditorShell::updateRenderPaneSelectionDrag(bool spaceHeld,
     if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && !spaceHeld) {
       const ImVec2 currentScreen = ImGui::GetMousePos();
       // Local drag state is UI-thread owned and feeds composited presentation directly, so keep it
-      // moving while the async renderer is busy. DOM writes are queued and coalesced until the
+      // moving while the render worker is busy. DOM writes are queued and coalesced until the
       // worker releases the document.
       if (ShouldPostDragMove<ImVec2>(currentScreen, lastPostedScreenPoint_,
                                      /*pendingFrameInFlight=*/false)) {
@@ -5439,7 +5439,7 @@ void EditorShell::updateRenderPaneSelectionDrag(bool spaceHeld,
           renderCoordinator_.compositedPresentation().beginSettling(previewBeforeRelease,
                                                                     settleTargetVersion);
         }
-        if (!renderCoordinator_.asyncRenderer().isBusy() &&
+        if (!renderCoordinator_.renderWorker().isBusy() &&
             (app_.flushFrame() || previewHadVisualChange)) {
           renderCoordinator_.compositedPresentation().beginSettling(
               previewBeforeRelease, app_.document().currentFrameVersion());
@@ -5453,7 +5453,7 @@ void EditorShell::updateRenderPaneSelectionDrag(bool spaceHeld,
           // input arrives.
           window_.wakeEventLoop();
         }
-      } else if (!renderCoordinator_.asyncRenderer().isBusy()) {
+      } else if (!renderCoordinator_.renderWorker().isBusy()) {
         renderCoordinator_.refreshSelectionBoundsCache(app_);
         renderCoordinator_.requestSelectionGeometryRefresh();
       }
@@ -5494,14 +5494,14 @@ void EditorShell::updateRenderPaneTextPointer(bool spaceHeld) {
 
 void EditorShell::movePenPointer(const Vector2d& documentPoint, MouseModifiers modifiers) {
   penTool_.onMouseMove(app_, documentPoint, true, modifiers,
-                       renderCoordinator_.asyncRenderer().isBusy());
+                       renderCoordinator_.renderWorker().isBusy());
   if (app_.document().hasPendingMutations() && flushQueuedMutationAndRefreshOverlay()) {
     penDragFlushedThisFrame_ = true;
   }
 }
 
 void EditorShell::releasePenPointer(const Vector2d& documentPoint) {
-  if (renderCoordinator_.asyncRenderer().isBusy()) {
+  if (renderCoordinator_.renderWorker().isBusy()) {
     penTool_.deferMouseUp(app_, documentPoint);
   } else {
     penTool_.onMouseUp(app_, documentPoint);
@@ -5636,7 +5636,7 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
   const std::optional<Box2d> documentViewBox =
       app_.hasDocument()
           ? ResolveDocumentViewBoxForFrame(app_.document().document(),
-                                           renderCoordinator_.asyncRenderer().isBusy())
+                                           renderCoordinator_.renderWorker().isBusy())
           : std::nullopt;
   interactionController_.updatePaneLayout(Vector2d(paneOriginImGui.x, paneOriginImGui.y),
                                           Vector2d(contentRegion.x, contentRegion.y),
@@ -5822,7 +5822,7 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
   // follow-up to cache refresh only: posting a render here would run
   // before this same frame's drag move is applied, leaving the overlay
   // one interaction step behind the composited pixels during re-drag.
-  if (pendingClickFollowupAfterIdle_ && !renderCoordinator_.asyncRenderer().isBusy()) {
+  if (pendingClickFollowupAfterIdle_ && !renderCoordinator_.renderWorker().isBusy()) {
     renderCoordinator_.refreshSelectionBoundsCache(app_);
     pendingClickFollowupAfterIdle_ = false;
   }
@@ -5903,7 +5903,7 @@ void EditorShell::keepOwedSidebarRefreshScheduled(bool rendererBusy, bool compac
   // when its gate opens; requesting a frame instead would redraw every frame of the render and, in
   // the browser, hold the GPU owner thread that the render is waiting on.
   const bool rendererWakeArmed =
-      rendererBusy && renderCoordinator_.asyncRenderer().isBusyWithIdleWake();
+      rendererBusy && renderCoordinator_.renderWorker().isBusyWithIdleWake();
   noteSidebarPreviewDemand(foregroundPresentationAcknowledged(), compactSheet,
                            layersPanel_.hasThumbnailRenderDemand(), sidebarSnapshotRefreshPending_,
                            rendererWakeArmed);
@@ -5958,7 +5958,7 @@ void EditorShell::renderRenderPanePresentation(
     const Box2d& toolPaletteRect, const SelectionTransformHandleIntent& hoverTransformIntent,
     bool rotateCursorLocked, bool penToolActive, bool textToolActive) {
   if ((!showSamplePicker_ || samplePresentationPending_) &&
-      !renderCoordinator_.asyncRenderer().isBusy() && app_.hasDocument() && viewportInitialized_) {
+      !renderCoordinator_.renderWorker().isBusy() && app_.hasDocument() && viewportInitialized_) {
     requestRenderAtEndOfFrame_ = true;
   }
 
@@ -6071,7 +6071,7 @@ void EditorShell::publishSampleThumbnailStats() const {
     ready += bitmap.has_value() ? 1u : 0u;
   }
   const SampleThumbnailRenderStats stats =
-      renderCoordinator_.asyncRenderer().sampleThumbnailRenderStats();
+      renderCoordinator_.renderWorker().sampleThumbnailRenderStats();
   PublishSampleThumbnailStats(
       static_cast<int>(stats.requested), static_cast<int>(stats.started),
       static_cast<int>(stats.completed), static_cast<int>(stats.rendered), static_cast<int>(ready),
@@ -6164,7 +6164,7 @@ void MarkFontOutputRetry(bool* retryWhenReady, bool shouldRetry) {
 
 bool EditorShell::requireCatalogFontsForElement(const svg::SVGElement& element, std::string* error,
                                                 bool* retryWhenReady) {
-  if (!renderCoordinator_.asyncRenderer().isFontResourceAdoptionSafe()) {
+  if (!renderCoordinator_.renderWorker().isFontResourceAdoptionSafe()) {
     MarkFontOutputRetry(retryWhenReady, true);
     *error = "Rendering is still being prepared. Try again when it finishes.";
     return false;
@@ -6265,7 +6265,7 @@ void EditorShell::drainOutputFontDemand() {
 
 void EditorShell::adoptCatalogFontResources() {
   const auto store = fontCatalog_.encodedStore();
-  if (!store || !renderCoordinator_.asyncRenderer().isFontResourceAdoptionSafe()) {
+  if (!store || !renderCoordinator_.renderWorker().isFontResourceAdoptionSafe()) {
     return;
   }
   store->adoptReadyAssets();
@@ -6287,7 +6287,7 @@ void EditorShell::adoptCatalogFontResources() {
 }
 
 void EditorShell::pollAuxiliaryPreviewResult() {
-  if (auto result = renderCoordinator_.asyncRenderer().pollSampleThumbnailResult()) {
+  if (auto result = renderCoordinator_.renderWorker().pollSampleThumbnailResult()) {
     handleAuxiliaryPreviewResult(std::move(*result));
     publishSampleThumbnailStats();
   }
@@ -6481,7 +6481,7 @@ void EditorShell::updateVisiblePreviewTasks() {
   if (sampleThumbnailInFlightIndex_ &&
       (!showSamplePicker_ ||
        !visibleSamplePreviewIndices_.contains(*sampleThumbnailInFlightIndex_))) {
-    renderCoordinator_.asyncRenderer().cancelSampleThumbnailWork();
+    renderCoordinator_.renderWorker().cancelSampleThumbnailWork();
     ++previewTaskGeneration_;
     fontPreviewInFlight_.reset();
     sampleThumbnailInFlightIndex_.reset();
@@ -6498,7 +6498,7 @@ void EditorShell::updateVisiblePreviewTasks() {
 }
 
 void EditorShell::suspendAuxiliaryPreviewGeneration() {
-  renderCoordinator_.asyncRenderer().cancelSampleThumbnailWork();
+  renderCoordinator_.renderWorker().cancelSampleThumbnailWork();
   if (fontPreviewInFlight_) {
     std::string family = std::move(*fontPreviewInFlight_);
     fontPreviewInFlight_.reset();
@@ -6547,8 +6547,8 @@ void EditorShell::ensureSampleThumbnails() {
     publishSampleThumbnailStats();
     return;
   }
-  auto& asyncRenderer = renderCoordinator_.asyncRenderer();
-  if (sampleThumbnailInFlightIndex_ || fontPreviewInFlight_ || asyncRenderer.isBusy()) {
+  auto& renderWorker = renderCoordinator_.renderWorker();
+  if (sampleThumbnailInFlightIndex_ || fontPreviewInFlight_ || renderWorker.isBusy()) {
     sampleThumbnailRetryPending_ = false;
     publishSampleThumbnailStats();
     return;
@@ -6577,7 +6577,7 @@ void EditorShell::ensureSampleThumbnails() {
 #ifndef __EMSCRIPTEN__
   request.nativeRenderer = &renderCoordinator_.renderer();
 #endif
-  sampleThumbnailRetryPending_ = !asyncRenderer.requestSampleThumbnail(std::move(request));
+  sampleThumbnailRetryPending_ = !renderWorker.requestSampleThumbnail(std::move(request));
   if (!sampleThumbnailRetryPending_) {
     sampleThumbnailInFlightIndex_ = *next;
   }
@@ -6585,7 +6585,7 @@ void EditorShell::ensureSampleThumbnails() {
 }
 
 void EditorShell::cancelSampleThumbnailGeneration() {
-  renderCoordinator_.asyncRenderer().cancelSampleThumbnailWork();
+  renderCoordinator_.renderWorker().cancelSampleThumbnailWork();
   ++previewTaskGeneration_;
   sampleThumbnailInFlightIndex_.reset();
   sampleThumbnailRetryPending_ = false;
@@ -6624,9 +6624,9 @@ void EditorShell::requestFontPreviews(const std::vector<std::string>& families) 
 void EditorShell::advanceFontPreviewGeneration() {
   pollAuxiliaryPreviewResult();
   retryPendingFontPreviews();
-  auto& asyncRenderer = renderCoordinator_.asyncRenderer();
+  auto& renderWorker = renderCoordinator_.renderWorker();
   if (fontPreviewInFlight_ || sampleThumbnailInFlightIndex_ || pendingFontPreviews_.empty() ||
-      asyncRenderer.isBusy()) {
+      renderWorker.isBusy()) {
     sampleThumbnailRetryPending_ = false;
     return;
   }
@@ -6677,7 +6677,7 @@ void EditorShell::advanceFontPreviewGeneration() {
 #ifndef __EMSCRIPTEN__
   request.nativeRenderer = &renderCoordinator_.renderer();
 #endif
-  if (asyncRenderer.requestSampleThumbnail(std::move(request))) {
+  if (renderWorker.requestSampleThumbnail(std::move(request))) {
     fontPreviewInFlight_ = std::move(family);
     sampleThumbnailRetryPending_ = false;
   } else {
@@ -7412,7 +7412,7 @@ EditorShell::collectQueuedPreviewPointerEvents() {
 
 bool EditorShell::canApplyPreviewPointerInput() const {
   return animationPreview_ && !animationResetPending_ && animationFramePresented() &&
-         !renderCoordinator_.asyncRenderer().isBusy() &&
+         !renderCoordinator_.renderWorker().isBusy() &&
          animationPreviewDocumentGeneration_ == app_.document().documentGeneration();
 }
 
@@ -7497,7 +7497,7 @@ void EditorShell::advanceAnimationPreview(double nowSeconds, EditorFrameKind fra
   if (!animationPreview_ && !animationResetPending_) {
     return;
   }
-  if (renderCoordinator_.asyncRenderer().isBusy()) {
+  if (renderCoordinator_.renderWorker().isBusy()) {
     TracePreviewAdvance(0);
     return;
   }
@@ -7858,12 +7858,12 @@ void EditorShell::renderSidebars() {
   }
   treeSelectionOriginatedInTree_ = false;
 
-  // Refresh the sidebar snapshot only when the async renderer is idle -
+  // Refresh the sidebar snapshot only when the render worker is idle -
   // during render the worker thread may be mutating registry state the
   // snapshot walk would read. The snapshot persists across the busy window
   // so the panes keep showing their last-known content instead of flashing
   // to "(rendering...)" placeholders.
-  const bool rendererBusy = renderCoordinator_.asyncRenderer().isBusy();
+  const bool rendererBusy = renderCoordinator_.renderWorker().isBusy();
   const bool interactionActive = selectTool_.isDragging() || penTool_.isDraggingAnchor() ||
                                  textTool_.isDraggingBox() || textTool_.isAdjustingFrame() ||
                                  textTool_.isSelectingText();
@@ -8090,9 +8090,9 @@ void EditorShell::renderSidebars() {
 }
 
 void EditorShell::renderLayerPanelContents() {
-  const auto compositeTiles = renderCoordinator_.asyncRenderer().compositorCompositeTiles();
-  const auto compositorState = renderCoordinator_.asyncRenderer().compositorState();
-  const auto workerCompositorEntity = renderCoordinator_.asyncRenderer().workerCompositorEntity();
+  const auto compositeTiles = renderCoordinator_.renderWorker().compositorCompositeTiles();
+  const auto compositorState = renderCoordinator_.renderWorker().compositorState();
+  const auto workerCompositorEntity = renderCoordinator_.renderWorker().workerCompositorEntity();
   const auto& viewport = interactionController_.viewport();
   const Vector2i viewportDesiredCanvas = viewport.desiredCanvasSize();
   // `SVGDocument::canvasSize()` walks the registry (ComputedAbsoluteTransform /
@@ -8102,12 +8102,12 @@ void EditorShell::renderLayerPanelContents() {
   // stamped at the end of its last completed render; reading live trips a
   // SIGSEGV inside `LayoutSystem::calculateCanvasScaledDocumentSize` when
   // the entt sparse-set page is mid-rebuild.
-  const bool workerBusy = renderCoordinator_.asyncRenderer().isBusy();
+  const bool workerBusy = renderCoordinator_.renderWorker().isBusy();
   const Vector2i documentCanvas = (!workerBusy && app_.hasDocument())
                                       ? app_.document().document().canvasSize()
-                                      : renderCoordinator_.asyncRenderer().lastDocumentCanvasSize();
-  const auto fastPath = renderCoordinator_.asyncRenderer().compositorFastPathCountersForTesting();
-  const auto renderStats = renderCoordinator_.asyncRenderer().compositorRenderFrameStats();
+                                      : renderCoordinator_.renderWorker().lastDocumentCanvasSize();
+  const auto fastPath = renderCoordinator_.renderWorker().compositorFastPathCountersForTesting();
+  const auto renderStats = renderCoordinator_.renderWorker().compositorRenderFrameStats();
   const PresentationCoverageDiagnostics coverageDiagnostics = textures_.coverageDiagnostics();
   compositorDebugPanel_.render(compositeTiles, compositorState, workerCompositorEntity,
                                viewport.zoom, viewport.devicePixelRatio, viewportDesiredCanvas,
@@ -8645,7 +8645,7 @@ void EditorShell::updateSourceStructuralDrag() {
 }
 
 void EditorShell::updateSourceHoverPreview() {
-  if (renderCoordinator_.asyncRenderer().isBusy()) {
+  if (renderCoordinator_.renderWorker().isBusy()) {
     const bool overlayChanged = renderCoordinator_.setSourceHoverElements({});
     const bool sourceChanged = textEditor_.clearHoverSourceRanges();
     if (overlayChanged || sourceChanged) {
@@ -8680,7 +8680,7 @@ void EditorShell::refreshReferenceHighlightSummaryIfNeeded() {
   // The renderer wakes the loop when its gate opens. Requesting a frame here instead would redraw
   // every frame of a press-started render and, in the browser, hold the GPU owner thread the render
   // needs.
-  if (renderCoordinator_.asyncRenderer().isBusyWithIdleWake()) {
+  if (renderCoordinator_.renderWorker().isBusyWithIdleWake()) {
     return;
   }
 
@@ -8690,7 +8690,7 @@ void EditorShell::refreshReferenceHighlightSummaryIfNeeded() {
 }
 
 void EditorShell::applyReferenceHighlightPreview() {
-  if (renderCoordinator_.asyncRenderer().isBusy()) {
+  if (renderCoordinator_.renderWorker().isBusy()) {
     window_.wakeEventLoop();
     return;
   }
@@ -9055,7 +9055,7 @@ void EditorShell::refreshAfterToolDrivenFlush() {
   app_.flushFrame();
   renderCoordinator_.invalidatePresentationAfterDocumentFlush(app_,
                                                               app_.document().lastFlushResult());
-  applyPendingWritebacksWhenRendererIdle(renderCoordinator_.asyncRenderer().isBusy());
+  applyPendingWritebacksWhenRendererIdle(renderCoordinator_.renderWorker().isBusy());
   renderCoordinator_.refreshSelectionBoundsCache(app_);
   updatePenLivePreviewTarget();
   renderCoordinator_.requestSelectionGeometryRefresh();
@@ -9064,7 +9064,7 @@ void EditorShell::refreshAfterToolDrivenFlush() {
 }
 
 bool EditorShell::flushQueuedMutationAndRefreshOverlay() {
-  if (renderCoordinator_.asyncRenderer().isBusy()) {
+  if (renderCoordinator_.renderWorker().isBusy()) {
     window_.wakeEventLoop();
     return false;
   }
@@ -9097,7 +9097,7 @@ bool EditorShell::flushQueuedMutationAndRefreshOverlay() {
 void EditorShell::applyPendingWritebacksWhenRendererIdle(bool rendererBusy) {
   if (rendererBusy) {
     // The writebacks remain queued in the app/tool/controller until this helper reaches an idle
-    // frame. AsyncRenderer's completion callback wakes the event loop for that transition; waking
+    // frame. RenderWorker's completion callback wakes the event loop for that transition; waking
     // here would recursively schedule every busy frame and defeat the completion-driven wait.
     return;
   }
@@ -9112,7 +9112,7 @@ bool EditorShell::flushInteractiveDragMutationAndRequestRender() {
   }
 
   // A queued render already owns this DOM version, even before it acquires the document lock.
-  if (renderCoordinator_.asyncRenderer().isBusy()) {
+  if (renderCoordinator_.renderWorker().isBusy()) {
     window_.wakeEventLoop();
     return false;
   }
@@ -9149,7 +9149,7 @@ void EditorShell::openRenderPaneContextMenu(const Vector2d& documentPoint) {
   renderContextMenuDocumentPoint_ = documentPoint;
   renderContextMenuHitElement_.reset();
 
-  if (app_.hasDocument() && !renderCoordinator_.asyncRenderer().isBusy()) {
+  if (app_.hasDocument() && !renderCoordinator_.renderWorker().isBusy()) {
     if (std::optional<svg::SVGGraphicsElement> hit = app_.hitTest(documentPoint)) {
       renderContextMenuHitElement_ = *hit;
     }
@@ -9176,7 +9176,7 @@ void EditorShell::renderRenderPaneContextMenu() {
   }
 
   bool selectionChanged = false;
-  const bool rendererBusy = renderCoordinator_.asyncRenderer().isBusy();
+  const bool rendererBusy = renderCoordinator_.renderWorker().isBusy();
   if (!app_.hasDocument()) {
     ImGui::BeginDisabled();
     ImGui::MenuItem("No document loaded");
@@ -9493,7 +9493,7 @@ void EditorShell::adoptReadySourceStyleAnnotations() {
   // The browser GPU owner must not wait for a renderer holding document write access.
   const auto documentAccess = app_.document().document().tryReadAccess();
   if (!documentAccess.has_value()) {
-    if (!renderCoordinator_.asyncRenderer().isBusyWithIdleWake()) {
+    if (!renderCoordinator_.renderWorker().isBusyWithIdleWake()) {
       window_.wakeEventLoop();
     }
     return;
@@ -9578,7 +9578,7 @@ void EditorShell::applySourceStyleDecorationChipClick() {
   lastReferenceHighlightSelection_.clear();
   updateSourceFocusView(/*scrollToSelection=*/false);
 
-  if (!renderCoordinator_.asyncRenderer().isBusy()) {
+  if (!renderCoordinator_.renderWorker().isBusy()) {
     renderCoordinator_.refreshSelectionBoundsCache(app_);
     renderCoordinator_.requestSelectionGeometryRefresh();
   }
@@ -9612,7 +9612,7 @@ void EditorShell::setSourcePaneVisible(bool visible) {
   if (!sourcePaneVisible_) {
     std::ignore = textEditor_.clearHoverSourceRanges();
     if (renderCoordinator_.setSourceHoverElements({}) &&
-        !renderCoordinator_.asyncRenderer().isBusy()) {
+        !renderCoordinator_.renderWorker().isBusy()) {
       renderCoordinator_.requestSelectionGeometryRefresh();
     }
   }
@@ -9715,7 +9715,7 @@ void EditorShell::applyPreviewMenuState(MenuBarState& state) const {
 }
 
 MenuBarState EditorShell::buildMenuBarState(bool compactUi) {
-  const bool rendererIdle = !renderCoordinator_.asyncRenderer().isBusy();
+  const bool rendererIdle = !renderCoordinator_.renderWorker().isBusy();
   const bool sourcePaneFocused = !compactUi && sourcePaneVisible_ && textEditor_.isFocused();
   const MenuHistoryAvailability history = MenuHistoryForFocus(app_, textEditor_, sourcePaneFocused);
   MenuBarState state{
@@ -9791,7 +9791,7 @@ void EditorShell::queueIdleRenderRefreshIfNeeded() {
          renderCoordinator_.needsOverviewInfillForViewport(
              app_, interactionController_.viewport().rasterViewport(),
              selectTool_.activeDragPreview().has_value(), &textures_)))) &&
-      !renderCoordinator_.asyncRenderer().isBusy()) {
+      !renderCoordinator_.renderWorker().isBusy()) {
     requestRenderAtEndOfFrame_ = true;
   }
 }
@@ -9803,15 +9803,15 @@ void EditorShell::applyDeferredRenderRequest() {
   }
 
   if (renderCoordinator_.presentationRefreshPending() &&
-      renderCoordinator_.asyncRenderer().isBusy()) {
+      renderCoordinator_.renderWorker().isBusy()) {
     // A renderer-setting flip makes speculative warmup and any in-flight frame stale. Cancel it
     // so its completion wake can submit the forced refresh without blocking the UI on the live
     // document guard.
-    renderCoordinator_.asyncRenderer().cancelInFlight();
+    renderCoordinator_.renderWorker().cancelInFlight();
   }
   switch (internal::DeferredRenderActionForState(
       app_.hasDocument(), penDragFlushedThisFrame_,
-      renderCoordinator_.asyncRenderer().isBusyWithIdleWake())) {
+      renderCoordinator_.renderWorker().isBusyWithIdleWake())) {
     case internal::DeferredRenderAction::ClearRequest: requestRenderAtEndOfFrame_ = false; break;
     case internal::DeferredRenderAction::WakeForPenDrag:
       // An actively-moving pen drag flushed new path geometry this frame. The
@@ -9831,7 +9831,7 @@ void EditorShell::applyDeferredRenderRequest() {
       requestRenderAtEndOfFrame_ = false;
       break;
     case internal::DeferredRenderAction::WaitForRendererCompletion:
-      // AsyncRenderer's completion callback wakes the host. Posting another
+      // RenderWorker's completion callback wakes the host. Posting another
       // wake here would spin the Wasm main thread at requestAnimationFrame
       // cadence for the entire worker render.
       break;
@@ -9869,7 +9869,7 @@ void EditorShell::recordFrameTelemetry(
       MemorySampleFromPresentationResources(presentationResources));
   // Feed the app thread's half of the byte attribution (see
   // `donner/base/MemoryAttribution.h`); the render thread publishes the
-  // compositor's half from `AsyncRenderer::workerLoop`. The frame publisher
+  // compositor's half from `RenderWorker::workerLoop`. The frame publisher
   // reads both and is the only writer of the page-visible stats object.
   SetRetainedBytes(
       MemoryCategory::PresentationTiles,
@@ -9944,7 +9944,7 @@ void EditorShell::recordFrameTelemetry(
     PublishInteractionStats(
         static_cast<int>(app_.selectedElements().size()),
         interactionController_.pendingClick().has_value() ? 1 : 0,
-        renderCoordinator_.asyncRenderer().isBusy() ? 1 : 0, selectTool_.isDragging() ? 1 : 0,
+        renderCoordinator_.renderWorker().isBusy() ? 1 : 0, selectTool_.isDragging() ? 1 : 0,
         selectTool_.dragHasVisualChange() ? 1 : 0,
         pointerValid ? static_cast<double>(imguiMousePos.x) : -1.0,
         pointerValid ? static_cast<double>(imguiMousePos.y) : -1.0,
@@ -10025,7 +10025,7 @@ void EditorShell::adoptPresentedSample() {
 }
 
 void EditorShell::flushIdleDocumentMutations() {
-  if (!renderCoordinator_.asyncRenderer().isBusy()) {
+  if (!renderCoordinator_.renderWorker().isBusy()) {
     if (activeTool_ == ActiveTool::Pen) {
       penTool_.flushPendingDrag(app_);
     }
@@ -10035,7 +10035,7 @@ void EditorShell::flushIdleDocumentMutations() {
       if (!selectTool_.isDragging()) {
         renderCoordinator_.refreshSelectionBoundsCache(app_);
       }
-      // UI mutations can be queued while the async renderer is busy. When they flush here, the
+      // UI mutations can be queued while the render worker is busy. When they flush here, the
       // DOM/source panes already reflect the edit, so request a matching document render instead of
       // continuing to present stale composited textures. The welcome document is only a source/UI
       // placeholder, though: rendering it races the selected sample's first correctly fitted
@@ -10057,7 +10057,7 @@ void EditorShell::refreshDocumentViewBoxCache() {
       documentViewBoxCache_.reset();
     }
     if (std::optional<Box2d> viewBox =
-            ResolveDocumentViewBoxForFrame(document, renderCoordinator_.asyncRenderer().isBusy())) {
+            ResolveDocumentViewBoxForFrame(document, renderCoordinator_.renderWorker().isBusy())) {
       documentViewBoxCache_ = *viewBox;
     }
   }
@@ -10138,7 +10138,7 @@ void EditorShell::layoutDockViewport(const FramePaneLayout& layout, const Vector
   const std::optional<Box2d> documentViewBox =
       app_.hasDocument()
           ? ResolveDocumentViewBoxForFrame(app_.document().document(),
-                                           renderCoordinator_.asyncRenderer().isBusy())
+                                           renderCoordinator_.renderWorker().isBusy())
           : std::nullopt;
   interactionController_.updatePaneLayout(renderPaneOrigin, renderPaneSize, documentViewBox,
                                           /*preservePaneCenterDocumentPoint=*/true);
@@ -10201,7 +10201,7 @@ void EditorShell::runFrame() {
 
   flushIdleDocumentMutations();
   processPendingSampleLoad();
-  const bool documentUiSnapshotRendererBusy = renderCoordinator_.asyncRenderer().isBusy();
+  const bool documentUiSnapshotRendererBusy = renderCoordinator_.renderWorker().isBusy();
   cachedCanvasHasSelectableElements_ = internal::ResolveCachedDocumentBoolForFrame(
       documentUiSnapshotRendererBusy, cachedCanvasHasSelectableElements_,
       [this] { return canvasHasSelectableElements(); });

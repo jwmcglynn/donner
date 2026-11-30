@@ -12,10 +12,10 @@
 #include <vector>
 
 #include "donner/base/ParseDiagnostic.h"
-#include "donner/editor/AsyncRenderer.h"
 #include "donner/editor/CompositedPresentation.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/PenTool.h"
+#include "donner/editor/RenderWorker.h"
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/SidebarPresenter.h"
 #include "donner/editor/SourceEditIntent.h"
@@ -272,7 +272,7 @@ private:
   };
   ActiveReplayTool activeReplayTool_ = ActiveReplayTool::Select;
   svg::Renderer renderer_;
-  AsyncRenderer asyncRenderer_;
+  RenderWorker renderWorker_;
   CompositedPresentation displayPresentation_;
   HeadlessTextureCache displayTextures_;
   struct RnrRecordingState {

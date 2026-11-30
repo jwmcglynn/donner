@@ -338,8 +338,10 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         `//donner/svg/renderer/tests:renderer_options_tests` and
         `//donner/svg/tool:donner_svg_tool_threads_tests`, each also as `ci_no_threads_` and
         `ci_tsan_` variants.
-  - [ ] `AsyncRenderer` renamed `editor::RenderWorker` with `RenderWorkerOptions`, across the
-        editor, the editor-control tool, the replay tool and the tests (1.5 days).
+  - [x] The render worker named `editor::RenderWorker`, with no alias, constructed from a
+        `RenderWorkerOptions` that holds its start mode, across the editor, the editor-control
+        tool, the replay tool and the tests (1.5 days): `//donner/editor/tests:render_worker_tests`.
+        The options' `RenderThreadMode` and scheduler fields belong to the `Inline` mode item.
   - [ ] The shared iteration function, `Inline` mode, `runIdleWork` slices, and the
         style-source annotation parse run inline when compiled out, with `DocumentState`'s locks
         converted and `ThreadingMode::ConcurrentDom` rejected when compiled out (4.5 days). They
@@ -397,7 +399,7 @@ with workers on needs the release gate.
 
 ### Donner Today
 
-- **Threads.** `donner/editor/AsyncRenderer` owns one worker `std::thread` that owns the renderer
+- **Threads.** `donner/editor/RenderWorker` owns one worker `std::thread` that owns the renderer
   for its lifetime. `donner/svg/DocumentState.h` implements the document access coordinator with a
   mutex and condition variables, and `ThreadingMode::ConcurrentDom` lets several threads use one
   document through `DocumentReadAccess` and `DocumentWriteAccess`
@@ -827,12 +829,13 @@ submit, so the last write to a slot wins for every draw). The fan-out itself is 
 below, and its design belongs with 0061. With zero workers or threading compiled out, the prepare
 work runs inline in the same order. No public renderer API changes behavior.
 
-**The editor's render worker stays a dedicated thread.** `AsyncRenderer`
-(`donner/editor/AsyncRenderer.{h,cc}`, 1,419 and 2,467 lines) is the editor's render pipeline, not
+**The editor's render worker stays a dedicated thread.** `editor::RenderWorker`
+(`donner/editor/RenderWorker.{h,cc}`, 1,432 and 2,483 lines) is the editor's render pipeline, not
 a wrapper around `svg::Renderer`: it owns the compositor, drag previews, overlay capture, tile
-publication, a thumbnail lane, compositor warmup and GPU idle maintenance. It is renamed
-`editor::RenderWorker`, takes a `RenderWorkerOptions` (a `RenderThreadMode` and a scheduler), and
-is not a scheduler task and not counted in `workerCount()`, because:
+publication, a thumbnail lane, compositor warmup and GPU idle maintenance. It takes a
+`RenderWorkerOptions`, which holds its start mode (`Immediate`, or `Deferred` until an explicit
+`start()`, which the browser editor uses) and in this design also a `RenderThreadMode` and a
+scheduler. It is not a scheduler task and not counted in `workerCount()`, because:
 
 - it owns a GPU device used from one thread at a time, which in the browser is pinned to the
   thread that created it (`docs/gpu_runtime.md`); on Emscripten its worker loop builds its own
@@ -872,7 +875,7 @@ Questions. No API in `donner/svg/renderer` is asynchronous by contract.
 | Site | Today | With threading compiled out |
 | ---- | ----- | --------------------------- |
 | Scheduler | workers; mutexes on the default scheduler and the coroutine frame pool | inline implementation; the mutexes are the Donner lock type |
-| `AsyncRenderer` `std::thread` | render worker | `RenderWorker` in `Inline`; no thread compiled |
+| `RenderWorker` `std::thread` | render worker | `RenderWorker` in `Inline`; no thread compiled |
 | `EditorShell` `std::async` | detached style-source annotation parse | runs inline at the request point |
 | `DocumentState` | `ConcurrentDom` reader and writer gate (two mutexes and a condition variable); the mutation-log mutex | the mutexes are the Donner lock type; the condition variable is removed; selecting `ConcurrentDom` fails a release assertion. Converted with `Inline` mode: until then the editor's render thread selects `ConcurrentDom`, so the document keeps the standard mutexes in both builds |
 | `SystemFontProvider` | `std::call_once` (`pthread_once` on libstdc++) | `donner::CallOnce`, a plain flag |
@@ -896,7 +899,7 @@ destructible, so a function-local static one needs no guard. The same header giv
 `donner::OnceFlag` and `donner::CallOnce`, `std::call_once` or a plain flag.
 `//donner/base:mutex_tests` runs in both builds and under ThreadSanitizer. A lock that does
 nothing is correct only while no Donner code starts a thread, so the two editor libraries that
-start their own threads, `//donner/editor:async_renderer` (the render thread) and
+start their own threads, `//donner/editor:render_worker` (the render thread) and
 `//donner/editor:editor_shell` (a background parse), are incompatible with
 `//donner/base:threading_disabled` until the render worker runs `Inline`, and a broad
 compiled-out build skips the editor products that link them.
@@ -2216,7 +2219,7 @@ clients that size work from documents.
     `//donner/svg/renderer/wasm:threading_symbol_check_test` in the Wasm CI job.
   - The plain Wasm module's transition is reviewed: `build_defs/check_variant_transitions.py`.
   - Identical output in `Dedicated` and `Inline`: the render-worker tests
-    (`//donner/editor/tests:async_renderer_tests`, renamed with the class) and the editor's replay
+    (`//donner/editor/tests:render_worker_tests`) and the editor's replay
     golden tests, in both modes.
   - Bit-identical client output at every worker count: each client's differential tests, the
     first being 0072's `//donner/svg/components/style:style_parallel_tests`.
@@ -2381,9 +2384,9 @@ that waits and runs nested work.
   No planned client waits inside tasks. Recommendation: keep the margin as designed, because the
   API allows waiting tasks from the first release; take the saving only if the maintainer prefers
   to restrict waiting tasks until a client needs them.
-- **Merge `AsyncRenderer` into `svg::Renderer` (option A) or not.** Option A gives `Renderer` an
+- **Merge `RenderWorker` into `svg::Renderer` (option A) or not.** Option A gives `Renderer` an
   asynchronous `submit` with a latest-wins slot, an inline mode and lazy construction of the
-  backend on its owning thread, and deletes `AsyncRenderer`; the editor's pipeline stays editor
+  backend on its owning thread, and deletes `RenderWorker`; the editor's pipeline stays editor
   code as the submitted job. Estimated 12 to 18 days. It puts a state-dependent threading contract
   ("call on one thread" until `submit`, then "only the render thread") on the library's most used
   object for one client, and does nothing for Geode's parallelism. Recommendation: the design in
@@ -2418,7 +2421,8 @@ that waits and runs nested work.
   the alternative of keeping requests asynchronous in `Inline` mode would need a second thread.
   Whether every `isBusy()` call site in `EditorShell.cc` (41 today) behaves correctly when busy is
   never true across a frame is to be verified in S8.
-- **The new class name.** Recommendation: `editor::RenderWorker` with `RenderWorkerOptions`, and
+- **The new class names.** The maintainer has decided that the render worker is
+  `editor::RenderWorker` with `RenderWorkerOptions`, with no alias kept. Recommendation:
   `svg::RendererOptions` replacing both `Renderer` constructors, with no aliases kept.
 - **Where the Geode fan-out design lives.** Recommendation: in an amended 0061, which already owns
   the renderer pool and the "do not parallelize Geode command encoding" decision, starting with

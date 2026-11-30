@@ -2,7 +2,7 @@
 ///
 /// Golden replay coverage for `.rnr` recordings against main's async
 /// editor stack (`EditorApp` + `SelectTool` + `AsyncSVGDocument` +
-/// `AsyncRenderer`). The first seeded repro is `filter_elm_disappear-3`
+/// `RenderWorker`). The first seeded repro is `filter_elm_disappear-3`
 /// from issue #582: replay through the real editor path, stop at the
 /// post-second-mouse-up checkpoint, and pin the landed bitmap against
 /// a committed PNG.
@@ -22,11 +22,11 @@
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
 #include "donner/base/tests/TestTempDir.h"
-#include "donner/editor/AsyncRenderer.h"
 #include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/ImGuiIncludes.h"
+#include "donner/editor/RenderWorker.h"
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/TextPatch.h"
 #include "donner/editor/ViewportState.h"
@@ -221,7 +221,7 @@ bool SyncCanvasSize(EditorApp& app, const ViewportState& viewport) {
   return true;
 }
 
-std::optional<RenderResult> RequestRenderAndWait(AsyncRenderer& asyncRenderer,
+std::optional<RenderResult> RequestRenderAndWait(RenderWorker& renderWorker,
                                                  svg::Renderer& renderer, EditorApp& app,
                                                  SelectTool& selectTool) {
   RenderRequest request(renderer, app.document().document());
@@ -240,11 +240,11 @@ std::optional<RenderResult> RequestRenderAndWait(AsyncRenderer& asyncRenderer,
     };
   }
 
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
   while (std::chrono::steady_clock::now() < deadline) {
-    auto result = asyncRenderer.pollResult();
+    auto result = renderWorker.pollResult();
     if (result.has_value()) {
       return result;
     }
@@ -358,12 +358,12 @@ protected:
 
     SelectTool selectTool;
 
-    AsyncRenderer asyncRenderer;
+    RenderWorker renderWorker;
     svg::Renderer renderer;
     out->usesTexturePresentation = renderer.requiresTextureSnapshotPresentation();
 
     SyncCanvasSize(app, viewport);
-    auto initialResult = RequestRenderAndWait(asyncRenderer, renderer, app, selectTool);
+    auto initialResult = RequestRenderAndWait(renderWorker, renderer, app, selectTool);
     ASSERT_TRUE(initialResult.has_value()) << "Initial render timed out";
     ASSERT_FALSE(initialResult->bitmap.empty()) << "Initial render produced an empty bitmap";
 
@@ -448,7 +448,7 @@ protected:
       frameNeedsRender |= flushedFrame && !suppressUnsampledDragRender;
 
       if (frameNeedsRender) {
-        auto result = RequestRenderAndWait(asyncRenderer, renderer, app, selectTool);
+        auto result = RequestRenderAndWait(renderWorker, renderer, app, selectTool);
         ASSERT_TRUE(result.has_value()) << "Render timed out at replay frame " << frame.index;
         ASSERT_FALSE(result->bitmap.empty())
             << "Render produced an empty bitmap at frame " << frame.index;
@@ -467,7 +467,7 @@ protected:
       }
     }
 
-    out->compositorReconstructCount = asyncRenderer.compositorReconstructCountForTesting();
+    out->compositorReconstructCount = renderWorker.compositorReconstructCountForTesting();
     out->resources = renderer.resourceStats();
 
     if (out->stoppedForBisection) {
@@ -577,13 +577,13 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
   viewport.resetTo100Percent();
 
   SelectTool selectTool;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   svg::Renderer renderer;
   SyncCanvasSize(app, viewport);
 
   // Initial render so the compositor is warm.
   {
-    auto initial = RequestRenderAndWait(asyncRenderer, renderer, app, selectTool);
+    auto initial = RequestRenderAndWait(renderWorker, renderer, app, selectTool);
     ASSERT_TRUE(initial.has_value());
     ASSERT_FALSE(initial->bitmap.empty());
   }
@@ -622,14 +622,14 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
     app.applyMutation(
         EditorCommand::ReplaceDocumentCommand(liveSource_, /*preserveUndoOnReparse=*/true));
     ASSERT_TRUE(app.flushFrame());
-    auto result = RequestRenderAndWait(asyncRenderer, renderer, app, selectTool);
+    auto result = RequestRenderAndWait(renderWorker, renderer, app, selectTool);
     ASSERT_TRUE(result.has_value()) << "Render after drag of " << drag.id << " timed out";
     ASSERT_FALSE(result->bitmap.empty());
   }
 
   // Capture the post-drags state. This is the bitmap the user sees
   // right before pressing Delete.
-  auto stateAfterMoves = RequestRenderAndWait(asyncRenderer, renderer, app, selectTool);
+  auto stateAfterMoves = RequestRenderAndWait(renderWorker, renderer, app, selectTool);
   ASSERT_TRUE(stateAfterMoves.has_value());
   ASSERT_FALSE(stateAfterMoves->bitmap.empty());
 
@@ -644,7 +644,7 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
   // promote-on-selection path runs (the user's repro has the element
   // selected at the moment Delete is pressed).
   {
-    auto withSelection = RequestRenderAndWait(asyncRenderer, renderer, app, selectTool);
+    auto withSelection = RequestRenderAndWait(renderWorker, renderer, app, selectTool);
     ASSERT_TRUE(withSelection.has_value());
   }
 
@@ -657,7 +657,7 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
   app.applyMutation(EditorCommand::DeleteElementCommand(*target));
   ASSERT_TRUE(app.flushFrame());
 
-  auto stateAfterDelete = RequestRenderAndWait(asyncRenderer, renderer, app, selectTool);
+  auto stateAfterDelete = RequestRenderAndWait(renderWorker, renderer, app, selectTool);
   ASSERT_TRUE(stateAfterDelete.has_value()) << "Post-delete render timed out";
   ASSERT_FALSE(stateAfterDelete->bitmap.empty());
 
@@ -666,7 +666,7 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
   // compositor against ground truth.
   std::optional<RenderResult> stateAfterHysteresis;
   for (int i = 0; i < 35; ++i) {
-    stateAfterHysteresis = RequestRenderAndWait(asyncRenderer, renderer, app, selectTool);
+    stateAfterHysteresis = RequestRenderAndWait(renderWorker, renderer, app, selectTool);
     ASSERT_TRUE(stateAfterHysteresis.has_value());
   }
 
@@ -683,17 +683,17 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
       EditorCommand::ReplaceDocumentCommand(liveSource_, /*preserveUndoOnReparse=*/true));
   ASSERT_TRUE(app.flushFrame());
 
-  auto stateAfterReparse = RequestRenderAndWait(asyncRenderer, renderer, app, selectTool);
+  auto stateAfterReparse = RequestRenderAndWait(renderWorker, renderer, app, selectTool);
   ASSERT_TRUE(stateAfterReparse.has_value()) << "Post-reparse render timed out";
   ASSERT_FALSE(stateAfterReparse->bitmap.empty());
 
   // Independent ground truth: render the FINAL source (post-drag,
-  // post-delete) through a fresh `EditorApp` + `AsyncRenderer`. No
+  // post-delete) through a fresh `EditorApp` + `RenderWorker`. No
   // compositor-state carryover, no drag/select/delete path. If
   // anything in the carry-over pipeline is producing wrong pixels,
   // this comparison surfaces it.
   EditorApp groundTruthApp;
-  AsyncRenderer groundTruthAsync;
+  RenderWorker groundTruthAsync;
   svg::Renderer groundTruthRenderer;
   ASSERT_TRUE(groundTruthApp.loadFromString(liveSource_));
   SyncCanvasSize(groundTruthApp, viewport);
@@ -743,7 +743,7 @@ TEST_F(RnrReplayTest, FilterPostDragJumpReplayMatchesGroundTruth) {
   ASSERT_FALSE(snapshot.bitmap.empty());
 
   EditorApp groundTruthApp;
-  AsyncRenderer groundTruthAsync;
+  RenderWorker groundTruthAsync;
   svg::Renderer groundTruthRenderer;
   ASSERT_TRUE(groundTruthApp.loadFromString(liveSource_));
   groundTruthApp.document().document().setCanvasSize(snapshot.bitmap.dimensions.x,

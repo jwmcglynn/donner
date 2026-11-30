@@ -13,7 +13,6 @@
 
 #include "donner/base/Box.h"
 #include "donner/base/Path.h"
-#include "donner/editor/AsyncRenderer.h"
 #include "donner/editor/AsyncSVGDocument.h"
 #include "donner/editor/CompositedPresentation.h"
 #include "donner/editor/DocumentPixelSampler.h"
@@ -22,6 +21,7 @@
 #include "donner/editor/GlTextureCache.h"
 #include "donner/editor/OverlayRenderer.h"
 #include "donner/editor/PresentationRenderScheduler.h"
+#include "donner/editor/RenderWorker.h"
 #include "donner/editor/SelectionAabb.h"
 #include "donner/editor/ViewportInteractionController.h"
 
@@ -279,9 +279,9 @@ public:
   explicit RenderCoordinator(std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice = nullptr);
 
   /// Expose the background render worker.
-  [[nodiscard]] AsyncRenderer& asyncRenderer() { return renderWorker_.asyncRenderer; }
+  [[nodiscard]] RenderWorker& renderWorker() { return renderWorker_.worker; }
   /// Return the background render worker.
-  [[nodiscard]] const AsyncRenderer& asyncRenderer() const { return renderWorker_.asyncRenderer; }
+  [[nodiscard]] const RenderWorker& renderWorker() const { return renderWorker_.worker; }
   /**
    * Replace the steady clock behind the coordinator's scheduling windows: the canvas-size commit
    * throttle, the raster-viewport settle window, the pixel-capture commit wake and the
@@ -473,7 +473,7 @@ public:
   void requestSelectionGeometryRefresh() { selectionGeometryRefreshRequested_ = true; }
   /// Drain the latest async-render result into the editor's UI state.
   /// If a `frameHistory` is supplied, its latest slot is stamped with
-  /// the backend (worker) ms reported by `AsyncRenderer` so the frame
+  /// the backend (worker) ms reported by `RenderWorker` so the frame
   /// graph can plot backend time alongside ImGui frame time. `nullptr`
   /// is allowed for callers that don't care about backend timing.
   /// @param app Editor application and document.
@@ -695,7 +695,7 @@ private:
     // Members are destroyed in reverse declaration order. The async worker
     // joins before the renderer it references is destroyed.
     svg::Renderer renderer;
-    AsyncRenderer asyncRenderer;
+    RenderWorker worker;
   };
 
   RenderWorkerBundle renderWorker_;

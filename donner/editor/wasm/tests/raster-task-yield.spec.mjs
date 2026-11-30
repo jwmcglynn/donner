@@ -4,7 +4,7 @@ import test from "node:test";
 import vm from "node:vm";
 import { MessageChannel } from "node:worker_threads";
 
-const source = readFileSync(new URL("../../AsyncRenderer.cc", import.meta.url), "utf8");
+const source = readFileSync(new URL("../../RenderWorker.cc", import.meta.url), "utf8");
 
 // Execute the embedded production bodies rather than maintaining a second yield implementation.
 function loadYield(Channel) {

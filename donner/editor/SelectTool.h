@@ -36,7 +36,7 @@ namespace donner::editor {
 /// Canvas tool for selection, marquee gestures, and selection transforms.
 class SelectTool final : public Tool {
 public:
-  /// Preview state for an in-progress drag, consumed by the async renderer.
+  /// Preview state for an in-progress drag, consumed by the render worker.
   struct ActiveDragPreview {
     /// Entity being dragged.
     Entity entity = entt::null;
@@ -154,7 +154,7 @@ public:
   /// or one of its renderable descendants.
   ///
   /// This reads the live document through \ref EditorApp::hitTest, so callers must only use it when
-  /// the async renderer is idle. EditorShell uses this to keep clicks on already-selected elements
+  /// the render worker is idle. EditorShell uses this to keep clicks on already-selected elements
   /// on the immediate drag path instead of converting a held press into a marquee. Locked selected
   /// elements return false because they cannot start an immediate canvas drag.
   ///

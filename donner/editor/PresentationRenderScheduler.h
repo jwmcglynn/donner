@@ -8,8 +8,8 @@
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Vector2.h"
-#include "donner/editor/AsyncRenderer.h"
 #include "donner/editor/CompositedPresentation.h"
+#include "donner/editor/RenderWorker.h"
 #include "donner/editor/SelectTool.h"
 
 namespace donner::editor {

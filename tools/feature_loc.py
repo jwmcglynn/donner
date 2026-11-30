@@ -208,10 +208,10 @@ EDITOR_BREAKDOWN: tuple[FeatureDefinition, ...] = (
             "render perf repros"
         ),
         patterns=(
-            "donner/editor/AsyncRenderer.*",
+            "donner/editor/RenderWorker.*",
             "donner/editor/GlTextureCache.*",
             "donner/editor/RenderCoordinator.*",
-            "donner/editor/tests/AsyncRenderer*",
+            "donner/editor/tests/RenderWorker*",
             "donner/editor/tests/FilterDragRepro*",
         ),
     ),

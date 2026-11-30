@@ -164,7 +164,7 @@ one logical suite into two targets so runner-speed flakiness never gates PRs:
 Shared setup goes in plain `srcs` (compiled into both). Copyable examples in
 `donner/editor/tests/BUILD.bazel`: `filter_drag_repro_tests` (shared
 `FilterDragReproTestUtils.{h,cc}`, correctness in `FilterDragReproCorrectness_tests.cc`,
-wallclock in `FilterDragReproWallclock_tests.cc`) and `async_renderer_filter_group_perf_tests`.
+wallclock in `FilterDragReproWallclock_tests.cc`) and `render_worker_filter_group_perf_tests`.
 
 Run a wallclock target locally by naming it explicitly (the `manual` tag only hides it from
 wildcards): `bazel test //donner/editor/tests:filter_drag_repro_tests_wallclock`

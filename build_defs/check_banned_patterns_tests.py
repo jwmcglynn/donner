@@ -112,7 +112,7 @@ class CheckBannedPatternsTests(unittest.TestCase):
             ("donner/gpu/browser/BrowserGpuOwner.cc",
              '// std::abort();\nconst char* text = "abort()";\n'),
             ("donner/gpu/browser/BrowserGpuOwner.cc", "void Fail() { controller.abort(); }"),
-            ("donner/editor/AsyncRenderer.cc", "void Fail() { std::abort(); }"),
+            ("donner/editor/RenderWorker.cc", "void Fail() { std::abort(); }"),
         )
         for path, source in cases:
             with self.subTest(path=path, source=source):
@@ -124,7 +124,7 @@ class CheckBannedPatternsTests(unittest.TestCase):
              "bool canCompose() { return renderer.supportsTextureSnapshotCompositing(); }"),
             ("donner/svg/compositor/CompositorController_tests.cc",
              "void test() { ON_CALL(renderer, requiresTextureSnapshotPresentation()); }"),
-            ("donner/editor/AsyncRenderer.cc",
+            ("donner/editor/RenderWorker.cc",
              "bool handoff() { return renderer.requiresTextureSnapshotPresentation(); }"),
             ("donner/svg/renderer/RendererGeode.h",
              "bool requiresTextureSnapshotPresentation() const { return false; }"),

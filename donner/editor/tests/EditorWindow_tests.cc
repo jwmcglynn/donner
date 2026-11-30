@@ -35,7 +35,6 @@
 #include "donner/base/tests/RunfileGate.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/css/Color.h"
-#include "donner/editor/AsyncRenderer.h"
 #include "donner/editor/CompositorDebugPanel.h"
 #include "donner/editor/DocumentSyncController.h"
 #include "donner/editor/EditorApp.h"
@@ -45,6 +44,7 @@
 #include "donner/editor/ImGuiIncludes.h"
 #include "donner/editor/LayersPanel.h"
 #include "donner/editor/PenTool.h"
+#include "donner/editor/RenderWorker.h"
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/TextEditor.h"
 #include "donner/editor/ViewportState.h"
@@ -435,7 +435,7 @@ std::optional<RenderResult::CompositedPreview> RenderCompositedPreview(
     const std::shared_ptr<geode::GeodeDevice>& device, svg::SVGDocument& document,
     Entity targetEntity) {
   svg::Renderer renderer(svg::RendererOptions{.geodeDevice = device});
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   RenderRequest request(renderer, document);
   request.version = 1;
   request.selectedEntity = targetEntity;
@@ -443,12 +443,12 @@ std::optional<RenderResult::CompositedPreview> RenderCompositedPreview(
       .entity = targetEntity,
       .interactionKind = svg::compositor::InteractionHint::Selection,
   };
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
   std::optional<RenderResult> result;
   while (std::chrono::steady_clock::now() < deadline) {
-    result = asyncRenderer.pollResult();
+    result = renderWorker.pollResult();
     if (result.has_value()) {
       break;
     }
@@ -463,10 +463,10 @@ std::optional<RenderResult::CompositedPreview> RenderCompositedPreview(
   return std::move(result->compositedPreview);
 }
 
-std::optional<RenderResult> WaitForRenderResult(AsyncRenderer& asyncRenderer) {
+std::optional<RenderResult> WaitForRenderResult(RenderWorker& renderWorker) {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
   while (std::chrono::steady_clock::now() < deadline) {
-    std::optional<RenderResult> result = asyncRenderer.pollResult();
+    std::optional<RenderResult> result = renderWorker.pollResult();
     if (result.has_value()) {
       return result;
     }
@@ -476,7 +476,7 @@ std::optional<RenderResult> WaitForRenderResult(AsyncRenderer& asyncRenderer) {
 }
 
 std::optional<RenderResult> RenderSelectedPromotedPreview(
-    AsyncRenderer& asyncRenderer, svg::Renderer& renderer, EditorApp& app, Entity selectedEntity,
+    RenderWorker& renderWorker, svg::Renderer& renderer, EditorApp& app, Entity selectedEntity,
     std::uint64_t version, bool forceLayerRasterization,
     std::optional<EditorRasterViewport> rasterViewport = std::nullopt) {
   RenderRequest request(renderer, app.document().document());
@@ -492,8 +492,8 @@ std::optional<RenderResult> RenderSelectedPromotedPreview(
   if (rasterViewport.has_value()) {
     request.rasterViewport = *rasterViewport;
   }
-  asyncRenderer.requestRender(request);
-  return WaitForRenderResult(asyncRenderer);
+  renderWorker.requestRender(request);
+  return WaitForRenderResult(renderWorker);
 }
 
 const RenderResult::CompositedTile* FindLayerTile(const RenderResult::CompositedPreview& preview,
@@ -2412,9 +2412,9 @@ TEST(EditorWindowTest, WgpuPresentsFilledPromotedLayerAfterStyleMutation) {
     GTEST_SKIP() << "This regression is specific to Geode texture-snapshot presentation.";
   }
 
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   const std::optional<RenderResult> before = RenderSelectedPromotedPreview(
-      asyncRenderer, renderer, app, targetEntity, /*version=*/1, /*forceLayerRasterization=*/false);
+      renderWorker, renderer, app, targetEntity, /*version=*/1, /*forceLayerRasterization=*/false);
   ASSERT_TRUE(before.has_value());
   ASSERT_TRUE(before->compositedPreview.has_value());
   const RenderResult::CompositedTile* beforeTile =
@@ -2429,7 +2429,7 @@ TEST(EditorWindowTest, WgpuPresentsFilledPromotedLayerAfterStyleMutation) {
   EXPECT_NE(cacheInvalidatedIt, app.document().lastFlushResult().cacheInvalidatedElements.end());
 
   const std::optional<RenderResult> after = RenderSelectedPromotedPreview(
-      asyncRenderer, renderer, app, targetEntity, /*version=*/2, /*forceLayerRasterization=*/true);
+      renderWorker, renderer, app, targetEntity, /*version=*/2, /*forceLayerRasterization=*/true);
   ASSERT_TRUE(after.has_value());
   ASSERT_TRUE(after->compositedPreview.has_value());
   const RenderResult::CompositedTile* afterTile =
@@ -2500,13 +2500,13 @@ TEST(EditorWindowTest, WgpuPresentsFilledPenCreatedPromotedLayerAfterStyleMutati
   if (!renderer.requiresTextureSnapshotPresentation()) {
     GTEST_SKIP() << "This regression is specific to Geode texture-snapshot presentation.";
   }
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   RenderRequest warmRequest(renderer, app.document().document());
   warmRequest.version = 1;
   warmRequest.documentGeneration = app.document().documentGeneration();
-  asyncRenderer.requestRender(warmRequest);
-  ASSERT_TRUE(WaitForRenderResult(asyncRenderer).has_value());
+  renderWorker.requestRender(warmRequest);
+  ASSERT_TRUE(WaitForRenderResult(renderWorker).has_value());
 
   PenTool penTool;
   penTool.onMouseDown(app, Vector2d(10.0, 10.0), MouseModifiers{});
@@ -2521,7 +2521,7 @@ TEST(EditorWindowTest, WgpuPresentsFilledPenCreatedPromotedLayerAfterStyleMutati
   const Entity targetEntity = app.selectedElements().front().unsafeEntityHandle().entity();
 
   const std::optional<RenderResult> before = RenderSelectedPromotedPreview(
-      asyncRenderer, renderer, app, targetEntity, /*version=*/2, /*forceLayerRasterization=*/false);
+      renderWorker, renderer, app, targetEntity, /*version=*/2, /*forceLayerRasterization=*/false);
   ASSERT_TRUE(before.has_value());
   ASSERT_TRUE(before->compositedPreview.has_value());
   const RenderResult::CompositedTile* beforeTile =
@@ -2533,7 +2533,7 @@ TEST(EditorWindowTest, WgpuPresentsFilledPenCreatedPromotedLayerAfterStyleMutati
   ASSERT_TRUE(app.flushFrame());
 
   const std::optional<RenderResult> after = RenderSelectedPromotedPreview(
-      asyncRenderer, renderer, app, targetEntity, /*version=*/3, /*forceLayerRasterization=*/true);
+      renderWorker, renderer, app, targetEntity, /*version=*/3, /*forceLayerRasterization=*/true);
   ASSERT_TRUE(after.has_value());
   ASSERT_TRUE(after->compositedPreview.has_value());
   const RenderResult::CompositedTile* afterTile =
@@ -2602,13 +2602,13 @@ TEST(EditorWindowTest, WgpuPresentsFilledSplashPenLayerAfterStyleMutation) {
   if (!renderer.requiresTextureSnapshotPresentation()) {
     GTEST_SKIP() << "This regression is specific to Geode texture-snapshot presentation.";
   }
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   RenderRequest warmRequest(renderer, app.document().document());
   warmRequest.version = 1;
   warmRequest.documentGeneration = app.document().documentGeneration();
-  asyncRenderer.requestRender(warmRequest);
-  ASSERT_TRUE(WaitForRenderResult(asyncRenderer).has_value());
+  renderWorker.requestRender(warmRequest);
+  ASSERT_TRUE(WaitForRenderResult(renderWorker).has_value());
 
   PenTool penTool;
   penTool.onMouseDown(app, Vector2d(313.0, 121.5), MouseModifiers{});
@@ -2627,7 +2627,7 @@ TEST(EditorWindowTest, WgpuPresentsFilledSplashPenLayerAfterStyleMutation) {
   const Entity targetEntity = app.selectedElements().front().unsafeEntityHandle().entity();
 
   const std::optional<RenderResult> before = RenderSelectedPromotedPreview(
-      asyncRenderer, renderer, app, targetEntity, /*version=*/2, /*forceLayerRasterization=*/false);
+      renderWorker, renderer, app, targetEntity, /*version=*/2, /*forceLayerRasterization=*/false);
   ASSERT_TRUE(before.has_value());
   ASSERT_TRUE(before->compositedPreview.has_value());
   const RenderResult::CompositedTile* beforeTile =
@@ -2639,7 +2639,7 @@ TEST(EditorWindowTest, WgpuPresentsFilledSplashPenLayerAfterStyleMutation) {
   ASSERT_TRUE(app.flushFrame());
 
   const std::optional<RenderResult> after = RenderSelectedPromotedPreview(
-      asyncRenderer, renderer, app, targetEntity, /*version=*/3, /*forceLayerRasterization=*/true);
+      renderWorker, renderer, app, targetEntity, /*version=*/3, /*forceLayerRasterization=*/true);
   ASSERT_TRUE(after.has_value());
   ASSERT_TRUE(after->compositedPreview.has_value());
   const RenderResult::CompositedTile* afterTile =
@@ -2707,13 +2707,13 @@ TEST(EditorWindowTest, WgpuPenFillReplayViewportPublishesFilledLayerTile) {
   if (!renderer.requiresTextureSnapshotPresentation()) {
     GTEST_SKIP() << "This regression is specific to Geode texture-snapshot presentation.";
   }
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   RenderRequest warmRequest(renderer, app.document().document());
   warmRequest.version = 1;
   warmRequest.documentGeneration = app.document().documentGeneration();
-  asyncRenderer.requestRender(warmRequest);
-  ASSERT_TRUE(WaitForRenderResult(asyncRenderer).has_value());
+  renderWorker.requestRender(warmRequest);
+  ASSERT_TRUE(WaitForRenderResult(renderWorker).has_value());
 
   PenTool penTool;
   penTool.onMouseDown(app, Vector2d(392.0, 228.5), MouseModifiers{});
@@ -2732,7 +2732,7 @@ TEST(EditorWindowTest, WgpuPenFillReplayViewportPublishesFilledLayerTile) {
   const EditorRasterViewport replayRasterViewport =
       PenFillReplayViewport().selectedPrewarmRasterViewport();
   const std::optional<RenderResult> before =
-      RenderSelectedPromotedPreview(asyncRenderer, renderer, app, targetEntity, /*version=*/2,
+      RenderSelectedPromotedPreview(renderWorker, renderer, app, targetEntity, /*version=*/2,
                                     /*forceLayerRasterization=*/false, replayRasterViewport);
   ASSERT_TRUE(before.has_value());
   ASSERT_TRUE(before->compositedPreview.has_value());
@@ -2745,7 +2745,7 @@ TEST(EditorWindowTest, WgpuPenFillReplayViewportPublishesFilledLayerTile) {
   ASSERT_TRUE(app.flushFrame());
 
   const std::optional<RenderResult> after =
-      RenderSelectedPromotedPreview(asyncRenderer, renderer, app, targetEntity, /*version=*/3,
+      RenderSelectedPromotedPreview(renderWorker, renderer, app, targetEntity, /*version=*/3,
                                     /*forceLayerRasterization=*/true, replayRasterViewport);
   ASSERT_TRUE(after.has_value());
   ASSERT_TRUE(after->compositedPreview.has_value());
@@ -2834,13 +2834,13 @@ TEST(EditorWindowTest, WgpuPenFillLiveSourceSyncPublishesFilledLayerTile) {
   if (!renderer.requiresTextureSnapshotPresentation()) {
     GTEST_SKIP() << "This regression is specific to Geode texture-snapshot presentation.";
   }
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   RenderRequest warmRequest(renderer, app.document().document());
   warmRequest.version = 1;
   warmRequest.documentGeneration = app.document().documentGeneration();
-  asyncRenderer.requestRender(warmRequest);
-  ASSERT_TRUE(WaitForRenderResult(asyncRenderer).has_value());
+  renderWorker.requestRender(warmRequest);
+  ASSERT_TRUE(WaitForRenderResult(renderWorker).has_value());
 
   PenTool penTool;
   penTool.onMouseDown(app, Vector2d(10.0, 10.0), MouseModifiers{});
@@ -2857,7 +2857,7 @@ TEST(EditorWindowTest, WgpuPenFillLiveSourceSyncPublishesFilledLayerTile) {
   const Entity targetEntity = app.selectedElements().front().unsafeEntityHandle().entity();
 
   const std::optional<RenderResult> before = RenderSelectedPromotedPreview(
-      asyncRenderer, renderer, app, targetEntity, /*version=*/2, /*forceLayerRasterization=*/false);
+      renderWorker, renderer, app, targetEntity, /*version=*/2, /*forceLayerRasterization=*/false);
   ASSERT_TRUE(before.has_value());
   ASSERT_TRUE(before->compositedPreview.has_value());
   const RenderResult::CompositedTile* beforeTile =
@@ -2874,7 +2874,7 @@ TEST(EditorWindowTest, WgpuPenFillLiveSourceSyncPublishesFilledLayerTile) {
       << source;
 
   const std::optional<RenderResult> after = RenderSelectedPromotedPreview(
-      asyncRenderer, renderer, app, targetEntity, /*version=*/3, /*forceLayerRasterization=*/true);
+      renderWorker, renderer, app, targetEntity, /*version=*/3, /*forceLayerRasterization=*/true);
   ASSERT_TRUE(after.has_value());
   ASSERT_TRUE(after->compositedPreview.has_value());
   const RenderResult::CompositedTile* afterTile =

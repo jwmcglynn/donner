@@ -156,7 +156,7 @@ SelectTool::ActiveDragPreview DragPreview(Entity entity, std::uint64_t generatio
 
 TEST(RenderCoordinatorPolicyTest, NativeWorkerStartsDuringCoordinatorConstruction) {
   RenderCoordinator coordinator;
-  EXPECT_THAT(coordinator.asyncRenderer().workerStartedForTesting(), testing::IsTrue());
+  EXPECT_THAT(coordinator.renderWorker().workerStartedForTesting(), testing::IsTrue());
 }
 
 TEST(RenderCoordinatorPolicyTest, NothingToPresentRetryPacesTheFailedRequestThenHoldsIt) {
@@ -1457,7 +1457,7 @@ TEST(RenderCoordinatorTest, TranslationReleaseRendersVisiblePixelsBeforeRefreshi
   EXPECT_THAT(coordinator.overviewInfillRenderTotal(), testing::Eq(0u));
 
   const auto settled =
-      tests::PollForResult([&] { return coordinator.asyncRenderer().pollResult(); });
+      tests::PollForResult([&] { return coordinator.renderWorker().pollResult(); });
   ASSERT_THAT(settled, testing::Optional(testing::_));
   ASSERT_THAT(settled->compositedPreview, testing::Optional(testing::_));
   EXPECT_THAT(settled->version, testing::Eq(version));
@@ -1465,7 +1465,7 @@ TEST(RenderCoordinatorTest, TranslationReleaseRendersVisiblePixelsBeforeRefreshi
   ASSERT_THAT(pixels.empty(), testing::IsFalse());
 
   svg::Renderer freshRenderer;
-  AsyncRenderer freshWorker;
+  RenderWorker freshWorker;
   freshWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
   RenderRequest request(freshRenderer, app.document().document());
   request.captureCpuSnapshot = true;
@@ -1488,7 +1488,7 @@ TEST(RenderCoordinatorTest, TranslationReleaseRendersVisiblePixelsBeforeRefreshi
   ASSERT_THAT(overview, testing::Optional(testing::_));
   EXPECT_THAT(overview->overviewInfillOnly, testing::IsTrue());
   EXPECT_THAT(overview->version, testing::Eq(version));
-  ASSERT_THAT(tests::PollForResult([&] { return coordinator.asyncRenderer().pollResult(); }),
+  ASSERT_THAT(tests::PollForResult([&] { return coordinator.renderWorker().pollResult(); }),
               testing::Optional(testing::_));
 }
 
@@ -1529,7 +1529,7 @@ TEST(RenderCoordinatorTest, ReleaseKeepsOverviewPriorityWhenVisibleCoverageIsSta
     const auto posted = RenderCoordinatorTestAccess::lastPostedAttempt(coordinator);
     ASSERT_THAT(posted, testing::Optional(testing::_));
     EXPECT_THAT(posted->overviewInfillOnly, testing::IsTrue());
-    ASSERT_THAT(tests::PollForResult([&] { return coordinator.asyncRenderer().pollResult(); }),
+    ASSERT_THAT(tests::PollForResult([&] { return coordinator.renderWorker().pollResult(); }),
                 testing::Optional(testing::_));
   }
 }
@@ -1544,7 +1544,7 @@ TEST(RenderCoordinatorTest, MaybeRequestRenderNoOpWithoutDocument) {
 
   // No document → early return, no async render dispatched.
   coordinator.maybeRequestRender(app, selectTool, viewport, &textures);
-  EXPECT_FALSE(coordinator.asyncRenderer().isBusy());
+  EXPECT_FALSE(coordinator.renderWorker().isBusy());
 }
 
 TEST(RenderCoordinatorTest, MaybeRequestRenderNoOpWithDegeneratePane) {
@@ -1556,7 +1556,7 @@ TEST(RenderCoordinatorTest, MaybeRequestRenderNoOpWithDegeneratePane) {
   ViewportState viewport;  // paneSize is zero.
 
   coordinator.maybeRequestRender(app, selectTool, viewport, &textures);
-  EXPECT_FALSE(coordinator.asyncRenderer().isBusy());
+  EXPECT_FALSE(coordinator.renderWorker().isBusy());
 }
 
 TEST(RenderCoordinatorTest, MaybeRequestRenderDispatchesAsyncRenderForSelection) {
@@ -1575,8 +1575,8 @@ TEST(RenderCoordinatorTest, MaybeRequestRenderDispatchesAsyncRenderForSelection)
   // here: presenting a composited preview calls GlTextureCache::uploadComposited
   // (raw GL), which is unreachable without a GL context. Cancel the in-flight
   // render and drain to idle so the worker thread joins cleanly at teardown.
-  coordinator.asyncRenderer().cancelInFlight();
-  EXPECT_TRUE(tests::WaitForIdle(coordinator.asyncRenderer()))
+  coordinator.renderWorker().cancelInFlight();
+  EXPECT_TRUE(tests::WaitForIdle(coordinator.renderWorker()))
       << "cancelInFlight must return the worker to idle.";
 
   // Committing the canvas size is part of maybeRequestRender's contract; it set
@@ -1594,8 +1594,8 @@ TEST(RenderCoordinatorTest, MaybeRequestRenderDispatchesWithoutTextureCache) {
   app.setSelection(QuerySelector(app, "#r1"));
 
   coordinator.maybeRequestRender(app, selectTool, viewport, /*textures=*/nullptr);
-  coordinator.asyncRenderer().cancelInFlight();
-  EXPECT_TRUE(tests::WaitForIdle(coordinator.asyncRenderer()));
+  coordinator.renderWorker().cancelInFlight();
+  EXPECT_TRUE(tests::WaitForIdle(coordinator.renderWorker()));
   EXPECT_EQ(app.document().document().canvasSize(), viewport.desiredCanvasSize());
 }
 
@@ -1610,8 +1610,8 @@ TEST(RenderCoordinatorTest, CameraSettleDeadlineDoesNotMutateSvgLayout) {
   ViewportState viewport = MakeViewport(app);
   const auto requestAndSettle = [&] {
     coordinator.maybeRequestRender(app, selectTool, viewport, /*textures=*/nullptr);
-    coordinator.asyncRenderer().cancelInFlight();
-    ASSERT_TRUE(tests::WaitForIdle(coordinator.asyncRenderer()));
+    coordinator.renderWorker().cancelInFlight();
+    ASSERT_TRUE(tests::WaitForIdle(coordinator.renderWorker()));
   };
 
   ASSERT_NO_FATAL_FAILURE(requestAndSettle());
@@ -1652,8 +1652,8 @@ TEST(RenderCoordinatorTest, HiDpiRasterDoesNotRebuildResolvedSvgLayout) {
 
   ASSERT_THAT(coordinator.maybeRequestRender(app, selectTool, viewport, nullptr),
               testing::IsTrue());
-  ASSERT_THAT(tests::WaitForNoRenderInFlight(coordinator.asyncRenderer()), testing::IsTrue());
-  const std::optional<RenderResult> before = coordinator.asyncRenderer().pollResult();
+  ASSERT_THAT(tests::WaitForNoRenderInFlight(coordinator.renderWorker()), testing::IsTrue());
+  const std::optional<RenderResult> before = coordinator.renderWorker().pollResult();
   ASSERT_THAT(before, testing::Optional(testing::_));
   ASSERT_THAT(before->rasterViewport.outputSizePx, testing::Eq(viewport.desiredCanvasSize()));
   RenderCoordinatorTestAccess::noteRenderCompleted(coordinator, before->version,
@@ -1671,7 +1671,7 @@ TEST(RenderCoordinatorTest, HiDpiRasterDoesNotRebuildResolvedSvgLayout) {
   EXPECT_EQ(app.document().document().canvasSize(), Vector2i(100, 100));
   EXPECT_EQ(app.document().currentFrameVersion(), versionBefore);
   EXPECT_EQ(target.resolvedFillPaint(), representedFill);
-  EXPECT_FALSE(coordinator.asyncRenderer().pollResult().has_value())
+  EXPECT_FALSE(coordinator.renderWorker().pollResult().has_value())
       << "A completed HiDPI raster must not schedule a redundant layout rebuild.";
 }
 
@@ -1686,8 +1686,8 @@ TEST(RenderCoordinatorTest, BusyHiDpiRefreshDoesNotQueueLayoutMutation) {
   ViewportState viewport = MakeViewport(app);
   viewport.devicePixelRatio = 2.0;
   const auto completeRender = [&]() {
-    EXPECT_THAT(tests::WaitForNoRenderInFlight(coordinator.asyncRenderer()), testing::IsTrue());
-    const std::optional<RenderResult> result = coordinator.asyncRenderer().pollResult();
+    EXPECT_THAT(tests::WaitForNoRenderInFlight(coordinator.renderWorker()), testing::IsTrue());
+    const std::optional<RenderResult> result = coordinator.renderWorker().pollResult();
     EXPECT_THAT(result, testing::Optional(testing::_));
     if (result) {
       RenderCoordinatorTestAccess::noteRenderCompleted(coordinator, result->version,
@@ -1700,17 +1700,17 @@ TEST(RenderCoordinatorTest, BusyHiDpiRefreshDoesNotQueueLayoutMutation) {
   const auto representedFill = target.resolvedFillPaint();
   ASSERT_THAT(representedFill, testing::Optional(testing::_));
 
-  coordinator.asyncRenderer().setReplayRenderDelayForTesting(std::chrono::milliseconds(100));
+  coordinator.renderWorker().setReplayRenderDelayForTesting(std::chrono::milliseconds(100));
   coordinator.requestPresentationRefresh();
   ASSERT_THAT(coordinator.maybeRequestRender(app, selectTool, viewport, nullptr),
               testing::IsTrue());
-  ASSERT_THAT(coordinator.asyncRenderer().isBusy(), testing::IsTrue());
+  ASSERT_THAT(coordinator.renderWorker().isBusy(), testing::IsTrue());
   RenderCoordinatorTestAccess::advanceFakeSchedulingClock(std::chrono::milliseconds(120));
   EXPECT_THAT(coordinator.maybeRequestRender(app, selectTool, viewport, nullptr),
               testing::IsFalse());
   EXPECT_THAT(coordinator.documentCanvasCommitTotal(), testing::Eq(0u));
   completeRender();
-  coordinator.asyncRenderer().setReplayRenderDelayForTesting(std::chrono::milliseconds(0));
+  coordinator.renderWorker().setReplayRenderDelayForTesting(std::chrono::milliseconds(0));
   EXPECT_FALSE(coordinator.maybeRequestRender(app, selectTool, viewport, nullptr));
   EXPECT_EQ(coordinator.documentCanvasCommitTotal(), 0u);
   EXPECT_EQ(app.document().document().canvasSize(), Vector2i(100, 100));
@@ -1736,9 +1736,9 @@ TEST(RenderCoordinatorTest, HiDpiRasterRefreshKeepsTheSelectedLayerPromoted) {
   // context, which this suite does not have.
   const auto completeRender = [&]() {
     const tests::HangGuard guard;
-    ASSERT_THAT(coordinator.asyncRenderer().waitUntilNoRenderInFlightForTesting(guard.deadline()),
+    ASSERT_THAT(coordinator.renderWorker().waitUntilNoRenderInFlightForTesting(guard.deadline()),
                 testing::IsTrue());
-    const std::optional<RenderResult> result = coordinator.asyncRenderer().pollResult();
+    const std::optional<RenderResult> result = coordinator.renderWorker().pollResult();
     ASSERT_THAT(result, testing::Optional(testing::_));
     RenderCoordinatorTestAccess::noteRenderCompleted(coordinator, result->version,
                                                      result->rasterViewport);
@@ -1793,8 +1793,8 @@ TEST(RenderCoordinatorTest, PixelCaptureZoomNeedsNoCanvasMutationTimer) {
   ViewportState viewport = MakeViewport(app);
   const auto requestAndSettle = [&] {
     coordinator.maybeRequestRender(app, selectTool, viewport, /*textures=*/nullptr);
-    coordinator.asyncRenderer().cancelInFlight();
-    ASSERT_TRUE(tests::WaitForIdle(coordinator.asyncRenderer()));
+    coordinator.renderWorker().cancelInFlight();
+    ASSERT_TRUE(tests::WaitForIdle(coordinator.renderWorker()));
   };
 
   ASSERT_NO_FATAL_FAILURE(requestAndSettle());
@@ -1835,8 +1835,8 @@ TEST(RenderCoordinatorTest, HeldDragWithoutPromotedTileRendersChangedDocumentVer
 
   EXPECT_TRUE(coordinator.maybeRequestRender(app, selectTool, viewport, &textures))
       << "A live drag with no presentable target tile must render while the pointer is held";
-  coordinator.asyncRenderer().cancelInFlight();
-  EXPECT_TRUE(tests::WaitForNoRenderInFlight(coordinator.asyncRenderer()));
+  coordinator.renderWorker().cancelInFlight();
+  EXPECT_TRUE(tests::WaitForNoRenderInFlight(coordinator.renderWorker()));
 }
 
 TEST(RenderCoordinatorTest, CancelledPixelCaptureRepostsWithoutDocumentOrViewportChange) {
@@ -1847,21 +1847,21 @@ TEST(RenderCoordinatorTest, CancelledPixelCaptureRepostsWithoutDocumentOrViewpor
   SelectTool selectTool;
   const ViewportState viewport = MakeViewport(app);
   app.setSelection(QuerySelector(app, "#r1"));
-  coordinator.asyncRenderer().setReplayRenderDelayForTesting(std::chrono::milliseconds(100));
+  coordinator.renderWorker().setReplayRenderDelayForTesting(std::chrono::milliseconds(100));
   coordinator.setDocumentPixelCaptureEnabled(true);
   ASSERT_TRUE(coordinator.maybeRequestRender(app, selectTool, viewport, &textures));
 
-  coordinator.asyncRenderer().cancelInFlight();
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(coordinator.asyncRenderer()));
-  ASSERT_FALSE(coordinator.asyncRenderer().isBusy());
+  coordinator.renderWorker().cancelInFlight();
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(coordinator.renderWorker()));
+  ASSERT_FALSE(coordinator.renderWorker().isBusy());
   coordinator.pollRenderResult(app, viewport, textures);
   EXPECT_TRUE(coordinator.presentationRefreshPending());
   EXPECT_TRUE(coordinator.maybeRequestRender(app, selectTool, viewport, &textures))
       << "A dropped worker result must not leave a same-epoch picker permanently pending.";
 
-  coordinator.asyncRenderer().cancelInFlight();
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(coordinator.asyncRenderer()));
-  EXPECT_FALSE(coordinator.asyncRenderer().isBusy());
+  coordinator.renderWorker().cancelInFlight();
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(coordinator.renderWorker()));
+  EXPECT_FALSE(coordinator.renderWorker().isBusy());
 }
 
 TEST(RenderCoordinatorTest, SelectedPixelCaptureRepostsAfterPanCancelsInFlightResult) {
@@ -1872,20 +1872,20 @@ TEST(RenderCoordinatorTest, SelectedPixelCaptureRepostsAfterPanCancelsInFlightRe
   SelectTool selectTool;
   ViewportState viewport = MakeViewport(app);
   app.setSelection(QuerySelector(app, "#r1"));
-  coordinator.asyncRenderer().setReplayRenderDelayForTesting(std::chrono::milliseconds(100));
+  coordinator.renderWorker().setReplayRenderDelayForTesting(std::chrono::milliseconds(100));
   coordinator.setDocumentPixelCaptureEnabled(true);
   ASSERT_TRUE(coordinator.maybeRequestRender(app, selectTool, viewport, &textures));
 
   viewport.panScreenPoint.x += 20.0;
-  coordinator.asyncRenderer().cancelInFlight();
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(coordinator.asyncRenderer()));
-  ASSERT_FALSE(coordinator.asyncRenderer().isBusy());
+  coordinator.renderWorker().cancelInFlight();
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(coordinator.renderWorker()));
+  ASSERT_FALSE(coordinator.renderWorker().isBusy());
   coordinator.pollRenderResult(app, viewport, textures);
   EXPECT_TRUE(coordinator.maybeRequestRender(app, selectTool, viewport, &textures));
 
-  coordinator.asyncRenderer().cancelInFlight();
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(coordinator.asyncRenderer()));
-  EXPECT_FALSE(coordinator.asyncRenderer().isBusy());
+  coordinator.renderWorker().cancelInFlight();
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(coordinator.renderWorker()));
+  EXPECT_FALSE(coordinator.renderWorker().isBusy());
 }
 
 TEST(RenderCoordinatorTest, ZoomInvalidatesPixelCaptureWithoutMutatingSvgLayout) {
@@ -1899,7 +1899,7 @@ TEST(RenderCoordinatorTest, ZoomInvalidatesPixelCaptureWithoutMutatingSvgLayout)
   ViewportState viewport = MakeViewport(app);
   RenderCoordinator coordinator;
   SelectTool selectTool;
-  coordinator.asyncRenderer().setReplayRenderDelayForTesting(std::chrono::milliseconds(500));
+  coordinator.renderWorker().setReplayRenderDelayForTesting(std::chrono::milliseconds(500));
   RenderCoordinatorTestAccess::seedPreCommitPixelCapture(coordinator, app, viewport);
   ASSERT_NE(coordinator.documentPixelCaptureFor(app, viewport), nullptr);
   viewport.zoomAround(2.0, viewport.paneCenter());
@@ -1911,12 +1911,12 @@ TEST(RenderCoordinatorTest, ZoomInvalidatesPixelCaptureWithoutMutatingSvgLayout)
   EXPECT_FALSE(coordinator.nextPixelCaptureCanvasCommitWakeSeconds().has_value())
       << "Worker completion wakes the shell; no timer should spin while it is busy.";
 
-  ASSERT_TRUE(coordinator.asyncRenderer().isBusy());
+  ASSERT_TRUE(coordinator.renderWorker().isBusy());
   EXPECT_FALSE(coordinator.maybeRequestRender(app, selectTool, viewport, nullptr));
   EXPECT_EQ(coordinator.documentPixelCaptureFor(app, viewport), nullptr);
 
-  coordinator.asyncRenderer().cancelInFlight();
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(coordinator.asyncRenderer()));
+  coordinator.renderWorker().cancelInFlight();
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(coordinator.renderWorker()));
   EXPECT_FALSE(coordinator.nextPixelCaptureCanvasCommitWakeSeconds().has_value());
   GlTextureCache textures;
   coordinator.pollRenderResult(app, viewport, textures);
@@ -1928,8 +1928,8 @@ TEST(RenderCoordinatorTest, ZoomInvalidatesPixelCaptureWithoutMutatingSvgLayout)
   EXPECT_THAT(RenderCoordinatorTestAccess::requestedCommitGeneration(coordinator),
               ::testing::Optional(0u));
 
-  coordinator.asyncRenderer().cancelInFlight();
-  ASSERT_TRUE(tests::WaitForNoRenderInFlight(coordinator.asyncRenderer()));
+  coordinator.renderWorker().cancelInFlight();
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(coordinator.renderWorker()));
 }
 
 // ---------------------------------------------------------------------------
@@ -1942,9 +1942,9 @@ TEST(RenderCoordinatorTest, ZoomInvalidatesPixelCaptureWithoutMutatingSvgLayout)
 /// without a GPU context as long as every result is withheld.
 bool RunRenderFrame(RenderCoordinator& coordinator, EditorApp& app, SelectTool& selectTool,
                     const ViewportState& viewport, GlTextureCache& textures) {
-  if (coordinator.asyncRenderer().isBusy()) {
+  if (coordinator.renderWorker().isBusy()) {
     EXPECT_TRUE(tests::PollUntil([&] { coordinator.pollRenderResult(app, viewport, textures); },
-                                 [&] { return !coordinator.asyncRenderer().isBusy(); }))
+                                 [&] { return !coordinator.renderWorker().isBusy(); }))
         << "the worker never finished its render";
   }
   return coordinator.maybeRequestRender(app, selectTool, viewport, &textures);
@@ -1973,7 +1973,7 @@ TEST(RenderCoordinatorTest, RenderWithNothingToPresentIsNotRepostedEveryFrame) {
   SelectTool selectTool;
   const ViewportState viewport = MakeViewport(app);
   RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator);
-  coordinator.asyncRenderer().setWithholdCompositorTilesForTesting(true);
+  coordinator.renderWorker().setWithholdCompositorTilesForTesting(true);
 
   const int posted = CountPostedRenders(coordinator, app, selectTool, viewport, textures, 10);
   EXPECT_THAT(posted, ::testing::AllOf(::testing::Ge(1), ::testing::Le(2)))
@@ -2072,7 +2072,7 @@ TEST(RenderCoordinatorTest, PresentationRefreshIsPostedAfterRetriesRunOut) {
   SelectTool selectTool;
   const ViewportState viewport = MakeViewport(app);
   RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator);
-  coordinator.asyncRenderer().setWithholdCompositorTilesForTesting(true);
+  coordinator.renderWorker().setWithholdCompositorTilesForTesting(true);
   ASSERT_EQ(CountPostedRenders(coordinator, app, selectTool, viewport, textures, 10), 1);
   for (const std::chrono::milliseconds delay : NothingToPresentRetry::kRetryDelays) {
     RenderCoordinatorTestAccess::advanceFakeSchedulingClock(delay);
@@ -2097,7 +2097,7 @@ TEST(RenderCoordinatorTest, DueRetryDoesNotKeepTheIdleLoopAwake) {
   SelectTool selectTool;
   const ViewportState viewport = MakeViewport(app);
   RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator);
-  coordinator.asyncRenderer().setWithholdCompositorTilesForTesting(true);
+  coordinator.renderWorker().setWithholdCompositorTilesForTesting(true);
   ASSERT_EQ(CountPostedRenders(coordinator, app, selectTool, viewport, textures, 10), 1);
   ASSERT_THAT(coordinator.nextNothingToPresentRetryWakeSeconds(),
               ::testing::Optional(::testing::FloatNear(0.1f, 1e-4f)));
@@ -2121,7 +2121,7 @@ TEST(RenderCoordinatorTest, NothingToPresentRetryStartsOverForANewVersionOrDocum
   SelectTool selectTool;
   const ViewportState viewport = MakeViewport(app);
   RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator);
-  coordinator.asyncRenderer().setWithholdCompositorTilesForTesting(true);
+  coordinator.renderWorker().setWithholdCompositorTilesForTesting(true);
   ASSERT_EQ(CountPostedRenders(coordinator, app, selectTool, viewport, textures, 10), 1);
 
   app.applyMutation(EditorCommand::SetAttributeCommand(QuerySelector(app, "#r1"), "fill", "green"));
@@ -2146,7 +2146,7 @@ TEST(RenderCoordinatorTest, PixelCaptureWithNothingToPresentIsNotRepostedEveryFr
   SelectTool selectTool;
   const ViewportState viewport = MakeViewport(app);
   RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator);
-  coordinator.asyncRenderer().setWithholdCompositorTilesForTesting(true);
+  coordinator.renderWorker().setWithholdCompositorTilesForTesting(true);
   coordinator.setDocumentPixelCaptureEnabled(true);
 
   const int posted = CountPostedRenders(coordinator, app, selectTool, viewport, textures, 10);

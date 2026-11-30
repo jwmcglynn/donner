@@ -34,7 +34,7 @@ Guarantees callers can rely on:
   enter through `AsyncSVGDocument::applySourceEdit()` so the XML source store and live SVG
   projection change together. Tools may configure detached elements while constructing a command,
   but never mutate an element already attached to the live document.
-- **Edits cannot race the renderer.** Queued commands are flushed only while the async renderer
+- **Edits cannot race the renderer.** Queued commands are flushed only while the render worker
   reports `!isBusy()`, except that an in-canvas text session flushes its own edits immediately.
   Structured source edits and those text edits acquire the SVG document's concurrent-DOM write
   guard. A render in flight therefore either defers a queued flush or makes the edit wait until
@@ -100,7 +100,7 @@ flowchart TB
     model["Document and command model<br/>EditorApp, AsyncSVGDocument, CommandQueue"]
     sync["Source synchronization<br/>TextEditor, DocumentSyncController"]
     annotation["Annotation worker<br/>isolated parse and cascade metadata"]
-    render["Render worker<br/>AsyncRenderer, svg::Renderer, compositor"]
+    render["Render worker<br/>RenderWorker, svg::Renderer, compositor"]
     presentation["Presentation<br/>RenderCoordinator, tile and texture caches, presenters"]
   end
 
@@ -156,7 +156,7 @@ flowchart TB
 flowchart TB
   panes["Render pane<br/>viewport and dirty state"]
   coordinator["RenderCoordinator<br/>scheduling and presentation state"]
-  worker["AsyncRenderer<br/>worker state machine"]
+  worker["RenderWorker<br/>worker state machine"]
   renderer["svg::Renderer and<br/>CompositorController"]
   preview["CompositedPreview<br/>paint-ordered tiles"]
   presenter["GlTextureCache, FramePresentation and DocumentPresenter<br/>prepare tiles, seal one frame, draw document and chrome"]
@@ -190,7 +190,7 @@ sequenceDiagram
   participant Host as Host event loop
   participant Shell as EditorShell
   participant Model as EditorApp and document
-  participant Worker as AsyncRenderer
+  participant Worker as RenderWorker
   participant Output as Renderer, compositor, and presenter
 
   User->>Host: pointer, keyboard, or source edit
@@ -308,7 +308,7 @@ Attached live-DOM writes enter through two explicit, guarded paths:
 
 ### Async rendering and threading
 
-- **`AsyncRenderer`** (`donner/editor/AsyncRenderer.h`) runs a dedicated worker
+- **`RenderWorker`** (`donner/editor/RenderWorker.h`) runs a dedicated worker
   thread that has exclusive use of the `svg::Renderer` owned by `RenderWorkerBundle` and
   owns a `CompositorController`, which it recreates when the composited rendering mode changes
   and destroys while compositing is off. Its foreground state is a variant over
@@ -337,7 +337,7 @@ Attached live-DOM writes enter through two explicit, guarded paths:
   long render can delay source typing until the worker releases its guard. Moving this path onto an
   idle-frame queue is a future responsiveness improvement, not a current invariant.
 - **`RenderCoordinator`** (`donner/editor/RenderCoordinator.h`) owns the
-  renderer-side orchestration: the `RenderWorkerBundle` (renderer + `AsyncRenderer`,
+  renderer-side orchestration: the `RenderWorkerBundle` (renderer + `RenderWorker`,
   destroyed in reverse order so the worker joins before the renderer it references),
   the composited presentation, the selection-bounds cache, and render scheduling
   with pinch-zoom / canvas-size / raster-viewport debouncing, plus the scheduling policy
@@ -436,7 +436,7 @@ Preview drives the document through the same public API an embedder uses (see
 
 - **Clock.** `EditorShell` reads a monotonic host clock, quantizes it to 60 Hz ticks, and passes
   the elapsed time to `SVGDocument::setTime()` through `AsyncSVGDocument`. It advances only after
-  the previous animation frame has been presented, and not while the async renderer is busy.
+  the previous animation frame has been presented, and not while the render worker is busy.
 - **Start and stop.** Entering and leaving Preview both call `SVGDocument::restartAnimations()`, so
   playback starts at time zero and Edit restores the authored state without changing the SVG source
   or undo history. Escape also returns to Edit. Preview cannot start while a drag, Pen draft,
@@ -479,7 +479,7 @@ future multi-touch gesture integration.
 | Document write seams     | `EditorApp.h`, `CommandQueue.h`, `AsyncSVGDocument.h`, `SourceSync.h`                        | `EditorApp_tests.cc`, `CommandQueue_tests.cc`, `AsyncSVGDocument_tests.cc`, `EditorSync_tests.cc`                     |
 | Source synchronization   | `DocumentSyncController.h`, `TextEditorCore.h`                                               | `DocumentSyncController_tests.cc`, `EditorSync_tests.cc`                                                              |
 | Background annotations   | `StyleSourceAnnotations.h`                                                                   | `StyleSourceAnnotations_tests.cc`                                                                                     |
-| Render scheduling        | `RenderCoordinator.h`, `AsyncRenderer.h`                                                     | `RenderCoordinator_tests.cc`, `AsyncRenderer_tests.cc`                                                                |
+| Render scheduling        | `RenderCoordinator.h`, `RenderWorker.h`                                                     | `RenderCoordinator_tests.cc`, `RenderWorker_tests.cc`                                                                |
 | Composited presentation  | `CompositedPresentation.h`, `FramePresentation.h`, `DocumentPresenter.h`, `GlTextureCache.h` | `CompositedPresentation_tests.cc`, `FramePresentation_tests.cc`, `GlTextureCache_tests.cc`, browser compositing tests |
 | Interaction tools        | `Tool.h`, `SelectTool.h`, `PenTool.h`, `TextTool.h`                                          | tool, gesture, click, and drag-coalescing tests                                                                       |
 
@@ -495,7 +495,7 @@ entry points are:
 - `EditorShell::runFrame()` / `nextIdleWakeSeconds()` - the per-frame tick.
 - `ComputeEditorAdaptiveUiLayout()` - pure desktop/compact profile selection and
   sheet geometry.
-- `AsyncRenderer::requestRender()` / `pollResult()` / `isBusy()` - the render
+- `RenderWorker::requestRender()` / `pollResult()` / `isBusy()` - the render
   handoff; plus the replay-only test hooks documented in
   \ref DeterministicReplayTesting.
 
@@ -534,11 +534,11 @@ Native tests live under `donner/editor/tests/` and browser suites under
 - **Orchestration / document:** `EditorApp_tests.cc`, `EditorSync_tests.cc`,
   `CommandQueue_tests.cc`, `AsyncSVGDocument_tests.cc`,
   `DocumentSyncController_tests.cc`, `UndoTimeline_tests.cc`.
-- **Async rendering / compositor:** `AsyncRenderer_tests.cc`,
+- **Async rendering / compositor:** `RenderWorker_tests.cc`,
   `RenderCoordinator_tests.cc`, `CompositedPresentation_tests.cc`,
   `FramePresentation_tests.cc`, `PresentationRenderScheduler_tests.cc`,
   `GlTextureCache_tests.cc`, `EditorLayerStress_tests.cc`, the
-  `AsyncRendererFilterGroup*` / `FilterDragRepro*` correctness and perf suites, and
+  `RenderWorkerFilterGroup*` / `FilterDragRepro*` correctness and perf suites, and
   `//donner/svg/compositor:compositor_geode_splash_tests` for the masked-group drag.
 - **Tools / interaction:** `SelectTool_tests.cc`, `PenTool_tests.cc`, `TextTool_tests.cc`,
   `RenderPaneClick_tests.cc`, `RenderPaneGesture_tests.cc`, `DragCoalesce_tests.cc`,

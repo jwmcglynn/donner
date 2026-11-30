@@ -451,7 +451,7 @@ svg::Renderer CreateRenderer(std::shared_ptr<::donner::geode::GeodeDevice> geode
   }
 #ifdef __EMSCRIPTEN__
   // Browser builds never render through this instance. WebGPU handles are
-  // per-worker, so `AsyncRenderer::workerLoop` constructs its own renderer on
+  // per-worker, so `RenderWorker::workerLoop` constructs its own renderer on
   // the raster thread and substitutes it for the one every request carries.
   // Giving this instance a backend would acquire a second headless GPU device
   // on the UI thread - an adapter/device request plus a pipeline compile that
@@ -464,11 +464,11 @@ svg::Renderer CreateRenderer(std::shared_ptr<::donner::geode::GeodeDevice> geode
 #endif
 }
 
-constexpr AsyncRendererStartMode EditorRenderWorkerStartMode() {
+constexpr RenderWorkerStartMode EditorRenderWorkerStartMode() {
 #ifdef __EMSCRIPTEN__
-  return AsyncRendererStartMode::Deferred;
+  return RenderWorkerStartMode::Deferred;
 #else
-  return AsyncRendererStartMode::Immediate;
+  return RenderWorkerStartMode::Immediate;
 #endif
 }
 
@@ -964,7 +964,7 @@ std::optional<SelectTool::ActiveGesturePreview> OverlayGesturePreviewForPresenta
 RenderCoordinator::RenderWorkerBundle::RenderWorkerBundle(
     std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice)
     : renderer(CreateRenderer(std::move(geodeDevice))),
-      asyncRenderer(EditorRenderWorkerStartMode()) {}
+      worker(RenderWorkerOptions{.startMode = EditorRenderWorkerStartMode()}) {}
 
 RenderCoordinator::RenderCoordinator(std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice)
     : renderWorker_(std::move(geodeDevice)) {}
@@ -1088,7 +1088,7 @@ const DocumentPixelCapture* RenderCoordinator::documentPixelCaptureFor(
 }
 
 std::optional<float> RenderCoordinator::nextNothingToPresentRetryWakeSeconds() const {
-  if (renderWorker_.asyncRenderer.isBusy()) {
+  if (renderWorker_.worker.isBusy()) {
     return std::nullopt;
   }
   return nothingToPresentRetry_.secondsUntilRetry(schedulingNow());
@@ -1182,7 +1182,7 @@ void RenderCoordinator::noteSelectedPromotionAvailability(const RenderResult& re
 }
 
 std::optional<float> RenderCoordinator::nextViewportSettleWakeSeconds() {
-  if (!viewportSettleDue_.has_value() || renderWorker_.asyncRenderer.isBusyWithIdleWake()) {
+  if (!viewportSettleDue_.has_value() || renderWorker_.worker.isBusyWithIdleWake()) {
     return std::nullopt;
   }
   const auto remaining = *viewportSettleDue_ - schedulingNow();
@@ -1191,7 +1191,7 @@ std::optional<float> RenderCoordinator::nextViewportSettleWakeSeconds() {
 
 std::optional<float> RenderCoordinator::nextPixelCaptureCanvasCommitWakeSeconds() const {
   if (!documentPixelCaptureEnabled_ || !pixelCaptureCanvasCommitDue_.has_value() ||
-      renderWorker_.asyncRenderer.isBusy()) {
+      renderWorker_.worker.isBusy()) {
     return std::nullopt;
   }
   const auto remaining = *pixelCaptureCanvasCommitDue_ - schedulingNow();
@@ -1201,7 +1201,7 @@ std::optional<float> RenderCoordinator::nextPixelCaptureCanvasCommitWakeSeconds(
 void RenderCoordinator::noteMissingPixelCaptureResult(const std::optional<RenderResult>& result) {
   if (!result.has_value() && documentPixelCaptureEnabled_ && requestedPixelCapture_.has_value() &&
       !documentPixelCapture_.has_value() && !captureUnavailable_ &&
-      !renderWorker_.asyncRenderer.isBusy()) {
+      !renderWorker_.worker.isBusy()) {
     requestedPixelCapture_.reset();
     requestPresentationRefresh();
   }
@@ -1209,7 +1209,7 @@ void RenderCoordinator::noteMissingPixelCaptureResult(const std::optional<Render
 
 void RenderCoordinator::rejectRenderResult(const std::optional<RenderResult>& result) {
   if (result.has_value()) {
-    renderWorker_.asyncRenderer.discardUnpresentedResult(*result);
+    renderWorker_.worker.discardUnpresentedResult(*result);
   }
   rejectPixelCaptureResult(result);
 }
@@ -1846,7 +1846,7 @@ void RenderCoordinator::acceptOverviewResult(RenderResult result, EditorApp& app
   }
   if (!textures.uploadCompositedOverview(*result.compositedPreview, result.rasterViewport,
                                          result.capturedPresentation)) {
-    renderWorker_.asyncRenderer.discardUnpresentedResult(result);
+    renderWorker_.worker.discardUnpresentedResult(result);
     rejectPreparedPresentation(FramePresentationFailure::UploadRefused);
     return;
   }
@@ -1944,15 +1944,14 @@ void RenderCoordinator::pollRenderResult(
     std::optional<std::uint64_t> presentationProducerGeneration) {
   ZoneScopedN("RenderCoordinator::pollRenderResult");
   const ScopedHeapDelta pollHeapDelta(MemoryStage::AppPollResult);
-  auto resultOpt = renderWorker_.asyncRenderer.pollResult();
+  auto resultOpt = renderWorker_.worker.pollResult();
   noteMissingPixelCaptureResult(resultOpt);
 #ifdef __EMSCRIPTEN__
   // Report a GPU-wait failure whether or not a frame landed. The completed
   // frame below carries the same fields, so consume the generation either way
   // and only publish separately when there is no frame to carry them.
   {
-    const AsyncRenderer::GpuWaitFailure gpuWaitFailure =
-        renderWorker_.asyncRenderer.gpuWaitFailure();
+    const RenderWorker::GpuWaitFailure gpuWaitFailure = renderWorker_.worker.gpuWaitFailure();
     if (gpuWaitFailure.generation != publishedGpuWaitGeneration_) {
       publishedGpuWaitGeneration_ = gpuWaitFailure.generation;
       if (!resultOpt.has_value()) {
@@ -2031,7 +2030,7 @@ void RenderCoordinator::consumePolledRenderResult(
     // This bounded result leaves part of the current pane uncovered. Keep the previous
     // presentation until a matching overview can supply that missing coverage. A later camera
     // change repeats the same coverage proof before the frame builder chooses any raster.
-    renderWorker_.asyncRenderer.discardUnpresentedResult(result);
+    renderWorker_.worker.discardUnpresentedResult(result);
     rejectPreparedPresentation(FramePresentationFailure::MissingOverview);
     return;
   }
@@ -2059,7 +2058,7 @@ bool RenderCoordinator::prepareResultResources(RenderResult& result, EditorApp& 
           *result.capturedPresentation, result.compositedPreview->tiles, framePresentation_.get(),
           result.capturedPresentation->identity().sameScene(currentPresentationIdentity(app)) &&
               !app.document().hasPendingMutations())) {
-    renderWorker_.asyncRenderer.discardUnpresentedResult(result);
+    renderWorker_.worker.discardUnpresentedResult(result);
     rejectPreparedPresentation(FramePresentationFailure::IncompatiblePose);
     return false;
   }
@@ -2067,7 +2066,7 @@ bool RenderCoordinator::prepareResultResources(RenderResult& result, EditorApp& 
       hasMatchingPendingOverview(result, app) ? &*pendingOverviewResult_ : nullptr;
   if (!textures.uploadComposited(*result.compositedPreview, result.rasterViewport, overview,
                                  result.capturedPresentation)) {
-    renderWorker_.asyncRenderer.discardUnpresentedResult(result);
+    renderWorker_.worker.discardUnpresentedResult(result);
     rejectPreparedPresentation(FramePresentationFailure::UploadRefused);
     return false;
   }
@@ -2088,7 +2087,7 @@ void RenderCoordinator::presentCompositedResult(RenderResult& result, EditorApp&
     return;
   }
   if (result.overviewInfillOnly) {
-    renderWorker_.asyncRenderer.noteOverviewPresentedAsActive(result);
+    renderWorker_.worker.noteOverviewPresentedAsActive(result);
   }
   lastFrameCostBreakdown_.compositedUpload = textures.lastCompositedUploadCost();
   noteSelectedPrewarmResultPresented(result);
@@ -2252,13 +2251,13 @@ bool RenderCoordinator::canPostViewportRender(bool selectedViewportDeferred,
                                               bool needsOverviewInfill, bool captureNeeded,
                                               bool supersedeInFlight) {
   if (shouldDeferViewportRender(selectedViewportDeferred, needsOverviewInfill, captureNeeded)) {
-    if (renderWorker_.asyncRenderer.isBusy()) {
-      renderWorker_.asyncRenderer.cancelInFlight();
+    if (renderWorker_.worker.isBusy()) {
+      renderWorker_.worker.cancelInFlight();
     }
     return false;
   }
   // Speculative warmup only wakes callers that register their pending demand.
-  const bool busy = renderWorker_.asyncRenderer.isBusyWithIdleWake();
+  const bool busy = renderWorker_.worker.isBusyWithIdleWake();
   return !busy || supersedeInFlight;
 }
 
@@ -2377,7 +2376,7 @@ void RenderCoordinator::postScheduledRender(EditorApp& app, const ViewportState&
   if (requestOverviewInfill) {
     ++overviewInfillRenderTotal_;
   }
-  renderWorker_.asyncRenderer.requestRender(req);
+  renderWorker_.worker.requestRender(req);
   lastPostedAttempt_ = attempt;
   recordPixelCaptureRequest(req, desiredCapture);
   pendingPresentationRefresh_ = false;

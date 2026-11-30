@@ -18,9 +18,9 @@
 #include "donner/base/Vector2.h"
 #include "donner/base/VectorMap.h"
 #include "donner/base/VectorSet.h"
-#include "donner/editor/AsyncRenderer.h"
 #include "donner/editor/FrameCostBreakdown.h"
 #include "donner/editor/ImGuiIncludes.h"
+#include "donner/editor/RenderWorker.h"
 #ifdef DONNER_EDITOR_WGPU
 #include "donner/editor/gui/UiTextureRegistration.h"
 #endif

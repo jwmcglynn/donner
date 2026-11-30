@@ -3,7 +3,7 @@
 ///
 /// Shared replay harness for the `FilterDragRepro_*` tests. The harness
 /// exercises the full editor stack (EditorApp + SelectTool +
-/// RenderCoordinator + AsyncRenderer) against the checked-in
+/// RenderCoordinator + RenderWorker) against the checked-in
 /// `filter_drag_repro.rnr` recording against `donner_splash.svg`, and
 /// returns aggregated per-gesture stats.
 ///
