@@ -2763,6 +2763,29 @@ test("responsiveness cases render at their project's device scale", () => {
   }
 });
 
+test("the held-drag GPU delay is inert unless its variable is set", () => {
+  const spec = readFileSync(path.join(testDirectory, "browser-responsiveness.perf.ts"), "utf8");
+  const variable = "DONNER_HELD_DRAG_CANVAS_GPU_DELAY";
+  assert.match(spec, new RegExp(`^const kHeldDragGpuDelayEnv = "${variable}";$`, "m"));
+  // The case arms the delay only inside the branch that found the variable set.
+  const guard = "if (canvasGpuDelayFromEnv(kHeldDragGpuDelayEnv) !== null) {";
+  const arm = "gpuDelay = await armCanvasGpuDelayFromEnv(owner, kHeldDragGpuDelayEnv);";
+  assert.equal(spec.split(guard).length - 1, 1, "the held-drag case must check the variable once");
+  assert.equal(spec.split(arm).length - 1, 1, "the held-drag case must arm the delay once");
+  const start = spec.indexOf(guard);
+  const branch = spec.slice(start, spec.indexOf("\n        }\n", start));
+  assert.ok(branch.includes(arm), "the delay must be armed only inside the guarded branch");
+  // No target or scheduled workflow sets it, so ordinary runs leave it unset.
+  for (
+    const file of [
+      path.join(testDirectory, "BUILD.bazel"),
+      path.join(repositoryRoot, ".github/workflows/perf.yml"),
+    ]
+  ) {
+    assert.doesNotMatch(readFileSync(file, "utf8"), new RegExp(variable), `${file} must not set it`);
+  }
+});
+
 test("a presented-frame drag summary counts presented frames, not GPU submissions", async () => {
   const { kHeldDragPresentationBounds, presentedDragSummary, presentedDragFailures } = await import(
     "./presented-frame-samples.mjs"
