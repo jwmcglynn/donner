@@ -77,6 +77,9 @@ exists. After `ShutdownDefaultTaskScheduler()`, the default scheduler is not cre
 `DefaultTaskScheduler()` fails an assertion. Shut down only when no other thread is using it and
 no scope of it is live. With zero workers, every client gets the same results as with workers.
 
+Threading can also be compiled out with the `//donner/base:threading` build setting; see
+\ref BuildingDonnerThreading. Then no worker starts whatever the configuration asks for.
+
 ## Validation
 
 Focused checks:

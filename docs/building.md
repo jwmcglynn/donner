@@ -235,6 +235,7 @@ for the external-consumer setup.
 | `DONNER_TEXT_FULL`        | `OFF`         | Enable FreeType and HarfBuzz text shaping; requires `DONNER_TEXT` |
 | `DONNER_TEXT_WOFF2`       | `ON`          | Enable WOFF2 web font loading; requires `DONNER_TEXT`             |
 | `DONNER_FILTERS`          | `ON`          | Enable SVG filter effects                                         |
+| `DONNER_THREADING`        | `ON`          | Run the task scheduler on worker threads; `OFF` compiles it out   |
 
 The text options, and the matching Bazel settings below, select what the Donner libraries compile;
 they do not define preprocessor macros for code that uses Donner. To branch on the text support a
@@ -254,6 +255,31 @@ The CMake build does not build the Geode GPU backend or the native GPU runtime y
 | `--config=asan-fuzzer` | Build fuzzers with AddressSanitizer                                                                               |
 | `--config=latest_llvm` | Use the latest LLVM toolchain (required for coverage)                                                             |
 | `--config=lld`         | Force the `lld` linker; workaround for dev boxes whose default linker can't link the suite (see FAQ below)        |
+
+### Threading {#BuildingDonnerThreading}
+
+Donner's task scheduler runs parallel work on worker threads by default. One build setting,
+`//donner/base:threading`, compiles threading out: with it set to false, the scheduler starts no
+thread, every task runs inline on the thread that submits it, `TaskScheduler::workerCount()` and
+`DefaultWorkerCount()` are zero whatever the scheduler was configured with, and clients get the
+same results as with workers. The scheduler then takes no locks, so a program that calls it from
+several threads, including through `DefaultTaskScheduler()`, must serialize those calls itself. It
+is set:
+
+- inside this repository, with `--//donner/base:threading=false`;
+- in a consumer module, on the command line with `--@donner//donner/base:threading=false`, or in
+  its `MODULE.bazel` with `donner.configure(threading = False)` (only the root module's
+  `configure` tag applies, as for the other attributes);
+- in the CMake build, with `-DDONNER_THREADING=OFF`, which also stops linking the platform's
+  thread library.
+
+An Emscripten build without pthreads (no `-pthread`) gets the same inline scheduler whatever the
+setting says, so a downstream WebAssembly build needs no change. Code that must know whether it was
+built with threading includes `donner/base/ThreadingConfig.h` and tests `DONNER_THREADING_ENABLED`
+or `donner::kThreadingEnabled`.
+
+To turn workers off at run time instead, configure the default scheduler with zero workers before
+first use; see \ref Multithreading.
 
 ### Using Donner from another Bazel module {#BuildingDonnerBcr}
 

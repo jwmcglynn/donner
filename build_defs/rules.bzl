@@ -5,7 +5,7 @@ Helper rules, such as for building fuzzers.
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@bazel_features//:features.bzl", "bazel_features")
-load("//build_defs:ci_darwin.bzl", "LINUX_ONLY_TAG", "declare_darwin_variants")
+load("//build_defs:ci_darwin.bzl", "LINUX_ONLY_TAG", "declare_darwin_test_variant", "declare_darwin_variants")
 load("//build_defs:ci_linux_gpu.bzl", "linux_gpu_variant")
 load("//build_defs:ci_xcode.bzl", "ci_xcode_identity")
 load("//build_defs:wasm_profiles.bzl", "WASM_OPTION_INPUTS", "WASM_OPTION_OUTPUTS", "wasm_profile_options")
@@ -13,6 +13,7 @@ load("@bazel_tools//tools/cpp:toolchain_utils.bzl", "find_cpp_toolchain")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("//build_defs:performance.bzl", "native_speed_copts")
 load("//build_defs:sanitizer_variants.bzl", "SANITIZER_VARIANTS", "SANITIZER_VARIANT_PACKAGES")
+load("//build_defs:threading_variants.bzl", "THREADING_DISABLED_VARIANT_TESTS")
 load("//build_defs:variant_neutral.bzl", "variant_neutral_srcs")
 load("//build_defs:variant_settings.bzl", "variant_neutral_default", "variant_transition")
 load(
@@ -553,6 +554,68 @@ def _declare_sanitizer_variants(sanitizers, test_names = None, shard_count = Non
                 testonly = True,
                 **timing
             )
+
+def _threading_disabled_transition_impl(_settings, _attr):
+    return {"//donner/base:threading": False}
+
+# A product variant: libraries below it share their compiles across the other product variants,
+# separately from the threaded build, because the variant-neutral configuration keeps this setting.
+_threading_disabled_transition = variant_transition(
+    implementation = _threading_disabled_transition_impl,
+    inputs = [],
+    outputs = ["//donner/base:threading"],
+)
+
+_donner_threading_disabled_test = rule(
+    implementation = _donner_transitioned_executable_impl,
+    test = True,
+    attrs = {
+        "dep": attr.label(
+            mandatory = True,
+            executable = True,
+            cfg = _threading_disabled_transition,
+        ),
+        "fixed_test_env": attr.string_dict(),
+    } | _TRANSITIONED_TEST_COVERAGE_ATTRS,
+)
+
+def _declare_threading_disabled_variants(test_names):
+    """Adds a `ci_no_threads_{name}` variant of each named test, built with threading compiled out.
+
+    The native CI package finalizer calls it for the packages of THREADING_DISABLED_VARIANT_TESTS.
+    Each variant takes its source test's size, timeout, flakiness, shard count, tags and
+    compatibility, and gets a Darwin variant of its own.
+
+    Args:
+      test_names: The source tests, which must be `cc_test` rules of this package.
+    """
+    for name in test_names:
+        rule = native.existing_rule(name)
+        if rule == None or rule["kind"] != "cc_test":
+            fail("//%s:%s is not a cc_test of this package" % (native.package_name(), name))
+        timing = {key: rule[key] for key in ("size", "timeout", "flaky") if key in rule}
+        if rule.get("shard_count", -1) >= 0:
+            timing["shard_count"] = rule["shard_count"]
+        attrs = dict(
+            tags = list(rule["tags"]) + ["threading_disabled"],
+            target_compatible_with = rule.get("target_compatible_with", []),
+            **timing
+        )
+        _donner_threading_disabled_test(
+            name = "ci_no_threads_" + name,
+            dep = ":" + name,
+            # Lets the test check that the transition did compile threading out.
+            fixed_test_env = {"DONNER_EXPECT_THREADING_ENABLED": "0"},
+            testonly = True,
+            **attrs
+        )
+        # A shard count of -1 still marks a test that Darwin runs rather than only builds.
+        darwin_source = attrs | ({"shard_count": rule["shard_count"]} if "shard_count" in rule else {})
+        declare_darwin_test_variant(
+            struct(build = ci_platform_build, test = ci_platform_test),
+            "ci_no_threads_" + name,
+            darwin_source,
+        )
 
 # Tag for a test that opens a GPU device. It takes one unit of the `local_gpu` resource while
 # the test runs locally. .bazelrc declares one unit by default, so GPU-opening tests run one at
@@ -1622,6 +1685,9 @@ def _finalize_ci_package(name, visibility):
             sanitizer_policy.test_names,
             sanitizer_policy.shard_count,
         )
+    threading_disabled_tests = THREADING_DISABLED_VARIANT_TESTS.get(native.package_name())
+    if threading_disabled_tests:
+        _declare_threading_disabled_variants(threading_disabled_tests)
     declare_darwin_variants(struct(build = ci_platform_build, test = ci_platform_test))
 
 # Consumer builds also support Bazel 7. Only the root CI workspace needs finalizers.

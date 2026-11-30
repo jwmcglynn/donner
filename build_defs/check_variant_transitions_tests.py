@@ -50,6 +50,38 @@ class CheckVariantTransitionsTest(unittest.TestCase):
             "%s: reviewed transition %s no longer writes a variant setting; remove it from "
             "REVIEWED_SITES." % (path, name)])
 
+    def test_carried_setting_needs_a_variant_transition_that_writes_it(self):
+        carried = ["//donner/base:threading"]
+        unwritten = {"pkg/a.bzl": _transition("_other", '["//command_line_option:copt"]').replace(
+            " transition(", " variant_transition(")}
+        self.assertEqual(check.check(unwritten, _SETTINGS, carried), [
+            "//donner/base:threading is in CARRIED_VARIANT_SETTINGS but no variant_transition "
+            "writes it; remove it or declare its variant."])
+        written = {"pkg/a.bzl": _transition("_off", '["//donner/base:threading"]').replace(
+            " transition(", " variant_transition(")}
+        self.assertEqual(check.check(written, _SETTINGS, carried), [])
+
+    def test_raw_transition_writing_a_carried_setting_needs_review(self):
+        carried = ["//donner/base:threading"]
+        sources = {"pkg/a.bzl": _transition("_raw", '["//donner/base:threading"]') +
+                   _transition("_off", '["//donner/base:threading"]').replace(
+                       " transition(", " variant_transition(")}
+        problems = check.check(sources, _SETTINGS, carried)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("transition _raw writes //donner/base:threading", problems[0])
+
+    def test_setting_reset_and_carried_is_rejected(self):
+        sources = {"pkg/a.bzl": _transition("_text", '["//donner/svg/renderer:text"]').replace(
+            " transition(", " variant_transition(")}
+        self.assertEqual(check.check(sources, _SETTINGS, ["//donner/svg/renderer:text"]), [
+            "//donner/svg/renderer:text is in both VARIANT_SETTINGS and CARRIED_VARIANT_SETTINGS; "
+            "a variant setting is either reset or carried over."])
+
+    def test_carried_settings_are_read_from_the_settings_file(self):
+        text = Path(runfiles.Create().Rlocation("donner/build_defs/variant_settings.bzl")).read_text()
+        self.assertEqual(check.carried_settings(text), ["//donner/base:threading"])
+        self.assertNotIn("//donner/base:threading", check.variant_settings(text))
+
     def test_variant_settings_are_read_from_the_settings_file(self):
         text = Path(runfiles.Create().Rlocation("donner/build_defs/variant_settings.bzl")).read_text()
         settings = check.variant_settings(text)

@@ -1,5 +1,8 @@
 #include "donner/base/tasks/TaskScheduler.h"
 
+// The scheduler with threading compiled out is defined inline in its header.
+#if DONNER_THREADING_ENABLED
+
 #include <algorithm>
 #include <bit>
 #include <limits>
@@ -908,3 +911,5 @@ void TaskScheduler::workerMain(Worker& worker) {
 }
 
 }  // namespace donner::tasks
+
+#endif  // DONNER_THREADING_ENABLED

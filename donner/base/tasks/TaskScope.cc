@@ -1,5 +1,8 @@
 #include "donner/base/tasks/TaskScope.h"
 
+// The scheduler with threading compiled out is defined inline in its header.
+#if DONNER_THREADING_ENABLED
+
 #include "donner/base/Utils.h"
 
 namespace donner::tasks {
@@ -84,3 +87,5 @@ void TaskScope::wait() {
 }
 
 }  // namespace donner::tasks
+
+#endif  // DONNER_THREADING_ENABLED

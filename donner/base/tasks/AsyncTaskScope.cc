@@ -1,5 +1,8 @@
 #include "donner/base/tasks/AsyncTaskScope.h"
 
+// The scheduler with threading compiled out is defined inline in its header.
+#if DONNER_THREADING_ENABLED
+
 namespace donner::tasks {
 
 AsyncTaskScope::AsyncTaskScope(TaskScheduler& scheduler)
@@ -72,3 +75,5 @@ void AsyncTaskScope::finish(std::size_t workerIndex) {
 }
 
 }  // namespace donner::tasks
+
+#endif  // DONNER_THREADING_ENABLED

@@ -48,6 +48,7 @@ std::size_t WorkerStackSize(std::size_t bytes) {
   return (bytes + page - 1) / page * page;
 }
 
+#if DONNER_THREADING_ENABLED
 std::optional<pthread_t> TryStartThreadWithStack(std::size_t bytes, void* (*entry)(void*),
                                                  void* argument, WorkerThreadCreate create) {
   pthread_attr_t attributes;
@@ -69,5 +70,6 @@ pthread_t StartThreadWithStack(std::size_t bytes, void* (*entry)(void*), void* a
   UTILS_RELEASE_ASSERT_MSG(thread.has_value(), "A task scheduler worker thread failed to start");
   return *thread;
 }
+#endif  // DONNER_THREADING_ENABLED
 
 }  // namespace donner::tasks

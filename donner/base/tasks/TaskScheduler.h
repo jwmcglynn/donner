@@ -5,26 +5,32 @@
 /// pool.
 
 #include <atomic>
+#include <coroutine>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+
+#include "donner/base/ThreadingConfig.h"
+#include "donner/base/Utils.h"
+#include "donner/base/tasks/CoroutineFramePool.h"
+#include "donner/base/tasks/ScopeStop.h"
+#include "donner/base/tasks/WorkerPolicy.h"
+#include "donner/base/tasks/WorkerStack.h"
+
+#if DONNER_THREADING_ENABLED
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <ostream>
 #include <utility>
 #include <vector>
 
-#include "donner/base/Utils.h"
-#include "donner/base/tasks/CoroutineFramePool.h"
 #include "donner/base/tasks/FalseSharing.h"
 #include "donner/base/tasks/Parker.h"
 #include "donner/base/tasks/ParkerPool.h"
 #include "donner/base/tasks/SchedulerWork.h"
-#include "donner/base/tasks/ScopeStop.h"
 #include "donner/base/tasks/TaskRecord.h"
 #include "donner/base/tasks/WorkStealingDeque.h"
-#include "donner/base/tasks/WorkerPolicy.h"
-#include "donner/base/tasks/WorkerStack.h"
+#endif
 
 namespace donner::tasks {
 
@@ -65,6 +71,8 @@ struct TaskSchedulerOptions {
   /// Number of reserved non-worker deques. Zero disables thread adoption.
   std::size_t adoptableThreads = 1;
 };
+
+#if DONNER_THREADING_ENABLED
 
 /// A worker's state word.
 enum class WorkerState : std::uint8_t {
@@ -741,5 +749,248 @@ private:
   TaskScheduler& scheduler_;
   CoroutineResumption resumption_;
 };
+
+#else  // DONNER_THREADING_ENABLED
+
+// Threading compiled out: the same API, with every task run inline on its calling thread. The
+// options are accepted and ignored, including a seed: no worker starts, and the scheduling width is
+// zero, so every client takes its serial path.
+
+class TaskScheduler;
+class TaskScope;
+class AsyncTaskScope;
+namespace detail {
+struct ParallelForAccess;
+class TaskPromiseBase;
+}  // namespace detail
+
+/// The steps a parallel loop reports to test hooks. Without threading there are no hooks.
+enum class SchedulerStep : std::uint8_t {
+  ParallelForBeforeClaim,  //!< A loop participant is about to claim a range.
+  ParallelForAfterClaim,   //!< A loop participant has claimed or exhausted the range.
+};
+
+/// Always empty without threading: there are no slots to adopt.
+class AdoptedThread {
+public:
+  AdoptedThread() = default;
+  AdoptedThread(const AdoptedThread&) = delete;
+  AdoptedThread& operator=(const AdoptedThread&) = delete;
+  AdoptedThread(AdoptedThread&&) = delete;
+  AdoptedThread& operator=(AdoptedThread&&) = delete;
+
+  /// Always false.
+  [[nodiscard]] explicit operator bool() const { return false; }
+};
+
+/// Never suspends: the coroutine continues on the calling thread.
+class ScheduleAwaitable {
+public:
+  ScheduleAwaitable(const ScheduleAwaitable&) = delete;
+  ScheduleAwaitable& operator=(const ScheduleAwaitable&) = delete;
+
+  [[nodiscard]] bool await_ready() const noexcept { return true; }
+  void await_suspend(std::coroutine_handle<>) const noexcept {}
+  void await_resume() const noexcept {}
+
+private:
+  friend class TaskScheduler;
+  ScheduleAwaitable() = default;
+};
+
+/**
+ * The task scheduler with threading compiled out: it starts no thread, and every scope runs each
+ * spawned task inline on the spawning thread. It takes no locks: calls on one scheduler, including
+ * the default scheduler, must not overlap, and a program that uses it from several threads must
+ * serialize those calls itself.
+ */
+class TaskScheduler {
+public:
+  /// Accepts \p options and ignores everything but the coroutine frame retention.
+  explicit TaskScheduler(TaskSchedulerOptions options)
+      : options_(options), framePool_(options.retainedCoroutineFrameBytes) {}
+
+  TaskScheduler(const TaskScheduler&) = delete;
+  TaskScheduler(TaskScheduler&&) = delete;
+  TaskScheduler& operator=(const TaskScheduler&) = delete;
+  TaskScheduler& operator=(TaskScheduler&&) = delete;
+
+  /// Fails a release assertion if a \ref TaskScope, \ref AsyncTaskScope or coroutine frame of
+  /// this scheduler is live.
+  ~TaskScheduler() {
+    framePool_.assertNoLiveFrames();
+    UTILS_RELEASE_ASSERT_MSG(
+        liveScopes_ == 0, "A task scheduler was destroyed with a live TaskScope or AsyncTaskScope");
+  }
+
+  /// Always zero.
+  [[nodiscard]] std::size_t workerCount() const { return 0; }
+
+  /// Always zero: work runs inline.
+  [[nodiscard]] std::size_t schedulingWidth() const { return 0; }
+
+  /// Always true: a join runs only the caller's own work.
+  [[nodiscard]] bool canJoinWithoutRunningUnrelatedTasks() const { return true; }
+
+  /// Always zero.
+  [[nodiscard]] std::size_t workerQosRefusals() const { return 0; }
+
+  /// The requested worker stack size; no worker uses it.
+  [[nodiscard]] std::size_t workerStackBytes() const { return options_.workerStackBytes; }
+
+  /// Always empty: no thread has measured stack bounds.
+  [[nodiscard]] static std::optional<StackBounds> TryCurrentThreadUsableStack() {
+    return std::nullopt;
+  }
+
+  /// Always true: threading is compiled out.
+  [[nodiscard]] bool threadingDisabledByConfiguration() const { return true; }
+
+  /// Continues the caller inline.
+  [[nodiscard]] ScheduleAwaitable schedule() noexcept { return ScheduleAwaitable(); }
+
+  /// Always returns an empty guard.
+  [[nodiscard]] AdoptedThread adopt() { return {}; }
+
+private:
+  friend class TaskScope;
+  friend class AsyncTaskScope;
+  friend class detail::TaskPromiseBase;
+
+  const TaskSchedulerOptions options_;
+  CoroutineFramePool framePool_;
+  std::size_t liveScopes_ = 0;
+};
+
+/// A scope whose spawns run inline on the spawning thread. Joined by construction.
+class TaskScope {
+public:
+  /// @param scheduler Counts the scope as live; must outlive it.
+  explicit TaskScope(TaskScheduler& scheduler) : scheduler_(scheduler) { ++scheduler_.liveScopes_; }
+  ~TaskScope() { --scheduler_.liveScopes_; }
+
+  TaskScope(const TaskScope&) = delete;
+  TaskScope(TaskScope&&) = delete;
+  TaskScope& operator=(const TaskScope&) = delete;
+  TaskScope& operator=(TaskScope&&) = delete;
+
+  /// Runs \p work now, on the calling thread.
+  template <typename F>
+  void spawn(F&& work) {
+    work();
+  }
+
+  /// Returns false and leaves \p work with the caller: nothing can be queued.
+  template <typename F>
+  [[nodiscard]] bool trySpawn(F&&) {
+    return false;
+  }
+
+  /// Returns at once: every spawn has already run.
+  void wait() {}
+
+  /// Records the request. Spawns run inline, so none is skipped.
+  void requestStop() { stop_.request(); }
+
+  /// Whether \ref requestStop was called.
+  [[nodiscard]] bool stopRequested() const { return stop_.requested(); }
+
+private:
+  TaskScheduler& scheduler_;
+  ScopeStop stop_;
+};
+
+/// Runs \p a, then \p b, on the calling thread.
+template <typename A, typename B>
+void Join(TaskScheduler&, A&& a, B&& b) {
+  a();
+  b();
+}
+
+/// A coroutine's scope whose spawns run inline; its join completes without suspending.
+class AsyncTaskScope {
+public:
+  /// @param scheduler Counts the scope as live; must outlive it.
+  explicit AsyncTaskScope(TaskScheduler& scheduler) : scheduler_(scheduler) {
+    ++scheduler_.liveScopes_;
+  }
+
+  /// Fails a release assertion unless the scope was joined.
+  ~AsyncTaskScope() {
+    UTILS_RELEASE_ASSERT_MSG(joinCompleted_, "An AsyncTaskScope must be joined before destruction");
+    --scheduler_.liveScopes_;
+  }
+
+  AsyncTaskScope(const AsyncTaskScope&) = delete;
+  AsyncTaskScope(AsyncTaskScope&&) = delete;
+  AsyncTaskScope& operator=(const AsyncTaskScope&) = delete;
+  AsyncTaskScope& operator=(AsyncTaskScope&&) = delete;
+
+  /// Runs \p work now. Fails a release assertion after the join started.
+  template <typename F>
+  void spawn(F&& work) {
+    assertCanSpawn();
+    work();
+  }
+
+  /// Returns false and leaves \p work with the caller. Fails a release assertion after the join
+  /// started.
+  template <typename F>
+  [[nodiscard]] bool trySpawn(F&&) {
+    assertCanSpawn();
+    return false;
+  }
+
+  /// Completes without suspending: every spawn has already run.
+  class JoinAwaitable {
+  public:
+    JoinAwaitable(const JoinAwaitable&) = delete;
+    JoinAwaitable& operator=(const JoinAwaitable&) = delete;
+
+    [[nodiscard]] bool await_ready() const noexcept { return true; }
+    void await_suspend(std::coroutine_handle<>) const noexcept {}
+    void await_resume() const noexcept { scope_.joinCompleted_ = true; }
+
+  private:
+    friend class AsyncTaskScope;
+    explicit JoinAwaitable(AsyncTaskScope& scope) : scope_(scope) {}
+
+    AsyncTaskScope& scope_;
+  };
+
+  /// Records the request. Spawns run inline, so none is skipped.
+  void requestStop() { stop_.request(); }
+
+  /// Whether \ref requestStop was called.
+  [[nodiscard]] bool stopRequested() const { return stop_.requested(); }
+
+  /// Joins; fails a release assertion on a second join.
+  [[nodiscard]] JoinAwaitable join() noexcept {
+    UTILS_RELEASE_ASSERT_MSG(!joinStarted_, "An AsyncTaskScope may be joined only once");
+    joinStarted_ = true;
+    return JoinAwaitable(*this);
+  }
+
+private:
+  void assertCanSpawn() const {
+    UTILS_RELEASE_ASSERT_MSG(!joinStarted_, "An AsyncTaskScope cannot be reopened after join");
+  }
+
+  TaskScheduler& scheduler_;
+  ScopeStop stop_;
+  bool joinStarted_ = false;
+  bool joinCompleted_ = false;
+};
+
+namespace detail {
+
+/// Loop instrumentation, which has no hooks to call without threading.
+struct ParallelForAccess {
+  static void Notify(TaskScheduler&, SchedulerStep) {}
+};
+
+}  // namespace detail
+
+#endif  // DONNER_THREADING_ENABLED
 
 }  // namespace donner::tasks

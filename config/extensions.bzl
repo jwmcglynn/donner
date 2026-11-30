@@ -27,6 +27,11 @@ Text rendering tiers:
   - text=False:              No text rendering.
   - text=True:               Simple text (stb_truetype only — TTF/OTF, kern-table kerning).
   - text=True, text_full=True: Full text (FreeType hinted outlines, HarfBuzz GSUB/GPOS, WOFF2).
+
+Threading:
+  - threading=True:  The task scheduler runs work on worker threads (default).
+  - threading=False: Threading is compiled out: every task runs inline on its calling thread and
+                     no thread is started. Same as --@donner//donner/base:threading=false.
 """
 
 _DEFAULTS = dict(
@@ -34,6 +39,7 @@ _DEFAULTS = dict(
     filters = True,
     text = True,
     text_full = False,
+    threading = True,
 )
 
 _configure = tag_class(attrs = {
@@ -44,6 +50,7 @@ _configure = tag_class(attrs = {
     "filters": attr.bool(default = _DEFAULTS["filters"]),
     "text": attr.bool(default = _DEFAULTS["text"]),
     "text_full": attr.bool(default = _DEFAULTS["text_full"]),
+    "threading": attr.bool(default = _DEFAULTS["threading"]),
 })
 
 def _donner_config_repo_impl(rctx):
@@ -54,12 +61,14 @@ DONNER_CONFIG = {{
     "filters": {filters},
     "text": {text},
     "text_full": {text_full},
+    "threading": {threading},
 }}
 """.format(
         renderer = repr(rctx.attr.renderer),
         filters = repr(rctx.attr.filters),
         text = repr(rctx.attr.text),
         text_full = repr(rctx.attr.text_full),
+        threading = repr(rctx.attr.threading),
     ))
 
 _donner_config_repo = repository_rule(
@@ -69,6 +78,7 @@ _donner_config_repo = repository_rule(
         "filters": attr.bool(default = _DEFAULTS["filters"]),
         "text": attr.bool(default = _DEFAULTS["text"]),
         "text_full": attr.bool(default = _DEFAULTS["text_full"]),
+        "threading": attr.bool(default = _DEFAULTS["threading"]),
     },
 )
 
@@ -83,6 +93,7 @@ def _donner_impl(module_ctx):
                     filters = tag.filters,
                     text = tag.text,
                     text_full = tag.text_full,
+                    threading = tag.threading,
                 )
 
     _donner_config_repo(name = "donner_config", **cfg)

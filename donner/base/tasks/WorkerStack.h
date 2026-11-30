@@ -1,12 +1,15 @@
 #pragma once
 /// @file
-/// Worker threads with an explicit stack size, and the bounds of the calling thread's stack.
+/// Worker threads with an explicit stack size, and the bounds of the calling thread's stack. With
+/// threading compiled out, only the stack bounds.
 
 #include <pthread.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+
+#include "donner/base/ThreadingConfig.h"
 
 namespace donner::tasks {
 
@@ -77,6 +80,7 @@ constexpr StackBounds UsableStack(const StackBounds& platform, std::size_t usabl
   return StackBounds{platform.floor + platform.size - size, size};
 }
 
+#if DONNER_THREADING_ENABLED
 /// Thread creation entry point used by the scheduler and its failure-injection tests.
 using WorkerThreadCreate = int (*)(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
 
@@ -100,5 +104,6 @@ std::optional<pthread_t> TryStartThreadWithStack(std::size_t bytes, void* (*entr
  * @return The thread, to pass to `pthread_join`.
  */
 pthread_t StartThreadWithStack(std::size_t bytes, void* (*entry)(void*), void* argument);
+#endif  // DONNER_THREADING_ENABLED
 
 }  // namespace donner::tasks

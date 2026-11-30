@@ -1,0 +1,11 @@
+"""Tests that also run with threading compiled out.
+
+The native CI package finalizer gives each test listed here a `ci_no_threads_<name>` variant that
+builds the test and everything it links with `//donner/base:threading=false`, through a
+configuration transition, so the one native CI invocation runs both forms. The listed tests must
+pass in both: the compiled-out form runs every task inline on the calling thread.
+"""
+
+THREADING_DISABLED_VARIANT_TESTS = {
+    "donner/base/tasks": ("default_task_scheduler_tests", "scheduler_api_tests"),
+}

@@ -4,7 +4,8 @@
 
 #include <atomic>
 #include <cstddef>
-#include <mutex>
+
+#include "donner/base/tasks/SchedulerMutex.h"
 
 namespace donner::tasks {
 
@@ -43,7 +44,7 @@ private:
 
   void release(Allocation* allocation) noexcept;
 
-  std::mutex mutex_;
+  SchedulerMutex mutex_;
   Allocation* free_ = nullptr;
   const std::size_t maxRetainedBytes_;
   std::size_t retainedBytes_ = 0;

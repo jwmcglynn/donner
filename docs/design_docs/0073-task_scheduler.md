@@ -270,18 +270,22 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
     work to close a gap is not in this estimate.
 - [ ] Milestone S7: Configuration and threading switch (2.25 days). After S1; the build setting
       itself can land first.
-  - [ ] `//donner/base:threading` with its `donner.configure(threading = ...)` attribute, the
+  - [x] `//donner/base:threading` with its `donner.configure(threading = ...)` attribute, the
         CMake option `DONNER_THREADING`, the scheduler's inline implementation selected by it, and
-        the preprocessor rule for Emscripten without pthreads (0.75 day).
-  - [ ] The compiled-out test variant through a configuration transition, added to
-        `VARIANT_SETTINGS`, with the scheduler tests (0.5 day).
+        the preprocessor rule for Emscripten without pthreads (0.75 day):
+        `//donner/base:threading_config` (`DONNER_THREADING_ENABLED`).
+  - [x] The compiled-out test variant through a configuration transition, added to
+        `CARRIED_VARIANT_SETTINGS`, with the scheduler tests (0.5 day):
+        `//donner/base/tasks:ci_no_threads_scheduler_api_tests` and
+        `//donner/base/tasks:ci_no_threads_default_task_scheduler_tests`, listed in
+        `build_defs/threading_variants.bzl`.
   - [x] `DefaultTaskScheduler()` and its configure and shutdown calls (0.75 day):
         `//donner/base/tasks:default_task_scheduler_tests`. The `--threads` option of `donner-cli`
         is in S8's `svg::RendererOptions` item: until a renderer passes its scheduler to a client,
         no stage of the CLI runs on the default scheduler, and the option would have no effect.
-  - [ ] Document the setting, the module attribute, the CMake option, the runtime option and the
-        breaking changes of [Renderer threading](#renderer-threading) in `docs/building.md` and
-        `docs/multithreading.md` (0.25 day).
+  - [x] Document the setting, the module attribute, the CMake option and the runtime option in
+        `docs/building.md` and `docs/multithreading.md` (0.25 day). The breaking changes of
+        [Renderer threading](#renderer-threading) are documented with S8, which makes them.
   - Done when: the compiled-out variant and the default (threaded) build both run the scheduler
     tests in CI, and a consumer-module build with `threading = False` builds `@donner//:donner`.
 - [ ] Milestone S8: Renderer threading and the render worker (11.5 days). After S5 and S7.
@@ -302,8 +306,8 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
   - [ ] Native Geode and the Geode editor marked incompatible with the setting, and the symbol
         check of [Renderer threading](#renderer-threading) over Donner's own object files (1 day).
   - [ ] The plain Wasm module's target-level transition to `threading = false`, registered in
-        `build_defs/check_variant_transitions.py` because it writes a `VARIANT_SETTINGS` member,
-        and the symbol check run on it in the Wasm CI job (0.5 day).
+        `build_defs/check_variant_transitions.py` because it writes a `CARRIED_VARIANT_SETTINGS`
+        member, and the symbol check run on it in the Wasm CI job (0.5 day).
   - Done when: the compiled-out variant renders the renderer's golden tests and the editor's
     replay goldens bit-identically to the threaded build, and the symbol check is green on both
     the native compiled-out variant and the plain Wasm module, and was observed red with one
@@ -661,8 +665,9 @@ Multithreading is on by default. Two controls change that, one at run time and o
   - Values: `true` (the default, threading compiled in) and `false`.
   - What `false` does: the scheduler API stays source-compatible, and `TaskScheduler`, both scope
     types, `Join`, `ParallelFor`, `Task<T>` and `adopt()` compile to the inline implementation.
-    `workerCount()` and `DefaultWorkerCount()` are 0, `adopt()` returns an empty object, every
-    client takes its serial path, and the renderer changes as listed under
+    `workerCount()`, `schedulingWidth()` and `DefaultWorkerCount()` are 0, a seed is ignored,
+    `adopt()` returns an empty object, `schedule()` and an `AsyncTaskScope` join complete without
+    suspending, every client takes its serial path, and the renderer changes as listed under
     [Renderer threading](#renderer-threading). Donner's own sources also compile with
     `-fno-threadsafe-statics`, so function-local statics take no guard calls.
   - How a consumer module sets it: on the command line,
@@ -671,6 +676,12 @@ Multithreading is on by default. Two controls change that, one at run time and o
     for the other attributes. Inside this repository it is `--//donner/base:threading=false`.
   - Relation to the runtime option: compiling out wins. The runtime option is accepted and
     ignored, and the scheduler reports zero workers.
+  - Where it is implemented: `//donner/base:threading_config` defines `DONNER_THREADING_DISABLED`
+    for every library that depends on it when the setting is false, and
+    `donner/base/ThreadingConfig.h` turns that and the Emscripten rule below into
+    `DONNER_THREADING_ENABLED`. The scheduler's public headers define the inline implementation
+    when it is 0; the threaded sources compile to nothing, and the scheduler's dependency on its
+    parker pool, the only one that parks a thread that is not a worker, is dropped.
   - Emscripten without pthreads: one macro, `DONNER_THREADING_ENABLED`, is false when the
     setting is `false` or when an Emscripten build lacks `__EMSCRIPTEN_PTHREADS__`. The scheduler,
     the Donner lock type and the once flag all key on it, so every existing downstream non-pthread
@@ -694,9 +705,14 @@ Multithreading is on by default. Two controls change that, one at run time and o
     `Threads::Threads` only when it is on. The CMake mirror builds the libraries only, which is
     what the setting covers.
   - CI: the default build runs threaded. One test variant, a configuration transition in the
-    single native Bazel invocation, with the setting added to `VARIANT_SETTINGS` in
-    `build_defs/variant_settings.bzl` (the reset list), builds and tests with threading compiled
-    out and runs the native symbol check. The Wasm half does not run there: the plain module needs
+    single native Bazel invocation, builds and tests with threading compiled out; with S8 it also
+    runs the native symbol check. The setting is in `CARRIED_VARIANT_SETTINGS` in
+    `build_defs/variant_settings.bzl`, the variant settings that the variant-neutral configuration
+    keeps instead of resetting, because a define that reaches public headers cannot be reset at
+    library compile edges without opting out every dependent library. Libraries still share
+    their compiles across the other product variants, once for each value of the setting.
+    `build_defs/check_variant_transitions.py` fails when a carried setting is also reset or no
+    `variant_transition` writes it. The Wasm half does not run there: the plain module needs
     the `common:wasm` flags (`enable_wasm`, `renderer_backend=tiny_skia`, `text=false`), which only
     `--config=wasm` sets, so the existing Wasm CI job, which builds with `--config=wasm`, runs the
     symbol check on the module it ships. The W6 compiled-out benchmark binary is built through the
@@ -712,8 +728,16 @@ Multithreading is on by default. Two controls change that, one at run time and o
   - Renderer Wasm without pthreads: `threading = false` through its own transition, 0 workers.
 
 The scheduler's tests run in both modes: every scheduler test at 0, 1 and 4 workers and in
-seeded mode in the default build, and again in the compiled-out variant, where they run at zero
-workers and assert `workerCount() == 0` whatever the options asked for. Each client's
+seeded mode in the default build. The tests of the public API (`scheduler_api_tests` and
+`default_task_scheduler_tests`) run again in the compiled-out variant, where every mode runs at
+zero workers and the tests assert `workerCount() == 0` whatever the options asked for, with the
+same results. The tests that reach the threaded scheduler's internals (the sleep and wake
+protocol, scopes on workers, adoption, worker stacks and policy, and the parker pool) use
+`scheduler_test_utils`, which is incompatible with the compiled-out setting, so a broad build with
+threading compiled out skips them, as it skips the style pass's `style_parallel_tests`; the cases
+of `css_cascade_renderer_options_tests` that assert scheduled work skip themselves. The deque,
+parker and record-pool tests do not depend on the setting and run in both. Each compiled-out
+variant also has a macOS form, `ci_darwin_ci_no_threads_<test>`. Each client's
 differential tests compare serial and threaded output in the default build and run serially in
 the compiled-out variant.
 

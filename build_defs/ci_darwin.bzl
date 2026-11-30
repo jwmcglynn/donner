@@ -76,6 +76,21 @@ def _variant(ci, name, source, profile, run, gpu, prefix, extra_tags, excluded_t
     else:
         ci.build(**attrs)
 
+def declare_darwin_test_variant(ci, name, source):
+    """Emit the Darwin variant of a test that the package finalizer itself declared.
+
+    `native.existing_rules()` in the finalizer does not list rules the finalizer declares, so
+    `declare_darwin_variants` cannot see them.
+
+    Args:
+      ci: The CI rule struct passed to `declare_darwin_variants`.
+      name: The test's name.
+      source: The attributes the test was declared with, as `native.existing_rule` returns them.
+    """
+    tags = list(source.get("tags", []))
+    run = "shard_count" in source and _runs_in_native_lane(tags)
+    _variant(ci, name, source, "ordinary", run, "resources:local_gpu:1" in tags, "ci_darwin_", [])
+
 def declare_darwin_variants(ci):
     """Emit the package's native variants after all its original rules have been declared."""
     special = _SPECIAL.get(native.package_name(), {})

@@ -1,5 +1,17 @@
 #include "donner/base/tasks/WorkerPolicy.h"
 
+#if !DONNER_THREADING_ENABLED
+
+namespace donner::tasks {
+
+std::size_t DefaultWorkerCount() {
+  return 0;
+}
+
+}  // namespace donner::tasks
+
+#else  // DONNER_THREADING_ENABLED
+
 #include <unistd.h>
 
 #if defined(__APPLE__)
@@ -222,3 +234,5 @@ int detail::TrySetCurrentWorkerQos(WorkerQos qos) {
 }
 
 }  // namespace donner::tasks
+
+#endif  // DONNER_THREADING_ENABLED

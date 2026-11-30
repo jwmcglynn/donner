@@ -24,6 +24,7 @@ retaining the original dependency graph.
 from __future__ import annotations
 
 import argparse
+import itertools
 from contextlib import ExitStack, contextmanager
 import ast
 import json
@@ -86,12 +87,10 @@ class CMakeConfig:
     text: bool
     text_full: bool
     filters: bool
+    threading: bool = True
 
 
-# The matrix covers every valid combination of the public CMake feature
-# booleans (`DONNER_TEXT_FULL` implies `DONNER_TEXT`).  Per-config Bazel attrs
-# are merged into CMake conditions from this truth table.
-CMAKE_CONFIGS: Tuple[CMakeConfig, ...] = (
+_FEATURE_CONFIGS: Tuple[CMakeConfig, ...] = (
     CMakeConfig("default", (), text=True, text_full=False, filters=True),
     CMakeConfig("no_text", ("--config=no-text",), text=False, text_full=False, filters=True),
     CMakeConfig("no_filters", ("--config=no-filters",), text=True, text_full=False, filters=False),
@@ -104,6 +103,22 @@ CMAKE_CONFIGS: Tuple[CMakeConfig, ...] = (
         text_full=True,
         filters=False,
     ),
+)
+
+# The matrix covers every valid combination of the public CMake feature
+# booleans (`DONNER_TEXT_FULL` implies `DONNER_TEXT`), each with threading on
+# and off.  Per-config Bazel attrs are merged into CMake conditions from this
+# truth table.
+CMAKE_CONFIGS: Tuple[CMakeConfig, ...] = _FEATURE_CONFIGS + tuple(
+    CMakeConfig(
+        config.name + "_no_threads",
+        config.bazel_args + ("--//donner/base:threading=false",),
+        text=config.text,
+        text_full=config.text_full,
+        filters=config.filters,
+        threading=False,
+    )
+    for config in _FEATURE_CONFIGS
 )
 
 _CONFIG_BY_NAME = {config.name: config for config in CMAKE_CONFIGS}
@@ -786,6 +801,7 @@ _CONDITION_VARIABLES: Tuple[Tuple[str, str], ...] = (
     ("DONNER_TEXT", "text"),
     ("DONNER_TEXT_FULL", "text_full"),
     ("DONNER_FILTERS", "filters"),
+    ("DONNER_THREADING", "threading"),
 )
 
 
@@ -813,6 +829,22 @@ def _term_to_condition(term: Tuple[Optional[bool], ...]) -> str:
     return " AND ".join(f"({part})" if part.startswith("NOT ") else part for part in parts)
 
 
+def _candidate_terms(
+    requested: FrozenSet[str],
+) -> List[Tuple[Tuple[Optional[bool], ...], FrozenSet[str]]]:
+    """Every condition term whose sampled configs are a nonempty subset of ``requested``."""
+    candidates: List[Tuple[Tuple[Optional[bool], ...], FrozenSet[str]]] = []
+    for term in itertools.product((None, False, True), repeat=len(_CONDITION_VARIABLES)):
+        covered = frozenset(
+            config.name
+            for config in CMAKE_CONFIGS
+            if _config_matches_term(config, term)
+        )
+        if covered and covered.issubset(requested):
+            candidates.append((term, covered))
+    return candidates
+
+
 def _condition_for_config_names(config_names: Iterable[str]) -> Optional[str]:
     """Return a compact CMake condition for a set of sampled config names.
 
@@ -825,19 +857,7 @@ def _condition_for_config_names(config_names: Iterable[str]) -> Optional[str]:
     if not requested:
         return "FALSE"
 
-    candidates: List[Tuple[Tuple[Optional[bool], ...], FrozenSet[str]]] = []
-    for text in (None, False, True):
-        for text_full in (None, False, True):
-            for filters in (None, False, True):
-                term = (text, text_full, filters)
-                covered = frozenset(
-                    config.name
-                    for config in CMAKE_CONFIGS
-                    if _config_matches_term(config, term)
-                )
-                if covered and covered.issubset(requested):
-                    candidates.append((term, covered))
-
+    candidates = _candidate_terms(requested)
     candidates.sort(key=lambda item: (sum(value is not None for value in item[0]), _term_to_condition(item[0])))
 
     best: Optional[Tuple[int, int, int, Tuple[str, ...]]] = None
@@ -868,7 +888,7 @@ def _condition_for_config_names(config_names: Iterable[str]) -> Optional[str]:
     search(0, frozenset(), tuple())
     if best is None:
         return " OR ".join(
-            f"({_term_to_condition((config.text, config.text_full, config.filters))})"
+            f"({_term_to_condition(tuple(getattr(config, attr) for _, attr in _CONDITION_VARIABLES))})"
             for config in CMAKE_CONFIGS
             if config.name in requested
         )
@@ -1067,7 +1087,9 @@ def generate_root(output_dir: Path = Path(".")) -> None:
         f.write("option(DONNER_TEXT \"Enable text rendering (stb_truetype)\" ON)\n")
         f.write("option(DONNER_TEXT_FULL \"Enable full text rendering: FreeType + HarfBuzz\" OFF)\n")
         f.write("option(DONNER_TEXT_WOFF2 \"Enable WOFF2 font support (requires DONNER_TEXT)\" ON)\n")
-        f.write("option(DONNER_FILTERS \"Enable SVG filter effects\" ON)\n\n")
+        f.write("option(DONNER_FILTERS \"Enable SVG filter effects\" ON)\n")
+        f.write("option(DONNER_THREADING \"Run the task scheduler on worker threads; OFF compiles "
+                "threading out\" ON)\n\n")
 
         # Validation
         f.write("# Validate options\n")
@@ -1079,6 +1101,10 @@ def generate_root(output_dir: Path = Path(".")) -> None:
         f.write("endif()\n")
         f.write("if(DONNER_TEXT_FULL AND NOT DONNER_TEXT)\n")
         f.write("  message(FATAL_ERROR \"DONNER_TEXT_FULL requires DONNER_TEXT to be ON\")\n")
+        f.write("endif()\n\n")
+
+        f.write("if(DONNER_THREADING)\n")
+        f.write("  find_package(Threads REQUIRED)\n")
         f.write("endif()\n\n")
 
         f.write("set(BUILD_GMOCK ON CACHE BOOL \"\" FORCE)\n\n")
@@ -1410,6 +1436,20 @@ def _write_guarded_line(f, condition: Optional[str], line: str) -> None:
         f.write(f"if({condition})\n")
         f.write(f"  {line}")
         f.write("endif()\n")
+
+
+# The library every threading-dependent target reaches; it carries the thread library link.
+_THREADING_CONFIG_TARGET = "donner_base_threading_config"
+
+
+def _emit_threading_link(f, cmake_name: str, scope: str) -> None:
+    """Link the platform thread library to the threading configuration when threading is on.
+
+    Bazel links it implicitly; CMake needs it named, and only when threading is compiled in.
+    """
+    if cmake_name == _THREADING_CONFIG_TARGET:
+        _write_guarded_line(
+            f, "DONNER_THREADING", f"target_link_libraries({cmake_name} {scope} Threads::Threads)\n")
 
 
 def _emit_links_and_system_includes(
@@ -1755,6 +1795,7 @@ def _emit_package_target(
         e.scope,
         targets_by_cmake_name,
     )
+    _emit_threading_link(f, e.cmake_name, e.scope)
     if e.condition:
         f.write(f"endif() # {e.condition}\n")
 
@@ -1858,6 +1899,7 @@ _KNOWN_EXTERNAL_TARGETS: Set[str] = {
     # System libraries
     "${FREETYPE_LIBRARIES}", "${HARFBUZZ_LIBRARIES}",
     "${FONTCONFIG_LIBRARIES}",
+    "Threads::Threads",
     # Fallback umbrella
     "donner",
 }
@@ -2297,6 +2339,7 @@ def _generate_unchecked(output_dir):
     print("  -DDONNER_TEXT_FULL=ON                 Enable FreeType + HarfBuzz shaping")
     print("  -DDONNER_TEXT_WOFF2=OFF               Disable WOFF2 support")
     print("  -DDONNER_FILTERS=OFF                  Disable filter effects")
+    print("  -DDONNER_THREADING=OFF                Compile threading out of the task scheduler")
 
 
 
