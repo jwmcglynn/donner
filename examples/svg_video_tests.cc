@@ -57,7 +57,7 @@ std::span<const std::uint8_t> Bytes(const std::string& data) {
 
 /// The committed clip, decoded and converted to RGBA.
 std::vector<RendererBitmap> DecodeCommittedClip() {
-  static const std::string data = ReadRunfile("examples/svg_video/clip.ivf");
+  static const std::string data = ReadRunfile("examples/video/clip.ivf");
   IvfParseResult parsed = ParseIvf(Bytes(data));
   if (const auto* error = std::get_if<std::string>(&parsed)) {
     ADD_FAILURE() << *error;
@@ -82,7 +82,7 @@ std::vector<RendererBitmap> DecodeCommittedClip() {
 }
 
 std::optional<svg::SVGDocument> LoadPlayer() {
-  const std::string source = ReadRunfile("examples/svg_video/player.svg");
+  const std::string source = ReadRunfile("examples/video/player.svg");
   ParseWarningSink warnings;
   auto parsed = svg::parser::SVGParser::ParseSVG(source, warnings);
   if (parsed.hasError()) {
@@ -105,7 +105,7 @@ RendererBitmap Composed(RendererBitmap backdrop, const RendererBitmap& frame, Ve
 }
 
 TEST(SvgVideoTest, CommittedClipDecodesToItsFrames) {
-  const std::string data = ReadRunfile("examples/svg_video/clip.ivf");
+  const std::string data = ReadRunfile("examples/video/clip.ivf");
   IvfParseResult parsed = ParseIvf(Bytes(data));
   ASSERT_THAT(std::holds_alternative<IvfFile>(parsed), IsTrue());
   const IvfFile& ivf = std::get<IvfFile>(parsed);
@@ -278,7 +278,7 @@ TEST(SvgVideoIvfTest, DecoderRejectsCorruptAndOversizedFrames) {
               IsFalse());
 
   // A real frame larger than the size the container declared.
-  const std::string data = ReadRunfile("examples/svg_video/clip.ivf");
+  const std::string data = ReadRunfile("examples/video/clip.ivf");
   IvfParseResult parsed = ParseIvf(Bytes(data));
   ASSERT_THAT(std::holds_alternative<IvfFile>(parsed), IsTrue());
   std::unique_ptr<VideoDecoder> small = CreateAv1Decoder(Vector2i(64, 36));

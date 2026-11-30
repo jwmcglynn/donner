@@ -1,10 +1,10 @@
 /// @file
 /// Renders the `svg_video` example's animated clip with Donner and writes the frames as a Y4M
-/// stream for an AV1 encoder. `examples/svg_video/make_clip.sh` runs it and records the encoder
+/// stream for an AV1 encoder. `examples/video/make_clip.sh` runs it and records the encoder
 /// command; the committed clip is its output.
 ///
 /// ```sh
-/// bazel run //examples:svg_video_clip_frames -- examples/svg_video/clip.svg frames.y4m
+/// bazel run //examples:svg_video_clip_frames -- examples/video/clip.svg frames.y4m
 /// ```
 
 #include <cstdio>

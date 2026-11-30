@@ -233,8 +233,8 @@ longer samples it.
 \snippet svg_video.cc host_texture_pool
 
 The complete program, `examples/svg_video.cc`, writes PNGs of chosen frames with
-`bazel run //examples:svg_video -- --png-frames=0,24 examples/svg_video/player.svg
-examples/svg_video/clip.ivf`, and with `--config=geode` and `--window` plays the clip in a window.
+`bazel run //examples:svg_video -- --png-frames=0,24 examples/video/player.svg
+examples/video/clip.ivf`, and with `--config=geode` and `--window` plays the clip in a window.
 Its decoder, dav1d, is a development dependency of the example only; `svg_video --notice` prints
 the attribution the example carries for it.
 

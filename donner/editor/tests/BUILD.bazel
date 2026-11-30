@@ -65,6 +65,7 @@ donner_cc_library(
         "//donner/svg/renderer/geode:__pkg__",
         "//donner/svg/renderer/tests:__pkg__",
         "//donner/svg/tool:__pkg__",
+        "//examples:__pkg__",
         "//tools/mcp-servers/editor-control:__pkg__",
     ],
     deps = [

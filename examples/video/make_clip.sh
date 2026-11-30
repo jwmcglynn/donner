@@ -5,7 +5,7 @@
 # The encode is an offline step because no AV1 encoder is practical as a Bazel dependency; the
 # decode, render and test steps are hermetic. Run from the repository root:
 #
-#   examples/svg_video/make_clip.sh <scratch-dir>
+#   examples/video/make_clip.sh <scratch-dir>
 #
 # The committed clip was produced on macOS arm64 with aomenc from libaom 3.14.1 ("AOMedia Project
 # AV1 Encoder 3.14.1"), rendering the frames with the default TinySkia backend.
@@ -24,9 +24,9 @@ mkdir -p "${scratch}"
 frames="$(cd "${scratch}" && pwd)/clip.y4m"
 
 # BAZEL may name a bazel command with startup options.
-${BAZEL:-bazel} run //examples:svg_video_clip_frames -- examples/svg_video/clip.svg "${frames}"
+${BAZEL:-bazel} run //examples:svg_video_clip_frames -- examples/video/clip.svg "${frames}"
 aomenc --ivf --passes=1 --end-usage=q --cq-level=30 --cpu-used=6 --threads=1 \
   --lag-in-frames=0 --kf-max-dist=48 \
   --color-primaries=bt709 --transfer-characteristics=bt709 --matrix-coefficients=bt709 \
-  --limit=48 -o examples/svg_video/clip.ivf "${frames}"
-ls -l examples/svg_video/clip.ivf
+  --limit=48 -o examples/video/clip.ivf "${frames}"
+ls -l examples/video/clip.ivf

@@ -13,9 +13,9 @@
  *
  * ```sh
  * bazel run //examples:svg_video -- --png-frames=0,24 \
- *     examples/svg_video/player.svg examples/svg_video/clip.ivf
+ *     examples/video/player.svg examples/video/clip.ivf
  * bazel run --config=geode //examples:svg_video -- --window \
- *     examples/svg_video/player.svg examples/svg_video/clip.ivf
+ *     examples/video/player.svg examples/video/clip.ivf
  * ```
  *
  * The decoder is dav1d, an example-only dependency; `--notice` prints its license notice with

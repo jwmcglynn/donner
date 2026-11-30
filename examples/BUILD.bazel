@@ -465,8 +465,8 @@ donner_cc_binary(
     name = "svg_video",
     srcs = ["svg_video.cc"],
     data = [
-        "svg_video/clip.ivf",
-        "svg_video/player.svg",
+        "video/clip.ivf",
+        "video/player.svg",
     ],
     defines = select({
         ":native_geode_enabled": ["DONNER_EXAMPLE_VIDEO_WINDOW"],
@@ -499,12 +499,12 @@ native_test(
     out = "svg_video_test_bin",
     args = [
         "--png-frames=0,24,47",
-        "$(rootpath svg_video/player.svg)",
-        "$(rootpath svg_video/clip.ivf)",
+        "$(rootpath video/player.svg)",
+        "$(rootpath video/clip.ivf)",
     ],
     data = [
-        "svg_video/clip.ivf",
-        "svg_video/player.svg",
+        "video/clip.ivf",
+        "video/player.svg",
     ],
     target_compatible_with = _NATIVE_ONLY,
 )
@@ -513,8 +513,8 @@ donner_cc_test(
     name = "svg_video_tests",
     srcs = ["svg_video_tests.cc"],
     data = [
-        "svg_video/clip.ivf",
-        "svg_video/player.svg",
+        "video/clip.ivf",
+        "video/player.svg",
     ],
     opens_gpu_device = True,
     target_compatible_with = _NATIVE_ONLY,
@@ -533,7 +533,7 @@ donner_cc_test(
     ],
 )
 
-# Renders the clip's animation to Y4M for the offline encode in `svg_video/make_clip.sh`.
+# Renders the clip's animation to Y4M for the offline encode in `video/make_clip.sh`.
 donner_cc_binary(
     name = "svg_video_clip_frames",
     srcs = ["svg_video_clip_frames.cc"],
