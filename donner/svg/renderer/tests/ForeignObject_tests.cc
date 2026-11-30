@@ -68,8 +68,7 @@ constexpr std::string_view kBackdrop = "<rect width='16' height='16' fill='#3070
 /// A flood over the default filter region: the object bounding box of the filtered group, grown by
 /// 10% on each side. The group paints nothing else, so the flood shows the box its children give
 /// it, and nothing when that box is empty.
-constexpr std::string_view kBoxFlood =
-    "<filter id='box'><feFlood flood-color='#20c040'/></filter>";
+constexpr std::string_view kBoxFlood = "<filter id='box'><feFlood flood-color='#20c040'/></filter>";
 
 /// Renders \p child inside a group filtered with \ref kBoxFlood, over the backdrop.
 RendererBitmap RenderInBoxFloodGroup(std::string_view child) {
