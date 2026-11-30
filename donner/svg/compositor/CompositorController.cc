@@ -1955,18 +1955,22 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
     }
   }
   const bool anyEntityDirty = !dirtyEntitySnapshot.empty();
-  const auto* renderTreeState = registry.ctx().find<components::RenderTreeState>();
+  auto* renderTreeState = registry.ctx().find<components::RenderTreeState>();
   const bool needsFullRebuild = renderTreeState != nullptr && renderTreeState->needsFullRebuild;
-  // A document-wide restyle marks no entity dirty. An `id` edit requests one, and it can retarget
-  // any paint, `<use>`, clip, mask, filter or marker reference, so no cached tile or layer can be
-  // trusted to still show what its references resolve to, and the layer detectors must see the
-  // restyled render tree.
-  const bool needsFullStyleRecompute =
-      renderTreeState != nullptr && renderTreeState->needsFullStyleRecompute;
+  // An `id` edit marks no entity dirty, but it can retarget any paint, `<use>`, clip, mask, filter
+  // or marker reference to either id. No cached tile or layer can be trusted to still show what its
+  // references resolve to, and the layer detectors must see the restyled render tree.
+  const bool idsChanged = renderTreeState != nullptr && renderTreeState->idsChanged;
+  if (idsChanged) {
+    // `rootDirty_` persists until a frame rebuilds the composition, so consuming the flag here
+    // cannot lose the invalidation if this frame ends early.
+    rootDirty_ = true;
+    renderTreeState->idsChanged = false;
+  }
   // `documentDirty` gets flipped to false further down if the fast-path
   // handles the dirty set surgically, so that the subsequent prepare /
   // detector / rasterize steps take the "nothing changed" branch.
-  bool documentDirty = anyEntityDirty || needsFullRebuild || needsFullStyleRecompute;
+  bool documentDirty = anyEntityDirty || needsFullRebuild || idsChanged;
 
   // Fast path: the drag-release `SetTransformCommand` mutation flips the
   // dragged entity's `DirtyFlagsComponent` with only position-related bits
@@ -2257,7 +2261,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // this fine-grained is what lets drag-release → drag-again on the same
   // entity reuse all the mandatory-filter bitmaps instead of paying the
   // full filter rasterization cost every time.
-  if (needsFullRebuild || needsFullStyleRecompute) {
+  if (needsFullRebuild) {
     rootDirty_ = true;
   }
 

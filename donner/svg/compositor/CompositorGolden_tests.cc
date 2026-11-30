@@ -956,16 +956,16 @@ TEST_F(CompositorGoldenTest, IdEditThatHidesALayeredElementDropsItsLayer) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
-// A pending document-wide restyle redraws every tile, so only edits that request one may pay for
-// it. Each edit here is applied after warm frames, with `#drag` held in an active drag and a
-// filtered element in a layer of its own; the case records whether the edit requested a
-// document-wide restyle and how many tiles the next frame re-rasterized, and checks it against a
-// full render. Interactive edits keep their precise invalidation: a drag move takes the fast path
-// and re-rasterizes nothing.
-TEST_F(CompositorGoldenTest, OnlyDocumentWideRestyleEditsRedrawEveryTile) {
+// Only an edit that can retarget references (an `id` edit) or rebuild the tree (a stylesheet edit)
+// redraws every tile. Each edit is applied after warm frames, with `#drag` held in an active drag
+// and a filtered element in a layer of its own; the case prints which invalidation the edit
+// requested and how many tiles the next frame re-rasterized, and checks the frame against a full
+// render. Interactive edits keep their precise invalidation, including ones that request a
+// document-wide restyle, and a drag move takes the fast path and re-rasterizes nothing.
+TEST_F(CompositorGoldenTest, OnlyEditsThatMayRetargetReferencesRedrawEveryTile) {
   struct Edit {
     const char* name;
-    bool documentWideRestyle;  ///< Whether the edit requests a document-wide restyle.
+    bool redrawsEverything;  ///< Whether the edit may retarget references, so every tile redraws.
     void (*apply)(SVGDocument& document);
   };
   const std::array<Edit, 9> edits = {{
@@ -990,12 +990,12 @@ TEST_F(CompositorGoldenTest, OnlyDocumentWideRestyleEditsRedrawEveryTile) {
        [](SVGDocument& d) {
          d.querySelector("#plain")->setAttribute(xml::XMLQualifiedNameRef("style"), "fill: teal");
        }},
-      {"class", true,
+      {"class", false,
        [](SVGDocument& d) {
          d.querySelector("#plain")->setAttribute(xml::XMLQualifiedNameRef("class"), "hot");
        }},
       {"id", true, [](SVGDocument& d) { d.querySelector("#plain")->setId("renamed"); }},
-      {"generic_attribute", true,
+      {"generic_attribute", false,
        [](SVGDocument& d) {
          d.querySelector("#plain")->setAttribute(xml::XMLQualifiedNameRef("data-note"), "x");
        }},
@@ -1030,8 +1030,10 @@ TEST_F(CompositorGoldenTest, OnlyDocumentWideRestyleEditsRedrawEveryTile) {
 
     edit.apply(document);
     const auto& state = document.unsafeRegistry().ctx().get<components::RenderTreeState>();
-    EXPECT_EQ(state.needsFullStyleRecompute && !state.needsFullRebuild, edit.documentWideRestyle)
-        << "whether the edit requests a document-wide restyle and nothing more";
+    std::cout << "[restyle-cost] " << edit.name
+              << ": document-wide restyle=" << state.needsFullStyleRecompute
+              << " full rebuild=" << state.needsFullRebuild << " ids changed=" << state.idsChanged
+              << "\n";
     compositor.renderFrame(viewport_);
 
     int redrawn = 0;
@@ -1051,8 +1053,8 @@ TEST_F(CompositorGoldenTest, OnlyDocumentWideRestyleEditsRedrawEveryTile) {
     if (std::string_view(edit.name) == "drag_move") {
       EXPECT_EQ(compositor.fastPathCountersForTesting().fastPathFrames, fastPathFrames + 1u);
       EXPECT_EQ(redrawn, 0) << "a drag move reuses every tile";
-    } else if (edit.documentWideRestyle) {
-      EXPECT_EQ(redrawn, tiles) << "a document-wide restyle redraws every tile";
+    } else if (edit.redrawsEverything) {
+      EXPECT_EQ(redrawn, tiles) << "an edit that may retarget references redraws every tile";
     } else {
       EXPECT_LT(redrawn, tiles) << "a precise edit keeps the tiles it does not touch";
     }

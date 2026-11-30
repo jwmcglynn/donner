@@ -814,6 +814,7 @@ void SVGElement::setId(std::string_view id) {
   handle_.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
       *handle_.registry(), xml::XMLQualifiedName("id"), RcString(id));
   markNeedsFullStyleRecompute(handle_);
+  getRenderTreeState(handle_).idsChanged = true;
 }
 
 RcString SVGElement::className() const {

@@ -90,6 +90,11 @@ struct RenderTreeState {
   /// True if the render tree has been built at least once.
   bool hasBeenBuilt = false;
 
+  /// True after an element's `id` changed, until a compositor that caches drawn content consumes
+  /// it. A fragment reference to either id (paint, `<use>`, clip, mask, filter, marker) may resolve
+  /// to a different element, and the elements that hold those references are not marked dirty.
+  bool idsChanged = false;
+
   /// True if only the rendering instances must be rebuilt from the current computed components,
   /// for example after the context paint an external `<use>` supplies changes.
   bool needsInstanceRebuild = false;
