@@ -388,7 +388,8 @@ geode::HostTextureFrame HostFrame(geode::GeodeDevice& device, test::Texel color,
 /// The document every Geode host texture case composites: the frame, a promoted divider and a
 /// `<use>` copy of the frame, so a rebind re-rasterizes segments through offscreen renderers.
 std::optional<SVGDocument> HostTextureDocument() {
-  return Parse(std::string(kElement) + std::string(kDivider) + "<use id='copy' href='#fo' x='20'/>");
+  return Parse(std::string(kElement) + std::string(kDivider) +
+               "<use id='copy' href='#fo' x='20'/>");
 }
 
 TEST(ForeignObjectCompositorTests, HostTextureFrameStaysGpuResident) {

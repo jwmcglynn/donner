@@ -21,9 +21,9 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/gpu/Device.h"
 #include "donner/gpu/TextureExport.h"
-#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/SVGForeignObjectElement.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
@@ -535,7 +535,8 @@ TEST(ForeignObjectHostTextureTests, CallbackMayBindTheNextFrame) {
   bool rebound = false;
   HostTextureFrame first = WrapPattern(*SharedDevice(), kFrameSize, PatternTexel, [&] {
     calledUnderAccess = document->handle()->currentThreadHasAccess();
-    HostTextureFrame frame = WrapPattern(*SharedDevice(), kFrameSize, Solid(color), next.callback());
+    HostTextureFrame frame =
+        WrapPattern(*SharedDevice(), kFrameSize, Solid(color), next.callback());
     nextLease = frame.lease;
     rebound = element.setRenderTarget(std::move(frame.frame));
   });
