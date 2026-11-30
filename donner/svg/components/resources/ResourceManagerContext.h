@@ -5,8 +5,7 @@
 #include <memory>
 #include <span>
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -15,6 +14,8 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/RcString.h"
 #include "donner/base/Vector2.h"
+#include "donner/base/VectorMap.h"
+#include "donner/base/VectorSet.h"
 #include "donner/css/FontFace.h"
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/SubDocumentCache.h"
@@ -253,7 +254,7 @@ private:
   /// Identity of each registered declaration, as it was when first registered, to its index in
   /// \ref fontFaces_. Keyed on the declaration as announced rather than as stored, because URL
   /// sources are rewritten in place once their bytes resolve.
-  std::unordered_map<std::string, size_t> fontFaceIndexByIdentity_;
+  VectorMap<std::string, size_t> fontFaceIndexByIdentity_;
 
   /// Indexes into \ref fontFaces_ for font faces with URL sources that need hydration.
   std::vector<size_t> fontFaceIndexesToLoad_;
@@ -266,7 +267,7 @@ private:
     size_t size = 0;
     std::uint64_t revision = 0;
   };
-  std::unordered_map<Entity, StylesheetFontFaceRegistration> stylesheetFontFaceRegistrations_;
+  VectorMap<Entity, StylesheetFontFaceRegistration> stylesheetFontFaceRegistrations_;
   std::vector<std::size_t> programmaticFontFaces_;
   std::optional<std::vector<std::size_t>> layeredFontFaceOrder_;
   std::optional<std::uint64_t> layeredFontOrderRevision_;
@@ -286,7 +287,7 @@ private:
   mutable size_t remainingResourceBytes_;
 
   /// Bounded negative cache for image fetch, parse, and decode failures.
-  mutable std::unordered_set<RcString> failedImageUrls_;
+  mutable VectorSet<RcString> failedImageUrls_;
 
   /// Remaining application fetch calls before external loading latches closed.
   mutable size_t remainingResourceFetchAttempts_;
@@ -294,7 +295,7 @@ private:
   using CachedFetchResult = std::variant<std::vector<uint8_t>, ResourceLoaderError>;
 
   /// Positive and negative external fetch cache, shared by images, fonts, and subdocuments.
-  mutable std::unordered_map<std::string, CachedFetchResult> externalFetchCache_;
+  mutable VectorMap<std::string, CachedFetchResult> externalFetchCache_;
 
   /// An external SVG document admitted in the current admission pass.
   struct AdmittedExternalSvg {
@@ -305,7 +306,7 @@ private:
   };
 
   /// External SVG documents admitted in the current admission pass, keyed by URL.
-  std::unordered_map<RcString, AdmittedExternalSvg> admittedExternalSvgs_;
+  VectorMap<RcString, AdmittedExternalSvg> admittedExternalSvgs_;
 
   /// External fetch resource-limit accounting.
   mutable FetchSecurityStats fetchSecurityStats_;
