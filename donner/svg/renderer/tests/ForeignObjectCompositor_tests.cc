@@ -234,12 +234,13 @@ TEST(ForeignObjectCompositorTests, FeImageReference) {
 
 TEST(ForeignObjectCompositorTests, BindingRedrawsOnlyWhatDrawsTheFrame) {
   // The element is only in <defs>; its <use> copy sits in the segment after the promoted divider.
-  // A new frame must redraw that segment alone, not the canvas.
+  // A new frame must redraw that segment alone: not the segments before and after it, which a
+  // mark left on the undrawn element in <defs> would reach, and not the promoted layers.
   std::optional<SVGDocument> document =
       Parse("<rect x='1' y='10' width='4' height='4' fill='yellow'/><defs>" +
             std::string(kElement) + "</defs>" + std::string(kDivider) +
             "<use id='copy' href='#fo' x='20'/><rect id='other' x='26' y='10' width='4' height='4' "
-            "fill='white'/>");
+            "fill='white'/><rect x='1' y='1' width='2' height='2' fill='black'/>");
   ASSERT_THAT(document.has_value(), IsTrue());
   SVGForeignObjectElement element = document->querySelector("#fo")->cast<SVGForeignObjectElement>();
   ASSERT_THAT(element.setRenderTarget(Frame(200, 40)), IsTrue());
@@ -253,7 +254,7 @@ TEST(ForeignObjectCompositorTests, BindingRedrawsOnlyWhatDrawsTheFrame) {
   const auto segmentsBefore = compositor.snapshotSegmentInspectorRows();
   const auto layersBefore =
       compositor.snapshotLayerInspectorRows(CompositorController::SnapshotThumbnails::Omit);
-  ASSERT_THAT(segmentsBefore.size(), Ge(2u));
+  ASSERT_THAT(segmentsBefore.size(), Eq(3u));
   ASSERT_THAT(layersBefore.size(), Eq(2u));
 
   ASSERT_THAT(element.setRenderTarget(Frame(40, 200)), IsTrue());
@@ -267,6 +268,8 @@ TEST(ForeignObjectCompositorTests, BindingRedrawsOnlyWhatDrawsTheFrame) {
       << "the segment before the divider does not draw the frame";
   EXPECT_THAT(segmentsAfter[1].generation, testing::Ne(segmentsBefore[1].generation))
       << "the segment with the <use> copy draws the frame";
+  EXPECT_THAT(segmentsAfter[2].generation, Eq(segmentsBefore[2].generation))
+      << "the segment after the last layer does not draw the frame";
   ASSERT_THAT(layersAfter.size(), Eq(layersBefore.size()));
   for (std::size_t i = 0; i < layersAfter.size(); ++i) {
     EXPECT_THAT(layersAfter[i].rasterizeCount, Eq(layersBefore[i].rasterizeCount))
