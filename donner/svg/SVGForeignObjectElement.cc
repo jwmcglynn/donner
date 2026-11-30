@@ -95,7 +95,8 @@ std::shared_ptr<const RenderTargetFrame> MakeFrame(Registry& registry, RendererI
     return nullptr;
   }
   const Vector2i size = bitmap.dimensions;
-  const std::size_t bytes = static_cast<std::size_t>(size.x) * static_cast<std::size_t>(size.y) * 4u;
+  const std::size_t bytes =
+      static_cast<std::size_t>(size.x) * static_cast<std::size_t>(size.y) * 4u;
   const auto* family = registry.ctx().find<components::DocumentResourceFamilyContext>();
   const std::shared_ptr<components::DocumentResourceFamilyBudget> budget =
       family != nullptr ? family->budget : nullptr;

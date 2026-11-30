@@ -96,7 +96,7 @@ private:
     registry_.on_update<Component>().template disconnect<&LayoutWork::Increment>();
   }
 
-  Registry & registry_;
+  Registry& registry_;
 };
 
 /// All preparation work counters for one document.
