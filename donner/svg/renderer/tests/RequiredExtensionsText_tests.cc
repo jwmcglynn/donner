@@ -53,9 +53,9 @@ TEST(RequiredExtensionsTextTests, SpanFollowsDeclarationAcrossRenders) {
   const RendererBitmap withoutSpan = RenderText("A");
   const RendererBitmap withSpan = RenderText("A<tspan>B</tspan>");
   // Premise: the span paints pixels of its own, so the oracles differ.
-  EXPECT_NONFATAL_FAILURE(CompareBitmapToBitmap(withSpan, withoutSpan, "span_premise",
-                                                PixelmatchIdentityParams()),
-                          "pixels differ");
+  EXPECT_NONFATAL_FAILURE(
+      CompareBitmapToBitmap(withSpan, withoutSpan, "span_premise", PixelmatchIdentityParams()),
+      "pixels differ");
 
   std::optional<SVGDocument> document = ParseText(
       "A<tspan requiredExtensions='" + std::string(kRenderTargetExtension) + "'>B</tspan>");
