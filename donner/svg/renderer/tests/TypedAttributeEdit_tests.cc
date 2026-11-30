@@ -22,6 +22,7 @@
 #include "donner/base/xml/XMLParser.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGLinearGradientElement.h"
 #include "donner/svg/SVGMarkerElement.h"
 #include "donner/svg/components/text/TextPathComponent.h"
@@ -714,6 +715,30 @@ TEST_P(TypedAttributeEditScopeTest, TextPathSpacingEditUpdatesTheTypedState) {
   textPath.setAttribute(AttributeName("spacing"), "auto");
   textPath.removeAttribute(AttributeName("spacing"));
   EXPECT_THAT(spacing(), Eq(components::TextPathSpacing::Exact));
+}
+
+// Setting a path length through the typed setter after a render redraws the dash pattern it
+// scales, like a document authored with that path length.
+TEST_P(TypedAttributeEditScopeTest, SetPathLengthAfterRenderRedrawsTheDashes) {
+  const std::string dashed =
+      "d='M2 8 H14' stroke='black' stroke-width='3' stroke-dasharray='2 2' fill='none'";
+  std::optional<SVGDocument> document =
+      Parse("<path id='p' " + dashed + " pathLength='24'/>", GetParam());
+  ASSERT_THAT(document, Optional(testing::_));
+  std::optional<SVGDocument> fresh = Parse("<path " + dashed + " pathLength='6'/>", GetParam());
+  ASSERT_THAT(fresh, Optional(testing::_));
+  const RendererBitmap expected = RenderDocumentWithActiveBackend(*fresh);
+
+  std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  renderer->draw(*document);
+  ASSERT_THAT(
+      IdentityMismatchCount(SnapshotActiveFrame(*renderer), expected, "path-length-premise"),
+      Gt(0));
+  document->querySelector("#p")->cast<SVGGeometryElement>().setPathLength(6.0);
+  renderer->draw(*document);
+  editor::tests::CompareBitmapToBitmap(SnapshotActiveFrame(*renderer), expected,
+                                       "path-length-setter",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 INSTANTIATE_TEST_SUITE_P(Sources, TypedAttributeEditScopeTest,

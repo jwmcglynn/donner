@@ -2226,7 +2226,6 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGTextPathElement>(SVGParserConte
     }
     element.entityHandle().get_or_emplace<components::TextPathComponent>().inlinePath =
         std::move(inlinePath);
-    element.invalidateTextGeometry();
   } else if (name == XMLQualifiedNameRef("startOffset")) {
     element.setStartOffset(ParseLengthAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("textLength")) {
@@ -2246,15 +2245,12 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGTextPathElement>(SVGParserConte
     element.entityHandle().get_or_emplace<components::TextPathComponent>().method =
         value == "stretch" ? components::TextPathMethod::Stretch
                            : components::TextPathMethod::Align;
-    element.invalidateTextGeometry();
   } else if (name == XMLQualifiedNameRef("side")) {
     element.entityHandle().get_or_emplace<components::TextPathComponent>().side =
         value == "right" ? components::TextPathSide::Right : components::TextPathSide::Left;
-    element.invalidateTextGeometry();
   } else if (name == XMLQualifiedNameRef("spacing")) {
     element.entityHandle().get_or_emplace<components::TextPathComponent>().spacing =
         value == "auto" ? components::TextPathSpacing::Auto : components::TextPathSpacing::Exact;
-    element.invalidateTextGeometry();
   } else if (name == XMLQualifiedNameRef("x")) {
     SmallVector<Lengthd, 1> list;
     if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {

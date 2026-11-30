@@ -1071,13 +1071,20 @@ bool SVGDocument::endAnimation(const SVGElement& animation, double offset) {
 
 namespace {
 
+/// Whether \p name is a `<line>` coordinate, which the generic attribute projection parses into
+/// the line's typed state itself.
+bool IsLineCoordinate(const SVGElement& element, const xml::XMLQualifiedNameRef& name) {
+  return element.type() == ElementType::Line && name.namespacePrefix.empty() &&
+         (name.name == "x1" || name.name == "y1" || name.name == "x2" || name.name == "y2");
+}
+
 /// Whether an edit of \p name may change typed state the generic attribute projection does not
-/// derive. `id`, `class` and `style` are handled by that projection. While an animation overrides
-/// the attribute, the animation owns its typed state and applies the edited value as the new base
-/// once the animation no longer overrides it.
+/// derive. `id`, `class`, `style` and `<line>` coordinates are handled by that projection. While an
+/// animation overrides the attribute, the animation owns its typed state and applies the edited
+/// value as the new base once the animation no longer overrides it.
 bool HasTypedStateToReapply(const SVGElement& element, const xml::XMLQualifiedNameRef& name) {
   if (name == xml::XMLQualifiedNameRef("id") || name == xml::XMLQualifiedNameRef("class") ||
-      name == xml::XMLQualifiedNameRef("style")) {
+      name == xml::XMLQualifiedNameRef("style") || IsLineCoordinate(element, name)) {
     return false;
   }
   const auto* animated = element.entityHandle().try_get<components::AnimatedValuesComponent>();
