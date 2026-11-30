@@ -3774,6 +3774,34 @@ TEST_F(RendererRegressionTests, TextSpanWithNoFillIsNotFilledWithTheTextPaint) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, TextSpanReferencingANonPaintServerIsNotPaintedWithTheTextPaint) {
+  // A tspan whose fill or stroke references an element that exists but is neither a gradient nor a
+  // pattern paints its fallback color, or nothing without one, as a shape with the same paint does,
+  // inside text painted with a solid, a gradient or a pattern.
+  constexpr std::string_view kShape = R"svg(<rect id="shape" width="10" height="10"/>)svg";
+  constexpr std::string_view kNoFill = R"svg(fill="none")svg";
+  for (const TextStrokePaintCase& paint : kTextStrokePaints) {
+    SCOPED_TRACE(paint.label);
+    const std::string defs = std::string(paint.defs) + std::string(kShape);
+    const std::string fill = R"svg(fill=")svg" + std::string(paint.paint) + "\"";
+    const std::string stroke =
+        R"svg(fill="none" stroke-width="2" stroke=")svg" + std::string(paint.paint) + "\"";
+    const std::array<SpanStrokeCase, 4> cases = {{
+        {"span_fill_non_paint_server", fill, R"svg(fill="url(#shape)")svg", "", fill, kNoFill,
+         false, defs, /*pathPerGlyph=*/true},
+        {"span_fill_non_paint_server_fallback", fill, R"svg(fill="url(#shape) green")svg", "", fill,
+         R"svg(fill="green")svg", false, defs, /*pathPerGlyph=*/true},
+        {"span_stroke_non_paint_server", stroke, R"svg(stroke="url(#shape)")svg", "", stroke,
+         kNoFill, false, defs},
+        {"span_stroke_non_paint_server_fallback", stroke, R"svg(stroke="url(#shape) green")svg", "",
+         stroke, R"svg(fill="none" stroke-width="2" stroke="green")svg", false, defs},
+    }};
+    for (const SpanStrokeCase& testCase : cases) {
+      ExpectSpanStrokesMatchOutlinePaths(testCase);
+    }
+  }
+}
+
 /// A pattern of a tspan's own, different from every paint of \ref kTextStrokePaints.
 constexpr std::string_view kSpanOwnPattern =
     R"svg(<pattern id="own" patternUnits="userSpaceOnUse" width="6" height="6">)svg"
