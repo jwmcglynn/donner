@@ -136,6 +136,14 @@ TEST(ForeignObjectTests, OwnFilterRunsWithNothingBound) {
       "foreign_object_own_filter", PixelmatchIdentityParams());
 }
 
+TEST(ForeignObjectTests, OwnOpacityAppliesToFilterOutput) {
+  CompareBitmapToBitmap(
+      Render("<foreignObject x='4' y='3' width='8' height='6' filter='url(#box)' opacity='0.5'/>"),
+      Render("<rect x='4' y='3' width='8' height='6' fill='none' filter='url(#box)'"
+             " opacity='0.5'/>"),
+      "foreign_object_own_opacity", PixelmatchIdentityParams());
+}
+
 TEST(ForeignObjectTests, OwnClipPathUsesTheRectangle) {
   constexpr std::string_view kClip =
       "<clipPath id='clip' clipPathUnits='objectBoundingBox'><circle cx='.5' cy='.5' r='.4'/>"
