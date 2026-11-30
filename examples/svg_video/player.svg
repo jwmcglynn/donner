@@ -9,7 +9,8 @@
   <rect x="24" y="14" width="352" height="212" rx="16" fill="url(#bezel)"/>
   <rect x="36" y="26" width="328" height="188" rx="6" fill="#000"/>
   <circle cx="200" cy="220" r="3" fill="#66ccff"/>
-  <!-- The host binds each decoded video frame to this element. Without a host, the fallback shows. -->
+  <!-- The host binds each decoded video frame to #video. A <switch> draws its first child whose
+       conditions hold, so the fallback is there for a renderer that skips the element. -->
   <switch>
     <foreignObject id="video" x="40" y="30" width="320" height="180"/>
     <g id="fallback">

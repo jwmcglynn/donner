@@ -7,7 +7,7 @@ load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
 load("@rules_python//python:defs.bzl", "py_test")
 load("//build_defs:dep_audit.bzl", "configured_dependency_audit_test")
 load("//build_defs:packaged_resources.bzl", "packaged_resource_bundle")
-load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_library", "donner_cc_test", "donner_multi_transitioned_test", "identical_code_folding_linkopts")
+load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_test", "donner_multi_transitioned_test", "identical_code_folding_linkopts")
 load("//tools/rust_boundary:dependency_audit.bzl", "no_rust_dependency_audit_test")
 
 config_setting(
@@ -402,7 +402,7 @@ selects.config_setting_group(
     ],
 )
 
-donner_cc_library(
+cc_library(
     name = "svg_video_media",
     srcs = [
         "svg_video_av1.cc",
