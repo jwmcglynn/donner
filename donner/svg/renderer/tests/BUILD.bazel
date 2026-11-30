@@ -1728,6 +1728,52 @@ donner_cc_test(
     }),
 )
 
+# Host textures lent to foreignObject frames: drawing, accounting and lease retirement on Geode.
+donner_cc_library(
+    name = "host_texture_test_utils",
+    testonly = 1,
+    hdrs = ["HostTextureTestUtils.h"],
+    target_compatible_with = select({
+        "//donner/svg/renderer/geode:geode_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//donner/base",
+        "//donner/gpu",
+        "//donner/svg/renderer:renderer_image",
+        "//donner/svg/renderer/geode:geode_device",
+        "@com_google_gtest//:gtest",
+    ],
+)
+
+donner_cc_test(
+    name = "foreign_object_host_texture_tests_impl",
+    srcs = ["ForeignObjectHostTexture_tests.cc"],
+    target_compatible_with = select({
+        "//donner/svg/renderer/geode:geode_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":host_texture_test_utils",
+        "//donner/base",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/renderer",
+        "//donner/svg/renderer:renderer_geode",
+        "//donner/svg/renderer/geode:geode_device",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_multi_transitioned_test(
+    name = "foreign_object_host_texture_tests",
+    testonly = 1,
+    dep = ":foreign_object_host_texture_tests_impl",
+    opens_gpu_device = True,
+    renderer_backend = "geode",
+)
+
 # Transition wrapper: flips renderer_backend=geode + enable_geode=true so this
 # target is reachable from `bazel test //...` without --config=geode.
 donner_multi_transitioned_test(
