@@ -616,7 +616,8 @@ public:
    * kRenderTargetExtension only when the host binds content to `foreignObject` elements.
    *
    * Changing the set rebuilds the render tree, as \ref setUserLanguages does, without reparsing
-   * the document.
+   * the document. The set belongs to this document only: SVG sub-documents loaded through
+   * `<image>` do not see it.
    *
    * @param extensions Supported extension IRIs. Duplicates are ignored, and entries that are empty
    *   or contain whitespace are dropped, since no token can equal them.

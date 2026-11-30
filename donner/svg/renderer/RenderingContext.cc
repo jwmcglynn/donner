@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "donner/base/RcString.h"
+#include "donner/base/Utils.h"
 #include "donner/base/parser/LengthParser.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
@@ -1582,8 +1583,9 @@ private:
   /// Extension IRIs the host declared, for evaluating `requiredExtensions`. Empty by default.
   std::vector<RcString> supportedExtensions_;
 
-  /// The cached languages and extensions, for conditional-processing evaluation.
-  ConditionalProcessingContext conditionalContext() const {
+  /// The cached languages and extensions, for conditional-processing evaluation. The result
+  /// borrows this object's lists, so use it within the evaluation call that receives it.
+  ConditionalProcessingContext conditionalContext() const UTILS_LIFETIME_BOUND {
     return ConditionalProcessingContext{.userLanguages = userLanguages_,
                                         .supportedExtensions = supportedExtensions_};
   }

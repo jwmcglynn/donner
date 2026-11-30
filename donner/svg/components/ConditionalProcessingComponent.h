@@ -46,6 +46,9 @@ struct ConditionalProcessingComponent {
 
 /**
  * The host's answers that conditional processing evaluates against.
+ *
+ * A call-scoped parameter object: it borrows the language and extension lists it views, so build
+ * it for one evaluation call and never store it past the lifetime of the lists it points to.
  */
 struct ConditionalProcessingContext {
   /// User's preferred languages, in priority order (see \ref SVGDocument::setUserLanguages).
@@ -66,7 +69,8 @@ std::vector<RcString> NormalizeSupportedExtensions(std::vector<RcString> extensi
 
 /**
  * Evaluates a `requiredExtensions` attribute value: true when the value is blank, or when every
- * whitespace-separated token equals, byte for byte, an entry of \p supportedExtensions. Runs in
+ * token, separated by ASCII whitespace (space, tab, line feed, vertical tab, form feed and
+ * carriage return), equals, byte for byte, an entry of \p supportedExtensions. Runs in
  * time linear in the value's length times the logarithm of the declared list's size.
  *
  * @param requiredExtensions Raw attribute value.

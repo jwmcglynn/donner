@@ -94,7 +94,7 @@ TEST(RequiredExtensionsTests, OrdinaryElementRendersOnlyWhenDeclared) {
       "required_extensions_element_shown", PixelmatchIdentityParams());
 }
 
-TEST(RequiredExtensionsTests, ChangingDeclarationChangesNextRenderWithoutReparse) {
+TEST(RequiredExtensionsTests, ChangingDeclarationChangesNextRenderAndKeepsTheTree) {
   std::optional<SVGDocument> document = Parse(SwitchRequiring(kRenderTargetExtension));
   ASSERT_THAT(document, testing::Ne(std::nullopt));
   const std::optional<SVGElement> group = document->querySelector("g");
@@ -117,7 +117,8 @@ TEST(RequiredExtensionsTests, ChangingDeclarationChangesNextRenderWithoutReparse
   CompareBitmapToBitmap(renderer.takeSnapshot(), Render(kGreen), "required_extensions_cleared",
                         PixelmatchIdentityParams());
 
-  // A reparse would rebuild the elements from source; the same entity proves the tree was kept.
+  // The element keeps its entity and the source is unchanged. The invalidation comparison in
+  // SVGDocument_tests shows the change takes the same render-tree rebuild as a language change.
   const std::optional<SVGElement> groupAfter = document->querySelector("g");
   ASSERT_THAT(groupAfter, testing::Ne(std::nullopt));
   EXPECT_THAT(groupAfter->entityHandle().entity(), testing::Eq(groupEntity));

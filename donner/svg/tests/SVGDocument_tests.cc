@@ -284,12 +284,12 @@ TEST(SVGDocument, SupportedExtensionsRoundTripAndNoOpSkipsInvalidation) {
 
   EXPECT_THAT(InvalidationOf(document, [](SVGDocument& d) { d.setSupportedExtensions({}); }),
               testing::Eq(PendingInvalidation{}));
-  EXPECT_FALSE(document.hasPendingRenderInvalidation());
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
 
   document.setSupportedExtensions({RcString("https://example.test/b"),
                                    RcString("https://example.test/a"),
                                    RcString("https://example.test/b"), RcString("")});
-  EXPECT_TRUE(document.hasPendingRenderInvalidation());
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
   EXPECT_THAT(
       document.supportedExtensions(),
       testing::ElementsAre(RcString("https://example.test/a"), RcString("https://example.test/b")));

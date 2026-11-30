@@ -164,13 +164,20 @@ TEST(SystemLanguageMatchRankTest, SubtagAndCaseRulesMatchSystemLanguageMatches) 
   EXPECT_THAT(SystemLanguageMatchRank("eng", userLanguages), Eq(std::nullopt));
 }
 
+/// Matches a \ref ConditionalProcessingComponent whose non-language attributes pass with no
+/// declared extensions.
+MATCHER(NonLanguagePasses, std::string("non-language conditional-processing attributes ") +
+                               (negation ? "fail" : "pass")) {
+  return NonLanguageConditionalProcessingPasses(arg, {});
+}
+
 TEST(NonLanguageConditionalProcessingPassesTest, IgnoresSystemLanguage) {
   ConditionalProcessingComponent conditional;
   conditional.systemLanguage = "ru-RU";
-  EXPECT_TRUE(NonLanguageConditionalProcessingPasses(conditional, {}));
+  EXPECT_THAT(conditional, NonLanguagePasses());
 
   conditional.requiredExtensions = "http://example.org/bogus";
-  EXPECT_FALSE(NonLanguageConditionalProcessingPasses(conditional, {}));
+  EXPECT_THAT(conditional, Not(NonLanguagePasses()));
 }
 
 TEST(EvaluateConditionalProcessingTest, NoAttributesEvaluatesToTrue) {
