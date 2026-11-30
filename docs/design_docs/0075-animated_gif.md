@@ -5,16 +5,17 @@
 **Model:** Withheld
 **Requested by:** Jeff McGlynn
 **Created:** 2026-11-30
-**Tracking:** [#2839](https://github.com/jwmcglynn/donner/issues/2839); reuses the content-frame
-invalidation seam of [0074](0074-foreign_object_host_content.md)
+**Tracking:** [#2839](https://github.com/jwmcglynn/donner/issues/2839),
+[#2899](https://github.com/jwmcglynn/donner/issues/2899); reuses the content-frame invalidation
+seam of [0074](0074-foreign_object_host_content.md)
 
 ## Summary
 
-An `<image>` that references an animated GIF shows only its first frame: the image loader decodes
-GIFs with the single-image decoder. This design plays the animation on the host-driven document
-clock that SMIL animation already uses, without a reparse, a style or layout pass, or a render-tree
-rebuild when the frame changes, and with resource limits that cover the whole animation rather
-than one frame.
+`ImageLoader` decodes GIF first frames through `GifAnimation` and `GifFrameDecoder`, leaving
+uncovered pixels transparent as browsers do. Animated `<image>` playback builds on that same
+decoder and advances on the host-driven document clock that SMIL animation already uses, without a
+reparse, a style or layout pass, or a render-tree rebuild when the frame changes, and with
+resource limits that cover the whole animation rather than one frame.
 
 ## Goals
 
@@ -48,13 +49,17 @@ Each stage is safe to merge on its own.
   - [x] `GifAnimation` indexes frames, delays, disposal, transparency, interlace and the loop count
         without decoding pixels, admitting frames until a limit is reached.
   - [x] `GifFrameDecoder` composites one frame per call onto a canvas, lazily, with restart.
+  - [x] `ImageLoader` decodes GIF first frames through `GifAnimation` and `GifFrameDecoder`,
+        keeping uncovered pixels transparent
+        ([#2899](https://github.com/jwmcglynn/donner/issues/2899)).
   - [x] Unit tests for every disposal method, transparency, interlace, clipping, limits and
         malformed input; the image loader fuzzer indexes and decodes GIF inputs.
 - [ ] Stage B: playback.
   - [ ] Attach `GifAnimation` to `ImageResource` in `ImageLoader` for GIFs with more than one
-        admitted frame (keeping first-frame pixels unchanged) and charge both the index and the
-        decoder's retained buffers through the non-latching decoded-image reservation.
-  - [ ] Frame selection from document time, with the per-draw work bound below.
+        admitted frame and charge both the index and the decoder's retained buffers through the
+        non-latching decoded-image reservation.
+  - [ ] Frame selection from document time (`N + 1` plays for positive loop count `N`, forever for
+        `0`, once when absent), with the per-draw work bound below.
   - [ ] Mark the `<image>` with the content-frame mark when its frame changes, and report the next
         frame boundary through the animation scheduling hosts already use.
   - [ ] TinySkia and Geode drawing; Geode replaces the resident texture of the image's revision.
@@ -97,12 +102,11 @@ clipped, and only its part inside the screen is stored. A frame that does not in
 at all ends admission, like a zero-size frame. Transparent-index pixels and indices past the color
 table are not drawn; they leave the canvas as it was.
 
-Frame 0 deliberately reproduces the current single-image fill. That decoder fills pixels the first
-frame does not cover with the global color table entry of the background index, opaque, when that
-index is nonzero, but with red and blue exchanged
-([#2899](https://github.com/jwmcglynn/donner/issues/2899)). Frame 0 does the same, so a host
-switching from the static image to the animation sees no change; both paths are to be corrected
-together. Later frames do not use the background color.
+Both static `<image>` loading (`ImageLoader`) and animated playback (`GifFrameDecoder`) decode
+frame 0 onto a transparent logical-screen canvas. Pixels outside frame 0's rectangle or matching
+its transparent index remain `{0, 0, 0, 0}` transparent, ignoring the header's background color
+index as Chromium and Firefox do ([#2899](https://github.com/jwmcglynn/donner/issues/2899)). Later
+frames likewise never fill from the header's background color.
 
 LZW follows the GIF variant: a minimum code size of 2 to 8, codes from that size plus one up to 12
 bits, a 4096-entry table that stops growing when full, and the clear and end-of-information codes.
@@ -120,8 +124,10 @@ a frame that is never complete would otherwise be shown on every loop.
 ### Timing
 
 A stored delay of 10 ms or less, zero included, is shown for 100 ms, following browsers. A frame
-without a graphic control extension has a zero delay and so lasts 100 ms. The loop count is kept as
-stored: 0 means forever, and a file without the extension plays once and holds its last frame.
+without a graphic control extension has a zero delay and so lasts 100 ms. Loop count follows the
+Netscape 2.0 extension as browsers implement it: a positive stored count `N` repeats the animation
+`N` times after the initial play (`N + 1` plays total) and holds its last frame, `0` repeats
+forever, and a file without the extension plays once and holds its last frame.
 
 ### Playback (stage B)
 
@@ -189,7 +195,11 @@ Each stage A invariant has a CI target that enforces it. All but the last are ca
 - Retained sizes narrow only when they fit: `RetainedBytesNarrowOnlyWhenTheyFit`.
 - Decoder buffers are charged before allocation: `RetainedBytesAreChargedBeforeAllocation`.
 - Indexing shares the encoded bytes without copying them, and static first-frame decoding matches
-  frame 0: `ParseSharesTheEncodedBytes`, `FirstFrameMatchesImageLoader`.
+  frame 0 with transparent uncovered pixels: `ParseSharesTheEncodedBytes`,
+  `UncoveredFirstFramePixelsRemainTransparent`, `FirstFrameMatchesImageLoader`,
+  `//donner/svg/resources:image_loader_tests` (`GifUncoveredFirstFramePixelsAreTransparent`), and
+  `//donner/svg/renderer/tests:renderer_regression_tests`
+  (`GifImageUncoveredFirstFramePixelsRemainTransparent`).
 - LZW work is the frame's pixels plus one chain: `LzwStopsAtTheLastPixel`,
   `LzwWorkIsPixelsPlusOneChain`.
 - Frame, duration, work-per-pass and dimension limits: `EachLimitEndsAdmission`,
@@ -209,7 +219,7 @@ Each stage A invariant has a CI target that enforces it. All but the last are ca
   through the limits), retained-byte admission and its 64-bit arithmetic, shared-byte indexing,
   LZW work, indices past the color table, plain-text extensions, truncated blocks, zero-size
   frames, missing color tables, the LZW rules above and bad minimum code sizes. Frame 0 is compared
-  with `ImageLoader` and the single-image decode, and frames from Donner's own GIF encoder
+  with `ImageLoader` and independent expected bitmaps, and frames from Donner's own GIF encoder
   round-trip exactly. The image loader fuzzer indexes and decodes GIF inputs, with authored
   multi-frame seeds.
 - Stage B: pixel tests at chosen document times on both backends through the canonical bitmap
@@ -223,11 +233,13 @@ Each stage A invariant has a CI target that enforces it. All but the last are ca
 - Delays of 10 ms or less become 100 ms.
 - Past a limit, playback stops on the last admitted frame.
 - Truncated pixel data ends the animation before that frame rather than showing it partly drawn.
-- Frame 0 keeps the current single-image background fill, red and blue exchanged included, until
-  both paths are corrected together.
+- Logical-screen pixels left uncovered by frame 0 remain transparent in both static and animated
+  GIF decoding, ignoring the header's background color index as browsers do
+  ([#2899](https://github.com/jwmcglynn/donner/issues/2899)).
+- A positive Netscape loop count `N` plays the animation `N + 1` times (`N` repetitions after the
+  initial play) and holds the last frame; `0` repeats forever; an absent extension plays once.
 - A GIF inside an SVG document loaded through `<image>` shows its first frame.
 
 ## Open Questions
 
-- Whether a stored loop count of N plays the animation N times or N plus one times; stage B decides
-  and tests it.
+None.

@@ -485,7 +485,6 @@ namespace {
 struct Screen {
   Vector2i size;
   std::uint8_t flags = 0;
-  std::uint8_t backgroundIndex = 0;
 };
 
 /// Reads the signature and logical screen descriptor. @return Null for a file that is not a GIF or
@@ -501,27 +500,13 @@ std::optional<Screen> ReadScreen(ByteReader& reader, std::span<const std::uint8_
   screen.size.x = *reader.u16();
   screen.size.y = *reader.u16();
   screen.flags = *reader.u8();
-  screen.backgroundIndex = *reader.u8();
-  reader.skip(1);
+  // Skip the background color index and pixel aspect ratio.
+  reader.skip(2);
   const bool empty = screen.size.x == 0 || screen.size.y == 0;
   if (empty || std::max(screen.size.x, screen.size.y) > limits.maxDimension) {
     return std::nullopt;
   }
   return screen;
-}
-
-/// The color the single-image decode gives pixels the first frame leaves uncovered: the global
-/// table entry of the background index, opaque, with red and blue exchanged as that decoder
-/// draws it. The first frame reproduces it so a host switching from the static image sees no
-/// change.
-std::optional<std::array<std::uint8_t, 4>> FirstFrameFill(std::span<const std::uint8_t> bytes,
-                                                          const std::optional<ColorTable>& table,
-                                                          std::uint8_t backgroundIndex) {
-  if (!table || backgroundIndex == 0 || backgroundIndex >= table->size) {
-    return std::nullopt;
-  }
-  const std::size_t entry = table->offset + std::size_t{backgroundIndex} * 3u;
-  return std::array<std::uint8_t, 4>{bytes[entry + 2], bytes[entry + 1], bytes[entry], 255};
 }
 
 /// Running totals of the admitted frames.
@@ -555,8 +540,6 @@ std::optional<GifAnimation> GifAnimation::Parse(
     return std::nullopt;
   }
   animation.size_ = screen->size;
-  animation.firstFrameFill_ =
-      FirstFrameFill(*animation.bytes_, globalTable, screen->backgroundIndex);
 
   const std::uint64_t canvasBytes =
       std::uint64_t(screen->size.x) * std::uint64_t(screen->size.y) * 4u;
@@ -638,10 +621,19 @@ void GifFrameDecoder::restart() {
   decodedBytes_ = 0;
 }
 
+std::vector<std::uint8_t> GifFrameDecoder::takeCanvas() {
+  currentFrame_.reset();
+  decodedBytes_ = 0;
+  return std::move(canvas_);
+}
+
 bool GifFrameDecoder::advance() {
   const std::size_t next = currentFrame_ ? *currentFrame_ + 1 : 0;
   if (next >= playableFrameCount_) {
     return false;
+  }
+  if (!currentFrame_ && canvas_.empty()) {
+    restart();
   }
   const GifFrame& frame = animation_->frames()[next];
   if (!decodeIndices(frame)) {
@@ -651,10 +643,10 @@ bool GifFrameDecoder::advance() {
   if (currentFrame_) {
     disposeCurrent();
   }
-  if (frame.disposal == GifDisposal::RestorePrevious) {
+  if (frame.disposal == GifDisposal::RestorePrevious && next + 1 < playableFrameCount_) {
     previous_ = canvas_;
   }
-  drawIndices(frame, next == 0);
+  drawIndices(frame);
   decodedBytes_ += canvas_.size();
   currentFrame_ = next;
   return true;
@@ -691,13 +683,9 @@ bool GifFrameDecoder::decodeIndices(const GifFrame& frame) {
   return valid && sink.full();
 }
 
-void GifFrameDecoder::drawIndices(const GifFrame& frame, bool firstFrame) {
+void GifFrameDecoder::drawIndices(const GifFrame& frame) {
   const Vector2i size = animation_->size();
   const std::span<const std::uint8_t> bytes = animation_->bytes();
-  if (firstFrame && animation_->firstFrameFill()) {
-    FillRect(canvas_, size, ClippedRect{0, 0, size.x, size.y}, *animation_->firstFrameFill());
-    FillRect(canvas_, size, Clip(frame, size), {0, 0, 0, 0});
-  }
   const Vector2i visible = VisibleExtent(frame, size);
   for (int row = 0; row < visible.y; ++row) {
     const int y = frame.top + row;
