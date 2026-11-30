@@ -799,6 +799,113 @@ TEST_F(CompositorGoldenTest, GroupScaleDragSettleRerasterUsesCurrentChildTransfo
 // element persisted as a ghost over the (now transparent) area. Comparing the
 // composite against a full re-render - which correctly omits a display:none
 // element - catches any stale tile as a non-zero mismatch.
+/// A document whose `#target` reads `#ref` through one reference kind.
+struct IdRetargetCase {
+  const char* name;    ///< Case name.
+  const char* defs;    ///< Two candidate definitions: `id="%s"` (filled in per edit) and `id="b-def"`.
+  const char* target;  ///< The element with `id="target"` that references `#ref`.
+};
+
+// An `id` edit that changes which element a reference resolves to reaches the next composited
+// frame: it matches a full render whether the referencing element is in the static content, in its
+// own promoted layer, or beside another element's promoted layer. The edits rename the referenced
+// definition away (`removed`), give the name to the other definition (`moved`), or give it to a
+// definition when nothing had it (`added`).
+TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingElement) {
+  constexpr std::array<IdRetargetCase, 6> kCases = {{
+      {"fill", R"svg(<linearGradient id="%s"><stop offset="0" stop-color="red"/></linearGradient>
+          <linearGradient id="b-def"><stop offset="0" stop-color="blue"/></linearGradient>)svg",
+       R"svg(<rect id="target" x="10" y="10" width="80" height="60" fill="url(#ref) green"/>)svg"},
+      {"use", R"svg(<rect id="%s" x="10" y="10" width="80" height="60" fill="red"/>
+          <circle id="b-def" cx="50" cy="40" r="30" fill="blue"/>)svg",
+       R"svg(<use id="target" href="#ref"/>)svg"},
+      {"clip_path", R"svg(<clipPath id="%s"><rect x="10" y="10" width="40" height="60"/></clipPath>
+          <clipPath id="b-def"><circle cx="60" cy="40" r="25"/></clipPath>)svg",
+       R"svg(<rect id="target" x="10" y="10" width="80" height="60" fill="purple"
+           clip-path="url(#ref)"/>)svg"},
+      {"mask", R"svg(<mask id="%s"><rect x="10" y="10" width="40" height="60" fill="white"/></mask>
+          <mask id="b-def"><circle cx="60" cy="40" r="25" fill="white"/></mask>)svg",
+       R"svg(<rect id="target" x="10" y="10" width="80" height="60" fill="purple"
+           mask="url(#ref)"/>)svg"},
+      {"filter", R"svg(<filter id="%s"><feFlood flood-color="red"/></filter>
+          <filter id="b-def"><feOffset dx="12" dy="8"/></filter>)svg",
+       R"svg(<rect id="target" x="20" y="20" width="40" height="30" fill="purple"
+           filter="url(#ref)"/>)svg"},
+      {"marker", R"svg(<marker id="%s" markerUnits="userSpaceOnUse" markerWidth="20"
+            markerHeight="20" refX="10" refY="10"><rect width="20" height="20" fill="red"/></marker>
+          <marker id="b-def" markerUnits="userSpaceOnUse" markerWidth="20" markerHeight="20"
+            refX="10" refY="10"><circle cx="10" cy="10" r="10" fill="blue"/></marker>)svg",
+       R"svg(<path id="target" d="M 20 40 L 80 40" stroke="black" marker-start="url(#ref)"
+           marker-end="url(#ref)"/>)svg"},
+  }};
+  struct Edit {
+    const char* name;
+    const char* initialId;  ///< The id `#a` starts with.
+    void (*apply)(SVGDocument& document);
+  };
+  const std::array<Edit, 3> edits = {{
+      {"removed", "ref", [](SVGDocument& d) { d.querySelector("#ref")->setId("a-def"); }},
+      {"moved", "ref",
+       [](SVGDocument& d) {
+         d.querySelector("#ref")->setId("a-def");
+         d.querySelector("#b-def")->setId("ref");
+       }},
+      {"added", "a-def", [](SVGDocument& d) { d.querySelector("#b-def")->setId("ref"); }},
+  }};
+  for (const IdRetargetCase& item : kCases) {
+    for (const char* promoted : {"", "#target", "#other"}) {
+      for (const Edit& edit : edits) {
+        const std::string label = std::string("id_retarget_") + item.name + "_" + edit.name +
+                                  (*promoted == '\0' ? "" : "_promoted_") +
+                                  (*promoted == '\0' ? "" : promoted + 1);
+        SCOPED_TRACE(label);
+        std::string defs(item.defs);
+        defs.replace(defs.find("%s"), 2, edit.initialId);
+        SVGDocument document = parseDocument(
+            std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+              <defs>)svg") +
+            defs + R"svg(</defs><rect width="200" height="100" fill="white"/>)svg" + item.target +
+            R"svg(<rect id="other" x="170" y="5" width="20" height="10" fill="green"/></svg>)svg");
+        CompositorController compositor(document, renderer_);
+        compositor.renderFrame(viewport_);
+        if (*promoted != '\0') {
+          // A path with markers has no range bounds, so its promotion is refused and the case
+          // compares its owning tiles instead.
+          const bool expectLayer = std::string_view(promoted) == "#other" ||
+                                   std::string_view(item.name) != "marker";
+          ASSERT_EQ(compositor
+                        .promoteEntity(document.querySelector(promoted)->unsafeEntityHandle().entity(),
+                                       InteractionHint::Selection)
+                        .promotedLayer(),
+                    expectLayer);
+          compositor.renderFrame(viewport_);
+        }
+        const RendererBitmap before = renderer_.takeSnapshot();
+
+        edit.apply(document);
+        compositor.renderFrame(viewport_);
+        const RendererBitmap composited = renderer_.takeSnapshot();
+        svg::Renderer referenceRenderer;
+        RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
+        const RendererBitmap reference = referenceRenderer.takeSnapshot();
+
+        int changed = -1;
+        {
+          testing::TestPartResultArray ignored;
+          testing::ScopedFakeTestPartResultReporter capture(
+              testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
+          editor::tests::CompareBitmapToBitmap(before, reference, label + "_premise",
+                                               editor::tests::PixelmatchIdentityParams(),
+                                               &changed);
+        }
+        ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change what the target draws";
+        editor::tests::CompareBitmapToBitmap(composited, reference, label,
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
 TEST_F(CompositorGoldenTest, HidingElementClearsItsPixelsFromComposite) {
   SVGDocument document = parseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
