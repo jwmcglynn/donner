@@ -227,23 +227,64 @@ void DispatchSimpleFieldRestore(void* raw, Registry* destination, Entity target,
   }
 }
 
+#if defined(__clang__) || defined(__GNUC__)
+#define DONNER_ANIM_ATTR_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define DONNER_ANIM_ATTR_NOINLINE __declspec(noinline)
+#else
+#define DONNER_ANIM_ATTR_NOINLINE
+#endif
+
+enum class BackupAction {
+  ApplyDirectly,
+  RecordAndApply,
+};
+
+struct BackupPlan {
+  BackupAction action;
+  AnimationAttributeBackup* backup = nullptr;
+};
+
+DONNER_ANIM_ATTR_NOINLINE BackupPlan PlanAttributeBackup(Registry& registry, Entity entity,
+                                                         std::string_view name) {
+  if (registry.ctx().contains<AttributeRestoreContext>()) {
+    return {BackupAction::ApplyDirectly, nullptr};
+  }
+  auto& backup = registry.get_or_emplace<AnimationAttributeBackup>(entity);
+  if (backup.contains(name)) {
+    return {BackupAction::ApplyDirectly, nullptr};
+  }
+  return {BackupAction::RecordAndApply, &backup};
+}
+
+DONNER_ANIM_ATTR_NOINLINE bool ReserveAttributeBackupBudget(Registry& registry,
+                                                            std::size_t retainedBytes) {
+  return registry.ctx().get<AnimationResourceBudget>().reserveOutput(retainedBytes);
+}
+
+DONNER_ANIM_ATTR_NOINLINE void CommitAttributeBackup(Registry& registry, Entity entity,
+                                                     AnimationAttributeBackup& backup,
+                                                     std::string_view name,
+                                                     RestoreCallback callback) {
+  backup.fields.emplace_back(
+      std::string(name),
+      AttributeRestore{SourceAttribute(registry, entity, name), std::move(callback)});
+}
+
 template <typename Component, typename Value, typename Read, typename Write>
-bool OverrideField(Registry& registry, Entity entity, std::string_view name, const Value& value,
-                   Read read, Write write, bool create = false) {
+DONNER_ANIM_ATTR_NOINLINE bool OverrideField(Registry& registry, Entity entity,
+                                             std::string_view name, const Value& value, Read read,
+                                             Write write, bool create = false) {
   bool created = false;
   auto* component = ResolveTargetComponent<Component>(registry, entity, create, created);
   if (component == nullptr) {
     return false;
   }
-  if (registry.ctx().contains<AttributeRestoreContext>()) {
-    write(*component, value);
-    return true;
-  }
-  auto& backup = registry.get_or_emplace<AnimationAttributeBackup>(entity);
-  if (!backup.contains(name)) {
-    auto& budget = registry.ctx().get<AnimationResourceBudget>();
+  const BackupPlan plan = PlanAttributeBackup(registry, entity, name);
+  if (plan.action == BackupAction::RecordAndApply) {
     const auto& current = read(*component);
-    if (!budget.reserveOutput(RetainedValueBytes(current) + RetainedValueBytes(value))) {
+    if (!ReserveAttributeBackupBudget(registry,
+                                      RetainedValueBytes(current) + RetainedValueBytes(value))) {
       if (created) {
         registry.remove<Component>(entity);
       }
@@ -257,10 +298,8 @@ bool OverrideField(Registry& registry, Entity entity, std::string_view name, con
       bool created;
     };
     auto* state = new State{current, value, std::move(read), std::move(write), created};
-    backup.fields.emplace_back(
-        std::string(name),
-        AttributeRestore{SourceAttribute(registry, entity, name),
-                         RestoreCallback(state, &DispatchOverrideRestore<Component, State>)});
+    CommitAttributeBackup(registry, entity, *plan.backup, name,
+                          RestoreCallback(state, &DispatchOverrideRestore<Component, State>));
     state->write(*component, state->value);
     return true;
   }
@@ -268,24 +307,21 @@ bool OverrideField(Registry& registry, Entity entity, std::string_view name, con
   return true;
 }
 
-template <typename Component, typename Field, typename Value>
-bool SimpleField(Registry& registry, Entity entity, std::string_view name, Field Component::* field,
-                 const Value& value, bool create = false) {
+template <typename Component, typename Field>
+DONNER_ANIM_ATTR_NOINLINE bool SimpleField(Registry& registry, Entity entity, std::string_view name,
+                                           Field Component::* field,
+                                           std::type_identity_t<Field> applied,
+                                           bool create = false) {
   bool created = false;
   auto* component = ResolveTargetComponent<Component>(registry, entity, create, created);
   if (component == nullptr) {
     return false;
   }
-  Field applied(value);
-  if (registry.ctx().contains<AttributeRestoreContext>()) {
-    component->*field = std::move(applied);
-    return true;
-  }
-  auto& backup = registry.get_or_emplace<AnimationAttributeBackup>(entity);
-  if (!backup.contains(name)) {
-    auto& budget = registry.ctx().get<AnimationResourceBudget>();
+  const BackupPlan plan = PlanAttributeBackup(registry, entity, name);
+  if (plan.action == BackupAction::RecordAndApply) {
     const Field& original = component->*field;
-    if (!budget.reserveOutput(RetainedValueBytes(original) + RetainedValueBytes(applied))) {
+    if (!ReserveAttributeBackupBudget(registry,
+                                      RetainedValueBytes(original) + RetainedValueBytes(applied))) {
       if (created) {
         registry.remove<Component>(entity);
       }
@@ -298,10 +334,8 @@ bool SimpleField(Registry& registry, Entity entity, std::string_view name, Field
       bool created;
     };
     auto* state = new State{original, applied, field, created};
-    backup.fields.emplace_back(
-        std::string(name),
-        AttributeRestore{SourceAttribute(registry, entity, name),
-                         RestoreCallback(state, &DispatchSimpleFieldRestore<Component, State>)});
+    CommitAttributeBackup(registry, entity, *plan.backup, name,
+                          RestoreCallback(state, &DispatchSimpleFieldRestore<Component, State>));
   }
   component->*field = std::move(applied);
   return true;
@@ -317,9 +351,9 @@ std::optional<double> Number(std::string_view value) {
 }
 
 template <typename Component, typename Field, typename Value, std::size_t N>
-bool ApplyNamedField(Registry& registry, Entity entity, std::string_view name,
-                     Field Component::* field, std::string_view value,
-                     const std::pair<std::string_view, Value> (&values)[N]) {
+DONNER_ANIM_ATTR_NOINLINE bool ApplyNamedField(
+    Registry& registry, Entity entity, std::string_view name, Field Component::* field,
+    std::string_view value, const std::pair<std::string_view, Value> (&values)[N]) {
   for (const auto& [candidate, parsed] : values) {
     if (candidate == value) {
       return SimpleField(registry, entity, name, field, parsed);
@@ -361,8 +395,8 @@ bool ApplyRadialGradientLength(Registry& registry, Entity entity, std::string_vi
   return false;
 }
 
-bool ApplyGradientLength(Registry& registry, Entity entity, std::string_view name,
-                         std::string_view value) {
+DONNER_ANIM_ATTR_NOINLINE bool ApplyGradientLength(Registry& registry, Entity entity,
+                                                   std::string_view name, std::string_view value) {
   donner::parser::LengthParser::Options options;
   options.unitOptional = true;
   const auto parsed = donner::parser::LengthParser::Parse(value, options);
@@ -374,7 +408,8 @@ bool ApplyGradientLength(Registry& registry, Entity entity, std::string_view nam
          ApplyRadialGradientLength(registry, entity, name, length);
 }
 
-bool ApplyFilterNumber(Registry& registry, Entity entity, std::string_view name, double value) {
+DONNER_ANIM_ATTR_NOINLINE bool ApplyFilterNumber(Registry& registry, Entity entity,
+                                                 std::string_view name, double value) {
   return VisitAnimationNumberAttribute(registry, entity, name, [&](auto&, auto field) {
     (void)SimpleField(registry, entity, name, field, value);
   });
@@ -420,8 +455,8 @@ std::optional<std::vector<double>> AnimationNumbers(std::string_view value,
   return result.empty() ? std::nullopt : std::optional(std::move(result));
 }
 
-bool ApplyFilterList(Registry& registry, Entity entity, std::string_view name,
-                     std::string_view value) {
+DONNER_ANIM_ATTR_NOINLINE bool ApplyFilterList(Registry& registry, Entity entity,
+                                               std::string_view name, std::string_view value) {
   if (name != "values" && name != "kernelMatrix" && name != "tableValues") {
     return false;
   }
@@ -441,8 +476,8 @@ bool ApplyFilterList(Registry& registry, Entity entity, std::string_view name,
   return true;
 }
 
-bool ApplyFilterPair(Registry& registry, Entity entity, std::string_view name,
-                     std::string_view value) {
+DONNER_ANIM_ATTR_NOINLINE bool ApplyFilterPair(Registry& registry, Entity entity,
+                                               std::string_view name, std::string_view value) {
   if (name != "baseFrequency" && name != "radius") {
     return false;
   }
@@ -638,8 +673,8 @@ bool ApplyFilterReference(Registry& registry, Entity entity, std::string_view na
          SimpleField(registry, entity, name, &FEMergeNodeComponent::in, input);
 }
 
-bool ApplyFilterControl(Registry& registry, Entity entity, std::string_view name,
-                        std::string_view value) {
+DONNER_ANIM_ATTR_NOINLINE bool ApplyFilterControl(Registry& registry, Entity entity,
+                                                  std::string_view name, std::string_view value) {
   return ApplyFilterInteger(registry, entity, name, value) ||
          ApplyFilterBoolean(registry, entity, name, value) ||
          ApplyFilterEdgeMode(registry, entity, name, value) ||
@@ -790,8 +825,9 @@ bool ApplyBlendMode(Registry& registry, Entity entity, std::string_view name,
   return ApplyNamedField(registry, entity, name, &FEBlendComponent::mode, value, values);
 }
 
-bool ApplyDiscreteAttribute(Registry& registry, Entity entity, std::string_view name,
-                            std::string_view value) {
+DONNER_ANIM_ATTR_NOINLINE bool ApplyDiscreteAttribute(Registry& registry, Entity entity,
+                                                      std::string_view name,
+                                                      std::string_view value) {
   if (name == "operator") {
     return ApplyFilterOperator(registry, entity, name, value);
   }
@@ -859,8 +895,8 @@ bool ApplyPatternLength(Registry& registry, Entity entity, std::string_view name
   return false;
 }
 
-bool ApplyLayoutLength(Registry& registry, Entity entity, std::string_view name,
-                       std::string_view value) {
+DONNER_ANIM_ATTR_NOINLINE bool ApplyLayoutLength(Registry& registry, Entity entity,
+                                                 std::string_view name, std::string_view value) {
   static constexpr std::array<std::string_view, 5> attributes = {"x", "y", "width", "height",
                                                                  "textLength"};
   if (std::find(attributes.begin(), attributes.end(), name) == attributes.end()) {
@@ -880,8 +916,8 @@ bool ApplyLayoutLength(Registry& registry, Entity entity, std::string_view name,
          ApplyPatternLength(registry, entity, name, length);
 }
 
-bool ApplyTextPosition(Registry& registry, Entity entity, std::string_view name,
-                       std::string_view value) {
+DONNER_ANIM_ATTR_NOINLINE bool ApplyTextPosition(Registry& registry, Entity entity,
+                                                 std::string_view name, std::string_view value) {
   if (!registry.all_of<TextPositioningComponent>(entity)) {
     return false;
   }
@@ -919,8 +955,9 @@ bool ApplyTextPosition(Registry& registry, Entity entity, std::string_view name,
   return false;
 }
 
-bool ApplyLayoutEnumeration(Registry& registry, Entity entity, std::string_view name,
-                            std::string_view value) {
+DONNER_ANIM_ATTR_NOINLINE bool ApplyLayoutEnumeration(Registry& registry, Entity entity,
+                                                      std::string_view name,
+                                                      std::string_view value) {
   if (name == "lengthAdjust") {
     if (value == "spacing") {
       return SimpleField(registry, entity, name, &TextComponent::lengthAdjust,
@@ -975,8 +1012,9 @@ bool ApplyReferenceLength(
   return false;
 }
 
-bool ApplyViewportReferenceLength(Registry& registry, Entity entity, std::string_view name,
-                                  std::string_view value) {
+DONNER_ANIM_ATTR_NOINLINE bool ApplyViewportReferenceLength(Registry& registry, Entity entity,
+                                                            std::string_view name,
+                                                            std::string_view value) {
   return ApplyReferenceLength<MarkerComponent>(registry, entity, name, value,
                                                {{"markerWidth", &MarkerComponent::markerWidth},
                                                 {"markerHeight", &MarkerComponent::markerHeight},
@@ -987,8 +1025,9 @@ bool ApplyViewportReferenceLength(Registry& registry, Entity entity, std::string
              {{"refX", &SymbolComponent::refX}, {"refY", &SymbolComponent::refY}});
 }
 
-bool ApplyMarkerOrientation(Registry& registry, Entity entity, std::string_view name,
-                            std::string_view value) {
+DONNER_ANIM_ATTR_NOINLINE bool ApplyMarkerOrientation(Registry& registry, Entity entity,
+                                                      std::string_view name,
+                                                      std::string_view value) {
   if (name == "markerUnits") {
     if (value == "strokeWidth" || value == "userSpaceOnUse") {
       return SimpleField(
@@ -1183,8 +1222,8 @@ bool ApplyPathCalibration(Registry& registry, Entity entity, std::string_view na
   return true;
 }
 
-bool ApplyLayoutAttribute(Registry& registry, Entity entity, std::string_view name,
-                          std::string_view value) {
+DONNER_ANIM_ATTR_NOINLINE bool ApplyLayoutAttribute(Registry& registry, Entity entity,
+                                                    std::string_view name, std::string_view value) {
   if (ApplyTextPosition(registry, entity, name, value) ||
       ApplyLayoutLength(registry, entity, name, value) ||
       ApplyLayoutEnumeration(registry, entity, name, value)) {
