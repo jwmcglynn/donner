@@ -4,7 +4,6 @@
 #include <cmath>
 #include <limits>
 #include <memory>
-#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -56,6 +55,22 @@
 namespace donner::svg {
 
 namespace {
+
+std::string_view EventTypeName(EventType type) {
+  switch (type) {
+    case EventType::Click: return "click";
+    case EventType::DblClick: return "dblclick";
+    case EventType::MouseDown: return "mousedown";
+    case EventType::MouseUp: return "mouseup";
+    case EventType::MouseMove: return "mousemove";
+    case EventType::MouseEnter: return "mouseenter";
+    case EventType::MouseLeave: return "mouseleave";
+    case EventType::MouseOver: return "mouseover";
+    case EventType::MouseOut: return "mouseout";
+    case EventType::Wheel: return "wheel";
+  }
+  return "unknown";
+}
 
 SourceRange FallbackRange();
 
@@ -1017,9 +1032,7 @@ void SVGDocument::setTime(double seconds) {
 }
 
 bool SVGDocument::dispatchMouseEvent(EventType type, const SVGElement& target) {
-  std::ostringstream name;
-  name << type;
-  return dispatchAnimationEvent(name.str(), target, eventBubbles(type));
+  return dispatchAnimationEvent(EventTypeName(type), target, eventBubbles(type));
 }
 
 bool SVGDocument::dispatchAnimationEvent(std::string_view name, const SVGElement& target,

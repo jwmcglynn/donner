@@ -18,7 +18,6 @@
 #include <optional>
 #include <ostream>
 #include <span>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -212,10 +211,25 @@ bool TryParseIntWithMin(std::string_view value, int minimumValue, int* outValue)
   return true;
 }
 
+std::string FormatParseDiagnostic(const ParseDiagnostic& diagnostic) {
+  std::string out = diagnostic.severity == DiagnosticSeverity::Error ? "error at " : "warning at ";
+  if (diagnostic.range.start.lineInfo) {
+    out += std::to_string(diagnostic.range.start.lineInfo->line);
+    out.push_back(':');
+    out += std::to_string(diagnostic.range.start.lineInfo->offsetOnLine);
+  } else if (diagnostic.range.start.offset) {
+    out += "0:";
+    out += std::to_string(*diagnostic.range.start.offset);
+  } else {
+    out += "<eos>";
+  }
+  out += ": ";
+  out.append(std::string_view(diagnostic.reason));
+  return out;
+}
+
 std::string TerminalDiagnostic(const ParseDiagnostic& diagnostic) {
-  std::ostringstream formatted;
-  formatted << diagnostic;
-  return EscapeTerminalText(formatted.str(), /*preserveNewlines=*/true);
+  return EscapeTerminalText(FormatParseDiagnostic(diagnostic), /*preserveNewlines=*/true);
 }
 
 /// Document time of GIF frame \p index; the renderer samples exactly these times.
@@ -923,9 +937,7 @@ public:
     renderer.draw(document, warnings);
     omitted_ |= warnings.resourceLimitExceeded();
     for (const ParseDiagnostic& warning : warnings.warnings()) {
-      std::ostringstream formatted;
-      formatted << warning;
-      record(formatted.str());
+      record(FormatParseDiagnostic(warning));
     }
   }
 

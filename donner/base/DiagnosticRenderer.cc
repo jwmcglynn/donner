@@ -1,7 +1,6 @@
 #include "donner/base/DiagnosticRenderer.h"
 
 #include <algorithm>
-#include <sstream>
 #include <string>
 
 #include "donner/base/parser/LineOffsets.h"
@@ -44,119 +43,110 @@ int lineNumberWidth(size_t lineNumber) {
   return width;
 }
 
+void AppendAnsi(std::string& out, bool color, const char* code) {
+  if (color) {
+    out += code;
+  }
+}
+
+const char* SeverityColor(DiagnosticSeverity severity) {
+  return severity == DiagnosticSeverity::Error ? AnsiColors::kBoldRed : AnsiColors::kBoldYellow;
+}
+
+void AppendSeverityHeader(std::string& out, const ParseDiagnostic& diag, bool color) {
+  AppendAnsi(out, color, SeverityColor(diag.severity));
+  out += diag.severity == DiagnosticSeverity::Error ? "error" : "warning";
+  AppendAnsi(out, color, AnsiColors::kBoldWhite);
+  out += ": ";
+  out.append(std::string_view(diag.reason));
+  AppendAnsi(out, color, AnsiColors::kReset);
+  out.push_back('\n');
+}
+
+size_t ComputeSpanWidth(const ParseDiagnostic& diag, size_t startOffset, size_t lineStartOffset,
+                        size_t lineSize) {
+  if (!diag.range.end.offset.has_value()) {
+    return 1;
+  }
+  const size_t endOffset = diag.range.end.offset.value();
+  if (endOffset <= startOffset) {
+    return 1;
+  }
+  const size_t clampedEnd = std::min(endOffset, lineStartOffset + lineSize);
+  return clampedEnd > startOffset ? clampedEnd - startOffset : 1;
+}
+
+void AppendSourceSnippet(std::string& out, std::string_view lineContent, size_t line, size_t column,
+                         size_t spanWidth, const ParseDiagnostic& diag, bool color) {
+  const auto gutterSpaces = static_cast<size_t>(lineNumberWidth(line) + 1);
+
+  AppendAnsi(out, color, AnsiColors::kBoldBlue);
+  out.append(gutterSpaces, ' ');
+  out.push_back('|');
+  AppendAnsi(out, color, AnsiColors::kReset);
+  out.push_back('\n');
+
+  AppendAnsi(out, color, AnsiColors::kBoldBlue);
+  out.push_back(' ');
+  out += std::to_string(line);
+  out += " | ";
+  AppendAnsi(out, color, AnsiColors::kReset);
+  out.append(lineContent);
+  out.push_back('\n');
+
+  AppendAnsi(out, color, AnsiColors::kBoldBlue);
+  out.append(gutterSpaces, ' ');
+  out += "| ";
+  AppendAnsi(out, color, AnsiColors::kReset);
+  out.append(column, ' ');
+
+  AppendAnsi(out, color, SeverityColor(diag.severity));
+  out.push_back('^');
+  if (spanWidth > 1) {
+    out.append(spanWidth - 1, '~');
+  }
+  AppendAnsi(out, color, AnsiColors::kReset);
+  out.push_back('\n');
+}
+
 /// Format a single diagnostic using pre-computed LineOffsets.
 std::string formatWithLineOffsets(std::string_view source, const parser::LineOffsets& lineOffsets,
                                   const ParseDiagnostic& diag,
                                   const DiagnosticRenderer::Options& options) {
-  std::ostringstream out;
-
+  std::string out;
   const bool color = options.colorize;
-
-  // Severity label.
-  if (color) {
-    out << (diag.severity == DiagnosticSeverity::Error ? AnsiColors::kBoldRed
-                                                       : AnsiColors::kBoldYellow);
-  }
-  out << (diag.severity == DiagnosticSeverity::Error ? "error" : "warning");
-  if (color) {
-    out << AnsiColors::kBoldWhite;
-  }
-  out << ": " << diag.reason;
-  if (color) {
-    out << AnsiColors::kReset;
-  }
-  out << "\n";
+  AppendSeverityHeader(out, diag, color);
 
   // If the range has no offset (EndOfString), we can only show the message.
   if (!diag.range.start.offset.has_value()) {
-    return out.str();
+    return out;
   }
 
   const size_t startOffset = diag.range.start.offset.value();
-
   if (startOffset > source.size()) {
-    return out.str();
+    return out;
   }
 
   const size_t line = lineOffsets.offsetToLine(startOffset);
   const size_t lineStartOffset = lineOffsets.lineOffset(line);
   const size_t column = startOffset - lineStartOffset;
 
-  // Location header.
-  if (color) {
-    out << AnsiColors::kBoldBlue;
-  }
-  out << "  --> ";
-  if (color) {
-    out << AnsiColors::kReset;
-  }
+  AppendAnsi(out, color, AnsiColors::kBoldBlue);
+  out += "  --> ";
+  AppendAnsi(out, color, AnsiColors::kReset);
   if (!options.filename.empty()) {
-    out << options.filename << ":";
+    out.append(options.filename);
+    out.push_back(':');
   }
-  out << line << ":" << (column + 1) << "\n";
+  out += std::to_string(line);
+  out.push_back(':');
+  out += std::to_string(column + 1);
+  out.push_back('\n');
 
   const std::string_view lineContent = getLineContent(source, lineOffsets, line);
-  const int numWidth = lineNumberWidth(line);
-
-  // Empty gutter line.
-  if (color) {
-    out << AnsiColors::kBoldBlue;
-  }
-  out << std::string(numWidth + 1, ' ') << "|";
-  if (color) {
-    out << AnsiColors::kReset;
-  }
-  out << "\n";
-
-  // Source line.
-  if (color) {
-    out << AnsiColors::kBoldBlue;
-  }
-  out << " " << line << " | ";
-  if (color) {
-    out << AnsiColors::kReset;
-  }
-  out << lineContent << "\n";
-
-  // Caret/tilde indicator line.
-  if (color) {
-    out << AnsiColors::kBoldBlue;
-  }
-  out << std::string(numWidth + 1, ' ') << "| ";
-  if (color) {
-    out << AnsiColors::kReset;
-  }
-
-  out << std::string(column, ' ');
-
-  // Compute span width, clamped to the current line.
-  size_t spanWidth = 1;
-  if (diag.range.end.offset.has_value()) {
-    const size_t endOffset = diag.range.end.offset.value();
-    if (endOffset > startOffset) {
-      const size_t lineEndOffset = lineStartOffset + lineContent.size();
-      const size_t clampedEnd = std::min(endOffset, lineEndOffset);
-      if (clampedEnd > startOffset) {
-        spanWidth = clampedEnd - startOffset;
-      }
-    }
-  }
-
-  // Draw caret + tildes.
-  if (color) {
-    out << (diag.severity == DiagnosticSeverity::Error ? AnsiColors::kBoldRed
-                                                       : AnsiColors::kBoldYellow);
-  }
-  out << "^";
-  if (spanWidth > 1) {
-    out << std::string(spanWidth - 1, '~');
-  }
-  if (color) {
-    out << AnsiColors::kReset;
-  }
-  out << "\n";
-
-  return out.str();
+  const size_t spanWidth = ComputeSpanWidth(diag, startOffset, lineStartOffset, lineContent.size());
+  AppendSourceSnippet(out, lineContent, line, column, spanWidth, diag, color);
+  return out;
 }
 
 }  // namespace

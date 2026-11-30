@@ -4,7 +4,6 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -50,22 +49,25 @@ int NthChildIndex(const SVGElement& element) {
 }
 
 std::string SelectorSegment(const SVGElement& element) {
-  std::ostringstream out;
-  out << TagNameForSelector(element);
+  std::string out = TagNameForSelector(element);
 
   const std::string id = std::string(element.id());
   if (!id.empty()) {
-    out << '#' << id;
-    return out.str();
+    out.push_back('#');
+    out += id;
+    return out;
   }
 
   const std::string classToken = ClassToken(element);
   if (!classToken.empty()) {
-    out << '.' << classToken;
+    out.push_back('.');
+    out += classToken;
   }
 
-  out << ":nth-child(" << NthChildIndex(element) << ')';
-  return out.str();
+  out += ":nth-child(";
+  out += std::to_string(NthChildIndex(element));
+  out.push_back(')');
+  return out;
 }
 
 std::vector<SVGElement> ElementChain(const SVGElement& element) {
@@ -98,16 +100,14 @@ std::optional<std::filesystem::path> ResourceSandboxRootForAbsoluteInput(
 std::string BuildCssSelectorPath(const SVGElement& element) {
   const std::vector<SVGElement> chain = ElementChain(element);
 
-  std::ostringstream out;
-  bool first = true;
-  for (const SVGElement& chainElement : chain) {
-    if (!first) {
-      out << " > ";
+  std::string out;
+  for (std::size_t i = 0; i < chain.size(); ++i) {
+    if (i != 0) {
+      out += " > ";
     }
-    out << SelectorSegment(chainElement);
-    first = false;
+    out += SelectorSegment(chain[i]);
   }
-  return out.str();
+  return out;
 }
 
 void CompositeAABBRect(RendererBitmap& bitmap, const Box2d& bounds,
