@@ -2,8 +2,8 @@ import { expect, type Page, test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PNG } from "pngjs";
-import { type BitmapComparatorResult, runBitmapComparator } from "./browser-bitmap-comparator";
 import { installBrowserStallDiagnostics } from "./browser-stall-diagnostics";
+import { compareStandaloneGeodeBitmaps } from "./standalone-geode-bitmap-compare";
 import {
   browserDiagnosticStage,
   formatGpuCounters,
@@ -200,12 +200,7 @@ function expectBitmapsMatch(
   reportPath: string,
   comparison: Record<string, string>,
 ): void {
-  let result: BitmapComparatorResult;
-  try {
-    result = runBitmapComparator({ executable: comparator, comparison, reportPath });
-  } catch (error) {
-    throw new Error(`${description}: ${error instanceof Error ? error.message : String(error)}`);
-  }
+  const result = compareStandaloneGeodeBitmaps(description, comparator, reportPath, comparison);
   console.log(result.detail);
   expect.soft(result.matched, `${description}; the comparator output above names its diff PNGs`)
     .toBe(true);
