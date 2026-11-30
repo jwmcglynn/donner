@@ -669,6 +669,16 @@ TEST(GifAnimationTest, RetainedBytesAreChargedBeforeAllocation) {
   EXPECT_THAT(charged, Eq(2u * 64u + 16u));
 }
 
+TEST(GifAnimationTest, ParseSharesTheEncodedBytes) {
+  GifSpec spec;
+  spec.frames = {Solid(0), Solid(1)};
+  const auto bytes = std::make_shared<const std::vector<std::uint8_t>>(BuildGif(spec));
+  std::optional<GifAnimation> animation = GifAnimation::Parse(bytes);
+  ASSERT_THAT(animation.has_value(), IsTrue());
+  EXPECT_THAT(animation->bytes().data(), Eq(bytes->data())) << "no copy of the encoded file";
+  EXPECT_THAT(animation->heldBytes(), Eq(bytes->size() + 2u * sizeof(GifFrame)));
+}
+
 TEST(GifAnimationLimitsTest, EachLimitEndsAdmission) {
   GifSpec spec;
   spec.frames = {Solid(0), Solid(1), Solid(2), Solid(3)};
