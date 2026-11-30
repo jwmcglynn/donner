@@ -164,11 +164,10 @@ bool IsValidMarker(EntityHandle handle) {
  */
 bool IsSwitchProcessedElementType(ElementType type) {
   constexpr std::array kSwitchProcessedTypes = {
-      ElementType::A,       ElementType::Circle,        ElementType::Ellipse,
-      ElementType::ForeignObject, ElementType::G,       ElementType::Image,
-      ElementType::Line,    ElementType::Path,          ElementType::Polygon,
-      ElementType::Polyline, ElementType::Rect,         ElementType::SVG,
-      ElementType::Switch,  ElementType::Text,          ElementType::Use,
+      ElementType::A,       ElementType::Circle,   ElementType::Ellipse, ElementType::ForeignObject,
+      ElementType::G,       ElementType::Image,    ElementType::Line,    ElementType::Path,
+      ElementType::Polygon, ElementType::Polyline, ElementType::Rect,    ElementType::SVG,
+      ElementType::Switch,  ElementType::Text,     ElementType::Use,
   };
   return std::ranges::find(kSwitchProcessedTypes, type) != kSwitchProcessedTypes.end();
 }
