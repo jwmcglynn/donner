@@ -19,6 +19,10 @@ public:
    * @param verbose If true, enable verbose logging.
    * @param warningSink Sink to collect warnings.
    * @param scheduler Optional scheduler borrowed during document preparation.
+   *
+   * The caller is expected to draw the prepared document: this consumes the
+   * \ref components::DirtyFlagsComponent::ContentFrame marks of bound frames, which the draw
+   * reads.
    */
   static void prepareDocumentForRendering(SVGDocument& document, bool verbose,
                                           ParseWarningSink& warningSink,

@@ -33,7 +33,8 @@ namespace donner::svg::components {
  * the elements and references it reaches, and reference cycles end it. The map from elements to
  * the `<use>` copies a clip path or mask can draw is built only once the walk reaches an element
  * with an `id`, and is kept across frames until the document is rebuilt as a whole. Call this
- * before the dirty set is read, each frame; it does nothing when nothing is dirty.
+ * before the dirty set is read, each frame; it does nothing when nothing is dirty. It also copies
+ * \ref DirtyFlagsComponent::ContentFrame from a marked element to every instance that draws it.
  *
  * @param registry Document registry.
  */
