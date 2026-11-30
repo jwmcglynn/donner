@@ -27,11 +27,13 @@
 ///
 /// Reading the numbers here, three caveats matter:
 ///
-///   - A ceiling only ratchets against the measurement it was taken from. An
-///     improvement that halves a counter without reaching the target keeps
-///     passing against the old, looser ceiling, so the suite prints a NOTICE
-///     whenever an observed value sits far below its recorded ceiling. Treat
-///     that notice as "re-measure and tighten this entry".
+///   - A ceiling is the exact measurement, not a loose bound: a listed counter
+///     must equal it. An improvement that does not reach the target fails the
+///     suite until the entry is set to the new measurement, because a looser
+///     recorded value would let the scene regress back up to it unnoticed. The
+///     counters are deterministic for a given build and adapter, and
+///     `SceneCountersAreOrderIndependent` checks that shared-device state does not
+///     leak into them, so an entry records the value its scene measures.
 ///   - Counters are sampled BEFORE the frame-two snapshot, unlike
 ///     `GeodePerf_tests.cc`, which samples after `takeSnapshot()`. Snapshot
 ///     readback allocates a buffer and a bind group, so the bind-group numbers
@@ -184,9 +186,10 @@ struct KnownViolation {
   /// fixed counter must leave the mask, and an entry with an empty mask is
   /// rejected by `KnownViolationsAreWellFormed`.
   uint32_t violated;
-  /// The full measured frame-two counter set. The counters named in
-  /// `violated` are enforced as ceilings, so a listed scene cannot get worse
-  /// while it waits for a fix; the rest stay held to the shared target.
+  /// The full measured frame-two counter set. Each counter named in
+  /// `violated` must equal its value here, so a listed scene can neither get
+  /// worse nor improve without its entry being updated; the rest stay held to
+  /// the shared target.
   Observed ceiling;
   /// One line on why the scene falls off the steady state.
   std::string_view reason;
@@ -213,7 +216,8 @@ constexpr auto kKnownViolations = std::to_array<KnownViolation>({
     },
 });
 
-// Both scenes have the same measured frame-two counters at aboveNaturalCanvasSize.
+// Both scenes have the same measured frame-two counters at aboveNaturalCanvasSize. A change that
+// moves a value in only one pass gives that pass its own array.
 constexpr auto kKnownViolationsAboveNaturalSize = kKnownViolations;
 
 const KnownViolation* findKnownViolation(std::span<const KnownViolation> ledger,
@@ -650,17 +654,12 @@ void expectSteadyState(const std::string& name, const CorpusPass& pass,
                               << field.name
                               << " than its recorded known-violation ceiling. Recorded reason: "
                               << known->reason << "; tracking: " << known->tracking;
-
-    // A ceiling only ratchets against the measurement it was taken from, so an
-    // improvement that does not reach the target keeps passing against a stale,
-    // looser bound. Say so rather than letting the slack accumulate silently.
-    if (value > target && value * 2u <= ceiling) {
-      std::fprintf(stderr,
-                   "[counter-corpus] NOTICE %s improved at %.*s on %s (%" PRIu64
-                   " vs recorded ceiling %" PRIu64 "); re-measure and tighten its ledger entry.\n",
-                   name.c_str(), static_cast<int>(pass.name.size()), pass.name.data(), field.name,
-                   value, ceiling);
-    }
+    EXPECT_GE(value, ceiling)
+        << name << " improved at " << pass.name << " on " << field.name << " to " << value
+        << ", below its recorded known-violation ceiling of " << ceiling << ". Set ." << field.name
+        << " in the ceiling of the '" << name << "' entry of the " << pass.name
+        << " pass's ledger to " << value
+        << ": a looser ceiling would let the scene regress back up to it unnoticed.";
   }
 }
 
