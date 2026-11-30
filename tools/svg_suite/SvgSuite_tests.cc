@@ -331,7 +331,7 @@ EdgeCoverageOutcome Compare(const Image& expected, const Image& actual,
 /// pixelmatch does not classify its 5 pixels as anti-aliasing, and in the expected image it is the
 /// partially covered row of a horizontal edge whenever \p surround is empty or fully covered.
 EdgeCoverageOutcome CompareLine(Rgba expected, Rgba actual, const ComparisonOptions& options,
-                                Rgba surround = kEmpty) {
+                                Rgba surround = kOpaqueBlack) {
   return Compare(RowsImage({surround, surround, expected, surround, surround}),
                  RowsImage({surround, surround, actual, surround, surround}), options);
 }
@@ -489,21 +489,29 @@ TEST(ImageCompareEdgeCoverageTest, CountsColorDifferencesAtEdgePixels) {
               Eq(EdgeCoverageOutcome{5, 0, 0, ""}));
 }
 
-// Deliberate: the color condition runs at the smaller alpha, at pixelmatch's sensitivity for that
-// coverage, so a black-to-white difference at alpha 2 is accepted while the same colors at alpha
-// 100 are counted.
-TEST(ImageCompareEdgeCoverageTest, ComparesColorAtTheSmallerAlpha) {
+// Color agreement is evaluated at the larger alpha so a near-transparent pixel cannot hide a
+// black-to-white color inversion inside the coverage tolerance.
+TEST(ImageCompareEdgeCoverageTest, RejectsColorInversionAcrossSmallAndModerateAlpha) {
   EXPECT_THAT(CompareLine({0, 0, 0, 2}, {255, 255, 255, 30}, EdgeCoverageOptions(0.02)),
-              Eq(EdgeCoverageOutcome{0, 5, 28, ""}));
+              Eq(EdgeCoverageOutcome{5, 0, 0, ""}));
   EXPECT_THAT(CompareLine({0, 0, 0, 100}, {255, 255, 255, 128}, EdgeCoverageOptions(0.02)),
               Eq(EdgeCoverageOutcome{5, 0, 0, ""}));
 }
 
+TEST(ImageCompareEdgeCoverageTest, RejectsIsolatedOnePixelTranslucentStroke) {
+  const Image expected = RowsImage({kEmpty, kEmpty, {0, 0, 0, 128}, kEmpty, kEmpty});
+  const Image actual = RowsImage({kEmpty, kEmpty, {0, 0, 0, 159}, kEmpty, kEmpty});
+  EXPECT_THAT(Compare(expected, actual, EdgeCoverageOptions()),
+              Eq(EdgeCoverageOutcome{5, 0, 0, ""}));
+}
+
 TEST(ImageCompareEdgeCoverageTest, AcceptsOnlyQualifyingPixelsAndMarksThemInTheDiff) {
-  // Two lines over the empty background: the upper one differs within the bound, the lower one by
-  // more than it.
-  const Image expected = RowsImage({kEmpty, {0, 0, 0, 128}, kEmpty, {0, 0, 0, 128}, kEmpty});
-  const Image actual = RowsImage({kEmpty, {0, 0, 0, 150}, kEmpty, {0, 0, 0, 200}, kEmpty});
+  // Two horizontal edge rows beside opaque black: the upper one differs within the bound, the
+  // lower one by more than it.
+  const Image expected =
+      RowsImage({kOpaqueBlack, {0, 0, 0, 128}, kOpaqueBlack, {0, 0, 0, 128}, kOpaqueBlack});
+  const Image actual =
+      RowsImage({kOpaqueBlack, {0, 0, 0, 150}, kOpaqueBlack, {0, 0, 0, 200}, kOpaqueBlack});
   const ComparisonResult result =
       CompareImages(View(expected), View(actual), EdgeCoverageOptions());
   EXPECT_THAT((EdgeCoverageOutcome{result.mismatchedPixels, result.edgeCoveragePixels,

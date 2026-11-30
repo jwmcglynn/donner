@@ -209,62 +209,18 @@ TEST(EmbeddedSvgIcon, RepeatedRendersDoNotCreateGeodeDevices) {
 /// covers that. It is not a licence for a real appearance change, which would
 /// move interior pixels and blow well past it.
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
-constexpr int kAtlasChannelTolerance = 0;
+const tests::BitmapGoldenCompareParams kAtlasCompareParams = tests::PixelmatchIdentityParams();
 #else
-constexpr int kAtlasChannelTolerance = 8;
+const tests::BitmapGoldenCompareParams kAtlasCompareParams =
+    tests::ApprovedPixelToleranceParams(0.04f, 0, true);
 #endif
 
-/// Compare two bitmaps by visible content: dimensions, alpha interpretation,
-/// and every pixel. Row padding differs between a full-target readback and an
-/// atlas slice, so `rowBytes` is honored rather than compared.
-::testing::AssertionResult BitmapsMatch(const svg::RendererBitmap& expected,
-                                        const svg::RendererBitmap& actual) {
-  if (expected.dimensions != actual.dimensions) {
-    return ::testing::AssertionFailure()
-           << "dimensions differ: " << expected.dimensions << " vs " << actual.dimensions;
-  }
-  if (expected.alphaType != actual.alphaType) {
-    return ::testing::AssertionFailure() << "alphaType differs";
-  }
-
-  int differingPixels = 0;
-  int maxDelta = 0;
-  int firstX = 0;
-  int firstY = 0;
-  std::array<int, 4> firstExpected = {};
-  std::array<int, 4> firstActual = {};
-  for (int y = 0; y < expected.dimensions.y; ++y) {
-    for (int x = 0; x < expected.dimensions.x; ++x) {
-      const std::array<int, 4> expectedPixel = PixelAt(expected, x, y);
-      const std::array<int, 4> actualPixel = PixelAt(actual, x, y);
-      int pixelDelta = 0;
-      for (std::size_t channel = 0; channel < expectedPixel.size(); ++channel) {
-        pixelDelta = std::max(pixelDelta, std::abs(expectedPixel[channel] - actualPixel[channel]));
-      }
-      if (pixelDelta == 0) {
-        continue;
-      }
-      if (differingPixels == 0) {
-        firstX = x;
-        firstY = y;
-        firstExpected = expectedPixel;
-        firstActual = actualPixel;
-      }
-      ++differingPixels;
-      maxDelta = std::max(maxDelta, pixelDelta);
-    }
-  }
-
-  if (maxDelta <= kAtlasChannelTolerance) {
-    return ::testing::AssertionSuccess();
-  }
-  return ::testing::AssertionFailure()
-         << differingPixels << " of " << (expected.dimensions.x * expected.dimensions.y)
-         << " pixels differ, max channel delta " << maxDelta << " (tolerance "
-         << kAtlasChannelTolerance << "); first at (" << firstX << ", " << firstY << "): ["
-         << firstExpected[0] << ", " << firstExpected[1] << ", " << firstExpected[2] << ", "
-         << firstExpected[3] << "] vs [" << firstActual[0] << ", " << firstActual[1] << ", "
-         << firstActual[2] << ", " << firstActual[3] << "]";
+/// Compare two bitmaps by visible content via pixelmatch; row padding may differ between a
+/// full-target readback and an atlas slice.
+void ExpectBitmapsMatch(const svg::RendererBitmap& expected, const svg::RendererBitmap& actual,
+                        std::string_view label) {
+  EXPECT_EQ(expected.alphaType, actual.alphaType) << "[" << label << "] alphaType differs";
+  tests::CompareBitmapToBitmap(actual, expected, label, kAtlasCompareParams);
 }
 
 // An atlas tile must be indistinguishable from the icon rendered on its own:
@@ -293,9 +249,9 @@ TEST(EmbeddedSvgIcon, AtlasSlicesMatchStandaloneRenders) {
   ASSERT_TRUE(batched[0].has_value());
   ASSERT_TRUE(batched[1].has_value());
   ASSERT_TRUE(batched[2].has_value());
-  EXPECT_TRUE(BitmapsMatch(*standaloneTriangle, *batched[0]));
-  EXPECT_TRUE(BitmapsMatch(*standaloneRing, *batched[1]));
-  EXPECT_TRUE(BitmapsMatch(*standaloneArtwork, *batched[2]));
+  ExpectBitmapsMatch(*standaloneTriangle, *batched[0], "embedded_svg_icon_1");
+  ExpectBitmapsMatch(*standaloneRing, *batched[1], "embedded_svg_icon_2");
+  ExpectBitmapsMatch(*standaloneArtwork, *batched[2], "embedded_svg_icon_3");
 }
 
 // Real stroke-cap previews share an atlas row. Their geometry stays within
@@ -352,8 +308,8 @@ TEST(EmbeddedSvgIcon, AtlasTilesOfEqualSizeKeepTheirOwnGeometry) {
   ASSERT_EQ(batched.size(), requests.size());
   ASSERT_TRUE(batched[0].has_value());
   ASSERT_TRUE(batched[1].has_value());
-  EXPECT_TRUE(BitmapsMatch(*standaloneSquare, *batched[0]));
-  EXPECT_TRUE(BitmapsMatch(*standaloneTriangle, *batched[1]));
+  ExpectBitmapsMatch(*standaloneSquare, *batched[0], "embedded_svg_icon_4");
+  ExpectBitmapsMatch(*standaloneTriangle, *batched[1], "embedded_svg_icon_5");
 }
 
 // The batch has to survive requests it cannot render without dropping the ones
@@ -382,8 +338,8 @@ TEST(EmbeddedSvgIcon, AtlasSkipsUnrenderableRequestsInPlace) {
       RenderEmbeddedSvgIcon(BytesOf(kRingIconSvg), /*outputSizePx=*/16);
   ASSERT_TRUE(standaloneTriangle.has_value());
   ASSERT_TRUE(standaloneRing.has_value());
-  EXPECT_TRUE(BitmapsMatch(*standaloneTriangle, *batched[1]));
-  EXPECT_TRUE(BitmapsMatch(*standaloneRing, *batched[3]));
+  ExpectBitmapsMatch(*standaloneTriangle, *batched[1], "embedded_svg_icon_6");
+  ExpectBitmapsMatch(*standaloneRing, *batched[3], "embedded_svg_icon_7");
 }
 
 // A batch larger than one atlas pass is split across several passes, because a
@@ -433,7 +389,8 @@ TEST(EmbeddedSvgIcon, BatchesSpanningMultipleAtlasPassesMatchStandaloneRenders) 
     ASSERT_TRUE(batched[i].has_value()) << "request " << i;
     EXPECT_EQ(batched[i]->dimensions, Vector2i(cases[i].sizePx, cases[i].sizePx))
         << "request " << i;
-    EXPECT_TRUE(BitmapsMatch(*standalone[i], *batched[i])) << "request " << i;
+    SCOPED_TRACE(i);
+    ExpectBitmapsMatch(*standalone[i], *batched[i], "embedded_svg_icon_8_" + std::to_string(i));
   }
 }
 
@@ -453,7 +410,7 @@ TEST(EmbeddedSvgIcon, PrewarmedIconsServeLaterSingleIconCalls) {
   const std::optional<svg::RendererBitmap> served =
       RenderEmbeddedSvgIcon(BytesOf(kTriangleIconSvg), /*outputSizePx=*/20);
   ASSERT_TRUE(served.has_value());
-  EXPECT_TRUE(BitmapsMatch(*standalone, *served));
+  ExpectBitmapsMatch(*standalone, *served, "embedded_svg_icon_9");
 
   // The artwork request keeps its authored colors, so a prewarmed artwork entry
   // must not be confused with the tintable-mask entry for the same asset.

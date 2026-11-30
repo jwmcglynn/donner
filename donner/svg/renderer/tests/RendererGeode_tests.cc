@@ -89,16 +89,6 @@ using test::Near;
 using test::Rgba;
 using test::RgbaEq;
 
-struct BitmapDiffStats {
-  int differingChannels = 0;
-  int maxChannelDiff = 0;
-  int firstDiffX = -1;
-  int firstDiffY = -1;
-  int firstDiffChannel = -1;
-  uint8_t actualValue = 0;
-  uint8_t expectedValue = 0;
-};
-
 /// Build a `PaintParams` whose fill is the given solid color.
 PaintParams solidFill(const css::RGBA& rgba) {
   PaintParams paint;
@@ -129,37 +119,22 @@ PaintParams solidFillAndStroke(const css::RGBA& fill, const css::RGBA& stroke) {
   return paint;
 }
 
-BitmapDiffStats DiffBitmapAgainstStraightRgba(const RendererBitmap& actual,
-                                              std::span<const uint8_t> expected, int tolerance = 1,
-                                              int inset = 0) {
-  BitmapDiffStats stats;
-  const int width = actual.dimensions.x;
-  const int height = actual.dimensions.y;
-  for (int y = inset; y < height - inset; ++y) {
-    for (int x = inset; x < width - inset; ++x) {
-      const size_t actualOffset =
-          static_cast<size_t>(y) * actual.rowBytes + static_cast<size_t>(x) * 4u;
-      const size_t expectedOffset =
-          (static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)) * 4u;
-      for (int channel = 0; channel < 4; ++channel) {
-        const int diff = std::abs(static_cast<int>(actual.pixels[actualOffset + channel]) -
-                                  static_cast<int>(expected[expectedOffset + channel]));
-        stats.maxChannelDiff = std::max(stats.maxChannelDiff, diff);
-        if (diff > tolerance) {
-          ++stats.differingChannels;
-          if (stats.firstDiffX < 0) {
-            stats.firstDiffX = x;
-            stats.firstDiffY = y;
-            stats.firstDiffChannel = channel;
-            stats.actualValue = actual.pixels[actualOffset + channel];
-            stats.expectedValue = expected[expectedOffset + channel];
-          }
-        }
-      }
-    }
+RendererBitmap CropInsetBitmap(const RendererBitmap& source, int inset) {
+  RendererBitmap cropped;
+  const int width = source.dimensions.x - 2 * inset;
+  const int height = source.dimensions.y - 2 * inset;
+  cropped.dimensions = Vector2i(width, height);
+  cropped.rowBytes = static_cast<size_t>(width) * 4u;
+  cropped.alphaType = source.alphaType;
+  cropped.pixels.resize(cropped.rowBytes * static_cast<size_t>(height));
+  for (int y = 0; y < height; ++y) {
+    const uint8_t* srcRow = source.pixels.data() +
+                            static_cast<size_t>(y + inset) * source.rowBytes +
+                            static_cast<size_t>(inset) * 4u;
+    std::copy_n(srcRow, cropped.rowBytes,
+                cropped.pixels.data() + static_cast<size_t>(y) * cropped.rowBytes);
   }
-
-  return stats;
+  return cropped;
 }
 
 double PixelScaleForLighting(const Transform2d& deviceFromFilter) {
@@ -8250,12 +8225,15 @@ TEST_F(RendererGeodeTest, FilterDiffuseLightingSpotLightConeMatchesCpuReference)
       CpuDiffuseLightingReferenceForFlatSource(diffuse, deviceFromFilter);
   ASSERT_FALSE(expected.empty());
 
-  const BitmapDiffStats diff = DiffBitmapAgainstStraightRgba(actual, expected, 1, 1);
-  EXPECT_EQ(diff.differingChannels, 0)
-      << "maxDiff=" << diff.maxChannelDiff << " first=(" << diff.firstDiffX << ", "
-      << diff.firstDiffY << ") channel=" << diff.firstDiffChannel
-      << " actual=" << static_cast<int>(diff.actualValue)
-      << " expected=" << static_cast<int>(diff.expectedValue);
+  RendererBitmap expectedBitmap;
+  expectedBitmap.dimensions = actual.dimensions;
+  expectedBitmap.rowBytes = static_cast<size_t>(actual.dimensions.x) * 4u;
+  expectedBitmap.pixels = expected;
+  expectedBitmap.alphaType = actual.alphaType;
+  editor::tests::CompareBitmapToBitmap(CropInsetBitmap(actual, 1),
+                                       CropInsetBitmap(expectedBitmap, 1),
+                                       "geode_diffuse_lighting_spot_light",
+                                       editor::tests::ApprovedPixelToleranceParams(0.01f, 0, true));
 }
 
 TEST_F(RendererGeodeTest, FilterEmptyMergeProducesTransparentBlack) {

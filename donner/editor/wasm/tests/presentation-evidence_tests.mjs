@@ -29,7 +29,9 @@ const {
   captureFailureCanvasEvidence,
   captureWithCanvasAccount,
   compareOverlayBitmap,
+  comparePngBuffers,
   completedFrameMatchesCamera,
+  cropLocalCssPng,
   boundFailureDiagnostic,
   diagnoseCanvasAfterState,
   diagnosePostFailureGpuReadback,
@@ -597,4 +599,43 @@ test("readback completion distinguishes a failed request from old successful pix
   const recovered = wgpuDiagnosticOutcome(scope);
   assert.equal(hasSuccessfulDiagnosticRequest(recovered, 3), true);
   assert.equal(hasSuccessfulDiagnosticRequest(recovered, 4), false);
+});
+
+test("comparePngBuffers delegates buffer equality to the native pixelmatch comparator", () => {
+  const outputDir = mkdtempSync(
+    path.join(process.env.TEST_UNDECLARED_OUTPUTS_DIR ?? scratchRoot, "png-buffer-compare-"),
+  );
+  const golden = readFileSync(kOverlayGolden);
+  const identical = comparePngBuffers(golden, golden, outputDir);
+  assert.equal(identical.matched, true);
+  const changed = PNG.sync.read(golden);
+  changed.data.set([255, 0, 0, 255], (80 * changed.width + 100) * 4);
+  const different = comparePngBuffers(PNG.sync.write(changed), golden, outputDir);
+  assert.equal(different.matched, false, different.detail);
+});
+
+test("cropLocalCssPng crops clip-local CSS regions independently of viewport origin", () => {
+  // Simulate a 2x HiDPI clipped screenshot whose viewport origin is non-zero (x=260, y=48).
+  const full = new PNG({ width: 400, height: 300 });
+  for (let y = 0; y < full.height; ++y) {
+    for (let x = 0; x < full.width; ++x) {
+      const offset = (y * full.width + x) * 4;
+      full.data[offset] = x >= 80 && x < 110 && y >= 80 && y < 104 ? 220 : 10;
+      full.data[offset + 1] = 20;
+      full.data[offset + 2] = 30;
+      full.data[offset + 3] = 255;
+    }
+  }
+  const png = PNG.sync.write(full);
+  const clipWithViewportOffset = { x: 260, y: 48, width: 200, height: 150 };
+  const cropped = PNG.sync.read(
+    cropLocalCssPng(png, clipWithViewportOffset, { x: 40, y: 40, width: 15, height: 12 }),
+  );
+  assert.equal(cropped.width, 30);
+  assert.equal(cropped.height, 24);
+  assert.equal(cropped.data[0], 220);
+  assert.throws(
+    () => cropLocalCssPng(png, clipWithViewportOffset, { x: -1, y: 0, width: 10, height: 10 }),
+    /outside the captured screenshot/,
+  );
 });

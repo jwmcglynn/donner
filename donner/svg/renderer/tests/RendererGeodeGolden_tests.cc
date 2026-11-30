@@ -53,11 +53,11 @@
  *   bazel run --config=geode //donner/svg/renderer/tests:renderer_geode_golden_tests
  * ```
  *
- * If a test fails against the shared golden, first check whether the
- * pixel diff count is dominated by AA drift (look at the saved diff
- * PNG under `/tmp/`). If so, widen the threshold with a comment
- * explaining why. If not, `GeodePathEncoder`, the Slug shaders, or
- * `GeoEncoder`'s state setup has regressed - dig in.
+ * If a test fails against the shared golden, inspect the saved
+ * `actual_*` / `expected_*` / `diff_*` PNGs under `$TEST_UNDECLARED_OUTPUTS_DIR`
+ * and investigate whether `GeodePathEncoder`, the Slug shaders, or
+ * `GeoEncoder`'s state setup has regressed before adjusting any pixelmatch
+ * tolerance.
  */
 
 namespace donner::svg {

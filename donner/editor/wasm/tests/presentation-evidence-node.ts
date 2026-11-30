@@ -9,5 +9,6 @@ export {
   readEditorResizePixelBounds,
 } from "./canvas-color-stats";
 export { captureFailureCanvasEvidence, kFailureEvidenceBudgetMs } from "./failure-canvas-evidence";
-export { compareOverlayBitmap } from "./overlay-bitmap-compare";
+export { compareOverlayBitmap, comparePngBuffers } from "./overlay-bitmap-compare";
+export { cropLocalCssPng } from "./png-crop";
 export { hasSuccessfulDiagnosticRequest, wgpuDiagnosticOutcome } from "./browser-runtime-diagnostics";

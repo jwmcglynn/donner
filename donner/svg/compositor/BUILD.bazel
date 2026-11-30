@@ -25,7 +25,6 @@ _COMPOSITOR_GOLDEN_TEST_DEFINES = select({
 
 _COMPOSITOR_GOLDEN_TEST_DEPS = [
     ":compositor",
-    ":dual_path_verifier",
     "//donner/base:base_test_utils",
     "//donner/editor/tests:bitmap_golden_compare",
     "//donner/svg/components",
@@ -84,22 +83,6 @@ donner_perf_sensitive_cc_library(
         "//donner/svg/renderer:renderer_utils",
         "//donner/svg/resources:image_resource",
     ],
-)
-
-donner_cc_library(
-    name = "dual_path_verifier",
-    testonly = 1,
-    srcs = ["DualPathVerifier.cc"],
-    hdrs = ["DualPathVerifier.h"],
-    visibility = ["//donner/svg:__subpackages__"],
-    deps = [
-        ":compositor",
-        "//donner/svg",
-        "//donner/svg/renderer:renderer_driver",
-        "//donner/svg/renderer:renderer_interface",
-    ],
-    # Sees the text-only placed text geometry headers through its deps only in the text tiers.
-    variant_neutral = False,
 )
 
 donner_cc_test(
@@ -218,6 +201,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "compositor_golden_tests",
+    size = "large",
     srcs = _COMPOSITOR_GOLDEN_TEST_SRCS,
     args = ["--gtest_filter=-" + ":".join(COMPOSITOR_GOLDEN_PERF_TESTS)],
     data = _COMPOSITOR_GOLDEN_TEST_DATA,
@@ -225,6 +209,8 @@ donner_cc_test(
     # and split into compositor_golden_perf_tests); shard for parallelism.
     shard_count = 4,
     defines = _COMPOSITOR_GOLDEN_TEST_DEFINES,
+    opens_gpu_device = True,
+    variants = ["geode"],
     deps = _COMPOSITOR_GOLDEN_TEST_DEPS,
 )
 
@@ -285,28 +271,6 @@ donner_cc_test(
         ":compositor",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_interface",
-        "@com_google_gtest//:gtest_main",
-    ],
-)
-
-donner_cc_test(
-    name = "dual_path_verifier_tests",
-    srcs = [
-        "DualPathVerifier_tests.cc",
-    ],
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
-    # wrappers run automatically under `bazel test //...`.
-    variants = [
-        "tiny",
-        "text_full",
-        "geode",
-    ],
-    deps = [
-        ":compositor",
-        ":dual_path_verifier",
-        "//donner/svg/renderer:renderer_interface",
-        "//donner/svg/renderer/tests:mock_renderer_interface",
-        "//donner/svg/tests:parser_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )

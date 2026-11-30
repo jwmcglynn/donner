@@ -42,6 +42,45 @@ export function cropCapturedPng(
   return PNG.sync.write(cropped);
 }
 
+/** Crop a PNG using CSS coordinates local to the screenshot's own (0, 0) origin. */
+export function cropLocalCssPng(
+  png,
+  screenshotCssSize,
+  localRegion,
+) {
+  const values = [
+    screenshotCssSize.width,
+    screenshotCssSize.height,
+    localRegion.x,
+    localRegion.y,
+    localRegion.width,
+    localRegion.height,
+  ];
+  if (
+    !values.every(Number.isFinite) || screenshotCssSize.width <= 0 || screenshotCssSize.height <= 0
+    || localRegion.width <= 0 || localRegion.height <= 0
+  ) {
+    throw new Error("PNG crop has invalid CSS bounds");
+  }
+
+  const image = PNG.sync.read(png);
+  const scaleX = image.width / screenshotCssSize.width;
+  const scaleY = image.height / screenshotCssSize.height;
+  const x = Math.floor(localRegion.x * scaleX);
+  const y = Math.floor(localRegion.y * scaleY);
+  const endX = Math.min(image.width, Math.ceil((localRegion.x + localRegion.width) * scaleX));
+  const endY = Math.min(image.height, Math.ceil((localRegion.y + localRegion.height) * scaleY));
+  const width = endX - x;
+  const height = endY - y;
+  if (x < 0 || y < 0 || width < 1 || height < 1 || x + width > image.width || y + height > image.height) {
+    throw new Error("PNG crop lies outside the captured screenshot");
+  }
+
+  const cropped = new PNG({ width, height });
+  PNG.bitblt(image, cropped, x, y, width, height, 0, 0);
+  return PNG.sync.write(cropped);
+}
+
 /** The generation digits vary with earlier compositor rasterizations. */
 export const overlayGenerationMask = { x: 28, y: 1, width: 27, height: 19 };
 

@@ -69,3 +69,64 @@ export function compareOverlayBitmap(
     detail,
   };
 }
+
+/** Compare two in-memory PNG buffers through Donner's native pixelmatch comparator. */
+export function comparePngBuffers(
+  actualPng: Buffer,
+  expectedPng: Buffer,
+  outputDir: string,
+  mode: "presented_canvas" | "overlay" = "presented_canvas",
+  inheritedEnvironment: NodeJS.ProcessEnv = process.env,
+): OverlayBitmapComparison {
+  const executable = inheritedEnvironment.DONNER_BROWSER_GOLDEN_COMPARE;
+  if (!executable) {
+    throw new Error("DONNER_BROWSER_GOLDEN_COMPARE is required for browser pixel comparisons");
+  }
+  mkdirSync(outputDir, { recursive: true });
+  const actual = join(outputDir, "actual-input.png");
+  const expected = join(outputDir, "expected.png");
+  const artifactSuffix = mode === "overlay" ? "expected.png" : "presented_canvas.png";
+  const diff = join(outputDir, `diff_${artifactSuffix}`);
+  const failureActual = join(outputDir, `actual_${artifactSuffix}`);
+  const failureExpected = join(outputDir, `expected_${artifactSuffix}`);
+  const sideBySide = join(outputDir, `side_by_side_${artifactSuffix}`);
+  writeFileSync(actual, actualPng);
+  writeFileSync(expected, expectedPng);
+  for (const path of [failureActual, failureExpected, diff, sideBySide]) {
+    rmSync(path, { force: true });
+  }
+
+  const env: NodeJS.ProcessEnv = {
+    ...inheritedEnvironment,
+    TEST_UNDECLARED_OUTPUTS_DIR: outputDir,
+  };
+  delete env.UPDATE_GOLDEN_IMAGES_DIR;
+  const comparison: Record<string, string> = mode === "overlay"
+    ? {
+      DONNER_ACTUAL_PNG: "actual-input.png",
+      DONNER_GOLDEN_PNG: "expected.png",
+      DONNER_BROWSER_COMPARE_MODE: "overlay",
+    }
+    : {
+      DONNER_ACTUAL_PNG: "actual-input.png",
+      DONNER_EXPECTED_PNG: "expected.png",
+      DONNER_BROWSER_COMPARE_MODE: "presented_canvas",
+    };
+  const { matched, detail } = runBitmapComparator({
+    executable,
+    comparison,
+    reportPath: join(outputDir, "gtest-result.json"),
+    cwd: outputDir,
+    inheritedEnvironment: env,
+  });
+  return {
+    matched,
+    outputDir,
+    actual,
+    expected,
+    diff,
+    failureActual,
+    failureExpected,
+    detail,
+  };
+}

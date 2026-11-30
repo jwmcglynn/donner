@@ -64,10 +64,8 @@ void CompareBitmapToBitmap(const svg::RendererBitmap& actual, const svg::Rendere
                   << ". Side-by-side: " << sideBySidePath.string();
     return;
   }
-  ASSERT_EQ(expected.rowBytes, actual.rowBytes) << "[" << testLabel << "] rowBytes mismatch";
-
   auto comparison = svg_suite::CompareImages(
-      {width, height, strideInPixels, expected.pixels},
+      {expectedWidth, expectedHeight, expectedStrideInPixels, expected.pixels},
       {width, height, strideInPixels, actual.pixels},
       {params.threshold, params.maxMismatchedPixels, params.includeAntiAliasing});
   ASSERT_TRUE(comparison.error.empty()) << "[" << testLabel << "] " << comparison.error;
@@ -91,9 +89,10 @@ void CompareBitmapToBitmap(const svg::RendererBitmap& actual, const svg::Rendere
     svg::RendererImageIO::writeRgbaPixelsToPngFile(actualPath.string().c_str(), actual.pixels,
                                                    width, height, strideInPixels);
     svg::RendererImageIO::writeRgbaPixelsToPngFile(expectedPath.string().c_str(), expected.pixels,
-                                                   width, height, strideInPixels);
+                                                   expectedWidth, expectedHeight,
+                                                   expectedStrideInPixels);
     svg::RendererImageIO::writeRgbaPixelsToPngFile(diffPath.string().c_str(), diffImage, width,
-                                                   height, strideInPixels);
+                                                   height, comparison.diff->strideInPixels);
     svg::RendererImageIO::writeRgbaPixelsToPngFile(sideBySidePath.string().c_str(), sideBySide,
                                                    width * 2, height,
                                                    static_cast<size_t>(width) * 2u);

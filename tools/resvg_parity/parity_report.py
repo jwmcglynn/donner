@@ -660,6 +660,30 @@ def _comparison_modes(disabled_backends: set[str]) -> list[str]:
     ]
 
 
+def _self_compared_golden_from_params(expression: str) -> bool:
+    """Return whether every active backend compares only against Donner-generated goldens."""
+
+    shared_golden: str | None = None
+    geode_golden: str | None = None
+    for _, name, arguments in sorted(
+        _iter_named_calls(expression, {"WithGoldenOverride", "withGeodeGoldenOverride"})
+    ):
+        if not arguments:
+            continue
+        candidate = _parse_cpp_string_expression(arguments[0])
+        if not candidate:
+            continue
+        if name == "WithGoldenOverride":
+            shared_golden = candidate
+        else:
+            geode_golden = candidate
+    return bool(
+        shared_golden
+        and Path(shared_golden).name.startswith("donner-")
+        and (not geode_golden or "/golden/geode/" in geode_golden)
+    )
+
+
 def _params_facts(expression: str, category: str) -> dict[str, object]:
     primary_state = _primary_state_from_params(expression)
     required_features, only_text_full, has_required_feature = _required_features_from_params(
@@ -682,6 +706,7 @@ def _params_facts(expression: str, category: str) -> dict[str, object]:
         "comparison_modes": _comparison_modes(disabled_backends),
         "disabled_backends": sorted(disabled_backends),
         "exception_types": exception_types,
+        "self_golden": _self_compared_golden_from_params(expression),
         "simple_text_disabled_backends": sorted(simple_text_disabled),
         "primary_state": primary_state,
         "reason": _reason_from_params(expression),
@@ -2687,8 +2712,15 @@ def parse_engine_results(text: str, engine: str = HEAD_TO_HEAD_ENGINE) -> dict[s
 def _gap_state(case: dict[str, object]) -> str:
     if case["registration"] != "active":
         return "disabled"
-    if case["primary_state"] == "compare" and not case["comparison_modes"]:
-        return "no-backend"
+    if case["primary_state"] == "compare":
+        if not case["comparison_modes"]:
+            return "no-backend"
+        if "geode" in case.get("disabled_backends", ()):
+            return "geode-disabled"
+        if case.get("self_golden"):
+            return "self-golden"
+    if DEFINED_MARKER_CASES.get(str(case.get("path", "")), ("", ""))[0] == "known-renderer-divergence":
+        return "known-renderer-divergence"
     return str(case["render_only_kind"] or case["primary_state"])
 
 

@@ -138,14 +138,17 @@ bool PartiallyCovered(uint8_t alpha) {
 }
 
 /// True when the pixel at \p column, \p row of \p image is the partially covered row of a
-/// horizontal edge: the pixel directly above or below it is empty or fully covered, and neither of
-/// those two pixels has its alpha. Pixels outside the image do not count as empty.
+/// horizontal edge: the pixel directly above or below it is empty or fully covered, neither of
+/// those two pixels has its alpha, and it is not an isolated one-pixel translucent stroke bounded
+/// by empty pixels on both vertical sides. Pixels outside the image do not count as empty.
 bool OnHorizontalEdge(ImageView image, size_t column, size_t row) {
   const auto alphaAt = [&](size_t y) {
     return image.data[(y * image.strideInPixels + column) * 4 + 3];
   };
   const uint8_t alpha = alphaAt(row);
   bool besideEmptyOrFull = false;
+  bool aboveEmpty = false;
+  bool belowEmpty = false;
   for (const bool above : {true, false}) {
     if (above ? row == 0 : row + 1 >= static_cast<size_t>(image.height)) {
       continue;
@@ -154,7 +157,13 @@ bool OnHorizontalEdge(ImageView image, size_t column, size_t row) {
     if (neighbor == alpha) {
       return false;
     }
+    if (neighbor == 0) {
+      (above ? aboveEmpty : belowEmpty) = true;
+    }
     besideEmptyOrFull = besideEmptyOrFull || !PartiallyCovered(neighbor);
+  }
+  if (aboveEmpty && belowEmpty) {
+    return false;
   }
   return besideEmptyOrFull;
 }
@@ -205,7 +214,7 @@ EdgeCoverage AcceptQuarterPixelEdgeCoverage(ImageView expected, ImageView actual
       std::copy_n(expected.data.begin() + pos, 3, sharedExpected.begin() + pos);
       std::copy_n(actual.data.begin() + pos, 3, sharedActual.begin() + pos);
       sharedExpected[pos + 3] = sharedActual[pos + 3] =
-          std::min(expected.data[pos + 3], actual.data[pos + 3]);
+          std::max(expected.data[pos + 3], actual.data[pos + 3]);
       candidates.emplace_back(pos, *alphaDelta);
     }
   }

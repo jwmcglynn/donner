@@ -1769,6 +1769,29 @@ class ParityReportTests(unittest.TestCase):
             {"path": "painting/stroke/off.svg", "reason": None, "state": "disabled"},
         ])
 
+    def test_head_to_head_excludes_self_golden_and_geode_disabled_rows(self) -> None:
+        for filename in ("ok.svg", "self.svg", "nogeode.svg"):
+            self.fixture.add_case("painting/fill/" + filename)
+        source = _registration(
+            "PaintingFill",
+            '"painting/fill", {'
+            '{"self.svg", Params::WithGoldenOverride('
+            '"donner/svg/renderer/testdata/golden/donner-self.png", 0.02f, "self")'
+            '.withGeodeGoldenOverride("donner/svg/renderer/testdata/golden/geode/self.png")},'
+            '{"nogeode.svg", Params().disableBackend(RendererBackend::Geode, "gap")}'
+            '}',
+        )
+        report = parity_report.build_report(source, self.fixture.tests_root)
+        results = {
+            "painting/fill/ok.svg": 1,
+            "painting/fill/self.svg": 1,
+            "painting/fill/nogeode.svg": 1,
+        }
+        head_to_head = parity_report.build_head_to_head(report, results)
+        self.assertEqual(head_to_head["summary"]["donner_pass"], 1)
+        self.assertEqual(head_to_head["summary"]["gap_by_state"],
+                         {"geode-disabled": 1, "self-golden": 1})
+
     def test_render_credit_requires_an_active_reviewed_contract_and_backend(self) -> None:
         base = {"registration": "active", "primary_state": "render-only",
                 "render_only_kind": "undefined-behavior", "comparison_modes": ["tiny-golden"],
@@ -2172,10 +2195,16 @@ class RealTreeParityReportTests(unittest.TestCase):
         self.assertEqual(summary["unscored_release_additions"], len(unscored))
         self.assertEqual(unscored, parity_report.release_addition_cases(repo_root))
         self.assertEqual(len(unscored), 50)
-        self.assertEqual(summary["donner_pixel_pass"],
-                         report["summary"]["compare_cases"]
-                         - sum(row["state"] == "compare"
-                               for row in head_to_head["unscored_release_additions"]))
+        scored_cases = [case for case in report["cases"] if case["path"] not in unscored]
+        self.assertEqual(
+            summary["donner_pixel_pass"],
+            sum(parity_report._gap_state(case) == "compare" for case in scored_cases),
+        )
+        by_path = {case["path"]: case for case in report["cases"]}
+        self.assertEqual(parity_report._gap_state(by_path["text/textPath/with-filter.svg"]),
+                         "self-golden")
+        self.assertEqual(parity_report._gap_state(by_path["text/tspan/with-filter.svg"]),
+                         "self-golden")
         self.assertEqual(summary["donner_pass"],
                          summary["donner_pixel_pass"] + summary["donner_render_pass"])
         self.assertEqual(summary["both_pass"] + summary["donner_only"], summary["donner_pass"])

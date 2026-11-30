@@ -1,5 +1,6 @@
 import {
   cropCapturedPng as crop,
+  cropLocalCssPng as cropLocal,
   normalizeOverlayGeneration as normalize,
   overlayGenerationMask as generationMask,
 } from "./png-crop-core.mjs";
@@ -13,6 +14,15 @@ export function cropCapturedPng(
   cropRegion: CssRegion,
 ): Buffer {
   return crop(png, captureRegion, cropRegion);
+}
+
+/** Crop a PNG using CSS coordinates local to the screenshot's own (0, 0) origin. */
+export function cropLocalCssPng(
+  png: Buffer,
+  screenshotCssSize: Pick<CssRegion, "width" | "height">,
+  localRegion: CssRegion,
+): Buffer {
+  return cropLocal(png, screenshotCssSize, localRegion);
 }
 
 /** The generation digits vary with earlier compositor rasterizations. */
