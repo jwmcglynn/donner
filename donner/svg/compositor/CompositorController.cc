@@ -1970,7 +1970,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // `documentDirty` gets flipped to false further down if the fast-path
   // handles the dirty set surgically, so that the subsequent prepare /
   // detector / rasterize steps take the "nothing changed" branch.
-  bool documentDirty = anyEntityDirty || needsFullRebuild || idsChanged;
+  bool documentDirty = anyEntityDirty || needsFullRebuild;
 
   // Fast path: the drag-release `SetTransformCommand` mutation flips the
   // dragged entity's `DirtyFlagsComponent` with only position-related bits
