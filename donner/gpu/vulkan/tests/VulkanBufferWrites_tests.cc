@@ -11,6 +11,7 @@
 #include <memory>
 #include <span>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "donner/editor/tests/BitmapGoldenCompare.h"
@@ -530,6 +531,36 @@ TEST_F(VulkanBufferWritesTests, CompletedWritesReportHostCopyCost) {
     std::fprintf(stderr, "completed_buffer_write count=%u ns=%.3f\n", kWrites,
                  std::chrono::duration<double, std::nano>(elapsed).count() / kWrites);
   }
+}
+
+// A runtime device is used from one thread at a time. A second thread that reaches a backend entry
+// point while another thread is inside must abort there and name it; without the check the two
+// threads corrupt the device's tables and the process fails much later, in the allocator, far from
+// the cause.
+TEST_F(VulkanBufferWritesTests, SecondThreadInsideTheDeviceAbortsAtItsEntryPoint) {
+  if (!VulkanDevice::ChecksExclusiveUseForTest()) {
+    GTEST_SKIP() << "the exclusive-use check is compiled into debug and sanitizer builds only";
+  }
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_DEATH(
+      {
+        // The hook runs on this thread inside the submission, so the device is held while the
+        // second thread polls it.
+        device_->setBeforeQueueSubmitHookForTest(
+            [this] { std::thread([this] { (void)device_->completedSerial(); }).join(); });
+        (void)submitEmpty();
+      },
+      "VulkanDevice::completedSerial entered from a second thread");
+}
+
+// The same device handed from one thread to another, one at a time, is not a violation.
+TEST_F(VulkanBufferWritesTests, DeviceUsedFromAnotherThreadInTurnIsAllowed) {
+  const uint64_t first = submitEmpty();
+  ASSERT_NE(first, 0u);
+  uint64_t second = 0;
+  std::thread([&] { second = submitEmpty(); }).join();
+  ASSERT_GT(second, first);
+  EXPECT_TRUE(device_->waitForSerial(second, 5.0));
 }
 
 }  // namespace

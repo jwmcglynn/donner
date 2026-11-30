@@ -2053,6 +2053,17 @@ EditorWindow::EditorWindow(EditorWindowOptions options) : options_(std::move(opt
   valid_ = true;
 }
 
+void EditorWindow::attachShell() {
+  UTILS_RELEASE_ASSERT_MSG(!shellAttached_,
+                           "an EditorWindow hosts at most one live EditorShell; destroy the "
+                           "previous shell before creating another over the same window");
+  shellAttached_ = true;
+}
+
+void EditorWindow::detachShell() {
+  shellAttached_ = false;
+}
+
 EditorWindow::~EditorWindow() {
 #ifdef DONNER_EDITOR_WGPU
   if (wgpuState_ != nullptr && wgpuState_->framebufferGeodeDevice != nullptr) {

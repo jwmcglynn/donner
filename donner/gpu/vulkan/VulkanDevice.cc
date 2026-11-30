@@ -27,6 +27,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -43,6 +44,84 @@
 namespace donner::gpu::vulkan {
 
 namespace {
+#if !defined(NDEBUG) || defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define DONNER_VULKAN_CHECK_EXCLUSIVE_USE 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define DONNER_VULKAN_CHECK_EXCLUSIVE_USE 1
+#endif
+#endif
+
+/**
+ * Enforces the runtime device's thread affinity: a \ref VulkanDevice may move between threads, but
+ * only one thread may be inside it at a time. Its tables (slot records, in-flight submissions,
+ * pending writes) are unsynchronized, so two threads inside one device corrupt them, and the damage
+ * surfaces much later and far from the cause, typically as a heap-corruption abort in the
+ * allocator. Each backend entry point holds a \ref Scope for its duration; a second thread that
+ * reaches one while another thread is inside aborts there and names it. The base device's own
+ * bookkeeping runs before the backend hook and is not covered, so the check reports the overlap at
+ * the first backend entry rather than preventing every access. Reentry on the owning thread (an
+ * entry point that reaches another through the base device) is allowed.
+ *
+ * Checked in debug and sanitizer builds only. It costs two atomic operations per entry point and
+ * catches only overlapping use, never an orderly handoff between threads.
+ */
+class ExclusiveUseCheck {
+public:
+  /// Leaves the device when destroyed. Returned by \ref enter.
+  class [[nodiscard]] Scope {
+  public:
+    /// Holds no claim.
+    Scope() = default;
+    ~Scope() {
+#ifdef DONNER_VULKAN_CHECK_EXCLUSIVE_USE
+      if (check_ != nullptr && --check_->depth_ == 0) {
+        check_->owner_.store(std::thread::id(), std::memory_order_release);
+      }
+#endif
+    }
+
+    Scope(const Scope&) = delete;
+    Scope& operator=(const Scope&) = delete;
+    Scope(Scope&&) = delete;
+    Scope& operator=(Scope&&) = delete;
+
+  private:
+    friend class ExclusiveUseCheck;
+#ifdef DONNER_VULKAN_CHECK_EXCLUSIVE_USE
+    explicit Scope(ExclusiveUseCheck* check) : check_(check) {}
+
+    ExclusiveUseCheck* check_ = nullptr;  //!< Claimed check, or null when unchecked.
+#endif
+  };
+
+  /// Enters the device on the calling thread, aborting if another thread is inside it.
+  /// @param entryPoint Name of the entry point, reported on a violation.
+  Scope enter([[maybe_unused]] const char* entryPoint) {
+#ifdef DONNER_VULKAN_CHECK_EXCLUSIVE_USE
+    const std::thread::id self = std::this_thread::get_id();
+    std::thread::id expected;
+    if (!owner_.compare_exchange_strong(expected, self, std::memory_order_acquire) &&
+        expected != self) {
+      std::fprintf(stderr,
+                   "VulkanDevice::%s entered from a second thread while another thread is inside "
+                   "the device. A runtime device is used from one thread at a time.\n",
+                   entryPoint);
+      std::abort();
+    }
+    ++depth_;
+    return Scope(this);
+#else
+    return Scope();
+#endif
+  }
+
+private:
+#ifdef DONNER_VULKAN_CHECK_EXCLUSIVE_USE
+  std::atomic<std::thread::id> owner_;  //!< Thread inside the device, or the empty id.
+  int depth_ = 0;                       //!< Nested entries by \ref owner_; read only by it.
+#endif
+};
 
 /// Vulkan API version this backend targets (see the class comment: 1.1 core only).
 constexpr uint32_t kTargetApiVersion = VK_API_VERSION_1_1;
@@ -1372,6 +1451,10 @@ struct VulkanImageAllocation {
   VkDeviceMemory memory;
 };
 
+/// Holds the device's \ref ExclusiveUseCheck for the rest of the enclosing entry point.
+#define DONNER_VULKAN_DEVICE_ENTRY() \
+  const ExclusiveUseCheck::Scope exclusiveUseScope = impl_->exclusiveUse.enter(__func__)
+
 /// Vulkan state of a VulkanDevice: instance/device/queue handles plus per-resource slot tables
 /// mirroring the validated slot indices handed to the `on*` hooks.
 struct VulkanDevice::Impl {
@@ -1690,7 +1773,9 @@ struct VulkanDevice::Impl {
   }
 
   std::vector<InFlightSubmission> inFlight;  //!< Pending submissions, ascending serial.
-  uint64_t completedSerialValue = 0;         //!< Highest fence-confirmed completed serial.
+  /// Catches two threads inside this device at once; see \ref ExclusiveUseCheck.
+  ExclusiveUseCheck exclusiveUse;
+  uint64_t completedSerialValue = 0;  //!< Highest fence-confirmed completed serial.
 
   /// Latched first failure (fence wait/poll errors, validation ERROR messages). Held by
   /// unique_ptr so the messenger callback's userData pointer stays stable.
@@ -3133,6 +3218,7 @@ VulkanDevice::NativeContextForTest VulkanDevice::nativeContextForTest() const {
 }
 
 uint64_t VulkanDevice::completedSerial() const {
+  DONNER_VULKAN_DEVICE_ENTRY();
   // Single-threaded device (see the class comment): polling from a const accessor is safe, and
   // unique_ptr does not propagate const to the Impl.
   impl_->pollCompleted();
@@ -3140,6 +3226,7 @@ uint64_t VulkanDevice::completedSerial() const {
 }
 
 bool VulkanDevice::onWaitForSerial(uint64_t serial, double timeoutSeconds) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   Impl& impl = *impl_;
   impl.pollCompleted();
   if (impl.hasError()) {
@@ -3171,6 +3258,7 @@ bool VulkanDevice::onWaitForSerial(uint64_t serial, double timeoutSeconds) {
 
 SerialWaitResult VulkanDevice::onWaitForSerialUnlessStalled(uint64_t serial,
                                                             std::chrono::milliseconds stallBound) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   const auto waitStart = std::chrono::steady_clock::now();
   const auto ended = [&waitStart](SerialWaitEnd end) {
     return SerialWaitResult{end, std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -3207,6 +3295,7 @@ SerialWaitResult VulkanDevice::onWaitForSerialUnlessStalled(uint64_t serial,
 }
 
 std::optional<std::chrono::steady_clock::time_point> VulkanDevice::onLastProgress() {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (impl_->queueProgress == nullptr) {
     return std::nullopt;
   }
@@ -3260,6 +3349,7 @@ void VulkanDevice::resumeSubmissionsForTest() {
 }
 
 Status VulkanDevice::waitForBufferAccess(uint64_t serial, std::string_view operation) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   const SerialWaitEnd end = waitForSerialUnlessStalled(serial, kBusyBufferAccessStallTimeout).end;
   if (end == SerialWaitEnd::Completed) {
     return OkStatus();
@@ -3284,6 +3374,7 @@ Status VulkanDevice::waitForBufferAccess(uint64_t serial, std::string_view opera
 }
 
 Result<std::vector<uint8_t>> VulkanDevice::readBackBuffer(const Buffer& buffer) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   // Full handle validation (null, device identity, AND generation) through the base class, so a
   // stale handle whose slot was reused cannot read the replacement buffer.
   if (Status status = validateBufferHandleForBackend(buffer); status.hasError()) {
@@ -3373,11 +3464,20 @@ void VulkanDevice::disableFullUint32IndexRangeForTest() {
   impl_->fullDrawIndexUint32 = false;
 }
 
+bool VulkanDevice::ChecksExclusiveUseForTest() {
+#ifdef DONNER_VULKAN_CHECK_EXCLUSIVE_USE
+  return true;
+#else
+  return false;
+#endif
+}
+
 std::string VulkanDevice::lastErrorForTest() const {
   return impl_->errorMessage();
 }
 
 Status VulkanDevice::onCreateBuffer(uint32_t slotIndex, const BufferDescriptor& descriptor) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (impl_->hasError()) {
     return GpuError{GpuErrorType::InvalidState, impl_->errorMessage()};
   }
@@ -3391,6 +3491,7 @@ Status VulkanDevice::onCreateBuffer(uint32_t slotIndex, const BufferDescriptor& 
 }
 
 Status VulkanDevice::onCreateTexture(uint32_t slotIndex, const TextureDescriptor& descriptor) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (impl_->hasError()) {
     return GpuError{GpuErrorType::InvalidState, impl_->errorMessage()};
   }
@@ -3477,6 +3578,7 @@ BackendDeviceIdentity VulkanDevice::backendDeviceIdentity() const {
 }
 
 Result<BackendTextureExport> VulkanDevice::onExportTexture(uint32_t slotIndex) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   const Impl::TextureRecord* record = FindRecord(impl_->textures, slotIndex);
   if (record == nullptr || record->registered) {
     return GpuError{GpuErrorType::InvalidState,
@@ -3496,6 +3598,7 @@ Result<BackendTextureExport> VulkanDevice::onExportTexture(uint32_t slotIndex) {
 }
 
 Status VulkanDevice::onRegisterTexture(uint32_t slotIndex, const ExportedTextureBacking& backing) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   const auto& exported = static_cast<const Impl::ExportedImage&>(backing);
   if (exported.record.allocation == nullptr ||
       exported.record.allocation->root != impl_->nativeRoot) {
@@ -3516,6 +3619,7 @@ Status VulkanDevice::onRegisterTexture(uint32_t slotIndex, const ExportedTexture
 
 Status VulkanDevice::onCreateTextureView(uint32_t slotIndex, uint32_t textureSlotIndex,
                                          const TextureViewDescriptor& descriptor) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (impl_->hasError()) {
     return GpuError{GpuErrorType::InvalidState, impl_->errorMessage()};
   }
@@ -3560,6 +3664,7 @@ Status VulkanDevice::onCreateTextureView(uint32_t slotIndex, uint32_t textureSlo
 }
 
 Status VulkanDevice::onCreateSampler(uint32_t slotIndex, const SamplerDescriptor& descriptor) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (impl_->hasError()) {
     return GpuError{GpuErrorType::InvalidState, impl_->errorMessage()};
   }
@@ -3592,6 +3697,7 @@ Status VulkanDevice::onCreateSampler(uint32_t slotIndex, const SamplerDescriptor
 
 Status VulkanDevice::onCreateBindGroupLayout(uint32_t slotIndex,
                                              const BindGroupLayoutDescriptor& descriptor) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (impl_->hasError()) {
     return GpuError{GpuErrorType::InvalidState, impl_->errorMessage()};
   }
@@ -3680,6 +3786,7 @@ Status VulkanDevice::Impl::bindDescriptorResource(const BindGroupEntry& entry, s
 }
 
 Status VulkanDevice::onCreateBindGroup(uint32_t slotIndex, const BindGroupDescriptor& descriptor) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (impl_->hasError()) {
     return GpuError{GpuErrorType::InvalidState, impl_->errorMessage()};
   }
@@ -3769,6 +3876,7 @@ Status VulkanDevice::onCreateBindGroup(uint32_t slotIndex, const BindGroupDescri
 
 Status VulkanDevice::onCreatePipelineLayout(uint32_t slotIndex,
                                             const PipelineLayoutDescriptor& descriptor) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (impl_->hasError()) {
     return GpuError{GpuErrorType::InvalidState, impl_->errorMessage()};
   }
@@ -3811,6 +3919,7 @@ Status VulkanDevice::onCreatePipelineLayout(uint32_t slotIndex,
 
 Status VulkanDevice::onCreateShaderModule(uint32_t slotIndex,
                                           const ShaderModuleDescriptor& descriptor) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (impl_->hasError()) {
     return GpuError{GpuErrorType::InvalidState, impl_->errorMessage()};
   }
@@ -3837,6 +3946,7 @@ Status VulkanDevice::onCreateShaderModule(uint32_t slotIndex,
 
 Status VulkanDevice::onCreateRenderPipeline(uint32_t slotIndex,
                                             const RenderPipelineDescriptor& descriptor) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (impl_->hasError()) {
     return GpuError{GpuErrorType::InvalidState, impl_->errorMessage()};
   }
@@ -4074,6 +4184,7 @@ void VulkanDevice::Impl::destroyRenderPipelineSlot(uint32_t slotIndex) {
 
 Status VulkanDevice::onCreateComputePipeline(uint32_t slotIndex,
                                              const ComputePipelineDescriptor& descriptor) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (impl_->hasError()) {
     return GpuError{GpuErrorType::InvalidState, impl_->errorMessage()};
   }
@@ -4132,6 +4243,7 @@ void VulkanDevice::Impl::destroyComputePipelineSlot(uint32_t slotIndex) {
 }
 
 void VulkanDevice::onRetireBuffer(uint32_t slotIndex) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   impl_->discardPendingBufferWrites(slotIndex);
   if (impl_->mappingTable) {
     impl_->mappingTable->invalidateBuffer(slotIndex);
@@ -4164,6 +4276,7 @@ void VulkanDevice::Impl::destroyResourceSlot(std::string_view resourceName, uint
 }
 
 void VulkanDevice::onDestroyResource(std::string_view resourceName, uint32_t slotIndex) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (impl_->executionUncertain || impl_->surfaceLifetimeUnproven()) {
     return;
   }
@@ -4173,6 +4286,7 @@ void VulkanDevice::onDestroyResource(std::string_view resourceName, uint32_t slo
 
 Status VulkanDevice::onWriteBuffer(uint32_t slotIndex, uint64_t offsetBytes,
                                    std::span<const uint8_t> data) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   const Impl::BufferRecord* record = FindRecord(impl_->buffers, slotIndex);
   if (record == nullptr || record->allocation.mapped == nullptr) {
     return GpuError{GpuErrorType::InvalidState,
@@ -4372,6 +4486,7 @@ Status VulkanDevice::Impl::finishTextureUpload(uint32_t slotIndex, VkCommandBuff
 Status VulkanDevice::onWriteTexture(uint32_t slotIndex, std::span<const uint8_t> data,
                                     const TexelCopyBufferLayout& dataLayout,
                                     const Extent2d& writeSize, const Origin2d& destinationOrigin) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   const std::unique_lock executionLock = impl_->lockExecution();
   if (impl_->hasError()) {
     return GpuError{GpuErrorType::InvalidState, impl_->errorMessage()};
@@ -5156,6 +5271,7 @@ Status VulkanDevice::Impl::encodeSubmittedCommandBuffer(EncodingState& state,
 
 Status VulkanDevice::onSubmit(uint64_t submissionSerial,
                               std::span<const SubmittedCommandBuffer> commandBuffers) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   const std::unique_lock executionLock = impl_->lockExecution();
   if (isLost()) {
     return GpuError{GpuErrorType::DeviceLost, "submit: the Vulkan root is lost"};
@@ -5242,6 +5358,7 @@ bool VulkanDevice::Impl::MappingHost::deviceLost() const {
 
 Status VulkanDevice::onMapBufferAsync(uint32_t mappingSlotIndex, uint32_t bufferSlotIndex,
                                       MapMode /*mode*/, uint64_t offsetBytes, uint64_t byteCount) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (impl_->hasError()) {
     return GpuError{GpuErrorType::InvalidState, impl_->errorMessage()};
   }
@@ -5269,6 +5386,7 @@ Status VulkanDevice::onMapBufferAsync(uint32_t mappingSlotIndex, uint32_t buffer
 }
 
 MapSliceReport VulkanDevice::onWaitMappingSlice(uint32_t mappingSlotIndex, double sliceSeconds) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (!impl_->mappingTable) {
     return MapSliceReport{.state = MapSliceState::Failed, .waitKind = MapWaitKind::Polled};
   }
@@ -5276,6 +5394,7 @@ MapSliceReport VulkanDevice::onWaitMappingSlice(uint32_t mappingSlotIndex, doubl
 }
 
 Result<std::span<const uint8_t>> VulkanDevice::onMappedBytes(uint32_t mappingSlotIndex) const {
+  DONNER_VULKAN_DEVICE_ENTRY();
   // No error check here: the mapping table answers a failed or lost device as a device loss,
   // which is what a read after the driver reported one must see.
   if (!impl_->mappingTable) {
@@ -5285,6 +5404,7 @@ Result<std::span<const uint8_t>> VulkanDevice::onMappedBytes(uint32_t mappingSlo
 }
 
 void VulkanDevice::onUnmapBuffer(uint32_t mappingSlotIndex) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (impl_->mappingTable) {
     impl_->mappingTable->release(mappingSlotIndex);
   }
@@ -5332,6 +5452,7 @@ void VulkanDevice::setBeforeExternalSurfaceQueryHookForTest(std::function<void()
 }
 
 Status VulkanDevice::onCreateSurface(uint32_t slotIndex, const SurfaceDescriptor& descriptor) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (impl_->hasError()) {
     return GpuError{GpuErrorType::InvalidState, impl_->errorMessage()};
   }
@@ -5379,6 +5500,7 @@ Status VulkanDevice::onCreateSurface(uint32_t slotIndex, const SurfaceDescriptor
 }
 
 Result<SurfaceCapabilities> VulkanDevice::onSurfaceCapabilities(uint32_t slotIndex) const {
+  DONNER_VULKAN_DEVICE_ENTRY();
   const VulkanSwapchain* surface = impl_->surfaceAt(slotIndex);
   if (surface == nullptr) {
     return GpuError{GpuErrorType::InvalidHandle,
@@ -5389,6 +5511,7 @@ Result<SurfaceCapabilities> VulkanDevice::onSurfaceCapabilities(uint32_t slotInd
 
 Status VulkanDevice::onConfigureSurface(uint32_t slotIndex,
                                         const SurfaceConfiguration& configuration) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (impl_->hasError()) {
     return GpuError{GpuErrorType::InvalidState, impl_->errorMessage()};
   }
@@ -5402,6 +5525,7 @@ Status VulkanDevice::onConfigureSurface(uint32_t slotIndex,
 
 Result<SurfaceStatus> VulkanDevice::onAcquireCurrentTexture(uint32_t slotIndex,
                                                             uint32_t textureSlotIndex) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   const std::unique_lock executionLock = impl_->lockExecution();
   if (impl_->hasError()) {
     return GpuError{GpuErrorType::InvalidState, impl_->errorMessage()};
@@ -5442,6 +5566,7 @@ Result<SurfaceStatus> VulkanDevice::onAcquireCurrentTexture(uint32_t slotIndex,
 }
 
 Result<SurfaceStatus> VulkanDevice::onPresentSurface(uint32_t slotIndex) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   const std::unique_lock executionLock = impl_->lockExecution();
   if (impl_->hasError()) {
     return GpuError{GpuErrorType::InvalidState, impl_->errorMessage()};
@@ -5481,6 +5606,7 @@ Result<SurfaceStatus> VulkanDevice::onPresentSurface(uint32_t slotIndex) {
 }
 
 void VulkanDevice::onAbandonCurrentTexture(uint32_t slotIndex) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   const std::unique_lock executionLock = impl_->lockExecution();
   if (impl_->executionUncertain || impl_->surfaceLifetimeUnproven()) {
     return;
@@ -5498,6 +5624,7 @@ void VulkanDevice::onAbandonCurrentTexture(uint32_t slotIndex) {
 }
 
 void VulkanDevice::onDestroySurface(uint32_t slotIndex) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   SetSlot(impl_->surfaceTextureSlots, slotIndex, std::optional<uint32_t>());
   if (slotIndex >= impl_->surfaces.size()) {
     return;

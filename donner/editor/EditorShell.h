@@ -943,6 +943,20 @@ private:
   void revealSourceRange(SourceByteRange byteRange);
 
   gui::EditorWindow& window_;
+  /// Holds \ref window_'s one-shell claim (\ref gui::EditorWindow::attachShell) for this shell's
+  /// lifetime. Declared right after \ref window_ so the claim is taken before any member starts
+  /// the render worker and released only after every member is destroyed.
+  struct WindowClaim {
+    /// Takes \p host's claim, aborting if another live shell holds it.
+    explicit WindowClaim(gui::EditorWindow& host);
+    ~WindowClaim();
+
+    WindowClaim(const WindowClaim&) = delete;
+    WindowClaim& operator=(const WindowClaim&) = delete;
+
+    gui::EditorWindow& window;  //!< Claimed window.
+  };
+  WindowClaim windowClaim_;
   EditorShellOptions options_;
   bool valid_ = false;
 

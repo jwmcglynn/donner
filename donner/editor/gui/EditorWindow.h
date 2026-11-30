@@ -845,6 +845,19 @@ public:
   /// bail out if this is false instead of trying to render.
   [[nodiscard]] bool valid() const { return valid_; }
 
+  /// Records that an \ref EditorShell hosts this window. A window hosts at most one live shell at
+  /// a time: the shell's render worker owns the window's render device, and a runtime device is
+  /// used from one thread at a time, so a second live shell would drive that device from a second
+  /// worker. Aborts if another shell is still attached. A window may be reused by a later shell
+  /// once the earlier one is destroyed.
+  void attachShell();
+
+  /// Releases the claim taken by \ref attachShell.
+  void detachShell();
+
+  /// Whether a live shell hosts this window.
+  [[nodiscard]] bool hasAttachedShell() const { return shellAttached_; }
+
   /// True when window/context creation failed specifically because the host
   /// cannot provide a usable GL context (a headless / GPU-less environment
   /// with no software-GL fallback, e.g. GitHub-hosted macOS). Distinct from a
@@ -1267,6 +1280,7 @@ private:
   /// otherwise reset it to the host ratio).
   double frameDisplayScaleOverride_ = 0.0;
   bool valid_ = false;
+  bool shellAttached_ = false;  //!< Whether a live shell hosts this window.
   bool glUnavailable_ = false;
   bool imguiInitialized_ = false;
   std::atomic<std::uint64_t> wakeEventLoopRequestSerial_{0};
