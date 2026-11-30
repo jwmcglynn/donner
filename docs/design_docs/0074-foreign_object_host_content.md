@@ -1,8 +1,9 @@
 # Design: `<foreignObject>` with Host-Supplied Render Targets
 
-**Status:** Draft. Nothing is implemented yet. The implementation plan below lands the element in
-reviewed stages under [#1237](https://github.com/jwmcglynn/donner/issues/1237); the decoder for the
-video example needs a maintainer decision (see Open Questions).
+**Status:** Draft. The element lands in reviewed stages under
+[#1237](https://github.com/jwmcglynn/donner/issues/1237), and the implementation plan checklist
+records which stages are on `main`. The decoder for the video example needs a maintainer decision
+(see Open Questions).
 **Author:** Not attributed
 **Model:** Withheld
 **Requested by:** Jeff McGlynn
@@ -13,12 +14,9 @@ with [#2839](https://github.com/jwmcglynn/donner/issues/2839) (animated GIF in `
 ## Summary
 
 `<foreignObject>` is the SVG 2 element that reserves a rectangle in an SVG document for content
-from another XML vocabulary, usually XHTML. Donner does not recognize it today: it parses to an
-unknown element, its subtree never renders, and the user agent stylesheet already contains a
-`foreignObject` selector that can never match.
-
-Donner is a vector engine and does not gain an HTML layout engine. Instead, `<foreignObject>`
-becomes the place where a library user embeds content it renders itself: a video frame, a camera
+from another XML vocabulary, usually XHTML. Donner is a vector engine and does not lay out that
+content. Instead, `<foreignObject>` is the place where a library user embeds content it renders
+itself: a video frame, a camera
 feed, a UI toolkit surface, a game viewport. The host binds a render target to a `foreignObject`
 element through a public API. On the Geode backend that render target is a GPU texture the host
 owns, and it stays GPU resident: Donner samples it directly while drawing, compositing and
@@ -83,8 +81,12 @@ the whole path.
 ## Implementation Plan
 
 Every stage is safe to merge on its own. Stages 1 and 2 change behavior only for documents that use
-`foreignObject` or `requiredExtensions`; stages 3 to 5 add API that has no effect until a host
-calls it; stage 6 is an example.
+`foreignObject` or `requiredExtensions`; stages 3 and 4 add API that has no effect until a host
+calls it; stage 5 is an example. The compositor path lands with the invalidation seam in stage 3,
+so no stage leaves the editor's layers showing a stale frame.
+
+Each stage merges independently of this document; a stage PR ticks its boxes once this document
+is on `main`.
 
 - [ ] Stage 1: recognize the element, reserve geometry, paint nothing.
   - [ ] Add `ElementType::ForeignObject` and `SVGForeignObjectElement` with `x`, `y`, `width`,
@@ -92,7 +94,8 @@ calls it; stage 6 is an example.
   - [ ] Resolve a missing or negative `width`/`height` to zero, so the element is not rendered
         until it has a positive size.
   - [ ] Report the rectangle as the element's object bounding box, so `objectBoundingBox` filters,
-        masks and clip paths size correctly.
+        masks and clip paths size correctly, and keep the children out of every bounding box and
+        painted-bounds estimate.
   - [ ] Keep children in the DOM and skip them while rendering; treat foreign-namespace children
         directly under the element as expected content.
   - [ ] Make the element an eligible `<switch>` child.
@@ -102,24 +105,23 @@ calls it; stage 6 is an example.
   - [ ] `requiredExtensions` passes when every listed IRI is declared, for `switch` children and for
         ordinary elements, and the existing empty-value behavior is kept.
   - [ ] Tests for switch fallback with and without the declaration.
-- [ ] Stage 3: CPU render targets and the content-frame invalidation seam.
+- [ ] Stage 3: CPU render targets, the content-frame invalidation seam and its compositor path.
   - [ ] `SVGForeignObjectElement::setRenderTarget` taking a `RendererImage`; a bitmap image draws on
-        TinySkia and is uploaded once per frame on Geode, charged to the document's image budget.
-  - [ ] Content box mapping, `overflow` clipping, frame size validation.
-  - [ ] The `ContentFrame` invalidation seam outside the style and layout dirty set, with counters
-        that prove no reparse, no style pass, no layout pass and no render-tree rebuild.
-- [ ] Stage 4: GPU render targets on Geode.
-  - [ ] A Geode factory that wraps a host `gpu::Texture` as a `RendererTextureSnapshot`, with device
-        identity, format and usage validation.
-  - [ ] Draw through the element's transform, clip, mask, opacity and filter state; keep the frame
-        alive until every submission that sampled it retires.
-  - [ ] Readback accounting tests that require zero readbacks and zero uploads for GPU frames.
-- [ ] Stage 5: layer-scoped invalidation in the compositor.
-  - [ ] Publish an `Animation` compositor hint for elements with a bound render target, so they get
-        their own layer.
-  - [ ] Map `ContentFrame` entities to their layer and re-rasterize only that layer; tests on the
+        TinySkia and is uploaded once per frame on Geode. Bound CPU frames are charged to the
+        document's decoded-image budget.
+  - [ ] Content box mapping (fill), `overflow` clipping, frame size validation.
+  - [ ] The `ContentFrame` dirty bit outside the style and layout flags, and the counters that prove
+        no reparse, no style pass, no layout pass and no render-tree rebuild.
+  - [ ] Publish an `Animation` compositor hint for every element with a bound frame and map
+        `ContentFrame` entities to their layer, so only that layer is re-rasterized; tests on the
         editor's Geode lane.
-- [ ] Stage 6: `examples/svg_video.cc`.
+- [ ] Stage 4: GPU render targets on Geode.
+  - [ ] `geode::WrapHostTexture` with device identity, format and usage validation and the retire
+        signal described below.
+  - [ ] Draw through the element's transform, clip, mask, opacity and filter state; retire the frame
+        only after every submission that sampled it completes, and on device loss.
+  - [ ] Readback accounting tests that require zero readbacks and zero uploads for GPU frames.
+- [ ] Stage 5: `examples/svg_video.cc`.
   - [ ] Add the decoder as an example-only development dependency, with its license notice.
   - [ ] Generate the test clip from Donner-rendered frames.
   - [ ] A headless test that decodes the clip, binds frames and compares rendered output with an
@@ -191,10 +193,16 @@ the element when the rectangle is empty, which already happens for every sized e
 The rectangle is the element's content box and its object bounding box, in the element's own user
 space: like `<image>`, `foreignObject` adds no viewBox mapping of its own, and its `transform-box`
 reference is the view box. The bounds accumulator that gives `<image>` its box includes
-`foreignObject`, so an ancestor's `objectBoundingBox` filter, mask or clip path includes the
-rectangle. An element with nothing bound draws nothing, and like an `<image>` without loaded pixels
-its own filter does not run; once a frame is bound (stage 3) the element draws and its effects
-apply to that frame.
+`foreignObject` and stops there, as it does at every element that draws without its children, so
+an ancestor's `objectBoundingBox` filter, mask or clip path includes the rectangle and never the
+children. The renderer's painted-bounds estimate treats the element as drawing nothing.
+
+With nothing bound the element draws no content, but its effects still apply to that empty source:
+its own filter runs, so a generating primitive such as `feFlood` paints the filter region, and an
+`objectBoundingBox` clip path clips that output to the rectangle. A mask applied directly to an
+element with nothing bound does not yet show the masked filter output; that is an engine defect
+shared with `<image>`, outside this design. Once a frame is bound (stage 3) the element draws it and
+every effect applies to it.
 
 Children: an XHTML subtree directly under `foreignObject` is the normal case, so the parser does not
 warn about the foreign namespace there. SVG-namespace children are created as their own element
@@ -239,9 +247,12 @@ public:
 
   /**
    * Bind the frame shown in this element's content box, replacing any previous frame. An empty
-   * image clears the binding. The frame fills the content box (object-fit: fill).
+   * image clears the binding. The frame fills the content box.
+   *
+   * @return False, leaving the previous binding, when the frame is invalid or a CPU frame would
+   *   exceed the document's decoded-image budget.
    */
-  void setRenderTarget(RendererImage frame);
+  bool setRenderTarget(RendererImage frame);
   /// Remove the bound frame; the element paints nothing.
   void clearRenderTarget();
   /// Whether a frame is bound.
@@ -250,13 +261,28 @@ public:
 }  // namespace donner::svg
 
 namespace donner::geode {
+/// Thread-safe retirement state of a host texture lent to Donner.
+class HostTextureLease {
+public:
+  /// True once Donner will never sample the texture again.
+  bool retired() const;
+};
+
+/// A host texture wrapped for binding, and the lease that reports its retirement.
+struct HostTextureFrame {
+  svg::RendererImage frame;                       //!< Pass to setRenderTarget.
+  std::shared_ptr<const HostTextureLease> lease;  //!< Query or keep for retirement.
+};
+
 /**
  * Wrap a host-owned texture as a frame for SVGForeignObjectElement::setRenderTarget. The texture
- * must belong to \p device, be RGBA8 with premultiplied alpha, and allow texture binding. The
- * returned snapshot keeps \p texture alive until the last frame that sampled it has retired.
+ * must belong to \p device, be RGBA8 with premultiplied alpha, and allow texture binding.
+ *
+ * @param onRetired Called exactly once, without document access held, when Donner will never
+ *   sample the texture again. It must not block and must not call document APIs.
  */
-std::shared_ptr<const svg::RendererTextureSnapshot> WrapHostTexture(
-    GeodeDevice& device, gpu::Texture texture, Vector2i dimensions);
+HostTextureFrame WrapHostTexture(GeodeDevice& device, gpu::Texture texture, Vector2i dimensions,
+                                 std::function<void()> onRetired = {});
 }  // namespace donner::geode
 ```
 
@@ -272,11 +298,28 @@ draw so a frame samples one consistent image even if the host binds a newer one 
 Binding is a document write and goes through the document's normal mutation access, so it is safe
 under `ThreadingMode::ConcurrentDom`.
 
-Lifetime. Donner holds a reference to each frame until the work that sampled it completes. On
-TinySkia that is the end of the draw. On Geode a texture frame is parked with the frame's handle
-retirement and released at the first frame boundary that no open submission precedes, the same
-rule `GeodeImageResidency` follows for decoded images. A host that recycles textures through a pool
-reuses a texture once its own reference is the only one left.
+Lifetime. Donner holds each frame until the work that sampled it completes. On TinySkia that is the
+end of the draw, and a CPU frame's pixels are never retained past it. On Geode a texture frame is
+parked with the device's handle retirement and retired at the first frame boundary that no open
+submission precedes, the same rule `GeodeImageResidency` follows for decoded images. Retirement is
+signalled explicitly, not through reference counts: `HostTextureLease::retired()` becomes true and
+`onRetired` runs once, on the thread that processes the device's retirements and never under
+document access. A frame that is replaced or cleared before any draw sampled it retires at the
+next retirement pass. A host that recycles textures through a pool reuses a texture only after its
+lease reports retirement.
+
+Ordering. The host finishes writing a texture before binding it: its writes, through
+`gpu::Device::writeTexture` or its own encoders, are submitted to the same device's queue before
+the `setRenderTarget` call, and Donner's sampling submissions follow on that queue, so queue order
+makes the writes visible. The host does not write a bound texture again until its lease reports
+retirement; a new frame goes into another texture. Textures shared across devices or queues are
+not supported.
+
+Device loss. Frames belong to the device that created them. When that device is lost or replaced,
+Donner stops sampling its frames, retires every one of them (their `onRetired` callbacks run), and
+the elements paint nothing until the host binds frames made on the new device. The binding stays
+on the element, so `hasRenderTarget()` is unchanged; a frame from a device other than the drawing
+device paints nothing and is counted, the same check that rejects a mismatched device at any time.
 
 Drawing. The renderer driver draws a bound frame after the element's transform, viewport, isolated
 layer, mask, clip and filter state are pushed, mapping the frame's pixel rectangle onto the content
@@ -290,11 +333,14 @@ reaches outside it.
 | CPU bitmap  | Drawn directly through the image path.     | Uploaded once per bound frame, then sampled.       |
 | GPU texture | Paints nothing; counted as a skipped draw. | Sampled directly; no readback, no upload.          |
 
-A Geode texture frame from a different device paints nothing and is counted. A CPU bitmap on Geode
-is a CPU-authored asset, which the GPU data path rules allow; its upload is charged to the document's
-image byte budget and replaced, not accumulated, when the next frame is bound.
+A CPU bitmap on Geode is a CPU-authored asset, which the GPU data path rules allow; its upload is
+charged to the document's resident image bytes and replaced, not accumulated, when the next frame is
+bound. Every bound CPU frame also holds a reservation against the document's decoded-image budget
+(`DocumentResourceFamilyBudget::Kind::DecodedImage`, the budget decoded `<image>` pixels use), so
+the total bytes of CPU frames bound in one document are capped; a binding that would exceed it is
+refused and the previous frame stays bound.
 
-### Content-frame invalidation (stages 3 and 5)
+### Content-frame invalidation (stage 3)
 
 Binding a frame changes no input of style, layout, shape, text, paint servers, shadow trees or
 filter graphs. It changes only the pixels one render instance draws. The binding therefore never
@@ -306,11 +352,15 @@ content-changed set instead.
   render-tree work. The retained-update planner sees an empty dirty set and keeps the render tree.
   The binding still advances the document's change counter, so a host or the editor's render
   scheduler that skips unchanged documents knows to draw again.
-- The compositor (stage 5) publishes a `HintSource::Animation` hint for every element with a bound
-  frame, so the element is promoted to its own layer the first time it is bound. Each frame, the
-  compositor maps the content-changed set to the layers that contain those entities and
-  re-rasterizes only them; on Geode that re-raster samples the host texture into the layer, which
-  stays GPU resident. Tiles and layers that do not contain the element are untouched.
+- The compositor publishes a `HintSource::Animation` hint for every element with a bound frame, so
+  the element is promoted to its own layer the first time it is bound. The bound element is marked
+  with a new `DirtyFlagsComponent::ContentFrame` bit, which the compositor's dirty-entity snapshot
+  (taken before preparation in `CompositorController`) maps to the promoted layer, the same
+  per-layer invalidation its fast path uses for transform-only changes of a promoted root. Only
+  that layer is re-rasterized; on Geode the re-raster samples the host texture into the layer, which
+  stays GPU resident. Tiles and layers that do not contain the element are untouched, and no cache
+  is cleared. This path lands in the same stage as the binding API, so the compositor never shows a
+  stale frame.
 - The first binding and clearing a binding change layer assignment, which is a compositing change,
   not a style change.
 
@@ -318,10 +368,12 @@ The same seam covers #2839: when document time selects a new GIF frame, the imag
 records the `<image>` entity in the content-changed set and the same layer path redraws it. That
 issue owns the decoding and timing work.
 
-Enforcement. A test target counts, across a sequence of frame bindings on a document with other
-content: XML reparses (zero), style passes (zero), layout recomputations (zero), render-tree
-rebuilds (zero), and on the compositor lane the layers re-rasterized (exactly the bound element's
-layer). These are assertions in ordinary CI tests, not diagnostic flags.
+Enforcement. The planned target `//donner/svg/renderer/tests:foreign_object_invalidation_tests`
+(stage 3, on the TinySkia and Geode variants) counts, across a sequence of frame bindings on a
+document with other content: XML reparses (zero), style passes (zero), layout recomputations
+(zero) and render-tree rebuilds (zero). A compositor case added to
+`//donner/svg/compositor:compositor_tests` asserts that exactly the bound element's layer is
+re-rasterized. These are assertions in ordinary CI tests, not diagnostic flags.
 
 ## Security / Privacy
 
@@ -334,11 +386,18 @@ reaching host content it was not given, and malformed host frames.
   The only document-driven allocations are the ones any element can already cause (isolated layers,
   filter and mask surfaces, compositor layers), and those stay under the existing
   `RendererSurfaceBudget`, filter preparation budget and compositor layer limits. A ten-million
-  pixel `width` on `foreignObject` costs the same as on `<rect>`.
+  pixel `width` on `foreignObject` costs the same as on `<rect>`. The planned target
+  `//donner/svg/renderer/tests:foreign_object_resource_limit_tests` (stage 3) asserts that a bound
+  frame under extreme geometry reaches the same `RendererResourceStats` surfaces as a `rect` of that
+  geometry, and covers frame validation and the CPU byte cap.
 - No identifiers. A document cannot name, enumerate or guess host content. The only link between
   host content and a document is the host calling `setRenderTarget` on an element it chose, for
   example by id, so content reaches exactly the elements and documents the host bound. Bindings are
-  not serialized and are dropped with the element.
+  not serialized and are dropped with the element. The absence of a naming mechanism is a property
+  of the API rather than of a code path, so no test can prove it; the planned
+  `//donner/svg/renderer/tests:foreign_object_render_target_tests` (stage 3) asserts the observable
+  parts: serialization and document cloning drop bindings, and a frame bound in one document never
+  renders in another. Keeping the API free of document-visible handles is a review rule.
 - Content reach. Host content is visible to whatever the document does with that element's
   rendering, including filters, masks, `feImage` references and `<use>` of an ancestor. That is the
   expected meaning of embedding; the rendered output belongs to the host. A `<use>` instance of a
@@ -361,17 +420,20 @@ reaching host content it was not given, and malformed host frames.
   XHTML children, `<script>` inert.
 - Layout tests: computed bounds, `auto` to zero, object bounding box used by an `objectBoundingBox`
   filter region.
-- Rendering tests on TinySkia and Geode (`donner_cc_test` variants): a `foreignObject` with no
-  binding paints nothing under a transform, opacity, mask and filter; an eligible `<switch>` child.
+- Rendering tests run on TinySkia and Geode through the `donner_cc_test` variants.
 - Stage 2: switch fallback with and without the declared extension, multi-token lists, unknown
   tokens.
+- Stage 1 (`//donner/svg/renderer/tests:foreign_object_tests`, `//donner/svg/tests:svg_tests`,
+  `//donner/svg/renderer/tests:renderer_driver_tests`): no content rendered, the rectangle as an
+  ancestor's and its own bounding box, children kept out of every box, empty sizes, the element's
+  own filter and clip path, `<use>` instances, geometry setters, painted bounds and `<switch>`.
 - Stages 3 and 4: pixel tests through `CompareBitmapToBitmap` with `PixelmatchIdentityParams`
   against an independently composed expected bitmap (the frame placed at integer device offsets at
   1:1 scale); Geode readback and upload accounting asserts zero for texture frames; device-mismatch
   and invalid-frame tests; lifetime tests that the host's texture reference is released only after
   retirement.
 - Invalidation counters as described above, on both the whole-frame and compositor paths.
-- Stage 6: the example runs as a test that decodes the committed clip, checks frame count and size,
+- Stage 5: the example runs as a test that decodes the committed clip, checks frame count and size,
   and compares one rendered frame with an expected bitmap composed from the same decoded pixels.
 
 No resvg suite case covers `foreignObject`; Donner suite cases cover the element instead.
@@ -390,9 +452,9 @@ Bazel with a released version and checksum, and a small license-clean clip.
 | --------------------- | ------------ | ------------------------------------------ | --------------------------------------------------------------------------------------- |
 | dav1d (AV1)           | BSD-2-Clause | BCR module `dav1d` 1.5.4, release tarball  | C only, no assembler or Perl in the BCR build, decode only. Recommended.                |
 | pl_mpeg (MPEG-1)      | MIT          | None: the project publishes no tags        | Single header and simplest code, but only commit pins are possible.                     |
-| libwebp (anim. WebP)  | BSD-3-Clause | BCR module `libwebp` 1.6.0                 | Encoder and decoder, so the clip can be generated inside Bazel; an animation format.    |
-| libvpx (VP8/VP9)      | BSD-3-Clause | BCR module, only `bcr.beta` versions       | Encoder and decoder, but pulls NASM and Perl toolchains.                                |
-| libaom (AV1)          | BSD-2-Clause | BCR module `aom` 3.13.3                    | Encoder and decoder, but pulls NASM, Perl, Highway, libyuv and libwebm.                 |
+| libwebp (anim. WebP)  | BSD-3-Clause | BCR module `libwebp` 1.6.0.bcr.2           | Encoder and decoder, so the clip can be generated inside Bazel; an animation format.    |
+| libvpx (VP8/VP9)      | BSD-3-Clause | BCR module, only `1.16.0.bcr.beta.3`       | Encoder and decoder, but pulls NASM and Perl toolchains.                                |
+| libaom (AV1)          | BSD-2-Clause | BCR module `aom` 3.13.3.bcr.1              | Encoder and decoder, but pulls NASM, Perl, Highway, libyuv and libwebm.                 |
 
 Recommendation: dav1d 1.5.4 from the Bazel Central Registry, declared with
 `dev_dependency = True` in the root module and in `examples/MODULE.bazel`, used only by the example
@@ -426,19 +488,25 @@ and the Wasm bundles, so the size budgets cannot regress through this example.
 - Rendering XHTML children with a minimal text layout. Out of scope; it would be an HTML engine in
   miniature.
 
+## Decisions
+
+- Fit mode is fill for the first version: the frame always fills the content box. The CSS
+  `object-fit` property does not apply to `foreignObject` content in SVG 2.
+- Reporting the device size at which each bound element was drawn stays future work.
+- Stage 1 follows the SVG 2 CR for `overflow`: no user agent rule, so the initial `visible`
+  applies, pending the open question below.
+
 ## Open Questions
 
-- Decoder and clip (needs maintainer sign-off): adopt dav1d 1.5.4 and commit a small AV1 clip
+- Decoder and clip (needs maintainer sign-off; dav1d is recommended): adopt dav1d 1.5.4 and commit a small AV1 clip
   encoded offline from Donner-rendered frames? The fully hermetic alternative is animated WebP
   through libwebp, which generates the clip inside Bazel but is an animation format rather than a
   video codec. pl_mpeg would need an exception to the release-pin rule.
 - `overflow` default: follow the SVG 2 CR (`visible`, no user agent rule) or the browsers
   (`overflow: hidden` in their user agent stylesheets)? It has no visible effect until a fit mode
   other than fill exists. Stage 1 follows the CR.
-- Fit modes: fill only, or also a host-chosen `PreserveAspectRatio` per binding? The CSS
-  `object-fit` property does not apply to `foreignObject` content in SVG 2.
-- Content resolution: should the renderer report the device-pixel size at which each bound element
-  was last drawn, so a host can decode or render at matching resolution?
+- Masking an unbound element's own filter output currently paints nothing, for `foreignObject` and
+  `<image>` alike. The engine fix is separate; stage 3 tests masks over bound frames.
 - `RendererImage` currently lives with the renderer interface. If the element library cannot depend
   on it, the frame type moves to a small leaf library that both use.
 - References into a `foreignObject` subtree (a gradient defined inside it, for example) keep their
@@ -446,7 +514,8 @@ and the Wasm bundles, so the size budgets cannot regress through this example.
 
 ## Future Work
 
-- [ ] Report drawn device size per bound element for resolution matching.
+- [ ] Report the device size each bound element was drawn at, so a host can decode or render at
+      matching resolution.
 - [ ] Optional fit modes for host content.
 - [ ] Hit testing that reports the element-local point inside a bound element, so hosts can route
       input to their content.
