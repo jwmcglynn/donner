@@ -147,10 +147,10 @@ TEST(SvgVideoTest, FallbackDrawsWithoutTheDeclaredExtension) {
   ASSERT_THAT(frames, SizeIs(kClipFrames));
   std::optional<svg::SVGDocument> undeclared = LoadPlayer();
   ASSERT_THAT(undeclared.has_value(), IsTrue());
-  ASSERT_THAT(undeclared->querySelector("#video")
-                  ->cast<svg::SVGForeignObjectElement>()
-                  .setRenderTarget(svg::RendererImage(frames[0])),
-              IsTrue());
+  ASSERT_THAT(
+      undeclared->querySelector("#video")->cast<svg::SVGForeignObjectElement>().setRenderTarget(
+          svg::RendererImage(frames[0])),
+      IsTrue());
   renderer.draw(*undeclared);
   CompareBitmapToBitmap(renderer.takeSnapshot(), fallback, "svg_video_fallback",
                         PixelmatchIdentityParams());
