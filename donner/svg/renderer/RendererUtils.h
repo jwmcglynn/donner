@@ -22,7 +22,7 @@ public:
    *
    * The caller is expected to draw the prepared document: this consumes the
    * \ref components::DirtyFlagsComponent::ContentFrame marks of bound frames, which the draw
-   * reads.
+   * reads. Only the first drawing preparation after a binding sees them; see that flag.
    */
   static void prepareDocumentForRendering(SVGDocument& document, bool verbose,
                                           ParseWarningSink& warningSink,
