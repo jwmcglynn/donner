@@ -3,12 +3,9 @@
 
 #include <algorithm>
 #include <array>
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <ostream>
-#include <type_traits>
-#include <utility>
 
 namespace donner::svg {
 
@@ -131,65 +128,6 @@ constexpr bool IsFilterElementFamily(ElementType type) {
       ElementType::FeTurbulence,
   };
   return std::ranges::find(kFilterElementFamily, type) != kFilterElementFamily.end();
-}
-
-namespace details {
-
-/// Calls \p fn with the compile-time constant of the enumerator at \p Index.
-template <typename ReturnType, typename FnT, size_t Index>
-ReturnType CallWithElementType(FnT& fn) {
-  return fn(std::integral_constant<ElementType, static_cast<ElementType>(Index)>());
-}
-
-/// Dispatches \p type through a table with one entry per \ref ElementType enumerator.
-template <typename ReturnType, typename FnT, size_t... Index>
-ReturnType ToConstexprDispatch(ElementType type, FnT& fn, std::index_sequence<Index...>) {
-  constexpr std::array<ReturnType (*)(FnT&), sizeof...(Index)> kTable = {
-      &CallWithElementType<ReturnType, FnT, Index>...};
-  const auto index = static_cast<size_t>(type);
-  assert(index < kTable.size() && "ElementType out of range");
-  return kTable[index](fn);
-}
-
-}  // namespace details
-
-/**
- * Converts a \ref ElementType runtime value to a compile-time value, allowing conditional behavior
- * for different element types with `constexpr`. Takes the runtime value and invokes a function with
- * \c std::integral_constant<ElementType> as a parameter.
- *
- * Example 1:
- * ```
- * SVGElement element = ...;
- * ToConstexpr<void>(element.type(), [&](auto elementType) {
- *   if constexpr (std::is_same_v<elementType(), ElementType::Circle>) {
- *     // Handle circle element.
- *     return ParseCircleAttributes(element);
- *   }
- * }
- * ```
- *
- * Example 2:
- * ```
- * template <ElementType Type>
- * ParseResult<bool> myFunction();
- *
- * ElementType type = element.type();
- * return ToConstexpr<ParseResult<bool>>(type, [&](auto elementType) {
- *    return ParsePresentationAttribute<elementType()>(element, name, value);
- *});
- * ```
- *
- * @tparam ReturnType Return type of the function.
- * @tparam FnT Function type, with signature `ReturnType(std::integral_constant<ElementType>)`.
- * @param type Runtime element type.
- * @param fn Function to call with the compile-time element type, with signature
- *`ReturnType(std::integral_constant<ElementType>)`.
- */
-template <typename ReturnType, typename FnT>
-ReturnType ToConstexpr(ElementType type, FnT fn) {
-  return details::ToConstexprDispatch<ReturnType>(type, fn,
-                                                  std::make_index_sequence<kElementTypeCount>());
 }
 
 }  // namespace donner::svg

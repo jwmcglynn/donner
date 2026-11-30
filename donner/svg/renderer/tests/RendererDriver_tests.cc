@@ -131,6 +131,30 @@ TEST_F(RendererDriverTest, MiterClipRangeBoundsIncludeTheClippedTip) {
   EXPECT_LE(bounds->topLeft.y, 14.0);
 }
 
+// A foreignObject paints none of its own content and none of its children, so it adds nothing to
+// the painted bounds of a range, which stay those of the shapes around it.
+TEST_F(RendererDriverTest, ForeignObjectAddsNoPaintedBounds) {
+  auto document = makeDocument(R"svg(
+    <g id="group" opacity="0.5">
+      <rect x="4" y="4" width="8" height="8" fill="green"/>
+      <foreignObject id="foreign" x="40" y="40" width="20" height="20">
+        <rect width="64" height="64" fill="red"/>
+      </foreignObject>
+    </g>
+  )svg",
+                               Vector2i(64, 64));
+  ParseWarningSink warnings;
+  RendererUtils::prepareDocumentForRendering(document, false, warnings);
+  const auto group = document.querySelector("#group");
+  const auto foreign = document.querySelector("#foreign");
+  ASSERT_THAT(group, testing::Ne(std::nullopt));
+  ASSERT_THAT(foreign, testing::Ne(std::nullopt));
+  const auto bounds = driver.computeEntityRangeBounds(
+      document.registry(), group->entityHandle().entity(), foreign->entityHandle().entity(),
+      RenderViewport{.size = Vector2d(64, 64)}, Transform2d());
+  EXPECT_THAT(bounds, testing::Optional(testing::Eq(Box2d(Vector2d(4, 4), Vector2d(12, 12)))));
+}
+
 TEST_F(RendererDriverTest, MiterClipRangeBoundsIncludeDiagonalReversalCorners) {
   auto document = makeDocument(R"svg(
     <path id="stroke" d="M10 10 L20 20 L10 10" fill="none" stroke="green"

@@ -496,6 +496,14 @@ bool IsNonDrawingContainer(const EntityHandle& dataHandle) {
   }
 }
 
+/// Whether \p dataHandle paints nothing itself: a non-drawing container, or a `foreignObject`,
+/// whose children are never drawn and which has no content of its own.
+bool PaintsNoOwnContent(const EntityHandle& dataHandle) {
+  const auto* type = dataHandle.try_get<components::ElementTypeComponent>();
+  return IsNonDrawingContainer(dataHandle) ||
+         (type != nullptr && type->type() == ElementType::ForeignObject);
+}
+
 /// Returns true if the transformed AABB should be skipped because it falls
 /// outside the render target or because it's below the sub-pixel visible
 /// threshold. Device-pixel coordinates assumed.
@@ -3488,7 +3496,7 @@ RangeBoundContribution BoundVisibleEntity(Registry& registry, Entity entity,
     TraceBoundReason(entity, "image");
     return {.unknown = true};
   }
-  if (IsNonDrawingContainer(data) || instance.subtreeInfo) {
+  if (PaintsNoOwnContent(data) || instance.subtreeInfo) {
     return {};
   }
   TraceUnknownDrawable(registry, entity, instance);

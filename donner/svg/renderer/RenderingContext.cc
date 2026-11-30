@@ -1327,6 +1327,9 @@ public:
           path && !path->spline.empty()) {
         addBox(path->localBounds());
       }
+      if (RendersWithoutChildren(dataHandle.try_get<RenderingBehaviorComponent>())) {
+        return bounds;
+      }
     }
 
     const Transform2d entityFromWorld = worldFromEntityOf(entity).inverse();

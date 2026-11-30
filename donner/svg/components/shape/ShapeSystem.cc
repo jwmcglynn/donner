@@ -16,6 +16,7 @@
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/GeometryPreparationResourceBudget.h"
+#include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationValueSampler.h"
@@ -793,7 +794,13 @@ public:
       return false;
     }
     accumulateSizedElement(child, worldFromChild * targetFromWorld_);
-    return !failed_ && !accumulateText(child) && !failed_;
+    if (failed_) {
+      return false;
+    }
+    if (RendersWithoutChildren(LightElement(child).try_get<RenderingBehaviorComponent>())) {
+      return false;
+    }
+    return !accumulateText(child) && !failed_;
   }
 
   std::optional<Box2d> result() const { return failed_ ? std::nullopt : bounds_; }
@@ -881,11 +888,16 @@ private:
     }
   }
 
-  void accumulateSizedElement(EntityHandle child, const Transform2d& targetFromChild) {
-    EntityHandle light = child;
+  /// The element \p child instantiates, or \p child itself outside a shadow tree.
+  static EntityHandle LightElement(EntityHandle child) {
     if (const auto* shadow = child.try_get<ShadowEntityComponent>()) {
-      light = EntityHandle(*child.registry(), shadow->lightEntity);
+      return EntityHandle(*child.registry(), shadow->lightEntity);
     }
+    return child;
+  }
+
+  void accumulateSizedElement(EntityHandle child, const Transform2d& targetFromChild) {
+    const EntityHandle light = LightElement(child);
     const auto* type = light.try_get<ElementTypeComponent>();
     if (!type ||
         (type->type() != ElementType::Image && type->type() != ElementType::ForeignObject)) {
