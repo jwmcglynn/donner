@@ -1989,7 +1989,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // in place by `LayoutSystem::setTransform`) and mark the layer dirty.
   // Everything else - filter layer bitmaps, bg/fg split, style cascade -
   // stays untouched across the mutation.
-  if (dirtyEntitySnapshot.empty() && !needsFullRebuild) {
+  if (dirtyEntitySnapshot.empty() && !needsFullRebuild && !idsChanged) {
     ++fastPathCounters_.noDirtyFrames;
   }
   bool fastPathTakenThisFrame = false;
@@ -2236,7 +2236,9 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // case and let the post-prepare branch below reconcile against the freshly
   // rebuilt RIC view. Pinned by `MandatoryFilterLayerSurvivesCanvasResize`
   // and the editor's same-frame display:none layer suppression test.
-  const bool deferDetectorsToPostPrepare = documentDirty;
+  // An id edit restyles the document even when the fast path cleared `documentDirty` for a
+  // transform-only drag in the same frame.
+  const bool deferDetectorsToPostPrepare = documentDirty || idsChanged;
   const ResolveOptions resolveOptions{
       .enableInteractionHints = config_.autoPromoteInteractions,
       .enableAnimationHints = config_.autoPromoteAnimations,

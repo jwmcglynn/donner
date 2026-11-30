@@ -794,13 +794,6 @@ TEST_F(CompositorGoldenTest, GroupScaleDragSettleRerasterUsesCurrentChildTransfo
       << "settle re-raster must vacate the red rect's pre-resize position";
 }
 
-// Editor-reported QA regression (#3, "hiding a layer leaves a ghost"): toggling
-// an element to display:none must drop its pixels from the next composited
-// frame. The bug: the cached static segment / layer holding the element's
-// pixels was not invalidated by the `display` attribute change, so the hidden
-// element persisted as a ghost over the (now transparent) area. Comparing the
-// composite against a full re-render - which correctly omits a display:none
-// element - catches any stale tile as a non-zero mismatch.
 /// A document whose `#target` reads `#ref` through one reference kind.
 struct IdRetargetCase {
   const char* name;  ///< Case name.
@@ -812,7 +805,7 @@ struct IdRetargetCase {
 // An `id` edit that changes which element a reference resolves to reaches the next composited
 // frame: it matches a full render whether the referencing element is in the static content, in its
 // own promoted layer, or beside another element's promoted layer. The edits rename the referenced
-// definition away (`removed`), give the name to the other definition (`moved`), or give it to a
+// definition away (`removed`) or remove its `id` attribute (`attribute_removed`), give the name to the other definition (`moved`), or give it to a
 // definition when nothing had it (`added`), or move it while the target moves in the same frame.
 TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingElement) {
   constexpr std::array<IdRetargetCase, 6> kCases = {{
@@ -846,7 +839,7 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingEle
     const char* initialId;  ///< The id `#a` starts with.
     void (*apply)(SVGDocument& document);
   };
-  const std::array<Edit, 4> edits = {{
+  const std::array<Edit, 5> edits = {{
       {"removed", "ref", [](SVGDocument& d) { d.querySelector("#ref")->setId("a-def"); }},
       {"moved", "ref",
        [](SVGDocument& d) {
@@ -854,6 +847,10 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingEle
          d.querySelector("#b-def")->setId("ref");
        }},
       {"added", "a-def", [](SVGDocument& d) { d.querySelector("#b-def")->setId("ref"); }},
+      {"attribute_removed", "ref",
+       [](SVGDocument& d) {
+         d.querySelector("#ref")->removeAttribute(xml::XMLQualifiedNameRef("id"));
+       }},
       // The same frame also moves the target, which alone takes the transform-only fast path.
       {"moved_and_translated", "ref",
        [](SVGDocument& d) {
@@ -871,7 +868,7 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingEle
         const std::string_view kindName(item.name);
         const std::string_view editName(edit.name);
         if (std::string_view(promoted) == "#target" &&
-            ((editName == "removed" && (kindName == "use" || kindName == "filter")) ||
+            ((editName.ends_with("removed") && (kindName == "use" || kindName == "filter")) ||
              (editName == "added" && kindName == "marker"))) {
           continue;
         }
@@ -955,6 +952,42 @@ TEST_F(CompositorGoldenTest, IdEditThatHidesALayeredElementDropsItsLayer) {
   editor::tests::CompareBitmapToBitmap(renderer_.takeSnapshot(), referenceRenderer.takeSnapshot(),
                                        "id_edit_hides_layered_element",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+// The same, in a frame that also moves a dragged element: that move alone takes the transform-only
+// fast path, and the detectors must still see the restyled render tree.
+TEST_F(CompositorGoldenTest, IdEditThatHidesALayeredElementDuringADragDropsItsLayer) {
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <style>#hidden { display: none; }</style>
+      <defs><filter id="f"><feOffset dx="2" dy="2"/></filter></defs>
+      <rect width="200" height="100" fill="white"/>
+      <circle id="target" cx="100" cy="50" r="20" fill="purple" filter="url(#f)"/>
+      <rect id="drag" x="150" y="40" width="30" height="30" fill="blue"/>
+    </svg>)svg");
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(viewport_);
+  const Entity drag = document.querySelector("#drag")->unsafeEntityHandle().entity();
+  ASSERT_EQ(compositor.promoteEntity(drag, InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::PromotedLayer);
+  compositor.renderFrame(viewport_);
+  compositor.renderFrame(viewport_);
+  const Entity target = document.querySelector("#target")->unsafeEntityHandle().entity();
+  ASSERT_NE(compositor.findLayerForTest(target), nullptr) << "the filtered circle has a layer";
+
+  document.querySelector("#target")->setId("hidden");
+  document.querySelector("#drag")->cast<SVGGraphicsElement>().setTransform(
+      Transform2d::Translate(Vector2d(7, 3)));
+  for (int frame = 0; frame < 2; ++frame) {
+    compositor.renderFrame(viewport_);
+    EXPECT_EQ(compositor.findLayerForTest(target), nullptr) << "frame " << frame;
+    svg::Renderer referenceRenderer;
+    RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
+    editor::tests::CompareBitmapToBitmap(
+        renderer_.takeSnapshot(), referenceRenderer.takeSnapshot(),
+        "id_edit_hides_layered_element_during_drag_" + std::to_string(frame),
+        editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 // Only an edit that can retarget references (an `id` edit) or rebuild the tree (a stylesheet edit)
@@ -1067,6 +1100,13 @@ TEST_F(CompositorGoldenTest, OnlyEditsThatMayRetargetReferencesRedrawEveryTile) 
   }
 }
 
+// Editor-reported QA regression (#3, "hiding a layer leaves a ghost"): toggling
+// an element to display:none must drop its pixels from the next composited
+// frame. The bug: the cached static segment / layer holding the element's
+// pixels was not invalidated by the `display` attribute change, so the hidden
+// element persisted as a ghost over the (now transparent) area. Comparing the
+// composite against a full re-render - which correctly omits a display:none
+// element - catches any stale tile as a non-zero mismatch.
 TEST_F(CompositorGoldenTest, HidingElementClearsItsPixelsFromComposite) {
   SVGDocument document = parseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">

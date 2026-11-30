@@ -93,6 +93,7 @@ struct RenderTreeState {
   /// True after an element's `id` changed, until a compositor that caches drawn content consumes
   /// it. A fragment reference to either id (paint, `<use>`, clip, mask, filter, marker) may resolve
   /// to a different element, and the elements that hold those references are not marked dirty.
+  /// One compositor consumes it; a second compositor on the same document would miss the edit.
   bool idsChanged = false;
 
   /// True if only the rendering instances must be rebuilt from the current computed components,
