@@ -6312,7 +6312,8 @@ TEST_P(CompositorElementContentTest, ComposedFramesMatchFreshRender) {
   compositor.renderFrame(viewport);
   expectMatchesFreshRender("warm");
   const Entity other = document.querySelector("#other")->unsafeEntityHandle().entity();
-  ASSERT_TRUE(compositor.promoteEntity(other, InteractionHint::Selection).promotedLayer());
+  ASSERT_EQ(compositor.promoteEntity(other, InteractionHint::Selection),
+            CompositorController::PromoteResult::PromotedLayer);
   for (int frame = 0; frame < 2; ++frame) {
     compositor.renderFrame(viewport);
     expectMatchesFreshRender("other_promoted" + std::to_string(frame));
