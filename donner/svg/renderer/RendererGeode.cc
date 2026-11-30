@@ -7406,7 +7406,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return loaded->revision();
     }
     if (const auto* target = source.try_get<components::RenderTargetComponent>();
-        target != nullptr && target->frame->pixels.has_value() && &*target->frame->pixels == &image) {
+        target != nullptr && target->frame->pixels.has_value() &&
+        &*target->frame->pixels == &image) {
       return target->frame->revision;
     }
     return std::nullopt;

@@ -50,7 +50,8 @@ bool IsValidBitmap(const RendererBitmap& bitmap) {
   const std::size_t rowGaps = static_cast<std::size_t>(bitmap.dimensions.y) - 1u;
   // The last row needs only its own pixels; every earlier row is a full stride.
   return bitmap.rowBytes >= tightRowBytes && bitmap.pixels.size() >= tightRowBytes &&
-         bitmap.rowBytes <= (bitmap.pixels.size() - tightRowBytes) / std::max<std::size_t>(rowGaps, 1u);
+         bitmap.rowBytes <=
+             (bitmap.pixels.size() - tightRowBytes) / std::max<std::size_t>(rowGaps, 1u);
 }
 
 /// Tightly packed straight-alpha pixels of a valid \p bitmap, reusing its buffer when it already

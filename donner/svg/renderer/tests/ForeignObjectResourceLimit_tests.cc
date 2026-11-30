@@ -154,8 +154,7 @@ TEST_F(ForeignObjectResourceLimitTest, CpuFramesAreChargedToTheDecodedImageBudge
   ASSERT_THAT(element_->setRenderTarget(RendererImage(Frame(size, 0x40))), IsTrue());
   EXPECT_THAT(retainedFrameBytes(), Eq(FrameBytes(size)));
   ASSERT_THAT(element_->setRenderTarget(RendererImage(Frame(size, 0x60))), IsTrue());
-  EXPECT_THAT(retainedFrameBytes(), Eq(FrameBytes(size)))
-      << "a replaced frame releases its charge";
+  EXPECT_THAT(retainedFrameBytes(), Eq(FrameBytes(size))) << "a replaced frame releases its charge";
   const RendererBitmap bound = render();
 
   EXPECT_THAT(element_->setRenderTarget(RendererImage(Frame(Vector2i(16, 16)))), IsFalse());
@@ -172,11 +171,12 @@ TEST_F(ForeignObjectResourceLimitTest, CpuFramesAreChargedToTheDecodedImageBudge
 TEST_F(ForeignObjectResourceLimitTest, ImagesAndFramesShareTheBudget) {
   // A 3x2 decoded image takes 24 bytes of a 40 byte allowance, leaving room for a 2x2 frame but not
   // a 3x2 one.
-  Load("<image width='3' height='2' href='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAAC"
-       "CAYAAACddGYaAAAAI0lEQVR42mP438Dwn2HB/wMaJwIaGE5oLPj//z+DAwMDw38Ari8MarxRuBEAAAAASUVORK5CYII="
-       "'/>" +
-           std::string(kElement),
-       40);
+  Load(
+      "<image width='3' height='2' href='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAAC"
+      "CAYAAACddGYaAAAAI0lEQVR42mP438Dwn2HB/wMaJwIaGE5oLPj//z+DAwMDw38Ari8MarxRuBEAAAAASUVORK5CYII="
+      "'/>" +
+          std::string(kElement),
+      40);
   render();
   ASSERT_THAT(retainedFrameBytes(), Eq(24u)) << "the image must have decoded";
   EXPECT_THAT(element_->setRenderTarget(RendererImage(Frame(Vector2i(3, 2)))), IsFalse());

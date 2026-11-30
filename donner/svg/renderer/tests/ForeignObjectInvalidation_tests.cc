@@ -96,7 +96,7 @@ private:
     registry_.on_update<Component>().template disconnect<&LayoutWork::Increment>();
   }
 
-  Registry& registry_;
+  Registry & registry_;
 };
 
 /// All preparation work counters for one document.
@@ -182,8 +182,9 @@ TEST_F(ForeignObjectInvalidationTest, BindingsDoNoPreparationWork) {
     if (i == kBindings - 1) {
       element_->clearRenderTarget();
     } else {
-      ASSERT_THAT(element_->setRenderTarget(RendererImage(Frame(static_cast<std::uint8_t>(40 * i)))),
-                  IsTrue());
+      ASSERT_THAT(
+          element_->setRenderTarget(RendererImage(Frame(static_cast<std::uint8_t>(40 * i)))),
+          IsTrue());
     }
     EXPECT_THAT(document_->hasPendingRenderInvalidation(), IsTrue())
         << "a binding must make the next frame draw";
