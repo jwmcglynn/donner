@@ -48,6 +48,17 @@ std::vector<int> ThreadCounts() {
   return counts;
 }
 
+/// The process's peak resident set in KiB; `ru_maxrss` is in KiB on Linux and in bytes on macOS.
+double PeakRssKiB() {
+  rusage usage{};
+  getrusage(RUSAGE_SELF, &usage);
+#if defined(__APPLE__)
+  return static_cast<double>(usage.ru_maxrss) / 1024.0;
+#else
+  return static_cast<double>(usage.ru_maxrss);
+#endif
+}
+
 /// Reports the per-unit time of \p units units per iteration.
 void ReportPerUnit(benchmark::State& state, double units, const char* name) {
   state.counters[name] =
@@ -560,9 +571,7 @@ void W3Walk(benchmark::State& state, Peer peer, int threads, bool balanced) {
   if (valid) {
     ReportPerUnit(state, static_cast<double>(tree.size()), "ns_per_node");
   }
-  rusage usage{};
-  getrusage(RUSAGE_SELF, &usage);
-  state.counters["peak_rss_kb"] = static_cast<double>(usage.ru_maxrss);
+  state.counters["peak_rss_kb"] = PeakRssKiB();
 }
 
 /// The tree and outputs libfork's walk reads; libfork tasks take their arguments by value.
@@ -600,9 +609,7 @@ void W3WalkLibfork(benchmark::State& state, int threads, bool balanced) {
                [&] { lf::sync_wait(pool, kLibforkWalk, std::uint32_t{0}); })) {
     ReportPerUnit(state, static_cast<double>(tree.size()), "ns_per_node");
   }
-  rusage usage{};
-  getrusage(RUSAGE_SELF, &usage);
-  state.counters["peak_rss_kb"] = static_cast<double>(usage.ru_maxrss);
+  state.counters["peak_rss_kb"] = PeakRssKiB();
 }
 
 // ------------------------------------------------------------------------------------------------
