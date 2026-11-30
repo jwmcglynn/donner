@@ -275,15 +275,34 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         `PeerAdapters.h` and the workloads in `PeerBench.cc`, each case checked against the serial
         computation. Cells a peer cannot express are not registered; W6's compiled-out cell needs
         S7's build setting.
-  - [ ] The quiet-machine gate, a fresh process per repetition, the confirmation rule and the
-        reporting script (1.25 days).
+  - [x] The quiet-machine gate, a fresh process per repetition, the confirmation rule and the
+        reporting script (1.25 days): `//donner/benchmarks/tasks:run_peer_bench`, with the
+        statistics and acceptance rules in `peer_bench_report.py` and their tests in
+        `//donner/benchmarks/tasks:peer_bench_report_tests`. It applies every rule under
+        Acceptance at 8 participating threads (W5's p99 and idle CPU, W6 against the serial loop
+        and W7's scaling efficiency included), judges W1 against the peers that spawn one task per
+        item and reports it against all peers beside that, lists rows outside the comparison
+        (libfork's coroutine forms, which no Donner form matches, the hybrid row, W8's serial
+        reference and non-worker form, and the unbalanced tree's peak resident memory) and the unavailable peers, and marks a run whose gate failed or was
+        skipped. Its calibration case runs a fixed number of rounds, so a change in the cores'
+        speed moves it. It reads other processes' CPU time per case from the system's busy time
+        in `/proc/stat` minus its own and its children's on Linux, and from `ps` elsewhere. The
+        record takes the platform, the frequency governor, and on macOS the power source,
+        thermal state and core counts; the compiler, the peers' pins and switches and each
+        peer's sleep primitive are supplied with `--record` for each run.
   - [ ] Runs on the three native platforms and the editor Wasm build, with results recorded in
-        this document (1.5 days).
+        this document (1.5 days). Each platform runs every gated cell at 8 participating threads
+        (W1 to W5 and W8), W7's scaling subset (W2 with the 25 ns body at grain 256, W3 with
+        cutoff 12, and W8 at 5,137 elements with the 5 us body, at 1, 2, 4 and 8 threads and the
+        full count) and W6, about 260 cases: the whole registered matrix, near 1,000 cases with
+        15 interleaved repetitions each and W5's 100 s processes, does not fit a quiet-machine
+        window. `run_peer_bench` runs the full matrix when given every case. The Wasm cells wait
+        on S5 and W6's compiled-out cell on S7.
   - [x] Verify, before relying on them, that each peer builds in the repository's configuration
         (exceptions and RTTI off) and toolchains, as recorded per peer under
         [Peer benchmarks](#peer-benchmarks). Taskflow, enkiTS, Filament and libfork build and pass
         `peer_smoke_tests`; oneTBB does not build exception-free and is unavailable, recorded with
-        its reason and an open question. A peer that cannot be built exception-free is not built in
+        its reason; the maintainer declined an exceptions exemption for it. A peer that cannot be built exception-free is not built in
         tree.
   - Done when: every acceptance threshold under [Peer benchmarks](#peer-benchmarks) is met or is
     recorded as an open question with its measured data, and the overhead goals are met. Tuning
@@ -1745,7 +1764,8 @@ thermal drift affects all of them alike. A quiet-machine gate runs before and af
 rejected when the 1-minute load average exceeds 0.5 per core, when another process used more than 5
 percent of a core during the run, or when the median of a fixed calibration loop moved by more than
 3 percent between the two gates. On Linux the CPU frequency governor is set to performance where
-permitted and the setting recorded. macOS offers no way to pin a thread to a performance core:
+the host's owner permits it, before the run (the driver does not change it), and the setting is
+recorded. macOS offers no way to pin a thread to a performance core:
 workers of every peer run at the user-interactive QoS class, which is a placement hint, and the run
 records the power source, the thermal state and the performance and efficiency core counts. The
 sleep primitive each peer actually uses on each platform is recorded beside its results.
@@ -1760,14 +1780,19 @@ information, not gated.
 chosen per metric and per workload among the peers that built and ran on that platform,
 excluding the `std::thread` baseline: the lowest time per task, the highest throughput,
 the lowest p50 and, separately, the lowest p99, the lowest idle CPU, and the highest scaling
-efficiency. A comparison that misses its threshold by less than the larger of the two median
-absolute deviations is rerun once with 15 more repetitions, and the medians of all 30 decide; a
+efficiency. For W1's spawns the best peer is chosen among the peers that spawn one task per item:
+enkiTS's partitioned task set is not like for like there, so W1 is judged without it, and W1
+against every available peer, enkiTS included, is reported beside the judged comparison. A
+comparison that misses its threshold by less than the larger of the two median absolute
+deviations is rerun once with 15 more repetitions, and the medians of all 30 decide; a
 miss larger than that is a miss.
 
 - W1, W2 at grains 1 to 16, and W3 with cutoff 0 (the tiny-task workloads): Donner is faster than
   the best peer, or within 5 percent of it with the reason recorded here.
-- W2 at larger grains, W3 with cutoff 12, W4 and W7: Donner is within 10 percent of the best
-  peer, and its scaling efficiency at 8 threads is within 10 points of the best peer's.
+- W2 at larger grains (the peer's automatic grain included), W3 with cutoff 12, the tree walks,
+  W4 and W7: Donner is within 10 percent of the best peer, and its scaling efficiency at 8
+  threads (its own 1-thread time over its 8-thread time, divided by 8; for W8 the serial walk's
+  time) is within 10 points of the best peer's.
 - W5: Donner's p50 is within 10 percent and its p99 within 25 percent of the best peer's, and its
   idle CPU is no higher than the best peer's plus 1 percent of one core.
 - W6, the disabled mode: with zero workers at run time and with threading compiled out, Donner is
@@ -2293,8 +2318,9 @@ that waits and runs nested work.
 - **oneTBB in the peer benchmarks.** oneTBB's runtime library does not compile with exceptions
   off (see [Peer benchmarks](#peer-benchmarks)), and the repository's rules forbid
   target-specific `-fexceptions` with no exemption for benchmarks, so oneTBB is unavailable and
-  the thresholds are taken against the other peers. Open for the maintainer: whether to allow
-  exceptions for the oneTBB runtime library in the benchmark binary only.
+  the thresholds are taken against the other peers. Allowing exceptions for the oneTBB runtime
+  library in the benchmark binary only was considered; the maintainer declined that exemption on
+  2026-11-30, so oneTBB stays unavailable.
 - **Ownership.** Recommendation: the application or renderer creates a scheduler and passes it by
   pointer, which keeps tests deterministic and Wasm pool sizing explicit; because threading is on
   by default, entry points given none use `DefaultTaskScheduler()`, the one process-wide instance,
