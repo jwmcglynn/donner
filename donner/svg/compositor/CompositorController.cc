@@ -1959,7 +1959,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   const bool needsFullRebuild = renderTreeState != nullptr && renderTreeState->needsFullRebuild;
   // A document-wide restyle marks no entity dirty. An `id` edit requests one, and it can retarget
   // any paint, `<use>`, clip, mask, filter or marker reference, so no cached tile or layer can be
-  // trusted to still show what its references resolve to.
+  // trusted to still show what its references resolve to, and the layer detectors must see the
+  // restyled render tree.
   const bool needsFullStyleRecompute =
       renderTreeState != nullptr && renderTreeState->needsFullStyleRecompute;
   // `documentDirty` gets flipped to false further down if the fast-path
@@ -1992,8 +1993,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // A lone translated shape inside one retained owner that cannot be split into pieces (for example
   // a crystal face inside a clipped group under the owner's mask) patches the owner instead.
   std::optional<DirtyEntityInvalidation> patchedChild;
-  if (documentPrepared_ && !needsFullRebuild && !needsFullStyleRecompute &&
-      !dirtyEntitySnapshot.empty() && hintsScanned_) {
+  if (documentPrepared_ && !needsFullRebuild && !dirtyEntitySnapshot.empty() && hintsScanned_) {
     constexpr uint16_t kTransformOnlyMask = components::DirtyFlagsComponent::Layout |
                                             components::DirtyFlagsComponent::Transform |
                                             components::DirtyFlagsComponent::WorldTransform |

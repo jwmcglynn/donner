@@ -930,6 +930,32 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingEle
   }
 }
 
+// An `id` edit that a stylesheet selects on can hide an element with a layer of its own. The
+// layer detectors run on the restyled render tree, so the hidden element's layer is not composed.
+TEST_F(CompositorGoldenTest, IdEditThatHidesALayeredElementDropsItsLayer) {
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <style>#hidden { display: none; }</style>
+      <defs><filter id="f"><feOffset dx="2" dy="2"/></filter></defs>
+      <rect width="200" height="100" fill="white"/>
+      <circle id="target" cx="100" cy="50" r="20" fill="purple" filter="url(#f)"/>
+    </svg>)svg");
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(viewport_);
+  compositor.renderFrame(viewport_);
+  const Entity target = document.querySelector("#target")->unsafeEntityHandle().entity();
+  ASSERT_NE(compositor.findLayerForTest(target), nullptr) << "the filtered circle has a layer";
+
+  document.querySelector("#target")->setId("hidden");
+  compositor.renderFrame(viewport_);
+  EXPECT_EQ(compositor.findLayerForTest(target), nullptr);
+  svg::Renderer referenceRenderer;
+  RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
+  editor::tests::CompareBitmapToBitmap(renderer_.takeSnapshot(), referenceRenderer.takeSnapshot(),
+                                       "id_edit_hides_layered_element",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 // A pending document-wide restyle redraws every tile, so only edits that request one may pay for
 // it. Each edit here is applied after warm frames, with `#drag` held in an active drag and a
 // filtered element in a layer of its own; the case records whether the edit requested a
