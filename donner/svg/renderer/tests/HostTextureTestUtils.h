@@ -53,7 +53,8 @@ gpu::Texture MakeHostTexture(geode::GeodeDevice& device, Vector2i size, TexelFun
   }
   gpu::Texture texture = std::move(created).result();
   // Rows of a texture write start on 256-byte boundaries.
-  const std::uint32_t bytesPerRow = 256u * ((static_cast<std::uint32_t>(size.x) * 4u + 255u) / 256u);
+  const std::uint32_t bytesPerRow =
+      256u * ((static_cast<std::uint32_t>(size.x) * 4u + 255u) / 256u);
   std::vector<std::uint8_t> data(static_cast<std::size_t>(bytesPerRow) * size.y, 0);
   for (int y = 0; y < size.y; ++y) {
     for (int x = 0; x < size.x; ++x) {

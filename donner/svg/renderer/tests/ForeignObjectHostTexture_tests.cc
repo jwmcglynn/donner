@@ -80,8 +80,7 @@ SVGForeignObjectElement ForeignObject(SVGDocument& document) {
 
 /// An opaque texel that differs at every position of a frame up to 5x5.
 Texel PatternTexel(int x, int y) {
-  return {static_cast<std::uint8_t>(20 + 45 * x), static_cast<std::uint8_t>(30 + 40 * y), 200,
-          255};
+  return {static_cast<std::uint8_t>(20 + 45 * x), static_cast<std::uint8_t>(30 + 40 * y), 200, 255};
 }
 
 /// An opaque texel of one color.
@@ -110,10 +109,10 @@ RendererBitmap Composed(RendererBitmap backdrop, Vector2i size, TexelFunction te
   for (int y = 0; y < size.y; ++y) {
     for (int x = 0; x < size.x; ++x) {
       const Texel value = texel(x, y);
-      std::copy(value.begin(), value.end(),
-                backdrop.pixels.begin() +
-                    static_cast<std::ptrdiff_t>((offset.y + y) * backdrop.rowBytes +
-                                                (offset.x + x) * 4));
+      std::copy(
+          value.begin(), value.end(),
+          backdrop.pixels.begin() +
+              static_cast<std::ptrdiff_t>((offset.y + y) * backdrop.rowBytes + (offset.x + x) * 4));
     }
   }
   return backdrop;
@@ -207,21 +206,19 @@ TEST(ForeignObjectHostTextureTests, InvalidTexturesPaintNothingAndAreCounted) {
     HostTextureFrame frame;
   };
   Case cases[] = {
-      {"another device's texture", WrapHostTexture(*SharedDevice(),
-                                                   MakeHostTexture(*otherDevice, kFrameSize,
-                                                                   PatternTexel),
-                                                   kFrameSize)},
-      {"BGRA format",
-       WrapHostTexture(*SharedDevice(),
-                       MakeHostTexture(*SharedDevice(), kFrameSize, PatternTexel,
-                                       {.format = gpu::TextureFormat::BGRA8Unorm}),
+      {"another device's texture",
+       WrapHostTexture(*SharedDevice(), MakeHostTexture(*otherDevice, kFrameSize, PatternTexel),
                        kFrameSize)},
+      {"BGRA format", WrapHostTexture(*SharedDevice(),
+                                      MakeHostTexture(*SharedDevice(), kFrameSize, PatternTexel,
+                                                      {.format = gpu::TextureFormat::BGRA8Unorm}),
+                                      kFrameSize)},
       {"no sampled usage",
-       WrapHostTexture(*SharedDevice(),
-                       MakeHostTexture(*SharedDevice(), kFrameSize, PatternTexel,
-                                       {.usage = gpu::TextureUsage::CopyDst |
-                                                 gpu::TextureUsage::CopySrc}),
-                       kFrameSize)},
+       WrapHostTexture(
+           *SharedDevice(),
+           MakeHostTexture(*SharedDevice(), kFrameSize, PatternTexel,
+                           {.usage = gpu::TextureUsage::CopyDst | gpu::TextureUsage::CopySrc}),
+           kFrameSize)},
       {"content larger than the texture",
        WrapHostTexture(*SharedDevice(), MakeHostTexture(*SharedDevice(), kFrameSize, PatternTexel),
                        kFrameSize + Vector2i(1, 0))},
@@ -234,8 +231,8 @@ TEST(ForeignObjectHostTextureTests, InvalidTexturesPaintNothingAndAreCounted) {
     ASSERT_THAT(document.has_value(), IsTrue());
     ASSERT_THAT(ForeignObject(*document).setRenderTarget(invalid.frame.frame), IsTrue());
     RendererGeode renderer(SharedDevice());
-    CompareBitmapToBitmap(Draw(renderer, *document), backdrop, "foreign_object_host_texture_invalid",
-                          PixelmatchIdentityParams());
+    CompareBitmapToBitmap(Draw(renderer, *document), backdrop,
+                          "foreign_object_host_texture_invalid", PixelmatchIdentityParams());
     EXPECT_THAT(Counters(*document).skippedTextureDraws, Eq(1u));
     ++skipped;
   }
@@ -451,14 +448,14 @@ TEST(ForeignObjectHostTextureTests, ReclaimedTextureCanBeLentAgain) {
       std::copy(color.begin(), color.end(), data.begin() + y * bytesPerRow + x * 4);
     }
   }
-  ASSERT_THAT(SharedDevice()
-                  ->runtimeDevice()
-                  .writeTexture(texture, data,
-                                gpu::TexelCopyBufferLayout{.bytesPerRow = bytesPerRow,
-                                                           .rowsPerImage = 3},
-                                gpu::Extent2d{4, 3})
-                  .hasError(),
-              IsFalse());
+  ASSERT_THAT(
+      SharedDevice()
+          ->runtimeDevice()
+          .writeTexture(texture, data,
+                        gpu::TexelCopyBufferLayout{.bytesPerRow = bytesPerRow, .rowsPerImage = 3},
+                        gpu::Extent2d{4, 3})
+          .hasError(),
+      IsFalse());
   ASSERT_THAT(element.setRenderTarget(
                   WrapHostTexture(*SharedDevice(), std::move(texture), kFrameSize).frame),
               IsTrue());
