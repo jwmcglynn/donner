@@ -163,22 +163,23 @@ TEST(ForeignObjectCompositorTests, NestedUseChain) {
 }
 
 TEST(ForeignObjectCompositorTests, MaskContent) {
-  ExpectNewFrameComposited("<mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='32' "
-                           "height='16'>" +
-                               std::string(kReferencedElement) + "</mask>" +
-                               std::string(kDivider) +
-                               "<rect id='masked' x='18' y='2' width='12' height='12' "
-                               "fill='yellow' mask='url(#m)'/>",
-                           {"divider"}, "foreign_object_compositor_mask");
+  ExpectNewFrameComposited(
+      "<mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='32' "
+      "height='16'>" +
+          std::string(kReferencedElement) + "</mask>" + std::string(kDivider) +
+          "<rect id='masked' x='18' y='2' width='12' height='12' "
+          "fill='yellow' mask='url(#m)'/>",
+      {"divider"}, "foreign_object_compositor_mask");
 }
 
 TEST(ForeignObjectCompositorTests, MarkerContent) {
-  ExpectNewFrameComposited("<marker id='mk' markerUnits='userSpaceOnUse' markerWidth='8' "
-                           "markerHeight='8' overflow='visible'>" +
-                               std::string(kElement) + "</marker>" + std::string(kDivider) +
-                               "<path id='marked' d='M20 4 L28 4' stroke='black' "
-                               "marker-start='url(#mk)'/>",
-                           {"divider"}, "foreign_object_compositor_marker");
+  ExpectNewFrameComposited(
+      "<marker id='mk' markerUnits='userSpaceOnUse' markerWidth='8' "
+      "markerHeight='8' overflow='visible'>" +
+          std::string(kElement) + "</marker>" + std::string(kDivider) +
+          "<path id='marked' d='M20 4 L28 4' stroke='black' "
+          "marker-start='url(#mk)'/>",
+      {"divider"}, "foreign_object_compositor_marker");
 }
 
 TEST(ForeignObjectCompositorTests, FeImageReference) {
@@ -194,14 +195,13 @@ TEST(ForeignObjectCompositorTests, FeImageReference) {
 TEST(ForeignObjectCompositorTests, BindingRedrawsOnlyWhatDrawsTheFrame) {
   // The element is only in <defs>; its <use> copy sits in the segment after the promoted divider.
   // A new frame must redraw that segment alone, not the canvas.
-  std::optional<SVGDocument> document = Parse(
-      "<rect x='1' y='10' width='4' height='4' fill='yellow'/><defs>" + std::string(kElement) +
-      "</defs>" + std::string(kDivider) +
-      "<use id='copy' href='#fo' x='20'/><rect id='other' x='26' y='10' width='4' height='4' "
-      "fill='white'/>");
+  std::optional<SVGDocument> document =
+      Parse("<rect x='1' y='10' width='4' height='4' fill='yellow'/><defs>" +
+            std::string(kElement) + "</defs>" + std::string(kDivider) +
+            "<use id='copy' href='#fo' x='20'/><rect id='other' x='26' y='10' width='4' height='4' "
+            "fill='white'/>");
   ASSERT_THAT(document.has_value(), IsTrue());
-  SVGForeignObjectElement element =
-      document->querySelector("#fo")->cast<SVGForeignObjectElement>();
+  SVGForeignObjectElement element = document->querySelector("#fo")->cast<SVGForeignObjectElement>();
   ASSERT_THAT(element.setRenderTarget(Frame(200, 40)), IsTrue());
   Renderer renderer;
   CompositorController compositor(*document, renderer);
