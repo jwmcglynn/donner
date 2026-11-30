@@ -259,5 +259,20 @@ TEST_F(ForeignObjectInvalidationTest, BindingAlongsideAnEditAddsNoWork) {
   EXPECT_THAT(document_->registry().view<components::DirtyFlagsComponent>().empty(), IsTrue());
 }
 
+TEST_F(ForeignObjectInvalidationTest, StructuralEditsMarkNoContentFrame) {
+  // An edit that may change every input marks all input flags. It must not mark a content frame:
+  // only drawing consumes that mark, so a stray one would outlive the preparation that handles the
+  // edit.
+  SVGRectElement rect = SVGRectElement::Create(*document_);
+  document_->svgElement().appendChild(rect);
+  const auto dirtyView = document_->registry().view<const components::DirtyFlagsComponent>();
+  ASSERT_THAT(dirtyView.begin(), testing::Ne(dirtyView.end()));
+  for (const Entity entity : dirtyView) {
+    EXPECT_THAT(dirtyView.get<const components::DirtyFlagsComponent>(entity).test(
+                    components::DirtyFlagsComponent::ContentFrame),
+                IsFalse());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

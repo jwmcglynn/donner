@@ -68,8 +68,10 @@ struct DirtyFlagsComponent {
     StyleCascade = Style | Paint | Filter | RenderInstance,
     /// Compound flag: layout change that affects transforms and render instance.
     LayoutCascade = Layout | Transform | WorldTransform | RenderInstance,
-    /// All flags set.
-    All = 0xFFFF,
+    /// Every input flag: what an edit that may change anything marks. It leaves out
+    /// \ref ContentFrame, which records changed host pixels rather than a changed input, and which
+    /// only drawing consumes.
+    All = 0xFFFF & ~ContentFrame,
   };
 
   uint16_t flags = Flags::None;     //!< Bitfield of dirty flags.
