@@ -805,8 +805,9 @@ struct IdRetargetCase {
 // An `id` edit that changes which element a reference resolves to reaches the next composited
 // frame: it matches a full render whether the referencing element is in the static content, in its
 // own promoted layer, or beside another element's promoted layer. The edits rename the referenced
-// definition away (`removed`) or remove its `id` attribute (`attribute_removed`), give the name to the other definition (`moved`), or give it to a
-// definition when nothing had it (`added`), or move it while the target moves in the same frame.
+// definition away (`removed`) or remove its `id` attribute (`attribute_removed`), give the name to
+// the other definition (`moved`), or give it to a definition when nothing had it (`added`), or move
+// it while the target moves in the same frame.
 TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingElement) {
   constexpr std::array<IdRetargetCase, 6> kCases = {{
       {"fill", R"svg(<linearGradient id="%s"><stop offset="0" stop-color="red"/></linearGradient>
