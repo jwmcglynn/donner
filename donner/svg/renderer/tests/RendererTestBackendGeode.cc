@@ -31,12 +31,25 @@ SharedGeodeBackendState& SharedTestBackendState() {
   return state;
 }
 
-/// Returns a process-wide shared GeodeDevice, created on first access.
+/// Drops the shared device and renderer once the device is lost. A lost device stays lost, so
+/// keeping it would fail every later test in the process with an empty snapshot; the test that
+/// lost it has already failed, and the next one gets a new device. Called only where a render or a
+/// renderer starts, never while a caller still holds the shared renderer.
+void ReplaceLostSharedDevice(SharedGeodeBackendState& state) {
+  if (state.device && state.device->isDeviceLost()) {
+    state.renderer.reset();
+    state.device.reset();
+  }
+}
+
+/// Returns a process-wide shared GeodeDevice, created on first access and again after a loss (see
+/// \ref ReplaceLostSharedDevice).
 ///
 /// Sharing a single device across all test-constructed renderers avoids the
 /// Mesa llvmpipe (and Intel ANV) hang caused by accumulating hundreds of
 /// WebGPU device creations in a single process - the driver state doesn't
-/// reclaim cleanly and the process eventually deadlocks.
+/// reclaim cleanly and the process eventually deadlocks. A loss is rare, so
+/// replacing the device after one does not accumulate creations.
 std::shared_ptr<geode::GeodeDevice> SharedTestDevice() {
   SharedGeodeBackendState& state = SharedTestBackendState();
   if (!state.device) {
@@ -75,6 +88,7 @@ bool GeodeSupportsFeature(RendererBackendFeature feature) {
 }
 
 std::unique_ptr<RendererInterface> GeodeCreateInstance(bool verbose) {
+  ReplaceLostSharedDevice(SharedTestBackendState());
   // Callers that want a renderer they own get a fresh one. Now that
   // `GeodeDevice` owns the expensive pipelines (issue #575), this is
   // ~free: the per-instance allocations are just small ECS-side
@@ -95,6 +109,7 @@ std::unique_ptr<RendererInterface> GeodeCreateInstance(bool verbose) {
 /// LeakSanitizer performs its process-exit leak check.
 RendererGeode& SharedTestRenderer(bool verbose = false) {
   SharedGeodeBackendState& state = SharedTestBackendState();
+  ReplaceLostSharedDevice(state);
   if (!state.renderer) {
     state.renderer = std::make_unique<RendererGeode>(SharedTestDevice(), verbose);
   }
