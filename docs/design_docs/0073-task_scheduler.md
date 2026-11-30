@@ -270,7 +270,11 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         checks a parallel sum or a fork-join on each, and
         `//donner/benchmarks/tasks:peer_dependency_audit_test` checks that `//:donner`,
         `donner-cli` and the native editor reach none of them. oneTBB is unavailable (below).
-  - [ ] Adapters and workloads W1 to W8 (2 days).
+  - [x] Adapters and workloads W1 to W8 (2 days):
+        `//donner/benchmarks/tasks:task_scheduler_peer_bench`, one adapter per peer in
+        `PeerAdapters.h` and the workloads in `PeerBench.cc`, each case checked against the serial
+        computation. Cells a peer cannot express are not registered; W6's compiled-out cell needs
+        S7's build setting.
   - [ ] The quiet-machine gate, a fresh process per repetition, the confirmation rule and the
         reporting script (1.25 days).
   - [ ] Runs on the three native platforms and the editor Wasm build, with results recorded in
@@ -1671,7 +1675,22 @@ tree; it is recorded in the results as unavailable, with the reason, and the
 | `std::thread` pool baseline | in tree | Donner's | one mutex, one condition variable, one shared FIFO; and a plain serial loop | yes, Donner code |
 | Rayon | none | MIT or Apache-2.0 | Rust, another toolchain; cited, not benchmarked | not applicable |
 
-**Workloads.** Each runs on every peer that can express it.
+**Workloads.** Each runs on every peer that can express it. Where a peer's natural form differs
+from Donner's, the results show the difference beside the number: enkiTS expresses W1's K tasks
+and W4's task set as one task set, which it partitions into ranges rather than one task per item,
+so its time per item is not like for like; Filament limits a parent to 16,383 children and its
+pool to 16,384 live jobs, so W4's 100,000-item task set runs on Filament in consecutive waves of
+4,096 children, and it runs at most 32 threads, so it has no row above 32 participating threads;
+Taskflow's W2 at a fixed grain is a loop over grain-sized chunks that its guided partitioner may
+group further; in W5's external wake the enkiTS and Filament callers spin without running tasks,
+so one participating thread fewer can take the task, and Donner's case is its non-worker form;
+in W8, Taskflow starts the pass from one of its workers and enkiTS waits on independent task
+sets rather than ones with a dependency on their parent; the `std::thread` baseline's waiters do
+not run tasks, so it expresses only the flat workloads (W1's spawns, W2, W4's loop and W5's
+external wake). Donner's coroutines cannot have two child
+coroutines in flight from one parent, so W3 has no Donner coroutine form; a hybrid that spawns the
+first child as a closure into an `AsyncTaskScope` and awaits the second as a `Task<T>` is reported
+on its own row, outside the comparison.
 
 - **W1, empty spawn and join.** One creator spawns K empty tasks (K = 1, 64 and 4,096) into one
   scope, or the peer's equivalent (`task_group::run`, child jobs, a subflow, a task set of size
@@ -2264,6 +2283,12 @@ that waits and runs nested work.
 
 ## Open Questions
 
+- **A coroutine fork.** `AsyncTaskScope` spawns closures and a `Task<T>` has one awaiter, so a
+  coroutine can await only one child coroutine at a time and W3 has no Donner coroutine form.
+  Open for the maintainer: whether to add a primitive that starts a child coroutine as a task of
+  an `AsyncTaskScope`, which a client would need for recursive asynchronous work, such as loading
+  nested resources whose children are discovered while their parent loads, without blocking a
+  worker or flattening the recursion into closures.
 - **oneTBB in the peer benchmarks.** oneTBB's runtime library does not compile with exceptions
   off (see [Peer benchmarks](#peer-benchmarks)), and the repository's rules forbid
   target-specific `-fexceptions` with no exemption for benchmarks, so oneTBB is unavailable and
