@@ -77,6 +77,25 @@
 #endif
 
 /**
+ * \def UTILS_NOINLINE
+ *
+ * Marks a function or function template so the compiler does not inline it into callers.
+ * Useful for cold slow paths and for keeping large dispatcher functions split below
+ * WebAssembly browser tier-compiler function-body limits.
+ */
+#if __has_cpp_attribute(gnu::noinline)
+#define UTILS_NOINLINE [[gnu::noinline]]
+#elif __has_cpp_attribute(msvc::noinline)
+#define UTILS_NOINLINE [[msvc::noinline]]
+#elif defined(__clang__) || defined(__GNUC__)
+#define UTILS_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define UTILS_NOINLINE __declspec(noinline)
+#else
+#define UTILS_NOINLINE
+#endif
+
+/**
  * \def UTILS_RELEASE_ASSERT(x)
  *
  * An assert that evaluates on both release and debug builds.
