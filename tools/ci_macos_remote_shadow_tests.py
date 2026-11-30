@@ -11,6 +11,7 @@ on the real workflow and fails on a workflow that breaks it.
 """
 
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -103,15 +104,29 @@ def _environ(**values):
 
 
 def _signallable(pid):
-    """Whether a process is still there for this test to signal, by the lane's own rule for a
-    process group (_signal_group): EPERM, for a process this test started as its own user, means
-    one that has exited and waits to be reaped, or one out of its reach, which a signal could not
-    end either."""
+    """Whether a process is still there for this test to signal. Use it only for a process that
+    this test or the lane reaps: macOS signals an exited process that waits to be reaped
+    (kill(pid, 0) succeeds on it, where the lane's probe of its process group gets EPERM), so an
+    orphan that waits for the system to reap it counts here until that happens (see _held)."""
     try:
         os.kill(pid, 0)
     except (ProcessLookupError, PermissionError):
         return False
     return True
+
+
+def _held(path):
+    """Whether a process still holds the exclusive lock a stand-in takes on `path` while it runs.
+    A process's locks are released as it exits, before it waits to be reaped, so unlike its pid
+    this does not count an exited orphan that waits for the system to reap it, which a loaded
+    macOS host can leave unreaped after the lane returned."""
+    with open(path, "rb") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        return False
 
 
 class _GatedClock:
@@ -530,16 +545,26 @@ else:
     if os.environ.get("FAKE_KEEP_RUNNING_" + phase.upper()):
         # A cold cache: actions keep completing, more slowly than the budget allows. An
         # interrupt ends the invocation as Bazel does, with its build events written.
-        import signal, time
+        import fcntl, signal, time
         stopped = []
         signal.signal(signal.SIGINT, lambda *_: stopped.append(1))
-        with open(os.environ["FAKE_PID_FILE"], "w") as handle:
-            handle.write(str(os.getpid()))
+        # Locked until this process exits, which the test checks (_held).
+        running = open(os.environ["FAKE_PID_FILE"], "w")
+        fcntl.flock(running, fcntl.LOCK_EX)
+        running.write(str(os.getpid()))
+        running.flush()
         start, done = time.monotonic(), 0
         while not stopped and time.monotonic() - start < 40:
             done += 1
-            print("[%d / 24,130] %d / 841 tests; Testing //fake:t; 3s remote" % (done, done // 10),
-                  flush=True)
+            try:
+                print("[%d / 24,130] %d / 841 tests; Testing //fake:t; 3s remote"
+                      % (done, done // 10), flush=True)
+            except BrokenPipeError:
+                # The interrupt also ends the watchdog's tee, so a line printed after it can
+                # find the console closed. Bazel's server writes its build events whatever
+                # became of the client's console, and so does this stand-in.
+                os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+                break
             time.sleep(0.05)
         with open(next(a.split("=", 1)[1] for a in args
                        if a.startswith("--build_event_json_file=")), "w") as handle:
@@ -802,7 +827,7 @@ class LaneRunTest(unittest.TestCase):
             self.assertIn("/ 24130 actions", text)
             self.assertIn("actions per minute", text)
             self.assertIn("| gpu | - | not run |", text)
-        self.assertFalse(_signallable(int(pid_file.read_text())))
+        self.assertFalse(_held(pid_file), "the stopped command left a process behind")
 
     def test_a_preflight_or_routing_probe_out_of_time_is_labelled_and_exits_124(self):
         import contextlib
@@ -964,9 +989,19 @@ if mode == "starved":
         time.sleep(step)
     sys.exit(8)
 if mode == "spawning":
-    # Records its own and a child's pid, then keeps completing actions until it is stopped.
+    # Records its own and a child's pid once the child holds its lock (sys.argv[5]), then keeps
+    # completing actions until it is stopped. The child ends quietly on the interrupt.
     import subprocess
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    child = subprocess.Popen([sys.executable, "-c", (
+        "import fcntl, sys, time\n"
+        "held = open(sys.argv[1], 'w')\n"
+        "fcntl.flock(held, fcntl.LOCK_EX)\n"
+        "print('locked', flush=True)\n"
+        "try:\n"
+        "    time.sleep(60)\n"
+        "except KeyboardInterrupt:\n"
+        "    pass\n"), sys.argv[5]], stdout=subprocess.PIPE)
+    child.stdout.readline()
     with open(sys.argv[4], "w") as handle:
         handle.write("%d %d" % (os.getpid(), child.pid))
     done = 0
@@ -1158,9 +1193,9 @@ class StarvationGuardTest(unittest.TestCase):
     def test_the_budget_stops_a_progressing_phase_and_leaves_no_process(self):
         import contextlib
         import io
-        pids = self.directory / "pids"
+        pids, lock = self.directory / "pids", self.directory / "child.lock"
         command = [sys.executable, str(self.script), "spawning", str(self.console), "0.05",
-                   str(pids)]
+                   str(pids), str(lock)]
         clock = _GatedClock(lambda: pids.exists() and lane.progress(lane._tail(self.console)))
         with contextlib.redirect_stdout(io.StringIO()) as printed:
             # The deadline is half a second ahead on the stopped clock, so each poll is cut to
@@ -1173,7 +1208,10 @@ class StarvationGuardTest(unittest.TestCase):
         self.assertIn("the lane's budget ran out", printed.getvalue())
         own, child = (int(value) for value in pids.read_text().split())
         self.assertFalse(_signallable(own))
-        self.assertFalse(_signallable(child), "the stopped command left a process behind")
+        # The child is an orphan once its parent exits; its pid can outlive it until the system
+        # reaps it, its lock cannot.
+        self.assertFalse(_held(lock), "the stopped command left a process behind (pid %d)"
+                         % child)
 
     def test_starvation_still_stops_first_when_nothing_completes(self):
         # The budget runs out on the very poll that the counter has been frozen for the bound.
