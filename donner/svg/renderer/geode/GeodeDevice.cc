@@ -1172,7 +1172,7 @@ bool GeodeDevice::hasIdleWork() const {
     return false;
   }
   if (handleRetirement_->hasPending() || !pendingBindGroups_.empty() ||
-      runtimeDevice_->hasPendingDestroys() || hostTextureRetirement_->hasReleased()) {
+      runtimeDevice_->hasPendingDestroys() || hostTextureRetirement_->hasPending()) {
     return true;
   }
   {

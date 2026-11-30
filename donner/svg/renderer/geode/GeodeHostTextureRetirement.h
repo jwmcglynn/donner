@@ -126,8 +126,9 @@ public:
   /// where no document access is held.
   void notifyRetired();
 
-  /// Whether a released loan is waiting for its submissions, so idle maintenance can retire it.
-  [[nodiscard]] bool hasReleased() const;
+  /// Whether a released loan is waiting for its submissions, or a retired lease for its callback,
+  /// so idle maintenance or a teardown has work to do.
+  [[nodiscard]] bool hasPending() const;
 
   /// Loans in each state. Test accessor.
   [[nodiscard]] Counts countsForTesting() const;

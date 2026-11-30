@@ -88,9 +88,9 @@ void GeodeHostTextureRetirement::notifyRetired() {
   }
 }
 
-bool GeodeHostTextureRetirement::hasReleased() const {
+bool GeodeHostTextureRetirement::hasPending() const {
   std::lock_guard lock(mutex_);
-  return !released_.empty() || !fenced_.empty();
+  return !released_.empty() || !fenced_.empty() || !toNotify_.empty();
 }
 
 GeodeHostTextureRetirement::Counts GeodeHostTextureRetirement::countsForTesting() const {

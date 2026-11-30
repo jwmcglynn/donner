@@ -9424,7 +9424,7 @@ RendererGeode::~RendererGeode() {
   // those once the submissions that sampled them are done.
   const std::shared_ptr<geode::GeodeDevice> device = impl_->device;
   impl_.reset();
-  if (device && device->hostTextureRetirement()->hasReleased()) {
+  if (device && device->hostTextureRetirement()->hasPending()) {
     (void)device->waitForQueueIdle();
     device->processHostTextureRetirements();
   }
