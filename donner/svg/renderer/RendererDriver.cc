@@ -3571,6 +3571,11 @@ RangeBoundContribution BoundVisibleEntity(Registry& registry, Entity entity,
     TraceBoundReason(entity, "image");
     return {.unknown = true};
   }
+  // External `<use>` content is drawn from its sub-document, which this scan does not visit.
+  if (data.try_get<components::ExternalUseComponent>()) {
+    TraceBoundReason(entity, "external use");
+    return {.unknown = true};
+  }
   if (IsNonDrawingContainer(data) || instance.subtreeInfo) {
     return {};
   }

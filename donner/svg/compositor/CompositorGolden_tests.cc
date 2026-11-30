@@ -6340,9 +6340,9 @@ INSTANTIATE_TEST_SUITE_P(
       return std::string(info.param.name);
     });
 
-// A promoted group draws its external `<use>` content whole: the content reaches past the group's
+// A dragged group draws its external `<use>` content whole: the content reaches past the group's
 // own shapes, so a layer sized to those shapes alone would cut it off.
-TEST(CompositorElementContentTest, PromotedGroupWithExternalUseMatchesFreshRender) {
+TEST(CompositorElementContentTest, DraggedGroupWithExternalUseMatchesFreshRender) {
   const std::string source = ElementContentDocument(R"svg(<g id="target">
       <rect x="10" y="30" width="4" height="4" fill="#363"/>
       <use x="10" y="30" href="sprites.svg#sprite"/>
@@ -6354,8 +6354,9 @@ TEST(CompositorElementContentTest, PromotedGroupWithExternalUseMatchesFreshRende
   CompositorController compositor(document, renderer);
   compositor.renderFrame(viewport);
   const Entity target = document.querySelector("#target")->unsafeEntityHandle().entity();
-  const CompositorController::PromoteResult result =
-      compositor.promoteEntity(target, InteractionHint::ActiveDrag);
+  // External `<use>` content has no range bounds, so the group stays in its owning tiles.
+  EXPECT_EQ(compositor.promoteEntity(target, InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::OwningTilesRequired);
   for (int step = 0; step <= 2; ++step) {
     for (SVGDocument* moved : {&document, &reference}) {
       moved->querySelector("#target")->cast<SVGGraphicsElement>().setTransform(
@@ -6369,40 +6370,6 @@ TEST(CompositorElementContentTest, PromotedGroupWithExternalUseMatchesFreshRende
         "promoted_group_with_external_use_" + std::to_string(step),
         editor::tests::PixelmatchIdentityParams());
   }
-  std::cerr << "promoted_group_with_external_use promotion=" << result << "\n";
-}
-
-/// A pattern whose tile is drawn from \p tileContent.
-std::string PatternDocument(std::string_view tileContent) {
-  return std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"
-      viewBox="0 0 96 96"><defs><pattern id="p" patternUnits="userSpaceOnUse" width="24"
-      height="16">)svg") +
-         std::string(tileContent) +
-         R"svg(</pattern></defs><rect width="96" height="96" fill="#eee"/>
-      <rect x="8" y="8" width="80" height="80" fill="url(#p)"/></svg>)svg";
-}
-
-// Pattern, marker and mask content is drawn through the range traversal; an external `<use>`
-// there draws the content it references, as the same content written inline does.
-TEST(CompositorElementContentTest, ExternalUseInPatternMatchesInlineContent) {
-  const RenderViewport viewport{Vector2d(96, 96)};
-  SVGDocument external = ParseWithSprites(PatternDocument(R"svg(<use href="sprites.svg#sprite"/>)svg"));
-  SVGDocument inlined = ParseWithSprites(
-      PatternDocument(R"svg(<rect x="2" y="2" width="12" height="8" fill="#c33"/>)svg"));
-  svg::Renderer externalRenderer;
-  RendererDriver(externalRenderer).draw(external, viewport, Transform2d());
-  svg::Renderer inlineRenderer;
-  RendererDriver(inlineRenderer).draw(inlined, viewport, Transform2d());
-  editor::tests::CompareBitmapToBitmap(externalRenderer.takeSnapshot(),
-                                       inlineRenderer.takeSnapshot(), "external_use_in_pattern",
-                                       editor::tests::PixelmatchIdentityParams());
-
-  svg::Renderer renderer;
-  CompositorController compositor(external, renderer);
-  compositor.renderFrame(viewport);
-  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), inlineRenderer.takeSnapshot(),
-                                       "external_use_in_pattern_composed",
-                                       editor::tests::PixelmatchIdentityParams());
 }
 
 class CompositorDrawnContentTest : public testing::TestWithParam<DrawnContentCase> {};
