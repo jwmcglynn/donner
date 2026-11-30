@@ -294,10 +294,11 @@ TEST(ForeignObjectRenderTargetTests, ClipPathAndParentMaskApplyToFrame) {
                   "<foreignObject id='fo' x='3' y='5' width='4' height='3' clip-path='url(#c)'/>"),
       expected, "foreign_object_frame_clip_path", PixelmatchIdentityParams());
   CompareBitmapToBitmap(
-      RenderBound("<mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='16' height='16' "
-                  "style='mask-type: alpha'>"
-                  "<rect x='0' y='0' width='5' height='16' fill='white'/></mask>"
-                  "<g mask='url(#m)'><foreignObject id='fo' x='3' y='5' width='4' height='3'/></g>"),
+      RenderBound(
+          "<mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='16' height='16' "
+          "style='mask-type: alpha'>"
+          "<rect x='0' y='0' width='5' height='16' fill='white'/></mask>"
+          "<g mask='url(#m)'><foreignObject id='fo' x='3' y='5' width='4' height='3'/></g>"),
       expected, "foreign_object_frame_parent_mask", PixelmatchIdentityParams());
 }
 

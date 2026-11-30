@@ -141,9 +141,9 @@ public:
   /**
    * Bind the frame shown in this element's rectangle, replacing any previous frame. The frame is
    * stretched to fill the rectangle, and is drawn with the element's transform, opacity, filter
-   * and clip path, and with the masks of its ancestors. When the computed `overflow` is `hidden` or `scroll`, the drawing is
-   * clipped to the rectangle. Each `<use>` of the element draws the same frame. An empty image,
-   * one without pixels or with a zero or negative size, clears the binding.
+   * and clip path, and with the masks of its ancestors. When the computed `overflow` is `hidden` or
+   * `scroll`, the drawing is clipped to the rectangle. Each `<use>` of the element draws the same
+   * frame. An empty image, one without pixels or with a zero or negative size, clears the binding.
    *
    * Binding is a document write, so it is safe under \ref ThreadingMode::ConcurrentDom, and a draw
    * that is under way keeps the frame it started with. It changes no style, layout or geometry,
