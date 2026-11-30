@@ -74,7 +74,7 @@ the whole path.
 
 ## Next Steps
 
-- Land stages 4 and 6, which are in review, stacked in that order.
+- Land stage 6, the video example, which is in review.
 - Implement stage 5 (compositor performance for bound frames).
 - Get a maintainer decision on the video decoder dependency and the test clip (Open Questions).
 
