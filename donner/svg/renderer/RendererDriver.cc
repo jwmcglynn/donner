@@ -71,9 +71,9 @@
 #include "donner/svg/core/Overflow.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PaintServer.h"
-#include "donner/svg/renderer/ImageSampling.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/FilterRegionContext.h"
+#include "donner/svg/renderer/ImageSampling.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/renderer/PlacedTextGeometry.h"
 #endif

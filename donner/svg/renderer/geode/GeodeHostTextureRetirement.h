@@ -72,8 +72,8 @@ struct HostTextureLoan {
  * follow: a texture is let go only at a frame boundary that no open submission naming it precedes.
  * Device loss and device teardown retire every loan at once.
  *
- * Retiring moves the handle into the lease and marks it retired. The lease callbacks run separately,
- * in \ref notifyRetired, which callers invoke only where no document access is held.
+ * Retiring moves the handle into the lease and marks it retired. The lease callbacks run
+ * separately, in \ref notifyRetired, which callers invoke only where no document access is held.
  */
 class GeodeHostTextureRetirement {
 public:
@@ -85,7 +85,8 @@ public:
   };
 
   /// @param runtimeDeviceId Identity of the runtime device whose textures this takes.
-  explicit GeodeHostTextureRetirement(uint64_t runtimeDeviceId) : runtimeDeviceId_(runtimeDeviceId) {}
+  explicit GeodeHostTextureRetirement(uint64_t runtimeDeviceId)
+      : runtimeDeviceId_(runtimeDeviceId) {}
 
   GeodeHostTextureRetirement(const GeodeHostTextureRetirement&) = delete;
   GeodeHostTextureRetirement& operator=(const GeodeHostTextureRetirement&) = delete;
@@ -100,9 +101,9 @@ public:
    * @param texture Host texture.
    * @param lease Lease the texture returns to.
    */
-  static std::shared_ptr<HostTextureLoan> Lend(const std::shared_ptr<GeodeHostTextureRetirement>& self,
-                                               gpu::Texture texture,
-                                               std::shared_ptr<HostTextureLease> lease);
+  static std::shared_ptr<HostTextureLoan> Lend(
+      const std::shared_ptr<GeodeHostTextureRetirement>& self, gpu::Texture texture,
+      std::shared_ptr<HostTextureLease> lease);
 
   /// Nothing names \p loan any more. Any thread.
   /// @param loan Loan to release.

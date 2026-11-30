@@ -21,9 +21,8 @@ std::shared_ptr<HostTextureLoan> GeodeHostTextureRetirement::Lend(
   loan->lease = std::move(lease);
   loan->retirement = self;
   std::lock_guard lock(self->mutex_);
-  std::erase_if(self->live_, [](const std::weak_ptr<HostTextureLoan>& live) {
-    return live.expired();
-  });
+  std::erase_if(self->live_,
+                [](const std::weak_ptr<HostTextureLoan>& live) { return live.expired(); });
   self->live_.push_back(loan);
   return loan;
 }

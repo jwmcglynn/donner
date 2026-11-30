@@ -143,8 +143,8 @@ private:
   friend class RendererGeode;
 
   friend geode::HostTextureFrame geode::WrapHostTexture(geode::GeodeDevice& device,
-                                                       gpu::Texture texture, Vector2i dimensions,
-                                                       std::function<void()> onRetired);
+                                                        gpu::Texture texture, Vector2i dimensions,
+                                                        std::function<void()> onRetired);
 
   /**
    * Construct a snapshot that samples a texture a host lent through \ref geode::WrapHostTexture.

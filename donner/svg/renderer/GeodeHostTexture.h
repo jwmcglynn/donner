@@ -46,9 +46,10 @@ struct HostTextureFrame {
  * @param texture Host texture; its handle moves into the frame.
  * @param dimensions Pixel size of the content, anchored at the texture origin.
  * @param onRetired Called exactly once when Donner will never sample the texture again, on the
- *   device's thread and never under document access: from `GeodeDevice::processHostTextureRetirements`,
- *   which the renderer calls after each document draw and at its teardown, or from the device's
- *   teardown. It must not block and must not call document APIs.
+ *   device's thread and never under document access: from
+ * `GeodeDevice::processHostTextureRetirements`, which the renderer calls after each document draw
+ * and at its teardown, or from the device's teardown. It must not block and must not call document
+ * APIs.
  */
 HostTextureFrame WrapHostTexture(GeodeDevice& device, gpu::Texture texture, Vector2i dimensions,
                                  std::function<void()> onRetired = {});
