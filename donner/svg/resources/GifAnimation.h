@@ -54,9 +54,9 @@ enum class GifDisposal : std::uint8_t {
 struct GifFrame {
   /// Frame rectangle in the logical screen; it may extend past the screen, which clips it.
   int left = 0;
-  int top = 0;           //!< See \ref left.
-  int width = 0;         //!< See \ref left.
-  int height = 0;        //!< See \ref left.
+  int top = 0;              //!< See \ref left.
+  int width = 0;            //!< See \ref left.
+  int height = 0;           //!< See \ref left.
   bool interlaced = false;  //!< Whether the rows are stored in the four-pass interlaced order.
   GifDisposal disposal = GifDisposal::Unspecified;  //!< Disposal after the frame.
   std::optional<std::uint8_t> transparentIndex;     //!< Color index drawn as transparent.

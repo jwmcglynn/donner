@@ -227,8 +227,8 @@ std::optional<GifFrame> ReadImage(ByteReader& reader, const std::optional<ColorT
 
 std::uint64_t WorkBudget(std::size_t inputBytes, const GifAnimationLimits& limits) {
   const std::uint64_t ratioBudget =
-      inputBytes > limits.maxDecodedBytesPerPass / std::max<std::uint64_t>(
-                                                       limits.maxDecodedBytesPerInputByte, 1)
+      inputBytes > limits.maxDecodedBytesPerPass /
+                       std::max<std::uint64_t>(limits.maxDecodedBytesPerInputByte, 1)
           ? limits.maxDecodedBytesPerPass
           : inputBytes * limits.maxDecodedBytesPerInputByte;
   return std::min(limits.maxDecodedBytesPerPass, std::max(limits.minimumDecodedBytes, ratioBudget));
@@ -285,9 +285,7 @@ private:
 class LzwDecoder {
 public:
   LzwDecoder(int minimumCodeSize, std::vector<std::uint8_t>& output)
-      : minimumCodeSize_(minimumCodeSize),
-        clear_(1 << minimumCodeSize),
-        output_(output) {
+      : minimumCodeSize_(minimumCodeSize), clear_(1 << minimumCodeSize), output_(output) {
     for (int code = 0; code < clear_; ++code) {
       suffix_[code] = static_cast<std::uint8_t>(code);
       first_[code] = static_cast<std::uint8_t>(code);
@@ -381,8 +379,8 @@ int InterlacedRow(int row, int height) {
   constexpr int kStart[4] = {0, 4, 2, 1};
   constexpr int kStep[4] = {8, 8, 4, 2};
   for (int pass = 0; pass < 4; ++pass) {
-    const int rows = kStart[pass] < height ? (height - kStart[pass] + kStep[pass] - 1) / kStep[pass]
-                                           : 0;
+    const int rows =
+        kStart[pass] < height ? (height - kStart[pass] + kStep[pass] - 1) / kStep[pass] : 0;
     if (row < rows) {
       return kStart[pass] + row * kStep[pass];
     }
@@ -422,9 +420,8 @@ std::optional<GifAnimation> GifAnimation::Parse(std::vector<std::uint8_t> bytes,
   GifAnimation animation;
   animation.bytes_ = std::move(bytes);
   ByteReader reader(animation.bytes_);
-  if (!reader.has(13) ||
-      (std::memcmp(animation.bytes_.data(), "GIF87a", 6) != 0 &&
-       std::memcmp(animation.bytes_.data(), "GIF89a", 6) != 0)) {
+  if (!reader.has(13) || (std::memcmp(animation.bytes_.data(), "GIF87a", 6) != 0 &&
+                          std::memcmp(animation.bytes_.data(), "GIF89a", 6) != 0)) {
     return std::nullopt;
   }
   reader.skip(6);
@@ -445,9 +442,8 @@ std::optional<GifAnimation> GifAnimation::Parse(std::vector<std::uint8_t> bytes,
     // The single-image decode fills the pixels the first frame leaves uncovered with this entry,
     // in its stored order (blue, green, red), opaque.
     const std::size_t entry = globalTable->offset + std::size_t{backgroundIndex} * 3u;
-    animation.firstFrameFill_ =
-        std::array<std::uint8_t, 4>{animation.bytes_[entry + 2], animation.bytes_[entry + 1],
-                                    animation.bytes_[entry], 255};
+    animation.firstFrameFill_ = std::array<std::uint8_t, 4>{
+        animation.bytes_[entry + 2], animation.bytes_[entry + 1], animation.bytes_[entry], 255};
   }
 
   const std::uint64_t canvasBytes = std::uint64_t(width) * std::uint64_t(height) * 4u;
@@ -491,8 +487,7 @@ std::size_t GifAnimation::retainedBytes() const {
 }
 
 GifFrameDecoder::GifFrameDecoder(std::shared_ptr<const GifAnimation> animation)
-    : animation_(std::move(animation)),
-      playableFrameCount_(animation_->frames().size()) {}
+    : animation_(std::move(animation)), playableFrameCount_(animation_->frames().size()) {}
 
 std::unique_ptr<GifFrameDecoder> GifFrameDecoder::Create(
     std::shared_ptr<const GifAnimation> animation,

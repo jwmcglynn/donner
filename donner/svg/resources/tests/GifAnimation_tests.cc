@@ -21,10 +21,10 @@
 #include <vector>
 
 #include "donner/editor/tests/BitmapGoldenCompare.h"
-#include "donner/svg/resources/ImageLoader.h"
-#include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/RendererImage.h"
+#include "donner/svg/resources/ImageLoader.h"
+#include "donner/svg/resources/ResourceLoaderInterface.h"
 
 namespace donner::svg {
 namespace {
@@ -173,8 +173,8 @@ std::vector<std::uint8_t> BuildGif(const GifSpec& spec) {
   for (const FrameSpec& frame : spec.frames) {
     if (frame.graphicControl) {
       out.insert(out.end(), {0x21, 0xF9, 4});
-      out.push_back(static_cast<std::uint8_t>((frame.disposal << 2) |
-                                              (frame.transparentIndex ? 1 : 0)));
+      out.push_back(
+          static_cast<std::uint8_t>((frame.disposal << 2) | (frame.transparentIndex ? 1 : 0)));
       AppendLe16(out, frame.delayCentiseconds);
       out.push_back(frame.transparentIndex.value_or(0));
       out.push_back(0);
@@ -190,10 +190,10 @@ std::vector<std::uint8_t> BuildGif(const GifSpec& spec) {
     out.push_back(flags);
     out.insert(out.end(), local.begin(), local.end());
     const std::vector<std::uint8_t> data =
-        frame.rawImageData ? *frame.rawImageData
-                           : EncodeIndices(frame.interlaced ? Interlace(frame.indices, frame.width,
-                                                                        frame.height)
-                                                            : frame.indices);
+        frame.rawImageData
+            ? *frame.rawImageData
+            : EncodeIndices(frame.interlaced ? Interlace(frame.indices, frame.width, frame.height)
+                                             : frame.indices);
     out.insert(out.end(), data.begin(), data.end());
   }
   out.push_back(0x3B);
@@ -269,10 +269,10 @@ TEST(GifAnimationTest, IndexesFramesDelaysAndLoopCount) {
   GifSpec spec;
   spec.loopCount = 3;
   spec.frames = {Solid(0), Solid(1), Solid(2), Solid(3)};
-  spec.frames[0].delayCentiseconds = 0;  // Clamped to 100 ms.
-  spec.frames[1].delayCentiseconds = 1;  // 10 ms, clamped to 100 ms.
-  spec.frames[2].delayCentiseconds = 2;  // 20 ms, kept.
-  spec.frames[3].graphicControl = false; // No delay at all, clamped to 100 ms.
+  spec.frames[0].delayCentiseconds = 0;   // Clamped to 100 ms.
+  spec.frames[1].delayCentiseconds = 1;   // 10 ms, clamped to 100 ms.
+  spec.frames[2].delayCentiseconds = 2;   // 20 ms, kept.
+  spec.frames[3].graphicControl = false;  // No delay at all, clamped to 100 ms.
   std::shared_ptr<const GifAnimation> animation = Animation(BuildGif(spec));
   ASSERT_THAT(animation, NotNull());
   EXPECT_THAT(animation->size(), Eq(Vector2i(4, 4)));
@@ -307,15 +307,15 @@ TEST(GifAnimationTest, DecodesLazilyOneFramePerCall) {
   ASSERT_THAT(decoder->advance(), IsTrue());
   ASSERT_THAT(decoder->advance(), IsTrue());
   EXPECT_THAT(decoder->advance(), IsFalse()) << "the end of the frames";
-  CompareBitmapToBitmap(Snapshot(*decoder, {4, 4}), Canvas({4, 4}, Opaque(kBlue)),
-                        "gif_last_frame", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(Snapshot(*decoder, {4, 4}), Canvas({4, 4}, Opaque(kBlue)), "gif_last_frame",
+                        PixelmatchIdentityParams());
 
   decoder->restart();
   EXPECT_THAT(decoder->currentFrame(), Eq(std::nullopt));
   EXPECT_THAT(decoder->decodedBytesForTesting(), Eq(0u));
   ASSERT_THAT(decoder->advance(), IsTrue());
-  CompareBitmapToBitmap(Snapshot(*decoder, {4, 4}), Canvas({4, 4}, Opaque(kRed)),
-                        "gif_restart", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(Snapshot(*decoder, {4, 4}), Canvas({4, 4}, Opaque(kRed)), "gif_restart",
+                        PixelmatchIdentityParams());
 }
 
 TEST(GifAnimationTest, DisposalKeepLeavesTheFrame) {
@@ -323,11 +323,10 @@ TEST(GifAnimationTest, DisposalKeepLeavesTheFrame) {
   spec.frames = {Solid(0), Rect(1, 1, 2, 2, 1, /*disposal=*/1), Rect(0, 0, 1, 1, 2)};
   std::unique_ptr<GifFrameDecoder> decoder = Decoder(BuildGif(spec));
   ASSERT_THAT(decoder->advance() && decoder->advance() && decoder->advance(), IsTrue());
-  CompareBitmapToBitmap(
-      Snapshot(*decoder, {4, 4}),
-      Fill(Fill(Canvas({4, 4}, Opaque(kRed)), 1, 1, 2, 2, Opaque(kGreen)), 0, 0, 1, 1,
-           Opaque(kBlue)),
-      "gif_dispose_keep", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(Snapshot(*decoder, {4, 4}),
+                        Fill(Fill(Canvas({4, 4}, Opaque(kRed)), 1, 1, 2, 2, Opaque(kGreen)), 0, 0,
+                             1, 1, Opaque(kBlue)),
+                        "gif_dispose_keep", PixelmatchIdentityParams());
 }
 
 TEST(GifAnimationTest, DisposalRestoreBackgroundClearsToTransparent) {
@@ -337,15 +336,14 @@ TEST(GifAnimationTest, DisposalRestoreBackgroundClearsToTransparent) {
   ASSERT_THAT(decoder->advance() && decoder->advance() && decoder->advance(), IsTrue());
   CompareBitmapToBitmap(
       Snapshot(*decoder, {4, 4}),
-      Fill(Fill(Canvas({4, 4}, Opaque(kRed)), 1, 1, 2, 2, {0, 0, 0, 0}), 0, 0, 1, 1,
-           Opaque(kBlue)),
+      Fill(Fill(Canvas({4, 4}, Opaque(kRed)), 1, 1, 2, 2, {0, 0, 0, 0}), 0, 0, 1, 1, Opaque(kBlue)),
       "gif_dispose_background", PixelmatchIdentityParams());
 }
 
 TEST(GifAnimationTest, DisposalRestorePreviousRestoresTheEarlierImage) {
   GifSpec spec;
-  spec.frames = {Solid(0), Rect(0, 0, 2, 2, 2, /*disposal=*/1),
-                 Rect(1, 1, 2, 2, 1, /*disposal=*/3), Rect(3, 3, 1, 1, 3)};
+  spec.frames = {Solid(0), Rect(0, 0, 2, 2, 2, /*disposal=*/1), Rect(1, 1, 2, 2, 1, /*disposal=*/3),
+                 Rect(3, 3, 1, 1, 3)};
   std::shared_ptr<const GifAnimation> animation = Animation(BuildGif(spec));
   ASSERT_THAT(animation, NotNull());
   std::unique_ptr<GifFrameDecoder> decoder = GifFrameDecoder::Create(animation, {});
@@ -353,8 +351,8 @@ TEST(GifAnimationTest, DisposalRestorePreviousRestoresTheEarlierImage) {
   ASSERT_THAT(decoder->advance(), IsTrue());
   // Frame 2's rectangle goes back to frame 1's image: blue at (1, 1), red elsewhere.
   CompareBitmapToBitmap(Snapshot(*decoder, {4, 4}),
-                        Fill(Fill(Canvas({4, 4}, Opaque(kRed)), 0, 0, 2, 2, Opaque(kBlue)), 3, 3,
-                             1, 1, Opaque(kWhite)),
+                        Fill(Fill(Canvas({4, 4}, Opaque(kRed)), 0, 0, 2, 2, Opaque(kBlue)), 3, 3, 1,
+                             1, Opaque(kWhite)),
                         "gif_dispose_previous", PixelmatchIdentityParams());
 }
 

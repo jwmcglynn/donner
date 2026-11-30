@@ -2,12 +2,12 @@
 
 #include <stb/stb_image.h>
 
-#include "donner/svg/resources/GifAnimation.h"
-
 #include <algorithm>
 #include <limits>
 #include <memory>
 #include <optional>
+
+#include "donner/svg/resources/GifAnimation.h"
 
 namespace donner::svg {
 
