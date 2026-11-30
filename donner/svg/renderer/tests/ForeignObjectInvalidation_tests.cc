@@ -122,6 +122,22 @@ struct PreparationWork {
   }
 };
 
+/// Matches work equal to \p expected, naming each counter that differs.
+testing::Matcher<const PreparationWork&> SameWork(const PreparationWork& expected) {
+  using testing::Field;
+  return testing::AllOf(
+      Field("sourceVersion", &PreparationWork::sourceVersion, Eq(expected.sourceVersion)),
+      Field("rootEntity", &PreparationWork::rootEntity, Eq(expected.rootEntity)),
+      Field("elementsCascaded", &PreparationWork::elementsCascaded,
+            Eq(expected.elementsCascaded)),
+      Field("layoutComponents", &PreparationWork::layoutComponents,
+            Eq(expected.layoutComponents)),
+      Field("fullRebuilds", &PreparationWork::fullRebuilds, Eq(expected.fullRebuilds)),
+      Field("retainedUpdates", &PreparationWork::retainedUpdates, Eq(expected.retainedUpdates)),
+      Field("instanceRebuilds", &PreparationWork::instanceRebuilds,
+            Eq(expected.instanceRebuilds)));
+}
+
 /// Snapshot the work counters of \p document.
 PreparationWork CaptureWork(SVGDocument& document, const LayoutWork& layout) {
   Registry& registry = document.registry();
@@ -196,7 +212,7 @@ TEST_F(ForeignObjectInvalidationTest, BindingsDoNoPreparationWork) {
 
     renderer_.draw(*document_);
     EXPECT_THAT(document_->hasPendingRenderInvalidation(), IsFalse());
-    EXPECT_THAT(CaptureWork(*document_, *layout_), Eq(before))
+    EXPECT_THAT(CaptureWork(*document_, *layout_), SameWork(before))
         << "no reparse, style pass, layout or render-tree rebuild";
   }
   EXPECT_THAT(document_->registry()
@@ -213,7 +229,7 @@ TEST_F(ForeignObjectInvalidationTest, BindingsBetweenFramesCoalesce) {
                 IsTrue());
   }
   renderer_.draw(*document_);
-  EXPECT_THAT(CaptureWork(*document_, *layout_), Eq(before));
+  EXPECT_THAT(CaptureWork(*document_, *layout_), SameWork(before));
   EXPECT_THAT(document_->registry().view<components::DirtyFlagsComponent>().empty(), IsTrue());
 }
 
@@ -242,7 +258,7 @@ TEST_F(ForeignObjectInvalidationTest, BindingAlongsideAnEditAddsNoWork) {
   const PreparationWork editAlone = workOf("fill: orange", false);
   ASSERT_THAT(editAlone.fullRebuilds + editAlone.retainedUpdates, Eq(1u))
       << "the edit must prepare the render tree once";
-  EXPECT_THAT(workOf("fill: purple", true), Eq(editAlone));
+  EXPECT_THAT(workOf("fill: purple", true), SameWork(editAlone));
   EXPECT_THAT(document_->registry().view<components::DirtyFlagsComponent>().empty(), IsTrue());
 }
 
