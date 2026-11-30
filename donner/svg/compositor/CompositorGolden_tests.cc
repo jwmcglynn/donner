@@ -6334,9 +6334,8 @@ INSTANTIATE_TEST_SUITE_P(
         ElementContentCase{"image", SixColorImage(R"(x="10" y="30" width="36" height="24")")},
         ElementContentCase{"image_meet_letterbox",
                            SixColorImage(R"(x="10" y="30" width="48" height="16")")},
-        ElementContentCase{"image_slice",
-                           SixColorImage(R"(x="10" y="30" width="48" height="16" )"
-                                         R"(preserveAspectRatio="xMidYMid slice")")},
+        ElementContentCase{"image_slice", SixColorImage(R"(x="10" y="30" width="48" height="16" )"
+                                                        R"(preserveAspectRatio="xMidYMid slice")")},
         ElementContentCase{"image_stretched",
                            SixColorImage(R"(x="10" y="30" width="48" height="16" )"
                                          R"(preserveAspectRatio="none")")},
@@ -6355,10 +6354,10 @@ INSTANTIATE_TEST_SUITE_P(
 // that draws external content.
 TEST(CompositorElementContentTest, ExternalUseMatchesInlineContent) {
   const RenderViewport viewport{Vector2d(96, 96)};
-  SVGDocument external =
-      ParseWithSprites(ElementContentDocument(R"svg(<use x="10" y="30" href="sprites.svg#sprite"/>)svg"));
-  SVGDocument inlined = ParseWithSprites(ElementContentDocument(
-      R"svg(<rect x="12" y="32" width="12" height="8" fill="#c33"/>)svg"));
+  SVGDocument external = ParseWithSprites(
+      ElementContentDocument(R"svg(<use x="10" y="30" href="sprites.svg#sprite"/>)svg"));
+  SVGDocument inlined = ParseWithSprites(
+      ElementContentDocument(R"svg(<rect x="12" y="32" width="12" height="8" fill="#c33"/>)svg"));
   svg::Renderer inlineRenderer;
   RendererDriver(inlineRenderer).draw(inlined, viewport, Transform2d());
   const RendererBitmap expected = inlineRenderer.takeSnapshot();
@@ -6403,10 +6402,9 @@ TEST(CompositorElementContentTest, DraggedGroupWithExternalUseMatchesFreshRender
     compositor.renderFrame(viewport);
     svg::Renderer referenceRenderer;
     RendererDriver(referenceRenderer).draw(reference, viewport, Transform2d());
-    editor::tests::CompareBitmapToBitmap(
-        renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
-        "promoted_group_with_external_use_" + std::to_string(step),
-        editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
+                                         "promoted_group_with_external_use_" + std::to_string(step),
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
