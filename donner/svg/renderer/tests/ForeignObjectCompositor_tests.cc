@@ -80,12 +80,12 @@ Entity EntityOf(SVGDocument& document, std::string_view id) {
  * @param promoted Ids of the elements to promote to their own layers.
  * @param label Comparison label.
  */
-void ExpectNewFrameComposited(std::string_view body, std::initializer_list<std::string_view> promoted,
+void ExpectNewFrameComposited(std::string_view body,
+                              std::initializer_list<std::string_view> promoted,
                               std::string_view label) {
   std::optional<SVGDocument> document = Parse(body);
   ASSERT_THAT(document.has_value(), IsTrue());
-  SVGForeignObjectElement element =
-      document->querySelector("#fo")->cast<SVGForeignObjectElement>();
+  SVGForeignObjectElement element = document->querySelector("#fo")->cast<SVGForeignObjectElement>();
   ASSERT_THAT(element.setRenderTarget(Frame(200, 40)), IsTrue());
 
   Renderer renderer;
@@ -124,15 +124,15 @@ TEST(ForeignObjectCompositorTests, ElementInItsOwnLayer) {
 TEST(ForeignObjectCompositorTests, UseCopyInAnotherSegment) {
   // The promoted divider splits the static content: the element and its copy are in different
   // segments.
-  ExpectNewFrameComposited(std::string(kElement) + std::string(kDivider) +
-                               "<use id='copy' href='#fo' x='20'/>",
-                           {"divider"}, "foreign_object_compositor_use_segment");
+  ExpectNewFrameComposited(
+      std::string(kElement) + std::string(kDivider) + "<use id='copy' href='#fo' x='20'/>",
+      {"divider"}, "foreign_object_compositor_use_segment");
 }
 
 TEST(ForeignObjectCompositorTests, UseCopyInItsOwnLayer) {
-  ExpectNewFrameComposited(std::string(kElement) + std::string(kDivider) +
-                               "<use id='copy' href='#fo' x='20'/>",
-                           {"copy"}, "foreign_object_compositor_use_layer");
+  ExpectNewFrameComposited(
+      std::string(kElement) + std::string(kDivider) + "<use id='copy' href='#fo' x='20'/>",
+      {"copy"}, "foreign_object_compositor_use_layer");
 }
 
 TEST(ForeignObjectCompositorTests, ElementOnlyInDefs) {
@@ -142,13 +142,13 @@ TEST(ForeignObjectCompositorTests, ElementOnlyInDefs) {
 }
 
 TEST(ForeignObjectCompositorTests, PatternContent) {
-  ExpectNewFrameComposited("<defs><pattern id='p' patternUnits='userSpaceOnUse' width='8' "
-                           "height='8'>" +
-                               std::string(kElement) +
-                               "</pattern></defs>" + std::string(kDivider) +
-                               "<rect id='painted' x='18' y='2' width='12' height='12' "
-                               "fill='url(#p)'/>",
-                           {"divider"}, "foreign_object_compositor_pattern");
+  ExpectNewFrameComposited(
+      "<defs><pattern id='p' patternUnits='userSpaceOnUse' width='8' "
+      "height='8'>" +
+          std::string(kElement) + "</pattern></defs>" + std::string(kDivider) +
+          "<rect id='painted' x='18' y='2' width='12' height='12' "
+          "fill='url(#p)'/>",
+      {"divider"}, "foreign_object_compositor_pattern");
 }
 
 /**
@@ -161,15 +161,13 @@ TEST(ForeignObjectCompositorTests, PatternContent) {
  *   the hit test.
  * @param label Comparison label.
  */
-void ExpectEditSurvivesHitTest(std::string_view body,
-                               const std::function<void(SVGDocument&)>& edit,
+void ExpectEditSurvivesHitTest(std::string_view body, const std::function<void(SVGDocument&)>& edit,
                                bool expectStillPending, std::string_view label) {
   std::optional<SVGDocument> document = Parse(body);
   ASSERT_THAT(document.has_value(), IsTrue());
-  ASSERT_THAT(
-      document->querySelector("#fo")->cast<SVGForeignObjectElement>().setRenderTarget(
-          Frame(200, 40)),
-      IsTrue());
+  ASSERT_THAT(document->querySelector("#fo")->cast<SVGForeignObjectElement>().setRenderTarget(
+                  Frame(200, 40)),
+              IsTrue());
   Renderer renderer;
   CompositorController compositor(*document, renderer);
   compositor.renderFrame(kViewport);
@@ -209,10 +207,9 @@ TEST(ForeignObjectCompositorTests, BindingSurvivesHitTestBeforeFrame) {
   ExpectEditSurvivesHitTest(
       kHitTestBody,
       [](SVGDocument& document) {
-        ASSERT_THAT(
-            document.querySelector("#fo")->cast<SVGForeignObjectElement>().setRenderTarget(
-                Frame(40, 200)),
-            IsTrue());
+        ASSERT_THAT(document.querySelector("#fo")->cast<SVGForeignObjectElement>().setRenderTarget(
+                        Frame(40, 200)),
+                    IsTrue());
       },
       /*expectStillPending=*/true, "compositor_binding_hit_test");
 }

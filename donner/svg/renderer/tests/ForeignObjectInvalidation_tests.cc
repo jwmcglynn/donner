@@ -128,14 +128,11 @@ testing::Matcher<const PreparationWork&> SameWork(const PreparationWork& expecte
   return testing::AllOf(
       Field("sourceVersion", &PreparationWork::sourceVersion, Eq(expected.sourceVersion)),
       Field("rootEntity", &PreparationWork::rootEntity, Eq(expected.rootEntity)),
-      Field("elementsCascaded", &PreparationWork::elementsCascaded,
-            Eq(expected.elementsCascaded)),
-      Field("layoutComponents", &PreparationWork::layoutComponents,
-            Eq(expected.layoutComponents)),
+      Field("elementsCascaded", &PreparationWork::elementsCascaded, Eq(expected.elementsCascaded)),
+      Field("layoutComponents", &PreparationWork::layoutComponents, Eq(expected.layoutComponents)),
       Field("fullRebuilds", &PreparationWork::fullRebuilds, Eq(expected.fullRebuilds)),
       Field("retainedUpdates", &PreparationWork::retainedUpdates, Eq(expected.retainedUpdates)),
-      Field("instanceRebuilds", &PreparationWork::instanceRebuilds,
-            Eq(expected.instanceRebuilds)));
+      Field("instanceRebuilds", &PreparationWork::instanceRebuilds, Eq(expected.instanceRebuilds)));
 }
 
 /// Snapshot the work counters of \p document.
