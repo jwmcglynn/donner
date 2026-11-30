@@ -1706,7 +1706,8 @@ on its own row, outside the comparison.
 - **W5, wake latency from idle.** After the pool has been idle for 10 ms, a thread that is not a
   pool worker submits one task that records a timestamp; reports submit-to-start latency,
   repeated 10,000 times with idle gaps; and the same from a worker's local push to a sleeping
-  thief.
+  thief. Each W5 process warms up with 100 untimed samples, about 1 s, in place of a warm-up
+  iteration, which would take as long as the timed one.
 - **W6, single-thread overhead.** The W2 and W3 bodies with zero workers at run time, with
   threading compiled out, and at 1 worker, against a plain serial loop.
 - **W7, scaling.** W2 (25 ns body), W3 and W8 at 1, 2, 4 and 8 participating threads and at the

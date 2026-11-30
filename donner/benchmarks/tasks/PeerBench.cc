@@ -645,18 +645,29 @@ double IdleCpuPercent() {
 
 constexpr auto kIdleGap = std::chrono::milliseconds(10);
 
+/// Untimed samples each W5 process takes first, about 1 s. They are its warm-up: one timed
+/// iteration takes 10,000 samples of at least 10 ms, so the benchmark library's own warm-up would
+/// run a whole iteration, and the run driver passes no warm-up time for W5.
+constexpr int kWakeLeadInSamples = 100;
+
 /// A thread that is not a pool worker submits one task after the pool was idle for 10 ms.
 void W5External(benchmark::State& state, Peer peer, int threads, int samples) {
   std::vector<double> latencies;
   double idleCpu = 0;
   const auto measure = [&](auto& a) {
+    const auto sample = [&] {
+      std::this_thread::sleep_for(kIdleGap);
+      Clock::time_point started;
+      const Clock::time_point submitted = Clock::now();
+      a.submitFromOutside([&] { started = Clock::now(); });
+      return std::chrono::duration<double, std::nano>(started - submitted).count();
+    };
+    for (int s = 0; s < kWakeLeadInSamples; ++s) {
+      sample();
+    }
     for (auto _ : state) {
       for (int s = 0; s < samples; ++s) {
-        std::this_thread::sleep_for(kIdleGap);
-        Clock::time_point started;
-        const Clock::time_point submitted = Clock::now();
-        a.submitFromOutside([&] { started = Clock::now(); });
-        latencies.push_back(std::chrono::duration<double, std::nano>(started - submitted).count());
+        latencies.push_back(sample());
       }
     }
     // A burst, then the idle window.
@@ -679,18 +690,24 @@ void W5LocalPush(benchmark::State& state, Peer peer, int threads, int samples) {
   std::vector<double> latencies;
   WithAdapter(peer, threads, [&](auto& a) {
     a.run([&] {
+      const auto sample = [&] {
+        std::this_thread::sleep_for(kIdleGap);
+        std::atomic<bool> started{false};
+        Clock::time_point startedAt;
+        const Clock::time_point pushed = Clock::now();
+        a.fork2([&] { SpinUntil(started); },
+                [&] {
+                  startedAt = Clock::now();
+                  started.store(true, std::memory_order_release);
+                });
+        return std::chrono::duration<double, std::nano>(startedAt - pushed).count();
+      };
+      for (int s = 0; s < kWakeLeadInSamples; ++s) {
+        sample();
+      }
       for (auto _ : state) {
         for (int s = 0; s < samples; ++s) {
-          std::this_thread::sleep_for(kIdleGap);
-          std::atomic<bool> started{false};
-          Clock::time_point startedAt;
-          const Clock::time_point pushed = Clock::now();
-          a.fork2([&] { SpinUntil(started); },
-                  [&] {
-                    startedAt = Clock::now();
-                    started.store(true, std::memory_order_release);
-                  });
-          latencies.push_back(std::chrono::duration<double, std::nano>(startedAt - pushed).count());
+          latencies.push_back(sample());
         }
       }
     });
