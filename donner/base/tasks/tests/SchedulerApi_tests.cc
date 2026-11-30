@@ -137,6 +137,18 @@ Root ComputeAsync(TaskScheduler& scheduler, Signal& /*done*/, int& fibonacci,
   co_await scope.join();
 }
 
+Root StopAsyncScope(TaskScheduler& scheduler, Signal& /*done*/, bool& before, bool& after,
+                    std::atomic<int>& ran) {
+  AsyncTaskScope scope(scheduler);
+  before = scope.stopRequested();
+  scope.requestStop();
+  after = scope.stopRequested();
+  for (int i = 0; i < 8; ++i) {
+    scope.spawn([&ran] { ran.fetch_add(1, std::memory_order_relaxed); });
+  }
+  co_await scope.join();
+}
+
 int SerialFibonacci(int n) {
   return n < 2 ? n : SerialFibonacci(n - 1) + SerialFibonacci(n - 2);
 }
@@ -257,6 +269,24 @@ TEST_P(SchedulerApiTest, CoroutinesComputeTheSerialResult) {
   EXPECT_EQ(fibonacci, SerialFibonacci(12));
   for (std::size_t i = 0; i < slots.size(); ++i) {
     EXPECT_EQ(slots[i], static_cast<int>(i)) << "slot " << i;
+  }
+}
+
+TEST_P(SchedulerApiTest, AsyncStopRequestIsRecordedAndInlineSpawnsRun) {
+  TaskScheduler scheduler(GetParam().options());
+  Signal done;
+  bool before = true;
+  bool after = false;
+  std::atomic<int> ran{0};
+  {
+    const Root root = StopAsyncScope(scheduler, done, before, after, ran);
+    ASSERT_TRUE(done.wait()) << "the coroutine did not finish within the hang guard";
+  }
+  EXPECT_FALSE(before);
+  EXPECT_TRUE(after) << "stopRequested() reflects requestStop()";
+  EXPECT_LE(ran.load(), 8);
+  if (GetParam().expectedWidth() == 0) {
+    EXPECT_EQ(ran.load(), 8) << "inline spawns are never skipped";
   }
 }
 
