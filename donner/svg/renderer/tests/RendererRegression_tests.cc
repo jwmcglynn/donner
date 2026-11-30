@@ -1003,29 +1003,41 @@ TEST_F(RendererRegressionTests, IdentityColorMatrixLeavesLinearRgbInputUnchanged
   }
 }
 
-// feDisplacementMap's scale is in user units: under a scale(3) transform, a uniform red map
-// (R = 1, G = 0) with scale 8 samples the source 4 user units right and 4 up, which moves the
-// content exactly as feOffset by (-4, 4) does, at every device scale.
+// feDisplacementMap's scale is in user units. A uniform red map (R = 1, G = 0) with scale 8
+// samples the source 4 user units right and 4 up, which moves the content exactly as feOffset by
+// (-4, 4) does, whether the user space is scaled by the root viewBox or by a group transform.
 TEST_F(RendererRegressionTests, DisplacementMapScaleFollowsTheDeviceScale) {
-  const auto render = [](std::string_view primitives) {
-    SVGDocument document = instantiateSubtree(
-        R"svg(<filter id="f" x="-1" y="-1" width="3" height="3">)svg" + std::string(primitives) +
-            R"svg(</filter><g transform="scale(3)"><rect x="6" y="6" width="8" height="8")svg"
-            R"svg( fill="seagreen" filter="url(#f)"/></g>)svg",
-        {}, Vector2i(64, 64));
-    return RenderDocumentWithBackend(document, ActiveRendererBackend());
-  };
-  const auto offset = render(R"svg(<feOffset dx="-4" dy="4"/>)svg");
-  ExpectBitmapsDiffer(offset, render(R"svg(<feOffset/>)svg"), "displacement_offset_moves");
-  for (std::string_view map :
-       {R"svg(<feFlood flood-color="red" result="map"/>)svg",
-        R"svg(<feFlood flood-color="red" flood-opacity="0.5" result="map"/>)svg"}) {
-    SCOPED_TRACE(map);
-    ExpectBitmapsIdentical(
-        render(std::string(map) +
-               R"svg(<feDisplacementMap in="SourceGraphic" in2="map" scale="8")svg"
-               R"svg( xChannelSelector="R" yChannelSelector="G"/>)svg"),
-        offset, "displacement_matches_offset");
+  for (const auto& [label, open, close] :
+       {std::tuple<std::string_view, std::string_view, std::string_view>{
+            "viewbox", R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">)svg",
+            "</svg>"},
+        std::tuple<std::string_view, std::string_view, std::string_view>{
+            "transform",
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg"><g transform="scale(3)">)svg",
+            "</g></svg>"}}) {
+    SCOPED_TRACE(label);
+    const auto render = [&](std::string_view primitives) {
+      SVGDocument document = ParseSvg(
+          std::string(open) + R"svg(<filter id="f" x="-1" y="-1" width="3" height="3">)svg" +
+          std::string(primitives) +
+          R"svg(</filter><rect x="6" y="6" width="8" height="8" fill="seagreen")svg"
+          R"svg( filter="url(#f)"/>)svg" +
+          std::string(close));
+      document.setCanvasSize(60, 60);
+      return RenderDocumentWithBackend(document, ActiveRendererBackend());
+    };
+    const auto offset = render(R"svg(<feOffset dx="-4" dy="4"/>)svg");
+    ExpectBitmapsDiffer(offset, render(R"svg(<feOffset/>)svg"), "displacement_offset_moves");
+    for (std::string_view map :
+         {R"svg(<feFlood flood-color="red" result="map"/>)svg",
+          R"svg(<feFlood flood-color="red" flood-opacity="0.5" result="map"/>)svg"}) {
+      SCOPED_TRACE(map);
+      ExpectBitmapsIdentical(
+          render(std::string(map) +
+                 R"svg(<feDisplacementMap in="SourceGraphic" in2="map" scale="8")svg"
+                 R"svg( xChannelSelector="R" yChannelSelector="G"/>)svg"),
+          offset, "displacement_matches_offset");
+    }
   }
 }
 
