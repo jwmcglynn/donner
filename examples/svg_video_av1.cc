@@ -110,7 +110,6 @@ private:
 }  // namespace
 
 std::unique_ptr<VideoDecoder> CreateAv1Decoder(Vector2i dimensions) {
-  //! [decoder_settings]
   Dav1dSettings settings;
   dav1d_default_settings(&settings);
   // One thread and one frame of delay: each compressed frame yields its picture at once, and the
@@ -122,7 +121,6 @@ std::unique_ptr<VideoDecoder> CreateAv1Decoder(Vector2i dimensions) {
   settings.frame_size_limit =
       static_cast<unsigned>(dimensions.x) * static_cast<unsigned>(dimensions.y);
   settings.all_layers = 0;
-  //! [decoder_settings]
   Dav1dContext* context = nullptr;
   if (dav1d_open(&context, &settings) < 0 || context == nullptr) {
     return nullptr;

@@ -2,8 +2,15 @@
  * @example svg_video.cc Play a video inside an SVG through `foreignObject`
  * @details Loads an SVG player with a decorative frame around a `<foreignObject>`, decodes an AV1
  * clip from an IVF file, binds each decoded frame to the element with
- * `SVGForeignObjectElement::setRenderTarget`, and renders. The `<foreignObject>` sits in a
- * `<switch>` ahead of a fallback that shows wherever no host supplies content.
+ * `SVGForeignObjectElement::setRenderTarget`, and renders. Frames are decoded, bound and drawn one
+ * at a time, so the player holds only the frame it shows.
+ *
+ * The `<foreignObject>` is the first child of a `<switch>`, followed by a fallback group. It
+ * carries no conditions, so the switch always selects it and the fallback is not drawn. The
+ * fallback becomes live when the element carries
+ * `requiredExtensions="https://donnersvg.com/extensions/RenderTarget"` and the host declares that
+ * extension with `SVGDocument::setSupportedExtensions`: then a document shown without the
+ * declaration draws the fallback.
  *
  * Headless, the default, renders every frame and writes PNGs for the chosen ones; it exits
  * non-zero if the clip cannot be read or decoded or a frame cannot be bound or saved. With
@@ -157,42 +164,41 @@ std::optional<donner::svg::SVGDocument> LoadPlayer(const std::string& path) {
   return std::move(parsed.result());
 }
 
-/// The clip's frames as RGBA bitmaps, and its frame rate.
+/// A parsed clip: the file's bytes and the frames they hold. Frames decode only through
+/// \ref frames, one at a time.
 struct Clip {
-  std::vector<RendererBitmap> frames;
+  std::string bytes;
+  donner::example::IvfFile file;
   double framesPerSecond = 0.0;
+
+  /// A stream that decodes the clip from its first frame.
+  donner::example::FrameStream frames() const {
+    return donner::example::FrameStream(file, donner::example::CreateAv1Decoder(file.dimensions));
+  }
 };
 
 //! [decode_clip]
-std::optional<Clip> DecodeClip(const std::string& bytes) {
-  const std::span<const std::uint8_t> data(reinterpret_cast<const std::uint8_t*>(bytes.data()),
-                                           bytes.size());
-  donner::example::IvfParseResult parsed = donner::example::ParseIvf(data);
+/// Reads and parses the clip; \ref Clip::frames then decodes it one frame at a time.
+std::unique_ptr<Clip> LoadClip(const std::string& path) {
+  std::optional<std::string> bytes = ReadFile(path, kMaxClipBytes);
+  if (!bytes) {
+    return nullptr;
+  }
+  auto clip = std::make_unique<Clip>();
+  clip->bytes = std::move(*bytes);
+  donner::example::IvfParseResult parsed = donner::example::ParseIvf(std::span<const std::uint8_t>(
+      reinterpret_cast<const std::uint8_t*>(clip->bytes.data()), clip->bytes.size()));
   if (const auto* error = std::get_if<std::string>(&parsed)) {
     std::cerr << "Invalid IVF file: " << *error << "\n";
-    return std::nullopt;
+    return nullptr;
   }
-  const donner::example::IvfFile& ivf = std::get<donner::example::IvfFile>(parsed);
-  if (ivf.fourcc != "AV01") {
+  clip->file = std::move(std::get<donner::example::IvfFile>(parsed));
+  if (clip->file.fourcc != "AV01") {
     std::cerr << "The clip is not AV1\n";
-    return std::nullopt;
+    return nullptr;
   }
-  std::unique_ptr<donner::example::VideoDecoder> decoder =
-      donner::example::CreateAv1Decoder(ivf.dimensions);
-  std::vector<donner::example::DecodedPicture> pictures;
-  bool decoded = decoder != nullptr;
-  for (std::size_t i = 0; decoded && i < ivf.frames.size(); ++i) {
-    decoded = decoder->decode(ivf.frames[i], pictures);
-  }
-  if (!decoded || !decoder->flush(pictures) || pictures.size() != ivf.frames.size()) {
-    std::cerr << "The clip could not be decoded\n";
-    return std::nullopt;
-  }
-  Clip clip;
-  clip.framesPerSecond = static_cast<double>(ivf.rateNumerator) / ivf.rateDenominator;
-  for (const donner::example::DecodedPicture& picture : pictures) {
-    clip.frames.push_back(donner::example::ConvertToRgba(picture));
-  }
+  clip->framesPerSecond =
+      static_cast<double>(clip->file.rateNumerator) / clip->file.rateDenominator;
   return clip;
 }
 //! [decode_clip]
@@ -204,7 +210,25 @@ std::optional<donner::svg::SVGForeignObjectElement> VideoElement(
     std::cerr << "The player has no <foreignObject id=\"video\">\n";
     return std::nullopt;
   }
+  // The player's element carries no requiredExtensions, so nothing is declared here. Gating it
+  // with requiredExtensions="https://donnersvg.com/extensions/RenderTarget" takes this
+  // declaration, before the first draw:
+  //   document.setSupportedExtensions({donner::RcString(donner::svg::kRenderTargetExtension)});
   return element->cast<donner::svg::SVGForeignObjectElement>();
+}
+
+bool SavePng(const donner::svg::Renderer& renderer, const std::string& outDir, std::size_t index) {
+  const std::filesystem::path path =
+      std::filesystem::path(outDir) / ("frame_" + std::to_string(index) + ".png");
+  const RendererBitmap snapshot = renderer.takeSnapshot();
+  if (snapshot.empty() || !donner::svg::RendererImageIO::writeRgbaPixelsToPngFile(
+                              path.string().c_str(), snapshot.pixels, snapshot.dimensions.x,
+                              snapshot.dimensions.y, snapshot.rowBytes / 4)) {
+    std::cerr << "Could not write " << donner::EscapeTerminalText(path.string()) << "\n";
+    return false;
+  }
+  std::cout << "Wrote " << path.string() << "\n";
+  return true;
 }
 
 int RunHeadless(donner::svg::SVGDocument& document, const Clip& clip, const Options& options) {
@@ -213,36 +237,35 @@ int RunHeadless(donner::svg::SVGDocument& document, const Clip& clip, const Opti
     return 1;
   }
   donner::svg::Renderer renderer;
+  donner::example::FrameStream stream = clip.frames();
   //! [bind_frame]
-  for (std::size_t index = 0; index < clip.frames.size(); ++index) {
-    // The element keeps the frame until the next one replaces it; each draw shows the bound frame.
-    if (!video->setRenderTarget(donner::svg::RendererImage(clip.frames[index]))) {
+  // Each frame is decoded, bound and drawn before the next is decoded. The element keeps the
+  // bound frame until the next one replaces it, so only the current frame is held.
+  while (std::optional<RendererBitmap> frame = stream.next()) {
+    const std::size_t index = stream.framesReturned() - 1;
+    if (!video->setRenderTarget(donner::svg::RendererImage(std::move(*frame)))) {
       std::cerr << "Frame " << index << " was refused\n";
       return 1;
     }
     renderer.draw(document);
-    //! [bind_frame]
-    if (options.pngFrames.contains(static_cast<int>(index))) {
-      const std::filesystem::path path =
-          std::filesystem::path(options.outDir) / ("frame_" + std::to_string(index) + ".png");
-      const RendererBitmap snapshot = renderer.takeSnapshot();
-      if (snapshot.empty() || !donner::svg::RendererImageIO::writeRgbaPixelsToPngFile(
-                                  path.string().c_str(), snapshot.pixels, snapshot.dimensions.x,
-                                  snapshot.dimensions.y, snapshot.rowBytes / 4)) {
-        std::cerr << "Could not write " << donner::EscapeTerminalText(path.string()) << "\n";
-        return 1;
-      }
-      std::cout << "Wrote " << path.string() << "\n";
+    if (options.pngFrames.contains(static_cast<int>(index)) &&
+        !SavePng(renderer, options.outDir, index)) {
+      return 1;
     }
   }
+  //! [bind_frame]
+  if (!stream.error().empty() || stream.framesReturned() != clip.file.frames.size()) {
+    std::cerr << "The clip could not be decoded: " << stream.error() << "\n";
+    return 1;
+  }
   for (const int requested : options.pngFrames) {
-    if (static_cast<std::size_t>(requested) >= clip.frames.size()) {
+    if (static_cast<std::size_t>(requested) >= stream.framesReturned()) {
       std::cerr << "The clip has no frame " << requested << "\n";
       return 1;
     }
   }
-  std::cout << "Rendered " << clip.frames.size() << " frames of "
-            << clip.frames.front().dimensions.x << "x" << clip.frames.front().dimensions.y << "\n";
+  std::cout << "Rendered " << stream.framesReturned() << " frames of " << clip.file.dimensions.x
+            << "x" << clip.file.dimensions.y << "\n";
   return 0;
 }
 
@@ -435,21 +458,40 @@ struct WindowSession {
   }
 };
 
-/// Binds the clip frame due at \p seconds of playback, unless it is already bound.
-/// @return False if the frame could not be uploaded or bound.
+/// Where windowed playback is: the stream decoding the clip in order, and the frame bound now.
+struct Playback {
+  std::optional<donner::example::FrameStream> stream;
+  std::size_t bound = 0;
+  bool hasBound = false;
+};
+
+/// Binds the clip frame due at \p seconds of playback, unless it is already bound. Frames decode
+/// in order; a loop back to the start restarts the stream.
+/// @return False if a frame could not be decoded, uploaded or bound.
 bool BindDueFrame(HostTexturePool& pool, donner::svg::SVGForeignObjectElement& video,
-                  const Clip& clip, double seconds, std::size_t& bound) {
+                  const Clip& clip, double seconds, Playback& playback) {
   //! [lend_frame]
-  const auto index =
-      static_cast<std::size_t>(std::floor(seconds * clip.framesPerSecond)) % clip.frames.size();
-  if (index == bound) {
+  const auto due = static_cast<std::size_t>(std::floor(seconds * clip.framesPerSecond)) %
+                   clip.file.frames.size();
+  if (playback.hasBound && due == playback.bound) {
     return true;
   }
-  std::optional<donner::svg::RendererImage> frame = pool.lend(clip.frames[index]);
-  if (!frame || !video.setRenderTarget(std::move(*frame))) {
+  if (!playback.stream || due < playback.stream->framesReturned()) {
+    playback.stream.emplace(clip.file, donner::example::CreateAv1Decoder(clip.file.dimensions));
+  }
+  std::optional<RendererBitmap> frame;
+  while (playback.stream->framesReturned() <= due) {
+    frame = playback.stream->next();
+    if (!frame) {
+      return false;
+    }
+  }
+  std::optional<donner::svg::RendererImage> image = pool.lend(*frame);
+  if (!image || !video.setRenderTarget(std::move(*image))) {
     return false;
   }
-  bound = index;
+  playback.bound = due;
+  playback.hasBound = true;
   return true;
   //! [lend_frame]
 }
@@ -468,13 +510,13 @@ int RunWindow(donner::svg::SVGDocument& document, const Clip& clip, const Option
   int code = 0;
   {
     donner::svg::RendererGeode renderer(session.context);
-    HostTexturePool pool(*session.context, clip.frames.front().dimensions);
-    std::size_t bound = clip.frames.size();
+    HostTexturePool pool(*session.context, clip.file.dimensions);
+    Playback playback;
     int attempts = 0;
     const double start = glfwGetTime();
     while (!glfwWindowShouldClose(session.window)) {
       glfwPollEvents();
-      if (!BindDueFrame(pool, *video, clip, glfwGetTime() - start, bound)) {
+      if (!BindDueFrame(pool, *video, clip, glfwGetTime() - start, playback)) {
         code = 1;
         break;
       }
@@ -519,17 +561,11 @@ int main(int argc, char* argv[]) {
     return 1;
   }
 
-  //! [load_player]
   std::optional<donner::svg::SVGDocument> document = LoadPlayer(options->playerPath);
-  std::optional<std::string> clipBytes = ReadFile(options->clipPath, kMaxClipBytes);
-  if (!document || !clipBytes) {
+  std::unique_ptr<Clip> clip = LoadClip(options->clipPath);
+  if (!document || clip == nullptr) {
     return 1;
   }
-  std::optional<Clip> clip = DecodeClip(*clipBytes);
-  if (!clip) {
-    return 1;
-  }
-  //! [load_player]
 
   if (options->window) {
 #ifdef DONNER_EXAMPLE_VIDEO_WINDOW

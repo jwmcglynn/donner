@@ -218,11 +218,11 @@ Donner does not render the children of a `<foreignObject>`; instead the host sup
 is drawn through the element's transform, clip path, opacity and filter like any other graphics
 element.
 
-The video example decodes an AV1 clip from an IVF file:
+The video example reads and parses an AV1 clip from an IVF file:
 
 \snippet svg_video.cc decode_clip
 
-and binds each decoded frame before drawing:
+then decodes, binds and draws one frame at a time:
 
 \snippet svg_video.cc bind_frame
 

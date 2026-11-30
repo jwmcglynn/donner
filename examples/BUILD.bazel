@@ -437,6 +437,17 @@ donner_cc_fuzzer(
     deps = [":svg_video_media"],
 )
 
+# Drives the decoder wrapper and the conversion with fuzzed IVF input.
+donner_cc_fuzzer(
+    name = "svg_video_decode_fuzzer",
+    srcs = ["svg_video_decode_fuzzer.cc"],
+    corpus = ":svg_video_ivf_corpus",
+    deps = [
+        ":svg_video_av1",
+        ":svg_video_media",
+    ],
+)
+
 # Everything the player links besides its notice, so the notice can be derived from it.
 cc_library(
     name = "svg_video_closure",

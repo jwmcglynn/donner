@@ -24,6 +24,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/editor/tests/ExpectedBitmap.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/SVGForeignObjectElement.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -33,6 +34,7 @@ namespace donner::example {
 namespace {
 
 using editor::tests::CompareBitmapToBitmap;
+using editor::tests::ComposeExpectedFrame;
 using editor::tests::PixelmatchIdentityParams;
 using svg::RendererBitmap;
 using testing::Eq;
@@ -57,7 +59,7 @@ std::span<const std::uint8_t> Bytes(const std::string& data) {
   return {reinterpret_cast<const std::uint8_t*>(data.data()), data.size()};
 }
 
-/// The committed clip, decoded and converted to RGBA.
+/// The committed clip, decoded one frame at a time and converted to RGBA.
 std::vector<RendererBitmap> DecodeCommittedClip() {
   static const std::string data = ReadRunfile("examples/video/clip.ivf");
   IvfParseResult parsed = ParseIvf(Bytes(data));
@@ -66,20 +68,14 @@ std::vector<RendererBitmap> DecodeCommittedClip() {
     return {};
   }
   const IvfFile& ivf = std::get<IvfFile>(parsed);
-  std::unique_ptr<VideoDecoder> decoder = CreateAv1Decoder(ivf.dimensions);
-  EXPECT_THAT(decoder, testing::NotNull());
-  if (decoder == nullptr) {
-    return {};
-  }
-  std::vector<DecodedPicture> pictures;
-  for (const std::span<const std::uint8_t> frame : ivf.frames) {
-    EXPECT_THAT(decoder->decode(frame, pictures), IsTrue());
-  }
-  EXPECT_THAT(decoder->flush(pictures), IsTrue());
+  FrameStream stream(ivf, CreateAv1Decoder(ivf.dimensions));
   std::vector<RendererBitmap> frames;
-  for (const DecodedPicture& picture : pictures) {
-    frames.push_back(ConvertToRgba(picture));
+  while (std::optional<RendererBitmap> frame = stream.next()) {
+    EXPECT_THAT(stream.retainedPictureBytes(), Eq(0u))
+        << "one picture per compressed frame, handed out at once";
+    frames.push_back(std::move(*frame));
   }
+  EXPECT_THAT(stream.error(), Eq(""));
   return frames;
 }
 
@@ -94,15 +90,13 @@ std::optional<svg::SVGDocument> LoadPlayer() {
   return std::move(parsed.result());
 }
 
-/// \p backdrop with the opaque \p frame written in at \p origin, pixel for pixel.
-RendererBitmap Composed(RendererBitmap backdrop, const RendererBitmap& frame, Vector2i origin) {
-  for (int y = 0; y < frame.dimensions.y; ++y) {
-    std::copy_n(frame.pixels.begin() + static_cast<std::ptrdiff_t>(y * frame.rowBytes),
-                frame.dimensions.x * 4,
-                backdrop.pixels.begin() +
-                    static_cast<std::ptrdiff_t>((origin.y + y) * backdrop.rowBytes + origin.x * 4));
+/// Number of bytes at which \p a and \p b differ.
+std::size_t DifferingBytes(const RendererBitmap& a, const RendererBitmap& b) {
+  std::size_t count = 0;
+  for (std::size_t i = 0; i < std::min(a.pixels.size(), b.pixels.size()); ++i) {
+    count += a.pixels[i] != b.pixels[i] ? 1u : 0u;
   }
-  return backdrop;
+  return count;
 }
 
 TEST(SvgVideoTest, CommittedClipDecodesToItsFrames) {
@@ -142,7 +136,8 @@ TEST(SvgVideoTest, BoundFramesRenderInsideThePlayer) {
     SCOPED_TRACE(index);
     ASSERT_THAT(video.setRenderTarget(svg::RendererImage(frames[index])), IsTrue());
     renderer.draw(*document);
-    CompareBitmapToBitmap(renderer.takeSnapshot(), Composed(backdrop, frames[index], kVideoOrigin),
+    CompareBitmapToBitmap(renderer.takeSnapshot(),
+                          ComposeExpectedFrame(backdrop, frames[index], kVideoOrigin),
                           "svg_video_frame_" + std::to_string(index), PixelmatchIdentityParams());
   }
 }
@@ -152,7 +147,8 @@ TEST(SvgVideoTest, ClipFramesDiffer) {
   // observable.
   const std::vector<RendererBitmap> frames = DecodeCommittedClip();
   ASSERT_THAT(frames, SizeIs(kClipFrames));
-  EXPECT_THAT(frames[0].pixels == frames[24].pixels, IsFalse());
+  EXPECT_THAT(DifferingBytes(frames[0], frames[24]), testing::Gt(1000u))
+      << "frames 0 and 24 of the animated clip should differ widely";
 }
 
 TEST(SvgVideoTest, YuvConversionUsesTheStatedMatrix) {
@@ -311,6 +307,96 @@ TEST(SvgVideoIvfTest, DecoderRejectsCorruptAndOversizedFrames) {
       small->decode(std::get<IvfFile>(parsed).frames[0], pictures) && small->flush(pictures);
   EXPECT_THAT(decoded, IsFalse());
   EXPECT_THAT(pictures, SizeIs(0));
+}
+
+/// A decoder that outputs \p picturesPerFrame blank pictures of \p size for every compressed
+/// frame, standing in for any decoder behind the seam.
+class FakeDecoder final : public VideoDecoder {
+public:
+  FakeDecoder(Vector2i size, int picturesPerFrame)
+      : size_(size), picturesPerFrame_(picturesPerFrame) {}
+
+  bool decode(std::span<const std::uint8_t>, std::vector<DecodedPicture>& pictures) override {
+    for (int i = 0; i < picturesPerFrame_; ++i) {
+      DecodedPicture picture;
+      picture.dimensions = size_;
+      picture.y.assign(static_cast<std::size_t>(size_.x) * size_.y, 16);
+      const std::size_t chroma =
+          static_cast<std::size_t>((size_.x + 1) / 2) * static_cast<std::size_t>((size_.y + 1) / 2);
+      picture.u.assign(chroma, 128);
+      picture.v.assign(chroma, 128);
+      pictures.push_back(std::move(picture));
+    }
+    return true;
+  }
+
+  bool flush(std::vector<DecodedPicture>&) override { return true; }
+
+private:
+  Vector2i size_;
+  int picturesPerFrame_;
+};
+
+constexpr std::uint16_t kMaxDimension = 4096;
+
+TEST(SvgVideoMemoryTest, LargestClipThatFitsTheWorkLimitHoldsOneFrame) {
+  // 4096x4096 frames: the 2^30 pixel limit allows 64 of them.
+  const VideoLimits limits;
+  const std::string data = IvfBytes(64, 1, kMaxDimension, kMaxDimension);
+  IvfParseResult parsed = ParseIvf(Bytes(data), limits);
+  ASSERT_THAT(std::holds_alternative<IvfFile>(parsed), IsTrue());
+  const IvfFile& ivf = std::get<IvfFile>(parsed);
+  FrameStream stream(ivf, std::make_unique<FakeDecoder>(ivf.dimensions, 1), limits);
+  // Stated bound between calls: no retained picture beyond what one compressed frame yields, at
+  // most maxPendingPictures of 1.5 bytes per pixel.
+  const std::size_t pictureBytes = std::size_t{kMaxDimension} * kMaxDimension * 3 / 2;
+  std::size_t frames = 0;
+  while (std::optional<RendererBitmap> frame = stream.next()) {
+    ++frames;
+    EXPECT_THAT(frame->pixels.size(), Eq(std::size_t{kMaxDimension} * kMaxDimension * 4));
+    EXPECT_THAT(stream.retainedPictureBytes(),
+                testing::Le(limits.maxPendingPictures * pictureBytes));
+    if (frames == 4) {
+      break;  // Each frame is the same work; four show the bound holds from frame to frame.
+    }
+  }
+  EXPECT_THAT(stream.error(), Eq(""));
+  EXPECT_THAT(frames, Eq(4u));
+}
+
+TEST(SvgVideoMemoryTest, ClipBeyondTheWorkLimitIsRefused) {
+  // Thousands of one-byte frames declaring 4096x4096 fit the file and frame limits, but would
+  // decode to far more than 2^30 pixels.
+  const std::string data = IvfBytes(5000, 1, kMaxDimension, kMaxDimension);
+  IvfParseResult parsed = ParseIvf(Bytes(data));
+  ASSERT_THAT(std::holds_alternative<std::string>(parsed), IsTrue());
+  EXPECT_THAT(std::get<std::string>(parsed), HasSubstr("more pixels than the limit"));
+}
+
+TEST(SvgVideoMemoryTest, DecoderOutputIsBoundedWhateverItClaims) {
+  // A decoder that emits more pictures per frame than allowed, and one whose total output would
+  // pass the work limit, are both stopped.
+  const std::string data = IvfBytes(4, 1, 64, 64);
+  IvfParseResult parsed = ParseIvf(Bytes(data));
+  ASSERT_THAT(std::holds_alternative<IvfFile>(parsed), IsTrue());
+  const IvfFile& ivf = std::get<IvfFile>(parsed);
+
+  FrameStream flood(ivf, std::make_unique<FakeDecoder>(ivf.dimensions, 3));
+  EXPECT_THAT(flood.next().has_value(), IsFalse());
+  EXPECT_THAT(flood.error(), HasSubstr("more pictures"));
+  EXPECT_THAT(flood.retainedPictureBytes(), Eq(0u));
+
+  VideoLimits limits;
+  limits.maxDecodedPixels = 64 * 64 * 2;
+  FrameStream capped(ivf, std::make_unique<FakeDecoder>(ivf.dimensions, 1), limits);
+  EXPECT_THAT(capped.next().has_value(), IsTrue());
+  EXPECT_THAT(capped.next().has_value(), IsTrue());
+  EXPECT_THAT(capped.next().has_value(), IsFalse());
+  EXPECT_THAT(capped.error(), HasSubstr("more pixels than the limit"));
+
+  FrameStream wrongSize(ivf, std::make_unique<FakeDecoder>(Vector2i(128, 64), 1));
+  EXPECT_THAT(wrongSize.next().has_value(), IsFalse());
+  EXPECT_THAT(wrongSize.error(), HasSubstr("another size"));
 }
 
 }  // namespace

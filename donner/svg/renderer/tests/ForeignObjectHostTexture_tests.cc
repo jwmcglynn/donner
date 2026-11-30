@@ -22,6 +22,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/editor/tests/ExpectedBitmap.h"
 #include "donner/gpu/Device.h"
 #include "donner/gpu/TextureExport.h"
 #include "donner/svg/SVG.h"
@@ -36,6 +37,7 @@ namespace donner::svg {
 namespace {
 
 using editor::tests::CompareBitmapToBitmap;
+using editor::tests::ComposeExpectedFrame;
 using editor::tests::PixelmatchIdentityParams;
 using geode::GeodeDevice;
 using geode::HostTextureFrame;
@@ -103,21 +105,20 @@ RendererBitmap Draw(RendererGeode& renderer, SVGDocument& document) {
   return renderer.takeSnapshot();
 }
 
-/// \p backdrop with the opaque texels \p texel(x, y) of a \p size frame written in at \p offset.
-/// Builds an expected bitmap only; comparisons use identity parameters.
+/// A tightly packed bitmap of \p size whose pixel at (x, y) is \p texel(x, y): the pixels a host
+/// texture written with the same function holds.
 template <typename TexelFunction>
-RendererBitmap Composed(RendererBitmap backdrop, Vector2i size, TexelFunction texel,
-                        Vector2i offset) {
+RendererBitmap TexelBitmap(Vector2i size, TexelFunction texel) {
+  RendererBitmap bitmap;
+  bitmap.dimensions = size;
+  bitmap.rowBytes = static_cast<std::size_t>(size.x) * 4u;
   for (int y = 0; y < size.y; ++y) {
     for (int x = 0; x < size.x; ++x) {
       const Texel value = texel(x, y);
-      std::copy(
-          value.begin(), value.end(),
-          backdrop.pixels.begin() +
-              static_cast<std::ptrdiff_t>((offset.y + y) * backdrop.rowBytes + (offset.x + x) * 4));
+      bitmap.pixels.insert(bitmap.pixels.end(), value.begin(), value.end());
     }
   }
-  return backdrop;
+  return bitmap;
 }
 
 /// The backdrop alone, rendered on the shared device.
@@ -146,7 +147,7 @@ TEST(ForeignObjectHostTextureTests, DrawsHostTextureInRectangle) {
 
   RendererGeode renderer(SharedDevice());
   CompareBitmapToBitmap(Draw(renderer, *document),
-                        Composed(Backdrop(), kFrameSize, PatternTexel, kFrameOffset),
+                        ComposeExpectedFrame(Backdrop(), TexelBitmap(kFrameSize, PatternTexel), kFrameOffset),
                         "foreign_object_host_texture_1to1", PixelmatchIdentityParams());
 }
 
@@ -197,7 +198,7 @@ TEST(ForeignObjectHostTextureTests, NoReadbackAndNoUpload) {
   EXPECT_THAT(Counters(*document).skippedTextureDraws, Eq(0u));
   // The capture below is the test's own explicit readback.
   CompareBitmapToBitmap(renderer.takeSnapshot(),
-                        Composed(Backdrop(), kFrameSize, PatternTexel, kFrameOffset),
+                        ComposeExpectedFrame(Backdrop(), TexelBitmap(kFrameSize, PatternTexel), kFrameOffset),
                         "foreign_object_host_texture_no_upload", PixelmatchIdentityParams());
 }
 
@@ -486,7 +487,7 @@ TEST(ForeignObjectHostTextureTests, ReclaimedTextureCanBeLentAgain) {
                   WrapHostTexture(*SharedDevice(), std::move(texture), kFrameSize).frame),
               IsTrue());
   CompareBitmapToBitmap(Draw(renderer, *document),
-                        Composed(Backdrop(), kFrameSize, Solid(color), kFrameOffset),
+                        ComposeExpectedFrame(Backdrop(), TexelBitmap(kFrameSize, Solid(color)), kFrameOffset),
                         "foreign_object_host_texture_reclaimed", PixelmatchIdentityParams());
 }
 
@@ -557,7 +558,7 @@ TEST(ForeignObjectHostTextureTests, CallbackMayBindTheNextFrame) {
   EXPECT_THAT(rebound, IsTrue());
   EXPECT_THAT(calledUnderAccess, IsFalse()) << "Donner holds no document access in a callback";
   CompareBitmapToBitmap(Draw(renderer, *document),
-                        Composed(Backdrop(), kFrameSize, Solid(color), kFrameOffset),
+                        ComposeExpectedFrame(Backdrop(), TexelBitmap(kFrameSize, Solid(color)), kFrameOffset),
                         "foreign_object_host_texture_rebound", PixelmatchIdentityParams());
 
   element.clearRenderTarget();

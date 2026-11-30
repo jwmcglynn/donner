@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <variant>
@@ -16,8 +17,14 @@
 
 namespace donner::example {
 
-/// Limits the IVF reader enforces on untrusted input. Every allocation the reader and decoder make
-/// is bounded by one of these, never by an unchecked header field.
+/// Limits on untrusted input. Every allocation the reader and decoder make is bounded by one of
+/// these, never by an unchecked header field.
+///
+/// Memory: \ref FrameStream holds at most `maxPendingPictures` decoded pictures between calls,
+/// each `1.5 * width * height` bytes, plus the RGBA frame it returns (`4 * width * height`); the
+/// decoder itself holds its reference pictures, which dav1d bounds by the declared size. Work: a
+/// clip whose frames could decode to more than `maxDecodedPixels` pixels in total is refused when
+/// it is parsed, and decoding stops at that total whatever the stream claims.
 struct VideoLimits {
   /// Largest accepted width or height, in pixels.
   int maxDimension = 4096;
@@ -25,6 +32,12 @@ struct VideoLimits {
   std::size_t maxFrameBytes = 8u * 1024u * 1024u;
   /// Most frames read from one file; a file with more is rejected.
   std::size_t maxFrames = 10000;
+  /// Most decoded pictures held between calls; a decoder that outputs more for one compressed
+  /// frame is treated as failed.
+  std::size_t maxPendingPictures = 2;
+  /// Most pixels decoded from one clip, summed over its frames: 2^30, for example 64 frames of
+  /// 4096x4096 or about 18,600 frames of 320x180.
+  std::uint64_t maxDecodedPixels = std::uint64_t{1} << 30;
 };
 
 /// An IVF file: a 32-byte header followed by frames that each carry a 12-byte header.
@@ -47,8 +60,9 @@ using IvfParseResult = std::variant<IvfFile, std::string>;
 /**
  * Parses an IVF container from untrusted bytes. Rejects a short or malformed file header, a header
  * length outside the file, zero or oversized dimensions, an empty or truncated frame, a frame
- * larger than \p limits allows, and more frames than \p limits allows. The header's frame count is
- * not trusted and not used.
+ * larger than \p limits allows, more frames than \p limits allows, and a clip whose frames could
+ * decode to more than \ref VideoLimits::maxDecodedPixels. The header's frame count is not trusted
+ * and not used.
  *
  * @param bytes File contents; the frames of the result point into it.
  * @param limits Bounds on dimensions, frame size and frame count.
@@ -103,6 +117,47 @@ public:
  * @return The decoder, or null when it could not be created.
  */
 std::unique_ptr<VideoDecoder> CreateAv1Decoder(Vector2i dimensions);
+
+/**
+ * Decodes the frames of a parsed IVF file one at a time, so a player holds only the frame it shows.
+ * It enforces \ref VideoLimits::maxPendingPictures and \ref VideoLimits::maxDecodedPixels.
+ */
+class FrameStream {
+public:
+  /**
+   * @param file Parsed file; it and the bytes it views must outlive the stream.
+   * @param decoder Decoder for `file.dimensions`, or null, which fails the first \ref next.
+   * @param limits Limits to enforce; pass the ones the file was parsed with.
+   */
+  FrameStream(const IvfFile& file, std::unique_ptr<VideoDecoder> decoder,
+              const VideoLimits& limits = {});
+
+  /// The next frame as an opaque RGBA bitmap, or null at the end of the clip or on an error.
+  std::optional<svg::RendererBitmap> next();
+
+  /// Why decoding stopped early, or empty while it has not.
+  [[nodiscard]] const std::string& error() const { return error_; }
+
+  /// Frames returned so far.
+  [[nodiscard]] std::size_t framesReturned() const { return framesReturned_; }
+
+  /// Bytes of decoded pictures the stream holds between calls, not counting the decoder's own.
+  [[nodiscard]] std::size_t retainedPictureBytes() const;
+
+private:
+  /// Feeds the decoder until it has a picture, the clip ends, or it fails.
+  void fill();
+
+  const IvfFile& file_;
+  std::unique_ptr<VideoDecoder> decoder_;
+  VideoLimits limits_;
+  std::size_t nextFrame_ = 0;
+  bool flushed_ = false;
+  std::vector<DecodedPicture> pending_;
+  std::uint64_t decodedPixels_ = 0;
+  std::size_t framesReturned_ = 0;
+  std::string error_;
+};
 
 /**
  * Converts a decoded picture to an opaque RGBA bitmap, using the picture's matrix and range, with

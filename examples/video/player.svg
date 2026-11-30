@@ -10,7 +10,11 @@
   <rect x="36" y="26" width="328" height="188" rx="6" fill="#000"/>
   <circle cx="200" cy="220" r="3" fill="#66ccff"/>
   <!-- The host binds each decoded video frame to #video. A <switch> draws its first child whose
-       conditions hold, so the fallback is there for a renderer that skips the element. -->
+       conditions hold. #video carries no conditions, so it is always selected and the fallback
+       is not drawn. The fallback becomes live when #video carries
+       requiredExtensions="https://donnersvg.com/extensions/RenderTarget" and the host declares
+       that extension with SVGDocument::setSupportedExtensions; a document shown without the
+       declaration then draws the fallback. -->
   <switch>
     <foreignObject id="video" x="40" y="30" width="320" height="180"/>
     <g id="fallback">

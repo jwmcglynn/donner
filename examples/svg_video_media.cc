@@ -112,7 +112,13 @@ std::string ReadIvfFrames(std::span<const std::uint8_t> bytes, std::size_t offse
     file.frames.push_back(bytes.subspan(offset, frameBytes));
     offset += frameBytes;
   }
-  return file.frames.empty() ? "no frames" : std::string();
+  if (file.frames.empty()) {
+    return "no frames";
+  }
+  const std::uint64_t pixels = static_cast<std::uint64_t>(file.dimensions.x) *
+                               static_cast<std::uint64_t>(file.dimensions.y) * file.frames.size();
+  return pixels > limits.maxDecodedPixels ? "clip would decode to more pixels than the limit"
+                                          : std::string();
 }
 
 }  // namespace
@@ -128,6 +134,79 @@ IvfParseResult ParseIvf(std::span<const std::uint8_t> bytes, const VideoLimits& 
     return error;
   }
   return file;
+}
+
+namespace {
+
+/// Whether \p picture is \p dimensions large with planes of exactly the sizes it implies.
+bool PictureMatches(const DecodedPicture& picture, Vector2i dimensions) {
+  const std::size_t luma =
+      static_cast<std::size_t>(dimensions.x) * static_cast<std::size_t>(dimensions.y);
+  const std::size_t chroma = static_cast<std::size_t>((dimensions.x + 1) / 2) *
+                             static_cast<std::size_t>((dimensions.y + 1) / 2);
+  return picture.dimensions == dimensions && picture.y.size() == luma &&
+         picture.u.size() == chroma && picture.v.size() == chroma;
+}
+
+}  // namespace
+
+FrameStream::FrameStream(const IvfFile& file, std::unique_ptr<VideoDecoder> decoder,
+                         const VideoLimits& limits)
+    : file_(file), decoder_(std::move(decoder)), limits_(limits) {
+  if (decoder_ == nullptr) {
+    error_ = "no decoder";
+  }
+}
+
+void FrameStream::fill() {
+  while (pending_.empty() && error_.empty()) {
+    bool ok = true;
+    if (nextFrame_ < file_.frames.size()) {
+      ok = decoder_->decode(file_.frames[nextFrame_++], pending_);
+    } else if (!flushed_) {
+      flushed_ = true;
+      ok = decoder_->flush(pending_);
+    } else {
+      return;
+    }
+    if (!ok) {
+      error_ = "the decoder rejected the stream";
+    } else if (pending_.size() > limits_.maxPendingPictures) {
+      error_ = "the decoder output more pictures than one frame allows";
+    }
+  }
+}
+
+std::optional<svg::RendererBitmap> FrameStream::next() {
+  fill();
+  if (!error_.empty() || pending_.empty()) {
+    pending_.clear();
+    return std::nullopt;
+  }
+  DecodedPicture picture = std::move(pending_.front());
+  pending_.erase(pending_.begin());
+  if (!PictureMatches(picture, file_.dimensions)) {
+    error_ = "the decoder output a picture of another size";
+    pending_.clear();
+    return std::nullopt;
+  }
+  decodedPixels_ += static_cast<std::uint64_t>(picture.dimensions.x) *
+                    static_cast<std::uint64_t>(picture.dimensions.y);
+  if (decodedPixels_ > limits_.maxDecodedPixels) {
+    error_ = "the clip decoded to more pixels than the limit";
+    pending_.clear();
+    return std::nullopt;
+  }
+  ++framesReturned_;
+  return ConvertToRgba(picture);
+}
+
+std::size_t FrameStream::retainedPictureBytes() const {
+  std::size_t bytes = 0;
+  for (const DecodedPicture& picture : pending_) {
+    bytes += picture.y.size() + picture.u.size() + picture.v.size();
+  }
+  return bytes;
 }
 
 svg::RendererBitmap ConvertToRgba(const DecodedPicture& picture) {
