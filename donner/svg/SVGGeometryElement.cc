@@ -30,8 +30,7 @@ std::optional<double> SVGGeometryElement::pathLength() const {
 }
 
 void SVGGeometryElement::setPathLength(std::optional<double> value) {
-  // The path length scales the dash pattern of the stroke drawn from the computed path.
-  auto mutation = mutationScope([this]() { invalidate(); });
+  DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
   if (value) {
     handle_.emplace_or_replace<components::PathLengthComponent>(access, value.value());
