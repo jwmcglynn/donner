@@ -1319,7 +1319,8 @@ TEST(RetainedRenderTreeUpdateTest, ExternalUseMoveAfterRefusedPromotionMatchesUn
                                        editor::tests::PixelmatchIdentityParams());
 }
 
-TEST(RetainedRenderTreeUpdateTest, PromotionRequestForAJustRetargetedExternalUseMatchesUncachedRender) {
+TEST(RetainedRenderTreeUpdateTest,
+     PromotionRequestForAJustRetargetedExternalUseMatchesUncachedRender) {
   std::optional<SVGDocument> edited =
       MakeCompositedHost(R"(href="sprites.svg#symbol" width="40" height="40")");
   std::optional<SVGDocument> fresh =
