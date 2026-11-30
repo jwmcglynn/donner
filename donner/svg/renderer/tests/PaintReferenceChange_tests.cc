@@ -24,6 +24,7 @@
 namespace donner::svg {
 namespace {
 
+using testing::Eq;
 using testing::Gt;
 using testing::Optional;
 
@@ -182,6 +183,9 @@ std::vector<EditCase> EditCases() {
                    "red", PatternPainted(With("fill", "red"))});
   cases.push_back({"fill-pattern-to-gradient", PatternPainted(With("fill", "url(#stripes)")),
                    "fill", "url(#fade)", PatternPainted(With("fill", "url(#fade)"))});
+  cases.push_back({"stroke-pattern-to-gradient",
+                   PatternPainted("fill='none' " + With("stroke", "url(#stripes)")), "stroke",
+                   "url(#fade)", PatternPainted("fill='none' " + With("stroke", "url(#fade)"))});
   cases.push_back({"stroke-pattern-switch",
                    PatternPainted("fill='none' " + With("stroke", "url(#stripes)")), "stroke",
                    "url(#dots)", PatternPainted("fill='none' " + With("stroke", "url(#dots)"))});
@@ -212,28 +216,47 @@ INSTANTIATE_TEST_SUITE_P(Edits, PaintReferenceChangeTest,
                                                           Timing::Retained)),
                          CaseName);
 
+/// The href of offscreen branch \p branch of \p element, if it has one.
+std::optional<RcString> BranchHref(const SVGElement& element, components::ShadowBranchType branch) {
+  const auto* offscreen =
+      element.unsafeEntityHandle().try_get<components::OffscreenShadowTreeComponent>();
+  return offscreen != nullptr ? offscreen->branchHref(branch) : std::nullopt;
+}
+
 // An element that stops referencing a marker, pattern or mask keeps no offscreen branch for it, so
 // the next rebuild instantiates no content for the old reference.
 TEST(PaintReferenceChangeStateTest, DroppedReferencesLeaveNoOffscreenBranch) {
+  using components::ShadowBranchType;
   SVGDocument document =
-      instantiateSubtree(MarkedPath("marker-start='url(#red)' marker-end='url(#blue)' id='p'"));
+      instantiateSubtree(MarkedPath("marker-start='url(#red)' marker-end='url(#blue)' id='p'") +
+                         Masked("mask='url(#left)' stroke='url(#stripes)' id='r'") +
+                         PatternPainted("fill='url(#stripes)' id='q'"));
   (void)RenderDocumentWithActiveBackend(document);
-  SVGElement path = *document.querySelector("#p");
-  const auto branchHref = [&](components::ShadowBranchType branch) {
-    const auto* offscreen =
-        path.unsafeEntityHandle().try_get<components::OffscreenShadowTreeComponent>();
-    return offscreen != nullptr ? offscreen->branchHref(branch) : std::nullopt;
-  };
-  ASSERT_THAT(branchHref(components::ShadowBranchType::OffscreenMarkerStart),
+  std::optional<SVGElement> path = document.querySelector("#p");
+  std::optional<SVGElement> masked = document.querySelector("#r");
+  std::optional<SVGElement> filled = document.querySelector("#q");
+  ASSERT_THAT(path, Optional(testing::_));
+  ASSERT_THAT(masked, Optional(testing::_));
+  ASSERT_THAT(filled, Optional(testing::_));
+  ASSERT_THAT(BranchHref(*path, ShadowBranchType::OffscreenMarkerStart),
               Optional(RcString("#red")));
+  ASSERT_THAT(BranchHref(*path, ShadowBranchType::OffscreenMarkerEnd), Optional(RcString("#blue")));
+  ASSERT_THAT(BranchHref(*masked, ShadowBranchType::OffscreenMask), Optional(RcString("#left")));
+  ASSERT_THAT(BranchHref(*masked, ShadowBranchType::OffscreenStroke),
+              Optional(RcString("#stripes")));
+  ASSERT_THAT(BranchHref(*filled, ShadowBranchType::OffscreenFill), Optional(RcString("#stripes")));
 
-  path.setAttribute("marker-start", "none");
-  path.setAttribute("marker-end", "url(#missing)");
+  path->setAttribute("marker-start", "none");
+  path->setAttribute("marker-end", "url(#missing)");
+  masked->setAttribute("mask", "none");
+  masked->setAttribute("stroke", "url(#fade)");
+  filled->removeAttribute("fill");
   (void)RenderDocumentWithActiveBackend(document);
-  EXPECT_THAT(branchHref(components::ShadowBranchType::OffscreenMarkerStart),
-              testing::Eq(std::nullopt));
-  EXPECT_THAT(branchHref(components::ShadowBranchType::OffscreenMarkerEnd),
-              testing::Eq(std::nullopt));
+  EXPECT_THAT(BranchHref(*path, ShadowBranchType::OffscreenMarkerStart), Eq(std::nullopt));
+  EXPECT_THAT(BranchHref(*path, ShadowBranchType::OffscreenMarkerEnd), Eq(std::nullopt));
+  EXPECT_THAT(BranchHref(*masked, ShadowBranchType::OffscreenMask), Eq(std::nullopt));
+  EXPECT_THAT(BranchHref(*masked, ShadowBranchType::OffscreenStroke), Eq(std::nullopt));
+  EXPECT_THAT(BranchHref(*filled, ShadowBranchType::OffscreenFill), Eq(std::nullopt));
 }
 
 }  // namespace
