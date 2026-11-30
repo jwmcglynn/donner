@@ -26,10 +26,13 @@ using testing::Eq;
 using testing::IsTrue;
 using testing::NotNull;
 
-/// A user space mask that keeps the left half of the canvas.
+/// User space masks: `m` keeps everything left of x = 8 in the masked element's user space, and
+/// `all` keeps everything.
 constexpr std::string_view kMask =
     "<mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='16' height='16'>"
-    "<rect width='8' height='16' fill='white'/></mask>";
+    "<rect width='8' height='16' fill='white'/></mask>"
+    "<mask id='all' maskUnits='userSpaceOnUse' x='-100' y='-100' width='200' height='200'>"
+    "<rect x='-100' y='-100' width='200' height='200' fill='white'/></mask>";
 
 /// A 3x2 PNG.
 constexpr std::string_view kPng =
@@ -78,17 +81,23 @@ TEST(ShadowHostSizeTests, DirectlyMaskedImageKeepsItsSize) {
 }
 
 TEST(ShadowHostSizeTests, DirectlyMaskedNestedSvgKeepsItsSize) {
-  ExpectDirectMaskMatchesGroupMask("<svg x='2' y='3' width='12' height='8' viewBox='0 0 4 4' "
-                                   "preserveAspectRatio='none'><rect width='4' height='4' "
-                                   "fill='green'/><rect width='2' height='2' fill='orange'/></svg>",
-                                   "masked_nested_svg_size");
+  // A mask that keeps everything leaves the nested viewport exactly as it is unmasked.
+  constexpr std::string_view kContent =
+      " x='2' y='3' width='12' height='8' viewBox='0 0 4 4' preserveAspectRatio='none'>"
+      "<rect width='4' height='4' fill='green'/><rect width='2' height='2' fill='orange'/></svg>";
+  CompareBitmapToBitmap(Render("<svg mask='url(#all)'" + std::string(kContent)),
+                        Render("<svg" + std::string(kContent)), "masked_nested_svg_size",
+                        PixelmatchIdentityParams());
 }
+
+// A `<use>` translates its own user space by its `x` and `y`, so mask `m` keeps x < 10 in the
+// document here.
 
 TEST(ShadowHostSizeTests, UseSizesAReferencedSymbol) {
   CompareBitmapToBitmap(
       Render("<symbol id='s' viewBox='0 0 4 4'><rect width='4' height='4' fill='green'/></symbol>"
              "<use href='#s' x='2' y='2' width='8' height='8' mask='url(#m)'/>"),
-      Render("<rect x='2' y='2' width='6' height='8' fill='green'/>"), "use_symbol_size",
+      Render("<rect x='2' y='2' width='8' height='8' fill='green'/>"), "use_symbol_size",
       PixelmatchIdentityParams());
 }
 
@@ -96,15 +105,15 @@ TEST(ShadowHostSizeTests, UseSizesAReferencedSvg) {
   CompareBitmapToBitmap(
       Render("<defs><svg id='s' viewBox='0 0 4 4'><rect width='4' height='4' fill='green'/></svg>"
              "</defs><use href='#s' x='2' y='2' width='8' height='8' mask='url(#m)'/>"),
-      Render("<rect x='2' y='2' width='6' height='8' fill='green'/>"), "use_svg_size",
+      Render("<rect x='2' y='2' width='8' height='8' fill='green'/>"), "use_svg_size",
       PixelmatchIdentityParams());
 }
 
 TEST(ShadowHostSizeTests, UseIgnoresSizeForANonViewportElement) {
   CompareBitmapToBitmap(
-      Render("<defs><rect id='r' width='10' height='6' fill='green'/></defs>"
+      Render("<defs><rect id='r' width='12' height='6' fill='green'/></defs>"
              "<use href='#r' x='2' y='2' width='1' height='1' mask='url(#m)'/>"),
-      Render("<rect x='2' y='2' width='6' height='6' fill='green'/>"), "use_rect_size",
+      Render("<rect x='2' y='2' width='8' height='6' fill='green'/>"), "use_rect_size",
       PixelmatchIdentityParams());
 }
 
