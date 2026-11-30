@@ -412,6 +412,8 @@ TEST(ForeignObjectCompositorTests, HostTextureFrameStaysGpuResident) {
     reference.draw(*document);
     CompareBitmapToBitmap(composited, renderer.takeSnapshot(),
                           "foreign_object_compositor_host_texture", PixelmatchIdentityParams());
+    // Discard the explicit captures, so the next frame's count is the composition's own.
+    (void)renderer.consumeReadbackStats();
   }
   EXPECT_THAT(
       document->registry().ctx().get<components::RenderTargetCounters>().skippedTextureDraws,
