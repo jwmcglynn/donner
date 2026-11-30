@@ -269,6 +269,8 @@ public:
   PaintParams mapPaintParams(PaintParams paint) {
     paint.fill = mapPaint(std::move(paint.fill));
     paint.stroke = mapPaint(std::move(paint.stroke));
+    paint.spanContextFill = mapPaint(std::move(paint.spanContextFill));
+    paint.spanContextStroke = mapPaint(std::move(paint.spanContextStroke));
     return paint;
   }
 
@@ -493,7 +495,9 @@ std::size_t CountReferenceToRegistry(const components::ResolvedPaintServer& pain
 
 std::size_t CountReferenceToRegistry(const PaintParams& paint, const Registry& registry) {
   return CountReferenceToRegistry(paint.fill, registry) +
-         CountReferenceToRegistry(paint.stroke, registry);
+         CountReferenceToRegistry(paint.stroke, registry) +
+         CountReferenceToRegistry(paint.spanContextFill, registry) +
+         CountReferenceToRegistry(paint.spanContextStroke, registry);
 }
 
 std::size_t CountReferenceToRegistry(const components::ResolvedMask& mask,

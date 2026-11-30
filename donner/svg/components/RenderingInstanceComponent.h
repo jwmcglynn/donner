@@ -298,6 +298,16 @@ struct RenderingInstanceComponent {
   ResolvedPaintServer resolvedStroke = PaintServer::None();
 
   /**
+   * For an instance that paints text, the paints a text span whose own fill or stroke is
+   * `context-fill` or `context-stroke` takes: the context element's fill and stroke, resolved as
+   * the text's own fill and stroke would take them, or none outside any context element.
+   */
+  ResolvedPaintServer spanContextFill = PaintServer::None();
+
+  /// The stroke counterpart of \ref spanContextFill.
+  ResolvedPaintServer spanContextStroke = PaintServer::None();
+
+  /**
    * The distinct patterns that the text spans this instance paints reference from their own fill
    * or stroke, other than the instance's own fill or stroke pattern. Empty for an instance that
    * does not paint text, and for text whose spans paint only the text element's own paint.
@@ -323,7 +333,8 @@ struct RenderingInstanceComponent {
         visit(*(*marker)->subtreeInfo);
       }
     }
-    for (const auto* paint : {&resolvedFill, &resolvedStroke}) {
+    for (const auto* paint :
+         {&resolvedFill, &resolvedStroke, &spanContextFill, &spanContextStroke}) {
       if (const auto* reference = std::get_if<PaintResolvedReference>(paint);
           reference != nullptr && reference->subtreeInfo.has_value()) {
         visit(*reference->subtreeInfo);

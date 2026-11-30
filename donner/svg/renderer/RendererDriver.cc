@@ -981,10 +981,10 @@ void AssignSpanPatternSlots(components::ComputedTextComponent& text,
 /// Resolves renderer-facing per-span style properties from each span's sourceEntity.
 /// Layout-facing span state is delegated to TextEngine.
 ///
-/// `contextFill` / `contextStroke` are the text instance's already-resolved paints, substituted
-/// when a span's fill or stroke computes to `context-fill` / `context-stroke` - the render-tree
-/// instantiation resolved the context paints (including any \ref components::PaintContextRemap)
-/// on the instance, and spans share the text element's coordinate space.
+/// `contextFill` / `contextStroke` are the context element's paints for the text instance,
+/// substituted when a span's fill or stroke computes to `context-fill` / `context-stroke` - the
+/// render-tree instantiation resolved them (including any \ref components::PaintContextRemap) on
+/// the instance, and spans share the text element's coordinate space.
 ///
 /// `strokeScale` is the text's `non-scaling-stroke` adjustment (\ref TextStrokeLengthScale), which
 /// each span's stroke width and dash lengths, and each decoration's stroke width, take as the text
@@ -1297,6 +1297,8 @@ PaintParams toPaintParams(Registry& registry,
   paint.fill = instance.resolvedFill;
   paint.fillOpacity = properties.fillOpacity.get().value();
   paint.stroke = instance.resolvedStroke;
+  paint.spanContextFill = instance.spanContextFill;
+  paint.spanContextStroke = instance.spanContextStroke;
   paint.strokeOpacity = properties.strokeOpacity.get().value();
   paint.currentColor = ResolvedCurrentColor(properties);
   paint.viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
@@ -2629,8 +2631,9 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
     }
     if (!group.stylesResolved) {
       textPreparationStats.spanStyleVisits += group.text.spans.size();
-      resolvePerSpanStyles(registry, group.text, textRootHandle, paint.fill, paint.stroke,
-                           strokeLengthScale, /*spansHaveOwnEffectInstances=*/true,
+      resolvePerSpanStyles(registry, group.text, textRootHandle, paint.spanContextFill,
+                           paint.spanContextStroke, strokeLengthScale,
+                           /*spansHaveOwnEffectInstances=*/true,
                            /*refreshLayoutAndOwnership=*/false, instance.spanPatternPaints,
                            textFrameCache.spanPatternSlotBase(registry, instance));
       group.stylesResolved = true;
@@ -2662,8 +2665,8 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
   }
   ++textPreparationStats.fullElementStylePasses;
   textPreparationStats.spanStyleVisits += text->spans.size();
-  resolvePerSpanStyles(registry, *text, textRootHandle, paint.fill, paint.stroke, strokeLengthScale,
-                       spansHaveOwnEffectInstances,
+  resolvePerSpanStyles(registry, *text, textRootHandle, paint.spanContextFill,
+                       paint.spanContextStroke, strokeLengthScale, spansHaveOwnEffectInstances,
                        /*refreshLayoutAndOwnership=*/true, instance.spanPatternPaints,
                        textFrameCache.spanPatternSlotBase(registry, instance), styleContext);
   renderer.drawText(registry, *text, textParams);
@@ -4552,6 +4555,8 @@ void RendererDriver::applyDrawTimeContextRemaps(
       instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
   paint.fill = resolvePaintContextRemap(paint.fill, surfaceFromEntity);
   paint.stroke = resolvePaintContextRemap(paint.stroke, surfaceFromEntity);
+  paint.spanContextFill = resolvePaintContextRemap(paint.spanContextFill, surfaceFromEntity);
+  paint.spanContextStroke = resolvePaintContextRemap(paint.spanContextStroke, surfaceFromEntity);
 }
 
 namespace {
