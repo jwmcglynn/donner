@@ -103,10 +103,9 @@ std::vector<RcString> NormalizeSupportedExtensions(std::vector<RcString> extensi
   });
   std::ranges::sort(extensions, std::less<std::string_view>(),
                     [](const RcString& extension) { return std::string_view(extension); });
-  const auto duplicates = std::ranges::unique(extensions, std::equal_to<std::string_view>(),
-                                              [](const RcString& extension) {
-                                                return std::string_view(extension);
-                                              });
+  const auto duplicates =
+      std::ranges::unique(extensions, std::equal_to<std::string_view>(),
+                          [](const RcString& extension) { return std::string_view(extension); });
   extensions.erase(duplicates.begin(), duplicates.end());
   return extensions;
 }
@@ -125,10 +124,9 @@ bool RequiredExtensionsSupported(std::string_view requiredExtensions,
       ++position;
     }
     const std::string_view token = requiredExtensions.substr(start, position - start);
-    if (!std::ranges::binary_search(supportedExtensions, token, std::less<std::string_view>(),
-                                    [](const RcString& extension) {
-                                      return std::string_view(extension);
-                                    })) {
+    if (!std::ranges::binary_search(
+            supportedExtensions, token, std::less<std::string_view>(),
+            [](const RcString& extension) { return std::string_view(extension); })) {
       return false;
     }
   }

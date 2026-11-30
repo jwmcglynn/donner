@@ -286,13 +286,13 @@ TEST(SVGDocument, SupportedExtensionsRoundTripAndNoOpSkipsInvalidation) {
               testing::Eq(PendingInvalidation{}));
   EXPECT_FALSE(document.hasPendingRenderInvalidation());
 
-  document.setSupportedExtensions(
-      {RcString("https://example.test/b"), RcString("https://example.test/a"),
-       RcString("https://example.test/b"), RcString("")});
+  document.setSupportedExtensions({RcString("https://example.test/b"),
+                                   RcString("https://example.test/a"),
+                                   RcString("https://example.test/b"), RcString("")});
   EXPECT_TRUE(document.hasPendingRenderInvalidation());
-  EXPECT_THAT(document.supportedExtensions(),
-              testing::ElementsAre(RcString("https://example.test/a"),
-                                   RcString("https://example.test/b")));
+  EXPECT_THAT(
+      document.supportedExtensions(),
+      testing::ElementsAre(RcString("https://example.test/a"), RcString("https://example.test/b")));
 
   // The same set in another order and with duplicates is no change.
   EXPECT_THAT(InvalidationOf(document,

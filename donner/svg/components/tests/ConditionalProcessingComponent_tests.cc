@@ -81,10 +81,10 @@ TEST(RequiredExtensionsSupportedTest, ComparesBytesExactly) {
 }
 
 TEST(NormalizeSupportedExtensionsTest, SortsAndDropsDuplicatesAndUnmatchableEntries) {
-  EXPECT_THAT(NormalizeSupportedExtensions({RcString("b"), RcString(""), RcString("a"),
-                                            RcString("b"), RcString("has space"),
-                                            RcString("tab\there")}),
-              testing::ElementsAre(RcString("a"), RcString("b")));
+  EXPECT_THAT(
+      NormalizeSupportedExtensions({RcString("b"), RcString(""), RcString("a"), RcString("b"),
+                                    RcString("has space"), RcString("tab\there")}),
+      testing::ElementsAre(RcString("a"), RcString("b")));
 }
 
 /// Matches a \ref ConditionalProcessingComponent that evaluates to true against \p context.

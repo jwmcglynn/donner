@@ -769,7 +769,8 @@ public:
         walk.effectSpans.push_back(cur);
         continue;
       }
-      const bool hidden = IsTextHidden(EntityHandle(registry_, cur), parentHidden, conditionalContext());
+      const bool hidden =
+          IsTextHidden(EntityHandle(registry_, cur), parentHidden, conditionalContext());
       if (walk.collectsPatterns && !hidden) {
         collectSpanPattern(cur, /*forStroke=*/false, walk);
         collectSpanPattern(cur, /*forStroke=*/true, walk);

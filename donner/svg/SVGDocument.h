@@ -610,9 +610,9 @@ public:
    * Declare the extension IRIs this host supports, used to evaluate the `requiredExtensions`
    * conditional processing attribute (on \ref xml_switch children and on renderable elements).
    *
-   * A `requiredExtensions` value evaluates to true when every whitespace-separated IRI in it equals,
-   * byte for byte, a declared IRI; a blank value evaluates to true. Donner declares no extension
-   * itself, so by default any non-blank value evaluates to false. Declare \ref
+   * A `requiredExtensions` value evaluates to true when every whitespace-separated IRI in it
+   * equals, byte for byte, a declared IRI; a blank value evaluates to true. Donner declares no
+   * extension itself, so by default any non-blank value evaluates to false. Declare \ref
    * kRenderTargetExtension only when the host binds content to `foreignObject` elements.
    *
    * Changing the set rebuilds the render tree, as \ref setUserLanguages does, without reparsing

@@ -88,10 +88,10 @@ TEST(RequiredExtensionsTests, OrdinaryElementRendersOnlyWhenDeclared) {
                            std::string(kRenderTargetExtension) + "'/>";
   CompareBitmapToBitmap(Render(rect), Render(kGreen), "required_extensions_element_hidden",
                         PixelmatchIdentityParams());
-  CompareBitmapToBitmap(Render(rect, {RcString(kRenderTargetExtension)}),
-                        Render(std::string(kGreen) +
-                               "<rect x='4' y='4' width='8' height='8' fill='#2050d0'/>"),
-                        "required_extensions_element_shown", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(
+      Render(rect, {RcString(kRenderTargetExtension)}),
+      Render(std::string(kGreen) + "<rect x='4' y='4' width='8' height='8' fill='#2050d0'/>"),
+      "required_extensions_element_shown", PixelmatchIdentityParams());
 }
 
 TEST(RequiredExtensionsTests, ChangingDeclarationChangesNextRenderWithoutReparse) {
