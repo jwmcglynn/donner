@@ -597,6 +597,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/components",
         "//donner/svg/renderer",
+        "//donner/svg/renderer:render_snapshot",
         "//donner/svg/renderer:renderer_driver",
         "@com_google_gtest//:gtest_main",
     ] + select({

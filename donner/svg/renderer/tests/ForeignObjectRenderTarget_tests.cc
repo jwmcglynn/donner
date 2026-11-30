@@ -16,7 +16,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 
 #include "donner/base/ParseWarningSink.h"
@@ -25,6 +24,7 @@
 #include "donner/svg/SVGForeignObjectElement.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/RenderSnapshot.h"
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 
@@ -38,7 +38,6 @@ namespace {
 using editor::tests::CompareBitmapToBitmap;
 using editor::tests::PixelmatchIdentityParams;
 using testing::Eq;
-using testing::Ge;
 using testing::IsFalse;
 using testing::IsTrue;
 using testing::Ne;
@@ -125,6 +124,9 @@ Rgba ReadPixel(const RendererBitmap& bitmap, int x, int y) {
 }
 
 /**
+ * Builds an expected bitmap only, with no tolerance or acceptance logic: the comparison is always
+ * CompareBitmapToBitmap with identity parameters. The compare library has no composition helper.
+ *
  * \p backdrop with the opaque pixels of \p frame written in, each scaled to a \p scale block, with
  * the frame's top-left corner at \p offset. Transparent frame pixels leave the backdrop.
  */
@@ -321,6 +323,17 @@ TEST(ForeignObjectRenderTargetTests, OverflowClipDoesNotClipFilterOutput) {
   }
 }
 
+TEST(ForeignObjectRenderTargetTests, OverflowClipFollowsElementTransform) {
+  // The rectangle clip is in the element's own space, so under a transform it still covers the
+  // whole frame.
+  CompareBitmapToBitmap(
+      RenderBound("<foreignObject id='fo' x='1' y='1' width='4' height='3' "
+                  "image-rendering='pixelated' transform='translate(2 1) scale(2)' "
+                  "style='overflow: hidden'/>"),
+      Composed(Render(""), PatternFrame(kFrameSize), Vector2i(4, 3), Vector2i(2, 2)),
+      "foreign_object_frame_overflow_transform", PixelmatchIdentityParams());
+}
+
 /// A GPU frame that records any attempt to read it back.
 class CountingTexture : public RendererTextureSnapshot {
 public:
@@ -388,49 +401,30 @@ TEST(ForeignObjectRenderTargetTests, FrameNeverRendersInAnotherDocument) {
                         PixelmatchIdentityParams());
 }
 
-TEST(ForeignObjectRenderTargetTests, ConcurrentBindingDrawsOneWholeFrame) {
+TEST(ForeignObjectRenderTargetTests, DrawSamplesTheFrameBoundWhenItWasRecorded) {
+  // Under concurrent DOM access the driver records a draw under document access and replays it
+  // without holding access, so a host can bind a new frame in between. The replay must show the
+  // frame bound when the draw was recorded, whole.
   std::optional<SVGDocument> document = ParseSource(Source(kElement));
   ASSERT_THAT(document.has_value(), IsTrue());
   SVGForeignObjectElement element = ForeignObject(*document);
-  const Rgba red{200, 40, 40, 255};
-  const Rgba green{40, 200, 40, 255};
-  ASSERT_THAT(element.setRenderTarget(RendererImage(SolidFrame(kFrameSize, red))), IsTrue());
+  const RendererBitmap recorded = SolidFrame(kFrameSize, {200, 40, 40, 255});
+  const RendererBitmap bound = SolidFrame(kFrameSize, {40, 200, 40, 255});
+  ASSERT_THAT(element.setRenderTarget(RendererImage(recorded)), IsTrue());
   document->setThreadingMode(ThreadingMode::ConcurrentDom);
+  const RendererBitmap backdrop = Render("");
 
-  std::atomic<bool> done = false;
-  std::atomic<int> bindings = 0;
-  std::thread binder([&] {
-    for (int i = 0; !done.load(); ++i) {
-      EXPECT_THAT(
-          element.setRenderTarget(RendererImage(SolidFrame(kFrameSize, i % 2 ? red : green))),
-          IsTrue());
-      bindings.fetch_add(1);
-    }
-  });
-
-  // Every draw must show one whole frame: all red or all green, never a mix or neither. The
-  // driver is the concurrent-DOM draw entry point: it records the frame under document access and
-  // replays it without holding access.
   Renderer renderer;
   RendererDriver driver(renderer);
-  constexpr int kDraws = 20;
-  int wholeFrames = 0;
-  for (int draw = 0; draw < kDraws; ++draw) {
-    driver.draw(*document);
-    const RendererBitmap snapshot = renderer.takeSnapshot();
-    const Rgba first = ReadPixel(snapshot, kFrameOffset.x, kFrameOffset.y);
-    bool whole = first == red || first == green;
-    for (int y = 0; y < kFrameSize.y; ++y) {
-      for (int x = 0; x < kFrameSize.x; ++x) {
-        whole = whole && ReadPixel(snapshot, kFrameOffset.x + x, kFrameOffset.y + y) == first;
-      }
-    }
-    wholeFrames += whole ? 1 : 0;
-  }
-  done.store(true);
-  binder.join();
-  EXPECT_THAT(wholeFrames, Eq(kDraws));
-  EXPECT_THAT(bindings.load(), Ge(1));
+  const RenderSnapshot snapshot = driver.captureRenderSnapshot(*document);
+  ASSERT_THAT(element.setRenderTarget(RendererImage(bound)), IsTrue());
+  driver.draw(snapshot);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), Composed(backdrop, recorded, kFrameOffset),
+                        "foreign_object_frame_recorded", PixelmatchIdentityParams());
+
+  driver.draw(*document);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), Composed(backdrop, bound, kFrameOffset),
+                        "foreign_object_frame_next_draw", PixelmatchIdentityParams());
 }
 
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
