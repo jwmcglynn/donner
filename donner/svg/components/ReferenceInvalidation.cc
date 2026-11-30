@@ -65,14 +65,20 @@ bool PathGeometryMayHaveChanged(uint16_t flags) {
 }
 
 /// A text path follows its path's geometry and the path's own transform. Its ancestors'
-/// transforms do not apply.
+/// transforms do not apply. It also follows its `href` to whichever element that names now: an
+/// `id` that is set, moved or removed can retarget it to another element or to none.
 void InvalidateTextPathLayouts(Registry& registry) {
   for (const auto& [entity, textPath] : registry.view<const TextPathComponent>().each()) {
-    if ((textPath.inlinePath.has_value() && !textPath.inlinePath->empty()) ||
-        textPath.href.empty()) {
+    if (textPath.inlinePath.has_value() && !textPath.inlinePath->empty()) {
       continue;
     }
-    const Entity path = ResolveFragment(registry, textPath.href);
+    const Entity path =
+        textPath.href.empty() ? Entity(entt::null) : ResolveFragment(registry, textPath.href);
+    if (const auto* laidOut = registry.try_get<TextPathLaidOutTargetComponent>(entity);
+        laidOut != nullptr && laidOut->target != path) {
+      (void)InvalidateTextLayout(EntityHandle(registry, entity));
+      continue;
+    }
     const auto* dirty = path != entt::null ? registry.try_get<DirtyFlagsComponent>(path) : nullptr;
     if (dirty != nullptr && PathGeometryMayHaveChanged(dirty->flags)) {
       (void)InvalidateTextLayout(EntityHandle(registry, entity));
@@ -446,7 +452,11 @@ void InvalidateFeImageHosts(Registry& registry, ChangedContent& changes) {
 }  // namespace
 
 void InvalidateReferenceDependents(Registry& registry) {
-  if (registry.view<const DirtyFlagsComponent>().empty()) {
+  // An `id` edit marks no element dirty, only a document-wide restyle, but it can retarget a text
+  // path's `href`.
+  const auto* state = registry.ctx().find<RenderTreeState>();
+  const bool restyle = state != nullptr && state->needsFullStyleRecompute;
+  if (registry.view<const DirtyFlagsComponent>().empty() && !restyle) {
     return;
   }
   InvalidateTextPathLayouts(registry);
