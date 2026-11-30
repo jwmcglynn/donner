@@ -2,8 +2,11 @@
 
 #include <stb/stb_image.h>
 
+#include "donner/svg/resources/GifAnimation.h"
+
 #include <algorithm>
 #include <limits>
+#include <memory>
 #include <optional>
 
 namespace donner::svg {
@@ -80,6 +83,26 @@ bool PngDeclaredChunkLengthsFit(const std::vector<uint8_t>& data) {
   return true;
 }
 
+/// Returns true if \p data begins with a GIF signature, "GIF87a" or "GIF89a".
+bool IsGif(const std::vector<uint8_t>& data) {
+  return data.size() >= 6 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8' &&
+         (data[4] == '7' || data[4] == '9') && data[5] == 'a';
+}
+
+/// The frames of an animated GIF, or null for a GIF with a single admitted frame. The whole
+/// animation is held to the per-side cap and to the decode-amplification budget per pass.
+std::shared_ptr<const GifAnimation> IndexGifAnimation(const std::vector<uint8_t>& data) {
+  GifAnimationLimits limits;
+  limits.maxDimension = kMaxImageDimension;
+  limits.maxDecodedBytesPerInputByte = ImageLoader::kMaximumDecodedBytesPerInputByte;
+  limits.minimumDecodedBytes = ImageLoader::kMinimumDecodedImageAllowance;
+  std::optional<GifAnimation> animation = GifAnimation::Parse(data, limits);
+  if (!animation || animation->frames().size() < 2) {
+    return nullptr;
+  }
+  return std::make_shared<const GifAnimation>(std::move(*animation));
+}
+
 /// Returns true if \p data begins with the magic bytes of a raster format we
 /// intend to decode (PNG, JPEG, or GIF). stb_image also auto-detects magic-less
 /// formats such as TGA whose decoders iterate the full declared width*height
@@ -95,12 +118,7 @@ bool HasSupportedRasterMagic(const std::vector<uint8_t>& data) {
   if (data.size() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) {
     return true;
   }
-  // GIF: "GIF87a" or "GIF89a"
-  if (data.size() >= 6 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8' &&
-      (data[4] == '7' || data[4] == '9') && data[5] == 'a') {
-    return true;
-  }
-  return false;
+  return IsGif(data);
 }
 
 std::optional<int> StbiInputLength(size_t byteCount) {
@@ -218,6 +236,11 @@ std::variant<ImageResource, UrlLoaderError> LoadImage(
   result.height = height;
 
   stbi_image_free(data);
+
+  // The first frame stays the single-image decode above; later frames decode on demand.
+  if (IsGif(fileContents)) {
+    result.animation = IndexGifAnimation(fileContents);
+  }
 
   return result;
 }

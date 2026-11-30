@@ -1,0 +1,595 @@
+#include "donner/svg/resources/GifAnimation.h"
+
+#include <algorithm>
+#include <cstring>
+#include <utility>
+
+namespace donner::svg {
+namespace {
+
+constexpr std::uint8_t kExtensionIntroducer = 0x21;
+constexpr std::uint8_t kImageSeparator = 0x2C;
+constexpr std::uint8_t kTrailer = 0x3B;
+constexpr std::uint8_t kGraphicControlLabel = 0xF9;
+constexpr std::uint8_t kApplicationLabel = 0xFF;
+constexpr std::uint32_t kMinimumDelayMs = 100;
+constexpr std::uint32_t kClampedDelayThresholdMs = 10;
+constexpr int kMaxLzwBits = 12;
+constexpr int kLzwTableSize = 1 << kMaxLzwBits;
+
+/// Bounds-checked reading of the encoded bytes.
+class ByteReader {
+public:
+  explicit ByteReader(std::span<const std::uint8_t> bytes) : bytes_(bytes) {}
+
+  [[nodiscard]] std::size_t position() const { return position_; }
+  [[nodiscard]] bool has(std::size_t count) const { return bytes_.size() - position_ >= count; }
+
+  std::optional<std::uint8_t> u8() {
+    if (!has(1)) {
+      return std::nullopt;
+    }
+    return bytes_[position_++];
+  }
+
+  std::optional<std::uint16_t> u16() {
+    if (!has(2)) {
+      return std::nullopt;
+    }
+    const auto value = static_cast<std::uint16_t>(bytes_[position_] | (bytes_[position_ + 1] << 8));
+    position_ += 2;
+    return value;
+  }
+
+  bool skip(std::size_t count) {
+    if (!has(count)) {
+      return false;
+    }
+    position_ += count;
+    return true;
+  }
+
+  /// Skips a sequence of data sub-blocks up to and including its zero-length terminator.
+  bool skipSubBlocks() {
+    while (true) {
+      const std::optional<std::uint8_t> length = u8();
+      if (!length) {
+        return false;
+      }
+      if (*length == 0) {
+        return true;
+      }
+      if (!skip(*length)) {
+        return false;
+      }
+    }
+  }
+
+  [[nodiscard]] std::span<const std::uint8_t> view(std::size_t count) const {
+    return bytes_.subspan(position_, count);
+  }
+
+private:
+  std::span<const std::uint8_t> bytes_;
+  std::size_t position_ = 0;
+};
+
+/// Graphic control settings that apply to the next image only.
+struct GraphicControl {
+  GifDisposal disposal = GifDisposal::Unspecified;
+  std::optional<std::uint8_t> transparentIndex;
+  std::uint16_t delayCentiseconds = 0;
+};
+
+std::uint32_t ClampedDelayMs(std::uint16_t centiseconds) {
+  const std::uint32_t delayMs = std::uint32_t{centiseconds} * 10u;
+  return delayMs <= kClampedDelayThresholdMs ? kMinimumDelayMs : delayMs;
+}
+
+GifDisposal DisposalFromFlags(std::uint8_t flags) {
+  switch ((flags >> 2) & 0x7) {
+    case 1: return GifDisposal::Keep;
+    case 2: return GifDisposal::RestoreBackground;
+    case 3: return GifDisposal::RestorePrevious;
+    default: return GifDisposal::Unspecified;
+  }
+}
+
+/// Reads a graphic control extension's body, after its label. @return False when truncated.
+bool ReadGraphicControl(ByteReader& reader, GraphicControl& control) {
+  const std::optional<std::uint8_t> length = reader.u8();
+  if (!length) {
+    return false;
+  }
+  if (*length == 4) {
+    const std::optional<std::uint8_t> flags = reader.u8();
+    const std::optional<std::uint16_t> delay = reader.u16();
+    const std::optional<std::uint8_t> transparent = reader.u8();
+    if (!flags || !delay || !transparent) {
+      return false;
+    }
+    control.disposal = DisposalFromFlags(*flags);
+    control.delayCentiseconds = *delay;
+    control.transparentIndex =
+        (*flags & 0x01) != 0 ? std::optional<std::uint8_t>(*transparent) : std::nullopt;
+  } else if (!reader.skip(*length)) {
+    return false;
+  }
+  return reader.skipSubBlocks();
+}
+
+/// Reads an application extension's body, after its label, recording a Netscape loop count.
+/// @return False when truncated.
+bool ReadApplication(ByteReader& reader, std::optional<std::uint16_t>& loopCount) {
+  const std::optional<std::uint8_t> length = reader.u8();
+  if (!length || !reader.has(*length)) {
+    return false;
+  }
+  const std::span<const std::uint8_t> identifier = reader.view(*length);
+  const bool isLoop = *length == 11 && (std::memcmp(identifier.data(), "NETSCAPE2.0", 11) == 0 ||
+                                        std::memcmp(identifier.data(), "ANIMEXTS1.0", 11) == 0);
+  reader.skip(*length);
+  if (!isLoop) {
+    return reader.skipSubBlocks();
+  }
+  // The loop sub-block: identifier 1, then the repetition count.
+  const std::optional<std::uint8_t> subLength = reader.u8();
+  if (!subLength || !reader.has(*subLength)) {
+    return false;
+  }
+  if (*subLength == 0) {
+    return true;
+  }
+  const std::span<const std::uint8_t> sub = reader.view(*subLength);
+  if (*subLength >= 3 && sub[0] == 1) {
+    loopCount = static_cast<std::uint16_t>(sub[1] | (sub[2] << 8));
+  }
+  reader.skip(*subLength);
+  return reader.skipSubBlocks();
+}
+
+/// Reads an extension block, after its introducer. @return False when truncated.
+bool ReadExtension(ByteReader& reader, GraphicControl& control,
+                   std::optional<std::uint16_t>& loopCount) {
+  const std::optional<std::uint8_t> label = reader.u8();
+  if (!label) {
+    return false;
+  }
+  if (*label == kGraphicControlLabel) {
+    return ReadGraphicControl(reader, control);
+  }
+  if (*label == kApplicationLabel) {
+    return ReadApplication(reader, loopCount);
+  }
+  return reader.skipSubBlocks();
+}
+
+/// A color table's position in the file.
+struct ColorTable {
+  std::size_t offset = 0;
+  std::uint16_t size = 0;
+};
+
+/// Reads the color table a packed flags byte announces, if any. @return False when truncated.
+bool ReadColorTable(ByteReader& reader, std::uint8_t flags, std::optional<ColorTable>& table) {
+  if ((flags & 0x80) == 0) {
+    table.reset();
+    return true;
+  }
+  const auto size = static_cast<std::uint16_t>(2u << (flags & 0x7));
+  table = ColorTable{reader.position(), size};
+  return reader.skip(std::size_t{size} * 3u);
+}
+
+/// Running totals checked against the limits as frames are admitted.
+struct Admission {
+  std::uint64_t workBudget = 0;
+  std::uint64_t canvasBytes = 0;
+};
+
+/// Reads an image descriptor and skips its data, after the separator. @return The frame, or null
+/// when the block is malformed and admission must stop.
+std::optional<GifFrame> ReadImage(ByteReader& reader, const std::optional<ColorTable>& globalTable,
+                                  const GraphicControl& control) {
+  const std::optional<std::uint16_t> left = reader.u16();
+  const std::optional<std::uint16_t> top = reader.u16();
+  const std::optional<std::uint16_t> width = reader.u16();
+  const std::optional<std::uint16_t> height = reader.u16();
+  const std::optional<std::uint8_t> flags = reader.u8();
+  if (!left || !top || !width || !height || !flags || *width == 0 || *height == 0) {
+    return std::nullopt;
+  }
+  std::optional<ColorTable> localTable;
+  if (!ReadColorTable(reader, *flags, localTable)) {
+    return std::nullopt;
+  }
+  const std::optional<ColorTable> table = localTable ? localTable : globalTable;
+  if (!table) {
+    return std::nullopt;
+  }
+  GifFrame frame;
+  frame.left = *left;
+  frame.top = *top;
+  frame.width = *width;
+  frame.height = *height;
+  frame.interlaced = (*flags & 0x40) != 0;
+  frame.disposal = control.disposal;
+  frame.transparentIndex = control.transparentIndex;
+  frame.delayMs = ClampedDelayMs(control.delayCentiseconds);
+  frame.colorTableOffset = table->offset;
+  frame.colorTableSize = table->size;
+  frame.imageDataOffset = reader.position();
+  if (!reader.skip(1) || !reader.skipSubBlocks()) {
+    return std::nullopt;
+  }
+  return frame;
+}
+
+std::uint64_t WorkBudget(std::size_t inputBytes, const GifAnimationLimits& limits) {
+  const std::uint64_t ratioBudget =
+      inputBytes > limits.maxDecodedBytesPerPass / std::max<std::uint64_t>(
+                                                       limits.maxDecodedBytesPerInputByte, 1)
+          ? limits.maxDecodedBytesPerPass
+          : inputBytes * limits.maxDecodedBytesPerInputByte;
+  return std::min(limits.maxDecodedBytesPerPass, std::max(limits.minimumDecodedBytes, ratioBudget));
+}
+
+/// Reads LZW codes of a given width from a sequence of data sub-blocks.
+class SubBlockBitReader {
+public:
+  SubBlockBitReader(std::span<const std::uint8_t> bytes, std::size_t offset)
+      : bytes_(bytes), position_(offset) {}
+
+  /// The next code of \p width bits, or null at the end of the data.
+  std::optional<int> read(int width) {
+    while (bitCount_ < width) {
+      if (!fillByte()) {
+        return std::nullopt;
+      }
+    }
+    const int code = static_cast<int>(bits_ & ((1u << width) - 1u));
+    bits_ >>= width;
+    bitCount_ -= width;
+    return code;
+  }
+
+private:
+  bool fillByte() {
+    if (blockRemaining_ == 0) {
+      if (ended_ || position_ >= bytes_.size() || bytes_[position_] == 0) {
+        ended_ = true;
+        return false;
+      }
+      blockRemaining_ = bytes_[position_++];
+    }
+    if (position_ >= bytes_.size()) {
+      ended_ = true;
+      return false;
+    }
+    bits_ |= std::uint32_t{bytes_[position_++]} << bitCount_;
+    bitCount_ += 8;
+    --blockRemaining_;
+    return true;
+  }
+
+  std::span<const std::uint8_t> bytes_;
+  std::size_t position_;
+  std::size_t blockRemaining_ = 0;
+  std::uint32_t bits_ = 0;
+  int bitCount_ = 0;
+  bool ended_ = false;
+};
+
+/// GIF variant of LZW: variable code width from the minimum code size plus one up to 12 bits, a
+/// clear code that resets the table, and an end-of-information code.
+class LzwDecoder {
+public:
+  LzwDecoder(int minimumCodeSize, std::vector<std::uint8_t>& output)
+      : minimumCodeSize_(minimumCodeSize),
+        clear_(1 << minimumCodeSize),
+        output_(output) {
+    for (int code = 0; code < clear_; ++code) {
+      suffix_[code] = static_cast<std::uint8_t>(code);
+      first_[code] = static_cast<std::uint8_t>(code);
+      prefix_[code] = -1;
+    }
+    reset();
+  }
+
+  /// Decodes until the end-of-information code or the end of the data.
+  /// @return False on a code that refers to an entry not yet defined.
+  bool run(SubBlockBitReader& reader) {
+    while (const std::optional<int> code = reader.read(codeWidth_)) {
+      if (*code == clear_) {
+        reset();
+      } else if (*code == clear_ + 1) {
+        return true;
+      } else if (!decode(*code)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Pixels produced, including any past the end of the output.
+  [[nodiscard]] std::size_t produced() const { return produced_; }
+
+private:
+  void reset() {
+    codeWidth_ = minimumCodeSize_ + 1;
+    next_ = clear_ + 2;
+    previous_ = -1;
+  }
+
+  bool decode(int code) {
+    if (previous_ < 0) {
+      if (code >= clear_) {
+        return false;
+      }
+      emit(code);
+      previous_ = code;
+      return true;
+    }
+    if (code > next_) {
+      return false;
+    }
+    if (next_ < kLzwTableSize) {
+      prefix_[next_] = static_cast<std::int16_t>(previous_);
+      suffix_[next_] = code < next_ ? first_[code] : first_[previous_];
+      first_[next_] = first_[previous_];
+      ++next_;
+      if (next_ == (1 << codeWidth_) && codeWidth_ < kMaxLzwBits) {
+        ++codeWidth_;
+      }
+    } else if (code == next_) {
+      return false;
+    }
+    emit(code);
+    previous_ = code;
+    return true;
+  }
+
+  void emit(int code) {
+    int depth = 0;
+    for (int current = code; current >= 0; current = prefix_[current]) {
+      stack_[depth++] = suffix_[current];
+    }
+    while (depth > 0) {
+      const std::uint8_t value = stack_[--depth];
+      if (produced_ < output_.size()) {
+        output_[produced_] = value;
+      }
+      ++produced_;
+    }
+  }
+
+  int minimumCodeSize_;
+  int clear_;
+  int codeWidth_ = 0;
+  int next_ = 0;
+  int previous_ = -1;
+  std::size_t produced_ = 0;
+  std::vector<std::uint8_t>& output_;
+  std::array<std::int16_t, kLzwTableSize> prefix_{};
+  std::array<std::uint8_t, kLzwTableSize> suffix_{};
+  std::array<std::uint8_t, kLzwTableSize> first_{};
+  std::array<std::uint8_t, kLzwTableSize> stack_{};
+};
+
+/// Destination row of source row \p row in a frame of \p height rows, for the interlaced order.
+int InterlacedRow(int row, int height) {
+  constexpr int kStart[4] = {0, 4, 2, 1};
+  constexpr int kStep[4] = {8, 8, 4, 2};
+  for (int pass = 0; pass < 4; ++pass) {
+    const int rows = kStart[pass] < height ? (height - kStart[pass] + kStep[pass] - 1) / kStep[pass]
+                                           : 0;
+    if (row < rows) {
+      return kStart[pass] + row * kStep[pass];
+    }
+    row -= rows;
+  }
+  return height;
+}
+
+/// The part of a frame's rectangle inside the logical screen.
+struct ClippedRect {
+  int left = 0;
+  int top = 0;
+  int right = 0;
+  int bottom = 0;
+};
+
+ClippedRect Clip(const GifFrame& frame, Vector2i size) {
+  return ClippedRect{std::min(frame.left, size.x), std::min(frame.top, size.y),
+                     std::min(frame.left + frame.width, size.x),
+                     std::min(frame.top + frame.height, size.y)};
+}
+
+void FillRect(std::vector<std::uint8_t>& canvas, Vector2i size, const ClippedRect& rect,
+              const std::array<std::uint8_t, 4>& color) {
+  for (int y = rect.top; y < rect.bottom; ++y) {
+    for (int x = rect.left; x < rect.right; ++x) {
+      std::copy(color.begin(), color.end(),
+                canvas.begin() + (static_cast<std::ptrdiff_t>(y) * size.x + x) * 4);
+    }
+  }
+}
+
+}  // namespace
+
+std::optional<GifAnimation> GifAnimation::Parse(std::vector<std::uint8_t> bytes,
+                                                const GifAnimationLimits& limits) {
+  GifAnimation animation;
+  animation.bytes_ = std::move(bytes);
+  ByteReader reader(animation.bytes_);
+  if (!reader.has(13) ||
+      (std::memcmp(animation.bytes_.data(), "GIF87a", 6) != 0 &&
+       std::memcmp(animation.bytes_.data(), "GIF89a", 6) != 0)) {
+    return std::nullopt;
+  }
+  reader.skip(6);
+  const int width = *reader.u16();
+  const int height = *reader.u16();
+  const std::uint8_t flags = *reader.u8();
+  const std::uint8_t backgroundIndex = *reader.u8();
+  reader.skip(1);
+  if (width == 0 || height == 0 || width > limits.maxDimension || height > limits.maxDimension) {
+    return std::nullopt;
+  }
+  animation.size_ = Vector2i(width, height);
+  std::optional<ColorTable> globalTable;
+  if (!ReadColorTable(reader, flags, globalTable)) {
+    return std::nullopt;
+  }
+  if (globalTable && backgroundIndex > 0 && backgroundIndex < globalTable->size) {
+    // The single-image decode fills the pixels the first frame leaves uncovered with this entry,
+    // in its stored order (blue, green, red), opaque.
+    const std::size_t entry = globalTable->offset + std::size_t{backgroundIndex} * 3u;
+    animation.firstFrameFill_ =
+        std::array<std::uint8_t, 4>{animation.bytes_[entry + 2], animation.bytes_[entry + 1],
+                                    animation.bytes_[entry], 255};
+  }
+
+  const std::uint64_t canvasBytes = std::uint64_t(width) * std::uint64_t(height) * 4u;
+  const std::uint64_t workBudget = WorkBudget(animation.bytes_.size(), limits);
+  GraphicControl control;
+  while (const std::optional<std::uint8_t> tag = reader.u8()) {
+    if (*tag == kExtensionIntroducer) {
+      if (!ReadExtension(reader, control, animation.loopCount_)) {
+        break;
+      }
+      continue;
+    }
+    if (*tag != kImageSeparator) {
+      break;  // The trailer, or an unknown block.
+    }
+    std::optional<GifFrame> frame = ReadImage(reader, globalTable, control);
+    control = GraphicControl();
+    if (!frame || animation.frames_.size() >= limits.maxFrames ||
+        animation.totalDurationMs_ + frame->delayMs > limits.maxTotalDurationMs ||
+        animation.decodedBytesPerPass_ + canvasBytes > workBudget) {
+      break;
+    }
+    animation.usesRestorePrevious_ |= frame->disposal == GifDisposal::RestorePrevious;
+    animation.totalDurationMs_ += frame->delayMs;
+    animation.decodedBytesPerPass_ += canvasBytes;
+    animation.frames_.push_back(*frame);
+  }
+  if (animation.frames_.empty()) {
+    return std::nullopt;
+  }
+  return animation;
+}
+
+std::size_t GifAnimation::retainedBytes() const {
+  const std::size_t canvas = std::size_t(size_.x) * std::size_t(size_.y) * 4u;
+  std::size_t largestFrame = 0;
+  for (const GifFrame& frame : frames_) {
+    largestFrame = std::max(largestFrame, std::size_t(frame.width) * std::size_t(frame.height));
+  }
+  return canvas * (usesRestorePrevious_ ? 2u : 1u) + largestFrame;
+}
+
+GifFrameDecoder::GifFrameDecoder(std::shared_ptr<const GifAnimation> animation)
+    : animation_(std::move(animation)),
+      playableFrameCount_(animation_->frames().size()) {}
+
+std::unique_ptr<GifFrameDecoder> GifFrameDecoder::Create(
+    std::shared_ptr<const GifAnimation> animation,
+    const std::function<bool(std::size_t)>& admission) {
+  if (animation == nullptr || (admission && !admission(animation->retainedBytes()))) {
+    return nullptr;
+  }
+  auto decoder = std::unique_ptr<GifFrameDecoder>(new GifFrameDecoder(std::move(animation)));
+  decoder->restart();
+  return decoder;
+}
+
+void GifFrameDecoder::restart() {
+  const Vector2i size = animation_->size();
+  canvas_.assign(std::size_t(size.x) * std::size_t(size.y) * 4u, 0);
+  currentFrame_.reset();
+  decodedBytes_ = 0;
+}
+
+bool GifFrameDecoder::advance() {
+  const std::size_t next = currentFrame_ ? *currentFrame_ + 1 : 0;
+  if (next >= playableFrameCount_) {
+    return false;
+  }
+  const GifFrame& frame = animation_->frames()[next];
+  if (!decodeIndices(frame)) {
+    playableFrameCount_ = next;
+    return false;
+  }
+  if (currentFrame_) {
+    disposeCurrent();
+  }
+  if (frame.disposal == GifDisposal::RestorePrevious) {
+    previous_ = canvas_;
+  }
+  drawIndices(frame, next == 0);
+  decodedBytes_ += canvas_.size();
+  currentFrame_ = next;
+  return true;
+}
+
+void GifFrameDecoder::disposeCurrent() {
+  const GifFrame& frame = animation_->frames()[*currentFrame_];
+  const Vector2i size = animation_->size();
+  const ClippedRect rect = Clip(frame, size);
+  if (frame.disposal == GifDisposal::RestoreBackground) {
+    FillRect(canvas_, size, rect, {0, 0, 0, 0});
+  } else if (frame.disposal == GifDisposal::RestorePrevious && !previous_.empty()) {
+    for (int y = rect.top; y < rect.bottom; ++y) {
+      const std::ptrdiff_t start = (static_cast<std::ptrdiff_t>(y) * size.x + rect.left) * 4;
+      std::copy(previous_.begin() + start, previous_.begin() + start + (rect.right - rect.left) * 4,
+                canvas_.begin() + start);
+    }
+  }
+}
+
+bool GifFrameDecoder::decodeIndices(const GifFrame& frame) {
+  const std::span<const std::uint8_t> bytes = animation_->bytes();
+  const int minimumCodeSize = bytes[frame.imageDataOffset];
+  if (minimumCodeSize < 2 || minimumCodeSize > 8) {
+    return false;
+  }
+  indices_.assign(std::size_t(frame.width) * std::size_t(frame.height), 0);
+  SubBlockBitReader reader(bytes, frame.imageDataOffset + 1);
+  LzwDecoder lzw(minimumCodeSize, indices_);
+  // A frame is shown only when its data supplies every pixel; data that ends early, with or
+  // without the end-of-information code, ends the animation before the frame.
+  return lzw.run(reader) && lzw.produced() >= indices_.size();
+}
+
+void GifFrameDecoder::drawIndices(const GifFrame& frame, bool firstFrame) {
+  const Vector2i size = animation_->size();
+  const std::span<const std::uint8_t> bytes = animation_->bytes();
+  if (firstFrame && animation_->firstFrameFill()) {
+    FillRect(canvas_, size, ClippedRect{0, 0, size.x, size.y}, *animation_->firstFrameFill());
+    FillRect(canvas_, size, Clip(frame, size), {0, 0, 0, 0});
+  }
+  for (int row = 0; row < frame.height; ++row) {
+    const int y = frame.top + (frame.interlaced ? InterlacedRow(row, frame.height) : row);
+    if (y >= size.y) {
+      continue;
+    }
+    const int columns = std::min(frame.width, size.x - frame.left);
+    for (int column = 0; column < columns; ++column) {
+      const std::uint8_t index = indices_[std::size_t(row) * std::size_t(frame.width) + column];
+      if (index == frame.transparentIndex || index >= frame.colorTableSize) {
+        continue;
+      }
+      const std::size_t color = frame.colorTableOffset + std::size_t{index} * 3u;
+      std::uint8_t* pixel =
+          &canvas_[(static_cast<std::size_t>(y) * size.x + frame.left + column) * 4u];
+      pixel[0] = bytes[color];
+      pixel[1] = bytes[color + 1];
+      pixel[2] = bytes[color + 2];
+      pixel[3] = 255;
+    }
+  }
+}
+
+}  // namespace donner::svg

@@ -2,11 +2,13 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 #include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "donner/svg/resources/GifAnimation.h"
 #include "donner/svg/resources/ImageLoader.h"
 
 namespace donner::svg {
@@ -28,6 +30,25 @@ public:
 private:
   std::vector<uint8_t> data_;
 };
+
+/// Decodes every frame of an animated GIF twice, across a restart, checking that the canvas keeps
+/// the screen size and that no more frames play than were admitted.
+void DecodeEveryFrame(const std::shared_ptr<const GifAnimation>& animation) {
+  std::unique_ptr<GifFrameDecoder> decoder = GifFrameDecoder::Create(animation, {});
+  const std::size_t canvasBytes =
+      std::size_t(animation->size().x) * std::size_t(animation->size().y) * 4u;
+  for (int pass = 0; pass < 2; ++pass) {
+    std::size_t frames = 0;
+    while (decoder->advance()) {
+      ++frames;
+      if (decoder->canvas().size() != canvasBytes || frames > animation->frames().size() ||
+          decoder->decodedBytesForTesting() > animation->decodedBytesPerPass()) {
+        std::abort();
+      }
+    }
+    decoder->restart();
+  }
+}
 
 }  // namespace
 
@@ -64,6 +85,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (image.data.size() > maximumDecodedImageSize || !canAccountInput ||
         remainingResourceBytes != maximumDecodedImageSize - image.data.size()) {
       std::abort();
+    }
+    if (image.animation) {
+      DecodeEveryFrame(image.animation);
     }
   }
 

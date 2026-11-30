@@ -304,6 +304,7 @@ donner_cc_library(
     hdrs = ["GifEncoder.h"],
     visibility = [
         "//donner/svg/renderer/tests:__pkg__",
+        "//donner/svg/resources:__pkg__",
         "//donner/svg/tool:__pkg__",
     ],
 )

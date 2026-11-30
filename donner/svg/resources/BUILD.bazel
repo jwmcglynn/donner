@@ -66,12 +66,21 @@ donner_cc_library(
     ],
     visibility = ["//donner/svg:__subpackages__"],
     deps = [
+        ":gif_animation",
         ":image_resource",
         ":url_loader",
         "//donner/base",
         "//donner/base/parser",
         "@stb//:image",
     ],
+)
+
+donner_cc_library(
+    name = "gif_animation",
+    srcs = ["GifAnimation.cc"],
+    hdrs = ["GifAnimation.h"],
+    visibility = ["//donner/svg:__subpackages__"],
+    deps = ["//donner/base"],
 )
 
 donner_cc_library(
@@ -329,6 +338,21 @@ donner_cc_fuzzer(
 )
 
 donner_cc_test(
+    name = "gif_animation_tests",
+    srcs = ["tests/GifAnimation_tests.cc"],
+    deps = [
+        ":gif_animation",
+        ":image_loader",
+        ":resource_loader_interface",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg/renderer:gif_encoder",
+        "//donner/svg/renderer:renderer_image",
+        "@com_google_gtest//:gtest_main",
+        "@stb//:image",
+    ],
+)
+
+donner_cc_test(
     name = "image_loader_tests",
     srcs = [
         "tests/ImageLoader_tests.cc",
@@ -397,6 +421,7 @@ donner_cc_fuzzer(
 _IMAGE_LOADER_FUZZER_SRCS = ["tests/ImageLoader_fuzzer.cc"]
 
 _IMAGE_LOADER_FUZZER_DEPS = [
+    ":gif_animation",
     ":image_loader",
     ":resource_loader_interface",
 ]
