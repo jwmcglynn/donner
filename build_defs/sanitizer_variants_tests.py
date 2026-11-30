@@ -188,6 +188,22 @@ class SanitizerVariantsTest(unittest.TestCase):
         self.assertEqual(tests[0]["tags"], ["sanitizer_tsan", "ci-linux-only"])
         self.assertEqual(tests[0]["target_compatible_with"], ["@platforms//os:linux"])
 
+    def test_renderer_scheduler_options_use_only_the_native_thread_sanitizer(self):
+        benchmarks = self.packages["donner/benchmarks"]
+        rules = {
+            name: {"name": name, "kind": "cc_test", "tags": []}
+            for name in ("css_cascade_renderer_options_tests", "css_cascade_perf_tests_correctness")
+        }
+        tests = _declared_tests(
+            self.variants, rules, benchmarks.sanitizers, benchmarks.test_names,
+            benchmarks.shard_count
+        )
+        self.assertEqual([test["name"] for test in tests],
+                         ["ci_tsan_css_cascade_renderer_options_tests"])
+        self.assertEqual(tests[0]["dep"], ":css_cascade_renderer_options_tests")
+        self.assertNotIn("shard_count", tests[0])
+        self.assertEqual(tests[0]["tags"], ["sanitizer_tsan", "ci-linux-only"])
+
     def test_routing_tags_are_rejected_with_the_source_label(self):
         for tag in ("ci-linux-hardware-gpu-source", "perf", "local-gpu-isolated", "fuzz_soak"):
             with self.subTest(tag=tag):

@@ -1,4 +1,4 @@
-load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_library", "donner_cc_test")
+load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
 
 package(default_visibility = ["//donner/base/tasks:__subpackages__"])
 
@@ -211,6 +211,13 @@ donner_cc_test(
         "//donner/base:gtest_timeout_main",
         "@com_google_gtest//:gtest",
     ],
+)
+
+donner_cc_fuzzer(
+    name = "task_scheduler_fuzzer",
+    srcs = ["tests/TaskScheduler_fuzzer.cc"],
+    corpus = "tests/task_scheduler_corpus",
+    deps = [":task_scheduler"],
 )
 
 donner_cc_test(

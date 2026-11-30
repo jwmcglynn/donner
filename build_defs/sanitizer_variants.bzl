@@ -57,4 +57,9 @@ SANITIZER_VARIANT_PACKAGES = {
         # Keep the sanitizer runs within the existing TestRunner deadline.
         shard_count = 4,
     ),
+    "donner/benchmarks": struct(
+        sanitizers = ("tsan",),
+        test_names = ("css_cascade_renderer_options_tests",),
+        shard_count = None,
+    ),
 }
