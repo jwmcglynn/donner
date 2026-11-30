@@ -602,8 +602,10 @@ TEST(GifAnimationMalformedTest, LzwStreamsFollowTheStatedRules) {
   EXPECT_THAT(
       SecondFrameDecodes(SecondFrameData(PackCodes(2, {{4, 3}, {1, 3}, {6, 3}, {1, 3}, {5, 4}}))),
       IsTrue());
-  // Code 7 refers to an entry not yet defined: rejected.
-  EXPECT_THAT(SecondFrameDecodes(SecondFrameData(PackCodes(2, {{4, 3}, {1, 3}, {7, 3}, {5, 3}}))),
+  // Code 7 refers to an entry not yet defined: rejected, even though the codes after it would
+  // supply every pixel.
+  EXPECT_THAT(SecondFrameDecodes(SecondFrameData(
+                  PackCodes(2, {{4, 3}, {1, 3}, {7, 3}, {1, 3}, {1, 4}, {1, 4}, {5, 4}}))),
               IsFalse());
   // A first code that is not a literal: rejected.
   EXPECT_THAT(SecondFrameDecodes(SecondFrameData(PackCodes(2, {{4, 3}, {6, 3}, {5, 3}}))),
