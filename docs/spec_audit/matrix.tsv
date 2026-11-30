@@ -1625,7 +1625,7 @@ interactivity_accessibility	feat:svg2/interact-hit-text-character-cells	divergen
 interactivity_accessibility	feat:svg2/interact-hit-text-paint-and-visibility	divergent	low	S	no
 interactivity_accessibility	feat:svg2/interact-hit-image-rectangle	missing	medium	S	no
 interactivity_accessibility	feat:svg2/interact-hit-image-transparent-pixels	missing	low	S	no
-interactivity_accessibility	feat:svg2/interact-hit-foreignObject	missing	low	M	no
+interactivity_accessibility	feat:svg2/interact-hit-foreignObject	partial	low	M	yes
 interactivity_accessibility	feat:svg2/interact-hit-clip-path	divergent	medium	M	no
 interactivity_accessibility	feat:svg2/interact-hit-overflow-clip	spec-ambiguity	low	S	no
 interactivity_accessibility	feat:svg2/interact-hit-mask	conformant-untested	-	-	no

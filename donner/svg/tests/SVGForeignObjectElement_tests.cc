@@ -9,6 +9,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -173,6 +174,26 @@ TEST(SVGForeignObjectElementTests, ForeignContentOutsideForeignObjectStillWarns)
   EXPECT_THAT(messages,
               ElementsAre(testing::HasSubstr("Retaining element <div> with an unsupported "
                                              "namespace")));
+}
+
+TEST(SVGForeignObjectElementTests, WithoutContentOnlyBoundingBoxHitTestingHits) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+           <foreignObject id="painted" x="10" y="10" width="20" height="10"/>
+           <foreignObject id="box" x="10" y="30" width="20" height="10"
+                          pointer-events="bounding-box"/>
+         </svg>)",
+      warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  auto box = document.querySelector("#box")->cast<SVGForeignObjectElement>();
+  DonnerController controller(document);
+  EXPECT_THAT(controller.findIntersecting(Vector2d(15, 15)), Eq(std::nullopt))
+      << "an element that paints nothing is not hit by the default pointer-events";
+  EXPECT_THAT(controller.findIntersecting(Vector2d(15, 35)), Optional(Eq(box)))
+      << "pointer-events: bounding-box hits its rectangle";
+  EXPECT_THAT(controller.findIntersecting(Vector2d(35, 35)), Eq(std::nullopt));
 }
 
 }  // namespace

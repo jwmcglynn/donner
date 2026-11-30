@@ -74,7 +74,7 @@ the whole path.
 
 ## Next Steps
 
-- Land stages 1, 3, 4 and 6, which are in review, stacked in that order.
+- Land stages 3, 4 and 6, which are in review, stacked in that order.
 - Implement stage 5 (compositor performance for bound frames).
 - Get a maintainer decision on the video decoder dependency and the test clip (Open Questions).
 
@@ -164,10 +164,11 @@ The SVG 2 user agent stylesheet sets `overflow: hidden` on nested `svg`, `image`
 `overflow` is `visible`. Blink, WebKit and Gecko all add `foreignObject` to that rule in their own
 user agent stylesheets. See Open Questions.
 
-Today `requiredExtensions` is stored on every element in `ConditionalProcessingComponent`, and
-`NonLanguageConditionalProcessingPasses` returns false for any non-blank value because Donner
-supports no extensions. A blank value passes, matching SVG 1.1 and resvg rather than the SVG 2 CR,
-which makes the empty string false; this design keeps that behavior.
+`requiredExtensions` is stored on every element in `ConditionalProcessingComponent`. A non-empty
+value passes when the host has declared every IRI it lists with
+`SVGDocument::setSupportedExtensions`, and fails otherwise. A blank value passes, matching SVG 1.1
+and resvg rather than the SVG 2 CR, which makes the empty string false; this design keeps that
+behavior.
 
 `<image>` is the closest existing element: it carries `SizedElementComponent`, is drawn by the
 renderer driver into its computed bounds, and its decoded pixels live on `LoadedImageComponent`

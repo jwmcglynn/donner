@@ -34,9 +34,9 @@ The matrix has 4,140 rows in 17 ledgers:
 | --------------------- | ----- | ---------------------------------------------------------------------- |
 | `conformant`          | 1,781 | The code was read and a named test asserts the behavior.               |
 | `conformant-untested` | 344   | The code was read and matches; no test asserts it.                     |
-| `partial`             | 536   | Implemented with named missing values, cases or sub-features.          |
+| `partial`             | 537   | Implemented with named missing values, cases or sub-features.          |
 | `divergent`           | 210   | Implemented, and behaves differently from the specification.           |
-| `missing`             | 828   | Not implemented.                                                       |
+| `missing`             | 827   | Not implemented.                                                       |
 | `not-applicable`      | 363   | Outside what a script-free XML renderer must do, with a stated reason. |
 | `spec-ambiguity`      | 45    | The text is unclear, or two normative texts conflict.                  |
 | `legacy`              | 33    | Donner implements something the CR or the dependent TR removed.        |
@@ -555,7 +555,7 @@ Per ledger:
 | [filters_core](../spec_audit/filters_core.md)                                 | 212   | 147          | 22                    | 22        | 6           | 6         | 4                | 4                | 1        | 0                    | 8      | 26    |
 | [filters_generators_lighting](../spec_audit/filters_generators_lighting.md)   | 151   | 94           | 0                     | 18        | 22          | 7         | 2                | 6                | 2        | 0                    | 6      | 41    |
 | [animation](../spec_audit/animation.md)                                       | 145   | 99           | 8                     | 20        | 3           | 8         | 6                | 1                | 0        | 0                    | 4      | 27    |
-| [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)   | 233   | 55           | 6                     | 69        | 9           | 25        | 68               | 1                | 0        | 0                    | 6      | 97    |
+| [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)   | 233   | 55           | 6                     | 70        | 9           | 24        | 68               | 1                | 0        | 0                    | 6      | 97    |
 | [painting_properties](../spec_audit/painting_properties.md)                   | 191   | 128          | 15                    | 21        | 8           | 10        | 4                | 3                | 2        | 1                    | 1      | 37    |
 | [text_font_properties](../spec_audit/text_font_properties.md)                 | 566   | 142          | 5                     | 112       | 8           | 261       | 23               | 1                | 14       | 5                    | 71     | 305   |
 | [styling_properties](../spec_audit/styling_properties.md)                     | 374   | 119          | 137                   | 16        | 12          | 63        | 22               | 2                | 3        | 3                    | 8      | 80    |
@@ -564,7 +564,7 @@ Per ledger:
 | [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 127          | 37                    | 18        | 15          | 102       | 46               | 5                | 1        | 1                    | 10     | 124   |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 112          | 29                    | 37        | 14          | 19        | 39               | 4                | 0        | 7                    | 9      | 54    |
 | [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 57           | 5                     | 33        | 35          | 20        | 10               | 2                | 0        | 9                    | 7      | 72    |
-| **Total**                                                                     | 4,140 | 1,781        | 344                   | 536       | 210         | 828       | 363              | 45               | 33       | 35                   | 196    | 1,343 |
+| **Total**                                                                     | 4,140 | 1,781        | 344                   | 537       | 210         | 827       | 363              | 45               | 33       | 35                   | 196    | 1,343 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
@@ -573,13 +573,13 @@ Per ledger:
 | ------ | ----- | --------- | ----------- | --------- |
 | high   | 35    | 17        | 12          | 6         |
 | medium | 196   | 84        | 39          | 73        |
-| low    | 1,343 | 435       | 159         | 749       |
+| low    | 1,343 | 436       | 159         | 748       |
 
 | Size | S     | M   | L   | XL |
 | ---- | ----- | --- | --- | -- |
 | Rows | 1,160 | 299 | 109 | 6  |
 
-601 of these 1,574 rows have a test that touches the area; 973 have none. Of the 2,125 rows in the
+602 of these 1,574 rows have a test that touches the area; 972 have none. Of the 2,125 rows in the
 two conformant classes, 1,781 name an asserting test and 344 do not.
 
 ## Audit Method
@@ -996,7 +996,7 @@ attribute index rows marked animatable are wired fully or in part. There is no h
 ### Interactivity and accessibility
 
 Ledger: [interactivity_accessibility](../spec_audit/interactivity_accessibility.md). 233 rows: 55
-`conformant`, 6 `conformant-untested`, 69 `partial`, 9 `divergent`, 25 `missing`, 68
+`conformant`, 6 `conformant-untested`, 70 `partial`, 9 `divergent`, 24 `missing`, 68
 `not-applicable`, 1 `spec-ambiguity`.
 
 The `pointer-events` keyword set for filled and stroked shapes, the `cursor` value set (37 rows

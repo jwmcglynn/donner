@@ -29,7 +29,7 @@ namespace donner::svg {
  * element's own `filter`, `mask` and `clip-path` size against it. The element is an eligible child
  * of \ref xml_switch, so a fallback can follow it. A non-empty `requiredExtensions` is false unless
  * the host declares every extension it lists with `SVGDocument::setSupportedExtensions`, so the
- * text below draws unless the host declares the XHTML namespace:
+ * `<text>` fallback draws unless the host declares the XHTML namespace:
  *
  * ```xml
  * <switch>
