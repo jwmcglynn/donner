@@ -1,0 +1,129 @@
+/// @file
+/// An element keeps its authored `width` and `height` when it hosts shadow trees for its own
+/// effects, such as the content of a `mask` applied to it. Only a `<use>` whose shadow tree copies
+/// a non-viewport element ignores them. Each pixel case compares a directly masked element with
+/// the same element masked through a parent group, which a user space mask makes equivalent.
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <optional>
+#include <string>
+#include <string_view>
+
+#include "donner/base/ParseWarningSink.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/SVG.h"
+#include "donner/svg/components/layout/SizedElementComponent.h"
+#include "donner/svg/renderer/Renderer.h"
+
+namespace donner::svg {
+namespace {
+
+using editor::tests::CompareBitmapToBitmap;
+using editor::tests::PixelmatchIdentityParams;
+using testing::Eq;
+using testing::IsTrue;
+using testing::NotNull;
+
+/// A user space mask that keeps the left half of the canvas.
+constexpr std::string_view kMask =
+    "<mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='16' height='16'>"
+    "<rect width='8' height='16' fill='white'/></mask>";
+
+/// A 3x2 PNG.
+constexpr std::string_view kPng =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAI0lEQVR42mP438Dwn2HB/"
+    "wMaJwIaGE5oLPj//z+DAwMDw38Ari8MarxRuBEAAAAASUVORK5CYII=";
+
+/// Parses a 16x16 document around \p body.
+std::optional<SVGDocument> Parse(std::string_view body) {
+  const std::string source = "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"
+                             "<rect width='16' height='16' fill='#3070c0'/>" +
+                             std::string(kMask) + std::string(body) + "</svg>";
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+  if (parsed.hasError()) {
+    ADD_FAILURE() << "Parse error: " << parsed.error();
+    return std::nullopt;
+  }
+  return std::move(parsed.result());
+}
+
+/// The rendered frame of \p body, or an empty bitmap after a parse error.
+RendererBitmap Render(std::string_view body) {
+  std::optional<SVGDocument> document = Parse(body);
+  if (!document) {
+    return {};
+  }
+  Renderer renderer;
+  renderer.draw(*document);
+  return renderer.takeSnapshot();
+}
+
+/// \p element masked directly, compared with \p element masked through a parent group.
+void ExpectDirectMaskMatchesGroupMask(std::string_view element, std::string_view label) {
+  const std::string open(element.substr(0, element.find(' ')));
+  const std::string rest(element.substr(element.find(' ')));
+  CompareBitmapToBitmap(Render(open + " mask='url(#m)'" + rest),
+                        Render("<g mask='url(#m)'>" + std::string(element) + "</g>"), label,
+                        PixelmatchIdentityParams());
+}
+
+TEST(ShadowHostSizeTests, DirectlyMaskedImageKeepsItsSize) {
+  ExpectDirectMaskMatchesGroupMask("<image x='2' y='3' width='12' height='8' "
+                                   "preserveAspectRatio='none' image-rendering='pixelated' href='" +
+                                       std::string(kPng) + "'/>",
+                                   "masked_image_size");
+}
+
+TEST(ShadowHostSizeTests, DirectlyMaskedNestedSvgKeepsItsSize) {
+  ExpectDirectMaskMatchesGroupMask("<svg x='2' y='3' width='12' height='8' viewBox='0 0 4 4' "
+                                   "preserveAspectRatio='none'><rect width='4' height='4' "
+                                   "fill='green'/><rect width='2' height='2' fill='orange'/></svg>",
+                                   "masked_nested_svg_size");
+}
+
+TEST(ShadowHostSizeTests, UseSizesAReferencedSymbol) {
+  CompareBitmapToBitmap(
+      Render("<symbol id='s' viewBox='0 0 4 4'><rect width='4' height='4' fill='green'/></symbol>"
+             "<use href='#s' x='2' y='2' width='8' height='8' mask='url(#m)'/>"),
+      Render("<rect x='2' y='2' width='6' height='8' fill='green'/>"), "use_symbol_size",
+      PixelmatchIdentityParams());
+}
+
+TEST(ShadowHostSizeTests, UseSizesAReferencedSvg) {
+  CompareBitmapToBitmap(
+      Render("<defs><svg id='s' viewBox='0 0 4 4'><rect width='4' height='4' fill='green'/></svg>"
+             "</defs><use href='#s' x='2' y='2' width='8' height='8' mask='url(#m)'/>"),
+      Render("<rect x='2' y='2' width='6' height='8' fill='green'/>"), "use_svg_size",
+      PixelmatchIdentityParams());
+}
+
+TEST(ShadowHostSizeTests, UseIgnoresSizeForANonViewportElement) {
+  CompareBitmapToBitmap(
+      Render("<defs><rect id='r' width='10' height='6' fill='green'/></defs>"
+             "<use href='#r' x='2' y='2' width='1' height='1' mask='url(#m)'/>"),
+      Render("<rect x='2' y='2' width='6' height='6' fill='green'/>"), "use_rect_size",
+      PixelmatchIdentityParams());
+}
+
+TEST(ShadowHostSizeTests, UseWithMissingTargetKeepsItsAuthoredSize) {
+  // With no target there is no copy to size, so the `<use>` keeps its own authored size, which
+  // it ignored before when the mask content was its only shadow tree. It still draws nothing.
+  std::optional<SVGDocument> document =
+      Parse("<use id='u' href='#missing' x='2' y='2' width='5' height='4' mask='url(#m)'/>");
+  ASSERT_THAT(document.has_value(), IsTrue());
+  Renderer renderer;
+  renderer.draw(*document);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), Render(""), "use_missing_target",
+                        PixelmatchIdentityParams());
+  const auto* sized = document->querySelector("#u")
+                          ->entityHandle()
+                          .try_get<components::ComputedSizedElementComponent>();
+  ASSERT_THAT(sized, NotNull());
+  EXPECT_THAT(sized->bounds, Eq(Box2d(Vector2d(2, 2), Vector2d(7, 6))));
+}
+
+}  // namespace
+}  // namespace donner::svg
