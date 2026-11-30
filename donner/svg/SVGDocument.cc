@@ -21,6 +21,7 @@
 #include "donner/svg/SVGQuerySelector.h"
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
@@ -1291,6 +1292,27 @@ void SVGDocument::setUserLanguages(std::vector<RcString> languages) {
 std::vector<RcString> SVGDocument::userLanguages() const {
   DocumentReadAccess access = documentState_->read();
   return access.registry().ctx().get<components::SVGDocumentContext>().userLanguages;
+}
+
+void SVGDocument::setSupportedExtensions(std::vector<RcString> extensions) {
+  extensions = components::NormalizeSupportedExtensions(std::move(extensions));
+  DocumentMutationBatch mutation(*documentState_, true);
+  DocumentWriteAccess& access = mutation.access();
+  Registry& registry = access.registry();
+  auto& documentContext = registry.ctx().get<components::SVGDocumentContext>();
+  if (documentContext.supportedExtensions == extensions) {
+    mutation.cancel();
+    return;
+  }
+  // Changing the declared extensions changes which conditional-processing branches render, the
+  // same render-tree rebuild a language change needs.
+  components::RenderingContext(registry).invalidateRenderTree();
+  documentContext.supportedExtensions = std::move(extensions);
+}
+
+std::vector<RcString> SVGDocument::supportedExtensions() const {
+  DocumentReadAccess access = documentState_->read();
+  return access.registry().ctx().get<components::SVGDocumentContext>().supportedExtensions;
 }
 
 void SVGDocument::useAutomaticCanvasSize() {

@@ -1088,6 +1088,40 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "required_extensions_tests",
+    srcs = ["RequiredExtensions_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/renderer",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "required_extensions_text_tests",
+    srcs = ["RequiredExtensionsText_tests.cc"],
+    data = ["//third_party/resvg-test-suite:fonts"],
+    opens_gpu_device = True,
+    variants = [
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/renderer",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "vertical_text_path_precision_tests_impl",
     srcs = ["VerticalTextPathPrecision_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],

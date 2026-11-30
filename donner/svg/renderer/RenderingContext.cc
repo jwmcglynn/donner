@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "donner/base/RcString.h"
+#include "donner/base/Utils.h"
 #include "donner/base/parser/LengthParser.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
@@ -193,15 +194,16 @@ struct SwitchChildScore {
 };
 
 /**
- * Scores one `<switch>` child for selection against the user's preferred languages.
+ * Scores one `<switch>` child for selection against the user's preferred languages and the
+ * declared extensions.
  *
  * @param registry Document registry holding the child entity.
  * @param child Direct child entity of the `<switch>` element (or its shadow instance).
- * @param userLanguages User's preferred languages, in priority order.
+ * @param context User languages, in priority order, and declared extensions.
  * @return The child's selection score.
  */
 SwitchChildScore ScoreSwitchChild(Registry& registry, Entity child,
-                                  const std::vector<RcString>& userLanguages) {
+                                  const ConditionalProcessingContext& context) {
   const auto* shadowEntityComponent = registry.try_get<ShadowEntityComponent>(child);
   const EntityHandle childDataHandle(
       registry, shadowEntityComponent ? shadowEntityComponent->lightEntity : child);
@@ -212,7 +214,8 @@ SwitchChildScore ScoreSwitchChild(Registry& registry, Entity child,
   }
 
   const auto* conditional = childDataHandle.try_get<ConditionalProcessingComponent>();
-  if (conditional && !NonLanguageConditionalProcessingPasses(*conditional)) {
+  if (conditional &&
+      !NonLanguageConditionalProcessingPasses(*conditional, context.supportedExtensions)) {
     return {};
   }
 
@@ -221,7 +224,7 @@ SwitchChildScore ScoreSwitchChild(Registry& registry, Entity child,
   }
 
   const std::optional<size_t> rank =
-      SystemLanguageMatchRank(*conditional->systemLanguage, userLanguages);
+      SystemLanguageMatchRank(*conditional->systemLanguage, context.userLanguages);
   if (!rank.has_value()) {
     return {};
   }
@@ -288,10 +291,13 @@ public:
         layoutSystem ? layoutSystem->getCanvasFromDocumentTransform(registry)
                      : LayoutSystem().getCanvasFromDocumentTransform(registry);
 
-    // Cache the user's preferred languages, used to evaluate the `systemLanguage` conditional
-    // processing attribute (see ConditionalProcessingComponent). Defaults to {"en"} when unset.
+    // Cache the user's preferred languages and the declared extensions, used to evaluate the
+    // conditional processing attributes (see ConditionalProcessingComponent). Languages default to
+    // {"en"} and extensions to none when unset.
     if (registry_.ctx().contains<SVGDocumentContext>()) {
-      userLanguages_ = registry_.ctx().get<SVGDocumentContext>().userLanguages;
+      const auto& documentContext = registry_.ctx().get<SVGDocumentContext>();
+      userLanguages_ = documentContext.userLanguages;
+      supportedExtensions_ = documentContext.supportedExtensions;
     }
 
     if (verbose_) {
@@ -426,7 +432,7 @@ public:
     // referenced by IRI (gradients, <clipPath>, <defs> content) are resolved elsewhere and are
     // intentionally not affected, matching resvg.
     if (const auto* conditional = dataHandle.try_get<ConditionalProcessingComponent>();
-        conditional && !EvaluateConditionalProcessing(*conditional, userLanguages_)) {
+        conditional && !EvaluateConditionalProcessing(*conditional, conditionalContext())) {
       return std::nullopt;
     }
 
@@ -774,7 +780,8 @@ public:
         walk.effectSpans.push_back(cur);
         continue;
       }
-      const bool hidden = IsTextHidden(EntityHandle(registry_, cur), parentHidden, userLanguages_);
+      const bool hidden =
+          IsTextHidden(EntityHandle(registry_, cur), parentHidden, conditionalContext());
       if (walk.collectsPatterns && !hidden) {
         collectSpanPattern(cur, /*forStroke=*/false, walk);
         collectSpanPattern(cur, /*forStroke=*/true, walk);
@@ -900,7 +907,7 @@ public:
 
     for (Entity cur = switchTree.firstChild(); cur != entt::null;
          cur = registry_.get<donner::components::TreeComponent>(cur).nextSibling()) {
-      const SwitchChildScore score = ScoreSwitchChild(registry_, cur, userLanguages_);
+      const SwitchChildScore score = ScoreSwitchChild(registry_, cur, conditionalContext());
       if (!score.eligible) {
         continue;
       }
@@ -1596,6 +1603,16 @@ private:
   /// User's preferred languages for evaluating the `systemLanguage` conditional processing
   /// attribute. Defaults to {"en"} when the document context is unavailable.
   std::vector<RcString> userLanguages_ = {RcString("en")};
+
+  /// Extension IRIs the host declared, for evaluating `requiredExtensions`. Empty by default.
+  std::vector<RcString> supportedExtensions_;
+
+  /// The cached languages and extensions, for conditional-processing evaluation. The result
+  /// borrows this object's lists, so use it within the evaluation call that receives it.
+  ConditionalProcessingContext conditionalContext() const UTILS_LIFETIME_BOUND {
+    return ConditionalProcessingContext{.userLanguages = userLanguages_,
+                                        .supportedExtensions = supportedExtensions_};
+  }
 
   /// Tracks mask elements currently being rendered to detect mutual recursion
   /// (e.g., mask1→mask2→mask1). When a mask reference resolves to an element already in this

@@ -35,6 +35,80 @@ MATCHER(EvaluatesToTrue, std::string("conditional-processing attributes evaluate
   return EvaluateConditionalProcessing(arg);
 }
 
+/// Matches a `requiredExtensions` value that evaluates to true against the declared extensions.
+MATCHER_P(IsSupportedBy, supportedExtensions,
+          std::string("requiredExtensions value ") + (negation ? "is not" : "is") +
+              " supported by the declared extensions") {
+  return RequiredExtensionsSupported(arg, supportedExtensions);
+}
+
+const std::vector<RcString> kDeclared = NormalizeSupportedExtensions(
+    {RcString("https://example.test/b"), RcString("https://example.test/a")});
+
+TEST(RequiredExtensionsSupportedTest, SingleDeclaredTokenPasses) {
+  EXPECT_THAT("https://example.test/a", IsSupportedBy(kDeclared));
+  EXPECT_THAT("https://example.test/b", IsSupportedBy(kDeclared));
+}
+
+TEST(RequiredExtensionsSupportedTest, UnknownTokenFails) {
+  EXPECT_THAT("https://example.test/c", Not(IsSupportedBy(kDeclared)));
+  EXPECT_THAT("https://example.test/a", Not(IsSupportedBy(std::vector<RcString>{})));
+}
+
+TEST(RequiredExtensionsSupportedTest, EveryTokenMustBeDeclared) {
+  EXPECT_THAT("https://example.test/a https://example.test/b", IsSupportedBy(kDeclared));
+  EXPECT_THAT("https://example.test/a https://example.test/c", Not(IsSupportedBy(kDeclared)));
+  EXPECT_THAT("https://example.test/c https://example.test/a", Not(IsSupportedBy(kDeclared)));
+}
+
+TEST(RequiredExtensionsSupportedTest, DuplicateTokensPass) {
+  EXPECT_THAT("https://example.test/a https://example.test/a", IsSupportedBy(kDeclared));
+}
+
+TEST(RequiredExtensionsSupportedTest, AnyAsciiWhitespaceSeparatesTokens) {
+  EXPECT_THAT("\t https://example.test/a\n\r https://example.test/b \f", IsSupportedBy(kDeclared));
+}
+
+TEST(RequiredExtensionsSupportedTest, BlankValuePasses) {
+  EXPECT_THAT("", IsSupportedBy(std::vector<RcString>{}));
+  EXPECT_THAT(" \t\n ", IsSupportedBy(std::vector<RcString>{}));
+}
+
+TEST(RequiredExtensionsSupportedTest, ComparesBytesExactly) {
+  EXPECT_THAT("HTTPS://example.test/a", Not(IsSupportedBy(kDeclared)));
+  EXPECT_THAT("https://example.test/a/", Not(IsSupportedBy(kDeclared)));
+  EXPECT_THAT("https://example.test/", Not(IsSupportedBy(kDeclared)));
+}
+
+TEST(NormalizeSupportedExtensionsTest, SortsAndDropsDuplicatesAndUnmatchableEntries) {
+  EXPECT_THAT(
+      NormalizeSupportedExtensions({RcString("b"), RcString(""), RcString("a"), RcString("b"),
+                                    RcString("has space"), RcString("tab\there")}),
+      testing::ElementsAre(RcString("a"), RcString("b")));
+}
+
+/// Matches a \ref ConditionalProcessingComponent that evaluates to true against \p context.
+MATCHER_P(EvaluatesToTrueWith, context,
+          std::string("conditional-processing attributes evaluate to ") +
+              (negation ? "false" : "true") + " with the given languages and extensions") {
+  return EvaluateConditionalProcessing(arg, context);
+}
+
+TEST(EvaluateConditionalProcessingTest, DeclaredExtensionEvaluatesToTrue) {
+  const std::vector<RcString> languages = {RcString("en")};
+  const ConditionalProcessingContext context{.userLanguages = languages,
+                                             .supportedExtensions = kDeclared};
+  ConditionalProcessingComponent conditional;
+  conditional.requiredExtensions = "https://example.test/a";
+  EXPECT_THAT(conditional, EvaluatesToTrueWith(context));
+  EXPECT_THAT(conditional, Not(EvaluatesToTrue()))
+      << "Without a declaration, no extension is supported";
+
+  conditional.systemLanguage = "ru";
+  EXPECT_THAT(conditional, Not(EvaluatesToTrueWith(context)))
+      << "A declared extension does not override a failing systemLanguage";
+}
+
 TEST(SystemLanguageMatchesTest, ExactMatch) {
   EXPECT_THAT("en", MatchesUserLanguage("en"));
   EXPECT_THAT("ru", Not(MatchesUserLanguage("en")));
@@ -90,13 +164,20 @@ TEST(SystemLanguageMatchRankTest, SubtagAndCaseRulesMatchSystemLanguageMatches) 
   EXPECT_THAT(SystemLanguageMatchRank("eng", userLanguages), Eq(std::nullopt));
 }
 
+/// Matches a \ref ConditionalProcessingComponent whose non-language attributes pass with no
+/// declared extensions.
+MATCHER(NonLanguagePasses, std::string("non-language conditional-processing attributes ") +
+                               (negation ? "fail" : "pass")) {
+  return NonLanguageConditionalProcessingPasses(arg, {});
+}
+
 TEST(NonLanguageConditionalProcessingPassesTest, IgnoresSystemLanguage) {
   ConditionalProcessingComponent conditional;
   conditional.systemLanguage = "ru-RU";
-  EXPECT_TRUE(NonLanguageConditionalProcessingPasses(conditional));
+  EXPECT_THAT(conditional, NonLanguagePasses());
 
   conditional.requiredExtensions = "http://example.org/bogus";
-  EXPECT_FALSE(NonLanguageConditionalProcessingPasses(conditional));
+  EXPECT_THAT(conditional, Not(NonLanguagePasses()));
 }
 
 TEST(EvaluateConditionalProcessingTest, NoAttributesEvaluatesToTrue) {
