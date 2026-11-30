@@ -23,9 +23,11 @@ namespace donner::svg {
  * A missing, zero or negative `width` or `height` disables rendering of the element.
  *
  * Donner does not lay out or render foreign content: the element's children stay in the document
- * tree and in the source, but are never drawn, including any SVG elements among them. The
- * rectangle is the element's object bounding box, so `filter`, `mask` and `clip-path` with
- * `objectBoundingBox` units size against it, and the element is an eligible child of \ref
+ * tree and in the source, but are never drawn, including any SVG elements among them, and they
+ * never count toward a bounding box. The rectangle is the element's object bounding box: an
+ * ancestor's `filter`, `mask` and `clip-path` with `objectBoundingBox` units include it, and the
+ * element's own `filter` and `clip-path` size against it. A `mask` applied directly to the element
+ * does not yet show the element's filter output. The element is an eligible child of \ref
  * xml_switch, so a fallback can follow it:
  *
  * ```xml
