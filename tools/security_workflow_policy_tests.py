@@ -121,6 +121,17 @@ SELF_HOSTED_GATE_PREFIX = (
     "${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && "
     "(github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && "
     "(github.event_name != 'pull_request' || needs.gatekeeper.outputs.docs_only != 'true') && ")
+# main.yml's test jobs skip a docs-only pull request only when its target selection found nothing,
+# because some tests read documentation files. The selection only narrows which pull requests
+# run; the trusted gatekeeper output that follows still decides the runner.
+MAIN_SELF_HOSTED_GATE_PREFIX = SELF_HOSTED_GATE_PREFIX.replace(
+    "(github.event_name != 'pull_request' || needs.gatekeeper.outputs.docs_only != 'true')",
+    "needs.determine-targets.outputs.docs_only_skip != 'true'")
+
+
+def _self_hosted_gate_prefix(path):
+    return MAIN_SELF_HOSTED_GATE_PREFIX if path == ".github/workflows/main.yml" else (
+        SELF_HOSTED_GATE_PREFIX)
 
 
 # Reviewed `runs-on` expressions that are neither a literal label nor `${{ matrix.<key> }}`, with
@@ -1453,7 +1464,7 @@ def _runner_violation(path, name, job):
     expected = SELF_HOSTED_LABELS.get((path, name))
     if expected and any({label.lower() for label in labels} != expected for labels in sets):
         return "%s:%s uses unapproved self-hosted capability labels" % (path, name)
-    gate = SELF_HOSTED_GATE_PREFIX + "needs.gatekeeper.outputs.%s == 'true'%s }}" % (
+    gate = _self_hosted_gate_prefix(path) + "needs.gatekeeper.outputs.%s == 'true'%s }}" % (
         SELF_HOSTED_JOBS.get((path, name)), SELF_HOSTED_NARROWING.get((path, name), ""))
     needs = _job_key(job, "needs").strip("[]")
     admitted = ((path, name) in SELF_HOSTED_JOBS and gate == _job_key(job, "if")
@@ -4601,12 +4612,15 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         bcr = ".github/workflows/bcr_preflight.yml"
         perf = ".github/workflows/perf.yml"
         codeql = ".github/workflows/codeql.yml"
-        gate = SELF_HOSTED_GATE_PREFIX + "needs.gatekeeper.outputs.use_self_hosted_linux == 'true'"
+        trusted = "needs.gatekeeper.outputs.use_self_hosted_linux == 'true'"
+        gate = MAIN_SELF_HOSTED_GATE_PREFIX + trusted
         linux = _jobs(files[main])["linux-self-hosted"]
         self.assertIn(gate + " }}", linux)
         cmake = ".github/workflows/cmake.yml"
+        cmake_gate = SELF_HOSTED_GATE_PREFIX + trusted
         narrowing = SELF_HOSTED_NARROWING[(cmake, "cmake-cache-producer")]
-        self.assertIn(gate + narrowing, files[cmake])
+        self.assertIn(cmake_gate + narrowing, files[cmake])
+        selection = "needs.determine-targets.outputs.docs_only_skip != 'true'"
         hosted = "    runs-on: ubuntu-26.04\n"
         ungated = "without the trusted gate"
         self.assertEqual(1, files[bcr].count("        os: [ubuntu-24.04, xcode-27]\n"))
@@ -4616,9 +4630,12 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertIn(hosted, contract)
         self._assert_rejected(lambda files, path: _self_hosted_violations(_workflows(files)), {
             "ungated": (main, files[main].replace(linux, linux.replace(gate + " }}", "true }}", 1), 1), ungated),
-            "qualification narrowing widened": (cmake, files[cmake].replace(gate + narrowing,
-                gate + narrowing.replace(" && ", " || ", 1), 1), ungated),
-            "qualification narrowing dropped": (cmake, files[cmake].replace(gate + narrowing, gate, 1), ungated),
+            "target selection admits the runner": (main, files[main].replace(linux, linux.replace(
+                gate + " }}", gate + " || " + selection + " }}", 1), 1), ungated),
+            "qualification narrowing widened": (cmake, files[cmake].replace(cmake_gate + narrowing,
+                cmake_gate + narrowing.replace(" && ", " || ", 1), 1), ungated),
+            "qualification narrowing dropped": (cmake, files[cmake].replace(
+                cmake_gate + narrowing, cmake_gate, 1), ungated),
             "contract on self-hosted": (main, files[main].replace(contract, contract.replace(
                 hosted, "    runs-on: [self-hosted, linux, arm64]\n", 1), 1), ungated),
             "self-hosted label": (coverage, files[coverage].replace(

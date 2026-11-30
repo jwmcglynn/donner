@@ -185,7 +185,7 @@ Do not freeze the exemption lists in your head — read the current `exempt_path
   dprint may not be installed locally — the config file is authoritative; match it manually if
   the binary is missing.
 - **Bazel files:** `buildifier <file>`.
-- **Never format `third_party/` or `external/`.** Doc-only changes skip formatting and builds.
+- **Never format `third_party/` or `external/`.** Doc-only changes skip formatting; CI skips their builds and tests only when no target reads the changed files.
 
 ## 9. No dead code; refactor in-place
 

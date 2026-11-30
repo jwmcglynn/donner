@@ -171,9 +171,12 @@ PULL_REQUEST_SCENARIOS = ("trusted-pr", "untrusted-pr", "renovate-pr")
 _SHARED_STEP_DIGESTS = {
     # Both entry points include the complete determine_targets.sh in their rendered view.
     ("main.yml", "determine-targets",
-     "Determine affected Bazel targets"): dict.fromkeys(PULL_REQUEST_SCENARIOS, "e5c813ece142166b"),
+     "Determine affected Bazel targets"): dict.fromkeys(PULL_REQUEST_SCENARIOS, "354370c98c52adfe"),
     ("main.yml", "determine-targets",
-     "Extract SHA for hash caching"): dict.fromkeys(PULL_REQUEST_SCENARIOS, "7437ba5f565e2f1b"),
+     "Extract SHA for hash caching"): dict.fromkeys(PULL_REQUEST_SCENARIOS, "cd63507b94cc58f2"),
+    ("main.yml", "determine-targets",
+     "Skip the test jobs of a docs-only change that selects nothing"): dict.fromkeys(
+         PULL_REQUEST_SCENARIOS, "a2108ffd9e27be37"),
 }
 
 SHARED_STEP_ALLOWLIST = {
@@ -741,7 +744,8 @@ def _context(scenario):
         if name.startswith("needs.gatekeeper.outputs.use_self_hosted_"):
             return values["use_self_hosted"]
         if name in ("needs.gatekeeper.outputs.is_duplicate_push",
-                    "needs.gatekeeper.outputs.docs_only"):
+                    "needs.gatekeeper.outputs.docs_only",
+                    "needs.determine-targets.outputs.docs_only_skip"):
             return "false"
         if name in _MODELLED_OUTPUTS:
             return values[_MODELLED_OUTPUTS[name]]
@@ -766,14 +770,18 @@ def _context(scenario):
     return lookup
 
 
-def runs(condition, scenario):
+def runs(condition, scenario, overrides=None):
+    """Whether `condition` holds in `scenario`, with `overrides` replacing context values."""
     if condition is None:
         return True
     if isinstance(condition, bool):
         return condition
     if _RUNNER_OS_ONLY.match(str(condition).strip()):
         return True
-    return _truthy(_Expression(str(condition), _context(scenario)).evaluate())
+    context = _context(scenario)
+    if overrides:
+        context = lambda name, lookup=context: overrides.get(name, lookup(name))  # noqa: E731
+    return _truthy(_Expression(str(condition), context).evaluate())
 
 
 # --- Bazel invocation extraction. ----------------------------------------------------------------
@@ -1876,6 +1884,33 @@ class CiLaneParityTest(unittest.TestCase):
                 with self.subTest(scenario=scenario, condition=condition):
                     with self.assertRaisesRegex(ValueError, "unmodelled context runner.os"):
                         runs(condition, scenario)
+
+    def test_docs_only_pull_requests_run_the_tests_that_read_their_documentation(self):
+        # Some tests read documentation files (release notes, the docs file group, a design
+        # doc), so target selection plans a docs-only pull request too, and its test jobs skip
+        # only on the selection's word that nothing is affected.
+        jobs = _jobs(self.workflows["main.yml"])
+        skip = "needs.determine-targets.outputs.docs_only_skip"
+        self.assertNotIn("docs_only", str(jobs["determine-targets"].get("if") or ""))
+        steps = {_step_name(step): step for step in jobs["determine-targets"]["steps"]}
+        step = steps["Skip the test jobs of a docs-only change that selects nothing"]
+        self.assertEqual((step.get("id"), step.get("run"), step.get("if"), step.get("env")), (
+            "docs_only_skip", "tools/ci/determine_targets.sh skip-docs-only", None,
+            {"DOCS_ONLY": "${{ needs.gatekeeper.outputs.docs_only }}",
+             "AFFECTED": "${{ steps.determine.outputs.affected }}"}))
+        self.assertEqual(jobs["determine-targets"]["outputs"]["docs_only_skip"],
+                         "${{ steps.docs_only_skip.outputs.skip }}")
+        gated = sorted(name for name, job in jobs.items() if skip in str(job.get("if") or ""))
+        for scenario in ("trusted-pr", "untrusted-pr"):
+            with self.subTest(scenario=scenario):
+                ordinary = [name for name in gated if runs(jobs[name].get("if"), scenario)]
+                self.assertNotEqual(ordinary, [])
+                self.assertEqual([name for name in gated
+                                  if runs(jobs[name].get("if"), scenario, {skip: "true"})], [])
+        self.assertEqual(gated, ["coverage-contract", "linux", "linux-self-hosted",
+                                 "linux-self-hosted-turnstile", "macos"])
+        self.assertEqual([name for name, job in jobs.items()
+                          if "needs.gatekeeper.outputs.docs_only" in str(job.get("if") or "")], [])
 
     def test_retired_mac_runner_jobs_cannot_receive_work(self):
         jobs = _jobs(self.workflows["main.yml"])

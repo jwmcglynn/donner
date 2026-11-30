@@ -110,7 +110,7 @@ jobs:
   determine-targets:
     runs-on: ubuntu-26.04
     needs: gatekeeper
-    if: ${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && (github.event_name != 'pull_request' || needs.gatekeeper.outputs.docs_only != 'true') }}
+    if: ${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') }}
     outputs:
       fallback: ${{ steps.determine.outputs.fallback }}
       affected: ${{ steps.determine.outputs.affected }}
@@ -118,6 +118,7 @@ jobs:
       browser_affected: ${{ steps.determine.outputs.browser_affected }}
       metal_affected: ${{ steps.determine.outputs.metal_affected }}
       wgpu_reference: ${{ steps.select_wgpu_resvg.outputs.run }}
+      docs_only_skip: ${{ steps.docs_only_skip.outputs.skip }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -162,11 +163,21 @@ jobs:
           FULL_TEST: ${{ steps.determine.outputs.full_test }}
         run: tools/ci/determine_targets.sh select-wgpu-reference
 
+      # Some tests read documentation files, so a docs-only pull request skips the test jobs only
+      # when its selection found no affected target.
+      - name: Skip the test jobs of a docs-only change that selects nothing
+        id: docs_only_skip
+        shell: bash
+        env:
+          DOCS_ONLY: ${{ needs.gatekeeper.outputs.docs_only }}
+          AFFECTED: ${{ steps.determine.outputs.affected }}
+        run: tools/ci/determine_targets.sh skip-docs-only
+
   linux:
     # One x86_64 workspace owns native, local-display, linker and closure checks.
     runs-on: ubuntu-26.04
     needs: [gatekeeper, determine-targets]
-    if: ${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && (github.event_name != 'pull_request' || needs.gatekeeper.outputs.docs_only != 'true') && needs.gatekeeper.outputs.use_self_hosted_linux != 'true' }}
+    if: ${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && needs.determine-targets.outputs.docs_only_skip != 'true' && needs.gatekeeper.outputs.use_self_hosted_linux != 'true' }}
     # The read-write BuildBuddy key is a secret of the buildbuddy-write environment. Only
     # runs allowed to write bind it, so other runs never receive that key.
     environment:
@@ -287,7 +298,7 @@ jobs:
   linux-self-hosted-turnstile:
     runs-on: ubuntu-26.04
     needs: [gatekeeper, determine-targets]
-    if: ${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && (github.event_name != 'pull_request' || needs.gatekeeper.outputs.docs_only != 'true') && needs.gatekeeper.outputs.use_self_hosted_linux == 'true' }}
+    if: ${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && needs.determine-targets.outputs.docs_only_skip != 'true' && needs.gatekeeper.outputs.use_self_hosted_linux == 'true' }}
     timeout-minutes: 165
     steps:
       - name: Checkout turnstile action
@@ -319,7 +330,7 @@ jobs:
   linux-self-hosted:
     runs-on: [self-hosted, linux, arm64]
     needs: [gatekeeper, determine-targets, linux-self-hosted-turnstile]
-    if: ${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && (github.event_name != 'pull_request' || needs.gatekeeper.outputs.docs_only != 'true') && needs.gatekeeper.outputs.use_self_hosted_linux == 'true' }}
+    if: ${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && needs.determine-targets.outputs.docs_only_skip != 'true' && needs.gatekeeper.outputs.use_self_hosted_linux == 'true' }}
     # RE-availability SLA lane. A healthy affected-target run is ~21 min. This
     # budget applies only after the hosted turnstile admits this job. It retains
     # ample room for an unusually slow build without making the admission wait
@@ -557,7 +568,7 @@ jobs:
   macos:
     runs-on: xcode-27
     needs: [gatekeeper, determine-targets]
-    if: ${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && (github.event_name != 'pull_request' || needs.gatekeeper.outputs.docs_only != 'true') && needs.gatekeeper.outputs.unified_macos != 'true' }}
+    if: ${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && needs.determine-targets.outputs.docs_only_skip != 'true' && needs.gatekeeper.outputs.unified_macos != 'true' }}
     # The read-write BuildBuddy key is a secret of the buildbuddy-write environment. Only
     # runs allowed to write bind it, so other runs never receive that key.
     environment:
@@ -829,7 +840,7 @@ jobs:
     # Receipt verification only reads the artifacts uploaded by this workflow run.
     runs-on: ubuntu-26.04
     needs: [gatekeeper, determine-targets, linux, linux-self-hosted]
-    if: ${{ !cancelled() && needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && (github.event_name != 'pull_request' || needs.gatekeeper.outputs.docs_only != 'true') && needs.gatekeeper.outputs.use_self_hosted_linux == 'true' }}
+    if: ${{ !cancelled() && needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && needs.determine-targets.outputs.docs_only_skip != 'true' && needs.gatekeeper.outputs.use_self_hosted_linux == 'true' }}
     timeout-minutes: 10
     steps:
       - name: Checkout

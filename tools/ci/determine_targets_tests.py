@@ -757,6 +757,34 @@ class DetermineTest(_ScriptTest):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assert_outputs(outputs, "run=" + expected)
 
+    def test_docs_only_pull_requests_skip_tests_only_when_nothing_is_selected(self):
+        # Some tests read documentation files, so a docs-only change that selects one runs it.
+        for docs_only, affected, expected in (
+            ("true", _NO_AFFECTED_TARGETS, "true"),
+            ("true", "//tools:documented_examples_tests", "false"),
+            ("true", "", "false"),
+            ("false", _NO_AFFECTED_TARGETS, "false"),
+            ("", _NO_AFFECTED_TARGETS, "false"),
+        ):
+            with self.subTest(docs_only=docs_only, affected=affected):
+                result, calls, outputs = self.run_script("skip-docs-only", DOCS_ONLY=docs_only,
+                                                         AFFECTED=affected)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_outputs(outputs, "skip=" + expected)
+                self.assertEqual(calls, [])
+
+    def test_a_docs_only_change_runs_the_tests_that_read_it(self):
+        # A documentation file a test reads is a source of the build graph, so bazel-diff
+        # selects that test, and the docs-only skip then keeps the test jobs running.
+        result, _, outputs = self.determine(changed="docs/a.md\n",
+                                            affected="//tools:documented_examples_tests\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("affected=//tools:documented_examples_tests\n", outputs)
+        affected = outputs.rsplit("affected=", 1)[1].splitlines()[0]
+        result, _, outputs = self.run_script("skip-docs-only", DOCS_ONLY="true", AFFECTED=affected)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_outputs(outputs, "skip=false")
+
     def test_bazel_run_selects_in_the_checkout(self):
         elsewhere = self.work / "runfiles"
         elsewhere.mkdir()

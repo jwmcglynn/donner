@@ -4,8 +4,8 @@
 # tests, and which optional lanes it needs. Each subcommand is one step of the workflow's
 # determine-targets job and writes that step's outputs to $GITHUB_OUTPUT.
 #
-# Usage: tools/ci/determine_targets.sh pr-meta|determine|determine-hosted-editor|select-wgpu-reference
-#        bazel run //tools/ci:plan -- pr-meta|determine|determine-hosted-editor|select-wgpu-reference
+# Usage: tools/ci/determine_targets.sh pr-meta|determine|determine-hosted-editor|select-wgpu-reference|skip-docs-only
+#        bazel run //tools/ci:plan -- pr-meta|determine|determine-hosted-editor|select-wgpu-reference|skip-docs-only
 #
 #   pr-meta                The revision whose bazel-diff hashes the job restores or saves
 #                          (`base_sha`): for a pull request, its test merge's first parent, or
@@ -20,6 +20,10 @@
 #                          from the `determine` outputs passed in WGPU_REFERENCE_AFFECTED,
 #                          WGPU_REFERENCE_CHANGED, WGPU_REFERENCE_UNKNOWN and FULL_TEST (each
 #                          may be unset, which reads as empty).
+#   skip-docs-only         Whether a docs-only pull request skips the test jobs (`skip`): only when
+#                          DOCS_ONLY is `true` and AFFECTED, the `determine` selection, is the
+#                          no-affected-targets placeholder. Some tests read documentation files, so
+#                          a documentation change they read runs them.
 #
 # Run from the workspace checkout. The subcommands read the GitHub Actions default environment
 # (GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REF, GITHUB_SHA, GITHUB_WORKSPACE, RUNNER_TEMP).
@@ -657,8 +661,16 @@ select_wgpu_reference() {
   echo "run=$run_reference" >> "$GITHUB_OUTPUT"
 }
 
+skip_docs_only() {
+  skip=false
+  if [[ "${DOCS_ONLY:-}" == "true" && "${AFFECTED:-}" == "//tools/ci:no_affected_targets" ]]; then
+    skip=true
+  fi
+  echo "skip=$skip" >> "$GITHUB_OUTPUT"
+}
+
 usage() {
-  echo "usage: tools/ci/determine_targets.sh pr-meta|determine|determine-hosted-editor|select-wgpu-reference" >&2
+  echo "usage: tools/ci/determine_targets.sh pr-meta|determine|determine-hosted-editor|select-wgpu-reference|skip-docs-only" >&2
   exit 2
 }
 
@@ -672,5 +684,6 @@ case "$1" in
   determine) determine ;;
   determine-hosted-editor) determine hosted-editor ;;
   select-wgpu-reference) select_wgpu_reference ;;
+  skip-docs-only) skip_docs_only ;;
   *) usage ;;
 esac

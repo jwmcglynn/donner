@@ -128,10 +128,11 @@ the current head's run.
   - `is_duplicate_push`: a push to a branch that already has an open PR is skipped green
     (the PR-event run does the work). A green-skipped push run next to a PR run is intentional
     dedupe, not a failure. Pushes to `main` are never skipped.
-  - `docs_only`: PRs touching only `docs/*`, `CHANGELOG*`, `.editorconfig`, `.gitattributes`,
+  - `docs_only`: PRs touching only `docs/*`, `CHANGELOG*`, `.editorconfig`,
     `.gitignore`, or root-level `*.md` skip the build lanes. `.bazelignore` and `.gitmodules` are
     deliberately NOT in the allowlist (they change Bazel package discovery / vendored deps) —
-    do not widen it.
+    do not widen it. Some tests read documentation files, so determine-targets still runs for a
+    docs-only PR, and its build lanes run when it selects a target.
 - **determine-targets** — runs Tinder `bazel-diff` between the PR base and head SHAs to compute
   the affected target set. Key behaviors:
   - Base hashes are cached keyed on the base SHA (pushes to `main` pre-warm the cache).
