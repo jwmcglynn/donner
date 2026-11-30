@@ -3783,11 +3783,14 @@ constexpr std::string_view kSpanOwnPattern =
 /// the tspan, and the glyph outline paths that must draw the same pixels.
 struct SpanContextPaintCase {
   std::string_view label;
-  std::string_view context;         ///< "use", "marker" or "none" (text drawn directly).
-  std::string_view textAttributes;  ///< Attributes of the `<text>`.
-  std::string_view spanAttributes;  ///< Attributes of the `<tspan>` around "xt".
-  std::string_view textPaint;       ///< Attributes of the paths of the "Te" outlines.
-  std::string_view spanPaint;       ///< Attributes of the paths of the "xt" outlines.
+  std::string_view context;                ///< "use", "marker" or "none" (text drawn directly).
+  std::string_view textAttributes;         ///< Attributes of the `<text>`.
+  std::string_view spanAttributes;         ///< Attributes of the `<tspan>` around "xt".
+  std::string_view textPaint;              ///< Attributes of the paths of the "Te" outlines.
+  std::string_view spanPaint;              ///< Attributes of the paths of the "xt" outlines.
+  std::string_view defs = "";              ///< Paint servers of both documents.
+  std::string_view contextFill = "green";  ///< Fill of the `<use>` or the marker's shape.
+  std::string_view markerOrigin = "0 0";   ///< Where the marker's shape starts.
 };
 
 TEST_F(RendererRegressionTests, TextSpanContextPaintTakesTheContextElementPaint) {
@@ -3798,7 +3801,16 @@ TEST_F(RendererRegressionTests, TextSpanContextPaintTakesTheContextElementPaint)
   // its own, since it would otherwise inherit the `<use>` element's stroke.
   constexpr std::string_view kText =
       R"svg(x="20" y="120" font-family="Noto Sans" font-size="60" )svg";
-  const std::array<SpanContextPaintCase, 8> cases = {{
+  //
+  // A gradient context paint keeps the context element's user space: the marker placed away from
+  // the origin paints the canvas-space gradient, which the outline paths, drawn in the marker's
+  // translated space, reach through a gradient transform that undoes the translation.
+  constexpr std::string_view kContextGradients =
+      R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="30" y1="0" x2="230")svg"
+      R"svg( y2="0"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>)svg"
+      R"svg(</linearGradient><linearGradient id="shifted" href="#g")svg"
+      R"svg( gradientTransform="translate(-30 -20)"/>)svg";
+  const std::array<SpanContextPaintCase, 9> cases = {{
       {"use_span_context_fill", "use", R"svg(fill="black" stroke="none")svg",
        R"svg(fill="context-fill")svg", R"svg(fill="black")svg", R"svg(fill="green")svg"},
       {"use_span_context_stroke", "use", R"svg(fill="black" stroke="none")svg",
@@ -3818,6 +3830,9 @@ TEST_F(RendererRegressionTests, TextSpanContextPaintTakesTheContextElementPaint)
       {"no_context_span_stroke", "none", R"svg(fill="black" stroke="red" stroke-width="1")svg",
        R"svg(stroke="context-stroke")svg", R"svg(fill="black" stroke="red" stroke-width="1")svg",
        R"svg(fill="black")svg"},
+      {"marker_span_context_gradient_away_from_origin", "marker", R"svg(fill="black")svg",
+       R"svg(fill="context-fill")svg", R"svg(fill="black")svg", R"svg(fill="url(#shifted)")svg",
+       kContextGradients, R"svg(url(#g))svg", "30 20"},
   }};
   for (const SpanContextPaintCase& testCase : cases) {
     SCOPED_TRACE(testCase.label);
@@ -3826,15 +3841,18 @@ TEST_F(RendererRegressionTests, TextSpanContextPaintTakesTheContextElementPaint)
                              std::string(testCase.spanAttributes) + ">xt</tspan></text>";
     std::string body;
     if (testCase.context == "use") {
-      body = "<defs>" + text + R"svg(</defs><use href="#text" fill="green" stroke="blue"/>)svg";
+      body = "<defs>" + std::string(testCase.defs) + text +
+             R"svg(</defs><use href="#text" fill=")svg" + std::string(testCase.contextFill) +
+             R"svg(" stroke="blue"/>)svg";
     } else if (testCase.context == "marker") {
-      // The marker's user space is the canvas: its origin sits on the path's start at (0, 0), it
+      // The marker's user space is the canvas translated to the path's start, \c markerOrigin: it
       // does not scale or rotate, and it does not clip. The path itself paints nothing visible.
-      body = R"svg(<defs><marker id="m" markerUnits="userSpaceOnUse" markerWidth="200")svg"
+      body = "<defs>" + std::string(testCase.defs) +
+             R"svg(<marker id="m" markerUnits="userSpaceOnUse" markerWidth="200")svg"
              R"svg( markerHeight="200" overflow="visible">)svg" +
-             text +
-             R"svg(</marker></defs><path d="M 0 0 L 0 1" fill="green" stroke="blue")svg"
-             R"svg( stroke-opacity="0" marker-start="url(#m)"/>)svg";
+             text + R"svg(</marker></defs><path d="M )svg" + std::string(testCase.markerOrigin) +
+             R"svg( l 0 1" fill=")svg" + std::string(testCase.contextFill) +
+             R"svg(" stroke="blue" stroke-opacity="0" marker-start="url(#m)"/>)svg";
     } else {
       body = text;
     }
@@ -3851,11 +3869,14 @@ TEST_F(RendererRegressionTests, TextSpanContextPaintTakesTheContextElementPaint)
     const std::vector<Path> outlines = GlyphOutlines(layoutDocument, "#text");
     ASSERT_THAT(outlines, testing::SizeIs(4));
     const std::span<const Path> all(outlines);
-    std::string paths;
+    std::string paths = "<defs>" + std::string(testCase.defs) + "</defs><g transform=\"translate(" +
+                        std::string(testCase.context == "marker" ? testCase.markerOrigin : "0 0") +
+                        ")\">";
     for (std::size_t i = 0; i < all.size(); ++i) {
       paths += "<path " + std::string(i < 2 ? testCase.textPaint : testCase.spanPaint) + " d=\"" +
                JoinedPathData(all.subspan(i, 1)) + "\"/>";
     }
+    paths += "</g>";
     SVGDocument pathDocument =
         instantiateSubtree(paths, parser::SVGParser::Options(), Vector2i(200, 200));
     const RendererBitmap expected =
