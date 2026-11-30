@@ -94,6 +94,31 @@ TEST(ForeignObjectTests, CssGeometryProperties) {
       "foreign_object_css_geometry", PixelmatchIdentityParams());
 }
 
+TEST(ForeignObjectTests, RuntimeGeometryEditsUpdateTheRectangle) {
+  // Edits after a frame has been drawn, through the same renderer, reach the next frame.
+  std::optional<SVGDocument> document =
+      Parse("<g filter='url(#box)'><foreignObject id='fo' x='1' y='1' width='3' height='3'/></g>");
+  ASSERT_TRUE(document.has_value());
+  Renderer renderer;
+  renderer.draw(*document);
+  const RendererBitmap expected =
+      Render("<g filter='url(#box)'><rect x='4' y='3' width='8' height='6' fill='none'/></g>");
+  int beforeMismatches = 0;
+  CompareBitmapToBitmap(renderer.takeSnapshot(), expected, "foreign_object_before_edit",
+                        {.maxMismatchedPixels = 1 << 20}, &beforeMismatches);
+  ASSERT_GT(beforeMismatches, 0) << "the edit must change the frame for this test to detect it";
+
+  std::optional<SVGElement> element = document->querySelector("#fo");
+  ASSERT_TRUE(element.has_value());
+  element->setAttribute("x", "4");
+  element->setAttribute("y", "3");
+  element->setAttribute("width", "8");
+  element->setAttribute("height", "6");
+  renderer.draw(*document);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), expected, "foreign_object_runtime_geometry_edit",
+                        PixelmatchIdentityParams());
+}
+
 TEST(ForeignObjectTests, TransformOriginIsTheViewBox) {
   // `transform-box` defaults to `view-box`, so the scale pivots on the user-space origin, not on
   // the rectangle's corner.
