@@ -6,6 +6,12 @@
 #include <cstdint>
 #include <type_traits>
 
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+#include <emscripten/threading.h>
+
+#include <cmath>
+#endif
+
 #include "donner/base/Utils.h"
 
 namespace donner::tasks {
@@ -26,7 +32,8 @@ namespace donner::tasks {
  *   (`__platform_wait_uses_type`), so `std::int32_t` is native there too.
  * - Emscripten's libc++ has no platform wait: its `src/atomic.cpp` polls with a timed backoff and
  *   its notify does nothing, whatever the type. The word stays a signed 32-bit integer there, the
- *   width of `emscripten_futex_wait`, for a direct futex wait.
+ *   width of `emscripten_futex_wait`, and a threaded build waits and wakes on it with
+ *   `emscripten_futex_wait` and `emscripten_futex_wake` directly (\ref PlatformParkerHooks).
  * - Windows is not built; which types its standard library waits on natively is not verified.
  */
 #if defined(__APPLE__)
@@ -40,10 +47,11 @@ static_assert(std::atomic<NativeParkerWord>::is_always_lock_free,
 
 /**
  * The platform policy of a \ref Parker over \p WordT: `std::atomic::wait` and
- * `std::atomic::notify_one`, and a hook at each step of \ref Parker::parkUntil that compiles to
- * nothing. Production code uses \ref NoParkerHooks; tests instantiate other word types, and pass
- * policies that model the platform wait queue, count notifications, or hold the sleeper inside a
- * hook.
+ * `std::atomic::notify_one`, or for a 32-bit word in a threaded Emscripten build
+ * `emscripten_futex_wait` and `emscripten_futex_wake`, and a hook at each step of
+ * \ref Parker::parkUntil that compiles to nothing. Production code uses \ref NoParkerHooks; tests
+ * instantiate other word types, and pass policies that model the platform wait queue, count
+ * notifications, or hold the sleeper inside a hook.
  *
  * @tparam WordT The parker word's type, a signed integer.
  */
@@ -60,12 +68,34 @@ struct PlatformParkerHooks {
    * @param order Ordering of the loads that compare the word with \p token.
    */
   static void Wait(const std::atomic<Word>& word, Word token, std::memory_order order) {
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+    if constexpr (kDirectFutex) {
+      // The futex compares the word with the token itself, so a change before the wait returns
+      // at once; any other return re-checks.
+      while (word.load(order) == token) {
+        emscripten_futex_wait(FutexAddress(word), static_cast<std::uint32_t>(token), INFINITY);
+      }
+    } else {
+      word.wait(token, order);
+    }
+#else
     word.wait(token, order);
+#endif
   }
 
   /// Wakes the thread blocked on \p word, if there is one. This is the call that may enter the
   /// kernel.
-  static void NotifyOne(std::atomic<Word>& word) { word.notify_one(); }
+  static void NotifyOne(std::atomic<Word>& word) {
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+    if constexpr (kDirectFutex) {
+      emscripten_futex_wake(FutexAddress(word), 1);
+    } else {
+      word.notify_one();
+    }
+#else
+    word.notify_one();
+#endif
+  }
 
   /// Called by \ref Parker::parkUntil after its condition was false, before it sets the waiting
   /// bit.
@@ -80,6 +110,20 @@ struct PlatformParkerHooks {
 
   /// Called by \ref Parker::unpark after its change found the waiting bit set, before it notifies.
   static void BetweenChangeAndNotify() {}
+
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+private:
+  /// Whether the word is the futex's 32-bit width. Tests instantiate other widths, which keep the
+  /// standard library's polling wait.
+  static constexpr bool kDirectFutex = sizeof(Word) == sizeof(std::uint32_t);
+
+  /// The address of the word's value, which a lock-free atomic stores at the atomic's own address.
+  static volatile void* FutexAddress(const std::atomic<Word>& word) {
+    static_assert(sizeof(std::atomic<Word>) == sizeof(Word),
+                  "The futex waits on the atomic's own storage");
+    return const_cast<std::atomic<Word>*>(&word);
+  }
+#endif
 };
 
 /// The production policy: the platform wait on \ref NativeParkerWord.
