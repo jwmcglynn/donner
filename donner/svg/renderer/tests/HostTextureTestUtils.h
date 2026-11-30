@@ -8,11 +8,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "donner/base/Vector2.h"
 #include "donner/gpu/Descriptors.h"
 #include "donner/gpu/Device.h"
+#include "donner/gpu/DeviceObserver.h"
 #include "donner/gpu/Handles.h"
 #include "donner/svg/renderer/RendererImage.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
@@ -73,5 +75,50 @@ gpu::Texture MakeHostTexture(geode::GeodeDevice& device, Vector2i size, TexelFun
   EXPECT_FALSE(written.hasError()) << "writeTexture failed";
   return texture;
 }
+
+/**
+ * Counts the texture bytes \p device's runtime device accepts for upload, from every renderer on
+ * the device, offscreen instances included, while it is alive. It stands in for the device's own
+ * counter observer and forwards everything to it, so the device's counters still see all work.
+ */
+class DeviceTextureUploadCounter final : public gpu::DeviceObserver {
+public:
+  /// Installs the counter on \p device's runtime device. @param device Device to watch.
+  explicit DeviceTextureUploadCounter(geode::GeodeDevice& device)
+      : runtime_(device.runtimeDevice()), forward_(device.runtimeCounterObserverForTesting()) {
+    runtime_.removeObserver(forward_);
+    EXPECT_FALSE(runtime_.installObserver(*this).hasError()) << "installObserver failed";
+  }
+
+  /// Puts the device's own observer back.
+  ~DeviceTextureUploadCounter() override {
+    runtime_.removeObserver(*this);
+    EXPECT_FALSE(runtime_.installObserver(forward_).hasError()) << "reinstalling failed";
+  }
+
+  DeviceTextureUploadCounter(const DeviceTextureUploadCounter&) = delete;
+  DeviceTextureUploadCounter& operator=(const DeviceTextureUploadCounter&) = delete;
+
+  /// Texture bytes uploaded since the previous call.
+  std::uint64_t consumeTextureWriteBytes() { return std::exchange(textureWriteBytes_, 0); }
+
+  void onBufferCreated() override { forward_.onBufferCreated(); }
+  void onTextureCreated() override { forward_.onTextureCreated(); }
+  void onTextureReleased() override { forward_.onTextureReleased(); }
+  void onBindGroupCreated() override { forward_.onBindGroupCreated(); }
+  void onBufferWritten(std::uint64_t byteCount) override { forward_.onBufferWritten(byteCount); }
+  void onTextureWritten(std::uint64_t byteCount) override {
+    textureWriteBytes_ += byteCount;
+    forward_.onTextureWritten(byteCount);
+  }
+  void onSubmitted(std::uint64_t commandBufferCount, std::uint64_t drawCount) override {
+    forward_.onSubmitted(commandBufferCount, drawCount);
+  }
+
+private:
+  gpu::Device& runtime_;
+  gpu::DeviceObserver& forward_;
+  std::uint64_t textureWriteBytes_ = 0;
+};
 
 }  // namespace donner::svg::test

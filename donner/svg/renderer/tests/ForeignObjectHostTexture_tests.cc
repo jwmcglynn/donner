@@ -21,6 +21,8 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/gpu/Device.h"
+#include "donner/gpu/TextureExport.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/SVGForeignObjectElement.h"
@@ -364,7 +366,7 @@ TEST(ForeignObjectHostTextureTests, DestroyedDocumentRetiresItsFrames) {
   EXPECT_THAT(probe.calls.load(), Eq(1));
 }
 
-TEST(ForeignObjectHostTextureTests, RendererTeardownRetiresPendingFrames) {
+TEST(ForeignObjectHostTextureTests, RendererTeardownLeavesRetirementToTheDevice) {
   RetirementProbe probe;
   std::shared_ptr<geode::HostTextureLease> lease;
   {
@@ -378,9 +380,33 @@ TEST(ForeignObjectHostTextureTests, RendererTeardownRetiresPendingFrames) {
     renderer.draw(*document);
     frame = HostTextureFrame{};
     document.reset();
-    EXPECT_THAT(lease->retired(), IsFalse()) << "released, waiting for its submissions";
   }
-  EXPECT_THAT(lease->retired(), IsTrue()) << "the renderer's teardown retires it";
+  EXPECT_THAT(probe.calls.load(), Eq(0))
+      << "a renderer's teardown runs no callbacks; the device is still in use";
+  Settle(*SharedDevice());
+  EXPECT_THAT(lease->retired(), IsTrue());
+  EXPECT_THAT(probe.calls.load(), Eq(1));
+}
+
+TEST(ForeignObjectHostTextureTests, RendererHoldingTheLastDeviceReferenceRetiresAtTeardown) {
+  RetirementProbe probe;
+  std::shared_ptr<geode::HostTextureLease> lease;
+  std::shared_ptr<GeodeDevice> device = FreshDevice();
+  std::weak_ptr<GeodeDevice> weakDevice = device;
+  auto renderer = std::make_unique<RendererGeode>(device);
+  {
+    std::optional<SVGDocument> document = Parse(kElement);
+    ASSERT_THAT(document.has_value(), IsTrue());
+    HostTextureFrame frame = WrapPattern(*device, kFrameSize, PatternTexel, probe.callback());
+    lease = frame.lease;
+    ASSERT_THAT(ForeignObject(*document).setRenderTarget(frame.frame), IsTrue());
+    renderer->draw(*document);
+  }
+  device.reset();
+  EXPECT_THAT(probe.calls.load(), Eq(0));
+  renderer.reset();
+  EXPECT_THAT(weakDevice.expired(), IsTrue());
+  EXPECT_THAT(lease->retired(), IsTrue()) << "the device's teardown retires it";
   EXPECT_THAT(probe.calls.load(), Eq(1));
 }
 
@@ -462,6 +488,116 @@ TEST(ForeignObjectHostTextureTests, ReclaimedTextureCanBeLentAgain) {
   CompareBitmapToBitmap(Draw(renderer, *document),
                         Composed(Backdrop(), kFrameSize, Solid(color), kFrameOffset),
                         "foreign_object_host_texture_reclaimed", PixelmatchIdentityParams());
+}
+
+TEST(ForeignObjectHostTextureTests, CallbackMayDropTheRendererAndTheDevice) {
+  std::optional<SVGDocument> document = Parse(kElement);
+  ASSERT_THAT(document.has_value(), IsTrue());
+  std::shared_ptr<GeodeDevice> device = FreshDevice();
+  GeodeDevice* const deviceForWaits = device.get();
+  std::weak_ptr<GeodeDevice> weakDevice = device;
+  auto renderer = std::make_unique<RendererGeode>(device);
+  int calls = 0;
+  HostTextureFrame frame = WrapPattern(*device, kFrameSize, PatternTexel, [&] {
+    ++calls;
+    // The renderer holds the last reference to the device, so this tears both down.
+    renderer.reset();
+  });
+  const std::shared_ptr<geode::HostTextureLease> lease = frame.lease;
+  device.reset();
+  ASSERT_THAT(ForeignObject(*document).setRenderTarget(frame.frame), IsTrue());
+  frame = HostTextureFrame{};
+  renderer->draw(*document);
+  ForeignObject(*document).clearRenderTarget();
+
+  // The lease retires inside a later draw, whose own retirement pass runs the callback.
+  for (int attempt = 0; attempt < 4 && renderer != nullptr; ++attempt) {
+    renderer->draw(*document);
+    if (renderer != nullptr) {
+      (void)deviceForWaits->waitForQueueIdle();
+    }
+  }
+  EXPECT_THAT(renderer, testing::IsNull()) << "the callback ran inside a draw";
+  EXPECT_THAT(weakDevice.expired(), IsTrue());
+  EXPECT_THAT(lease->retired(), IsTrue());
+  EXPECT_THAT(calls, Eq(1));
+}
+
+TEST(ForeignObjectHostTextureTests, CallbackMayBindTheNextFrame) {
+  std::optional<SVGDocument> document = Parse(kElement);
+  ASSERT_THAT(document.has_value(), IsTrue());
+  SVGForeignObjectElement element = ForeignObject(*document);
+  const Texel color{40, 200, 40, 255};
+  RetirementProbe next;
+  next.document = &*document;
+  std::shared_ptr<geode::HostTextureLease> nextLease;
+  bool calledUnderAccess = false;
+  bool rebound = false;
+  HostTextureFrame first = WrapPattern(*SharedDevice(), kFrameSize, PatternTexel, [&] {
+    calledUnderAccess = document->handle()->currentThreadHasAccess();
+    HostTextureFrame frame = WrapPattern(*SharedDevice(), kFrameSize, Solid(color), next.callback());
+    nextLease = frame.lease;
+    rebound = element.setRenderTarget(std::move(frame.frame));
+  });
+  const std::shared_ptr<geode::HostTextureLease> firstLease = first.lease;
+  ASSERT_THAT(element.setRenderTarget(std::move(first.frame)), IsTrue());
+  first = HostTextureFrame{};
+  RendererGeode renderer(SharedDevice());
+  renderer.draw(*document);
+  element.clearRenderTarget();
+
+  // The first lease retires inside a later draw, and its callback binds the next frame there.
+  for (int attempt = 0; attempt < 4 && nextLease == nullptr; ++attempt) {
+    renderer.draw(*document);
+    (void)SharedDevice()->waitForQueueIdle();
+  }
+  ASSERT_THAT(nextLease, testing::NotNull());
+  EXPECT_THAT(firstLease->retired(), IsTrue());
+  EXPECT_THAT(rebound, IsTrue());
+  EXPECT_THAT(calledUnderAccess, IsFalse()) << "Donner holds no document access in a callback";
+  CompareBitmapToBitmap(Draw(renderer, *document),
+                        Composed(Backdrop(), kFrameSize, Solid(color), kFrameOffset),
+                        "foreign_object_host_texture_rebound", PixelmatchIdentityParams());
+
+  element.clearRenderTarget();
+  Settle(*SharedDevice());
+  EXPECT_THAT(nextLease->retired(), IsTrue());
+  EXPECT_THAT(next.calls.load(), Eq(1));
+  EXPECT_THAT(next.calledUnderAccess.load(), IsFalse());
+}
+
+TEST(ForeignObjectHostTextureTests, RegistrationOfAnotherContextsTexturePaintsNothing) {
+  // A texture this device only registered, from another context's export, is not this device's to
+  // sample on the host's terms: a registration may hold submission back until its producer is done.
+  std::unique_ptr<GeodeDevice> producer = GeodeDevice::CreateOverPhysicalDeviceOwner(
+      SharedDevice()->physicalDeviceOwner(), gpu::TextureFormat::RGBA8Unorm);
+  ASSERT_THAT(producer, testing::NotNull());
+  gpu::Texture produced = MakeHostTexture(*producer, kFrameSize, PatternTexel);
+  gpu::Result<gpu::TextureExport> exported = producer->runtimeDevice().exportTexture(produced);
+  if (exported.hasError()) {
+    GTEST_SKIP() << "this backend cannot export textures between contexts";
+  }
+  gpu::Result<gpu::Texture> registered =
+      SharedDevice()->runtimeDevice().registerTexture(exported.result());
+  if (registered.hasError()) {
+    GTEST_SKIP() << "this backend cannot register another context's texture";
+  }
+  ASSERT_THAT(registered.result().deviceId(), Eq(SharedDevice()->runtimeDevice().deviceId()));
+
+  std::optional<SVGDocument> document = Parse(kElement);
+  ASSERT_THAT(document.has_value(), IsTrue());
+  HostTextureFrame frame =
+      WrapHostTexture(*SharedDevice(), std::move(registered).result(), kFrameSize);
+  ASSERT_THAT(ForeignObject(*document).setRenderTarget(frame.frame), IsTrue());
+  RendererGeode renderer(SharedDevice());
+  CompareBitmapToBitmap(Draw(renderer, *document), Backdrop(),
+                        "foreign_object_host_texture_registered", PixelmatchIdentityParams());
+  EXPECT_THAT(Counters(*document).skippedTextureDraws, Eq(1u));
+  EXPECT_THAT(SharedDevice()->isDeviceLost(), IsFalse());
+  ForeignObject(*document).clearRenderTarget();
+  frame = HostTextureFrame{};
+  Settle(*SharedDevice());
+  (void)producer->waitForQueueIdle();
 }
 
 }  // namespace
