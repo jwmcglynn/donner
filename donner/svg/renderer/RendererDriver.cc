@@ -47,6 +47,7 @@
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
+#include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/MarkerComponent.h"
 #include "donner/svg/components/paint/MaskComponent.h"
 #include "donner/svg/components/paint/PatternComponent.h"
@@ -536,8 +537,12 @@ components::ResolvedPaintServer resolvePaintServer(Registry& registry, const Pai
 
   if (paint.is<PaintServer::ElementReference>()) {
     const auto& ref = paint.get<PaintServer::ElementReference>();
+    // Only a gradient or pattern paints; a reference to any other element takes the fallback or
+    // paints nothing, as for a shape.
     auto resolvedRef = ref.reference.resolve(registry);
-    if (resolvedRef && resolvedRef->handle) {
+    if (resolvedRef && resolvedRef->handle &&
+        resolvedRef->handle.any_of<components::ComputedGradientComponent,
+                                   components::ComputedPatternComponent>()) {
       return components::PaintResolvedReference{*resolvedRef, ref.fallback, std::nullopt};
     }
 
