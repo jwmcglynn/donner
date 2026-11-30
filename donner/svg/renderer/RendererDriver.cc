@@ -15,7 +15,6 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -250,17 +249,38 @@ private:
 static_assert(components::kMaximumFontChildDocuments ==
               components::SubDocumentCache::Limits{}.maximumDocuments);
 
+template <typename T>
+bool VectorContains(const std::vector<T>& values, const std::type_identity_t<T>& target) {
+  return std::find(values.begin(), values.end(), target) != values.end();
+}
+
+template <typename T>
+bool VectorInsertUnique(std::vector<T>& values, const std::type_identity_t<T>& target) {
+  if (VectorContains(values, target)) {
+    return false;
+  }
+  values.push_back(target);
+  return true;
+}
+
+template <typename T>
+void VectorEraseValue(std::vector<T>& values, const std::type_identity_t<T>& target) {
+  const auto it = std::find(values.begin(), values.end(), target);
+  if (it != values.end()) {
+    values.erase(it);
+  }
+}
+
 class ActiveFontSubDocument {
 public:
-  ActiveFontSubDocument(std::unordered_set<const DocumentState*>& active,
-                        const DocumentState* document)
+  ActiveFontSubDocument(std::vector<const DocumentState*>& active, const DocumentState* document)
       : active_(active), document_(document) {}
-  ~ActiveFontSubDocument() { active_.erase(document_); }
+  ~ActiveFontSubDocument() { VectorEraseValue(active_, document_); }
   ActiveFontSubDocument(const ActiveFontSubDocument&) = delete;
   ActiveFontSubDocument& operator=(const ActiveFontSubDocument&) = delete;
 
 private:
-  std::unordered_set<const DocumentState*>& active_;
+  std::vector<const DocumentState*>& active_;
   const DocumentState* document_;
 };
 
@@ -1390,12 +1410,12 @@ double lengthToPixels(const Lengthd& length, const Box2d& viewBox, const FontMet
 /// content. We filter them out of the main-entity snapshot by entity identity. The same holds
 /// for the paint, mask and marker content instantiated while building a fragment, which
 /// `RenderingInstanceComponent::feImageFragment` marks.
-std::unordered_set<Entity> collectOffscreenFeImageShadowEntities(Registry& registry) {
-  std::unordered_set<Entity> result;
+std::vector<Entity> collectOffscreenFeImageShadowEntities(Registry& registry) {
+  std::vector<Entity> result;
   for (auto view = registry.view<const components::RenderingInstanceComponent>();
        const Entity entity : view) {
     if (view.get<const components::RenderingInstanceComponent>(entity).feImageFragment) {
-      result.insert(entity);
+      result.push_back(entity);
     }
   }
   for (auto view = registry.view<const components::ComputedShadowTreeComponent>();
@@ -1406,10 +1426,12 @@ std::unordered_set<Entity> collectOffscreenFeImageShadowEntities(Registry& regis
         continue;
       }
       for (const Entity shadowEntity : branch.shadowEntities) {
-        result.insert(shadowEntity);
+        result.push_back(shadowEntity);
       }
     }
   }
+  std::sort(result.begin(), result.end());
+  result.erase(std::unique(result.begin(), result.end()), result.end());
   return result;
 }
 
@@ -1459,8 +1481,7 @@ void SeekToEntity(RenderingInstanceView& view, Entity entity) {
 /// draw reaches it only through the instance. Without @p range, the snapshot holds every instance.
 std::vector<Entity> CollectMainEntities(
     Registry& registry, std::optional<std::pair<Entity, Entity>> range = std::nullopt) {
-  const std::unordered_set<Entity> feImageShadowEntities =
-      collectOffscreenFeImageShadowEntities(registry);
+  const std::vector<Entity> feImageShadowEntities = collectOffscreenFeImageShadowEntities(registry);
   std::vector<Entity> entities;
   RenderingInstanceView view(registry);
   if (range) {
@@ -1481,7 +1502,7 @@ std::vector<Entity> CollectMainEntities(
       contentLastDrawOrder =
           std::max(contentLastDrawOrder, DrawnContentLastDrawOrder(registry, instance));
     }
-    if (feImageShadowEntities.count(entity) == 0) {
+    if (!std::binary_search(feImageShadowEntities.begin(), feImageShadowEntities.end(), entity)) {
       entities.push_back(entity);
     }
     view.advance();
@@ -2011,7 +2032,7 @@ std::optional<std::size_t> BoundedShadowTreeEntityCount(Registry& registry, Enti
   };
 
   std::vector<WorkItem> stack = {{root, false}};
-  std::unordered_set<Entity> activeReferences;
+  std::vector<Entity> activeReferences;
   std::size_t scheduledEntities = 1;
   std::size_t count = 0;
   while (!stack.empty()) {
@@ -2021,10 +2042,10 @@ std::optional<std::size_t> BoundedShadowTreeEntityCount(Registry& registry, Enti
       continue;
     }
     if (work.leaving) {
-      activeReferences.erase(work.entity);
+      VectorEraseValue(activeReferences, work.entity);
       continue;
     }
-    if (!activeReferences.insert(work.entity).second) {
+    if (!VectorInsertUnique(activeReferences, work.entity)) {
       continue;
     }
     if (count >= maximumCount) {
@@ -2709,8 +2730,7 @@ bool HasNeutralLeafCompositing(const components::ComputedStyleComponent& style) 
 /// Collect a masked host followed by its mask content, including masks shared with an earlier host.
 std::vector<Entity> CollectMaskReplaySlice(Registry& registry, Entity maskedEntity,
                                            Entity maskFirst, Entity maskLast) {
-  const std::unordered_set<Entity> feImageShadowEntities =
-      collectOffscreenFeImageShadowEntities(registry);
+  const std::vector<Entity> feImageShadowEntities = collectOffscreenFeImageShadowEntities(registry);
   std::vector<Entity> sliceEntities{maskedEntity};
   RenderingInstanceView view(registry);
   while (!view.done() && view.currentEntity() != maskFirst) {
@@ -2721,7 +2741,7 @@ std::vector<Entity> CollectMaskReplaySlice(Registry& registry, Entity maskedEnti
     if (entity == maskedEntity) {
       return {};
     }
-    if (feImageShadowEntities.count(entity) == 0) {
+    if (!std::binary_search(feImageShadowEntities.begin(), feImageShadowEntities.end(), entity)) {
       sliceEntities.push_back(entity);
     }
     if (entity == maskLast) {
@@ -3368,7 +3388,7 @@ void TraceBoundBox(Entity entity, const char* kind, const Box2d& box) {
 std::vector<Entity> CollectMainPaintRange(Registry& registry, Entity firstEntity,
                                           Entity lastEntity) {
   // feImage shadow instances are offscreen-only even when interleaved in this storage.
-  const std::unordered_set<Entity> shadows = collectOffscreenFeImageShadowEntities(registry);
+  const std::vector<Entity> shadows = collectOffscreenFeImageShadowEntities(registry);
   std::vector<Entity> entities;
   RenderingInstanceView view(registry);
   while (!view.done() && view.currentEntity() != firstEntity) {
@@ -3377,7 +3397,7 @@ std::vector<Entity> CollectMainPaintRange(Registry& registry, Entity firstEntity
   bool reachedLast = false;
   while (!view.done() && !reachedLast) {
     reachedLast = view.currentEntity() == lastEntity;
-    if (!shadows.contains(view.currentEntity())) {
+    if (!std::binary_search(shadows.begin(), shadows.end(), view.currentEntity())) {
       entities.push_back(view.currentEntity());
     }
     view.advance();
@@ -5619,13 +5639,13 @@ void RendererDriver::recordChildFontDependencies(SVGDocument& child, Entity targ
 bool RendererDriver::beginSubDocumentFontTraversal(const SVGDocumentHandle& child,
                                                    Registry& hostRegistry, Entity hostEntity) {
   if (!activeFontSubDocuments_) {
-    activeFontSubDocuments_ = std::make_shared<std::unordered_set<const DocumentState*>>();
-    visitedFontSubDocuments_ = std::make_shared<std::unordered_set<const DocumentState*>>();
+    activeFontSubDocuments_ = std::make_shared<std::vector<const DocumentState*>>();
+    visitedFontSubDocuments_ = std::make_shared<std::vector<const DocumentState*>>();
   }
   if (!child || &child->registry() == &hostRegistry ||
       externalUseStyleWork_->isRegistryActive(child->registry()) ||
-      activeFontSubDocuments_->contains(child.get()) ||
-      (!visitedFontSubDocuments_->contains(child.get()) &&
+      VectorContains(*activeFontSubDocuments_, child.get()) ||
+      (!VectorContains(*visitedFontSubDocuments_, child.get()) &&
        visitedFontSubDocuments_->size() >= components::kMaximumFontChildDocuments)) {
     auto& paint =
         hostRegistry.get_or_emplace<components::FontPaintDependenciesComponent>(hostEntity);
@@ -5633,8 +5653,8 @@ bool RendererDriver::beginSubDocumentFontTraversal(const SVGDocumentHandle& chil
     paint.resourceLimit = true;
     return false;
   }
-  visitedFontSubDocuments_->insert(child.get());
-  activeFontSubDocuments_->insert(child.get());
+  VectorInsertUnique(*visitedFontSubDocuments_, child.get());
+  VectorInsertUnique(*activeFontSubDocuments_, child.get());
   return true;
 }
 
@@ -6069,13 +6089,12 @@ const std::vector<std::pair<int, Entity>>& RendererDriver::externalUseInstances(
     return entry->second;
   }
   // Offscreen feImage shadows number their own draw orders and are not drawn in the main tree.
-  const std::unordered_set<Entity> feImageShadowEntities =
-      collectOffscreenFeImageShadowEntities(registry);
+  const std::vector<Entity> feImageShadowEntities = collectOffscreenFeImageShadowEntities(registry);
   for (auto view = registry.view<const components::RenderingInstanceComponent>();
        const Entity entity : view) {
     const auto& instance = view.get<const components::RenderingInstanceComponent>(entity);
     if (instance.dataHandle(registry).all_of<components::ExternalUseComponent>() &&
-        !feImageShadowEntities.contains(entity)) {
+        !std::binary_search(feImageShadowEntities.begin(), feImageShadowEntities.end(), entity)) {
       entry->second.emplace_back(instance.drawOrder, entity);
     }
   }
@@ -6201,8 +6220,7 @@ void RendererDriver::traverseSubDocument(Registry& registry) {
   const bool hostInsideFilterLayer =
       std::exchange(insideEnclosingFilterLayer_, pushedFilterLayers_ != 0);
   // The feImage recursion guard holds entity ids of the registry being prepared.
-  std::unordered_set<entt::id_type>* hostFeImageGuard =
-      std::exchange(feImageFragmentGuard_, nullptr);
+  std::vector<entt::id_type>* hostFeImageGuard = std::exchange(feImageFragmentGuard_, nullptr);
   prepareFilterGraphs(registry, entities);
   RenderingInstanceView view(registry, entities);
   traverse(view, registry);
@@ -6271,8 +6289,8 @@ void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, 
     (void)fontCollectionCache();
     subDriver.fontCollectionCache_ = fontCollectionCache_;
     if (!activeFontSubDocuments_) {
-      activeFontSubDocuments_ = std::make_shared<std::unordered_set<const DocumentState*>>();
-      visitedFontSubDocuments_ = std::make_shared<std::unordered_set<const DocumentState*>>();
+      activeFontSubDocuments_ = std::make_shared<std::vector<const DocumentState*>>();
+      visitedFontSubDocuments_ = std::make_shared<std::vector<const DocumentState*>>();
     }
     subDriver.activeFontSubDocuments_ = activeFontSubDocuments_;
     subDriver.visitedFontSubDocuments_ = visitedFontSubDocuments_;
@@ -6290,7 +6308,7 @@ void RendererDriver::preRenderFeImageFragments(components::FilterGraph& filterGr
                                                Registry& registry, Entity hostEntity,
                                                const std::optional<Box2d>& filterRegion) {
   // Lazily create the recursion guard set if needed.
-  std::unordered_set<entt::id_type> localGuard;
+  std::vector<entt::id_type> localGuard;
   const bool ownsGuard = (feImageFragmentGuard_ == nullptr);
   if (ownsGuard) {
     feImageFragmentGuard_ = &localGuard;
@@ -6342,7 +6360,7 @@ void RendererDriver::preRenderFeImageFragments(components::FilterGraph& filterGr
 
     // Recursion guard: skip if this entity is already being rendered as an feImage fragment.
     const auto entityId = entt::to_integral(targetEntity);
-    if (feImageFragmentGuard_->count(entityId) > 0) {
+    if (VectorContains(*feImageFragmentGuard_, entityId)) {
       if (verbose_) {
         std::cerr << "[preRenderFeImageFragments] Skipping recursive reference to '"
                   << imageNode->fragmentId << "'\n";
@@ -6374,7 +6392,7 @@ void RendererDriver::preRenderFeImageFragments(components::FilterGraph& filterGr
     }
 
     // Add to recursion guard before rendering.
-    feImageFragmentGuard_->insert(entityId);
+    VectorInsertUnique(*feImageFragmentGuard_, entityId);
 
     // Check if the element is in the normal render tree.
     const auto* targetInstance =
@@ -6385,7 +6403,7 @@ void RendererDriver::preRenderFeImageFragments(components::FilterGraph& filterGr
     std::optional<components::RenderingContext::FeImageSubtreeResult> shadowResult;
     if (targetInstance == nullptr) {
       if (!reservePreparedFilterShadowTree(registry, targetEntity)) {
-        feImageFragmentGuard_->erase(entityId);
+        VectorEraseValue(*feImageFragmentGuard_, entityId);
         imageNode->fragmentId = RcString();
         continue;
       }
@@ -6407,7 +6425,7 @@ void RendererDriver::preRenderFeImageFragments(components::FilterGraph& filterGr
       lastEntity = targetInstance->subtreeInfo ? targetInstance->subtreeInfo->lastRenderedEntity
                                                : targetEntity;
     } else {
-      feImageFragmentGuard_->erase(entityId);
+      VectorEraseValue(*feImageFragmentGuard_, entityId);
       imageNode->fragmentId = RcString();
       continue;
     }
@@ -6474,7 +6492,7 @@ void RendererDriver::preRenderFeImageFragments(components::FilterGraph& filterGr
     adoptPreparedFilterRaster(*offscreen, *imageNode, *imageBytes, registry);
 
     // Remove from recursion guard after rendering.
-    feImageFragmentGuard_->erase(entityId);
+    VectorEraseValue(*feImageFragmentGuard_, entityId);
 
     // Clear fragmentId since we've rendered to pixels.
     imageNode->fragmentId = RcString();

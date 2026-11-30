@@ -5,7 +5,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -45,8 +44,8 @@ private:
   RendererInterface& renderer_;
 };
 
-void CollectSubtreeEntities(const SVGElement& element, std::unordered_set<Entity>& out) {
-  out.insert(element.entityHandle().entity());
+void CollectSubtreeEntities(const SVGElement& element, std::vector<Entity>& out) {
+  out.push_back(element.entityHandle().entity());
   for (std::optional<SVGElement> child = element.firstChild(); child.has_value();
        child = child->nextSibling()) {
     CollectSubtreeEntities(*child, out);
@@ -244,9 +243,9 @@ using components::ScopedRenderInvalidationRestore;
 /// usually lives in `<defs>` elsewhere), and it wrongly claims instances whose
 /// `<use>` is outside the subtree but whose referenced element is inside it.
 bool InstanceIsInSubtree(Registry& registry, Entity storageEntity,
-                         const std::unordered_set<Entity>& subtreeEntities) {
+                         const std::vector<Entity>& sortedSubtreeEntities) {
   for (Entity current = storageEntity; current != entt::null;) {
-    if (subtreeEntities.count(current) != 0) {
+    if (std::binary_search(sortedSubtreeEntities.begin(), sortedSubtreeEntities.end(), current)) {
       return true;
     }
     const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
@@ -304,15 +303,55 @@ double SubtreeStrokePadding(const Path& path, const PropertyRegistry& properties
   return halfWidth;
 }
 
+void AccumulateWorldBounds(std::optional<Box2d>& total, const Box2d& world) {
+  if (!total) {
+    total = world;
+  } else {
+    total->addBox(world);
+  }
+}
+
+bool AccumulateShapeInstanceBounds(Registry& registry,
+                                   const components::RenderingInstanceComponent& instance,
+                                   const components::ComputedPathComponent& path,
+                                   std::optional<Box2d>& worldBounds) {
+  const auto& style = instance.styleHandle(registry).get<components::ComputedStyleComponent>();
+  if (!RenderingInstanceContributesBounds(instance, style)) {
+    return true;
+  }
+
+  Box2d local = path.spline.bounds();
+  if (style.properties()) {
+    const auto& props = *style.properties();
+    const double strokeWidth = props.strokeWidth.get().value().value;
+    if (ResolvedPaintContributesBounds(
+            instance.resolvedStroke,
+            props.color.get().value().resolve(css::RGBA::RGB(0, 0, 0), /*opacity=*/1.0f),
+            props.opacity.get().value() * props.strokeOpacity.get().value()) &&
+        strokeWidth > 0.0) {
+      const double padding = SubtreeStrokePadding(path.spline, props, strokeWidth);
+      if (!std::isfinite(padding)) {
+        return false;
+      }
+      local = Box2d(local.topLeft - Vector2d(padding, padding),
+                    local.bottomRight + Vector2d(padding, padding));
+    }
+  }
+  if (!local.isEmpty()) {
+    AccumulateWorldBounds(worldBounds, instance.worldFromEntityTransform.transformBox(local));
+  }
+  return true;
+}
+
 SubtreeRenderSpan ResolveSubtreeRenderSpan(Registry& registry,
-                                           const std::unordered_set<Entity>& subtreeEntities) {
+                                           const std::vector<Entity>& sortedSubtreeEntities) {
   SubtreeRenderSpan span;
   int firstDrawOrder = 0;
   int lastDrawOrder = 0;
   for (auto view = registry.view<const components::RenderingInstanceComponent>();
        auto storageEntity : view) {
     const auto& instance = view.get<const components::RenderingInstanceComponent>(storageEntity);
-    if (!InstanceIsInSubtree(registry, storageEntity, subtreeEntities)) {
+    if (!InstanceIsInSubtree(registry, storageEntity, sortedSubtreeEntities)) {
       continue;
     }
 
@@ -331,52 +370,17 @@ SubtreeRenderSpan ResolveSubtreeRenderSpan(Registry& registry,
     const auto* path = components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
                            .template try_get<components::ComputedPathComponent>();
     if (path == nullptr) {
-      // Text roots draw through the text engine rather than
-      // `ComputedPathComponent`; contribute their ink bounds here or a
-      // text-bearing subtree's thumbnail crops to its shape content only.
+      // Text roots draw through the text engine rather than `ComputedPathComponent`.
       if (const std::optional<Box2d> textLocal =
-              TextRootLocalInkBounds(registry, instance.dataEntity);
-          textLocal.has_value()) {
-        const Box2d world = instance.worldFromEntityTransform.transformBox(*textLocal);
-        if (!span.worldBounds) {
-          span.worldBounds = world;
-        } else {
-          span.worldBounds->addBox(world);
-        }
+              TextRootLocalInkBounds(registry, instance.dataEntity)) {
+        AccumulateWorldBounds(span.worldBounds,
+                              instance.worldFromEntityTransform.transformBox(*textLocal));
       }
       continue;
     }
-    const auto& style = instance.styleHandle(registry).get<components::ComputedStyleComponent>();
-    if (!RenderingInstanceContributesBounds(instance, style)) {
-      continue;
-    }
-
-    Box2d local = path->spline.bounds();
-    if (style.properties()) {
-      const auto& props = *style.properties();
-      const double strokeWidth = props.strokeWidth.get().value().value;
-      if (ResolvedPaintContributesBounds(
-              instance.resolvedStroke,
-              props.color.get().value().resolve(css::RGBA::RGB(0, 0, 0), /*opacity=*/1.0f),
-              props.opacity.get().value() * props.strokeOpacity.get().value()) &&
-          strokeWidth > 0.0) {
-        const double padding = SubtreeStrokePadding(path->spline, props, strokeWidth);
-        if (!std::isfinite(padding)) {
-          span.worldBounds.reset();
-          return span;
-        }
-        local = Box2d(local.topLeft - Vector2d(padding, padding),
-                      local.bottomRight + Vector2d(padding, padding));
-      }
-    }
-    if (local.isEmpty()) {
-      continue;
-    }
-    const Box2d world = instance.worldFromEntityTransform.transformBox(local);
-    if (!span.worldBounds) {
-      span.worldBounds = world;
-    } else {
-      span.worldBounds->addBox(world);
+    if (!AccumulateShapeInstanceBounds(registry, instance, *path, span.worldBounds)) {
+      span.worldBounds.reset();
+      return span;
     }
   }
   return span;
@@ -398,8 +402,11 @@ RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, 
   ParseWarningSink warnings;
   RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
 
-  std::unordered_set<Entity> subtreeEntities;
+  std::vector<Entity> subtreeEntities;
   CollectSubtreeEntities(element, subtreeEntities);
+  std::sort(subtreeEntities.begin(), subtreeEntities.end());
+  subtreeEntities.erase(std::unique(subtreeEntities.begin(), subtreeEntities.end()),
+                        subtreeEntities.end());
   const SubtreeRenderSpan span = ResolveSubtreeRenderSpan(registry, subtreeEntities);
   if (span.firstEntity == entt::null || span.lastEntity == entt::null ||
       !span.worldBounds.has_value() || span.worldBounds->isEmpty() ||

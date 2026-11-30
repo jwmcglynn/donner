@@ -292,6 +292,35 @@ void SeedResourceColors(const Registry& registry, Entity source, PropertyRegistr
   }
 }
 
+struct DefaultPaintProperties {
+  Property<ColorInterpolation, PropertyCascade::Inherit> colorInterpolation{
+      "color-interpolation",
+      []() -> std::optional<ColorInterpolation> { return ColorInterpolation::SRGB; }};
+  Property<css::Color, PropertyCascade::Inherit> color{
+      "color", []() -> std::optional<css::Color> { return css::Color(css::RGBA(0, 0, 0, 0xFF)); }};
+  Property<PaintServer, PropertyCascade::PaintInherit> fill{
+      "fill", []() -> std::optional<PaintServer> {
+        return PaintServer::Solid(css::Color(css::RGBA::RGB(0, 0, 0)));
+      }};
+  Property<PaintServer, PropertyCascade::PaintInherit> stroke{
+      "stroke", []() -> std::optional<PaintServer> { return PaintServer::None(); }};
+  Property<css::Color> stopColor{"stop-color", []() -> std::optional<css::Color> {
+                                   return css::Color(css::RGBA(0, 0, 0, 255));
+                                 }};
+  Property<css::Color> floodColor{"flood-color", []() -> std::optional<css::Color> {
+                                    return css::Color(css::RGBA(0, 0, 0, 255));
+                                  }};
+  Property<css::Color> lightingColor{"lighting-color", []() -> std::optional<css::Color> {
+                                       return css::Color(css::RGBA::RGB(255, 255, 255));
+                                     }};
+};
+
+template <typename Prop>
+const Prop& SelectParentProperty(const PropertyRegistry* parent,
+                                 const Prop PropertyRegistry::* member, const Prop& fallback) {
+  return parent != nullptr ? parent->*member : fallback;
+}
+
 }  // namespace
 
 void ApplyPaintAnimationStyles(const Registry& registry, AnimationResourceBudget* animationBudget,
@@ -302,31 +331,44 @@ void ApplyPaintAnimationStyles(const Registry& registry, AnimationResourceBudget
   if (!enabled || !enabled->enabled || !values) {
     return;
   }
-  static const PropertyRegistry defaults;
-  const auto& inherited = parent && parent->properties() ? *parent->properties() : defaults;
-  const auto& paintParent = inheritPaint ? inherited : defaults;
+  const DefaultPaintProperties defaults;
+  const PropertyRegistry* parentProps =
+      parent && parent->properties() ? &*parent->properties() : nullptr;
+  const PropertyRegistry* paintProps = inheritPaint ? parentProps : nullptr;
+  const auto& inheritedColorInterp = SelectParentProperty(
+      parentProps, &PropertyRegistry::colorInterpolation, defaults.colorInterpolation);
+  const auto& inheritedColor =
+      SelectParentProperty(parentProps, &PropertyRegistry::color, defaults.color);
   SeedResourceColors(registry, source, properties);
   AnimationValueContext context;
-  context.linearRgb = BaseValue(properties.colorInterpolation, inherited.colorInterpolation) ==
+  context.linearRgb = BaseValue(properties.colorInterpolation, inheritedColorInterp) ==
                       ColorInterpolation::LinearRGB;
-  context.currentColor = inherited.color.get()
+  context.currentColor = inheritedColor.get()
                              .value_or(css::Color(css::RGBA::RGB(0, 0, 0)))
                              .resolve(css::RGBA::RGB(0, 0, 0), 1);
-  ApplyPaintProperty(animationBudget, *values, properties.color, inherited.color, context,
+  ApplyPaintProperty(animationBudget, *values, properties.color, inheritedColor, context,
                      properties);
-  context.currentColor = BaseValue(properties.color, inherited.color)
+  context.currentColor = BaseValue(properties.color, inheritedColor)
                              .value_or(css::Color(context.currentColor))
                              .resolve(context.currentColor, 1);
-  ApplyPaintProperty(animationBudget, *values, properties.fill, paintParent.fill, context,
-                     properties);
-  ApplyPaintProperty(animationBudget, *values, properties.stroke, paintParent.stroke, context,
-                     properties);
-  ApplyPaintProperty(animationBudget, *values, properties.stopColor, inherited.stopColor, context,
-                     properties);
-  ApplyPaintProperty(animationBudget, *values, properties.floodColor, inherited.floodColor, context,
-                     properties);
-  ApplyPaintProperty(animationBudget, *values, properties.lightingColor, inherited.lightingColor,
+  ApplyPaintProperty(animationBudget, *values, properties.fill,
+                     SelectParentProperty(paintProps, &PropertyRegistry::fill, defaults.fill),
                      context, properties);
+  ApplyPaintProperty(animationBudget, *values, properties.stroke,
+                     SelectParentProperty(paintProps, &PropertyRegistry::stroke, defaults.stroke),
+                     context, properties);
+  ApplyPaintProperty(
+      animationBudget, *values, properties.stopColor,
+      SelectParentProperty(parentProps, &PropertyRegistry::stopColor, defaults.stopColor), context,
+      properties);
+  ApplyPaintProperty(
+      animationBudget, *values, properties.floodColor,
+      SelectParentProperty(parentProps, &PropertyRegistry::floodColor, defaults.floodColor),
+      context, properties);
+  ApplyPaintProperty(
+      animationBudget, *values, properties.lightingColor,
+      SelectParentProperty(parentProps, &PropertyRegistry::lightingColor, defaults.lightingColor),
+      context, properties);
 }
 
 }  // namespace donner::svg::components

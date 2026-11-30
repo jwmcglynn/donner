@@ -218,17 +218,16 @@ ComputedResourceOpacities ApplyScalarAnimationStyles(
     const Registry& registry, AnimationResourceBudget* animationBudget, Entity source,
     const ComputedStyleComponent* parent, PropertyRegistry& properties, StyleResourceBudget& budget,
     ParseWarningSink& warnings) {
-  static const PropertyRegistry defaults;
-  const PropertyRegistry& inherited =
-      parent && parent->properties() ? *parent->properties() : defaults;
+  const PropertyRegistry* inherited =
+      parent && parent->properties() ? &*parent->properties() : nullptr;
   ApplyRegisteredScalar(registry, animationBudget, source, properties, properties.opacity,
-                        inherited.opacity.get().value());
+                        inherited ? inherited->opacity.get().value() : 1.0);
   ApplyRegisteredScalar(registry, animationBudget, source, properties, properties.fillOpacity,
-                        inherited.fillOpacity.get().value());
+                        inherited ? inherited->fillOpacity.get().value() : 1.0);
   ApplyRegisteredScalar(registry, animationBudget, source, properties, properties.strokeOpacity,
-                        inherited.strokeOpacity.get().value());
+                        inherited ? inherited->strokeOpacity.get().value() : 1.0);
   ApplyRegisteredScalar(registry, animationBudget, source, properties, properties.strokeMiterlimit,
-                        inherited.strokeMiterlimit.get().value());
+                        inherited ? inherited->strokeMiterlimit.get().value() : 4.0);
   auto stop = ResourceOpacityBase(registry, source, false, properties, budget, warnings);
   auto flood = ResourceOpacityBase(registry, source, true, properties, budget, warnings);
   const ComputedResourceOpacities parentValues = parent && parent->resourceOpacities()

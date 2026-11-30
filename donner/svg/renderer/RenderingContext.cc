@@ -6,7 +6,6 @@
 #include <map>
 #include <optional>
 #include <set>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -718,10 +717,19 @@ public:
     Entity ownFillPattern = entt::null;    ///< Pattern of the instance's own fill.
     Entity ownStrokePattern = entt::null;  ///< Pattern of the instance's own stroke.
     std::vector<SpanPatternPaint> patterns;
-    /// (pattern, kind) keys already in \ref patterns, so the walk stays linear in its spans.
-    std::unordered_set<std::uint64_t> recorded;
+    /// Sorted (pattern, kind) keys already in \ref patterns, so the walk stays bounded.
+    std::vector<std::uint64_t> recorded;
     std::vector<Entity> effectSpans;
   };
+
+  static bool InsertRecordedKey(std::vector<std::uint64_t>& recorded, std::uint64_t key) {
+    const auto it = std::lower_bound(recorded.begin(), recorded.end(), key);
+    if (it != recorded.end() && *it == key) {
+      return false;
+    }
+    recorded.insert(it, key);
+    return true;
+  }
 
   /// Records the pattern that \p entity's own fill or stroke references in \p walk, and
   /// instantiates its tile content, unless the instance's own paint or an earlier span of the walk
@@ -740,7 +748,7 @@ public:
     const Entity pattern = resolved->handle.entity();
     if (pattern == (forStroke ? walk.ownStrokePattern : walk.ownFillPattern) ||
         walk.patterns.size() >= kMaxSpanPatternPaints ||
-        !walk.recorded.insert(SpanPatternKey(pattern, forStroke)).second) {
+        !InsertRecordedKey(walk.recorded, SpanPatternKey(pattern, forStroke))) {
       return;
     }
     walk.patterns.push_back(SpanPatternPaint{
