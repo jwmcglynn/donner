@@ -3151,10 +3151,17 @@ void CompositorController::recoverFailedExclusivePromotion() {
 }
 
 void CompositorController::reconcileLayers(Registry& registry) {
+  // A prepared document gives every entity that draws a render instance. One without, such as a
+  // `<use>` whose reference stopped resolving, draws nothing and has no place in paint order, so it
+  // holds no layer; its assignment stays, and the layer returns once it draws again.
+  const bool prepared = documentPrepared_;
+  const auto drawsNothing = [&registry, prepared](Entity entity) {
+    return prepared && !registry.all_of<components::RenderingInstanceComponent>(entity);
+  };
   // Step 1: drop layers whose entity no longer has a non-zero assignment.
   const auto removeIt =
-      std::remove_if(layers_.begin(), layers_.end(), [&registry](const CompositorLayer& layer) {
-        if (!registry.valid(layer.entity())) {
+      std::remove_if(layers_.begin(), layers_.end(), [&](const CompositorLayer& layer) {
+        if (!registry.valid(layer.entity()) || drawsNothing(layer.entity())) {
           return true;
         }
         const auto* assignment = registry.try_get<ComputedLayerAssignmentComponent>(layer.entity());
@@ -3171,7 +3178,7 @@ void CompositorController::reconcileLayers(Registry& registry) {
   auto view = registry.view<ComputedLayerAssignmentComponent>();
   for (const Entity entity : view) {
     const auto& assignment = view.get<ComputedLayerAssignmentComponent>(entity);
-    if (assignment.layerId == 0) {
+    if (assignment.layerId == 0 || drawsNothing(entity)) {
       continue;
     }
 
