@@ -543,3 +543,5 @@ and the Wasm bundles, so the size budgets cannot regress through this example.
 - [ ] Optional fit modes for host content.
 - [ ] Hit testing that reports the element-local point inside a bound element, so hosts can route
       input to their content.
+- [ ] Host texture frames in the browser and Wasm editor, where the application thread owns the
+      GPU device and workers carry only commands and resource identities.
