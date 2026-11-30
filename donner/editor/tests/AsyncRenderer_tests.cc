@@ -711,7 +711,10 @@ TEST(AsyncRendererTest, PresentedFramePlacesAnImageAsADirectRender) {
   ASSERT_FALSE(presented.empty());
 
   svg::Renderer referenceRenderer;
-  referenceRenderer.draw(document);
+  {
+    svg::DocumentWriteAccess access = document.writeAccess();
+    referenceRenderer.draw(document);
+  }
   tests::CompareBitmapToBitmap(presented, referenceRenderer.takeSnapshot(), "presented_image",
                                tests::PixelmatchIdentityParams());
 }
