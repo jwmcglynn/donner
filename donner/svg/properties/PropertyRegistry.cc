@@ -1274,8 +1274,9 @@ ParseResult<Reference> ParseReference(std::string_view tag,
 }
 
 /**
- * Parses a `none | <url>` value, the grammar of `marker-start`, `marker-mid`, `marker-end`, the
- * `marker` shorthand (SVG 2, 13.7.2 and 13.7.3) and `mask` in SVG documents. `none` gives no
+ * Parses a `none | <url>` value, the grammar of `marker-start`, `marker-mid`, `marker-end` and
+ * the `marker` shorthand (SVG 2, 13.7.2 and 13.7.3), and the single-reference subset of `mask`
+ * that Donner supports (the SVG 1.1 grammar; CSS Masking 1 `<mask-layer>#` is not). `none` gives no
  * reference, which still sets the property and so cancels an inherited marker. A `<url>` may be
  * written `url(#m)` or with a quoted string, `url("#m")` (CSS Values 4, 4.5 Resource Locators). A
  * token after the value fails the grammar, so the declaration is ignored (CSS 2.1, 4.2 Rules for

@@ -121,7 +121,7 @@ class ReferencePropertyNoneEditTest
     : public testing::TestWithParam<std::tuple<const char*, Route, bool>> {};
 
 // Setting a marker property to `none` at runtime removes its markers, before and after a first
-// render, like a document parsed with that value.
+// render, like a document whose path has no marker property.
 TEST_P(ReferencePropertyNoneEditTest, NoneRemovesTheMarkers) {
   const auto& [property, route, renderFirst] = GetParam();
   SVGDocument document = instantiateSubtree(Path("", std::string(property) + "='url(#m)'"));
@@ -136,7 +136,7 @@ TEST_P(ReferencePropertyNoneEditTest, NoneRemovesTheMarkers) {
     path->setAttribute("style", std::string(property) + ": none");
   }
 
-  SVGDocument expected = instantiateSubtree(Path("", std::string(property) + "='none'"));
+  SVGDocument expected = instantiateSubtree(Path("", ""));
   std::ostringstream label;
   label << property << "-" << route << (renderFirst ? "-after-render" : "-before-render");
   editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document),
@@ -147,7 +147,19 @@ TEST_P(ReferencePropertyNoneEditTest, NoneRemovesTheMarkers) {
 INSTANTIATE_TEST_SUITE_P(
     Edits, ReferencePropertyNoneEditTest,
     testing::Combine(testing::Values("marker-start", "marker-mid", "marker-end"),
-                     testing::Values(Route::Attribute, Route::Style), testing::Bool()));
+                     testing::Values(Route::Attribute, Route::Style), testing::Bool()),
+    [](const testing::TestParamInfo<std::tuple<const char*, Route, bool>>& info) {
+      std::ostringstream name;
+      name << std::get<0>(info.param) << "_" << std::get<1>(info.param)
+           << (std::get<2>(info.param) ? "_AfterRender" : "_BeforeRender");
+      std::string result = name.str();
+      for (char& c : result) {
+        if (c == '-') {
+          c = '_';
+        }
+      }
+      return result;
+    });
 
 }  // namespace
 }  // namespace donner::svg
