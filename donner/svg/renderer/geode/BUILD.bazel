@@ -235,6 +235,15 @@ donner_cc_library(
 )
 
 donner_cc_test(
+    name = "geode_host_texture_retirement_tests",
+    srcs = ["tests/GeodeHostTextureRetirement_tests.cc"],
+    deps = [
+        ":geode_host_texture_retirement",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "geode_handle_retirement_tests",
     srcs = ["tests/GeodeHandleRetirement_tests.cc"],
     deps = [
