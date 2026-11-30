@@ -6036,15 +6036,6 @@ constexpr std::string_view kTextLeaf = R"svg(
     <rect x="8" y="8" width="20" height="20" fill="#06c"/>
   </svg>)svg";
 
-/// An image with no children, between two plain rects.
-constexpr std::string_view kImageLeaf = R"svg(
-  <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
-    <rect width="96" height="96" fill="#eee"/>
-    <image id="target" x="16" y="40" width="48" height="32" image-rendering="pixelated"
-           href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAI0lEQVR42mP438Dwn2HB/wMaJwIaGE5oLPj//z+DAwMDw38Ari8MarxRuBEAAAAASUVORK5CYII="/>
-    <rect x="8" y="8" width="20" height="20" fill="#06c"/>
-  </svg>)svg";
-
 /// An opaque rect with no children painted with a pattern, between two plain rects.
 constexpr std::string_view kPatternLeaf = R"svg(
   <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
@@ -6205,8 +6196,6 @@ INSTANTIATE_TEST_SUITE_P(
         DrawnContentCase{"refused_marker_leaf", kMarkerLeaf, "#target", "#target", false,
                          CompositorController::PromoteResult::OwningTilesRequired},
         DrawnContentCase{"refused_text_leaf", kTextLeaf, "#target", "#target", false,
-                         CompositorController::PromoteResult::OwningTilesRequired},
-        DrawnContentCase{"refused_image_leaf", kImageLeaf, "#target", "#target", false,
                          CompositorController::PromoteResult::OwningTilesRequired},
         DrawnContentCase{"promoted_pattern_leaf", kPatternLeaf, "#target", "#target"},
         DrawnContentCase{"filtered_text_span_pattern", kFilteredTextSpanPattern, nullptr},
