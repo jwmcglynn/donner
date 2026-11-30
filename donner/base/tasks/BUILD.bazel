@@ -59,6 +59,7 @@ donner_cc_library(
     srcs = [
         "AsyncTaskScope.cc",
         "CoroutineFramePool.cc",
+        "DefaultTaskScheduler.cc",
         "TaskScheduler.cc",
         "TaskScope.cc",
         "WorkerPolicy.cc",
@@ -66,6 +67,7 @@ donner_cc_library(
     hdrs = [
         "AsyncTaskScope.h",
         "CoroutineFramePool.h",
+        "DefaultTaskScheduler.h",
         "ParallelFor.h",
         "Task.h",
         "TaskScheduler.h",
@@ -130,6 +132,17 @@ donner_cc_test(
         ":task_scheduler",
         "//donner/base:gtest_timeout_main",
         "//donner/base:stall_guard",
+        "@com_google_gtest//:gtest",
+    ],
+)
+
+donner_cc_test(
+    name = "default_task_scheduler_tests",
+    srcs = ["tests/DefaultTaskScheduler_tests.cc"],
+    deps = [
+        ":scheduler_test_utils",
+        ":task_scheduler",
+        "//donner/base:gtest_timeout_main",
         "@com_google_gtest//:gtest",
     ],
 )
