@@ -5904,6 +5904,10 @@ struct DrawnContentCase {
   const char* move = nullptr;
   /// Promote only filtered elements by default, so a masked element stays in its static segment.
   bool filterOnlyScope = false;
+  /// Result the explicit promotion must return. Content the range bounds do not model (text,
+  /// marker geometry, images) has no complete interaction tile, so it stays in its owning tiles.
+  CompositorController::PromoteResult::Code expectedPromotion =
+      CompositorController::PromoteResult::PromotedLayer;
 };
 
 void PrintTo(const DrawnContentCase& value, std::ostream* os) {
@@ -5977,6 +5981,42 @@ constexpr std::string_view kMarkerLeaf = R"svg(
     <rect width="96" height="96" fill="#eee"/>
     <path id="target" d="M 20 60 L 76 60" stroke="#333" stroke-width="2" fill="none"
           marker-start="url(#mk)" marker-end="url(#mk)"/>
+    <rect x="8" y="8" width="20" height="20" fill="#06c"/>
+  </svg>)svg";
+
+/// The path with markers of `kMarkerLeaf`, filtered: the filter region bounds the markers, so the
+/// path can be promoted with its markers in its layer.
+constexpr std::string_view kFilteredMarkerLeaf = R"svg(
+  <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+    <defs>
+      <marker id="mk" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="24" refX="12"
+              refY="12" overflow="visible">
+        <circle cx="12" cy="12" r="10" fill="#c60"/>
+      </marker>
+      <filter id="f" filterUnits="userSpaceOnUse" x="4" y="44" width="88" height="32">
+        <feOffset dx="0" dy="0"/>
+      </filter>
+    </defs>
+    <rect width="96" height="96" fill="#eee"/>
+    <path id="target" d="M 20 60 L 76 60" stroke="#333" stroke-width="2" fill="none"
+          marker-start="url(#mk)" marker-end="url(#mk)" filter="url(#f)"/>
+    <rect x="8" y="8" width="20" height="20" fill="#06c"/>
+  </svg>)svg";
+
+/// Opaque text with no children, between two plain rects.
+constexpr std::string_view kTextLeaf = R"svg(
+  <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+    <rect width="96" height="96" fill="#eee"/>
+    <text id="target" x="8" y="64" font-size="32" fill="#333">Text</text>
+    <rect x="8" y="8" width="20" height="20" fill="#06c"/>
+  </svg>)svg";
+
+/// An image with no children, between two plain rects.
+constexpr std::string_view kImageLeaf = R"svg(
+  <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+    <rect width="96" height="96" fill="#eee"/>
+    <image id="target" x="16" y="40" width="48" height="32" image-rendering="pixelated"
+           href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAI0lEQVR42mP438Dwn2HB/wMaJwIaGE5oLPj//z+DAwMDw38Ari8MarxRuBEAAAAASUVORK5CYII="/>
     <rect x="8" y="8" width="20" height="20" fill="#06c"/>
   </svg>)svg";
 
@@ -6108,8 +6148,9 @@ TEST_P(CompositorDrawnContentTest, ComposedFramesMatchFreshRender) {
     if (frame == 1 && item.promote != nullptr) {
       const Entity target = document.querySelector(item.promote)->unsafeEntityHandle().entity();
       ASSERT_EQ(compositor.promoteEntity(target, InteractionHint::Selection),
-                CompositorController::PromoteResult::PromotedLayer)
-          << "a case that names an element to promote must compose that element's layer";
+                item.expectedPromotion);
+      ASSERT_EQ(compositor.isPromoted(target),
+                item.expectedPromotion == CompositorController::PromoteResult::PromotedLayer);
     }
     compositor.renderFrame(viewport);
     expectMatchesFreshRender("frame" + std::to_string(frame));
@@ -6135,7 +6176,13 @@ INSTANTIATE_TEST_SUITE_P(
         DrawnContentCase{"masked_leaf_with_masked_mask_content", kMaskedLeafWithMaskedMaskContent,
                          nullptr},
         DrawnContentCase{"translucent_pattern_leaf", kTranslucentPatternLeaf, nullptr},
-        DrawnContentCase{"promoted_marker_leaf", kMarkerLeaf, "#target"},
+        DrawnContentCase{"promoted_filtered_marker_leaf", kFilteredMarkerLeaf, "#target"},
+        DrawnContentCase{"refused_marker_leaf", kMarkerLeaf, "#target", "#target", false,
+                         CompositorController::PromoteResult::OwningTilesRequired},
+        DrawnContentCase{"refused_text_leaf", kTextLeaf, "#target", "#target", false,
+                         CompositorController::PromoteResult::OwningTilesRequired},
+        DrawnContentCase{"refused_image_leaf", kImageLeaf, "#target", "#target", false,
+                         CompositorController::PromoteResult::OwningTilesRequired},
         DrawnContentCase{"promoted_pattern_leaf", kPatternLeaf, "#target", "#target"},
         DrawnContentCase{"filtered_text_span_pattern", kFilteredTextSpanPattern, nullptr},
         DrawnContentCase{"text_span_pattern_before_layer", kTextSpanPatternBeforeLayer, nullptr,
