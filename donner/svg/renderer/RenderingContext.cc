@@ -1764,20 +1764,14 @@ std::vector<Entity> StripContentFrameMarks(Registry& registry) {
  * they cause no preparation work, and puts them back afterwards. A changed frame needs no
  * preparation: the next draw reads the bound frame. Only drawing consumes the marks, so a
  * preparation for a hit test or a bounds query between a binding and the next frame leaves them
- * for that frame's renderer. Before the marks are set aside, every instance that draws a marked
- * element is marked too.
+ * for that frame's renderer and does no work for them. Spreading the marks to what draws the
+ * element happens in the drawing preparation and in a compositor's reference invalidation.
  */
 class ContentFrameMarksAside {
 public:
-  /// Spread and set aside the marks in \p registry.
+  /// Set aside the marks in \p registry.
   explicit ContentFrameMarksAside(Registry& registry) : registry_(registry) {
-    const auto dirtyView = registry_.view<const DirtyFlagsComponent>();
-    const bool marked = std::any_of(dirtyView.begin(), dirtyView.end(), [&](Entity entity) {
-      return dirtyView.get<const DirtyFlagsComponent>(entity).test(
-          DirtyFlagsComponent::ContentFrame);
-    });
-    if (marked) {
-      InvalidateReferenceDependents(registry_);
+    if (HasContentFrameMarks(registry_)) {
       marked_ = StripContentFrameMarks(registry_);
     }
   }

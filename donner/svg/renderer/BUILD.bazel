@@ -337,6 +337,7 @@ donner_cc_library(
     visibility = ["//donner/svg:__subpackages__"],
     deps = [
         "//donner/svg",
+        "//donner/svg/components:reference_invalidation",
         "//donner/svg/components/style:style_pass_scheduler",
     ],
     # Its compile closure reaches the SheenBidi headers only in the text tiers.

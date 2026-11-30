@@ -151,6 +151,13 @@ public:
    * again, yields an element without a frame. The element holds the frame until it is replaced,
    * cleared or the element is destroyed.
    *
+   * A renderer that redraws only what changed, such as the compositor, learns of a binding from a
+   * mark that the first drawing of the document consumes. Draw the document with one such
+   * renderer between bindings: drawing it first through another renderer, for example for a
+   * screenshot, leaves the compositor showing the previous frame until something else changes.
+   * A binding on an element of a sub-document, such as an SVG document loaded by `<image>`, is
+   * not seen by the parent document's compositor.
+   *
    * A CPU frame (a \ref RendererBitmap) must have positive dimensions of at most 16384 pixels per
    * side, and a row stride that covers its width and fits its pixel buffer. Its pixels are kept
    * with straight alpha, converted once when bound if needed, and are charged to the decoded-image

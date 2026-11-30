@@ -12,8 +12,10 @@
 #include <optional>
 #include <ostream>
 #include <string_view>
+#include <tuple>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/SVGForeignObjectElement.h"
 #include "donner/svg/SVGRectElement.h"
@@ -273,6 +275,53 @@ TEST_F(ForeignObjectInvalidationTest, StructuralEditsMarkNoContentFrame) {
                     components::DirtyFlagsComponent::ContentFrame),
                 IsFalse());
   }
+}
+
+TEST_F(ForeignObjectInvalidationTest, FirstDrawConsumesTheBinding) {
+  // Single consumer: the first drawing preparation after a binding consumes its mark, whichever
+  // renderer draws. A compositor drawing afterwards does not see the binding.
+  ASSERT_THAT(element_->setRenderTarget(RendererImage(Frame(10))), IsTrue());
+  Renderer screenshot;
+  screenshot.draw(*document_);
+  EXPECT_THAT(document_->hasPendingRenderInvalidation(), IsFalse());
+  EXPECT_THAT(document_->registry().view<components::DirtyFlagsComponent>().empty(), IsTrue());
+}
+
+TEST(ForeignObjectQueryWorkTest, HitTestsBetweenBindingAndDrawDoNoWork) {
+  // The frame is drawn through pattern content, so the draw after a binding restyles nothing but
+  // redraws the painted shape. Hit tests before that draw must not do that work, however many.
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <defs><pattern id="p" patternUnits="userSpaceOnUse" width="16" height="16">
+          <foreignObject id="fo" width="8" height="8"/></pattern></defs>
+        <rect id="painted" width="32" height="32" fill="url(#p)"/>
+        <rect x="40" y="40" width="8" height="8" fill="green"/>
+      </svg>)svg",
+      warnings);
+  ASSERT_THAT(parsed.hasError(), IsFalse());
+  SVGDocument document = std::move(parsed.result());
+  SVGForeignObjectElement element = document.querySelector("#fo")->cast<SVGForeignObjectElement>();
+  Renderer renderer;
+  renderer.draw(document);
+  LayoutWork layout(document.registry());
+
+  ASSERT_THAT(element.setRenderTarget(RendererImage(Frame(10))), IsTrue());
+  const PreparationWork before = CaptureWork(document, layout);
+  DonnerController hitTester(document);
+  for (int i = 0; i < 5; ++i) {
+    SCOPED_TRACE(i);
+    std::ignore = hitTester.findIntersecting(Vector2d(10, 10));
+    EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+    EXPECT_THAT(document.hasPendingRenderInvalidation(), IsTrue());
+  }
+
+  renderer.draw(document);
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), IsFalse());
+  const PreparationWork after = CaptureWork(document, layout);
+  EXPECT_THAT(after.fullRebuilds + after.retainedUpdates,
+              Eq(before.fullRebuilds + before.retainedUpdates + 1))
+      << "the draw prepares once to redraw the shape that paints the pattern";
 }
 
 }  // namespace

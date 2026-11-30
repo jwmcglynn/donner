@@ -151,6 +151,93 @@ TEST(ForeignObjectCompositorTests, PatternContent) {
       {"divider"}, "foreign_object_compositor_pattern");
 }
 
+/// A frame bound to an element drawn at (20, 4) through the reference that \p host makes.
+constexpr std::string_view kReferencedElement =
+    "<foreignObject id='fo' x='20' y='4' width='6' height='4'/>";
+
+TEST(ForeignObjectCompositorTests, NestedUseChain) {
+  ExpectNewFrameComposited("<defs>" + std::string(kElement) +
+                               "<use id='inner' href='#fo' x='4'/></defs>" + std::string(kDivider) +
+                               "<use id='copy' href='#inner' x='16'/>",
+                           {"divider"}, "foreign_object_compositor_nested_use");
+}
+
+TEST(ForeignObjectCompositorTests, MaskContent) {
+  ExpectNewFrameComposited("<mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='32' "
+                           "height='16'>" +
+                               std::string(kReferencedElement) + "</mask>" +
+                               std::string(kDivider) +
+                               "<rect id='masked' x='18' y='2' width='12' height='12' "
+                               "fill='yellow' mask='url(#m)'/>",
+                           {"divider"}, "foreign_object_compositor_mask");
+}
+
+TEST(ForeignObjectCompositorTests, MarkerContent) {
+  ExpectNewFrameComposited("<marker id='mk' markerUnits='userSpaceOnUse' markerWidth='8' "
+                           "markerHeight='8' overflow='visible'>" +
+                               std::string(kElement) + "</marker>" + std::string(kDivider) +
+                               "<path id='marked' d='M20 4 L28 4' stroke='black' "
+                               "marker-start='url(#mk)'/>",
+                           {"divider"}, "foreign_object_compositor_marker");
+}
+
+TEST(ForeignObjectCompositorTests, FeImageReference) {
+  ExpectNewFrameComposited("<defs>" + std::string(kReferencedElement) +
+                               "<filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' "
+                               "width='32' height='16'><feImage href='#fo'/></filter></defs>" +
+                               std::string(kDivider) +
+                               "<rect id='filtered' x='18' y='2' width='12' height='12' "
+                               "filter='url(#f)'/>",
+                           {"divider"}, "foreign_object_compositor_feimage");
+}
+
+TEST(ForeignObjectCompositorTests, BindingRedrawsOnlyWhatDrawsTheFrame) {
+  // The element is only in <defs>; its <use> copy sits in the segment after the promoted divider.
+  // A new frame must redraw that segment alone, not the canvas.
+  std::optional<SVGDocument> document = Parse(
+      "<rect x='1' y='10' width='4' height='4' fill='yellow'/><defs>" + std::string(kElement) +
+      "</defs>" + std::string(kDivider) +
+      "<use id='copy' href='#fo' x='20'/><rect id='other' x='26' y='10' width='4' height='4' "
+      "fill='white'/>");
+  ASSERT_THAT(document.has_value(), IsTrue());
+  SVGForeignObjectElement element =
+      document->querySelector("#fo")->cast<SVGForeignObjectElement>();
+  ASSERT_THAT(element.setRenderTarget(Frame(200, 40)), IsTrue());
+  Renderer renderer;
+  CompositorController compositor(*document, renderer);
+  compositor.renderFrame(kViewport);
+  compositor.promoteEntity(EntityOf(*document, "divider"));
+  compositor.promoteEntity(EntityOf(*document, "other"));
+  compositor.renderFrame(kViewport);
+  compositor.renderFrame(kViewport);
+  const auto segmentsBefore = compositor.snapshotSegmentInspectorRows();
+  const auto layersBefore =
+      compositor.snapshotLayerInspectorRows(CompositorController::SnapshotThumbnails::Omit);
+  ASSERT_THAT(segmentsBefore.size(), Ge(2u));
+  ASSERT_THAT(layersBefore.size(), Eq(2u));
+
+  ASSERT_THAT(element.setRenderTarget(Frame(40, 200)), IsTrue());
+  compositor.renderFrame(kViewport);
+  const RendererBitmap composited = renderer.takeSnapshot();
+  const auto segmentsAfter = compositor.snapshotSegmentInspectorRows();
+  const auto layersAfter =
+      compositor.snapshotLayerInspectorRows(CompositorController::SnapshotThumbnails::Omit);
+
+  EXPECT_THAT(segmentsAfter[0].generation, Eq(segmentsBefore[0].generation))
+      << "the segment before the divider does not draw the frame";
+  EXPECT_THAT(segmentsAfter[1].generation, testing::Ne(segmentsBefore[1].generation))
+      << "the segment with the <use> copy draws the frame";
+  ASSERT_THAT(layersAfter.size(), Eq(layersBefore.size()));
+  for (std::size_t i = 0; i < layersAfter.size(); ++i) {
+    EXPECT_THAT(layersAfter[i].rasterizeCount, Eq(layersBefore[i].rasterizeCount))
+        << "layer " << i << " does not draw the frame";
+  }
+  RendererDriver reference(renderer);
+  reference.draw(*document);
+  CompareBitmapToBitmap(composited, renderer.takeSnapshot(), "foreign_object_compositor_targeted",
+                        PixelmatchIdentityParams());
+}
+
 /**
  * Composites \p body, applies \p edit, runs a hit test before the next frame, composites again
  * and compares with a full render.
