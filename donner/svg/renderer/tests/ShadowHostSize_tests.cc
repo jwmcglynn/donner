@@ -41,9 +41,10 @@ constexpr std::string_view kPng =
 
 /// Parses a 16x16 document around \p body.
 std::optional<SVGDocument> Parse(std::string_view body) {
-  const std::string source = "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"
-                             "<rect width='16' height='16' fill='#3070c0'/>" +
-                             std::string(kMask) + std::string(body) + "</svg>";
+  const std::string source =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"
+      "<rect width='16' height='16' fill='#3070c0'/>" +
+      std::string(kMask) + std::string(body) + "</svg>";
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(source, warnings);
   if (parsed.hasError()) {
@@ -74,10 +75,11 @@ void ExpectDirectMaskMatchesGroupMask(std::string_view element, std::string_view
 }
 
 TEST(ShadowHostSizeTests, DirectlyMaskedImageKeepsItsSize) {
-  ExpectDirectMaskMatchesGroupMask("<image x='2' y='3' width='12' height='8' "
-                                   "preserveAspectRatio='none' image-rendering='pixelated' href='" +
-                                       std::string(kPng) + "'/>",
-                                   "masked_image_size");
+  ExpectDirectMaskMatchesGroupMask(
+      "<image x='2' y='3' width='12' height='8' "
+      "preserveAspectRatio='none' image-rendering='pixelated' href='" +
+          std::string(kPng) + "'/>",
+      "masked_image_size");
 }
 
 TEST(ShadowHostSizeTests, DirectlyMaskedNestedSvgKeepsItsSize) {
@@ -110,11 +112,10 @@ TEST(ShadowHostSizeTests, UseSizesAReferencedSvg) {
 }
 
 TEST(ShadowHostSizeTests, UseIgnoresSizeForANonViewportElement) {
-  CompareBitmapToBitmap(
-      Render("<defs><rect id='r' width='12' height='6' fill='green'/></defs>"
-             "<use href='#r' x='2' y='2' width='1' height='1' mask='url(#m)'/>"),
-      Render("<rect x='2' y='2' width='8' height='6' fill='green'/>"), "use_rect_size",
-      PixelmatchIdentityParams());
+  CompareBitmapToBitmap(Render("<defs><rect id='r' width='12' height='6' fill='green'/></defs>"
+                               "<use href='#r' x='2' y='2' width='1' height='1' mask='url(#m)'/>"),
+                        Render("<rect x='2' y='2' width='8' height='6' fill='green'/>"),
+                        "use_rect_size", PixelmatchIdentityParams());
 }
 
 TEST(ShadowHostSizeTests, UseWithMissingTargetKeepsItsAuthoredSize) {
