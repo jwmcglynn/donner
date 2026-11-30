@@ -74,7 +74,6 @@ the whole path.
 
 ## Next Steps
 
-- Land stage 6, the video example, which is in review.
 - Implement stage 5 (compositor performance for bound frames).
 - Get a maintainer decision on the video decoder dependency and the test clip (Open Questions).
 
@@ -142,10 +141,10 @@ is on `main`.
         the element is promoted to its own layer.
   - [ ] A per-layer fast path for content-frame marks on a promoted root, so a new frame
         re-rasterizes only that layer without the slow path's preparation.
-- [ ] Stage 6: `examples/svg_video.cc`.
-  - [ ] Add the decoder as an example-only development dependency, with its license notice.
-  - [ ] Generate the test clip from Donner-rendered frames.
-  - [ ] A headless test that decodes the clip, binds frames and compares rendered output with an
+- [x] Stage 6: `examples/svg_video.cc`.
+  - [x] Add the decoder as an example-only development dependency, with its license notice.
+  - [x] Generate the test clip from Donner-rendered frames.
+  - [x] A headless test that decodes the clip, binds frames and compares rendered output with an
         independently composed expected bitmap.
 
 ## Background

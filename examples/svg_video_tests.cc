@@ -113,6 +113,7 @@ TEST(SvgVideoTest, BoundFramesRenderInsideThePlayer) {
   ASSERT_THAT(frames, SizeIs(kClipFrames));
   std::optional<svg::SVGDocument> document = LoadPlayer();
   ASSERT_THAT(document.has_value(), IsTrue());
+  document->setSupportedExtensions({RcString(svg::kRenderTargetExtension)});
   svg::SVGForeignObjectElement video =
       document->querySelector("#video")->cast<svg::SVGForeignObjectElement>();
 
@@ -130,6 +131,41 @@ TEST(SvgVideoTest, BoundFramesRenderInsideThePlayer) {
                           ComposeExpectedFrame(backdrop, frames[index], kVideoOrigin),
                           "svg_video_frame_" + std::to_string(index), PixelmatchIdentityParams());
   }
+}
+
+TEST(SvgVideoTest, FallbackDrawsWithoutTheDeclaredExtension) {
+  // The player's fallback, as the switch draws it once #video is gone.
+  std::optional<svg::SVGDocument> fallbackOnly = LoadPlayer();
+  ASSERT_THAT(fallbackOnly.has_value(), IsTrue());
+  fallbackOnly->querySelector("#video")->remove();
+  svg::Renderer renderer;
+  renderer.draw(*fallbackOnly);
+  const RendererBitmap fallback = renderer.takeSnapshot();
+
+  // A viewer that does not declare the extension draws the fallback even with a frame bound.
+  const std::vector<RendererBitmap> frames = DecodeCommittedClip();
+  ASSERT_THAT(frames, SizeIs(kClipFrames));
+  std::optional<svg::SVGDocument> undeclared = LoadPlayer();
+  ASSERT_THAT(undeclared.has_value(), IsTrue());
+  ASSERT_THAT(undeclared->querySelector("#video")
+                  ->cast<svg::SVGForeignObjectElement>()
+                  .setRenderTarget(svg::RendererImage(frames[0])),
+              IsTrue());
+  renderer.draw(*undeclared);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), fallback, "svg_video_fallback",
+                        PixelmatchIdentityParams());
+
+  // Declaring it selects the element instead, which draws the bound frame.
+  undeclared->setSupportedExtensions({RcString(svg::kRenderTargetExtension)});
+  renderer.draw(*undeclared);
+  std::optional<svg::SVGDocument> empty = LoadPlayer();
+  ASSERT_THAT(empty.has_value(), IsTrue());
+  empty->setSupportedExtensions({RcString(svg::kRenderTargetExtension)});
+  svg::Renderer emptyRenderer;
+  emptyRenderer.draw(*empty);
+  CompareBitmapToBitmap(renderer.takeSnapshot(),
+                        ComposeExpectedFrame(emptyRenderer.takeSnapshot(), frames[0], kVideoOrigin),
+                        "svg_video_declared", PixelmatchIdentityParams());
 }
 
 TEST(SvgVideoTest, YuvConversionUsesTheStatedMatrix) {

@@ -5,12 +5,10 @@
  * `SVGForeignObjectElement::setRenderTarget`, and renders. Frames are decoded, bound and drawn one
  * at a time, so the player holds only the frame it shows.
  *
- * The `<foreignObject>` is the first child of a `<switch>`, followed by a fallback group. It
- * carries no conditions, so the switch always selects it and the fallback is not drawn. The
- * fallback becomes live when the element carries
- * `requiredExtensions="https://donnersvg.com/extensions/RenderTarget"`, once the host can declare
- * the extensions it supports for `requiredExtensions`: then a document shown without that
- * declaration draws the fallback.
+ * The `<foreignObject>` is the first child of a `<switch>`, followed by a fallback group, and
+ * carries `requiredExtensions="https://donnersvg.com/extensions/RenderTarget"`. The example
+ * declares that extension with `SVGDocument::setSupportedExtensions`, so the switch selects the
+ * element; a viewer that does not declare it draws the fallback instead.
  *
  * Headless, the default, renders every frame and writes PNGs for the chosen ones; it exits
  * non-zero if the clip cannot be read or decoded or a frame cannot be bound or saved. With
@@ -203,6 +201,7 @@ std::unique_ptr<Clip> LoadClip(const std::string& path) {
 }
 //! [decode_clip]
 
+/// The player's `#video` element, with the extension that selects it declared on \p document.
 std::optional<donner::svg::SVGForeignObjectElement> VideoElement(
     donner::svg::SVGDocument& document) {
   std::optional<donner::svg::SVGElement> element = document.querySelector("#video");
@@ -210,10 +209,12 @@ std::optional<donner::svg::SVGForeignObjectElement> VideoElement(
     std::cerr << "The player has no <foreignObject id=\"video\">\n";
     return std::nullopt;
   }
-  // The player's element carries no requiredExtensions, so the host declares nothing. Gating it
-  // with requiredExtensions="https://donnersvg.com/extensions/RenderTarget" also takes declaring
-  // that IRI here, before the first draw, among the extensions the host supports for
-  // `requiredExtensions`.
+  //! [declare_extension]
+  // The element is gated by requiredExtensions: declaring the RenderTarget extension tells the
+  // player's <switch> that this host supplies its content, so the element, not the fallback, is
+  // drawn.
+  document.setSupportedExtensions({donner::RcString(donner::svg::kRenderTargetExtension)});
+  //! [declare_extension]
   return element->cast<donner::svg::SVGForeignObjectElement>();
 }
 

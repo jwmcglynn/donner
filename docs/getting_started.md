@@ -222,6 +222,11 @@ The video example reads and parses an AV1 clip from an IVF file:
 
 \snippet svg_video.cc decode_clip
 
+declares the extension that selects the player's `<foreignObject>` over the fallback that follows
+it in a `<switch>`:
+
+\snippet svg_video.cc declare_extension
+
 then decodes, binds and draws one frame at a time:
 
 \snippet svg_video.cc bind_frame
