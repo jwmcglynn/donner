@@ -42,15 +42,23 @@ public:
 
   /**
    * Set the href attribute for the shadow tree target, which must be an element reference (e.g.
-   * "#otherEntity").
+   * "#otherEntity"), replacing any href the branch already had.
    *
    * @param branchType The branch type to set the href for.
    * @param href The href attribute value.
    */
   void setBranchHref(ShadowBranchType branchType, const RcString& href) {
     assert(branchType != ShadowBranchType::Main);
-    branches_.emplace(branchType, href);
+    branches_.insert_or_assign(branchType, Reference(href));
   }
+
+  /**
+   * Remove the branch of the given type, if any, for a host that no longer references a target
+   * through it.
+   *
+   * @param branchType The branch type to remove.
+   */
+  void clearBranch(ShadowBranchType branchType) { branches_.erase(branchType); }
 
   /**
    * Get the resolved entity for the target of the shadow tree, if the href was able to be resolved.
