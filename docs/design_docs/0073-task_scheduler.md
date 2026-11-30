@@ -267,8 +267,10 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         the preprocessor rule for Emscripten without pthreads (0.75 day).
   - [ ] The compiled-out test variant through a configuration transition, added to
         `VARIANT_SETTINGS`, with the scheduler tests (0.5 day).
-  - [ ] `DefaultTaskScheduler()` and its configure and shutdown calls, and the `--threads`
-        option of `donner-cli` (0.75 day).
+  - [x] `DefaultTaskScheduler()` and its configure and shutdown calls (0.75 day):
+        `//donner/base/tasks:default_task_scheduler_tests`. The `--threads` option of `donner-cli`
+        is in S8's `svg::RendererOptions` item: until a renderer passes its scheduler to a client,
+        no stage of the CLI runs on the default scheduler, and the option would have no effect.
   - [ ] Document the setting, the module attribute, the CMake option, the runtime option and the
         breaking changes of [Renderer threading](#renderer-threading) in `docs/building.md` and
         `docs/multithreading.md` (0.25 day).
@@ -280,7 +282,8 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         `-fno-threadsafe-statics` for Donner's sources when compiled out, and
         `ThreadingMode::ConcurrentDom` rejected when compiled out (1.5 days).
   - [ ] `svg::RendererOptions` replacing the two `Renderer` constructors, with the scheduler
-        field (0.5 day).
+        field, and the `--threads` option of `donner-cli`, which configures the default scheduler
+        that field falls back to (0.5 day).
   - [ ] `AsyncRenderer` renamed `editor::RenderWorker` with `RenderWorkerOptions`, across the
         editor, the editor-control tool, the replay tool and the tests (1.5 days).
   - [ ] The shared iteration function, `Inline` mode, `runIdleWork` slices, and the
@@ -516,8 +519,8 @@ std::size_t DefaultWorkerCount();
 // The process-wide scheduler that Donner entry points use when given none. Created with the
 // configured (or default) options on first use and kept until ShutdownDefaultTaskScheduler() or
 // process exit. At exit it is intentionally leaked, never destroyed by a static destructor: its
-// workers stay parked and it stays reachable from a static pointer, so LeakSanitizer does not
-// report it. A program that wants a clean exit calls ShutdownDefaultTaskScheduler().
+// workers stay parked and it stays reachable from a static pointer. A program that wants a clean
+// exit calls ShutdownDefaultTaskScheduler().
 TaskScheduler& DefaultTaskScheduler();       // Release-asserts after shutdown; no re-creation.
 bool ConfigureDefaultTaskScheduler(TaskSchedulerOptions options); // False once it exists.
 void ShutdownDefaultTaskScheduler();         // Joins its workers; asserts no scope is live.
@@ -692,7 +695,7 @@ Multithreading is on by default. Two controls change that, one at run time and o
     native transition, so the peer benchmarks still build in one invocation.
 - **Defaults per shipped target.**
   - Library: `DefaultWorkerCount()` workers in the default scheduler, created on first use.
-  - `donner-cli`: the default scheduler, with a `--threads=N` option (`0` serial).
+  - `donner-cli`: the default scheduler, with a `--threads <n>` option (`0` serial).
   - Editor, native: `DefaultWorkerCount()` minus one, at least 1, because the UI thread also
     runs; the render worker is a dedicated thread, not counted, and adopts a slot for the style
     pass. An editor setting changes the count.
@@ -1520,6 +1523,7 @@ scheduler's configuration and shutdown) and gets its happens-before edges from t
 | Scope stop request (`TaskScope` and `AsyncTaskScope`) | `requestStop()` and task checks | relaxed store and load | advisory; no data is published through it, and stopped tasks still decrement |
 | Shared-cursor `ParallelFor` cursor | claim the next chunk ordinal | relaxed `fetch_add` | gives each runner a distinct chunk. The scope join publishes the results. |
 | Default scheduler pointer | install, and every `DefaultTaskScheduler()` load | release store under the default-scheduler mutex; acquire load | readers see a fully constructed scheduler; configure and shutdown take the same mutex |
+| Default scheduler pointer | the re-check under the mutex, configure's check and shutdown's exchange | relaxed load and exchange under the default-scheduler mutex | every store happens under that mutex, which orders them |
 
 The design has exactly two store-buffering pairs, and both are sequentially consistent on both
 sides. The publish pairing: a publisher's `globalQueued` increment or adopted bottom store, then
@@ -1922,6 +1926,18 @@ clients that size work from documents.
   elsewhere. `worker_policy_tests` injects failed starts at the thread-creation boundary,
   checks that successful workers have contiguous indices, and checks inline behavior when every
   start fails. Its startup interleaving exercises publication of the final roster.
+- **Default scheduler** (`//donner/base/tasks:default_task_scheduler_tests`): each case runs in
+  a child process of its own, because the state is process-wide. First use creates one scheduler
+  with the default options; the last configuration before first use wins, and configuration after
+  creation or shutdown is refused. With zero workers every spawn runs on the caller. Shutdown
+  joins the workers (on Linux both worker threads then exit; a parked worker never does), a later
+  use fails a release assertion, and shutdown with a live scope fails the scheduler's assertion.
+  Two first callers get one scheduler: a creation hook holds the first caller inside the creation
+  lock and delays it until the second has started. A caller that learns of the scheduler only
+  through a relaxed flag sees it constructed; with the fast path's acquire load relaxed,
+  ThreadSanitizer reports a race on its state. A configuration that another thread's first use
+  learns of only through a relaxed flag still reaches the scheduler; without the lock in the
+  configure call, ThreadSanitizer reports a race on the stored options.
 - **Coroutine tests** (`//donner/base/tasks:task_tests`,
   `//donner/base/tasks:async_task_scope_tests`): lazy single-consumer ownership, nested results,
   bounded native stack depth during symmetric transfer, over-aligned frame storage, cross-thread

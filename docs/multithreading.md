@@ -50,6 +50,33 @@ boundary. The worker acquires one write guard around compositor work and
 snapshot capture. Backend drawing replays the captured render snapshot, so DOM
 mutations made after snapshot capture take effect on a later frame.
 
+## Task Scheduler
+
+`donner/base/tasks` provides a work-stealing task scheduler for parallel work inside Donner.
+Code that runs parallel work takes a `tasks::TaskScheduler`. `tasks::DefaultTaskScheduler()` is
+the process-wide scheduler for entry points that are given none. That scheduler is created on first
+use with `tasks::DefaultWorkerCount()` workers (the available CPUs minus one, from 1 to 32) and kept
+until `tasks::ShutdownDefaultTaskScheduler()` or process exit. At exit it is left in place, with its
+workers parked, rather than destroyed by a static destructor.
+
+To choose the default scheduler's options, call `ConfigureDefaultTaskScheduler()` before anything
+uses it. For example, to run every parallel client serially on its calling thread:
+
+```cpp
+#include "donner/base/tasks/DefaultTaskScheduler.h"
+
+int main() {
+  donner::tasks::ConfigureDefaultTaskScheduler({.workerCount = 0});
+  // ...
+  donner::tasks::ShutdownDefaultTaskScheduler();  // Optional: joins the workers before exit.
+}
+```
+
+`ConfigureDefaultTaskScheduler()` returns false and changes nothing once the default scheduler
+exists. After `ShutdownDefaultTaskScheduler()`, the default scheduler is not created again:
+`DefaultTaskScheduler()` fails an assertion. Shut down only when no other thread is using it and
+no scope of it is live. With zero workers, every client gets the same results as with workers.
+
 ## Validation
 
 Focused checks:
