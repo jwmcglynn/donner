@@ -3,7 +3,8 @@
 namespace donner::tasks {
 
 AsyncTaskScope::AsyncTaskScope(TaskScheduler& scheduler)
-    : scheduler_(scheduler), link_{&count_, nullptr, this} {
+    : scheduler_(scheduler),
+      link_{.counter = &count_, .parker = nullptr, .asyncScope = this, .stop = &stop_} {
   scheduler_.assertSeededOwner();
   if (TaskScheduler::adoptedOnThread_ != nullptr) {
     TaskScheduler::recordAdoptedBirth(link_);

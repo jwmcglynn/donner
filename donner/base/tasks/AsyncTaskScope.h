@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "donner/base/Utils.h"
+#include "donner/base/tasks/ScopeStop.h"
 #include "donner/base/tasks/TaskScheduler.h"
 
 namespace donner::tasks {
@@ -17,6 +18,10 @@ namespace donner::tasks {
 /// asynchronous scope older than the innermost live synchronous scope fails a release assertion.
 /// A younger asynchronous scope may submit. When the target has a slot owned by this caller, its
 /// queued work goes to the global queue while the synchronous scope is live.
+///
+/// \ref requestStop asks the scope's queued tasks not to run, through the same check a
+/// \ref TaskScope's tasks make: each is destroyed unrun when a thread takes it and still completes
+/// the scope's accounting, so the join resumes. Running tasks may poll \ref stopRequested.
 class AsyncTaskScope {
 public:
   /// @param scheduler Runs the scope's tasks and queues its continuation.
@@ -64,6 +69,16 @@ public:
   /// Joins after outstanding work finishes. An empty scope completes synchronously.
   [[nodiscard]] JoinAwaitable join() noexcept { return JoinAwaitable(*this); }
 
+  /**
+   * Requests cooperative cancellation from any thread, before or during the join. A queued task
+   * that observes the request discards its closure and counts as finished. Inline fallback work
+   * still runs.
+   */
+  void requestStop() { stop_.request(); }
+
+  /// Whether \ref requestStop was called; tasks that run long poll it.
+  [[nodiscard]] bool stopRequested() const { return stop_.requested(); }
+
 private:
   friend class TaskScheduler;
   friend class AsyncTaskScopeTestPeer;
@@ -76,6 +91,8 @@ private:
 
   TaskScheduler& scheduler_;
   std::atomic<std::uint64_t> count_{0};
+  /// Checked before each queued task of the scope runs.
+  ScopeStop stop_;
   TaskScheduler::ScopeLink link_;
   std::atomic<bool> joinStarted_{false};
   bool joinCompleted_ = false;  //!< Set by the creating coroutine when join returns.
