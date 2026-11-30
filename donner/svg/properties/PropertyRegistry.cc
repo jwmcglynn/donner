@@ -1273,11 +1273,50 @@ ParseResult<Reference> ParseReference(std::string_view tag,
   return err;
 }
 
+/**
+ * Parses a `none | <url>` value, the grammar of `marker-start`, `marker-mid`, `marker-end`, the
+ * `marker` shorthand (SVG 2, 13.7.2 and 13.7.3) and `mask` in SVG documents. `none` gives no
+ * reference, which still sets the property and so cancels an inherited marker. A `<url>` may be
+ * written `url(#m)` or with a quoted string, `url("#m")` (CSS Values 4, 4.5 Resource Locators). A
+ * token after the value fails the grammar, so the declaration is ignored (CSS 2.1, 4.2 Rules for
+ * handling parsing errors).
+ *
+ * @param tag Property name, for diagnostics.
+ * @param components Trimmed component values of the declaration.
+ * @return The reference, `std::nullopt` for `none`, or a parse error.
+ */
+ParseResult<std::optional<Reference>> ParseReferenceOrNone(
+    std::string_view tag, std::span<const css::ComponentValue> components) {
+  if (const auto ident = parser::TryGetSingleIdent(components);
+      ident && ident->equalsLowercase("none")) {
+    return std::optional<Reference>();
+  }
+  if (components.empty()) {
+    ParseDiagnostic err;
+    err.reason = std::string("Empty ") + std::string(tag) + " value";
+    return err;
+  }
+  if (const std::optional<RcString> url = ParseUrlComponent(components.front())) {
+    if (components.size() == 1) {
+      return std::optional<Reference>(Reference(*url));
+    }
+    ParseDiagnostic err;
+    err.reason = std::string("Unexpected tokens after ") + std::string(tag) + " reference";
+    err.range.start = components[1].sourceOffset();
+    return err;
+  }
+
+  ParseDiagnostic err;
+  err.reason = "Invalid url reference";
+  err.range.start = components.front().sourceOffset();
+  return err;
+}
+
 std::optional<ParseDiagnostic> ApplyMarkerShorthand(PropertyRegistry& registry,
                                                     const parser::PropertyParseFnParams& params) {
   std::optional<Reference> marker;
   if (params.explicitState == PropertyState::NotSet) {
-    auto parsed = ParseReference("marker", params.components());
+    auto parsed = ParseReferenceOrNone("marker", params.components());
     if (parsed.hasError()) {
       return std::move(parsed.error());
     }
@@ -2975,7 +3014,7 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                    return Parse(
                        params,
                        [](const parser::PropertyParseFnParams& params) {
-                         return ParseReference("mask", params.components());
+                         return ParseReferenceOrNone("mask", params.components());
                        },
                        &registry.mask);
                  }},  //
@@ -3038,7 +3077,7 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                    return Parse(
                        params,
                        [](const parser::PropertyParseFnParams& params) {
-                         return ParseReference("marker-start", params.components());
+                         return ParseReferenceOrNone("marker-start", params.components());
                        },
                        &registry.markerStart);
                  }},  //
@@ -3047,7 +3086,7 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                    return Parse(
                        params,
                        [](const parser::PropertyParseFnParams& params) {
-                         return ParseReference("marker-mid", params.components());
+                         return ParseReferenceOrNone("marker-mid", params.components());
                        },
                        &registry.markerMid);
                  }},  //
@@ -3056,7 +3095,7 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                    return Parse(
                        params,
                        [](const parser::PropertyParseFnParams& params) {
-                         return ParseReference("marker-end", params.components());
+                         return ParseReferenceOrNone("marker-end", params.components());
                        },
                        &registry.markerEnd);
                  }},                               //
