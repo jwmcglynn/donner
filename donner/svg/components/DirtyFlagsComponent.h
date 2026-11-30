@@ -49,6 +49,18 @@ struct DirtyFlagsComponent {
     /// Old style order is recorded and the live renderer can verify the narrowed style.
     NarrowedStyle = 1 << 12,
 
+    /**
+     * Only the pixels of the frame bound to this `foreignObject` element changed: a frame was
+     * bound, replaced or cleared. No style, layout, geometry or render-tree input changed, so
+     * render-tree preparation drops the flag without doing any work for it, and the next draw
+     * reads the bound frame.
+     *
+     * Content-changed set: the entities carrying this flag are the elements whose drawn content
+     * changed since the last render-tree preparation. A compositor reads them before preparation,
+     * which clears the flag, to redraw only the layers that contain them.
+     */
+    ContentFrame = 1 << 13,
+
     /// Compound flag: style change that may affect paint, filter, and render instance.
     StyleCascade = Style | Paint | Filter | RenderInstance,
     /// Compound flag: layout change that affects transforms and render instance.
@@ -111,6 +123,11 @@ struct RenderTreeState {
     /// Times reference invalidation rebuilt its map from elements to the `<use>` copies that a
     /// clip path or mask can draw.
     uint64_t useCopyRelationBuilds = 0;
+    /// Prepares that rebuilt the rendering instances, whether or not they recomputed components.
+    uint64_t instanceRebuilds = 0;
+    /// Prepares that found only \ref DirtyFlagsComponent::ContentFrame changes and kept the
+    /// render tree as it was.
+    uint64_t contentFrameOnlyPrepares = 0;
   };
 
   /// Preparation counters for this document.

@@ -125,6 +125,13 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "renderer_image",
+    hdrs = ["RendererImage.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//donner/base"],
+)
+
+donner_cc_library(
     name = "renderer_interface",
     hdrs = [
         "RendererInterface.h",
@@ -133,6 +140,7 @@ donner_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":pixel_format_utils",
+        ":renderer_image",
         ":stroke_params",
         "//donner/base",
         "//donner/css:core",
