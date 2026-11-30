@@ -373,6 +373,7 @@ void GeodeDevice::markDeviceLostAfterWaitTimeout(GpuWaitSite site,
 }
 
 GpuWaitResult GeodeDevice::waitForQueueIdle(std::chrono::milliseconds stallBound) const {
+  queueIdleWaitCount_.fetch_add(1, std::memory_order_relaxed);
   if (isDeviceLost()) {
     return GpuWaitResult::DeviceLost;
   }
@@ -1172,7 +1173,8 @@ bool GeodeDevice::hasIdleWork() const {
     return false;
   }
   if (handleRetirement_->hasPending() || !pendingBindGroups_.empty() ||
-      runtimeDevice_->hasPendingDestroys() || hostTextureRetirement_->hasPending()) {
+      runtimeDevice_->hasPendingDestroys() ||
+      hostTextureRetirement_->hasAwaitingSubmissions()) {
     return true;
   }
   {
@@ -1234,7 +1236,11 @@ void GeodeDevice::drainHostTextureRetirements() {
 
 void GeodeDevice::processHostTextureRetirements() {
   drainHostTextureRetirements();
-  hostTextureRetirement_->notifyRetired();
+  // A callback may destroy this context, for example by dropping the renderer that holds its last
+  // reference, so the retirement is kept alive by a local reference and no member is touched after
+  // the callbacks run.
+  const std::shared_ptr<GeodeHostTextureRetirement> retirement = hostTextureRetirement_;
+  retirement->notifyRetired();
 }
 
 GeodeHandleRetirement::HeldCounts GeodeDevice::retiredHandleCountsForTesting() const {

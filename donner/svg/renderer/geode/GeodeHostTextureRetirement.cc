@@ -93,6 +93,11 @@ bool GeodeHostTextureRetirement::hasPending() const {
   return !released_.empty() || !fenced_.empty() || !toNotify_.empty();
 }
 
+bool GeodeHostTextureRetirement::hasAwaitingSubmissions() const {
+  std::lock_guard lock(mutex_);
+  return !released_.empty() || !fenced_.empty();
+}
+
 GeodeHostTextureRetirement::Counts GeodeHostTextureRetirement::countsForTesting() const {
   std::lock_guard lock(mutex_);
   const auto outstanding = static_cast<std::size_t>(

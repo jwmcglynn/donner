@@ -9416,19 +9416,11 @@ void RendererGeode::setAntialias(bool antialias) {
   impl_->antialias = antialias;
 }
 
-RendererGeode::~RendererGeode() {
-  if (!impl_) {
-    return;
-  }
-  // Drop this renderer's frames first, which releases the host textures they sampled, then retire
-  // those once the submissions that sampled them are done.
-  const std::shared_ptr<geode::GeodeDevice> device = impl_->device;
-  impl_.reset();
-  if (device && device->hostTextureRetirement()->hasPending()) {
-    (void)device->waitForQueueIdle();
-    device->processHostTextureRetirements();
-  }
-}
+// Teardown releases the host textures this renderer's frames held but neither waits for them nor
+// runs lease callbacks: offscreen renderers are torn down inside compositor frames and document
+// draws. The loans retire at the device's next processHostTextureRetirements, or at its teardown
+// when this renderer held the last reference to it.
+RendererGeode::~RendererGeode() = default;
 RendererGeode::RendererGeode(RendererGeode&&) noexcept = default;
 RendererGeode& RendererGeode::operator=(RendererGeode&&) noexcept = default;
 
@@ -9457,18 +9449,22 @@ void RendererGeode::drawDocument(SVGDocument& document, ParseWarningSink* warnin
   // `GeodePathCacheComponent`.
   impl_->ensureCacheInvalidationWired(document.registry());
 
-  RendererDriver driver(*this, impl_->verbose, nullptr, nullptr, warningSink);
-  // A concurrent-DOM document is captured into a snapshot and replayed, and replay must not touch
-  // the live document, so its frames leave its residence alone; only a live draw, which holds write
-  // access for the whole frame, settles it.
-  if (document.threadingMode() != ThreadingMode::ConcurrentDom) {
-    impl_->frameDocument = &document.registry();
+  {
+    RendererDriver driver(*this, impl_->verbose, nullptr, nullptr, warningSink);
+    // A concurrent-DOM document is captured into a snapshot and replayed, and replay must not
+    // touch the live document, so its frames leave its residence alone; only a live draw, which
+    // holds write access for the whole frame, settles it.
+    if (document.threadingMode() != ThreadingMode::ConcurrentDom) {
+      impl_->frameDocument = &document.registry();
+    }
+    driver.draw(document);
+    impl_->frameDocument = nullptr;
   }
-  driver.draw(document);
-  impl_->frameDocument = nullptr;
   // The driver has released document access, so lent host textures can retire and their leases
-  // can call back here.
-  impl_->device->processHostTextureRetirements();
+  // can call back here. A callback may destroy this renderer and, with it, the last reference to
+  // the device, so the device is held locally and nothing of this renderer is touched afterwards.
+  const std::shared_ptr<geode::GeodeDevice> device = impl_->device;
+  device->processHostTextureRetirements();
 }
 
 std::vector<std::optional<gpu::ResourceIdentity>> RendererGeode::layerCompositeTexturesForTesting()
@@ -12244,13 +12240,24 @@ HostTextureFrame WrapHostTexture(GeodeDevice& device, gpu::Texture texture, Vect
   const Vector2i allocation = descriptor.hasResult()
                                   ? svg::SnapshotAllocationExtent(descriptor.result().size)
                                   : Vector2i::Zero();
+#ifdef __EMSCRIPTEN__
+  // Host textures are a native contract: the browser path refuses them, so the frame paints
+  // nothing and is counted.
+  const bool sampleable = false;
+#else
   // Checked against the device itself, so a texture of another device fails here even when it
-  // matches in every other way.
+  // matches in every other way. Every runtime texture is two-dimensional with one layer and one
+  // mip level, so there is no dimension or layer count to check. A registration of another
+  // device's export or a frame acquired from a surface is refused: this device does not own its
+  // backing, a registration may hold submission back until its producer finishes, and the surface
+  // takes its frame back at presentation.
   const bool sampleable = descriptor.hasResult() && texture.deviceId() == runtime.deviceId() &&
+                          runtime.ownsTextureBacking(texture) &&
                           descriptor.result().format == gpu::TextureFormat::RGBA8Unorm &&
                           descriptor.result().sampleCount == 1 &&
                           gpu::HasAllFlags(descriptor.result().usage, gpu::TextureUsage::Sampled) &&
                           svg::SnapshotExtentFits(dimensions, allocation);
+#endif
 
   auto lease = std::make_shared<HostTextureLease>(std::move(onRetired));
   std::shared_ptr<HostTextureLoan> loan =

@@ -126,9 +126,12 @@ public:
   /// where no document access is held.
   void notifyRetired();
 
-  /// Whether a released loan is waiting for its submissions, or a retired lease for its callback,
-  /// so idle maintenance or a teardown has work to do.
+  /// Whether a released loan is waiting for its submissions, or a retired lease for its callback.
   [[nodiscard]] bool hasPending() const;
+
+  /// Whether a released loan is still waiting for its submissions to complete, which only GPU
+  /// progress resolves. A lease waiting only for its callback does not count.
+  [[nodiscard]] bool hasAwaitingSubmissions() const;
 
   /// Loans in each state. Test accessor.
   [[nodiscard]] Counts countsForTesting() const;

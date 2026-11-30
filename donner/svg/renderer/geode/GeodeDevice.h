@@ -288,6 +288,12 @@ public:
   GpuWaitResult waitForQueueIdle(
       std::chrono::milliseconds stallBound = kDefaultGpuWaitTimeout) const;
 
+  /// Number of \ref waitForQueueIdle calls on this context so far, including ones that returned at
+  /// once. Test accessor.
+  [[nodiscard]] uint64_t queueIdleWaitCountForTesting() const {
+    return queueIdleWaitCount_.load(std::memory_order_relaxed);
+  }
+
   /// On native Metal, admit frame work only when fewer than three submissions remain outstanding.
   /// Waits only for the oldest serial needed to make room. Other backends keep their own pacing.
   /// @return False if the queue reported a failure or stopped progressing.
@@ -483,9 +489,14 @@ public:
 
   /**
    * Retires the lent host textures nothing samples any more, and runs the callbacks of every lease
-   * retired so far. Call on this context's thread, with no document access held. The renderer
-   * calls it after each document draw and at its teardown; a host that draws through other paths,
-   * such as a compositor, calls it between frames.
+   * retired so far. Never waits on the GPU: a texture whose sampling submissions are still running
+   * retires on a later call. Call on this context's thread. Donner holds no document access while
+   * the callbacks run.
+   *
+   * `RendererGeode::drawDocument` calls it after each document draw. A host that renders through
+   * other paths, such as a `CompositorController`, must call it itself between frames, or its
+   * leases retire only at the next document draw or at this context's teardown. A callback may
+   * destroy this context (see \ref WrapHostTexture for what a callback may do).
    */
   void processHostTextureRetirements();
 
@@ -1065,6 +1076,9 @@ private:
 
   /// See \ref hostTextureRetirement. Every loan retires during this context's teardown.
   std::shared_ptr<GeodeHostTextureRetirement> hostTextureRetirement_;
+
+  /// See \ref queueIdleWaitCountForTesting.
+  mutable std::atomic<uint64_t> queueIdleWaitCount_{0};
 
   /// Held only when this context created its own runtime device; null when it renders through the
   /// owner's. Declared before \ref impl_ so the pipelines and pooled resources there, which
