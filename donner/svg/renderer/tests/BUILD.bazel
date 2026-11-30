@@ -560,6 +560,25 @@ donner_cc_test(
     ],
 )
 
+# An element that hosts mask content keeps its authored size; only a <use> of a non-viewport
+# element ignores width and height.
+donner_cc_test(
+    name = "shadow_host_size_tests",
+    srcs = ["ShadowHostSize_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "geode",
+    ],
+    deps = [
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/renderer",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 donner_cc_test(
     name = "sub_document_filters_tests",
     srcs = ["SubDocumentFilters_tests.cc"],
