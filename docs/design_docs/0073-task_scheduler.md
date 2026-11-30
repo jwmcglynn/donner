@@ -229,9 +229,11 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
 - [ ] Milestone S5: WebAssembly (4.5 days). After S1.
   - [ ] The inline path for Emscripten without pthreads; pool sizing, worker stack size, start-up
         and isolation probe for the editor build; size and memory measurements (4 days).
-  - [ ] The parker's wait and wake in the threaded build as `emscripten_futex_wait` and
+  - [x] The parker's wait and wake in the threaded build as `emscripten_futex_wait` and
         `emscripten_futex_wake` on its 32-bit word, since that toolchain's `std::atomic::wait`
-        is timed polling with an empty notify (0.5 day).
+        is timed polling with an empty notify (0.5 day):
+        `//donner/base/tasks/wasm:parker_futex_probe_test`, a threaded module run under Node that
+        counts its own futex calls on a parker's word.
   - Done when: both Wasm builds pass their size tests, an editor smoke test records the worker
     count it obtained and the peak heap with the scheduler running, the fixed memory still has
     the headroom its build contract requires, and a test shows scheduler workers' sleeps take the
@@ -1043,13 +1045,15 @@ queue, and *started* once a thread begins running it.
   and wakes another worker, which only adds parallelism. If the shallow worker was waking itself
   at the same moment, exactly one of the two swaps succeeds and only that one counts it.
 
-  On native platforms a parker wait is `std::atomic::wait` on the parker word. In the editor Wasm
-  build it is not: that toolchain's `std::atomic::wait` polls with a timed backoff and its notify
-  does nothing, so the parker there calls `emscripten_futex_wait` and `emscripten_futex_wake` on
-  its 32-bit word directly (Milestone S5). The build wraps `emscripten_futex_wait`
-  (`-Wl,--wrap=emscripten_futex_wait`) for the GPU-owning application pthread; the wrapper passes
-  every other thread straight to the real futex wait, so scheduler workers sleep through
-  `Atomics.wait`, which is permitted on workers. Milestone S5 tests that branch.
+  On native platforms a parker wait is `std::atomic::wait` on the parker word. In a threaded
+  Emscripten build (`__EMSCRIPTEN_PTHREADS__`) it is not: that toolchain's `std::atomic::wait`
+  polls with a timed backoff and its notify does nothing, so the parker's platform policy there
+  calls `emscripten_futex_wait` and `emscripten_futex_wake` on its 32-bit word directly; words of
+  other widths, which only tests use, keep the polling wait. The editor build wraps
+  `emscripten_futex_wait` (`-Wl,--wrap=emscripten_futex_wait`) for the GPU-owning application
+  pthread; the wrapper passes every other thread straight to the real futex wait, so scheduler
+  workers sleep through `Atomics.wait`, which is permitted on workers. Milestone S5 tests that
+  branch.
 - **Local pushes and the parallelism wake.** The owner of a local deque remains responsible for
   running or draining what it pushes. A local closure or coroutine publication can also recruit
   a thief. If there are sleepers and the relaxed search count is zero, a producer tries to reserve
@@ -1768,6 +1772,16 @@ clients that size work from documents.
   checks that a free record is poisoned and that touching one fails. Both components use
   read-modify-writes and no standalone fence, so ThreadSanitizer checks them fully, in their
   `ci_tsan_` variants in the native CI lanes on Linux.
+- **Parker in a threaded WebAssembly build** (`//donner/base/tasks/wasm:parker_futex_probe_test`):
+  a module built in the editor's configuration wraps `emscripten_futex_wait` and
+  `emscripten_futex_wake` and counts the calls on one parker's word. A partner thread parks, the
+  main thread waits until the partner is inside the futex wait, then makes its condition true and
+  unparks it, which must find the waiting bit and wake it through the futex, with exactly one wait
+  and one wake on the word; a 500-round ping-pong between two parkers follows. The threads turn
+  off cancellation, because Emscripten slices a cancelable thread's futex wait and re-compares
+  the word, which would hide a lost wake as a slow poll. With the parker on `std::atomic::wait`
+  the partner never reaches the futex wait and the probe fails at the hang guard; a wake that
+  wakes nobody, or a wait that does not sleep, fails the exact counts.
 - **Parker and return-stack orderings.** Under ThreadSanitizer, on Linux ARMv8, Apple silicon and
   x86-64 Linux, the tests catch each of these weakened: the release of a parker change made
   relaxed, the waiting bit's `fetch_or` made relaxed or release, the wait's loads made relaxed, and
