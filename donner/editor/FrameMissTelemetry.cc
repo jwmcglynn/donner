@@ -8,6 +8,8 @@
 #include <sstream>
 #include <string_view>
 
+#include "donner/base/MathUtils.h"
+
 namespace donner::editor {
 namespace {
 
@@ -99,13 +101,14 @@ void WriteContributorArray(std::ostream& out, const std::array<Contributor, Size
 
 template <std::size_t Size>
 void SortContributors(std::array<Contributor, Size>* contributors, std::size_t count) {
-  std::sort(contributors->begin(), contributors->begin() + static_cast<std::ptrdiff_t>(count),
-            [](const Contributor& lhs, const Contributor& rhs) {
-              if (lhs.ms == rhs.ms) {
-                return lhs.name < rhs.name;
-              }
-              return lhs.ms > rhs.ms;
-            });
+  donner::CompactSort(contributors->begin(),
+                      contributors->begin() + static_cast<std::ptrdiff_t>(count),
+                      [](const Contributor& lhs, const Contributor& rhs) {
+                        if (lhs.ms == rhs.ms) {
+                          return lhs.name < rhs.name;
+                        }
+                        return lhs.ms > rhs.ms;
+                      });
 }
 
 template <std::size_t Size>

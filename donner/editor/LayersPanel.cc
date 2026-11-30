@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/MathUtils.h"
 #include "donner/editor/DisclosureChevron.h"
 #include "donner/editor/EditorTheme.h"
 #include "donner/editor/EmbeddedSvgIcon.h"
@@ -251,7 +252,7 @@ void LayersPanel::refreshSnapshot(const EditorApp& app, svg::Renderer* renderer,
   for (const svg::SVGElement& element : app.selectedElements()) {
     selectionStableIds.push_back(LayerTreeModel::StableIdFor(element));
   }
-  std::sort(selectionStableIds.begin(), selectionStableIds.end());
+  donner::CompactSort(selectionStableIds.begin(), selectionStableIds.end());
 
   thumbnailRefreshStats_ = ThumbnailRefreshStats{
       .documentFrameVersion = documentFrameVersion,

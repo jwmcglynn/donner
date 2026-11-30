@@ -5,6 +5,8 @@
 #include <gtest/gtest.h>
 
 #include <limits>
+#include <memory>
+#include <vector>
 
 namespace donner {
 
@@ -175,6 +177,55 @@ TEST(MathUtils, SolveQuadratic) {
     QuadraticSolution<float> res = SolveQuadratic(1.0f, 5.0f, 2.25f);
     EXPECT_TRUE(res.hasSolution);
     EXPECT_THAT(res.solution, ElementsAre(-0.5f, -4.5f));
+  }
+}
+
+TEST(MathUtils, CompactSort) {
+  {
+    std::vector<int> empty;
+    CompactSort(empty.begin(), empty.end());
+    EXPECT_TRUE(empty.empty());
+  }
+
+  {
+    std::vector<int> single{42};
+    CompactSort(single.begin(), single.end());
+    EXPECT_THAT(single, ElementsAre(42));
+  }
+
+  {
+    std::vector<int> two{9, 1};
+    CompactSort(two.begin(), two.end());
+    EXPECT_THAT(two, ElementsAre(1, 9));
+  }
+
+  {
+    std::vector<int> values{7, 3, 9, 1, 3, 5, 2, 8, 4, 6, 3, 0};
+    CompactSort(values.begin(), values.end());
+    EXPECT_THAT(values, ElementsAre(0, 1, 2, 3, 3, 3, 4, 5, 6, 7, 8, 9));
+  }
+
+  {
+    std::vector<int> descending{5, 4, 3, 2, 1};
+    CompactSort(descending.begin(), descending.end(), std::greater<int>{});
+    EXPECT_THAT(descending, ElementsAre(5, 4, 3, 2, 1));
+    CompactSort(descending.begin(), descending.end());
+    EXPECT_THAT(descending, ElementsAre(1, 2, 3, 4, 5));
+  }
+
+  {
+    std::vector<std::unique_ptr<int>> ptrs;
+    for (int v : {4, 1, 3, 2, 5}) {
+      ptrs.push_back(std::make_unique<int>(v));
+    }
+    CompactSort(
+        ptrs.begin(), ptrs.end(),
+        [](const std::unique_ptr<int>& a, const std::unique_ptr<int>& b) { return *a < *b; });
+    std::vector<int> out;
+    for (const auto& p : ptrs) {
+      out.push_back(*p);
+    }
+    EXPECT_THAT(out, ElementsAre(1, 2, 3, 4, 5));
   }
 }
 

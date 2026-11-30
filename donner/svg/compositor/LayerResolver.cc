@@ -6,6 +6,7 @@
 #include <limits>
 #include <vector>
 
+#include "donner/base/MathUtils.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/compositor/CompositorHintComponent.h"
 #include "donner/svg/compositor/ComputedLayerAssignmentComponent.h"
@@ -136,20 +137,22 @@ void LayerResolver::resolve(Registry& registry, uint32_t maxLayers, const Resolv
   // Sort mandatory candidates deterministically by entity id ascending. All of
   // them take layers as long as budget holds; over-budget mandatory sets both
   // log and count toward `budgetExhaustions` so tests can detect the condition.
-  std::sort(mandatoryCandidates.begin(), mandatoryCandidates.end(),
-            [](const Candidate& a, const Candidate& b) {
-              return static_cast<std::uint32_t>(a.entity) < static_cast<std::uint32_t>(b.entity);
-            });
+  donner::CompactSort(mandatoryCandidates.begin(), mandatoryCandidates.end(),
+                      [](const Candidate& a, const Candidate& b) {
+                        return static_cast<std::uint32_t>(a.entity) <
+                               static_cast<std::uint32_t>(b.entity);
+                      });
 
   // Sort contested candidates by weight descending, ties broken by entity id ascending.
   // TODO: break ties by draw order once RenderingInstanceComponent participates.
-  std::sort(contestedCandidates.begin(), contestedCandidates.end(),
-            [](const Candidate& a, const Candidate& b) {
-              if (a.totalWeight != b.totalWeight) {
-                return a.totalWeight > b.totalWeight;
-              }
-              return static_cast<std::uint32_t>(a.entity) < static_cast<std::uint32_t>(b.entity);
-            });
+  donner::CompactSort(contestedCandidates.begin(), contestedCandidates.end(),
+                      [](const Candidate& a, const Candidate& b) {
+                        if (a.totalWeight != b.totalWeight) {
+                          return a.totalWeight > b.totalWeight;
+                        }
+                        return static_cast<std::uint32_t>(a.entity) <
+                               static_cast<std::uint32_t>(b.entity);
+                      });
 
   // Assignment pass.
   uint32_t nextLayerId = 1;

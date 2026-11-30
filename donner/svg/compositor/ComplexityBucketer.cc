@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/MathUtils.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/compositor/DrawnContent.h"
 #include "donner/svg/renderer/common/RenderingInstanceView.h"
@@ -108,12 +109,13 @@ void ComplexityBucketer::reconcile(Registry& registry) {
   EraseDrawnContentCandidates(registry, candidates);
 
   // Sort: cost descending, ties broken by entity id ascending (deterministic).
-  std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
-    if (a.cost != b.cost) {
-      return a.cost > b.cost;
-    }
-    return static_cast<uint32_t>(a.entity) < static_cast<uint32_t>(b.entity);
-  });
+  donner::CompactSort(candidates.begin(), candidates.end(),
+                      [](const Candidate& a, const Candidate& b) {
+                        if (a.cost != b.cost) {
+                          return a.cost > b.cost;
+                        }
+                        return static_cast<uint32_t>(a.entity) < static_cast<uint32_t>(b.entity);
+                      });
 
   // Effective bucket count: budget minus reserved slots, floored at 0.
   const uint32_t budget = config_.targetBucketCount > config_.reservedSlots

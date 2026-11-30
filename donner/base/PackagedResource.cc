@@ -10,6 +10,7 @@
 #include <set>
 #include <sstream>
 
+#include "donner/base/MathUtils.h"
 #include "donner/base/PackagedResourcePaths.h"
 #ifndef __EMSCRIPTEN__
 #include <dirent.h>
@@ -139,7 +140,7 @@ std::string JsonString(std::string_view value) {
 }
 std::string CanonicalManifest() {
   auto resources = PackagedResources();
-  std::sort(resources.begin(), resources.end(), [](const auto* a, const auto* b) {
+  donner::CompactSort(resources.begin(), resources.end(), [](const auto* a, const auto* b) {
     return std::string_view(a->id) < std::string_view(b->id);
   });
   std::string result = "{\"assets\":[";

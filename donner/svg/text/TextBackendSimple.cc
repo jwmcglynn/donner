@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/MathUtils.h"
 #include "donner/base/Utf8.h"
 #include "donner/svg/text/BidiParagraph.h"
 #define STBTT_DEF extern
@@ -302,7 +303,7 @@ private:
     if (featureList && *featureList != 0) {
       AppendSmcpLookups(reader, *featureList, langSys, indices, steps);
     }
-    std::sort(indices.begin(), indices.end());
+    donner::CompactSort(indices.begin(), indices.end());
     indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
     return indices;
   }

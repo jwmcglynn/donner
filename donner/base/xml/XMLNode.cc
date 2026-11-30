@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "donner/base/FileOffset.h"
+#include "donner/base/MathUtils.h"
 #include "donner/base/Utf8.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLEscape.h"
@@ -376,7 +377,7 @@ void PruneProjectedTextRecords(ProjectedTextRecordsComponent& component, XMLSour
     record.range = *span;
     return false;
   });
-  std::sort(
+  donner::CompactSort(
       component.records.begin(), component.records.end(),
       [](const auto& left, const auto& right) { return left.range.start < right.range.start; });
   UpdateProjectionPrefix(component, 0);

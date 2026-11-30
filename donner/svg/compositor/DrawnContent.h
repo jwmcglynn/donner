@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/MathUtils.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 
 namespace donner::svg::compositor {
@@ -37,7 +38,7 @@ namespace donner::svg::compositor {
           }
         });
   }
-  std::sort(ranges.begin(), ranges.end());
+  donner::CompactSort(ranges.begin(), ranges.end());
   std::vector<std::pair<int, int>> merged;
   for (const auto& range : ranges) {
     if (!merged.empty() && range.first <= merged.back().second) {

@@ -18,6 +18,7 @@
 #include <variant>
 #include <vector>
 
+#include "donner/base/MathUtils.h"
 #include "donner/base/StringUtils.h"
 #include "donner/base/fonts/SfntUtils.h"
 #include "donner/base/fonts/WoffFont.h"
@@ -620,7 +621,7 @@ std::vector<RcString> FontManager::faceFamilyNamesInDeclarationOrder() const {
   }
   // Storage order is not declaration order. Each manager numbers its own registrations, so a
   // second manager on the same registry can repeat a sequence; the entity breaks those ties.
-  std::sort(rules.begin(), rules.end(), [](const Rule& lhs, const Rule& rhs) {
+  donner::CompactSort(rules.begin(), rules.end(), [](const Rule& lhs, const Rule& rhs) {
     return std::pair(lhs.sequence, entt::to_integral(lhs.entity)) <
            std::pair(rhs.sequence, entt::to_integral(rhs.entity));
   });
@@ -694,7 +695,7 @@ std::vector<std::pair<std::string, std::string>> LentGenericFamilies(
                  std::back_inserter(result),
                  [&](const auto& mapping) { return !own.contains(mapping.first); });
   }
-  std::sort(result.begin(), result.end());
+  donner::CompactSort(result.begin(), result.end());
   return result;
 }
 

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <unordered_set>
 
+#include "donner/base/MathUtils.h"
 #include "donner/base/StringUtils.h"
 #include "donner/svg/resources/EmbeddedFontProvider.h"
 #include "donner/svg/resources/SystemFontProvider.h"
@@ -75,8 +76,9 @@ std::vector<FontFamilyInfo> FontCatalog::families() const {
   std::unordered_set<std::string> seen;
   for (const auto& provider : providers_) {
     std::vector<FontFamilyInfo> group = provider->families();
-    std::sort(group.begin(), group.end(),
-              [](const FontFamilyInfo& a, const FontFamilyInfo& b) { return a.family < b.family; });
+    donner::CompactSort(
+        group.begin(), group.end(),
+        [](const FontFamilyInfo& a, const FontFamilyInfo& b) { return a.family < b.family; });
     for (FontFamilyInfo& info : group) {
       // CSS generic families resolve through find(), but are not named faces in the picker.
       if (StringUtils::Equals<StringComparison::IgnoreCase>(info.family,
@@ -171,8 +173,9 @@ std::vector<FontFamilyInfo> FontCatalog::familiesBySource(FontSource source) con
       }
     }
   }
-  std::sort(result.begin(), result.end(),
-            [](const FontFamilyInfo& a, const FontFamilyInfo& b) { return a.family < b.family; });
+  donner::CompactSort(
+      result.begin(), result.end(),
+      [](const FontFamilyInfo& a, const FontFamilyInfo& b) { return a.family < b.family; });
   return result;
 }
 
