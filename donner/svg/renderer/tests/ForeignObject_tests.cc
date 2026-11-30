@@ -34,9 +34,9 @@ constexpr std::string_view kBoxFlood = "<filter id='box'><feFlood flood-color='#
 /// Parses a 16x16 document around \p body, after the backdrop and \ref kBoxFlood. A parse error
 /// fails the test and returns no document.
 std::optional<SVGDocument> Parse(std::string_view body) {
-  const std::string source =
-      "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>" + std::string(kBackdrop) +
-      std::string(kBoxFlood) + std::string(body) + "</svg>";
+  const std::string source = "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>" +
+                             std::string(kBackdrop) + std::string(kBoxFlood) + std::string(body) +
+                             "</svg>";
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(source, warnings);
   if (parsed.hasError()) {
@@ -100,8 +100,9 @@ TEST(ForeignObjectTests, TransformOriginIsTheViewBox) {
   CompareBitmapToBitmap(
       Render("<g filter='url(#box)'>"
              "<foreignObject x='2' y='2' width='4' height='3' style='transform: scale(2)'/></g>"),
-      Render("<g filter='url(#box)'>"
-             "<rect x='2' y='2' width='4' height='3' fill='none' style='transform: scale(2)'/></g>"),
+      Render(
+          "<g filter='url(#box)'>"
+          "<rect x='2' y='2' width='4' height='3' fill='none' style='transform: scale(2)'/></g>"),
       "foreign_object_transform_origin", PixelmatchIdentityParams());
 }
 
@@ -109,9 +110,13 @@ TEST(ForeignObjectTests, MissingZeroOrNegativeSizeIsEmpty) {
   // A missing size is `auto`, which is zero for foreignObject, and a negative size is invalid and
   // also `auto`. The box stays empty, so the group draws no flood.
   const RendererBitmap backdrop = Render("");
-  const std::string_view geometries[] = {
-      "",          "width='8'", "height='8'", "width='0' height='8'", "width='8' height='0'",
-      "width='-8' height='8'", "width='8' height='-8'"};
+  const std::string_view geometries[] = {"",
+                                         "width='8'",
+                                         "height='8'",
+                                         "width='0' height='8'",
+                                         "width='8' height='0'",
+                                         "width='-8' height='8'",
+                                         "width='8' height='-8'"};
   for (size_t i = 0; i < std::size(geometries); ++i) {
     SCOPED_TRACE(geometries[i]);
     CompareBitmapToBitmap(Render("<g filter='url(#box)'><foreignObject x='4' y='4' " +
