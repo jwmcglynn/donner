@@ -24,6 +24,7 @@
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/RenderPanePresenter.h"
 #include "donner/editor/SelectTool.h"
+#include "donner/editor/SerialRenderer.h"
 #include "donner/editor/TracyWrapper.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGeometryElement.h"
@@ -446,7 +447,7 @@ constexpr bool kSelectionOnlyPrewarmMayTriggerRender = true;
 
 svg::Renderer CreateRenderer(std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice) {
   if (geodeDevice != nullptr) {
-    return svg::Renderer(std::move(geodeDevice));
+    return CreateSerialRenderer(std::move(geodeDevice));
   }
 #ifdef __EMSCRIPTEN__
   // Browser builds never render through this instance. WebGPU handles are
@@ -457,9 +458,9 @@ svg::Renderer CreateRenderer(std::shared_ptr<::donner::geode::GeodeDevice> geode
   // nothing ever draws with, serialized ahead of the raster thread's own
   // device. Hand back a device-less instance so the render lease's reference
   // stays valid without owning a device.
-  return svg::Renderer(std::shared_ptr<::donner::geode::GeodeDevice>());
+  return CreateSerialRenderer(std::shared_ptr<::donner::geode::GeodeDevice>());
 #else
-  return svg::Renderer();
+  return CreateSerialRenderer();
 #endif
 }
 

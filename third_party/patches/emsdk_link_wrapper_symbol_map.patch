@@ -1,0 +1,14 @@
+--- a/emscripten_toolchain/link_wrapper.py
++++ b/emscripten_toolchain/link_wrapper.py
+@@ -61,6 +61,11 @@ if oformat is not None:
+   # If the output name has no extension, give it the appropriate extension.
+   if not base_name_split[1]:
+     os.replace(output_file, output_file + '.' + oformat)
++    # Emscripten names the `--emit-symbol-map` file after the output it was
++    # given; rename it beside the loader so the `.js.symbols` output is found.
++    if os.path.exists(output_file + '.symbols'):
++      os.replace(output_file + '.symbols',
++                 output_file + '.' + oformat + '.symbols')
+ 
+   # If the output name does have an extension and it matches the output format,
+   # change the base_name so it doesn't have an extension.

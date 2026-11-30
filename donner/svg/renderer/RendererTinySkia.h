@@ -14,6 +14,7 @@
 #include "donner/base/EcsRegistry_fwd.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/renderer/RendererInterface.h"
+#include "donner/svg/renderer/RendererOptions.h"
 #include "donner/svg/renderer/RetainedSpans.h"
 #include "tiny_skia/Mask.h"
 #include "tiny_skia/Paint.h"
@@ -77,6 +78,15 @@ public:
    * @param verbose If true, emit diagnostic logging for unsupported features.
    */
   explicit RendererTinySkia(bool verbose = false);
+
+  /**
+   * Creates the tiny-skia renderer. A backend constructed directly uses only the scheduler it is
+   * given: with a null \ref RendererOptions::scheduler it prepares serially, and it never creates
+   * the default scheduler. \ref Renderer is the entry point that defaults to it.
+   *
+   * @param options Verbosity and scheduler. The Geode device is ignored.
+   */
+  explicit RendererTinySkia(const RendererOptions& options);
 
   /// Destructor.
   ~RendererTinySkia();

@@ -7961,7 +7961,7 @@ TEST_F(RendererGeodeTest, ThumbnailOfAnOffsetFilteredGroupWithAClippedChildMatch
   const std::optional<SVGElement> group = document->querySelector("g");
   ASSERT_THAT(group, testing::Optional(testing::_));
 
-  Renderer renderer(device);
+  Renderer renderer(RendererOptions{.geodeDevice = device});
   const RendererImage thumbnail = renderer.renderElement(*group, Vector2i(42, 24));
   EXPECT_THAT(device->isDeviceLost(), testing::IsFalse());
   editor::tests::CompareBitmapToBitmap(thumbnail.bitmap(), RenderWithTinySkia(*reference),

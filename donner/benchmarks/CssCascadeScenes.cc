@@ -246,7 +246,9 @@ std::optional<CascadeMeasurement> MeasureFramesAfterStep(std::string_view source
     }
     std::unique_ptr<svg::RendererInterface> renderer;
     if (useRenderer) {
-      renderer = std::make_unique<svg::Renderer>();
+      // The serial cascade is the measured baseline.
+      renderer = std::make_unique<svg::Renderer>(
+          svg::RendererOptions{.threading = svg::RendererThreading::Serial});
     } else {
       renderer = std::make_unique<NullRenderer>();
     }
@@ -499,9 +501,10 @@ std::optional<CascadeMeasurement> MeasureCascadeLoad(std::string_view source,
       if (disableCache) {
         svg::internal::DisableMatchedPropertiesCacheForTesting(*rendered);
       }
-      svg::Renderer defaultRenderer;
+      svg::Renderer serialRenderer(
+          svg::RendererOptions{.threading = svg::RendererThreading::Serial});
       log.recordRendererFrame(repetition,
-                              TimeStepAndFrame(*rendered, defaultRenderer, [] {}).frameMs);
+                              TimeStepAndFrame(*rendered, serialRenderer, [] {}).frameMs);
     }
   }
   auto result = log.summarize();

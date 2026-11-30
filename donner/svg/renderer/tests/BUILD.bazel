@@ -736,6 +736,31 @@ donner_cc_test(
     ],
 )
 
+# Also runs with threading compiled out, as ci_no_threads_renderer_options_tests, and under
+# ThreadSanitizer, as ci_tsan_renderer_options_tests.
+donner_cc_test(
+    name = "renderer_options_tests",
+    srcs = ["RendererOptions_tests.cc"],
+    # The build the test expects; a header that disagrees with the setting fails it.
+    env = select({
+        "//donner/base:threading_disabled": {"DONNER_EXPECT_THREADING_ENABLED": "0"},
+        "//conditions:default": {"DONNER_EXPECT_THREADING_ENABLED": "1"},
+    }),
+    deps = [
+        "//donner/base",
+        "//donner/base:gtest_timeout_main",
+        "//donner/base:threading_config",
+        "//donner/base/tasks:task_scheduler",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components/style:components",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/renderer:renderer_tiny_skia",
+        "@com_google_gtest//:gtest",
+    ],
+)
+
 donner_cc_test(
     name = "renderer_public_api_tests",
     srcs = [

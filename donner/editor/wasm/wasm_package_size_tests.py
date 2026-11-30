@@ -6,6 +6,11 @@ Budgets that do not apply to a module (the package total, the function-body and 
 complexity caps) are omitted from its arguments, and their checks are skipped.
 Report mode still checks the artifact contracts and reports every size and complexity metric
 without enforcing its numeric ceiling.
+
+`--forbid-task-scheduler` adds one artifact contract: no function of a task scheduler, or of the
+scheduled style pass that runs on one, is linked into the module. It reads the function names of
+each `--wasm-symbol-map`, the `index:name` file that `--emit-symbol-map` writes beside the module
+in the same link, so the shipped module keeps no name section.
 """
 
 from __future__ import annotations
@@ -15,9 +20,39 @@ import contextlib
 import functools
 import gzip
 import io
+import re
 import tempfile
 import unittest
 from pathlib import Path
+
+
+# Functions that are linked only when a module can create or run on a task scheduler. The worker
+# entry and the style pass entry are taken by address, so post-link inlining cannot remove their
+# names while any scheduler or scheduled style pass is reachable. Each pattern matches both the
+# demangled and the mangled spelling.
+_TASK_SCHEDULER_FUNCTIONS = (
+    # The default scheduler, which `svg::Renderer` falls back to unless its options are serial.
+    ("default scheduler", r"donner::tasks::DefaultTaskScheduler\(\)"
+     r"|_ZN6donner5tasks20DefaultTaskSchedulerEv"),
+    # Creating any scheduler.
+    ("scheduler constructor", r"donner::tasks::TaskScheduler::TaskScheduler\("
+     r"|_ZN6donner5tasks13TaskSchedulerC[12]E"),
+    # The worker threads' entry points.
+    ("worker entry", r"donner::tasks::TaskScheduler::WorkerEntry\("
+     r"|_ZN6donner5tasks13TaskScheduler11WorkerEntryE"),
+    ("worker loop", r"donner::tasks::TaskScheduler::workerMain\("
+     r"|_ZN6donner5tasks13TaskScheduler10workerMainE"),
+    # The scheduled style pass, and the only constructor that arms it.
+    ("scheduled style pass", r"donner::svg::components::TryParallelStylePass\("
+     r"|_ZN6donner3svg10components20TryParallelStylePassE"),
+    ("style pass scheduler", r"donner::svg::StylePassScheduler::StylePassScheduler"
+     r"\(donner::tasks::TaskScheduler\*\)"
+     r"|_ZN6donner3svg18StylePassSchedulerC[12]EPNS_5tasks13TaskSchedulerE"),
+)
+
+# A readable Donner function name, so a map with no names, or names in an unexpected form, fails
+# instead of passing for want of matches.
+_READABLE_DONNER_FUNCTION = re.compile(r"donner::svg::[\w:~<>, ]+\(|^_ZN6donner3svg")
 
 
 def _compressed_size(path: Path) -> int:
@@ -84,6 +119,27 @@ def _wasm_function_body_sizes(path: Path) -> list[int]:
         offset = section_end
 
     raise ValueError(f"WebAssembly code section is missing: {path}")
+
+
+def _wasm_symbol_map_names(path: Path) -> list[str]:
+    """The function names of an Emscripten symbol map, one `index:name` line per function."""
+    names = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        index, separator, name = line.partition(":")
+        if not separator or not index.isdigit():
+            raise ValueError(f"malformed symbol map line {line!r}: {path}")
+        names.append(name)
+    return names
+
+
+def _task_scheduler_functions(names: list[str]) -> list[str]:
+    """Each name that only a linked task scheduler or scheduled style pass brings in."""
+    return [
+        f"{description}: {name}"
+        for name in names
+        for description, pattern in _TASK_SCHEDULER_FUNCTIONS
+        if re.search(pattern, name)
+    ]
 
 
 def _wasm_section_vector_count(path: Path, expected_section_id: int) -> int:
@@ -155,6 +211,51 @@ class PackageSizeAccountingTest(unittest.TestCase):
         self.assertEqual(_runtime_wasm_limit("editor", "editor", 1000, None), 1000)
         self.assertEqual(_runtime_wasm_limit("editor-asyncify", "editor", 1000, None), 1000)
 
+    def test_symbol_map_names_are_read_in_function_index_order(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            symbol_map = Path(directory) / "module.js.symbols"
+            draw = "donner::svg::Renderer::draw(donner::svg::SVGDocument&)"
+            symbol_map.write_text(f"0:main\n1:{draw}\n")
+            self.assertEqual(_wasm_symbol_map_names(symbol_map), ["main", draw])
+            symbol_map.write_text("main\n")
+            with self.assertRaises(ValueError):
+                _wasm_symbol_map_names(symbol_map)
+
+    def test_task_scheduler_functions_match_either_spelling(self) -> None:
+        linked = [
+            "donner::tasks::DefaultTaskScheduler()",
+            "_ZN6donner5tasks20DefaultTaskSchedulerEv",
+            "donner::tasks::TaskScheduler::TaskScheduler(donner::tasks::TaskSchedulerOptions)",
+            "_ZN6donner5tasks13TaskSchedulerC2ENS0_20TaskSchedulerOptionsE",
+            "donner::tasks::TaskScheduler::WorkerEntry(void*)",
+            "_ZN6donner5tasks13TaskScheduler11WorkerEntryEPv",
+            "donner::tasks::TaskScheduler::workerMain(donner::tasks::TaskScheduler::Worker&)",
+            "donner::svg::components::TryParallelStylePass(entt::basic_registry<donner::Entity>&, "
+            "donner::ParseWarningSink&, donner::tasks::TaskScheduler*, "
+            "donner::svg::components::StylePassSelection)",
+            "_ZN6donner3svg10components20TryParallelStylePassERN4entt14basic_registryE",
+            "donner::svg::StylePassScheduler::StylePassScheduler(donner::tasks::TaskScheduler*)",
+            "_ZN6donner3svg18StylePassSchedulerC1EPNS_5tasks13TaskSchedulerE",
+        ]
+        for name in linked:
+            with self.subTest(name=name):
+                self.assertEqual(len(_task_scheduler_functions([name])), 1)
+        # A serial renderer links these; none of them can create or run on a scheduler.
+        serial = [
+            "donner::svg::Renderer::Renderer(donner::svg::RendererOptions const&, "
+            "donner::svg::StylePassScheduler)",
+            "donner::svg::StylePassScheduler::StylePassScheduler()",
+            "donner::editor::EditorWasmTaskSchedulerOptions()",
+            "_ZN6donner3svg18StylePassSchedulerC1Ev",
+        ]
+        self.assertEqual(_task_scheduler_functions(serial), [])
+
+    def test_readable_donner_function_accepts_both_spellings_only(self) -> None:
+        self.assertTrue(_READABLE_DONNER_FUNCTION.search("donner::svg::Renderer::draw(int)"))
+        self.assertTrue(_READABLE_DONNER_FUNCTION.search("_ZN6donner3svg8Renderer4drawEv"))
+        self.assertFalse(_READABLE_DONNER_FUNCTION.search("donner::svg::Renderer::draw\\28int\\29"))
+        self.assertFalse(_READABLE_DONNER_FUNCTION.search("$func123"))
+
 
 def _runtime_wasm_limit(
     runtime_prefix: str,
@@ -194,6 +295,8 @@ class WasmPackageSizeTest(unittest.TestCase):
     max_total_raw_bytes: int | None
     expected_js_properties: list[str]
     forbidden_js_tokens: list[str]
+    wasm_symbol_maps: list[Path]
+    forbid_task_scheduler: bool
 
     def test_total_package_fits_raw_size_budget(self) -> None:
         if self.package_dir is None or self.max_total_raw_bytes is None:
@@ -232,6 +335,28 @@ class WasmPackageSizeTest(unittest.TestCase):
                 token in javascript,
                 f"backend-incompatible JavaScript runtime support remains: {token!r}",
             )
+
+    def test_wasm_links_no_task_scheduler(self) -> None:
+        """An artifact contract, enforced in report mode too."""
+        if not self.forbid_task_scheduler:
+            self.skipTest("this module may link a task scheduler")
+        self.assertTrue(self.wasm_symbol_maps, "--forbid-task-scheduler reads --wasm-symbol-map")
+        for symbol_map in self.wasm_symbol_maps:
+            with self.subTest(symbol_map=symbol_map.name):
+                names = _wasm_symbol_map_names(symbol_map)
+                self.assertTrue(
+                    any(_READABLE_DONNER_FUNCTION.search(name) for name in names),
+                    f"no readable Donner function name in {symbol_map.name}",
+                )
+                linked = _task_scheduler_functions(names)
+                print(f"{self.prefix}-task-scheduler-functions map={symbol_map.name} "
+                      f"functions={len(names)} linked={len(linked)}")
+                self.assertEqual(
+                    linked, [],
+                    "a task scheduler or the scheduled style pass is linked into a module whose "
+                    "renderers are serial; construct the renderer from constant options at the "
+                    "call site (see donner/svg/renderer/Renderer.h)",
+                )
 
     @_for_each_runtime
     def test_shipped_payload_fits_compressed_budgets(self, wasm_path, js_path, prefix) -> None:
@@ -344,6 +469,8 @@ if __name__ == "__main__":
     parser.add_argument("--max-deployment-raw-bytes", type=int)
     parser.add_argument("--expected-js-property", action="append", default=[])
     parser.add_argument("--forbidden-js-token", action="append", default=[])
+    parser.add_argument("--wasm-symbol-map", action="append", default=[], type=Path)
+    parser.add_argument("--forbid-task-scheduler", action="store_true")
     args, unittest_args = parser.parse_known_args()
     if args.package_dir is None and (args.wasm_file is None or args.js_file is None):
         parser.error("pass --package-dir, or both --wasm-file and --js-file")
@@ -377,4 +504,6 @@ if __name__ == "__main__":
     WasmPackageSizeTest.max_total_raw_bytes = args.max_total_raw_bytes
     WasmPackageSizeTest.expected_js_properties = args.expected_js_property
     WasmPackageSizeTest.forbidden_js_tokens = args.forbidden_js_token
+    WasmPackageSizeTest.wasm_symbol_maps = args.wasm_symbol_map
+    WasmPackageSizeTest.forbid_task_scheduler = args.forbid_task_scheduler
     unittest.main(argv=[__file__, *unittest_args])

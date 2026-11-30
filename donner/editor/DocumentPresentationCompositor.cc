@@ -13,6 +13,7 @@
 #include "donner/editor/OverlayRenderer.h"
 #include "donner/editor/PresentedFrameComposer.h"
 #include "donner/editor/RenderPanePresenter.h"
+#include "donner/editor/SerialRenderer.h"
 #include "donner/svg/renderer/Renderer.h"
 
 namespace donner::editor {
@@ -480,7 +481,7 @@ void main() {
   }
   bool uploadSoftwarePaint(GLuint& texture, Vector2i& size, const SelectionChromeSnapshot& snapshot,
                            const Transform2d& outputFromDocument, const Vector2i& outputSize) {
-    svg::Renderer renderer;
+    svg::Renderer renderer = CreateSerialRenderer();
     svg::RenderViewport viewport;
     viewport.size = Vector2d(outputSize.x, outputSize.y);
     viewport.devicePixelRatio = 1.0;

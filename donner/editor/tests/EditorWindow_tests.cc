@@ -178,7 +178,7 @@ std::shared_ptr<const svg::RendererTextureSnapshot> RenderBlurredGlowTexture(
   svg::SVGDocument document = std::move(parsed.result());
   document.setCanvasSize(96, 96);
 
-  svg::Renderer renderer(device);
+  svg::Renderer renderer(svg::RendererOptions{.geodeDevice = device});
   renderer.draw(document);
   return renderer.takeTextureSnapshot();
 }
@@ -434,7 +434,7 @@ private:
 std::optional<RenderResult::CompositedPreview> RenderCompositedPreview(
     const std::shared_ptr<geode::GeodeDevice>& device, svg::SVGDocument& document,
     Entity targetEntity) {
-  svg::Renderer renderer(device);
+  svg::Renderer renderer(svg::RendererOptions{.geodeDevice = device});
   AsyncRenderer asyncRenderer;
   RenderRequest request(renderer, document);
   request.version = 1;
@@ -2407,7 +2407,7 @@ TEST(EditorWindowTest, WgpuPresentsFilledPromotedLayerAfterStyleMutation) {
   app.setSelection(*target);
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
-  svg::Renderer renderer(window.geodeDevice());
+  svg::Renderer renderer(svg::RendererOptions{.geodeDevice = window.geodeDevice()});
   if (!renderer.requiresTextureSnapshotPresentation()) {
     GTEST_SKIP() << "This regression is specific to Geode texture-snapshot presentation.";
   }
@@ -2496,7 +2496,7 @@ TEST(EditorWindowTest, WgpuPresentsFilledPenCreatedPromotedLayerAfterStyleMutati
   app.setActiveStroke("black");
   app.setActiveStrokeWidth(1.0);
 
-  svg::Renderer renderer(window.geodeDevice());
+  svg::Renderer renderer(svg::RendererOptions{.geodeDevice = window.geodeDevice()});
   if (!renderer.requiresTextureSnapshotPresentation()) {
     GTEST_SKIP() << "This regression is specific to Geode texture-snapshot presentation.";
   }
@@ -2598,7 +2598,7 @@ TEST(EditorWindowTest, WgpuPresentsFilledSplashPenLayerAfterStyleMutation) {
   app.setActiveStroke("black");
   app.setActiveStrokeWidth(1.0);
 
-  svg::Renderer renderer(window.geodeDevice());
+  svg::Renderer renderer(svg::RendererOptions{.geodeDevice = window.geodeDevice()});
   if (!renderer.requiresTextureSnapshotPresentation()) {
     GTEST_SKIP() << "This regression is specific to Geode texture-snapshot presentation.";
   }
@@ -2703,7 +2703,7 @@ TEST(EditorWindowTest, WgpuPenFillReplayViewportPublishesFilledLayerTile) {
   app.setActiveStroke("black");
   app.setActiveStrokeWidth(1.0);
 
-  svg::Renderer renderer(window.geodeDevice());
+  svg::Renderer renderer(svg::RendererOptions{.geodeDevice = window.geodeDevice()});
   if (!renderer.requiresTextureSnapshotPresentation()) {
     GTEST_SKIP() << "This regression is specific to Geode texture-snapshot presentation.";
   }
@@ -2830,7 +2830,7 @@ TEST(EditorWindowTest, WgpuPenFillLiveSourceSyncPublishesFilledLayerTile) {
     }
   };
 
-  svg::Renderer renderer(window.geodeDevice());
+  svg::Renderer renderer(svg::RendererOptions{.geodeDevice = window.geodeDevice()});
   if (!renderer.requiresTextureSnapshotPresentation()) {
     GTEST_SKIP() << "This regression is specific to Geode texture-snapshot presentation.";
   }
@@ -3364,7 +3364,7 @@ TEST(EditorWindowTest, WgpuLayersPanelPresentsBackgroundStickerThumbnailLikeGold
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(source));
 
-  svg::Renderer thumbnailRenderer(window.geodeDevice());
+  svg::Renderer thumbnailRenderer(svg::RendererOptions{.geodeDevice = window.geodeDevice()});
   LayersPanel panel;
   panel.refreshSnapshot(app, &thumbnailRenderer);
 

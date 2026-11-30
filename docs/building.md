@@ -279,7 +279,8 @@ built with threading includes `donner/base/ThreadingConfig.h` and tests `DONNER_
 or `donner::kThreadingEnabled`.
 
 To turn workers off at run time instead, configure the default scheduler with zero workers before
-first use; see \ref Multithreading.
+first use, or construct a renderer with `svg::RendererThreading::Serial`; see \ref Multithreading.
+`donner-cli --threads 0` does the former.
 
 ### Using Donner from another Bazel module {#BuildingDonnerBcr}
 

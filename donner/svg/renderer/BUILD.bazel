@@ -124,6 +124,20 @@ donner_cc_library(
     ],
 )
 
+# Construction options of the renderers, and the scheduler they select.
+donner_cc_library(
+    name = "renderer_options",
+    hdrs = ["RendererOptions.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//donner/base",
+        "//donner/base:threading_config",
+        # The StylePassScheduler constructor is defined in the style system, which the renderers
+        # that use these options link.
+        "//donner/svg/components/style:style_pass_scheduler",
+    ],
+)
+
 donner_cc_library(
     name = "renderer_image",
     hdrs = ["RendererImage.h"],
@@ -640,6 +654,7 @@ donner_perf_sensitive_cc_library(
         ":renderer_driver",
         ":renderer_image_io",
         ":renderer_interface",
+        ":renderer_options",
         ":tiny_skia_deps",
         "//donner/base",
         "//donner/svg",
@@ -683,7 +698,10 @@ donner_cc_library(
         ":renderer_driver",
         ":renderer_image_io",
         ":renderer_interface",
+        ":renderer_options",
         ":renderer_utils",
+        "//donner/base:threading_config",
+        "//donner/base/tasks:task_scheduler",
         "//donner/svg",
         "//donner/svg/components",
         "//donner/svg/core",

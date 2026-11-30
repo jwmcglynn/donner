@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
@@ -27,6 +28,10 @@
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/text/TextEngine.h"
+
+#if DONNER_THREADING_ENABLED
+#include "donner/base/tasks/DefaultTaskScheduler.h"
+#endif
 
 namespace donner::svg {
 
@@ -429,15 +434,17 @@ RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, 
 
 }  // namespace
 
-Renderer::Renderer(bool verbose) : Renderer(RendererOptions{.verbose = verbose}) {}
-
-Renderer::Renderer(RendererOptions options) : impl_(CreateRendererImplementation(options.verbose)) {
-  preparationScheduler_ = options.scheduler;
-  impl_->preparationScheduler_ = options.scheduler;
+#if DONNER_THREADING_ENABLED
+StylePassScheduler Renderer::DefaultPreparationScheduler() {
+  return &tasks::DefaultTaskScheduler();
 }
+#endif
 
-Renderer::Renderer(std::shared_ptr<geode::GeodeDevice> device, bool verbose)
-    : impl_(CreateRendererImplementation(std::move(device), verbose)) {}
+Renderer::Renderer(const RendererOptions& options, StylePassScheduler preparationScheduler)
+    : impl_(CreateRendererImplementation(options)) {
+  preparationScheduler_ = preparationScheduler;
+  impl_->preparationScheduler_ = preparationScheduler;
+}
 
 Renderer::~Renderer() = default;
 

@@ -19,6 +19,7 @@
 #include "donner/base/MemoryAttribution.h"
 #include "donner/base/Utils.h"
 #include "donner/editor/OverlayRenderer.h"
+#include "donner/editor/SerialRenderer.h"
 #ifndef __EMSCRIPTEN__
 #include "donner/editor/TextToOutlines.h"
 #endif
@@ -1389,7 +1390,7 @@ void PublishRasterWorkPhase(RasterWorkPhase phase) {
 void AsyncRenderer::workerLoop() {
 #if defined(__EMSCRIPTEN__)
   // C++ renderer state belongs to this worker; browser GPU primitives run on the app owner.
-  svg::Renderer workerRenderer;
+  svg::Renderer workerRenderer = CreateSerialRenderer();
   const RasterTaskYieldScope rasterTaskYield;
 #endif
   std::unique_ptr<svg::RendererInterface> sampleThumbnailRenderer;

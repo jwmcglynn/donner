@@ -320,8 +320,8 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         `build_defs/threading_variants.bzl`.
   - [x] `DefaultTaskScheduler()` and its configure and shutdown calls (0.75 day):
         `//donner/base/tasks:default_task_scheduler_tests`. The `--threads` option of `donner-cli`
-        is in S8's `svg::RendererOptions` item: until a renderer passes its scheduler to a client,
-        no stage of the CLI runs on the default scheduler, and the option would have no effect.
+        is in S8's `svg::RendererOptions` item, which makes the CLI's renderer use the default
+        scheduler.
   - [x] Document the setting, the module attribute, the CMake option and the runtime option in
         `docs/building.md` and `docs/multithreading.md` (0.25 day). The breaking changes of
         [Renderer threading](#renderer-threading) are documented with S8, which makes them.
@@ -332,9 +332,12 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         `SubDocumentAdmission`, `CatalogEncodedFontStore`, `DocumentResourceFamilyBudget`, the
         style pass's worker registry, the scheduler's own mutexes, `SystemFontProvider`'s once
         flag), and `-fno-threadsafe-statics` for Donner's sources when compiled out (1.5 days).
-  - [ ] `svg::RendererOptions` replacing the two `Renderer` constructors, with the scheduler
-        field, and the `--threads` option of `donner-cli`, which configures the default scheduler
-        that field falls back to (0.5 day).
+  - [x] `svg::RendererOptions` replacing the two `Renderer` constructors, with the scheduler
+        field and the serial option, and the `--threads` option of `donner-cli`, which configures
+        the default scheduler that field falls back to (0.5 day):
+        `//donner/svg/renderer/tests:renderer_options_tests` and
+        `//donner/svg/tool:donner_svg_tool_threads_tests`, each also as `ci_no_threads_` and
+        `ci_tsan_` variants.
   - [ ] `AsyncRenderer` renamed `editor::RenderWorker` with `RenderWorkerOptions`, across the
         editor, the editor-control tool, the replay tool and the tests (1.5 days).
   - [ ] The shared iteration function, `Inline` mode, `runIdleWork` slices, and the
@@ -360,10 +363,6 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
     replay goldens bit-identically to the threaded build, and the symbol check is green on both
     the native compiled-out variant and the plain Wasm module, and was observed red with one
     `std::mutex` reinstated.
-- [ ] Follow-on, not in the committed total: Milestone S9, Geode browser module compiled out
-      (2.5 days). After S8. The Geode common and browser-bridge locks of
-      [Renderer threading](#renderer-threading) converted, and the symbol check extended to the
-      `wasm-geode` module. Whether it ships with the first release is an open question.
 - [ ] Release gate, before the first client ships with workers enabled (no estimate; checks):
   - [ ] Every peer-benchmark threshold met, or recorded as an open question the maintainer
         accepted with its data.
@@ -387,10 +386,10 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
 | S7 Configuration and threading switch | 2.25 |
 | S8 Renderer threading and the render worker | 13 |
 | **Committed total** | **44.25** |
-| S9 Geode browser module compiled out (follow-on) | 2.5 |
 
-Total committed estimate: 44.25 engineering days; 46.75 with S9. The Geode prepare fan-out
-(Candidate client 1) is estimated with its own design, not here. Part D of
+Total committed estimate: 44.25 engineering days. Geode always builds with threads, so there is
+no threadless Geode browser module follow-on. The Geode prepare fan-out (Candidate client 1) is
+estimated with its own design, not here. Part D of
 [0072-css_cascade](0072-css_cascade.md) needs S1 to S3, and S4 for its race coverage; its release
 with workers on needs the release gate.
 
@@ -435,6 +434,9 @@ with workers on needs the release gate.
   `AGENTS.md` requires the application pthread to keep servicing GPU dispatch while it is blocked,
   through the editor's owner-only wait adapter. Wasm module and JavaScript size ceilings are
   enforced by `//donner/svg/renderer/wasm:graph_wasm_size_tests` and `//tools/ci:wasm_size_tests`.
+  The same size tests, and `//donner/editor/wasm:wasm_geode_package_size_tests` for the editor,
+  fail when a module whose renderers are serial links a task scheduler or the scheduled style
+  pass. They read the function names that `--emit-symbol-map` writes beside each module.
 
 ### Prior Work
 
@@ -767,7 +769,8 @@ Multithreading is on by default. Two controls change that, one at run time and o
     native transition, so the peer benchmarks still build in one invocation.
 - **Defaults per shipped target.**
   - Library: `DefaultWorkerCount()` workers in the default scheduler, created on first use.
-  - `donner-cli`: the default scheduler, with a `--threads <n>` option (`0` serial).
+  - `donner-cli`: the default scheduler, with a `--threads <n>` option from 0 to 64 (`0`
+    serial); a count above 64, negative or not an integer is rejected.
   - Editor, native: `DefaultWorkerCount()` minus one, at least 1, because the UI thread also
     runs; the render worker is a dedicated thread, not counted, and adopts a slot for the style
     pass. An editor setting changes the count.
@@ -785,7 +788,9 @@ protocol, scopes on workers, adoption, worker stacks and policy, and the parker 
 threading compiled out skips them, as it skips the style pass's `style_parallel_tests`; the cases
 of `css_cascade_renderer_options_tests` that assert scheduled work skip themselves, so its
 compiled-out variant builds and links it with every current case skipped. The deque, parker and
-record-pool tests do not depend on the setting and run in both.
+record-pool tests do not depend on the setting and run in both. The renderer's options tests
+(`renderer_options_tests`) and the CLI's `--threads` tests (`donner_svg_tool_threads_tests`) also
+run in the compiled-out variant, where every option renders serially with the same pixels.
 `//donner/base:threading_default_test` fails when the shipped default (threading compiled in, in
 Bazel and in the generated CMake build) changes without it. Each compiled-out variant also has a
 macOS form, `ci_darwin_ci_no_threads_<test>`. Each client's differential tests compare serial and
@@ -799,9 +804,19 @@ the recommended design; the decisions it leaves to the maintainer are under
 single threaded inside and that the renderer's multithreading is focused on Geode.
 
 **`svg::Renderer` stays synchronous.** It keeps its contract: one thread at a time, everything on
-the calling thread. A new `svg::RendererOptions` replaces its two constructors (today
-`Renderer(bool verbose)` and `Renderer(std::shared_ptr<geode::GeodeDevice>, bool verbose)`) and
-adds `tasks::TaskScheduler* scheduler`. Given workers, the Geode backend may spread CPU-only
+the calling thread. Its sole constructor takes `svg::RendererOptions` with no legacy overloads:
+`verbose`, an optional `geodeDevice` (unset leases a headless
+device, a null pointer gives a renderer that draws nothing), `tasks::TaskScheduler* scheduler`
+(null means `DefaultTaskScheduler()`) and `RendererThreading threading`. `Serial` uses no scheduler
+and does not create the default one; combining it with a scheduler fails a release assertion. A
+separate value, rather than a sentinel pointer, keeps null meaning the default and lets a caller
+ask for serial rendering without constructing a scheduler. With threading compiled out every
+option is accepted and preparation is serial, without linking the scheduled style pass. The public
+renderer defaults to the default scheduler; a backend constructed directly uses only the scheduler
+it is given. `RendererTinySkia` has the same options constructor and prepares serially unless
+handed a scheduler (`donner-cli` passes it the default scheduler); `RendererGeode` constructed
+directly prepares serially. The editor's renderers pass `Serial` until the editor starts a scheduler of its
+own. Given workers, the Geode backend may spread CPU-only
 prepare work inside one `draw` over the scheduler: the static, pure
 `GeodePathEncoder::encode(const Path&, FillRule, double, Limits)`, `Path::strokeToFill` and clip
 encodes. Tasks take `const` inputs captured before the fork and return values; the owning thread
@@ -865,8 +880,8 @@ Questions. No API in `donner/svg/renderer` is asynchronous by contract.
 | `DocumentResourceFamilyBudget`, the style pass's worker registry in `StyleSystem` | mutexes on per-document and per-pass state | the Donner lock type, a no-op |
 | Function-local statics | guard calls | none (`-fno-threadsafe-statics`) |
 | Relaxed counters, `thread_local` roles, `CompositorController` cancel flag | atomics without wait | unchanged |
-| Geode common: `RendererGeode` texture-pool registry, `HeadlessDevicePool`, `GeodeFilterEngine`, `GeodeHandleRetirement`, `GeodeDevice` (a mutex and a `timed_mutex`); `gpu/DeviceLost`, `gpu/TextureExport.h`, `gpu/shader/LinkedProjection.cc` | mutexes | the lock type, in Milestone S9 |
-| Browser GPU bridge: `BrowserGpuOwner` (futex wait and wake, `pthread_self`; partly under `__EMSCRIPTEN_PTHREADS__` today), `EmscriptenBrowserBridge` and `BrowserShareReleaseQueue` mutexes | GPU-owner dispatch | the lock type, in Milestone S9 |
+| Geode common: `RendererGeode` texture-pool registry, `HeadlessDevicePool`, `GeodeFilterEngine`, `GeodeHandleRetirement`, `GeodeDevice` (a mutex and a `timed_mutex`); `gpu/DeviceLost`, `gpu/TextureExport.h`, `gpu/shader/LinkedProjection.cc` | mutexes | incompatible: Geode always builds with threads |
+| Browser GPU bridge: `BrowserGpuOwner` (futex wait and wake, `pthread_self`; partly under `__EMSCRIPTEN_PTHREADS__` today), `EmscriptenBrowserBridge` and `BrowserShareReleaseQueue` mutexes | GPU-owner dispatch | incompatible: Geode always builds with threads |
 | `GeodeWgpuAdapterDevice` | condition variable for completion callbacks | native Geode: incompatible |
 | Metal | completion handlers on a queue Metal creates | incompatible: the driver owns that thread |
 | Vulkan: `VulkanDevice` (debug messenger "may invoke the callback from any thread", queue and execution mutexes), `VulkanResourceState`, `VulkanSwapchain`, `VulkanQueueProgress` | mutexes, driver callbacks | incompatible: the driver owns that thread |
@@ -901,9 +916,8 @@ libraries' atomic wait and notify entry points, or `emscripten_futex_wait` and
 `emscripten_futex_wake`. The editor is not in the check: even built with tiny-skia it needs the
 full text tier and links GLFW, both of which keep threads, and two of its own UI mutexes (listed
 above) stay. With threading off it is checked by its tests, the render worker running `Inline`.
-Milestone S8 lands this with the scheduler's first release. Milestone S9 converts the Geode
-common and browser-bridge locks so the Geode browser renderer module (`wasm-geode`) passes the
-same check; native Geode cannot, because its drivers create threads.
+Milestone S8 lands this with the scheduler's first release. Geode (native and browser) always
+builds with threads and is incompatible with `threading = false`.
 
 ### Internals
 
@@ -2409,16 +2423,9 @@ that waits and runs nested work.
 - **Where the Geode fan-out design lives.** Recommendation: in an amended 0061, which already owns
   the renderer pool and the "do not parallelize Geode command encoding" decision, starting with
   the encode-time counter of Candidate client 1; not in this document.
-- **Native Geode with threading compiled out.** Native Geode is incompatible with
-  `threading = false`: Metal runs completion handlers on a queue it creates, and Vulkan's
-  debug-utils messenger may call back from any thread, besides the queue, execution and resource
-  mutexes in `VulkanDevice.cc`, `VulkanResourceState.cc` and `VulkanSwapchain.h`. Recommendation:
-  leave it incompatible; a consumer that needs a threadless GPU build uses the browser backend.
-- **When the Geode browser module is compiled out.** Milestone S9 (2.5 days) converts the Geode
-  common and browser-bridge locks so the `wasm-geode` module passes the symbol check.
-  Recommendation: ship the scheduler's first release with S8 (the software path and the render
-  worker) and land S9 next, because no consumer has asked for a threadless Geode browser module
-  yet; take S9 into the first release if one does.
+- **Geode with threading compiled out.** Resolved: Geode always builds with threads, so native
+  Geode, the Geode editor and the Geode browser module are all incompatible with
+  `threading = false`.
 - **Single-threaded contract with threading compiled out.** S8 turns the library's locks into
   no-ops in that configuration, so an embedder that calls Donner from several threads must
   serialize those calls itself, and `ThreadingMode::ConcurrentDom` fails with a release

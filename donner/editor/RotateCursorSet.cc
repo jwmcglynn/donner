@@ -25,6 +25,7 @@
 #include "donner/editor/RotateCursorSvg.h"
 #include "donner/editor/ScaleCursorSvg.h"
 #include "donner/editor/SelectCursorSvg.h"
+#include "donner/editor/SerialRenderer.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 
@@ -486,7 +487,8 @@ std::optional<RotateCursorImage> RenderImageFromSvg(
   }
 
   svg::SVGDocument document = std::move(parseResult.result());
-  svg::Renderer renderer = geodeDevice ? svg::Renderer(std::move(geodeDevice)) : svg::Renderer();
+  svg::Renderer renderer =
+      geodeDevice ? CreateSerialRenderer(std::move(geodeDevice)) : CreateSerialRenderer();
   renderer.draw(document);
   svg::RendererBitmap bitmap = renderer.takeSnapshot();
   std::optional<std::vector<unsigned char>> rgba =
@@ -682,7 +684,8 @@ bool RotateCursorSet::initialize(GLFWwindow* window,
     });
   }
 
-  svg::Renderer renderer = geodeDevice ? svg::Renderer(std::move(geodeDevice)) : svg::Renderer();
+  svg::Renderer renderer =
+      geodeDevice ? CreateSerialRenderer(std::move(geodeDevice)) : CreateSerialRenderer();
   const svg::RendererBitmap atlas = svg::RenderDocumentsToAtlasBitmap(
       renderer, placements,
       Vector2i(kAtlasColumns * kCursorRasterSizePx, atlasRows * kCursorRasterSizePx));

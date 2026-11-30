@@ -25,6 +25,7 @@ donner_cc_library(
     deps = [
         "//donner/base",
         "//donner/editor:requires_text_true_and_text_full_true",
+        "//donner/editor:serial_renderer",
         "//donner/svg",
         "//donner/svg/parser",
         "//donner/svg/renderer",

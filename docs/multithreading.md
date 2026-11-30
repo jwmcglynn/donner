@@ -50,6 +50,19 @@ boundary. The worker acquires one write guard around compositor work and
 snapshot capture. Backend drawing replays the captured render snapshot, so DOM
 mutations made after snapshot capture take effect on a later frame.
 
+The public renderer defaults to the default scheduler; a backend constructed directly uses only
+the scheduler it is given. `svg::Renderer` prepares frames on `tasks::DefaultTaskScheduler()`
+unless its `svg::RendererOptions` name another scheduler or set
+`.threading = svg::RendererThreading::Serial`, which uses no scheduler and does not create the
+default one. `svg::RendererTinySkia` constructed directly prepares serially unless handed a
+scheduler through `svg::RendererOptions`, and `svg::RendererGeode` constructed directly prepares
+serially. A renderer stays synchronous and is used from one thread at a time. The editor's
+renderers prepare serially, and `//donner/editor/wasm:wasm_geode_package_size_tests` fails if the
+editor's WebAssembly module links a task scheduler or the scheduled style pass;
+`//donner/svg/renderer/wasm:wasm_size_tests` holds the standalone renderer module to the same rule.
+`donner-cli` hands its tiny-skia renderer the default scheduler;
+`--threads <n>` sets that scheduler's worker count, and `--threads 0` renders serially.
+
 ## Task Scheduler
 
 `donner/base/tasks` provides a work-stealing task scheduler for parallel work inside Donner.

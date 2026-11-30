@@ -62,6 +62,7 @@
 #endif
 #include "donner/editor/PinchZoomPolicy.h"
 #include "donner/editor/SelectionTransformHandles.h"
+#include "donner/editor/SerialRenderer.h"
 #include "donner/editor/ShapeClipboardCommands.h"
 #include "donner/editor/ShapeClipboardPayload.h"
 #include "donner/editor/SourceSelection.h"
@@ -1664,7 +1665,7 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
       sampleThumbnailTextures_(UiGeodeDevice(window)),
       fontPreviewTextures_(UiGeodeDevice(window)),
       toolbarIconTextures_(UiGeodeDevice(window)),
-      layerThumbnailRenderer_(UiGeodeDevice(window)),
+      layerThumbnailRenderer_(CreateSerialRenderer(UiGeodeDevice(window))),
       fontCatalog_(),
 #ifdef DONNER_EDITOR_WHOLE_APP_WORKER
       // C++ renderer state stays on its worker; browser GPU primitives dispatch to the app owner.

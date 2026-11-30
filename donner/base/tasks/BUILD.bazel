@@ -83,6 +83,8 @@ donner_cc_library(
         "//donner/benchmarks/tasks:__pkg__",
         "//donner/editor/wasm:__pkg__",
         "//donner/svg/components/style:__pkg__",
+        "//donner/svg/renderer:__subpackages__",
+        "//donner/svg/tool:__pkg__",
     ],
     deps = [
         ":false_sharing",

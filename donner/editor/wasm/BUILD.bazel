@@ -205,6 +205,9 @@ cc_binary(
         "--js-library=$(execpath //donner/gpu/browser:library_donner_gpu.js)",
         # Every thread records its own abort reason and stack before the runtime tears down.
         "--pre-js=$(execpath editor-abort-diagnostics.js)",
+        # Function names for :wasm_geode_package_size_tests, written beside the module; the
+        # module keeps none.
+        "--emit-symbol-map",
     ],
     tags = [
         "manual",
@@ -236,6 +239,21 @@ wasm_cc_binary(
         "editor.js",
         "editor.wasm",
     ],
+    tags = [
+        "manual",
+        "wasm",
+    ],
+    target_compatible_with = select({
+        ":wasm_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+)
+
+# The module's function names from the same link. Never packaged.
+wasm_cc_binary(
+    name = "wasm_symbols",
+    cc_target = ":_editor_wasm_binary",
+    outputs = ["editor.js.symbols"],
     tags = [
         "manual",
         "wasm",
@@ -385,6 +403,49 @@ editor_suspension_wasm(
     browser_managed_suspension = False,
     dep = ":wasm",
     visibility = ["//visibility:private"],
+)
+
+# The function names of each shipped runtime, under distinct names, for
+# :wasm_geode_package_size_tests.
+[
+    editor_suspension_wasm(
+        name = "_{}_wasm_symbols".format(runtime),
+        browser_managed_suspension = browser_managed_suspension,
+        dep = ":wasm_symbols",
+        tags = [
+            "manual",
+            "wasm",
+        ],
+        visibility = ["//visibility:private"],
+    )
+    for runtime, browser_managed_suspension in [
+        ("browser_managed", True),
+        ("asyncify", False),
+    ]
+]
+
+genrule(
+    name = "editor_symbol_maps",
+    srcs = [
+        ":_asyncify_wasm_symbols",
+        ":_browser_managed_wasm_symbols",
+    ],
+    outs = [
+        "editor-asyncify.js.symbols",
+        "editor-jspi.js.symbols",
+    ],
+    cmd = " && ".join([
+        "cp $(location :_asyncify_wasm_symbols) $(location editor-asyncify.js.symbols)",
+        "cp $(location :_browser_managed_wasm_symbols) $(location editor-jspi.js.symbols)",
+    ]),
+    tags = [
+        "manual",
+        "wasm",
+    ],
+    target_compatible_with = select({
+        ":wasm_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
 )
 
 _WEB_PACKAGE_COMMON = [
@@ -668,8 +729,18 @@ py_test(
         "tiny_skia",
         "--forbidden-js-token",
         "TinySkia",
+        # The editor's renderers prepare serially, so neither runtime may link a task scheduler.
+        "--wasm-symbol-map",
+        "$(rootpath :editor-jspi.js.symbols)",
+        "--wasm-symbol-map",
+        "$(rootpath :editor-asyncify.js.symbols)",
+        "--forbid-task-scheduler",
     ],
-    data = [":wasm_web_package"],
+    data = [
+        ":editor-asyncify.js.symbols",
+        ":editor-jspi.js.symbols",
+        ":wasm_web_package",
+    ],
     main = "wasm_package_size_tests.py",
     tags = [
         "manual",

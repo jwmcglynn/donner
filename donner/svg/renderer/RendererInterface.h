@@ -1511,6 +1511,10 @@ public:
    */
   virtual void draw(SVGDocument& document, ParseWarningSink& warningSink) = 0;
 
+protected:
+  /// Sets the scheduler that document preparation borrows; see \ref preparationScheduler.
+  void setPreparationScheduler(StylePassScheduler scheduler) { preparationScheduler_ = scheduler; }
+
 private:
   friend class Renderer;
   StylePassScheduler preparationScheduler_ = {};
