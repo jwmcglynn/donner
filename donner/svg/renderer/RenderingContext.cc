@@ -564,14 +564,7 @@ public:
                          instance.worldFromEntityTransform, styleComponent.externalStroke);
       }
 
-      if (dataHandle.all_of<ComputedTextComponent>() || instance.textSpanRoot != entt::null) {
-        instance.spanContextFill = resolvePaint(ShadowBranchType::OffscreenFill, dataHandle,
-                                                PaintServer(PaintServer::ContextFill()),
-                                                instance.worldFromEntityTransform);
-        instance.spanContextStroke = resolvePaint(ShadowBranchType::OffscreenStroke, dataHandle,
-                                                  PaintServer(PaintServer::ContextStroke()),
-                                                  instance.worldFromEntityTransform);
-      }
+      resolveSpanContextPaints(dataHandle, instance);
 
       // Save the current context paint servers if this is a shadow tree host.
       if (setsContextColors) {
@@ -1211,6 +1204,20 @@ public:
       return PaintServer::None();
     }
     return resolved;
+  }
+
+  /// Records on a text instance the paints that `context-fill` and `context-stroke` take in its
+  /// spans: the current context element's paints, resolved like the text's own context paint.
+  void resolveSpanContextPaints(EntityHandle dataHandle, RenderingInstanceComponent& instance) {
+    if (!dataHandle.all_of<ComputedTextComponent>() && instance.textSpanRoot == entt::null) {
+      return;
+    }
+    instance.spanContextFill =
+        resolvePaint(ShadowBranchType::OffscreenFill, dataHandle,
+                     PaintServer(PaintServer::ContextFill()), instance.worldFromEntityTransform);
+    instance.spanContextStroke =
+        resolvePaint(ShadowBranchType::OffscreenStroke, dataHandle,
+                     PaintServer(PaintServer::ContextStroke()), instance.worldFromEntityTransform);
   }
 
   ResolvedPaintServer resolvePaint(ShadowBranchType branchType, EntityHandle dataHandle,
