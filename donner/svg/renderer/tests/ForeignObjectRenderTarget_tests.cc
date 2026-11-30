@@ -26,6 +26,7 @@
 #include "donner/svg/renderer/RenderSnapshot.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
+#include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
 #include "donner/svg/renderer/geode/GeodeResourceBudget.h"
@@ -280,7 +281,7 @@ TEST(ForeignObjectRenderTargetTests, GroupOpacityAppliesToFrame) {
       "foreign_object_frame_opacity", PixelmatchIdentityParams());
 }
 
-TEST(ForeignObjectRenderTargetTests, ClipPathAndParentMaskApplyToFrame) {
+TEST(ForeignObjectRenderTargetTests, ClipPathAndMaskApplyToFrame) {
   const RendererBitmap frame = PatternFrame(kFrameSize);
   RendererBitmap leftHalf = frame;
   for (int y = 0; y < kFrameSize.y; ++y) {
@@ -293,13 +294,15 @@ TEST(ForeignObjectRenderTargetTests, ClipPathAndParentMaskApplyToFrame) {
                   "<rect x='0' y='0' width='5' height='16'/></clipPath>"
                   "<foreignObject id='fo' x='3' y='5' width='4' height='3' clip-path='url(#c)'/>"),
       expected, "foreign_object_frame_clip_path", PixelmatchIdentityParams());
-  CompareBitmapToBitmap(
-      RenderBound(
-          "<mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='16' height='16' "
-          "style='mask-type: alpha'>"
-          "<rect x='0' y='0' width='5' height='16' fill='white'/></mask>"
-          "<g mask='url(#m)'><foreignObject id='fo' x='3' y='5' width='4' height='3'/></g>"),
-      expected, "foreign_object_frame_parent_mask", PixelmatchIdentityParams());
+  const RendererBitmap masked = RenderBound(
+      "<mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='16' height='16' "
+      "style='mask-type: alpha'>"
+      "<rect x='0' y='0' width='5' height='16' fill='white'/></mask>"
+      "<foreignObject id='fo' x='3' y='5' width='4' height='3' mask='url(#m)'/>");
+  const Rgba kept = PatternPixel(0, 0);
+  EXPECT_THAT(test::PixelAt(masked, kFrameOffset.x, kFrameOffset.y),
+              test::RgbaEq(kept[0], kept[1], kept[2], kept[3]));
+  CompareBitmapToBitmap(masked, expected, "foreign_object_frame_mask", PixelmatchIdentityParams());
 }
 
 TEST(ForeignObjectRenderTargetTests, OverflowClipDoesNotClipFilterOutput) {

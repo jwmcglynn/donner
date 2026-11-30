@@ -29,9 +29,8 @@ namespace donner::svg {
  * the element with \ref SVGForeignObjectElement::setRenderTarget, which the element draws stretched
  * to fill its rectangle. The rectangle is the element's object bounding box: an ancestor's
  * `filter`, `mask` and `clip-path` with `objectBoundingBox` units include it, and the element's
- * own `filter` and `clip-path` size against it. A `mask` applied directly to the element does not
- * yet work: the element is not drawn at all. A mask on a parent group applies normally. The element
- * is an eligible child of \ref xml_switch, so a fallback can follow it:
+ * own `filter`, `mask` and `clip-path` size against it. The element is an eligible child of \ref
+ * xml_switch, so a fallback can follow it:
  *
  * ```xml
  * <switch>
@@ -140,10 +139,10 @@ public:
 
   /**
    * Bind the frame shown in this element's rectangle, replacing any previous frame. The frame is
-   * stretched to fill the rectangle, and is drawn with the element's transform, opacity, filter
-   * and clip path, and with the masks of its ancestors. When the computed `overflow` is `hidden` or
-   * `scroll`, the drawing is clipped to the rectangle. Each `<use>` of the element draws the same
-   * frame. An empty image, one without pixels or with a zero or negative size, clears the binding.
+   * stretched to fill the rectangle, and is drawn with the element's transform, opacity, filter,
+   * clip path and mask. When the computed `overflow` is `hidden` or `scroll`, the drawing is
+   * clipped to the rectangle. Each `<use>` of the element draws the same frame. An empty image,
+   * one without pixels or with a zero or negative size, clears the binding.
    *
    * Binding is a document write, so it is safe under \ref ThreadingMode::ConcurrentDom, and a draw
    * that is under way keeps the frame it started with. It changes no style, layout or geometry,

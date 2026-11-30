@@ -274,9 +274,11 @@ Vector2d DefaultSizedElementExtent(EntityHandle entity, const SizedElementProper
 Vector2d ApplySpecifiedDimensions(EntityHandle entity, const SizedElementProperties& properties,
                                   const Box2d& inheritedViewBox, FontMetrics fontMetrics,
                                   Vector2d size) {
+  // A `<use>` sizes only a referenced viewport element. Offscreen shadow trees, such as the mask
+  // content an element hosts, have no main branch and never change the host's own size.
   const ComputedShadowTreeComponent* shadowTree = entity.try_get<ComputedShadowTreeComponent>();
-  if (!shadowTree || (shadowTree && shadowTree->mainLightRoot() != entt::null &&
-                      entity.registry()->all_of<ViewBoxComponent>(shadowTree->mainLightRoot()))) {
+  const Entity mainLightRoot = shadowTree ? shadowTree->mainLightRoot() : Entity(entt::null);
+  if (mainLightRoot == entt::null || entity.registry()->all_of<ViewBoxComponent>(mainLightRoot)) {
     if (const std::optional<Lengthd> width = properties.width.get()) {
       size.x = width->toPixels(inheritedViewBox, fontMetrics, Lengthd::Extent::X);
     }
