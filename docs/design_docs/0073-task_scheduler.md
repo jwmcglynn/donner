@@ -217,18 +217,23 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
     suspending, then reads a non-atomic result its tasks wrote; and the suspending outcome.
     ThreadSanitizer must report no race on either, and must be observed reporting one with the
     failure ordering weakened to relaxed.
-- [ ] Milestone S4: ThreadSanitizer target and fuzzer (3.25 days). After S1.
+- [x] Milestone S4: ThreadSanitizer target and fuzzer (3.25 days). After S1.
   - [x] ThreadSanitizer and AddressSanitizer variants of the scheduler package's tests, reachable
         from `//...` through a configuration transition, so the native CI invocation and its
         affected-target selection run them on Linux (0.75 day): `SANITIZER_VARIANT_PACKAGES` in
         `build_defs/sanitizer_variants.bzl` requests both variants for every eligible scheduler
         test.
-  - [ ] Register each client's parallel tests as it lands (0.75 day). The style pass uses the
-        per-test policy to run `//donner/svg/components/style:ci_tsan_style_parallel_tests`.
-  - [ ] `//donner/base/tasks:task_scheduler_fuzzer` (1.5 days).
-  - [ ] `//donner/base/tasks:deque_tests` in the variant (`ci_tsan_deque_tests` exists), which
-        checks the deque's sequentially consistent form, and a red run there on a deliberately
-        weakened ordering (0.25 day).
+  - [x] Register each client's parallel tests as it lands (0.75 day). Both landed clients use the
+        per-test policy: the style pass runs
+        `//donner/svg/components/style:ci_tsan_style_parallel_tests`, and the renderer's scheduler
+        option runs `//donner/benchmarks:ci_tsan_css_cascade_renderer_options_tests`, the cases
+        that draw with real workers, a worker-side draw, a seeded draw and an adopted draw. A
+        client that lands later registers its own parallel tests the same way.
+  - [x] `//donner/base/tasks:task_scheduler_fuzzer` (1.5 days); see
+        [Testing and Validation](#testing-and-validation).
+  - [x] `//donner/base/tasks:deque_tests` in the variant: `ci_tsan_deque_tests` checks the deque's
+        sequentially consistent form, and reports a data race on the stolen entry's payload with
+        that form's bottom store in `push` or bottom load in `steal` made relaxed (0.25 day).
   - Done when: the variant runs the scheduler tests in normal CI and the fuzzer is green.
 - [ ] Milestone S5: WebAssembly (4.5 days). After S1.
   - [ ] The inline path for Emscripten without pthreads; pool sizing, worker stack size, start-up
@@ -1980,17 +1985,31 @@ clients that size work from documents.
   was observed red with the matching protocol step deliberately broken before it counts as
   coverage.
 - **Fuzzer** (`//donner/base/tasks:task_scheduler_fuzzer`): decodes a random fork-join program
-  (spawns, joins, loops, awaits, stops) and checks that its result equals sequential evaluation,
-  in seeded mode and with real workers.
+  of about 100 nodes at most and depth 6: `TaskScope` spawns, `Join`, `ParallelFor` over up to
+  512 items with a decoded grain, and coroutines whose `AsyncTaskScope` spawns or awaits nested
+  coroutines, each scope with an optional stop requested at a decoded point. Spawns go through
+  `trySpawn` and run inline when it declines; the decoded options can shrink the deques to 2 to
+  16 entries and the record pools to the same size or four times it, so that both fallbacks run
+  with workers too. Every node writes
+  its own plain output slot and counts its runs atomically. The program runs with zero workers,
+  twice in seeded mode with the same seed, and with 1 to 4 real workers. The zero-worker run
+  must equal sequential evaluation exactly, since every spawn runs inline. In the other runs a
+  queued child of a scope that requested a stop is skipped in seeded mode and, with workers, when
+  it was queued after the stop, and may be skipped when it was queued before; an inline spawn or
+  an awaited coroutine always runs. A skipped node's whole subtree must be unwritten, and every
+  other node must hold its sequential value, written exactly once. The two seeded runs must start
+  the same nodes and loop subranges in the same order. The checked-in corpus replays on every pull request, and the Fuzz
+  workflow soaks it under AddressSanitizer.
 - **ThreadSanitizer variant** reachable from `//...` through a configuration transition, covering
-  the scheduler tests, the deque tests on the sequentially consistent form, and the parallel style
-  pass. The native CI package finalizer (`build_defs/rules.bzl`) reads
+  the scheduler tests, the deque tests on the sequentially consistent form, and the parallel tests
+  of both landed clients. The native CI package finalizer (`build_defs/rules.bzl`) reads
   `SANITIZER_VARIANT_PACKAGES` in `build_defs/sanitizer_variants.bzl`. Every eligible test in
   `//donner/base/tasks` receives `ci_tsan_` and `ci_asan_` variants. The style package opts in
-  only `//donner/svg/components/style:ci_tsan_style_parallel_tests`. The variants use the matching
-  sanitizer flags through a configuration transition and enter the native CI invocation through
-  ordinary Linux affected-target selection. `//build_defs:sanitizer_variants_tests` checks the
-  configuration flags against `.bazelrc` and verifies the style target's selection policy.
+  only `//donner/svg/components/style:ci_tsan_style_parallel_tests`, and the benchmarks package
+  only `//donner/benchmarks:ci_tsan_css_cascade_renderer_options_tests`. The variants use the
+  matching sanitizer flags through a configuration transition and enter the native CI invocation
+  through ordinary Linux affected-target selection. `//build_defs:sanitizer_variants_tests` checks
+  the configuration flags against `.bazelrc` and verifies both clients' selection policies.
 - **Both modes.** The default build runs threaded. The compiled-out variant
   ([Configuration](#configuration)) runs the scheduler tests, the renderer's tests and every
   client's tests with threading compiled out, and the symbol check over Donner's object files of
