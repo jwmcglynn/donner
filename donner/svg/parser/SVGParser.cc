@@ -735,9 +735,9 @@ std::optional<ParseDiagnostic> ParseEditedElementContents(const SVGParser::Optio
 }
 
 /**
- * Re-derive the state of a filter element's type-specific attribute after a mutation set or
- * removed it, as a fresh parse of the element would. The parser installs this as
- * \ref components::SVGDocumentContext::reapplyTypedFilterAttributes.
+ * Re-derive the state of an element's type-specific attribute after a mutation set or removed it,
+ * as a fresh parse of the element would. The parser installs this as
+ * \ref components::SVGDocumentContext::reapplyTypedAttribute.
  *
  * @param options Options of the parse that built the document.
  * @param source Current document source.
@@ -745,15 +745,15 @@ std::optional<ParseDiagnostic> ParseEditedElementContents(const SVGParser::Optio
  * @param name The attribute that was set or removed.
  * @return Whether the attribute is type-specific, and its parse error or warning, if any.
  */
-components::TypedFilterAttributeEdit ReapplyTypedFilterAttributes(const SVGParser::Options& options,
-                                                                  std::string_view source,
-                                                                  const SVGElement& element,
-                                                                  const XMLQualifiedNameRef& name) {
+components::TypedAttributeEdit ReapplyTypedAttribute(const SVGParser::Options& options,
+                                                     std::string_view source,
+                                                     const SVGElement& element,
+                                                     const XMLQualifiedNameRef& name) {
   // Collect warnings so a rejected value of the edited attribute reaches the edit's diagnostic.
   ParseWarningSink warnings;
   SVGParserContext context(source, warnings, options);
   SVGElement mutableElement = element;
-  return AttributeParser::ReapplyTypedFilterAttributes(context, mutableElement, name);
+  return AttributeParser::ReapplyTypedAttribute(context, mutableElement, name);
 }
 
 }  // namespace
@@ -985,10 +985,10 @@ public:
                                              const XMLNode& node) {
                 return ParseEditedElementContents(options, source, element, node);
               };
-          documentContext.reapplyTypedFilterAttributes =
+          documentContext.reapplyTypedAttribute =
               [options = context_.options()](std::string_view source, const SVGElement& element,
                                              const XMLQualifiedNameRef& name) {
-                return ReapplyTypedFilterAttributes(options, source, element, name);
+                return ReapplyTypedAttribute(options, source, element, name);
               };
 
           auto maybeSvgElement = ParseAttributes(context_, document_->svgElement(), child.value());

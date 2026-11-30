@@ -1071,47 +1071,53 @@ bool SVGDocument::endAnimation(const SVGElement& animation, double offset) {
 namespace {
 
 /**
- * Re-derives the typed state of a filter element's attribute after it was set or removed, and
- * when the attribute is type-specific, drops the owning filter's computed graph and invalidates
- * the render tree so the next frame rebuilds it, as the typed setters such as setX do. The generic
- * attribute projection stores these attributes without interpreting them, and a computed filter
- * graph otherwise survives into later frames.
+ * Re-derives the typed state of an element's attribute after it was set or removed, with the same
+ * per-element-type attribute parser that built the document, so that the element's type-specific
+ * attributes, such as a marker's `refX` or a polyline's `points`, reach the next frame as the typed
+ * setters do. The generic attribute projection stores these attributes without interpreting them.
+ * For an attribute of a filter element, this also drops the owning filter's computed graph and
+ * invalidates the render tree, since a computed filter graph otherwise survives into later frames.
  *
  * @param source Current document source.
  * @param element The edited element.
  * @param name The attribute that was set or removed.
- * @return The attribute's parse error or warning, or a warning when the document was built
- *   without the parser and so cannot interpret the attribute.
+ * @return The attribute's parse error or warning, or for a filter element, a warning when the
+ *   document was built without the parser and so cannot interpret the attribute.
  */
-std::optional<ParseDiagnostic> ReapplyTypedFilterAttributes(std::string_view source,
-                                                            const SVGElement& element,
-                                                            const xml::XMLQualifiedNameRef& name) {
-  if (!IsFilterElementFamily(element.type()) || name == xml::XMLQualifiedNameRef("id") ||
-      name == xml::XMLQualifiedNameRef("class") || name == xml::XMLQualifiedNameRef("style")) {
+std::optional<ParseDiagnostic> ReapplyTypedAttribute(std::string_view source,
+                                                     const SVGElement& element,
+                                                     const xml::XMLQualifiedNameRef& name) {
+  if (name == xml::XMLQualifiedNameRef("id") || name == xml::XMLQualifiedNameRef("class") ||
+      name == xml::XMLQualifiedNameRef("style")) {
     return std::nullopt;
   }
+  const bool filterFamily = IsFilterElementFamily(element.type());
   Registry& registry = *element.entityHandle().registry();
-  const auto& reapply =
-      registry.ctx().get<components::SVGDocumentContext>().reapplyTypedFilterAttributes;
+  const auto& reapply = registry.ctx().get<components::SVGDocumentContext>().reapplyTypedAttribute;
   if (!reapply) {
+    if (!filterFamily) {
+      return std::nullopt;
+    }
     return ParseDiagnostic::Warning(
         RcString("Attribute '" + name.toString() +
                  "' was stored but not applied: filter attributes are interpreted only in "
                  "documents built by the SVG parser"),
         FileOffset::Offset(0));
   }
-  components::TypedFilterAttributeEdit edit = reapply(source, element, name);
+  components::TypedAttributeEdit edit = reapply(source, element, name);
   if (!edit.typed) {
     return std::nullopt;
   }
-  std::optional<SVGElement> owner = element;
-  while (owner.has_value() && owner->type() != ElementType::Filter) {
-    owner = owner->parentElement();
+  if (filterFamily) {
+    std::optional<SVGElement> owner = element;
+    while (owner.has_value() && owner->type() != ElementType::Filter) {
+      owner = owner->parentElement();
+    }
+    if (owner.has_value()) {
+      owner->entityHandle().remove<components::ComputedFilterComponent>();
+    }
+    components::RenderingContext(registry).invalidateRenderTree();
   }
-  if (owner.has_value()) {
-    owner->entityHandle().remove<components::ComputedFilterComponent>();
-  }
-  components::RenderingContext(registry).invalidateRenderTree();
   return std::move(edit.diagnostic);
 }
 
@@ -1737,7 +1743,7 @@ xml::ApplySourceEditResult SVGDocument::setElementAttribute(const SVGElement& el
           name, value, &consumedAsPresentationAttribute)) {
     result.diagnostic = std::move(diagnostic);
   } else if (!consumedAsPresentationAttribute) {
-    result.diagnostic = ReapplyTypedFilterAttributes(source(), mutableElement, name);
+    result.diagnostic = ReapplyTypedAttribute(source(), mutableElement, name);
   }
   return result;
 }
@@ -1760,7 +1766,7 @@ xml::ApplySourceEditResult SVGDocument::removeElementAttribute(
   SVGElement mutableElement(element.handle_);
   mutableElement.removeAttributeFromXMLMutation(name);
   xml::ApplySourceEditResult result;
-  result.diagnostic = ReapplyTypedFilterAttributes(source(), mutableElement, name);
+  result.diagnostic = ReapplyTypedAttribute(source(), mutableElement, name);
   return result;
 }
 
@@ -2070,7 +2076,7 @@ std::optional<ParseDiagnostic> SVGDocument::applyAttributeXMLMutation(
     std::optional<ParseDiagnostic> diagnostic = element.setAttributeFromXMLMutation(
         mutation.attributeName, *mutation.value, &consumedAsPresentationAttribute);
     if (!diagnostic.has_value() && !consumedAsPresentationAttribute) {
-      diagnostic = ReapplyTypedFilterAttributes(source(), element, mutation.attributeName);
+      diagnostic = ReapplyTypedAttribute(source(), element, mutation.attributeName);
     }
     if (diagnostic.has_value()) {
       diagnostic->range = MutationRange(source(), mutation);
@@ -2085,7 +2091,7 @@ std::optional<ParseDiagnostic> SVGDocument::applyAttributeXMLMutation(
   }
   element.removeAttributeFromXMLMutation(mutation.attributeName);
   std::optional<ParseDiagnostic> diagnostic =
-      ReapplyTypedFilterAttributes(source(), element, mutation.attributeName);
+      ReapplyTypedAttribute(source(), element, mutation.attributeName);
   if (diagnostic.has_value()) {
     diagnostic->range = MutationRange(source(), mutation);
   }

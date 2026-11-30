@@ -813,6 +813,26 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "typed_attribute_edit_tests",
+    srcs = ["TypedAttributeEdit_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        ":renderer_test_utils",
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer:renderer_interface",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "reference_invalidation_tests",
     srcs = ["ReferenceInvalidation_tests.cc"],
     opens_gpu_device = True,

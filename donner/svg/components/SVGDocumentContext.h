@@ -52,8 +52,8 @@ namespace donner::svg::components {
 
 class TreeMutation;
 
-/// Result of \ref SVGDocumentContext::reapplyTypedFilterAttributes.
-struct TypedFilterAttributeEdit {
+/// Result of \ref SVGDocumentContext::reapplyTypedAttribute.
+struct TypedAttributeEdit {
   /// Whether the edited attribute is one of the element's type-specific attributes.
   bool typed = false;
   /// The edited attribute's parse error or warning, if its value did not parse.
@@ -151,20 +151,19 @@ public:
       parseEditedElementContents;
 
   /**
-   * Re-derives the state of one type-specific attribute of a filter element (`filter`, a filter
-   * primitive, or a light source, transfer function or merge node inside one) after a mutation set
-   * or removed it, the way the parser that built this document does: a removed or invalid value
-   * takes its default exactly as a fresh parse gives. Every other attribute's state, including
-   * values set through the typed setters, is untouched. Unset for documents the parser did not
-   * build.
+   * Re-derives the state of one type-specific attribute of an element, such as a marker's `refX`, a
+   * polyline's `points` or a filter primitive's `dx`, after a mutation set or removed it, the way
+   * the parser that built this document does: a removed or invalid value takes its initial value
+   * exactly as a fresh parse gives. Every other attribute's state, including values set through the
+   * typed setters, is untouched. Unset for documents the parser did not build.
    *
    * Takes the current document source, the element and the edited attribute's name, and returns
    * whether that attribute is one of the element's type-specific attributes and, if its new value
    * did not parse, the error or warning.
    */
-  std::function<TypedFilterAttributeEdit(std::string_view, const SVGElement&,
-                                         const xml::XMLQualifiedNameRef&)>
-      reapplyTypedFilterAttributes;
+  std::function<TypedAttributeEdit(std::string_view, const SVGElement&,
+                                   const xml::XMLQualifiedNameRef&)>
+      reapplyTypedAttribute;
 
   /**
    * Get the entity with the given ID, using the internal id-to-entity mapping.

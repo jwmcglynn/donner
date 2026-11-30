@@ -1,0 +1,614 @@
+/// @file
+/// A runtime `setAttribute` or `removeAttribute` of an element-specific attribute, such as a
+/// marker's `refX` or a polyline's `points`, renders like a fresh parse of the edited markup, for
+/// every element family, with and without a source store, before the first frame and after one.
+#include <gmock/gmock.h>
+#include <gtest/gtest-spi.h>
+#include <gtest/gtest.h>
+
+#include <memory>
+#include <optional>
+#include <ostream>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include "donner/base/ParseWarningSink.h"
+#include "donner/base/xml/XMLDocument.h"
+#include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLParser.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGLinearGradientElement.h"
+#include "donner/svg/SVGMarkerElement.h"
+#include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/renderer/RendererInterface.h"
+#include "donner/svg/renderer/tests/RendererTestUtils.h"
+
+namespace donner::svg {
+namespace {
+
+using testing::ElementsAre;
+using testing::Eq;
+using testing::Field;
+using testing::Gt;
+using testing::Ne;
+using testing::Optional;
+
+constexpr int kCanvasSize = 16;
+
+/// A 1x1 opaque red PNG and a 1x1 opaque blue PNG, as data URLs.
+constexpr std::string_view kRedPixel =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ"
+    "/pLvAAAAAElFTkSuQmCC";
+constexpr std::string_view kBluePixel =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAI"
+    "icLsAAAAAElFTkSuQmCC";
+
+/// Whether the edited document keeps its source text.
+enum class Source {
+  Store,    //!< Parsed from text, so edits go through the source store.
+  NoStore,  //!< Built from an XML tree that has no source text.
+};
+
+/// When the edit happens relative to rendering.
+enum class Timing {
+  FirstFrame,  //!< Before the document is ever drawn.
+  Warm,        //!< After one draw, then drawn by a new renderer.
+  Retained,    //!< Between two draws of the same renderer.
+  Restyled,    //!< Between two draws of the same renderer, with a full restyle beside the edit.
+};
+
+std::ostream& operator<<(std::ostream& os, Source source) {
+  return os << (source == Source::Store ? "Store" : "NoStore");
+}
+
+std::ostream& operator<<(std::ostream& os, Timing timing) {
+  switch (timing) {
+    case Timing::FirstFrame: return os << "FirstFrame";
+    case Timing::Warm: return os << "Warm";
+    case Timing::Retained: return os << "Retained";
+    case Timing::Restyled: return os << "Restyled";
+  }
+  return os;
+}
+
+/// One edit: \c body is drawn, \c attribute of `#p` is set to \c value (or removed when it is
+/// null), and the next frame must match a fresh parse of \c expected.
+struct EditCase {
+  const char* name;       //!< Label for the comparison outputs.
+  std::string body;       //!< Document content before the edit.
+  const char* attribute;  //!< Edited attribute of `#p`, with its namespace prefix if any.
+  const char* value;      //!< New value, or nullptr to remove the attribute.
+  std::string expected;   //!< Document content as authored with the edit.
+  RendererBackendFeature feature = RendererBackendFeature::AsciiSnapshot;  //!< Required feature.
+  bool needsFeature = false;  //!< Whether \c feature must be supported.
+};
+
+void PrintTo(const EditCase& value, std::ostream* os) {
+  *os << value.name;
+}
+
+std::string Document(std::string_view body) {
+  return "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' "
+         "width='16' height='16'>" +
+         std::string(body) + "</svg>";
+}
+
+/// Copies \p from, a node of a parsed document, and its subtree under \p parent of \p document.
+void CopySubtree(xml::XMLDocument& document, xml::XMLNode parent, const xml::XMLNode& from) {
+  std::optional<xml::XMLNode> copy;
+  if (from.type() == xml::XMLNode::Type::Element) {
+    copy = xml::XMLNode::CreateElementNode(document, from.tagName());
+    for (const xml::XMLQualifiedNameRef& name : from.attributes()) {
+      copy->setAttribute(name, std::string_view(*from.getAttribute(name)));
+    }
+  } else if (from.type() == xml::XMLNode::Type::Data) {
+    copy = xml::XMLNode::CreateDataNode(document, *from.value());
+  } else {
+    return;
+  }
+  parent.appendChild(*copy);
+  for (std::optional<xml::XMLNode> child = from.firstChild(); child; child = child->nextSibling()) {
+    CopySubtree(document, *copy, *child);
+  }
+}
+
+/// Parses \p body into a 16x16 document, keeping its source text or not.
+SVGDocument Parse(std::string_view body, Source source) {
+  const std::string markup = Document(body);
+  ParseWarningSink warnings;
+  std::optional<SVGDocument> document;
+  if (source == Source::Store) {
+    auto result = parser::SVGParser::ParseSVG(markup, warnings);
+    EXPECT_FALSE(result.hasError()) << markup;
+    document = std::move(result.result());
+  } else {
+    auto parsed = xml::XMLParser::Parse(markup);
+    EXPECT_FALSE(parsed.hasError()) << markup;
+    xml::XMLDocument tree;
+    for (std::optional<xml::XMLNode> child = parsed.result().root().firstChild(); child;
+         child = child->nextSibling()) {
+      CopySubtree(tree, tree.root(), *child);
+    }
+    auto result = parser::SVGParser::ParseXMLDocument(std::move(tree), warnings);
+    EXPECT_FALSE(result.hasError()) << markup;
+    document = std::move(result.result());
+  }
+  EXPECT_EQ(document->hasSourceStore(), source == Source::Store);
+  document->setCanvasSize(kCanvasSize, kCanvasSize);
+  return std::move(*document);
+}
+
+/// The attribute name \p attribute, split at its namespace prefix such as `xlink:` when present.
+xml::XMLQualifiedName AttributeName(std::string_view attribute) {
+  const std::size_t colon = attribute.find(':');
+  return colon == std::string_view::npos
+             ? xml::XMLQualifiedName(RcString(attribute))
+             : xml::XMLQualifiedName(RcString(attribute.substr(0, colon)),
+                                     RcString(attribute.substr(colon + 1)));
+}
+
+void ApplyEdit(SVGDocument& document, const EditCase& item) {
+  std::optional<SVGElement> target = document.querySelector("#p");
+  ASSERT_THAT(target, Optional(testing::_)) << item.name;
+  if (item.value != nullptr) {
+    target->setAttribute(AttributeName(item.attribute), item.value);
+  } else {
+    target->removeAttribute(AttributeName(item.attribute));
+  }
+}
+
+/// Counts the pixels where \p actual differs from \p expected under the canonical identity
+/// comparison, without reporting the difference as a failure.
+int IdentityMismatchCount(const RendererBitmap& actual, const RendererBitmap& expected,
+                          std::string_view label) {
+  int mismatchedPixels = -1;
+  testing::TestPartResultArray differences;
+  {
+    testing::ScopedFakeTestPartResultReporter capture(
+        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
+    editor::tests::CompareBitmapToBitmap(
+        actual, expected, label, editor::tests::PixelmatchIdentityParams(), &mismatchedPixels);
+  }
+  return mismatchedPixels;
+}
+
+class TypedAttributeEditTest : public testing::TestWithParam<std::tuple<EditCase, Source, Timing>> {
+};
+
+TEST_P(TypedAttributeEditTest, EditMatchesAFreshParse) {
+  const auto& [item, source, timing] = GetParam();
+  if (item.needsFeature && !ActiveRendererSupportsFeature(item.feature)) {
+    GTEST_SKIP() << "Feature disabled in this configuration";
+  }
+
+  SVGDocument fresh = Parse(item.expected, source);
+  const RendererBitmap expected = RenderDocumentWithActiveBackend(fresh);
+  {
+    SVGDocument unedited = Parse(item.body, source);
+    ASSERT_THAT(IdentityMismatchCount(RenderDocumentWithActiveBackend(unedited), expected,
+                                      std::string(item.name) + "-premise"),
+                Gt(0))
+        << "the edit must change the rendering for this case to detect a stale attribute";
+  }
+
+  SVGDocument document = Parse(item.body, source);
+  std::optional<RendererBitmap> actual;
+  switch (timing) {
+    case Timing::FirstFrame:
+      ApplyEdit(document, item);
+      actual = RenderDocumentWithActiveBackend(document);
+      break;
+    case Timing::Warm:
+      (void)RenderDocumentWithActiveBackend(document);
+      ApplyEdit(document, item);
+      actual = RenderDocumentWithActiveBackend(document);
+      break;
+    case Timing::Retained:
+    case Timing::Restyled: {
+      std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+      renderer->draw(document);
+      ApplyEdit(document, item);
+      if (timing == Timing::Restyled) {
+        document.svgElement().setAttribute("class", "restyled");
+      }
+      renderer->draw(document);
+      actual = SnapshotActiveFrame(*renderer);
+      break;
+    }
+  }
+  std::ostringstream label;
+  label << item.name << "-" << source << "-" << timing;
+  editor::tests::CompareBitmapToBitmap(*actual, expected, label.str(),
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// A marker on the start of a short diagonal path, with \p attributes on `<marker id="p">`.
+std::string MarkerOf(std::string_view attributes) {
+  return "<defs><marker id='p' markerUnits='userSpaceOnUse' " + std::string(attributes) +
+         "><rect width='3' height='2' fill='red'/><rect width='1' height='4' fill='blue'/>"
+         "</marker><marker id='q' viewBox='0 0 1 1'><rect width='1' height='1' fill='green'/>"
+         "</marker></defs><path d='M6 6 L12 12' stroke='black' stroke-width='2' "
+         "marker-start='url(#p)'/>";
+}
+
+/// A 16x16 rect filled with `<pattern id="p">`, which has \p attributes and draws two rects.
+std::string PatternOf(std::string_view attributes) {
+  return "<defs><pattern id='p' " + std::string(attributes) +
+         "><rect width='3' height='3' fill='blue'/><rect x='3' y='3' width='1' height='1' "
+         "fill='red'/></pattern><pattern id='q' patternUnits='userSpaceOnUse' width='5' "
+         "height='5'><circle cx='2' cy='2' r='2' fill='green'/></pattern></defs>"
+         "<rect x='1' y='1' width='14' height='14' fill='url(#p)'/>";
+}
+
+/// A rect filled with linear gradient `#p`, which has \p attributes.
+std::string LinearOf(std::string_view attributes) {
+  return "<defs><linearGradient id='p' " + std::string(attributes) +
+         "><stop offset='0' stop-color='red'/><stop offset='1' stop-color='blue'/>"
+         "</linearGradient><linearGradient id='q'><stop offset='0' stop-color='green'/>"
+         "<stop offset='1' stop-color='yellow'/></linearGradient></defs>"
+         "<rect x='2' y='2' width='12' height='12' fill='url(#p)'/>";
+}
+
+/// A rect filled with linear gradient `#p`, which has \p attributes and no stops of its own, so it
+/// takes the stops of the gradient its `href` names: `#q` (green to yellow) or `#r` (blue to red).
+std::string TemplateOf(std::string_view attributes) {
+  return "<defs><linearGradient id='p' " + std::string(attributes) +
+         "/><linearGradient id='q'><stop offset='0' stop-color='green'/><stop offset='1' "
+         "stop-color='yellow'/></linearGradient><linearGradient id='r'><stop offset='0' "
+         "stop-color='blue'/><stop offset='1' stop-color='red'/></linearGradient></defs>"
+         "<rect x='2' y='2' width='12' height='12' fill='url(#p)'/>";
+}
+
+/// A rect filled with radial gradient `#p`, which has \p attributes.
+std::string RadialOf(std::string_view attributes) {
+  return "<defs><radialGradient id='p' " + std::string(attributes) +
+         "><stop offset='0' stop-color='red'/><stop offset='1' stop-color='blue'/>"
+         "</radialGradient></defs><rect x='2' y='2' width='12' height='12' fill='url(#p)'/>";
+}
+
+/// A two-stop gradient whose second stop is `#p` with \p attributes.
+std::string StopOf(std::string_view attributes) {
+  return "<defs><linearGradient id='g'><stop offset='0' stop-color='red'/><stop id='p' " +
+         std::string(attributes) +
+         " stop-color='blue'/></linearGradient></defs>"
+         "<rect x='2' y='2' width='12' height='12' fill='url(#g)'/>";
+}
+
+/// A rect masked by `<mask id="p">` with \p attributes.
+std::string MaskOf(std::string_view attributes,
+                   std::string_view content = "<rect width='16' height='16' fill='white'/>") {
+  return "<defs><mask id='p' " + std::string(attributes) + ">" + std::string(content) +
+         "</mask></defs><rect x='4' y='4' width='8' height='8' fill='blue' mask='url(#p)'/>";
+}
+
+/// A rect clipped by `<clipPath id="p">` with \p attributes.
+std::string ClipOf(std::string_view attributes) {
+  return "<defs><clipPath id='p' " + std::string(attributes) +
+         "><rect x='0.25' y='0.25' width='6' height='6'/></clipPath></defs>"
+         "<rect x='4' y='4' width='8' height='8' fill='blue' clip-path='url(#p)'/>";
+}
+
+/// A nested `<svg id="p">` with \p attributes, holding a red and a blue rect.
+std::string NestedOf(std::string_view attributes) {
+  return "<svg id='p' x='2' y='2' width='12' height='8' " + std::string(attributes) +
+         "><rect width='10' height='10' fill='red'/><rect x='4' y='4' width='6' height='6' "
+         "fill='blue'/></svg>";
+}
+
+/// An `<image id="p">` with \p attributes.
+std::string ImageOf(std::string_view attributes) {
+  return "<image id='p' x='2' y='2' width='12' height='8' " + std::string(attributes) + "/>";
+}
+
+/// A `<use>` of symbol `#p`, which has \p attributes and draws two rects.
+std::string SymbolOf(std::string_view attributes) {
+  return "<defs><symbol id='p' " + std::string(attributes) +
+         "><rect width='10' height='10' fill='red'/><rect x='4' y='4' width='6' height='6' "
+         "fill='blue'/></symbol></defs><use href='#p' x='1' y='1' width='14' height='8'/>";
+}
+
+/// `<text>` with `#p` being the element \p element, as authored in full.
+std::string TextOf(std::string_view element) {
+  return "<path id='a' d='M1 12 Q 8 0 15 12' fill='none'/><path id='b' d='M1 8 L 15 8' "
+         "fill='none'/>" +
+         std::string(element);
+}
+
+std::string Href(std::string_view url) {
+  return "href='" + std::string(url) + "'";
+}
+
+std::vector<EditCase> EditCases() {
+  constexpr RendererBackendFeature kText = RendererBackendFeature::Text;
+  const std::string poly = "fill='none' stroke='black' stroke-width='2'";
+  const std::string dashed =
+      "d='M2 8 H14' stroke='black' stroke-width='3' stroke-dasharray='2 2' fill='none'";
+  const auto text = [&](const char* name, const std::string& before, const char* attribute,
+                        const char* value, const std::string& after) {
+    return EditCase{name, TextOf(before), attribute, value, TextOf(after), kText, true};
+  };
+  const std::string glyphs = "font-size='6'";
+  // Mask content that covers the top half of the masked rect's bounding box in its units, and
+  // almost nothing of it in user space.
+  constexpr std::string_view kHalfMask = "<rect width='1' height='0.5' fill='white'/>";
+  return {
+      // Shapes.
+      {"polyline-points", "<polyline id='p' points='2 2 14 2 14 14' " + poly + "/>", "points",
+       "2 14 14 14 14 2", "<polyline points='2 14 14 14 14 2' " + poly + "/>"},
+      {"polyline-remove-points", "<polyline id='p' points='2 2 14 2 14 14' " + poly + "/>",
+       "points", nullptr, "<polyline " + poly + "/>"},
+      {"polygon-points", "<polygon id='p' points='2 2 14 2 8 14' fill='blue'/>", "points",
+       "2 14 14 14 8 2", "<polygon points='2 14 14 14 8 2' fill='blue'/>"},
+      {"polygon-invalid-points", "<polygon id='p' points='2 2 14 2 8 14' fill='blue'/>", "points",
+       "wide", "<polygon fill='blue'/>"},
+      {"path-length", "<path id='p' " + dashed + " pathLength='24'/>", "pathLength", "6",
+       "<path " + dashed + " pathLength='6'/>"},
+      {"path-length-remove", "<path id='p' " + dashed + " pathLength='24'/>", "pathLength", nullptr,
+       "<path " + dashed + "/>"},
+      {"path-length-invalid", "<path id='p' " + dashed + " pathLength='24'/>", "pathLength", "long",
+       "<path " + dashed + "/>"},
+      // Markers.
+      {"marker-ref-x", MarkerOf("markerWidth='4' markerHeight='4'"), "refX", "2",
+       MarkerOf("markerWidth='4' markerHeight='4' refX='2'")},
+      {"marker-ref-y-keyword", MarkerOf("markerWidth='4' markerHeight='4'"), "refY", "bottom",
+       MarkerOf("markerWidth='4' markerHeight='4' refY='bottom'")},
+      {"marker-remove-ref-x", MarkerOf("markerWidth='4' markerHeight='4' refX='2'"), "refX",
+       nullptr, MarkerOf("markerWidth='4' markerHeight='4'")},
+      {"marker-width", MarkerOf("markerWidth='4' markerHeight='4'"), "markerWidth", "2",
+       MarkerOf("markerWidth='2' markerHeight='4'")},
+      {"marker-remove-height", MarkerOf("markerWidth='4' markerHeight='1'"), "markerHeight",
+       nullptr, MarkerOf("markerWidth='4'")},
+      {"marker-invalid-width", MarkerOf("markerWidth='1' markerHeight='4'"), "markerWidth", "wide",
+       MarkerOf("markerHeight='4'")},
+      {"marker-orient", MarkerOf("markerWidth='4' markerHeight='4'"), "orient", "auto",
+       MarkerOf("markerWidth='4' markerHeight='4' orient='auto'")},
+      {"marker-remove-orient", MarkerOf("markerWidth='4' markerHeight='4' orient='90'"), "orient",
+       nullptr, MarkerOf("markerWidth='4' markerHeight='4'")},
+      {"marker-units",
+       "<defs><marker id='p' markerWidth='2' markerHeight='2' markerUnits='userSpaceOnUse'>"
+       "<rect width='2' height='2' fill='red'/></marker></defs><path d='M6 6 L12 12' "
+       "stroke='black' stroke-width='2' marker-start='url(#p)'/>",
+       "markerUnits", "strokeWidth",
+       "<defs><marker markerWidth='2' markerHeight='2' markerUnits='strokeWidth' id='m'>"
+       "<rect width='2' height='2' fill='red'/></marker></defs><path d='M6 6 L12 12' "
+       "stroke='black' stroke-width='2' marker-start='url(#m)'/>"},
+      {"marker-view-box", MarkerOf("markerWidth='4' markerHeight='4'"), "viewBox", "0 0 8 8",
+       MarkerOf("markerWidth='4' markerHeight='4' viewBox='0 0 8 8'")},
+      {"marker-remove-view-box", MarkerOf("markerWidth='4' markerHeight='4' viewBox='0 0 8 8'"),
+       "viewBox", nullptr, MarkerOf("markerWidth='4' markerHeight='4'")},
+      {"marker-aspect-ratio", MarkerOf("markerWidth='6' markerHeight='3' viewBox='0 0 3 3'"),
+       "preserveAspectRatio", "none",
+       MarkerOf("markerWidth='6' markerHeight='3' viewBox='0 0 3 3' preserveAspectRatio='none'")},
+      // Patterns.
+      {"pattern-width", PatternOf("patternUnits='userSpaceOnUse' width='4' height='4'"), "width",
+       "6", PatternOf("patternUnits='userSpaceOnUse' width='6' height='4'")},
+      {"pattern-x", PatternOf("patternUnits='userSpaceOnUse' width='4' height='4'"), "x", "2",
+       PatternOf("patternUnits='userSpaceOnUse' width='4' height='4' x='2'")},
+      {"pattern-remove-y", PatternOf("patternUnits='userSpaceOnUse' width='4' height='4' y='1'"),
+       "y", nullptr, PatternOf("patternUnits='userSpaceOnUse' width='4' height='4'")},
+      {"pattern-remove-height", PatternOf("patternUnits='userSpaceOnUse' width='4' height='4'"),
+       "height", nullptr, PatternOf("patternUnits='userSpaceOnUse' width='4'")},
+      {"pattern-invalid-width", PatternOf("patternUnits='userSpaceOnUse' width='4' height='4'"),
+       "width", "wide", PatternOf("patternUnits='userSpaceOnUse' height='4'")},
+      {"pattern-units", PatternOf("patternUnits='userSpaceOnUse' width='.5' height='.5'"),
+       "patternUnits", "objectBoundingBox", PatternOf("width='.5' height='.5'")},
+      {"pattern-remove-units", PatternOf("patternUnits='userSpaceOnUse' width='.5' height='.5'"),
+       "patternUnits", nullptr, PatternOf("width='.5' height='.5'")},
+      {"pattern-content-units", PatternOf("patternUnits='userSpaceOnUse' width='8' height='8'"),
+       "patternContentUnits", "objectBoundingBox",
+       PatternOf("patternUnits='userSpaceOnUse' width='8' height='8' "
+                 "patternContentUnits='objectBoundingBox'")},
+      {"pattern-transform", PatternOf("patternUnits='userSpaceOnUse' width='4' height='4'"),
+       "patternTransform", "rotate(45)",
+       PatternOf("patternUnits='userSpaceOnUse' width='4' height='4' "
+                 "patternTransform='rotate(45)'")},
+      {"pattern-view-box", PatternOf("patternUnits='userSpaceOnUse' width='4' height='4'"),
+       "viewBox", "0 0 8 8",
+       PatternOf("patternUnits='userSpaceOnUse' width='4' height='4' viewBox='0 0 8 8'")},
+      {"pattern-aspect-ratio",
+       PatternOf("patternUnits='userSpaceOnUse' width='8' height='4' viewBox='0 0 4 4'"),
+       "preserveAspectRatio", "none",
+       PatternOf("patternUnits='userSpaceOnUse' width='8' height='4' viewBox='0 0 4 4' "
+                 "preserveAspectRatio='none'")},
+      {"pattern-href", PatternOf(""), "href", "#q", PatternOf(Href("#q"))},
+      {"pattern-xlink-href", PatternOf(""), "xlink:href", "#q", PatternOf("xlink:href='#q'")},
+      {"pattern-remove-href", PatternOf(Href("#q")), "href", nullptr, PatternOf("")},
+      // Gradients.
+      {"linear-x2", LinearOf(""), "x2", "0.25", LinearOf("x2='0.25'")},
+      {"linear-remove-y2", LinearOf("y2='1'"), "y2", nullptr, LinearOf("")},
+      {"linear-invalid-x1", LinearOf("x1='0.5'"), "x1", "left", LinearOf("")},
+      {"linear-units", LinearOf("x1='2' x2='6'"), "gradientUnits", "userSpaceOnUse",
+       LinearOf("x1='2' x2='6' gradientUnits='userSpaceOnUse'")},
+      {"linear-spread", LinearOf("x2='0.25'"), "spreadMethod", "reflect",
+       LinearOf("x2='0.25' spreadMethod='reflect'")},
+      {"linear-remove-spread", LinearOf("x2='0.25' spreadMethod='repeat'"), "spreadMethod", nullptr,
+       LinearOf("x2='0.25'")},
+      {"linear-href", TemplateOf(""), "href", "#q", TemplateOf(Href("#q"))},
+      {"linear-remove-href", TemplateOf(Href("#q")), "href", nullptr, TemplateOf("")},
+      {"linear-retarget-href", TemplateOf(Href("#q")), "href", "#r", TemplateOf(Href("#r"))},
+      {"linear-remove-href-keeps-xlink", TemplateOf("xlink:href='#r' href='#q'"), "href", nullptr,
+       TemplateOf("xlink:href='#r'")},
+      {"linear-transform", LinearOf(""), "gradientTransform", "rotate(90 .5 .5)",
+       LinearOf("gradientTransform='rotate(90 .5 .5)'")},
+      {"radial-r", RadialOf(""), "r", "0.25", RadialOf("r='0.25'")},
+      {"radial-cx", RadialOf(""), "cx", "0.25", RadialOf("cx='0.25'")},
+      {"radial-remove-fx", RadialOf("fx='0.25'"), "fx", nullptr, RadialOf("")},
+      {"radial-fr", RadialOf(""), "fr", "0.25", RadialOf("fr='0.25'")},
+      {"stop-offset", StopOf("offset='1'"), "offset", "0.5", StopOf("offset='0.5'")},
+      {"stop-remove-offset", StopOf("offset='0.5'"), "offset", nullptr, StopOf("")},
+      // Masks.
+      {"mask-width", MaskOf("maskUnits='userSpaceOnUse' x='0' y='0' width='16' height='16'"),
+       "width", "8", MaskOf("maskUnits='userSpaceOnUse' x='0' y='0' width='8' height='16'")},
+      {"mask-x", MaskOf("maskUnits='userSpaceOnUse' x='0' y='0' width='16' height='16'"), "x", "6",
+       MaskOf("maskUnits='userSpaceOnUse' x='6' y='0' width='16' height='16'")},
+      {"mask-remove-height", MaskOf("height='0.5'"), "height", nullptr, MaskOf("")},
+      {"mask-units", MaskOf("x='0' y='0' width='.5' height='.5'"), "maskUnits", "userSpaceOnUse",
+       MaskOf("x='0' y='0' width='.5' height='.5' maskUnits='userSpaceOnUse'")},
+      {"mask-remove-units", MaskOf("maskUnits='userSpaceOnUse' x='0' y='0' width='.5' height='.5'"),
+       "maskUnits", nullptr, MaskOf("x='0' y='0' width='.5' height='.5'")},
+      {"mask-content-units", MaskOf("", kHalfMask), "maskContentUnits", "objectBoundingBox",
+       MaskOf("maskContentUnits='objectBoundingBox'", kHalfMask)},
+      // Clip paths.
+      {"clip-units", ClipOf(""), "clipPathUnits", "objectBoundingBox",
+       ClipOf("clipPathUnits='objectBoundingBox'")},
+      {"clip-remove-units", ClipOf("clipPathUnits='objectBoundingBox'"), "clipPathUnits", nullptr,
+       ClipOf("")},
+      // Nested viewports and symbols.
+      {"nested-view-box", NestedOf(""), "viewBox", "0 0 20 20", NestedOf("viewBox='0 0 20 20'")},
+      {"nested-remove-view-box", NestedOf("viewBox='0 0 20 20'"), "viewBox", nullptr, NestedOf("")},
+      {"nested-x", NestedOf(""), "x", "4",
+       "<svg x='4' y='2' width='12' height='8'><rect "
+       "width='10' height='10' fill='red'/><rect x='4' y='4' width='6' height='6' fill='blue'/>"
+       "</svg>"},
+      {"nested-width", NestedOf(""), "width", "6",
+       "<svg x='2' y='2' width='6' height='8'><rect "
+       "width='10' height='10' fill='red'/><rect x='4' y='4' width='6' height='6' fill='blue'/>"
+       "</svg>"},
+      {"nested-x-rotated", "<g transform='rotate(20 8 8)'>" + NestedOf("") + "</g>", "x", "4",
+       "<g transform='rotate(20 8 8)'><svg x='4' y='2' width='12' height='8'><rect "
+       "width='10' height='10' fill='red'/><rect x='4' y='4' width='6' height='6' fill='blue'/>"
+       "</svg></g>"},
+      {"nested-aspect-ratio", NestedOf("viewBox='0 0 10 10'"), "preserveAspectRatio", "none",
+       NestedOf("viewBox='0 0 10 10' preserveAspectRatio='none'")},
+      {"symbol-view-box", SymbolOf(""), "viewBox", "0 0 20 20", SymbolOf("viewBox='0 0 20 20'")},
+      {"symbol-aspect-ratio", SymbolOf("viewBox='0 0 10 10'"), "preserveAspectRatio", "none",
+       SymbolOf("viewBox='0 0 10 10' preserveAspectRatio='none'")},
+      {"symbol-ref-x", SymbolOf("viewBox='0 0 10 10'"), "refX", "4",
+       SymbolOf("viewBox='0 0 10 10' refX='4'")},
+      // Images.
+      {"image-href", ImageOf(Href(kRedPixel)), "href", kBluePixel.data(),
+       ImageOf(Href(kBluePixel))},
+      {"image-remove-href", ImageOf(Href(kRedPixel)), "href", nullptr, ImageOf("")},
+      {"image-aspect-ratio", ImageOf(Href(kRedPixel)), "preserveAspectRatio", "none",
+       ImageOf(Href(kRedPixel) + " preserveAspectRatio='none'")},
+      // Text.
+      text("text-x", "<text id='p' x='1' y='12' " + glyphs + ">Ab</text>", "x", "6",
+           "<text x='6' y='12' " + glyphs + ">Ab</text>"),
+      text("text-dx", "<text id='p' x='1' y='12' " + glyphs + ">Ab</text>", "dx", "0 4",
+           "<text x='1' y='12' dx='0 4' " + glyphs + ">Ab</text>"),
+      text("text-remove-rotate", "<text id='p' x='4' y='12' rotate='45' " + glyphs + ">Ab</text>",
+           "rotate", nullptr, "<text x='4' y='12' " + glyphs + ">Ab</text>"),
+      text("text-length", "<text id='p' x='1' y='12' " + glyphs + ">Ab</text>", "textLength", "14",
+           "<text x='1' y='12' textLength='14' " + glyphs + ">Ab</text>"),
+      text("text-length-adjust",
+           "<text id='p' x='1' y='12' textLength='14' " + glyphs + ">Ab</text>", "lengthAdjust",
+           "spacingAndGlyphs",
+           "<text x='1' y='12' textLength='14' lengthAdjust='spacingAndGlyphs' " + glyphs +
+               ">Ab</text>"),
+      text("tspan-dy", "<text x='1' y='10' " + glyphs + ">A<tspan id='p'>b</tspan></text>", "dy",
+           "4", "<text x='1' y='10' " + glyphs + ">A<tspan dy='4'>b</tspan></text>"),
+      text("text-path-href",
+           "<text " + glyphs + "><textPath id='p' href='#a'>Text on</textPath></text>", "href",
+           "#b", "<text " + glyphs + "><textPath href='#b'>Text on</textPath></text>"),
+      text("text-path-start-offset",
+           "<text " + glyphs + "><textPath id='p' href='#a'>Text on</textPath></text>",
+           "startOffset", "6",
+           "<text " + glyphs + "><textPath href='#a' startOffset='6'>Text on</textPath></text>"),
+      text("text-path-remove-start-offset",
+           "<text " + glyphs +
+               "><textPath id='p' href='#a' startOffset='6'>Text on</textPath>"
+               "</text>",
+           "startOffset", nullptr,
+           "<text " + glyphs + "><textPath href='#a'>Text on</textPath></text>"),
+      text("text-path-side",
+           "<text " + glyphs + "><textPath id='p' href='#a'>Text on</textPath></text>", "side",
+           "right",
+           "<text " + glyphs + "><textPath href='#a' side='right'>Text on</textPath></text>"),
+      text("text-path-path",
+           "<text " + glyphs + "><textPath id='p' href='#a'>Text on</textPath></text>", "path",
+           "M1 4 L 15 4",
+           "<text " + glyphs + "><textPath href='#a' path='M1 4 L 15 4'>Text on</textPath></text>"),
+      text("text-path-remove-path",
+           "<text " + glyphs +
+               "><textPath id='p' href='#a' path='M1 4 L 15 4'>Text on</textPath>"
+               "</text>",
+           "path", nullptr, "<text " + glyphs + "><textPath href='#a'>Text on</textPath></text>"),
+  };
+}
+
+std::string CaseName(const testing::TestParamInfo<std::tuple<EditCase, Source, Timing>>& info) {
+  std::ostringstream name;
+  name << std::get<0>(info.param).name << "_" << std::get<1>(info.param) << "_"
+       << std::get<2>(info.param);
+  std::string result = name.str();
+  for (char& c : result) {
+    if (c == '-') {
+      c = '_';
+    }
+  }
+  return result;
+}
+
+INSTANTIATE_TEST_SUITE_P(Edits, TypedAttributeEditTest,
+                         testing::Combine(testing::ValuesIn(EditCases()),
+                                          testing::Values(Source::Store, Source::NoStore),
+                                          testing::Values(Timing::FirstFrame, Timing::Warm,
+                                                          Timing::Retained, Timing::Restyled)),
+                         CaseName);
+
+class TypedAttributeEditScopeTest : public testing::TestWithParam<Source> {};
+
+// An edit re-derives only the edited attribute: values set through the typed setters, which do not
+// write attributes, survive, and the element keeps its identity with no subtree or document
+// reparse.
+TEST_P(TypedAttributeEditScopeTest, OnlyTheEditedAttributeIsReparsed) {
+  const Source source = GetParam();
+  SVGDocument document = Parse(MarkerOf("markerWidth='4' markerHeight='4' refY='1'"), source);
+  SVGMarkerElement marker = document.querySelector("#p")->cast<SVGMarkerElement>();
+  marker.setRefY(Lengthd(3.0, Lengthd::Unit::None));
+  marker.setMarkerHeight(Lengthd(2.0, Lengthd::Unit::None));
+  const Entity entity = marker.unsafeEntityHandle().entity();
+
+  const xml::ApplySourceEditResult set = document.setElementAttribute(marker, "refX", "2");
+  EXPECT_THAT(set.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(marker.refX(), Eq(Lengthd(2.0, Lengthd::Unit::None)));
+  EXPECT_THAT(marker.refY(), Eq(Lengthd(3.0, Lengthd::Unit::None)));
+  EXPECT_THAT(marker.markerHeight(), Eq(Lengthd(2.0, Lengthd::Unit::None)));
+
+  const xml::ApplySourceEditResult removed = document.removeElementAttribute(marker, "markerWidth");
+  EXPECT_THAT(marker.markerWidth(), Eq(Lengthd(3.0, Lengthd::Unit::None)));
+  EXPECT_THAT(marker.refY(), Eq(Lengthd(3.0, Lengthd::Unit::None)));
+  EXPECT_THAT(document.querySelector("#p")->unsafeEntityHandle().entity(), Eq(entity));
+
+  if (source == Source::Store) {
+    for (const xml::ApplySourceEditResult* result : {&set, &removed}) {
+      EXPECT_TRUE(result->applied);
+      EXPECT_THAT(result->scope, Ne(xml::ReparseScope::Document));
+      EXPECT_THAT(result->scope, Ne(xml::ReparseScope::ElementSubtree));
+      EXPECT_THAT(result->mutations,
+                  ElementsAre(Field(&xml::XMLMutation::kind,
+                                    testing::AnyOf(xml::XMLMutation::Kind::AttributeSet,
+                                                   xml::XMLMutation::Kind::AttributeRemoved))));
+    }
+  }
+}
+
+// `href` takes precedence over `xlink:href`: setting `xlink:href` beside `href` keeps the `href`
+// link, and removing `href` falls back to `xlink:href`.
+TEST_P(TypedAttributeEditScopeTest, HrefTakesPrecedenceOverXlinkHref) {
+  SVGDocument document = Parse(LinearOf(Href("#q")), GetParam());
+  SVGLinearGradientElement gradient =
+      document.querySelector("#p")->cast<SVGLinearGradientElement>();
+  gradient.setAttribute(AttributeName("xlink:href"), "#other");
+  EXPECT_THAT(gradient.href(), Optional(RcString("#q")));
+  gradient.removeAttribute(AttributeName("href"));
+  EXPECT_THAT(gradient.href(), Optional(RcString("#other")));
+  gradient.removeAttribute(AttributeName("xlink:href"));
+  EXPECT_THAT(gradient.href(), Eq(std::nullopt));
+}
+
+INSTANTIATE_TEST_SUITE_P(Sources, TypedAttributeEditScopeTest,
+                         testing::Values(Source::Store, Source::NoStore),
+                         [](const testing::TestParamInfo<Source>& info) {
+                           std::ostringstream name;
+                           name << info.param;
+                           return name.str();
+                         });
+
+}  // namespace
+}  // namespace donner::svg

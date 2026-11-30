@@ -48,17 +48,18 @@ public:
   static void RemoveParsedAttribute(SVGElement& element, const xml::XMLQualifiedNameRef& name);
 
   /**
-   * After \p editedName was set on or removed from a filter element (see
-   * \ref IsFilterElementFamily), parse that attribute's stored value again, or its absence, so its
-   * typed state matches a fresh parse of the element. Other attributes' state, including values set
-   * through the typed setters, is not touched, and nothing happens when \p editedName is not one
-   * of the element's type-specific attributes.
+   * After \p editedName was set on or removed from an element, parse that attribute's stored value
+   * again, or its absence, with the element type's attribute parser that \ref ParseAndSetAttribute
+   * uses at load, so its typed state matches a fresh parse of the element. Other attributes' state,
+   * including values set through the typed setters, is not touched, except that editing `href` or
+   * `xlink:href` reapplies whichever of the two takes effect. Nothing happens when \p editedName is
+   * not one of the element's type-specific attributes.
    *
    * @param context Parser context; its warning sink receives the attribute's warnings.
    * @param element The edited element.
    * @param editedName The attribute that was set or removed.
    */
-  static components::TypedFilterAttributeEdit ReapplyTypedFilterAttributes(
+  static components::TypedAttributeEdit ReapplyTypedAttribute(
       SVGParserContext& context, SVGElement& element, const xml::XMLQualifiedNameRef& editedName);
 };
 
