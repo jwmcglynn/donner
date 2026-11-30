@@ -35,7 +35,7 @@ using testing::IsTrue;
 
 /// Content around the bound element that each kind of preparation work would touch: styled and
 /// transformed shapes, a gradient, a filter, a `<use>`, a nested viewport and sized elements.
-constexpr std::string_view kDocument = R"(
+constexpr std::string_view kDocument = R"svg(
   <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
     <style>.shape { fill: #3070c0 } rect:nth-child(odd) { stroke: black }</style>
     <defs>
@@ -51,7 +51,7 @@ constexpr std::string_view kDocument = R"(
       <p xmlns="http://www.w3.org/1999/xhtml">Host content</p>
     </foreignObject>
     <use href="#fo" x="30"/>
-  </svg>)";
+  </svg>)svg";
 
 /// Counts every computed layout or transform component the layout system creates or replaces in
 /// one registry while it is alive.

@@ -1,6 +1,5 @@
 #include "donner/svg/SVGForeignObjectElement.h"
 
-#include <algorithm>
 #include <cstddef>
 #include <memory>
 #include <utility>
@@ -48,10 +47,10 @@ bool IsValidBitmap(const RendererBitmap& bitmap) {
   }
   const std::size_t tightRowBytes = static_cast<std::size_t>(bitmap.dimensions.x) * 4u;
   const std::size_t rowGaps = static_cast<std::size_t>(bitmap.dimensions.y) - 1u;
-  // The last row needs only its own pixels; every earlier row is a full stride.
+  // The last row needs only its own pixels; every earlier row is a full stride. Dividing instead
+  // of multiplying keeps a huge stride from overflowing.
   return bitmap.rowBytes >= tightRowBytes && bitmap.pixels.size() >= tightRowBytes &&
-         bitmap.rowBytes <=
-             (bitmap.pixels.size() - tightRowBytes) / std::max<std::size_t>(rowGaps, 1u);
+         (rowGaps == 0 || bitmap.rowBytes <= (bitmap.pixels.size() - tightRowBytes) / rowGaps);
 }
 
 /// Tightly packed straight-alpha pixels of a valid \p bitmap, reusing its buffer when it already
@@ -96,10 +95,19 @@ std::shared_ptr<const RenderTargetFrame> MakeFrame(Registry& registry, RendererI
     return nullptr;
   }
   const Vector2i size = bitmap.dimensions;
+  const std::size_t bytes = static_cast<std::size_t>(size.x) * static_cast<std::size_t>(size.y) * 4u;
   const auto* family = registry.ctx().find<components::DocumentResourceFamilyContext>();
-  frame->reservation = components::DecodedImageReservation::Create(
-      family != nullptr ? family->budget : nullptr,
-      static_cast<std::size_t>(size.x) * static_cast<std::size_t>(size.y) * 4u);
+  const std::shared_ptr<components::DocumentResourceFamilyBudget> budget =
+      family != nullptr ? family->budget : nullptr;
+  // Check first: a refused reservation latches the family budget, which would refuse every later
+  // image and frame. A frame too large for the room left is the host's to handle, not a document
+  // limit breach.
+  if (budget == nullptr ||
+      !budget->canReserve(components::DocumentResourceFamilyBudget::Kind::DecodedImage, bytes)) {
+    ++counters.budgetRefusals;
+    return nullptr;
+  }
+  frame->reservation = components::DecodedImageReservation::Create(budget, bytes);
   if (frame->reservation == nullptr) {
     ++counters.budgetRefusals;
     return nullptr;
