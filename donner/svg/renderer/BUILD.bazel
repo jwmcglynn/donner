@@ -187,6 +187,7 @@ donner_perf_sensitive_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":filter_region_context",
+        ":image_sampling",
         ":render_snapshot",
         ":renderer_interface",
         ":renderer_utils",
@@ -541,7 +542,10 @@ donner_cc_library(
 donner_cc_library(
     name = "renderer_geode",
     srcs = ["RendererGeode.cc"],
-    hdrs = ["RendererGeode.h"],
+    hdrs = [
+        "GeodeHostTexture.h",
+        "RendererGeode.h",
+    ],
     local_defines = select({
         ":text_enabled": ["DONNER_TEXT_ENABLED"],
         "//conditions:default": [],
@@ -554,9 +558,11 @@ donner_cc_library(
     }),
     visibility = ["//visibility:public"],
     deps = _RENDERER_GEODE_COMMON_DEPS + [
+        ":renderer_image",
         ":texture_hand_out_queue",
         "//donner/svg/renderer/geode:geode_device",
         "//donner/svg/renderer/geode:geode_gpu_wait",
+        "//donner/svg/renderer/geode:geode_host_texture_retirement",
     ],
     # Compatible only with Geode enabled, so its neutral compile would be incompatible.
     variant_neutral = False,

@@ -21,6 +21,7 @@
 #include "donner/svg/renderer/geode/GeodeGpuContext.h"
 #include "donner/svg/renderer/geode/GeodeGpuWait.h"
 #include "donner/svg/renderer/geode/GeodeHandleRetirement.h"
+#include "donner/svg/renderer/geode/GeodeHostTextureRetirement.h"
 
 namespace donner::svg {
 class RendererGeodeTextureSnapshot;
@@ -473,6 +474,20 @@ public:
   /// Releases the handles other threads retired to this context. Call on this context's thread;
   /// the renderer does at every frame boundary.
   void releaseRetiredHandles();
+
+  /// Textures hosts lent to this context with \ref WrapHostTexture, and their retirement.
+  const std::shared_ptr<GeodeHostTextureRetirement>& hostTextureRetirement() const
+      UTILS_LIFETIME_BOUND {
+    return hostTextureRetirement_;
+  }
+
+  /**
+   * Retires the lent host textures nothing samples any more, and runs the callbacks of every lease
+   * retired so far. Call on this context's thread, with no document access held. The renderer
+   * calls it after each document draw and at its teardown; a host that draws through other paths,
+   * such as a compositor, calls it between frames.
+   */
+  void processHostTextureRetirements();
 
   /// Handles retired to this context and not yet released. Test accessor.
   [[nodiscard]] GeodeHandleRetirement::HeldCounts retiredHandleCountsForTesting() const;
@@ -1034,6 +1049,10 @@ private:
 
   void initSharedPipelines();
 
+  /// Retires the lent host textures whose sampling submissions completed, or every one of them
+  /// once this context is lost, without running lease callbacks.
+  void drainHostTextureRetirements();
+
   // Declared before every logical resource so it is destroyed last.
   std::shared_ptr<GeodePhysicalDeviceOwner> physicalDevice_;
 
@@ -1043,6 +1062,9 @@ private:
   /// handles retired to it after it closed, go only once that device is gone (checked by
   /// \ref retirementOutlivesOwnedRuntimeDeviceForTesting).
   std::shared_ptr<GeodeHandleRetirement> handleRetirement_;
+
+  /// See \ref hostTextureRetirement. Every loan retires during this context's teardown.
+  std::shared_ptr<GeodeHostTextureRetirement> hostTextureRetirement_;
 
   /// Held only when this context created its own runtime device; null when it renders through the
   /// owner's. Declared before \ref impl_ so the pipelines and pooled resources there, which

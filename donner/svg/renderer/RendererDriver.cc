@@ -71,6 +71,7 @@
 #include "donner/svg/core/Overflow.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PaintServer.h"
+#include "donner/svg/renderer/ImageSampling.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/FilterRegionContext.h"
 #ifdef DONNER_TEXT_ENABLED
@@ -5852,16 +5853,7 @@ void RendererDriver::drawRenderTarget(Registry& registry,
   // Hold the frame for the whole draw: a host that binds a newer one replaces the component, not
   // these pixels.
   const std::shared_ptr<const components::RenderTargetFrame> frame = target->frame;
-  if (!frame->pixels.has_value()) {
-    // Emplacing returns the counters setRenderTarget created.
-    ++registry.ctx().emplace<components::RenderTargetCounters>().skippedTextureDraws;
-    return;
-  }
-
-  ImageParams params;
-  params.targetRect = sizedElement->bounds;
-  params.sourceEntity = data;
-  params.imageRendering = style.properties()->imageRendering.get().value();
+  const ImageRendering imageRendering = style.properties()->imageRendering.get().value();
 
   const Overflow overflow = style.properties()->overflow.get().value();
   const bool clips = overflow != Overflow::Visible && overflow != Overflow::Auto;
@@ -5870,9 +5862,25 @@ void RendererDriver::drawRenderTarget(Registry& registry,
     clip.clipRect = sizedElement->bounds;
     renderer_.pushClip(clip);
   }
-  renderer_.drawImage(*frame->pixels, params);
+  bool drawn = true;
+  if (frame->pixels.has_value()) {
+    ImageParams params;
+    params.targetRect = sizedElement->bounds;
+    params.sourceEntity = data;
+    params.imageRendering = imageRendering;
+    renderer_.drawImage(*frame->pixels, params);
+  } else {
+    // A GPU frame is sampled where it lives; a renderer that cannot sample it draws nothing.
+    drawn = renderer_.drawTextureSnapshot(
+        *frame->texture, sizedElement->bounds, /*opacity=*/1.0,
+        ImageSamplingKernelFor(imageRendering) == ImageSamplingKernel::Nearest);
+  }
   if (clips) {
     renderer_.popClip();
+  }
+  if (!drawn) {
+    // Emplacing returns the counters setRenderTarget created.
+    ++registry.ctx().emplace<components::RenderTargetCounters>().skippedTextureDraws;
   }
 }
 

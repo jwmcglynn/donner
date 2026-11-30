@@ -122,8 +122,17 @@ struct RendererGeodeTextureSnapshot::Backing {
   /// Made on the producer's thread at adoption, so another context can register the texture
   /// without reading the producer's tables. Empty on a backend that cannot share textures.
   gpu::TextureExport exported;
+  /// A texture a host lent instead, which goes back to the host when its lease retires.
+  std::shared_ptr<geode::HostTextureLoan> loan;
 
   ~Backing() {
+    if (loan) {
+      // May run on any thread; the device's thread retires the loan once its submissions are done.
+      if (std::shared_ptr<geode::GeodeHostTextureRetirement> retirement = loan->retirement.lock()) {
+        retirement->release(std::move(loan));
+      }
+      return;
+    }
     // Released before the texture is handed back, so a texture nothing else holds keeps its
     // immediate backing release.
     exported = gpu::TextureExport();
@@ -132,6 +141,21 @@ struct RendererGeodeTextureSnapshot::Backing {
     }
   }
 };
+
+RendererGeodeTextureSnapshot RendererGeodeTextureSnapshot::LendHostTexture(
+    std::shared_ptr<geode::HostTextureLoan> loan, Vector2i dimensions, Vector2i allocation,
+    bool sampleable) {
+  RendererGeodeTextureSnapshot result;
+  result.backing_ = std::make_shared<Backing>();
+  result.backing_->loan = std::move(loan);
+  result.allocationDimensions_ = allocation;
+  if (sampleable) {
+    result.runtimeFormat_ = gpu::TextureFormat::RGBA8Unorm;
+  }
+  result.dimensions_ = dimensions;
+  result.alphaType_ = AlphaType::Premultiplied;
+  return result;
+}
 
 RendererGeodeTextureSnapshot RendererGeodeTextureSnapshot::AdoptRuntimeTexture(
     std::shared_ptr<geode::GeodeDevice> device, gpu::Texture&& texture, Vector2i dimensions,
@@ -177,6 +201,10 @@ bool RendererGeodeTextureSnapshot::isValid() const {
 }
 
 const gpu::Texture* RendererGeodeTextureSnapshot::runtimeTexture() const {
+  if (backing_ && backing_->loan) {
+    // Empty once the loan retired because its device was lost or torn down.
+    return backing_->loan->texture.isValid() ? &backing_->loan->texture : nullptr;
+  }
   if (backing_ && backing_->runtimeTexture.isValid()) {
     return &backing_->runtimeTexture;
   }
@@ -9388,7 +9416,19 @@ void RendererGeode::setAntialias(bool antialias) {
   impl_->antialias = antialias;
 }
 
-RendererGeode::~RendererGeode() = default;
+RendererGeode::~RendererGeode() {
+  if (!impl_) {
+    return;
+  }
+  // Drop this renderer's frames first, which releases the host textures they sampled, then retire
+  // those once the submissions that sampled them are done.
+  const std::shared_ptr<geode::GeodeDevice> device = impl_->device;
+  impl_.reset();
+  if (device && device->hostTextureRetirement()->hasReleased()) {
+    (void)device->waitForQueueIdle();
+    device->processHostTextureRetirements();
+  }
+}
 RendererGeode::RendererGeode(RendererGeode&&) noexcept = default;
 RendererGeode& RendererGeode::operator=(RendererGeode&&) noexcept = default;
 
@@ -9426,6 +9466,9 @@ void RendererGeode::drawDocument(SVGDocument& document, ParseWarningSink* warnin
   }
   driver.draw(document);
   impl_->frameDocument = nullptr;
+  // The driver has released document access, so lent host textures can retire and their leases
+  // can call back here.
+  impl_->device->processHostTextureRetirements();
 }
 
 std::vector<std::optional<gpu::ResourceIdentity>> RendererGeode::layerCompositeTexturesForTesting()
@@ -12052,7 +12095,8 @@ RendererBitmap RendererGeodeTextureSnapshot::takeSnapshot() const {
 
 RendererBitmap RendererGeodeTextureSnapshot::takeSnapshotInterruptibly(
     const std::function<bool()>& shouldCancel) const {
-  if (!isValid() || backing_ == nullptr) {
+  // A host's lent texture is never read back.
+  if (!isValid() || backing_ == nullptr || backing_->loan) {
     return {};
   }
   return readTexture(device_, backing_->exported, dimensions_, alphaType_, shouldCancel, backing_);
@@ -12190,3 +12234,31 @@ RendererReadbackStats RendererGeode::consumeReadbackStats() {
 }
 
 }  // namespace donner::svg
+
+namespace donner::geode {
+
+HostTextureFrame WrapHostTexture(GeodeDevice& device, gpu::Texture texture, Vector2i dimensions,
+                                 std::function<void()> onRetired) {
+  const gpu::Device& runtime = device.runtimeDevice();
+  const gpu::Result<gpu::TextureDescriptor> descriptor = runtime.textureDescriptor(texture);
+  const Vector2i allocation = descriptor.hasResult()
+                                  ? svg::SnapshotAllocationExtent(descriptor.result().size)
+                                  : Vector2i::Zero();
+  // Checked against the device itself, so a texture of another device fails here even when it
+  // matches in every other way.
+  const bool sampleable = descriptor.hasResult() && texture.deviceId() == runtime.deviceId() &&
+                          descriptor.result().format == gpu::TextureFormat::RGBA8Unorm &&
+                          descriptor.result().sampleCount == 1 &&
+                          gpu::HasAllFlags(descriptor.result().usage, gpu::TextureUsage::Sampled) &&
+                          svg::SnapshotExtentFits(dimensions, allocation);
+
+  auto lease = std::make_shared<HostTextureLease>(std::move(onRetired));
+  std::shared_ptr<HostTextureLoan> loan =
+      GeodeHostTextureRetirement::Lend(device.hostTextureRetirement(), std::move(texture), lease);
+  auto snapshot = std::make_shared<svg::RendererGeodeTextureSnapshot>(
+      svg::RendererGeodeTextureSnapshot::LendHostTexture(std::move(loan), dimensions, allocation,
+                                                         sampleable));
+  return HostTextureFrame{svg::RendererImage(std::move(snapshot)), std::move(lease)};
+}
+
+}  // namespace donner::geode

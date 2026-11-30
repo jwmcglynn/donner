@@ -225,6 +225,15 @@ donner_cc_library(
     deps = ["//donner/gpu"],
 )
 
+# Textures a host lends to a Geode device and their retirement.
+donner_cc_library(
+    name = "geode_host_texture_retirement",
+    srcs = ["GeodeHostTextureRetirement.cc"],
+    hdrs = ["GeodeHostTextureRetirement.h"],
+    visibility = ["//donner/svg/renderer:__subpackages__"],
+    deps = ["//donner/gpu"],
+)
+
 donner_cc_test(
     name = "geode_handle_retirement_tests",
     srcs = ["tests/GeodeHandleRetirement_tests.cc"],
@@ -481,6 +490,7 @@ donner_cc_library(
         ":geode_counters",
         ":geode_gpu_wait",
         ":geode_handle_retirement",
+        ":geode_host_texture_retirement",
         "//donner/base",
         "//donner/gpu",
         "//donner/gpu/shader:compiled_shader",
@@ -501,6 +511,7 @@ _GEODE_DEVICE_COMMON_DEPS = ([
                                  ":geode_device_api",
                                  ":geode_gpu_wait",
                                  ":geode_handle_retirement",
+                                 ":geode_host_texture_retirement",
                                  ":geode_shader_selection",
                                  ":geode_shaders",
                                  "//donner/base",

@@ -240,6 +240,7 @@ GeodeDevice::GeodeDevice(std::shared_ptr<GeodePhysicalDeviceOwner> physicalDevic
   handleRetirement_ = ownedRuntimeDevice != nullptr
                           ? std::make_shared<GeodeHandleRetirement>(runtimeDevice.deviceId())
                           : physicalDevice_->rootDeviceHandleRetirement();
+  hostTextureRetirement_ = std::make_shared<GeodeHostTextureRetirement>(runtimeDevice.deviceId());
   ownedRuntimeDevice_ = std::move(ownedRuntimeDevice);
   runtimeDevice_ = &runtimeDevice;
   impl_->runtimeDevice = &runtimeDevice;
@@ -334,6 +335,10 @@ GeodeDevice::~GeodeDevice() {
     waitForQueueIdle();
   }
 #endif
+  // Hand every lent host texture back before the device's handles go: nothing samples them after
+  // the wait above, and a lease must retire even when its frame outlives this context.
+  hostTextureRetirement_->retireAll();
+  hostTextureRetirement_->notifyRetired();
   drainDeferredDestroys();
   impl_.reset();
   if (physicalDevice_->root().hasBackendDevice()) {
@@ -1167,7 +1172,7 @@ bool GeodeDevice::hasIdleWork() const {
     return false;
   }
   if (handleRetirement_->hasPending() || !pendingBindGroups_.empty() ||
-      runtimeDevice_->hasPendingDestroys()) {
+      runtimeDevice_->hasPendingDestroys() || hostTextureRetirement_->hasReleased()) {
     return true;
   }
   {
@@ -1217,6 +1222,21 @@ void GeodeDevice::releaseRetiredHandles() {
   handleRetirement_->release();
 }
 
+void GeodeDevice::drainHostTextureRetirements() {
+  if (isDeviceLost()) {
+    hostTextureRetirement_->retireAll();
+    return;
+  }
+  gpu::Device& runtime = runtimeDevice();
+  runtime.pollCompletionOnce();
+  hostTextureRetirement_->retireCompleted(runtime.lastSubmittedSerial(), runtime.completedSerial());
+}
+
+void GeodeDevice::processHostTextureRetirements() {
+  drainHostTextureRetirements();
+  hostTextureRetirement_->notifyRetired();
+}
+
 GeodeHandleRetirement::HeldCounts GeodeDevice::retiredHandleCountsForTesting() const {
   return handleRetirement_->heldCountsForTesting();
 }
@@ -1242,6 +1262,7 @@ GpuWaitResult GeodeDevice::waitForSnapshotCaptureIdleForTesting(std::chrono::mil
 }
 
 void GeodeDevice::drainDeferredDestroys() {
+  drainHostTextureRetirements();
   drainFencedTextureBackings();
   drainDeferredTextureBackings();
   releaseRetiredHandles();
