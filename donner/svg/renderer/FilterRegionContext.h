@@ -259,11 +259,9 @@ struct FilterInputMarginBuilder {
   /// A map channel lies in [0, 1], so a displacement reads at most half the device scale away.
   /// Both backends sample bilinearly, reading one pixel past the rounded-down displaced position.
   void add(const components::filter_primitive::DisplacementMap& displacement) {
-    const double scaleX = FilterDeviceScaleX(deviceFromFilter);
-    const double half =
-        std::abs(DisplacementScaleInPixels(displacement.scale, bounds, objectBounds, scaleX,
-                                           FilterDeviceScaleY(deviceFromFilter, scaleX))) *
-        0.5;
+    const double half = std::abs(DisplacementScaleInPixels(displacement.scale, bounds, objectBounds,
+                                                           scale.x, scale.y)) *
+                        0.5;
     const double bounded = std::ceil(half) + 1.0;
     margin.pixels += Vector2d(bounded, bounded);
   }
