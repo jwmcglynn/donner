@@ -1313,6 +1313,81 @@ ParseResult<std::optional<Reference>> ParseReferenceOrNone(
   return err;
 }
 
+/// Whether \p component is a keyword of one of the `mask` longhands, which may follow the image of
+/// a CSS Masking 1 `<mask-layer>`.
+bool IsMaskLayerKeyword(const css::ComponentValue& component) {
+  static constexpr std::array<std::string_view, 29> kKeywords = {
+      "repeat-x",  "repeat-y",   "repeat",      "space",       "round",       "no-repeat",
+      "left",      "center",     "right",       "top",         "bottom",      "auto",
+      "cover",     "contain",    "content-box", "padding-box", "border-box",  "margin-box",
+      "fill-box",  "stroke-box", "view-box",    "no-clip",     "add",         "subtract",
+      "intersect", "exclude",    "alpha",       "luminance",   "match-source"};
+  const auto* ident = component.tryGetToken<css::Token::Ident>();
+  return ident != nullptr &&
+         std::any_of(kKeywords.begin(), kKeywords.end(), [ident](std::string_view keyword) {
+           return ident->value.equalsLowercase(keyword);
+         });
+}
+
+/**
+ * Whether \p components, which follow the first `<mask-reference>` of a `mask` value, can belong
+ * to a valid CSS Masking 1 `<mask-layer>#`: longhand keywords, numbers, lengths, percentages and a
+ * `/` between position and size, and, after each `,`, one image
+ * (`none`, a URL or an image function) that starts the next layer. Math functions in a position or
+ * size are not recognized.
+ */
+bool IsMaskLayerTail(std::span<const css::ComponentValue> components) {
+  bool expectImage = false;
+  for (const css::ComponentValue& component : components) {
+    if (component.isToken<css::Token::Whitespace>()) {
+      continue;
+    }
+    if (component.isToken<css::Token::Comma>()) {
+      if (expectImage) {
+        return false;
+      }
+      expectImage = true;
+      continue;
+    }
+    const auto* ident = component.tryGetToken<css::Token::Ident>();
+    const bool image = component.isToken<css::Token::Url>() || component.is<css::Function>() ||
+                       (ident != nullptr && ident->value.equalsLowercase("none"));
+    if (expectImage) {
+      if (!image) {
+        return false;
+      }
+      expectImage = false;
+      continue;
+    }
+    const auto* delim = component.tryGetToken<css::Token::Delim>();
+    const bool layerComponent =
+        IsMaskLayerKeyword(component) || component.isToken<css::Token::Number>() ||
+        component.isToken<css::Token::Percentage>() || component.isToken<css::Token::Dimension>() ||
+        (delim != nullptr && delim->value == '/');
+    if (!layerComponent) {
+      return false;
+    }
+  }
+  return !expectImage;
+}
+
+/**
+ * Parses `mask` as the first `<mask-reference>` of its value: `none` or a `<url>`, as
+ * \ref ParseReferenceOrNone accepts. Donner supports that single reference. The rest of a valid
+ * CSS Masking 1 `<mask-layer>#` value (longhand keywords, position and size, and later layers) is
+ * accepted and not rendered, while a component that no mask layer can contain makes the
+ * declaration invalid.
+ *
+ * @param components Trimmed component values of the declaration.
+ */
+ParseResult<std::optional<Reference>> ParseMaskReference(
+    std::span<const css::ComponentValue> components) {
+  if (components.size() > 1 && IsMaskLayerTail(components.subspan(1))) {
+    return ParseReferenceOrNone("mask", components.first(1));
+  }
+  return ParseReferenceOrNone("mask", components);
+}
+
 std::optional<ParseDiagnostic> ApplyMarkerShorthand(PropertyRegistry& registry,
                                                     const parser::PropertyParseFnParams& params) {
   std::optional<Reference> marker;
@@ -3015,7 +3090,7 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                    return Parse(
                        params,
                        [](const parser::PropertyParseFnParams& params) {
-                         return ParseReferenceOrNone("mask", params.components());
+                         return ParseMaskReference(params.components());
                        },
                        &registry.mask);
                  }},  //

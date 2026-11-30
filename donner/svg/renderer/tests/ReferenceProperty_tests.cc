@@ -88,6 +88,11 @@ std::vector<ParseCase> ParseCases() {
   cases.push_back({"mask-none-cancels-cascaded",
                    Rect("rect { mask: url(#k) }", "style='mask: none'"), Rect("", "")});
   cases.push_back({"mask-quoted-url", Rect("", "mask='url(\"#k\")'"), Rect("", "mask='url(#k)'")});
+  // The rest of a valid `<mask-layer>` value is accepted and not rendered; the first reference
+  // applies.
+  cases.push_back({"mask-layer-list-keeps-first-reference",
+                   Rect("", "style='mask: url(#k) no-repeat alpha, none'"),
+                   Rect("", "mask='url(#k)'")});
   cases.push_back({"mask-trailing-tokens-ignored",
                    Rect("rect { mask: url(#k) }", "style='mask: url(#k) junk; mask: none junk'"),
                    Rect("", "mask='url(#k)'")});
