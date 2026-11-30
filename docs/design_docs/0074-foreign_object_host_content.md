@@ -352,8 +352,9 @@ signalled explicitly, not through reference counts: `HostTextureLease::retired()
 `RendererGeode::drawDocument` calls after each draw; a host that composites without `drawDocument`
 calls it between frames. Retirement never waits on the GPU, and renderer teardown and compositor
 frames neither wait for it nor run callbacks. A frame that is replaced or cleared before any draw
-sampled it retires at the next retirement pass. A host that recycles textures through a pool reuses
-a texture only after its lease reports retirement.
+sampled it retires once the submissions made before its release complete, which can be a later
+retirement pass than the next. A host that recycles textures through a pool reuses a texture only
+after its lease reports retirement.
 
 `onRetired` fires exactly once in every lifetime, including teardown: when a wrapped frame is never
 bound and its last reference is dropped; when a bound element is removed from the DOM; when the

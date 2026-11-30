@@ -165,8 +165,13 @@ public:
    * with straight alpha, converted once when bound if needed, and are charged to the decoded-image
    * budget the document's `<image>` elements share. A replacement is charged for both frames at
    * once, until the previous frame is released, so a frame larger than the room left beside the
-   * bound frame is refused. A GPU frame (a \ref RendererTextureSnapshot) can be bound but paints
-   * nothing yet.
+   * bound frame is refused.
+   *
+   * A GPU frame wraps a host texture with `geode::WrapHostTexture` (see `GeodeHostTexture.h`). A
+   * Geode renderer on the texture's device samples it directly, with no readback and no upload,
+   * and Donner hands the texture back through the frame's lease once nothing samples it. Any other
+   * renderer, including the TinySkia renderer and a recorded concurrent-DOM draw, paints nothing
+   * for a GPU frame and counts it.
    *
    * @param frame Frame to bind.
    * @return False, leaving the previous binding, when the frame is invalid or a CPU frame would
