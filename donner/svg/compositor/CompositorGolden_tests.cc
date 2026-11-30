@@ -6377,34 +6377,52 @@ TEST(CompositorElementContentTest, ExternalUseMatchesInlineContent) {
   }
 }
 
-// A dragged group draws its external `<use>` content whole: the content reaches past the group's
-// own shapes, so a layer sized to those shapes alone would cut it off.
-TEST(CompositorElementContentTest, DraggedGroupWithExternalUseMatchesFreshRender) {
-  const std::string source = ElementContentDocument(R"svg(<g id="target">
-      <rect x="10" y="30" width="4" height="4" fill="#363"/>
-      <use x="10" y="30" href="sprites.svg#sprite"/>
-      <use x="40" y="40" href="sprites.svg#sprite"/></g>)svg");
-  SVGDocument document = ParseWithSprites(source);
-  SVGDocument reference = ParseWithSprites(source);
-  const RenderViewport viewport{Vector2d(96, 96)};
-  svg::Renderer renderer;
-  CompositorController compositor(document, renderer);
-  compositor.renderFrame(viewport);
-  const Entity target = document.querySelector("#target")->unsafeEntityHandle().entity();
-  // External `<use>` content has no range bounds, so the group stays in its owning tiles.
-  EXPECT_EQ(compositor.promoteEntity(target, InteractionHint::ActiveDrag),
-            CompositorController::PromoteResult::OwningTilesRequired);
-  for (int step = 0; step <= 2; ++step) {
-    for (SVGDocument* moved : {&document, &reference}) {
-      moved->querySelector("#target")->cast<SVGGraphicsElement>().setTransform(
-          Transform2d::Translate(Vector2d(4.0 * step, 2.0 * step)));
-    }
+// A dragged group draws content the range bounds do not model whole: the content reaches past
+// the group's own shapes, so a layer sized to those shapes alone would cut it off. Such a group has
+// no complete interaction tile and stays in its owning tiles.
+TEST(CompositorElementContentTest, DraggedGroupWithUnboundedContentMatchesFreshRender) {
+  struct Case {
+    const char* name;
+    std::string content;  ///< Drawn in `#target` after a small rect.
+  };
+  const std::array<Case, 4> cases = {{
+      {"external_use", R"svg(<use x="10" y="30" href="sprites.svg#sprite"/>
+          <use x="40" y="40" href="sprites.svg#sprite"/>)svg"},
+      {"image", R"svg(<image x="40" y="40" width="36" height="24" image-rendering="pixelated"
+          href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAI0lEQVR42mP438Dwn2HB/wMaJwIaGE5oLPj//z+DAwMDw38Ari8MarxRuBEAAAAASUVORK5CYII="/>)svg"},
+      {"text", R"svg(<text x="30" y="70" font-size="24" fill="#c33">Text</text>)svg"},
+      {"markers", R"svg(<defs><marker id="mk" markerUnits="userSpaceOnUse" markerWidth="20"
+            markerHeight="20" refX="10" refY="10" overflow="visible">
+            <circle cx="10" cy="10" r="9" fill="#c60"/></marker></defs>
+          <path d="M 40 60 L 70 60" stroke="#333" stroke-width="2" marker-end="url(#mk)"/>)svg"},
+  }};
+  for (const Case& item : cases) {
+    SCOPED_TRACE(item.name);
+    const std::string source = ElementContentDocument(
+        R"svg(<g id="target"><rect x="10" y="30" width="4" height="4" fill="#363"/>)svg" +
+        item.content + "</g>");
+    SVGDocument document = ParseWithSprites(source);
+    SVGDocument reference = ParseWithSprites(source);
+    const RenderViewport viewport{Vector2d(96, 96)};
+    svg::Renderer renderer;
+    CompositorController compositor(document, renderer);
     compositor.renderFrame(viewport);
-    svg::Renderer referenceRenderer;
-    RendererDriver(referenceRenderer).draw(reference, viewport, Transform2d());
-    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
-                                         "promoted_group_with_external_use_" + std::to_string(step),
-                                         editor::tests::PixelmatchIdentityParams());
+    const Entity target = document.querySelector("#target")->unsafeEntityHandle().entity();
+    EXPECT_EQ(compositor.promoteEntity(target, InteractionHint::ActiveDrag),
+              CompositorController::PromoteResult::OwningTilesRequired);
+    for (int step = 0; step <= 2; ++step) {
+      for (SVGDocument* moved : {&document, &reference}) {
+        moved->querySelector("#target")->cast<SVGGraphicsElement>().setTransform(
+            Transform2d::Translate(Vector2d(4.0 * step, 2.0 * step)));
+      }
+      compositor.renderFrame(viewport);
+      svg::Renderer referenceRenderer;
+      RendererDriver(referenceRenderer).draw(reference, viewport, Transform2d());
+      editor::tests::CompareBitmapToBitmap(
+          renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
+          std::string("dragged_group_with_") + item.name + "_" + std::to_string(step),
+          editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
