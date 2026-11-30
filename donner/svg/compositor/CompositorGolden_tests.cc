@@ -803,8 +803,9 @@ TEST_F(CompositorGoldenTest, GroupScaleDragSettleRerasterUsesCurrentChildTransfo
 // element - catches any stale tile as a non-zero mismatch.
 /// A document whose `#target` reads `#ref` through one reference kind.
 struct IdRetargetCase {
-  const char* name;    ///< Case name.
-  const char* defs;    ///< Two candidate definitions: `id="%s"` (filled in per edit) and `id="b-def"`.
+  const char* name;  ///< Case name.
+  const char*
+      defs;  ///< Two candidate definitions: `id="%s"` (filled in per edit) and `id="b-def"`.
   const char* target;  ///< The element with `id="target"` that references `#ref`.
 };
 
@@ -897,11 +898,12 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingEle
           const bool refused =
               (added && (kind == "use" || kind == "filter")) || (!added && kind == "marker");
           const bool expectLayer = std::string_view(promoted) == "#other" || !refused;
-          ASSERT_EQ(compositor
-                        .promoteEntity(document.querySelector(promoted)->unsafeEntityHandle().entity(),
-                                       InteractionHint::Selection)
-                        .promotedLayer(),
-                    expectLayer);
+          ASSERT_EQ(
+              compositor
+                  .promoteEntity(document.querySelector(promoted)->unsafeEntityHandle().entity(),
+                                 InteractionHint::Selection)
+                  .promotedLayer(),
+              expectLayer);
           compositor.renderFrame(viewport_);
         }
         const RendererBitmap before = renderer_.takeSnapshot();
@@ -919,8 +921,7 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingEle
           testing::ScopedFakeTestPartResultReporter capture(
               testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
           editor::tests::CompareBitmapToBitmap(before, reference, label + "_premise",
-                                               editor::tests::PixelmatchIdentityParams(),
-                                               &changed);
+                                               editor::tests::PixelmatchIdentityParams(), &changed);
         }
         ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change what the target draws";
         editor::tests::CompareBitmapToBitmap(composited, reference, label,
@@ -1060,8 +1061,7 @@ TEST_F(CompositorGoldenTest, OnlyEditsThatMayRetargetReferencesRedrawEveryTile) 
     }
     svg::Renderer referenceRenderer;
     RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
-    editor::tests::CompareBitmapToBitmap(renderer_.takeSnapshot(),
-                                         referenceRenderer.takeSnapshot(),
+    editor::tests::CompareBitmapToBitmap(renderer_.takeSnapshot(), referenceRenderer.takeSnapshot(),
                                          std::string("restyle_cost_") + edit.name,
                                          editor::tests::PixelmatchIdentityParams());
   }
