@@ -607,6 +607,26 @@ donner_cc_test(
     }),
 )
 
+# A newly bound foreignObject frame reaches the compositor's output wherever the element and its
+# copies sit among segments and layers.
+donner_cc_test(
+    name = "foreign_object_compositor_tests",
+    srcs = ["ForeignObjectCompositor_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "geode",
+    ],
+    deps = [
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/compositor",
+        "//donner/svg/renderer",
+        "//donner/svg/renderer:renderer_driver",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 # Binding a foreignObject frame does no reparse, style, layout or render-tree work.
 donner_cc_test(
     name = "foreign_object_invalidation_tests",
