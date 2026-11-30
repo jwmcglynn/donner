@@ -938,7 +938,7 @@ clipping_masking	feat:svg2-render/overflow-symbol	conformant	-	-	yes
 clipping_masking	feat:svg2-render/overflow-marker	conformant	-	-	yes
 clipping_masking	feat:svg2-render/overflow-pattern	partial	low	M	yes
 clipping_masking	feat:svg2-render/overflow-image	partial	low	S	no
-clipping_masking	feat:svg2-render/overflow-foreignobject	not-applicable	-	-	no
+clipping_masking	feat:svg2-render/overflow-foreignobject	conformant	-	-	yes
 clipping_masking	feat:svg2-render/overflow-text	spec-ambiguity	low	S	no
 clipping_masking	feat:svg2-coords/viewport-overflow-clip	conformant	-	-	yes
 clipping_masking	feat:svg2-coords/clippath-mask-no-viewport	conformant	-	-	yes
@@ -3695,7 +3695,7 @@ color_compositing	feat:svg2-render/overflow-pattern	spec-ambiguity	low	M	yes
 color_compositing	feat:svg2-render/overflow-marker	conformant	-	-	yes
 color_compositing	feat:svg2-render/overflow-symbol	conformant	-	-	yes
 color_compositing	feat:svg2-render/overflow-image	divergent	low	S	no
-color_compositing	feat:svg2-render/overflow-foreignObject	not-applicable	-	-	no
+color_compositing	feat:svg2-render/overflow-foreignObject	divergent	low	S	yes
 color_compositing	val:overflow/visible	conformant	-	-	yes
 color_compositing	val:overflow/hidden	conformant	-	-	yes
 color_compositing	val:overflow/scroll	conformant	-	-	yes
