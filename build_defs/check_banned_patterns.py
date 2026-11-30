@@ -132,12 +132,15 @@ _RULES: List[_Rule] = [
         # demo binary that wires the editor TextEditor + AsyncSVGDocument
         # together for live demos. `examples/geode_embed` is the Geode
         # embedding reference app, whose GLFW window demonstrates how a host
-        # presents Geode through its native GPU device. New non-editor consumers
-        # of these headers must add an explicit exemption (and a justification).
+        # presents Geode through its native GPU device. `examples/svg_video.cc`
+        # plays its clip in such a window when built with Geode. New non-editor
+        # consumers of these headers must add an explicit exemption (and a
+        # justification).
         exempt_path_prefixes=(
             "donner/editor/",
             "examples/svg_viewer",
             "examples/geode_embed",
+            "examples/svg_video.cc",
         ),
     ),
     _Rule(

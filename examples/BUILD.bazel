@@ -434,7 +434,6 @@ donner_cc_fuzzer(
     name = "svg_video_ivf_fuzzer",
     srcs = ["svg_video_ivf_fuzzer.cc"],
     corpus = ":svg_video_ivf_corpus",
-    target_compatible_with = _NATIVE_ONLY,
     deps = [":svg_video_media"],
 )
 
