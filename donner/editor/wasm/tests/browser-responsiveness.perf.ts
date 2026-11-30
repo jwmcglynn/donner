@@ -1397,6 +1397,11 @@ test.describe("UI presentation diagnosis", () => {
   test(
     "held drag advances UI submissions while composited pixels are sampled",
     async ({ page, browser, browserName }, info) => {
+      // The composited pixel probe cannot fail at device scale 2 (#2849); Firefox's bounds can.
+      test.skip(
+        browserName === "chromium" && projectDeviceScale(info) !== 1,
+        "the composited pixel probe cannot detect a stalled drag at device scale 2 (#2849)",
+      );
       // Firefox observes the drag through the editor's presented-frame statistics rather than by
       // reading the canvas back every frame, which stalled it on the hosted runner (#1668).
       const pixelProbe = browserName !== "firefox";
