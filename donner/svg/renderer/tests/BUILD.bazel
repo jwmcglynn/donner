@@ -592,7 +592,6 @@ donner_cc_test(
         "geode",
     ],
     deps = [
-        ":rgba_test_matchers",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/components",
