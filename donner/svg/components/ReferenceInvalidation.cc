@@ -472,6 +472,62 @@ bool DrawsAnyOf(Registry& registry, const ComputedStyleComponent& style,
          marks(properties.markerEnd.get());
 }
 
+/// The entities marked with \ref DirtyFlagsComponent::ContentFrame.
+std::unordered_set<Entity> ContentFrameMarked(Registry& registry) {
+  std::unordered_set<Entity> marked;
+  for (const auto& [entity, dirty] : registry.view<const DirtyFlagsComponent>().each()) {
+    if (dirty.test(DirtyFlagsComponent::ContentFrame)) {
+      marked.insert(entity);
+    }
+  }
+  return marked;
+}
+
+/// Mark the shadow copies of the \p marked elements, such as `<use>` copies and the copies a
+/// pattern, marker, clip path or mask draws, with \ref DirtyFlagsComponent::ContentFrame.
+void MarkShadowCopies(Registry& registry, const std::unordered_set<Entity>& marked) {
+  std::vector<Entity> copies;
+  for (const auto& [entity, shadow] : registry.view<const ShadowEntityComponent>().each()) {
+    if (marked.contains(shadow.lightEntity)) {
+      copies.push_back(entity);
+    }
+  }
+  for (const Entity copy : copies) {
+    registry.get_or_emplace<DirtyFlagsComponent>(copy).mark(DirtyFlagsComponent::ContentFrame);
+  }
+}
+
+/// The `<pattern>` and `<marker>` elements that contain one of the \p marked elements.
+std::unordered_set<Entity> PaintSourcesContaining(const Registry& registry,
+                                                  const std::unordered_set<Entity>& marked) {
+  std::unordered_set<Entity> sources;
+  for (const Entity entity : marked) {
+    for (Entity ancestor = ParentOf(registry, entity); ancestor != entt::null;
+         ancestor = ParentOf(registry, ancestor)) {
+      if (IsElementType(registry, ancestor, ElementType::Pattern) ||
+          IsElementType(registry, ancestor, ElementType::Marker)) {
+        sources.insert(ancestor);
+      }
+    }
+  }
+  return sources;
+}
+
+/// Mark each drawn element that paints with one of the patterns, or draws one of the markers, in
+/// \p sources as redrawing referenced content.
+void MarkPaintSourceHosts(Registry& registry, const std::unordered_set<Entity>& sources) {
+  std::vector<Entity> hosts;
+  for (const auto& [entity, style] : registry.view<const ComputedStyleComponent>().each()) {
+    if (registry.all_of<RenderingInstanceComponent>(entity) &&
+        DrawsAnyOf(registry, style, sources)) {
+      hosts.push_back(entity);
+    }
+  }
+  for (const Entity host : hosts) {
+    registry.get_or_emplace<DirtyFlagsComponent>(host).mark(kReferencedContentFlags);
+  }
+}
+
 /**
  * Carry \ref DirtyFlagsComponent::ContentFrame from each element marked with it to every instance
  * that draws a copy of the element: the shadow copies a `<use>` instantiates, and the copies a
@@ -482,48 +538,14 @@ bool DrawsAnyOf(Registry& registry, const ComputedStyleComponent& style,
  * @param registry Document registry.
  */
 void SpreadContentFrameMarks(Registry& registry) {
-  std::unordered_set<Entity> marked;
-  for (const auto& [entity, dirty] : registry.view<const DirtyFlagsComponent>().each()) {
-    if (dirty.test(DirtyFlagsComponent::ContentFrame)) {
-      marked.insert(entity);
-    }
-  }
+  const std::unordered_set<Entity> marked = ContentFrameMarked(registry);
   if (marked.empty()) {
     return;
   }
-
-  std::vector<Entity> copies;
-  for (const auto& [entity, shadow] : registry.view<const ShadowEntityComponent>().each()) {
-    if (marked.contains(shadow.lightEntity)) {
-      copies.push_back(entity);
-    }
-  }
-  for (const Entity copy : copies) {
-    registry.get_or_emplace<DirtyFlagsComponent>(copy).mark(DirtyFlagsComponent::ContentFrame);
-  }
-
-  std::unordered_set<Entity> paintSources;
-  for (const Entity entity : marked) {
-    for (Entity ancestor = ParentOf(registry, entity); ancestor != entt::null;
-         ancestor = ParentOf(registry, ancestor)) {
-      if (IsElementType(registry, ancestor, ElementType::Pattern) ||
-          IsElementType(registry, ancestor, ElementType::Marker)) {
-        paintSources.insert(ancestor);
-      }
-    }
-  }
-  if (paintSources.empty()) {
-    return;
-  }
-  std::vector<Entity> hosts;
-  for (const auto& [entity, style] : registry.view<const ComputedStyleComponent>().each()) {
-    if (registry.all_of<RenderingInstanceComponent>(entity) &&
-        DrawsAnyOf(registry, style, paintSources)) {
-      hosts.push_back(entity);
-    }
-  }
-  for (const Entity host : hosts) {
-    registry.get_or_emplace<DirtyFlagsComponent>(host).mark(kReferencedContentFlags);
+  MarkShadowCopies(registry, marked);
+  const std::unordered_set<Entity> sources = PaintSourcesContaining(registry, marked);
+  if (!sources.empty()) {
+    MarkPaintSourceHosts(registry, sources);
   }
 }
 
