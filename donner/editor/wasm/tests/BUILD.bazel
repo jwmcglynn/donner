@@ -178,7 +178,6 @@ RESPONSIVENESS_PERF_PROJECTS = [
         env = {
             "DONNER_WATCHDOG_DRIVER": "$(rootpath :_browser_responsiveness_perf_driver)",
             "DONNER_WATCHDOG_HEARTBEAT": "browser-watchdog-heartbeat",
-            "DONNER_HELD_DRAG_CANVAS_GPU_DELAY": "1:60000",
             "DONNER_WATCHDOG_SPEC": "$(rootpath :browser-responsiveness.perf.ts)",
             "DONNER_WATCHDOG_CONFIG": "$(rootpath :playwright.responsiveness.bazel.config.js)",
         },
