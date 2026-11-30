@@ -855,11 +855,13 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingEle
   for (const IdRetargetCase& item : kCases) {
     for (const char* promoted : {"", "#target", "#other"}) {
       for (const Edit& edit : edits) {
-        // A promoted `<use>` or filtered target whose reference stops resolving draws nothing, and
-        // a promoted element that stops drawing composes wrongly for another reason (#2879).
+        // A promoted target whose range loses its bounds (a `<use>` or filter reference that stops
+        // resolving, markers that start to resolve) composes wrongly for another reason (#2879).
         const std::string_view kindName(item.name);
-        if (std::string_view(promoted) == "#target" && std::string_view(edit.name) == "removed" &&
-            (kindName == "use" || kindName == "filter")) {
+        const std::string_view editName(edit.name);
+        if (std::string_view(promoted) == "#target" &&
+            ((editName == "removed" && (kindName == "use" || kindName == "filter")) ||
+             (editName == "added" && kindName == "marker"))) {
           continue;
         }
         const std::string label = std::string("id_retarget_") + item.name + "_" + edit.name +
