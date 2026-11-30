@@ -3815,8 +3815,8 @@ TEST_F(RendererRegressionTests, TextSpanContextPaintTakesTheContextElementPaint)
        R"svg(fill="green")svg", R"svg(fill="green")svg"},
       {"no_context_span_fill", "none", R"svg(fill="black")svg", R"svg(fill="context-fill")svg",
        R"svg(fill="black")svg", R"svg(fill="none")svg"},
-      {"no_context_span_stroke", "none", R"svg(fill="black")svg",
-       R"svg(stroke="context-stroke" stroke-width="1")svg", R"svg(fill="black")svg",
+      {"no_context_span_stroke", "none", R"svg(fill="black" stroke="red" stroke-width="1")svg",
+       R"svg(stroke="context-stroke")svg", R"svg(fill="black" stroke="red" stroke-width="1")svg",
        R"svg(fill="black")svg"},
   }};
   for (const SpanContextPaintCase& testCase : cases) {
