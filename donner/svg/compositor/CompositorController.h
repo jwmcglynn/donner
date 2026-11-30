@@ -1520,8 +1520,8 @@ private:
   void cascadeTransformDirtyToDescendantSegments(const std::vector<Entity>& dirtyEntities);
 
   /// Consume a pending `id` edit (`RenderTreeState::idsChanged`): rebuild the whole composition
-  /// and rescan the layer detectors after the next prepare.
-  void consumeIdEdits(Registry& registry);
+  /// and rescan the layer detectors after the next prepare. Returns whether there was one.
+  bool consumeIdEdits(Registry& registry);
 
   /// Mark every segment dirty (structural rebuilds, layer set changes,
   /// canvas size changes). Resizes `staticSegmentDirty_` to match
@@ -1625,19 +1625,26 @@ private:
                                    const std::vector<Entity>& transformDirtyEntities) const;
   bool hasDirtyMarkedInteraction(Registry& registry,
                                  const std::vector<Entity>& dirtyEntities) const;
+  /// Whether an interaction entity may draw something different: a dirty marked entity, or any
+  /// entity when @p boundsMayHaveChanged.
+  bool hasChangedInteraction(Registry& registry, const std::vector<Entity>& dirtyEntities,
+                             bool boundsMayHaveChanged) const;
+  /// Whether an edit since the last frame may have changed what an interaction entity draws, so
+  /// interaction bounds must be checked again: an `id` edit, a rebuilt render tree, or any dirty
+  /// entity with more than a position change. Reads dirty flags, so call it before the prepare.
+  bool interactionBoundsMayHaveChanged(Registry& registry, const std::vector<Entity>& dirtyEntities,
+                                       bool idsChanged, bool renderTreeRebuilt) const;
   /// Hold the placeholder of a static segment slot with nothing to draw on the current raster.
   void holdEmptySegment(size_t slotIndex);
   /// Withdraw interaction promotions admitted against a raster that @p viewport and
   /// @p surfaceFromCanvas outgrow in canvas size or content scale.
   void withdrawOutgrownAdmissions(Registry& registry, const RenderViewport& viewport,
                                   const Transform2d& surfaceFromCanvas);
-  void dropOversizedInteractionHintsForViewport(Registry& registry, const RenderViewport& viewport,
-                                                const Transform2d& surfaceFromCanvas,
-                                                bool firstViewport, bool surfaceChanged,
-                                                bool viewportSizeChanged,
-                                                const std::vector<Entity>& dirtyEntities,
-                                                const std::vector<Entity>& transformDirtyEntities,
-                                                bool allowAffineDragPreview = true);
+  void dropOversizedInteractionHintsForViewport(
+      Registry& registry, const RenderViewport& viewport, const Transform2d& surfaceFromCanvas,
+      bool firstViewport, bool surfaceChanged, bool viewportSizeChanged,
+      const std::vector<Entity>& dirtyEntities, const std::vector<Entity>& transformDirtyEntities,
+      bool allowAffineDragPreview = true, bool boundsMayHaveChanged = false);
   bool assignInteractionLayer(Registry& registry, Entity entity, InteractionHint interactionKind,
                               bool needsExclusiveLayer, bool suspendBucketAncestors);
   bool remapAncillaryInteractionEntities(const std::unordered_map<Entity, Entity>& remap);
