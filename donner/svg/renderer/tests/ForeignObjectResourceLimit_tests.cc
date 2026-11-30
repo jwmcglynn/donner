@@ -164,6 +164,8 @@ TEST_F(ForeignObjectResourceLimitTest, CpuFramesAreChargedToTheDecodedImageBudge
   CompareBitmapToBitmap(render(), bound, "foreign_object_refused_frame_keeps_previous",
                         PixelmatchIdentityParams());
 
+  ASSERT_THAT(element_->setRenderTarget(RendererImage(Frame(size, 0x20))), IsTrue())
+      << "a refused frame must not stop later frames that fit";
   element_->clearRenderTarget();
   EXPECT_THAT(retainedFrameBytes(), Eq(0u)) << "a cleared frame releases its charge";
 }
