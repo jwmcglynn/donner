@@ -12,7 +12,7 @@ structure	el:style	partial	medium	M	yes
 structure	el:script	not-applicable	-	-	yes
 structure	el:a	partial	low	S	yes
 structure	el:view	missing	low	M	no
-structure	el:foreignObject	missing	medium	XL	yes
+structure	el:foreignObject	partial	medium	L	yes
 structure	attr:crossorigin@script	not-applicable	-	-	no
 structure	attr:download@a	not-applicable	-	-	no
 structure	attr:href@a	divergent	low	S	yes
@@ -211,7 +211,7 @@ structure	feat:svg2/html-link-stylesheet	not-applicable	-	-	no
 structure	feat:svg2/script-not-executed	conformant	-	-	yes
 structure	feat:svg2/script-not-rendered	conformant	-	-	yes
 structure	feat:svg2/event-attributes-inert	conformant	-	-	yes
-structure	feat:svg2/foreignobject-content-not-rendered	conformant-untested	low	S	yes
+structure	feat:svg2/foreignobject-content-not-rendered	conformant	-	-	yes
 structure	feat:svg2/foreignobject-switch-fallback	conformant	-	-	yes
 shapes_paths	el:path	conformant	-	-	yes
 shapes_paths	el:rect	conformant	-	-	yes

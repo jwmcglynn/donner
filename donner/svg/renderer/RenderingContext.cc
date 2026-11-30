@@ -155,7 +155,7 @@ bool IsValidMarker(EntityHandle handle) {
  * `<switch>` evaluates conditional processing attributes only on its direct children that are
  * directly-rendered element types (`a`, `foreignObject`, `g`, `svg`, `switch`, `text`, `use`,
  * `image`, and graphical shape elements). Any other child (descriptive elements such as
- * `title`/`desc`/ `metadata`, `defs`, `symbol`, and unknown elements) is ignored and does not
+ * `title`/`desc`/`metadata`, `defs`, `symbol`, and unknown elements) is ignored and does not
  * consume the selection slot.
  *
  * This is a positive whitelist of directly-rendered types, so non-rendered children are excluded
