@@ -131,7 +131,7 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         and `TaskScope::requestStop()` and `stopRequested()` for every creator, the scope's stop
         flag that a queued task of the scope checks before it runs, still completing its scope's
         accounting (0.75 day: 0.5 for the waits, and 0.25 for the stop, which no item budgeted;
-        `AsyncTaskScope`'s stop in S3 then reuses the check): `//donner/base/tasks:task_scheduler`
+        `AsyncTaskScope`'s stop in S3 reuses the check): `//donner/base/tasks:task_scheduler`
         and `//donner/base/tasks:worker_scope_tests`. The stop request is `ScopeStop`
         (`//donner/base/tasks:task_record`), whose `SkipsQueuedTask` is the check.
   - [x] The parker: the word with the waiting bit and the epoch, its wait, and a notify only
@@ -177,9 +177,13 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
   - Done when: the inline-below-grain counter test, seeded replay test and scaling benchmark
     target exist and pass. The benchmark checks each output against the serial computation and
     reports speedup independently of correctness.
-- [ ] Milestone S3: Coroutines (3.25 days). After S1.
-  - [ ] `AsyncTaskScope` cooperative stop through the worker-scope stop check (0.25 day).
-    The scope supports spawns, one join, and the destructor assertion.
+- [x] Milestone S3: Coroutines (3.25 days). After S1.
+  - [x] `AsyncTaskScope` cooperative stop through the worker-scope stop check (0.25 day):
+        `//donner/base/tasks:async_task_scope_tests`. The scope embeds a `ScopeStop` and links it
+        to every task record it spawns, so `SkipsQueuedTask` skips its queued tasks wherever a
+        thread takes one, a worker or the seeded replay thread; a skipped task still finishes its
+        scope's accounting and can be the finisher that resumes the join. The scope supports
+        spawns, one join, the stop, and the destructor assertion.
   - [x] `Task<T>`, `TaskScheduler::schedule()` and the `AsyncTaskScope` join awaitable, frame
         allocation from the scheduler's pool (3 days).
     - A coroutine returning `Task<T>` takes `TaskScheduler&` as its first explicit parameter,
@@ -1508,7 +1512,7 @@ scheduler's configuration and shutdown) and gets its happens-before edges from t
 | Generation counter | scheduler construction and the first adopted scope on a thread | relaxed `fetch_add` | only uniqueness matters |
 | Live `TaskScope` count | a scope's construction and destruction; the scheduler destructor's check | relaxed RMW and load | an assertion; a correct program already orders a scope's destruction before its scheduler's |
 | Live `ParkerPool` count (tests only) | pool construction and destruction; a test's read | relaxed RMW and load | read once the threads that hold pools are joined |
-| Scope stop request | `requestStop()` and task checks | relaxed store and load | advisory; no data is published through it, and stopped tasks still decrement |
+| Scope stop request (`TaskScope` and `AsyncTaskScope`) | `requestStop()` and task checks | relaxed store and load | advisory; no data is published through it, and stopped tasks still decrement |
 | Shared-cursor `ParallelFor` cursor | claim the next chunk ordinal | relaxed `fetch_add` | gives each runner a distinct chunk. The scope join publishes the results. |
 | Default scheduler pointer | install, and every `DefaultTaskScheduler()` load | release store under the default-scheduler mutex; acquire load | readers see a fully constructed scheduler; configure and shutdown take the same mutex |
 
@@ -1922,7 +1926,12 @@ clients that size work from documents.
   let a worker resume and destroy the scope and its scheduler before an external registrant
   returns from `await_suspend`. A foreign coroutine test observes an incomplete join before
   enqueue, then a completed join after resumption. An empty synthetic scope checks the
-  destructor's completion requirement at zero count.
+  destructor's completion requirement at zero count. At 1 and 4 workers the stop tests hold every
+  worker at its first search, request a stop with the scope's tasks queued, and check that each
+  closure is destroyed unrun and its record returned, both when the join suspends and the last
+  skipped task resumes it and when every skip finishes before the join's first load; a running
+  task polls a stop requested from another thread during the join; an inline spawn at zero
+  workers still runs; and a seeded join discards only the stopped scope's tasks.
   A 64-link chain samples the same worker stack position at the leaf and in each resumed
   parent. On 64-bit Arm Linux the span is zero bytes with symmetric transfer and 25,600
   bytes when final suspension resumes the continuation inline, above the 256-byte test limit.
