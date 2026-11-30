@@ -85,10 +85,10 @@ struct TextPathComponent {
 };
 
 /**
- * The element a \ref xml_textPath's `href` resolved to when its text was last laid out, or
- * `entt::null` when it resolved to nothing. An `id` edit can change what the `href` resolves to
+ * The element a \ref xml_textPath's `href` resolved to when its glyphs were last placed along it,
+ * or `entt::null` when it resolved to nothing. An `id` edit can change what the `href` resolves to
  * without touching either element's geometry, so reference invalidation compares this with the
- * current resolution to re-lay out the text.
+ * current resolution to re-lay out the text, and records the new resolution when it does.
  */
 struct TextPathLaidOutTargetComponent {
   Entity target = entt::null;  //!< The resolved element at layout, or `entt::null`.

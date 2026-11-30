@@ -74,8 +74,11 @@ void InvalidateTextPathLayouts(Registry& registry) {
     }
     const Entity path =
         textPath.href.empty() ? Entity(entt::null) : ResolveFragment(registry, textPath.href);
-    if (const auto* laidOut = registry.try_get<TextPathLaidOutTargetComponent>(entity);
+    // The record moves to the new target as it fires, so a text path whose glyphs the next layout
+    // does not place, and which therefore records nothing new, re-lays out its text only once.
+    if (auto* laidOut = registry.try_get<TextPathLaidOutTargetComponent>(entity);
         laidOut != nullptr && laidOut->target != path) {
+      laidOut->target = path;
       (void)InvalidateTextLayout(EntityHandle(registry, entity));
       continue;
     }

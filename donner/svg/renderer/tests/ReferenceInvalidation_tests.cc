@@ -678,5 +678,30 @@ INSTANTIATE_TEST_SUITE_P(
       return std::string(info.param.name);
     });
 
+// A text path that stops being laid out, here by moving it inside a `<tspan>` where it places no
+// glyphs, keeps the target it recorded. A later `id` edit that retargets its `href` re-lays out the
+// text once, and unrelated edits after that leave the text clean.
+TEST(ReferenceInvalidationTest, RetargetOfATextPathNoLongerLaidOutInvalidatesOnce) {
+  SVGDocument document = instantiateSubtree(R"svg(
+    <rect id="r" width="10" height="10" fill="red"/>
+    <path id="a" d="M 10 70 Q 48 10 86 70" fill="none"/>
+    <text id="t" font-size="12"><tspan id="holder">x</tspan><textPath id="tp" href="#a">Text</textPath></text>)svg",
+                                            {}, kCanvasSize);
+  std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  renderer->draw(document);
+  document.querySelector("#holder")->appendChild(*document.querySelector("#tp"));
+  renderer->draw(document);
+  document.querySelector("#a")->setId("c");
+  renderer->draw(document);
+
+  for (const char* fill : {"blue", "red", "blue"}) {
+    SCOPED_TRACE(fill);
+    document.querySelector("#r")->setAttribute("fill", fill);
+    InvalidateReferenceDependents(document.unsafeRegistry());
+    EXPECT_THAT(DirtyFlagsOf(document, "#t"), Eq(std::nullopt));
+    renderer->draw(document);
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg::components
