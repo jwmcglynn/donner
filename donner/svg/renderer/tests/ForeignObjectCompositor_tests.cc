@@ -233,23 +233,25 @@ TEST(ForeignObjectCompositorTests, FeImageReference) {
 }
 
 TEST(ForeignObjectCompositorTests, PatternOfADefsElementDrawnThroughUse) {
-  ExpectNewFrameComposited("<defs><pattern id='p' patternUnits='userSpaceOnUse' width='8' "
-                           "height='8'>" +
-                               std::string(kElement) +
-                               "</pattern><rect id='r' width='8' height='8' fill='url(#p)'/>"
-                               "</defs>" +
-                               std::string(kDivider) + "<use id='copy' href='#r' x='20' y='2'/>",
-                           {"divider"}, "foreign_object_compositor_defs_pattern");
+  ExpectNewFrameComposited(
+      "<defs><pattern id='p' patternUnits='userSpaceOnUse' width='8' "
+      "height='8'>" +
+          std::string(kElement) +
+          "</pattern><rect id='r' width='8' height='8' fill='url(#p)'/>"
+          "</defs>" +
+          std::string(kDivider) + "<use id='copy' href='#r' x='20' y='2'/>",
+      {"divider"}, "foreign_object_compositor_defs_pattern");
 }
 
 TEST(ForeignObjectCompositorTests, MarkerOfADefsElementDrawnThroughUse) {
-  ExpectNewFrameComposited("<defs><marker id='mk' markerUnits='userSpaceOnUse' markerWidth='8' "
-                           "markerHeight='8' overflow='visible'>" +
-                               std::string(kElement) +
-                               "</marker><path id='marked' d='M0 2 L8 2' stroke='black' "
-                               "marker-start='url(#mk)'/></defs>" +
-                               std::string(kDivider) + "<use id='copy' href='#marked' x='20'/>",
-                           {"divider"}, "foreign_object_compositor_defs_marker");
+  ExpectNewFrameComposited(
+      "<defs><marker id='mk' markerUnits='userSpaceOnUse' markerWidth='8' "
+      "markerHeight='8' overflow='visible'>" +
+          std::string(kElement) +
+          "</marker><path id='marked' d='M0 2 L8 2' stroke='black' "
+          "marker-start='url(#mk)'/></defs>" +
+          std::string(kDivider) + "<use id='copy' href='#marked' x='20'/>",
+      {"divider"}, "foreign_object_compositor_defs_marker");
 }
 
 TEST(ForeignObjectCompositorTests, BindingRedrawsOnlyWhatDrawsTheFrame) {
