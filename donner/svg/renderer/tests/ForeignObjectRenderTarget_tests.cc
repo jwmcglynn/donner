@@ -291,12 +291,15 @@ TEST(ForeignObjectRenderTargetTests, ClipPathAndMaskApplyToFrame) {
                   "<rect x='0' y='0' width='5' height='16'/></clipPath>"
                   "<foreignObject id='fo' x='3' y='5' width='4' height='3' clip-path='url(#c)'/>"),
       expected, "foreign_object_frame_clip_path", PixelmatchIdentityParams());
-  CompareBitmapToBitmap(
+  const RendererBitmap masked =
       RenderBound("<mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='16' height='16' "
                   "style='mask-type: alpha'>"
                   "<rect x='0' y='0' width='5' height='16' fill='white'/></mask>"
-                  "<foreignObject id='fo' x='3' y='5' width='4' height='3' mask='url(#m)'/>"),
-      expected, "foreign_object_frame_mask", PixelmatchIdentityParams());
+                  "<foreignObject id='fo' x='3' y='5' width='4' height='3' mask='url(#m)'/>");
+  const Rgba kept = PatternPixel(0, 0);
+  EXPECT_THAT(test::PixelAt(masked, kFrameOffset.x, kFrameOffset.y),
+              test::RgbaEq(kept[0], kept[1], kept[2], kept[3]));
+  CompareBitmapToBitmap(masked, expected, "foreign_object_frame_mask", PixelmatchIdentityParams());
 }
 
 TEST(ForeignObjectRenderTargetTests, OverflowClipDoesNotClipFilterOutput) {

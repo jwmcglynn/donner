@@ -217,15 +217,32 @@ TEST_F(ForeignObjectInvalidationTest, BindingsBetweenFramesCoalesce) {
   EXPECT_THAT(document_->registry().view<components::DirtyFlagsComponent>().empty(), IsTrue());
 }
 
-TEST_F(ForeignObjectInvalidationTest, BindingAlongsideAnEditKeepsTheEditsWork) {
-  // A binding in the same frame as a real edit adds no work of its own to the edit's.
+TEST_F(ForeignObjectInvalidationTest, BindingAlongsideAnEditAddsNoWork) {
+  // The same edit costs the same preparation work with and without a binding in its frame.
   std::optional<SVGElement> rect = document_->querySelector("rect.shape");
   ASSERT_THAT(rect.has_value(), IsTrue());
-  ASSERT_THAT(element_->setRenderTarget(RendererImage(Frame(10))), IsTrue());
-  rect->setStyle("fill: orange");
-  renderer_.draw(*document_);
-  const auto& counters = document_->registry().ctx().get<components::RenderTreeState>().counters;
-  EXPECT_THAT(counters.fullRebuilds + counters.retainedUpdates, Eq(1u));
+  const auto workOf = [&](std::string_view fill, bool bind) {
+    const PreparationWork before = CaptureWork(*document_, *layout_);
+    if (bind) {
+      EXPECT_THAT(element_->setRenderTarget(RendererImage(Frame(10))), IsTrue());
+    }
+    rect->setStyle(fill);
+    renderer_.draw(*document_);
+    const PreparationWork after = CaptureWork(*document_, *layout_);
+    return PreparationWork{
+        .sourceVersion = after.sourceVersion,
+        .rootEntity = after.rootEntity,
+        .elementsCascaded = after.elementsCascaded - before.elementsCascaded,
+        .layoutComponents = after.layoutComponents - before.layoutComponents,
+        .fullRebuilds = after.fullRebuilds - before.fullRebuilds,
+        .retainedUpdates = after.retainedUpdates - before.retainedUpdates,
+        .instanceRebuilds = after.instanceRebuilds - before.instanceRebuilds,
+    };
+  };
+  const PreparationWork editAlone = workOf("fill: orange", false);
+  ASSERT_THAT(editAlone.fullRebuilds + editAlone.retainedUpdates, Eq(1u))
+      << "the edit must prepare the render tree once";
+  EXPECT_THAT(workOf("fill: purple", true), Eq(editAlone));
   EXPECT_THAT(document_->registry().view<components::DirtyFlagsComponent>().empty(), IsTrue());
 }
 
