@@ -70,8 +70,10 @@ Each stage is safe to merge on its own.
 `GifAnimation::Parse` walks the GIF blocks once. It records the logical screen, the global color
 table, the Netscape (or `ANIMEXTS1.0`) loop count, and for each frame its rectangle, interlace
 flag, disposal method, transparent index, delay and the offsets of its color table and LZW data.
-It keeps the encoded bytes and decodes no pixels. A graphic control extension applies to the next
-image only.
+It shares the loaded encoded bytes, without a copy, and decodes no pixels. A graphic control
+extension applies to the next image only. Other extensions are skipped, the plain-text extension
+included: as in Chromium and Firefox, no text is drawn, and a graphic control extension followed by
+a plain-text extension still applies to the image after it.
 
 `GifFrameDecoder` turns that index into pixels:
 
@@ -91,20 +93,29 @@ Compositing follows browsers:
 | restore to previous         | The rectangle returns to the canvas from before the frame. |
 
 The canvas starts transparent. A frame's rectangle may extend past the logical screen; it is
-clipped, and a frame wholly outside draws nothing. Transparent-index pixels and indices past the
-color table are not drawn.
+clipped, and only its part inside the screen is stored. A frame that does not intersect the screen
+at all ends admission, like a zero-size frame. Transparent-index pixels and indices past the color
+table are not drawn; they leave the canvas as it was.
 
-Frame 0 must match what `<image>` shows today, which is the single-image decode. That decoder
-fills pixels the first frame does not cover with the global color table entry of the background
-index, in its stored blue, green, red order, opaque, when that index is nonzero; frame 0 does the
-same, so a host switching from the static image to the animation sees no change. Later frames do
-not use the background color.
+Frame 0 deliberately reproduces the current single-image fill. That decoder fills pixels the first
+frame does not cover with the global color table entry of the background index, opaque, when that
+index is nonzero, but with red and blue exchanged
+([#2899](https://github.com/jwmcglynn/donner/issues/2899)). Frame 0 does the same, so a host
+switching from the static image to the animation sees no change; both paths are to be corrected
+together. Later frames do not use the background color.
 
 LZW follows the GIF variant: a minimum code size of 2 to 8, codes from that size plus one up to 12
 bits, a 4096-entry table that stops growing when full, and the clear and end-of-information codes.
 A missing leading clear code is accepted, as browsers do. A code past the next table entry, a first
 code that is not a literal, or a frame whose data ends (with or without the end-of-information
 code) before supplying every pixel is malformed, and ends the animation before that frame.
+Decoding stops at the frame's last pixel and ignores any data after it, so the LZW work for a
+frame is at most twice its pixel count plus one 4096-entry chain, whatever the data holds.
+
+Ending the animation on truncated pixel data is a deliberate choice. The alternative, which
+browsers take for a file still downloading, is to show the partial frame with its missing pixels
+left as they were. Donner loads a resource whole, so truncated data here means a damaged file, and
+a frame that is never complete would otherwise be shown on every loop.
 
 ### Timing
 
@@ -128,8 +139,7 @@ On a frame change the `<image>` receives the content-frame mark of
 [0074](0074-foreign_object_host_content.md): nothing but its pixels changed, and every consumer
 that draws it (`<use>` copies, patterns, masks, markers, `feImage`) is reached by that mark's
 spread. The decoder's retained buffers are charged to the document's decoded-image budget before
-it is created. Today that goes through the image loader's admission callback, which can latch the
-shared budget on refusal; moving it to the non-latching reservation is part of stage B.
+it is created, through the same reservation as the image's pixels.
 
 ## Security / Privacy
 
@@ -140,23 +150,64 @@ GIF bytes come from the document and are untrusted. Limits for the whole animati
 - Duration: 600 seconds after the delay clamp.
 - Work per pass: canvas bytes summed over the admitted frames, at most 4096 per encoded input byte,
   at least 1 MiB and at most 4 GiB.
-- Memory: one canvas, a second one only when a frame restores to previous, and the color indices of
-  the largest frame.
+- LZW work per frame: at most twice the frame's pixels plus one chain. A frame's pixels are bounded
+  by its data as well: with 12-bit codes and chains of at most 4096 entries, one input byte yields
+  at most about 2731 pixels.
 
 Frames are admitted in file order until one of these is reached or a block is malformed
-(truncated, zero-size, or without any color table); the animation ends at the last admitted frame.
-An animation whose first frame is not admitted is no animation, and the image behaves as it does
-today. The work bound is a CPU bound per pass, not a memory bound: each frame is charged the full
-canvas it produces, so a pass, including the replay after a restart, decodes at most that budget.
-Memory is bounded separately by the two canvases.
+(truncated, zero-size, outside the screen, or without any color table); the animation ends at the
+last admitted frame. An animation whose first frame is not admitted is no animation, and the image
+behaves as it does today. The work bound is a CPU bound per pass, not a memory bound: each frame is
+charged the full canvas it produces, so a pass, including the replay after a restart, decodes at
+most that budget.
+
+Memory retained, with every size computed in 64 bits and checked before narrowing to `size_t`:
+
+- `ImageResource` pixels: width x height x 4 of the first frame. Charged at load through the
+  decoded-image admission, as today.
+- `GifAnimation`, for a GIF with more than one admitted frame only: the encoded file, shared with
+  the loader and never copied, plus one fixed-size entry per frame (48 bytes on 64-bit platforms,
+  at most 4096 entries). Charged at load together with the pixels, in one admission call. If that
+  is refused, the image loads without its animation and only the pixels are charged. A
+  single-frame GIF keeps no animation and holds nothing beyond its pixels.
+- `GifFrameDecoder`: the RGBA canvas (screen width x height x 4), a second canvas only when a
+  frame restores to previous, and the color indices of the largest frame's part inside the screen,
+  at most one byte per screen pixel. Charged by `GifFrameDecoder::Create` before anything is
+  allocated.
+- LZW tables: about 20 KiB, fixed, on the stack while one frame decodes. Not charged.
+
+While indexing, the frame list grows to at most 4096 entries before the admission call and is
+released if the call refuses.
+
+Each invariant has a CI target that enforces it. All but the last are cases of
+`//donner/svg/resources:gif_animation_tests`:
+
+- Storage follows the visible part of a frame, so an oversize descriptor allocates only that part:
+  `OversizeFrameDescriptorsAllocateOnlyTheVisiblePart`,
+  `OversizeFramesPartlyOutsideTheScreenAreClipped`, `FramesPastTheScreenAreClipped`.
+- Retained sizes narrow only when they fit: `RetainedBytesNarrowOnlyWhenTheyFit`.
+- Decoder buffers are charged before allocation: `RetainedBytesAreChargedBeforeAllocation`.
+- The animation's bytes are charged with the pixels and not copied, and a refusal keeps the static
+  image: the `GifAnimationLoaderTest` cases.
+- LZW work is the frame's pixels plus one chain: `LzwStopsAtTheLastPixel`,
+  `LzwWorkIsPixelsPlusOneChain`.
+- Frame, duration, work-per-pass and dimension limits: `EachLimitEndsAdmission`,
+  `AbsurdDeclaredCountsAreBounded`.
+- Malformed blocks and LZW streams end admission or the animation: the `GifAnimationMalformedTest`
+  cases.
+- On arbitrary input, the retained bytes stay within two canvases plus one index per screen pixel,
+  and the canvas size, frame count and work per pass hold for every frame:
+  `//donner/svg/resources:image_loader_fuzzer` (corpus replay, including an oversize-frame seed)
+  and its `image_loader_fuzzer_soak` run.
 
 ## Testing and Validation
 
 - Stage A: unit tests of indexing, delays and the clamp, loop counts, lazy one-frame-per-call
   decoding and restart, each disposal method, transparency, interlace, local color tables,
-  clipping, each limit (with small values injected through the limits), retained-byte admission,
-  truncated blocks, zero-size frames, missing color tables, the LZW rules above and bad minimum
-  code sizes. Frame 0 is compared with the single-image decode, and frames from Donner's own GIF
+  clipping (oversize and partly outside frames included), each limit (with small values injected
+  through the limits), retained-byte admission and its 64-bit arithmetic, the loader's charge for
+  the animation, LZW work, indices past the color table, plain-text extensions, truncated blocks,
+  zero-size frames, missing color tables, the LZW rules above and bad minimum code sizes. Frame 0 is compared with the single-image decode, and frames from Donner's own GIF
   encoder round-trip exactly. The image loader fuzzer decodes every frame of multi-frame inputs,
   with authored multi-frame seeds.
 - Stage B: pixel tests at chosen document times on both backends through the canonical bitmap
@@ -169,6 +220,9 @@ Memory is bounded separately by the two canvases.
   decoding all frames at once defeats the decoded-image budget.
 - Delays of 10 ms or less become 100 ms.
 - Past a limit, playback stops on the last admitted frame.
+- Truncated pixel data ends the animation before that frame rather than showing it partly drawn.
+- Frame 0 keeps the current single-image background fill, red and blue exchanged included, until
+  both paths are corrected together.
 - A GIF inside an SVG document loaded through `<image>` shows its first frame.
 
 ## Open Questions

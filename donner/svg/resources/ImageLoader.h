@@ -43,7 +43,10 @@ public:
 
   /// Callback that reserves exact decoded RGBA bytes after dimensions are known but before decode.
   /// Returning false fails the load with `UrlLoaderError::ResourceTooLarge` without exhausting the
-  /// shared byte budget; \ref decodedImageAdmissionRefused then returns true.
+  /// shared byte budget; \ref decodedImageAdmissionRefused then returns true. For an animated GIF
+  /// it is first asked for the pixels plus what the animation keeps
+  /// (\ref ImageResource::retainedAnimationBytes); if that is refused, it is asked again for the
+  /// pixels alone and the image loads without its animation. The last call made is the charge.
   using DecodedImageAdmission = std::function<bool(size_t)>;
 
   /**

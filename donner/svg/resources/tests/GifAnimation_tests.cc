@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -63,6 +64,8 @@ struct FrameSpec {
   bool graphicControl = true;
   /// Raw LZW data (minimum code size byte, then sub-blocks) replacing the encoded indices.
   std::optional<std::vector<std::uint8_t>> rawImageData;
+  /// Raw blocks written after the graphic control extension and before the image descriptor.
+  std::vector<std::uint8_t> beforeImage;
 };
 
 /// Packs LZW codes of the given widths, least significant bit first, into data sub-blocks after
@@ -179,6 +182,7 @@ std::vector<std::uint8_t> BuildGif(const GifSpec& spec) {
       out.push_back(frame.transparentIndex.value_or(0));
       out.push_back(0);
     }
+    out.insert(out.end(), frame.beforeImage.begin(), frame.beforeImage.end());
     out.push_back(0x2C);
     AppendLe16(out, frame.left);
     AppendLe16(out, frame.top);
@@ -218,6 +222,16 @@ FrameSpec Rect(int left, int top, int width, int height, std::uint8_t index, int
                    .disposal = disposal};
 }
 
+/// A frame declaring \p width x \p height pixels whose image data is \p data, for rectangles too
+/// large to list their indices.
+FrameSpec Declared(int left, int top, int width, int height, std::vector<std::uint8_t> data) {
+  return FrameSpec{.left = left,
+                   .top = top,
+                   .width = width,
+                   .height = height,
+                   .rawImageData = std::move(data)};
+}
+
 /// A straight-alpha bitmap of \p size filled with \p fill.
 svg::RendererBitmap Canvas(Vector2i size, Rgba fill = {0, 0, 0, 0}) {
   svg::RendererBitmap bitmap;
@@ -255,7 +269,8 @@ svg::RendererBitmap Snapshot(const GifFrameDecoder& decoder, Vector2i size) {
 
 std::shared_ptr<const GifAnimation> Animation(const std::vector<std::uint8_t>& bytes,
                                               const GifAnimationLimits& limits = {}) {
-  std::optional<GifAnimation> parsed = GifAnimation::Parse(bytes, limits);
+  std::optional<GifAnimation> parsed =
+      GifAnimation::Parse(std::make_shared<const std::vector<std::uint8_t>>(bytes), limits);
   return parsed ? std::make_shared<const GifAnimation>(std::move(*parsed)) : nullptr;
 }
 
@@ -402,16 +417,171 @@ TEST(GifAnimationTest, LocalColorTableOverridesTheGlobalOne) {
 TEST(GifAnimationTest, FramesPastTheScreenAreClipped) {
   GifSpec spec;
   // Partly outside (bottom right), then wholly outside.
-  spec.frames = {Solid(0), Rect(2, 3, 4, 3, 1), Rect(10, 10, 2, 2, 2)};
-  std::unique_ptr<GifFrameDecoder> decoder = Decoder(BuildGif(spec));
+  spec.frames = {Solid(0), Rect(2, 3, 4, 3, 1), Rect(10, 10, 2, 2, 2), Solid(3)};
+  std::shared_ptr<const GifAnimation> animation = Animation(BuildGif(spec));
+  ASSERT_THAT(animation, NotNull());
+  EXPECT_THAT(animation->frames(), SizeIs(2)) << "a frame wholly outside ends admission";
+  std::unique_ptr<GifFrameDecoder> decoder = GifFrameDecoder::Create(animation, {});
   ASSERT_THAT(decoder->advance() && decoder->advance(), IsTrue());
   const svg::RendererBitmap clipped =
       Fill(Canvas({4, 4}, Opaque(kRed)), 2, 3, 2, 1, Opaque(kGreen));
   CompareBitmapToBitmap(Snapshot(*decoder, {4, 4}), clipped, "gif_clip_partial",
                         PixelmatchIdentityParams());
-  ASSERT_THAT(decoder->advance(), IsTrue()) << "a frame wholly outside is admitted";
-  CompareBitmapToBitmap(Snapshot(*decoder, {4, 4}), clipped, "gif_clip_outside",
-                        PixelmatchIdentityParams());
+  EXPECT_THAT(decoder->advance(), IsFalse());
+}
+
+/// LZW data for a frame of \p pixels pixels of index 1 at minimum code size 2, each code one
+/// longer than the last (1, 11, 111, ...), so a run of n codes yields n(n+1)/2 pixels with chains
+/// as deep as the table allows. Clears when the table is full.
+std::vector<std::uint8_t> LongRuns(std::uint64_t pixels, bool endOfInformation = true) {
+  std::vector<std::pair<int, int>> codes{{4, 3}, {1, 3}};
+  int next = 6;
+  int width = 3;
+  std::uint64_t produced = 1;
+  while (produced < pixels) {
+    if (next == 4095) {
+      codes.emplace_back(4, width);
+      codes.emplace_back(1, 3);
+      next = 6;
+      width = 3;
+      ++produced;
+      continue;
+    }
+    // Always the entry being defined (the "KwKwK" case): the previous run plus one more 1.
+    codes.emplace_back(next, width);
+    produced += std::uint64_t(next - 6 + 2);
+    ++next;
+    if (next == (1 << width) && width < 12) {
+      ++width;
+    }
+  }
+  if (endOfInformation) {
+    codes.emplace_back(5, width);
+  }
+  return PackCodes(2, codes);
+}
+
+TEST(GifAnimationTest, OversizeFrameDescriptorsAllocateOnlyTheVisiblePart) {
+  // A 4x4 screen and a second frame declaring 0xFFFF x 0xFFFF pixels with one short sub-block:
+  // the frame needs 4 GiB of indices if sized from its declared rectangle.
+  // Its data is clear, literal 1, end of information, as 3-bit codes.
+  GifSpec spec;
+  spec.frames = {Solid(0), Declared(0, 0, 0xFFFF, 0xFFFF, {2, 2, 0x4C, 0x01, 0})};
+  std::shared_ptr<const GifAnimation> animation = Animation(BuildGif(spec));
+  ASSERT_THAT(animation, NotNull());
+  ASSERT_THAT(animation->frames(), SizeIs(2));
+  EXPECT_THAT(animation->retainedBytes(), Optional(Eq(64u + 16u)))
+      << "one 4x4 canvas and the 16 visible indices";
+  // The admission refuses anything near the declared size, so a regression fails here rather
+  // than attempting the allocation.
+  std::size_t charged = 0;
+  std::unique_ptr<GifFrameDecoder> decoder =
+      GifFrameDecoder::Create(animation, [&](std::size_t bytes) {
+        charged = bytes;
+        return bytes <= 4096u;
+      });
+  ASSERT_THAT(decoder, NotNull());
+  EXPECT_THAT(charged, Eq(64u + 16u));
+  ASSERT_THAT(decoder->advance(), IsTrue());
+  EXPECT_THAT(decoder->advance(), IsFalse()) << "the short data does not supply every pixel";
+}
+
+TEST(GifAnimationTest, OversizeFramesPartlyOutsideTheScreenAreClipped) {
+  // A frame at (1, 2) declaring 0xFFFF x 0xFFFF pixels: only its visible 3x2 corner is stored.
+  // Its data supplies 4 rows of 0xFFFF pixels in an exponentially growing run, then stops: the
+  // decode stops on the data, keeping memory to the visible part either way.
+  GifSpec spec;
+  spec.frames = {Rect(0, 0, 1, 1, 0), Declared(1, 2, 0xFFFF, 0xFFFF, LongRuns(4u * 0xFFFF))};
+  std::shared_ptr<const GifAnimation> animation = Animation(BuildGif(spec));
+  ASSERT_THAT(animation, NotNull());
+  ASSERT_THAT(animation->frames(), SizeIs(2));
+  EXPECT_THAT(animation->retainedBytes(), Optional(Eq(64u + 6u)))
+      << "one 4x4 canvas and the 3x2 visible corner";
+  std::unique_ptr<GifFrameDecoder> decoder =
+      GifFrameDecoder::Create(animation, [](std::size_t bytes) { return bytes <= 4096u; });
+  ASSERT_THAT(decoder, NotNull());
+  ASSERT_THAT(decoder->advance(), IsTrue());
+  EXPECT_THAT(decoder->advance(), IsFalse()) << "the frame is incomplete";
+}
+
+TEST(GifAnimationTest, RetainedBytesNarrowOnlyWhenTheyFit) {
+  // At the largest screen the format allows, with restore-to-previous: 2 * 0xFFFF^2 * 4 bytes of
+  // canvas, which does not fit a 32-bit size; it fits a 64-bit one.
+  const Vector2i screen(0xFFFF, 0xFFFF);
+  const std::uint64_t pixels = std::uint64_t{0xFFFF} * 0xFFFF;
+  EXPECT_THAT(GifRetainedBytes(screen, pixels, true, std::numeric_limits<std::uint32_t>::max()),
+              Eq(std::nullopt));
+  EXPECT_THAT(GifRetainedBytes(screen, pixels, true, std::numeric_limits<std::uint64_t>::max()),
+              Optional(Eq(std::size_t(pixels * 9u))));
+  // Exactly at the limit, and one byte past it.
+  EXPECT_THAT(GifRetainedBytes(Vector2i(2, 2), 4, false, 20), Optional(Eq(20u)));
+  EXPECT_THAT(GifRetainedBytes(Vector2i(2, 2), 4, false, 19), Eq(std::nullopt));
+}
+
+TEST(GifAnimationTest, LzwStopsAtTheLastPixel) {
+  // A 1x1 second frame whose data could produce millions of pixels through long chains: the
+  // decode stops after the first code supplies the pixel.
+  GifSpec spec;
+  spec.width = 1;
+  spec.height = 1;
+  FrameSpec tiny = Rect(0, 0, 1, 1, 1);
+  tiny.rawImageData = LongRuns(4'000'000);
+  spec.frames = {Rect(0, 0, 1, 1, 0), tiny};
+  std::unique_ptr<GifFrameDecoder> decoder = Decoder(BuildGif(spec));
+  ASSERT_THAT(decoder->advance() && decoder->advance(), IsTrue());
+  EXPECT_THAT(decoder->lzwStepsForTesting(), Eq(2u)) << "one table entry walked, one pixel";
+  EXPECT_THAT(decoder->canvas(), ElementsAre(0, 255, 0, 255));
+}
+
+TEST(GifAnimationTest, LzwWorkIsPixelsPlusOneChain) {
+  // A 64x64 frame fed by codes whose chains grow to thousands of entries: the work is at most
+  // twice the pixel count plus one chain, however long the data.
+  GifSpec spec;
+  spec.width = 64;
+  spec.height = 64;
+  FrameSpec frame = Rect(0, 0, 64, 64, 1);
+  frame.rawImageData = LongRuns(4'000'000);
+  spec.frames = {Rect(0, 0, 1, 1, 0), frame};
+  std::unique_ptr<GifFrameDecoder> decoder = Decoder(BuildGif(spec));
+  ASSERT_THAT(decoder->advance() && decoder->advance(), IsTrue());
+  EXPECT_THAT(decoder->lzwStepsForTesting(), testing::Le(2u * 64u * 64u + 4096u));
+}
+
+TEST(GifAnimationTest, IndicesPastTheColorTableAreNotDrawn) {
+  // A two-entry local table and indices 0 and 3: index 3 has no entry, so it leaves the canvas as
+  // it was.
+  GifSpec spec;
+  FrameSpec second = Rect(0, 0, 4, 4, 3);
+  second.localTable = std::vector<Rgb>{kBlue, kWhite};
+  for (std::size_t i = 0; i < 8; ++i) {
+    second.indices[i] = 0;
+  }
+  spec.frames = {Solid(0), second};
+  std::unique_ptr<GifFrameDecoder> decoder = Decoder(BuildGif(spec));
+  ASSERT_THAT(decoder->advance() && decoder->advance(), IsTrue());
+  CompareBitmapToBitmap(Snapshot(*decoder, {4, 4}),
+                        Fill(Canvas({4, 4}, Opaque(kRed)), 0, 0, 4, 2, Opaque(kBlue)),
+                        "gif_index_past_table", PixelmatchIdentityParams());
+}
+
+TEST(GifAnimationTest, PlainTextExtensionsAreSkippedAndKeepTheGraphicControl) {
+  // A graphic control extension, then a plain-text extension, then the image: browsers draw no
+  // plain text and apply the graphic control to the image that follows. So does this decoder.
+  GifSpec spec;
+  spec.frames = {Solid(0), Solid(1)};
+  spec.frames[1].delayCentiseconds = 50;
+  spec.frames[1].transparentIndex = 1;
+  // Label 1, a 12-byte header (text grid, cell size, colors), then the text "hi".
+  spec.frames[1].beforeImage = {0x21, 0x01, 12, 0, 0, 0, 0, 4, 0, 4, 0, 1, 1, 0, 1, 2, 'h', 'i', 0};
+  std::shared_ptr<const GifAnimation> animation = Animation(BuildGif(spec));
+  ASSERT_THAT(animation, NotNull());
+  ASSERT_THAT(animation->frames(), SizeIs(2));
+  EXPECT_THAT(animation->frames()[1].delayMs, Eq(500u));
+  EXPECT_THAT(animation->frames()[1].transparentIndex, Optional(Eq(1)));
+  std::unique_ptr<GifFrameDecoder> decoder = GifFrameDecoder::Create(animation, {});
+  ASSERT_THAT(decoder->advance() && decoder->advance(), IsTrue());
+  CompareBitmapToBitmap(Snapshot(*decoder, {4, 4}), Canvas({4, 4}, Opaque(kRed)),
+                        "gif_plain_text_skipped", PixelmatchIdentityParams());
 }
 
 TEST(GifAnimationTest, FirstFrameMatchesTheSingleImageDecode) {
@@ -488,7 +658,7 @@ TEST(GifAnimationTest, RetainedBytesAreChargedBeforeAllocation) {
   std::shared_ptr<const GifAnimation> animation = Animation(BuildGif(spec));
   ASSERT_THAT(animation, NotNull());
   // Two 4x4 canvases for restore-to-previous, and the 16 indices of the largest frame.
-  EXPECT_THAT(animation->retainedBytes(), Eq(2u * 64u + 16u));
+  EXPECT_THAT(animation->retainedBytes(), Optional(Eq(2u * 64u + 16u)));
   std::size_t charged = 0;
   EXPECT_THAT(GifFrameDecoder::Create(animation,
                                       [&](std::size_t bytes) {
@@ -496,7 +666,7 @@ TEST(GifAnimationTest, RetainedBytesAreChargedBeforeAllocation) {
                                         return false;
                                       }),
               testing::IsNull());
-  EXPECT_THAT(charged, Eq(animation->retainedBytes()));
+  EXPECT_THAT(charged, Eq(2u * 64u + 16u));
 }
 
 TEST(GifAnimationLimitsTest, EachLimitEndsAdmission) {
@@ -704,10 +874,60 @@ TEST(GifAnimationLoaderTest, SingleFrameGifHasNoAnimation) {
   GifSpec spec;
   spec.frames = {Solid(1)};
   BytesResourceLoader resources(BuildGif(spec));
-  ImageLoader loader(resources);
+  std::vector<std::size_t> charges;
+  ImageLoader loader(resources, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                     ImageLoader::kDefaultMaximumDecodedImageSize, [&](std::size_t bytes) {
+                       charges.push_back(bytes);
+                       return true;
+                     });
   ImageLoader::Result result = loader.fromUri("still.gif");
   ASSERT_THAT(std::holds_alternative<ImageResource>(result), IsTrue());
   EXPECT_THAT(std::get<ImageResource>(result).animation, testing::IsNull());
+  EXPECT_THAT(std::get<ImageResource>(result).retainedAnimationBytes, Eq(0u));
+  EXPECT_THAT(charges, ElementsAre(64u)) << "the pixels alone";
+}
+
+TEST(GifAnimationLoaderTest, AnimationKeepsTheLoadedBytesWithoutACopyAndChargesThem) {
+  GifSpec spec;
+  spec.frames = {Solid(0), Solid(1), Solid(2)};
+  const std::vector<std::uint8_t> bytes = BuildGif(spec);
+  BytesResourceLoader resources(bytes);
+  std::vector<std::size_t> charges;
+  ImageLoader loader(resources, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                     ImageLoader::kDefaultMaximumDecodedImageSize, [&](std::size_t bytes) {
+                       charges.push_back(bytes);
+                       return true;
+                     });
+  ImageLoader::Result result = loader.fromUri("animated.gif");
+  ASSERT_THAT(std::holds_alternative<ImageResource>(result), IsTrue());
+  const ImageResource& image = std::get<ImageResource>(result);
+  ASSERT_THAT(image.animation, NotNull());
+  const std::size_t held = bytes.size() + 3u * sizeof(GifFrame);
+  EXPECT_THAT(image.animation->heldBytes(), Eq(held));
+  EXPECT_THAT(image.retainedAnimationBytes, Eq(held));
+  EXPECT_THAT(charges, ElementsAre(64u + held)) << "pixels and the animation, charged once";
+  EXPECT_THAT(image.animation->bytes().size(), Eq(bytes.size()));
+}
+
+TEST(GifAnimationLoaderTest, RefusedAnimationChargeKeepsTheStaticImage) {
+  GifSpec spec;
+  spec.frames = {Solid(0), Solid(1)};
+  BytesResourceLoader resources(BuildGif(spec));
+  std::vector<std::size_t> charges;
+  ImageLoader loader(resources, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                     ImageLoader::kDefaultMaximumDecodedImageSize, [&](std::size_t bytes) {
+                       charges.push_back(bytes);
+                       return bytes <= 64u;
+                     });
+  ImageLoader::Result result = loader.fromUri("animated.gif");
+  ASSERT_THAT(std::holds_alternative<ImageResource>(result), IsTrue());
+  const ImageResource& image = std::get<ImageResource>(result);
+  EXPECT_THAT(image.animation, testing::IsNull());
+  EXPECT_THAT(image.retainedAnimationBytes, Eq(0u));
+  EXPECT_THAT(image.data, SizeIs(64u));
+  ASSERT_THAT(charges, SizeIs(2));
+  EXPECT_THAT(charges[1], Eq(64u)) << "asked again for the pixels alone";
+  EXPECT_THAT(loader.decodedImageAdmissionRefused(), IsFalse());
 }
 
 }  // namespace

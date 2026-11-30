@@ -93,8 +93,9 @@ bool IsGif(const std::vector<uint8_t>& data) {
 /// The frames of an animated GIF, or null for any other image, including a GIF with a single
 /// admitted frame. The whole animation is held to the per-side cap and to the
 /// decode-amplification budget per pass.
-std::shared_ptr<const GifAnimation> IndexGifAnimation(const std::vector<uint8_t>& data) {
-  if (!IsGif(data)) {
+std::shared_ptr<const GifAnimation> IndexGifAnimation(
+    const std::shared_ptr<const std::vector<uint8_t>>& data) {
+  if (!IsGif(*data)) {
     return nullptr;
   }
   GifAnimationLimits limits;
@@ -106,6 +107,28 @@ std::shared_ptr<const GifAnimation> IndexGifAnimation(const std::vector<uint8_t>
     return nullptr;
   }
   return std::make_shared<const GifAnimation>(std::move(*animation));
+}
+
+/**
+ * Charges the decoded pixels to \p admission before anything is decoded, together with what an
+ * animation keeps (its shared encoded file and frame index) when \p animation is set. When the
+ * animation does not fit beside the pixels, it is dropped and the image keeps its first frame.
+ *
+ * @return False when even the pixels are refused; \p refused is then set.
+ */
+bool AdmitDecodedBytes(const ImageLoader::DecodedImageAdmission& admission, size_t pixelBytes,
+                       std::shared_ptr<const GifAnimation>& animation, bool& refused) {
+  if (!admission) {
+    return true;
+  }
+  const size_t animationBytes = animation ? animation->heldBytes() : 0;
+  if (animation && animationBytes <= std::numeric_limits<size_t>::max() - pixelBytes &&
+      admission(pixelBytes + animationBytes)) {
+    return true;
+  }
+  animation.reset();
+  refused = !admission(pixelBytes);
+  return !refused;
 }
 
 /// Returns true if \p data begins with the magic bytes of a raster format we
@@ -160,9 +183,10 @@ size_t AmplificationBudget(size_t inputBytes, size_t maximumDecodedImageSize) {
 }
 
 std::variant<ImageResource, UrlLoaderError> LoadImage(
-    std::string_view mimeType, const std::vector<uint8_t>& fileContents,
+    std::string_view mimeType, const std::shared_ptr<const std::vector<uint8_t>>& file,
     size_t maximumDecodedImageSize, const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
     bool& decodedImageAdmissionRefused) {
+  const std::vector<uint8_t>& fileContents = *file;
   // Allow known formats and an empty mime type (stb_image will auto-detect)
   if (mimeType != "" && mimeType != "image/png" && mimeType != "image/jpeg" &&
       mimeType != "image/jpg" && mimeType != "image/gif") {
@@ -209,8 +233,11 @@ std::variant<ImageResource, UrlLoaderError> LoadImage(
   if (*dataSize > decodedLimit) {
     return UrlLoaderError::ResourceTooLarge;
   }
-  if (decodedImageAdmission && !decodedImageAdmission(*dataSize)) {
-    decodedImageAdmissionRefused = true;
+  // An animated GIF's index is built before admission, so what it keeps is charged with the
+  // pixels; its first frame stays the single-image decode below.
+  std::shared_ptr<const GifAnimation> animation = IndexGifAnimation(file);
+  if (!AdmitDecodedBytes(decodedImageAdmission, *dataSize, animation,
+                         decodedImageAdmissionRefused)) {
     return UrlLoaderError::ResourceTooLarge;
   }
 
@@ -242,8 +269,8 @@ std::variant<ImageResource, UrlLoaderError> LoadImage(
 
   stbi_image_free(data);
 
-  // The first frame stays the single-image decode above; later frames decode on demand.
-  result.animation = IndexGifAnimation(fileContents);
+  result.retainedAnimationBytes = animation ? animation->heldBytes() : 0;
+  result.animation = std::move(animation);
 
   return result;
 }
@@ -269,8 +296,10 @@ ImageLoader::Result ImageLoader::fromUri(std::string_view uri) {
   const size_t remainingDecodedBytes =
       remainingResourceBytes_ != nullptr ? *remainingResourceBytes_ : maximumDecodedImageSize_;
   const size_t decodedLimit = std::min(maximumDecodedImageSize_, remainingDecodedBytes);
-  auto rasterResult = LoadImage(urlResult.mimeType, urlResult.data, decodedLimit,
-                                decodedImageAdmission_, decodedImageAdmissionRefused_);
+  // Shared rather than copied, so an animated GIF can keep its encoded bytes without a copy.
+  const auto file = std::make_shared<const std::vector<uint8_t>>(std::move(urlResult.data));
+  auto rasterResult = LoadImage(urlResult.mimeType, file, decodedLimit, decodedImageAdmission_,
+                                decodedImageAdmissionRefused_);
   if (std::holds_alternative<UrlLoaderError>(rasterResult)) {
     const UrlLoaderError error = std::get<UrlLoaderError>(rasterResult);
     if (error == UrlLoaderError::ResourceTooLarge && remainingResourceBytes_ != nullptr &&

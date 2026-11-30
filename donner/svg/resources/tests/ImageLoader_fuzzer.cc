@@ -31,12 +31,22 @@ private:
   std::vector<uint8_t> data_;
 };
 
-/// Decodes every frame of an animated GIF twice, across a restart, checking that the canvas keeps
-/// the screen size and that no more frames play than were admitted.
+/// Decodes every frame of an animated GIF twice, across a restart, checking that the retained
+/// bytes stay within two canvases plus one index per screen pixel whatever the frames declare, that
+/// the canvas keeps the screen size, and that no more frames play than were admitted.
 void DecodeEveryFrame(const std::shared_ptr<const GifAnimation>& animation) {
-  std::unique_ptr<GifFrameDecoder> decoder = GifFrameDecoder::Create(animation, {});
   const std::size_t canvasBytes =
       std::size_t(animation->size().x) * std::size_t(animation->size().y) * 4u;
+  std::unique_ptr<GifFrameDecoder> decoder =
+      GifFrameDecoder::Create(animation, [canvasBytes](std::size_t bytes) {
+        if (bytes > canvasBytes * 2u + canvasBytes / 4u) {
+          std::abort();
+        }
+        return true;
+      });
+  if (decoder == nullptr) {
+    std::abort();
+  }
   for (int pass = 0; pass < 2; ++pass) {
     std::size_t frames = 0;
     while (decoder->advance()) {

@@ -8,11 +8,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
 #include <vector>
 
+#include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
 
 namespace donner::svg {
@@ -52,7 +54,8 @@ enum class GifDisposal : std::uint8_t {
 
 /// One frame of a \ref GifAnimation, as indexed from the file.
 struct GifFrame {
-  /// Frame rectangle in the logical screen; it may extend past the screen, which clips it.
+  /// Frame rectangle in the logical screen. It may extend past the screen, which clips it, but it
+  /// always overlaps the screen: a frame wholly outside ends admission.
   int left = 0;
   int top = 0;              //!< See \ref left.
   int width = 0;            //!< See \ref left.
@@ -68,20 +71,39 @@ struct GifFrame {
 };
 
 /**
+ * Bytes a \ref GifFrameDecoder retains for a logical screen of \p screen: the RGBA canvas, a
+ * second canvas when \p restorePrevious, and \p largestFramePixels color indices. Computed in 64
+ * bits.
+ *
+ * @param screen Logical screen size.
+ * @param largestFramePixels Pixels of the largest frame's part inside the screen.
+ * @param restorePrevious Whether any frame restores to the previous image.
+ * @param sizeMax Largest count the caller can allocate; the platform's `size_t` range by default.
+ * @return The byte count, or null when it exceeds \p sizeMax.
+ */
+std::optional<std::size_t> GifRetainedBytes(
+    Vector2i screen, std::uint64_t largestFramePixels, bool restorePrevious,
+    std::uint64_t sizeMax = std::numeric_limits<std::size_t>::max());
+
+/**
  * The frames, timing and loop count of a GIF, indexed from its blocks without decoding any pixels.
- * The encoded bytes are kept, so a \ref GifFrameDecoder can decode frames when asked.
+ * The encoded bytes are shared, not copied, so a \ref GifFrameDecoder can decode frames when asked.
+ *
+ * Immutable once parsed, so one instance can be shared between threads and decoders.
  */
 class GifAnimation {
 public:
   /**
    * Indexes \p bytes. Frames are admitted in order until a limit is reached or a block is
-   * malformed (truncated, zero-size, or without a color table).
+   * malformed (truncated, zero-size, wholly outside the logical screen, or without a color table).
+   * Extensions other than graphic control and application blocks, plain text included, are
+   * skipped; a graphic control extension applies to the next image even with such blocks between.
    *
-   * @param bytes Encoded GIF, from untrusted input.
+   * @param bytes Encoded GIF, from untrusted input; shared with the result, never copied.
    * @param limits Limits for the whole animation.
    * @return The animation, or null when the file is not a GIF or its first frame is not admitted.
    */
-  static std::optional<GifAnimation> Parse(std::vector<std::uint8_t> bytes,
+  static std::optional<GifAnimation> Parse(std::shared_ptr<const std::vector<std::uint8_t>> bytes,
                                            const GifAnimationLimits& limits = {});
 
   /// Logical screen size in pixels.
@@ -97,14 +119,21 @@ public:
   [[nodiscard]] std::uint64_t decodedBytesPerPass() const { return decodedBytesPerPass_; }
   /**
    * Bytes a \ref GifFrameDecoder retains: the RGBA canvas, a second canvas when any admitted frame
-   * restores to the previous image, and the color indices of the largest frame.
+   * restores to the previous image, and the color indices of the largest frame's part inside the
+   * screen (see \ref GifRetainedBytes). Null when that does not fit in `size_t`.
    */
-  [[nodiscard]] std::size_t retainedBytes() const;
+  [[nodiscard]] std::optional<std::size_t> retainedBytes() const;
+  /// Bytes this index holds: the shared encoded file and the frame entries.
+  [[nodiscard]] std::size_t heldBytes() const;
   /// The encoded bytes the frame offsets refer to.
-  [[nodiscard]] std::span<const std::uint8_t> bytes() const { return bytes_; }
+  [[nodiscard]] std::span<const std::uint8_t> bytes() const UTILS_LIFETIME_BOUND {
+    return *bytes_;
+  }
   /**
-   * Color of logical-screen pixels the first frame does not cover, matching the single-image
-   * decode: set only when the file has a global color table and a nonzero background index.
+   * Color of logical-screen pixels the first frame does not cover. It reproduces the single-image
+   * decode, which fills them with the background entry of the global color table with red and
+   * blue exchanged; set only when the file has a global color table and a nonzero background
+   * index.
    */
   [[nodiscard]] std::optional<std::array<std::uint8_t, 4>> firstFrameFill() const {
     return firstFrameFill_;
@@ -113,13 +142,14 @@ public:
 private:
   GifAnimation() = default;
 
-  std::vector<std::uint8_t> bytes_;
+  std::shared_ptr<const std::vector<std::uint8_t>> bytes_;
   Vector2i size_;
   std::vector<GifFrame> frames_;
   std::optional<std::uint16_t> loopCount_;
   std::uint64_t totalDurationMs_ = 0;
   std::uint64_t decodedBytesPerPass_ = 0;
   bool usesRestorePrevious_ = false;
+  std::uint64_t largestFramePixels_ = 0;
   std::optional<std::array<std::uint8_t, 4>> firstFrameFill_;
 };
 
@@ -127,6 +157,8 @@ private:
  * Composites the frames of a \ref GifAnimation onto an RGBA canvas, one frame per call. Nothing is
  * decoded until \ref advance is called, and going back means \ref restart followed by advancing
  * again, so a caller can bound the work it does per call and continue later.
+ *
+ * Not thread-safe: use one decoder from one thread at a time.
  */
 class GifFrameDecoder {
 public:
@@ -146,7 +178,9 @@ public:
    * Disposes of the current frame and draws the next one. Returns false, changing nothing, at the
    * end of the playable frames. A frame whose pixel data is malformed or ends before all of its
    * pixels ends the animation at the frame before it: it returns false and \ref playableFrameCount
-   * drops to the frames before it.
+   * drops to the frames before it. Decoding stops at the frame's last pixel, so its LZW work is at
+   * most twice the frame's pixels plus one 4096-entry chain. Pixels whose index has no entry in the
+   * frame's color table are not drawn.
    */
   bool advance();
 
@@ -165,6 +199,9 @@ public:
   /// Canvas bytes decoded since the last \ref restart or creation. Test accessor.
   [[nodiscard]] std::uint64_t decodedBytesForTesting() const { return decodedBytes_; }
 
+  /// LZW work of the last frame decoded: table entries walked plus pixels produced. Test accessor.
+  [[nodiscard]] std::uint64_t lzwStepsForTesting() const { return lzwSteps_; }
+
 private:
   explicit GifFrameDecoder(std::shared_ptr<const GifAnimation> animation);
 
@@ -182,6 +219,7 @@ private:
   std::optional<std::size_t> currentFrame_;
   std::size_t playableFrameCount_ = 0;
   std::uint64_t decodedBytes_ = 0;
+  std::uint64_t lzwSteps_ = 0;
 };
 
 }  // namespace donner::svg

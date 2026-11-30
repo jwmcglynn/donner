@@ -181,14 +181,6 @@ bool ReadColorTable(ByteReader& reader, std::uint8_t flags, std::optional<ColorT
   return reader.skip(std::size_t{size} * 3u);
 }
 
-/// Running totals checked against the limits as frames are admitted.
-struct Admission {
-  std::uint64_t workBudget = 0;
-  std::uint64_t canvasBytes = 0;
-};
-
-/// Reads an image descriptor and skips its data, after the separator. @return The frame, or null
-/// when the block is malformed and admission must stop.
 /// An image descriptor's rectangle and packed flags.
 struct ImageDescriptor {
   std::uint16_t left = 0;
@@ -198,22 +190,26 @@ struct ImageDescriptor {
   std::uint8_t flags = 0;
 };
 
-/// Reads an image descriptor after its separator. @return Null when truncated or zero-size.
-std::optional<ImageDescriptor> ReadImageDescriptor(ByteReader& reader) {
+/// Reads an image descriptor after its separator. @return Null when truncated, zero-size, or
+/// wholly outside the logical screen \p screen.
+std::optional<ImageDescriptor> ReadImageDescriptor(ByteReader& reader, Vector2i screen) {
   if (!reader.has(9)) {
     return std::nullopt;
   }
   ImageDescriptor descriptor{*reader.u16(), *reader.u16(), *reader.u16(), *reader.u16(),
                              *reader.u8()};
-  if (descriptor.width == 0 || descriptor.height == 0) {
+  const bool empty = descriptor.width == 0 || descriptor.height == 0;
+  if (empty || descriptor.left >= screen.x || descriptor.top >= screen.y) {
     return std::nullopt;
   }
   return descriptor;
 }
 
+/// Reads an image descriptor and skips its data, after the separator. @return The frame, or null
+/// when the block is malformed and admission must stop.
 std::optional<GifFrame> ReadImage(ByteReader& reader, const std::optional<ColorTable>& globalTable,
-                                  const GraphicControl& control) {
-  const std::optional<ImageDescriptor> descriptor = ReadImageDescriptor(reader);
+                                  const GraphicControl& control, Vector2i screen) {
+  const std::optional<ImageDescriptor> descriptor = ReadImageDescriptor(reader, screen);
   std::optional<ColorTable> localTable;
   if (!descriptor || !ReadColorTable(reader, descriptor->flags, localTable)) {
     return std::nullopt;
@@ -295,12 +291,80 @@ private:
   bool ended_ = false;
 };
 
+/// Destination row of source row \p row in a frame of \p height rows, for the interlaced order.
+int InterlacedRow(int row, int height) {
+  constexpr int kStart[4] = {0, 4, 2, 1};
+  constexpr int kStep[4] = {8, 8, 4, 2};
+  for (int pass = 0; pass < 4; ++pass) {
+    const int rows =
+        kStart[pass] < height ? (height - kStart[pass] + kStep[pass] - 1) / kStep[pass] : 0;
+    if (row < rows) {
+      return kStart[pass] + row * kStep[pass];
+    }
+    row -= rows;
+  }
+  return height;
+}
+
+/// Pixels of a frame's rectangle that lie inside the logical screen.
+Vector2i VisibleExtent(const GifFrame& frame, Vector2i screen) {
+  return Vector2i(std::min(frame.width, screen.x - frame.left),
+                  std::min(frame.height, screen.y - frame.top));
+}
+
+/// Receives decoded color indices in storage order and keeps only those inside the logical
+/// screen, so a frame never needs more than the screen's pixel count of storage.
+class FrameSink {
+public:
+  FrameSink(const GifFrame& frame, Vector2i screen, std::vector<std::uint8_t>& indices)
+      : width_(frame.width),
+        height_(frame.height),
+        interlaced_(frame.interlaced),
+        visible_(VisibleExtent(frame, screen)),
+        total_(std::uint64_t(frame.width) * std::uint64_t(frame.height)),
+        indices_(indices) {
+    indices_.assign(std::size_t(visible_.x) * std::size_t(visible_.y), 0);
+    row_ = rowFor(0);
+  }
+
+  /// Whether every pixel of the frame has been produced.
+  [[nodiscard]] bool full() const { return produced_ >= total_; }
+
+  void put(std::uint8_t index) {
+    if (column_ < visible_.x && row_ < visible_.y) {
+      indices_[std::size_t(row_) * std::size_t(visible_.x) + std::size_t(column_)] = index;
+    }
+    ++produced_;
+    if (++column_ == width_) {
+      column_ = 0;
+      row_ = rowFor(++storedRow_);
+    }
+  }
+
+private:
+  [[nodiscard]] int rowFor(int storedRow) const {
+    return interlaced_ ? InterlacedRow(storedRow, height_) : storedRow;
+  }
+
+  int width_;
+  int height_;
+  bool interlaced_;
+  Vector2i visible_;
+  std::uint64_t total_;
+  std::uint64_t produced_ = 0;
+  int column_ = 0;
+  int storedRow_ = 0;
+  int row_ = 0;
+  std::vector<std::uint8_t>& indices_;
+};
+
 /// GIF variant of LZW: variable code width from the minimum code size plus one up to 12 bits, a
-/// clear code that resets the table, and an end-of-information code.
+/// clear code that resets the table, and an end-of-information code. Decoding stops as soon as the
+/// frame has all of its pixels; any data after that is ignored.
 class LzwDecoder {
 public:
-  LzwDecoder(int minimumCodeSize, std::vector<std::uint8_t>& output)
-      : minimumCodeSize_(minimumCodeSize), clear_(1 << minimumCodeSize), output_(output) {
+  LzwDecoder(int minimumCodeSize, FrameSink& sink)
+      : minimumCodeSize_(minimumCodeSize), clear_(1 << minimumCodeSize), sink_(sink) {
     for (int code = 0; code < clear_; ++code) {
       suffix_[code] = static_cast<std::uint8_t>(code);
       first_[code] = static_cast<std::uint8_t>(code);
@@ -312,11 +376,13 @@ public:
   /// Decodes until the end-of-information code or the end of the data.
   /// @return False on a code that refers to an entry not yet defined.
   bool run(SubBlockBitReader& reader) {
-    while (const std::optional<int> code = reader.read(codeWidth_)) {
+    while (!sink_.full()) {
+      const std::optional<int> code = reader.read(codeWidth_);
+      if (!code || *code == clear_ + 1) {
+        return true;
+      }
       if (*code == clear_) {
         reset();
-      } else if (*code == clear_ + 1) {
-        return true;
       } else if (!decode(*code)) {
         return false;
       }
@@ -324,8 +390,8 @@ public:
     return true;
   }
 
-  /// Pixels produced, including any past the end of the output.
-  [[nodiscard]] std::size_t produced() const { return produced_; }
+  /// Table entries walked plus pixels produced.
+  [[nodiscard]] std::uint64_t steps() const { return steps_; }
 
 private:
   void reset() {
@@ -367,12 +433,10 @@ private:
     for (int current = code; current >= 0; current = prefix_[current]) {
       stack_[depth++] = suffix_[current];
     }
-    while (depth > 0) {
-      const std::uint8_t value = stack_[--depth];
-      if (produced_ < output_.size()) {
-        output_[produced_] = value;
-      }
-      ++produced_;
+    steps_ += std::uint64_t(depth);
+    while (depth > 0 && !sink_.full()) {
+      sink_.put(stack_[--depth]);
+      ++steps_;
     }
   }
 
@@ -381,28 +445,13 @@ private:
   int codeWidth_ = 0;
   int next_ = 0;
   int previous_ = -1;
-  std::size_t produced_ = 0;
-  std::vector<std::uint8_t>& output_;
+  std::uint64_t steps_ = 0;
+  FrameSink& sink_;
   std::array<std::int16_t, kLzwTableSize> prefix_{};
   std::array<std::uint8_t, kLzwTableSize> suffix_{};
   std::array<std::uint8_t, kLzwTableSize> first_{};
   std::array<std::uint8_t, kLzwTableSize> stack_{};
 };
-
-/// Destination row of source row \p row in a frame of \p height rows, for the interlaced order.
-int InterlacedRow(int row, int height) {
-  constexpr int kStart[4] = {0, 4, 2, 1};
-  constexpr int kStep[4] = {8, 8, 4, 2};
-  for (int pass = 0; pass < 4; ++pass) {
-    const int rows =
-        kStart[pass] < height ? (height - kStart[pass] + kStep[pass] - 1) / kStep[pass] : 0;
-    if (row < rows) {
-      return kStart[pass] + row * kStep[pass];
-    }
-    row -= rows;
-  }
-  return height;
-}
 
 /// The part of a frame's rectangle inside the logical screen.
 struct ClippedRect {
@@ -462,7 +511,9 @@ std::optional<Screen> ReadScreen(ByteReader& reader, std::span<const std::uint8_
 }
 
 /// The color the single-image decode gives pixels the first frame leaves uncovered: the global
-/// table entry of the background index, in its stored order (blue, green, red), opaque.
+/// table entry of the background index, opaque, with red and blue exchanged as that decoder
+/// draws it. The first frame reproduces it so a host switching from the static image sees no
+/// change.
 std::optional<std::array<std::uint8_t, 4>> FirstFrameFill(std::span<const std::uint8_t> bytes,
                                                           const std::optional<ColorTable>& table,
                                                           std::uint8_t backgroundIndex) {
@@ -490,23 +541,26 @@ bool Admits(const Totals& totals, std::uint32_t delayMs, std::uint64_t canvasByt
 
 }  // namespace
 
-std::optional<GifAnimation> GifAnimation::Parse(std::vector<std::uint8_t> bytes,
-                                                const GifAnimationLimits& limits) {
+std::optional<GifAnimation> GifAnimation::Parse(
+    std::shared_ptr<const std::vector<std::uint8_t>> bytes, const GifAnimationLimits& limits) {
+  if (bytes == nullptr) {
+    return std::nullopt;
+  }
   GifAnimation animation;
   animation.bytes_ = std::move(bytes);
-  ByteReader reader(animation.bytes_);
-  const std::optional<Screen> screen = ReadScreen(reader, animation.bytes_, limits);
+  ByteReader reader(*animation.bytes_);
+  const std::optional<Screen> screen = ReadScreen(reader, *animation.bytes_, limits);
   std::optional<ColorTable> globalTable;
   if (!screen || !ReadColorTable(reader, screen->flags, globalTable)) {
     return std::nullopt;
   }
   animation.size_ = screen->size;
   animation.firstFrameFill_ =
-      FirstFrameFill(animation.bytes_, globalTable, screen->backgroundIndex);
+      FirstFrameFill(*animation.bytes_, globalTable, screen->backgroundIndex);
 
   const std::uint64_t canvasBytes =
       std::uint64_t(screen->size.x) * std::uint64_t(screen->size.y) * 4u;
-  const std::uint64_t workBudget = WorkBudget(animation.bytes_.size(), limits);
+  const std::uint64_t workBudget = WorkBudget(animation.bytes_->size(), limits);
   GraphicControl control;
   Totals totals;
   while (const std::optional<std::uint8_t> tag = reader.u8()) {
@@ -519,12 +573,15 @@ std::optional<GifAnimation> GifAnimation::Parse(std::vector<std::uint8_t> bytes,
     if (*tag != kImageSeparator) {
       break;  // The trailer, or an unknown block.
     }
-    const std::optional<GifFrame> frame = ReadImage(reader, globalTable, control);
+    const std::optional<GifFrame> frame = ReadImage(reader, globalTable, control, screen->size);
     control = GraphicControl();
     if (!frame || !Admits(totals, frame->delayMs, canvasBytes, workBudget, limits)) {
       break;
     }
     animation.usesRestorePrevious_ |= frame->disposal == GifDisposal::RestorePrevious;
+    const Vector2i visible = VisibleExtent(*frame, screen->size);
+    animation.largestFramePixels_ = std::max(animation.largestFramePixels_,
+                                             std::uint64_t(visible.x) * std::uint64_t(visible.y));
     totals = Totals{totals.frames + 1, totals.durationMs + frame->delayMs,
                     totals.decodedBytes + canvasBytes};
     animation.frames_.push_back(*frame);
@@ -537,13 +594,25 @@ std::optional<GifAnimation> GifAnimation::Parse(std::vector<std::uint8_t> bytes,
   return animation;
 }
 
-std::size_t GifAnimation::retainedBytes() const {
-  const std::size_t canvas = std::size_t(size_.x) * std::size_t(size_.y) * 4u;
-  std::size_t largestFrame = 0;
-  for (const GifFrame& frame : frames_) {
-    largestFrame = std::max(largestFrame, std::size_t(frame.width) * std::size_t(frame.height));
+std::optional<std::size_t> GifRetainedBytes(Vector2i screen, std::uint64_t largestFramePixels,
+                                            bool restorePrevious, std::uint64_t sizeMax) {
+  // The screen's sides are 16-bit fields and the frame pixels lie within it, so these products
+  // and sums fit in 64 bits; only the narrowing to the caller's size range can fail.
+  const std::uint64_t canvas = std::uint64_t(std::max(screen.x, 0)) *
+                               std::uint64_t(std::max(screen.y, 0)) * 4u;
+  const std::uint64_t total = canvas * (restorePrevious ? 2u : 1u) + largestFramePixels;
+  if (total > sizeMax) {
+    return std::nullopt;
   }
-  return canvas * (usesRestorePrevious_ ? 2u : 1u) + largestFrame;
+  return static_cast<std::size_t>(total);
+}
+
+std::optional<std::size_t> GifAnimation::retainedBytes() const {
+  return GifRetainedBytes(size_, largestFramePixels_, usesRestorePrevious_);
+}
+
+std::size_t GifAnimation::heldBytes() const {
+  return bytes_->size() + frames_.size() * sizeof(GifFrame);
 }
 
 GifFrameDecoder::GifFrameDecoder(std::shared_ptr<const GifAnimation> animation)
@@ -552,7 +621,9 @@ GifFrameDecoder::GifFrameDecoder(std::shared_ptr<const GifAnimation> animation)
 std::unique_ptr<GifFrameDecoder> GifFrameDecoder::Create(
     std::shared_ptr<const GifAnimation> animation,
     const std::function<bool(std::size_t)>& admission) {
-  if (animation == nullptr || (admission && !admission(animation->retainedBytes()))) {
+  const std::optional<std::size_t> retained =
+      animation != nullptr ? animation->retainedBytes() : std::nullopt;
+  if (!retained || (admission && !admission(*retained))) {
     return nullptr;
   }
   auto decoder = std::unique_ptr<GifFrameDecoder>(new GifFrameDecoder(std::move(animation)));
@@ -610,12 +681,14 @@ bool GifFrameDecoder::decodeIndices(const GifFrame& frame) {
   if (minimumCodeSize < 2 || minimumCodeSize > 8) {
     return false;
   }
-  indices_.assign(std::size_t(frame.width) * std::size_t(frame.height), 0);
+  FrameSink sink(frame, animation_->size(), indices_);
   SubBlockBitReader reader(bytes, frame.imageDataOffset + 1);
-  LzwDecoder lzw(minimumCodeSize, indices_);
+  LzwDecoder lzw(minimumCodeSize, sink);
+  const bool valid = lzw.run(reader);
+  lzwSteps_ = lzw.steps();
   // A frame is shown only when its data supplies every pixel; data that ends early, with or
   // without the end-of-information code, ends the animation before the frame.
-  return lzw.run(reader) && lzw.produced() >= indices_.size();
+  return valid && sink.full();
 }
 
 void GifFrameDecoder::drawIndices(const GifFrame& frame, bool firstFrame) {
@@ -625,14 +698,11 @@ void GifFrameDecoder::drawIndices(const GifFrame& frame, bool firstFrame) {
     FillRect(canvas_, size, ClippedRect{0, 0, size.x, size.y}, *animation_->firstFrameFill());
     FillRect(canvas_, size, Clip(frame, size), {0, 0, 0, 0});
   }
-  for (int row = 0; row < frame.height; ++row) {
-    const int y = frame.top + (frame.interlaced ? InterlacedRow(row, frame.height) : row);
-    if (y >= size.y) {
-      continue;
-    }
-    const int columns = std::min(frame.width, size.x - frame.left);
-    for (int column = 0; column < columns; ++column) {
-      const std::uint8_t index = indices_[std::size_t(row) * std::size_t(frame.width) + column];
+  const Vector2i visible = VisibleExtent(frame, size);
+  for (int row = 0; row < visible.y; ++row) {
+    const int y = frame.top + row;
+    for (int column = 0; column < visible.x; ++column) {
+      const std::uint8_t index = indices_[std::size_t(row) * std::size_t(visible.x) + column];
       if (index == frame.transparentIndex || index >= frame.colorTableSize) {
         continue;
       }
