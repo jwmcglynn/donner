@@ -44,6 +44,7 @@ TEST(ElementTypeTest, OstreamOutput) {
   EXPECT_THAT(ElementType::FeTile, ToStringIs("FeTile"));
   EXPECT_THAT(ElementType::FeTurbulence, ToStringIs("FeTurbulence"));
   EXPECT_THAT(ElementType::Filter, ToStringIs("Filter"));
+  EXPECT_THAT(ElementType::ForeignObject, ToStringIs("ForeignObject"));
   EXPECT_THAT(ElementType::G, ToStringIs("G"));
   EXPECT_THAT(ElementType::Image, ToStringIs("Image"));
   EXPECT_THAT(ElementType::Line, ToStringIs("Line"));

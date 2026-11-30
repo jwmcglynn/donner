@@ -1,6 +1,7 @@
 #include "donner/svg/SVGSVGElement.h"
 
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SizedElementAttributes.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -9,6 +10,8 @@
 #include "donner/svg/core/UserAgentStylesheet.h"
 
 namespace donner::svg {
+
+using components::SizedElementProperties;
 
 SVGSVGElement SVGSVGElement::CreateOn(EntityHandle handle) {
   CreateEntityOn(handle, Tag, Type);
@@ -33,22 +36,19 @@ PreserveAspectRatio SVGSVGElement::preserveAspectRatio() const {
 }
 
 Lengthd SVGSVGElement::x() const {
-  return handle_.get<components::SizedElementComponent>().properties.x.get().value();
+  return details::GetSizedElementLength(handle_, &SizedElementProperties::x).value();
 }
 
 Lengthd SVGSVGElement::y() const {
-  return handle_.get<components::SizedElementComponent>().properties.y.get().value();
+  return details::GetSizedElementLength(handle_, &SizedElementProperties::y).value();
 }
 
 std::optional<Lengthd> SVGSVGElement::width() const {
-  // `width` has no initial value; `.get()` is already `std::nullopt` when the
-  // attribute is unset. Calling `.value()` here would throw for viewBox-only
-  // documents.
-  return handle_.get<components::SizedElementComponent>().properties.width.get();
+  return details::GetSizedElementLength(handle_, &SizedElementProperties::width);
 }
 
 std::optional<Lengthd> SVGSVGElement::height() const {
-  return handle_.get<components::SizedElementComponent>().properties.height.get();
+  return details::GetSizedElementLength(handle_, &SizedElementProperties::height);
 }
 
 void SVGSVGElement::setViewBox(std::optional<Box2d> viewBox) {
@@ -67,30 +67,22 @@ void SVGSVGElement::setPreserveAspectRatio(PreserveAspectRatio preserveAspectRat
 
 void SVGSVGElement::setX(Lengthd value) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get<components::SizedElementComponent>(access).properties.x.set(
-      value, css::Specificity::Override());
+  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::x, value);
 }
 
 void SVGSVGElement::setY(Lengthd value) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get<components::SizedElementComponent>(access).properties.y.set(
-      value, css::Specificity::Override());
+  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::y, value);
 }
 
 void SVGSVGElement::setWidth(std::optional<Lengthd> value) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get<components::SizedElementComponent>(access).properties.width.set(
-      value, css::Specificity::Override());
+  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::width, value);
 }
 
 void SVGSVGElement::setHeight(std::optional<Lengthd> value) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get<components::SizedElementComponent>(access).properties.height.set(
-      value, css::Specificity::Override());
+  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::height, value);
 }
 
 }  // namespace donner::svg

@@ -1,0 +1,137 @@
+#pragma once
+/// @file
+
+#include <optional>
+#include <string_view>
+
+#include "donner/base/Length.h"
+#include "donner/svg/SVGGraphicsElement.h"
+
+namespace donner::svg {
+
+/**
+ * @page xml_foreignObject &lt;foreignObject&gt;
+ *
+ * Reserves a rectangle in the SVG document for content from another XML vocabulary, such as
+ * XHTML.
+ *
+ * - DOM object: SVGForeignObjectElement
+ * - SVG2 spec: https://www.w3.org/TR/SVG2/embedded.html#ForeignObjectElement
+ *
+ * The `x`, `y`, `width` and `height` geometry properties place the rectangle in the current user
+ * coordinate system, which includes the element's own `transform`. They may also be set from CSS.
+ * A missing, zero or negative `width` or `height` disables rendering of the element.
+ *
+ * Donner does not lay out or render foreign content: the element's children stay in the document
+ * tree and in the source, but are never drawn, including any SVG elements among them. The
+ * rectangle is the element's object bounding box, so `filter`, `mask` and `clip-path` with
+ * `objectBoundingBox` units size against it, and the element is an eligible child of \ref
+ * xml_switch, so a fallback can follow it:
+ *
+ * ```xml
+ * <switch>
+ *   <foreignObject x="10" y="10" width="200" height="100"
+ *                  requiredExtensions="http://www.w3.org/1999/xhtml">
+ *     <p xmlns="http://www.w3.org/1999/xhtml">Rich text</p>
+ *   </foreignObject>
+ *   <text x="10" y="30">Plain text fallback</text>
+ * </switch>
+ * ```
+ *
+ * | Attribute | Default | Description  |
+ * | --------: | :-----: | :----------- |
+ * | `x`       | `0` | X coordinate of the rectangle. |
+ * | `y`       | `0` | Y coordinate of the rectangle. |
+ * | `width`   | `auto` | Width of the rectangle. `auto` resolves to zero. |
+ * | `height`  | `auto` | Height of the rectangle. `auto` resolves to zero. |
+ */
+
+/**
+ * DOM object for a \ref xml_foreignObject element.
+ *
+ * Use the `x`, `y`, `width`, and `height` attributes to define the rectangle the element reserves.
+ */
+class SVGForeignObjectElement : public SVGGraphicsElement {
+  friend class details::ElementFactory;
+
+private:
+  /// Create an SVGForeignObjectElement wrapper from an entity.
+  explicit SVGForeignObjectElement(EntityHandle handle) : SVGGraphicsElement(handle) {}
+
+  /**
+   * Internal constructor to create the element on an existing \ref Entity.
+   *
+   * @param handle Entity handle.
+   */
+  static SVGForeignObjectElement CreateOn(EntityHandle handle);
+
+public:
+  /// Element type.
+  static constexpr ElementType Type = ElementType::ForeignObject;
+  /// XML tag name, \ref xml_foreignObject.
+  static constexpr std::string_view Tag{"foreignObject"};
+
+  static_assert(SVGGraphicsElement::IsBaseOf(Type));
+
+  /**
+   * Create a new \ref xml_foreignObject element.
+   *
+   * @param document Containing document.
+   */
+  static SVGForeignObjectElement Create(SVGDocument& document) {
+    DocumentMutationBatch mutation = CreateElementMutationBatch(document);
+    DocumentWriteAccess& access = mutation.access();
+    SVGForeignObjectElement result = CreateOn(CreateEmptyEntity(access));
+    return result;
+  }
+
+  /**
+   * Set the X coordinate.
+   *
+   * @param value Coordinate value.
+   */
+  void setX(Lengthd value);
+
+  /**
+   * Get the X coordinate.
+   */
+  Lengthd x() const;
+
+  /**
+   * Set the Y coordinate.
+   *
+   * @param value Coordinate value.
+   */
+  void setY(Lengthd value);
+
+  /**
+   * Get the Y coordinate.
+   */
+  Lengthd y() const;
+
+  /**
+   * Set the width, or \c std::nullopt for `auto`, which resolves to zero.
+   *
+   * @param value Width value.
+   */
+  void setWidth(std::optional<Lengthd> value);
+
+  /**
+   * Get the width, or \c std::nullopt when it is `auto`.
+   */
+  std::optional<Lengthd> width() const;
+
+  /**
+   * Set the height, or \c std::nullopt for `auto`, which resolves to zero.
+   *
+   * @param value Height value.
+   */
+  void setHeight(std::optional<Lengthd> value);
+
+  /**
+   * Get the height, or \c std::nullopt when it is `auto`.
+   */
+  std::optional<Lengthd> height() const;
+};
+
+}  // namespace donner::svg

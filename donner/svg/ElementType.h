@@ -49,6 +49,7 @@ enum class ElementType : uint8_t {
   FeTile,               //!< \ref xml_feTile
   FeTurbulence,         //!< \ref xml_feTurbulence
   Filter,               //!< \ref xml_filter
+  ForeignObject,        //!< \ref xml_foreignObject
   G,                    //!< \ref xml_g
   Image,                //!< \ref xml_image
   Line,                 //!< \ref xml_line
@@ -231,6 +232,8 @@ ReturnType ToConstexpr(ElementType type, FnT fn) {
       return fn(std::integral_constant<ElementType, ElementType::FeTurbulence>());
     case donner::svg::ElementType::Filter:
       return fn(std::integral_constant<ElementType, ElementType::Filter>());
+    case ElementType::ForeignObject:
+      return fn(std::integral_constant<ElementType, ElementType::ForeignObject>());
     case ElementType::G: return fn(std::integral_constant<ElementType, ElementType::G>());
     case ElementType::Image: return fn(std::integral_constant<ElementType, ElementType::Image>());
     case ElementType::Line: return fn(std::integral_constant<ElementType, ElementType::Line>());

@@ -130,6 +130,7 @@ ParseResult<bool> ParsePresentationAttribute(ElementType type, EntityHandle hand
     case ElementType::SVG:
     case ElementType::Use:
     case ElementType::Image:
+    case ElementType::ForeignObject:
       return components::ParseSizedElementPresentationAttribute(handle, name, params);
 
     case ElementType::Rect: return components::ParseRectPresentationAttribute(handle, name, params);
