@@ -258,7 +258,8 @@ review has no range and says so.
         [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md);
         `feat:compositing-1/image-content-is-isolated` in
         [color_compositing](../spec_audit/color_compositing.md).
-  - [ ] Filter arithmetic: displace by the per-axis `feDisplacementMap` `scale` under transforms that scale their axes differently (issue 2895);
+  - [ ] Filter arithmetic: displace by the per-axis `feDisplacementMap` `scale` under transforms
+        that scale their axes differently (issue 2895);
         use the default divisor when `divisor="0"`; anchor turbulence to user space; implement
         stitching per the reference code; fix the seed truncation and the lighting edge factors (6
         to 10 days). `attr:scale@feDisplacementMap`, `val:divisor/zero-uses-default` in
