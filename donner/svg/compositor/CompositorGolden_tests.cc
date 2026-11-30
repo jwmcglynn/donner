@@ -3657,14 +3657,16 @@ TEST_F(CompositorGoldenTest, DragGroupWithRadialGradientChild_NoArtifact) {
 
   CompositorController compositor(document, renderer_);
   // Two-phase drag flow (mirrors editor).
-  compositor.promoteEntity(group->unsafeEntityHandle().entity(), InteractionHint::Selection);
+  EXPECT_TRUE(
+      compositor.promoteEntity(group->unsafeEntityHandle().entity(), InteractionHint::Selection).promotedLayer());
   compositor.renderFrame(viewport);
   compositor.demoteEntity(group->unsafeEntityHandle().entity());
   // Flush so the demote-then-promote-different-kind sequence
   // rebuilds the layer (the path under test) rather than reusing
   // the hysteresis-preserved one.
   compositor.flushPendingDemotionsForTesting();
-  compositor.promoteEntity(group->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag);
+  EXPECT_TRUE(
+      compositor.promoteEntity(group->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag).promotedLayer());
   group->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(40.0, 0.0)));
   compositor.renderFrame(viewport);
   const RendererBitmap composited = renderer_.takeSnapshot();
@@ -3734,7 +3736,8 @@ TEST_F(CompositorGoldenTest, TightBoundsRotatedEllipseNoClip) {
     CompositorConfig config;
     config.tightBoundedSegments = tight;
     CompositorController compositor(document, renderer_, config);
-    compositor.promoteEntity(trigger->unsafeEntityHandle().entity(), InteractionHint::Selection);
+    EXPECT_TRUE(
+        compositor.promoteEntity(trigger->unsafeEntityHandle().entity(), InteractionHint::Selection).promotedLayer());
     compositor.renderFrame(vp);
     return renderer_.takeSnapshot();
   };
@@ -3779,7 +3782,8 @@ TEST_F(CompositorGoldenTest, TightBoundsGradientWithClipPathSublayer) {
     CompositorConfig config;
     config.tightBoundedSegments = tightBounds;
     CompositorController compositor(document, renderer_, config);
-    compositor.promoteEntity(left->unsafeEntityHandle().entity(), InteractionHint::Selection);
+    EXPECT_TRUE(
+        compositor.promoteEntity(left->unsafeEntityHandle().entity(), InteractionHint::Selection).promotedLayer());
     compositor.renderFrame(vp);
     return renderer_.takeSnapshot();
   };
@@ -3841,7 +3845,8 @@ TEST_F(CompositorGoldenTest, TightBoundsWithRotatingGradientNoDrift) {
     CompositorConfig config;
     config.tightBoundedSegments = tightBounds;
     CompositorController compositor(document, renderer_, config);
-    compositor.promoteEntity(left->unsafeEntityHandle().entity(), InteractionHint::Selection);
+    EXPECT_TRUE(
+        compositor.promoteEntity(left->unsafeEntityHandle().entity(), InteractionHint::Selection).promotedLayer());
     compositor.renderFrame(vp);
     return renderer_.takeSnapshot();
   };
@@ -3899,7 +3904,8 @@ TEST_F(CompositorGoldenTest, TightBoundsRotatedEllipseWithRotatingGradient) {
     CompositorConfig config;
     config.tightBoundedSegments = tight;
     CompositorController compositor(document, renderer_, config);
-    compositor.promoteEntity(trigger->unsafeEntityHandle().entity(), InteractionHint::Selection);
+    EXPECT_TRUE(
+        compositor.promoteEntity(trigger->unsafeEntityHandle().entity(), InteractionHint::Selection).promotedLayer());
     compositor.renderFrame(vp);
     return renderer_.takeSnapshot();
   };
@@ -3941,10 +3947,12 @@ TEST_F(CompositorGoldenTest, SplashLetterThenCloudOrbSelection) {
     CompositorConfig config;
     config.tightBoundedSegments = tightBounds;
     CompositorController compositor(doc, renderer_, config);
-    compositor.promoteEntity(letter->unsafeEntityHandle().entity(), InteractionHint::Selection);
+    EXPECT_TRUE(
+        compositor.promoteEntity(letter->unsafeEntityHandle().entity(), InteractionHint::Selection).promotedLayer());
     compositor.renderFrame(vp);
     compositor.demoteEntity(letter->unsafeEntityHandle().entity());
-    compositor.promoteEntity(orb->unsafeEntityHandle().entity(), InteractionHint::Selection);
+    EXPECT_TRUE(
+        compositor.promoteEntity(orb->unsafeEntityHandle().entity(), InteractionHint::Selection).promotedLayer());
     compositor.renderFrame(vp);
     return renderer_.takeSnapshot();
   };
@@ -3991,7 +3999,8 @@ TEST_F(CompositorGoldenTest, SplashCloudsDragMatchesReference) {
     auto target = doc.querySelector("#Clouds_with_gradients");
     EXPECT_TRUE(target.has_value());
     CompositorController compositor(doc, renderer_);
-    compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::Selection);
+    EXPECT_TRUE(
+        compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::Selection).promotedLayer());
     compositor.renderFrame(vp);
     compositor.demoteEntity(target->unsafeEntityHandle().entity());
     // Flush the hysteresis window so the demote actually fires
@@ -4000,7 +4009,8 @@ TEST_F(CompositorGoldenTest, SplashCloudsDragMatchesReference) {
     // hysteresis-preserved layer reuse), so the hysteresis would
     // otherwise mask the very transition under test.
     compositor.flushPendingDemotionsForTesting();
-    compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag);
+    EXPECT_TRUE(
+        compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag).promotedLayer());
     target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(8.0, 0.0)));
     compositor.renderFrame(vp);
     return renderer_.takeSnapshot();
@@ -4095,7 +4105,8 @@ TEST_F(CompositorGoldenTest, DragGroupWithClipPathSiblingAndGradient) {
   viewport.devicePixelRatio = 1.0;
 
   CompositorController compositor(document, renderer_);
-  compositor.promoteEntity(group->unsafeEntityHandle().entity(), InteractionHint::Selection);
+  EXPECT_TRUE(
+      compositor.promoteEntity(group->unsafeEntityHandle().entity(), InteractionHint::Selection).promotedLayer());
   compositor.renderFrame(viewport);
   compositor.demoteEntity(group->unsafeEntityHandle().entity());
   // Flush the hysteresis window so the demote actually fires
@@ -4103,7 +4114,8 @@ TEST_F(CompositorGoldenTest, DragGroupWithClipPathSiblingAndGradient) {
   // demote+promote layer-rebuild path, which the hysteresis would
   // otherwise short-circuit.
   compositor.flushPendingDemotionsForTesting();
-  compositor.promoteEntity(group->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag);
+  EXPECT_TRUE(
+      compositor.promoteEntity(group->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag).promotedLayer());
   group->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(40.0, 0.0)));
   compositor.renderFrame(viewport);
   const RendererBitmap composited = renderer_.takeSnapshot();
@@ -5438,6 +5450,10 @@ struct ReferenceTargetEditCase {
   /// Whether every edit keeps the computed components (the retained render-tree update) rather
   /// than rebuilding the whole document.
   bool retained;
+  /// Result the drag and release promotions must return. A target under a masked ancestor cannot
+  /// be extracted from the owner's tiles, so its drag is drawn from them.
+  CompositorController::PromoteResult::Code dragPromotion =
+      CompositorController::PromoteResult::PromotedLayer;
 };
 
 void PrintTo(const ReferenceTargetEditCase& value, std::ostream* os) {
@@ -5706,9 +5722,7 @@ TEST_P(CompositorReferenceTargetTest, NextFrameMatchesFreshRender) {
   compositor.renderFrame(viewport);
   const Entity target = document.querySelector("#target")->unsafeEntityHandle().entity();
   if (item.drag) {
-    ASSERT_EQ(compositor.promoteEntity(target, InteractionHint::ActiveDrag),
-              CompositorController::PromoteResult::PromotedLayer)
-        << "a dragged case must edit its target in a promoted layer";
+    ASSERT_EQ(compositor.promoteEntity(target, InteractionHint::ActiveDrag), item.dragPromotion);
   }
 
   const auto counters = [&] {
@@ -5735,8 +5749,7 @@ TEST_P(CompositorReferenceTargetTest, NextFrameMatchesFreshRender) {
     }
   }
   if (item.drag) {
-    ASSERT_EQ(compositor.promoteEntity(target, InteractionHint::Selection),
-              CompositorController::PromoteResult::PromotedLayer);
+    ASSERT_EQ(compositor.promoteEntity(target, InteractionHint::Selection), item.dragPromotion);
     compositor.renderFrame(viewport);
     expectMatchesFreshRender("released");
   }
@@ -5779,7 +5792,8 @@ INSTANTIATE_TEST_SUITE_P(
         ReferenceTargetEditCase{
             "feimage_target_in_other_layer_dragged", kFeImageOfOtherLayer,
             [](SVGDocument& d, int step) { TranslateTarget(d, Vector2d(7.0 * step, 3.0)); }, true,
-            true},
+            true,
+            CompositorController::PromoteResult::OwningTilesRequired},
         ReferenceTargetEditCase{
             "feimage_list_stage_target_moved", kFeImageListOfOtherLayer,
             [](SVGDocument& d, int step) { TranslateTarget(d, Vector2d(9.0 * step, 2.0)); }, false,
@@ -5799,7 +5813,8 @@ INSTANTIATE_TEST_SUITE_P(
         ReferenceTargetEditCase{
             "clip_use_target_dragged", TargetInLayerDocument(kClipOfTarget, "", kClippedHost),
             [](SVGDocument& d, int step) { TranslateTarget(d, Vector2d(8.0 * step, 4.0)); }, true,
-            false},
+            false,
+            CompositorController::PromoteResult::OwningTilesRequired},
         ReferenceTargetEditCase{
             "clip_use_target_resized", TargetInLayerDocument(kClipOfTarget, "", kClippedHost),
             [](SVGDocument& d, int step) {
@@ -5837,7 +5852,8 @@ INSTANTIATE_TEST_SUITE_P(
         ReferenceTargetEditCase{
             "mask_use_target_dragged", TargetInLayerDocument(kMaskOfTarget, "", kMaskedHost),
             [](SVGDocument& d, int step) { TranslateTarget(d, Vector2d(8.0 * step, 4.0)); }, true,
-            false},
+            false,
+            CompositorController::PromoteResult::OwningTilesRequired},
         ReferenceTargetEditCase{
             "mask_use_css_host_before_layer",
             TargetInLayerDocument(kMaskOfTarget,

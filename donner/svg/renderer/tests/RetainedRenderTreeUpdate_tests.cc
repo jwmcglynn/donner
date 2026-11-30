@@ -1253,7 +1253,7 @@ RendererBitmap CompositeAfterPromotion(SVGDocument& document,
   if (editBeforePromotion && edit) {
     edit(use);
   }
-  compositor.promoteEntity(entity);
+  EXPECT_TRUE(compositor.promoteEntity(entity).promotedLayer());
   compositor.renderFrame(viewport);
   if (!editBeforePromotion && edit) {
     edit(use);

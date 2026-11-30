@@ -893,7 +893,7 @@ TEST_F(CompositorControllerTest, ComputedLayerAssignmentAttachedOnPromote) {
   CompositorController compositor(document, renderer_);
   EXPECT_FALSE(registry.all_of<ComputedLayerAssignmentComponent>(entity));
 
-  compositor.promoteEntity(entity);
+  EXPECT_TRUE(compositor.promoteEntity(entity).promotedLayer());
   EXPECT_TRUE(registry.all_of<ComputedLayerAssignmentComponent>(entity));
   EXPECT_NE(registry.get<ComputedLayerAssignmentComponent>(entity).layerId, 0u);
 
@@ -963,7 +963,7 @@ TEST_F(CompositorControllerTest, LayerComposeOffsetTracksDomTranslationDelta) {
 
   configureMockForCaching();
   CompositorController compositor(document, renderer_);
-  compositor.promoteEntity(entity);
+  EXPECT_TRUE(compositor.promoteEntity(entity).promotedLayer());
 
   // First frame: bitmap is stamped against the DOM's identity transform.
   RenderViewport viewport;
@@ -1077,7 +1077,7 @@ TEST_F(CompositorControllerTest, MoveConstructor) {
   const Entity entity = target->unsafeEntityHandle().entity();
 
   CompositorController compositor(document, renderer_);
-  compositor.promoteEntity(entity);
+  EXPECT_TRUE(compositor.promoteEntity(entity).promotedLayer());
   EXPECT_EQ(compositor.layerCount(), 1u);
 
   CompositorController moved(std::move(compositor));
@@ -1099,7 +1099,7 @@ TEST_F(CompositorControllerTest, SimpleFillNoFallback) {
   const Entity entity = target->unsafeEntityHandle().entity();
 
   CompositorController compositor(document, renderer_);
-  compositor.promoteEntity(entity);
+  EXPECT_TRUE(compositor.promoteEntity(entity).promotedLayer());
   EXPECT_EQ(compositor.fallbackReasonsOf(entity), FallbackReason::None);
 }
 
@@ -1119,7 +1119,7 @@ TEST_F(CompositorControllerTest, FilterTriggersFallback) {
   const Entity entity = target->unsafeEntityHandle().entity();
 
   CompositorController compositor(document, renderer_);
-  compositor.promoteEntity(entity);
+  EXPECT_TRUE(compositor.promoteEntity(entity).promotedLayer());
   EXPECT_NE(compositor.fallbackReasonsOf(entity) & FallbackReason::Filter, FallbackReason::None);
 }
 
@@ -1139,7 +1139,7 @@ TEST_F(CompositorControllerTest, ClipPathTriggersFallback) {
   const Entity entity = target->unsafeEntityHandle().entity();
 
   CompositorController compositor(document, renderer_);
-  compositor.promoteEntity(entity);
+  EXPECT_TRUE(compositor.promoteEntity(entity).promotedLayer());
   EXPECT_NE(compositor.fallbackReasonsOf(entity) & FallbackReason::ClipPath, FallbackReason::None);
 }
 
@@ -1159,7 +1159,7 @@ TEST_F(CompositorControllerTest, MaskTriggersFallback) {
   const Entity entity = target->unsafeEntityHandle().entity();
 
   CompositorController compositor(document, renderer_);
-  compositor.promoteEntity(entity);
+  EXPECT_TRUE(compositor.promoteEntity(entity).promotedLayer());
   EXPECT_NE(compositor.fallbackReasonsOf(entity) & FallbackReason::Mask, FallbackReason::None);
 }
 
@@ -1176,7 +1176,7 @@ TEST_F(CompositorControllerTest, OpacityTriggersFallback) {
   const Entity entity = target->unsafeEntityHandle().entity();
 
   CompositorController compositor(document, renderer_);
-  compositor.promoteEntity(entity);
+  EXPECT_TRUE(compositor.promoteEntity(entity).promotedLayer());
   EXPECT_NE(compositor.fallbackReasonsOf(entity) & FallbackReason::IsolatedLayer,
             FallbackReason::None);
 }
@@ -1229,7 +1229,7 @@ TEST_F(CompositorControllerTest, GradientFillTriggersFallback) {
   const Entity entity = target->unsafeEntityHandle().entity();
 
   CompositorController compositor(document, renderer_);
-  compositor.promoteEntity(entity);
+  EXPECT_TRUE(compositor.promoteEntity(entity).promotedLayer());
   EXPECT_NE(compositor.fallbackReasonsOf(entity) & FallbackReason::ExternalPaint,
             FallbackReason::None);
 }
