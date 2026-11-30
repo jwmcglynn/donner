@@ -32,11 +32,11 @@ The matrix has 4,140 rows in 17 ledgers:
 
 | Class                 | Rows  | Meaning                                                                |
 | --------------------- | ----- | ---------------------------------------------------------------------- |
-| `conformant`          | 1,763 | The code was read and a named test asserts the behavior.               |
-| `conformant-untested` | 345   | The code was read and matches; no test asserts it.                     |
-| `partial`             | 543   | Implemented with named missing values, cases or sub-features.          |
+| `conformant`          | 1,764 | The code was read and a named test asserts the behavior.               |
+| `conformant-untested` | 344   | The code was read and matches; no test asserts it.                     |
+| `partial`             | 544   | Implemented with named missing values, cases or sub-features.          |
 | `divergent`           | 219   | Implemented, and behaves differently from the specification.           |
-| `missing`             | 829   | Not implemented.                                                       |
+| `missing`             | 828   | Not implemented.                                                       |
 | `not-applicable`      | 363   | Outside what a script-free XML renderer must do, with a stated reason. |
 | `spec-ambiguity`      | 45    | The text is unclear, or two normative texts conflict.                  |
 | `legacy`              | 33    | Donner implements something the CR or the dependent TR removed.        |
@@ -520,7 +520,7 @@ Row counts are an itemization, not a score. Three distortions are known.
   6 `partial` and 1 `divergent`. Without these rows the matrix has 3,980 rows, of which 223 are
   `conformant-untested`.
 - **One row per value.** A property that is wholly absent contributes its property row and one row
-  per keyword or grammar alternative. 373 of the 829 `missing` rows are value rows and 69 are
+  per keyword or grammar alternative. 373 of the 828 `missing` rows are value rows and 69 are
   property rows. In [text_font_properties](../spec_audit/text_font_properties.md), 191 of the 261
   `missing` rows are value rows spread over 47 properties: 166 belong to the 38 properties that are
   missing outright, and 25 are missing values of 9 `partial` properties. The same holds for the mask
@@ -554,7 +554,7 @@ Per ledger:
 
 | Ledger                                                                        | Rows  | `conformant` | `conformant-untested` | `partial` | `divergent` | `missing` | `not-applicable` | `spec-ambiguity` | `legacy` | Non-conformant: high | medium | low   |
 | ----------------------------------------------------------------------------- | ----- | ------------ | --------------------- | --------- | ----------- | --------- | ---------------- | ---------------- | -------- | -------------------- | ------ | ----- |
-| [structure](../spec_audit/structure.md)                                       | 214   | 84           | 20                    | 34        | 12          | 21        | 39               | 3                | 1        | 1                    | 7      | 59    |
+| [structure](../spec_audit/structure.md)                                       | 214   | 85           | 19                    | 35        | 12          | 20        | 39               | 3                | 1        | 1                    | 7      | 59    |
 | [shapes_paths](../spec_audit/shapes_paths.md)                                 | 156   | 107          | 16                    | 18        | 4           | 5         | 2                | 4                | 0        | 0                    | 0      | 27    |
 | [text_layout](../spec_audit/text_layout.md)                                   | 185   | 111          | 8                     | 28        | 9           | 10        | 8                | 3                | 8        | 1                    | 5      | 41    |
 | [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md) | 199   | 129          | 16                    | 28        | 11          | 8         | 4                | 2                | 1        | 0                    | 14     | 33    |
@@ -571,7 +571,7 @@ Per ledger:
 | [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 127          | 37                    | 18        | 15          | 102       | 46               | 5                | 1        | 1                    | 10     | 124   |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 112          | 29                    | 37        | 14          | 19        | 39               | 4                | 0        | 7                    | 9      | 54    |
 | [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 57           | 5                     | 33        | 35          | 20        | 10               | 2                | 0        | 9                    | 7      | 72    |
-| **Total**                                                                     | 4,140 | 1,763        | 345                   | 543       | 219         | 829       | 363              | 45               | 33       | 35                   | 207    | 1,349 |
+| **Total**                                                                     | 4,140 | 1,764        | 344                   | 544       | 219         | 828       | 363              | 45               | 33       | 35                   | 207    | 1,349 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
@@ -579,15 +579,15 @@ Per ledger:
 | Impact | Rows  | `partial` | `divergent` | `missing` |
 | ------ | ----- | --------- | ----------- | --------- |
 | high   | 35    | 17        | 12          | 6         |
-| medium | 207   | 85        | 48          | 74        |
+| medium | 207   | 86        | 48          | 73        |
 | low    | 1,349 | 441       | 159         | 749       |
 
 | Size | S     | M   | L   | XL |
 | ---- | ----- | --- | --- | -- |
-| Rows | 1,177 | 299 | 108 | 7  |
+| Rows | 1,177 | 299 | 109 | 6  |
 
 613 of these 1,591 rows have a test that touches the area; 978 have none. Of the 2,108 rows in the
-two conformant classes, 1,763 name an asserting test and 345 do not.
+two conformant classes, 1,764 name an asserting test and 344 do not.
 
 ## Audit Method
 
@@ -627,7 +627,7 @@ and each row it did not cover as not covered. The same re-read sampled 42 rows c
   the cited lines.
 - The sample puts the rate of `conformant` rows that are not actually conformant at about 5 percent
   (2 of 42), and the rate of rows whose named test does not assert the behavior at about 5 percent
-  more. The 1,763 `conformant` total should be read with that error rate: outside the sample, the
+  more. The 1,764 `conformant` total should be read with that error rate: outside the sample, the
   class was read once.
 - Test evidence is a named test read far enough to see what it asserts. For resvg cases it is the
   registration in `donner/svg/renderer/tests/resvg_test_suite.cc` (compared, thresholded,
@@ -814,8 +814,8 @@ Ledger: [structure](../spec_audit/structure.md). 214 rows: 84 `conformant`, 20
 `conformant-untested`, 34 `partial`, 12 `divergent`, 21 `missing`, 39 `not-applicable`, 3
 `spec-ambiguity`, 1 `legacy`.
 
-Donner has an element type for 61 of the 63 elements in the CR element index; `foreignObject` and
-`view` are the two without one, and `script` is deliberately inert. The `use` shadow tree (16 of 28
+Donner has an element type for 62 of the 63 elements in the CR element index; `view` is the one
+without one, and `script` is deliberately inert. The `use` shadow tree (16 of 28
 feature rows conformant with tests), `symbol` sizing, `switch` with `systemLanguage`, nested `svg`
 viewports, `title`, `desc` and `metadata` retention, and the error rule for attribute and reference
 errors are solid.
@@ -827,7 +827,7 @@ errors are solid.
 | `feat:svg2/style-multiple-sheets-order`                                                                          | divergent          | medium | S      | Several `style` elements cascade newest first.                                                                                                                                                                                                                                              |
 | `feat:svg2/xml-stylesheet-processing-instruction`                                                                | divergent          | medium | S      | A document with `<?xml-stylesheet?>` does not load. Rated high in [xml_data_formats](../spec_audit/xml_data_formats.md).                                                                                                                                                                    |
 | `attr:media@style`                                                                                               | missing            | medium | S      | `media` is not parsed; print-only sheets apply.                                                                                                                                                                                                                                             |
-| `el:foreignObject`                                                                                               | missing            | medium | XL     | No element type; the subtree is skipped. Rendering foreign content is optional in the CR. The `switch` fallback pattern works because the `foreignObject` child is skipped; without `requiredExtensions` the CR selects the `foreignObject` instead (`feat:svg2/switch-eligible-children`). |
+| `el:foreignObject`                                                                                               | partial            | medium | L      | Element type with geometry and an object bounding box; its children are kept and not rendered, which the CR allows. Missing: content supplied by the host for the rectangle (#1237).                                                                                                        |
 | `el:view`, `feat:svg2/fragment-bare-name-view`, `feat:svg2/fragment-svgview`, `feat:svg2/fragment-media-spatial` | missing            | low    | S to M | No view element, `svgView()` or media fragments, and no API to render a document at a view.                                                                                                                                                                                                 |
 | `val:requiredExtensions/empty-string`                                                                            | divergent          | low    | S      | An empty `requiredExtensions` evaluates true; the CR says false. One-line fix.                                                                                                                                                                                                              |
 | `feat:svg2/style-child-element-error`                                                                            | divergent          | low    | S      | An element child inside `style` makes the whole file unloadable.                                                                                                                                                                                                                            |
@@ -1458,14 +1458,14 @@ coverage gain.
 ### Tests named by the ledgers
 
 Each implementation ledger ends with a "Tests to create" list: one item per finding that has no
-test, with the row key, the anchor, the minimal content and the expected result. There are 768 items
+test, with the row key, the anchor, the minimal content and the expected result. There are 766 items
 in all. The `conformant-untested` column counts rows where the code matches the specification and
 nothing asserts it; in [styling_properties](../spec_audit/styling_properties.md) 122 of those are
 registration cross-check rows whose tests belong to the owning ledger.
 
 | Ledger                                                                                        | Tests to create | `conformant-untested` rows |
 | --------------------------------------------------------------------------------------------- | --------------- | -------------------------- |
-| [structure](../spec_audit/structure.md#tests-to-create)                                       | 29              | 20                         |
+| [structure](../spec_audit/structure.md#tests-to-create)                                       | 27              | 19                         |
 | [shapes_paths](../spec_audit/shapes_paths.md#tests-to-create)                                 | 21              | 16                         |
 | [text_layout](../spec_audit/text_layout.md#tests-to-create)                                   | 35              | 8                          |
 | [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md#tests-to-create) | 38              | 16                         |
@@ -1482,7 +1482,7 @@ registration cross-check rows whose tests belong to the owning ledger.
 | [color_compositing](../spec_audit/color_compositing.md#tests-to-create)                       | 35              | 37                         |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md#tests-to-create)             | 32              | 29                         |
 | [xml_data_formats](../spec_audit/xml_data_formats.md#tests-to-create)                         | 62              | 5                          |
-| **Total**                                                                                     | 768             | 345                        |
+| **Total**                                                                                     | 766             | 344                        |
 
 ### Reference conflicts
 
@@ -1662,7 +1662,6 @@ Decisions the ledgers surface for the maintainer:
   [css_syntax_values](../spec_audit/css_syntax_values.md))?
 - **`switch` selection.** Keep the normative reorder rule or follow first match as browsers do
   (`feat:svg2/switch-allowreorder-language-priority` in [structure](../spec_audit/structure.md))?
-  Should `foreignObject` take part in selection (`feat:svg2/switch-eligible-children`)?
 - **SVG 1.1 behaviors the resvg references encode.** `transform` on `symbol`
   (`feat:svg2/symbol-transform` in [structure](../spec_audit/structure.md)), marker orientation on
   closed subpaths (`feat:svg2/marker-orient-closed-subpath` in
@@ -1679,8 +1678,7 @@ Decisions the ledgers surface for the maintainer:
   are those documented limits of that backend (`feat:svg2/text-font-fallback` in
   [text_layout](../spec_audit/text_layout.md))?
 - **Scope decisions.** Is `BackgroundImage` in scope (`val:in/BackgroundImage` in
-  [filters_core](../spec_audit/filters_core.md))? `foreignObject` beyond an element type
-  (`el:foreignObject` in [structure](../spec_audit/structure.md))? `mask-border` (`prop:mask-border`
+  [filters_core](../spec_audit/filters_core.md))? `mask-border` (`prop:mask-border`
   in [clipping_masking](../spec_audit/clipping_masking.md))? CSS Color 5 while it is a Working
   Draft? An accessibility tree export?
 - **Filter limits.** What should an over-limit filter do in place of hiding the element: render
