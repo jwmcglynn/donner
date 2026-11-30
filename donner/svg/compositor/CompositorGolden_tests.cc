@@ -6349,6 +6349,34 @@ INSTANTIATE_TEST_SUITE_P(
       return std::string(info.param.name);
     });
 
+// An external `<use>` draws what the same content written inline draws, in a fresh render and in
+// composited frames. The inline copy is drawn as an ordinary shape, so it does not share the code
+// that draws external content.
+TEST(CompositorElementContentTest, ExternalUseMatchesInlineContent) {
+  const RenderViewport viewport{Vector2d(96, 96)};
+  SVGDocument external =
+      ParseWithSprites(ElementContentDocument(R"svg(<use x="10" y="30" href="sprites.svg#sprite"/>)svg"));
+  SVGDocument inlined = ParseWithSprites(ElementContentDocument(
+      R"svg(<rect x="12" y="32" width="12" height="8" fill="#c33"/>)svg"));
+  svg::Renderer inlineRenderer;
+  RendererDriver(inlineRenderer).draw(inlined, viewport, Transform2d());
+  const RendererBitmap expected = inlineRenderer.takeSnapshot();
+
+  svg::Renderer externalRenderer;
+  RendererDriver(externalRenderer).draw(external, viewport, Transform2d());
+  editor::tests::CompareBitmapToBitmap(externalRenderer.takeSnapshot(), expected,
+                                       "external_use_inline_fresh",
+                                       editor::tests::PixelmatchIdentityParams());
+  svg::Renderer renderer;
+  CompositorController compositor(external, renderer);
+  for (int frame = 0; frame < 2; ++frame) {
+    compositor.renderFrame(viewport);
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expected,
+                                         "external_use_inline_composed" + std::to_string(frame),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // A dragged group draws its external `<use>` content whole: the content reaches past the group's
 // own shapes, so a layer sized to those shapes alone would cut it off.
 TEST(CompositorElementContentTest, DraggedGroupWithExternalUseMatchesFreshRender) {
