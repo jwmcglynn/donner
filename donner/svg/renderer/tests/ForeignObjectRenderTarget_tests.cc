@@ -85,8 +85,7 @@ SVGForeignObjectElement ForeignObject(SVGDocument& document) {
 
 /// An opaque pixel that differs at every position of a frame up to 5x5.
 Rgba PatternPixel(int x, int y) {
-  return {static_cast<std::uint8_t>(20 + 45 * x), static_cast<std::uint8_t>(30 + 40 * y), 200,
-          255};
+  return {static_cast<std::uint8_t>(20 + 45 * x), static_cast<std::uint8_t>(30 + 40 * y), 200, 255};
 }
 
 /// A tightly packed straight-alpha frame of \p size with \ref PatternPixel at every position.
@@ -110,7 +109,8 @@ RendererBitmap PatternFrame(Vector2i size) {
 RendererBitmap SolidFrame(Vector2i size, Rgba color) {
   RendererBitmap frame = PatternFrame(size);
   for (std::size_t offset = 0; offset < frame.pixels.size(); offset += 4) {
-    std::copy(color.begin(), color.end(), frame.pixels.begin() + static_cast<std::ptrdiff_t>(offset));
+    std::copy(color.begin(), color.end(),
+              frame.pixels.begin() + static_cast<std::ptrdiff_t>(offset));
   }
   return frame;
 }
@@ -176,18 +176,18 @@ TEST(ForeignObjectRenderTargetTests, DrawsUnderElementTransform) {
 TEST(ForeignObjectRenderTargetTests, FrameStretchesToFillRectangle) {
   // Nearest-neighbor sampling at integer scales makes the expected pixels exact; the scale differs
   // per axis because fill mapping does not keep the frame's aspect ratio.
-  CompareBitmapToBitmap(RenderBound("<foreignObject id='fo' x='2' y='4' width='12' height='6' "
-                                    "image-rendering='pixelated'/>",
-                                    PatternFrame(Vector2i(4, 2))),
-                        Composed(Render(""), PatternFrame(Vector2i(4, 2)), Vector2i(2, 4),
-                                 Vector2i(3, 3)),
-                        "foreign_object_frame_stretch", PixelmatchIdentityParams());
-  CompareBitmapToBitmap(RenderBound("<foreignObject id='fo' x='1' y='1' width='8' height='3' "
-                                    "image-rendering='pixelated'/>",
-                                    PatternFrame(Vector2i(4, 3))),
-                        Composed(Render(""), PatternFrame(Vector2i(4, 3)), Vector2i(1, 1),
-                                 Vector2i(2, 1)),
-                        "foreign_object_frame_fill_aspect", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(
+      RenderBound("<foreignObject id='fo' x='2' y='4' width='12' height='6' "
+                  "image-rendering='pixelated'/>",
+                  PatternFrame(Vector2i(4, 2))),
+      Composed(Render(""), PatternFrame(Vector2i(4, 2)), Vector2i(2, 4), Vector2i(3, 3)),
+      "foreign_object_frame_stretch", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(
+      RenderBound("<foreignObject id='fo' x='1' y='1' width='8' height='3' "
+                  "image-rendering='pixelated'/>",
+                  PatternFrame(Vector2i(4, 3))),
+      Composed(Render(""), PatternFrame(Vector2i(4, 3)), Vector2i(1, 1), Vector2i(2, 1)),
+      "foreign_object_frame_fill_aspect", PixelmatchIdentityParams());
 }
 
 TEST(ForeignObjectRenderTargetTests, PremultipliedPaddedFrameDrawsLikeStraightAlpha) {
@@ -396,8 +396,9 @@ TEST(ForeignObjectRenderTargetTests, ConcurrentBindingDrawsOneWholeFrame) {
   std::atomic<int> bindings = 0;
   std::thread binder([&] {
     for (int i = 0; !done.load(); ++i) {
-      EXPECT_THAT(element.setRenderTarget(RendererImage(SolidFrame(kFrameSize, i % 2 ? red : green))),
-                  IsTrue());
+      EXPECT_THAT(
+          element.setRenderTarget(RendererImage(SolidFrame(kFrameSize, i % 2 ? red : green))),
+          IsTrue());
       bindings.fetch_add(1);
     }
   });

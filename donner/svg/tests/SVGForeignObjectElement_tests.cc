@@ -12,8 +12,8 @@
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGRectElement.h"
-#include "donner/svg/renderer/RendererImage.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/renderer/RendererImage.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::AllOf;
