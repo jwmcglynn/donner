@@ -1072,6 +1072,11 @@ struct PaintParams {
   double opacity = 1.0;
   components::ResolvedPaintServer fill = PaintServer::None{};
   components::ResolvedPaintServer stroke = PaintServer::None{};
+  /// For text, the paint a span whose fill is `context-fill` takes, see
+  /// \ref components::RenderingInstanceComponent::spanContextFill.
+  components::ResolvedPaintServer spanContextFill = PaintServer::None{};
+  /// For text, the paint a span whose stroke is `context-stroke` takes.
+  components::ResolvedPaintServer spanContextStroke = PaintServer::None{};
   double fillOpacity = 1.0;
   double strokeOpacity = 1.0;
   /// Computed `color` property, already resolved to RGBA, used to resolve `currentColor` paint.

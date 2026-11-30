@@ -3779,6 +3779,94 @@ constexpr std::string_view kSpanOwnPattern =
     R"svg(<pattern id="own" patternUnits="userSpaceOnUse" width="6" height="6">)svg"
     R"svg(<rect width="6" height="3" fill="green"/></pattern>)svg";
 
+/// Text "Te<tspan>xt</tspan>" as the content of a `<use>` or a marker, with \p spanAttributes on
+/// the tspan, and the glyph outline paths that must draw the same pixels.
+struct SpanContextPaintCase {
+  std::string_view label;
+  std::string_view context;         ///< "use", "marker" or "none" (text drawn directly).
+  std::string_view textAttributes;  ///< Attributes of the `<text>`.
+  std::string_view spanAttributes;  ///< Attributes of the `<tspan>` around "xt".
+  std::string_view textPaint;       ///< Attributes of the paths of the "Te" outlines.
+  std::string_view spanPaint;       ///< Attributes of the paths of the "xt" outlines.
+};
+
+TEST_F(RendererRegressionTests, TextSpanContextPaintTakesTheContextElementPaint) {
+  // A tspan whose fill or stroke is `context-fill` or `context-stroke` paints with the paint of the
+  // context element: the `<use>` that instantiates the text, or the shape that references the
+  // marker holding it. Outside any context element the keywords paint nothing. Text whose own fill
+  // is `context-fill` keeps painting the context paint. The text inside a `<use>` sets no stroke of
+  // its own, since it would otherwise inherit the `<use>` element's stroke.
+  constexpr std::string_view kText =
+      R"svg(x="20" y="120" font-family="Noto Sans" font-size="60" )svg";
+  const std::array<SpanContextPaintCase, 8> cases = {{
+      {"use_span_context_fill", "use", R"svg(fill="black" stroke="none")svg",
+       R"svg(fill="context-fill")svg", R"svg(fill="black")svg", R"svg(fill="green")svg"},
+      {"use_span_context_stroke", "use", R"svg(fill="black" stroke="none")svg",
+       R"svg(fill="none" stroke="context-stroke" stroke-width="1")svg", R"svg(fill="black")svg",
+       R"svg(fill="none" stroke="blue" stroke-width="1")svg"},
+      {"use_text_context_fill", "use", R"svg(fill="context-fill" stroke="none")svg", "",
+       R"svg(fill="green")svg", R"svg(fill="green")svg"},
+      {"marker_span_context_fill", "marker", R"svg(fill="black")svg",
+       R"svg(fill="context-fill")svg", R"svg(fill="black")svg", R"svg(fill="green")svg"},
+      {"marker_span_context_stroke", "marker", R"svg(fill="black")svg",
+       R"svg(fill="none" stroke="context-stroke" stroke-width="1")svg", R"svg(fill="black")svg",
+       R"svg(fill="none" stroke="blue" stroke-width="1")svg"},
+      {"marker_text_context_fill", "marker", R"svg(fill="context-fill")svg", "",
+       R"svg(fill="green")svg", R"svg(fill="green")svg"},
+      {"no_context_span_fill", "none", R"svg(fill="black")svg", R"svg(fill="context-fill")svg",
+       R"svg(fill="black")svg", R"svg(fill="none")svg"},
+      {"no_context_span_stroke", "none", R"svg(fill="black")svg",
+       R"svg(stroke="context-stroke" stroke-width="1")svg", R"svg(fill="black")svg",
+       R"svg(fill="black")svg"},
+  }};
+  for (const SpanContextPaintCase& testCase : cases) {
+    SCOPED_TRACE(testCase.label);
+    const std::string text = "<text id=\"text\" " + std::string(kText) +
+                             std::string(testCase.textAttributes) + ">Te<tspan " +
+                             std::string(testCase.spanAttributes) + ">xt</tspan></text>";
+    std::string body;
+    if (testCase.context == "use") {
+      body = "<defs>" + text + R"svg(</defs><use href="#text" fill="green" stroke="blue"/>)svg";
+    } else if (testCase.context == "marker") {
+      // The marker's user space is the canvas: its origin sits on the path's start at (0, 0), it
+      // does not scale or rotate, and it does not clip. The path itself paints nothing visible.
+      body = R"svg(<defs><marker id="m" markerUnits="userSpaceOnUse" markerWidth="200")svg"
+             R"svg( markerHeight="200" overflow="visible">)svg" +
+             text +
+             R"svg(</marker></defs><path d="M 0 0 L 0 1" fill="green" stroke="blue")svg"
+             R"svg( stroke-opacity="0" marker-start="url(#m)"/>)svg";
+    } else {
+      body = text;
+    }
+    SVGDocument textDocument =
+        instantiateSubtree(body, parser::SVGParser::Options(), Vector2i(200, 200));
+    RegisterFontsFromDirectoryForTesting(textDocument, ResvgResourceRoot() / "fonts");
+    const RendererBitmap actual = RenderDocumentWithBackend(textDocument, ActiveRendererBackend());
+
+    // The outlines come from the same text laid out on its own, at the same place.
+    SVGDocument layoutDocument =
+        instantiateSubtree(text, parser::SVGParser::Options(), Vector2i(200, 200));
+    RegisterFontsFromDirectoryForTesting(layoutDocument, ResvgResourceRoot() / "fonts");
+    (void)RenderDocumentWithBackend(layoutDocument, ActiveRendererBackend());
+    const std::vector<Path> outlines = GlyphOutlines(layoutDocument, "#text");
+    ASSERT_THAT(outlines, testing::SizeIs(4));
+    const std::span<const Path> all(outlines);
+    std::string paths;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+      paths += "<path " + std::string(i < 2 ? testCase.textPaint : testCase.spanPaint) + " d=\"" +
+               JoinedPathData(all.subspan(i, 1)) + "\"/>";
+    }
+    SVGDocument pathDocument =
+        instantiateSubtree(paths, parser::SVGParser::Options(), Vector2i(200, 200));
+    const RendererBitmap expected =
+        RenderDocumentWithBackend(pathDocument, ActiveRendererBackend());
+    AssertVisibleFixture(expected, "span_context_paint_visible");
+    editor::tests::CompareBitmapToBitmap(actual, expected,
+                                         "span_context_paint_" + std::string(testCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST_F(RendererRegressionTests, TextSpanPaintsItsOwnPattern) {
   // A tspan whose own fill or stroke references a pattern paints that pattern, inside text painted
   // with a solid, a gradient or a pattern.

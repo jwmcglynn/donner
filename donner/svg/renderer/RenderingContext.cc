@@ -564,6 +564,15 @@ public:
                          instance.worldFromEntityTransform, styleComponent.externalStroke);
       }
 
+      if (dataHandle.all_of<ComputedTextComponent>() || instance.textSpanRoot != entt::null) {
+        instance.spanContextFill = resolvePaint(ShadowBranchType::OffscreenFill, dataHandle,
+                                                PaintServer(PaintServer::ContextFill()),
+                                                instance.worldFromEntityTransform);
+        instance.spanContextStroke = resolvePaint(ShadowBranchType::OffscreenStroke, dataHandle,
+                                                  PaintServer(PaintServer::ContextStroke()),
+                                                  instance.worldFromEntityTransform);
+      }
+
       // Save the current context paint servers if this is a shadow tree host.
       if (setsContextColors) {
         savedContextPaintServers = contextPaintServers_;
