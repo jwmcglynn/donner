@@ -146,9 +146,10 @@ TEST(ForeignObjectHostTextureTests, DrawsHostTextureInRectangle) {
   ASSERT_THAT(ForeignObject(*document).setRenderTarget(frame.frame), IsTrue());
 
   RendererGeode renderer(SharedDevice());
-  CompareBitmapToBitmap(Draw(renderer, *document),
-                        ComposeExpectedFrame(Backdrop(), TexelBitmap(kFrameSize, PatternTexel), kFrameOffset),
-                        "foreign_object_host_texture_1to1", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(
+      Draw(renderer, *document),
+      ComposeExpectedFrame(Backdrop(), TexelBitmap(kFrameSize, PatternTexel), kFrameOffset),
+      "foreign_object_host_texture_1to1", PixelmatchIdentityParams());
 }
 
 TEST(ForeignObjectHostTextureTests, DrawsUnderTransformClipAndOpacity) {
@@ -197,9 +198,10 @@ TEST(ForeignObjectHostTextureTests, NoReadbackAndNoUpload) {
   EXPECT_THAT(renderer.consumeReadbackStats().count, Eq(0)) << "and never read back";
   EXPECT_THAT(Counters(*document).skippedTextureDraws, Eq(0u));
   // The capture below is the test's own explicit readback.
-  CompareBitmapToBitmap(renderer.takeSnapshot(),
-                        ComposeExpectedFrame(Backdrop(), TexelBitmap(kFrameSize, PatternTexel), kFrameOffset),
-                        "foreign_object_host_texture_no_upload", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(
+      renderer.takeSnapshot(),
+      ComposeExpectedFrame(Backdrop(), TexelBitmap(kFrameSize, PatternTexel), kFrameOffset),
+      "foreign_object_host_texture_no_upload", PixelmatchIdentityParams());
 }
 
 TEST(ForeignObjectHostTextureTests, InvalidTexturesPaintNothingAndAreCounted) {
@@ -486,9 +488,10 @@ TEST(ForeignObjectHostTextureTests, ReclaimedTextureCanBeLentAgain) {
   ASSERT_THAT(element.setRenderTarget(
                   WrapHostTexture(*SharedDevice(), std::move(texture), kFrameSize).frame),
               IsTrue());
-  CompareBitmapToBitmap(Draw(renderer, *document),
-                        ComposeExpectedFrame(Backdrop(), TexelBitmap(kFrameSize, Solid(color)), kFrameOffset),
-                        "foreign_object_host_texture_reclaimed", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(
+      Draw(renderer, *document),
+      ComposeExpectedFrame(Backdrop(), TexelBitmap(kFrameSize, Solid(color)), kFrameOffset),
+      "foreign_object_host_texture_reclaimed", PixelmatchIdentityParams());
 }
 
 TEST(ForeignObjectHostTextureTests, CallbackMayDropTheRendererAndTheDevice) {
@@ -557,9 +560,10 @@ TEST(ForeignObjectHostTextureTests, CallbackMayBindTheNextFrame) {
   EXPECT_THAT(firstLease->retired(), IsTrue());
   EXPECT_THAT(rebound, IsTrue());
   EXPECT_THAT(calledUnderAccess, IsFalse()) << "Donner holds no document access in a callback";
-  CompareBitmapToBitmap(Draw(renderer, *document),
-                        ComposeExpectedFrame(Backdrop(), TexelBitmap(kFrameSize, Solid(color)), kFrameOffset),
-                        "foreign_object_host_texture_rebound", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(
+      Draw(renderer, *document),
+      ComposeExpectedFrame(Backdrop(), TexelBitmap(kFrameSize, Solid(color)), kFrameOffset),
+      "foreign_object_host_texture_rebound", PixelmatchIdentityParams());
 
   element.clearRenderTarget();
   Settle(*SharedDevice());
