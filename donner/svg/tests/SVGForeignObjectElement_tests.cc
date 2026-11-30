@@ -134,7 +134,7 @@ TEST(SVGForeignObjectElementTests, ChildrenAreRetained) {
       R"(<rect width="4" height="4"/>)"
       R"(</foreignObject>)");
 
-  EXPECT_THAT(ChildTypes(element->element), ElementsAre(ElementType::Unknown, ElementType::Rect));
+  EXPECT_THAT(ChildTypes(element.element), ElementsAre(ElementType::Unknown, ElementType::Rect));
   ASSERT_THAT(element->firstChild(), Ne(std::nullopt));
   EXPECT_THAT(element->firstChild()->tagName(), Eq(xml::XMLQualifiedNameRef("p")));
 }
