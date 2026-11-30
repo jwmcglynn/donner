@@ -1273,11 +1273,167 @@ ParseResult<Reference> ParseReference(std::string_view tag,
   return err;
 }
 
+/**
+ * Parses a `none | <url>` value, the grammar of `marker-start`, `marker-mid`, `marker-end` and
+ * the `marker` shorthand (SVG 2, 13.7.2 and 13.7.3), and the single-reference subset of `mask`
+ * that Donner supports (the SVG 1.1 grammar; CSS Masking 1 `<mask-layer>#` is not). `none` gives no
+ * reference, which still sets the property and so cancels an inherited marker. A `<url>` may be
+ * written `url(#m)` or with a quoted string, `url("#m")` (CSS Values 4, 4.5 Resource Locators). A
+ * token after the value fails the grammar, so the declaration is ignored (CSS 2.1, 4.2 Rules for
+ * handling parsing errors).
+ *
+ * @param tag Property name, for diagnostics.
+ * @param components Trimmed component values of the declaration.
+ * @return The reference, `std::nullopt` for `none`, or a parse error.
+ */
+ParseResult<std::optional<Reference>> ParseReferenceOrNone(
+    std::string_view tag, std::span<const css::ComponentValue> components) {
+  if (const auto ident = parser::TryGetSingleIdent(components);
+      ident && ident->equalsLowercase("none")) {
+    return std::optional<Reference>();
+  }
+  if (components.empty()) {
+    ParseDiagnostic err;
+    err.reason = std::string("Empty ") + std::string(tag) + " value";
+    return err;
+  }
+  if (const std::optional<RcString> url = ParseUrlComponent(components.front())) {
+    if (components.size() == 1) {
+      return std::optional<Reference>(Reference(*url));
+    }
+    ParseDiagnostic err;
+    err.reason = std::string("Unexpected tokens after ") + std::string(tag) + " reference";
+    err.range.start = components[1].sourceOffset();
+    return err;
+  }
+
+  ParseDiagnostic err;
+  err.reason = "Invalid url reference";
+  err.range.start = components.front().sourceOffset();
+  return err;
+}
+
+/// Whether \p component is a keyword of one of the `mask` longhands, which may follow the image of
+/// a CSS Masking 1 `<mask-layer>`.
+bool IsMaskLayerKeyword(const css::ComponentValue& component) {
+  static constexpr std::array<std::string_view, 29> kKeywords = {
+      "repeat-x",  "repeat-y",   "repeat",      "space",       "round",       "no-repeat",
+      "left",      "center",     "right",       "top",         "bottom",      "auto",
+      "cover",     "contain",    "content-box", "padding-box", "border-box",  "margin-box",
+      "fill-box",  "stroke-box", "view-box",    "no-clip",     "add",         "subtract",
+      "intersect", "exclude",    "alpha",       "luminance",   "match-source"};
+  const auto* ident = component.tryGetToken<css::Token::Ident>();
+  return ident != nullptr &&
+         std::any_of(kKeywords.begin(), kKeywords.end(), [ident](std::string_view keyword) {
+           return ident->value.equalsLowercase(keyword);
+         });
+}
+
+/// How a component after the first `<mask-reference>` fits a `<mask-layer>#` value.
+enum class MaskLayerPart {
+  Ignored,    //!< Whitespace between components.
+  Separator,  //!< The comma that starts the next layer.
+  Image,      //!< A layer's image: `none`, a URL or a function.
+  Component,  //!< A longhand keyword, number, length, percentage or the `/` before a size.
+  Invalid,    //!< A component no mask layer can contain.
+};
+
+/// Whether \p component is the image of a `<mask-layer>`: `none`, a URL or a function.
+bool IsMaskLayerImage(const css::ComponentValue& component) {
+  if (component.isToken<css::Token::Url>() || component.is<css::Function>()) {
+    return true;
+  }
+  const auto* ident = component.tryGetToken<css::Token::Ident>();
+  return ident != nullptr && ident->value.equalsLowercase("none");
+}
+
+/// Whether \p component is a numeric value of a `<mask-layer>` position or size, or the `/`
+/// between them.
+bool IsMaskLayerNumericOrSlash(const css::ComponentValue& component) {
+  if (component.isToken<css::Token::Number>() || component.isToken<css::Token::Percentage>() ||
+      component.isToken<css::Token::Dimension>()) {
+    return true;
+  }
+  const auto* delim = component.tryGetToken<css::Token::Delim>();
+  return delim != nullptr && delim->value == '/';
+}
+
+/// Classifies \p component, which follows the first `<mask-reference>` of a `mask` value.
+MaskLayerPart ClassifyMaskLayerPart(const css::ComponentValue& component) {
+  if (component.isToken<css::Token::Whitespace>()) {
+    return MaskLayerPart::Ignored;
+  }
+  if (component.isToken<css::Token::Comma>()) {
+    return MaskLayerPart::Separator;
+  }
+  if (IsMaskLayerImage(component)) {
+    return MaskLayerPart::Image;
+  }
+  if (IsMaskLayerKeyword(component) || IsMaskLayerNumericOrSlash(component)) {
+    return MaskLayerPart::Component;
+  }
+  return MaskLayerPart::Invalid;
+}
+
+/**
+ * Whether \p components, which follow the first `<mask-reference>` of a `mask` value, can belong
+ * to a valid CSS Masking 1 `<mask-layer>#`. Each layer is a `||` combination, so its components
+ * may come in any order and any may be omitted, but a layer holds at most one image (`none`, a URL
+ * or a function) and cannot be empty. The other components accepted are the longhand keywords,
+ * numbers, lengths, percentages and the `/` between position and size. This is a superset check:
+ * it does not reject repeated or conflicting components, and it does not recognize math functions
+ * in a position or size.
+ */
+bool IsMaskLayerTail(std::span<const css::ComponentValue> components) {
+  // The first layer already holds the first reference, which is its image.
+  bool layerHasComponent = true;
+  bool layerHasImage = true;
+  for (const css::ComponentValue& component : components) {
+    switch (ClassifyMaskLayerPart(component)) {
+      case MaskLayerPart::Ignored: break;
+      case MaskLayerPart::Separator:
+        if (!layerHasComponent) {
+          return false;
+        }
+        layerHasComponent = false;
+        layerHasImage = false;
+        break;
+      case MaskLayerPart::Image:
+        if (layerHasImage) {
+          return false;
+        }
+        layerHasImage = true;
+        layerHasComponent = true;
+        break;
+      case MaskLayerPart::Component: layerHasComponent = true; break;
+      case MaskLayerPart::Invalid: return false;
+    }
+  }
+  return layerHasComponent;
+}
+
+/**
+ * Parses `mask` as the first `<mask-reference>` of its value: `none` or a `<url>`, as
+ * \ref ParseReferenceOrNone accepts. Donner supports that single reference. The rest of a valid
+ * CSS Masking 1 `<mask-layer>#` value (longhand keywords, position and size, and later layers) is
+ * accepted and not rendered, while a component that no mask layer can contain makes the
+ * declaration invalid.
+ *
+ * @param components Trimmed component values of the declaration.
+ */
+ParseResult<std::optional<Reference>> ParseMaskReference(
+    std::span<const css::ComponentValue> components) {
+  if (components.size() > 1 && IsMaskLayerTail(components.subspan(1))) {
+    return ParseReferenceOrNone("mask", components.first(1));
+  }
+  return ParseReferenceOrNone("mask", components);
+}
+
 std::optional<ParseDiagnostic> ApplyMarkerShorthand(PropertyRegistry& registry,
                                                     const parser::PropertyParseFnParams& params) {
   std::optional<Reference> marker;
   if (params.explicitState == PropertyState::NotSet) {
-    auto parsed = ParseReference("marker", params.components());
+    auto parsed = ParseReferenceOrNone("marker", params.components());
     if (parsed.hasError()) {
       return std::move(parsed.error());
     }
@@ -2975,7 +3131,7 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                    return Parse(
                        params,
                        [](const parser::PropertyParseFnParams& params) {
-                         return ParseReference("mask", params.components());
+                         return ParseMaskReference(params.components());
                        },
                        &registry.mask);
                  }},  //
@@ -3038,7 +3194,7 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                    return Parse(
                        params,
                        [](const parser::PropertyParseFnParams& params) {
-                         return ParseReference("marker-start", params.components());
+                         return ParseReferenceOrNone("marker-start", params.components());
                        },
                        &registry.markerStart);
                  }},  //
@@ -3047,7 +3203,7 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                    return Parse(
                        params,
                        [](const parser::PropertyParseFnParams& params) {
-                         return ParseReference("marker-mid", params.components());
+                         return ParseReferenceOrNone("marker-mid", params.components());
                        },
                        &registry.markerMid);
                  }},  //
@@ -3056,7 +3212,7 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                    return Parse(
                        params,
                        [](const parser::PropertyParseFnParams& params) {
-                         return ParseReference("marker-end", params.components());
+                         return ParseReferenceOrNone("marker-end", params.components());
                        },
                        &registry.markerEnd);
                  }},                               //

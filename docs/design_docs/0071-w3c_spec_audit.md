@@ -32,18 +32,18 @@ The matrix has 4,140 rows in 17 ledgers:
 
 | Class                 | Rows  | Meaning                                                                |
 | --------------------- | ----- | ---------------------------------------------------------------------- |
-| `conformant`          | 1,763 | The code was read and a named test asserts the behavior.               |
+| `conformant`          | 1,780 | The code was read and a named test asserts the behavior.               |
 | `conformant-untested` | 345   | The code was read and matches; no test asserts it.                     |
-| `partial`             | 543   | Implemented with named missing values, cases or sub-features.          |
-| `divergent`           | 219   | Implemented, and behaves differently from the specification.           |
+| `partial`             | 535   | Implemented with named missing values, cases or sub-features.          |
+| `divergent`           | 210   | Implemented, and behaves differently from the specification.           |
 | `missing`             | 829   | Not implemented.                                                       |
 | `not-applicable`      | 363   | Outside what a script-free XML renderer must do, with a stated reason. |
 | `spec-ambiguity`      | 45    | The text is unclear, or two normative texts conflict.                  |
 | `legacy`              | 33    | Donner implements something the CR or the dependent TR removed.        |
 
 These counts are not a conformance percentage;
-[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,591
-`partial`, `divergent` and `missing` rows, 35 are rated high impact, 207 medium and 1,349 low. The
+[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,574
+`partial`, `divergent` and `missing` rows, 35 are rated high impact, 196 medium and 1,343 low. The
 35 high rows describe 13 distinct defects.
 
 The findings that matter most:
@@ -129,7 +129,7 @@ lists their keys; a key ending in `*` is a prefix. Milestone 3 items author test
 so they cite TC and RC identifiers instead. An item that waits on a decision or tracks a change in
 review has no range and says so.
 
-- [ ] **Milestone 1: small fixes with high impact (13 to 21 days)**. Each item says whether the
+- [ ] **Milestone 1: small fixes with high impact (12 to 19 days)**. Each item says whether the
       independent re-read covered it.
   - [ ] Inheritance: use the parent's computed value only when the element has no cascaded value,
         and remove the nine per-property repairs (1 to 2 days; independently re-read).
@@ -187,13 +187,6 @@ review has no range and says so.
         [filters_generators_lighting](../spec_audit/filters_generators_lighting.md).
   - [ ] Accept `transform: none` (0.5 to 1 day; not independently re-read). `val:transform/none` in
         [transforms_coordinates](../spec_audit/transforms_coordinates.md).
-  - [ ] Accept `none` and quoted `url("...")` for `marker`, `marker-start`, `marker-mid`,
-        `marker-end` and `mask`, and reject trailing tokens (1 to 2 days; not independently
-        re-read). `prop:marker`, `prop:marker-start`, `prop:marker-mid`, `prop:marker-end`,
-        `val:marker/none`, `val:marker-start/none`, `val:marker-mid/none`, `val:marker-end/none` in
-        [painting_properties](../spec_audit/painting_properties.md); `val:mask/none`,
-        `val:mask/<mask-source> url()` in [clipping_masking](../spec_audit/clipping_masking.md);
-        `feat:css-values-4/url-quoted` in [css_syntax_values](../spec_audit/css_syntax_values.md).
   - [ ] Apply a selector list at the specificity of its most specific matching member (1 day;
         independently re-read). `feat:selectors-4/specificity-selector-list-most-specific-match` in
         [selectors_cascade](../spec_audit/selectors_cascade.md).
@@ -489,7 +482,7 @@ review has no range and says so.
         `feat:woff1/*`, `feat:woff2/reserved-field` in
         [text_font_properties](../spec_audit/text_font_properties.md).
 
-The ten milestones sum to roughly 314 to 564 engineer-days. Milestones 1 and 2 are about an eighth
+The ten milestones sum to roughly 313 to 562 engineer-days. Milestones 1 and 2 are about an eighth
 of that. Milestone 1 closes eight of the 13 high-impact defects. The other five are larger:
 conditional rules and custom properties close in Milestone 4, and bidi scope, generic font families
 and the rest of `@font-face` close in Milestone 8.
@@ -558,20 +551,20 @@ Per ledger:
 | [shapes_paths](../spec_audit/shapes_paths.md)                                 | 156   | 107          | 16                    | 18        | 4           | 5         | 2                | 4                | 0        | 0                    | 0      | 27    |
 | [text_layout](../spec_audit/text_layout.md)                                   | 185   | 111          | 8                     | 28        | 9           | 10        | 8                | 3                | 8        | 1                    | 5      | 41    |
 | [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md) | 199   | 129          | 16                    | 28        | 11          | 8         | 4                | 2                | 1        | 0                    | 14     | 33    |
-| [clipping_masking](../spec_audit/clipping_masking.md)                         | 192   | 75           | 2                     | 20        | 9           | 76        | 6                | 4                | 0        | 0                    | 18     | 87    |
+| [clipping_masking](../spec_audit/clipping_masking.md)                         | 192   | 77           | 2                     | 19        | 8           | 76        | 6                | 4                | 0        | 0                    | 16     | 87    |
 | [filters_core](../spec_audit/filters_core.md)                                 | 212   | 147          | 22                    | 22        | 6           | 6         | 4                | 4                | 1        | 0                    | 8      | 26    |
 | [filters_generators_lighting](../spec_audit/filters_generators_lighting.md)   | 151   | 94           | 0                     | 18        | 22          | 7         | 2                | 6                | 2        | 0                    | 6      | 41    |
 | [animation](../spec_audit/animation.md)                                       | 145   | 99           | 8                     | 20        | 3           | 8         | 6                | 1                | 0        | 0                    | 4      | 27    |
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)   | 233   | 55           | 6                     | 69        | 9           | 25        | 68               | 1                | 0        | 0                    | 6      | 97    |
-| [painting_properties](../spec_audit/painting_properties.md)                   | 191   | 116          | 15                    | 25        | 16          | 10        | 4                | 3                | 2        | 1                    | 9      | 41    |
+| [painting_properties](../spec_audit/painting_properties.md)                   | 191   | 128          | 15                    | 21        | 8           | 10        | 4                | 3                | 2        | 1                    | 1      | 37    |
 | [text_font_properties](../spec_audit/text_font_properties.md)                 | 566   | 142          | 5                     | 112       | 8           | 261       | 23               | 1                | 14       | 5                    | 71     | 305   |
-| [styling_properties](../spec_audit/styling_properties.md)                     | 374   | 118          | 137                   | 17        | 12          | 63        | 22               | 2                | 3        | 3                    | 8      | 81    |
-| [css_syntax_values](../spec_audit/css_syntax_values.md)                       | 355   | 113          | 14                    | 26        | 17          | 155       | 30               | 0                | 0        | 4                    | 14     | 180   |
-| [selectors_cascade](../spec_audit/selectors_cascade.md)                       | 200   | 77           | 5                     | 18        | 17          | 33        | 50               | 0                | 0        | 3                    | 11     | 54    |
+| [styling_properties](../spec_audit/styling_properties.md)                     | 374   | 119          | 137                   | 16        | 12          | 63        | 22               | 2                | 3        | 3                    | 8      | 80    |
+| [css_syntax_values](../spec_audit/css_syntax_values.md)                       | 355   | 114          | 14                    | 25        | 17          | 155       | 30               | 0                | 0        | 4                    | 13     | 180   |
+| [selectors_cascade](../spec_audit/selectors_cascade.md)                       | 200   | 78           | 5                     | 17        | 17          | 33        | 50               | 0                | 0        | 3                    | 11     | 53    |
 | [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 127          | 37                    | 18        | 15          | 102       | 46               | 5                | 1        | 1                    | 10     | 124   |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 112          | 29                    | 37        | 14          | 19        | 39               | 4                | 0        | 7                    | 9      | 54    |
 | [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 57           | 5                     | 33        | 35          | 20        | 10               | 2                | 0        | 9                    | 7      | 72    |
-| **Total**                                                                     | 4,140 | 1,763        | 345                   | 543       | 219         | 829       | 363              | 45               | 33       | 35                   | 207    | 1,349 |
+| **Total**                                                                     | 4,140 | 1,780        | 345                   | 535       | 210         | 829       | 363              | 45               | 33       | 35                   | 196    | 1,343 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
@@ -579,15 +572,15 @@ Per ledger:
 | Impact | Rows  | `partial` | `divergent` | `missing` |
 | ------ | ----- | --------- | ----------- | --------- |
 | high   | 35    | 17        | 12          | 6         |
-| medium | 207   | 85        | 48          | 74        |
-| low    | 1,349 | 441       | 159         | 749       |
+| medium | 196   | 83        | 39          | 74        |
+| low    | 1,343 | 435       | 159         | 749       |
 
 | Size | S     | M   | L   | XL |
 | ---- | ----- | --- | --- | -- |
-| Rows | 1,177 | 299 | 108 | 7  |
+| Rows | 1,160 | 299 | 108 | 7  |
 
-613 of these 1,591 rows have a test that touches the area; 978 have none. Of the 2,108 rows in the
-two conformant classes, 1,763 name an asserting test and 345 do not.
+601 of these 1,574 rows have a test that touches the area; 973 have none. Of the 2,125 rows in the
+two conformant classes, 1,780 name an asserting test and 345 do not.
 
 ## Audit Method
 
@@ -627,7 +620,7 @@ and each row it did not cover as not covered. The same re-read sampled 42 rows c
   the cited lines.
 - The sample puts the rate of `conformant` rows that are not actually conformant at about 5 percent
   (2 of 42), and the rate of rows whose named test does not assert the behavior at about 5 percent
-  more. The 1,763 `conformant` total should be read with that error rate: outside the sample, the
+  more. The 1,780 `conformant` total should be read with that error rate: outside the sample, the
   class was read once.
 - Test evidence is a named test read far enough to see what it asserts. For resvg cases it is the
   registration in `donner/svg/renderer/tests/resvg_test_suite.cc` (compared, thresholded,
@@ -775,7 +768,6 @@ covered" means it was read once. Line numbers are at revision `b39a524a2`.
 | Selector list specificity                                                            | A list applies at the specificity of its most specific matching member.                                                        | The first matching member in source order is used.                                                                                                                                                                                                 | `rect, #a { fill: green } .c { fill: red }` on `<rect id="a" class="c">` gives red.        | `donner/svg/components/style/StyleSystem.cc:517-531`; `donner/css/Selector.h:119-127`                                                              | none                                                                                                      | confirmed                                       | `feat:selectors-4/specificity-selector-list-most-specific-match` in [selectors_cascade](../spec_audit/selectors_cascade.md)                                                                                                                                                                                                                                                                                              |
 | `xlink:href` overrides `href`                                                        | `href` wins when both are present.                                                                                             | On `linearGradient`, `radialGradient`, `pattern`, `image`, `feImage`, `a`, `textPath` and `filter`, attributes are applied sorted by local name then prefix, so `xlink:href` always overwrites `href`. `use` and the animation elements are right. | `<linearGradient href="#a" xlink:href="#b">` inherits from b.                              | `donner/svg/parser/AttributeParser.cc:452-453`, `:1466-1467`, `:1569-1570`, `:2003-2004`, `:2161-2162`                                             | none                                                                                                      | confirmed                                       | `feat:xlink/href-precedence#2` in [xml_data_formats](../spec_audit/xml_data_formats.md); `attr:href@a` (low) in [structure](../spec_audit/structure.md); `feat:svg2/href-over-xlink-href-precedence` (low) in [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md); `feat:svg2/textpath-href-over-xlink-href` (low) in [text_layout](../spec_audit/text_layout.md)                              |
 | `transform: none` rejected                                                           | `none` is valid and overrides a lower-priority transform.                                                                      | The CSS parser accepts only function tokens; the declaration is dropped.                                                                                                                                                                           | `rect { transform: none }` cannot cancel `transform="rotate(45)"`.                         | `donner/svg/parser/CssTransformParser.cc:170-246`                                                                                                  | none                                                                                                      | not covered                                     | `val:transform/none` in [transforms_coordinates](../spec_audit/transforms_coordinates.md)                                                                                                                                                                                                                                                                                                                                |
-| `marker-*`, `marker` and `mask` reject `none` and quoted URLs                        | `none` is the initial value and the way to cancel an inherited marker; `url("#m")` equals `url(#m)`.                           | The shared reference parser accepts only a `url` token. `none` and the quoted form are parse errors; trailing tokens are accepted silently.                                                                                                        | `<g marker-end="url(#m)"><path marker-end="none"/></g>` still draws the marker.            | `donner/svg/properties/PropertyRegistry.cc:1343-1364`                                                                                              | none                                                                                                      | not covered                                     | `val:marker-end/none`, `val:marker-start/none`, `val:marker-mid/none`, `val:marker/none`, `prop:marker` in [painting_properties](../spec_audit/painting_properties.md); `val:mask/none`, `val:mask/<mask-source> url()` in [clipping_masking](../spec_audit/clipping_masking.md); `feat:css-values-4/url-quoted` in [css_syntax_values](../spec_audit/css_syntax_values.md)                                              |
 | `hwb()` converts wrongly; `rebeccapurple` missing                                    | Scale each RGB channel of the pure hue by (1 - W - B) and add W. 148 named colors.                                             | The scale and offset are applied to the HSL triple, and the gray branch rounds a 0 to 1 value as if it were a 0 to 255 channel. Correct only when W and B are 0. 147 of 148 names exist.                                                           | `hwb(0 50% 50%)` gives rgb(1 1 1); the specification gives rgb(128 128 128).               | `donner/css/parser/ColorParser.cc:616-631`                                                                                                         | `ColorParser` tests at `donner/css/parser/tests/ColorParser_tests.cc:299-301`                             | confirmed                                       | `feat:css-color-4/hwb-to-srgb`, `val:color/named-colors` in [color_compositing](../spec_audit/color_compositing.md)                                                                                                                                                                                                                                                                                                      |
 | No `calc()` or math functions                                                        | Math functions are valid wherever a numeric type is allowed; CSS Values 3 already requires `calc()`.                           | A function where a number or length is expected is an error; the declaration is ignored.                                                                                                                                                           | `width: calc(100% - 10px)`                                                                 | `donner/svg/parser/LengthPercentageParser.cc:26-29`                                                                                                | none                                                                                                      | not covered                                     | `feat:css-values-4/math-calc` in [css_syntax_values](../spec_audit/css_syntax_values.md)                                                                                                                                                                                                                                                                                                                                 |
 | Required pseudo-classes invalidate the rule                                          | SVG 2 requires `:link`, `:visited`, `:hover`, `:active`, `:focus`, `:lang()`.                                                  | They are parse errors, so a selector list that contains one drops the whole rule. The built-in `:link, :visited { cursor: pointer }` rule is itself discarded.                                                                                     | `a, a:hover { fill: blue }` styles nothing.                                                | `donner/css/parser/SelectorParser.cc:613-616`; `donner/css/parser/StylesheetParser.cc:485-489`                                                     | `SelectorParser.Level4StrictPseudoClassArguments`                                                         | not covered                                     | `feat:selectors-4/link`, `feat:selectors-4/hover`, `feat:selectors-4/lang` in [selectors_cascade](../spec_audit/selectors_cascade.md); `feat:svg2/styling-css-pseudo-class-link` in [styling_properties](../spec_audit/styling_properties.md); `feat:svg2/interact-focus-pseudo-class`, `feat:svg2/interact-event-dynamic-pseudo-classes` in [interactivity_accessibility](../spec_audit/interactivity_accessibility.md) |
@@ -785,7 +777,7 @@ covered" means it was read once. Line numbers are at revision `b39a524a2`.
 | `clip-rule` on the clipped element changes the clip                                  | `clip-rule` applies only to graphics elements inside a `clipPath`.                                                             | The referencing element's `clip-rule` is combined into every child that has none of its own.                                                                                                                                                       | `<rect clip-path="url(#c)" clip-rule="evenodd">` switches the children of `#c` to evenodd. | `donner/svg/renderer/RendererDriver.cc:1034-1037`                                                                                                  | none                                                                                                      | confirmed                                       | `prop:clip-rule`, `feat:css-masking-1/clip-rule-referencing-element-ignored` in [clipping_masking](../spec_audit/clipping_masking.md)                                                                                                                                                                                                                                                                                    |
 | `objectBoundingBox` clip paths apply child transforms in the wrong order             | The child transform applies in bounding-box units.                                                                             | The bounding-box matrix is applied before the child's transform. Only an identity child transform is safe in general.                                                                                                                              | A child `transform="translate(.5 0)"` moves 0.5 user units, not half the box width.        | `donner/svg/renderer/RendererDriver.cc:983-989`; `donner/svg/renderer/RendererTinySkia.cc:1099-1100`                                               | none                                                                                                      | confirmed                                       | `val:clipPathUnits/objectBoundingBox` in [clipping_masking](../spec_audit/clipping_masking.md)                                                                                                                                                                                                                                                                                                                           |
 | Mask content does not inherit from the mask's ancestors; `display` applies to `mask` | Properties inherit into the mask from its own ancestors; `display`, `opacity` and `filter` do not apply to the `mask` element. | The offscreen mask root has no parent, so nothing above the `mask` is inherited. `display="none"` on the `mask` leaves the element unmasked.                                                                                                       | `<g fill="white"><mask id="m"><rect .../></mask></g>` paints the rect black.               | `donner/svg/components/style/StyleSystem.cc:850-869`; `donner/svg/renderer/RenderingContext.cc:443-446`                                            | none                                                                                                      | confirmed                                       | `feat:css-masking-1/mask-property-inheritance`, `feat:css-masking-1/mask-display-opacity-filter-not-applied` in [clipping_masking](../spec_audit/clipping_masking.md)                                                                                                                                                                                                                                                    |
-| CSS `mask` is one unquoted `url()`                                                   | `mask` is a shorthand over layered longhands with image sources.                                                               | Only `mask: url(#id)` works. No longhand is registered; `mask-image: url(#m)` has no effect.                                                                                                                                                       | `mask: url(#m) alpha` uses the element's own `mask-type`.                                  | `donner/svg/properties/PropertyRegistry.cc:1352-1357`                                                                                              | none                                                                                                      | not covered                                     | `prop:mask`, `prop:mask-image`, `val:mask-image/<image>` in [clipping_masking](../spec_audit/clipping_masking.md)                                                                                                                                                                                                                                                                                                        |
+| CSS `mask` applies one reference                                                     | `mask` is a shorthand over layered longhands with image sources.                                                               | Only the first `none` or `url()` of the value is applied. The rest of a valid layer list is accepted and not rendered; no longhand is registered and `mask-image: url(#m)` has no effect.                                                          | `mask: url(#m) alpha` uses the element's own `mask-type`.                                  | `donner/svg/properties/PropertyRegistry.cc:1316-1430`                                                                                              | none                                                                                                      | not covered                                     | `prop:mask`, `prop:mask-image`, `val:mask-image/<image>` in [clipping_masking](../spec_audit/clipping_masking.md)                                                                                                                                                                                                                                                                                                        |
 | Hit testing misses images and ignores clipping                                       | Images hit on their rectangle; clipped-away area must not capture events.                                                      | An `image` has no hit path, so it is hit only with `pointer-events: bounding-box`. Hit geometry never reads the clip path. Text hits on one ink box for the whole `text` root.                                                                     | A link around a bitmap never resolves.                                                     | `donner/svg/renderer/RenderingContext.cc:1711-1727`, `:1760-1794`                                                                                  | `TextPathHitTestUsesTransformedGlyphBounds` (text)                                                        | confirmed for image and clip                    | `feat:svg2/interact-hit-image-rectangle`, `feat:svg2/interact-hit-clip-path`, `feat:svg2/interact-hit-text-character-cells` in [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)                                                                                                                                                                                                               |
 | `viewBox` with surrounding white space is dropped                                    | Attributes with CSS value syntax allow leading and trailing white space.                                                       | The attribute is an error and is ignored, which changes the whole document scale.                                                                                                                                                                  | `viewBox=" 0 0 100 100"`                                                                   | `donner/svg/parser/AttributeParser.cc:280-285`                                                                                                     | `ViewBoxParser.ExtraData`                                                                                 | not covered                                     | `feat:svg2/coords-viewbox-surrounding-whitespace` in [transforms_coordinates](../spec_audit/transforms_coordinates.md)                                                                                                                                                                                                                                                                                                   |
 | Root `transform` applied inside the `viewBox` mapping                                | A transform on the outermost `svg` applies outside the element.                                                                | It is applied in `viewBox` user units, while its origin is computed from the canvas box.                                                                                                                                                           | Wrong whenever the root `viewBox` scale is not 1 or its origin is not 0.                   | `donner/svg/components/layout/LayoutSystem.cc:458-459`; `donner/svg/renderer/RenderingContext.cc:474-480`                                          | none                                                                                                      | confirmed                                       | `feat:svg2/coords-transform-on-outermost-svg` in [transforms_coordinates](../spec_audit/transforms_coordinates.md)                                                                                                                                                                                                                                                                                                       |
@@ -884,8 +876,8 @@ boxes are solid on both text backends. The gaps are bidi scope and the rules for
 
 ### Paint servers, markers and images
 
-Ledger: [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md). 199 rows: 126
-`conformant`, 16 `conformant-untested`, 30 `partial`, 12 `divergent`, 8 `missing`, 4
+Ledger: [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md). 199 rows: 129
+`conformant`, 16 `conformant-untested`, 28 `partial`, 11 `divergent`, 8 `missing`, 4
 `not-applicable`, 2 `spec-ambiguity`, 1 `legacy`.
 
 Gradient geometry and units, the radial focal rules including the SVG 2 cone, stop rules, pattern
@@ -908,8 +900,8 @@ are solid on both renderers.
 
 ### Clipping and masking
 
-Ledger: [clipping_masking](../spec_audit/clipping_masking.md). 192 rows: 74 `conformant`, 2
-`conformant-untested`, 21 `partial`, 9 `divergent`, 76 `missing`, 6 `not-applicable`, 4
+Ledger: [clipping_masking](../spec_audit/clipping_masking.md). 192 rows: 77 `conformant`, 2
+`conformant-untested`, 19 `partial`, 8 `divergent`, 76 `missing`, 6 `not-applicable`, 4
 `spec-ambiguity`.
 
 `clipPath` with `clipPathUnits`, nested clip paths, basic-shape `clip-path` functions, `mask` with
@@ -917,20 +909,19 @@ Ledger: [clipping_masking](../spec_audit/clipping_masking.md). 192 rows: 74 `con
 resvg cases on both renderers. 65 of the 76 `missing` rows are the CSS `mask` longhands (43) and
 `mask-border` (22), which no SVG content needs while only `mask` element references exist.
 
-| Key                                                                                                                                        | Class              | Impact | Size    | Gap                                                                                                      |
-| ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------ | ------ | ------- | -------------------------------------------------------------------------------------------------------- |
-| `prop:clip-rule`, `feat:css-masking-1/clip-rule-referencing-element-ignored`                                                               | divergent          | medium | S       | `clip-rule` on the referencing element changes the clip.                                                 |
-| `val:clipPathUnits/objectBoundingBox`                                                                                                      | divergent          | medium | S       | Child transforms apply in the wrong order.                                                               |
-| `feat:css-masking-1/mask-property-inheritance`                                                                                             | divergent          | medium | M       | Mask content inherits nothing from above the `mask` element.                                             |
-| `feat:css-masking-1/mask-display-opacity-filter-not-applied`                                                                               | divergent          | medium | S       | `display`, `opacity` and `filter` on the `mask` element take effect.                                     |
-| `val:mask/none`, `val:mask/<mask-source> url()`                                                                                            | divergent, partial | medium | S       | `mask: none` and quoted URLs are rejected.                                                               |
-| `prop:mask`, `val:mask/<mask-layer> full grammar`, `prop:mask-image`, `val:mask-image/<image>`, `feat:css-masking-1/mask-image-css-images` | partial, missing   | medium | L to XL | No shorthand grammar, longhands, layers or image sources.                                                |
-| `prop:clip-path`, `val:clip-path/<geometry-box> alone`                                                                                     | partial, missing   | medium | S to M  | A box keyword alone, `rect()`, `xywh()`, `shape()` and rounded polygons are missing.                     |
-| `feat:css-masking-1/clip-pointer-events`                                                                                                   | missing            | medium | M       | Clipped-away regions still receive hits.                                                                 |
-| `prop:clip`, `feat:svg2-render/stacking-context-clip-property`                                                                             | missing            | low    | S       | The legacy `clip` property, which CSS Masking still requires.                                            |
-| `feat:css-masking-1/clip-path-on-clippath-child`                                                                                           | partial            | low    | M       | A `text` child of `clipPath` with its own `clip-path` contributes nothing.                               |
-| `feat:css-masking-1/clippath-use-direct-reference`                                                                                         | partial            | low    | S       | Visibility is checked on the `use`, not on the referenced element.                                       |
-| `feat:css-masking-1/invalid-mask-reference`, `val:clip-path/stroke-box`                                                                    | divergent          | low    | S       | Both follow the resvg references and browsers against the letter of the text; see the ambiguity section. |
+| Key                                                                                                                                        | Class            | Impact | Size    | Gap                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------- | ------ | ------- | -------------------------------------------------------------------------------------------------------- |
+| `prop:clip-rule`, `feat:css-masking-1/clip-rule-referencing-element-ignored`                                                               | divergent        | medium | S       | `clip-rule` on the referencing element changes the clip.                                                 |
+| `val:clipPathUnits/objectBoundingBox`                                                                                                      | divergent        | medium | S       | Child transforms apply in the wrong order.                                                               |
+| `feat:css-masking-1/mask-property-inheritance`                                                                                             | divergent        | medium | M       | Mask content inherits nothing from above the `mask` element.                                             |
+| `feat:css-masking-1/mask-display-opacity-filter-not-applied`                                                                               | divergent        | medium | S       | `display`, `opacity` and `filter` on the `mask` element take effect.                                     |
+| `prop:mask`, `val:mask/<mask-layer> full grammar`, `prop:mask-image`, `val:mask-image/<image>`, `feat:css-masking-1/mask-image-css-images` | partial, missing | medium | L to XL | Only the first reference of a layer list is applied; no longhands, further layers or image sources.      |
+| `prop:clip-path`, `val:clip-path/<geometry-box> alone`                                                                                     | partial, missing | medium | S to M  | A box keyword alone, `rect()`, `xywh()`, `shape()` and rounded polygons are missing.                     |
+| `feat:css-masking-1/clip-pointer-events`                                                                                                   | missing          | medium | M       | Clipped-away regions still receive hits.                                                                 |
+| `prop:clip`, `feat:svg2-render/stacking-context-clip-property`                                                                             | missing          | low    | S       | The legacy `clip` property, which CSS Masking still requires.                                            |
+| `feat:css-masking-1/clip-path-on-clippath-child`                                                                                           | partial          | low    | M       | A `text` child of `clipPath` with its own `clip-path` contributes nothing.                               |
+| `feat:css-masking-1/clippath-use-direct-reference`                                                                                         | partial          | low    | S       | Visibility is checked on the `use`, not on the referenced element.                                       |
+| `feat:css-masking-1/invalid-mask-reference`, `val:clip-path/stroke-box`                                                                    | divergent        | low    | S       | Both follow the resvg references and browsers against the letter of the text; see the ambiguity section. |
 
 ### Filter Effects: filter element, properties and the first primitives
 
@@ -959,8 +950,8 @@ parse test and no render test, and are conformant by reading only: `val:mode/ove
 
 ### Filter Effects: generators, lighting and the remaining primitives
 
-Ledger: [filters_generators_lighting](../spec_audit/filters_generators_lighting.md). 151 rows: 93
-`conformant`, 19 `partial`, 22 `divergent`, 7 `missing`, 2 `not-applicable`, 6 `spec-ambiguity`, 2
+Ledger: [filters_generators_lighting](../spec_audit/filters_generators_lighting.md). 151 rows: 94
+`conformant`, 18 `partial`, 22 `divergent`, 7 `missing`, 2 `not-applicable`, 6 `spec-ambiguity`, 2
 `legacy`.
 
 `feFlood`, `feGaussianBlur`, `feImage`, `feMerge`, `feMorphology`, `feOffset`, `feTile`, both
@@ -1027,25 +1018,25 @@ rows for `role` and `aria-*` record that the attributes are retained with no acc
 
 ### Painting properties
 
-Ledger: [painting_properties](../spec_audit/painting_properties.md). 191 rows: 116 `conformant`, 15
-`conformant-untested`, 25 `partial`, 16 `divergent`, 10 `missing`, 4 `not-applicable`, 3
+Ledger: [painting_properties](../spec_audit/painting_properties.md). 191 rows: 128 `conformant`, 15
+`conformant-untested`, 21 `partial`, 8 `divergent`, 10 `missing`, 4 `not-applicable`, 3
 `spec-ambiguity`, 2 `legacy`.
 
 The paint grammar including `context-fill` and `context-stroke`, fill rules, stroke width, caps,
-joins, miter limit and dashing, `paint-order`, `image-rendering` and `non-scaling-stroke` on paths
-are conformant: 71 of 112 value rows and 32 of 55 feature rows have asserting tests.
+joins, miter limit and dashing, `paint-order`, the marker properties, `image-rendering` and
+`non-scaling-stroke` on paths are conformant: 79 of 112 value rows and 32 of 55 feature rows
+have asserting tests.
 
-| Key                                                                                                                                                                | Class            | Impact | Size   | Gap                                                                                           |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------- | ------ | ------ | --------------------------------------------------------------------------------------------- |
-| `feat:svg2/painting-inherited-value-vs-declared-value`                                                                                                             | divergent        | high   | S      | The inheritance defect, seen from the painting properties.                                    |
-| `prop:marker`, `prop:marker-start`, `prop:marker-mid`, `prop:marker-end`, `val:marker-start/none`, `val:marker-mid/none`, `val:marker-end/none`, `val:marker/none` | divergent        | medium | S      | `none` and quoted URLs are parse errors, so an inherited marker cannot be cancelled.          |
-| `feat:svg2/painting-vector-effect-markers`                                                                                                                         | divergent        | medium | S      | `markerUnits="strokeWidth"` uses the raw number and ignores `non-scaling-stroke`.             |
-| `val:stroke-width/negative`, `val:stroke-miterlimit/negative`, `val:stroke-dasharray/negative`                                                                     | divergent        | low    | S      | Negative values are accepted at parse time instead of invalidating the declaration.           |
-| `feat:svg2/painting-presentation-attribute-invalid-value`                                                                                                          | divergent        | low    | S      | An invalid presentation attribute is ignored instead of acting as the initial value.          |
-| `feat:svg2/painting-css-declarations-require-units`                                                                                                                | divergent        | low    | S      | Unitless lengths are accepted in CSS declarations.                                            |
-| `prop:color-interpolation`, `feat:svg2/painting-color-interpolation-gradient-stops`                                                                                | partial, missing | low    | M      | Consumed only by luminance masks.                                                             |
-| `prop:shape-rendering`, `prop:vector-effect`                                                                                                                       | missing, partial | low    | S to M | `shape-rendering` has no consumer; the three at-risk `vector-effect` values behave as `none`. |
-| `feat:svg2/painting-stroke-on-text`, `feat:svg2/painting-stroke-zero-length-subpath`, `feat:svg2/painting-stroke-dash-closed-subpath-seam`                         | partial          | low    | S      | The two renderers disagree; see the disagreement table.                                       |
+| Key                                                                                                                                        | Class            | Impact | Size   | Gap                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------- | ------ | ------ | --------------------------------------------------------------------------------------------- |
+| `feat:svg2/painting-inherited-value-vs-declared-value`                                                                                     | divergent        | high   | S      | The inheritance defect, seen from the painting properties.                                    |
+| `feat:svg2/painting-vector-effect-markers`                                                                                                 | divergent        | medium | S      | `markerUnits="strokeWidth"` uses the raw number and ignores `non-scaling-stroke`.             |
+| `val:stroke-width/negative`, `val:stroke-miterlimit/negative`, `val:stroke-dasharray/negative`                                             | divergent        | low    | S      | Negative values are accepted at parse time instead of invalidating the declaration.           |
+| `feat:svg2/painting-presentation-attribute-invalid-value`                                                                                  | divergent        | low    | S      | An invalid presentation attribute is ignored instead of acting as the initial value.          |
+| `feat:svg2/painting-css-declarations-require-units`                                                                                        | divergent        | low    | S      | Unitless lengths are accepted in CSS declarations.                                            |
+| `prop:color-interpolation`, `feat:svg2/painting-color-interpolation-gradient-stops`                                                        | partial, missing | low    | M      | Consumed only by luminance masks.                                                             |
+| `prop:shape-rendering`, `prop:vector-effect`                                                                                               | missing, partial | low    | S to M | `shape-rendering` has no consumer; the three at-risk `vector-effect` values behave as `none`. |
+| `feat:svg2/painting-stroke-on-text`, `feat:svg2/painting-stroke-zero-length-subpath`, `feat:svg2/painting-stroke-dash-closed-subpath-seam` | partial          | low    | S      | The two renderers disagree; see the disagreement table.                                       |
 
 ### Text and font properties
 
@@ -1083,8 +1074,8 @@ properties that do not exist: the `font-variant` longhands (60), text alignment 
 
 ### Styling chapter and its properties
 
-Ledger: [styling_properties](../spec_audit/styling_properties.md). 374 rows: 118 `conformant`, 137
-`conformant-untested`, 17 `partial`, 12 `divergent`, 63 `missing`, 22 `not-applicable`, 2
+Ledger: [styling_properties](../spec_audit/styling_properties.md). 374 rows: 119 `conformant`, 137
+`conformant-untested`, 16 `partial`, 12 `divergent`, 63 `missing`, 22 `not-applicable`, 2
 `spec-ambiguity`, 3 `legacy`.
 
 160 of the rows are registration cross-checks, which is why 137 rows are `conformant-untested`. The
@@ -1113,8 +1104,8 @@ required properties are not registered at all, among them `transform-box`, `vert
 
 ### CSS syntax, values and SVG data types
 
-Ledger: [css_syntax_values](../spec_audit/css_syntax_values.md). 355 rows: 113 `conformant`, 14
-`conformant-untested`, 26 `partial`, 17 `divergent`, 155 `missing`, 30 `not-applicable`.
+Ledger: [css_syntax_values](../spec_audit/css_syntax_values.md). 355 rows: 114 `conformant`, 14
+`conformant-untested`, 25 `partial`, 17 `divergent`, 155 `missing`, 30 `not-applicable`.
 
 The tokenizer (30 of 35 rows conformant), the parser entry points, error recovery, the An+B
 microsyntax, the absolute and font-relative units, and style attribute parsing are solid. Whole
@@ -1130,7 +1121,6 @@ custom properties (13), the Values 4 units (28) and nesting (7).
 | `feat:mediaqueries-4/media-query-list`, `feat:mediaqueries-4/viewport-for-svg`, `feat:mediaqueries-4/style-element-media-attribute`                                  | missing, divergent | medium | S to M | No media query parser or evaluator, and no defined viewport for one.                                              |
 | `feat:css-syntax-3/consume-block-contents`, `feat:css-syntax-3/parse-block-contents`, `feat:css-nesting-1/nested-style-rules`, `feat:css-nesting-1/nesting-selector` | divergent, missing | medium | S to M | The older declaration-list algorithm; nested rules swallow the next declaration.                                  |
 | `feat:css-values-4/unit-em`, `feat:css-values-4/unit-rem`                                                                                                            | partial            | medium | M      | About 50 call sites resolve against default metrics.                                                              |
-| `feat:css-values-4/url-quoted`                                                                                                                                       | partial            | medium | S      | Quoted URLs are rejected for `mask` and the marker properties.                                                    |
 | `feat:css-variables-1/var-fallback`, `feat:css-variables-1/invalid-at-computed-value-time`                                                                           | missing            | medium | S      | Part of `var()`.                                                                                                  |
 | `feat:css-syntax-3/declaration-name-case-insensitive`                                                                                                                | divergent          | low    | S      | Property names are matched as written.                                                                            |
 | `feat:css-values-4/unitless-nonzero-length-in-css`                                                                                                                   | divergent          | low    | S      | `font-size: 12` and `circle { r: 5 }` are accepted from a style sheet.                                            |
@@ -1140,8 +1130,8 @@ custom properties (13), the Values 4 units (28) and nesting (7).
 
 ### Selectors and the cascade
 
-Ledger: [selectors_cascade](../spec_audit/selectors_cascade.md). 200 rows: 77 `conformant`, 5
-`conformant-untested`, 18 `partial`, 17 `divergent`, 33 `missing`, 50 `not-applicable`.
+Ledger: [selectors_cascade](../spec_audit/selectors_cascade.md). 200 rows: 78 `conformant`, 5
+`conformant-untested`, 17 `partial`, 17 `divergent`, 33 `missing`, 50 `not-applicable`.
 
 Compound and complex selectors, attribute selector operators, the logical combinations `:is()`,
 `:where()`, `:not()` and `:has()`, the tree-structural pseudo-classes (12 of 14 rows conformant),
@@ -1458,7 +1448,7 @@ coverage gain.
 ### Tests named by the ledgers
 
 Each implementation ledger ends with a "Tests to create" list: one item per finding that has no
-test, with the row key, the anchor, the minimal content and the expected result. There are 768 items
+test, with the row key, the anchor, the minimal content and the expected result. There are 758 items
 in all. The `conformant-untested` column counts rows where the code matches the specification and
 nothing asserts it; in [styling_properties](../spec_audit/styling_properties.md) 122 of those are
 registration cross-check rows whose tests belong to the owning ledger.
@@ -1468,21 +1458,21 @@ registration cross-check rows whose tests belong to the owning ledger.
 | [structure](../spec_audit/structure.md#tests-to-create)                                       | 29              | 20                         |
 | [shapes_paths](../spec_audit/shapes_paths.md#tests-to-create)                                 | 21              | 16                         |
 | [text_layout](../spec_audit/text_layout.md#tests-to-create)                                   | 35              | 8                          |
-| [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md#tests-to-create) | 38              | 16                         |
-| [clipping_masking](../spec_audit/clipping_masking.md#tests-to-create)                         | 23              | 2                          |
+| [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md#tests-to-create) | 36              | 16                         |
+| [clipping_masking](../spec_audit/clipping_masking.md#tests-to-create)                         | 20              | 2                          |
 | [filters_core](../spec_audit/filters_core.md#tests-to-create)                                 | 20              | 22                         |
 | [filters_generators_lighting](../spec_audit/filters_generators_lighting.md#tests-to-create)   | 21              | 0                          |
 | [animation](../spec_audit/animation.md#tests-to-create)                                       | 20              | 8                          |
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md#tests-to-create)   | 27              | 6                          |
-| [painting_properties](../spec_audit/painting_properties.md#tests-to-create)                   | 23              | 15                         |
+| [painting_properties](../spec_audit/painting_properties.md#tests-to-create)                   | 21              | 15                         |
 | [text_font_properties](../spec_audit/text_font_properties.md#tests-to-create)                 | 291             | 5                          |
-| [styling_properties](../spec_audit/styling_properties.md#tests-to-create)                     | 34              | 137                        |
-| [css_syntax_values](../spec_audit/css_syntax_values.md#tests-to-create)                       | 28              | 14                         |
-| [selectors_cascade](../spec_audit/selectors_cascade.md#tests-to-create)                       | 29              | 5                          |
+| [styling_properties](../spec_audit/styling_properties.md#tests-to-create)                     | 33              | 137                        |
+| [css_syntax_values](../spec_audit/css_syntax_values.md#tests-to-create)                       | 27              | 14                         |
+| [selectors_cascade](../spec_audit/selectors_cascade.md#tests-to-create)                       | 28              | 5                          |
 | [color_compositing](../spec_audit/color_compositing.md#tests-to-create)                       | 35              | 37                         |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md#tests-to-create)             | 32              | 29                         |
 | [xml_data_formats](../spec_audit/xml_data_formats.md#tests-to-create)                         | 62              | 5                          |
-| **Total**                                                                                     | 768             | 345                        |
+| **Total**                                                                                     | 758             | 345                        |
 
 ### Reference conflicts
 
@@ -1543,9 +1533,8 @@ keys it closes, adds or names the test that proves the behavior, and updates the
 Three cross-cutting observations shape the plan:
 
 - **Shared value parsers.** Several findings are one defect seen from different properties: the
-  reference parser behind `marker-*` and `mask`, the `href` setters that ignore precedence, and the
-  length resolution paths that pass default font metrics. Fixing the shared helper closes each
-  group.
+  `href` setters that ignore precedence and the length resolution paths that pass default font
+  metrics. Fixing the shared helper closes each group.
 - **A computed-value stage.** `var()`, `calc()` with percentages, relative units and color functions
   all need values that stay symbolic until computed-value time. Donner parses most properties
   straight to final typed values. Milestone 4 should design that stage once instead of per feature.

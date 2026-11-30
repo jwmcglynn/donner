@@ -2161,6 +2161,82 @@ TEST(PropertyRegistry, PaintOrderGrammar) {
   }
 }
 
+/// Checks the `none | <url>` grammar of the reference property \p name, stored in \p member.
+template <typename PropertyT>
+void ExpectReferenceGrammar(std::string_view name, PropertyT PropertyRegistry::* member) {
+  SCOPED_TRACE(name);
+  const std::string property(name);
+  for (const std::string value : {"url(#m)", "url(\"#m\")", "url('#m')", "url( \"#m\" )"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle(property + ": " + value);
+    EXPECT_THAT((registry.*member).get(), Optional(Reference("#m")));
+  }
+
+  // `none` sets the property, so it overrides an inherited reference, to no reference.
+  PropertyRegistry none;
+  none.parseStyle(property + ": url(#m); " + property + ": none");
+  EXPECT_THAT((none.*member).state, Eq(PropertyState::Set));
+  EXPECT_THAT((none.*member).get(), Eq(std::nullopt));
+
+  // A declaration with tokens after the value is invalid and ignored.
+  for (const std::string value :
+       {"url(#n) junk", "url(\"#n\") url(#o)", "none url(#n)", "url(#n),", "nonsense"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle(property + ": url(#m); " + property + ": " + value);
+    EXPECT_THAT((registry.*member).get(), Optional(Reference("#m")));
+  }
+}
+
+TEST(PropertyRegistry, ReferencePropertiesAcceptNoneAndQuotedUrls) {
+  ExpectReferenceGrammar("mask", &PropertyRegistry::mask);
+  ExpectReferenceGrammar("marker-start", &PropertyRegistry::markerStart);
+  ExpectReferenceGrammar("marker-mid", &PropertyRegistry::markerMid);
+  ExpectReferenceGrammar("marker-end", &PropertyRegistry::markerEnd);
+}
+
+// A valid CSS Masking 1 `<mask-layer>#` value keeps its first reference, the part Donner renders,
+// while a component that no mask layer can contain still makes the declaration invalid.
+TEST(PropertyRegistry, MaskKeepsTheFirstReferenceOfAValidLayerList) {
+  for (const std::string value :
+       {"url(#m) alpha", "url(#m) no-repeat border-box", "url('#m') center / contain",
+        "url(#m) 10px 20% / auto", "url(#m), url(#n)", "url(#m) luminance, none",
+        "url(#m) add, url(#n) subtract", "url(#m) alpha, 10px", "url(#m), alpha",
+        "url(#m), no-repeat url(#n)"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle("mask: " + value);
+    EXPECT_THAT(registry.mask.get(), Optional(Reference("#m")));
+  }
+  for (const std::string value : {"url(#n) url(#o)", "url(#n) alpha junk", "url(#n),", "url(#n), ,",
+                                  "url(#n), url(#o) url(#p)", "url(#n) none"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle("mask: url(#m); mask: " + value);
+    EXPECT_THAT(registry.mask.get(), Optional(Reference("#m")));
+  }
+}
+
+TEST(PropertyRegistry, MarkerShorthandAcceptsNoneAndQuotedUrls) {
+  PropertyRegistry quoted;
+  quoted.parseStyle("marker: url(\"#m\")");
+  EXPECT_THAT(quoted.markerStart.get(), Optional(Reference("#m")));
+  EXPECT_THAT(quoted.markerMid.get(), Optional(Reference("#m")));
+  EXPECT_THAT(quoted.markerEnd.get(), Optional(Reference("#m")));
+
+  PropertyRegistry none;
+  none.parseStyle("marker: url(#m); marker: none");
+  for (const auto* property : {&none.markerStart, &none.markerMid, &none.markerEnd}) {
+    EXPECT_THAT(property->state, Eq(PropertyState::Set));
+    EXPECT_THAT(property->get(), Eq(std::nullopt));
+  }
+
+  PropertyRegistry trailing;
+  trailing.parseStyle("marker: url(#m); marker: url(#n) junk");
+  EXPECT_THAT(trailing.markerEnd.get(), Optional(Reference("#m")));
+}
+
 TEST(PropertyRegistry, PathClipStoresParsedGeometryAndChargesCapacity) {
   PropertyRegistry registry;
   registry.parseStyle("clip-path:path(evenodd, 'M-2 3Q4 5 6 7Z') fill-box");
