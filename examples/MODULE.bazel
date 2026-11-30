@@ -22,6 +22,9 @@ git_override(
     commit = "075e5a470e31e46a7318cc308c79dba205a6b2eb",
 )
 
+# AV1 decoder for //examples:svg_video, matching donner's own development dependency.
+bazel_dep(name = "dav1d", version = "1.5.4", dev_dependency = True)
+
 ##
 ## Editor demo deps (used by //examples:svg_viewer).
 ##

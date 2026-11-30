@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="240" viewBox="0 0 400 240">
+  <defs>
+    <linearGradient id="bezel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b3f4a"/>
+      <stop offset="1" stop-color="#16181d"/>
+    </linearGradient>
+  </defs>
+  <rect width="400" height="240" fill="#0d0f14"/>
+  <rect x="24" y="14" width="352" height="212" rx="16" fill="url(#bezel)"/>
+  <rect x="36" y="26" width="328" height="188" rx="6" fill="#000"/>
+  <circle cx="200" cy="220" r="3" fill="#66ccff"/>
+  <!-- The host binds each decoded video frame to this element. Without a host, the fallback shows. -->
+  <switch>
+    <foreignObject id="video" x="40" y="30" width="320" height="180"/>
+    <g id="fallback">
+      <rect x="40" y="30" width="320" height="180" fill="#2a2d35"/>
+      <path d="M185 95 L225 120 L185 145 Z" fill="#c8ccd6"/>
+    </g>
+  </switch>
+</svg>

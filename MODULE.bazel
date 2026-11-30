@@ -635,6 +635,13 @@ single_version_override(
 )
 
 #
+# Video example
+#
+
+# AV1 decoder for //examples:svg_video only. The editor and Wasm dependency audits forbid it.
+bazel_dep(name = "dav1d", version = "1.5.4", dev_dependency = True)
+
+#
 # SVG Viewer
 #
 

@@ -474,6 +474,8 @@ no_rust_dependency_audit_test(
     ],
     forbidden_packages = [
         "//donner/editor/repro",
+        # The svg_video example's decoder never reaches a Wasm bundle.
+        "@dav1d//",
         "@tiny-skia-cpp//src",
     ],
     required = [
@@ -494,6 +496,7 @@ no_rust_dependency_audit_test(
 no_rust_dependency_audit_test(
     name = "wasm_shipped_browser_dependency_audit_test",
     size = "small",
+    forbidden_packages = ["@dav1d//"],
     required = [
         "//donner/editor/wasm:_editor_wasm_binary",
         "//donner/gpu/browser:browser_device",
