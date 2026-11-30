@@ -6340,6 +6340,38 @@ INSTANTIATE_TEST_SUITE_P(
       return std::string(info.param.name);
     });
 
+// A promoted group draws its external `<use>` content whole: the content reaches past the group's
+// own shapes, so a layer sized to those shapes alone would cut it off.
+TEST(CompositorElementContentTest, PromotedGroupWithExternalUseMatchesFreshRender) {
+  const std::string source = ElementContentDocument(R"svg(<g id="target">
+      <rect x="10" y="30" width="4" height="4" fill="#363"/>
+      <use x="10" y="30" href="sprites.svg#sprite"/>
+      <use x="40" y="40" href="sprites.svg#sprite"/></g>)svg");
+  SVGDocument document = ParseWithSprites(source);
+  SVGDocument reference = ParseWithSprites(source);
+  const RenderViewport viewport{Vector2d(96, 96)};
+  svg::Renderer renderer;
+  CompositorController compositor(document, renderer);
+  compositor.renderFrame(viewport);
+  const Entity target = document.querySelector("#target")->unsafeEntityHandle().entity();
+  const CompositorController::PromoteResult result =
+      compositor.promoteEntity(target, InteractionHint::ActiveDrag);
+  for (int step = 0; step <= 2; ++step) {
+    for (SVGDocument* moved : {&document, &reference}) {
+      moved->querySelector("#target")->cast<SVGGraphicsElement>().setTransform(
+          Transform2d::Translate(Vector2d(4.0 * step, 2.0 * step)));
+    }
+    compositor.renderFrame(viewport);
+    svg::Renderer referenceRenderer;
+    RendererDriver(referenceRenderer).draw(reference, viewport, Transform2d());
+    editor::tests::CompareBitmapToBitmap(
+        renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
+        "promoted_group_with_external_use_" + std::to_string(step),
+        editor::tests::PixelmatchIdentityParams());
+  }
+  std::cerr << "promoted_group_with_external_use promotion=" << result << "\n";
+}
+
 /// A pattern whose tile is drawn from \p tileContent.
 std::string PatternDocument(std::string_view tileContent) {
   return std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"
