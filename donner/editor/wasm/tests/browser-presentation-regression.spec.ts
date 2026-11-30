@@ -41,7 +41,12 @@ import {
   comparePngBuffers,
   type OverlayBitmapComparison,
 } from "./overlay-bitmap-compare";
-import { cropCapturedPng, normalizeOverlayGeneration, overlayGenerationMask } from "./png-crop";
+import {
+  cropCapturedPng,
+  cropLocalCssPng,
+  normalizeOverlayGeneration,
+  overlayGenerationMask,
+} from "./png-crop";
 import {
   boundFailureDiagnostic,
   type CanvasCaptureEvidence,
@@ -2082,14 +2087,14 @@ test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edg
   // change those unrelated chrome pixels while menus close.
   let lastRestoreDetail = "";
   let restoredPng: Buffer | null = null;
-  const baselineDocumentCrop = cropCapturedPng(baseline, documentClip, documentPixelsInClip);
+  const baselineDocumentCrop = cropLocalCssPng(baseline, documentClip, documentPixelsInClip);
   const restoreCompareDir = test.info().outputPath("overlay-restore-compare");
   await expect
     .poll(
       async () => {
         const shot = await captureOverlay();
         const comparison = comparePngBuffers(
-          cropCapturedPng(shot, documentClip, documentPixelsInClip),
+          cropLocalCssPng(shot, documentClip, documentPixelsInClip),
           baselineDocumentCrop,
           restoreCompareDir,
         );
@@ -2151,8 +2156,8 @@ test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edg
     height: 7,
   };
   const edgeComparison = comparePngBuffers(
-    cropCapturedPng(geometryOverlay, documentClip, sharedEdgeRegion),
-    cropCapturedPng(geometryBaseline, documentClip, sharedEdgeRegion),
+    cropLocalCssPng(geometryOverlay, documentClip, sharedEdgeRegion),
+    cropLocalCssPng(geometryBaseline, documentClip, sharedEdgeRegion),
     test.info().outputPath("geometry-shared-edge-compare"),
   );
   expect(
@@ -2166,8 +2171,8 @@ test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edg
     height: 9,
   };
   const outerEdgeComparison = comparePngBuffers(
-    cropCapturedPng(geometryOverlay, documentClip, outerEdgeRegion),
-    cropCapturedPng(geometryBaseline, documentClip, outerEdgeRegion),
+    cropLocalCssPng(geometryOverlay, documentClip, outerEdgeRegion),
+    cropLocalCssPng(geometryBaseline, documentClip, outerEdgeRegion),
     test.info().outputPath("geometry-outer-edge-compare"),
   );
   expect(
@@ -2181,8 +2186,8 @@ test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edg
     height: 13,
   };
   const interiorComparison = comparePngBuffers(
-    cropCapturedPng(geometryOverlay, documentClip, interiorRegion),
-    cropCapturedPng(geometryBaseline, documentClip, interiorRegion),
+    cropLocalCssPng(geometryOverlay, documentClip, interiorRegion),
+    cropLocalCssPng(geometryBaseline, documentClip, interiorRegion),
     test.info().outputPath("geometry-interior-compare"),
   );
   expect(
@@ -2843,8 +2848,8 @@ test("Geode crown face paints at each held pointer position before release", asy
       // the same dark underlying facet here.
       const oldFaceInterior = { x: 40, y: 40, width: 15, height: 12 };
       const signalComparison = comparePngBuffers(
-        cropCapturedPng(held, crop, oldFaceInterior),
-        cropCapturedPng(baseline, crop, oldFaceInterior),
+        cropLocalCssPng(held, crop, oldFaceInterior),
+        cropLocalCssPng(baseline, crop, oldFaceInterior),
         test.info().outputPath(`crown-face-compare-${delta}`),
         "overlay",
       );
@@ -2855,8 +2860,8 @@ test("Geode crown face paints at each held pointer position before release", asy
         .toBe(false);
       const staticControlRegion = { x: 115, y: 70, width: 15, height: 15 };
       const staticControlComparison = comparePngBuffers(
-        cropCapturedPng(held, crop, staticControlRegion),
-        cropCapturedPng(baseline, crop, staticControlRegion),
+        cropLocalCssPng(held, crop, staticControlRegion),
+        cropLocalCssPng(baseline, crop, staticControlRegion),
         test.info().outputPath(`crown-static-compare-${delta}`),
         "overlay",
       );
