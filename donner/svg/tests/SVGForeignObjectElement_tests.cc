@@ -93,8 +93,8 @@ TEST(SVGForeignObjectElementTests, ParseAttributes) {
 TEST(SVGForeignObjectElementTests, ParseUnitsAndPercentages) {
   EXPECT_THAT(instantiateSubtreeElementAs<SVGForeignObjectElement>(
                   R"(<foreignObject x="5px" y="2em" width="50%" height="1cm" />)"),
-              ForeignObjectHas(AllOf(XEq(5.0, Lengthd::Unit::Px),             //
-                                     YEq(2.0, Lengthd::Unit::Em),             //
+              ForeignObjectHas(AllOf(XEq(5.0, Lengthd::Unit::Px),            //
+                                     YEq(2.0, Lengthd::Unit::Em),            //
                                      WidthEq(50.0, Lengthd::Unit::Percent),  //
                                      HeightEq(1.0, Lengthd::Unit::Cm))));
 }
@@ -134,20 +134,19 @@ TEST(SVGForeignObjectElementTests, ChildrenAreRetained) {
       R"(<rect width="4" height="4"/>)"
       R"(</foreignObject>)");
 
-  EXPECT_THAT(ChildTypes(element->element),
-              ElementsAre(ElementType::Unknown, ElementType::Rect));
+  EXPECT_THAT(ChildTypes(element->element), ElementsAre(ElementType::Unknown, ElementType::Rect));
   ASSERT_THAT(element->firstChild(), Ne(std::nullopt));
   EXPECT_THAT(element->firstChild()->tagName(), Eq(xml::XMLQualifiedNameRef("p")));
 }
 
 TEST(SVGForeignObjectElementTests, ForeignContentDoesNotWarn) {
   ParseWarningSink warnings;
-  auto result = parser::SVGParser::ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg">)"
-      R"(<foreignObject width="10" height="10">)"
-      R"(<div xmlns="http://www.w3.org/1999/xhtml"><p>Text</p></div>)"
-      R"(</foreignObject></svg>)",
-      warnings);
+  auto result =
+      parser::SVGParser::ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                                  R"(<foreignObject width="10" height="10">)"
+                                  R"(<div xmlns="http://www.w3.org/1999/xhtml"><p>Text</p></div>)"
+                                  R"(</foreignObject></svg>)",
+                                  warnings);
   ASSERT_THAT(result, NoParseError());
 
   std::vector<std::string> messages;
@@ -159,10 +158,10 @@ TEST(SVGForeignObjectElementTests, ForeignContentDoesNotWarn) {
 
 TEST(SVGForeignObjectElementTests, ForeignContentOutsideForeignObjectStillWarns) {
   ParseWarningSink warnings;
-  auto result = parser::SVGParser::ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg">)"
-      R"(<g><div xmlns="http://www.w3.org/1999/xhtml"/></g></svg>)",
-      warnings);
+  auto result =
+      parser::SVGParser::ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                                  R"(<g><div xmlns="http://www.w3.org/1999/xhtml"/></g></svg>)",
+                                  warnings);
   ASSERT_THAT(result, NoParseError());
 
   std::vector<std::string> messages;

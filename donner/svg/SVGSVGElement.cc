@@ -82,7 +82,8 @@ void SVGSVGElement::setWidth(std::optional<Lengthd> value) {
 
 void SVGSVGElement::setHeight(std::optional<Lengthd> value) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
-  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::height, value);
+  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::height,
+                                 value);
 }
 
 }  // namespace donner::svg

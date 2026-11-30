@@ -97,19 +97,19 @@ TEST(ForeignObjectTests, RectangleIsObjectBoundingBox) {
 TEST(ForeignObjectTests, CssGeometryProperties) {
   constexpr std::string_view kBoxFlood =
       "<filter id='box'><feFlood flood-color='#20c040'/></filter>";
-  ExpectSameRendering(
-      std::string(kBackdrop) + std::string(kBoxFlood) +
-          "<style>#fo { x: 4px; y: 3px; width: 8px; height: 6px; }</style>"
-          "<foreignObject id='fo' filter='url(#box)'/>",
-      std::string(kBackdrop) + std::string(kBoxFlood) +
-          "<rect x='4' y='3' width='8' height='6' fill='none' filter='url(#box)'/>",
-      "foreign_object_css_geometry");
+  ExpectSameRendering(std::string(kBackdrop) + std::string(kBoxFlood) +
+                          "<style>#fo { x: 4px; y: 3px; width: 8px; height: 6px; }</style>"
+                          "<foreignObject id='fo' filter='url(#box)'/>",
+                      std::string(kBackdrop) + std::string(kBoxFlood) +
+                          "<rect x='4' y='3' width='8' height='6' fill='none' filter='url(#box)'/>",
+                      "foreign_object_css_geometry");
 }
 
 TEST(ForeignObjectTests, PositiveSizeRenders) {
   // Control for the disabled cases below: with a positive size the user-space flood is drawn.
-  const RendererBitmap actual = Render(std::string(kBackdrop) + std::string(kUserSpaceFlood) +
-                                       "<foreignObject width='1' height='1' filter='url(#flood)'/>");
+  const RendererBitmap actual =
+      Render(std::string(kBackdrop) + std::string(kUserSpaceFlood) +
+             "<foreignObject width='1' height='1' filter='url(#flood)'/>");
   const RendererBitmap expected =
       Render(std::string(kBackdrop) + std::string(kUserSpaceFlood) +
              "<rect width='1' height='1' fill='none' filter='url(#flood)'/>");
@@ -123,8 +123,8 @@ TEST(ForeignObjectTests, MissingZeroOrNegativeSizeDisablesRendering) {
        {"", "width='8'", "height='8'", "width='0' height='8'", "width='8' height='0'",
         "width='-8' height='8'", "width='8' height='-8'"}) {
     SCOPED_TRACE(geometry);
-    ExpectSameRendering(std::string(kBackdrop) + std::string(kUserSpaceFlood) +
-                            "<foreignObject " + std::string(geometry) + " filter='url(#flood)'/>",
+    ExpectSameRendering(std::string(kBackdrop) + std::string(kUserSpaceFlood) + "<foreignObject " +
+                            std::string(geometry) + " filter='url(#flood)'/>",
                         kBackdrop, "foreign_object_disabled");
   }
 }

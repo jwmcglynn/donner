@@ -32,12 +32,12 @@ public:
   /// Returns true if the given element type can be cast to \ref SVGGraphicsElement.
   static constexpr bool IsBaseOf(ElementType type) {
     constexpr std::array kGraphicsTypes = {
-        ElementType::A,       ElementType::Circle,   ElementType::Defs,
+        ElementType::A,       ElementType::Circle,        ElementType::Defs,
         ElementType::Ellipse, ElementType::ForeignObject, ElementType::G,
-        ElementType::Image,   ElementType::Line,     ElementType::Path,
-        ElementType::Polygon, ElementType::Polyline, ElementType::Rect,
-        ElementType::SVG,     ElementType::Switch,   ElementType::Symbol,
-        ElementType::Text,    ElementType::TextPath, ElementType::TSpan,
+        ElementType::Image,   ElementType::Line,          ElementType::Path,
+        ElementType::Polygon, ElementType::Polyline,      ElementType::Rect,
+        ElementType::SVG,     ElementType::Switch,        ElementType::Symbol,
+        ElementType::Text,    ElementType::TextPath,      ElementType::TSpan,
         ElementType::Unknown, ElementType::Use,
     };
     return std::ranges::find(kGraphicsTypes, type) != kGraphicsTypes.end();

@@ -887,7 +887,8 @@ private:
       light = EntityHandle(*child.registry(), shadow->lightEntity);
     }
     const auto* type = light.try_get<ElementTypeComponent>();
-    if (!type || (type->type() != ElementType::Image && type->type() != ElementType::ForeignObject)) {
+    if (!type ||
+        (type->type() != ElementType::Image && type->type() != ElementType::ForeignObject)) {
       return;
     }
     // Structural type and fallback dimensions live on the light element. Any instance sizing
