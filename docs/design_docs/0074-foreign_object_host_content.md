@@ -74,7 +74,7 @@ the whole path.
 
 ## Next Steps
 
-- Land stages 1 to 3, which are in review as stacked changes.
+- Land stages 1 to 3, which are in review (stage 3 is stacked on stage 1).
 - Implement stage 4 (GPU texture frames on Geode).
 - Get a maintainer decision on the video decoder dependency and the test clip (Open Questions).
 
@@ -87,8 +87,9 @@ calls it; stage 5 changes only how much the compositor redraws; stage 6 is an ex
 Stage 3 is safe without stage 5 because the compositor already redraws a bound frame correctly
 through its existing dirty path: a content-frame mark is not a pure-position change, so the frame
 takes the compositor's slow path, preparation does no render-tree work for the mark, and the
-compositor re-rasterizes the segments and layers that draw the element. No stage leaves the
-compositor showing a stale frame; stage 5 only reduces how much it re-rasterizes.
+compositor re-rasterizes the segments and layers that draw the element. Under the single-consumer
+contract described below, no stage leaves the compositor showing a stale frame; stage 5 only
+reduces how much it re-rasterizes.
 
 Each stage merges independently of this document; a stage PR ticks its boxes once this document
 is on `main`.
@@ -222,8 +223,9 @@ its own filter runs, so a generating primitive such as `feFlood` paints the filt
 the element draws it and its transform, opacity, filter and clip path apply to it, as do the masks
 of its ancestors. A mask applied directly to the element is the exception: an element that hosts
 the content of its own mask loses its authored size, so the element is not drawn at all, its filter
-output and any bound frame included. The fix is engine work tracked in
-[#2865](https://github.com/jwmcglynn/donner/issues/2865), shared with `<image>` and nested `<svg>`.
+output and any bound frame included. The size loss is shared with `<image>` and nested `<svg>` and
+is fixed by [#2885](https://github.com/jwmcglynn/donner/pull/2885); the remaining filter and mask
+defect on an empty element is [#2865](https://github.com/jwmcglynn/donner/issues/2865).
 
 Children: an XHTML subtree directly under `foreignObject` is the normal case, so the parser does not
 warn about the foreign namespace there. SVG-namespace children are created as their own element
@@ -445,10 +447,11 @@ Enforcement, in ordinary CI tests on the TinySkia and Geode variants:
   compares each composited frame after a new binding with a full render: the element in a static
   segment and in its own layer, `<use>` copies in another segment or layer and through a `<use>`
   chain, the element only in `<defs>`, and pattern, mask, marker and `feImage` content, including a
-  pattern or marker of a `<defs>` element drawn through `<use>`. It asserts through the segment and
-  layer inspector rows that segments and layers that do not draw the element keep their generation
-  and raster count. On Geode the compositor draws user-space mask content differently from a full
-  render even with nothing bound ([#2887](https://github.com/jwmcglynn/donner/issues/2887)), so the
+  pattern or marker of a `<defs>` element drawn through `<use>`. One case asserts through the
+  segment and layer inspector rows that segments and layers that do not draw the element keep their
+  generation and raster count. On Geode the compositor draws user-space mask content differently
+  from a full render even with nothing bound
+  ([#2887](https://github.com/jwmcglynn/donner/issues/2887)), so the
   mask case compares with a fresh compositor's frame instead. An ordinary edit followed by a hit
   test before the next frame still reaches the composited output, but
   `SVGDocument::hasPendingRenderInvalidation()` reports it as handled after the hit test
@@ -599,7 +602,7 @@ and the Wasm bundles, so the size budgets cannot regress through this example.
   (`overflow: hidden` in their user agent stylesheets)? It has no visible effect until a fit mode
   other than fill exists. Stage 1 follows the CR.
 - A mask applied directly to the element hides it entirely, bound frame included, until the
-  shadow-host size fix lands ([#2865](https://github.com/jwmcglynn/donner/issues/2865)); stage 3
+  shadow-host size fix lands ([#2885](https://github.com/jwmcglynn/donner/pull/2885)); stage 3
   tests a frame under a parent group's mask.
 - References into a `foreignObject` subtree (a gradient defined inside it, for example) keep their
   current resolution behavior; browsers differ here, and no stage changes it.
