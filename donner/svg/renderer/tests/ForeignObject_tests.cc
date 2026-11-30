@@ -1,8 +1,8 @@
 /// @file
 /// `<foreignObject>` reserves a rectangle but paints no content of its own: its children are never
-/// rendered, its rectangle is its object bounding box, and a missing, zero or negative size
-/// disables it. Each case renders a document with a `foreignObject` and compares it with an
-/// equivalent document that states the expected result with ordinary SVG.
+/// rendered, its rectangle is its object bounding box, and a missing, zero or negative size leaves
+/// that rectangle empty. Each case renders a document with a `foreignObject` and compares it with
+/// an equivalent document that states the expected result with ordinary SVG.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -65,11 +65,17 @@ void ExpectSameRendering(std::string_view actualBody, std::string_view expectedB
 
 constexpr std::string_view kBackdrop = "<rect width='16' height='16' fill='#3070c0'/>";
 
-/// A flood over a fixed user-space region, which renders only when the filtered element itself
-/// renders: an element that is disabled draws nothing, filter included.
-constexpr std::string_view kUserSpaceFlood =
-    "<filter id='flood' filterUnits='userSpaceOnUse' x='2' y='2' width='12' height='12'>"
-    "<feFlood flood-color='#20c040'/></filter>";
+/// A flood over the default filter region: the object bounding box of the filtered group, grown by
+/// 10% on each side. The group paints nothing else, so the flood shows the box its children give
+/// it, and nothing when that box is empty.
+constexpr std::string_view kBoxFlood =
+    "<filter id='box'><feFlood flood-color='#20c040'/></filter>";
+
+/// Renders \p child inside a group filtered with \ref kBoxFlood, over the backdrop.
+RendererBitmap RenderInBoxFloodGroup(std::string_view child) {
+  return Render(std::string(kBackdrop) + std::string(kBoxFlood) + "<g filter='url(#box)'>" +
+                std::string(child) + "</g>");
+}
 
 TEST(ForeignObjectTests, ContentIsNotRendered) {
   ExpectSameRendering(
@@ -84,48 +90,32 @@ TEST(ForeignObjectTests, ContentIsNotRendered) {
 }
 
 TEST(ForeignObjectTests, RectangleIsObjectBoundingBox) {
-  // The default filter region is the element's object bounding box grown by 10% on each side.
-  constexpr std::string_view kBoxFlood =
-      "<filter id='box'><feFlood flood-color='#20c040'/></filter>";
-  ExpectSameRendering(std::string(kBackdrop) + std::string(kBoxFlood) +
-                          "<foreignObject x='4' y='3' width='8' height='6' filter='url(#box)'/>",
-                      std::string(kBackdrop) + std::string(kBoxFlood) +
-                          "<rect x='4' y='3' width='8' height='6' fill='none' filter='url(#box)'/>",
-                      "foreign_object_bounding_box");
+  const RendererBitmap expected =
+      RenderInBoxFloodGroup("<rect x='4' y='3' width='8' height='6' fill='none'/>");
+  ASSERT_THAT(test::PixelAt(expected, 8, 6), test::RgbaEq(0x20, 0xc0, 0x40, 0xff));
+  editor::tests::CompareBitmapToBitmap(
+      RenderInBoxFloodGroup("<foreignObject x='4' y='3' width='8' height='6'/>"), expected,
+      "foreign_object_bounding_box", editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(ForeignObjectTests, CssGeometryProperties) {
-  constexpr std::string_view kBoxFlood =
-      "<filter id='box'><feFlood flood-color='#20c040'/></filter>";
-  ExpectSameRendering(std::string(kBackdrop) + std::string(kBoxFlood) +
-                          "<style>#fo { x: 4px; y: 3px; width: 8px; height: 6px; }</style>"
-                          "<foreignObject id='fo' filter='url(#box)'/>",
-                      std::string(kBackdrop) + std::string(kBoxFlood) +
-                          "<rect x='4' y='3' width='8' height='6' fill='none' filter='url(#box)'/>",
-                      "foreign_object_css_geometry");
+  editor::tests::CompareBitmapToBitmap(
+      RenderInBoxFloodGroup("<style>#fo { x: 4px; y: 3px; width: 8px; height: 6px; }</style>"
+                            "<foreignObject id='fo'/>"),
+      RenderInBoxFloodGroup("<rect x='4' y='3' width='8' height='6' fill='none'/>"),
+      "foreign_object_css_geometry", editor::tests::PixelmatchIdentityParams());
 }
 
-TEST(ForeignObjectTests, PositiveSizeRenders) {
-  // Control for the disabled cases below: with a positive size the user-space flood is drawn.
-  const RendererBitmap actual =
-      Render(std::string(kBackdrop) + std::string(kUserSpaceFlood) +
-             "<foreignObject width='1' height='1' filter='url(#flood)'/>");
-  const RendererBitmap expected =
-      Render(std::string(kBackdrop) + std::string(kUserSpaceFlood) +
-             "<rect width='1' height='1' fill='none' filter='url(#flood)'/>");
-  ASSERT_THAT(test::PixelAt(expected, 8, 8), test::RgbaEq(0x20, 0xc0, 0x40, 0xff));
-  editor::tests::CompareBitmapToBitmap(actual, expected, "foreign_object_positive_size",
-                                       editor::tests::PixelmatchIdentityParams());
-}
-
-TEST(ForeignObjectTests, MissingZeroOrNegativeSizeDisablesRendering) {
+TEST(ForeignObjectTests, MissingZeroOrNegativeSizeIsEmpty) {
+  // A missing size is `auto`, which is zero for foreignObject, and a negative size is invalid and
+  // also `auto`. The box stays empty, so the group draws no flood.
   for (const std::string_view geometry :
        {"", "width='8'", "height='8'", "width='0' height='8'", "width='8' height='0'",
         "width='-8' height='8'", "width='8' height='-8'"}) {
     SCOPED_TRACE(geometry);
-    ExpectSameRendering(std::string(kBackdrop) + std::string(kUserSpaceFlood) + "<foreignObject " +
-                            std::string(geometry) + " filter='url(#flood)'/>",
-                        kBackdrop, "foreign_object_disabled");
+    editor::tests::CompareBitmapToBitmap(
+        RenderInBoxFloodGroup("<foreignObject x='4' y='4' " + std::string(geometry) + "/>"),
+        Render(kBackdrop), "foreign_object_empty", editor::tests::PixelmatchIdentityParams());
   }
 }
 
