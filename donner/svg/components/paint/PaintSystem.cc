@@ -21,6 +21,13 @@ namespace donner::svg::components {
 
 namespace {
 
+/// Drops the template reference that an earlier pass resolved for a gradient or pattern whose
+/// `href` is now absent or no longer names a paint server of its kind, so that it stops inheriting
+/// the old template's attributes and children.
+void DropPaintReference(Registry& registry, Entity entity) {
+  registry.remove<EvaluatedReferenceComponent<PaintSystem>, ShadowTreeComponent>(entity);
+}
+
 void InvalidateInactivePaintReference(Registry& registry, Entity entity) {
   const auto* evaluated = registry.try_get<EvaluatedReferenceComponent<PaintSystem>>(entity);
   if (evaluated && (!HasSvgNamespace(registry, entity) ||
@@ -318,6 +325,7 @@ void PaintSystem::createGradientShadowTrees(Registry& registry, ParseWarningSink
       continue;
     }
     const auto& [gradient] = view.get(entity);
+    bool referenced = false;
 
     if (gradient.href) {
       if (!budget.reserve(ReferenceResolutionBudget::Kind::Gradient, 1)) {
@@ -329,6 +337,7 @@ void PaintSystem::createGradientShadowTrees(Registry& registry, ParseWarningSink
       if (auto resolvedReference = gradient.href.value().resolve(registry)) {
         const EntityHandle resolvedHandle = resolvedReference.value().handle;
         if (resolvedHandle.all_of<GradientComponent>()) {
+          referenced = true;
           registry.emplace_or_replace<EvaluatedReferenceComponent<PaintSystem>>(entity,
                                                                                 resolvedHandle);
 
@@ -342,6 +351,8 @@ void PaintSystem::createGradientShadowTrees(Registry& registry, ParseWarningSink
           if (HasNoStructuralChildren(EntityHandle(registry, entity))) {
             // Success: Create the shadow
             registry.get_or_emplace<ShadowTreeComponent>(entity).setMainHref(gradient.href->href);
+          } else {
+            registry.remove<ShadowTreeComponent>(entity);
           }
         } else {
           ParseDiagnostic err;
@@ -351,6 +362,9 @@ void PaintSystem::createGradientShadowTrees(Registry& registry, ParseWarningSink
           warningSink.add(std::move(err));
         }
       }
+    }
+    if (!referenced) {
+      DropPaintReference(registry, entity);
     }
   }
 }
@@ -363,6 +377,7 @@ void PaintSystem::createPatternShadowTrees(Registry& registry, ParseWarningSink&
       continue;
     }
     const auto& [pattern] = view.get(entity);
+    bool referenced = false;
 
     if (pattern.href) {
       if (!budget.reserve(ReferenceResolutionBudget::Kind::Pattern, 1)) {
@@ -373,11 +388,14 @@ void PaintSystem::createPatternShadowTrees(Registry& registry, ParseWarningSink&
       if (auto resolvedReference = pattern.href.value().resolve(registry)) {
         const EntityHandle resolvedHandle = resolvedReference.value().handle;
         if (resolvedHandle.all_of<PatternComponent>()) {
+          referenced = true;
           registry.emplace_or_replace<EvaluatedReferenceComponent<PaintSystem>>(entity,
                                                                                 resolvedHandle);
 
           if (HasNoStructuralChildren(EntityHandle(registry, entity))) {
             registry.get_or_emplace<ShadowTreeComponent>(entity).setMainHref(pattern.href->href);
+          } else {
+            registry.remove<ShadowTreeComponent>(entity);
           }
         } else {
           ParseDiagnostic err;
@@ -387,6 +405,9 @@ void PaintSystem::createPatternShadowTrees(Registry& registry, ParseWarningSink&
           warningSink.add(std::move(err));
         }
       }
+    }
+    if (!referenced) {
+      DropPaintReference(registry, entity);
     }
   }
 }
