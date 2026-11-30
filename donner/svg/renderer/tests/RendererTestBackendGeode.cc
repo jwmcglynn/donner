@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <memory>
@@ -7,6 +9,7 @@
 
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/geode/GeodeGpuWait.h"
 #include "donner/svg/renderer/geode/GeodeNativeRoot.h"
 #ifdef DONNER_GEODE_WGPU_REFERENCE
 #include "donner/svg/renderer/geode/GeodeWgpuAdapterDevice.h"
@@ -160,18 +163,37 @@ public:
 [[maybe_unused]] const ::testing::Environment* const geodeBackendEnvironment =
     ::testing::AddGlobalTestEnvironment(new GeodeBackendEnvironment);
 
+/**
+ * How long a test frame's GPU work may go without completing a submission before the test reports
+ * a stall: half of the test's own timeout, or 30 seconds when Bazel did not set one.
+ *
+ * The production bound (5 seconds) counts progress per completed submission. A software rasterizer
+ * finishes a submission only when all of its work is done, so one heavy frame on a busy executor
+ * can go longer than that without signalling while it is still running. A correctness test only
+ * needs to catch a device that really stopped, so it waits as long as it can and still reports a
+ * failure before the test itself times out.
+ */
+std::chrono::milliseconds TestFrameStallBound() {
+  constexpr std::chrono::seconds kWithoutTestTimeout{30};
+  const char* timeout = std::getenv("TEST_TIMEOUT");
+  const int seconds = timeout != nullptr ? std::atoi(timeout) : 0;
+  const std::chrono::seconds half =
+      seconds > 0 ? std::chrono::seconds(seconds / 2) : kWithoutTestTimeout;
+  return std::max<std::chrono::milliseconds>(half, geode::kDefaultGpuWaitTimeout);
+}
+
 /// Wait for a frame drawn with this backend's shared test device before taking its snapshot.
 ///
 /// The snapshot's deadline is a latency budget that also counts the time spent waiting for the
 /// frame's own GPU work. A heavy frame on a slow or busy software rasterizer can take longer than
 /// that budget while it is still making progress, and the snapshot would then come back empty even
-/// though nothing is wrong. Waiting for the submitted work first, bounded only by lack of progress,
-/// leaves the snapshot budget for the readback itself; a device that really stops is still caught
-/// by the production stall bound.
+/// though nothing is wrong. Waiting for the submitted work first, bounded only by lack of progress
+/// for \ref TestFrameStallBound, leaves the snapshot budget for the readback itself; a device that
+/// really stops is still reported.
 void WaitForSubmittedTestFrame() {
   const auto device = SharedTestDevice();
   ASSERT_NE(device, nullptr);
-  const geode::GpuWaitResult wait = device->waitForQueueIdle();
+  const geode::GpuWaitResult wait = device->waitForQueueIdle(TestFrameStallBound());
   if (wait == geode::GpuWaitResult::TimedOut) {
     ADD_FAILURE() << "the frame's GPU work stopped making progress before it finished";
   }
