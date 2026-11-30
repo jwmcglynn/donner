@@ -90,6 +90,7 @@ As of writing, all run from the **repo root**:
 | `//examples:custom_css_parser`      | `bazel run //examples:custom_css_parser`                                                          | donner/css standalone with a fake DOM (`ElementLike`) |
 | `//examples:svg_viewer`             | `bazel run //examples:svg_viewer -- donner_splash.svg`                                            | minimal ImGui viewer (macOS/Linux only)               |
 | `//examples:geode_embed`            | `bazel run --config=geode //examples:geode_embed -- file.svg`                                     | host-owned WebGPU device + Geode                      |
+| `//examples:svg_video`              | `bazel run //examples:svg_video -- examples/video/player.svg examples/video/clip.ivf`             | foreignObject frames from an AV1 clip (dav1d)         |
 | `//examples:render_test`            | `bazel run //examples:render_test` (also `render_test_wasm` via `--config=wasm`, tagged `manual`) | pipeline smoke test, WASM-oriented                    |
 | `//examples:wasm_reproducer`        | tagged `manual` (also `wasm_reproducer_wasm`)                                                     | minimal WASM bug-repro harness                        |
 

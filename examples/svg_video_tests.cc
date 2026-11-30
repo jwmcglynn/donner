@@ -255,7 +255,7 @@ TEST(SvgVideoIvfTest, RejectsMalformedFiles) {
       {"empty frame", IvfBytes(1, 0), "empty or larger"},
       {"frame over the limit", IvfBytes(1, 64), "empty or larger",
        VideoLimits{.maxFrameBytes = 63}},
-      {"frame size past the file", patched(valid, 32, std::string("\xff\xff\xff\x7f", 4)),
+      {"frame size past the file", patched(valid, 32, std::string("\xe8\x03\x00\x00", 4)),
        "truncated frame data"},
       {"too many frames", IvfBytes(3, 1), "more frames", VideoLimits{.maxFrames = 2}},
       {"no frames", IvfBytes(0, 0), "no frames"},
