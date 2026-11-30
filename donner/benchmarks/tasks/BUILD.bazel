@@ -1,5 +1,6 @@
 """Benchmarks of the task scheduler against peer schedulers. The peers are benchmark-only."""
 
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("//build_defs:dep_audit.bzl", "configured_dependency_audit_test")
 load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_library", "donner_cc_test")
 
@@ -73,5 +74,36 @@ donner_cc_binary(
         ":peer_workloads",
         "//donner/base/tasks:task_scheduler",
         "@google_benchmark//:benchmark",
+    ],
+)
+
+py_library(
+    name = "peer_bench_report",
+    srcs = ["peer_bench_report.py"],
+    imports = ["."],
+)
+
+# Runs the peer benchmark one process per repetition behind the quiet-machine gate and writes the
+# results table: bazel run -c opt //donner/benchmarks/tasks:run_peer_bench -- --bench <binary> ...
+py_library(
+    name = "run_peer_bench_lib",
+    srcs = ["run_peer_bench.py"],
+    imports = ["."],
+    deps = [":peer_bench_report"],
+)
+
+py_binary(
+    name = "run_peer_bench",
+    srcs = ["run_peer_bench.py"],
+    deps = [":run_peer_bench_lib"],
+)
+
+py_test(
+    name = "peer_bench_report_tests",
+    size = "small",
+    srcs = ["peer_bench_report_tests.py"],
+    deps = [
+        ":peer_bench_report",
+        ":run_peer_bench_lib",
     ],
 )
