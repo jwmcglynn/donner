@@ -3,10 +3,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <optional>
 #include <string_view>
 
+#include "donner/base/tests/GtestTimeoutBudget.h"
+#include "donner/gpu/DeviceLost.h"
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
 #include "donner/svg/renderer/geode/GeodeGpuWait.h"
@@ -21,9 +25,17 @@ namespace donner::svg {
 
 namespace {
 
+/// When this test process started, close enough to `main()` entry for the watchdog deadline, which
+/// is measured from there.
+const std::chrono::steady_clock::time_point kProcessStart = std::chrono::steady_clock::now();
+
 struct SharedGeodeBackendState {
   std::shared_ptr<geode::GeodeDevice> device;
   std::unique_ptr<RendererGeode> renderer;
+  /// Lost devices replaced so far in this process.
+  int replacements = 0;
+  /// Whether the message that replacements stopped has been printed.
+  bool capReported = false;
 };
 
 SharedGeodeBackendState& SharedTestBackendState() {
@@ -31,15 +43,36 @@ SharedGeodeBackendState& SharedTestBackendState() {
   return state;
 }
 
-/// Drops the shared device and renderer once the device is lost. A lost device stays lost, so
-/// keeping it would fail every later test in the process with an empty snapshot; the test that
-/// lost it has already failed, and the next one gets a new device. Called only where a render or a
-/// renderer starts, never while a caller still holds the shared renderer.
+/**
+ * Drops the shared device and renderer once the device is lost, at most
+ * \ref kMaxSharedGeodeTestDeviceReplacements times per process. A lost device stays lost, so
+ * keeping it would fail every later test in the process with an empty snapshot; the test that lost
+ * it has already failed, and the next one gets a new device.
+ *
+ * The cap exists because the device is shared to avoid many device creations in one process (see
+ * \ref SharedTestDevice). A defect that loses the device in every case would otherwise create a
+ * device per case; past the cap the lost device is kept, so later cases fail fast instead.
+ *
+ * Called only where a render or a renderer starts, never while a caller still holds the shared
+ * renderer.
+ */
 void ReplaceLostSharedDevice(SharedGeodeBackendState& state) {
-  if (state.device && state.device->isDeviceLost()) {
-    state.renderer.reset();
-    state.device.reset();
+  if (!state.device || !state.device->isDeviceLost()) {
+    return;
   }
+  if (state.replacements >= kMaxSharedGeodeTestDeviceReplacements) {
+    if (!state.capReported) {
+      state.capReported = true;
+      std::fprintf(stderr,
+                   "[donner] the shared Geode test device was lost after %d replacements; keeping "
+                   "the lost device, so later Geode cases in this process fail\n",
+                   kMaxSharedGeodeTestDeviceReplacements);
+    }
+    return;
+  }
+  ++state.replacements;
+  state.renderer.reset();
+  state.device.reset();
 }
 
 /// Returns a process-wide shared GeodeDevice, created on first access and again after a loss (see
@@ -48,8 +81,8 @@ void ReplaceLostSharedDevice(SharedGeodeBackendState& state) {
 /// Sharing a single device across all test-constructed renderers avoids the
 /// Mesa llvmpipe (and Intel ANV) hang caused by accumulating hundreds of
 /// WebGPU device creations in a single process - the driver state doesn't
-/// reclaim cleanly and the process eventually deadlocks. A loss is rare, so
-/// replacing the device after one does not accumulate creations.
+/// reclaim cleanly and the process eventually deadlocks. Replacements after a
+/// loss are capped for the same reason.
 std::shared_ptr<geode::GeodeDevice> SharedTestDevice() {
   SharedGeodeBackendState& state = SharedTestBackendState();
   if (!state.device) {
@@ -123,6 +156,12 @@ void ResetSharedTestBackendState() {
   state.device.reset();
 }
 
+/// \p value as a whole number of seconds from the environment, or null when unset or malformed.
+std::optional<std::chrono::milliseconds> SecondsFromEnvironment(const char* name) {
+  const char* value = std::getenv(name);
+  return value != nullptr ? tests::ParsePositiveSeconds(value) : std::nullopt;
+}
+
 class GeodeBackendEnvironment : public ::testing::Environment {
 public:
   void SetUp() override {
@@ -180,21 +219,57 @@ public:
 
 /**
  * How long a test frame's GPU work may go without completing a submission before the test reports
- * a stall: half of the test's own timeout, or 30 seconds when Bazel did not set one.
+ * a stall. It is the shortest of half the test's timeout (`TEST_TIMEOUT`), half the per-case
+ * watchdog budget (`DONNER_TEST_TIMEOUT_SECONDS`, else its 60-second default), and the time left
+ * before the watchdog's whole-run deadline less a reporting margin, measured from process start;
+ * and never less than one second.
  *
  * The production bound (5 seconds) counts progress per completed submission. A software rasterizer
  * finishes a submission only when all of its work is done, so one heavy frame on a busy executor
  * can go longer than that without signalling while it is still running. A correctness test only
- * needs to catch a device that really stopped, so it waits as long as it can and still reports a
- * failure before the test itself times out.
+ * needs to catch a device that really stopped, so it waits as long as it can and still reports the
+ * specific stall before a watchdog or Bazel ends the test, even late in a long shard.
  */
 std::chrono::milliseconds TestFrameStallBound() {
-  constexpr std::chrono::seconds kWithoutTestTimeout{30};
-  const char* timeout = std::getenv("TEST_TIMEOUT");
-  const int seconds = timeout != nullptr ? std::atoi(timeout) : 0;
-  const std::chrono::seconds half =
-      seconds > 0 ? std::chrono::seconds(seconds / 2) : kWithoutTestTimeout;
-  return std::max<std::chrono::milliseconds>(half, geode::kDefaultGpuWaitTimeout);
+  using std::chrono::milliseconds;
+  constexpr milliseconds kReportMargin = std::chrono::seconds(2);
+  constexpr milliseconds kMinimum = std::chrono::seconds(1);
+  const milliseconds perCase =
+      SecondsFromEnvironment("DONNER_TEST_TIMEOUT_SECONDS").value_or(tests::kDefaultPerCaseBudget);
+  milliseconds bound = perCase / 2;
+  if (const std::optional<milliseconds> timeout = SecondsFromEnvironment("TEST_TIMEOUT")) {
+    bound = std::min(bound, *timeout / 2);
+  }
+  if (const std::optional<milliseconds> deadline =
+          tests::WatchdogDeadline(std::getenv("TEST_TIMEOUT"))) {
+    const auto elapsed =
+        std::chrono::duration_cast<milliseconds>(std::chrono::steady_clock::now() - kProcessStart);
+    bound = std::min(bound, *deadline - elapsed - kReportMargin);
+  }
+  return std::max(bound, kMinimum);
+}
+
+/// Adds a test failure when \p wait shows that \p device is lost, naming the bounded wait that
+/// declared it if one did. The cause itself is logged once as `[gpu] Device declared lost: ...`.
+void ReportSharedDeviceLoss(const geode::GeodeDevice& device, geode::GpuWaitResult wait) {
+  if (wait == geode::GpuWaitResult::Complete) {
+    return;
+  }
+  const gpu::DeviceLossSnapshot loss = gpu::ReadDeviceLossSnapshot(*device.lostState());
+  if (wait == geode::GpuWaitResult::TimedOut) {
+    ADD_FAILURE() << "the frame's GPU work stopped making progress before it finished (no "
+                  << "submission completed for " << loss.timedOutElapsedMs << " ms)";
+    return;
+  }
+  constexpr std::string_view kCause =
+      "; the cause is logged above as \"[gpu] Device declared lost\"";
+  if (loss.timedOutSite == gpu::DeviceLostWaitSite::None) {
+    ADD_FAILURE() << "the shared Geode test device is lost, declared by the backend or by a frame "
+                  << "that could not be recorded or submitted" << kCause;
+  } else {
+    ADD_FAILURE() << "the shared Geode test device is lost, declared by a " << loss.timedOutSite
+                  << " wait that gave up after " << loss.timedOutElapsedMs << " ms" << kCause;
+  }
 }
 
 /// Wait for a frame drawn with this backend's shared test device before taking its snapshot.
@@ -208,10 +283,7 @@ std::chrono::milliseconds TestFrameStallBound() {
 void WaitForSubmittedTestFrame() {
   const auto device = SharedTestDevice();
   ASSERT_NE(device, nullptr);
-  const geode::GpuWaitResult wait = device->waitForQueueIdle(TestFrameStallBound());
-  if (wait == geode::GpuWaitResult::TimedOut) {
-    ADD_FAILURE() << "the frame's GPU work stopped making progress before it finished";
-  }
+  ReportSharedDeviceLoss(*device, device->waitForQueueIdle(TestFrameStallBound()));
 }
 
 RendererBitmap GeodeRender(SVGDocument& document, bool verbose) {
@@ -231,6 +303,24 @@ RendererBitmap GeodeRenderForAscii(SVGDocument& document) {
 }
 
 }  // namespace
+
+void MarkSharedGeodeTestDeviceLostForTesting() {
+  SharedTestDevice()->markDeviceLost("test-injected loss of the shared Geode test device");
+}
+
+const void* SharedGeodeTestDeviceForTesting() {
+  return SharedTestBackendState().device.get();
+}
+
+int SharedGeodeTestDeviceReplacementsForTesting() {
+  return SharedTestBackendState().replacements;
+}
+
+void ResetSharedGeodeTestDeviceReplacementsForTesting() {
+  SharedGeodeBackendState& state = SharedTestBackendState();
+  state.replacements = 0;
+  state.capReported = false;
+}
 
 void RegisterGeodeBackend() {
   RegisterBackendOps(RendererBackend::Geode,

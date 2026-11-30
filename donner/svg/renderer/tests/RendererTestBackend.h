@@ -167,6 +167,26 @@ void RegisterTinySkiaBackend();
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
 /// Registers the geode test backend (linked only in the geode-enabled build).
 void RegisterGeodeBackend();
+
+/// How many times per process the Geode backend replaces its shared test device after a loss.
+/// Past this the lost device is kept, so a defect that loses the device in every case fails fast
+/// instead of creating a device per case.
+inline constexpr int kMaxSharedGeodeTestDeviceReplacements = 2;
+
+/// Declares the Geode backend's shared test device lost, as a failed frame would, creating the
+/// device first if needed. Test seam.
+void MarkSharedGeodeTestDeviceLostForTesting();
+
+/// The Geode backend's current shared test device, for identity checks only; null before the first
+/// render or after a replacement until the next one. Test seam.
+const void* SharedGeodeTestDeviceForTesting();
+
+/// How many lost shared test devices the Geode backend has replaced in this process. Test seam.
+int SharedGeodeTestDeviceReplacementsForTesting();
+
+/// Forgets earlier replacements, so a test that spent the cap leaves later tests a working device.
+/// Test seam.
+void ResetSharedGeodeTestDeviceReplacementsForTesting();
 #endif
 
 // ---------------------------------------------------------------------------

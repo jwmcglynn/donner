@@ -246,6 +246,8 @@ donner_cc_library(
         "@com_google_gtest//:gtest",
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
+            "//donner/base:gtest_timeout_budget",
+            "//donner/gpu:device_lost",
             "//donner/svg/renderer:renderer_geode",
             "//donner/svg/renderer/geode:geode_device",
         ],
@@ -275,6 +277,8 @@ donner_cc_library(
     }),
     visibility = ["//donner/svg/renderer/tests:__pkg__"],
     deps = [
+        "//donner/base:gtest_timeout_budget",
+        "//donner/gpu:device_lost",
         "//donner/svg/renderer:renderer_geode",
         "//donner/svg/renderer:renderer_tiny_skia",
         "//donner/svg/renderer/geode:geode_device",
@@ -2445,6 +2449,23 @@ donner_cc_test(
         ":image_comparison_test_fixture",
         ":rgba_test_matchers",
         "//donner/svg/tests:parser_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+# The Geode backend's shared test device: a loss is reported by the test that lost it, the next
+# render gets a new device, and replacements stop at the per-process cap.
+donner_cc_test(
+    name = "shared_geode_test_device_tests",
+    srcs = ["SharedGeodeTestDevice_tests.cc"],
+    opens_gpu_device = True,
+    variants = ["geode"],
+    deps = [
+        ":renderer_test_backend",
+        "//donner/base",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/parser",
         "@com_google_gtest//:gtest_main",
     ],
 )
