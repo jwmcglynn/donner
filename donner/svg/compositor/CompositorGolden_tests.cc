@@ -6215,6 +6215,164 @@ constexpr std::string_view kFilteredTextSpanPattern = R"svg(
     <rect x="8" y="56" width="20" height="20" fill="#06c"/>
   </svg>)svg";
 
+/// Serves `sprites.svg`, a sub-document with a few shapes, to the element content cases.
+class SpriteResourceLoader : public ResourceLoaderInterface {
+public:
+  std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+      std::string_view url) override {
+    if (url != "sprites.svg") {
+      return ResourceLoaderError::NotFound;
+    }
+    constexpr std::string_view kSprites = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="24" height="16" viewBox="0 0 24 16">
+        <rect width="24" height="16" fill="#fc0"/>
+        <rect id="sprite" x="2" y="2" width="12" height="8" fill="#c33"/>
+        <circle cx="18" cy="10" r="5" fill="#36c"/>
+      </svg>)svg";
+    return std::vector<uint8_t>(kSprites.begin(), kSprites.end());
+  }
+};
+
+/// Parses \p source with `sprites.svg` available to its images and external `<use>` elements.
+SVGDocument ParseWithSprites(std::string_view source) {
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<SpriteResourceLoader>();
+  settings.svgParseCallback = [](const std::vector<uint8_t>& bytes,
+                                 ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+    const std::string_view nested(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    auto parsed = parser::SVGParser::ParseSVG(nested, warnings);
+    if (parsed.hasError()) {
+      return std::nullopt;
+    }
+    return parsed.result().handle();
+  };
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings, parser::SVGParser::Options(),
+                                            std::move(settings));
+  EXPECT_FALSE(parsed.hasError()) << parsed.error().reason;
+  return std::move(parsed.result());
+}
+
+/// An `<image id="target">` with \p attributes that draws a 3x2 PNG with six distinct colors.
+std::string SixColorImage(std::string_view attributes) {
+  return R"svg(<image id="target" image-rendering="pixelated" )svg" + std::string(attributes) +
+         R"svg( href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAI0lEQVR42mP438Dwn2HB/wMaJwIaGE5oLPj//z+DAwMDw38Ari8MarxRuBEAAAAASUVORK5CYII="/>)svg";
+}
+
+/// An element that paints content placed in a viewport of its own.
+struct ElementContentCase {
+  const char* name;    ///< Case name.
+  std::string target;  ///< The element, `#target`, drawn between a background and `#other`.
+};
+
+void PrintTo(const ElementContentCase& value, std::ostream* os) {
+  *os << value.name;
+}
+
+/// Builds a 96x96 document with \p target between a background and `#other`.
+std::string ElementContentDocument(std::string_view target) {
+  return std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"
+      viewBox="0 0 96 96"><rect width="96" height="96" fill="#eee"/>)svg") +
+         std::string(target) +
+         R"svg(<rect id="other" x="70" y="70" width="20" height="20" fill="#06c"/></svg>)svg";
+}
+
+class CompositorElementContentTest : public testing::TestWithParam<ElementContentCase> {};
+
+// Each frame the compositor draws, from the first, warm frames, frames with another element in a
+// layer of its own and frames after the element moves, places the element's content in its
+// viewport as a fresh render does. The compositor draws its tiles through the prepared-range path,
+// a fresh render through the full traversal.
+TEST_P(CompositorElementContentTest, ComposedFramesMatchFreshRender) {
+  const ElementContentCase& item = GetParam();
+  const std::string source = ElementContentDocument(item.target);
+  SVGDocument document = ParseWithSprites(source);
+  SVGDocument reference = ParseWithSprites(source);
+  const RenderViewport viewport{Vector2d(96, 96)};
+  svg::Renderer renderer;
+  CompositorController compositor(document, renderer);
+  const auto expectMatchesFreshRender = [&](const std::string& label) {
+    svg::Renderer referenceRenderer;
+    RendererDriver(referenceRenderer).draw(reference, viewport, Transform2d());
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
+                                         std::string(item.name) + "_" + label,
+                                         editor::tests::PixelmatchIdentityParams());
+  };
+  compositor.renderFrame(viewport);
+  expectMatchesFreshRender("first");
+  compositor.renderFrame(viewport);
+  expectMatchesFreshRender("warm");
+  const Entity other = document.querySelector("#other")->unsafeEntityHandle().entity();
+  ASSERT_TRUE(compositor.promoteEntity(other, InteractionHint::Selection).promotedLayer());
+  for (int frame = 0; frame < 2; ++frame) {
+    compositor.renderFrame(viewport);
+    expectMatchesFreshRender("other_promoted" + std::to_string(frame));
+  }
+  for (int step = 1; step <= 2; ++step) {
+    for (SVGDocument* moved : {&document, &reference}) {
+      moved->querySelector("#target")->cast<SVGGraphicsElement>().setTransform(
+          Transform2d::Translate(Vector2d(5.0 * step, 3.0 * step)));
+    }
+    compositor.renderFrame(viewport);
+    expectMatchesFreshRender("moved" + std::to_string(step));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Kinds, CompositorElementContentTest,
+    testing::Values(
+        ElementContentCase{"image", SixColorImage(R"(x="10" y="30" width="36" height="24")")},
+        ElementContentCase{"image_meet_letterbox",
+                           SixColorImage(R"(x="10" y="30" width="48" height="16")")},
+        ElementContentCase{"image_slice",
+                           SixColorImage(R"(x="10" y="30" width="48" height="16" )"
+                                         R"(preserveAspectRatio="xMidYMid slice")")},
+        ElementContentCase{"image_stretched",
+                           SixColorImage(R"(x="10" y="30" width="48" height="16" )"
+                                         R"(preserveAspectRatio="none")")},
+        ElementContentCase{"svg_image", R"svg(<image id="target" x="10" y="30" width="48"
+            height="32" href="sprites.svg"/>)svg"},
+        ElementContentCase{"svg_image_slice", R"svg(<image id="target" x="10" y="30" width="48"
+            height="12" preserveAspectRatio="xMinYMin slice" href="sprites.svg"/>)svg"},
+        ElementContentCase{"external_use",
+                           R"svg(<use id="target" x="10" y="30" href="sprites.svg#sprite"/>)svg"}),
+    [](const testing::TestParamInfo<ElementContentCase>& info) {
+      return std::string(info.param.name);
+    });
+
+/// A pattern whose tile is drawn from \p tileContent.
+std::string PatternDocument(std::string_view tileContent) {
+  return std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"
+      viewBox="0 0 96 96"><defs><pattern id="p" patternUnits="userSpaceOnUse" width="24"
+      height="16">)svg") +
+         std::string(tileContent) +
+         R"svg(</pattern></defs><rect width="96" height="96" fill="#eee"/>
+      <rect x="8" y="8" width="80" height="80" fill="url(#p)"/></svg>)svg";
+}
+
+// Pattern, marker and mask content is drawn through the range traversal; an external `<use>`
+// there draws the content it references, as the same content written inline does.
+TEST(CompositorElementContentTest, ExternalUseInPatternMatchesInlineContent) {
+  const RenderViewport viewport{Vector2d(96, 96)};
+  SVGDocument external = ParseWithSprites(PatternDocument(R"svg(<use href="sprites.svg#sprite"/>)svg"));
+  SVGDocument inlined = ParseWithSprites(
+      PatternDocument(R"svg(<rect x="2" y="2" width="12" height="8" fill="#c33"/>)svg"));
+  svg::Renderer externalRenderer;
+  RendererDriver(externalRenderer).draw(external, viewport, Transform2d());
+  svg::Renderer inlineRenderer;
+  RendererDriver(inlineRenderer).draw(inlined, viewport, Transform2d());
+  editor::tests::CompareBitmapToBitmap(externalRenderer.takeSnapshot(),
+                                       inlineRenderer.takeSnapshot(), "external_use_in_pattern",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  svg::Renderer renderer;
+  CompositorController compositor(external, renderer);
+  compositor.renderFrame(viewport);
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), inlineRenderer.takeSnapshot(),
+                                       "external_use_in_pattern_composed",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 class CompositorDrawnContentTest : public testing::TestWithParam<DrawnContentCase> {};
 
 // Mask, marker and pattern content is instantiated after the element that draws it, so it follows
