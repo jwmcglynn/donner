@@ -1387,12 +1387,16 @@ async function stopPresentedFrameSampler(page: Page) {
   }) as Parameters<typeof presentedDragSummary>[0];
 }
 
+// DONNER_HELD_DRAG_CANVAS_GPU_DELAY=<everyFrames>:<iterations> queues fixed GPU work after the
+// first canvas write of every Nth frame of the held drag, as the negative control of its bounds.
+// Unset or empty, the case runs without it.
+const kHeldDragGpuDelayEnv = "DONNER_HELD_DRAG_CANVAS_GPU_DELAY";
+
 test.describe("UI presentation diagnosis", () => {
   test.use({ viewport: { width: 1600, height: 900 } });
   test(
     "held drag advances UI submissions while composited pixels are sampled",
     async ({ page, browser, browserName }, info) => {
-      test.skip(projectDeviceScale(info) !== 1, "its sample bounds were set at device scale 1");
       // Firefox observes the drag through the editor's presented-frame statistics rather than by
       // reading the canvas back every frame, which stalled it on the hosted runner (#1668).
       const pixelProbe = browserName !== "firefox";
@@ -1445,6 +1449,13 @@ test.describe("UI presentation diagnosis", () => {
           );
         await page.waitForTimeout(800);
         report.before = await snapshot(page, true);
+        let gpuDelay: Awaited<ReturnType<typeof armCanvasGpuDelayFromEnv>> = null;
+        if (canvasGpuDelayFromEnv(kHeldDragGpuDelayEnv) !== null) {
+          await expectSurfaceFrameProbeReady(page);
+          const owner = await findProbedCanvasApplicationWorker(page);
+          if (owner === null) throw new Error("the application canvas owner is unavailable");
+          gpuDelay = await armCanvasGpuDelayFromEnv(owner, kHeldDragGpuDelayEnv);
+        }
         checkpoint("sampling held drag");
         if (pixelProbe) {
           await installCompositedProbe(page, {
@@ -1500,6 +1511,9 @@ test.describe("UI presentation diagnosis", () => {
             return { dispatchTimes, dispatchPoints };
           }, start);
         } finally {
+          // Retain what was injected even when the drag did not finish.
+          report.canvasGpuDelay = await gpuDelay?.finish()
+            .catch((error: unknown) => ({ unavailable: String(error) }));
           if (pixelProbe) {
             const result = await stopCompositedProbe(page, info, stream ?? null);
             if (stream !== undefined) {
