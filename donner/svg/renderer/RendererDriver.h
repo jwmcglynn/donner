@@ -539,6 +539,16 @@ private:
   std::shared_ptr<const FontManager::HostFontOverlay> hostFontOverlay(Registry& host,
                                                                       Registry& child);
 
+  /**
+   * Draw what \p entity itself paints: its path with markers, its text, the image or SVG image it
+   * places in its viewport, or the external `<use>` content it references. Shared by every
+   * traversal, so each draws an element kind the same way.
+   */
+  void drawElementContent(RenderingInstanceView& view, Registry& registry,
+                          const components::RenderingInstanceComponent& instance, Entity entity,
+                          const components::ComputedStyleComponent& style,
+                          const PaintParams& paint);
+
   void drawExternalUse(SVGDocument& subDocument, std::string_view fragment,
                        const components::RenderingInstanceComponent& instance,
                        const components::ComputedStyleComponent& style, Registry& hostRegistry,

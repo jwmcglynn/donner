@@ -3183,6 +3183,76 @@ bool RendererDriver::shouldCullEarlyLeaf(Registry& registry,
   return bounds.has_value() && ShouldCullDeviceBox(*bounds, cullingSurfaceSize());
 }
 
+namespace {
+
+/// The `preserveAspectRatio` of a sized element, or the default when it has none.
+PreserveAspectRatio ElementPreserveAspectRatio(const EntityHandle& data) {
+  const auto* component = data.try_get<components::PreserveAspectRatioComponent>();
+  return component != nullptr ? component->preserveAspectRatio : PreserveAspectRatio::Default();
+}
+
+}  // namespace
+
+void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& registry,
+                                        const components::RenderingInstanceComponent& instance,
+                                        Entity entity,
+                                        const components::ComputedStyleComponent& style,
+                                        const PaintParams& paint) {
+  const EntityHandle data = instance.dataHandle(registry);
+  if (const auto* path = components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
+                             .try_get<components::ComputedPathComponent>()) {
+    drawPathWithPaintOrder(view, registry, instance, *path, style, paint,
+                           instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
+  } else if (const Entity textRootEntity = InstanceTextRootEntity(registry, instance);
+             textRootEntity != entt::null) {
+    DrawInstanceText(renderer_, registry, instance, entity, textRootEntity, style, paint,
+                     *textFrameCache_, textPreparationStats_);
+  } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
+    // SVG sub-document referenced by <image>.
+    if (svgImage->subDocument) {
+      const auto* sizedElement = data.try_get<components::ComputedSizedElementComponent>();
+      if (verbose_) {
+        std::cout << "[svg-image] sizedElement=" << (sizedElement != nullptr);
+        if (sizedElement) {
+          std::cout << " bounds=" << sizedElement->bounds;
+        }
+        std::cout << "\n";
+      }
+      if (sizedElement != nullptr) {
+        SVGDocument subDoc = SVGDocument::CreateFromHandle(svgImage->subDocument);
+        drawSubDocument(subDoc, sizedElement->bounds, ElementPreserveAspectRatio(data),
+                        instance.worldFromEntityTransform * surfaceFromCanvasTransform_, registry,
+                        entity);
+      }
+    }
+  } else if (const auto* externalUse = data.try_get<components::ExternalUseComponent>()) {
+    // External SVG sub-document referenced by <use>.
+    if (externalUse->subDocument) {
+      SVGDocument subDoc = SVGDocument::CreateFromHandle(externalUse->subDocument);
+      drawExternalUse(subDoc, externalUse->fragment, instance, style, registry, entity);
+    }
+  } else if (const auto* image = data.try_get<components::LoadedImageComponent>()) {
+    const std::optional<ImageParams> imageParams = toImageParams(instance, style, *image, registry);
+    if (!imageParams.has_value()) {
+      return;
+    }
+    const auto* sizedElement = data.try_get<components::ComputedSizedElementComponent>();
+    if (sizedElement == nullptr) {
+      renderer_.drawImage(*image->image, *imageParams);
+      return;
+    }
+    // The image is placed in, and clipped to, its viewport.
+    ResolvedClip imageClip;
+    imageClip.clipRect = sizedElement->bounds;
+    renderer_.pushClip(imageClip);
+    renderer_.pushTransform(ElementPreserveAspectRatio(data).elementContentFromViewBoxTransform(
+        sizedElement->bounds, imageParams->targetRect));
+    renderer_.drawImage(*image->image, *imageParams);
+    renderer_.popTransform();
+    renderer_.popClip();
+  }
+}
+
 bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEntity,
                                              Entity lastEntity,
                                              const std::function<bool()>& shouldCancel) {
@@ -3298,22 +3368,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
 
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, /*cullDraw=*/false);
     if (drawsElement) {
-      if (const auto* path = components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
-                                 .try_get<components::ComputedPathComponent>()) {
-        drawPathWithPaintOrder(view, registry, instance, *path, style, paint,
-                               instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
-      } else if (const Entity textRootEntity = InstanceTextRootEntity(registry, instance);
-                 textRootEntity != entt::null) {
-        DrawInstanceText(renderer_, registry, instance, entity, textRootEntity, style, paint,
-                         *textFrameCache_, textPreparationStats_);
-      } else if (const auto* image =
-                     instance.dataHandle(registry).try_get<components::LoadedImageComponent>()) {
-        const std::optional<ImageParams> imageParams =
-            toImageParams(instance, style, *image, registry);
-        if (imageParams.has_value()) {
-          renderer_.drawImage(*image->image, *imageParams);
-        }
-      }
+      drawElementContent(view, registry, instance, entity, style, paint);
     }
 
     if (HasPendingSubtree(view, registry, instance)) {
@@ -4172,79 +4227,7 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     components::ScopedFontResourceRender::recordDraw(registry, entity, cullDraw);
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
     if (drawsElement) {
-      if (const auto* path = components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
-                                 .try_get<components::ComputedPathComponent>()) {
-        drawPathWithPaintOrder(view, registry, instance, *path, style, paint,
-                               instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
-      } else if (const Entity textRootEntity = InstanceTextRootEntity(registry, instance);
-                 textRootEntity != entt::null) {
-        DrawInstanceText(renderer_, registry, instance, entity, textRootEntity, style, paint,
-                         *textFrameCache_, textPreparationStats_);
-      } else if (const auto* svgImage =
-                     instance.dataHandle(registry).try_get<components::LoadedSVGImageComponent>()) {
-        // SVG sub-document referenced by <image>.
-        if (svgImage->subDocument) {
-          const auto* sizedElement =
-              instance.dataHandle(registry).try_get<components::ComputedSizedElementComponent>();
-          if (verbose_) {
-            std::cout << "[svg-image] sizedElement=" << (sizedElement != nullptr);
-            if (sizedElement) {
-              std::cout << " bounds=" << sizedElement->bounds;
-            }
-            std::cout << "\n";
-          }
-          if (sizedElement != nullptr) {
-            const auto* preserveAspectRatioComp =
-                instance.dataHandle(registry).try_get<components::PreserveAspectRatioComponent>();
-            const PreserveAspectRatio aspectRatio =
-                preserveAspectRatioComp != nullptr ? preserveAspectRatioComp->preserveAspectRatio
-                                                   : PreserveAspectRatio::Default();
-            SVGDocument subDoc = SVGDocument::CreateFromHandle(svgImage->subDocument);
-            drawSubDocument(subDoc, sizedElement->bounds, aspectRatio,
-                            instance.worldFromEntityTransform * surfaceFromCanvasTransform_,
-                            registry, entity);
-          }
-        }
-      } else if (const auto* externalUse =
-                     instance.dataHandle(registry).try_get<components::ExternalUseComponent>()) {
-        // External SVG sub-document referenced by <use>.
-        if (externalUse->subDocument) {
-          SVGDocument subDoc = SVGDocument::CreateFromHandle(externalUse->subDocument);
-          drawExternalUse(subDoc, externalUse->fragment, instance, style, registry, entity);
-        }
-      } else if (const auto* image =
-                     instance.dataHandle(registry).try_get<components::LoadedImageComponent>()) {
-        const std::optional<ImageParams> imageParams =
-            toImageParams(instance, style, *image, registry);
-        if (imageParams.has_value()) {
-          const auto* sizedElement =
-              instance.dataHandle(registry).try_get<components::ComputedSizedElementComponent>();
-          const auto* preserveAspectRatio =
-              instance.dataHandle(registry).try_get<components::PreserveAspectRatioComponent>();
-
-          if (sizedElement != nullptr) {
-            ResolvedClip imageClip;
-            imageClip.clipRect = sizedElement->bounds;
-            renderer_.pushClip(imageClip);
-
-            const PreserveAspectRatio aspectRatio = preserveAspectRatio != nullptr
-                                                        ? preserveAspectRatio->preserveAspectRatio
-                                                        : PreserveAspectRatio::Default();
-            const Transform2d imageFromLocal = aspectRatio.elementContentFromViewBoxTransform(
-                sizedElement->bounds, imageParams->targetRect);
-            renderer_.pushTransform(imageFromLocal);
-            renderer_.drawImage(*image->image, *imageParams);
-            renderer_.popTransform();
-            renderer_.popClip();
-          } else {
-            renderer_.drawImage(*image->image, *imageParams);
-          }
-        }
-      } else if (const Entity textRootEntity = InstanceTextRootEntity(registry, instance);
-                 textRootEntity != entt::null) {
-        DrawInstanceText(renderer_, registry, instance, entity, textRootEntity, style, paint,
-                         *textFrameCache_, textPreparationStats_);
-      }
+      drawElementContent(view, registry, instance, entity, style, paint);
     }
 
     if (HasPendingSubtree(view, registry, instance)) {
@@ -4399,65 +4382,7 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
     components::ScopedFontResourceRender::recordDraw(registry, entity, cullDraw);
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
     if (drawsElement) {
-      if (const auto* path = components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
-                                 .try_get<components::ComputedPathComponent>()) {
-        drawPathWithPaintOrder(view, registry, instance, *path, style, paint,
-                               instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
-      } else if (const Entity textRootEntity = InstanceTextRootEntity(registry, instance);
-                 textRootEntity != entt::null) {
-        DrawInstanceText(renderer_, registry, instance, entity, textRootEntity, style, paint,
-                         *textFrameCache_, textPreparationStats_);
-      } else if (const auto* svgImage =
-                     instance.dataHandle(registry).try_get<components::LoadedSVGImageComponent>()) {
-        if (svgImage->subDocument) {
-          const auto* sizedElement =
-              instance.dataHandle(registry).try_get<components::ComputedSizedElementComponent>();
-          if (sizedElement != nullptr) {
-            const auto* preserveAspectRatioComp =
-                instance.dataHandle(registry).try_get<components::PreserveAspectRatioComponent>();
-            const PreserveAspectRatio aspectRatio =
-                preserveAspectRatioComp != nullptr ? preserveAspectRatioComp->preserveAspectRatio
-                                                   : PreserveAspectRatio::Default();
-
-            SVGDocument subDoc = SVGDocument::CreateFromHandle(svgImage->subDocument);
-            drawSubDocument(subDoc, sizedElement->bounds, aspectRatio,
-                            instance.worldFromEntityTransform * surfaceFromCanvasTransform_,
-                            registry, entity);
-          }
-        }
-      } else if (const auto* image =
-                     instance.dataHandle(registry).try_get<components::LoadedImageComponent>()) {
-        const std::optional<ImageParams> imageParams =
-            toImageParams(instance, style, *image, registry);
-        if (imageParams.has_value()) {
-          const auto* sizedElement =
-              instance.dataHandle(registry).try_get<components::ComputedSizedElementComponent>();
-          const auto* preserveAspectRatio =
-              instance.dataHandle(registry).try_get<components::PreserveAspectRatioComponent>();
-
-          if (sizedElement != nullptr) {
-            ResolvedClip imageClip;
-            imageClip.clipRect = sizedElement->bounds;
-            renderer_.pushClip(imageClip);
-
-            const PreserveAspectRatio par = preserveAspectRatio != nullptr
-                                                ? preserveAspectRatio->preserveAspectRatio
-                                                : PreserveAspectRatio::Default();
-            const Transform2d imageFromLocal = par.elementContentFromViewBoxTransform(
-                sizedElement->bounds, imageParams->targetRect);
-            renderer_.pushTransform(imageFromLocal);
-            renderer_.drawImage(*image->image, *imageParams);
-            renderer_.popTransform();
-            renderer_.popClip();
-          } else {
-            renderer_.drawImage(*image->image, *imageParams);
-          }
-        }
-      } else if (const Entity textRootEntity = InstanceTextRootEntity(registry, instance);
-                 textRootEntity != entt::null) {
-        DrawInstanceText(renderer_, registry, instance, entity, textRootEntity, style, paint,
-                         *textFrameCache_, textPreparationStats_);
-      }
+      drawElementContent(view, registry, instance, entity, style, paint);
     }
 
     if (instance.subtreeInfo) {
