@@ -24,6 +24,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGLinearGradientElement.h"
 #include "donner/svg/SVGMarkerElement.h"
+#include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
@@ -431,8 +432,6 @@ std::vector<EditCase> EditCases() {
       {"linear-href", TemplateOf(""), "href", "#q", TemplateOf(Href("#q"))},
       {"linear-remove-href", TemplateOf(Href("#q")), "href", nullptr, TemplateOf("")},
       {"linear-retarget-href", TemplateOf(Href("#q")), "href", "#r", TemplateOf(Href("#r"))},
-      {"linear-remove-href-keeps-xlink", TemplateOf("xlink:href='#r' href='#q'"), "href", nullptr,
-       TemplateOf("xlink:href='#r'")},
       {"linear-transform", LinearOf(""), "gradientTransform", "rotate(90 .5 .5)",
        LinearOf("gradientTransform='rotate(90 .5 .5)'")},
       {"radial-r", RadialOf(""), "r", "0.25", RadialOf("r='0.25'")},
@@ -519,6 +518,13 @@ std::vector<EditCase> EditCases() {
            "<text " + glyphs + "><textPath id='p' href='#a'>Text on</textPath></text>", "side",
            "right",
            "<text " + glyphs + "><textPath href='#a' side='right'>Text on</textPath></text>"),
+      text("text-path-remove-side",
+           "<text " + glyphs + "><textPath id='p' href='#a' side='right'>Text on</textPath></text>",
+           "side", nullptr, "<text " + glyphs + "><textPath href='#a'>Text on</textPath></text>"),
+      text("text-path-method",
+           "<text " + glyphs + "><textPath id='p' href='#a'>Text on</textPath></text>", "method",
+           "stretch",
+           "<text " + glyphs + "><textPath href='#a' method='stretch'>Text on</textPath></text>"),
       text("text-path-path",
            "<text " + glyphs + "><textPath id='p' href='#a'>Text on</textPath></text>", "path",
            "M1 4 L 15 4",
@@ -600,6 +606,40 @@ TEST_P(TypedAttributeEditScopeTest, HrefTakesPrecedenceOverXlinkHref) {
   EXPECT_THAT(gradient.href(), Optional(RcString("#other")));
   gradient.removeAttribute(AttributeName("xlink:href"));
   EXPECT_THAT(gradient.href(), Eq(std::nullopt));
+}
+
+// Loading and runtime edits disagree on a gradient that carries both links. The parser applies
+// attributes in order and `xlink:href` ends up winning, while a runtime edit applies the SVG 2 rule
+// that `href` takes precedence. This pins both behaviors until the load side follows the rule
+// (issues 2637 and 2685), at which point the loaded value below becomes `#q` as well.
+TEST_P(TypedAttributeEditScopeTest, LoadAndRuntimeHrefPrecedenceDifferUntilLoadFollowsTheSpec) {
+  SVGDocument document = Parse(TemplateOf("href='#q' xlink:href='#r'"), GetParam());
+  SVGLinearGradientElement gradient =
+      document.querySelector("#p")->cast<SVGLinearGradientElement>();
+  EXPECT_THAT(gradient.href(), Optional(RcString("#r")));
+
+  gradient.setAttribute(AttributeName("href"), "#q");
+  EXPECT_THAT(gradient.href(), Optional(RcString("#q")));
+}
+
+// `spacing` changes no pixels in this renderer, so its edits are checked on the typed state the
+// text layout reads.
+TEST_P(TypedAttributeEditScopeTest, TextPathSpacingEditUpdatesTheTypedState) {
+  SVGDocument document =
+      Parse(TextOf("<text font-size='6'><textPath id='p' href='#a'>Text on</textPath></text>"),
+            GetParam());
+  SVGElement textPath = *document.querySelector("#p");
+  const auto spacing = [&]() {
+    return textPath.unsafeEntityHandle().get<components::TextPathComponent>().spacing;
+  };
+  ASSERT_THAT(spacing(), Eq(components::TextPathSpacing::Exact));
+  textPath.setAttribute(AttributeName("spacing"), "auto");
+  EXPECT_THAT(spacing(), Eq(components::TextPathSpacing::Auto));
+  textPath.setAttribute(AttributeName("spacing"), "sideways");
+  EXPECT_THAT(spacing(), Eq(components::TextPathSpacing::Exact));
+  textPath.setAttribute(AttributeName("spacing"), "auto");
+  textPath.removeAttribute(AttributeName("spacing"));
+  EXPECT_THAT(spacing(), Eq(components::TextPathSpacing::Exact));
 }
 
 INSTANTIATE_TEST_SUITE_P(Sources, TypedAttributeEditScopeTest,

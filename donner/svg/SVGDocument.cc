@@ -35,6 +35,7 @@
 #include "donner/svg/components/ScopedRenderInvalidationRestore.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/TreeMutation.h"
+#include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationStateComponent.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/animation/AnimationTimeline.h"
@@ -1089,6 +1090,13 @@ std::optional<ParseDiagnostic> ReapplyTypedAttribute(std::string_view source,
                                                      const xml::XMLQualifiedNameRef& name) {
   if (name == xml::XMLQualifiedNameRef("id") || name == xml::XMLQualifiedNameRef("class") ||
       name == xml::XMLQualifiedNameRef("style")) {
+    return std::nullopt;
+  }
+  // While an animation overrides the attribute, the animation owns its typed state and applies the
+  // edited value as the new base once the animation no longer overrides it.
+  if (const auto* animated = element.entityHandle().try_get<components::AnimatedValuesComponent>();
+      animated != nullptr && name.namespacePrefix.empty() &&
+      animated->overrides.contains(std::string(name.name))) {
     return std::nullopt;
   }
   const bool filterFamily = IsFilterElementFamily(element.type());
