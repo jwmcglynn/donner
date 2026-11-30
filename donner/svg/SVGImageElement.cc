@@ -70,8 +70,7 @@ void SVGImageElement::setY(Lengthd value) {
 
 void SVGImageElement::setWidth(std::optional<Lengthd> value) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
-  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::width,
-                                 value);
+  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::width, value);
   InvalidateImage(handle_);
 }
 

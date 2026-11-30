@@ -862,8 +862,7 @@ public:
                            const SVGElement& parent) {
     const std::optional<RcString> maybeUri = child.getNamespaceUri(name.namespacePrefix);
     const bool isSvgNamespace = maybeUri == "http://www.w3.org/2000/svg";
-    if (isSvgNamespace || foreignSubtreeDepth_ > 0 ||
-        parent.type() == ElementType::ForeignObject) {
+    if (isSvgNamespace || foreignSubtreeDepth_ > 0 || parent.type() == ElementType::ForeignObject) {
       return isSvgNamespace;
     }
 

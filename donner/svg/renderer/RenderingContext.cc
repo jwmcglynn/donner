@@ -154,9 +154,9 @@ bool IsValidMarker(EntityHandle handle) {
  * Returns true if the element type participates in `<switch>` child selection. Per the SVG spec,
  * `<switch>` evaluates conditional processing attributes only on its direct children that are
  * directly-rendered element types (`a`, `foreignObject`, `g`, `svg`, `switch`, `text`, `use`,
- * `image`, and graphical shape elements). Any other child (descriptive elements such as `title`/`desc`/
- * `metadata`, `defs`, `symbol`, and unknown elements) is ignored and does not consume the selection
- * slot.
+ * `image`, and graphical shape elements). Any other child (descriptive elements such as
+ * `title`/`desc`/ `metadata`, `defs`, `symbol`, and unknown elements) is ignored and does not
+ * consume the selection slot.
  *
  * This is a positive whitelist of directly-rendered types, so non-rendered children are excluded
  * regardless of whether they are currently typed as \ref ElementType::Unknown or gain a dedicated

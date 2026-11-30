@@ -42,8 +42,7 @@ void SVGForeignObjectElement::setY(Lengthd value) {
 
 void SVGForeignObjectElement::setWidth(std::optional<Lengthd> value) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
-  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::width,
-                                 value);
+  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::width, value);
   InvalidateGeometry(handle_);
 }
 
