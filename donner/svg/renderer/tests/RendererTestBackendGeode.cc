@@ -218,8 +218,9 @@ public:
 ///
 /// The per-case budget is read as the watchdog reads it, except for its
 /// `--donner_test_timeout_seconds` flag: the watchdog's `main()` removes that flag from `argv`
-/// before any test runs and does not publish it, and no test target sets it (only the watchdog's own
-/// script tests do). `DONNER_TEST_TIMEOUT_SECONDS`, else the default, is what every target uses.
+/// before any test runs and does not publish it, and no test target sets it (only the watchdog's
+/// own script tests do). `DONNER_TEST_TIMEOUT_SECONDS`, else the default, is what every target
+/// uses.
 std::chrono::milliseconds TestFrameStallBound() {
   using std::chrono::milliseconds;
   // gtest records when the run started, after `main()` entry, so this reads slightly less than the
@@ -228,11 +229,11 @@ std::chrono::milliseconds TestFrameStallBound() {
       milliseconds(testing::UnitTest::GetInstance()->start_timestamp()));
   const auto elapsed = std::chrono::duration_cast<milliseconds>(
       std::max(std::chrono::system_clock::now() - started, std::chrono::system_clock::duration{}));
-  return TestFrameStallBoundFor(TestFrameStallInputs{
-      .testTimeout = SecondsFromEnvironment("TEST_TIMEOUT"),
-      .perCaseBudget = SecondsFromEnvironment("DONNER_TEST_TIMEOUT_SECONDS")
-                           .value_or(tests::kDefaultPerCaseBudget),
-      .elapsed = elapsed});
+  return TestFrameStallBoundFor(
+      TestFrameStallInputs{.testTimeout = SecondsFromEnvironment("TEST_TIMEOUT"),
+                           .perCaseBudget = SecondsFromEnvironment("DONNER_TEST_TIMEOUT_SECONDS")
+                                                .value_or(tests::kDefaultPerCaseBudget),
+                           .elapsed = elapsed});
 }
 
 /// Adds a test failure when \p wait shows that \p device is lost, naming the bounded wait that
@@ -304,7 +305,7 @@ std::chrono::milliseconds TestFrameStallBoundFor(const TestFrameStallInputs& inp
     const milliseconds deadline = *inputs.testTimeout - tests::WatchdogMargin(*inputs.testTimeout);
     const milliseconds beforeDeadline = deadline - inputs.elapsed - kTestFrameStallReportMargin;
     bound = beforeDeadline >= geode::kDefaultGpuWaitTimeout ? std::min(bound, beforeDeadline)
-                                                             : geode::kDefaultGpuWaitTimeout;
+                                                            : geode::kDefaultGpuWaitTimeout;
   }
   return bound;
 }

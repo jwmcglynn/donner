@@ -139,10 +139,9 @@ milliseconds StallBound(std::optional<milliseconds> testTimeout, milliseconds pe
 
 TEST(TestFrameStallBoundTest, IsNeverShorterThanTheProductionBoundAndStaysWithinItsCaps) {
   const milliseconds production = geode::kDefaultGpuWaitTimeout;
-  const std::optional<milliseconds> timeouts[] = {std::nullopt, seconds(1),  seconds(4),
-                                                  seconds(8),   seconds(9),  seconds(10),
-                                                  seconds(12),  seconds(60), seconds(300),
-                                                  seconds(900)};
+  const std::optional<milliseconds> timeouts[] = {
+      std::nullopt, seconds(1),  seconds(4),  seconds(8),   seconds(9),
+      seconds(10),  seconds(12), seconds(60), seconds(300), seconds(900)};
   const milliseconds budgets[] = {seconds(1),  seconds(4),  seconds(8),   seconds(9),
                                   seconds(10), seconds(60), seconds(300), seconds(3600)};
   int checked = 0;
@@ -159,8 +158,8 @@ TEST(TestFrameStallBoundTest, IsNeverShorterThanTheProductionBoundAndStaysWithin
             std::max(production, std::min(budget / 2, timeout.value_or(budget) / 2));
         ASSERT_LE(bound, cap);
         if (timeout) {
-          const milliseconds beforeDeadline = *timeout - tests::WatchdogMargin(*timeout) - elapsed -
-                                              kTestFrameStallReportMargin;
+          const milliseconds beforeDeadline =
+              *timeout - tests::WatchdogMargin(*timeout) - elapsed - kTestFrameStallReportMargin;
           if (beforeDeadline >= production) {
             ASSERT_LE(bound, beforeDeadline) << "the stall is reported before the watchdog fires";
           } else {
