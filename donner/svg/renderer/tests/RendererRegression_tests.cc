@@ -3801,7 +3801,7 @@ TEST_F(RendererRegressionTests, TextSpanContextPaintTakesTheContextElementPaint)
   // its own, since it would otherwise inherit the `<use>` element's stroke.
   constexpr std::string_view kText =
       R"svg(x="20" y="120" font-family="Noto Sans" font-size="60" )svg";
-  //
+
   // A gradient context paint keeps the context element's user space: the marker placed away from
   // the origin paints the canvas-space gradient, which the outline paths, drawn in the marker's
   // translated space, reach through a gradient transform that undoes the translation.
