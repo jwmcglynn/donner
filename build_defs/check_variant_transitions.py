@@ -38,6 +38,9 @@ REVIEWED_SITES = {
         "Wasm browser test package; compile sharing applies to native platforms only.",
     ("donner/svg/renderer/wasm/geode_browser_test_transition.bzl", "_enable_text"):
         "Wasm browser test package; compile sharing applies to native platforms only.",
+    ("build_defs/threading_symbol_check.bzl", "_checked_configuration"):
+        "Threading symbol check, not a test variant. It also sets the compilation mode, which is "
+        "not a variant setting, so that the checked objects are unoptimized.",
     ("tools/ci/shipped_product.bzl", "_shipped_configuration"):
         "Shipped product configuration, not a test variant. It also changes the compilation mode "
         "and compile options, so its libraries compile separately either way.",

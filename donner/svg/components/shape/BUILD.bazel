@@ -1,8 +1,9 @@
 load("@rules_cc//cc:defs.bzl", "cc_library")
-load("//build_defs:rules.bzl", "donner_cc_test")
+load("//build_defs:rules.bzl", "DONNER_THREADING_COPTS", "donner_cc_test")
 
 cc_library(
     name = "components",
+    copts = DONNER_THREADING_COPTS,
     srcs = [
         "CircleComponent.cc",
         "EllipseComponent.cc",
@@ -45,6 +46,7 @@ cc_library(
 
 cc_library(
     name = "shape_system",
+    copts = DONNER_THREADING_COPTS,
     srcs = [
         "BoundsGeometry.cc",
         "ShapeSystem.cc",

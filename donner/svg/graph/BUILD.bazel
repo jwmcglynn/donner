@@ -1,8 +1,9 @@
-load("//build_defs:rules.bzl", "ci_darwin_targets")
+load("//build_defs:rules.bzl", "DONNER_THREADING_COPTS", "ci_darwin_targets")
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
 cc_library(
     name = "graph",
+    copts = DONNER_THREADING_COPTS,
     srcs = [
         "Reference.cc",
     ],
