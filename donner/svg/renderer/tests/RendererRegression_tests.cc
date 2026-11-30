@@ -1008,43 +1008,48 @@ TEST_F(RendererRegressionTests, IdentityColorMatrixLeavesLinearRgbInputUnchanged
 // the same pixels as an unfiltered rect there, at 1.5x and 3x viewBox scales (30 and 60 device
 // pixels of displacement).
 TEST_F(RendererRegressionTests, DisplacementMapScaleFollowsTheDeviceScale) {
-  for (const int canvas : {300, 600}) {
-    SCOPED_TRACE(canvas);
-    const auto render = [&](std::string_view content) {
-      SVGDocument document = ParseSvg(
-          R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width=")svg" +
-          std::to_string(canvas) + R"svg(" height=")svg" + std::to_string(canvas) + R"svg(">)svg" +
-          std::string(content) + "</svg>");
-      document.setCanvasSize(canvas, canvas);
-      return RenderDocumentWithBackend(document, ActiveRendererBackend());
-    };
-    const RendererBitmap moved =
-        render(R"svg(<rect x="30" y="70" width="100" height="100" fill="seagreen"/>)svg");
-    AssertVisibleFixture(moved, "displacement_expected_visible");
-    {
-      int unmovedPixels = -1;
-      testing::TestPartResultArray differences;
+  // The CPU renderer is checked explicitly as well, since it is the one that drew the source too
+  // close before this was fixed.
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const int canvas : {300, 600}) {
+      SCOPED_TRACE(testing::Message() << RendererBackendName(backend) << " " << canvas);
+      const auto render = [&](std::string_view content) {
+        SVGDocument document = ParseSvg(
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width=")svg" +
+            std::to_string(canvas) + R"svg(" height=")svg" + std::to_string(canvas) +
+            R"svg(">)svg" + std::string(content) + "</svg>");
+        document.setCanvasSize(canvas, canvas);
+        return RenderDocumentWithBackend(document, backend);
+      };
+      const RendererBitmap moved =
+          render(R"svg(<rect x="30" y="70" width="100" height="100" fill="seagreen"/>)svg");
+      AssertVisibleFixture(moved, "displacement_expected_visible");
       {
-        testing::ScopedFakeTestPartResultReporter capture(
-            testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-        editor::tests::CompareBitmapToBitmap(
-            render(R"svg(<rect x="50" y="50" width="100" height="100" fill="seagreen"/>)svg"),
-            moved, "displacement_premise", editor::tests::PixelmatchIdentityParams(),
-            &unmovedPixels);
+        int unmovedPixels = -1;
+        testing::TestPartResultArray differences;
+        {
+          testing::ScopedFakeTestPartResultReporter capture(
+              testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD,
+              &differences);
+          editor::tests::CompareBitmapToBitmap(
+              render(R"svg(<rect x="50" y="50" width="100" height="100" fill="seagreen"/>)svg"),
+              moved, "displacement_premise", editor::tests::PixelmatchIdentityParams(),
+              &unmovedPixels);
+        }
+        ASSERT_THAT(unmovedPixels, testing::Gt(0)) << "the displacement must move the rect";
       }
-      ASSERT_THAT(unmovedPixels, testing::Gt(0)) << "the displacement must move the rect";
-    }
-    for (std::string_view opacity : {"1", "0.5"}) {
-      SCOPED_TRACE(opacity);
-      editor::tests::CompareBitmapToBitmap(
-          render(
-              R"svg(<filter id="f" x="-0.5" y="-0.5" width="2" height="2")svg"
-              R"svg( color-interpolation-filters="sRGB"><feFlood flood-color="red" flood-opacity=")svg" +
-              std::string(opacity) +
-              R"svg(" result="map"/><feDisplacementMap in="SourceGraphic" in2="map" scale="40")svg"
-              R"svg( xChannelSelector="R" yChannelSelector="G"/></filter>)svg"
-              R"svg(<rect x="50" y="50" width="100" height="100" fill="seagreen" filter="url(#f)"/>)svg"),
-          moved, "displacement_matches_moved_rect", editor::tests::PixelmatchIdentityParams());
+      for (std::string_view opacity : {"1", "0.5"}) {
+        SCOPED_TRACE(opacity);
+        editor::tests::CompareBitmapToBitmap(
+            render(
+                R"svg(<filter id="f" x="-0.5" y="-0.5" width="2" height="2")svg"
+                R"svg( color-interpolation-filters="sRGB"><feFlood flood-color="red" flood-opacity=")svg" +
+                std::string(opacity) +
+                R"svg(" result="map"/><feDisplacementMap in="SourceGraphic" in2="map" scale="40")svg"
+                R"svg( xChannelSelector="R" yChannelSelector="G"/></filter>)svg"
+                R"svg(<rect x="50" y="50" width="100" height="100" fill="seagreen" filter="url(#f)"/>)svg"),
+            moved, "displacement_matches_moved_rect", editor::tests::PixelmatchIdentityParams());
+      }
     }
   }
 }
