@@ -1012,6 +1012,7 @@ playwright_bin.playwright_test(
         "playwright.config.js",
         "playwright.standalone-geode.bazel.config.js",
         "remote-webserver.mjs",
+        "standalone-geode-bitmap-compare.ts",
         "standalone-geode-browser-renderer.spec.ts",
         "test-timing.cjs",
         ":node_modules/@playwright/test",
@@ -1406,6 +1407,47 @@ js_test(
     env = {
         "DONNER_BROWSER_GOLDEN_COMPARE": "$(rootpath //donner/editor/tests:standalone_geode_browser_png_compare)",
         "DONNER_GPU_TRANSFER_COMPARISON": "$(rootpath :gpu_image_transfer_comparison_node)",
+    },
+    node_options = ["--test"],
+)
+
+# The bitmap comparison helper of standalone-geode-browser-renderer.spec.ts, bundled for Node so
+# its browser-free test can load it.
+js_run_binary(
+    name = "standalone_geode_bitmap_compare_node",
+    testonly = True,
+    srcs = [
+        "browser-bitmap-comparator.ts",
+        "standalone-geode-bitmap-compare.ts",
+    ],
+    outs = ["standalone-geode-bitmap-compare.cjs"],
+    args = [
+        "standalone-geode-bitmap-compare.ts",
+        "--bundle",
+        "--platform=node",
+        "--format=cjs",
+        "--outfile=standalone-geode-bitmap-compare.cjs",
+    ],
+    chdir = package_name(),
+    tool = ":esbuild",
+    # The esbuild entry point belongs to the execution platform.
+    use_execroot_entry_point = False,
+)
+
+js_test(
+    name = "standalone_geode_bitmap_compare_tests",
+    size = "small",
+    copy_data_to_bin = False,
+    data = [
+        "incomplete-comparators.mjs",
+        ":node_modules/pngjs",
+        ":standalone_geode_bitmap_compare_node",
+        "//donner/editor/tests:standalone_geode_browser_png_compare",
+    ],
+    entry_point = "standalone-geode-bitmap-compare_tests.mjs",
+    env = {
+        "DONNER_BROWSER_GOLDEN_COMPARE": "$(rootpath //donner/editor/tests:standalone_geode_browser_png_compare)",
+        "DONNER_STANDALONE_GEODE_BITMAP_COMPARE": "$(rootpath :standalone_geode_bitmap_compare_node)",
     },
     node_options = ["--test"],
 )
