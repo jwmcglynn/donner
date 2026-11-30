@@ -2463,11 +2463,15 @@ donner_cc_test(
     deps = [
         ":renderer_test_backend",
         "//donner/base",
+        "//donner/base:gtest_timeout_budget",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/parser",
         "@com_google_gtest//:gtest_main",
-    ],
+    ] + select({
+        "//donner/svg/renderer:renderer_backend_geode": ["//donner/svg/renderer/geode:geode_device"],
+        "//conditions:default": [],
+    }),
 )
 
 donner_cc_test(

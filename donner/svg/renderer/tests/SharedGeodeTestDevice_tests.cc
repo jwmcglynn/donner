@@ -1,21 +1,29 @@
 /// @file
 /// Tests for the Geode test backend's shared device: the test that loses it reports the loss, the
-/// next render gets a new device and correct pixels, and replacements stop at the per-process cap.
+/// next render gets a new device and correct pixels, and replacements stop at the per-process cap;
+/// and for the frame stall bound, which is never shorter than the production bound.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <chrono>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/tests/GtestTimeoutBudget.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
+#ifdef DONNER_GEODE_BACKEND_AVAILABLE
+#include "donner/svg/renderer/geode/GeodeGpuWait.h"
+#endif
 
 namespace donner::svg {
 namespace {
@@ -118,6 +126,73 @@ TEST_F(SharedGeodeTestDeviceTest, ReplacementsStopAtTheCapAndLaterRendersFail) {
   EXPECT_THAT(log.find(capMessage, first + 1), Eq(std::string::npos))
       << "the cap is reported once:\n"
       << log;
+}
+
+using std::chrono::milliseconds;
+using std::chrono::seconds;
+
+milliseconds StallBound(std::optional<milliseconds> testTimeout, milliseconds perCaseBudget,
+                        milliseconds elapsed) {
+  return TestFrameStallBoundFor(TestFrameStallInputs{
+      .testTimeout = testTimeout, .perCaseBudget = perCaseBudget, .elapsed = elapsed});
+}
+
+TEST(TestFrameStallBoundTest, IsNeverShorterThanTheProductionBoundAndStaysWithinItsCaps) {
+  const milliseconds production = geode::kDefaultGpuWaitTimeout;
+  const std::optional<milliseconds> timeouts[] = {std::nullopt, seconds(1),  seconds(4),
+                                                  seconds(8),   seconds(9),  seconds(10),
+                                                  seconds(12),  seconds(60), seconds(300),
+                                                  seconds(900)};
+  const milliseconds budgets[] = {seconds(1),  seconds(4),  seconds(8),   seconds(9),
+                                  seconds(10), seconds(60), seconds(300), seconds(3600)};
+  int checked = 0;
+  for (const std::optional<milliseconds> timeout : timeouts) {
+    for (const milliseconds budget : budgets) {
+      const milliseconds end = timeout.value_or(seconds(120)) + seconds(5);
+      for (milliseconds elapsed{0}; elapsed <= end; elapsed += milliseconds(250)) {
+        SCOPED_TRACE(testing::Message()
+                     << "timeout=" << (timeout ? timeout->count() : -1)
+                     << "ms budget=" << budget.count() << "ms elapsed=" << elapsed.count() << "ms");
+        const milliseconds bound = StallBound(timeout, budget, elapsed);
+        ASSERT_GE(bound, production);
+        const milliseconds cap =
+            std::max(production, std::min(budget / 2, timeout.value_or(budget) / 2));
+        ASSERT_LE(bound, cap);
+        if (timeout) {
+          const milliseconds beforeDeadline = *timeout - tests::WatchdogMargin(*timeout) - elapsed -
+                                              kTestFrameStallReportMargin;
+          if (beforeDeadline >= production) {
+            ASSERT_LE(bound, beforeDeadline) << "the stall is reported before the watchdog fires";
+          } else {
+            ASSERT_EQ(bound, production) << "near the deadline the production bound applies";
+          }
+        }
+        ++checked;
+      }
+    }
+  }
+  EXPECT_GT(checked, 10000);
+}
+
+TEST(TestFrameStallBoundTest, KeepsTheProductionBoundWhereAShorterWaitWouldDeclareASlowFrameLost) {
+  const milliseconds production = geode::kDefaultGpuWaitTimeout;
+  // Six seconds left before the deadline of a 60-second test (55 s from `main()`): a frame 4.5 s
+  // between submissions still passes.
+  EXPECT_EQ(StallBound(seconds(60), seconds(60), seconds(49)), production);
+  // A test timeout under 10 seconds.
+  EXPECT_EQ(StallBound(seconds(8), seconds(60), seconds(0)), production);
+  // A per-case budget under 10 seconds.
+  EXPECT_EQ(StallBound(seconds(60), seconds(8), seconds(0)), production);
+}
+
+TEST(TestFrameStallBoundTest, WaitsLongerThanProductionWhereTheTestHasTime) {
+  // Half the per-case default at the start of a small or a long test.
+  EXPECT_EQ(StallBound(seconds(60), seconds(60), seconds(0)), seconds(30));
+  EXPECT_EQ(StallBound(seconds(900), seconds(60), seconds(0)), seconds(30));
+  // Outside Bazel, half the per-case budget.
+  EXPECT_EQ(StallBound(std::nullopt, seconds(300), seconds(0)), seconds(150));
+  // Late in a long shard: deadline 895 s, 880 s elapsed, 2 s margin.
+  EXPECT_EQ(StallBound(seconds(900), seconds(300), seconds(880)), seconds(13));
 }
 
 #else

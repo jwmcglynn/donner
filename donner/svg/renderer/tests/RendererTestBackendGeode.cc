@@ -25,10 +25,6 @@ namespace donner::svg {
 
 namespace {
 
-/// When this test process started, close enough to `main()` entry for the watchdog deadline, which
-/// is measured from there.
-const std::chrono::steady_clock::time_point kProcessStart = std::chrono::steady_clock::now();
-
 struct SharedGeodeBackendState {
   std::shared_ptr<geode::GeodeDevice> device;
   std::unique_ptr<RendererGeode> renderer;
@@ -217,36 +213,26 @@ public:
 [[maybe_unused]] const ::testing::Environment* const geodeBackendEnvironment =
     ::testing::AddGlobalTestEnvironment(new GeodeBackendEnvironment);
 
-/**
- * How long a test frame's GPU work may go without completing a submission before the test reports
- * a stall. It is the shortest of half the test's timeout (`TEST_TIMEOUT`), half the per-case
- * watchdog budget (`DONNER_TEST_TIMEOUT_SECONDS`, else its 60-second default), and the time left
- * before the watchdog's whole-run deadline less a reporting margin, measured from process start;
- * and never less than one second.
- *
- * The production bound (5 seconds) counts progress per completed submission. A software rasterizer
- * finishes a submission only when all of its work is done, so one heavy frame on a busy executor
- * can go longer than that without signalling while it is still running. A correctness test only
- * needs to catch a device that really stopped, so it waits as long as it can and still reports the
- * specific stall before a watchdog or Bazel ends the test, even late in a long shard.
- */
+/// The stall bound for this process now: `TEST_TIMEOUT` and the per-case budget from the
+/// environment (see \ref TestFrameStallBoundFor), and the time since the test run started.
+///
+/// The per-case budget is read as the watchdog reads it, except for its
+/// `--donner_test_timeout_seconds` flag: the watchdog's `main()` removes that flag from `argv`
+/// before any test runs and does not publish it, and no test target sets it (only the watchdog's own
+/// script tests do). `DONNER_TEST_TIMEOUT_SECONDS`, else the default, is what every target uses.
 std::chrono::milliseconds TestFrameStallBound() {
   using std::chrono::milliseconds;
-  constexpr milliseconds kReportMargin = std::chrono::seconds(2);
-  constexpr milliseconds kMinimum = std::chrono::seconds(1);
-  const milliseconds perCase =
-      SecondsFromEnvironment("DONNER_TEST_TIMEOUT_SECONDS").value_or(tests::kDefaultPerCaseBudget);
-  milliseconds bound = perCase / 2;
-  if (const std::optional<milliseconds> timeout = SecondsFromEnvironment("TEST_TIMEOUT")) {
-    bound = std::min(bound, *timeout / 2);
-  }
-  if (const std::optional<milliseconds> deadline =
-          tests::WatchdogDeadline(std::getenv("TEST_TIMEOUT"))) {
-    const auto elapsed =
-        std::chrono::duration_cast<milliseconds>(std::chrono::steady_clock::now() - kProcessStart);
-    bound = std::min(bound, *deadline - elapsed - kReportMargin);
-  }
-  return std::max(bound, kMinimum);
+  // gtest records when the run started, after `main()` entry, so this reads slightly less than the
+  // watchdog's elapsed time; the reporting margin covers the difference.
+  const auto started = std::chrono::system_clock::time_point(
+      milliseconds(testing::UnitTest::GetInstance()->start_timestamp()));
+  const auto elapsed = std::chrono::duration_cast<milliseconds>(
+      std::max(std::chrono::system_clock::now() - started, std::chrono::system_clock::duration{}));
+  return TestFrameStallBoundFor(TestFrameStallInputs{
+      .testTimeout = SecondsFromEnvironment("TEST_TIMEOUT"),
+      .perCaseBudget = SecondsFromEnvironment("DONNER_TEST_TIMEOUT_SECONDS")
+                           .value_or(tests::kDefaultPerCaseBudget),
+      .elapsed = elapsed});
 }
 
 /// Adds a test failure when \p wait shows that \p device is lost, naming the bounded wait that
@@ -264,8 +250,8 @@ void ReportSharedDeviceLoss(const geode::GeodeDevice& device, geode::GpuWaitResu
   constexpr std::string_view kCause =
       "; the cause is logged above as \"[gpu] Device declared lost\"";
   if (loss.timedOutSite == gpu::DeviceLostWaitSite::None) {
-    ADD_FAILURE() << "the shared Geode test device is lost, declared by the backend or by a frame "
-                  << "that could not be recorded or submitted" << kCause;
+    ADD_FAILURE() << "the shared Geode test device is lost, declared lost without a timed-out wait"
+                  << kCause;
   } else {
     ADD_FAILURE() << "the shared Geode test device is lost, declared by a " << loss.timedOutSite
                   << " wait that gave up after " << loss.timedOutElapsedMs << " ms" << kCause;
@@ -303,6 +289,25 @@ RendererBitmap GeodeRenderForAscii(SVGDocument& document) {
 }
 
 }  // namespace
+
+std::chrono::milliseconds TestFrameStallBoundFor(const TestFrameStallInputs& inputs) {
+  using std::chrono::milliseconds;
+  milliseconds bound = inputs.perCaseBudget / 2;
+  if (inputs.testTimeout) {
+    bound = std::min(bound, *inputs.testTimeout / 2);
+  }
+  bound = std::max(bound, geode::kDefaultGpuWaitTimeout);
+  if (inputs.testTimeout) {
+    // Applied only while it leaves at least the production bound. Nearer the deadline the
+    // production bound applies: a shorter wait would declare a slow frame lost, and the watchdog
+    // names the case if the run reaches its deadline.
+    const milliseconds deadline = *inputs.testTimeout - tests::WatchdogMargin(*inputs.testTimeout);
+    const milliseconds beforeDeadline = deadline - inputs.elapsed - kTestFrameStallReportMargin;
+    bound = beforeDeadline >= geode::kDefaultGpuWaitTimeout ? std::min(bound, beforeDeadline)
+                                                             : geode::kDefaultGpuWaitTimeout;
+  }
+  return bound;
+}
 
 void MarkSharedGeodeTestDeviceLostForTesting() {
   SharedTestDevice()->markDeviceLost("test-injected loss of the shared Geode test device");
