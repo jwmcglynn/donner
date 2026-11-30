@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <map>
 #include <ostream>
 #include <sstream>
 #include <string>
@@ -26,6 +27,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGPathElement.h"
+#include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -925,6 +927,115 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingEle
                                              editor::tests::PixelmatchIdentityParams());
       }
     }
+  }
+}
+
+// A pending document-wide restyle redraws every tile, so only edits that request one may pay for
+// it. Each edit here is applied after warm frames, with `#drag` held in an active drag and a
+// filtered element in a layer of its own; the case records whether the edit requested a
+// document-wide restyle and how many tiles the next frame re-rasterized, and checks it against a
+// full render. Interactive edits keep their precise invalidation: a drag move takes the fast path
+// and re-rasterizes nothing.
+TEST_F(CompositorGoldenTest, OnlyDocumentWideRestyleEditsRedrawEveryTile) {
+  struct Edit {
+    const char* name;
+    bool documentWideRestyle;  ///< Whether the edit requests a document-wide restyle.
+    void (*apply)(SVGDocument& document);
+  };
+  const std::array<Edit, 9> edits = {{
+      {"drag_move", false,
+       [](SVGDocument& d) {
+         d.querySelector("#drag")->cast<SVGGraphicsElement>().setTransform(
+             Transform2d::Translate(Vector2d(7, 3)));
+       }},
+      {"fill", false,
+       [](SVGDocument& d) {
+         d.querySelector("#plain")->setAttribute(xml::XMLQualifiedNameRef("fill"), "orange");
+       }},
+      {"opacity", false,
+       [](SVGDocument& d) {
+         d.querySelector("#plain")->setAttribute(xml::XMLQualifiedNameRef("opacity"), "0.5");
+       }},
+      {"geometry", false,
+       [](SVGDocument& d) {
+         d.querySelector("#plain")->setAttribute(xml::XMLQualifiedNameRef("width"), "30");
+       }},
+      {"style_attribute", false,
+       [](SVGDocument& d) {
+         d.querySelector("#plain")->setAttribute(xml::XMLQualifiedNameRef("style"), "fill: teal");
+       }},
+      {"class", true,
+       [](SVGDocument& d) {
+         d.querySelector("#plain")->setAttribute(xml::XMLQualifiedNameRef("class"), "hot");
+       }},
+      {"id", true, [](SVGDocument& d) { d.querySelector("#plain")->setId("renamed"); }},
+      {"generic_attribute", true,
+       [](SVGDocument& d) {
+         d.querySelector("#plain")->setAttribute(xml::XMLQualifiedNameRef("data-note"), "x");
+       }},
+      {"stylesheet", true,
+       [](SVGDocument& d) {
+         d.querySelector("style")->cast<SVGStyleElement>().setContents(".hot { fill: navy; }");
+       }},
+  }};
+  for (const Edit& edit : edits) {
+    SCOPED_TRACE(edit.name);
+    SVGDocument document = parseDocument(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+        <style>.hot { fill: maroon; }</style>
+        <defs><filter id="f"><feOffset dx="2" dy="2"/></filter></defs>
+        <rect width="200" height="100" fill="white"/>
+        <rect id="plain" x="10" y="10" width="40" height="30" fill="green"/>
+        <circle cx="100" cy="50" r="20" fill="purple" filter="url(#f)"/>
+        <rect id="drag" x="150" y="40" width="30" height="30" fill="blue"/>
+      </svg>)svg");
+    CompositorController compositor(document, renderer_);
+    compositor.renderFrame(viewport_);
+    const Entity drag = document.querySelector("#drag")->unsafeEntityHandle().entity();
+    ASSERT_EQ(compositor.promoteEntity(drag, InteractionHint::ActiveDrag),
+              CompositorController::PromoteResult::PromotedLayer);
+    compositor.renderFrame(viewport_);
+    compositor.renderFrame(viewport_);
+    std::map<uint64_t, uint64_t> generations;
+    for (const CompositorTile& tile : compositor.snapshotTilesForUpload()) {
+      generations[tile.tileId] = tile.generation;
+    }
+    const uint64_t fastPathFrames = compositor.fastPathCountersForTesting().fastPathFrames;
+
+    edit.apply(document);
+    const auto& state = document.unsafeRegistry().ctx().get<components::RenderTreeState>();
+    EXPECT_EQ(state.needsFullStyleRecompute && !state.needsFullRebuild, edit.documentWideRestyle)
+        << "whether the edit requests a document-wide restyle and nothing more";
+    compositor.renderFrame(viewport_);
+
+    int redrawn = 0;
+    int tiles = 0;
+    for (const CompositorTile& tile : compositor.snapshotTilesForUpload()) {
+      ++tiles;
+      const auto it = generations.find(tile.tileId);
+      if (it == generations.end() || it->second != tile.generation) {
+        ++redrawn;
+      }
+    }
+    std::cout << "[restyle-cost] " << edit.name << ": " << redrawn << " of " << tiles
+              << " tiles re-rasterized, rasterize "
+              << compositor.lastRenderFrameStats().cachedRasterizeMs +
+                     compositor.lastRenderFrameStats().immediateRasterizeMs
+              << " ms\n";
+    if (std::string_view(edit.name) == "drag_move") {
+      EXPECT_EQ(compositor.fastPathCountersForTesting().fastPathFrames, fastPathFrames + 1u);
+      EXPECT_EQ(redrawn, 0) << "a drag move reuses every tile";
+    } else if (edit.documentWideRestyle) {
+      EXPECT_EQ(redrawn, tiles) << "a document-wide restyle redraws every tile";
+    } else {
+      EXPECT_LT(redrawn, tiles) << "a precise edit keeps the tiles it does not touch";
+    }
+    svg::Renderer referenceRenderer;
+    RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
+    editor::tests::CompareBitmapToBitmap(renderer_.takeSnapshot(),
+                                         referenceRenderer.takeSnapshot(),
+                                         std::string("restyle_cost_") + edit.name,
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
