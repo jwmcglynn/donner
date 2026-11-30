@@ -16,6 +16,7 @@
 
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/components/shadow/OffscreenShadowTreeComponent.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
@@ -139,7 +140,9 @@ std::string PatternPainted(std::string_view paint) {
   return "<defs><pattern id='stripes' patternUnits='userSpaceOnUse' width='4' height='4'><rect "
          "width='2' height='4' fill='blue'/></pattern><pattern id='dots' "
          "patternUnits='userSpaceOnUse' width='4' height='4'><rect width='2' height='2' "
-         "fill='green'/></pattern></defs><rect x='2' y='2' width='12' height='12' "
+         "fill='green'/></pattern><linearGradient id='fade'><stop offset='0' stop-color='red'/>"
+         "<stop offset='1' stop-color='yellow'/></linearGradient></defs><rect x='2' y='2' "
+         "width='12' height='12' "
          "stroke-width='2' " +
          std::string(paint) + "/>";
 }
@@ -177,6 +180,8 @@ std::vector<EditCase> EditCases() {
                    "url(#dots)", PatternPainted(With("fill", "url(#dots)"))});
   cases.push_back({"fill-pattern-to-color", PatternPainted(With("fill", "url(#stripes)")), "fill",
                    "red", PatternPainted(With("fill", "red"))});
+  cases.push_back({"fill-pattern-to-gradient", PatternPainted(With("fill", "url(#stripes)")),
+                   "fill", "url(#fade)", PatternPainted(With("fill", "url(#fade)"))});
   cases.push_back({"stroke-pattern-switch",
                    PatternPainted("fill='none' " + With("stroke", "url(#stripes)")), "stroke",
                    "url(#dots)", PatternPainted("fill='none' " + With("stroke", "url(#dots)"))});
@@ -206,6 +211,30 @@ INSTANTIATE_TEST_SUITE_P(Edits, PaintReferenceChangeTest,
                                           testing::Values(Timing::FirstFrame, Timing::Warm,
                                                           Timing::Retained)),
                          CaseName);
+
+// An element that stops referencing a marker, pattern or mask keeps no offscreen branch for it, so
+// the next rebuild instantiates no content for the old reference.
+TEST(PaintReferenceChangeStateTest, DroppedReferencesLeaveNoOffscreenBranch) {
+  SVGDocument document =
+      instantiateSubtree(MarkedPath("marker-start='url(#red)' marker-end='url(#blue)' id='p'"));
+  (void)RenderDocumentWithActiveBackend(document);
+  SVGElement path = *document.querySelector("#p");
+  const auto branchHref = [&](components::ShadowBranchType branch) {
+    const auto* offscreen =
+        path.unsafeEntityHandle().try_get<components::OffscreenShadowTreeComponent>();
+    return offscreen != nullptr ? offscreen->branchHref(branch) : std::nullopt;
+  };
+  ASSERT_THAT(branchHref(components::ShadowBranchType::OffscreenMarkerStart),
+              Optional(RcString("#red")));
+
+  path.setAttribute("marker-start", "none");
+  path.setAttribute("marker-end", "url(#missing)");
+  (void)RenderDocumentWithActiveBackend(document);
+  EXPECT_THAT(branchHref(components::ShadowBranchType::OffscreenMarkerStart),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(branchHref(components::ShadowBranchType::OffscreenMarkerEnd),
+              testing::Eq(std::nullopt));
+}
 
 }  // namespace
 }  // namespace donner::svg
