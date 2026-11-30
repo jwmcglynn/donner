@@ -8,8 +8,8 @@
  * The `<foreignObject>` is the first child of a `<switch>`, followed by a fallback group. It
  * carries no conditions, so the switch always selects it and the fallback is not drawn. The
  * fallback becomes live when the element carries
- * `requiredExtensions="https://donnersvg.com/extensions/RenderTarget"` and the host declares that
- * extension with `SVGDocument::setSupportedExtensions`: then a document shown without the
+ * `requiredExtensions="https://donnersvg.com/extensions/RenderTarget"`, once the host can declare
+ * the extensions it supports for `requiredExtensions`: then a document shown without that
  * declaration draws the fallback.
  *
  * Headless, the default, renders every frame and writes PNGs for the chosen ones; it exits
@@ -210,10 +210,10 @@ std::optional<donner::svg::SVGForeignObjectElement> VideoElement(
     std::cerr << "The player has no <foreignObject id=\"video\">\n";
     return std::nullopt;
   }
-  // The player's element carries no requiredExtensions, so nothing is declared here. Gating it
-  // with requiredExtensions="https://donnersvg.com/extensions/RenderTarget" takes this
-  // declaration, before the first draw:
-  //   document.setSupportedExtensions({donner::RcString(donner::svg::kRenderTargetExtension)});
+  // The player's element carries no requiredExtensions, so the host declares nothing. Gating it
+  // with requiredExtensions="https://donnersvg.com/extensions/RenderTarget" also takes declaring
+  // that IRI here, before the first draw, among the extensions the host supports for
+  // `requiredExtensions`.
   return element->cast<donner::svg::SVGForeignObjectElement>();
 }
 

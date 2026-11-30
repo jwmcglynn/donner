@@ -12,6 +12,7 @@
 #include <variant>
 #include <vector>
 
+#include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
 #include "donner/svg/renderer/RendererImage.h"
 
@@ -129,7 +130,7 @@ public:
    * @param decoder Decoder for `file.dimensions`, or null, which fails the first \ref next.
    * @param limits Limits to enforce; pass the ones the file was parsed with.
    */
-  FrameStream(const IvfFile& file, std::unique_ptr<VideoDecoder> decoder,
+  FrameStream(const IvfFile& file UTILS_LIFETIME_BOUND, std::unique_ptr<VideoDecoder> decoder,
               const VideoLimits& limits = {});
 
   /// The next frame as an opaque RGBA bitmap, or null at the end of the clip or on an error.

@@ -12,8 +12,8 @@
   <!-- The host binds each decoded video frame to #video. A <switch> draws its first child whose
        conditions hold. #video carries no conditions, so it is always selected and the fallback
        is not drawn. The fallback becomes live when #video carries
-       requiredExtensions="https://donnersvg.com/extensions/RenderTarget" and the host declares
-       that extension with SVGDocument::setSupportedExtensions; a document shown without the
+       requiredExtensions="https://donnersvg.com/extensions/RenderTarget", once the host declares
+       the extensions it supports for requiredExtensions; a document shown without that
        declaration then draws the fallback. -->
   <switch>
     <foreignObject id="video" x="40" y="30" width="320" height="180"/>

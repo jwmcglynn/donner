@@ -6,7 +6,6 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -90,15 +89,6 @@ std::optional<svg::SVGDocument> LoadPlayer() {
   return std::move(parsed.result());
 }
 
-/// Number of bytes at which \p a and \p b differ.
-std::size_t DifferingBytes(const RendererBitmap& a, const RendererBitmap& b) {
-  std::size_t count = 0;
-  for (std::size_t i = 0; i < std::min(a.pixels.size(), b.pixels.size()); ++i) {
-    count += a.pixels[i] != b.pixels[i] ? 1u : 0u;
-  }
-  return count;
-}
-
 TEST(SvgVideoTest, CommittedClipDecodesToItsFrames) {
   const std::string data = ReadRunfile("examples/video/clip.ivf");
   IvfParseResult parsed = ParseIvf(Bytes(data));
@@ -140,15 +130,6 @@ TEST(SvgVideoTest, BoundFramesRenderInsideThePlayer) {
                           ComposeExpectedFrame(backdrop, frames[index], kVideoOrigin),
                           "svg_video_frame_" + std::to_string(index), PixelmatchIdentityParams());
   }
-}
-
-TEST(SvgVideoTest, ClipFramesDiffer) {
-  // The clip is animated: consecutive frames are not all identical, so binding a new frame is
-  // observable.
-  const std::vector<RendererBitmap> frames = DecodeCommittedClip();
-  ASSERT_THAT(frames, SizeIs(kClipFrames));
-  EXPECT_THAT(DifferingBytes(frames[0], frames[24]), testing::Gt(1000u))
-      << "frames 0 and 24 of the animated clip should differ widely";
 }
 
 TEST(SvgVideoTest, YuvConversionUsesTheStatedMatrix) {

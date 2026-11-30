@@ -35,7 +35,10 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
       __builtin_trap();
     }
   }
-  if (stream.retainedPictureBytes() != 0 || stream.framesReturned() > limits.maxFrames * 2) {
+  // Each compressed frame and the final flush may each yield up to maxPendingPictures pictures.
+  const std::size_t maxPictures =
+      limits.maxFrames * limits.maxPendingPictures + limits.maxPendingPictures;
+  if (stream.retainedPictureBytes() != 0 || stream.framesReturned() > maxPictures) {
     __builtin_trap();
   }
   return 0;

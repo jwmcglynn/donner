@@ -21,7 +21,7 @@ namespace donner::editor::tests {
  * @param backdrop What the renderer draws without the frame.
  * @param frame Pixels to place, RGBA with `frame.rowBytes` between rows.
  * @param offset Device position of the frame's top-left pixel.
- * @param scale Whole-pixel block each frame pixel covers.
+ * @param scale Whole-pixel block each frame pixel covers; both components must be positive.
  */
 svg::RendererBitmap ComposeExpectedFrame(svg::RendererBitmap backdrop,
                                          const svg::RendererBitmap& frame, Vector2i offset,
