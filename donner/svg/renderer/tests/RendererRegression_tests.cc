@@ -1008,17 +1008,20 @@ TEST_F(RendererRegressionTests, IdentityColorMatrixLeavesLinearRgbInputUnchanged
 // same pixels as an unfiltered rect there, whether the user space is scaled by the root viewBox
 // (1.5x and 3x, so the displacement is 6 and 12 device pixels) or by a group transform.
 TEST_F(RendererRegressionTests, DisplacementMapScaleFollowsTheDeviceScale) {
-  for (const auto& [label, open, close] :
-       {std::tuple<std::string_view, std::string_view, std::string_view>{
-            "viewbox_1_5", R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">)svg",
-            "</svg>"},
-        std::tuple<std::string_view, std::string_view, std::string_view>{
-            "viewbox_3", R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">)svg",
-            "</svg>"},
-        std::tuple<std::string_view, std::string_view, std::string_view>{
-            "transform",
-            R"svg(<svg xmlns="http://www.w3.org/2000/svg"><g transform="scale(3)">)svg",
-            "</g></svg>"}}) {
+  for (
+      const auto& [label, open, close] :
+      {std::tuple<std::string_view, std::string_view, std::string_view>{
+           "viewbox_1_5",
+           R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60" viewBox="0 0 40 40">)svg",
+           "</svg>"},
+       std::tuple<std::string_view, std::string_view, std::string_view>{
+           "viewbox_3",
+           R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60" viewBox="0 0 20 20">)svg",
+           "</svg>"},
+       std::tuple<std::string_view, std::string_view, std::string_view>{
+           "transform",
+           R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60"><g transform="scale(3)">)svg",
+           "</g></svg>"}}) {
     SCOPED_TRACE(label);
     const auto render = [&](std::string_view content) {
       SVGDocument document =
