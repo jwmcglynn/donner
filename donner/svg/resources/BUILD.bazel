@@ -346,7 +346,7 @@ donner_cc_test(
         ":resource_loader_interface",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/renderer:gif_encoder",
-        "//donner/svg/renderer:renderer_image",
+        "//donner/svg/renderer:renderer_interface",
         "@com_google_gtest//:gtest_main",
         "@stb//:image",
     ],

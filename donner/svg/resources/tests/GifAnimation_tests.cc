@@ -22,7 +22,7 @@
 
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/renderer/GifEncoder.h"
-#include "donner/svg/renderer/RendererImage.h"
+#include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/resources/ImageLoader.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 

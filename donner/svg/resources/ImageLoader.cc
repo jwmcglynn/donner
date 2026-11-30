@@ -3,6 +3,7 @@
 #include <stb/stb_image.h>
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -85,13 +86,17 @@ bool PngDeclaredChunkLengthsFit(const std::vector<uint8_t>& data) {
 
 /// Returns true if \p data begins with a GIF signature, "GIF87a" or "GIF89a".
 bool IsGif(const std::vector<uint8_t>& data) {
-  return data.size() >= 6 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8' &&
-         (data[4] == '7' || data[4] == '9') && data[5] == 'a';
+  return data.size() >= 6 &&
+         (std::memcmp(data.data(), "GIF87a", 6) == 0 || std::memcmp(data.data(), "GIF89a", 6) == 0);
 }
 
-/// The frames of an animated GIF, or null for a GIF with a single admitted frame. The whole
-/// animation is held to the per-side cap and to the decode-amplification budget per pass.
+/// The frames of an animated GIF, or null for any other image, including a GIF with a single
+/// admitted frame. The whole animation is held to the per-side cap and to the
+/// decode-amplification budget per pass.
 std::shared_ptr<const GifAnimation> IndexGifAnimation(const std::vector<uint8_t>& data) {
+  if (!IsGif(data)) {
+    return nullptr;
+  }
   GifAnimationLimits limits;
   limits.maxDimension = kMaxImageDimension;
   limits.maxDecodedBytesPerInputByte = ImageLoader::kMaximumDecodedBytesPerInputByte;
@@ -238,9 +243,7 @@ std::variant<ImageResource, UrlLoaderError> LoadImage(
   stbi_image_free(data);
 
   // The first frame stays the single-image decode above; later frames decode on demand.
-  if (IsGif(fileContents)) {
-    result.animation = IndexGifAnimation(fileContents);
-  }
+  result.animation = IndexGifAnimation(fileContents);
 
   return result;
 }

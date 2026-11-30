@@ -189,18 +189,33 @@ struct Admission {
 
 /// Reads an image descriptor and skips its data, after the separator. @return The frame, or null
 /// when the block is malformed and admission must stop.
-std::optional<GifFrame> ReadImage(ByteReader& reader, const std::optional<ColorTable>& globalTable,
-                                  const GraphicControl& control) {
-  const std::optional<std::uint16_t> left = reader.u16();
-  const std::optional<std::uint16_t> top = reader.u16();
-  const std::optional<std::uint16_t> width = reader.u16();
-  const std::optional<std::uint16_t> height = reader.u16();
-  const std::optional<std::uint8_t> flags = reader.u8();
-  if (!left || !top || !width || !height || !flags || *width == 0 || *height == 0) {
+/// An image descriptor's rectangle and packed flags.
+struct ImageDescriptor {
+  std::uint16_t left = 0;
+  std::uint16_t top = 0;
+  std::uint16_t width = 0;
+  std::uint16_t height = 0;
+  std::uint8_t flags = 0;
+};
+
+/// Reads an image descriptor after its separator. @return Null when truncated or zero-size.
+std::optional<ImageDescriptor> ReadImageDescriptor(ByteReader& reader) {
+  if (!reader.has(9)) {
     return std::nullopt;
   }
+  ImageDescriptor descriptor{*reader.u16(), *reader.u16(), *reader.u16(), *reader.u16(),
+                             *reader.u8()};
+  if (descriptor.width == 0 || descriptor.height == 0) {
+    return std::nullopt;
+  }
+  return descriptor;
+}
+
+std::optional<GifFrame> ReadImage(ByteReader& reader, const std::optional<ColorTable>& globalTable,
+                                  const GraphicControl& control) {
+  const std::optional<ImageDescriptor> descriptor = ReadImageDescriptor(reader);
   std::optional<ColorTable> localTable;
-  if (!ReadColorTable(reader, *flags, localTable)) {
+  if (!descriptor || !ReadColorTable(reader, descriptor->flags, localTable)) {
     return std::nullopt;
   }
   const std::optional<ColorTable> table = localTable ? localTable : globalTable;
@@ -208,11 +223,11 @@ std::optional<GifFrame> ReadImage(ByteReader& reader, const std::optional<ColorT
     return std::nullopt;
   }
   GifFrame frame;
-  frame.left = *left;
-  frame.top = *top;
-  frame.width = *width;
-  frame.height = *height;
-  frame.interlaced = (*flags & 0x40) != 0;
+  frame.left = descriptor->left;
+  frame.top = descriptor->top;
+  frame.width = descriptor->width;
+  frame.height = descriptor->height;
+  frame.interlaced = (descriptor->flags & 0x40) != 0;
   frame.disposal = control.disposal;
   frame.transparentIndex = control.transparentIndex;
   frame.delayMs = ClampedDelayMs(control.delayCentiseconds);
@@ -415,40 +430,84 @@ void FillRect(std::vector<std::uint8_t>& canvas, Vector2i size, const ClippedRec
 
 }  // namespace
 
+namespace {
+
+/// The logical screen descriptor.
+struct Screen {
+  Vector2i size;
+  std::uint8_t flags = 0;
+  std::uint8_t backgroundIndex = 0;
+};
+
+/// Reads the signature and logical screen descriptor. @return Null for a file that is not a GIF or
+/// whose screen is empty or larger than the limit.
+std::optional<Screen> ReadScreen(ByteReader& reader, std::span<const std::uint8_t> bytes,
+                                 const GifAnimationLimits& limits) {
+  if (!reader.has(13) ||
+      (std::memcmp(bytes.data(), "GIF87a", 6) != 0 && std::memcmp(bytes.data(), "GIF89a", 6) != 0)) {
+    return std::nullopt;
+  }
+  reader.skip(6);
+  Screen screen;
+  screen.size.x = *reader.u16();
+  screen.size.y = *reader.u16();
+  screen.flags = *reader.u8();
+  screen.backgroundIndex = *reader.u8();
+  reader.skip(1);
+  const bool empty = screen.size.x == 0 || screen.size.y == 0;
+  if (empty || std::max(screen.size.x, screen.size.y) > limits.maxDimension) {
+    return std::nullopt;
+  }
+  return screen;
+}
+
+/// The color the single-image decode gives pixels the first frame leaves uncovered: the global
+/// table entry of the background index, in its stored order (blue, green, red), opaque.
+std::optional<std::array<std::uint8_t, 4>> FirstFrameFill(std::span<const std::uint8_t> bytes,
+                                                          const std::optional<ColorTable>& table,
+                                                          std::uint8_t backgroundIndex) {
+  if (!table || backgroundIndex == 0 || backgroundIndex >= table->size) {
+    return std::nullopt;
+  }
+  const std::size_t entry = table->offset + std::size_t{backgroundIndex} * 3u;
+  return std::array<std::uint8_t, 4>{bytes[entry + 2], bytes[entry + 1], bytes[entry], 255};
+}
+
+/// Running totals of the admitted frames.
+struct Totals {
+  std::size_t frames = 0;
+  std::uint64_t durationMs = 0;
+  std::uint64_t decodedBytes = 0;
+};
+
+/// Whether one more frame of \p delayMs fits the limits.
+bool Admits(const Totals& totals, std::uint32_t delayMs, std::uint64_t canvasBytes,
+            std::uint64_t workBudget, const GifAnimationLimits& limits) {
+  return totals.frames < limits.maxFrames &&
+         totals.durationMs + delayMs <= limits.maxTotalDurationMs &&
+         totals.decodedBytes + canvasBytes <= workBudget;
+}
+
+}  // namespace
+
 std::optional<GifAnimation> GifAnimation::Parse(std::vector<std::uint8_t> bytes,
                                                 const GifAnimationLimits& limits) {
   GifAnimation animation;
   animation.bytes_ = std::move(bytes);
   ByteReader reader(animation.bytes_);
-  if (!reader.has(13) || (std::memcmp(animation.bytes_.data(), "GIF87a", 6) != 0 &&
-                          std::memcmp(animation.bytes_.data(), "GIF89a", 6) != 0)) {
-    return std::nullopt;
-  }
-  reader.skip(6);
-  const int width = *reader.u16();
-  const int height = *reader.u16();
-  const std::uint8_t flags = *reader.u8();
-  const std::uint8_t backgroundIndex = *reader.u8();
-  reader.skip(1);
-  if (width == 0 || height == 0 || width > limits.maxDimension || height > limits.maxDimension) {
-    return std::nullopt;
-  }
-  animation.size_ = Vector2i(width, height);
+  const std::optional<Screen> screen = ReadScreen(reader, animation.bytes_, limits);
   std::optional<ColorTable> globalTable;
-  if (!ReadColorTable(reader, flags, globalTable)) {
+  if (!screen || !ReadColorTable(reader, screen->flags, globalTable)) {
     return std::nullopt;
   }
-  if (globalTable && backgroundIndex > 0 && backgroundIndex < globalTable->size) {
-    // The single-image decode fills the pixels the first frame leaves uncovered with this entry,
-    // in its stored order (blue, green, red), opaque.
-    const std::size_t entry = globalTable->offset + std::size_t{backgroundIndex} * 3u;
-    animation.firstFrameFill_ = std::array<std::uint8_t, 4>{
-        animation.bytes_[entry + 2], animation.bytes_[entry + 1], animation.bytes_[entry], 255};
-  }
+  animation.size_ = screen->size;
+  animation.firstFrameFill_ = FirstFrameFill(animation.bytes_, globalTable, screen->backgroundIndex);
 
-  const std::uint64_t canvasBytes = std::uint64_t(width) * std::uint64_t(height) * 4u;
+  const std::uint64_t canvasBytes =
+      std::uint64_t(screen->size.x) * std::uint64_t(screen->size.y) * 4u;
   const std::uint64_t workBudget = WorkBudget(animation.bytes_.size(), limits);
   GraphicControl control;
+  Totals totals;
   while (const std::optional<std::uint8_t> tag = reader.u8()) {
     if (*tag == kExtensionIntroducer) {
       if (!ReadExtension(reader, control, animation.loopCount_)) {
@@ -459,18 +518,18 @@ std::optional<GifAnimation> GifAnimation::Parse(std::vector<std::uint8_t> bytes,
     if (*tag != kImageSeparator) {
       break;  // The trailer, or an unknown block.
     }
-    std::optional<GifFrame> frame = ReadImage(reader, globalTable, control);
+    const std::optional<GifFrame> frame = ReadImage(reader, globalTable, control);
     control = GraphicControl();
-    if (!frame || animation.frames_.size() >= limits.maxFrames ||
-        animation.totalDurationMs_ + frame->delayMs > limits.maxTotalDurationMs ||
-        animation.decodedBytesPerPass_ + canvasBytes > workBudget) {
+    if (!frame || !Admits(totals, frame->delayMs, canvasBytes, workBudget, limits)) {
       break;
     }
     animation.usesRestorePrevious_ |= frame->disposal == GifDisposal::RestorePrevious;
-    animation.totalDurationMs_ += frame->delayMs;
-    animation.decodedBytesPerPass_ += canvasBytes;
+    totals = Totals{totals.frames + 1, totals.durationMs + frame->delayMs,
+                    totals.decodedBytes + canvasBytes};
     animation.frames_.push_back(*frame);
   }
+  animation.totalDurationMs_ = totals.durationMs;
+  animation.decodedBytesPerPass_ = totals.decodedBytes;
   if (animation.frames_.empty()) {
     return std::nullopt;
   }
