@@ -22,9 +22,17 @@
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/SVGForeignObjectElement.h"
+#include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
+
+#ifdef DONNER_GEODE_BACKEND_AVAILABLE
+#include "donner/svg/renderer/GeodeHostTexture.h"
+#include "donner/svg/renderer/RendererGeode.h"
+#include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/tests/HostTextureTestUtils.h"
+#endif
 
 namespace donner::svg {
 namespace {
@@ -365,6 +373,50 @@ TEST(ForeignObjectCompositorTests, BindingSurvivesHitTestBeforeFrame) {
       },
       /*expectStillPending=*/true, "compositor_binding_hit_test");
 }
+
+#ifdef DONNER_GEODE_BACKEND_AVAILABLE
+TEST(ForeignObjectCompositorTests, HostTextureFrameStaysGpuResident) {
+  // A host texture frame reaches the composited output through the same dirty path as a CPU frame,
+  // sampled by the segment's re-raster on the device: no readback and no upload in the frame.
+  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::optional<SVGDocument> document =
+      Parse(std::string(kElement) + std::string(kDivider) + "<use id='copy' href='#fo' x='20'/>");
+  ASSERT_THAT(document.has_value(), IsTrue());
+  SVGForeignObjectElement element = document->querySelector("#fo")->cast<SVGForeignObjectElement>();
+  const auto bind = [&](test::Texel color) {
+    return element.setRenderTarget(
+        geode::WrapHostTexture(*device,
+                               test::MakeHostTexture(*device, Vector2i(4, 3),
+                                                     [color](int, int) { return color; }),
+                               Vector2i(4, 3))
+            .frame);
+  };
+  ASSERT_THAT(bind({200, 40, 40, 255}), IsTrue());
+
+  RendererGeode renderer(device);
+  CompositorController compositor(*document, renderer);
+  compositor.renderFrame(kViewport);
+  compositor.promoteEntity(EntityOf(*document, "divider"));
+  compositor.renderFrame(kViewport);
+  ASSERT_THAT(compositor.layerCount(), Ge(1u));
+  (void)renderer.consumeReadbackStats();
+
+  RendererDriver reference(renderer);
+  for (const test::Texel color : {test::Texel{40, 200, 40, 255}, test::Texel{40, 40, 200, 255}}) {
+    ASSERT_THAT(bind(color), IsTrue());
+    compositor.renderFrame(kViewport);
+    EXPECT_THAT(renderer.consumeReadbackStats().count, Eq(0));
+    EXPECT_THAT(renderer.lastFrameTimings().counters.textureWriteBytes, Eq(0u));
+    // The captures below are the test's own explicit readbacks.
+    const RendererBitmap composited = renderer.takeSnapshot();
+    reference.draw(*document);
+    CompareBitmapToBitmap(composited, renderer.takeSnapshot(),
+                          "foreign_object_compositor_host_texture", PixelmatchIdentityParams());
+  }
+  EXPECT_THAT(document->registry().ctx().get<components::RenderTargetCounters>().skippedTextureDraws,
+              Eq(0u));
+}
+#endif
 
 }  // namespace
 }  // namespace donner::svg

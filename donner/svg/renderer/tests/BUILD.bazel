@@ -632,6 +632,10 @@ donner_cc_test(
 donner_cc_test(
     name = "foreign_object_compositor_tests",
     srcs = ["ForeignObjectCompositor_tests.cc"],
+    local_defines = select({
+        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_GEODE_BACKEND_AVAILABLE"],
+        "//conditions:default": [],
+    }),
     opens_gpu_device = True,
     variants = [
         "tiny",
@@ -644,7 +648,14 @@ donner_cc_test(
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_driver",
         "@com_google_gtest//:gtest_main",
-    ],
+    ] + select({
+        "//donner/svg/renderer:renderer_backend_geode": [
+            ":host_texture_test_utils",
+            "//donner/svg/renderer:renderer_geode",
+            "//donner/svg/renderer/geode:geode_device",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # Binding a foreignObject frame does no reparse, style, layout or render-tree work.
