@@ -686,6 +686,36 @@ TEST(AsyncRendererTest, CompositedRenderingModesProduceIdenticalPixels) {
       << "Returning to full compositing must restore the original output";
 }
 
+// The editor presents every frame from the compositor. An image there is placed in, and clipped
+// to, its viewport as a direct render places it.
+TEST(AsyncRendererTest, PresentedFramePlacesAnImageAsADirectRender) {
+  svg::SVGDocument document = svg::instantiateSubtree(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="#eee"/>
+      <image x="8" y="20" width="40" height="16" image-rendering="pixelated"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAI0lEQVR42mP438Dwn2HB/wMaJwIaGE5oLPj//z+DAwMDw38Ari8MarxRuBEAAAAASUVORK5CYII="/>
+    </svg>
+  )svg");
+  document.setCanvasSize(64, 64);
+
+  svg::Renderer renderer;
+  AsyncRenderer asyncRenderer;
+  RenderRequest request(renderer, document);
+  request.version = 1;
+  request.documentGeneration = 1;
+  request.captureCpuSnapshot = true;
+  asyncRenderer.requestRender(request);
+  const std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+  ASSERT_TRUE(result.has_value());
+  const svg::RendererBitmap presented = FullCanvasPixels(*result);
+  ASSERT_FALSE(presented.empty());
+
+  svg::Renderer referenceRenderer;
+  referenceRenderer.draw(document);
+  tests::CompareBitmapToBitmap(presented, referenceRenderer.takeSnapshot(), "presented_image",
+                               tests::PixelmatchIdentityParams());
+}
+
 TEST(AsyncRendererTest, FilterOnlyRestrictsMandatoryHintsButKeepsSelectionLayer) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
