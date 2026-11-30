@@ -83,6 +83,7 @@ the `tiny`, `text-full`, and `geode` variant lanes now run as
   - [x] M1.5: Lint as a dedicated fast-fail parallel job. Pull `misc-include-cleaner`, `clang-format`, `check_banned_patterns`, and the `gen_cmakelists.py --check` step into a `lint` job that returns in ≤60s. (Subsumes 0029 M2.)
   - [x] M1.6: `concurrency: cancel-in-progress: true` on PR workflows — cancels superseded runs when a PR is rebased/force-pushed. Near-zero cost, eliminates wasted CI minutes.
   - [x] M1.7: Docs-only path skip. If a PR touches only `docs/**`, `*.md`, `CHANGELOG*`, or similar, short-circuit the heavy build+test jobs with a `paths-ignore:` filter or a first "gatekeeper" job. Design-doc PRs currently pay the full 10–15 min budget for zero code change.
+    Target selection still runs for a docs-only PR, because some tests read documentation files, and the heavy jobs skip only when it selects no target.
   - [x] M1.8a: `CLAUDE.md` always-green blurb. _(Landed in commit bbdd6c81 on this feature branch.)_
   - [ ] M1.8b: Branch-protection update — make the new `lint`, `asan-geode`, and core test jobs required on `main`. User action (requires admin).
 
@@ -161,7 +162,7 @@ flowchart LR
         AsanGeode[asan-geode<br/>paths-scoped]
     end
 
-    DocsOnly -- yes --> DocsPass[✓ skip heavy jobs]
+    DocsOnly -- yes --> DocsPass[skip heavy jobs when no target reads the change]
     DocsOnly -- no --> Build
 
     subgraph Nightly[Nightly cron]

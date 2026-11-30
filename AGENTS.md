@@ -374,7 +374,7 @@ UPDATE_GOLDEN_IMAGES_DIR=$(bazel info workspace) bazel run //donner/svg/renderer
 
 ## Development Notes
 
-- Format: `clang-format -i` (`git clang-format` for pending changes) for C++, `dprint` for TS/JSON/Markdown (line width 100, indent 2), `buildifier` for Bazel files. Don't format `third_party/` or `external/`. Doc-only changes skip formatting and builds.
+- Format: `clang-format -i` (`git clang-format` for pending changes) for C++, `dprint` for TS/JSON/Markdown (line width 100, indent 2), `buildifier` for Bazel files. Don't format `third_party/` or `external/`. Doc-only changes skip formatting; CI skips their builds and tests only when no target reads the changed files.
 - Generated docs: `tools/doxygen.sh` → `generated-doxygen/html/`. Coverage: `tools/coverage.sh`.
 - Coverage CI (`coverage.yml`) runs nightly and on manual dispatch, on `main` only, and uploads the complete-tree report to Codecov as the project baseline. Pull requests get no coverage run and no Codecov patch status or comment; run `tools/coverage.sh` locally to measure a change. A failed Codecov upload is retried by re-running only the `upload-coverage` job.
 - IDE false positives (`entt.hpp` not found, unknown `Registry`) are from missing Bazel context — verify with `bazel build`.

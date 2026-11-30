@@ -62,7 +62,8 @@ _BUILD_GRAPH_SUFFIXES = (".bzl", ".build", ".build.bazel", ".cmake", ".cmake.in"
 def is_docs_only_path(path: str) -> bool:
     """True for a changed path that counts as documentation and needs no build or test run.
 
-    Some tests do read documentation files; a docs-only pull request skips them.
+    Some tests read documentation files, so main.yml still plans a docs-only pull request's
+    targets and runs its test jobs whenever that plan selects a target.
     """
     name = path.rsplit("/", 1)[-1].casefold()
     if (name in _BUILD_GRAPH_NAMES or name.startswith(_BUILD_GRAPH_PREFIXES)
