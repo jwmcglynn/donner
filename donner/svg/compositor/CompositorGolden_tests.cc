@@ -991,6 +991,51 @@ TEST_F(CompositorGoldenTest, IdEditThatHidesALayeredElementDuringADragDropsItsLa
   }
 }
 
+// The editor's structural writeback replaces the document with a reparsed one and remaps the
+// compositor's cached layers and tiles onto it. The ids the parser assigned are not edits, so the
+// unchanged layers survive the remap; an `id` edit made on the new document before its first frame
+// still reaches the frame.
+TEST_F(CompositorGoldenTest, IdEditAfterAStructuralRemapRedrawsTheReferencingElement) {
+  const char* kSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <defs>
+        <clipPath id="a"><rect width="100" height="100"/></clipPath>
+        <clipPath id="b"><rect x="100" width="100" height="100"/></clipPath>
+      </defs>
+      <rect width="200" height="100" fill="white"/>
+      <rect id="clipped" width="200" height="100" fill="blue" clip-path="url(#a)"/>
+      <rect id="other" x="170" y="5" width="20" height="10" fill="green"/>
+    </svg>)svg";
+  SVGDocument document = parseDocument(kSource);
+  CompositorController compositor(document, renderer_);
+  ASSERT_EQ(compositor.promoteEntity(document.querySelector("#other")->unsafeEntityHandle().entity(),
+                                     InteractionHint::Selection),
+            CompositorController::PromoteResult::PromotedLayer);
+  compositor.renderFrame(viewport_);
+  compositor.renderFrame(viewport_);
+
+  SVGDocument reparsed = parseDocument(kSource);
+  EXPECT_FALSE(
+      reparsed.unsafeRegistry().ctx().get<components::RenderTreeState>().idsChanged)
+      << "the ids a parse assigns are not edits";
+  const std::unordered_map<Entity, Entity> remap = BuildStructuralEntityRemap(document, reparsed);
+  ASSERT_FALSE(remap.empty());
+  document = std::move(reparsed);
+  ASSERT_TRUE(compositor.remapAfterStructuralReplace(remap));
+
+  document.querySelector("#a")->setId("old-a");
+  document.querySelector("#b")->setId("a");
+  for (int frame = 0; frame < 2; ++frame) {
+    compositor.renderFrame(viewport_);
+    svg::Renderer referenceRenderer;
+    RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
+    editor::tests::CompareBitmapToBitmap(
+        renderer_.takeSnapshot(), referenceRenderer.takeSnapshot(),
+        "id_edit_after_structural_remap_" + std::to_string(frame),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // Only an edit that can retarget references (an `id` edit) or rebuild the tree (a stylesheet edit)
 // redraws every tile. Each edit is applied after warm frames, with `#drag` held in an active drag
 // and a filtered element in a layer of its own; the case prints which invalidation the edit

@@ -18,6 +18,7 @@
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
@@ -1056,6 +1057,15 @@ SVGDocument::Settings PrepareDocumentSettings(const SVGParser::Options& options,
   return settings;
 }
 
+/// The ids assigned while parsing are part of the new document, not edits of it: clear the
+/// record of them, so that a compositor that adopts the document with its cached content (a
+/// structural remap after a reparse) sees only the edits made after this point.
+void ForgetParsedIdEdits(Registry& registry) {
+  if (auto* state = registry.ctx().find<components::RenderTreeState>()) {
+    state->idsChanged = false;
+  }
+}
+
 ParseResult<xml::XMLDocument> ParseXmlDocument(std::string_view source,
                                                const SVGParser::Options& options) {
   xml::XMLParser::Options xmlOptions;
@@ -1108,6 +1118,7 @@ ParseResult<SVGDocument> SVGParser::ParseSVG(std::string_view source, ParseWarni
   }
 
   if (auto maybeDocument = parser.document()) {
+    ForgetParsedIdEdits(*xmlDocument.sharedRegistry());
     return std::move(maybeDocument.value());
   } else {
     ParseDiagnostic err;
@@ -1129,6 +1140,7 @@ ParseResult<SVGDocument> SVGParser::ParseXMLDocument(xml::XMLDocument&& xmlDocum
   }
 
   if (auto maybeDocument = parser.document()) {
+    ForgetParsedIdEdits(*xmlDocument.sharedRegistry());
     return std::move(maybeDocument.value());
   } else {
     ParseDiagnostic err;
