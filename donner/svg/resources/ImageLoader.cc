@@ -182,11 +182,10 @@ size_t AmplificationBudget(size_t inputBytes, size_t maximumDecodedImageSize) {
                   std::max(ImageLoader::kMinimumDecodedImageAllowance, ratioBudget));
 }
 
-std::variant<ImageResource, UrlLoaderError> LoadImage(
-    std::string_view mimeType, const std::shared_ptr<const std::vector<uint8_t>>& file,
-    size_t maximumDecodedImageSize, const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
-    bool& decodedImageAdmissionRefused) {
-  const std::vector<uint8_t>& fileContents = *file;
+/// Rejects inputs stb_image must not see, before it parses anything. @return The error, or null
+/// when the input may be handed to stb_image.
+std::optional<UrlLoaderError> RejectBeforeDecode(std::string_view mimeType,
+                                                 const std::vector<uint8_t>& fileContents) {
   // Allow known formats and an empty mime type (stb_image will auto-detect)
   if (mimeType != "" && mimeType != "image/png" && mimeType != "image/jpeg" &&
       mimeType != "image/jpg" && mimeType != "image/gif") {
@@ -209,6 +208,54 @@ std::variant<ImageResource, UrlLoaderError> LoadImage(
   // chunk lengths against the bytes actually supplied before stb runs.
   if (IsPng(fileContents) && !PngDeclaredChunkLengthsFit(fileContents)) {
     return UrlLoaderError::DataCorrupt;
+  }
+  return std::nullopt;
+}
+
+/// Decodes \p fileContents to RGBA and checks the result against \p decodedLimit and the admitted
+/// \p dataSize.
+std::variant<ImageResource, UrlLoaderError> DecodeAdmitted(const std::vector<uint8_t>& fileContents,
+                                                           int inputLength, size_t decodedLimit,
+                                                           size_t dataSize) {
+  int width = 0;
+  int height = 0;
+  int channels = 0;
+  uint8_t* data =
+      stbi_load_from_memory(reinterpret_cast<const unsigned char*>(
+                                fileContents.data()),  // NOLINT, allow reinterpret_cast.
+                            inputLength, &width, &height, &channels, 4);
+  if (!data) {
+    return UrlLoaderError::DataCorrupt;
+  }
+  const std::optional<size_t> loadedDataSize = RgbaByteSize(width, height);
+  if (!loadedDataSize.has_value()) {
+    stbi_image_free(data);
+    return UrlLoaderError::DataCorrupt;
+  }
+  if (*loadedDataSize > decodedLimit) {
+    stbi_image_free(data);
+    return UrlLoaderError::ResourceTooLarge;
+  }
+  if (*loadedDataSize != dataSize) {
+    stbi_image_free(data);
+    return UrlLoaderError::DataCorrupt;
+  }
+
+  ImageResource result;
+  result.data = std::vector<uint8_t>(data, data + *loadedDataSize);
+  result.width = width;
+  result.height = height;
+  stbi_image_free(data);
+  return result;
+}
+
+std::variant<ImageResource, UrlLoaderError> LoadImage(
+    std::string_view mimeType, const std::shared_ptr<const std::vector<uint8_t>>& file,
+    size_t maximumDecodedImageSize, const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
+    bool& decodedImageAdmissionRefused) {
+  const std::vector<uint8_t>& fileContents = *file;
+  if (const std::optional<UrlLoaderError> error = RejectBeforeDecode(mimeType, fileContents)) {
+    return *error;
   }
 
   const std::optional<int> inputLength = StbiInputLength(fileContents.size());
@@ -241,38 +288,12 @@ std::variant<ImageResource, UrlLoaderError> LoadImage(
     return UrlLoaderError::ResourceTooLarge;
   }
 
-  uint8_t* data =
-      stbi_load_from_memory(reinterpret_cast<const unsigned char*>(
-                                fileContents.data()),  // NOLINT, allow reinterpret_cast.
-                            *inputLength, &width, &height, &channels, 4);
-  if (!data) {
-    return UrlLoaderError::DataCorrupt;
+  auto decoded = DecodeAdmitted(fileContents, *inputLength, decodedLimit, *dataSize);
+  if (auto* image = std::get_if<ImageResource>(&decoded)) {
+    image->retainedAnimationBytes = animation ? animation->heldBytes() : 0;
+    image->animation = std::move(animation);
   }
-  const std::optional<size_t> loadedDataSize = RgbaByteSize(width, height);
-  if (!loadedDataSize.has_value()) {
-    stbi_image_free(data);
-    return UrlLoaderError::DataCorrupt;
-  }
-  if (*loadedDataSize > decodedLimit) {
-    stbi_image_free(data);
-    return UrlLoaderError::ResourceTooLarge;
-  }
-  if (*loadedDataSize != *dataSize) {
-    stbi_image_free(data);
-    return UrlLoaderError::DataCorrupt;
-  }
-
-  ImageResource result;
-  result.data = std::vector<uint8_t>(data, data + *loadedDataSize);
-  result.width = width;
-  result.height = height;
-
-  stbi_image_free(data);
-
-  result.retainedAnimationBytes = animation ? animation->heldBytes() : 0;
-  result.animation = std::move(animation);
-
-  return result;
+  return decoded;
 }
 
 }  // namespace
