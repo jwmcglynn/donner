@@ -50,7 +50,9 @@ auto HeightIsAuto() {
   return testing::Property("height", &SVGForeignObjectElement::height, Eq(std::nullopt));
 }
 
-MATCHER_P(ForeignObjectHas, matchers, "") {
+MATCHER_P(ForeignObjectHas, matchers,
+          "parsed foreignObject element that " +
+              testing::DescribeMatcher<SVGForeignObjectElement>(matchers, negation)) {
   return testing::ExplainMatchResult(matchers, arg.element, result_listener);
 }
 

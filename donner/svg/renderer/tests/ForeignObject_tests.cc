@@ -1,149 +1,203 @@
 /// @file
 /// `<foreignObject>` reserves a rectangle but paints no content of its own: its children are never
-/// rendered, its rectangle is its object bounding box, and a missing, zero or negative size leaves
-/// that rectangle empty. Each case renders a document with a `foreignObject` and compares it with
-/// an equivalent document that states the expected result with ordinary SVG.
+/// rendered and never reach a bounding box, its rectangle is its object bounding box, and a
+/// missing, zero or negative size leaves that rectangle empty. Each case renders a document with a
+/// `foreignObject` and compares it with an equivalent document that states the expected result
+/// with ordinary SVG, usually a `rect` with no fill in its place.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include <algorithm>
+#include <optional>
 #include <string>
 #include <string_view>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVG.h"
+#include "donner/svg/SVGForeignObjectElement.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 
 namespace donner::svg {
 namespace {
 
-constexpr int kSize = 16;
-
-SVGDocument Parse(std::string_view body) {
-  const std::string source = "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>" +
-                             std::string(body) + "</svg>";
-  ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(source, warnings);
-  EXPECT_FALSE(parsed.hasError()) << parsed.error();
-  return std::move(parsed.result());
-}
-
-/// The rendered frame of \p body with tightly packed rows.
-RendererBitmap Render(std::string_view body) {
-  SVGDocument document = Parse(body);
-  Renderer renderer;
-  renderer.draw(document);
-  RendererBitmap snapshot = renderer.takeSnapshot();
-  EXPECT_THAT(snapshot.dimensions, testing::Eq(Vector2i(kSize, kSize)));
-
-  const size_t tightRowBytes = static_cast<size_t>(snapshot.dimensions.x) * 4;
-  if (snapshot.rowBytes == tightRowBytes) {
-    return snapshot;
-  }
-  RendererBitmap tight;
-  tight.dimensions = snapshot.dimensions;
-  tight.rowBytes = tightRowBytes;
-  tight.alphaType = snapshot.alphaType;
-  tight.pixels.resize(tightRowBytes * static_cast<size_t>(snapshot.dimensions.y));
-  for (int y = 0; y < snapshot.dimensions.y; ++y) {
-    std::copy_n(snapshot.pixels.begin() + static_cast<std::ptrdiff_t>(y * snapshot.rowBytes),
-                tightRowBytes,
-                tight.pixels.begin() + static_cast<std::ptrdiff_t>(y * tightRowBytes));
-  }
-  return tight;
-}
-
-/// Renders \p actualBody and \p expectedBody and requires identical pixels.
-void ExpectSameRendering(std::string_view actualBody, std::string_view expectedBody,
-                         std::string_view label) {
-  editor::tests::CompareBitmapToBitmap(Render(actualBody), Render(expectedBody), label,
-                                       editor::tests::PixelmatchIdentityParams());
-}
+using editor::tests::CompareBitmapToBitmap;
+using editor::tests::PixelmatchIdentityParams;
 
 constexpr std::string_view kBackdrop = "<rect width='16' height='16' fill='#3070c0'/>";
 
-/// A flood over the default filter region: the object bounding box of the filtered group, grown by
-/// 10% on each side. The group paints nothing else, so the flood shows the box its children give
-/// it, and nothing when that box is empty.
+/// A flood over the default filter region: the object bounding box of the filtered element,
+/// grown by 10% on each side.
 constexpr std::string_view kBoxFlood = "<filter id='box'><feFlood flood-color='#20c040'/></filter>";
 
-/// Renders \p child inside a group filtered with \ref kBoxFlood, over the backdrop.
-RendererBitmap RenderInBoxFloodGroup(std::string_view child) {
-  return Render(std::string(kBackdrop) + std::string(kBoxFlood) + "<g filter='url(#box)'>" +
-                std::string(child) + "</g>");
+/// Parses a 16x16 document around \p body, after the backdrop and \ref kBoxFlood. A parse error
+/// fails the test and returns no document.
+std::optional<SVGDocument> Parse(std::string_view body) {
+  const std::string source =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>" + std::string(kBackdrop) +
+      std::string(kBoxFlood) + std::string(body) + "</svg>";
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+  if (parsed.hasError()) {
+    ADD_FAILURE() << "Parse error: " << parsed.error();
+    return std::nullopt;
+  }
+  return std::move(parsed.result());
+}
+
+/// The rendered frame of \p body, or an empty bitmap after a parse error.
+RendererBitmap Render(std::string_view body) {
+  std::optional<SVGDocument> document = Parse(body);
+  if (!document) {
+    return {};
+  }
+  Renderer renderer;
+  renderer.draw(*document);
+  return renderer.takeSnapshot();
 }
 
 TEST(ForeignObjectTests, ContentIsNotRendered) {
-  ExpectSameRendering(
-      std::string(kBackdrop) +
-          "<foreignObject x='2' y='2' width='12' height='12' opacity='0.5'"
-          " transform='rotate(10 8 8)'>"
-          "<p xmlns='http://www.w3.org/1999/xhtml' style='background: red'>Text</p>"
-          "<rect width='16' height='16' fill='red'/>"
-          "<svg width='16' height='16'><rect width='16' height='16' fill='red'/></svg>"
-          "</foreignObject>",
-      kBackdrop, "foreign_object_content_not_rendered");
+  CompareBitmapToBitmap(
+      Render("<foreignObject x='2' y='2' width='12' height='12' opacity='0.5'"
+             " transform='rotate(10 8 8)'>"
+             "<p xmlns='http://www.w3.org/1999/xhtml' style='background: red'>Text</p>"
+             "<rect width='16' height='16' fill='red'/>"
+             "<svg width='16' height='16'><rect width='16' height='16' fill='red'/></svg>"
+             "</foreignObject>"),
+      Render(""), "foreign_object_content_not_rendered", PixelmatchIdentityParams());
 }
 
-TEST(ForeignObjectTests, RectangleIsObjectBoundingBox) {
+TEST(ForeignObjectTests, RectangleIsObjectBoundingBoxOfAncestor) {
   const RendererBitmap expected =
-      RenderInBoxFloodGroup("<rect x='4' y='3' width='8' height='6' fill='none'/>");
+      Render("<g filter='url(#box)'><rect x='4' y='3' width='8' height='6' fill='none'/></g>");
   ASSERT_THAT(test::PixelAt(expected, 8, 6), test::RgbaEq(0x20, 0xc0, 0x40, 0xff));
-  editor::tests::CompareBitmapToBitmap(
-      RenderInBoxFloodGroup("<foreignObject x='4' y='3' width='8' height='6'/>"), expected,
-      "foreign_object_bounding_box", editor::tests::PixelmatchIdentityParams());
+  CompareBitmapToBitmap(
+      Render("<g filter='url(#box)'><foreignObject x='4' y='3' width='8' height='6'/></g>"),
+      expected, "foreign_object_ancestor_bounding_box", PixelmatchIdentityParams());
+}
+
+TEST(ForeignObjectTests, ChildrenDoNotReachAncestorBoundingBox) {
+  // The child sits outside the rectangle; counting it would grow the group's box and the flood.
+  CompareBitmapToBitmap(
+      Render("<g filter='url(#box)'><foreignObject x='4' y='3' width='8' height='6'>"
+             "<rect x='13' y='12' width='2' height='3'/></foreignObject></g>"),
+      Render("<g filter='url(#box)'><rect x='4' y='3' width='8' height='6' fill='none'/></g>"),
+      "foreign_object_children_not_in_bounding_box", PixelmatchIdentityParams());
 }
 
 TEST(ForeignObjectTests, CssGeometryProperties) {
-  editor::tests::CompareBitmapToBitmap(
-      RenderInBoxFloodGroup("<style>#fo { x: 4px; y: 3px; width: 8px; height: 6px; }</style>"
-                            "<foreignObject id='fo'/>"),
-      RenderInBoxFloodGroup("<rect x='4' y='3' width='8' height='6' fill='none'/>"),
-      "foreign_object_css_geometry", editor::tests::PixelmatchIdentityParams());
+  CompareBitmapToBitmap(
+      Render("<style>#fo { x: 4px; y: 3px; width: 8px; height: 6px; }</style>"
+             "<g filter='url(#box)'><foreignObject id='fo'/></g>"),
+      Render("<g filter='url(#box)'><rect x='4' y='3' width='8' height='6' fill='none'/></g>"),
+      "foreign_object_css_geometry", PixelmatchIdentityParams());
 }
 
 TEST(ForeignObjectTests, TransformOriginIsTheViewBox) {
   // `transform-box` defaults to `view-box`, so the scale pivots on the user-space origin, not on
   // the rectangle's corner.
-  editor::tests::CompareBitmapToBitmap(
-      RenderInBoxFloodGroup(
-          "<foreignObject x='2' y='2' width='4' height='3' style='transform: scale(2)'/>"),
-      RenderInBoxFloodGroup(
-          "<rect x='2' y='2' width='4' height='3' fill='none' style='transform: scale(2)'/>"),
-      "foreign_object_transform_origin", editor::tests::PixelmatchIdentityParams());
+  CompareBitmapToBitmap(
+      Render("<g filter='url(#box)'>"
+             "<foreignObject x='2' y='2' width='4' height='3' style='transform: scale(2)'/></g>"),
+      Render("<g filter='url(#box)'>"
+             "<rect x='2' y='2' width='4' height='3' fill='none' style='transform: scale(2)'/></g>"),
+      "foreign_object_transform_origin", PixelmatchIdentityParams());
 }
 
 TEST(ForeignObjectTests, MissingZeroOrNegativeSizeIsEmpty) {
   // A missing size is `auto`, which is zero for foreignObject, and a negative size is invalid and
   // also `auto`. The box stays empty, so the group draws no flood.
-  for (const std::string_view geometry :
-       {"", "width='8'", "height='8'", "width='0' height='8'", "width='8' height='0'",
-        "width='-8' height='8'", "width='8' height='-8'"}) {
-    SCOPED_TRACE(geometry);
-    editor::tests::CompareBitmapToBitmap(
-        RenderInBoxFloodGroup("<foreignObject x='4' y='4' " + std::string(geometry) + "/>"),
-        Render(kBackdrop), "foreign_object_empty", editor::tests::PixelmatchIdentityParams());
+  const RendererBitmap backdrop = Render("");
+  const std::string_view geometries[] = {
+      "",          "width='8'", "height='8'", "width='0' height='8'", "width='8' height='0'",
+      "width='-8' height='8'", "width='8' height='-8'"};
+  for (size_t i = 0; i < std::size(geometries); ++i) {
+    SCOPED_TRACE(geometries[i]);
+    CompareBitmapToBitmap(Render("<g filter='url(#box)'><foreignObject x='4' y='4' " +
+                                 std::string(geometries[i]) + "/></g>"),
+                          backdrop, "foreign_object_empty_" + std::to_string(i),
+                          PixelmatchIdentityParams());
   }
 }
 
+TEST(ForeignObjectTests, OwnFilterRunsWithNothingBound) {
+  // A generating primitive paints its region even though the element has no content of its own.
+  const RendererBitmap expected =
+      Render("<rect x='4' y='3' width='8' height='6' fill='none' filter='url(#box)'/>");
+  ASSERT_THAT(test::PixelAt(expected, 8, 6), test::RgbaEq(0x20, 0xc0, 0x40, 0xff));
+  CompareBitmapToBitmap(
+      Render("<foreignObject x='4' y='3' width='8' height='6' filter='url(#box)'/>"), expected,
+      "foreign_object_own_filter", PixelmatchIdentityParams());
+}
+
+TEST(ForeignObjectTests, OwnClipPathAndMaskUseTheRectangle) {
+  constexpr std::string_view kEffects =
+      "<clipPath id='clip' clipPathUnits='objectBoundingBox'><circle cx='.5' cy='.5' r='.4'/>"
+      "</clipPath>"
+      "<mask id='mask' maskContentUnits='objectBoundingBox'>"
+      "<rect width='.5' height='1' fill='white'/></mask>";
+  const std::string_view effects[] = {"clip-path='url(#clip)'", "mask='url(#mask)'"};
+  for (size_t i = 0; i < std::size(effects); ++i) {
+    SCOPED_TRACE(effects[i]);
+    CompareBitmapToBitmap(
+        Render(std::string(kEffects) +
+               "<foreignObject x='4' y='3' width='8' height='6' filter='url(#box)' " +
+               std::string(effects[i]) + "/>"),
+        Render(std::string(kEffects) +
+               "<rect x='4' y='3' width='8' height='6' fill='none' filter='url(#box)' " +
+               std::string(effects[i]) + "/>"),
+        "foreign_object_own_effect_" + std::to_string(i), PixelmatchIdentityParams());
+  }
+}
+
+TEST(ForeignObjectTests, UseInstanceKeepsRectangleAndSkipsChildren) {
+  CompareBitmapToBitmap(
+      Render("<defs><foreignObject id='fo' x='4' y='3' width='8' height='6'>"
+             "<rect width='16' height='16' fill='red'/></foreignObject></defs>"
+             "<g filter='url(#box)'><use href='#fo' x='2' y='4'/></g>"),
+      Render("<defs><rect id='r' x='4' y='3' width='8' height='6' fill='none'/></defs>"
+             "<g filter='url(#box)'><use href='#r' x='2' y='4'/></g>"),
+      "foreign_object_use_instance", PixelmatchIdentityParams());
+}
+
+TEST(ForeignObjectTests, GeometrySettersInvalidateLayout) {
+  std::optional<SVGDocument> document =
+      Parse("<g filter='url(#box)'><foreignObject id='fo' x='1' y='1' width='3' height='3'/></g>");
+  ASSERT_THAT(document, testing::Ne(std::nullopt));
+  Renderer renderer;
+  renderer.draw(*document);
+  CompareBitmapToBitmap(
+      renderer.takeSnapshot(),
+      Render("<g filter='url(#box)'><rect x='1' y='1' width='3' height='3' fill='none'/></g>"),
+      "foreign_object_before_setters", PixelmatchIdentityParams());
+
+  std::optional<SVGElement> element = document->querySelector("#fo");
+  ASSERT_THAT(element, testing::Ne(std::nullopt));
+  SVGForeignObjectElement foreign = element->cast<SVGForeignObjectElement>();
+  foreign.setX(Lengthd(6, Lengthd::Unit::None));
+  foreign.setY(Lengthd(5, Lengthd::Unit::None));
+  foreign.setWidth(Lengthd(8, Lengthd::Unit::None));
+  foreign.setHeight(Lengthd(6, Lengthd::Unit::None));
+  renderer.draw(*document);
+  CompareBitmapToBitmap(
+      renderer.takeSnapshot(),
+      Render("<g filter='url(#box)'><rect x='6' y='5' width='8' height='6' fill='none'/></g>"),
+      "foreign_object_after_setters", PixelmatchIdentityParams());
+}
+
 TEST(ForeignObjectTests, IsAnEligibleSwitchChild) {
-  ExpectSameRendering(std::string(kBackdrop) +
-                          "<switch><foreignObject width='8' height='8'/>"
-                          "<rect width='16' height='16' fill='red'/></switch>",
-                      kBackdrop, "foreign_object_switch_selected");
+  CompareBitmapToBitmap(Render("<switch><foreignObject width='8' height='8'/>"
+                               "<rect width='16' height='16' fill='red'/></switch>"),
+                        Render(""), "foreign_object_switch_selected", PixelmatchIdentityParams());
 }
 
 TEST(ForeignObjectTests, SwitchFallsBackPastUnsupportedExtension) {
-  ExpectSameRendering(
-      std::string(kBackdrop) +
-          "<switch><foreignObject width='8' height='8'"
-          " requiredExtensions='http://www.w3.org/1999/xhtml'/>"
-          "<rect x='4' y='4' width='8' height='8' fill='#20c040'/></switch>",
-      std::string(kBackdrop) + "<rect x='4' y='4' width='8' height='8' fill='#20c040'/>",
-      "foreign_object_switch_fallback");
+  CompareBitmapToBitmap(Render("<switch><foreignObject width='8' height='8'"
+                               " requiredExtensions='http://www.w3.org/1999/xhtml'/>"
+                               "<rect x='4' y='4' width='8' height='8' fill='#20c040'/></switch>"),
+                        Render("<rect x='4' y='4' width='8' height='8' fill='#20c040'/>"),
+                        "foreign_object_switch_fallback", PixelmatchIdentityParams());
 }
 
 }  // namespace

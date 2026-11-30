@@ -34,4 +34,14 @@ struct RenderingBehaviorComponent {
   explicit RenderingBehaviorComponent(RenderingBehavior behavior) : behavior(behavior) {}
 };
 
+/**
+ * Whether an element draws without its children, as `image` and `foreignObject` do, so that its
+ * descendants contribute neither pixels nor bounds.
+ *
+ * @param behavior The element's rendering behavior, or null when it has none.
+ */
+inline bool RendersWithoutChildren(const RenderingBehaviorComponent* behavior) {
+  return behavior != nullptr && behavior->behavior == RenderingBehavior::NoTraverseChildren;
+}
+
 }  // namespace donner::svg::components

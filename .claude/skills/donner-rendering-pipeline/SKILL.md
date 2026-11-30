@@ -86,8 +86,8 @@ apply as-is.
    `invalidate()` removes `ComputedCircleComponent` + `ComputedPathComponent` so cached geometry
    is dropped on mutation. Forgetting `invalidate()` means edits don't repaint.
 2. **Element type registration**: add an enum entry in `donner/svg/ElementType.h` (keep `Use`
-   last, since `kElementTypeCount` and the `ToConstexpr` dispatch table derive from it) and the
-   `operator<<` string in `donner/svg/ElementType.cc`.
+   last, since `kElementTypeCount` derives from it) and the `operator<<` string in
+   `donner/svg/ElementType.cc`.
 3. **Parser registration** — `donner/svg/AllSVGElements.h`: include the header and add the class
    to the `AllSVGElements` `entt::type_list`. `SVGParser.cc` creates elements by matching `Tag`
    against this list (`createElement(child->tagName(), ..., AllSVGElements())`); an element
