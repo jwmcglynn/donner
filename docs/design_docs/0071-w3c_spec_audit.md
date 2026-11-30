@@ -34,8 +34,8 @@ The matrix has 4,140 rows in 17 ledgers:
 | --------------------- | ----- | ---------------------------------------------------------------------- |
 | `conformant`          | 1,782 | The code was read and a named test asserts the behavior.               |
 | `conformant-untested` | 344   | The code was read and matches; no test asserts it.                     |
-| `partial`             | 537   | Implemented with named missing values, cases or sub-features.          |
-| `divergent`           | 211   | Implemented, and behaves differently from the specification.           |
+| `partial`             | 538   | Implemented with named missing values, cases or sub-features.          |
+| `divergent`           | 210   | Implemented, and behaves differently from the specification.           |
 | `missing`             | 827   | Not implemented.                                                       |
 | `not-applicable`      | 361   | Outside what a script-free XML renderer must do, with a stated reason. |
 | `spec-ambiguity`      | 45    | The text is unclear, or two normative texts conflict.                  |
@@ -552,7 +552,7 @@ Per ledger:
 | [text_layout](../spec_audit/text_layout.md)                                   | 185   | 111          | 8                     | 28        | 9           | 10        | 8                | 3                | 8        | 1                    | 5      | 41    |
 | [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md) | 199   | 129          | 16                    | 28        | 11          | 8         | 4                | 2                | 1        | 0                    | 14     | 33    |
 | [clipping_masking](../spec_audit/clipping_masking.md)                         | 192   | 78           | 2                     | 19        | 8           | 76        | 5                | 4                | 0        | 0                    | 16     | 87    |
-| [filters_core](../spec_audit/filters_core.md)                                 | 212   | 147          | 22                    | 22        | 6           | 6         | 4                | 4                | 1        | 0                    | 8      | 26    |
+| [filters_core](../spec_audit/filters_core.md)                                 | 212   | 147          | 22                    | 23        | 5           | 6         | 4                | 4                | 1        | 0                    | 8      | 26    |
 | [filters_generators_lighting](../spec_audit/filters_generators_lighting.md)   | 151   | 94           | 0                     | 18        | 22          | 7         | 2                | 6                | 2        | 0                    | 6      | 41    |
 | [animation](../spec_audit/animation.md)                                       | 145   | 99           | 8                     | 20        | 3           | 8         | 6                | 1                | 0        | 0                    | 4      | 27    |
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)   | 233   | 55           | 6                     | 70        | 9           | 24        | 68               | 1                | 0        | 0                    | 6      | 97    |
@@ -564,7 +564,7 @@ Per ledger:
 | [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 127          | 37                    | 18        | 16          | 102       | 45               | 5                | 1        | 1                    | 10     | 125   |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 112          | 29                    | 37        | 14          | 19        | 39               | 4                | 0        | 7                    | 9      | 54    |
 | [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 57           | 5                     | 33        | 35          | 20        | 10               | 2                | 0        | 9                    | 7      | 72    |
-| **Total**                                                                     | 4,140 | 1,782        | 344                   | 537       | 211         | 827       | 361              | 45               | 33       | 35                   | 196    | 1,344 |
+| **Total**                                                                     | 4,140 | 1,782        | 344                   | 538       | 210         | 827       | 361              | 45               | 33       | 35                   | 196    | 1,344 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
@@ -572,7 +572,7 @@ Per ledger:
 | Impact | Rows  | `partial` | `divergent` | `missing` |
 | ------ | ----- | --------- | ----------- | --------- |
 | high   | 35    | 17        | 12          | 6         |
-| medium | 196   | 84        | 39          | 73        |
+| medium | 196   | 85        | 38          | 73        |
 | low    | 1,344 | 436       | 160         | 748       |
 
 | Size | S     | M   | L   | XL |
