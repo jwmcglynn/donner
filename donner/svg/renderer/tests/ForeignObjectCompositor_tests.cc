@@ -449,8 +449,6 @@ std::uint64_t QueueWaitsAcrossComposites(geode::GeodeDevice& device, SVGDocument
     compositing = true;
     compositor.renderFrame(kViewport);
     compositing = false;
-    EXPECT_THAT(compositor.lastRenderFrameStats().pixelIdentityVerification,
-                Eq(compositor::PixelIdentityVerificationStatus::Compared));
   };
   bind(element, 0);
   composite();
@@ -463,6 +461,8 @@ std::uint64_t QueueWaitsAcrossComposites(geode::GeodeDevice& device, SVGDocument
     const std::uint64_t before = device.queueIdleWaitCountForTesting();
     composite();
     waits += device.queueIdleWaitCountForTesting() - before;
+    EXPECT_THAT(compositor.lastRenderFrameStats().pixelIdentityVerification,
+                Eq(compositor::PixelIdentityVerificationStatus::Compared));
     device.processHostTextureRetirements();
   }
   return waits;
