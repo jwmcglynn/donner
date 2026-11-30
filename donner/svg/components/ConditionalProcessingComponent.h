@@ -30,8 +30,10 @@ struct ConditionalProcessingComponent {
   std::optional<RcString> requiredFeatures;
 
   /**
-   * Raw `requiredExtensions` attribute value, a whitespace-separated list of extension IRIs.
-   * Donner supports no extensions, so any non-empty value evaluates to false.
+   * Raw `requiredExtensions` attribute value, a whitespace-separated list of extension IRIs. It
+   * evaluates to true when every IRI is one the host declared with \ref
+   * SVGDocument::setSupportedExtensions; by default none is declared, so any non-blank value
+   * evaluates to false.
    */
   std::optional<RcString> requiredExtensions;
 
@@ -41,6 +43,37 @@ struct ConditionalProcessingComponent {
    */
   std::optional<RcString> systemLanguage;
 };
+
+/**
+ * The host's answers that conditional processing evaluates against.
+ */
+struct ConditionalProcessingContext {
+  /// User's preferred languages, in priority order (see \ref SVGDocument::setUserLanguages).
+  std::span<const RcString> userLanguages;
+  /// Extension IRIs the host declared (see \ref SVGDocument::setSupportedExtensions), sorted and
+  /// without duplicates, as \ref NormalizeSupportedExtensions returns them.
+  std::span<const RcString> supportedExtensions;
+};
+
+/**
+ * Sort a declared extension list and drop duplicates and entries that can never match a token
+ * (empty entries and entries containing whitespace).
+ *
+ * @param extensions Extension IRIs as the host declared them.
+ * @return The list in the form \ref RequiredExtensionsSupported expects.
+ */
+std::vector<RcString> NormalizeSupportedExtensions(std::vector<RcString> extensions);
+
+/**
+ * Evaluates a `requiredExtensions` attribute value: true when the value is blank, or when every
+ * whitespace-separated token equals, byte for byte, an entry of \p supportedExtensions. Runs in
+ * time linear in the value's length times the logarithm of the declared list's size.
+ *
+ * @param requiredExtensions Raw attribute value.
+ * @param supportedExtensions Declared extensions, normalized by \ref NormalizeSupportedExtensions.
+ */
+bool RequiredExtensionsSupported(std::string_view requiredExtensions,
+                                 std::span<const RcString> supportedExtensions);
 
 /**
  * Return true if \p name is one of the SVG conditional-processing attributes.
@@ -83,37 +116,37 @@ bool HasConditionalProcessingAttributes(const ConditionalProcessingComponent& co
 /**
  * Evaluates an element's conditional-processing attributes other than `systemLanguage`.
  *
- * Matches resvg's evaluation rules so rendering agrees with the resvg-test-suite goldens:
- * - `requiredFeatures` always evaluates to true (deprecated in SVG2, ignored).
- * - `requiredExtensions` evaluates to true only when empty (no extensions are supported).
+ * - `requiredFeatures` always evaluates to true (deprecated in SVG2, ignored, matching resvg).
+ * - `requiredExtensions` evaluates per \ref RequiredExtensionsSupported.
  *
  * @param conditional Conditional-processing attribute values to evaluate.
+ * @param supportedExtensions Declared extensions, normalized by \ref NormalizeSupportedExtensions.
  * @return true if the non-language attributes evaluate to true.
  */
-bool NonLanguageConditionalProcessingPasses(const ConditionalProcessingComponent& conditional);
+bool NonLanguageConditionalProcessingPasses(const ConditionalProcessingComponent& conditional,
+                                            std::span<const RcString> supportedExtensions);
 
 /**
  * Evaluates an element's conditional-processing attributes.
  *
- * Matches resvg's evaluation rules so rendering agrees with the resvg-test-suite goldens:
- * - `requiredFeatures` always evaluates to true (deprecated in SVG2, ignored).
- * - `requiredExtensions` evaluates to true only when empty (no extensions are supported).
+ * - `requiredFeatures` always evaluates to true (deprecated in SVG2, ignored, matching resvg).
+ * - `requiredExtensions` evaluates per \ref RequiredExtensionsSupported.
  * - `systemLanguage` evaluates to true if any comma-separated tag equals a user language or is a
- *   sub-tag of it (e.g. both "en" and "en-GB" match the default user language "en").
+ *   sub-tag of it (e.g. both "en" and "en-GB" match the user language "en"). An empty language
+ *   list disables all `systemLanguage` matches. `<switch>` child selection ranks by priority
+ *   instead; see \ref SystemLanguageMatchRank.
  *
  * @param conditional Conditional-processing attribute values to evaluate.
- * @param userLanguages User's preferred languages, in priority order (see \ref
- *   SVGDocument::setUserLanguages). A `systemLanguage` value matches if any of these languages
- *   matches per \ref SystemLanguageMatches. An empty list disables all `systemLanguage` matches.
- *   `<switch>` child selection ranks by priority instead; see \ref SystemLanguageMatchRank.
+ * @param context User languages and declared extensions to evaluate against.
  * @return true if all present attributes evaluate to true (the element may render).
  */
 bool EvaluateConditionalProcessing(const ConditionalProcessingComponent& conditional,
-                                   std::span<const RcString> userLanguages);
+                                   const ConditionalProcessingContext& context);
 
 /**
- * Overload of \ref EvaluateConditionalProcessing that uses the default user language list of
- * `{"en"}`, matching resvg's default (the resvg-test-suite goldens are rendered with it).
+ * Overload of \ref EvaluateConditionalProcessing with the default user language list of
+ * `{"en"}`, matching resvg's default (the resvg-test-suite goldens are rendered with it), and no
+ * declared extensions.
  *
  * @param conditional Conditional-processing attribute values to evaluate.
  * @return true if all present attributes evaluate to true (the element may render).

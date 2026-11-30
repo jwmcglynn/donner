@@ -23,8 +23,9 @@ namespace donner::svg {
  * are never selected.
  *
  * Donner evaluates `systemLanguage` against the user's preferred languages (default `en`, see
- * `SVGDocument::setUserLanguages`), treats a non-empty `requiredExtensions` list as
- * unsupported, and ignores `requiredFeatures` because SVG2 deprecates it.
+ * `SVGDocument::setUserLanguages`), passes a `requiredExtensions` list only when every IRI in it
+ * is one the host declared with `SVGDocument::setSupportedExtensions` (none by default), and
+ * ignores `requiredFeatures` because SVG2 deprecates it.
  *
  * Aside from child selection, `<switch>` behaves like \ref xml_g; attributes such as `transform`
  * and `fill` set on it apply to the rendered child.

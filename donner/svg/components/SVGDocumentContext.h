@@ -109,6 +109,11 @@ public:
   /// `{"en"}`. Configure via \ref SVGDocument::setUserLanguages.
   std::vector<RcString> userLanguages = {RcString("en")};
 
+  /// Extension IRIs the host declared for the `requiredExtensions` conditional processing
+  /// attribute, sorted and without duplicates. Empty by default: Donner declares no extension on
+  /// the host's behalf. Configure via \ref SVGDocument::setSupportedExtensions.
+  std::vector<RcString> supportedExtensions;
+
   /// Root entity of the document, which contains the \ref xml_svg element.
   Entity rootEntity = entt::null;
 

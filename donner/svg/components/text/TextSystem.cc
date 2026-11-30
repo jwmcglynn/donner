@@ -503,9 +503,9 @@ bool IsHiddenByStyle(EntityHandle handle) {
 }
 
 bool IsHiddenByConditionalProcessing(EntityHandle handle,
-                                     const std::vector<RcString>& userLanguages) {
+                                     const ConditionalProcessingContext& context) {
   const auto* conditional = handle.try_get<ConditionalProcessingComponent>();
-  return conditional && !EvaluateConditionalProcessing(*conditional, userLanguages);
+  return conditional && !EvaluateConditionalProcessing(*conditional, context);
 }
 
 bool IsHiddenTextPath(EntityHandle handle) {
@@ -526,12 +526,12 @@ bool IsHiddenTextPath(EntityHandle handle) {
 }  // namespace
 
 bool IsTextHidden(EntityHandle handle, bool parentHidden,
-                  const std::vector<RcString>& userLanguages) {
+                  const ConditionalProcessingContext& context) {
   if (parentHidden || IsHiddenByStyle(handle)) {
     return true;
   }
 
-  if (IsHiddenByConditionalProcessing(handle, userLanguages)) {
+  if (IsHiddenByConditionalProcessing(handle, context)) {
     return true;
   }
 
@@ -708,7 +708,7 @@ public:
     computed_.textLengthOwnerFontSizes.clear();
     computed_.ownerSpanRanges.clear();
 
-    collectUserLanguages();
+    collectConditionalProcessingContext();
     collectSpans(rootHandle_, 0, false, InheritedLanguage(registry_, rootHandle_.entity()));
     NormalizePendingSpaces(pendingSpans_);
     materializeSpans();
@@ -719,10 +719,13 @@ private:
   using LengthList = SmallVector<Lengthd, 1>;
   using LengthListMember = LengthList TextPositioningComponent::*;
 
-  void collectUserLanguages() {
+  void collectConditionalProcessingContext() {
     userLanguages_ = {RcString("en")};
+    supportedExtensions_.clear();
     if (registry_.ctx().contains<SVGDocumentContext>()) {
-      userLanguages_ = registry_.ctx().get<SVGDocumentContext>().userLanguages;
+      const auto& documentContext = registry_.ctx().get<SVGDocumentContext>();
+      userLanguages_ = documentContext.userLanguages;
+      supportedExtensions_ = documentContext.supportedExtensions;
     }
   }
 
@@ -738,7 +741,11 @@ private:
 
     const size_t firstSpan = pendingSpans_.size();
     recordOwnerFontSize(handle);
-    const bool isHidden = IsTextHidden(handle, parentHidden, userLanguages_);
+    const bool isHidden = IsTextHidden(handle, parentHidden,
+                                       ConditionalProcessingContext{
+                                           .userLanguages = userLanguages_,
+                                           .supportedExtensions = supportedExtensions_,
+                                       });
     const auto language = AuthoredLanguage(registry_, handle.entity()).value_or(inheritedLanguage);
     emitTextChunks(handle, depth, isHidden, language);
     computed_.ownerSpanRanges[handle.entity()] = {firstSpan, pendingSpans_.size()};
@@ -917,6 +924,7 @@ private:
   std::unordered_map<Entity, size_t> entitySubtreeCharOffset_;
   std::vector<PendingTextSpan> pendingSpans_;
   std::vector<RcString> userLanguages_;
+  std::vector<RcString> supportedExtensions_;
 };
 
 }  // namespace

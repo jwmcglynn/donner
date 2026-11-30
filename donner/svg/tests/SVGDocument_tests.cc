@@ -241,6 +241,87 @@ TEST(SVGDocument, UserLanguagesRoundTripAndNoOpSkipsInvalidation) {
   EXPECT_THAT(document.userLanguages(), testing::ElementsAre(RcString("de"), RcString("en")));
 }
 
+/// The render invalidation a document has pending, for comparing two setters' effects.
+struct PendingInvalidation {
+  bool needsFullRebuild = false;
+  bool needsFullStyleRecompute = false;
+  bool needsInstanceRebuild = false;
+  size_t dirtyEntities = 0;
+
+  bool operator==(const PendingInvalidation&) const = default;
+
+  friend std::ostream& operator<<(std::ostream& os, const PendingInvalidation& value) {
+    return os << "{fullRebuild=" << value.needsFullRebuild
+              << " fullStyle=" << value.needsFullStyleRecompute
+              << " instances=" << value.needsInstanceRebuild
+              << " dirtyEntities=" << value.dirtyEntities << "}";
+  }
+};
+
+/// Marks \p document's render tree as built and clean, then runs \p change and reports what it
+/// invalidated.
+template <typename Change>
+PendingInvalidation InvalidationOf(SVGDocument& document, Change change) {
+  auto& renderState = EnsureRenderTreeState(document.registry());
+  renderState.hasBeenBuilt = true;
+  renderState.needsFullRebuild = false;
+  renderState.needsFullStyleRecompute = false;
+  renderState.needsInstanceRebuild = false;
+  document.registry().clear<components::DirtyFlagsComponent>();
+  change(document);
+  const auto& after = EnsureRenderTreeState(document.registry());
+  return PendingInvalidation{
+      .needsFullRebuild = after.needsFullRebuild,
+      .needsFullStyleRecompute = after.needsFullStyleRecompute,
+      .needsInstanceRebuild = after.needsInstanceRebuild,
+      .dirtyEntities = document.registry().view<components::DirtyFlagsComponent>().size(),
+  };
+}
+
+TEST(SVGDocument, SupportedExtensionsRoundTripAndNoOpSkipsInvalidation) {
+  SVGDocument document;
+  EXPECT_THAT(document.supportedExtensions(), testing::IsEmpty());
+
+  EXPECT_THAT(InvalidationOf(document, [](SVGDocument& d) { d.setSupportedExtensions({}); }),
+              testing::Eq(PendingInvalidation{}));
+  EXPECT_FALSE(document.hasPendingRenderInvalidation());
+
+  document.setSupportedExtensions(
+      {RcString("https://example.test/b"), RcString("https://example.test/a"),
+       RcString("https://example.test/b"), RcString("")});
+  EXPECT_TRUE(document.hasPendingRenderInvalidation());
+  EXPECT_THAT(document.supportedExtensions(),
+              testing::ElementsAre(RcString("https://example.test/a"),
+                                   RcString("https://example.test/b")));
+
+  // The same set in another order and with duplicates is no change.
+  EXPECT_THAT(InvalidationOf(document,
+                             [](SVGDocument& d) {
+                               d.setSupportedExtensions({RcString("https://example.test/a"),
+                                                         RcString("https://example.test/b"),
+                                                         RcString("https://example.test/a")});
+                             }),
+              testing::Eq(PendingInvalidation{}));
+}
+
+TEST(SVGDocument, SupportedExtensionsInvalidateWhatUserLanguagesInvalidate) {
+  constexpr std::string_view kSource = R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+      <switch><g requiredExtensions="https://example.test/a" systemLanguage="de"><rect/></g>
+      <rect/></switch>
+    </svg>)";
+  SVGDocument languages = ParseSVG(kSource);
+  SVGDocument extensions = ParseSVG(kSource);
+
+  const PendingInvalidation byLanguages = InvalidationOf(
+      languages, [](SVGDocument& d) { d.setUserLanguages({RcString("de"), RcString("en")}); });
+  const PendingInvalidation byExtensions = InvalidationOf(extensions, [](SVGDocument& d) {
+    d.setSupportedExtensions({RcString("https://example.test/a")});
+  });
+  EXPECT_THAT(byExtensions, testing::Eq(byLanguages));
+  EXPECT_THAT(byExtensions, testing::Ne(PendingInvalidation{}));
+}
+
 TEST(SVGDocument, CanvasSizeFromFile) {
   {
     auto document = ParseSVG(R"(

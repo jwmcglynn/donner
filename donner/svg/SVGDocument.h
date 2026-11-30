@@ -81,6 +81,14 @@ inline std::ostream& operator<<(std::ostream& os, FontResourcePreflight::Status 
 }
 
 /**
+ * Extension IRI a host declares with \ref SVGDocument::setSupportedExtensions when it supplies the
+ * content of `foreignObject` elements, so `requiredExtensions` can select between that content and
+ * a `<switch>` fallback.
+ */
+inline constexpr std::string_view kRenderTargetExtension =
+    "https://donnersvg.com/extensions/RenderTarget";
+
+/**
  * Represents a parsed SVG document containing a tree of \ref SVGElement nodes.
  *
  * To create a document, parse SVG content with \ref donner::svg::parser::SVGParser::ParseSVG, or
@@ -597,6 +605,28 @@ public:
    * attribute. Defaults to `{"en"}`.
    */
   std::vector<RcString> userLanguages() const;
+
+  /**
+   * Declare the extension IRIs this host supports, used to evaluate the `requiredExtensions`
+   * conditional processing attribute (on \ref xml_switch children and on renderable elements).
+   *
+   * A `requiredExtensions` value evaluates to true when every whitespace-separated IRI in it equals,
+   * byte for byte, a declared IRI; a blank value evaluates to true. Donner declares no extension
+   * itself, so by default any non-blank value evaluates to false. Declare \ref
+   * kRenderTargetExtension only when the host binds content to `foreignObject` elements.
+   *
+   * Changing the set rebuilds the render tree, as \ref setUserLanguages does, without reparsing
+   * the document.
+   *
+   * @param extensions Supported extension IRIs. Duplicates are ignored, and entries that are empty
+   *   or contain whitespace are dropped, since no token can equal them.
+   */
+  void setSupportedExtensions(std::vector<RcString> extensions);
+
+  /**
+   * Get the declared extension IRIs, sorted and without duplicates. Empty by default.
+   */
+  std::vector<RcString> supportedExtensions() const;
 
   /**
    * Returns true if the two SVGDocument handles reference the same underlying document.

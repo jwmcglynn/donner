@@ -1,5 +1,8 @@
 #include "donner/svg/components/ConditionalProcessingComponent.h"
 
+#include <algorithm>
+#include <functional>
+
 #include "donner/base/StringUtils.h"
 
 namespace donner::svg::components {
@@ -93,31 +96,63 @@ std::optional<size_t> SystemLanguageMatchRank(std::string_view systemLanguage,
   return std::nullopt;
 }
 
-bool NonLanguageConditionalProcessingPasses(const ConditionalProcessingComponent& conditional) {
-  // `requiredFeatures` is deprecated in SVG2 and always evaluates to true (matching resvg, which
-  // ignores it) - intentionally not checked here.
+std::vector<RcString> NormalizeSupportedExtensions(std::vector<RcString> extensions) {
+  std::erase_if(extensions, [](const RcString& extension) {
+    const std::string_view value(extension);
+    return value.empty() || std::ranges::any_of(value, StringUtils::IsAsciiWhitespace);
+  });
+  std::ranges::sort(extensions, std::less<std::string_view>(),
+                    [](const RcString& extension) { return std::string_view(extension); });
+  const auto duplicates = std::ranges::unique(extensions, std::equal_to<std::string_view>(),
+                                              [](const RcString& extension) {
+                                                return std::string_view(extension);
+                                              });
+  extensions.erase(duplicates.begin(), duplicates.end());
+  return extensions;
+}
 
-  if (conditional.requiredExtensions.has_value()) {
-    // Donner supports no extensions: any non-empty list evaluates to false. An empty string
-    // evaluates to true per SVG 1.1.
-    if (!StringUtils::TrimWhitespace(*conditional.requiredExtensions).empty()) {
+bool RequiredExtensionsSupported(std::string_view requiredExtensions,
+                                 std::span<const RcString> supportedExtensions) {
+  size_t position = 0;
+  while (position < requiredExtensions.size()) {
+    if (StringUtils::IsAsciiWhitespace(requiredExtensions[position])) {
+      ++position;
+      continue;
+    }
+    const size_t start = position;
+    while (position < requiredExtensions.size() &&
+           !StringUtils::IsAsciiWhitespace(requiredExtensions[position])) {
+      ++position;
+    }
+    const std::string_view token = requiredExtensions.substr(start, position - start);
+    if (!std::ranges::binary_search(supportedExtensions, token, std::less<std::string_view>(),
+                                    [](const RcString& extension) {
+                                      return std::string_view(extension);
+                                    })) {
       return false;
     }
   }
-
   return true;
 }
 
+bool NonLanguageConditionalProcessingPasses(const ConditionalProcessingComponent& conditional,
+                                            std::span<const RcString> supportedExtensions) {
+  // `requiredFeatures` is deprecated in SVG2 and always evaluates to true (matching resvg, which
+  // ignores it) - intentionally not checked here.
+  return !conditional.requiredExtensions.has_value() ||
+         RequiredExtensionsSupported(*conditional.requiredExtensions, supportedExtensions);
+}
+
 bool EvaluateConditionalProcessing(const ConditionalProcessingComponent& conditional,
-                                   std::span<const RcString> userLanguages) {
-  if (!NonLanguageConditionalProcessingPasses(conditional)) {
+                                   const ConditionalProcessingContext& context) {
+  if (!NonLanguageConditionalProcessingPasses(conditional, context.supportedExtensions)) {
     return false;
   }
 
   if (conditional.systemLanguage.has_value()) {
     // The attribute passes if any user-preferred language matches. An empty language list
     // therefore evaluates any present `systemLanguage` to false.
-    return SystemLanguageMatchRank(*conditional.systemLanguage, userLanguages).has_value();
+    return SystemLanguageMatchRank(*conditional.systemLanguage, context.userLanguages).has_value();
   }
 
   return true;
@@ -125,9 +160,10 @@ bool EvaluateConditionalProcessing(const ConditionalProcessingComponent& conditi
 
 bool EvaluateConditionalProcessing(const ConditionalProcessingComponent& conditional) {
   // Default user language list of `{"en"}`, matching resvg's default (the resvg-test-suite goldens
-  // are rendered with it).
+  // are rendered with it), and no declared extensions.
   static const std::vector<RcString> kDefaultUserLanguages = {RcString("en")};
-  return EvaluateConditionalProcessing(conditional, kDefaultUserLanguages);
+  return EvaluateConditionalProcessing(
+      conditional, ConditionalProcessingContext{.userLanguages = kDefaultUserLanguages});
 }
 
 }  // namespace donner::svg::components
