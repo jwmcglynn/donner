@@ -5,6 +5,7 @@
 #include "donner/svg/components/ReferenceInvalidation.h"
 
 #include <gmock/gmock.h>
+#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -21,6 +22,7 @@
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGPathElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
@@ -557,6 +559,152 @@ INSTANTIATE_TEST_SUITE_P(
     [](const testing::TestParamInfo<RetainedEditCase>& info) {
       return std::string(info.param.name);
     });
+
+/// Text on path `#a` (a curve) beside a straight path `#b`, before any edit.
+constexpr std::string_view kTextOnPathA = R"svg(
+  <path id="a" d="M 10 70 Q 48 10 86 70" fill="none"/>
+  <path id="b" d="M 10 40 L 90 40" fill="none"/>
+  <text font-size="12" fill="#00c"><textPath href="#a">Text on a path</textPath></text>)svg";
+
+/// An edit that changes which element the `textPath` resolves to, or removes it, and the markup of
+/// the edited document.
+struct TextPathTargetCase {
+  const char* name;                      //!< Label for the comparison outputs.
+  void (*edit)(SVGDocument& document);   //!< Applies the edit to the drawn document.
+  std::string_view expected;             //!< The document as authored after the edit.
+  std::string_view base = kTextOnPathA;  //!< The document before the edit.
+};
+
+void PrintTo(const TextPathTargetCase& value, std::ostream* os) {
+  *os << value.name;
+}
+
+class TextPathTargetChangeTest : public testing::TestWithParam<TextPathTargetCase> {};
+
+// After a draw, an edit that removes, replaces or retargets the path a `textPath` references
+// re-lays out the text: the next frame of the same renderer matches a fresh render of the edited
+// document.
+TEST_P(TextPathTargetChangeTest, NextFrameMatchesAFreshRender) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
+    GTEST_SKIP() << "Text is disabled in this configuration";
+  }
+  const TextPathTargetCase& item = GetParam();
+  SVGDocument document = instantiateSubtree(item.base, {}, kCanvasSize);
+  std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  renderer->draw(document);
+  const RendererBitmap before = SnapshotActiveFrame(*renderer);
+
+  item.edit(document);
+  renderer->draw(document);
+  const RendererBitmap retained = SnapshotActiveFrame(*renderer);
+
+  SVGDocument fresh = instantiateSubtree(item.expected, {}, kCanvasSize);
+  const RendererBitmap expected = RenderDocumentWithActiveBackend(fresh);
+  int premise = -1;
+  {
+    testing::TestPartResultArray ignored;
+    testing::ScopedFakeTestPartResultReporter capture(
+        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
+    editor::tests::CompareBitmapToBitmap(before, expected, std::string(item.name) + "-premise",
+                                         editor::tests::PixelmatchIdentityParams(), &premise);
+  }
+  ASSERT_THAT(premise, testing::Gt(0)) << "the edit must change the text layout";
+  editor::tests::CompareBitmapToBitmap(retained, expected, item.name,
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// The same edits, as reference invalidation sees them: each one either marks the text for re-layout
+// or rebuilds the whole render tree, so a renderer that redraws only dirty elements, such as the
+// compositor, re-lays out the text too.
+TEST_P(TextPathTargetChangeTest, EditMarksTheTextForRelayout) {
+  const TextPathTargetCase& item = GetParam();
+  const std::string base = std::string(item.base);
+  const std::string marked = base.substr(0, base.find("<text ")) + "<text id=\"follows\" " +
+                             base.substr(base.find("<text ") + 6);
+  SVGDocument document = DrawnDocument(marked);
+  item.edit(document);
+  InvalidateReferenceDependents(document.unsafeRegistry());
+
+  const RenderTreeState& state = document.unsafeRegistry().ctx().get<RenderTreeState>();
+  if (!state.needsFullRebuild) {
+    EXPECT_THAT(DirtyFlagsOf(document, "#follows"),
+                Optional(HasDirtyFlags(DirtyFlagsComponent::TextGeometry)));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, TextPathTargetChangeTest,
+    testing::Values(
+        TextPathTargetCase{"removed", [](SVGDocument& d) { d.querySelector("#a")->remove(); },
+                           R"svg(
+  <path id="b" d="M 10 40 L 90 40" fill="none"/>
+  <text font-size="12" fill="#00c"><textPath href="#a">Text on a path</textPath></text>)svg"},
+        TextPathTargetCase{"replaced",
+                           [](SVGDocument& d) {
+                             SVGElement old = *d.querySelector("#a");
+                             SVGPathElement replacement = SVGPathElement::Create(d);
+                             replacement.setD("M 10 20 L 90 60");
+                             old.parentElement()->replaceChild(replacement, old);
+                             replacement.setId("a");
+                           },
+                           R"svg(
+  <path id="a" d="M 10 20 L 90 60"/>
+  <path id="b" d="M 10 40 L 90 40" fill="none"/>
+  <text font-size="12" fill="#00c"><textPath href="#a">Text on a path</textPath></text>)svg"},
+        TextPathTargetCase{"id_moved_to_another_path",
+                           [](SVGDocument& d) {
+                             d.querySelector("#a")->setId("c");
+                             d.querySelector("#b")->setId("a");
+                           },
+                           R"svg(
+  <path id="c" d="M 10 70 Q 48 10 86 70" fill="none"/>
+  <path id="a" d="M 10 40 L 90 40" fill="none"/>
+  <text font-size="12" fill="#00c"><textPath href="#a">Text on a path</textPath></text>)svg"},
+        TextPathTargetCase{"id_removed", [](SVGDocument& d) { d.querySelector("#a")->setId("c"); },
+                           R"svg(
+  <path id="c" d="M 10 70 Q 48 10 86 70" fill="none"/>
+  <path id="b" d="M 10 40 L 90 40" fill="none"/>
+  <text font-size="12" fill="#00c"><textPath href="#a">Text on a path</textPath></text>)svg"},
+        TextPathTargetCase{"id_added", [](SVGDocument& d) { d.querySelector("#b")->setId("c"); },
+                           R"svg(
+  <path id="a" d="M 10 70 Q 48 10 86 70" fill="none"/>
+  <path id="c" d="M 10 40 L 90 40" fill="none"/>
+  <text font-size="12" fill="#00c"><textPath href="#c">Text on a path</textPath></text>)svg",
+                           R"svg(
+  <path id="a" d="M 10 70 Q 48 10 86 70" fill="none"/>
+  <path id="b" d="M 10 40 L 90 40" fill="none"/>
+  <text font-size="12" fill="#00c"><textPath href="#c">Text on a path</textPath></text>)svg"}),
+    [](const testing::TestParamInfo<TextPathTargetCase>& info) {
+      return std::string(info.param.name);
+    });
+
+// A text path that stops being laid out, here by moving it inside a `<tspan>` where it places no
+// glyphs, keeps the target it recorded. A later `id` edit that retargets its `href` re-lays out the
+// text once, and unrelated edits after that leave the text clean.
+TEST(ReferenceInvalidationTest, RetargetOfATextPathNoLongerLaidOutInvalidatesOnce) {
+  SVGDocument document = instantiateSubtree(R"svg(
+    <rect id="r" width="10" height="10" fill="red"/>
+    <path id="a" d="M 10 70 Q 48 10 86 70" fill="none"/>
+    <text id="t" font-size="12"><tspan id="holder">x</tspan><textPath id="tp" href="#a">Text</textPath></text>)svg",
+                                            {}, kCanvasSize);
+  std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  renderer->draw(document);
+  document.querySelector("#holder")->appendChild(*document.querySelector("#tp"));
+  renderer->draw(document);
+  document.querySelector("#a")->setId("c");
+  InvalidateReferenceDependents(document.unsafeRegistry());
+  EXPECT_THAT(DirtyFlagsOf(document, "#t"),
+              Optional(HasDirtyFlags(DirtyFlagsComponent::TextGeometry)));
+  renderer->draw(document);
+
+  for (const char* fill : {"blue", "red", "blue"}) {
+    SCOPED_TRACE(fill);
+    document.querySelector("#r")->setAttribute("fill", fill);
+    InvalidateReferenceDependents(document.unsafeRegistry());
+    EXPECT_THAT(DirtyFlagsOf(document, "#t"), Eq(std::nullopt));
+    renderer->draw(document);
+  }
+}
 
 }  // namespace
 }  // namespace donner::svg::components

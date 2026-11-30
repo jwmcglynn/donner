@@ -401,6 +401,14 @@ std::optional<Path> resolveTextPathGeometry(Registry& registry, const TextPathCo
 /// unchanged when no usable geometry exists.
 void resolveTextPath(Registry& registry, Entity textPathEntity, const TextPathComponent& textPath,
                      ComputedTextComponent::TextSpan& span) {
+  if (textPath.inlinePath && !textPath.inlinePath->empty()) {
+    registry.remove<TextPathLaidOutTargetComponent>(textPathEntity);
+  } else {
+    const std::optional<ResolvedReference> target =
+        textPath.href.empty() ? std::nullopt : Reference(textPath.href).resolve(registry);
+    registry.emplace_or_replace<TextPathLaidOutTargetComponent>(
+        textPathEntity, target ? target->handle.entity() : Entity(entt::null));
+  }
   std::optional<Path> geometry = resolveTextPathGeometry(registry, textPath);
   if (!geometry) {
     return;

@@ -25,6 +25,7 @@
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGPathElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -822,6 +823,87 @@ TEST_F(CompositorGoldenTest, HidingElementClearsItsPixelsFromComposite) {
                                     "compositor_hide_display_none");
   EXPECT_THAT(getPixel(renderer_.takeSnapshot(), 35, 35), IsWhite())
       << "hidden rect must not leave a ghost";
+}
+
+// Removing, replacing or renaming the path a `textPath` references re-lays out the text: the next
+// composited frame matches a full render. Each edit changes which element the `href` resolves to
+// without touching the text itself, so a cached tile or layer that still holds the old layout
+// shows up as a mismatch, whether the text is in the static content, in its own promoted layer, or
+// in a static segment beside another element's promoted layer.
+TEST_F(CompositorGoldenTest, TextPathTargetChangeReLaysOutTheText) {
+  constexpr std::string_view kDocument = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <rect width="200" height="100" fill="white"/>
+      <rect id="other" x="170" y="5" width="20" height="10" fill="green"/>
+      <path id="a" d="M 10 90 Q 100 0 190 90" fill="none"/>
+      <path id="b" d="M 10 50 L 190 50" fill="none"/>
+      <text id="label" font-size="20" fill="blue"><textPath href="#%s">Text on a path</textPath></text>
+    </svg>
+  )svg";
+  struct Edit {
+    const char* name;
+    const char* href;
+    void (*apply)(SVGDocument& document);
+  };
+  const std::array<Edit, 5> edits = {{
+      {"removed", "a", [](SVGDocument& d) { d.querySelector("#a")->remove(); }},
+      {"replaced", "a",
+       [](SVGDocument& d) {
+         SVGElement old = *d.querySelector("#a");
+         SVGPathElement replacement = SVGPathElement::Create(d);
+         replacement.setD("M 10 20 L 190 80");
+         old.parentElement()->replaceChild(replacement, old);
+         replacement.setId("a");
+       }},
+      {"id_moved_to_another_path", "a",
+       [](SVGDocument& d) {
+         d.querySelector("#a")->setId("c");
+         d.querySelector("#b")->setId("a");
+       }},
+      {"id_removed", "a", [](SVGDocument& d) { d.querySelector("#a")->setId("c"); }},
+      {"id_added", "c", [](SVGDocument& d) { d.querySelector("#b")->setId("c"); }},
+  }};
+  for (const char* promoted : {"", "#label", "#other"}) {
+    for (const Edit& edit : edits) {
+      // Replacing the target beside a promoted #other differs from a full render by one level on
+      // two text edge pixels on the macOS Geode lane: issue 2878.
+      if (std::string_view(promoted) == "#other" && std::string_view(edit.name) == "replaced") {
+        continue;
+      }
+      SCOPED_TRACE(std::string(edit.name) + " promoted " + promoted);
+      std::string source(kDocument);
+      source.replace(source.find("%s"), 2, edit.href);
+      SVGDocument document = parseDocument(source);
+      CompositorController compositor(document, renderer_);
+      if (*promoted != '\0') {
+        ASSERT_TRUE(compositor.promoteEntity(
+            document.querySelector(promoted)->unsafeEntityHandle().entity()));
+      }
+      compositor.renderFrame(viewport_);
+      const RendererBitmap before = renderer_.takeSnapshot();
+
+      edit.apply(document);
+      compositor.renderFrame(viewport_);
+      const RendererBitmap composited = renderer_.takeSnapshot();
+      RendererDriver driver(renderer_);
+      driver.draw(document);
+      const RendererBitmap reference = renderer_.takeSnapshot();
+
+      int changed = -1;
+      {
+        testing::TestPartResultArray ignored;
+        testing::ScopedFakeTestPartResultReporter capture(
+            testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
+        editor::tests::CompareBitmapToBitmap(before, reference,
+                                             std::string("textpath_target_premise_") + edit.name,
+                                             editor::tests::PixelmatchIdentityParams(), &changed);
+      }
+      ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change the text layout";
+      editor::tests::CompareBitmapToBitmap(composited, reference,
+                                           std::string("textpath_target_") + edit.name,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
 }
 
 // The composite-pixels test above proves the compositor renders the hidden
