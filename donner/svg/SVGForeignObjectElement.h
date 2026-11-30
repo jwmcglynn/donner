@@ -26,9 +26,10 @@ namespace donner::svg {
  * tree and in the source, but are never drawn, including any SVG elements among them, and they
  * never count toward a bounding box. The rectangle is the element's object bounding box: an
  * ancestor's `filter`, `mask` and `clip-path` with `objectBoundingBox` units include it, and the
- * element's own `filter` and `clip-path` size against it. A `mask` applied directly to the element
- * does not yet show the element's filter output. The element is an eligible child of \ref
- * xml_switch, so a fallback can follow it:
+ * element's own `filter`, `mask` and `clip-path` size against it. The element is an eligible child
+ * of \ref xml_switch, so a fallback can follow it. A non-empty `requiredExtensions` is false unless
+ * the host declares every extension it lists with `SVGDocument::setSupportedExtensions`, so the
+ * text below draws unless the host declares the XHTML namespace:
  *
  * ```xml
  * <switch>

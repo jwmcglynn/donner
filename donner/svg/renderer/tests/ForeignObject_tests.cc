@@ -158,6 +158,22 @@ TEST(ForeignObjectTests, OwnClipPathUsesTheRectangle) {
       "foreign_object_own_clip_path", PixelmatchIdentityParams());
 }
 
+TEST(ForeignObjectTests, OwnMaskAppliesToFilterOutput) {
+  // The mask applies to the filter output over the rectangle, as for an empty shape.
+  constexpr std::string_view kHalf =
+      "<mask id='half' maskContentUnits='objectBoundingBox'>"
+      "<rect width='.5' height='1' fill='white'/></mask>";
+  const RendererBitmap expected =
+      Render(std::string(kHalf) +
+             "<rect x='4' y='3' width='8' height='6' fill='none' filter='url(#box)' "
+             "mask='url(#half)'/>");
+  ASSERT_THAT(test::PixelAt(expected, 5, 5), test::RgbaEq(0x20, 0xc0, 0x40, 0xff));
+  CompareBitmapToBitmap(Render(std::string(kHalf) +
+                               "<foreignObject x='4' y='3' width='8' height='6' filter='url(#box)' "
+                               "mask='url(#half)'/>"),
+                        expected, "foreign_object_own_mask", PixelmatchIdentityParams());
+}
+
 TEST(ForeignObjectTests, UseInstanceKeepsRectangleAndSkipsChildren) {
   CompareBitmapToBitmap(
       Render("<defs><foreignObject id='fo' x='4' y='3' width='8' height='6'>"
@@ -205,6 +221,24 @@ TEST(ForeignObjectTests, SwitchFallsBackPastUnsupportedExtension) {
                                "<rect x='4' y='4' width='8' height='8' fill='#20c040'/></switch>"),
                         Render("<rect x='4' y='4' width='8' height='8' fill='#20c040'/>"),
                         "foreign_object_switch_fallback", PixelmatchIdentityParams());
+}
+
+TEST(ForeignObjectTests, SwitchSelectsElementWhoseExtensionTheHostDeclares) {
+  // With the extension declared the switch selects the element, whose filter draws, and skips
+  // the fallback.
+  constexpr std::string_view kSwitch =
+      "<switch><foreignObject x='4' y='3' width='8' height='6' filter='url(#box)'"
+      " requiredExtensions='https://example.org/host-content'/>"
+      "<rect width='16' height='16' fill='red'/></switch>";
+  std::optional<SVGDocument> document = Parse(kSwitch);
+  ASSERT_THAT(document.has_value(), testing::IsTrue());
+  document->setSupportedExtensions({RcString("https://example.org/host-content")});
+  Renderer renderer;
+  renderer.draw(*document);
+  CompareBitmapToBitmap(renderer.takeSnapshot(),
+                        Render("<rect x='4' y='3' width='8' height='6' fill='none'"
+                               " filter='url(#box)'/>"),
+                        "foreign_object_switch_declared", PixelmatchIdentityParams());
 }
 
 }  // namespace

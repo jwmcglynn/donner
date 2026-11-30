@@ -74,8 +74,8 @@ the whole path.
 
 ## Next Steps
 
-- Land stages 1 to 3, which are in review (stage 3 is stacked on stage 1).
-- Implement stage 4 (GPU texture frames on Geode).
+- Land stages 1, 3, 4 and 6, which are in review, stacked in that order.
+- Implement stage 5 (compositor performance for bound frames).
 - Get a maintainer decision on the video decoder dependency and the test clip (Open Questions).
 
 ## Implementation Plan
@@ -94,23 +94,23 @@ reduces how much it re-rasterizes.
 Each stage merges independently of this document; a stage PR ticks its boxes once this document
 is on `main`.
 
-- [ ] Stage 1: recognize the element, reserve geometry, paint nothing.
-  - [ ] Add `ElementType::ForeignObject` and `SVGForeignObjectElement` with `x`, `y`, `width`,
+- [x] Stage 1: recognize the element, reserve geometry, paint nothing.
+  - [x] Add `ElementType::ForeignObject` and `SVGForeignObjectElement` with `x`, `y`, `width`,
         `height` attributes and presentation-property mapping.
-  - [ ] Resolve a missing or negative `width`/`height` to zero, so the element is not rendered
+  - [x] Resolve a missing or negative `width`/`height` to zero, so the element is not rendered
         until it has a positive size.
-  - [ ] Report the rectangle as the element's object bounding box, so `objectBoundingBox` filters,
+  - [x] Report the rectangle as the element's object bounding box, so `objectBoundingBox` filters,
         masks and clip paths size correctly, and keep the children out of every bounding box and
         painted-bounds estimate.
-  - [ ] Keep children in the DOM and skip them while rendering; treat foreign-namespace children
+  - [x] Keep children in the DOM and skip them while rendering; treat foreign-namespace children
         directly under the element as expected content.
-  - [ ] Make the element an eligible `<switch>` child.
-  - [ ] Parser, element, layout and rendering tests on both backends; README and spec audit rows.
-- [ ] Stage 2: host-declared extensions.
-  - [ ] `SVGDocument::setSupportedExtensions` and `kRenderTargetExtension`.
-  - [ ] `requiredExtensions` passes when every listed IRI is declared, for `switch` children and for
+  - [x] Make the element an eligible `<switch>` child.
+  - [x] Parser, element, layout and rendering tests on both backends; README and spec audit rows.
+- [x] Stage 2: host-declared extensions.
+  - [x] `SVGDocument::setSupportedExtensions` and `kRenderTargetExtension`.
+  - [x] `requiredExtensions` passes when every listed IRI is declared, for `switch` children and for
         ordinary elements, and the existing empty-value behavior is kept.
-  - [ ] Tests for switch fallback with and without the declaration.
+  - [x] Tests for switch fallback with and without the declaration.
 - [ ] Stage 3: CPU render targets, the content-frame mark and its lifecycle, painted bounds, hit
       testing, and compositor correctness through its existing dirty path.
   - [ ] `SVGForeignObjectElement::setRenderTarget`, `clearRenderTarget` and `hasRenderTarget`
@@ -220,12 +220,9 @@ nothing, and a bound element as drawing its rectangle.
 With nothing bound the element draws no content, but its effects still apply to that empty source:
 its own filter runs, so a generating primitive such as `feFlood` paints the filter region, and an
 `objectBoundingBox` clip path clips that output to the rectangle. Once a frame is bound (stage 3)
-the element draws it and its transform, opacity, filter and clip path apply to it, as do the masks
-of its ancestors. A mask applied directly to the element is the exception: an element that hosts
-the content of its own mask loses its authored size, so the element is not drawn at all, its filter
-output and any bound frame included. The size loss is shared with `<image>` and nested `<svg>` and
-is fixed by [#2885](https://github.com/jwmcglynn/donner/pull/2885); the remaining filter and mask
-defect on an empty element is [#2865](https://github.com/jwmcglynn/donner/issues/2865).
+the element draws it and its transform, opacity, filter, clip path and mask apply to it, as do the
+masks of its ancestors. An element's own mask sizes against the rectangle like its filter, because
+an element that hosts the content of its own mask keeps its authored size.
 
 Children: an XHTML subtree directly under `foreignObject` is the normal case, so the parser does not
 warn about the foreign namespace there. SVG-namespace children are created as their own element
@@ -601,9 +598,6 @@ and the Wasm bundles, so the size budgets cannot regress through this example.
 - `overflow` default: follow the SVG 2 CR (`visible`, no user agent rule) or the browsers
   (`overflow: hidden` in their user agent stylesheets)? It has no visible effect until a fit mode
   other than fill exists. Stage 1 follows the CR.
-- A mask applied directly to the element hides it entirely, bound frame included, until the
-  shadow-host size fix lands ([#2885](https://github.com/jwmcglynn/donner/pull/2885)); stage 3
-  tests a frame under a parent group's mask.
 - References into a `foreignObject` subtree (a gradient defined inside it, for example) keep their
   current resolution behavior; browsers differ here, and no stage changes it.
 
