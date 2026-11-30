@@ -1955,12 +1955,17 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
     }
   }
   const bool anyEntityDirty = !dirtyEntitySnapshot.empty();
-  const bool needsFullRebuild = registry.ctx().contains<components::RenderTreeState>() &&
-                                registry.ctx().get<components::RenderTreeState>().needsFullRebuild;
+  const auto* renderTreeState = registry.ctx().find<components::RenderTreeState>();
+  const bool needsFullRebuild = renderTreeState != nullptr && renderTreeState->needsFullRebuild;
+  // A document-wide restyle marks no entity dirty. An `id` edit requests one, and it can retarget
+  // any paint, `<use>`, clip, mask, filter or marker reference, so no cached tile or layer can be
+  // trusted to still show what its references resolve to.
+  const bool needsFullStyleRecompute =
+      renderTreeState != nullptr && renderTreeState->needsFullStyleRecompute;
   // `documentDirty` gets flipped to false further down if the fast-path
   // handles the dirty set surgically, so that the subsequent prepare /
   // detector / rasterize steps take the "nothing changed" branch.
-  bool documentDirty = anyEntityDirty || needsFullRebuild;
+  bool documentDirty = anyEntityDirty || needsFullRebuild || needsFullStyleRecompute;
 
   // Fast path: the drag-release `SetTransformCommand` mutation flips the
   // dragged entity's `DirtyFlagsComponent` with only position-related bits
@@ -1987,7 +1992,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // A lone translated shape inside one retained owner that cannot be split into pieces (for example
   // a crystal face inside a clipped group under the owner's mask) patches the owner instead.
   std::optional<DirtyEntityInvalidation> patchedChild;
-  if (documentPrepared_ && !needsFullRebuild && !dirtyEntitySnapshot.empty() && hintsScanned_) {
+  if (documentPrepared_ && !needsFullRebuild && !needsFullStyleRecompute &&
+      !dirtyEntitySnapshot.empty() && hintsScanned_) {
     constexpr uint16_t kTransformOnlyMask = components::DirtyFlagsComponent::Layout |
                                             components::DirtyFlagsComponent::Transform |
                                             components::DirtyFlagsComponent::WorldTransform |
@@ -2251,7 +2257,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // this fine-grained is what lets drag-release → drag-again on the same
   // entity reuse all the mandatory-filter bitmaps instead of paying the
   // full filter rasterization cost every time.
-  if (needsFullRebuild) {
+  if (needsFullRebuild || needsFullStyleRecompute) {
     rootDirty_ = true;
   }
 
