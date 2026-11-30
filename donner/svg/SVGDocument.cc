@@ -1095,8 +1095,7 @@ std::optional<ParseDiagnostic> ReapplyTypedAttribute(std::string_view source,
   // While an animation overrides the attribute, the animation owns its typed state and applies the
   // edited value as the new base once the animation no longer overrides it.
   if (const auto* animated = element.entityHandle().try_get<components::AnimatedValuesComponent>();
-      animated != nullptr && name.namespacePrefix.empty() &&
-      animated->overrides.contains(std::string(name.name))) {
+      animated != nullptr && animated->overrides.contains(name.toString())) {
     return std::nullopt;
   }
   const bool filterFamily = IsFilterElementFamily(element.type());

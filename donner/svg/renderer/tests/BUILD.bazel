@@ -816,6 +816,10 @@ donner_cc_test(
     name = "typed_attribute_edit_tests",
     srcs = ["TypedAttributeEdit_tests.cc"],
     opens_gpu_device = True,
+    # About 100 edits, each rendered at four timings for two document sources: tens of seconds per
+    # variant before sanitizers, so the work is sharded to keep each shard well under the 60 s
+    # `size = "small"` limit under ASan; the variants inherit the shard count.
+    shard_count = 4,
     variants = [
         "text_full",
         "geode",

@@ -2428,6 +2428,8 @@ components::TypedAttributeEdit AttributeParser::ReapplyTypedAttribute(
   // A name the type-specific parser does not recognize reaches the common attribute path, which
   // the typed-only mode records instead of applying; such an edit changes no typed state.
   const bool typed = !context.takeCommonAttributeFallThrough();
+  // Warnings past this point come from reapplying the other link, not from the edited value.
+  const std::size_t editedWarningsEnd = context.warnings().size();
   if (typed && IsHrefAttribute(editedName)) {
     // `href` and `xlink:href` set the same state and `href` takes precedence, so the link that
     // remains after the edit is reapplied: `href` when present, otherwise `xlink:href`.
@@ -2454,7 +2456,7 @@ components::TypedAttributeEdit AttributeParser::ReapplyTypedAttribute(
   if (editedValue.has_value()) {
     if (diagnostic.has_value()) {
       result.diagnostic = std::move(diagnostic);
-    } else if (context.warnings().size() > warningsBefore) {
+    } else if (editedWarningsEnd > warningsBefore) {
       result.diagnostic = context.warnings()[warningsBefore];
       result.diagnostic->severity = DiagnosticSeverity::Warning;
     }

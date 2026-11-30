@@ -118,30 +118,40 @@ void CopySubtree(xml::XMLDocument& document, xml::XMLNode parent, const xml::XML
   }
 }
 
-/// Parses \p body into a 16x16 document, keeping its source text or not.
-SVGDocument Parse(std::string_view body, Source source) {
+/// Parses \p body into a 16x16 document, keeping its source text or not. Reports a failure and
+/// returns no document when the markup does not parse.
+std::optional<SVGDocument> Parse(std::string_view body, Source source) {
   const std::string markup = Document(body);
   ParseWarningSink warnings;
   std::optional<SVGDocument> document;
   if (source == Source::Store) {
     auto result = parser::SVGParser::ParseSVG(markup, warnings);
-    EXPECT_FALSE(result.hasError()) << markup;
+    if (result.hasError()) {
+      ADD_FAILURE() << "parse failed: " << result.error() << "\n" << markup;
+      return std::nullopt;
+    }
     document = std::move(result.result());
   } else {
     auto parsed = xml::XMLParser::Parse(markup);
-    EXPECT_FALSE(parsed.hasError()) << markup;
+    if (parsed.hasError()) {
+      ADD_FAILURE() << "XML parse failed: " << parsed.error() << "\n" << markup;
+      return std::nullopt;
+    }
     xml::XMLDocument tree;
     for (std::optional<xml::XMLNode> child = parsed.result().root().firstChild(); child;
          child = child->nextSibling()) {
       CopySubtree(tree, tree.root(), *child);
     }
     auto result = parser::SVGParser::ParseXMLDocument(std::move(tree), warnings);
-    EXPECT_FALSE(result.hasError()) << markup;
+    if (result.hasError()) {
+      ADD_FAILURE() << "parse failed: " << result.error() << "\n" << markup;
+      return std::nullopt;
+    }
     document = std::move(result.result());
   }
-  EXPECT_EQ(document->hasSourceStore(), source == Source::Store);
+  EXPECT_THAT(document->hasSourceStore() ? Source::Store : Source::NoStore, Eq(source)) << markup;
   document->setCanvasSize(kCanvasSize, kCanvasSize);
-  return std::move(*document);
+  return document;
 }
 
 /// The attribute name \p attribute, split at its namespace prefix such as `xlink:` when present.
@@ -178,54 +188,61 @@ int IdentityMismatchCount(const RendererBitmap& actual, const RendererBitmap& ex
   return mismatchedPixels;
 }
 
-class TypedAttributeEditTest : public testing::TestWithParam<std::tuple<EditCase, Source, Timing>> {
-};
+class TypedAttributeEditTest : public testing::TestWithParam<std::tuple<EditCase, Source>> {};
 
+// Each edit is checked at every timing against one fresh parse of the edited markup.
 TEST_P(TypedAttributeEditTest, EditMatchesAFreshParse) {
-  const auto& [item, source, timing] = GetParam();
+  const auto& [item, source] = GetParam();
   if (item.needsFeature && !ActiveRendererSupportsFeature(item.feature)) {
     GTEST_SKIP() << "Feature disabled in this configuration";
   }
 
-  SVGDocument fresh = Parse(item.expected, source);
-  const RendererBitmap expected = RenderDocumentWithActiveBackend(fresh);
+  std::optional<SVGDocument> fresh = Parse(item.expected, source);
+  ASSERT_THAT(fresh, Optional(testing::_));
+  const RendererBitmap expected = RenderDocumentWithActiveBackend(*fresh);
   {
-    SVGDocument unedited = Parse(item.body, source);
-    ASSERT_THAT(IdentityMismatchCount(RenderDocumentWithActiveBackend(unedited), expected,
+    std::optional<SVGDocument> unedited = Parse(item.body, source);
+    ASSERT_THAT(unedited, Optional(testing::_));
+    ASSERT_THAT(IdentityMismatchCount(RenderDocumentWithActiveBackend(*unedited), expected,
                                       std::string(item.name) + "-premise"),
                 Gt(0))
         << "the edit must change the rendering for this case to detect a stale attribute";
   }
 
-  SVGDocument document = Parse(item.body, source);
-  std::optional<RendererBitmap> actual;
-  switch (timing) {
-    case Timing::FirstFrame:
-      ApplyEdit(document, item);
-      actual = RenderDocumentWithActiveBackend(document);
-      break;
-    case Timing::Warm:
-      (void)RenderDocumentWithActiveBackend(document);
-      ApplyEdit(document, item);
-      actual = RenderDocumentWithActiveBackend(document);
-      break;
-    case Timing::Retained:
-    case Timing::Restyled: {
-      std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
-      renderer->draw(document);
-      ApplyEdit(document, item);
-      if (timing == Timing::Restyled) {
-        document.svgElement().setAttribute("class", "restyled");
+  for (const Timing timing :
+       {Timing::FirstFrame, Timing::Warm, Timing::Retained, Timing::Restyled}) {
+    std::ostringstream label;
+    label << item.name << "-" << source << "-" << timing;
+    SCOPED_TRACE(label.str());
+    std::optional<SVGDocument> document = Parse(item.body, source);
+    ASSERT_THAT(document, Optional(testing::_));
+    std::optional<RendererBitmap> actual;
+    switch (timing) {
+      case Timing::FirstFrame:
+        ApplyEdit(*document, item);
+        actual = RenderDocumentWithActiveBackend(*document);
+        break;
+      case Timing::Warm:
+        (void)RenderDocumentWithActiveBackend(*document);
+        ApplyEdit(*document, item);
+        actual = RenderDocumentWithActiveBackend(*document);
+        break;
+      case Timing::Retained:
+      case Timing::Restyled: {
+        std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+        renderer->draw(*document);
+        ApplyEdit(*document, item);
+        if (timing == Timing::Restyled) {
+          document->svgElement().setAttribute("class", "restyled");
+        }
+        renderer->draw(*document);
+        actual = SnapshotActiveFrame(*renderer);
+        break;
       }
-      renderer->draw(document);
-      actual = SnapshotActiveFrame(*renderer);
-      break;
     }
+    editor::tests::CompareBitmapToBitmap(*actual, expected, label.str(),
+                                         editor::tests::PixelmatchIdentityParams());
   }
-  std::ostringstream label;
-  label << item.name << "-" << source << "-" << timing;
-  editor::tests::CompareBitmapToBitmap(*actual, expected, label.str(),
-                                       editor::tests::PixelmatchIdentityParams());
 }
 
 /// A marker on the start of a short diagonal path, with \p attributes on `<marker id="p">`.
@@ -378,6 +395,16 @@ std::vector<EditCase> EditCases() {
        "<defs><marker markerWidth='2' markerHeight='2' markerUnits='strokeWidth' id='m'>"
        "<rect width='2' height='2' fill='red'/></marker></defs><path d='M6 6 L12 12' "
        "stroke='black' stroke-width='2' marker-start='url(#m)'/>"},
+      {"marker-remove-units",
+       "<defs><marker id='p' markerWidth='2' markerHeight='2' markerUnits='userSpaceOnUse'>"
+       "<rect width='2' height='2' fill='red'/></marker></defs><path d='M6 6 L12 12' "
+       "stroke='black' stroke-width='2' marker-start='url(#p)'/>",
+       "markerUnits", nullptr,
+       "<defs><marker markerWidth='2' markerHeight='2' id='m'>"
+       "<rect width='2' height='2' fill='red'/></marker></defs><path d='M6 6 L12 12' "
+       "stroke='black' stroke-width='2' marker-start='url(#m)'/>"},
+      {"marker-invalid-orient", MarkerOf("markerWidth='4' markerHeight='4' orient='90'"), "orient",
+       "sideways", MarkerOf("markerWidth='4' markerHeight='4'")},
       {"marker-view-box", MarkerOf("markerWidth='4' markerHeight='4'"), "viewBox", "0 0 8 8",
        MarkerOf("markerWidth='4' markerHeight='4' viewBox='0 0 8 8'")},
       {"marker-remove-view-box", MarkerOf("markerWidth='4' markerHeight='4' viewBox='0 0 8 8'"),
@@ -385,6 +412,14 @@ std::vector<EditCase> EditCases() {
       {"marker-aspect-ratio", MarkerOf("markerWidth='6' markerHeight='3' viewBox='0 0 3 3'"),
        "preserveAspectRatio", "none",
        MarkerOf("markerWidth='6' markerHeight='3' viewBox='0 0 3 3' preserveAspectRatio='none'")},
+      {"marker-remove-aspect-ratio",
+       MarkerOf("markerWidth='6' markerHeight='3' viewBox='0 0 3 3' preserveAspectRatio='none'"),
+       "preserveAspectRatio", nullptr,
+       MarkerOf("markerWidth='6' markerHeight='3' viewBox='0 0 3 3'")},
+      {"marker-invalid-aspect-ratio",
+       MarkerOf("markerWidth='6' markerHeight='3' viewBox='0 0 3 3' preserveAspectRatio='none'"),
+       "preserveAspectRatio", "sideways",
+       MarkerOf("markerWidth='6' markerHeight='3' viewBox='0 0 3 3'")},
       // Patterns.
       {"pattern-width", PatternOf("patternUnits='userSpaceOnUse' width='4' height='4'"), "width",
        "6", PatternOf("patternUnits='userSpaceOnUse' width='6' height='4'")},
@@ -404,6 +439,11 @@ std::vector<EditCase> EditCases() {
        "patternContentUnits", "objectBoundingBox",
        PatternOf("patternUnits='userSpaceOnUse' width='8' height='8' "
                  "patternContentUnits='objectBoundingBox'")},
+      {"pattern-remove-content-units",
+       PatternOf("patternUnits='userSpaceOnUse' width='8' height='8' "
+                 "patternContentUnits='objectBoundingBox'"),
+       "patternContentUnits", nullptr,
+       PatternOf("patternUnits='userSpaceOnUse' width='8' height='8'")},
       {"pattern-transform", PatternOf("patternUnits='userSpaceOnUse' width='4' height='4'"),
        "patternTransform", "rotate(45)",
        PatternOf("patternUnits='userSpaceOnUse' width='4' height='4' "
@@ -425,6 +465,8 @@ std::vector<EditCase> EditCases() {
       {"linear-invalid-x1", LinearOf("x1='0.5'"), "x1", "left", LinearOf("")},
       {"linear-units", LinearOf("x1='2' x2='6'"), "gradientUnits", "userSpaceOnUse",
        LinearOf("x1='2' x2='6' gradientUnits='userSpaceOnUse'")},
+      {"linear-remove-units", LinearOf("x1='2' x2='6' gradientUnits='userSpaceOnUse'"),
+       "gradientUnits", nullptr, LinearOf("x1='2' x2='6'")},
       {"linear-spread", LinearOf("x2='0.25'"), "spreadMethod", "reflect",
        LinearOf("x2='0.25' spreadMethod='reflect'")},
       {"linear-remove-spread", LinearOf("x2='0.25' spreadMethod='repeat'"), "spreadMethod", nullptr,
@@ -452,6 +494,8 @@ std::vector<EditCase> EditCases() {
        "maskUnits", nullptr, MaskOf("x='0' y='0' width='.5' height='.5'")},
       {"mask-content-units", MaskOf("", kHalfMask), "maskContentUnits", "objectBoundingBox",
        MaskOf("maskContentUnits='objectBoundingBox'", kHalfMask)},
+      {"mask-remove-content-units", MaskOf("maskContentUnits='objectBoundingBox'", kHalfMask),
+       "maskContentUnits", nullptr, MaskOf("", kHalfMask)},
       // Clip paths.
       {"clip-units", ClipOf(""), "clipPathUnits", "objectBoundingBox",
        ClipOf("clipPathUnits='objectBoundingBox'")},
@@ -485,6 +529,10 @@ std::vector<EditCase> EditCases() {
       {"image-remove-href", ImageOf(Href(kRedPixel)), "href", nullptr, ImageOf("")},
       {"image-aspect-ratio", ImageOf(Href(kRedPixel)), "preserveAspectRatio", "none",
        ImageOf(Href(kRedPixel) + " preserveAspectRatio='none'")},
+      {"image-remove-aspect-ratio", ImageOf(Href(kRedPixel) + " preserveAspectRatio='none'"),
+       "preserveAspectRatio", nullptr, ImageOf(Href(kRedPixel))},
+      {"image-invalid-aspect-ratio", ImageOf(Href(kRedPixel) + " preserveAspectRatio='none'"),
+       "preserveAspectRatio", "sideways", ImageOf(Href(kRedPixel))},
       // Text.
       text("text-x", "<text id='p' x='1' y='12' " + glyphs + ">Ab</text>", "x", "6",
            "<text x='6' y='12' " + glyphs + ">Ab</text>"),
@@ -499,6 +547,18 @@ std::vector<EditCase> EditCases() {
            "spacingAndGlyphs",
            "<text x='1' y='12' textLength='14' lengthAdjust='spacingAndGlyphs' " + glyphs +
                ">Ab</text>"),
+      text("text-remove-length",
+           "<text id='p' x='1' y='12' textLength='14' " + glyphs + ">Ab</text>", "textLength",
+           nullptr, "<text x='1' y='12' " + glyphs + ">Ab</text>"),
+      text("text-remove-length-adjust",
+           "<text id='p' x='1' y='12' textLength='14' lengthAdjust='spacingAndGlyphs' " + glyphs +
+               ">Ab</text>",
+           "lengthAdjust", nullptr, "<text x='1' y='12' textLength='14' " + glyphs + ">Ab</text>"),
+      text("tspan-length-adjust",
+           "<text x='1' y='12' " + glyphs + ">A<tspan id='p' textLength='8'>bc</tspan></text>",
+           "lengthAdjust", "spacingAndGlyphs",
+           "<text x='1' y='12' " + glyphs +
+               ">A<tspan textLength='8' lengthAdjust='spacingAndGlyphs'>bc</tspan></text>"),
       text("tspan-dy", "<text x='1' y='10' " + glyphs + ">A<tspan id='p'>b</tspan></text>", "dy",
            "4", "<text x='1' y='10' " + glyphs + ">A<tspan dy='4'>b</tspan></text>"),
       text("text-path-href",
@@ -525,6 +585,17 @@ std::vector<EditCase> EditCases() {
            "<text " + glyphs + "><textPath id='p' href='#a'>Text on</textPath></text>", "method",
            "stretch",
            "<text " + glyphs + "><textPath href='#a' method='stretch'>Text on</textPath></text>"),
+      text("text-path-remove-method",
+           "<text " + glyphs +
+               "><textPath id='p' href='#a' method='stretch'>Text on</textPath></text>",
+           "method", nullptr, "<text " + glyphs + "><textPath href='#a'>Text on</textPath></text>"),
+      text("text-path-length-adjust",
+           "<text " + glyphs +
+               "><textPath id='p' href='#a' textLength='12'>Text on</textPath></text>",
+           "lengthAdjust", "spacingAndGlyphs",
+           "<text " + glyphs +
+               "><textPath href='#a' textLength='12' lengthAdjust='spacingAndGlyphs'>Text on"
+               "</textPath></text>"),
       text("text-path-path",
            "<text " + glyphs + "><textPath id='p' href='#a'>Text on</textPath></text>", "path",
            "M1 4 L 15 4",
@@ -537,10 +608,9 @@ std::vector<EditCase> EditCases() {
   };
 }
 
-std::string CaseName(const testing::TestParamInfo<std::tuple<EditCase, Source, Timing>>& info) {
+std::string CaseName(const testing::TestParamInfo<std::tuple<EditCase, Source>>& info) {
   std::ostringstream name;
-  name << std::get<0>(info.param).name << "_" << std::get<1>(info.param) << "_"
-       << std::get<2>(info.param);
+  name << std::get<0>(info.param).name << "_" << std::get<1>(info.param);
   std::string result = name.str();
   for (char& c : result) {
     if (c == '-') {
@@ -552,9 +622,7 @@ std::string CaseName(const testing::TestParamInfo<std::tuple<EditCase, Source, T
 
 INSTANTIATE_TEST_SUITE_P(Edits, TypedAttributeEditTest,
                          testing::Combine(testing::ValuesIn(EditCases()),
-                                          testing::Values(Source::Store, Source::NoStore),
-                                          testing::Values(Timing::FirstFrame, Timing::Warm,
-                                                          Timing::Retained, Timing::Restyled)),
+                                          testing::Values(Source::Store, Source::NoStore)),
                          CaseName);
 
 class TypedAttributeEditScopeTest : public testing::TestWithParam<Source> {};
@@ -564,7 +632,10 @@ class TypedAttributeEditScopeTest : public testing::TestWithParam<Source> {};
 // reparse.
 TEST_P(TypedAttributeEditScopeTest, OnlyTheEditedAttributeIsReparsed) {
   const Source source = GetParam();
-  SVGDocument document = Parse(MarkerOf("markerWidth='4' markerHeight='4' refY='1'"), source);
+  std::optional<SVGDocument> parsed =
+      Parse(MarkerOf("markerWidth='4' markerHeight='4' refY='1'"), source);
+  ASSERT_THAT(parsed, Optional(testing::_));
+  SVGDocument& document = *parsed;
   SVGMarkerElement marker = document.querySelector("#p")->cast<SVGMarkerElement>();
   marker.setRefY(Lengthd(3.0, Lengthd::Unit::None));
   marker.setMarkerHeight(Lengthd(2.0, Lengthd::Unit::None));
@@ -583,7 +654,7 @@ TEST_P(TypedAttributeEditScopeTest, OnlyTheEditedAttributeIsReparsed) {
 
   if (source == Source::Store) {
     for (const xml::ApplySourceEditResult* result : {&set, &removed}) {
-      EXPECT_TRUE(result->applied);
+      EXPECT_THAT(result->applied, testing::IsTrue()) << "the source edit must apply";
       EXPECT_THAT(result->scope, Ne(xml::ReparseScope::Document));
       EXPECT_THAT(result->scope, Ne(xml::ReparseScope::ElementSubtree));
       EXPECT_THAT(result->mutations,
@@ -597,9 +668,10 @@ TEST_P(TypedAttributeEditScopeTest, OnlyTheEditedAttributeIsReparsed) {
 // `href` takes precedence over `xlink:href`: setting `xlink:href` beside `href` keeps the `href`
 // link, and removing `href` falls back to `xlink:href`.
 TEST_P(TypedAttributeEditScopeTest, HrefTakesPrecedenceOverXlinkHref) {
-  SVGDocument document = Parse(LinearOf(Href("#q")), GetParam());
+  std::optional<SVGDocument> document = Parse(LinearOf(Href("#q")), GetParam());
+  ASSERT_THAT(document, Optional(testing::_));
   SVGLinearGradientElement gradient =
-      document.querySelector("#p")->cast<SVGLinearGradientElement>();
+      document->querySelector("#p")->cast<SVGLinearGradientElement>();
   gradient.setAttribute(AttributeName("xlink:href"), "#other");
   EXPECT_THAT(gradient.href(), Optional(RcString("#q")));
   gradient.removeAttribute(AttributeName("href"));
@@ -613,9 +685,10 @@ TEST_P(TypedAttributeEditScopeTest, HrefTakesPrecedenceOverXlinkHref) {
 // that `href` takes precedence. This pins both behaviors until the load side follows the rule
 // (issues 2637 and 2685), at which point the loaded value below becomes `#q` as well.
 TEST_P(TypedAttributeEditScopeTest, LoadAndRuntimeHrefPrecedenceDifferUntilLoadFollowsTheSpec) {
-  SVGDocument document = Parse(TemplateOf("href='#q' xlink:href='#r'"), GetParam());
+  std::optional<SVGDocument> document = Parse(TemplateOf("href='#q' xlink:href='#r'"), GetParam());
+  ASSERT_THAT(document, Optional(testing::_));
   SVGLinearGradientElement gradient =
-      document.querySelector("#p")->cast<SVGLinearGradientElement>();
+      document->querySelector("#p")->cast<SVGLinearGradientElement>();
   EXPECT_THAT(gradient.href(), Optional(RcString("#r")));
 
   gradient.setAttribute(AttributeName("href"), "#q");
@@ -625,10 +698,11 @@ TEST_P(TypedAttributeEditScopeTest, LoadAndRuntimeHrefPrecedenceDifferUntilLoadF
 // `spacing` changes no pixels in this renderer, so its edits are checked on the typed state the
 // text layout reads.
 TEST_P(TypedAttributeEditScopeTest, TextPathSpacingEditUpdatesTheTypedState) {
-  SVGDocument document =
+  std::optional<SVGDocument> document =
       Parse(TextOf("<text font-size='6'><textPath id='p' href='#a'>Text on</textPath></text>"),
             GetParam());
-  SVGElement textPath = *document.querySelector("#p");
+  ASSERT_THAT(document, Optional(testing::_));
+  SVGElement textPath = *document->querySelector("#p");
   const auto spacing = [&]() {
     return textPath.unsafeEntityHandle().get<components::TextPathComponent>().spacing;
   };
