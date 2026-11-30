@@ -25,6 +25,7 @@
 #include "donner/svg/SVGForeignObjectElement.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
@@ -407,12 +408,15 @@ TEST(ForeignObjectRenderTargetTests, ConcurrentBindingDrawsOneWholeFrame) {
     }
   });
 
-  // Every draw must show one whole frame: all red or all green, never a mix or neither.
+  // Every draw must show one whole frame: all red or all green, never a mix or neither. The
+  // driver is the concurrent-DOM draw entry point: it records the frame under document access and
+  // replays it without holding access.
   Renderer renderer;
+  RendererDriver driver(renderer);
   constexpr int kDraws = 20;
   int wholeFrames = 0;
   for (int draw = 0; draw < kDraws; ++draw) {
-    renderer.draw(*document);
+    driver.draw(*document);
     const RendererBitmap snapshot = renderer.takeSnapshot();
     const Rgba first = ReadPixel(snapshot, kFrameOffset.x, kFrameOffset.y);
     bool whole = first == red || first == green;
