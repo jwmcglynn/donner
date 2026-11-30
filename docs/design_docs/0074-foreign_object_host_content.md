@@ -13,15 +13,14 @@ with [#2839](https://github.com/jwmcglynn/donner/issues/2839) (animated GIF in `
 
 ## Summary
 
-`<foreignObject>` is the SVG 2 element that reserves a rectangle in an SVG document for content
-from another XML vocabulary, usually XHTML. Donner is a vector engine and does not lay out that
-content. Instead, `<foreignObject>` is the place where a library user embeds content it renders
-itself: a video frame, a camera
-feed, a UI toolkit surface, a game viewport. The host binds a render target to a `foreignObject`
-element through a public API. On the Geode backend that render target is a GPU texture the host
-owns, and it stays GPU resident: Donner samples it directly while drawing, compositing and
-presenting, with no CPU readback and no re-upload. On the TinySkia backend it is a CPU bitmap.
-The document can test for the capability with
+`<foreignObject>` is the SVG 2 element that reserves a rectangle in an SVG document for content from
+another XML vocabulary, usually XHTML. Donner is a vector engine and does not lay out that content.
+Instead, `<foreignObject>` is the place where a library user embeds content it renders itself: a
+video frame, a camera feed, a UI toolkit surface, a game viewport. The host binds a render target to
+a `foreignObject` element through a public API. On the Geode backend that render target is a GPU
+texture the host owns, and it stays GPU resident: Donner samples it directly while drawing,
+compositing and presenting, with no CPU readback and no re-upload. On the TinySkia backend it is a
+CPU bitmap. The document can test for the capability with
 `requiredExtensions="https://donnersvg.com/extensions/RenderTarget"`, so a `<switch>` fallback
 renders when the host does not provide one.
 
@@ -115,11 +114,18 @@ is on `main`.
   - [ ] Publish an `Animation` compositor hint for every element with a bound frame and map
         `ContentFrame` entities to their layer, so only that layer is re-rasterized; tests on the
         editor's Geode lane.
+  - [ ] A bound element contributes its content box to painted-bounds estimation, replacing the
+        stage 1 rule that it draws nothing, so an isolated or translucent range does not clip the
+        frame; a range-bounds test in `renderer_driver_tests` covers it. Hit testing uses the
+        rectangle once the element has content.
 - [ ] Stage 4: GPU render targets on Geode.
   - [ ] `geode::WrapHostTexture` with device identity, format and usage validation and the retire
         signal described below.
   - [ ] Draw through the element's transform, clip, mask, opacity and filter state; retire the frame
         only after every submission that sampled it completes, and on device loss.
+  - [ ] Lifetime tests that `onRetired` fires exactly once for a frame that is never bound, a bound
+        element removed from the DOM, a document destroyed with frames bound, and a renderer or
+        device torn down with retirements pending.
   - [ ] Readback accounting tests that require zero readbacks and zero uploads for GPU frames.
 - [ ] Stage 5: `examples/svg_video.cc`.
   - [ ] Add the decoder as an example-only development dependency, with its license notice.
@@ -201,8 +207,8 @@ With nothing bound the element draws no content, but its effects still apply to 
 its own filter runs, so a generating primitive such as `feFlood` paints the filter region, and an
 `objectBoundingBox` clip path clips that output to the rectangle. A mask applied directly to an
 element with nothing bound does not yet show the masked filter output; that is an engine defect
-shared with `<image>`, outside this design. Once a frame is bound (stage 3) the element draws it and
-every effect applies to it.
+shared with `<image>`, tracked in [#2865](https://github.com/jwmcglynn/donner/issues/2865). Once a
+frame is bound (stage 3) the element draws it and every effect applies to it.
 
 Children: an XHTML subtree directly under `foreignObject` is the normal case, so the parser does not
 warn about the foreign namespace there. SVG-namespace children are created as their own element
@@ -299,7 +305,8 @@ Binding is a document write and goes through the document's normal mutation acce
 under `ThreadingMode::ConcurrentDom`.
 
 Lifetime. Donner holds each frame until the work that sampled it completes. On TinySkia that is the
-end of the draw, and a CPU frame's pixels are never retained past it. On Geode a texture frame is
+end of the draw: the binding holds the frame, and the renderer keeps no copy of its pixels after the
+draw. On Geode a texture frame is
 parked with the device's handle retirement and retired at the first frame boundary that no open
 submission precedes, the same rule `GeodeImageResidency` follows for decoded images. Retirement is
 signalled explicitly, not through reference counts: `HostTextureLease::retired()` becomes true and
@@ -307,6 +314,19 @@ signalled explicitly, not through reference counts: `HostTextureLease::retired()
 document access. A frame that is replaced or cleared before any draw sampled it retires at the
 next retirement pass. A host that recycles textures through a pool reuses a texture only after its
 lease reports retirement.
+
+`onRetired` fires exactly once in every lifetime, including teardown: when a wrapped frame is never
+bound and its last reference is dropped; when a bound element is removed from the DOM; when the
+document is destroyed with frames still bound; and when the renderer or the device is torn down
+with retirements pending, in which case the frames retire during that teardown before the device
+handles are released.
+
+Scope. The first version of `WrapHostTexture` supports native Geode hosts, called on the thread
+that owns the GPU device. Texture objects never cross threads or workers: GPU composition stays
+GPU resident with one device owner, and workers carry only commands and resource identities. The
+browser and Wasm editor path, where the application thread owns the device and raster workers
+dispatch commands, is out of scope until it is designed; there, a frame would need a resource
+identity owned by the device thread rather than a transported texture.
 
 Ordering. The host finishes writing a texture before binding it: its writes, through
 `gpu::Device::writeTexture` or its own encoders, are submitted to the same device's queue before
@@ -328,17 +348,20 @@ box. When `overflow` hides content the content box is pushed as a clip around th
 the content never extends past the box; the clip matters when a later fit mode or a filter kernel
 reaches outside it.
 
-| Frame form  | TinySkia                                   | Geode                                              |
-| ----------- | ------------------------------------------ | -------------------------------------------------- |
-| CPU bitmap  | Drawn directly through the image path.     | Uploaded once per bound frame, then sampled.       |
-| GPU texture | Paints nothing; counted as a skipped draw. | Sampled directly; no readback, no upload.          |
+| Frame form  | TinySkia                            | Geode                                        |
+| ----------- | ----------------------------------- | -------------------------------------------- |
+| CPU bitmap  | Drawn through the image path.       | Uploaded once per bound frame, then sampled. |
+| GPU texture | Paints nothing; counted as skipped. | Sampled directly; no readback, no upload.    |
 
 A CPU bitmap on Geode is a CPU-authored asset, which the GPU data path rules allow; its upload is
 charged to the document's resident image bytes and replaced, not accumulated, when the next frame is
 bound. Every bound CPU frame also holds a reservation against the document's decoded-image budget
 (`DocumentResourceFamilyBudget::Kind::DecodedImage`, the budget decoded `<image>` pixels use), so
 the total bytes of CPU frames bound in one document are capped; a binding that would exceed it is
-refused and the previous frame stays bound.
+refused and the previous frame stays bound. The budget is shared: bound frames and decoded `<image>`
+pixels in the same document family draw from one allowance, so a host that binds large frames
+leaves less room for images, and an image-heavy document can refuse a frame. A separate host-content
+budget would avoid that coupling but would let a host bypass the document's memory cap.
 
 ### Content-frame invalidation (stage 3)
 
@@ -448,13 +471,13 @@ into the host's own texture (host work, outside Donner's render path) before bin
 Decoder evaluation, against the constraints: example-only, permissive license, hermetic through
 Bazel with a released version and checksum, and a small license-clean clip.
 
-| Option                | License      | Bazel pin                                  | Notes                                                                                   |
-| --------------------- | ------------ | ------------------------------------------ | --------------------------------------------------------------------------------------- |
-| dav1d (AV1)           | BSD-2-Clause | BCR module `dav1d` 1.5.4, release tarball  | C only, no assembler or Perl in the BCR build, decode only. Recommended.                |
-| pl_mpeg (MPEG-1)      | MIT          | None: the project publishes no tags        | Single header and simplest code, but only commit pins are possible.                     |
-| libwebp (anim. WebP)  | BSD-3-Clause | BCR module `libwebp` 1.6.0.bcr.2           | Encoder and decoder, so the clip can be generated inside Bazel; an animation format.    |
-| libvpx (VP8/VP9)      | BSD-3-Clause | BCR module, only `1.16.0.bcr.beta.3`       | Encoder and decoder, but pulls NASM and Perl toolchains.                                |
-| libaom (AV1)          | BSD-2-Clause | BCR module `aom` 3.13.3.bcr.1              | Encoder and decoder, but pulls NASM, Perl, Highway, libyuv and libwebm.                 |
+| Option         | License      | BCR pin                    | Notes                              |
+| -------------- | ------------ | -------------------------- | ---------------------------------- |
+| dav1d (AV1)    | BSD-2-Clause | `dav1d` 1.5.4              | C only; no assembler or Perl       |
+| pl_mpeg        | MIT          | None: no releases          | Commit pins only                   |
+| libwebp (WebP) | BSD-3-Clause | `libwebp` 1.6.0.bcr.2      | Encodes in Bazel; animation format |
+| libvpx (VP9)   | BSD-3-Clause | `libvpx` 1.16.0.bcr.beta.3 | Needs NASM and Perl                |
+| libaom (AV1)   | BSD-2-Clause | `aom` 3.13.3.bcr.1         | Needs NASM, Perl, Highway, more    |
 
 Recommendation: dav1d 1.5.4 from the Bazel Central Registry, declared with
 `dev_dependency = True` in the root module and in `examples/MODULE.bazel`, used only by the example
@@ -480,8 +503,8 @@ and the Wasm bundles, so the size budgets cannot regress through this example.
   drawing. Rejected: it runs host code under document access and hides invalidation; push binding
   makes every change an explicit document write.
 - A document-level registry of named render targets that markup references, for example through an
-  attribute. Rejected: it gives documents an identifier namespace to guess and couples markup to host
-  setup. Hosts already find elements by id.
+  attribute. Rejected: it gives documents an identifier namespace to guess and couples markup to
+  host setup. Hosts already find elements by id.
 - A Donner-owned texture the host renders into. Rejected for the first version: it makes Donner
   allocate host-sized GPU memory and own the producer synchronization. A host that wants this can
   bind the output of a Donner render, which is already a `RendererImage`.
@@ -498,15 +521,16 @@ and the Wasm bundles, so the size budgets cannot regress through this example.
 
 ## Open Questions
 
-- Decoder and clip (needs maintainer sign-off; dav1d is recommended): adopt dav1d 1.5.4 and commit a small AV1 clip
-  encoded offline from Donner-rendered frames? The fully hermetic alternative is animated WebP
-  through libwebp, which generates the clip inside Bazel but is an animation format rather than a
-  video codec. pl_mpeg would need an exception to the release-pin rule.
+- Decoder and clip (needs maintainer sign-off; dav1d is recommended): adopt dav1d 1.5.4 and commit a
+  small AV1 clip encoded offline from Donner-rendered frames? The fully hermetic alternative is
+  animated WebP through libwebp, which generates the clip inside Bazel but is an animation format
+  rather than a video codec. pl_mpeg would need an exception to the release-pin rule.
 - `overflow` default: follow the SVG 2 CR (`visible`, no user agent rule) or the browsers
   (`overflow: hidden` in their user agent stylesheets)? It has no visible effect until a fit mode
   other than fill exists. Stage 1 follows the CR.
 - Masking an unbound element's own filter output currently paints nothing, for `foreignObject` and
-  `<image>` alike. The engine fix is separate; stage 3 tests masks over bound frames.
+  `<image>` alike ([#2865](https://github.com/jwmcglynn/donner/issues/2865)). The engine fix is
+  separate; stage 3 tests masks over bound frames.
 - `RendererImage` currently lives with the renderer interface. If the element library cannot depend
   on it, the frame type moves to a small leaf library that both use.
 - References into a `foreignObject` subtree (a gradient defined inside it, for example) keep their
