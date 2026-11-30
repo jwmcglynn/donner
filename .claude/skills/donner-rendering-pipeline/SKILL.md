@@ -85,9 +85,9 @@ apply as-is.
    through `mutationScope(...)` and write `Property` values with `css::Specificity::Override()`;
    `invalidate()` removes `ComputedCircleComponent` + `ComputedPathComponent` so cached geometry
    is dropped on mutation. Forgetting `invalidate()` means edits don't repaint.
-2. **Element type registration** — add an enum entry in `donner/svg/ElementType.h` plus a case in
-   its `ToConstexpr` dispatch (~line 108), and the `operator<<` string in
-   `donner/svg/ElementType.cc`.
+2. **Element type registration**: add an enum entry in `donner/svg/ElementType.h` (keep `Use`
+   last, since `kElementTypeCount` and the `ToConstexpr` dispatch table derive from it) and the
+   `operator<<` string in `donner/svg/ElementType.cc`.
 3. **Parser registration** — `donner/svg/AllSVGElements.h`: include the header and add the class
    to the `AllSVGElements` `entt::type_list`. `SVGParser.cc` creates elements by matching `Tag`
    against this list (`createElement(child->tagName(), ..., AllSVGElements())`); an element
@@ -95,8 +95,9 @@ apply as-is.
 4. **Attribute parsing** — two routes:
    - _Per-element presentation attributes_ (settable from CSS, like circle's `cx`/`cy`/`r`): a
      compile-time table + `ParseFooPresentationAttribute` in the component `.cc`
-     (`donner/svg/components/shape/CircleComponent.cc`), wired into the `ElementType` switch in
-     `donner/svg/properties/PresentationAttributeParsing.cc`. The unfamiliar machinery there:
+     (`donner/svg/components/shape/CircleComponent.cc`), wired into `ParsePresentationAttribute`
+     in `donner/svg/properties/PresentationAttributeParsing.cc` (the sized-element types share one
+     lookup before its `ElementType` switch). The unfamiliar machinery there:
      `DONNER_CONSTEXPR_MAP` + `makeCompileTimeMap` build the name→parse-fn map
      (`donner/base/CompileTimeMap.h`); each entry receives `parser::PropertyParseFnParams`;
      `PropertyParseBehavior::AllowUserUnits` accepts unitless numbers (`r="5"` is user units in

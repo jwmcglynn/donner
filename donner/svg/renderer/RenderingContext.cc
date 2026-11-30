@@ -163,24 +163,14 @@ bool IsValidMarker(EntityHandle handle) {
  * element type later (e.g. `title`/`desc`/`metadata`).
  */
 bool IsSwitchProcessedElementType(ElementType type) {
-  switch (type) {
-    case ElementType::A:
-    case ElementType::Circle:
-    case ElementType::Ellipse:
-    case ElementType::ForeignObject:
-    case ElementType::G:
-    case ElementType::Image:
-    case ElementType::Line:
-    case ElementType::Path:
-    case ElementType::Polygon:
-    case ElementType::Polyline:
-    case ElementType::Rect:
-    case ElementType::SVG:
-    case ElementType::Switch:
-    case ElementType::Text:
-    case ElementType::Use: return true;
-    default: return false;
-  }
+  constexpr std::array kSwitchProcessedTypes = {
+      ElementType::A,       ElementType::Circle,        ElementType::Ellipse,
+      ElementType::ForeignObject, ElementType::G,       ElementType::Image,
+      ElementType::Line,    ElementType::Path,          ElementType::Polygon,
+      ElementType::Polyline, ElementType::Rect,         ElementType::SVG,
+      ElementType::Switch,  ElementType::Text,          ElementType::Use,
+  };
+  return std::ranges::find(kSwitchProcessedTypes, type) != kSwitchProcessedTypes.end();
 }
 
 /**

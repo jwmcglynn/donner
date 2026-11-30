@@ -1,5 +1,7 @@
 #include "donner/svg/properties/PresentationAttributeParsing.h"
 
+#include <algorithm>
+#include <array>
 #include <string>
 #include <utility>
 #include <variant>
@@ -121,18 +123,23 @@ ParseResult<bool> ParseFeGaussianBlurPresentationAttribute(EntityHandle handle,
   return true;
 }
 
+/// Element types whose `x`, `y`, `width` and `height` are sized-element geometry.
+bool IsSizedElementType(ElementType type) {
+  constexpr std::array kSizedElementTypes = {ElementType::SVG, ElementType::Use, ElementType::Image,
+                                             ElementType::ForeignObject};
+  return std::ranges::find(kSizedElementTypes, type) != kSizedElementTypes.end();
+}
+
 }  // namespace
 
 ParseResult<bool> ParsePresentationAttribute(ElementType type, EntityHandle handle,
                                              std::string_view name,
                                              const PropertyParseFnParams& params) {
-  switch (type) {
-    case ElementType::SVG:
-    case ElementType::Use:
-    case ElementType::Image:
-    case ElementType::ForeignObject:
-      return components::ParseSizedElementPresentationAttribute(handle, name, params);
+  if (IsSizedElementType(type)) {
+    return components::ParseSizedElementPresentationAttribute(handle, name, params);
+  }
 
+  switch (type) {
     case ElementType::Rect: return components::ParseRectPresentationAttribute(handle, name, params);
     case ElementType::Circle:
       return components::ParseCirclePresentationAttribute(handle, name, params);

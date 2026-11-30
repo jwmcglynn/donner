@@ -4,7 +4,10 @@
 
 #include "donner/svg/ElementType.h"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
+
+#include <type_traits>
 
 #include "donner/base/tests/BaseTestUtils.h"
 
@@ -69,6 +72,19 @@ TEST(ElementTypeTest, OstreamOutput) {
   EXPECT_THAT(ElementType::TSpan, ToStringIs("TSpan"));
   EXPECT_THAT(ElementType::Unknown, ToStringIs("Unknown"));
   EXPECT_THAT(ElementType::Use, ToStringIs("Use"));
+}
+
+/// @test \ref ToConstexpr calls the function with the constant matching each runtime value.
+TEST(ElementTypeTest, ToConstexprMatchesRuntimeValue) {
+  for (size_t index = 0; index < kElementTypeCount; ++index) {
+    const auto type = static_cast<ElementType>(index);
+    EXPECT_THAT(ToConstexpr<ElementType>(type, [](auto constant) { return constant(); }),
+                testing::Eq(type));
+  }
+  EXPECT_TRUE(ToConstexpr<bool>(ElementType::ForeignObject, [](auto constant) {
+    return std::is_same_v<decltype(constant),
+                          std::integral_constant<ElementType, ElementType::ForeignObject>>;
+  }));
 }
 
 }  // namespace donner::svg
