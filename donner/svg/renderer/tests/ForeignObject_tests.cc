@@ -106,8 +106,8 @@ TEST(ForeignObjectTests, CssGeometryProperties) {
 }
 
 TEST(ForeignObjectTests, TransformOriginIsTheViewBox) {
-  // `transform-box` defaults to `view-box`, so the scale pivots on the user-space origin, not on the
-  // rectangle's corner.
+  // `transform-box` defaults to `view-box`, so the scale pivots on the user-space origin, not on
+  // the rectangle's corner.
   editor::tests::CompareBitmapToBitmap(
       RenderInBoxFloodGroup(
           "<foreignObject x='2' y='2' width='4' height='3' style='transform: scale(2)'/>"),
