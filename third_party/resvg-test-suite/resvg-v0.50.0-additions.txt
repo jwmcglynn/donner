@@ -2,6 +2,8 @@ tests/filters/feBlend/invalid-mode-plus-lighter.svg
 tests/filters/feComposite/operator=arithmetic-with-huge-region.svg
 tests/filters/feComposite/operator=lighter.svg
 tests/filters/feDiffuseLighting/tiny-element-with-spot-light.svg
+tests/filters/feDisplacementMap/semi-transparent-map.svg
+tests/filters/feDisplacementMap/uniform-map.svg
 tests/filters/feDropShadow/flood-color=currentColor.svg
 tests/filters/feFlood/partial-subregion-with-primitiveUnits=objectBoundingBox.svg
 tests/filters/feImage/shared-with-objectBoundingBox-gradient.svg

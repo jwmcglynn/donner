@@ -2554,17 +2554,13 @@ FilterTexture FilterNodeExecution::apply(const fp::Turbulence& primitive) {
 }
 
 FilterTexture FilterNodeExecution::apply(const fp::DisplacementMap& primitive) {
-  double scale = primitive.scale;
-  if (coordinates.isObjectBoundingBox) {
-    scale *= std::sqrt(coordinates.boundingBoxWidth * coordinates.boundingBoxHeight);
-  }
-  scale *= std::sqrt(coordinates.scaleX * coordinates.scaleY);
+  const double scale = svg::DisplacementScaleInPixels(
+      primitive.scale, Vector2d(coordinates.boundingBoxWidth, coordinates.boundingBoxHeight),
+      coordinates.isObjectBoundingBox, coordinates.scaleX, coordinates.scaleY);
   FilterTexture second;
-  return convertBinaryInputs(second)
-             ? engine.applyDisplacementMap(arena, input, second, primitive,
-                                           svg::BoundedSignedFilterPixels(scale),
-                                           execution.tileOrigin)
-             : FilterTexture();
+  return convertBinaryInputs(second) ? engine.applyDisplacementMap(arena, input, second, primitive,
+                                                                   scale, execution.tileOrigin)
+                                     : FilterTexture();
 }
 
 FilterTexture FilterNodeExecution::apply(const fp::DiffuseLighting& primitive) {
