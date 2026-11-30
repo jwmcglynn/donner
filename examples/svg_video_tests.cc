@@ -8,9 +8,9 @@
 
 #include <algorithm>
 #include <array>
-#include <cstdlib>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <span>
@@ -189,9 +189,10 @@ TEST(SvgVideoTest, YuvConversionUsesTheStatedMatrix) {
 
 TEST(SvgVideoTest, UnsaturatedColorsRoundTrip) {
   // Colors away from the gamut edges, where every coefficient changes the result.
-  for (const std::array<std::uint8_t, 3> color :
-       {std::array<std::uint8_t, 3>{180, 90, 40}, {40, 160, 200}, {128, 128, 128},
-        {90, 200, 120}}) {
+  for (const std::array<std::uint8_t, 3> color : {std::array<std::uint8_t, 3>{180, 90, 40},
+                                                  {40, 160, 200},
+                                                  {128, 128, 128},
+                                                  {90, 200, 120}}) {
     SCOPED_TRACE(testing::PrintToString(color));
     RendererBitmap bitmap;
     bitmap.dimensions = Vector2i(2, 2);
