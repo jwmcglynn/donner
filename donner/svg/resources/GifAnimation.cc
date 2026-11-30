@@ -443,8 +443,8 @@ struct Screen {
 /// whose screen is empty or larger than the limit.
 std::optional<Screen> ReadScreen(ByteReader& reader, std::span<const std::uint8_t> bytes,
                                  const GifAnimationLimits& limits) {
-  if (!reader.has(13) ||
-      (std::memcmp(bytes.data(), "GIF87a", 6) != 0 && std::memcmp(bytes.data(), "GIF89a", 6) != 0)) {
+  if (!reader.has(13) || (std::memcmp(bytes.data(), "GIF87a", 6) != 0 &&
+                          std::memcmp(bytes.data(), "GIF89a", 6) != 0)) {
     return std::nullopt;
   }
   reader.skip(6);
@@ -501,7 +501,8 @@ std::optional<GifAnimation> GifAnimation::Parse(std::vector<std::uint8_t> bytes,
     return std::nullopt;
   }
   animation.size_ = screen->size;
-  animation.firstFrameFill_ = FirstFrameFill(animation.bytes_, globalTable, screen->backgroundIndex);
+  animation.firstFrameFill_ =
+      FirstFrameFill(animation.bytes_, globalTable, screen->backgroundIndex);
 
   const std::uint64_t canvasBytes =
       std::uint64_t(screen->size.x) * std::uint64_t(screen->size.y) * 4u;
