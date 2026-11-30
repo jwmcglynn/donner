@@ -17,6 +17,7 @@
 
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/css/Specificity.h"
+#include "donner/svg/SVGForeignObjectElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/IdComponent.h"
@@ -153,6 +154,39 @@ TEST_F(RendererDriverTest, ForeignObjectAddsNoPaintedBounds) {
       document.registry(), group->entityHandle().entity(), foreign->entityHandle().entity(),
       RenderViewport{.size = Vector2d(64, 64)}, Transform2d());
   EXPECT_THAT(bounds, testing::Optional(testing::Eq(Box2d(Vector2d(4, 4), Vector2d(12, 12)))));
+}
+
+// A foreignObject with a bound frame paints its whole rectangle, under its own transform, so a
+// translucent range around it is bounded to include the frame rather than clip it away. The
+// children stay out of the bounds.
+TEST_F(RendererDriverTest, ForeignObjectWithFrameAddsItsRectangleToPaintedBounds) {
+  auto document = makeDocument(R"svg(
+    <g id="group" opacity="0.5">
+      <rect x="4" y="4" width="8" height="8" fill="green"/>
+      <foreignObject id="foreign" x="20" y="30" width="20" height="10"
+                     transform="translate(5 2)">
+        <rect width="64" height="64" fill="red"/>
+      </foreignObject>
+    </g>
+  )svg",
+                               Vector2i(64, 64));
+  const auto group = document.querySelector("#group");
+  const auto foreign = document.querySelector("#foreign");
+  ASSERT_THAT(group, testing::Ne(std::nullopt));
+  ASSERT_THAT(foreign, testing::Ne(std::nullopt));
+  RendererBitmap frame;
+  frame.dimensions = Vector2i(2, 2);
+  frame.rowBytes = 8;
+  frame.pixels.assign(16, 255);
+  ASSERT_THAT(
+      foreign->cast<SVGForeignObjectElement>().setRenderTarget(RendererImage(std::move(frame))),
+      testing::IsTrue());
+  ParseWarningSink warnings;
+  RendererUtils::prepareDocumentForRendering(document, false, warnings);
+  const auto bounds = driver.computeEntityRangeBounds(
+      document.registry(), group->entityHandle().entity(), foreign->entityHandle().entity(),
+      RenderViewport{.size = Vector2d(64, 64)}, Transform2d());
+  EXPECT_THAT(bounds, testing::Optional(testing::Eq(Box2d(Vector2d(4, 4), Vector2d(45, 42)))));
 }
 
 TEST_F(RendererDriverTest, MiterClipRangeBoundsIncludeDiagonalReversalCorners) {

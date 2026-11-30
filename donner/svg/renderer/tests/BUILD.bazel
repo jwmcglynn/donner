@@ -578,6 +578,70 @@ donner_cc_test(
     ],
 )
 
+# A frame bound to a foreignObject draws stretched over its rectangle under the element's effects.
+donner_cc_test(
+    name = "foreign_object_render_target_tests",
+    srcs = ["ForeignObjectRenderTarget_tests.cc"],
+    local_defines = select({
+        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_GEODE_BACKEND_AVAILABLE"],
+        "//conditions:default": [],
+    }),
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "geode",
+    ],
+    deps = [
+        ":rgba_test_matchers",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/renderer",
+        "@com_google_gtest//:gtest_main",
+    ] + select({
+        "//donner/svg/renderer:renderer_backend_geode": [
+            "//donner/svg/renderer/geode:geode_resource_budget",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# Binding a foreignObject frame does no reparse, style, layout or render-tree work.
+donner_cc_test(
+    name = "foreign_object_invalidation_tests",
+    srcs = ["ForeignObjectInvalidation_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "geode",
+    ],
+    deps = [
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/renderer",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+# Bound foreignObject frames are validated, charged to the decoded-image budget, and cost no more
+# than any element under extreme geometry.
+donner_cc_test(
+    name = "foreign_object_resource_limit_tests",
+    srcs = ["ForeignObjectResourceLimit_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "geode",
+    ],
+    deps = [
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/renderer",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 donner_cc_test(
     name = "sub_document_filters_tests",
     srcs = ["SubDocumentFilters_tests.cc"],

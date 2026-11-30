@@ -9,8 +9,10 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/renderer/RendererImage.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
@@ -173,6 +175,55 @@ TEST(SVGForeignObjectElementTests, ForeignContentOutsideForeignObjectStillWarns)
   EXPECT_THAT(messages,
               ElementsAre(testing::HasSubstr("Retaining element <div> with an unsupported "
                                              "namespace")));
+}
+
+/// A 2x2 opaque white straight-alpha frame.
+RendererImage WhiteFrame() {
+  RendererBitmap bitmap;
+  bitmap.dimensions = Vector2i(2, 2);
+  bitmap.rowBytes = 8;
+  bitmap.alphaType = AlphaType::Unpremultiplied;
+  bitmap.pixels.assign(16, 255);
+  return RendererImage(std::move(bitmap));
+}
+
+TEST(SVGForeignObjectElementTests, RenderTargetBinding) {
+  SVGDocument document;
+  auto element = SVGForeignObjectElement::Create(document);
+  EXPECT_THAT(element.hasRenderTarget(), Eq(false));
+  EXPECT_THAT(element.setRenderTarget(WhiteFrame()), Eq(true));
+  EXPECT_THAT(element.hasRenderTarget(), Eq(true));
+  element.clearRenderTarget();
+  EXPECT_THAT(element.hasRenderTarget(), Eq(false));
+}
+
+TEST(SVGForeignObjectElementTests, HitTestingUsesRectangleOnceAFrameIsBound) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+           <foreignObject id="fo" x="10" y="10" width="20" height="10"/>
+           <foreignObject id="ignored" x="40" y="40" width="20" height="10"
+                          pointer-events="none"/>
+         </svg>)",
+      warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  auto element = document.querySelector("#fo")->cast<SVGForeignObjectElement>();
+  auto ignored = document.querySelector("#ignored")->cast<SVGForeignObjectElement>();
+  DonnerController controller(document);
+  EXPECT_THAT(controller.findIntersecting(Vector2d(15, 15)), Eq(std::nullopt))
+      << "an element without content is not hit";
+
+  ASSERT_THAT(element.setRenderTarget(WhiteFrame()), Eq(true));
+  ASSERT_THAT(ignored.setRenderTarget(WhiteFrame()), Eq(true));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(15, 15)), Optional(Eq(element)));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(29, 19)), Optional(Eq(element)));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(31, 15)), Eq(std::nullopt));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(45, 45)), Eq(std::nullopt))
+      << "pointer-events: none still opts out";
+
+  element.clearRenderTarget();
+  EXPECT_THAT(controller.findIntersecting(Vector2d(15, 15)), Eq(std::nullopt));
 }
 
 }  // namespace
