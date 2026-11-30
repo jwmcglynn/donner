@@ -1329,15 +1329,6 @@ bool IsMaskLayerKeyword(const css::ComponentValue& component) {
          });
 }
 
-/**
- * Whether \p components, which follow the first `<mask-reference>` of a `mask` value, can belong
- * to a valid CSS Masking 1 `<mask-layer>#`. Each layer is a `||` combination, so its components
- * may come in any order and any may be omitted, but a layer holds at most one image (`none`, a URL
- * or a function) and cannot be empty. The other components accepted are the longhand keywords,
- * numbers, lengths, percentages and the `/` between position and size. This is a superset check:
- * it does not reject repeated or conflicting components, and it does not recognize math functions
- * in a position or size.
- */
 /// How a component after the first `<mask-reference>` fits a `<mask-layer>#` value.
 enum class MaskLayerPart {
   Ignored,    //!< Whitespace between components.
@@ -1367,6 +1358,7 @@ bool IsMaskLayerNumericOrSlash(const css::ComponentValue& component) {
   return delim != nullptr && delim->value == '/';
 }
 
+/// Classifies \p component, which follows the first `<mask-reference>` of a `mask` value.
 MaskLayerPart ClassifyMaskLayerPart(const css::ComponentValue& component) {
   if (component.isToken<css::Token::Whitespace>()) {
     return MaskLayerPart::Ignored;
@@ -1383,6 +1375,15 @@ MaskLayerPart ClassifyMaskLayerPart(const css::ComponentValue& component) {
   return MaskLayerPart::Invalid;
 }
 
+/**
+ * Whether \p components, which follow the first `<mask-reference>` of a `mask` value, can belong
+ * to a valid CSS Masking 1 `<mask-layer>#`. Each layer is a `||` combination, so its components
+ * may come in any order and any may be omitted, but a layer holds at most one image (`none`, a URL
+ * or a function) and cannot be empty. The other components accepted are the longhand keywords,
+ * numbers, lengths, percentages and the `/` between position and size. This is a superset check:
+ * it does not reject repeated or conflicting components, and it does not recognize math functions
+ * in a position or size.
+ */
 bool IsMaskLayerTail(std::span<const css::ComponentValue> components) {
   // The first layer already holds the first reference, which is its image.
   bool layerHasComponent = true;
