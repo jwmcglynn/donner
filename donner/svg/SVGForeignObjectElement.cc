@@ -98,17 +98,11 @@ std::shared_ptr<const RenderTargetFrame> MakeFrame(Registry& registry, RendererI
   const std::size_t bytes =
       static_cast<std::size_t>(size.x) * static_cast<std::size_t>(size.y) * 4u;
   const auto* family = registry.ctx().find<components::DocumentResourceFamilyContext>();
-  const std::shared_ptr<components::DocumentResourceFamilyBudget> budget =
-      family != nullptr ? family->budget : nullptr;
-  // Check first: a refused reservation latches the family budget, which would refuse every later
-  // image and frame. A frame too large for the room left is the host's to handle, not a document
-  // limit breach.
-  if (budget == nullptr ||
-      !budget->canReserve(components::DocumentResourceFamilyBudget::Kind::DecodedImage, bytes)) {
-    ++counters.budgetRefusals;
-    return nullptr;
-  }
-  frame->reservation = components::DecodedImageReservation::Create(budget, bytes);
+  // A plain reservation latches the family budget on a refusal, which would refuse every later
+  // image and frame. Documents that share the family can reserve from other threads, so the check
+  // and the charge must be one step.
+  frame->reservation = components::DecodedImageReservation::TryCreate(
+      family != nullptr ? family->budget : nullptr, bytes);
   if (frame->reservation == nullptr) {
     ++counters.budgetRefusals;
     return nullptr;

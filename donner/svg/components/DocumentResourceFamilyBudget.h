@@ -145,15 +145,28 @@ public:
     return true;
   }
 
-  /// Charge executed retained geometry without latching a refusal before a full-frame retry.
-  [[nodiscard]] bool tryReserveRetainedGeometry(std::size_t bytes) {
+  /**
+   * Charge retained bytes when they fit, without recording a refusal. The check and the charge
+   * happen under one lock, so documents of the family that reserve concurrently cannot both pass
+   * the check and overrun the limit, and a request that does not fit leaves later ones unaffected.
+   *
+   * @param kind Resource category to charge.
+   * @param bytes Additional retained bytes requested.
+   * @return True when the charge was accepted.
+   */
+  [[nodiscard]] bool tryReserve(Kind kind, std::size_t bytes) {
     const std::lock_guard lock(mutex_);
-    if (!canReserveUnlocked(Kind::Geometry, bytes)) {
+    if (!canReserveUnlocked(kind, bytes)) {
       return false;
     }
-    stats_.retainedBytes[static_cast<std::size_t>(Kind::Geometry)] += bytes;
+    stats_.retainedBytes[static_cast<std::size_t>(kind)] += bytes;
     stats_.totalRetainedBytes += bytes;
     return true;
+  }
+
+  /// Charge executed retained geometry without latching a refusal before a full-frame retry.
+  [[nodiscard]] bool tryReserveRetainedGeometry(std::size_t bytes) {
+    return tryReserve(Kind::Geometry, bytes);
   }
 
   /// Preflight text-path measurement work before it can allocate adaptive samples.
