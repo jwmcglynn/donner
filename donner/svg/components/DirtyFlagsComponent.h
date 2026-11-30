@@ -52,12 +52,15 @@ struct DirtyFlagsComponent {
     /**
      * Only the pixels of the frame bound to this `foreignObject` element changed: a frame was
      * bound, replaced or cleared. No style, layout, geometry or render-tree input changed, so
-     * render-tree preparation drops the flag without doing any work for it, and the next draw
-     * reads the bound frame.
+     * render-tree preparation does no work for the flag. Reference invalidation copies it to every
+     * instance that draws the element, such as a `<use>` copy, and marks the elements that draw it
+     * through a pattern, marker, clip path, mask or `feImage`. Only the drawing preparation,
+     * RendererUtils::prepareDocumentForRendering, consumes it; a preparation for a hit test or a
+     * bounds query leaves it in place.
      *
-     * Content-changed set: the entities carrying this flag are the elements whose drawn content
-     * changed since the last render-tree preparation. A compositor reads them before preparation,
-     * which clears the flag, to redraw only the layers that contain them.
+     * Content-changed set: the entities carrying this flag are the instances whose drawn content
+     * changed since the last draw. A compositor reads them, after reference invalidation and
+     * before its drawing preparation, to redraw only the segments and layers that contain them.
      */
     ContentFrame = 1 << 13,
 

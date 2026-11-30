@@ -18,6 +18,7 @@
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
 #include "donner/svg/components/paint/MaskComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
@@ -443,6 +444,89 @@ void InvalidateFeImageHosts(Registry& registry, ChangedContent& changes) {
   }
 }
 
+/// Whether \p reference names one of \p targets.
+bool ReferencesAnyOf(Registry& registry, const Reference& reference,
+                     const std::unordered_set<Entity>& targets) {
+  const std::optional<ResolvedReference> resolved = reference.resolve(registry);
+  return resolved.has_value() && targets.contains(resolved->handle.entity());
+}
+
+/// Whether \p style paints a fill or stroke with one of the patterns, or draws one of the
+/// markers, in \p sources.
+bool DrawsAnyOf(Registry& registry, const ComputedStyleComponent& style,
+                const std::unordered_set<Entity>& sources) {
+  if (!style.properties()) {
+    return false;
+  }
+  const auto& properties = *style.properties();
+  const auto paints = [&](const std::optional<PaintServer>& paint) {
+    return paint.has_value() && paint->is<PaintServer::ElementReference>() &&
+           ReferencesAnyOf(registry, paint->get<PaintServer::ElementReference>().reference,
+                           sources);
+  };
+  const auto marks = [&](const std::optional<Reference>& marker) {
+    return marker.has_value() && ReferencesAnyOf(registry, *marker, sources);
+  };
+  return paints(properties.fill.get()) || paints(properties.stroke.get()) ||
+         marks(properties.markerStart.get()) || marks(properties.markerMid.get()) ||
+         marks(properties.markerEnd.get());
+}
+
+/**
+ * Carry \ref DirtyFlagsComponent::ContentFrame from each element marked with it to every instance
+ * that draws a copy of the element: the shadow copies a `<use>` instantiates, and the copies a
+ * pattern, marker, clip path or mask draws. An element that paints with a pattern, or draws a
+ * marker, that contains a marked element is marked as redrawing referenced content. Clip path,
+ * mask and `feImage` hosts are marked by the reference closure that follows.
+ *
+ * @param registry Document registry.
+ */
+void SpreadContentFrameMarks(Registry& registry) {
+  std::unordered_set<Entity> marked;
+  for (const auto& [entity, dirty] : registry.view<const DirtyFlagsComponent>().each()) {
+    if (dirty.test(DirtyFlagsComponent::ContentFrame)) {
+      marked.insert(entity);
+    }
+  }
+  if (marked.empty()) {
+    return;
+  }
+
+  std::vector<Entity> copies;
+  for (const auto& [entity, shadow] : registry.view<const ShadowEntityComponent>().each()) {
+    if (marked.contains(shadow.lightEntity)) {
+      copies.push_back(entity);
+    }
+  }
+  for (const Entity copy : copies) {
+    registry.get_or_emplace<DirtyFlagsComponent>(copy).mark(DirtyFlagsComponent::ContentFrame);
+  }
+
+  std::unordered_set<Entity> paintSources;
+  for (const Entity entity : marked) {
+    for (Entity ancestor = ParentOf(registry, entity); ancestor != entt::null;
+         ancestor = ParentOf(registry, ancestor)) {
+      if (IsElementType(registry, ancestor, ElementType::Pattern) ||
+          IsElementType(registry, ancestor, ElementType::Marker)) {
+        paintSources.insert(ancestor);
+      }
+    }
+  }
+  if (paintSources.empty()) {
+    return;
+  }
+  std::vector<Entity> hosts;
+  for (const auto& [entity, style] : registry.view<const ComputedStyleComponent>().each()) {
+    if (registry.all_of<RenderingInstanceComponent>(entity) &&
+        DrawsAnyOf(registry, style, paintSources)) {
+      hosts.push_back(entity);
+    }
+  }
+  for (const Entity host : hosts) {
+    registry.get_or_emplace<DirtyFlagsComponent>(host).mark(kReferencedContentFlags);
+  }
+}
+
 }  // namespace
 
 void InvalidateReferenceDependents(Registry& registry) {
@@ -450,6 +534,7 @@ void InvalidateReferenceDependents(Registry& registry) {
     return;
   }
   InvalidateTextPathLayouts(registry);
+  SpreadContentFrameMarks(registry);
   const bool hasFeImage = !registry.view<const FEImageComponent>().empty();
   const bool hasClipOrMask = !registry.view<const ClipPathComponent>().empty() ||
                              !registry.view<const MaskComponent>().empty();

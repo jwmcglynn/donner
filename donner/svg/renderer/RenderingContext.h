@@ -95,6 +95,13 @@ public:
                              StylePassScheduler scheduler = {});
 
   /**
+   * Drop every \ref DirtyFlagsComponent::ContentFrame mark. Called by the drawing preparation,
+   * \ref RendererUtils::prepareDocumentForRendering, once the render tree is ready to draw:
+   * drawing reads the bound frames, so the marks are consumed. Other preparations keep them.
+   */
+  void consumeContentFrameMarks();
+
+  /**
    * Create all computed components needed for text/layout/style queries without instantiating
    * render instances.
    *

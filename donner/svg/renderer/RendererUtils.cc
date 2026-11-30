@@ -14,8 +14,10 @@ void RendererUtils::prepareDocumentForRendering(SVGDocument& document, bool verb
     registry.ctx().emplace<components::RenderingContext>(registry);
   }
 
-  registry.ctx().get<components::RenderingContext>().instantiateRenderTree(verbose, warningSink,
-                                                                           scheduler);
+  auto& context = registry.ctx().get<components::RenderingContext>();
+  context.instantiateRenderTree(verbose, warningSink, scheduler);
+  // The caller draws the prepared tree, which reads every bound frame.
+  context.consumeContentFrameMarks();
 }
 
 }  // namespace donner::svg

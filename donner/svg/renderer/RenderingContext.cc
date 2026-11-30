@@ -1738,34 +1738,70 @@ bool IsProvablySameContextPaint(const std::optional<ResolvedPaintServer>& lhs,
   return lhs.has_value() == rhs.has_value() && (!lhs || IsProvablySamePaint(*lhs, *rhs));
 }
 
-/**
- * Drop every \ref DirtyFlagsComponent::ContentFrame mark. A changed frame needs no preparation:
- * the next draw reads the bound frame. Elements that draw a marked element through a reference
- * (an `feImage`, clip path or mask) are marked as redrawing it first.
- *
- * @param registry Document registry.
- * @return Whether any mark was dropped.
- */
-bool ConsumeContentFrameMarks(Registry& registry) {
-  const auto dirtyView = registry.view<const DirtyFlagsComponent>();
-  const bool marked = std::any_of(dirtyView.begin(), dirtyView.end(), [&](Entity entity) {
-    return dirtyView.get<const DirtyFlagsComponent>(entity).test(DirtyFlagsComponent::ContentFrame);
-  });
-  if (!marked) {
-    return false;
-  }
-
-  InvalidateReferenceDependents(registry);
+/// Remove \ref DirtyFlagsComponent::ContentFrame from every entity, dropping components left
+/// without flags.
+/// @param registry Document registry.
+/// @return The entities that carried the flag.
+std::vector<Entity> StripContentFrameMarks(Registry& registry) {
+  std::vector<Entity> marked;
   std::vector<Entity> clean;
   for (const auto& [entity, dirty] : registry.view<DirtyFlagsComponent>().each()) {
+    if (!dirty.test(DirtyFlagsComponent::ContentFrame)) {
+      continue;
+    }
+    marked.push_back(entity);
     dirty.clear(DirtyFlagsComponent::ContentFrame);
     if (dirty.flags == DirtyFlagsComponent::None) {
       clean.push_back(entity);
     }
   }
   registry.remove<DirtyFlagsComponent>(clean.begin(), clean.end());
-  return true;
+  return marked;
 }
+
+/**
+ * Sets \ref DirtyFlagsComponent::ContentFrame marks aside while the render tree is prepared, so
+ * they cause no preparation work, and puts them back afterwards. A changed frame needs no
+ * preparation: the next draw reads the bound frame. Only drawing consumes the marks, so a
+ * preparation for a hit test or a bounds query between a binding and the next frame leaves them
+ * for that frame's renderer. Before the marks are set aside, every instance that draws a marked
+ * element is marked too.
+ */
+class ContentFrameMarksAside {
+public:
+  /// Spread and set aside the marks in \p registry.
+  explicit ContentFrameMarksAside(Registry& registry) : registry_(registry) {
+    const auto dirtyView = registry_.view<const DirtyFlagsComponent>();
+    const bool marked = std::any_of(dirtyView.begin(), dirtyView.end(), [&](Entity entity) {
+      return dirtyView.get<const DirtyFlagsComponent>(entity).test(
+          DirtyFlagsComponent::ContentFrame);
+    });
+    if (marked) {
+      InvalidateReferenceDependents(registry_);
+      marked_ = StripContentFrameMarks(registry_);
+    }
+  }
+
+  /// Put the marks back on the entities that still exist.
+  ~ContentFrameMarksAside() {
+    for (const Entity entity : marked_) {
+      if (registry_.valid(entity)) {
+        registry_.get_or_emplace<DirtyFlagsComponent>(entity).mark(
+            DirtyFlagsComponent::ContentFrame);
+      }
+    }
+  }
+
+  ContentFrameMarksAside(const ContentFrameMarksAside&) = delete;
+  ContentFrameMarksAside& operator=(const ContentFrameMarksAside&) = delete;
+
+  /// Whether any mark was set aside.
+  bool any() const { return !marked_.empty(); }
+
+private:
+  Registry& registry_;
+  std::vector<Entity> marked_;
+};
 
 }  // namespace
 
@@ -1798,14 +1834,14 @@ void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& war
   }
 
   auto& renderState = getRenderTreeState(registry_);
-  const bool contentFramesChanged = ConsumeContentFrameMarks(registry_);
+  const ContentFrameMarksAside contentFrames(registry_);
   const bool hasDirtyEntities = !registry_.view<DirtyFlagsComponent>().empty();
 
   // Fast path: if the render tree has been built, nothing is dirty, and no rebuild is required,
   // skip all recomputation.
   if (renderState.hasBeenBuilt && !renderState.needsFullStyleRecompute &&
       !renderState.needsFullRebuild && !renderState.needsInstanceRebuild && !hasDirtyEntities) {
-    renderState.counters.contentFrameOnlyPrepares += contentFramesChanged ? 1 : 0;
+    renderState.counters.contentFrameOnlyPrepares += contentFrames.any() ? 1 : 0;
     return;
   }
 
@@ -1817,6 +1853,10 @@ void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& war
   renderState.needsFullStyleRecompute = false;
   renderState.needsInstanceRebuild = false;
   renderState.hasBeenBuilt = true;
+}
+
+void RenderingContext::consumeContentFrameMarks() {
+  std::ignore = StripContentFrameMarks(registry_);
 }
 
 void RenderingContext::ensureComputedComponents(ParseWarningSink& warningSink,
