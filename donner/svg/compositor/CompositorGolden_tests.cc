@@ -5706,7 +5706,9 @@ TEST_P(CompositorReferenceTargetTest, NextFrameMatchesFreshRender) {
   compositor.renderFrame(viewport);
   const Entity target = document.querySelector("#target")->unsafeEntityHandle().entity();
   if (item.drag) {
-    (void)compositor.promoteEntity(target, InteractionHint::ActiveDrag);
+    ASSERT_EQ(compositor.promoteEntity(target, InteractionHint::ActiveDrag),
+              CompositorController::PromoteResult::PromotedLayer)
+        << "a dragged case must edit its target in a promoted layer";
   }
 
   const auto counters = [&] {
@@ -5733,7 +5735,8 @@ TEST_P(CompositorReferenceTargetTest, NextFrameMatchesFreshRender) {
     }
   }
   if (item.drag) {
-    (void)compositor.promoteEntity(target, InteractionHint::Selection);
+    ASSERT_EQ(compositor.promoteEntity(target, InteractionHint::Selection),
+              CompositorController::PromoteResult::PromotedLayer);
     compositor.renderFrame(viewport);
     expectMatchesFreshRender("released");
   }
@@ -6104,7 +6107,9 @@ TEST_P(CompositorDrawnContentTest, ComposedFramesMatchFreshRender) {
   for (int frame = 0; frame < 3; ++frame) {
     if (frame == 1 && item.promote != nullptr) {
       const Entity target = document.querySelector(item.promote)->unsafeEntityHandle().entity();
-      (void)compositor.promoteEntity(target, InteractionHint::Selection);
+      ASSERT_EQ(compositor.promoteEntity(target, InteractionHint::Selection),
+                CompositorController::PromoteResult::PromotedLayer)
+          << "a case that names an element to promote must compose that element's layer";
     }
     compositor.renderFrame(viewport);
     expectMatchesFreshRender("frame" + std::to_string(frame));
