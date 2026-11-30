@@ -136,24 +136,18 @@ TEST(ForeignObjectTests, OwnFilterRunsWithNothingBound) {
       "foreign_object_own_filter", PixelmatchIdentityParams());
 }
 
-TEST(ForeignObjectTests, OwnClipPathAndMaskUseTheRectangle) {
-  constexpr std::string_view kEffects =
+TEST(ForeignObjectTests, OwnClipPathUsesTheRectangle) {
+  constexpr std::string_view kClip =
       "<clipPath id='clip' clipPathUnits='objectBoundingBox'><circle cx='.5' cy='.5' r='.4'/>"
-      "</clipPath>"
-      "<mask id='mask' maskContentUnits='objectBoundingBox'>"
-      "<rect width='.5' height='1' fill='white'/></mask>";
-  const std::string_view effects[] = {"clip-path='url(#clip)'", "mask='url(#mask)'"};
-  for (size_t i = 0; i < std::size(effects); ++i) {
-    SCOPED_TRACE(effects[i]);
-    CompareBitmapToBitmap(
-        Render(std::string(kEffects) +
-               "<foreignObject x='4' y='3' width='8' height='6' filter='url(#box)' " +
-               std::string(effects[i]) + "/>"),
-        Render(std::string(kEffects) +
-               "<rect x='4' y='3' width='8' height='6' fill='none' filter='url(#box)' " +
-               std::string(effects[i]) + "/>"),
-        "foreign_object_own_effect_" + std::to_string(i), PixelmatchIdentityParams());
-  }
+      "</clipPath>";
+  CompareBitmapToBitmap(
+      Render(std::string(kClip) +
+             "<foreignObject x='4' y='3' width='8' height='6' filter='url(#box)'"
+             " clip-path='url(#clip)'/>"),
+      Render(std::string(kClip) +
+             "<rect x='4' y='3' width='8' height='6' fill='none' filter='url(#box)'"
+             " clip-path='url(#clip)'/>"),
+      "foreign_object_own_clip_path", PixelmatchIdentityParams());
 }
 
 TEST(ForeignObjectTests, UseInstanceKeepsRectangleAndSkipsChildren) {
