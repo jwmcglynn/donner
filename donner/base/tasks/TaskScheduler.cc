@@ -144,7 +144,7 @@ TaskScheduler::TaskScheduler(TaskSchedulerOptions options, SchedulerTestHooks* t
   // Keep a scope's counter clear of its reserved high bits.
   constexpr std::uint64_t kCountLimit = std::uint64_t{1} << 62;
   if (options_.seed.has_value()) {
-    UTILS_RELEASE_ASSERT_MSG(options_.maxTasksPerCreator < kCountLimit,
+    UTILS_RELEASE_ASSERT_MSG(static_cast<std::uint64_t>(options_.maxTasksPerCreator) < kCountLimit,
                              "A task scheduler's live-record bound must be below 2^62");
     seeded_ = std::make_unique<SeededState>(*options_.seed, options_.maxTasksPerCreator);
     return;

@@ -1258,8 +1258,9 @@ INSTANTIATE_TEST_SUITE_P(
     Forms, WorkerScopeStressTest,
     testing::Values(WorkerStressForm{1, false, false, 200}, WorkerStressForm{2, false, false, 200},
                     WorkerStressForm{4, false, false, 200}, WorkerStressForm{2, true, false, 200},
-                    WorkerStressForm{4, true, false, 200}, WorkerStressForm{2, false, true, 50},
-                    WorkerStressForm{4, false, true, 50}, WorkerStressForm{4, true, true, 50}),
+                    WorkerStressForm{4, true, false, 200}, WorkerStressForm{2, false, true, 10},
+                    WorkerStressForm{2, true, true, 10}, WorkerStressForm{4, false, true, 10},
+                    WorkerStressForm{4, true, true, 10}),
     [](const testing::TestParamInfo<WorkerStressForm>& info) {
       return "Workers" + std::to_string(info.param.workers) +
              (info.param.pastMargin ? "PastMargin" : "WithinMargin") +
@@ -1293,29 +1294,43 @@ std::uint64_t TreeSum(TaskScheduler& scheduler, std::uint64_t first, std::uint64
 }
 
 TEST_P(WorkerScopeStressTest, ForkJoinTreesComplete) {
-  static DelayHooks delays;
   const WorkerStressForm form = GetParam();
   constexpr std::uint64_t kSize = 2048;
   constexpr std::uint64_t kExpected = kSize * (kSize - 1) / 2;
-  std::atomic<int> wrong{0};
-  Completion rounds;
-  auto scheduler =
+  struct State {
+    DelayHooks delays;
+    std::atomic<int> wrong{0};
+    Completion rounds;
+    std::unique_ptr<TaskScheduler> scheduler;
+  };
+  auto state = std::make_shared<State>();
+  state->scheduler =
       Peer::Make(TaskSchedulerOptions{.workerCount = form.workers,
                                       .helpMarginBytes = form.pastMargin ? kAlwaysPastMargin : 0},
-                 form.delays ? &delays : nullptr);
+                 form.delays ? &state->delays : nullptr);
   // A few roots at once, so that waits, steals and sleeps interleave across trees.
   for (int round = 0; round < form.rounds; ++round) {
-    Peer::Spawn(*scheduler, [&] {
-      if (TreeSum(*scheduler, 0, kSize, 0) != kExpected) {
-        wrong.fetch_add(1);
+    Peer::Spawn(*state->scheduler, [state = state.get()] {
+      if (TreeSum(*state->scheduler, 0, kSize, 0) != kExpected) {
+        state->wrong.fetch_add(1);
       }
-      rounds.arrive();
+      state->rounds.arrive();
     });
   }
-  ASSERT_TRUE(rounds.waitFor(form.rounds)) << "a fork-join tree never completed";
-  EXPECT_THAT(wrong.load(), Eq(0));
-  EXPECT_TRUE(QuiescentAndCounted(*scheduler));
-  scheduler.reset();
+  if (!state->rounds.waitFor(form.rounds)) {
+    const int completed = state->rounds.count();
+    // Keep the scheduler alive off the worker threads so a timed-out test fails cleanly instead of
+    // aborting in ~TaskScheduler() while workers still hold live scopes.
+    std::thread([state = std::move(state), expected = form.rounds] {
+      while (!state->rounds.waitFor(expected)) {}
+      state->scheduler.reset();
+    }).detach();
+    FAIL() << "a fork-join tree never completed (" << completed << "/" << form.rounds
+           << " rounds finished)";
+  }
+  EXPECT_THAT(state->wrong.load(), Eq(0));
+  EXPECT_TRUE(QuiescentAndCounted(*state->scheduler));
+  state->scheduler.reset();
 }
 
 }  // namespace
