@@ -1,0 +1,2 @@
+# Overlay build files and the module extension for the benchmark-only peer schedulers.
+exports_files(glob(["BUILD.*"]) + ["peers.bzl"])

@@ -1,0 +1,17 @@
+# Taskflow, header-only, for the scheduler peer benchmark only.
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])  # MIT
+
+cc_library(
+    name = "taskflow",
+    hdrs = glob(
+        ["taskflow/**/*.hpp"],
+        exclude = ["taskflow/cuda/**"],
+    ),
+    # Makes TF_THROW print and terminate and removes the executor's try and catch.
+    defines = ["TF_DISABLE_EXCEPTION_HANDLING"],
+    includes = ["."],
+    linkopts = ["-pthread"],
+    visibility = ["//visibility:public"],
+)

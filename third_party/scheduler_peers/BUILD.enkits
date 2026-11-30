@@ -1,0 +1,21 @@
+# enkiTS, for the scheduler peer benchmark only.
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["notice"])  # Zlib
+
+cc_library(
+    name = "enkits",
+    srcs = ["src/TaskScheduler.cpp"],
+    hdrs = [
+        "src/LockLessMultiReadPipe.h",
+        "src/TaskScheduler.h",
+    ],
+    # TaskScheduler.cpp calls malloc and posix_memalign without including their header.
+    copts = [
+        "-include",
+        "stdlib.h",
+    ],
+    includes = ["src"],
+    linkopts = ["-pthread"],
+    visibility = ["//visibility:public"],
+)

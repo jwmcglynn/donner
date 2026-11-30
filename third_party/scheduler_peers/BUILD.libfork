@@ -1,0 +1,12 @@
+# libfork, header-only, for the scheduler peer benchmark's coroutine workloads only.
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+licenses(["reciprocal"])  # MPL-2.0; linked unmodified into the benchmark binary only.
+
+cc_library(
+    name = "libfork",
+    hdrs = glob(["include/**/*.hpp"]),
+    includes = ["include"],
+    linkopts = ["-pthread"],
+    visibility = ["//visibility:public"],
+)

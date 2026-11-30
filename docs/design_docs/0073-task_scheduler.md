@@ -248,17 +248,23 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
     the headroom its build contract requires, and a test shows scheduler workers' sleeps take the
     pass-through branch of the editor's wrapped futex wait.
 - [ ] Milestone S6: Peer benchmarks (6.25 days). After S2 and S3.
-  - [ ] Benchmark-only pinned modules for oneTBB, Taskflow, enkiTS, Filament JobSystem and
-        libfork (1.5 days); adapters and workloads W1 to W8 (2 days); the quiet-machine gate,
-        a fresh process per repetition, the confirmation rule and the reporting script
-        (1.25 days); runs on the three native platforms and the editor Wasm build, with results
-        recorded in this document (1.5 days).
-  - [ ] Verify here, before relying on them: that each peer builds in the repository's
-        exception-free configuration, as listed per peer under [Peer benchmarks](#peer-benchmarks);
-        that oneTBB's registry module builds on all three platforms; that the Filament
-        `libs/utils` subset needs no more files than listed; and that each peer builds under the
-        repository's toolchains at all. A peer that cannot be built exception-free is not built
-        in tree and is recorded in the results as unavailable, with the reason.
+  - [x] Benchmark-only pinned modules for Taskflow, enkiTS, Filament JobSystem and libfork
+        (1.5 days): `//third_party/scheduler_peers:peers.bzl`, a `dev_dependency` extension;
+        `//donner/benchmarks/tasks:peer_smoke_tests` builds each with the repository's flags and
+        checks a parallel sum or a fork-join on each, and
+        `//donner/benchmarks/tasks:peer_dependency_audit_test` checks that `//:donner`,
+        `donner-cli` and the native editor reach none of them. oneTBB is unavailable (below).
+  - [ ] Adapters and workloads W1 to W8 (2 days).
+  - [ ] The quiet-machine gate, a fresh process per repetition, the confirmation rule and the
+        reporting script (1.25 days).
+  - [ ] Runs on the three native platforms and the editor Wasm build, with results recorded in
+        this document (1.5 days).
+  - [x] Verify, before relying on them, that each peer builds in the repository's configuration
+        (exceptions and RTTI off) and toolchains, as recorded per peer under
+        [Peer benchmarks](#peer-benchmarks). Taskflow, enkiTS, Filament and libfork build and pass
+        `peer_smoke_tests`; oneTBB does not build exception-free and is unavailable, recorded with
+        its reason and an open question. A peer that cannot be built exception-free is not built in
+        tree.
   - Done when: every acceptance threshold under [Peer benchmarks](#peer-benchmarks) is met or is
     recorded as an open question with its measured data, and the overhead goals are met. Tuning
     work to close a gap is not in this estimate.
@@ -1597,18 +1603,19 @@ content-pinned by `sha256`, never a commit, and never linked into a shipped targ
 audit test on the shipped targets enforces that). The repository's rules forbid exceptions,
 including target-specific `-fexceptions`, with no exemption for benchmarks, so every peer is
 built in tree in an exception-free configuration, using its own switch where it has one. The
-last column records what was read in each peer's source at the pinned tag; building each one
-exception-free under the repository's toolchains is verified in S6. A peer that cannot be built
-that way is not built in tree; it is recorded in the results as unavailable, with the reason, and
-the [Open Questions](#open-questions) record the maintainer's choice for it.
+last column records what was read in each peer's source at the pinned tag and whether it builds
+that way under the repository's toolchains; `//donner/benchmarks/tasks:peer_smoke_tests` builds
+each available peer and checks that it runs. A peer that cannot be built that way is not built in
+tree; it is recorded in the results as unavailable, with the reason, and the
+[Open Questions](#open-questions) record the maintainer's choice for it.
 
 | Peer | Pin | License | How it is built | Exception-free build |
 |------|-----|---------|-----------------|----------------------|
-| oneTBB (`task_group`, `parallel_for`, `task_arena`) | `v2023.2.0` | Apache-2.0 | registry module as a `dev_dependency` | expected: `detail/_config.h` sets `TBB_USE_EXCEPTIONS` to 0 when the compiler has exceptions off, and the `try` blocks read in `src/tbb` sit under platform or exception guards; building the whole library that way, and through its registry module, is to verify in S6 |
-| Taskflow (`Executor`, `Subflow` or `Runtime`, `for_each_index`) | `v4.1.0` | MIT | header-only archive with an overlay `cc_library` defining `TF_DISABLE_EXCEPTION_HANDLING` | expected: that macro removes the executor's `try` and `catch` and makes `TF_THROW` print and terminate (`core/error.hpp`, `core/executor.hpp`); the other `throw` sites read are in documentation comments; compiling every header used with exceptions off is to verify in S6 |
-| enkiTS (`TaskScheduler`, `ITaskSet`) | `v1.12` | Zlib | archive with an overlay `cc_library` of `src/TaskScheduler.cpp` | expected: no `try`, `catch` or `throw` in `src/TaskScheduler.cpp`, `TaskScheduler.h` or `LockLessMultiReadPipe.h`; to verify in S6 |
-| Filament JobSystem (`runAndWait`, child jobs, `jobs::parallel_for`) | `v1.81.0` | Apache-2.0 | the needed `libs/utils` sources and headers fetched as individual files at the tag, each with `sha256`, and an overlay `cc_library` with tracing compiled out (the file list to verify in S6) | expected: Filament's own build has a `FILAMENT_ENABLE_EXCEPTIONS` option that adds `-fno-exceptions`, and `JobSystem.{h,cpp}`, `WorkStealingDequeue.h` and `Allocator.h` contain no `try`, `catch` or `throw`; the rest of the subset is to verify in S6 |
-| libfork (coroutine fork-join) | `v3.8.0` | MPL-2.0 (benchmark binary only, unmodified, not distributed) | header-only archive; coroutine workloads only | expected: `core/macro.hpp` sets `LF_COMPILER_EXCEPTIONS` from `__cpp_exceptions`, and with it 0 `LF_THROW` terminates instead of throwing; to verify in S6 |
+| oneTBB (`task_group`, `parallel_for`, `task_arena`) | `v2023.2.0` | Apache-2.0 | not built; unavailable | no: `detail/_config.h` sets `TBB_USE_EXCEPTIONS` to 0 for the public headers when the compiler has exceptions off, but the runtime library in `src/tbb` uses `try` and `catch` without a guard (the task dispatcher's exception loop, `src/tbb/task_dispatcher.h` lines 318 to 387, and sites in `arena.cpp`, `exception.cpp`, `task_group_context.cpp`, `threading_control.cpp`, `queuing_rw_mutex.cpp` and `concurrent_monitor.h`), so the registry module at that tag fails to compile with exceptions off; see [Open Questions](#open-questions) |
+| Taskflow (`Executor`, `Subflow` or `Runtime`, `for_each_index`) | `v4.1.0` | MIT | header-only archive with an overlay `cc_library` defining `TF_DISABLE_EXCEPTION_HANDLING` | yes: that macro removes the executor's `try` and `catch` and makes `TF_THROW` print and terminate (`core/error.hpp`, `core/executor.hpp`) |
+| enkiTS (`TaskScheduler`, `ITaskSet`) | `v1.12` | Zlib | archive with an overlay `cc_library` of `src/TaskScheduler.cpp`, which force-includes `stdlib.h` because that file calls `malloc` and `posix_memalign` without including it | yes: no `try`, `catch` or `throw` in `src/TaskScheduler.cpp`, `TaskScheduler.h` or `LockLessMultiReadPipe.h` |
+| Filament JobSystem (`runAndWait`, child jobs, `jobs::parallel_for`) | `v1.81.0` | Apache-2.0 | the include closure of `libs/utils/src/JobSystem.cpp` on Linux and macOS (each source, its headers, and the source of each header, 40 files plus `LICENSE`, including the private `src/ostream_.h`) fetched as individual files at the tag, each with `sha256`, and an overlay `cc_library` with tracing compiled out | yes: `JobSystem.{h,cpp}`, `WorkStealingDequeue.h` and `Allocator.h` contain no `try`, `catch` or `throw`, and the two `throw` statements in the subset (`Panic.cpp`, `CallStack.cpp`) sit under `__EXCEPTIONS` and abort otherwise |
+| libfork (coroutine fork-join) | `v3.8.0` | MPL-2.0 (benchmark binary only, unmodified, not distributed) | header-only archive; coroutine workloads only | yes: `core/macro.hpp` sets `LF_COMPILER_EXCEPTIONS` from `__cpp_exceptions`, and with it 0 `LF_THROW` terminates instead of throwing |
 | `std::thread` pool baseline | in tree | Donner's | one mutex, one condition variable, one shared FIFO; and a plain serial loop | yes, Donner code |
 | Rayon | none | MIT or Apache-2.0 | Rust, another toolchain; cited, not benchmarked | not applicable |
 
@@ -2066,8 +2073,8 @@ clients that size work from documents.
     that reaches it through helping. It is a release assertion, so it is enforced in every build,
     not only in debug ones.
   - Peers are never linked into a shipped target:
-    `//donner/benchmarks/tasks:peer_dependency_audit_test`, a `forbidden_transitive_dep_test`
-    over the shipped targets.
+    `//donner/benchmarks/tasks:peer_dependency_audit_test`, configured dependency audits of
+    `//:donner`, `donner-cli` and the native editor.
   - No thread symbol in Donner's own objects when compiled out:
     `//donner:threading_symbol_check_test` in the native compiled-out variant and
     `//donner/svg/renderer/wasm:threading_symbol_check_test` in the Wasm CI job.
@@ -2197,6 +2204,11 @@ that waits and runs nested work.
 
 ## Open Questions
 
+- **oneTBB in the peer benchmarks.** oneTBB's runtime library does not compile with exceptions
+  off (see [Peer benchmarks](#peer-benchmarks)), and the repository's rules forbid
+  target-specific `-fexceptions` with no exemption for benchmarks, so oneTBB is unavailable and
+  the thresholds are taken against the other peers. Open for the maintainer: whether to allow
+  exceptions for the oneTBB runtime library in the benchmark binary only.
 - **Ownership.** Recommendation: the application or renderer creates a scheduler and passes it by
   pointer, which keeps tests deterministic and Wasm pool sizing explicit; because threading is on
   by default, entry points given none use `DefaultTaskScheduler()`, the one process-wide instance,
