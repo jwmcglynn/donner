@@ -5930,7 +5930,7 @@ struct DrawnContentCase {
   /// Promote only filtered elements by default, so a masked element stays in its static segment.
   bool filterOnlyScope = false;
   /// Result the explicit promotion must return. Content the range bounds do not model (text,
-  /// marker geometry, images) has no complete interaction tile, so it stays in its owning tiles.
+  /// marker geometry, images, external `<use>` content) has no complete interaction tile, so it stays in its owning tiles.
   CompositorController::PromoteResult::Code expectedPromotion =
       CompositorController::PromoteResult::PromotedLayer;
 };

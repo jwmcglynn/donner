@@ -1238,9 +1238,13 @@ TEST(RetainedRenderTreeUpdateTest, CrossDocumentRetargetsMatchFullRebuild) {
                                "cross-document");
 }
 
-/// Promotes the external `<use>` `#use` of \p document into a compositor layer, applies
-/// \p edit, and returns the composited frame that follows. With no edit, renders the same steps
-/// on an unedited document, which is the uncached reference for the edited state.
+/// Requests a compositor layer for the external `<use>` `#use` of \p document, applies \p edit,
+/// and returns the composited frame that follows. With no edit, renders the same steps on an
+/// unedited document, which is the uncached reference for the edited state.
+///
+/// The request is refused: the range bounds do not model external `<use>` content, so the use has
+/// no complete interaction tile and is drawn and moved from its owning tiles. The frames still
+/// compose from cached tiles, which is what these tests compare.
 RendererBitmap CompositeAfterPromotion(SVGDocument& document,
                                        const std::function<void(SVGUseElement&)>& edit,
                                        bool editBeforePromotion) {
@@ -1253,7 +1257,9 @@ RendererBitmap CompositeAfterPromotion(SVGDocument& document,
   if (editBeforePromotion && edit) {
     edit(use);
   }
-  EXPECT_TRUE(compositor.promoteEntity(entity).promotedLayer());
+  EXPECT_EQ(compositor.promoteEntity(entity),
+            compositor::CompositorController::PromoteResult::OwningTilesRequired);
+  EXPECT_FALSE(compositor.isPromoted(entity));
   compositor.renderFrame(viewport);
   if (!editBeforePromotion && edit) {
     edit(use);
@@ -1277,7 +1283,7 @@ std::optional<SVGDocument> MakeCompositedHost(std::string_view useAttributes) {
   return std::move(host->document);
 }
 
-TEST(RetainedRenderTreeUpdateTest, PromotedExternalUseResizeMatchesUncachedRender) {
+TEST(RetainedRenderTreeUpdateTest, ExternalUseResizeAfterRefusedPromotionMatchesUncachedRender) {
   std::optional<SVGDocument> edited =
       MakeCompositedHost(R"(href="sprites.svg#symbol" x="4" y="4" width="20" height="20")");
   std::optional<SVGDocument> fresh =
@@ -1296,7 +1302,7 @@ TEST(RetainedRenderTreeUpdateTest, PromotedExternalUseResizeMatchesUncachedRende
                                        editor::tests::PixelmatchIdentityParams());
 }
 
-TEST(RetainedRenderTreeUpdateTest, PromotedExternalUseMoveMatchesUncachedRender) {
+TEST(RetainedRenderTreeUpdateTest, ExternalUseMoveAfterRefusedPromotionMatchesUncachedRender) {
   std::optional<SVGDocument> edited =
       MakeCompositedHost(R"(href="sprites.svg#symbol" x="4" y="4" width="20" height="20")");
   std::optional<SVGDocument> fresh =
@@ -1313,7 +1319,7 @@ TEST(RetainedRenderTreeUpdateTest, PromotedExternalUseMoveMatchesUncachedRender)
                                        editor::tests::PixelmatchIdentityParams());
 }
 
-TEST(RetainedRenderTreeUpdateTest, PromotingAJustRetargetedExternalUseMatchesUncachedRender) {
+TEST(RetainedRenderTreeUpdateTest, PromotionRequestForAJustRetargetedExternalUseMatchesUncachedRender) {
   std::optional<SVGDocument> edited =
       MakeCompositedHost(R"(href="sprites.svg#symbol" width="40" height="40")");
   std::optional<SVGDocument> fresh =

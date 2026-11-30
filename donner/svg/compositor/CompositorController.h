@@ -516,8 +516,8 @@ public:
    *   existing paint-order tiles instead of treating the request as a hard failure. The same result
    *   defers promotion while a full render-tree or style rebuild is pending; call renderFrame() and
    *   retry after preparation completes. It is also returned for content whose complete extent
-   *   `RendererDriver::computeEntityRangeBounds` does not model (text, marker geometry and images,
-   *   unless a filter region bounds them): an interaction layer must hold the entity's complete
+   *   `RendererDriver::computeEntityRangeBounds` does not model (text, marker geometry, images and
+   *   external `<use>` content, unless a filter region bounds them): an interaction layer must hold the entity's complete
    *   raster, so such content is drawn and moved from its owning tiles instead.
    */
   PromoteResult promoteEntity(Entity entity,
