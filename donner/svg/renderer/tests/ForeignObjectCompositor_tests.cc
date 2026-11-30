@@ -441,11 +441,16 @@ std::uint64_t QueueWaitsAcrossComposites(geode::GeodeDevice& device, SVGDocument
                                          RendererGeode& renderer, int frames, bool& compositing,
                                          Bind bind) {
   SVGForeignObjectElement element = document.querySelector("#fo")->cast<SVGForeignObjectElement>();
-  CompositorController compositor(document, renderer);
+  // The pixel-identity check creates and tears down an offscreen renderer on the device inside
+  // every composite.
+  CompositorController compositor(document, renderer,
+                                  compositor::CompositorConfig{.verifyPixelIdentity = true});
   const auto composite = [&] {
     compositing = true;
     compositor.renderFrame(kViewport);
     compositing = false;
+    EXPECT_THAT(compositor.lastRenderFrameStats().pixelIdentityVerification,
+                Eq(compositor::PixelIdentityVerificationStatus::Compared));
   };
   bind(element, 0);
   composite();
@@ -464,8 +469,8 @@ std::uint64_t QueueWaitsAcrossComposites(geode::GeodeDevice& device, SVGDocument
 }
 
 TEST(ForeignObjectCompositorTests, HostTextureFramePerCompositeNeitherWaitsNorCallsBack) {
-  // A host binding a new texture frame before every composite: the composites, which tear down
-  // offscreen renderers on the device, add no queue-idle waits over the same composites with CPU
+  // A host binding a new texture frame before every composite: the composites, which tear down an
+  // offscreen renderer on the device, add no queue-idle waits over the same composites with CPU
   // frames, and run no lease callbacks; every lease retires once, outside document access.
   constexpr int kFrames = 4;
   std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
