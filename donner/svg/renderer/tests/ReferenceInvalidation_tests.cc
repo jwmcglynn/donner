@@ -692,6 +692,9 @@ TEST(ReferenceInvalidationTest, RetargetOfATextPathNoLongerLaidOutInvalidatesOnc
   document.querySelector("#holder")->appendChild(*document.querySelector("#tp"));
   renderer->draw(document);
   document.querySelector("#a")->setId("c");
+  InvalidateReferenceDependents(document.unsafeRegistry());
+  EXPECT_THAT(DirtyFlagsOf(document, "#t"),
+              Optional(HasDirtyFlags(DirtyFlagsComponent::TextGeometry)));
   renderer->draw(document);
 
   for (const char* fill : {"blue", "red", "blue"}) {
