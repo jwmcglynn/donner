@@ -288,7 +288,7 @@ BudgetedImageLoadResult LoadBudgetedImage(Registry& registry, ResourceLoaderInte
                           maximumDecodedBytes, std::move(admission));
   auto result = imageLoader.fromUri(href);
   if (const auto* pixels = std::get_if<ImageResource>(&result); pixels != nullptr && reservation) {
-    reservation->shrinkTo(pixels->data.size() + pixels->retainedAnimationBytes);
+    reservation->shrinkTo(pixels->data.size());
   } else {
     reservation.reset();
   }

@@ -48,15 +48,15 @@ Each stage is safe to merge on its own.
   - [x] `GifAnimation` indexes frames, delays, disposal, transparency, interlace and the loop count
         without decoding pixels, admitting frames until a limit is reached.
   - [x] `GifFrameDecoder` composites one frame per call onto a canvas, lazily, with restart.
-  - [x] The image loader attaches the index of a GIF with more than one frame to its
-        `ImageResource`; the decoded pixels stay the single-image decode of the first frame.
   - [x] Unit tests for every disposal method, transparency, interlace, clipping, limits and
-        malformed input; the image loader fuzzer decodes every frame of multi-frame inputs.
+        malformed input; the image loader fuzzer indexes and decodes GIF inputs.
 - [ ] Stage B: playback.
+  - [ ] Attach `GifAnimation` to `ImageResource` in `ImageLoader` for GIFs with more than one
+        admitted frame (keeping first-frame pixels unchanged) and charge both the index and the
+        decoder's retained buffers through the non-latching decoded-image reservation.
   - [ ] Frame selection from document time, with the per-draw work bound below.
-  - [ ] Charge the decoder's retained buffers through the decoded-image reservation, and mark the
-        `<image>` with the content-frame mark when its frame changes.
-  - [ ] Report the next frame boundary through the animation scheduling hosts already use.
+  - [ ] Mark the `<image>` with the content-frame mark when its frame changes, and report the next
+        frame boundary through the animation scheduling hosts already use.
   - [ ] TinySkia and Geode drawing; Geode replaces the resident texture of the image's revision.
   - [ ] Zero-work counters and compositor coverage, as for `foreignObject` frames.
 - [ ] Stage C: hosts.
@@ -165,21 +165,22 @@ Memory retained, with every size computed in 64 bits and checked before narrowin
 
 - `ImageResource` pixels: width x height x 4 of the first frame. Charged at load through the
   decoded-image admission, as today.
-- `GifAnimation`, for a GIF with more than one admitted frame only: the encoded file, shared with
-  the loader and never copied, plus one fixed-size entry per frame (48 bytes on 64-bit platforms,
-  at most 4096 entries). Charged at load together with the pixels, in one admission call. If that
-  is refused, the image loads without its animation and only the pixels are charged. A
-  single-frame GIF keeps no animation and holds nothing beyond its pixels.
+- `GifAnimation`: the encoded file, shared with the caller and never copied, plus one fixed-size
+  entry per frame (48 bytes on 64-bit platforms, at most 4096 entries). In stage B, `ImageLoader`
+  attaches an animation to `ImageResource` only for a GIF with more than one admitted frame and
+  charges its held bytes through the non-latching decoded-image reservation; if refused, the image
+  loads without its animation and only the pixels are charged. A single-frame GIF keeps no
+  animation and holds nothing beyond its pixels.
 - `GifFrameDecoder`: the RGBA canvas (screen width x height x 4), a second canvas only when a
   frame restores to previous, and the color indices of the largest frame's part inside the screen,
   at most one byte per screen pixel. Charged by `GifFrameDecoder::Create` before anything is
   allocated.
 - LZW tables: about 20 KiB, fixed, on the stack while one frame decodes. Not charged.
 
-While indexing, the frame list grows to at most 4096 entries before the admission call and is
-released if the call refuses.
+While indexing, the frame list grows to at most 4096 entries and is released if indexing fails or
+the caller refuses admission.
 
-Each invariant has a CI target that enforces it. All but the last are cases of
+Each stage A invariant has a CI target that enforces it. All but the last are cases of
 `//donner/svg/resources:gif_animation_tests`:
 
 - Storage follows the visible part of a frame, so an oversize descriptor allocates only that part:
@@ -187,8 +188,8 @@ Each invariant has a CI target that enforces it. All but the last are cases of
   `OversizeFramesPartlyOutsideTheScreenAreClipped`, `FramesPastTheScreenAreClipped`.
 - Retained sizes narrow only when they fit: `RetainedBytesNarrowOnlyWhenTheyFit`.
 - Decoder buffers are charged before allocation: `RetainedBytesAreChargedBeforeAllocation`.
-- The animation's bytes are charged with the pixels and not copied, and a refusal keeps the static
-  image: the `GifAnimationLoaderTest` cases.
+- Indexing shares the encoded bytes without copying them, and static first-frame decoding matches
+  frame 0: `ParseSharesTheEncodedBytes`, `FirstFrameMatchesImageLoader`.
 - LZW work is the frame's pixels plus one chain: `LzwStopsAtTheLastPixel`,
   `LzwWorkIsPixelsPlusOneChain`.
 - Frame, duration, work-per-pass and dimension limits: `EachLimitEndsAdmission`,
@@ -205,11 +206,12 @@ Each invariant has a CI target that enforces it. All but the last are cases of
 - Stage A: unit tests of indexing, delays and the clamp, loop counts, lazy one-frame-per-call
   decoding and restart, each disposal method, transparency, interlace, local color tables,
   clipping (oversize and partly outside frames included), each limit (with small values injected
-  through the limits), retained-byte admission and its 64-bit arithmetic, the loader's charge for
-  the animation, LZW work, indices past the color table, plain-text extensions, truncated blocks,
-  zero-size frames, missing color tables, the LZW rules above and bad minimum code sizes. Frame 0 is compared with the single-image decode, and frames from Donner's own GIF
-  encoder round-trip exactly. The image loader fuzzer decodes every frame of multi-frame inputs,
-  with authored multi-frame seeds.
+  through the limits), retained-byte admission and its 64-bit arithmetic, shared-byte indexing,
+  LZW work, indices past the color table, plain-text extensions, truncated blocks, zero-size
+  frames, missing color tables, the LZW rules above and bad minimum code sizes. Frame 0 is compared
+  with `ImageLoader` and the single-image decode, and frames from Donner's own GIF encoder
+  round-trip exactly. The image loader fuzzer indexes and decodes GIF inputs, with authored
+  multi-frame seeds.
 - Stage B: pixel tests at chosen document times on both backends through the canonical bitmap
   compare; zero reparse, style, layout and rebuild counts across frame changes; compositor tests
   that unrelated layers are not re-rasterized.

@@ -848,7 +848,7 @@ private:
   std::vector<std::uint8_t> bytes_;
 };
 
-TEST(GifAnimationLoaderTest, AnimatedGifKeepsItsFirstFrameAndIndexesTheRest) {
+TEST(GifAnimationLoaderTest, FirstFrameMatchesImageLoader) {
   GifSpec spec;
   spec.loopCount = 0;
   spec.frames = {Rect(1, 1, 2, 2, 1), Solid(2), Solid(3)};
@@ -858,11 +858,8 @@ TEST(GifAnimationLoaderTest, AnimatedGifKeepsItsFirstFrameAndIndexesTheRest) {
   ImageLoader::Result result = loader.fromUri("animated.gif");
   ASSERT_THAT(std::holds_alternative<ImageResource>(result), IsTrue());
   const ImageResource& image = std::get<ImageResource>(result);
-  ASSERT_THAT(image.animation, NotNull());
-  EXPECT_THAT(image.animation->frames(), SizeIs(3));
-  EXPECT_THAT(image.animation->loopCount(), Optional(Eq(0)));
 
-  // The image's pixels are still exactly the single-image decode of the first frame.
+  // ImageLoader's static decode matches stb_image and GifFrameDecoder's frame 0 identically.
   int width = 0;
   int height = 0;
   int channels = 0;
@@ -872,69 +869,16 @@ TEST(GifAnimationLoaderTest, AnimatedGifKeepsItsFirstFrameAndIndexesTheRest) {
   svg::RendererBitmap expected = Canvas({width, height});
   expected.pixels.assign(reference, reference + std::size_t(width) * height * 4);
   stbi_image_free(reference);
+
   svg::RendererBitmap actual = Canvas({image.width, image.height});
   actual.pixels = image.data;
   CompareBitmapToBitmap(actual, expected, "gif_loader_first_frame", PixelmatchIdentityParams());
-}
 
-TEST(GifAnimationLoaderTest, SingleFrameGifHasNoAnimation) {
-  GifSpec spec;
-  spec.frames = {Solid(1)};
-  BytesResourceLoader resources(BuildGif(spec));
-  std::vector<std::size_t> charges;
-  ImageLoader loader(resources, UrlLoader::kDefaultMaximumResourceSize, nullptr,
-                     ImageLoader::kDefaultMaximumDecodedImageSize, [&](std::size_t bytes) {
-                       charges.push_back(bytes);
-                       return true;
-                     });
-  ImageLoader::Result result = loader.fromUri("still.gif");
-  ASSERT_THAT(std::holds_alternative<ImageResource>(result), IsTrue());
-  EXPECT_THAT(std::get<ImageResource>(result).animation, testing::IsNull());
-  EXPECT_THAT(std::get<ImageResource>(result).retainedAnimationBytes, Eq(0u));
-  EXPECT_THAT(charges, ElementsAre(64u)) << "the pixels alone";
-}
-
-TEST(GifAnimationLoaderTest, AnimationKeepsTheLoadedBytesWithoutACopyAndChargesThem) {
-  GifSpec spec;
-  spec.frames = {Solid(0), Solid(1), Solid(2)};
-  const std::vector<std::uint8_t> bytes = BuildGif(spec);
-  BytesResourceLoader resources(bytes);
-  std::vector<std::size_t> charges;
-  ImageLoader loader(resources, UrlLoader::kDefaultMaximumResourceSize, nullptr,
-                     ImageLoader::kDefaultMaximumDecodedImageSize, [&](std::size_t bytes) {
-                       charges.push_back(bytes);
-                       return true;
-                     });
-  ImageLoader::Result result = loader.fromUri("animated.gif");
-  ASSERT_THAT(std::holds_alternative<ImageResource>(result), IsTrue());
-  const ImageResource& image = std::get<ImageResource>(result);
-  ASSERT_THAT(image.animation, NotNull());
-  const std::size_t held = bytes.size() + 3u * sizeof(GifFrame);
-  EXPECT_THAT(image.animation->heldBytes(), Eq(held));
-  EXPECT_THAT(image.retainedAnimationBytes, Eq(held));
-  EXPECT_THAT(charges, ElementsAre(64u + held)) << "pixels and the animation, charged once";
-  EXPECT_THAT(image.animation->bytes().size(), Eq(bytes.size()));
-}
-
-TEST(GifAnimationLoaderTest, RefusedAnimationChargeKeepsTheStaticImage) {
-  GifSpec spec;
-  spec.frames = {Solid(0), Solid(1)};
-  BytesResourceLoader resources(BuildGif(spec));
-  std::vector<std::size_t> charges;
-  ImageLoader loader(resources, UrlLoader::kDefaultMaximumResourceSize, nullptr,
-                     ImageLoader::kDefaultMaximumDecodedImageSize, [&](std::size_t bytes) {
-                       charges.push_back(bytes);
-                       return bytes <= 64u;
-                     });
-  ImageLoader::Result result = loader.fromUri("animated.gif");
-  ASSERT_THAT(std::holds_alternative<ImageResource>(result), IsTrue());
-  const ImageResource& image = std::get<ImageResource>(result);
-  EXPECT_THAT(image.animation, testing::IsNull());
-  EXPECT_THAT(image.retainedAnimationBytes, Eq(0u));
-  EXPECT_THAT(image.data, SizeIs(64u));
-  ASSERT_THAT(charges, SizeIs(2));
-  EXPECT_THAT(charges[1], Eq(64u)) << "asked again for the pixels alone";
-  EXPECT_THAT(loader.decodedImageAdmissionRefused(), IsFalse());
+  std::unique_ptr<GifFrameDecoder> decoder = Decoder(bytes);
+  ASSERT_THAT(decoder, NotNull());
+  ASSERT_THAT(decoder->advance(), IsTrue());
+  CompareBitmapToBitmap(Snapshot(*decoder, {image.width, image.height}), actual,
+                        "gif_decoder_matches_image_loader_first_frame", PixelmatchIdentityParams());
 }
 
 }  // namespace

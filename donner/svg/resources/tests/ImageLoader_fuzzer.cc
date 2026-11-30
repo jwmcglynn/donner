@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -70,9 +71,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   // product's 64 MiB budget and a longer per-input deadline, including a valid 16 MiB PNG seed.
   // Both paths also exercise the loader's encoded-to-decoded amplification guard.
 #ifdef DONNER_IMAGE_LOADER_FUZZ_PRODUCTION_BUDGET
-  const size_t maximumDecodedImageSize = ImageLoader::kDefaultMaximumDecodedImageSize;
+  const size_t fuzzCanvasCap = ImageLoader::kDefaultMaximumDecodedImageSize;
+  const size_t maximumDecodedImageSize = fuzzCanvasCap;
 #else
   constexpr size_t kMaximumFuzzDecodedImageSize = 1u << 20;
+  const size_t fuzzCanvasCap = kMaximumFuzzDecodedImageSize;
   size_t maximumDecodedImageSize = kMaximumFuzzDecodedImageSize;
   if (size >= 2 && (data[size - 1] & 1u) != 0) {
     maximumDecodedImageSize = 4u * (static_cast<size_t>(data[size - 2]) + 1u);
@@ -96,8 +99,24 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         remainingResourceBytes != maximumDecodedImageSize - image.data.size()) {
       std::abort();
     }
-    if (image.animation) {
-      DecodeEveryFrame(image.animation);
+  }
+
+  GifAnimationLimits gifLimits;
+  gifLimits.maxDimension = 16384;
+  gifLimits.maxDecodedBytesPerInputByte = ImageLoader::kMaximumDecodedBytesPerInputByte;
+  gifLimits.minimumDecodedBytes = ImageLoader::kMinimumDecodedImageAllowance;
+  std::optional<GifAnimation> animation =
+      GifAnimation::Parse(std::make_shared<const std::vector<uint8_t>>(bytes), gifLimits);
+  if (animation) {
+    if (animation->frames().size() > gifLimits.maxFrames ||
+        animation->totalDurationMs() > gifLimits.maxTotalDurationMs ||
+        animation->decodedBytesPerPass() > gifLimits.maxDecodedBytesPerPass) {
+      std::abort();
+    }
+    const std::uint64_t canvasBytes =
+        std::uint64_t(animation->size().x) * std::uint64_t(animation->size().y) * 4u;
+    if (canvasBytes <= fuzzCanvasCap) {
+      DecodeEveryFrame(std::make_shared<const GifAnimation>(std::move(*animation)));
     }
   }
 

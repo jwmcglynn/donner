@@ -11,6 +11,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <ostream>
 #include <span>
 #include <vector>
 
@@ -51,6 +52,17 @@ enum class GifDisposal : std::uint8_t {
   RestoreBackground,  //!< Clear the frame's rectangle to transparent.
   RestorePrevious,    //!< Restore the rectangle to what it was before the frame was drawn.
 };
+
+/// Prints \p disposal for diagnostics and test failure output.
+inline std::ostream& operator<<(std::ostream& os, GifDisposal disposal) {
+  switch (disposal) {
+    case GifDisposal::Unspecified: return os << "Unspecified";
+    case GifDisposal::Keep: return os << "Keep";
+    case GifDisposal::RestoreBackground: return os << "RestoreBackground";
+    case GifDisposal::RestorePrevious: return os << "RestorePrevious";
+  }
+  return os << "GifDisposal(" << static_cast<unsigned>(disposal) << ")";
+}
 
 /// One frame of a \ref GifAnimation, as indexed from the file.
 struct GifFrame {
@@ -109,7 +121,7 @@ public:
   /// Logical screen size in pixels.
   [[nodiscard]] Vector2i size() const { return size_; }
   /// Admitted frames, in display order.
-  [[nodiscard]] const std::vector<GifFrame>& frames() const { return frames_; }
+  [[nodiscard]] const std::vector<GifFrame>& frames() const UTILS_LIFETIME_BOUND { return frames_; }
   /// Repetitions after the first play from the Netscape loop extension: 0 means forever. Absent
   /// when the file has no loop extension, in which case the animation plays once.
   [[nodiscard]] std::optional<std::uint16_t> loopCount() const { return loopCount_; }
@@ -189,7 +201,9 @@ public:
   [[nodiscard]] std::optional<std::size_t> currentFrame() const { return currentFrame_; }
 
   /// The composited canvas, straight-alpha RGBA, `size().x * size().y * 4` bytes.
-  [[nodiscard]] const std::vector<std::uint8_t>& canvas() const { return canvas_; }
+  [[nodiscard]] const std::vector<std::uint8_t>& canvas() const UTILS_LIFETIME_BOUND {
+    return canvas_;
+  }
 
   /// Frames that can be shown: the admitted frames, fewer once one failed to decode.
   [[nodiscard]] std::size_t playableFrameCount() const { return playableFrameCount_; }

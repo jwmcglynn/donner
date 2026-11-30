@@ -66,7 +66,6 @@ donner_cc_library(
     ],
     visibility = ["//donner/svg:__subpackages__"],
     deps = [
-        ":gif_animation",
         ":image_resource",
         ":url_loader",
         "//donner/base",

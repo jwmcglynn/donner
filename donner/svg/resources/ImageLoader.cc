@@ -3,12 +3,8 @@
 #include <stb/stb_image.h>
 
 #include <algorithm>
-#include <cstring>
 #include <limits>
-#include <memory>
 #include <optional>
-
-#include "donner/svg/resources/GifAnimation.h"
 
 namespace donner::svg {
 
@@ -84,53 +80,6 @@ bool PngDeclaredChunkLengthsFit(const std::vector<uint8_t>& data) {
   return true;
 }
 
-/// Returns true if \p data begins with a GIF signature, "GIF87a" or "GIF89a".
-bool IsGif(const std::vector<uint8_t>& data) {
-  return data.size() >= 6 &&
-         (std::memcmp(data.data(), "GIF87a", 6) == 0 || std::memcmp(data.data(), "GIF89a", 6) == 0);
-}
-
-/// The frames of an animated GIF, or null for any other image, including a GIF with a single
-/// admitted frame. The whole animation is held to the per-side cap and to the
-/// decode-amplification budget per pass.
-std::shared_ptr<const GifAnimation> IndexGifAnimation(
-    const std::shared_ptr<const std::vector<uint8_t>>& data) {
-  if (!IsGif(*data)) {
-    return nullptr;
-  }
-  GifAnimationLimits limits;
-  limits.maxDimension = kMaxImageDimension;
-  limits.maxDecodedBytesPerInputByte = ImageLoader::kMaximumDecodedBytesPerInputByte;
-  limits.minimumDecodedBytes = ImageLoader::kMinimumDecodedImageAllowance;
-  std::optional<GifAnimation> animation = GifAnimation::Parse(data, limits);
-  if (!animation || animation->frames().size() < 2) {
-    return nullptr;
-  }
-  return std::make_shared<const GifAnimation>(std::move(*animation));
-}
-
-/**
- * Charges the decoded pixels to \p admission before anything is decoded, together with what an
- * animation keeps (its shared encoded file and frame index) when \p animation is set. When the
- * animation does not fit beside the pixels, it is dropped and the image keeps its first frame.
- *
- * @return False when even the pixels are refused; \p refused is then set.
- */
-bool AdmitDecodedBytes(const ImageLoader::DecodedImageAdmission& admission, size_t pixelBytes,
-                       std::shared_ptr<const GifAnimation>& animation, bool& refused) {
-  if (!admission) {
-    return true;
-  }
-  const size_t animationBytes = animation ? animation->heldBytes() : 0;
-  if (animation && animationBytes <= std::numeric_limits<size_t>::max() - pixelBytes &&
-      admission(pixelBytes + animationBytes)) {
-    return true;
-  }
-  animation.reset();
-  refused = !admission(pixelBytes);
-  return !refused;
-}
-
 /// Returns true if \p data begins with the magic bytes of a raster format we
 /// intend to decode (PNG, JPEG, or GIF). stb_image also auto-detects magic-less
 /// formats such as TGA whose decoders iterate the full declared width*height
@@ -146,7 +95,12 @@ bool HasSupportedRasterMagic(const std::vector<uint8_t>& data) {
   if (data.size() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) {
     return true;
   }
-  return IsGif(data);
+  // GIF: "GIF87a" or "GIF89a"
+  if (data.size() >= 6 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8' &&
+      (data[4] == '7' || data[4] == '9') && data[5] == 'a') {
+    return true;
+  }
+  return false;
 }
 
 std::optional<int> StbiInputLength(size_t byteCount) {
@@ -182,10 +136,10 @@ size_t AmplificationBudget(size_t inputBytes, size_t maximumDecodedImageSize) {
                   std::max(ImageLoader::kMinimumDecodedImageAllowance, ratioBudget));
 }
 
-/// Rejects inputs stb_image must not see, before it parses anything. @return The error, or null
-/// when the input may be handed to stb_image.
-std::optional<UrlLoaderError> RejectBeforeDecode(std::string_view mimeType,
-                                                 const std::vector<uint8_t>& fileContents) {
+std::variant<ImageResource, UrlLoaderError> LoadImage(
+    std::string_view mimeType, const std::vector<uint8_t>& fileContents,
+    size_t maximumDecodedImageSize, const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
+    bool& decodedImageAdmissionRefused) {
   // Allow known formats and an empty mime type (stb_image will auto-detect)
   if (mimeType != "" && mimeType != "image/png" && mimeType != "image/jpeg" &&
       mimeType != "image/jpg" && mimeType != "image/gif") {
@@ -208,54 +162,6 @@ std::optional<UrlLoaderError> RejectBeforeDecode(std::string_view mimeType,
   // chunk lengths against the bytes actually supplied before stb runs.
   if (IsPng(fileContents) && !PngDeclaredChunkLengthsFit(fileContents)) {
     return UrlLoaderError::DataCorrupt;
-  }
-  return std::nullopt;
-}
-
-/// Decodes \p fileContents to RGBA and checks the result against \p decodedLimit and the admitted
-/// \p dataSize.
-std::variant<ImageResource, UrlLoaderError> DecodeAdmitted(const std::vector<uint8_t>& fileContents,
-                                                           int inputLength, size_t decodedLimit,
-                                                           size_t dataSize) {
-  int width = 0;
-  int height = 0;
-  int channels = 0;
-  uint8_t* data =
-      stbi_load_from_memory(reinterpret_cast<const unsigned char*>(
-                                fileContents.data()),  // NOLINT, allow reinterpret_cast.
-                            inputLength, &width, &height, &channels, 4);
-  if (!data) {
-    return UrlLoaderError::DataCorrupt;
-  }
-  const std::optional<size_t> loadedDataSize = RgbaByteSize(width, height);
-  if (!loadedDataSize.has_value()) {
-    stbi_image_free(data);
-    return UrlLoaderError::DataCorrupt;
-  }
-  if (*loadedDataSize > decodedLimit) {
-    stbi_image_free(data);
-    return UrlLoaderError::ResourceTooLarge;
-  }
-  if (*loadedDataSize != dataSize) {
-    stbi_image_free(data);
-    return UrlLoaderError::DataCorrupt;
-  }
-
-  ImageResource result;
-  result.data = std::vector<uint8_t>(data, data + *loadedDataSize);
-  result.width = width;
-  result.height = height;
-  stbi_image_free(data);
-  return result;
-}
-
-std::variant<ImageResource, UrlLoaderError> LoadImage(
-    std::string_view mimeType, const std::shared_ptr<const std::vector<uint8_t>>& file,
-    size_t maximumDecodedImageSize, const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
-    bool& decodedImageAdmissionRefused) {
-  const std::vector<uint8_t>& fileContents = *file;
-  if (const std::optional<UrlLoaderError> error = RejectBeforeDecode(mimeType, fileContents)) {
-    return *error;
   }
 
   const std::optional<int> inputLength = StbiInputLength(fileContents.size());
@@ -280,20 +186,40 @@ std::variant<ImageResource, UrlLoaderError> LoadImage(
   if (*dataSize > decodedLimit) {
     return UrlLoaderError::ResourceTooLarge;
   }
-  // An animated GIF's index is built before admission, so what it keeps is charged with the
-  // pixels; its first frame stays the single-image decode below.
-  std::shared_ptr<const GifAnimation> animation = IndexGifAnimation(file);
-  if (!AdmitDecodedBytes(decodedImageAdmission, *dataSize, animation,
-                         decodedImageAdmissionRefused)) {
+  if (decodedImageAdmission && !decodedImageAdmission(*dataSize)) {
+    decodedImageAdmissionRefused = true;
     return UrlLoaderError::ResourceTooLarge;
   }
 
-  auto decoded = DecodeAdmitted(fileContents, *inputLength, decodedLimit, *dataSize);
-  if (auto* image = std::get_if<ImageResource>(&decoded)) {
-    image->retainedAnimationBytes = animation ? animation->heldBytes() : 0;
-    image->animation = std::move(animation);
+  uint8_t* data =
+      stbi_load_from_memory(reinterpret_cast<const unsigned char*>(
+                                fileContents.data()),  // NOLINT, allow reinterpret_cast.
+                            *inputLength, &width, &height, &channels, 4);
+  if (!data) {
+    return UrlLoaderError::DataCorrupt;
   }
-  return decoded;
+  const std::optional<size_t> loadedDataSize = RgbaByteSize(width, height);
+  if (!loadedDataSize.has_value()) {
+    stbi_image_free(data);
+    return UrlLoaderError::DataCorrupt;
+  }
+  if (*loadedDataSize > decodedLimit) {
+    stbi_image_free(data);
+    return UrlLoaderError::ResourceTooLarge;
+  }
+  if (*loadedDataSize != *dataSize) {
+    stbi_image_free(data);
+    return UrlLoaderError::DataCorrupt;
+  }
+
+  ImageResource result;
+  result.data = std::vector<uint8_t>(data, data + *loadedDataSize);
+  result.width = width;
+  result.height = height;
+
+  stbi_image_free(data);
+
+  return result;
 }
 
 }  // namespace
@@ -317,10 +243,8 @@ ImageLoader::Result ImageLoader::fromUri(std::string_view uri) {
   const size_t remainingDecodedBytes =
       remainingResourceBytes_ != nullptr ? *remainingResourceBytes_ : maximumDecodedImageSize_;
   const size_t decodedLimit = std::min(maximumDecodedImageSize_, remainingDecodedBytes);
-  // Shared rather than copied, so an animated GIF can keep its encoded bytes without a copy.
-  const auto file = std::make_shared<const std::vector<uint8_t>>(std::move(urlResult.data));
-  auto rasterResult = LoadImage(urlResult.mimeType, file, decodedLimit, decodedImageAdmission_,
-                                decodedImageAdmissionRefused_);
+  auto rasterResult = LoadImage(urlResult.mimeType, urlResult.data, decodedLimit,
+                                decodedImageAdmission_, decodedImageAdmissionRefused_);
   if (std::holds_alternative<UrlLoaderError>(rasterResult)) {
     const UrlLoaderError error = std::get<UrlLoaderError>(rasterResult);
     if (error == UrlLoaderError::ResourceTooLarge && remainingResourceBytes_ != nullptr &&
