@@ -52,10 +52,12 @@ donner_cc_library(
         "BitmapCompareCommon.cc",
         "BitmapGoldenCompare.cc",
         "BitmapToBitmapCompare.cc",
+        "ExpectedBitmap.cc",
     ],
     hdrs = [
         "BitmapCompareCommon.h",
         "BitmapGoldenCompare.h",
+        "ExpectedBitmap.h",
     ],
     # //donner/gpu: the Metal and Vulkan backend tests use the one blessed
     # pixelmatch comparator for their golden and same-process comparisons.
@@ -66,9 +68,12 @@ donner_cc_library(
         "//donner/svg/renderer/tests:__pkg__",
         "//donner/svg/resources:__pkg__",
         "//donner/svg/tool:__pkg__",
+        "//examples:__pkg__",
         "//tools/mcp-servers/editor-control:__pkg__",
     ],
     deps = [
+        "//donner/base",
+        "//donner/svg/renderer:renderer_image",
         "//donner/svg/renderer:renderer_image_io",
         "//donner/svg/renderer:renderer_interface",
         "//donner/svg/renderer/tests:renderer_image_test_utils",

@@ -7,7 +7,7 @@ load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
 load("@rules_python//python:defs.bzl", "py_test")
 load("//build_defs:dep_audit.bzl", "configured_dependency_audit_test")
 load("//build_defs:packaged_resources.bzl", "packaged_resource_bundle")
-load("//build_defs:rules.bzl", "donner_cc_binary", "donner_multi_transitioned_test", "identical_code_folding_linkopts")
+load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_fuzzer", "donner_cc_test", "donner_multi_transitioned_test", "identical_code_folding_linkopts")
 load("//tools/rust_boundary:dependency_audit.bzl", "no_rust_dependency_audit_test")
 
 config_setting(
@@ -382,6 +382,211 @@ donner_multi_transitioned_test(
     name = "geode_embed_no_rust_dependency_audit_test",
     dep = ":geode_embed_no_rust_dependency_audit_impl",
     renderer_backend = "geode",
+)
+
+# --- Video in foreignObject (macOS/Linux only) ---
+#
+# Decodes an AV1 clip with dav1d, an example-only development dependency, and binds each frame to a
+# `<foreignObject>`. No product depends on the decoder: the editor and Wasm dependency audits forbid
+# it.
+_NATIVE_ONLY = select({
+    ":native_platform": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+selects.config_setting_group(
+    name = "native_geode_enabled",
+    match_all = [
+        ":native_platform",
+        "//donner/svg/renderer/geode:geode_enabled",
+    ],
+)
+
+# The IVF reader and color conversion; the decoder seam is declared here and implemented below.
+cc_library(
+    name = "svg_video_media",
+    srcs = ["svg_video_media.cc"],
+    hdrs = ["svg_video_media.h"],
+    target_compatible_with = _NATIVE_ONLY,
+    deps = [
+        "//donner/base",
+        "//donner/svg/renderer:renderer_image",
+    ],
+)
+
+# The AV1 decoder behind the seam: the only target that names dav1d.
+cc_library(
+    name = "svg_video_av1",
+    srcs = ["svg_video_av1.cc"],
+    target_compatible_with = _NATIVE_ONLY,
+    deps = [
+        ":svg_video_media",
+        "@dav1d",
+    ],
+)
+
+filegroup(
+    name = "svg_video_ivf_corpus",
+    srcs = ["video/clip.ivf"],
+)
+
+donner_cc_fuzzer(
+    name = "svg_video_ivf_fuzzer",
+    srcs = ["svg_video_ivf_fuzzer.cc"],
+    corpus = ":svg_video_ivf_corpus",
+    deps = [":svg_video_media"],
+)
+
+# Drives the decoder wrapper and the conversion with fuzzed IVF input.
+donner_cc_fuzzer(
+    name = "svg_video_decode_fuzzer",
+    srcs = ["svg_video_decode_fuzzer.cc"],
+    corpus = ":svg_video_ivf_corpus",
+    deps = [
+        ":svg_video_av1",
+        ":svg_video_media",
+    ],
+)
+
+# Everything the player links besides its notice, so the notice can be derived from it.
+cc_library(
+    name = "svg_video_closure",
+    target_compatible_with = _NATIVE_ONLY,
+    visibility = ["//third_party/licenses:__pkg__"],
+    deps = [
+        ":svg_video_av1",
+        ":svg_video_media",
+        "//donner/base",
+        "@donner",
+    ],
+)
+
+filegroup(
+    name = "svg_video_notice_txt",
+    srcs = ["//third_party/licenses:notice_svg_video"],
+    output_group = "notice",
+)
+
+genrule(
+    name = "embed_svg_video_notice",
+    srcs = [":svg_video_notice_txt"],
+    outs = [
+        "embedded/svg_video_notice_embedded.h",
+        "embedded/notice_svg_video_txt.cpp",
+    ],
+    cmd = """
+        mkdir -p $(@D)/embedded
+        $(location @donner//tools:embed_resources) \\
+            --out $(@D)/embedded \\
+            --header svg_video_notice_embedded.h \\
+            kSvgVideoNotice=$(location :svg_video_notice_txt)
+    """,
+    target_compatible_with = _NATIVE_ONLY,
+    tools = ["@donner//tools:embed_resources"],
+)
+
+cc_library(
+    name = "svg_video_embedded_notice",
+    srcs = ["embedded/notice_svg_video_txt.cpp"],
+    hdrs = ["embedded/svg_video_notice_embedded.h"],
+    includes = ["."],
+    target_compatible_with = _NATIVE_ONLY,
+)
+
+donner_cc_binary(
+    name = "svg_video",
+    srcs = ["svg_video.cc"],
+    data = [
+        "video/clip.ivf",
+        "video/player.svg",
+    ],
+    defines = select({
+        ":native_geode_enabled": ["DONNER_EXAMPLE_VIDEO_WINDOW"],
+        "//conditions:default": [],
+    }),
+    target_compatible_with = _NATIVE_ONLY,
+    deps = [
+        ":svg_video_closure",
+        ":svg_video_embedded_notice",
+        ":svg_video_media",
+        "//donner/base",
+        "@donner",
+    ] + select({
+        ":native_geode_enabled": [
+            ":geode_embed_surface",
+            "//donner/svg/renderer:renderer_geode",
+            "//donner/svg/renderer/geode:geode_device",
+            "@glfw",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# Headless mode is the example's own check: it decodes the committed clip, binds and renders every
+# frame, and writes PNGs of the chosen frames.
+native_test(
+    name = "svg_video_test",
+    size = "small",
+    src = ":svg_video",
+    out = "svg_video_test_bin",
+    args = [
+        "--png-frames=0,24,47",
+        "$(rootpath video/player.svg)",
+        "$(rootpath video/clip.ivf)",
+    ],
+    data = [
+        "video/clip.ivf",
+        "video/player.svg",
+    ],
+    target_compatible_with = _NATIVE_ONLY,
+)
+
+donner_cc_test(
+    name = "svg_video_tests",
+    srcs = ["svg_video_tests.cc"],
+    data = [
+        "video/clip.ivf",
+        "video/player.svg",
+    ],
+    opens_gpu_device = True,
+    target_compatible_with = _NATIVE_ONLY,
+    variants = [
+        "tiny",
+        "geode",
+    ],
+    deps = [
+        ":svg_video_av1",
+        ":svg_video_media",
+        "//donner/base",
+        "//donner/base:runfiles",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/renderer",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+# Renders the clip's animation to Y4M for the offline encode in `video/make_clip.sh`.
+donner_cc_binary(
+    name = "svg_video_clip_frames",
+    srcs = ["svg_video_clip_frames.cc"],
+    target_compatible_with = _NATIVE_ONLY,
+    deps = [
+        ":svg_video_media",
+        "//donner/base",
+        "@donner",
+    ],
+)
+
+# The decoder is reachable from the example, so the audits that forbid it name a real dependency.
+configured_dependency_audit_test(
+    name = "svg_video_dependency_audit_test",
+    required = [
+        "//examples:svg_video",
+        "@dav1d//:dav1d",
+    ],
+    target = "//examples:svg_video",
+    target_compatible_with = _NATIVE_ONLY,
 )
 
 # --- Render test ---

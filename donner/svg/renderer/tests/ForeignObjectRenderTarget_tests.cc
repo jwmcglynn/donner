@@ -20,6 +20,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/editor/tests/ExpectedBitmap.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/SVGForeignObjectElement.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
@@ -36,6 +37,7 @@ namespace donner::svg {
 namespace {
 
 using editor::tests::CompareBitmapToBitmap;
+using editor::tests::ComposeExpectedFrame;
 using editor::tests::PixelmatchIdentityParams;
 using testing::Eq;
 using testing::IsFalse;
@@ -123,30 +125,6 @@ Rgba ReadPixel(const RendererBitmap& bitmap, int x, int y) {
           bitmap.pixels[offset + 3]};
 }
 
-/**
- * Builds an expected bitmap only, with no tolerance or acceptance logic: the comparison is always
- * CompareBitmapToBitmap with identity parameters. The compare library has no composition helper.
- *
- * \p backdrop with the opaque pixels of \p frame written in, each scaled to a \p scale block, with
- * the frame's top-left corner at \p offset. Transparent frame pixels leave the backdrop.
- */
-RendererBitmap Composed(RendererBitmap backdrop, const RendererBitmap& frame, Vector2i offset,
-                        Vector2i scale = Vector2i(1, 1)) {
-  for (int y = 0; y < frame.dimensions.y * scale.y; ++y) {
-    for (int x = 0; x < frame.dimensions.x * scale.x; ++x) {
-      const Rgba pixel = ReadPixel(frame, x / scale.x, y / scale.y);
-      if (pixel[3] == 0) {
-        continue;
-      }
-      const std::size_t target = static_cast<std::size_t>(offset.y + y) * backdrop.rowBytes +
-                                 static_cast<std::size_t>(offset.x + x) * 4u;
-      std::copy(pixel.begin(), pixel.end(),
-                backdrop.pixels.begin() + static_cast<std::ptrdiff_t>(target));
-    }
-  }
-  return backdrop;
-}
-
 /// The 4x3 pattern frame drawn at (3, 5) on the backdrop.
 constexpr std::string_view kElement = "<foreignObject id='fo' x='3' y='5' width='4' height='3'/>";
 const Vector2i kFrameSize(4, 3);
@@ -164,7 +142,7 @@ RendererBitmap RenderBound(std::string_view body, RendererBitmap frame = Pattern
 
 TEST(ForeignObjectRenderTargetTests, DrawsBoundFrameInRectangle) {
   CompareBitmapToBitmap(RenderBound(kElement),
-                        Composed(Render(""), PatternFrame(kFrameSize), kFrameOffset),
+                        ComposeExpectedFrame(Render(""), PatternFrame(kFrameSize), kFrameOffset),
                         "foreign_object_frame_1to1", PixelmatchIdentityParams());
 }
 
@@ -172,25 +150,25 @@ TEST(ForeignObjectRenderTargetTests, DrawsUnderElementTransform) {
   CompareBitmapToBitmap(
       RenderBound("<g transform='translate(2 1)'><foreignObject id='fo' x='3' y='5' width='4' "
                   "height='3' transform='translate(5 2)'/></g>"),
-      Composed(Render(""), PatternFrame(kFrameSize), kFrameOffset + Vector2i(7, 3)),
+      ComposeExpectedFrame(Render(""), PatternFrame(kFrameSize), kFrameOffset + Vector2i(7, 3)),
       "foreign_object_frame_transform", PixelmatchIdentityParams());
 }
 
 TEST(ForeignObjectRenderTargetTests, FrameStretchesToFillRectangle) {
   // Nearest-neighbor sampling at integer scales makes the expected pixels exact; the scale differs
   // per axis because fill mapping does not keep the frame's aspect ratio.
-  CompareBitmapToBitmap(
-      RenderBound("<foreignObject id='fo' x='2' y='4' width='12' height='6' "
-                  "image-rendering='pixelated'/>",
-                  PatternFrame(Vector2i(4, 2))),
-      Composed(Render(""), PatternFrame(Vector2i(4, 2)), Vector2i(2, 4), Vector2i(3, 3)),
-      "foreign_object_frame_stretch", PixelmatchIdentityParams());
-  CompareBitmapToBitmap(
-      RenderBound("<foreignObject id='fo' x='1' y='1' width='8' height='3' "
-                  "image-rendering='pixelated'/>",
-                  PatternFrame(Vector2i(4, 3))),
-      Composed(Render(""), PatternFrame(Vector2i(4, 3)), Vector2i(1, 1), Vector2i(2, 1)),
-      "foreign_object_frame_fill_aspect", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(RenderBound("<foreignObject id='fo' x='2' y='4' width='12' height='6' "
+                                    "image-rendering='pixelated'/>",
+                                    PatternFrame(Vector2i(4, 2))),
+                        ComposeExpectedFrame(Render(""), PatternFrame(Vector2i(4, 2)),
+                                             Vector2i(2, 4), Vector2i(3, 3)),
+                        "foreign_object_frame_stretch", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(RenderBound("<foreignObject id='fo' x='1' y='1' width='8' height='3' "
+                                    "image-rendering='pixelated'/>",
+                                    PatternFrame(Vector2i(4, 3))),
+                        ComposeExpectedFrame(Render(""), PatternFrame(Vector2i(4, 3)),
+                                             Vector2i(1, 1), Vector2i(2, 1)),
+                        "foreign_object_frame_fill_aspect", PixelmatchIdentityParams());
 }
 
 TEST(ForeignObjectRenderTargetTests, PremultipliedPaddedFrameDrawsLikeStraightAlpha) {
@@ -217,7 +195,7 @@ TEST(ForeignObjectRenderTargetTests, PremultipliedPaddedFrameDrawsLikeStraightAl
   }
 
   CompareBitmapToBitmap(RenderBound(kElement, std::move(premultiplied)),
-                        Composed(Render(""), straight, kFrameOffset),
+                        ComposeExpectedFrame(Render(""), straight, kFrameOffset),
                         "foreign_object_frame_premultiplied", PixelmatchIdentityParams());
 }
 
@@ -234,7 +212,8 @@ TEST(ForeignObjectRenderTargetTests, RebindingDrawsTheNewFrame) {
   for (const RendererBitmap* frame : {&first, &second, &first}) {
     ASSERT_THAT(element.setRenderTarget(RendererImage(*frame)), IsTrue());
     renderer.draw(*document);
-    CompareBitmapToBitmap(renderer.takeSnapshot(), Composed(backdrop, *frame, kFrameOffset),
+    CompareBitmapToBitmap(renderer.takeSnapshot(),
+                          ComposeExpectedFrame(backdrop, *frame, kFrameOffset),
                           "foreign_object_frame_rebind", PixelmatchIdentityParams());
   }
 }
@@ -266,10 +245,10 @@ TEST(ForeignObjectRenderTargetTests, ClearingTheFramePaintsNothing) {
 
 TEST(ForeignObjectRenderTargetTests, UseDrawsTheSameFrame) {
   const RendererBitmap frame = PatternFrame(kFrameSize);
-  CompareBitmapToBitmap(
-      RenderBound(std::string(kElement) + "<use href='#fo' x='6' y='-4'/>"),
-      Composed(Composed(Render(""), frame, kFrameOffset), frame, kFrameOffset + Vector2i(6, -4)),
-      "foreign_object_frame_use", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(RenderBound(std::string(kElement) + "<use href='#fo' x='6' y='-4'/>"),
+                        ComposeExpectedFrame(ComposeExpectedFrame(Render(""), frame, kFrameOffset),
+                                             frame, kFrameOffset + Vector2i(6, -4)),
+                        "foreign_object_frame_use", PixelmatchIdentityParams());
 }
 
 TEST(ForeignObjectRenderTargetTests, GroupOpacityAppliesToFrame) {
@@ -287,7 +266,7 @@ TEST(ForeignObjectRenderTargetTests, ClipPathAndMaskApplyToFrame) {
   for (int y = 0; y < kFrameSize.y; ++y) {
     std::fill_n(leftHalf.pixels.begin() + y * leftHalf.rowBytes + 8, 8, 0);
   }
-  const RendererBitmap expected = Composed(Render(""), leftHalf, kFrameOffset);
+  const RendererBitmap expected = ComposeExpectedFrame(Render(""), leftHalf, kFrameOffset);
 
   CompareBitmapToBitmap(
       RenderBound("<clipPath id='c' clipPathUnits='userSpaceOnUse'>"
@@ -311,7 +290,8 @@ TEST(ForeignObjectRenderTargetTests, OverflowClipDoesNotClipFilterOutput) {
   constexpr std::string_view kShift =
       "<filter id='shift' x='-2' y='-2' width='5' height='5'><feOffset dx='5'/></filter>";
   const RendererBitmap frame = PatternFrame(kFrameSize);
-  const RendererBitmap expected = Composed(Render(""), frame, kFrameOffset + Vector2i(5, 0));
+  const RendererBitmap expected =
+      ComposeExpectedFrame(Render(""), frame, kFrameOffset + Vector2i(5, 0));
   for (std::string_view overflow : {"visible", "hidden", "scroll"}) {
     SCOPED_TRACE(overflow);
     CompareBitmapToBitmap(
@@ -330,7 +310,7 @@ TEST(ForeignObjectRenderTargetTests, OverflowClipFollowsElementTransform) {
       RenderBound("<foreignObject id='fo' x='1' y='1' width='4' height='3' "
                   "image-rendering='pixelated' transform='translate(2 1) scale(2)' "
                   "style='overflow: hidden'/>"),
-      Composed(Render(""), PatternFrame(kFrameSize), Vector2i(4, 3), Vector2i(2, 2)),
+      ComposeExpectedFrame(Render(""), PatternFrame(kFrameSize), Vector2i(4, 3), Vector2i(2, 2)),
       "foreign_object_frame_overflow_transform", PixelmatchIdentityParams());
 }
 
@@ -419,11 +399,13 @@ TEST(ForeignObjectRenderTargetTests, DrawSamplesTheFrameBoundWhenItWasRecorded) 
   const RenderSnapshot snapshot = driver.captureRenderSnapshot(*document);
   ASSERT_THAT(element.setRenderTarget(RendererImage(bound)), IsTrue());
   driver.draw(snapshot);
-  CompareBitmapToBitmap(renderer.takeSnapshot(), Composed(backdrop, recorded, kFrameOffset),
+  CompareBitmapToBitmap(renderer.takeSnapshot(),
+                        ComposeExpectedFrame(backdrop, recorded, kFrameOffset),
                         "foreign_object_frame_recorded", PixelmatchIdentityParams());
 
   driver.draw(*document);
-  CompareBitmapToBitmap(renderer.takeSnapshot(), Composed(backdrop, bound, kFrameOffset),
+  CompareBitmapToBitmap(renderer.takeSnapshot(),
+                        ComposeExpectedFrame(backdrop, bound, kFrameOffset),
                         "foreign_object_frame_next_draw", PixelmatchIdentityParams());
 }
 

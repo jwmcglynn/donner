@@ -211,6 +211,38 @@ that the lifecycle boundaries match the document; run it with `bazel run //examp
 The editor's Preview mode plays animations with this same API, and `donner-cli --gif` exports an
 animation as an animated GIF (see \ref DonnerSvgTool).
 
+## Showing Host Content in a foreignObject {#GettingStartedForeignObject}
+
+Donner does not render the children of a `<foreignObject>`; instead the host supplies the pixels.
+`SVGForeignObjectElement::setRenderTarget` binds a frame that fills the element's rectangle and
+is drawn through the element's transform, clip path, opacity and filter like any other graphics
+element.
+
+The video example reads and parses an AV1 clip from an IVF file:
+
+\snippet svg_video.cc decode_clip
+
+declares the extension that selects the player's `<foreignObject>` over the fallback that follows
+it in a `<switch>`:
+
+\snippet svg_video.cc declare_extension
+
+then decodes, binds and draws one frame at a time:
+
+\snippet svg_video.cc bind_frame
+
+On Geode a host can keep frames on the GPU: it writes each frame into a texture it owns, lends the
+texture with `geode::WrapHostTexture`, and reuses it once the frame's lease reports that Donner no
+longer samples it.
+
+\snippet svg_video.cc host_texture_pool
+
+The complete program, `examples/svg_video.cc`, writes PNGs of chosen frames with
+`bazel run //examples:svg_video -- --png-frames=0,24 examples/video/player.svg
+examples/video/clip.ivf`, and with `--config=geode` and `--window` plays the clip in a window.
+Its decoder, dav1d, is a development dependency of the example only; `svg_video --notice` prints
+the attribution the example carries for it.
+
 ## Third-Party License Attribution
 
 Donner bundles several third-party libraries (EnTT, stb, tiny-skia-cpp, zlib, libpng, FreeType,

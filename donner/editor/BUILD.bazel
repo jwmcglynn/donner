@@ -1787,6 +1787,8 @@ no_rust_dependency_audit_test(
         "//donner/svg/renderer:renderer_tiny_skia",
     ],
     forbidden_packages = [
+        # The svg_video example's decoder never reaches the editor.
+        "@dav1d//",
         "@tiny-skia-cpp//src",
     ],
     required = [

@@ -157,6 +157,17 @@ license(
     package_version = "4df5129",
 )
 
+# dav1d: the AV1 decoder of the svg_video example only, an example-only development dependency.
+# The BCR overlay does not export the upstream COPYING file, so we ship a copy of the 1.5.4 text.
+license(
+    name = "dav1d",
+    package_name = "dav1d",
+    license_kinds = ["@rules_license//licenses/spdx:BSD-2-Clause"],
+    license_text = "dav1d.LICENSE.txt",
+    package_url = "https://code.videolan.org/videolan/dav1d",
+    package_version = "1.5.4",
+)
+
 # Tracy profiler — only consumed under //donner/editor/. Pulled from upstream
 # via the non_bcr_deps extension; we vendor a local copy of LICENSE rather
 # than rely on `@tracy//:LICENSE` so the variant build does not depend on the
@@ -317,6 +328,7 @@ ALL_KNOWN_LICENSES = [
     ":vulkan_headers",
     ":libpng",
     ":zlib",
+    ":dav1d",
 ]
 
 GEODE_EDITOR_LICENSES = [
@@ -360,6 +372,14 @@ donner_notice_file_auto(
         "//conditions:default": "//donner/editor:editor_notice_inputs",
     }),
     variant = "editor (auto-detected from current build)",
+)
+
+# The svg_video example embeds this, its own dependencies' notice, decoder included.
+donner_notice_file_auto(
+    name = "notice_svg_video",
+    available_licenses = ALL_KNOWN_LICENSES,
+    target = "//examples:svg_video_closure",
+    variant = "svg_video example (auto-detected from current build)",
 )
 
 _EMPTY_LINK_HOOK = ("An empty C++ link hook (default malloc or extra link libraries); a build " +

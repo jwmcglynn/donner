@@ -357,6 +357,21 @@ packaged_resource_bundle(
     for tier in ("none", "basic", "full")
 ]
 
+# The svg_video example's decoder is an example-only development dependency: neither the library
+# nor the released command-line tool may reach it.
+[
+    configured_dependency_audit_test(
+        name = name + "_excludes_video_decoder_audit",
+        forbidden_packages = ["@dav1d//"],
+        required = [target],
+        target = target,
+    )
+    for name, target in [
+        ("donner_library", "//:donner"),
+        ("release_cli", "//donner/svg/tool:donner-cli"),
+    ]
+]
+
 cc_binary(
     name = "release_crash_probe",
     testonly = True,

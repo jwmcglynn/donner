@@ -2,8 +2,7 @@
 
 **Status:** Draft. The element lands in reviewed stages under
 [#1237](https://github.com/jwmcglynn/donner/issues/1237), and the implementation plan checklist
-records which stages are on `main`. The decoder for the video example needs a maintainer decision
-(see Open Questions).
+records which stages are on `main`.
 **Author:** Not attributed
 **Model:** Withheld
 **Requested by:** Jeff McGlynn
@@ -74,9 +73,7 @@ the whole path.
 
 ## Next Steps
 
-- Land stage 6, the video example, which is in review.
 - Implement stage 5 (compositor performance for bound frames).
-- Get a maintainer decision on the video decoder dependency and the test clip (Open Questions).
 
 ## Implementation Plan
 
@@ -142,10 +139,10 @@ is on `main`.
         the element is promoted to its own layer.
   - [ ] A per-layer fast path for content-frame marks on a promoted root, so a new frame
         re-rasterizes only that layer without the slow path's preparation.
-- [ ] Stage 6: `examples/svg_video.cc`.
-  - [ ] Add the decoder as an example-only development dependency, with its license notice.
-  - [ ] Generate the test clip from Donner-rendered frames.
-  - [ ] A headless test that decodes the clip, binds frames and compares rendered output with an
+- [x] Stage 6: `examples/svg_video.cc`.
+  - [x] Add the decoder as an example-only development dependency, with its license notice.
+  - [x] Generate the test clip from Donner-rendered frames.
+  - [x] A headless test that decodes the clip, binds frames and compares rendered output with an
         independently composed expected bitmap.
 
 ## Background
@@ -568,13 +565,35 @@ No resvg suite case covers `foreignObject`; Donner suite cases cover the element
 
 ## Video Example
 
-`examples/svg_video.cc` loads an SVG with a decorative frame around a `foreignObject`, binds decoded
-video frames to it and renders. Headless mode writes PNGs and is the test; with `--config=geode`
-and a window it plays in a GLFW window through the host texture path, uploading each decoded frame
-into the host's own texture (host work, outside Donner's render path) before binding it.
+`examples/svg_video.cc` loads `examples/video/player.svg`, a decorative frame around a
+`foreignObject` gated by the RenderTarget extension in a `<switch>` with a fallback, declares the
+extension, and binds decoded video frames to the element, decoding, binding and drawing one frame
+at a time. Headless mode writes PNGs of chosen frames and is a test; with `--config=geode`,
+`--window` plays the clip in a GLFW window through the host texture path, uploading each decoded
+frame into the host's own texture (host work, outside Donner's render path) before lending it.
 
-Decoder evaluation, against the constraints: example-only, permissive license, hermetic through
-Bazel with a released version and checksum, and a small license-clean clip.
+The decoder is dav1d 1.5.4 from the Bazel Central Registry, declared with `dev_dependency = True`
+in the root module and in `examples/MODULE.bazel`. Only the example's AV1 library links it, behind
+a small decoder interface, so another codec replaces one file and one target. Its BSD-2-Clause
+notice is in the license catalog and embedded in the example. The example reads the IVF container,
+a fixed 32-byte header followed by 12-byte frame headers, with bounds-checked parsing, and enforces
+limits on dimensions, frame size, frame count, pictures held between calls and total decoded
+pixels; the reader and the decoder wrapper each have a fuzz target.
+
+The clip, `examples/video/clip.ivf`, is `examples/video/clip.svg` rendered by Donner at 320 by 180
+for 48 frames at 24 frames per second, encoded once to AV1 in IVF by `examples/video/make_clip.sh`,
+which records the encoder, its version and its settings. It is 11,374 bytes of Donner-rendered
+content, so it carries no third-party media license. No AV1 encoder in the registry is practical
+as a dependency, so encoding is that documented offline step; decoding, rendering and testing are
+hermetic.
+
+Size and dependency guards: configured dependency audits forbid dav1d in the library, the
+command-line tool, the editor binary and the Wasm bundles, so no product and no size budget
+reaches it.
+
+Decoders that were compared, against the constraints of an example-only dependency with a
+permissive license, hermetic through Bazel with a released version and checksum, and a small
+license-clean clip:
 
 | Option         | License      | BCR pin                    | Notes                              |
 | -------------- | ------------ | -------------------------- | ---------------------------------- |
@@ -584,23 +603,10 @@ Bazel with a released version and checksum, and a small license-clean clip.
 | libvpx (VP9)   | BSD-3-Clause | `libvpx` 1.16.0.bcr.beta.3 | Needs NASM and Perl                |
 | libaom (AV1)   | BSD-2-Clause | `aom` 3.13.3.bcr.1         | Needs NASM, Perl, Highway, more    |
 
-Recommendation: dav1d 1.5.4 from the Bazel Central Registry, declared with
-`dev_dependency = True` in the root module and in `examples/MODULE.bazel`, used only by the example
-target. It is a real video codec, the smallest dependency graph of the options with a released
-version, and the BCR entry supplies the archive checksum. The example reads the IVF container, which
-is a fixed 32-byte header followed by 12-byte frame headers, with bounds-checked parsing in the
-example itself.
-
-The clip: an SVG animation authored for the example, rendered frame by frame with Donner at 320 by
-180, then encoded once to AV1 in IVF by a script in `examples/` that records the exact encoder
-command and settings. The committed clip is Donner-rendered content, so it carries no third-party
-media license, and it should stay under about 200 KB. Because no AV1 encoder in the registry is
-practical as a dependency, the encoding step is a documented offline step rather than a Bazel
-action; the decode, render and test steps are hermetic.
-
-Size and dependency guards: the editor binary and the Wasm targets must not depend on the decoder;
-an existing configured dependency audit gains `dav1d` as a forbidden dependency of `editor_binary`
-and the Wasm bundles, so the size budgets cannot regress through this example.
+dav1d is a real video codec with the smallest dependency graph of the options that has a released
+version, and the registry entry supplies the archive checksum. Animated WebP through libwebp would
+generate the clip inside Bazel but is an animation format rather than a video codec, and pl_mpeg
+would need an exception to the release-pin rule.
 
 ## Alternatives Considered
 
@@ -625,16 +631,15 @@ and the Wasm bundles, so the size budgets cannot regress through this example.
   applies, pending the open question below.
 - The frame types live in the leaf header `RendererImage.h`, so the element library can depend on
   them without the text-tier-dependent renderer interface.
+- The video example decodes AV1 in IVF with dav1d 1.5.4, an example-only development dependency
+  behind the example's decoder interface, and commits a clip rendered by Donner and encoded once
+  offline by `examples/video/make_clip.sh` (11,374 bytes); see Video Example.
 - A content-frame mark has a single consumer, the first drawing preparation after a binding. A
   per-element content revision that each renderer compares against would remove that contract, but
   it needs every change-tracking renderer, the compositor included, to keep and compare revisions.
 
 ## Open Questions
 
-- Decoder and clip (needs maintainer sign-off; dav1d is recommended): adopt dav1d 1.5.4 and commit a
-  small AV1 clip encoded offline from Donner-rendered frames? The fully hermetic alternative is
-  animated WebP through libwebp, which generates the clip inside Bazel but is an animation format
-  rather than a video codec. pl_mpeg would need an exception to the release-pin rule.
 - `overflow` default: follow the SVG 2 CR (`visible`, no user agent rule) or the browsers
   (`overflow: hidden` in their user agent stylesheets)? It has no visible effect until a fit mode
   other than fill exists. Stage 1 follows the CR.
