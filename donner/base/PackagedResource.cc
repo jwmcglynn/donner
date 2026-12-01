@@ -5,14 +5,14 @@
 #include <bit>
 #include <filesystem>
 #include <fstream>
-#include <map>
 #include <mutex>
-#include <set>
 #include <sstream>
 
 #include "donner/base/MathUtils.h"
 #include "donner/base/Mutex.h"
 #include "donner/base/PackagedResourcePaths.h"
+#include "donner/base/VectorMap.h"
+#include "donner/base/VectorSet.h"
 #ifndef __EMSCRIPTEN__
 #include <dirent.h>
 #include <fcntl.h>
@@ -188,7 +188,7 @@ ResourceBytes ReadRegularFileAt(int directory, const char* name, size_t expected
   return trailing == 0 ? bytes : ResourceBytes{};
 }
 
-bool ExactDirectoryEntries(int directory, const std::set<std::string>& expected) {
+bool ExactDirectoryEntries(int directory, const VectorSet<std::string>& expected) {
   // Open a fresh description so directory enumeration never changes another reader's offset.
   const int copy = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (copy < 0) {
@@ -199,21 +199,21 @@ bool ExactDirectoryEntries(int directory, const std::set<std::string>& expected)
     close(copy);
     return false;
   }
-  std::set<std::string> actual;
+  VectorSet<std::string> actual;
   errno = 0;
   while (const auto* entry = readdir(entries)) {
     const std::string name(entry->d_name);
     if (name == "." || name == "..") {
       continue;
     }
-    if (!expected.contains(name) || !actual.insert(name).second) {
+    if (!expected.contains(name) || !actual.insert(name)) {
       closedir(entries);
       return false;
     }
   }
   const bool readComplete = errno == 0;
   closedir(entries);
-  return readComplete && actual == expected;
+  return readComplete && actual.size() == expected.size();
 }
 
 bool ResourceFileHasExpectedSize(int assets, const std::string& name,
@@ -225,14 +225,14 @@ bool ResourceFileHasExpectedSize(int assets, const std::string& name,
 }
 
 bool VerifyAssetInventory(int assets, const std::vector<const PackagedResource*>& resources) {
-  std::set<std::string> names;
+  VectorSet<std::string> names;
   size_t total = 0;
   for (const auto* resource : resources) {
     if (!ValidIdentity(*resource)) {
       return false;
     }
     const std::string name = std::filesystem::path(resource->path).filename().string();
-    if (names.insert(name).second) {
+    if (names.insert(name)) {
       total += resource->encodedSize;
     }
     if (total > PackagedResourceSession::kMaximumEncodedBytes ||
@@ -253,9 +253,12 @@ bool VerifyInstalledDirectory(int root) {
     return false;
   }
   const auto manifest = ReadRegularFileAt(root, "manifest.json", expected.size());
+  VectorSet<std::string> expectedRootEntries;
+  expectedRootEntries.insert("manifest.json");
+  expectedRootEntries.insert("assets");
   if (!manifest ||
       !std::equal(manifest->begin(), manifest->end(), expected.begin(), expected.end()) ||
-      !ExactDirectoryEntries(root, {"manifest.json", "assets"})) {
+      !ExactDirectoryEntries(root, expectedRootEntries)) {
     return false;
   }
   const int assets = openat(root, "assets", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -390,9 +393,9 @@ struct PackagedResourceSession::Impl {
   explicit Impl(PackagedResourceProvider source) : provider(std::move(source)) {}
   mutable Mutex mutex;
   PackagedResourceProvider provider;
-  std::map<std::string, ResourceBytes> bytes;
-  std::set<std::string> failures;
-  std::set<std::string> pending;
+  VectorMap<std::string, ResourceBytes> bytes;
+  VectorSet<std::string> failures;
+  VectorSet<std::string> pending;
   size_t retained = 0;
   bool borrowed = false;
   std::string error;
@@ -434,8 +437,8 @@ bool PackagedResourceSession::install(const PackagedResource& resource,
   }
   impl_->failures.erase(resource.sha256);
   impl_->pending.erase(resource.sha256);
-  impl_->bytes.emplace(resource.sha256,
-                       std::make_shared<const std::vector<uint8_t>>(bytes.begin(), bytes.end()));
+  impl_->bytes.tryEmplace(resource.sha256,
+                          std::make_shared<const std::vector<uint8_t>>(bytes.begin(), bytes.end()));
   impl_->retained += bytes.size();
   return true;
 }
@@ -467,7 +470,7 @@ ResourceBytes PackagedResourceSession::load(const PackagedResource& resource) {
     return {};
   }
   std::lock_guard lock(impl_->mutex);
-  return impl_->bytes.at(resource.sha256);
+  return impl_->bytes.valueOr(resource.sha256);
 }
 bool PackagedResourceSession::request(const PackagedResource& resource,
                                       const std::function<void()>& dispatch) {
@@ -496,7 +499,7 @@ bool PackagedResourceSession::retry(const PackagedResource& resource) {
   if (impl_->pending.contains(resource.sha256) || impl_->bytes.contains(resource.sha256)) {
     return false;
   }
-  return impl_->failures.erase(resource.sha256) != 0;
+  return impl_->failures.erase(resource.sha256);
 }
 void PackagedResourceSession::markBorrowed() {
   std::lock_guard lock(impl_->mutex);

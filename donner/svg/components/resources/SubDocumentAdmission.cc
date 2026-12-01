@@ -4,11 +4,11 @@
 #include <atomic>
 #include <cassert>
 #include <mutex>
-#include <unordered_map>
 #include <utility>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Mutex.h"
+#include "donner/base/VectorMap.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
@@ -44,7 +44,7 @@ struct SubDocumentAdmissionState {
   uint64_t id = NextStateId();
   /// Bumped whenever a requesting cache tightens \ref limits.
   uint64_t limitsRevision = 0;
-  std::unordered_map<const Registry*, std::weak_ptr<SubDocumentAdmissionLease>> members;
+  VectorMap<const Registry*, std::weak_ptr<SubDocumentAdmissionLease>> members;
 };
 
 struct SubDocumentAdmissionLease {
@@ -71,7 +71,7 @@ struct SubDocumentAdmissionLease {
     }
     const auto found = retainedState->members.find(registry);
     if (found != retainedState->members.end() && found->second.expired()) {
-      retainedState->members.erase(found);
+      retainedState->members.eraseUnsorted(found);
     }
   }
 };
@@ -145,7 +145,7 @@ struct SubDocumentAdmission::Snapshot {
     bool complete = false;
   };
   std::vector<Node> nodes;
-  std::unordered_map<Registry*, size_t> indices;
+  VectorMap<Registry*, size_t> indices;
   std::vector<size_t> order;
   size_t maximumNodes = 65;
   size_t maximumWork = kMaximumGraphWork;
@@ -241,7 +241,7 @@ bool SubDocumentAdmission::Visit(Snapshot& snapshot, Registry& registry,
                             {},
                             registry.storage<Entity>().size(),
                             payload ? payload->securityStats().retainedBytes : 0});
-  snapshot.indices.emplace(&registry, index);
+  snapshot.indices.tryEmplace(&registry, index);
   std::vector<SVGDocumentHandle> children;
   if (!CollectChildren(snapshot, registry, children)) {
     return false;
@@ -251,7 +251,7 @@ bool SubDocumentAdmission::Visit(Snapshot& snapshot, Registry& registry,
     if (!Visit(snapshot, *childRegistry, childRegistry)) {
       return false;
     }
-    snapshot.nodes[index].children.push_back(snapshot.indices.at(childRegistry.get()));
+    snapshot.nodes[index].children.push_back(snapshot.indices.valueOr(childRegistry.get()));
   }
   snapshot.nodes[index].complete = true;
   snapshot.order.push_back(index);
@@ -384,7 +384,7 @@ struct SubDocumentAdmission::Transaction {
           }
         }
         if (update.fresh) {
-          state.members.insert_or_assign(update.node->registry, update.lease);
+          state.members.insertOrAssign(update.node->registry, update.lease);
           memberships.push_back(update.lease);
           ++membershipContext.revision;
         }
@@ -470,7 +470,7 @@ std::shared_ptr<SubDocumentAdmission> SubDocumentAdmission::Bind(
   }
   {
     std::lock_guard lock(AdmissionMutex());
-    result->owner_ = result->primary_->members.at(&registry);
+    result->owner_ = result->primary_->members.valueOr(&registry);
     for (const auto& state : states) {
       result->states_.push_back(state);
     }
