@@ -2352,7 +2352,7 @@ DEFINED_MARKER_CASES = {
     ),
     **{
         f"filters/filter/in={stem}.svg": (
-            "defined-input-no-reference", "https://www.w3.org/TR/filter-effects-1/#attr-valuedef-in-fillpaint",
+            "known-renderer-divergence", "https://www.w3.org/TR/filter-effects-1/#attr-valuedef-in-fillpaint",
         )
         for stem in ("FillPaint", "FillPaint-on-g-without-children", "FillPaint-with-gradient",
                      "FillPaint-with-pattern", "FillPaint-with-target-on-g", "StrokePaint")

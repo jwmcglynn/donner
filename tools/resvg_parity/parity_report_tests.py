@@ -2112,6 +2112,12 @@ class RealTreeParityReportTests(unittest.TestCase):
                    if cls == "known-renderer-divergence") + sorted(
                        parity_report.UNDEFINED_MARKER_CASES),
             ["filters/feTile/complex-transform.svg", "filters/feTurbulence/stitchTiles=stitch.svg",
+             "filters/filter/in=FillPaint-on-g-without-children.svg",
+             "filters/filter/in=FillPaint-with-gradient.svg",
+             "filters/filter/in=FillPaint-with-pattern.svg",
+             "filters/filter/in=FillPaint-with-target-on-g.svg",
+             "filters/filter/in=FillPaint.svg",
+             "filters/filter/in=StrokePaint.svg",
              "painting/stroke-width/negative.svg",
              "filters/feConvolveMatrix/edgeMode=wrap-with-matrix-larger-than-target.svg"],
         )
