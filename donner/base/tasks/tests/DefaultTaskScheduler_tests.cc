@@ -129,6 +129,23 @@ TEST_F(DefaultTaskSchedulerTest, FirstUseCreatesOneSchedulerWithDefaultOptions) 
                 "configuring an existing scheduler is refused");
         Require(&DefaultTaskScheduler() == &first && first.workerCount() == DefaultWorkerCount(),
                 "a refused configuration changes nothing");
+#if DONNER_THREADING_ENABLED
+#if defined(__SANITIZE_THREAD__)
+        constexpr bool kThreadSanitizerEnabled = true;
+#elif defined(__has_feature)
+        constexpr bool kThreadSanitizerEnabled = __has_feature(thread_sanitizer);
+#else
+        constexpr bool kThreadSanitizerEnabled = false;
+#endif
+        // LLVM's atexit profile writer plain-reads `__llvm_prf_cnts` without a happens-before edge
+        // from unjoined workers' startup counter updates; join only when both TSan and coverage are
+        // active so normal, pure-coverage, and pure-TSan runs still test leaked-scheduler exit.
+        if (kThreadSanitizerEnabled &&
+            (std::getenv("LLVM_PROFILE_FILE") != nullptr || std::getenv("COVERAGE") != nullptr ||
+             std::getenv("COVERAGE_DIR") != nullptr)) {
+          ShutdownDefaultTaskScheduler();
+        }
+#endif
         // Exit with the workers parked and the scheduler leaked, as an ordinary program does.
         std::exit(0);
       },
