@@ -1222,6 +1222,50 @@ void ResolveVariableLinks(std::string_view source, const std::vector<std::size_t
   }
 }
 
+void AppendMatchedCssRulesForElement(std::string_view source,
+                                     const std::vector<std::size_t>& lineStarts,
+                                     const svg::SVGElement& root, FocusElementCollection* result,
+                                     VectorSet<CssRuleKey>* visitedCssRules,
+                                     FocusLinkSourceMode linkSourceMode,
+                                     std::vector<FragmentReference>* references,
+                                     FocusTraversalBudget* budget) {
+  Registry& registry = *root.entityHandle().registry();
+  const bool emitLinks = linkSourceMode != FocusLinkSourceMode::None;
+  const std::optional<std::size_t> selectorLinkSource = SelectorLinkSourceOffset(source, root);
+  for (const svg::SVGMatchedStyleRule& matchedRule :
+       svg::CollectMatchedStyleRules(root, /*includeDeclarations=*/false)) {
+    if (!budget->consume()) {
+      return;
+    }
+    if (!matchedRule.ruleSourceRange.has_value() || !matchedRule.selectorSourceRange.has_value()) {
+      continue;
+    }
+
+    std::optional<ByteRange> ruleRange = ResolveSourceRange(source, *matchedRule.ruleSourceRange);
+    std::optional<ByteRange> selectorRange =
+        ResolveSourceRange(source, *matchedRule.selectorSourceRange);
+    if (!ruleRange.has_value() || !selectorRange.has_value()) {
+      continue;
+    }
+
+    AddMatchedCssRule(source, registry, matchedRule, result, visitedCssRules);
+
+    if (emitLinks && selectorLinkSource.has_value() && *selectorLinkSource <= source.size()) {
+      AddSourceReferenceLink(
+          FocusReferenceLink{
+              .from = PointForOffset(lineStarts, *selectorLinkSource),
+              .to = PointForOffset(lineStarts, selectorRange->start),
+          },
+          result);
+    }
+
+    std::vector<FragmentReference> ruleReferences;
+    AppendMatchedRuleReferences(matchedRule, root, &ruleReferences, budget,
+                                VariableLinksForFocus(source, result, linkSourceMode));
+    AppendFragmentReferences(std::move(ruleReferences), linkSourceMode, references);
+  }
+}
+
 void AppendMatchedCssRulesInSubtree(std::string_view source,
                                     const std::vector<std::size_t>& lineStarts,
                                     const svg::SVGElement& root, FocusElementCollection* result,
@@ -1237,43 +1281,9 @@ void AppendMatchedCssRulesInSubtree(std::string_view source,
     return;
   }
 
-  Registry& registry = *root.entityHandle().registry();
-  const bool emitLinks = linkSourceMode != FocusLinkSourceMode::None;
-  const std::optional<std::size_t> selectorLinkSource = SelectorLinkSourceOffset(source, root);
   if (IsRenderedStyleTarget(root)) {
-    for (const svg::SVGMatchedStyleRule& matchedRule :
-         svg::CollectMatchedStyleRules(root, /*includeDeclarations=*/false)) {
-      if (!budget->consume()) {
-        return;
-      }
-      if (!matchedRule.ruleSourceRange.has_value() ||
-          !matchedRule.selectorSourceRange.has_value()) {
-        continue;
-      }
-
-      std::optional<ByteRange> ruleRange = ResolveSourceRange(source, *matchedRule.ruleSourceRange);
-      std::optional<ByteRange> selectorRange =
-          ResolveSourceRange(source, *matchedRule.selectorSourceRange);
-      if (!ruleRange.has_value() || !selectorRange.has_value()) {
-        continue;
-      }
-
-      AddMatchedCssRule(source, registry, matchedRule, result, visitedCssRules);
-
-      if (emitLinks && selectorLinkSource.has_value() && *selectorLinkSource <= source.size()) {
-        AddSourceReferenceLink(
-            FocusReferenceLink{
-                .from = PointForOffset(lineStarts, *selectorLinkSource),
-                .to = PointForOffset(lineStarts, selectorRange->start),
-            },
-            result);
-      }
-
-      std::vector<FragmentReference> ruleReferences;
-      AppendMatchedRuleReferences(matchedRule, root, &ruleReferences, budget,
-                                  VariableLinksForFocus(source, result, linkSourceMode));
-      AppendFragmentReferences(std::move(ruleReferences), linkSourceMode, references);
-    }
+    AppendMatchedCssRulesForElement(source, lineStarts, root, result, visitedCssRules,
+                                    linkSourceMode, references, budget);
   }
 
   for (auto child = SafeFirstChild(root); child.has_value();) {
@@ -1326,6 +1336,75 @@ void AppendReverseAttributeReferences(std::string_view source, const svg::SVGEle
   }
 }
 
+bool AddReverseRuleTargetLinks(const std::vector<FragmentReference>& references,
+                               std::string_view targetId, const svg::SVGElement& targetElement,
+                               FocusElementCollection* result) {
+  bool referencesTarget = false;
+  for (const FragmentReference& reference : references) {
+    if (reference.fragmentId != targetId) {
+      continue;
+    }
+
+    referencesTarget = true;
+    if (reference.sourceOffset.has_value()) {
+      AddElementReferenceLink(*reference.sourceOffset, targetElement, /*reverseReference=*/true,
+                              result, reference.url);
+    }
+  }
+  return referencesTarget;
+}
+
+void AppendReverseCssSelectorLink(std::string_view source,
+                                  const std::vector<std::size_t>& lineStarts,
+                                  const svg::SVGElement& root,
+                                  const svg::SVGMatchedStyleRule& matchedRule,
+                                  FocusElementCollection* result) {
+  if (!matchedRule.selectorSourceRange.has_value()) {
+    return;
+  }
+  std::optional<ByteRange> selectorRange =
+      ResolveSourceRange(source, *matchedRule.selectorSourceRange);
+  std::optional<std::size_t> selectorLinkSource = SelectorLinkSourceOffset(source, root);
+  if (selectorRange.has_value() && selectorLinkSource.has_value() &&
+      *selectorLinkSource <= source.size()) {
+    AddSourceReferenceLink(
+        FocusReferenceLink{
+            .from = PointForOffset(lineStarts, *selectorLinkSource),
+            .to = PointForOffset(lineStarts, selectorRange->start),
+        },
+        result);
+  }
+}
+
+void AppendReverseCssRulesForElement(
+    std::string_view source, const std::vector<std::size_t>& lineStarts,
+    const svg::SVGElement& root, std::string_view targetId, const svg::SVGElement& targetElement,
+    FocusElementCollection* result, VectorSet<CssRuleKey>* visitedCssRules,
+    std::vector<Entity>* reverseExpandableEntities, FocusTraversalBudget* budget) {
+  Registry& registry = *root.entityHandle().registry();
+  for (const svg::SVGMatchedStyleRule& matchedRule :
+       svg::CollectMatchedStyleRules(root, /*includeDeclarations=*/false)) {
+    if (!budget->consume()) {
+      return;
+    }
+    if (!matchedRule.ruleSourceRange.has_value() ||
+        !ResolveSourceRange(source, *matchedRule.ruleSourceRange).has_value()) {
+      continue;
+    }
+
+    std::vector<FragmentReference> references;
+    AppendMatchedRuleReferences(matchedRule, root, &references, budget);
+    if (!AddReverseRuleTargetLinks(references, targetId, targetElement, result)) {
+      continue;
+    }
+
+    AddMatchedCssRule(source, registry, matchedRule, result, visitedCssRules);
+    AppendReverseCssSelectorLink(source, lineStarts, root, matchedRule, result);
+    AddFocusElement(root, result);
+    MarkReverseExpandableIfResource(root, reverseExpandableEntities);
+  }
+}
+
 void AppendReverseCssReferences(std::string_view source, const std::vector<std::size_t>& lineStarts,
                                 const svg::SVGElement& root, std::string_view targetId,
                                 const svg::SVGElement& targetElement,
@@ -1341,60 +1420,9 @@ void AppendReverseCssReferences(std::string_view source, const std::vector<std::
     return;
   }
 
-  Registry& registry = *root.entityHandle().registry();
   if (IsRenderedStyleTarget(root)) {
-    for (const svg::SVGMatchedStyleRule& matchedRule :
-         svg::CollectMatchedStyleRules(root, /*includeDeclarations=*/false)) {
-      if (!budget->consume()) {
-        return;
-      }
-      if (!matchedRule.ruleSourceRange.has_value()) {
-        continue;
-      }
-
-      std::optional<ByteRange> ruleRange = ResolveSourceRange(source, *matchedRule.ruleSourceRange);
-      if (!ruleRange.has_value()) {
-        continue;
-      }
-
-      std::vector<FragmentReference> references;
-      AppendMatchedRuleReferences(matchedRule, root, &references, budget);
-
-      bool referencesTarget = false;
-      for (const FragmentReference& reference : references) {
-        if (reference.fragmentId != targetId) {
-          continue;
-        }
-
-        referencesTarget = true;
-        if (reference.sourceOffset.has_value()) {
-          AddElementReferenceLink(*reference.sourceOffset, targetElement,
-                                  /*reverseReference=*/true, result, reference.url);
-        }
-      }
-
-      if (!referencesTarget) {
-        continue;
-      }
-
-      AddMatchedCssRule(source, registry, matchedRule, result, visitedCssRules);
-      if (matchedRule.selectorSourceRange.has_value()) {
-        std::optional<ByteRange> selectorRange =
-            ResolveSourceRange(source, *matchedRule.selectorSourceRange);
-        std::optional<std::size_t> selectorLinkSource = SelectorLinkSourceOffset(source, root);
-        if (selectorRange.has_value() && selectorLinkSource.has_value() &&
-            *selectorLinkSource <= source.size()) {
-          AddSourceReferenceLink(
-              FocusReferenceLink{
-                  .from = PointForOffset(lineStarts, *selectorLinkSource),
-                  .to = PointForOffset(lineStarts, selectorRange->start),
-              },
-              result);
-        }
-      }
-      AddFocusElement(root, result);
-      MarkReverseExpandableIfResource(root, reverseExpandableEntities);
-    }
+    AppendReverseCssRulesForElement(source, lineStarts, root, targetId, targetElement, result,
+                                    visitedCssRules, reverseExpandableEntities, budget);
   }
 
   for (auto child = SafeFirstChild(root); child.has_value();) {

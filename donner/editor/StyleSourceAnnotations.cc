@@ -402,6 +402,92 @@ void AppendStylesheetFragmentReferences(std::span<const svg::SVGStylesheetRule> 
   }
 }
 
+struct ReferenceResourceSourceRanges {
+  SourceByteRange sourceRange;
+  SourceByteRange chipRange;
+};
+
+std::optional<ReferenceResourceSourceRanges> ResolveReferenceResourceRanges(
+    const svg::SVGElement& element, std::size_t sourceSize) {
+  std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.entityHandle());
+  if (!xmlNode.has_value()) {
+    return std::nullopt;
+  }
+
+  std::optional<SourceRange> nodeLocation = xmlNode->getNodeLocation();
+  if (!nodeLocation.has_value()) {
+    return std::nullopt;
+  }
+
+  std::optional<SourceByteRange> sourceRange = ToByteRange(*nodeLocation, sourceSize);
+  if (!sourceRange.has_value()) {
+    return std::nullopt;
+  }
+
+  std::optional<SourceByteRange> chipRange;
+  if (std::optional<SourceRange> openingTagRange = xmlNode->getOpeningTagLocation()) {
+    chipRange = ToByteRange(*openingTagRange, sourceSize);
+  }
+  return ReferenceResourceSourceRanges{
+      .sourceRange = *sourceRange,
+      .chipRange = chipRange.value_or(*sourceRange),
+  };
+}
+
+void AddReferenceResourceElementContribution(
+    std::string_view source, const svg::SVGElement& element,
+    const VectorMap<std::string, std::size_t>& referenceCountById,
+    const VectorMap<std::string, std::vector<svg::SVGElement>>& referencingElementsById,
+    StyleSourceAnnotations* annotations,
+    VectorMap<ContributionKey, std::size_t>* contributionIndexByKey) {
+  if (!IsReferenceResourceElement(element)) {
+    return;
+  }
+
+  const RcString id = element.id();
+  if (id.empty()) {
+    return;
+  }
+
+  const std::optional<ReferenceResourceSourceRanges> ranges =
+      ResolveReferenceResourceRanges(element, source.size());
+  if (!ranges.has_value()) {
+    return;
+  }
+
+  const std::string idString{std::string_view(id)};
+  const auto referenceCountIter = referenceCountById.find(idString);
+  const int referenceCount = referenceCountIter == referenceCountById.end()
+                                 ? 0
+                                 : static_cast<int>(referenceCountIter->second);
+  const std::string tagName = TagNameForElement(element);
+
+  StyleSourceContribution contribution;
+  contribution.sourceRange = ranges->sourceRange;
+  contribution.chipRange = ranges->chipRange;
+  contribution.propertyName = tagName;
+  contribution.kind = StyleContributionKind::ReferenceResourceElement;
+  contribution.effective = referenceCount > 0;
+  contribution.showChip = true;
+  contribution.matchedElementCount = referenceCount;
+  ApplyReverseReferenceFanoutMarker(&contribution);
+  if (auto referencingElementsIter = referencingElementsById.find(idString);
+      referencingElementsIter != referencingElementsById.end()) {
+    contribution.matchedElements = referencingElementsIter->second;
+  }
+  contribution.tooltip = tagName + " #" + idString + " is not referenced";
+  contribution.chipTooltip =
+      "Referenced " + std::to_string(referenceCount) + " time" + (referenceCount == 1 ? "" : "s");
+
+  AddContribution(std::move(contribution),
+                  ContributionKey{
+                      .kind = StyleContributionKind::ReferenceResourceElement,
+                      .elementEntity = element.unsafeEntityHandle().entity(),
+                      .propertyName = tagName,
+                  },
+                  annotations, contributionIndexByKey);
+}
+
 void AddReferenceResourceContributions(
     std::string_view source, std::span<const svg::SVGStylesheetRule> styleRules,
     const std::vector<svg::SVGElement>& elements, StyleSourceAnnotations* annotations,
@@ -427,66 +513,9 @@ void AddReferenceResourceContributions(
   }
 
   for (const svg::SVGElement& element : elements) {
-    if (!IsReferenceResourceElement(element)) {
-      continue;
-    }
-
-    const RcString id = element.id();
-    if (id.empty()) {
-      continue;
-    }
-
-    std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.entityHandle());
-    if (!xmlNode.has_value()) {
-      continue;
-    }
-
-    std::optional<SourceRange> nodeLocation = xmlNode->getNodeLocation();
-    if (!nodeLocation.has_value()) {
-      continue;
-    }
-
-    std::optional<SourceByteRange> sourceRange = ToByteRange(*nodeLocation, source.size());
-    if (!sourceRange.has_value()) {
-      continue;
-    }
-
-    std::optional<SourceByteRange> chipRange;
-    if (std::optional<SourceRange> openingTagRange = xmlNode->getOpeningTagLocation()) {
-      chipRange = ToByteRange(*openingTagRange, source.size());
-    }
-
-    const std::string idString{std::string_view(id)};
-    const auto referenceCountIter = referenceCountById.find(idString);
-    const int referenceCount = referenceCountIter == referenceCountById.end()
-                                   ? 0
-                                   : static_cast<int>(referenceCountIter->second);
-    const std::string tagName = TagNameForElement(element);
-
-    StyleSourceContribution contribution;
-    contribution.sourceRange = *sourceRange;
-    contribution.chipRange = chipRange.value_or(*sourceRange);
-    contribution.propertyName = tagName;
-    contribution.kind = StyleContributionKind::ReferenceResourceElement;
-    contribution.effective = referenceCount > 0;
-    contribution.showChip = true;
-    contribution.matchedElementCount = referenceCount;
-    ApplyReverseReferenceFanoutMarker(&contribution);
-    if (auto referencingElementsIter = referencingElementsById.find(idString);
-        referencingElementsIter != referencingElementsById.end()) {
-      contribution.matchedElements = referencingElementsIter->second;
-    }
-    contribution.tooltip = tagName + " #" + idString + " is not referenced";
-    contribution.chipTooltip =
-        "Referenced " + std::to_string(referenceCount) + " time" + (referenceCount == 1 ? "" : "s");
-
-    AddContribution(std::move(contribution),
-                    ContributionKey{
-                        .kind = StyleContributionKind::ReferenceResourceElement,
-                        .elementEntity = element.unsafeEntityHandle().entity(),
-                        .propertyName = tagName,
-                    },
-                    annotations, contributionIndexByKey);
+    AddReferenceResourceElementContribution(source, element, referenceCountById,
+                                            referencingElementsById, annotations,
+                                            contributionIndexByKey);
   }
 }
 
