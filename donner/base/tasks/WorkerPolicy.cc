@@ -24,7 +24,6 @@ std::size_t DefaultWorkerCount() {
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -159,6 +158,24 @@ std::size_t ApplyHierarchy(std::size_t cpus, const fs::path& group, const fs::pa
   }
 }
 
+bool IsAsciiWhitespace(char ch) {
+  return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v';
+}
+
+std::string_view NextWhitespaceToken(std::string_view& text) {
+  std::size_t begin = 0;
+  while (begin < text.size() && IsAsciiWhitespace(text[begin])) {
+    ++begin;
+  }
+  std::size_t end = begin;
+  while (end < text.size() && !IsAsciiWhitespace(text[end])) {
+    ++end;
+  }
+  const std::string_view token = text.substr(begin, end - begin);
+  text.remove_prefix(end);
+  return token;
+}
+
 std::size_t ApplyMount(std::size_t cpus, std::string_view line, const Membership& member) {
   const auto sep = line.find(" - ");
   if (sep == line.npos) {
@@ -168,18 +185,22 @@ std::size_t ApplyMount(std::size_t cpus, std::string_view line, const Membership
   if (!attributes.starts_with("cgroup")) {
     return cpus;
   }
-  std::istringstream tail{std::string(attributes)};
-  std::string type, source, options;
-  tail >> type >> source >> options;
+  std::string_view tail = attributes;
+  const std::string_view type = NextWhitespaceToken(tail);
+  (void)NextWhitespaceToken(tail);  // source
+  const std::string_view options = NextWhitespaceToken(tail);
   const bool unified = type == "cgroup2";
   if (!unified && (type != "cgroup" || !ContainsController(options, "cpu"))) {
     return cpus;
   }
-  std::istringstream head{std::string(line.substr(0, sep))};
-  std::string unused, root, mount;
-  head >> unused >> unused >> unused >> root >> mount;
-  return ApplyHierarchy(cpus, unified ? member.unified : member.cpu, MountPath(root),
-                        MountPath(mount), unified);
+  std::string_view head = line.substr(0, sep);
+  (void)NextWhitespaceToken(head);
+  (void)NextWhitespaceToken(head);
+  (void)NextWhitespaceToken(head);
+  const std::string_view root = NextWhitespaceToken(head);
+  const std::string_view mount = NextWhitespaceToken(head);
+  return ApplyHierarchy(cpus, unified ? member.unified : member.cpu, MountPath(std::string(root)),
+                        MountPath(std::string(mount)), unified);
 }
 #endif
 

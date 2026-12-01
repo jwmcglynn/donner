@@ -1,9 +1,10 @@
 #include "donner/svg/renderer/SubDocumentWarnings.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdint>
-#include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -82,10 +83,37 @@ struct HeldSubDocumentWarningBatch {
   }
 };
 
+void AppendSize(std::string& out, size_t value) {
+  char buffer[24];
+  const auto [ptr, ec] = std::to_chars(buffer, buffer + sizeof(buffer), value);
+  if (ec == std::errc{}) {
+    out.append(buffer, static_cast<size_t>(ptr - buffer));
+  }
+}
+
 std::string SubDocumentWarningKey(const ParseDiagnostic& warning) {
-  std::ostringstream key;
-  key << warning;
-  return std::move(key).str();
+  std::string key;
+  if (warning.severity == DiagnosticSeverity::Warning) {
+    key += "warning";
+  } else if (warning.severity == DiagnosticSeverity::Error) {
+    key += "error";
+  } else {
+    key += "unknown";
+  }
+  key += " at ";
+  if (warning.range.start.lineInfo) {
+    AppendSize(key, warning.range.start.lineInfo->line);
+    key += ':';
+    AppendSize(key, warning.range.start.lineInfo->offsetOnLine);
+  } else if (warning.range.start.offset) {
+    key += "0:";
+    AppendSize(key, *warning.range.start.offset);
+  } else {
+    key += "<eos>";
+  }
+  key += ": ";
+  key += std::string_view(warning.reason);
+  return key;
 }
 
 std::uint64_t SubDocumentRevision(const Registry& registry) {

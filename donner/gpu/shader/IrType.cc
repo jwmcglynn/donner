@@ -1,7 +1,6 @@
 #include "donner/gpu/shader/IrType.h"
 
 #include <format>
-#include <sstream>
 #include <string_view>
 #include <utility>
 
@@ -35,6 +34,15 @@ std::string_view ScalarName(ScalarKind kind) {
   return "unknown";
 }
 
+/// Spelling of a storage texture format, shared by the ostream operator and \ref IrType::toString.
+std::string_view StorageTextureFormatName(StorageTextureFormat format) {
+  switch (format) {
+    case StorageTextureFormat::Rgba8Unorm: return "rgba8unorm";
+    case StorageTextureFormat::Rgba32Float: return "rgba32float";
+  }
+  return "unknown";
+}
+
 }  // namespace
 
 std::ostream& operator<<(std::ostream& os, ScalarKind value) {
@@ -57,11 +65,7 @@ IrType IrType::MakeVectorType(ScalarKind kind, uint32_t size) {
 }
 
 std::ostream& operator<<(std::ostream& os, StorageTextureFormat value) {
-  switch (value) {
-    case StorageTextureFormat::Rgba8Unorm: return os << "rgba8unorm";
-    case StorageTextureFormat::Rgba32Float: return os << "rgba32float";
-  }
-  return os << "unknown";
+  return os << StorageTextureFormatName(value);
 }
 
 IrType IrType::MakeSimpleType(Kind kind) {
@@ -296,11 +300,9 @@ std::string IrType::toString() const {
     case Kind::Struct: return node_->structName.str();
     case Kind::Texture2dF32: return "texture_2d<f32>";
     case Kind::Sampler: return "sampler";
-    case Kind::WriteOnlyStorageTexture2d: {
-      std::ostringstream format;
-      format << node_->storageFormat;
-      return std::format("texture_storage_2d<{}, write>", format.str());
-    }
+    case Kind::WriteOnlyStorageTexture2d:
+      return std::format("texture_storage_2d<{}, write>",
+                         StorageTextureFormatName(node_->storageFormat));
   }
   return "unknown";
 }

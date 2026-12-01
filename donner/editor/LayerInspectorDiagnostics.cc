@@ -1,12 +1,10 @@
 #include "donner/editor/LayerInspectorDiagnostics.h"
 
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
-#include <iomanip>
-#include <ostream>
-#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -19,59 +17,86 @@ bool SameSize(const Vector2i& lhs, const Vector2i& rhs) {
   return lhs.x == rhs.x && lhs.y == rhs.y;
 }
 
-void WriteQuotedJsonString(std::ostream& os, std::string_view value) {
-  os << '"';
+void AppendInt(std::string& out, std::int64_t value) {
+  char buffer[24];
+  const auto [ptr, ec] = std::to_chars(buffer, buffer + sizeof(buffer), value);
+  if (ec == std::errc{}) {
+    out.append(buffer, static_cast<std::size_t>(ptr - buffer));
+  }
+}
+
+void AppendUint(std::string& out, std::uint64_t value) {
+  char buffer[24];
+  const auto [ptr, ec] = std::to_chars(buffer, buffer + sizeof(buffer), value);
+  if (ec == std::errc{}) {
+    out.append(buffer, static_cast<std::size_t>(ptr - buffer));
+  }
+}
+
+void WriteQuotedJsonString(std::string& out, std::string_view value) {
+  out += '"';
   for (const char c : value) {
     switch (c) {
-      case '"': os << "\\\""; break;
-      case '\\': os << "\\\\"; break;
-      case '\b': os << "\\b"; break;
-      case '\f': os << "\\f"; break;
-      case '\n': os << "\\n"; break;
-      case '\r': os << "\\r"; break;
-      case '\t': os << "\\t"; break;
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\b': out += "\\b"; break;
+      case '\f': out += "\\f"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
       default:
         if (static_cast<unsigned char>(c) < 0x20) {
           char buffer[8];
           std::snprintf(buffer, sizeof(buffer), "\\u%04x", static_cast<unsigned>(c));
-          os << buffer;
+          out += buffer;
         } else {
-          os << c;
+          out += c;
         }
         break;
     }
   }
-  os << '"';
+  out += '"';
 }
 
-void WriteJsonNumber(std::ostream& os, double value) {
-  if (std::isfinite(value)) {
-    os << value;
+void WriteJsonNumber(std::string& out, double value) {
+  if (!std::isfinite(value)) {
+    out += "null";
+    return;
+  }
+  char buffer[384];
+  const auto [ptr, ec] =
+      std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed, 3);
+  if (ec == std::errc{}) {
+    out.append(buffer, static_cast<std::size_t>(ptr - buffer));
   } else {
-    os << "null";
+    out += "null";
   }
 }
 
-void WriteVector2i(std::ostream& os, const Vector2i& value) {
-  os << '[' << value.x << ',' << value.y << ']';
+void WriteVector2i(std::string& out, const Vector2i& value) {
+  out += '[';
+  AppendInt(out, value.x);
+  out += ',';
+  AppendInt(out, value.y);
+  out += ']';
 }
 
-void WriteVector2d(std::ostream& os, const Vector2d& value) {
-  os << '[';
-  WriteJsonNumber(os, value.x);
-  os << ',';
-  WriteJsonNumber(os, value.y);
-  os << ']';
+void WriteVector2d(std::string& out, const Vector2d& value) {
+  out += '[';
+  WriteJsonNumber(out, value.x);
+  out += ',';
+  WriteJsonNumber(out, value.y);
+  out += ']';
 }
 
-void WriteBox2d(std::ostream& os, const Box2d& value) {
-  os << "{\"tl\":";
-  WriteVector2d(os, value.topLeft);
-  os << ",\"br\":";
-  WriteVector2d(os, value.bottomRight);
-  os << ",\"size\":";
-  WriteVector2d(os, value.size());
-  os << '}';
+void WriteBox2d(std::string& out, const Box2d& value) {
+  out += "{\"tl\":";
+  WriteVector2d(out, value.topLeft);
+  out += ",\"br\":";
+  WriteVector2d(out, value.bottomRight);
+  out += ",\"size\":";
+  WriteVector2d(out, value.size());
+  out += '}';
 }
 
 const char* CanvasFreshnessName(CanvasFreshness freshness) {
@@ -196,70 +221,81 @@ TelemetrySummary SummarizeTelemetryTiles(
 }
 
 void WriteTelemetryTileObject(
-    std::ostream& os, const svg::compositor::CompositorController::CompositeTileSnapshot& tile) {
-  os << "{\"id\":";
-  WriteQuotedJsonString(os, tile.id);
-  os << ",\"kind\":";
-  WriteQuotedJsonString(os, TileKindName(tile.kind));
-  os << ",\"label\":";
-  WriteQuotedJsonString(os, tile.label);
-  os << ",\"span\":";
-  WriteQuotedJsonString(os, tile.spanRangeLabel);
-  os << ",\"mode\":";
-  WriteQuotedJsonString(os, TileModeName(tile));
-  os << ",\"reason\":";
-  WriteQuotedJsonString(os, TileDecisionReason(tile));
-  os << ",\"signal\":";
-  WriteQuotedJsonString(os, TileTelemetrySignal(tile));
-  os << ",\"over_budget\":" << (TileOverBudget(tile) ? "true" : "false");
-  os << ",\"last_ms\":";
-  WriteJsonNumber(os, tile.lastRasterizeMs);
-  os << ",\"budget_ms\":";
-  WriteJsonNumber(os, tile.immediateBudgetMs);
-  os << ",\"budget_charge_ms\":";
-  WriteJsonNumber(os, tile.immediateBudgetChargeMs);
-  os << ",\"bitmap_dims\":";
-  WriteVector2i(os, tile.bitmapDims);
-  os << ",\"generation\":" << tile.generation;
-  os << ",\"visible\":" << (tile.visible ? "true" : "false");
-  os << ",\"bounds\":";
-  WriteBox2d(os, tile.boundsCanvas);
-  os << ",\"draw_ops\":" << tile.estimatedDrawOps << ",\"path_verbs\":" << tile.estimatedPathVerbs
-     << ",\"expensive_effect\":" << (tile.hasExpensiveEffect ? "true" : "false")
-     << ",\"retained_bytes\":" << tile.estimatedRetainedBytes << ",\"redraw_cost\":";
-  WriteJsonNumber(os, tile.estimatedRedrawCost);
-  os << ",\"cache_overhead_cost\":";
-  WriteJsonNumber(os, tile.estimatedCacheOverheadCost);
-  os << '}';
+    std::string& out, const svg::compositor::CompositorController::CompositeTileSnapshot& tile) {
+  out += "{\"id\":";
+  WriteQuotedJsonString(out, tile.id);
+  out += ",\"kind\":";
+  WriteQuotedJsonString(out, TileKindName(tile.kind));
+  out += ",\"label\":";
+  WriteQuotedJsonString(out, tile.label);
+  out += ",\"span\":";
+  WriteQuotedJsonString(out, tile.spanRangeLabel);
+  out += ",\"mode\":";
+  WriteQuotedJsonString(out, TileModeName(tile));
+  out += ",\"reason\":";
+  WriteQuotedJsonString(out, TileDecisionReason(tile));
+  out += ",\"signal\":";
+  WriteQuotedJsonString(out, TileTelemetrySignal(tile));
+  out += ",\"over_budget\":";
+  out += TileOverBudget(tile) ? "true" : "false";
+  out += ",\"last_ms\":";
+  WriteJsonNumber(out, tile.lastRasterizeMs);
+  out += ",\"budget_ms\":";
+  WriteJsonNumber(out, tile.immediateBudgetMs);
+  out += ",\"budget_charge_ms\":";
+  WriteJsonNumber(out, tile.immediateBudgetChargeMs);
+  out += ",\"bitmap_dims\":";
+  WriteVector2i(out, tile.bitmapDims);
+  out += ",\"generation\":";
+  AppendUint(out, tile.generation);
+  out += ",\"visible\":";
+  out += tile.visible ? "true" : "false";
+  out += ",\"bounds\":";
+  WriteBox2d(out, tile.boundsCanvas);
+  out += ",\"draw_ops\":";
+  AppendUint(out, tile.estimatedDrawOps);
+  out += ",\"path_verbs\":";
+  AppendUint(out, tile.estimatedPathVerbs);
+  out += ",\"expensive_effect\":";
+  out += tile.hasExpensiveEffect ? "true" : "false";
+  out += ",\"retained_bytes\":";
+  AppendUint(out, tile.estimatedRetainedBytes);
+  out += ",\"redraw_cost\":";
+  WriteJsonNumber(out, tile.estimatedRedrawCost);
+  out += ",\"cache_overhead_cost\":";
+  WriteJsonNumber(out, tile.estimatedCacheOverheadCost);
+  out += '}';
 }
 
-void WriteTelemetryContextObject(std::ostream& os,
+void WriteTelemetryContextObject(std::string& out,
                                  const CompositorHeuristicTelemetryContext& context) {
   const CanvasFreshness freshness = ClassifyCanvasFreshness(
       context.viewportDesiredCanvas, context.documentCanvas, context.state.canvasSize);
-  os << "{\"zoom\":";
-  WriteJsonNumber(os, context.viewportZoom);
-  os << ",\"dpr\":";
-  WriteJsonNumber(os, context.viewportDpr);
-  os << ",\"desired_canvas\":";
-  WriteVector2i(os, context.viewportDesiredCanvas);
-  os << ",\"document_canvas\":";
-  WriteVector2i(os, context.documentCanvas);
-  os << ",\"compositor_canvas\":";
-  WriteVector2i(os, context.state.canvasSize);
-  os << ",\"active_viewport_bounded\":" << (context.activeTilesViewportBounded ? "true" : "false");
-  os << ",\"overview_infill\":" << (context.overviewInfillAvailable ? "true" : "false");
-  os << ",\"active_output_canvas\":";
-  WriteVector2i(os, context.activeOutputSizePx);
-  os << ",\"overview_output_canvas\":";
-  WriteVector2i(os, context.overviewOutputSizePx);
-  os << ",\"active_raster_rect\":";
-  WriteBox2d(os, context.activeRasterDocumentRect);
-  os << ",\"overview_raster_rect\":";
-  WriteBox2d(os, context.overviewRasterDocumentRect);
-  os << ",\"freshness\":";
-  WriteQuotedJsonString(os, CanvasFreshnessName(freshness));
-  os << '}';
+  out += "{\"zoom\":";
+  WriteJsonNumber(out, context.viewportZoom);
+  out += ",\"dpr\":";
+  WriteJsonNumber(out, context.viewportDpr);
+  out += ",\"desired_canvas\":";
+  WriteVector2i(out, context.viewportDesiredCanvas);
+  out += ",\"document_canvas\":";
+  WriteVector2i(out, context.documentCanvas);
+  out += ",\"compositor_canvas\":";
+  WriteVector2i(out, context.state.canvasSize);
+  out += ",\"active_viewport_bounded\":";
+  out += context.activeTilesViewportBounded ? "true" : "false";
+  out += ",\"overview_infill\":";
+  out += context.overviewInfillAvailable ? "true" : "false";
+  out += ",\"active_output_canvas\":";
+  WriteVector2i(out, context.activeOutputSizePx);
+  out += ",\"overview_output_canvas\":";
+  WriteVector2i(out, context.overviewOutputSizePx);
+  out += ",\"active_raster_rect\":";
+  WriteBox2d(out, context.activeRasterDocumentRect);
+  out += ",\"overview_raster_rect\":";
+  WriteBox2d(out, context.overviewRasterDocumentRect);
+  out += ",\"freshness\":";
+  WriteQuotedJsonString(out, CanvasFreshnessName(freshness));
+  out += '}';
 }
 
 }  // namespace
@@ -290,64 +326,82 @@ std::string BuildCompositorHeuristicTelemetryJson(
     const CompositorHeuristicTelemetryContext& context) {
   const TelemetrySummary summary = SummarizeTelemetryTiles(tiles);
 
-  std::ostringstream os;
-  os << std::fixed << std::setprecision(3);
-  os << "{\"format\":\"donner-compositor-heuristics-v1\"";
-  os << ",\"viewport\":";
-  WriteTelemetryContextObject(os, context);
+  std::string out = "{\"format\":\"donner-compositor-heuristics-v1\",\"viewport\":";
+  WriteTelemetryContextObject(out, context);
 
-  os << ",\"fast_path\":{\"fast\":" << context.fastPath.fastPathFrames
-     << ",\"slow_dirty\":" << context.fastPath.slowPathFramesWithDirty
-     << ",\"no_dirty\":" << context.fastPath.noDirtyFrames << '}';
+  out += ",\"fast_path\":{\"fast\":";
+  AppendUint(out, context.fastPath.fastPathFrames);
+  out += ",\"slow_dirty\":";
+  AppendUint(out, context.fastPath.slowPathFramesWithDirty);
+  out += ",\"no_dirty\":";
+  AppendUint(out, context.fastPath.noDirtyFrames);
+  out += '}';
 
-  os << ",\"render_stats\":{\"rnd_imm_ms\":";
-  WriteJsonNumber(os, context.renderStats.immediateRasterizeMs);
-  os << ",\"rnd_cache_ms\":";
-  WriteJsonNumber(os, context.renderStats.cachedRasterizeMs);
-  os << ",\"rnd_imm_tiles\":" << context.renderStats.immediateTileCount
-     << ",\"rnd_cache_tiles\":" << context.renderStats.cachedTileCount << '}';
+  out += ",\"render_stats\":{\"rnd_imm_ms\":";
+  WriteJsonNumber(out, context.renderStats.immediateRasterizeMs);
+  out += ",\"rnd_cache_ms\":";
+  WriteJsonNumber(out, context.renderStats.cachedRasterizeMs);
+  out += ",\"rnd_imm_tiles\":";
+  AppendUint(out, context.renderStats.immediateTileCount);
+  out += ",\"rnd_cache_tiles\":";
+  AppendUint(out, context.renderStats.cachedTileCount);
+  out += '}';
 
-  os << ",\"summary\":{\"tiles\":" << summary.tileCount << ",\"segments\":" << summary.segmentCount
-     << ",\"layers\":" << summary.layerCount << ",\"immediate\":" << summary.immediateCount
-     << ",\"cached\":" << summary.cachedCount
-     << ",\"static_immediate\":" << summary.staticImmediateCount
-     << ",\"dynamic_immediate\":" << summary.dynamicImmediateCount
-     << ",\"demoted_dynamic\":" << summary.demotedDynamicCount
-     << ",\"over_budget_immediate\":" << summary.overBudgetImmediateCount
-     << ",\"over_budget_cached\":" << summary.overBudgetCachedCount << '}';
+  out += ",\"summary\":{\"tiles\":";
+  AppendInt(out, summary.tileCount);
+  out += ",\"segments\":";
+  AppendInt(out, summary.segmentCount);
+  out += ",\"layers\":";
+  AppendInt(out, summary.layerCount);
+  out += ",\"immediate\":";
+  AppendInt(out, summary.immediateCount);
+  out += ",\"cached\":";
+  AppendInt(out, summary.cachedCount);
+  out += ",\"static_immediate\":";
+  AppendInt(out, summary.staticImmediateCount);
+  out += ",\"dynamic_immediate\":";
+  AppendInt(out, summary.dynamicImmediateCount);
+  out += ",\"demoted_dynamic\":";
+  AppendInt(out, summary.demotedDynamicCount);
+  out += ",\"over_budget_immediate\":";
+  AppendInt(out, summary.overBudgetImmediateCount);
+  out += ",\"over_budget_cached\":";
+  AppendInt(out, summary.overBudgetCachedCount);
+  out += '}';
 
-  os << ",\"tiles\":[";
+  out += ",\"tiles\":[";
   bool first = true;
   for (const auto& tile : tiles) {
     if (!first) {
-      os << ',';
+      out += ',';
     }
     first = false;
 
-    WriteTelemetryTileObject(os, tile);
+    WriteTelemetryTileObject(out, tile);
   }
-  os << "]}\n";
-  return os.str();
+  out += "]}\n";
+  return out;
 }
 
 std::string BuildCompositorHeuristicTelemetrySampleJson(
     const svg::compositor::CompositorController::CompositeTileSnapshot& tile,
     const CompositorHeuristicTelemetryContext& context, std::uint64_t sequence) {
-  std::ostringstream os;
-  os << std::fixed << std::setprecision(3);
-  os << "{\"format\":\"donner-compositor-heuristic-sample-v1\",\"seq\":" << sequence;
-  os << ",\"viewport\":";
-  WriteTelemetryContextObject(os, context);
-  os << ",\"render_stats\":{\"rnd_imm_ms\":";
-  WriteJsonNumber(os, context.renderStats.immediateRasterizeMs);
-  os << ",\"rnd_cache_ms\":";
-  WriteJsonNumber(os, context.renderStats.cachedRasterizeMs);
-  os << ",\"rnd_imm_tiles\":" << context.renderStats.immediateTileCount
-     << ",\"rnd_cache_tiles\":" << context.renderStats.cachedTileCount << '}';
-  os << ",\"tile\":";
-  WriteTelemetryTileObject(os, tile);
-  os << "}\n";
-  return os.str();
+  std::string out = "{\"format\":\"donner-compositor-heuristic-sample-v1\",\"seq\":";
+  AppendUint(out, sequence);
+  out += ",\"viewport\":";
+  WriteTelemetryContextObject(out, context);
+  out += ",\"render_stats\":{\"rnd_imm_ms\":";
+  WriteJsonNumber(out, context.renderStats.immediateRasterizeMs);
+  out += ",\"rnd_cache_ms\":";
+  WriteJsonNumber(out, context.renderStats.cachedRasterizeMs);
+  out += ",\"rnd_imm_tiles\":";
+  AppendUint(out, context.renderStats.immediateTileCount);
+  out += ",\"rnd_cache_tiles\":";
+  AppendUint(out, context.renderStats.cachedTileCount);
+  out += "},\"tile\":";
+  WriteTelemetryTileObject(out, tile);
+  out += "}\n";
+  return out;
 }
 
 bool AppendCompositorHeuristicTelemetry(std::string_view path, std::string_view json,

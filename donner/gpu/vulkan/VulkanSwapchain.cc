@@ -6,8 +6,8 @@
 #include <algorithm>
 #include <cstring>
 #include <format>
-#include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "donner/gpu/CheckedArithmetic.h"
@@ -40,13 +40,48 @@ GpuError VkError(std::string_view what, VkResult result) {
                   std::format("{} failed with {}", what, VkResultToString(result))};
 }
 
-/// Names an enum value through its stream operator, so a refusal says which value was refused.
-/// @param value Value to name.
-template <typename T>
-std::string Describe(T value) {
-  std::ostringstream stream;
-  stream << value;
-  return stream.str();
+/// Names a surface kind, so a refusal says which value was refused.
+std::string_view Describe(NativeSurfaceKind value) {
+  switch (value) {
+    case NativeSurfaceKind::MetalLayer: return "MetalLayer";
+    case NativeSurfaceKind::XlibWindow: return "XlibWindow";
+    case NativeSurfaceKind::WaylandSurface: return "WaylandSurface";
+    case NativeSurfaceKind::CanvasSelector: return "CanvasSelector";
+    case NativeSurfaceKind::EmbedderSurface: return "EmbedderSurface";
+    case NativeSurfaceKind::Headless: return "Headless";
+  }
+  return "Unknown";
+}
+
+/// Names a texture format, so a refusal says which value was refused.
+std::string_view Describe(TextureFormat value) {
+  switch (value) {
+    case TextureFormat::RGBA8Unorm: return "RGBA8Unorm";
+    case TextureFormat::BGRA8Unorm: return "BGRA8Unorm";
+    case TextureFormat::R8Unorm: return "R8Unorm";
+    case TextureFormat::RGBA32Float: return "RGBA32Float";
+  }
+  return "Unknown";
+}
+
+/// Names a present mode, so a refusal says which value was refused.
+std::string_view Describe(PresentMode value) {
+  switch (value) {
+    case PresentMode::Fifo: return "Fifo";
+    case PresentMode::Immediate: return "Immediate";
+    case PresentMode::Mailbox: return "Mailbox";
+  }
+  return "Unknown";
+}
+
+/// Names a surface alpha mode, so a refusal says which value was refused.
+std::string_view Describe(SurfaceAlphaMode value) {
+  switch (value) {
+    case SurfaceAlphaMode::Opaque: return "Opaque";
+    case SurfaceAlphaMode::Premultiplied: return "Premultiplied";
+    case SurfaceAlphaMode::Inherit: return "Inherit";
+  }
+  return "Unknown";
 }
 
 /// The runtime format a swapchain format corresponds to, or nothing when it is not one this
