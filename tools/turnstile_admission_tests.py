@@ -22,8 +22,8 @@ _LINUX_LANE = "linux-self-hosted"
 _OTHER_LANE = "other-self-hosted"
 _POOL = [_LINUX_LANE, _OTHER_LANE]
 
-# Four runner machines, so four concurrent pool jobs.
-_EXPECTED_CAPACITY = "4"
+# Two concurrent unified jobs to match cross-platform remote-execution capacity.
+_EXPECTED_CAPACITY = "2"
 
 
 def _runfile(path):

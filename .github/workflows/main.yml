@@ -293,8 +293,8 @@ jobs:
   # cannot run on the constrained self-hosted pool itself: newer runs could
   # occupy every runner while the oldest lane job remains queued, creating a
   # head-of-line deadlock. This lightweight prerequisite waits off-pool and
-  # releases dependent self-hosted jobs in submission order. The pool is sized
-  # to the runner fleet, so up to four Linux jobs run at once.
+  # releases dependent self-hosted jobs in submission order. The pool caps
+  # concurrent unified jobs at two to avoid macOS remote-execution saturation.
   linux-self-hosted-turnstile:
     runs-on: ubuntu-26.04
     needs: [gatekeeper, determine-targets]
@@ -314,7 +314,7 @@ jobs:
           # pr_base_change.yml runs this workflow as a reusable workflow call
           # after a base-branch change, so its runs share the pool.
           pool-workflows: main.yml pr_base_change.yml
-          capacity: "4"
+          capacity: "2"
           token: ${{ github.token }}
           timeout-minutes: "150"
 
@@ -351,8 +351,8 @@ jobs:
     # its turn, FIFO,
     # so N concurrent runs all execute in submission order and none are
     # cancelled. Bounding CI's demand on the backend also protects the
-    # interactive host's latency. The bound is a pool sized to the runner
-    # fleet.
+    # interactive host's latency. The bound caps concurrent unified runs to
+    # match the shared cross-platform remote-execution pool.
     env:
       # Every self-hosted run uploads its diagnostics report, Bazel profiles
       # and any stall note so slow runs can be attributed to targets/actions
@@ -470,7 +470,7 @@ jobs:
           bep="$DIAG_DIR/test/bep.json"
           policy='flag_policies {flag_name:"remote_executor" commands:"test" disallow_values {disallowed_values:""}} flag_policies {flag_name:"experimental_remote_scrubbing_config" commands:"test" use_default {}}'
           env -u DONNER_CI_XCODE_IDENTITY tools/ci/bazel_watchdog.sh "$DIAG_DIR/test/console.log" bazelisk --invocation_policy="$policy" test \
-            --config=ci --config=ci-platforms --repo_env=CC="$coordinator_cc" --test_output=errors \
+            --config=ci --config=ci-platforms --jobs=96 --repo_env=CC="$coordinator_cc" --test_output=errors \
             --aspects=//tools/ci:linux_test_venue.bzl%linux_test_venue --experimental_google_legacy_api --noexperimental_merged_skyframe_analysis_execution \
             --strategy=TestRunner=remote,local --remote_local_fallback=false --incompatible_remote_local_fallback_for_remote_cache=false \
             --remote_timeout=60s --remote_download_outputs=minimal --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
