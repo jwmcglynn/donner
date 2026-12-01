@@ -1,11 +1,12 @@
 /**
 @page elements_media_and_style Elements: Media and Styling
 
-\details Media and styling elements provide document-level stylesheets and externally referenced
-image content.
+\details Media and styling elements provide document-level stylesheets, externally referenced
+image content, and rectangles reserved for foreign content.
 
 The following media and styling elements are supported:
 
+- \subpage xml_foreignObject (\ref donner::svg::SVGForeignObjectElement "SVGForeignObjectElement")
 - \subpage xml_image (\ref donner::svg::SVGImageElement "SVGImageElement")
 - \subpage xml_style (\ref donner::svg::SVGStyleElement "SVGStyleElement")
 

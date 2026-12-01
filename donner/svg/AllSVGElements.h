@@ -45,6 +45,7 @@
 #include "donner/svg/SVGFETileElement.h"               // IWYU pragma: export
 #include "donner/svg/SVGFETurbulenceElement.h"         // IWYU pragma: export
 #include "donner/svg/SVGFilterElement.h"               // IWYU pragma: export
+#include "donner/svg/SVGForeignObjectElement.h"        // IWYU pragma: export
 #include "donner/svg/SVGGElement.h"                    // IWYU pragma: export
 #include "donner/svg/SVGImageElement.h"                // IWYU pragma: export
 #include "donner/svg/SVGLineElement.h"                 // IWYU pragma: export
@@ -117,6 +118,7 @@ using AllSVGElements = entt::type_list<  //
     SVGFETileElement,                    //
     SVGFETurbulenceElement,              //
     SVGFilterElement,                    //
+    SVGForeignObjectElement,             //
     SVGGElement,                         //
     SVGImageElement,                     //
     SVGLineElement,                      //

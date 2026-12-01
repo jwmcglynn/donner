@@ -166,6 +166,7 @@ if (element.isa<SVGCircleElement>()) {
 | \ref donner::svg::SVGFEGaussianBlurElement | \ref xml_feGaussianBlur |
 | (+ 16 other filter primitive types)        | `<feBlend>`, `<feColorMatrix>`, etc. |
 | \ref donner::svg::SVGFilterElement         | \ref xml_filter         |
+| \ref donner::svg::SVGForeignObjectElement  | \ref xml_foreignObject  |
 | \ref donner::svg::SVGGElement              | \ref xml_g              |
 | \ref donner::svg::SVGGeometryElement       | (none, base class)      |
 | \ref donner::svg::SVGGradientElement       | (none, base class)      |

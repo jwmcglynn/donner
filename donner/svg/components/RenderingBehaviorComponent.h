@@ -34,4 +34,15 @@ struct RenderingBehaviorComponent {
   explicit RenderingBehaviorComponent(RenderingBehavior behavior) : behavior(behavior) {}
 };
 
+/**
+ * Whether an element does not render its children as instances of their own, as shapes, text,
+ * `image` and `foreignObject` do. A text root draws its spans itself, so bounds code measures text
+ * before skipping the rest of such a subtree.
+ *
+ * @param behavior The element's rendering behavior, or null when it has none.
+ */
+inline bool RendersWithoutChildren(const RenderingBehaviorComponent* behavior) {
+  return behavior != nullptr && behavior->behavior == RenderingBehavior::NoTraverseChildren;
+}
+
 }  // namespace donner::svg::components

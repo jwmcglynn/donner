@@ -153,33 +153,23 @@ bool IsValidMarker(EntityHandle handle) {
 /**
  * Returns true if the element type participates in `<switch>` child selection. Per the SVG spec,
  * `<switch>` evaluates conditional processing attributes only on its direct children that are
- * directly-rendered element types (`a`, `g`, `svg`, `switch`, `text`, `use`, `image`, and
- * graphical shape elements). Any other child (descriptive elements such as `title`/`desc`/
- * `metadata`, `defs`, `symbol`, and unknown elements) is ignored and does not consume the selection
- * slot.
+ * directly-rendered element types (`a`, `foreignObject`, `g`, `svg`, `switch`, `text`, `use`,
+ * `image`, and graphical shape elements). Any other child (descriptive elements such as
+ * `title`/`desc`/`metadata`, `defs`, `symbol`, and unknown elements) is ignored and does not
+ * consume the selection slot.
  *
  * This is a positive whitelist of directly-rendered types, so non-rendered children are excluded
  * regardless of whether they are currently typed as \ref ElementType::Unknown or gain a dedicated
  * element type later (e.g. `title`/`desc`/`metadata`).
  */
 bool IsSwitchProcessedElementType(ElementType type) {
-  switch (type) {
-    case ElementType::A:
-    case ElementType::Circle:
-    case ElementType::Ellipse:
-    case ElementType::G:
-    case ElementType::Image:
-    case ElementType::Line:
-    case ElementType::Path:
-    case ElementType::Polygon:
-    case ElementType::Polyline:
-    case ElementType::Rect:
-    case ElementType::SVG:
-    case ElementType::Switch:
-    case ElementType::Text:
-    case ElementType::Use: return true;
-    default: return false;
-  }
+  constexpr std::array kSwitchProcessedTypes = {
+      ElementType::A,       ElementType::Circle,   ElementType::Ellipse, ElementType::ForeignObject,
+      ElementType::G,       ElementType::Image,    ElementType::Line,    ElementType::Path,
+      ElementType::Polygon, ElementType::Polyline, ElementType::Rect,    ElementType::SVG,
+      ElementType::Switch,  ElementType::Text,     ElementType::Use,
+  };
+  return std::ranges::find(kSwitchProcessedTypes, type) != kSwitchProcessedTypes.end();
 }
 
 /**
@@ -1367,6 +1357,9 @@ public:
                                  .try_get<ComputedPathComponent>();
           path && !path->spline.empty()) {
         addBox(path->localBounds());
+      }
+      if (RendersWithoutChildren(dataHandle.try_get<RenderingBehaviorComponent>())) {
+        return bounds;
       }
     }
 
