@@ -18,6 +18,7 @@ from tools import docs_site as site
 from tools.ci import github_rate_limit
 
 REPO = "repos/jwmcglynn/donner"
+REMOTE_URL = "https://github.com/jwmcglynn/donner.git"
 BRANCH = "docs-snapshots"
 CHUNK = 40 * 1024 * 1024
 MAX_CONTROL = 64 * 1024 * 1024
@@ -91,7 +92,72 @@ def _failure_detail(payload: bytes, stderr: bytes, data: dict | None) -> str:
     return "; ".join(details)[:4096]
 
 
+def _git_env(remote_url: str) -> tuple[dict[str, str], list[str]]:
+    env = {key: os.environ[key] for key in (
+        "PATH", "HOME", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO")
+        if key in os.environ}
+    env.update({
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "github-actions[bot]",
+        "GIT_AUTHOR_EMAIL": "41898282+github-actions[bot]@users.noreply.github.com",
+        "GIT_COMMITTER_NAME": "github-actions[bot]",
+        "GIT_COMMITTER_EMAIL": "41898282+github-actions[bot]@users.noreply.github.com",
+    })
+    extra_secrets: list[str] = []
+    if remote_url.startswith("https://"):
+        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+        site.require(bool(token), "GitHub token required for snapshot push")
+        basic = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+        env["GIT_CONFIG_COUNT"] = "1"
+        env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
+        env["GIT_CONFIG_VALUE_0"] = f"Authorization: Basic {basic}"
+        extra_secrets = [token, basic]
+    return env, extra_secrets
+
+
+def _run_git(args: list[str], *, cwd: Path, env: dict[str, str], extra_secrets: list[str],
+             label: str, input_bytes: bytes | None = None, timeout: int = 300) -> bytes:
+    try:
+        result = subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            env=env,
+            input=input_bytes,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError(f"Git snapshot {label} outcome is unknown") from None
+    if result.returncode:
+        combined = " ".join(
+            ((result.stderr or b"") + b" " + (result.stdout or b"")).decode("utf-8", errors="replace").split())
+        for secret in sorted(extra_secrets, key=len, reverse=True):
+            if secret:
+                combined = combined.replace(secret, "[REDACTED]")
+        raise ValueError(f"Git snapshot {label} failed: {_safe_diagnostic(combined, None)}")
+    return result.stdout
+
+
+def _check_path_collisions(existing_paths: set[str], new_paths: set[str]) -> None:
+    all_paths = existing_paths | new_paths
+    directories: set[str] = set()
+    for path in all_paths:
+        parts = path.split("/")
+        for depth in range(1, len(parts)):
+            directories.add("/".join(parts[:depth]))
+    site.require(not (all_paths & directories), "conflicting file and directory paths")
+
+
 class GitHub:
+    def __init__(self, remote_url: str = REMOTE_URL) -> None:
+        site.require(remote_url == REMOTE_URL or remote_url.startswith("file://"),
+                     "invalid snapshot remote URL")
+        self.remote_url = remote_url
+
     def call(self, endpoint: str, method: str = "GET", data: dict | None = None,
              raw: bool = False, maximum: int = MAX_CONTROL) -> object:
         args = ["gh", "api", endpoint, "--method", method]
@@ -164,6 +230,64 @@ class GitHub:
         site.require(site.SHA.fullmatch(commit), "invalid snapshot commit")
         site.safe_path(name)
         return self.call(REPO + "/contents/" + quote(name, safe="/") + "?ref=" + commit, raw=True)
+
+    def push_commit(self, expected: str | None, files: dict[str, bytes]) -> str:
+        site.require(expected is None or bool(site.SHA.fullmatch(expected)), "invalid snapshot commit")
+        site.require(bool(files), "empty snapshot commit")
+        for name in files:
+            safe = site.safe_path(name)
+            site.require(safe == name and (
+                name == "index.json" or name.startswith(("objects/", "compositions/", "releases/"))),
+                "invalid store namespace")
+        _check_path_collisions(set(), set(files))
+        env, extra_secrets = _git_env(self.remote_url)
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp) / "snapshot.git"
+            _run_git(["init", "--bare", str(repo)], cwd=Path(temp), env=env,
+                     extra_secrets=extra_secrets, label="init")
+            if expected is not None:
+                _run_git(["fetch", "--no-tags", "--depth=1", "--filter=blob:none", "--",
+                          self.remote_url, expected],
+                         cwd=repo, env=env, extra_secrets=extra_secrets, label="fetch")
+                fetched = _require_sha(
+                    _run_git(["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
+                             cwd=repo, env=env, extra_secrets=extra_secrets,
+                             label="rev-parse").decode("utf-8").strip(),
+                    "invalid fetched snapshot commit")
+                site.require(fetched == expected, "fetched snapshot commit differs")
+                _run_git(["read-tree", expected], cwd=repo, env=env,
+                         extra_secrets=extra_secrets, label="read-tree")
+                listed = _run_git(["ls-files", "-z"], cwd=repo, env=env,
+                                  extra_secrets=extra_secrets, label="ls-files").decode("utf-8")
+                existing_paths = {entry for entry in listed.split("\0") if entry}
+                _check_path_collisions(existing_paths, set(files))
+            index_lines: list[str] = []
+            for name, content in sorted(files.items()):
+                blob_sha = _require_sha(
+                    _run_git(["hash-object", "-w", "--stdin"], cwd=repo, env=env,
+                             extra_secrets=extra_secrets, label="hash-object",
+                             input_bytes=content).decode("utf-8").strip(),
+                    "invalid local snapshot blob")
+                index_lines.append(f"100644 blob {blob_sha}\t{name}\n")
+            _run_git(["update-index", "--index-info"], cwd=repo, env=env,
+                     extra_secrets=extra_secrets, label="update-index",
+                     input_bytes="".join(index_lines).encode("utf-8"))
+            tree_sha = _require_sha(
+                _run_git(["write-tree"], cwd=repo, env=env, extra_secrets=extra_secrets,
+                         label="write-tree").decode("utf-8").strip(),
+                "invalid created snapshot tree")
+            commit_args = ["commit-tree", tree_sha, *(["-p", expected] if expected else []),
+                           "-m", "Retain verified documentation composition"]
+            commit_sha = _require_sha(
+                _run_git(commit_args, cwd=repo, env=env, extra_secrets=extra_secrets,
+                         label="commit-tree").decode("utf-8").strip(),
+                "invalid created snapshot commit")
+            site.require(self.tip() == expected, "snapshot branch advanced before activation")
+            lease = f"--force-with-lease=refs/heads/{BRANCH}:{expected or ''}"
+            _run_git(["push", "--porcelain", lease, "--", self.remote_url,
+                      f"{commit_sha}:refs/heads/{BRANCH}"],
+                     cwd=repo, env=env, extra_secrets=extra_secrets, label="push")
+            return commit_sha
 
 
 def index(api: GitHub, expected: str | None) -> dict:
@@ -306,109 +430,27 @@ def _require_sha(value: object, message: str) -> str:
     return value
 
 
-def _existing_subtree_sha(api: GitHub, expected: str, path: str) -> str | None:
-    try:
-        resp = api.call(REPO + "/git/trees/" + expected + ":" + quote(path, safe="/"))
-    except ValueError as error:
-        if str(error).endswith("(404)"):
-            return None
-        raise
-    sha = resp.get("sha") if isinstance(resp, dict) else None
-    return _require_sha(sha, "invalid snapshot subtree")
-
-
-def _root_subtrees(api: GitHub, root_tree: str, touched: set[str]) -> dict[str, str]:
-    listing = api.call(REPO + "/git/trees/" + root_tree)
-    site.require(isinstance(listing, dict) and listing.get("truncated") is False
-                 and isinstance(listing.get("tree"), list),
-                 "invalid or truncated snapshot root tree listing")
-    subtrees: dict[str, str] = {}
-    for entry in listing["tree"]:
-        name = entry.get("path") if isinstance(entry, dict) else None
-        if name not in touched:
-            continue
-        site.require(entry.get("type") == "tree", "snapshot root entry conflicts with directory")
-        subtrees[name] = _require_sha(entry.get("sha"), "invalid snapshot root subtree")
-    return subtrees
-
-
-def _partition_files(files: dict[str, str]) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
-    blobs: dict[str, str] = {}
-    subdirs: dict[str, dict[str, str]] = {}
-    for path, sha in files.items():
-        if "/" not in path:
-            blobs[path] = sha
-        else:
-            head, tail = path.split("/", 1)
-            subdirs.setdefault(head, {})[tail] = sha
-    return blobs, subdirs
-
-
-def _child_base_tree(api: GitHub, expected: str | None, base_tree: str | None,
-                     prefix: str, head: str, root_children: dict[str, str]) -> str | None:
-    if not expected or not base_tree:
-        return None
-    if not prefix:
-        return root_children.get(head)
-    return _existing_subtree_sha(api, expected, f"{prefix}/{head}")
-
-
-def _write_tree(api: GitHub, expected: str | None, base_tree: str | None,
-                prefix: str, files: dict[str, str]) -> str:
-    blobs, subdirs = _partition_files(files)
-    site.require(not (set(blobs) & set(subdirs)), "conflicting file and directory paths")
-    root_children = (_root_subtrees(api, base_tree, set(subdirs))
-                     if (not prefix and subdirs and base_tree) else {})
-    tree_entries = [{"path": name, "mode": "100644", "type": "blob", "sha": sha}
-                    for name, sha in sorted(blobs.items())]
-    for head in sorted(subdirs):
-        child_prefix = f"{prefix}/{head}" if prefix else head
-        child_base = _child_base_tree(api, expected, base_tree, prefix, head, root_children)
-        child_sha = _write_tree(api, expected, child_base, child_prefix, subdirs[head])
-        tree_entries.append({"path": head, "mode": "040000", "type": "tree", "sha": child_sha})
-    tree_entries.sort(key=lambda entry: entry["path"])
-    payload: dict[str, object] = {"tree": tree_entries}
-    if base_tree is not None:
-        payload["base_tree"] = base_tree
-    created = api.call(REPO + "/git/trees", "POST", payload)
-    sha = created.get("sha") if isinstance(created, dict) else None
-    return _require_sha(sha, "invalid created snapshot tree")
-
-
 def commit(api: GitHub, expected: str | None, payload: Path, new_index: dict) -> str:
     site.require(api.tip() == expected, "snapshot branch advanced before write")
     api.require_protection()
-    files: dict[str, str] = {}
+    files: dict[str, bytes] = {}
     for path in sorted(payload.rglob("*")):
         if path.is_dir():
             continue
         site.require(not path.is_symlink() and path.stat().st_size <= CHUNK, "unsafe storage payload")
         name = site.safe_path(path.relative_to(payload).as_posix())
         site.require(name.startswith(("objects/", "compositions/", "releases/")), "invalid store namespace")
+        data = path.read_bytes()
         if expected is not None:
             try:
                 previous = api.file(expected, name)
             except ValueError as error:
                 site.require(str(error).endswith("(404)"), "cannot inspect existing storage object")
             else:
-                site.require(previous == path.read_bytes(), "immutable storage entry would change")
+                site.require(previous == data, "immutable storage entry would change")
                 continue
-        blob = api.call(REPO + "/git/blobs", "POST", {
-            "encoding": "base64", "content": base64.b64encode(path.read_bytes()).decode()})
-        files[name] = blob["sha"]
-    blob = api.call(REPO + "/git/blobs", "POST", {"encoding": "utf-8", "content": site.canonical(new_index).decode()})
-    files["index.json"] = blob["sha"]
-    base_tree = (_require_sha(api.call(REPO + "/git/commits/" + expected)["tree"]["sha"],
-                              "invalid snapshot root tree")
-                 if expected else None)
-    tree_sha = _write_tree(api, expected, base_tree, "", files)
-    created = api.call(REPO + "/git/commits", "POST", {
-        "message": "Retain verified documentation composition", "tree": tree_sha,
-        "parents": [expected] if expected else []})
-    site.require(api.tip() == expected, "snapshot branch advanced before activation")
-    if expected:
-        api.call(REPO + "/git/refs/heads/" + BRANCH, "PATCH", {"sha": created["sha"], "force": False})
-    else:
-        api.call(REPO + "/git/refs", "POST", {"ref": "refs/heads/" + BRANCH, "sha": created["sha"]})
-    site.require(api.tip() == created["sha"], "snapshot activation is unconfirmed")
-    return created["sha"]
+        files[name] = data
+    files["index.json"] = site.canonical(new_index)
+    created_sha = _require_sha(api.push_commit(expected, files), "invalid created snapshot commit")
+    site.require(api.tip() == created_sha, "snapshot activation is unconfirmed")
+    return created_sha
