@@ -241,14 +241,16 @@ ImageComparisonParams UbMarker(std::string_view reason) {
 /// vendored reference is the resvg UB marker image.
 ImageComparisonParams UbMarkerForFillOrStrokePaintInput() {
   return Params::UndefinedBehavior(
-      "Filter Effects 1 section 9.2 defines the FillPaint and StrokePaint inputs");
+      "Bug #2937: Filter Effects 1 section 9.2 defines FillPaint and StrokePaint across the "
+      "filter region; Donner rasterizes the target geometry");
 }
 
 /// Params for a feConvolveMatrix bias row: bias is defined and implemented, but the vendored
 /// reference is the resvg UB marker image.
 ImageComparisonParams UbMarkerForConvolveBias() {
   return Params::UndefinedBehavior(
-      "Filter Effects 1 section 9.9 defines bias as an alpha-scaled additive term");
+      "Filter Effects 1 section 9.9 defines bias as an alpha-scaled additive term "
+      "(ResvgUbMarkerOracleTests.FeConvolveMatrixBiasValues)");
 }
 
 /// Params for a paint server row whose transform is singular, which SVG 2 does not define.
@@ -261,8 +263,8 @@ ImageComparisonParams UbMarkerForSingularPaintTransform() {
 /// implemented, but the vendored reference is the resvg UB marker image.
 ImageComparisonParams UbMarkerForAutoSizedSvgImage() {
   return Params::UndefinedBehavior(
-      "SVG 2 sizes an image with a missing width or height from the referenced SVG's "
-      "intrinsic size");
+      "Bug #2938: SVG 2 sizes an image with an omitted width or height from the referenced "
+      "SVG's intrinsic size and aspect ratio");
 }
 
 }  // namespace
@@ -322,34 +324,37 @@ INSTANTIATE_TEST_SUITE_P(FiltersFeBlend, ImageComparisonTestFixture,
 
 INSTANTIATE_TEST_SUITE_P(
     FiltersFeColorMatrix, ImageComparisonTestFixture,
-    Combine(ValuesIn(getTestsInCategory(
-                "filters/feColorMatrix",
-                {
-                    // Identity forms compare against a Donner golden: the references posterize dark
-                    // tones through 8-bit linearRGB.
-                    {"type=hueRotate-without-an-angle.svg", ColorMatrixIdentityGolden()},
-                    {"type=matrix-with-empty-values.svg", ColorMatrixIdentityGolden()},
-                    {"type=matrix-with-non-normalized-values.svg",
-                     Params::WithThreshold(
-                         0.03f, kDefaultMismatchedPixels,
-                         "Archived green varies along a constant-color gradient column")},
-                    {"type=matrix-with-not-enough-values.svg", ColorMatrixIdentityGolden()},
-                    {"type=matrix-with-too-many-values.svg", ColorMatrixIdentityGolden()},
-                    {"type=matrix-without-values.svg", ColorMatrixIdentityGolden()},
-                    {"type=saturate-with-a-large-coefficient.svg",
-                     UbMarker("Filter Effects 1 section 9.6 defines saturate values outside 0..1 "
-                              "by the same matrix")},
-                    {"type=saturate-with-negative-coefficient.svg",
-                     UbMarker("Filter Effects 1 section 9.6 defines saturate values outside 0..1 "
-                              "by the same matrix")},
-                    {"type=saturate-without-a-coefficient.svg", ColorMatrixIdentityGolden()},
-                    {"type=saturate.svg",
-                     Params::WithThreshold(
-                         0.03f, kDefaultMismatchedPixels,
-                         "Dark gradients cross an eight-bit linearRGB step in the reference")},
-                    {"without-attributes.svg", ColorMatrixIdentityGolden()},
-                })),
-            ValuesIn(ActiveComparisonModes())),
+    Combine(
+        ValuesIn(getTestsInCategory(
+            "filters/feColorMatrix",
+            {
+                // Identity forms compare against a Donner golden: the references posterize dark
+                // tones through 8-bit linearRGB.
+                {"type=hueRotate-without-an-angle.svg", ColorMatrixIdentityGolden()},
+                {"type=matrix-with-empty-values.svg", ColorMatrixIdentityGolden()},
+                {"type=matrix-with-non-normalized-values.svg",
+                 Params::WithThreshold(
+                     0.03f, kDefaultMismatchedPixels,
+                     "Archived green varies along a constant-color gradient column")},
+                {"type=matrix-with-not-enough-values.svg", ColorMatrixIdentityGolden()},
+                {"type=matrix-with-too-many-values.svg", ColorMatrixIdentityGolden()},
+                {"type=matrix-without-values.svg", ColorMatrixIdentityGolden()},
+                {"type=saturate-with-a-large-coefficient.svg",
+                 UbMarker("Filter Effects 1 section 9.6 defines saturate values outside 0..1 "
+                          "by the same matrix "
+                          "(ResvgUbMarkerOracleTests.FeColorMatrixSaturateLargeCoefficient)")},
+                {"type=saturate-with-negative-coefficient.svg",
+                 UbMarker("Filter Effects 1 section 9.6 defines saturate values outside 0..1 "
+                          "by the same matrix "
+                          "(ResvgUbMarkerOracleTests.FeColorMatrixSaturateNegativeCoefficient)")},
+                {"type=saturate-without-a-coefficient.svg", ColorMatrixIdentityGolden()},
+                {"type=saturate.svg",
+                 Params::WithThreshold(
+                     0.03f, kDefaultMismatchedPixels,
+                     "Dark gradients cross an eight-bit linearRGB step in the reference")},
+                {"without-attributes.svg", ColorMatrixIdentityGolden()},
+            })),
+        ValuesIn(ActiveComparisonModes())),
     TestNameFromFilename);
 
 INSTANTIATE_TEST_SUITE_P(FiltersFeComponentTransfer, ImageComparisonTestFixture,
@@ -579,8 +584,9 @@ INSTANTIATE_TEST_SUITE_P(
                 {"in=FillPaint-with-target-on-g.svg", UbMarkerForFillOrStrokePaintInput()},
                 {"in=FillPaint.svg", UbMarkerForFillOrStrokePaintInput()},
                 {"in=StrokePaint.svg", UbMarkerForFillOrStrokePaintInput()},
-                {"on-the-root-svg.svg", UbMarker("Filter Effects 1 section 5 applies filter to "
-                                                 "container elements, the root svg included")},
+                {"on-the-root-svg.svg",
+                 UbMarker("Filter Effects 1 section 5 applies filter to container elements, the "
+                          "root svg included (ResvgUbMarkerOracleTests.FilterOnRootSvg)")},
                 {"subregion-and-primitiveUnits=objectBoundingBox-1.svg",
                  Params::WithGoldenOverride(
                      "donner/svg/renderer/testdata/golden/resvg-half-box-blur.png",
@@ -682,7 +688,7 @@ INSTANTIATE_TEST_SUITE_P(
                          "Reference disagreement: resvg truncates the fractional shadow offset")},
                     {"two-exact-urls.svg",
                      UbMarker("the valid repeated filter URL has an independent equivalent-graph "
-                              "comparison (#1169)")},
+                              "comparison (#1169, ResvgUbMarkerOracleTests.FilterTwoExactUrls)")},
                 })),
             ValuesIn(ActiveComparisonModes())),
     TestNameFromFilename);
@@ -725,7 +731,8 @@ INSTANTIATE_TEST_SUITE_P(
                      Params().requireFeature(RendererBackendFeature::Text, "text rendering")},
                     {"on-the-root-svg-without-size.svg",
                      UbMarker("CSS Masking 1 applies clip-path to the root svg, whose unsized "
-                              "canvas is the caller's")},
+                              "canvas is the caller's "
+                              "(ResvgUbMarkerOracleTests.ClipPathOnUnsizedRootSvg)")},
 
                     // Donner-rendered goldens; see donner/svg/renderer/testdata/golden/README.md.
                     {"circle-shorthand-with-stroke-box.svg",
@@ -823,17 +830,23 @@ INSTANTIATE_TEST_SUITE_P(
     Combine(ValuesIn(getTestsInCategory(
                 "paint-servers/radialGradient",
                 {
-                    {"fr=-1.svg", UbMarker("invalid negative focal radius: no paint (#1186)")},
+                    {"fr=-1.svg",
+                     UbMarker("invalid negative focal radius: no paint (#1186, "
+                              "ResvgUbMarkerOracleTests.RadialGradientErrorAndDefaultContracts)")},
                     {"fr=0.5.svg",
                      UbMarker("SVG 2 Notes on radial gradients: when the start circle fully "
                               "overlaps the end circle no gradient is drawn, as Donner does "
-                              "(#1186)")},
+                              "(#1186, "
+                              "ResvgUbMarkerOracleTests.RadialGradientErrorAndDefaultContracts)")},
                     {"invalid-gradientTransform.svg",
                      UbMarker("singular gradientTransform, which SVG 2 does not define: no paint "
                               "(#1186)")},
                     {"invalid-gradientUnits.svg",
-                     UbMarker("invalid units retain the objectBoundingBox default (#1186)")},
-                    {"negative-r.svg", UbMarker("invalid negative radius: no paint (#1186)")},
+                     UbMarker("invalid units retain the objectBoundingBox default (#1186, "
+                              "ResvgUbMarkerOracleTests.RadialGradientErrorAndDefaultContracts)")},
+                    {"negative-r.svg",
+                     UbMarker("invalid negative radius: no paint (#1186, "
+                              "ResvgUbMarkerOracleTests.RadialGradientErrorAndDefaultContracts)")},
                 })),
             ValuesIn(ActiveComparisonModes())),
     TestNameFromFilename);
@@ -882,7 +895,8 @@ INSTANTIATE_TEST_SUITE_P(
                      Params::DeprecatedInSVG2("SVG 1.1 icc-color() paint (removed in SVG 2); the "
                                               "reference is the resvg UB marker image")},
                     {"rgb-int-int-int.svg",
-                     UbMarker("valid CSS Color 4 space-separated RGB (#1186)")},
+                     UbMarker("valid CSS Color 4 space-separated RGB (#1186, "
+                              "ResvgUbMarkerOracleTests.CssColor4SpaceSeparatedRgb)")},
                     {"valid-FuncIRI-with-a-fallback-ICC-color.svg",
                      Params::DeprecatedInSVG2("SVG 1.1 icc-color() paint fallback (removed in "
                                               "SVG 2); the invalid declaration is rejected "
@@ -924,8 +938,9 @@ INSTANTIATE_TEST_SUITE_P(
         ValuesIn(getTestsInCategory(
             "painting/marker",
             {
-                {"target-with-subpaths-2.svg", UbMarker("SVG 2 section 13.7.2 defines vertex "
-                                                        "markers on a path with several subpaths")},
+                {"target-with-subpaths-2.svg",
+                 UbMarker("SVG 2 section 13.7.2 defines vertex markers on a path with several "
+                          "subpaths (ResvgUbMarkerOracleTests.MarkerTargetWithSubpaths2)")},
                 {"with-a-text-child.svg", GeodeUnresolvedEdgeCoverageGate(Params().requireFeature(
                                               RendererBackendFeature::Text, "text rendering"))},
                 // Geode-rendered golden; see donner/svg/renderer/testdata/golden/README.md.
@@ -1119,7 +1134,8 @@ INSTANTIATE_TEST_SUITE_P(
                 "structure/image",
                 {
                     {"float-size.svg",
-                     UbMarker("SVG 2 sizes the image box from its fractional width and height")},
+                     UbMarker("SVG 2 sizes the image box from its fractional width and height "
+                              "(ResvgUbMarkerOracleTests.ImageFloatSizing)")},
                     {"no-height-on-svg.svg", UbMarkerForAutoSizedSvgImage()},
                     {"no-width-and-height-on-svg.svg", UbMarkerForAutoSizedSvgImage()},
                     {"no-width-on-svg.svg", UbMarkerForAutoSizedSvgImage()},
@@ -1167,15 +1183,20 @@ INSTANTIATE_TEST_SUITE_P(
         ValuesIn(getTestsInCategory(
             "structure/svg",
             {
-                {"funcIRI-parsing.svg", UbMarker("CSS allows whitespace inside url( )")},
+                {"funcIRI-parsing.svg",
+                 UbMarker("CSS allows whitespace inside url( ) "
+                          "(ResvgUbMarkerOracleTests.FuncIriAndIdResolution)")},
                 {"funcIRI-with-invalid-characters.svg",
                  UbMarker("SVG 2 section 5.11.2 asks user agents to process ids irrespective of "
-                          "XML validity, so url(#0-1) resolves")},
+                          "XML validity, so url(#0-1) resolves "
+                          "(ResvgUbMarkerOracleTests.FuncIriAndIdResolution)")},
                 {"invalid-id-attribute-1.svg",
                  UbMarker("SVG 2 section 5.11.2 asks user agents to process ids irrespective of "
-                          "XML validity, so id=\"1\" resolves")},
+                          "XML validity, so id=\"1\" resolves "
+                          "(ResvgUbMarkerOracleTests.FuncIriAndIdResolution)")},
                 {"invalid-id-attribute-2.svg",
-                 UbMarker("Cyrillic letters are XML name characters, so the id is valid")},
+                 UbMarker("Cyrillic letters are XML name characters, so the id is valid "
+                          "(ResvgUbMarkerOracleTests.FuncIriAndIdResolution)")},
                 // Donner-rendered golden; see donner/svg/renderer/testdata/golden/README.md.
                 {"no-size.svg",
                  Params::WithGoldenOverride(
@@ -1251,12 +1272,17 @@ INSTANTIATE_TEST_SUITE_P(
                     {"middle.svg", QuarterPixelEdgeReference()},
                     {"text-before-edge.svg", QuarterPixelEdgeReference()},
                     {"after-edge.svg",
-                     UbMarker("after-edge is not a CSS Inline 3 value, so the presentation "
-                              "attribute falls back to the initial value")},
-                    {"baseline.svg", UbMarker("CSS Inline 3 section 4.2.2 defines the value")},
-                    {"ideographic.svg", UbMarker("CSS Inline 3 section 4.2.2 defines the value")},
+                     UbMarker("SVG 1.1 after-edge aliases text-bottom "
+                              "(ResvgUbMarkerOracleTests.AlignmentBaselineContracts)")},
+                    {"baseline.svg",
+                     UbMarker("CSS Inline 3 section 4.2.2 defines the value "
+                              "(ResvgUbMarkerOracleTests.AlignmentBaselineContracts)")},
+                    {"ideographic.svg",
+                     UbMarker("CSS Inline 3 section 4.2.2 defines the value "
+                              "(ResvgUbMarkerOracleTests.AlignmentBaselineContracts)")},
                     {"text-after-edge.svg",
-                     UbMarker("CSS Inline 3 section 4.2.2.1 maps it to text-bottom")},
+                     UbMarker("CSS Inline 3 section 4.2.2.1 maps it to text-bottom "
+                              "(ResvgUbMarkerOracleTests.AlignmentBaselineContracts)")},
 
                     {"hanging-on-vertical.svg",
                      Params::WithGoldenOverride(
@@ -1418,7 +1444,8 @@ INSTANTIATE_TEST_SUITE_P(
                                      "absolute-size table; the PNG steps by 1.2 as CSS 2 did"))},
                 {"negative-size.svg",
                  UbMarker("CSS Fonts 4 makes a negative font-size invalid, so the presentation "
-                          "attribute falls back to the initial value, medium")},
+                          "attribute falls back to the initial value, medium "
+                          "(ResvgUbMarkerOracleTests.FontSizeNegativeFallsBackToMedium)")},
             })),
         ValuesIn(ActiveComparisonModes())),
     TestNameFromFilename);
@@ -1749,7 +1776,9 @@ INSTANTIATE_TEST_SUITE_P(
                      .withGeodeGoldenOverride(
                          "donner/svg/renderer/testdata/golden/resvg-closed-path.png")
                      .setCanvasSize(300, 300)},
-                {"complex.svg", UbMarker("vertical text on a circular path")},
+                {"complex.svg",
+                 UbMarker("vertical text on a circular path "
+                          "(ResvgUbMarkerOracleTests.TextPathAndVerticalRotateContracts)")},
                 {"dy-with-tiny-coordinates.svg",
                  Params::WithGoldenOverride(
                      "donner/svg/renderer/testdata/golden/resvg-dy-with-tiny-coordinates.png")
@@ -1787,7 +1816,8 @@ INSTANTIATE_TEST_SUITE_P(
                      "donner/svg/renderer/testdata/golden/donner-textPath-very-long-text.png")
                      .withReason("Reference disagreement: SVG 2 continues at the path end point")},
                 {"with-baseline-shift-and-rotate.svg",
-                 UbMarker("SVG 2 defines baseline-shift and rotate on a textPath")},
+                 UbMarker("SVG 2 defines baseline-shift and rotate on a textPath "
+                          "(ResvgUbMarkerOracleTests.TextPathAndVerticalRotateContracts)")},
                 // Donner-rendered goldens; see donner/svg/renderer/testdata/golden/README.md.
                 {"with-filter.svg",
                  HeavyGlyphReferenceGolden(
@@ -1981,7 +2011,9 @@ INSTANTIATE_TEST_SUITE_P(
                 {"tb-with-rotate-and-underline.svg",
                  UbMarker("underline position and thickness are user-agent defined (CSS Text "
                           "Decoration 3)")},
-                {"tb-with-rotate.svg", UbMarker("SVG 2 defines rotate in vertical text")},
+                {"tb-with-rotate.svg",
+                 UbMarker("SVG 2 defines rotate in vertical text "
+                          "(ResvgUbMarkerOracleTests.TextPathAndVerticalRotateContracts)")},
             })),
         ValuesIn(ActiveComparisonModes())),
     TestNameFromFilename);
