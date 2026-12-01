@@ -1676,6 +1676,29 @@ private:
   /// Returns true when @p entity has a non-pending ActiveDrag interaction hint.
   bool isActiveDragTarget(Entity entity) const;
 
+  /// Returns true when @p layer's cached bitmap can be reused across the fast-path transform
+  /// delta @p bitmapEntityFromEntity without missing canvas-edge filter updates.
+  bool canReuseTranslatedLayerForFastPath(Registry& registry, Entity entity,
+                                          const CompositorLayer& layer,
+                                          const components::RenderingInstanceComponent& instance,
+                                          const RenderViewport& viewport,
+                                          const Transform2d& surfaceFromCanvas,
+                                          const Transform2d& bitmapEntityFromEntity) const;
+
+  /// Returns true when a filtered non-interaction layer translated by @p translation after
+  /// document preparation stays wholly inside `[0, viewport.size]` (with padding) at both stamp
+  /// and current positions.
+  bool canReuseTranslatedNonInteractionLayer(Registry& registry, const CompositorLayer& layer,
+                                             const RenderViewport& viewport,
+                                             const Transform2d& surfaceFromCanvas,
+                                             const Vector2d& translation) const;
+
+  /// Updates `canvasFromBitmap` for layers whose stamped transform differs from their current
+  /// rendering instance transform by a pure translation, invalidating canvas-clipped filtered
+  /// non-interaction layers so they re-rasterize instead of sliding a clipped bitmap.
+  void updateTranslatedLayerComposeTransforms(Registry& registry, const RenderViewport& viewport,
+                                              const Transform2d& surfaceFromCanvas);
+
   /// Returns true if the entity is currently within the layer's cached render range.
   bool layerContainsEntity(const CompositorLayer& layer, Entity entity) const;
 

@@ -177,16 +177,6 @@ Vector2i BitmapDimensionsForViewport(const RenderViewport& viewport) {
 
 namespace {
 
-// Snap to integer pixels and pad for AA. The padding matters: filter
-// primitives (gaussian blur in particular) produce a soft falloff outside the entity's
-// geometric bbox. `computeEntityRangeBounds` returns the filter region (per spec, a hard clip),
-// but the AA at its edge still has sub-pixel contributions that need a 1-2 px halo on either
-// side to stay pixel-identical with the canvas-size rasterize. 2 px is the smallest value that
-// survived `TightBoundedSegmentsSurviveExplicitDragTargetPromote` (a tightly packed scene with
-// two large gaussian blurs); 1 px left a ~0.001 alpha tail clipped at the bitmap edge, producing
-// maxDiff=1 in ~174 boundary pixels.
-constexpr double kLayerEdgePaddingPx = 2.0;
-
 /// A layer's bounds on the canvas, or why it has none.
 struct LayerCanvasBounds {
   /// Canvas-space bounds; unset when the content cannot be bounded or lies outside the canvas.
@@ -230,6 +220,21 @@ LayerCanvasBounds QueryLayerCanvasBounds(RendererInterface& renderer, Registry& 
 }
 
 }  // namespace
+
+bool PaddedLayerBoundsCrossCanvas(const Box2d& unclippedBounds, const RenderViewport& viewport) {
+  const bool finite = std::isfinite(unclippedBounds.topLeft.x) &&
+                      std::isfinite(unclippedBounds.topLeft.y) &&
+                      std::isfinite(unclippedBounds.bottomRight.x) &&
+                      std::isfinite(unclippedBounds.bottomRight.y) &&
+                      std::isfinite(viewport.size.x) && std::isfinite(viewport.size.y);
+  if (!finite) {
+    return true;
+  }
+  return unclippedBounds.topLeft.x - kLayerEdgePaddingPx < 0.0 ||
+         unclippedBounds.topLeft.y - kLayerEdgePaddingPx < 0.0 ||
+         unclippedBounds.bottomRight.x + kLayerEdgePaddingPx > viewport.size.x ||
+         unclippedBounds.bottomRight.y + kLayerEdgePaddingPx > viewport.size.y;
+}
 
 LayerRasterGeometry ComputeLayerRasterGeometry(RendererInterface& renderer, Registry& registry,
                                                Entity firstEntity, Entity lastEntity,
