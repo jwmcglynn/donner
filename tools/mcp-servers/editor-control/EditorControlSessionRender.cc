@@ -266,7 +266,7 @@ ToolCallResult EditorControlSession::inspectorState(const json&) {
   if (!waitUntilIdle(&error)) {
     return MakeErrorResult(error);
   }
-  // The editor refreshes the sidebar only while the async renderer is idle; mirror that.
+  // The editor refreshes the sidebar only while the render worker is idle; mirror that.
   inspector_.refreshSnapshot(app_);
   const std::optional<Box2d>& bounds = inspector_.inspectorBoundsForTesting();
   const std::optional<Transform2d>& parentFromEntity = inspector_.inspectorTransformForTesting();
@@ -295,10 +295,10 @@ ToolCallResult EditorControlSession::sessionState(const json&) {
       {"device_pixel_ratio", devicePixelRatio_},
       {"source", sourceStateJson()},
       {"selection", selectedElementJson()},
-      {"worker_compositor_entity", EntityToJsonValue(asyncRenderer_.workerCompositorEntity())},
+      {"worker_compositor_entity", EntityToJsonValue(renderWorker_.workerCompositorEntity())},
   };
 
-  const auto state = asyncRenderer_.compositorState();
+  const auto state = renderWorker_.compositorState();
   out.body["compositor_state"] = json{
       {"active_hints_count", state.activeHintsCount},
       {"layer_count", state.layerCount},
@@ -366,7 +366,7 @@ ToolCallResult EditorControlSession::sessionState(const json&) {
 
   json compositeTiles = json::array();
   int index = 0;
-  for (const auto& tile : asyncRenderer_.compositorCompositeTiles()) {
+  for (const auto& tile : renderWorker_.compositorCompositeTiles()) {
     compositeTiles.push_back(CompositeTileSnapshotJson(tile, index++));
   }
   out.body["composite_tiles"] = std::move(compositeTiles);
@@ -474,11 +474,11 @@ bool EditorControlSession::renderCurrentFrame(std::vector<CapturedRenderResult>*
     };
   }
 
-  asyncRenderer_.requestRender(request);
+  renderWorker_.requestRender(request);
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
   while (std::chrono::steady_clock::now() < deadline) {
-    if (auto result = asyncRenderer_.pollResult(); result.has_value()) {
+    if (auto result = renderWorker_.pollResult(); result.has_value()) {
       DisplayFrameSnapshot displayFrame = recordDisplayFrame(*result);
       std::optional<svg::RendererBitmap> presentedBitmap = composeDisplayFrameBitmap(displayFrame);
       results->push_back(CapturedRenderResult{
@@ -494,10 +494,10 @@ bool EditorControlSession::renderCurrentFrame(std::vector<CapturedRenderResult>*
       // `!isBusy()`; this session has no such loop, so a tool call must not return while
       // speculative worker work is still walking the registry.
       const auto warmupDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-      while (asyncRenderer_.isBusy() && std::chrono::steady_clock::now() < warmupDeadline) {
+      while (renderWorker_.isBusy() && std::chrono::steady_clock::now() < warmupDeadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       }
-      if (asyncRenderer_.isBusy()) {
+      if (renderWorker_.isBusy()) {
         *error = "timed out waiting for the deferred compositor warmup to settle";
         return false;
       }

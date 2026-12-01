@@ -3047,7 +3047,7 @@ void ExpectTypingKeepsTextAndChromeEveryFrame(
 // `RenderCoordinator::rasterizeOverlayForPresentation` reset the immediate
 // overlay snapshot whenever the flushed document version was ahead of the
 // displayed version with no drag projection - and fast typing keeps the
-// document perpetually ahead of the async renderer. That reset is gone: the
+// document perpetually ahead of the render worker. That reset is gone: the
 // coordinator holds the snapshot and defers only the recapture.
 TEST(GlRnrReplayTest, TypingIntoTextKeepsTextPixelsPresentEveryFrame) {
   if (!UsesGeodePresentation()) {
@@ -3504,7 +3504,7 @@ TEST(GlRnrReplayTest, UsesEmbeddedSvgSourceWhenOriginalPathIsMissing) {
   std::filesystem::remove(reproPath, ec);
 }
 
-// Regression coverage for #601: deterministic worker draining keeps the async renderer out
+// Regression coverage for #601: deterministic worker draining keeps the render worker out
 // of ConcurrentDom while replayed source-pane input reparses the document.
 TEST(GlRnrReplayTest, ReplaysSourcePaneCharacterInput) {
   const std::filesystem::path outputDir = DiagnosticOutputDir();

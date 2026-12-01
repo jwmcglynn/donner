@@ -3829,7 +3829,7 @@ TEST_F(SidebarPresenterImGuiTest, InspectorRendersTransformFieldsWithoutLiveApp)
   SidebarPresenter presenter;
   presenter.refreshSnapshot(app);
 
-  // Null live app (async renderer busy): the snapshot renders read-only.
+  // Null live app (render worker busy): the snapshot renders read-only.
   EXPECT_FALSE(RenderInspectorFrame(presenter, nullptr, "##sidebar_transform_busy_test"));
   const ImDrawData* drawData = ImGui::GetDrawData();
   ASSERT_NE(drawData, nullptr);

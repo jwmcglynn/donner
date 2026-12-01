@@ -1,6 +1,6 @@
 #include <cstdint>
 
-#include "donner/editor/tests/AsyncRendererFilterGroupPerfTestUtils.h"
+#include "donner/editor/tests/RenderWorkerFilterGroupPerfTestUtils.h"
 #include "gtest/gtest.h"
 
 namespace donner::editor {
@@ -10,7 +10,7 @@ namespace {
 // user picks the filter group from the tree view and drags) must go through the
 // compositor's translation-only fast path. The counter assertions are CPU-speed
 // invariant, so they stay on the default PR gate.
-TEST(AsyncRendererPerfCorrectnessTest, FilterGroupSubtreeDragHitsTranslationFastPathCounters) {
+TEST(RenderWorkerPerfCorrectnessTest, FilterGroupSubtreeDragHitsTranslationFastPathCounters) {
   FilterGroupSubtreeDragPerfResult result;
   RunFilterGroupSubtreeDragPerfScenario(&result);
   ASSERT_FALSE(HasFatalFailure());

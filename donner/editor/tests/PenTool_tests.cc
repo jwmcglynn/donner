@@ -1382,7 +1382,7 @@ TEST_F(PenToolTest, ClickAwayFromSelectedOpenPathStartsNewPath) {
 // document is `ThreadingMode::SingleThreaded`, where `currentThreadHasAccess()`
 // is always true. The live editor flips the document to
 // `ThreadingMode::ConcurrentDom` on its first async render (see
-// AsyncRenderer.cc), which is the state the user was in. This test reproduces
+// RenderWorker.cc), which is the state the user was in. This test reproduces
 // the user's exact sequence - select a path, enter ConcurrentDom, Pen
 // onMouseDown - so the guarded read is actually exercised.
 TEST_F(PenToolTest, SelectedOpenPathContinuesUnderConcurrentDom) {
@@ -1392,7 +1392,7 @@ TEST_F(PenToolTest, SelectedOpenPathContinuesUnderConcurrentDom) {
   app.setSelection(*selected);
 
   // Mirror the live editor: the document is in ConcurrentDom mode by the time
-  // the user clicks (the async renderer flips it on first render). The UI
+  // the user clicks (the render worker flips it on first render). The UI
   // thread holds no read/write access scope when a tool's onMouseDown fires.
   app.document().document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
   ASSERT_EQ(app.document().document().threadingMode(), svg::ThreadingMode::ConcurrentDom);

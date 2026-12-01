@@ -6,7 +6,7 @@
 /// applies incremental source-pane edits through a separate guarded seam, and
 /// provides the snapshot hand-off to the render thread.
 ///
-/// The editor now renders on a dedicated `AsyncRenderer` worker. The worker
+/// The editor now renders on a dedicated `RenderWorker` thread. The worker
 /// shares the live document registry under ConcurrentDom access guards, while
 /// frame-version and document-generation counters let the UI discard stale
 /// results and preserve valid compositor state across structural reparses.

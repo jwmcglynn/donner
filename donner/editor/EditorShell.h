@@ -393,10 +393,8 @@ public:
   [[nodiscard]] LayerInspectorStatusReadback layerInspectorStatusForReadback() const;
 
 #ifndef __EMSCRIPTEN__
-  /// Async renderer access for replay harnesses.
-  [[nodiscard]] AsyncRenderer& asyncRendererForReplay() {
-    return renderCoordinator_.asyncRenderer();
-  }
+  /// Render worker access for replay harnesses.
+  [[nodiscard]] RenderWorker& renderWorkerForReplay() { return renderCoordinator_.renderWorker(); }
 
   /**
    * Drive the render coordinator's scheduling windows from a replay clock instead of the steady
@@ -827,7 +825,7 @@ private:
   /**
    * Keep an owed sidebar snapshot refresh scheduled on a frame that cannot take it.
    *
-   * @param rendererBusy Whether the async renderer was busy when the sidebars began drawing.
+   * @param rendererBusy Whether the render worker was busy when the sidebars began drawing.
    * @param compactSheet Whether the compact sheet, which renders no raster rows, is showing.
    */
   void keepOwedSidebarRefreshScheduled(bool rendererBusy, bool compactSheet);
@@ -1099,7 +1097,7 @@ private:
   bool contentOnlyCaptureForNextFrame_ = false;
   bool contentOnlyCaptureThisFrame_ = false;
 #endif
-  /// History commands waiting for the async renderer to release document read access.
+  /// History commands waiting for the render worker to release document read access.
   std::deque<HistoryAction> pendingHistoryActions_;
   bool requestRenderAtEndOfFrame_ = false;
   /// Render-pane ImGui scroll state sampled each frame for diagnostics.
@@ -1319,7 +1317,7 @@ private:
   /// How the render worker uses the compositor (full / filters only / not at
   /// all). Full compositing by default; set via the View menu's Composited
   /// Rendering submenu and applied to the render worker through
-  /// `AsyncRenderer::setCompositedRenderingMode`.
+  /// `RenderWorker::setCompositedRenderingMode`.
   CompositedRenderingMode compositedRenderingMode_ = CompositedRenderingMode::On;
   /// Whether the Geode geometry debug overlay is enabled on the document
   /// renderer. It shows the dynamically-dilated post-vertex Slug quad
@@ -1327,7 +1325,7 @@ private:
   /// forces flat full-document compositor presentation so retained tiles
   /// cannot crop or cover the wireframe.
   /// Off by default; toggled via the View menu and applied to the render worker
-  /// through `AsyncRenderer::setGeometryDebugOverlayEnabled`.
+  /// through `RenderWorker::setGeometryDebugOverlayEnabled`.
   bool geometryDebugOverlay_ = false;
 
   ImFont* uiFontBold_ = nullptr;

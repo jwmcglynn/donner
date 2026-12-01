@@ -1,4 +1,4 @@
-#include "donner/editor/tests/AsyncRendererFilterGroupPerfTestUtils.h"
+#include "donner/editor/tests/RenderWorkerFilterGroupPerfTestUtils.h"
 
 #include <algorithm>
 #include <chrono>
@@ -12,8 +12,8 @@
 #include "donner/base/Transform.h"
 #include "donner/base/tests/RunfileGate.h"
 #include "donner/base/tests/StallGuard.h"
-#include "donner/editor/AsyncRenderer.h"
 #include "donner/editor/AsyncSVGDocument.h"
+#include "donner/editor/RenderWorker.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/compositor/ScopedCompositorHint.h"
@@ -29,8 +29,8 @@ svg::SVGGraphicsElement AsGraphicsElement(const svg::SVGElement& element) {
   });
 }
 
-std::optional<RenderResult> WaitForResult(AsyncRenderer* asyncRenderer) {
-  return donner::tests::PollForResult([&] { return asyncRenderer->pollResult(); });
+std::optional<RenderResult> WaitForResult(RenderWorker* renderWorker) {
+  return donner::tests::PollForResult([&] { return renderWorker->pollResult(); });
 }
 
 }  // namespace
@@ -54,7 +54,7 @@ void RunFilterGroupSubtreeDragPerfScenario(FilterGroupSubtreeDragPerfResult* res
   const Entity targetEntity = targetElement->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto postRequest = [&](uint64_t version, bool activeDrag) {
     RenderRequest request(renderer, document);
@@ -66,11 +66,11 @@ void RunFilterGroupSubtreeDragPerfScenario(FilterGroupSubtreeDragPerfResult* res
         .interactionKind = activeDrag ? svg::compositor::InteractionHint::ActiveDrag
                                       : svg::compositor::InteractionHint::Selection,
     };
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   };
 
   postRequest(/*version=*/1, /*activeDrag=*/false);
-  ASSERT_TRUE(WaitForResult(&asyncRenderer).has_value());
+  ASSERT_TRUE(WaitForResult(&renderWorker).has_value());
 
   constexpr int kDragFrames = 10;
   double maxDragFrameMs = 0.0;
@@ -80,7 +80,7 @@ void RunFilterGroupSubtreeDragPerfScenario(FilterGroupSubtreeDragPerfResult* res
         .setTransform(Transform2d::Translate(Vector2d(static_cast<double>(i + 1) * 3.0, 0.0)));
     const auto start = std::chrono::steady_clock::now();
     postRequest(/*version=*/static_cast<uint64_t>(i + 2), /*activeDrag=*/true);
-    auto renderResult = WaitForResult(&asyncRenderer);
+    auto renderResult = WaitForResult(&renderWorker);
     const double frameMs =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     ASSERT_TRUE(renderResult.has_value()) << "filter-group drag frame " << i << " didn't land";
@@ -92,7 +92,7 @@ void RunFilterGroupSubtreeDragPerfScenario(FilterGroupSubtreeDragPerfResult* res
     maxDragFrameMs = std::max(maxDragFrameMs, frameMs);
   }
 
-  const auto counters = asyncRenderer.compositorFastPathCountersForTesting();
+  const auto counters = renderWorker.compositorFastPathCountersForTesting();
   result->avgDragFrameMs = sumDragFrameMs / kDragFrames;
   result->maxDragFrameMs = maxDragFrameMs;
   result->dragFrames = kDragFrames;

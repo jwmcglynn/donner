@@ -3,7 +3,7 @@
 This is a headless, instrumented C++ MCP server for the Donner editor. It does
 not use OS mouse control, screenshots, Accessibility permissions, or Screen
 Recording permissions. Instead it owns an in-process `EditorApp`, `SelectTool`,
-`AsyncRenderer`, and SVG renderer, then exposes test-style "superpowers" over
+`RenderWorker`, and SVG renderer, then exposes test-style "superpowers" over
 MCP.
 
 ## Build
@@ -130,7 +130,7 @@ produced.
 
 Each render stage includes both:
 
-- `composited_preview`: the worker-side split tile list from `AsyncRenderer`.
+- `composited_preview`: the worker-side split tile list from `RenderWorker`.
 - `display_preview`: the headless presentation view after the editor-side tile
   cache decides which composited tiles the UI would blit.
 

@@ -677,13 +677,13 @@ bool EditorControlSession::ensureDocumentLoaded(std::string* error) const {
 
 bool EditorControlSession::waitUntilIdle(std::string* error) {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-  while (asyncRenderer_.isBusy() && std::chrono::steady_clock::now() < deadline) {
-    (void)asyncRenderer_.pollResult();
+  while (renderWorker_.isBusy() && std::chrono::steady_clock::now() < deadline) {
+    (void)renderWorker_.pollResult();
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
-  while (asyncRenderer_.pollResult().has_value()) {}
-  if (asyncRenderer_.isBusy()) {
-    *error = "timed out waiting for async renderer to go idle";
+  while (renderWorker_.pollResult().has_value()) {}
+  if (renderWorker_.isBusy()) {
+    *error = "timed out waiting for render worker to go idle";
     return false;
   }
   return true;

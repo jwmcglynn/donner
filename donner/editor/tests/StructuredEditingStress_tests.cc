@@ -17,12 +17,12 @@
 #include "donner/base/RcString.h"
 #include "donner/base/Transform.h"
 #include "donner/base/xml/XMLNode.h"
-#include "donner/editor/AsyncRenderer.h"
 #include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/DocumentSyncController.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/ImGuiIncludes.h"
+#include "donner/editor/RenderWorker.h"
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/TextEditor.h"
 #include "donner/editor/ViewportState.h"
@@ -362,7 +362,7 @@ protected:
     manifest << "text_changed: " << textEditor_.isTextChanged() << '\n';
     manifest << "editor_text_size: " << textEditor_.getText().size() << '\n';
     manifest << "expected_document_generation: " << expectedDocumentGeneration_ << '\n';
-    manifest << "async_busy: " << asyncRenderer_.isBusy() << '\n';
+    manifest << "async_busy: " << renderWorker_.isBusy() << '\n';
     manifest << "viewport_zoom: " << viewport_.zoom << '\n';
     manifest << "viewport_pan_doc_point: " << viewport_.panDocPoint.x << ","
              << viewport_.panDocPoint.y << '\n';
@@ -559,7 +559,7 @@ protected:
   void ClickDocumentPoint(std::string_view phase, const Vector2d& documentPoint,
                           std::string_view expectedId) {
     RecordAction(phase);
-    ASSERT_FALSE(asyncRenderer_.isBusy()) << phase << ": click while async renderer is busy";
+    ASSERT_FALSE(renderWorker_.isBusy()) << phase << ": click while render worker is busy";
     selectTool_.onMouseDown(app_, documentPoint, ViewportMouseModifiers());
     ASSERT_TRUE(app_.selectedElement().has_value()) << phase;
     EXPECT_EQ(ElementId(*app_.selectedElement()), expectedId) << phase;
@@ -570,7 +570,7 @@ protected:
   void DragDocumentPoints(std::string_view phase, const Vector2d& startDocumentPoint,
                           const Vector2d& endDocumentPoint, std::string_view expectedId) {
     RecordAction(phase);
-    ASSERT_FALSE(asyncRenderer_.isBusy()) << phase << ": drag while async renderer is busy";
+    ASSERT_FALSE(renderWorker_.isBusy()) << phase << ": drag while render worker is busy";
     const MouseModifiers modifiers = ViewportMouseModifiers();
     selectTool_.onMouseDown(app_, startDocumentPoint, modifiers);
     ASSERT_TRUE(app_.selectedElement().has_value()) << phase;
@@ -638,7 +638,7 @@ protected:
 
   void DeleteSelection(std::string_view phase) {
     RecordAction(phase);
-    ASSERT_FALSE(asyncRenderer_.isBusy()) << phase << ": delete while async renderer is busy";
+    ASSERT_FALSE(renderWorker_.isBusy()) << phase << ": delete while render worker is busy";
     const std::vector<svg::SVGElement> selected = app_.selectedElements();
     ASSERT_FALSE(selected.empty()) << phase;
 
@@ -662,7 +662,7 @@ protected:
 
   void DeleteSelectionAfterStartingRender(std::string_view phase) {
     RecordAction(phase);
-    ASSERT_FALSE(asyncRenderer_.isBusy()) << phase << ": render already busy before delete test";
+    ASSERT_FALSE(renderWorker_.isBusy()) << phase << ": render already busy before delete test";
     const std::vector<svg::SVGElement> selected = app_.selectedElements();
     ASSERT_FALSE(selected.empty()) << phase;
 
@@ -679,8 +679,8 @@ protected:
       });
     }
 
-    asyncRenderer_.requestRender(BuildRenderRequest(++asyncVersion_));
-    ASSERT_TRUE(asyncRenderer_.isBusy()) << phase << ": render request did not enter busy state";
+    renderWorker_.requestRender(BuildRenderRequest(++asyncVersion_));
+    ASSERT_TRUE(renderWorker_.isBusy()) << phase << ": render request did not enter busy state";
 
     app_.setSelection(std::nullopt);
     for (const PendingDelete& pendingDelete : pendingDeletes) {
@@ -694,7 +694,7 @@ protected:
     EXPECT_FALSE(app_.document().queue().empty()) << phase;
 
     RenderResult busyResult = WaitForAsyncFinalPhase(phase);
-    ASSERT_FALSE(asyncRenderer_.isBusy()) << phase << ": async renderer stayed busy after poll";
+    ASSERT_FALSE(renderWorker_.isBusy()) << phase << ": render worker stayed busy after poll";
 
     ASSERT_TRUE(app_.flushFrame()) << phase;
     EXPECT_EQ(app_.document().lastFlushResult().sourceDeltas.size(), selected.size())
@@ -704,7 +704,7 @@ protected:
   }
 
   RenderRequest BuildRenderRequest(std::uint64_t version, bool includeInteractionState = true) {
-    RenderRequest request(asyncRendererBackend_, app_.document().document());
+    RenderRequest request(renderWorkerBackend_, app_.document().document());
     request.captureCpuSnapshot = true;
     request.version = version;
     request.documentGeneration = app_.document().documentGeneration();
@@ -729,7 +729,7 @@ protected:
   }
 
   RenderResult RenderAsyncPhase(std::string_view phase) {
-    asyncRenderer_.requestRender(
+    renderWorker_.requestRender(
         BuildRenderRequest(++asyncVersion_, /*includeInteractionState=*/false));
     return WaitForAsyncFinalPhase(phase);
   }
@@ -737,21 +737,21 @@ protected:
   RenderResult WaitForAsyncFinalPhase(std::string_view phase) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline) {
-      std::optional<RenderResult> result = asyncRenderer_.pollResult();
+      std::optional<RenderResult> result = renderWorker_.pollResult();
       if (result.has_value()) {
         // The compositor defers its first-frame cache warmup to a later worker turn
         // (`CompositorConfig::deferFirstFrameWarmup`), so the renderer legitimately stays busy
         // past `pollResult()`. What must hold is that the worker always drains.
-        EXPECT_TRUE(asyncRenderer_.waitUntilNoRenderInFlightForTesting(
+        EXPECT_TRUE(renderWorker_.waitUntilNoRenderInFlightForTesting(
             std::chrono::steady_clock::now() + std::chrono::seconds(5)))
-            << phase << ": async renderer stayed busy";
+            << phase << ": render worker stayed busy";
         return std::move(*result);
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
     ADD_FAILURE() << phase << ": async render timed out";
-    EXPECT_FALSE(asyncRenderer_.isBusy()) << phase << ": async renderer stayed busy after timeout";
+    EXPECT_FALSE(renderWorker_.isBusy()) << phase << ": render worker stayed busy after timeout";
     return RenderResult();
   }
 
@@ -760,8 +760,8 @@ protected:
   TextEditor textEditor_;
   std::optional<DocumentSyncController> controller_;
   SelectTool selectTool_;
-  AsyncRenderer asyncRenderer_;
-  svg::Renderer asyncRendererBackend_;
+  RenderWorker renderWorker_;
+  svg::Renderer renderWorkerBackend_;
   ViewportState viewport_;
   Vector2i canvasSize_ = Vector2i(180, 80);
   std::uint64_t expectedDocumentGeneration_ = 0;
@@ -860,7 +860,7 @@ TEST_F(StructuredEditingStressTest, SourceDeleteClearsStaleHitTargets) {
 }
 
 // Artifact smoke coverage for the stress harness. The baseline `ExpectInSync` call drains
-// the async renderer before live/reference artifact rendering, so the artifact path does not race
+// the render worker before live/reference artifact rendering, so the artifact path does not race
 // the worker's ConcurrentDom window.
 TEST_F(StructuredEditingStressTest, FailureArtifactsIncludeReplayAndBitmapDiffFiles) {
   ExpectInSync("artifact smoke baseline");

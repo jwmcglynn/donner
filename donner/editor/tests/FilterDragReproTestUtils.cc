@@ -35,9 +35,9 @@
 #include "donner/base/Vector2.h"
 #include "donner/base/tests/RunfileGate.h"
 #include "donner/base/xml/XMLQualifiedName.h"
-#include "donner/editor/AsyncRenderer.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/RenderCoordinator.h"
+#include "donner/editor/RenderWorker.h"
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/ViewportState.h"
 #include "donner/editor/repro/ReproFile.h"
@@ -68,10 +68,10 @@ Entity SelectedGraphicsEntity(EditorApp& app) {
 }
 
 using ::donner::Entity;
-using ::donner::editor::AsyncRenderer;
 using ::donner::editor::EditorApp;
 using ::donner::editor::RenderCoordinator;
 using ::donner::editor::RenderRequest;
+using ::donner::editor::RenderWorker;
 using ::donner::editor::SelectTool;
 using ::donner::editor::ViewportState;
 
@@ -126,7 +126,7 @@ std::string LoadFileOrEmpty(const std::filesystem::path& path) {
 // worker-reported render time. Times out after a generous deadline so a
 // truly-stuck worker is caught with a clear failure instead of the whole
 // test run hanging.
-std::optional<double> DrainOneRender(AsyncRenderer& asyncRenderer, svg::Renderer& renderer,
+std::optional<double> DrainOneRender(RenderWorker& renderWorker, svg::Renderer& renderer,
                                      svg::SVGDocument& document, EditorApp& editorApp,
                                      SelectTool& selectTool, uint64_t version) {
   RenderRequest request(renderer, document);
@@ -148,11 +148,11 @@ std::optional<double> DrainOneRender(AsyncRenderer& asyncRenderer, svg::Renderer
         .interactionKind = svg::compositor::InteractionHint::Selection,
     };
   }
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
   while (std::chrono::steady_clock::now() < deadline) {
-    auto result = asyncRenderer.pollResult();
+    auto result = renderWorker.pollResult();
     if (result.has_value()) {
       return result->workerMs;
     }
@@ -257,7 +257,7 @@ ReplayResults ReplayRepro(const std::filesystem::path& reproPath,
         // must defer the scripted press, not drop it: on slow hosts the warmup
         // can still be draining at the first scripted frame, and losing the
         // press changes what the repro replays.
-        EXPECT_TRUE(renderCoordinator.asyncRenderer().waitUntilNoRenderInFlightForTesting(
+        EXPECT_TRUE(renderCoordinator.renderWorker().waitUntilNoRenderInFlightForTesting(
             std::chrono::steady_clock::now() + std::chrono::seconds(5)));
         selectTool.onMouseDown(app, mouseDoc, /*modifiers=*/{});
         results.mouseDownFrameIndices.push_back(frame.index);
@@ -303,7 +303,7 @@ ReplayResults ReplayRepro(const std::filesystem::path& reproPath,
     state.leftButtonHeld = nowHeld;
 
     const auto flushStart = std::chrono::steady_clock::now();
-    timing.wasBusy = renderCoordinator.asyncRenderer().isBusy();
+    timing.wasBusy = renderCoordinator.renderWorker().isBusy();
     if (!timing.wasBusy) {
       (void)app.flushFrame();
     }
@@ -311,11 +311,11 @@ ReplayResults ReplayRepro(const std::filesystem::path& reproPath,
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - flushStart)
             .count();
 
-    auto workerMs = DrainOneRender(renderCoordinator.asyncRenderer(), renderCoordinator.renderer(),
+    auto workerMs = DrainOneRender(renderCoordinator.renderWorker(), renderCoordinator.renderer(),
                                    app.document().document(), app, selectTool, version);
     ++version;
     timing.workerMs = workerMs.value_or(-1.0);
-    const auto counters = renderCoordinator.asyncRenderer().compositorFastPathCountersForTesting();
+    const auto counters = renderCoordinator.renderWorker().compositorFastPathCountersForTesting();
     timing.fastPathFrames = counters.fastPathFrames;
     timing.slowPathFramesWithDirty = counters.slowPathFramesWithDirty;
     timing.noDirtyFrames = counters.noDirtyFrames;
@@ -329,7 +329,7 @@ ReplayResults ReplayRepro(const std::filesystem::path& reproPath,
     results.frames.push_back(timing);
   }
 
-  const auto counters = renderCoordinator.asyncRenderer().compositorFastPathCountersForTesting();
+  const auto counters = renderCoordinator.renderWorker().compositorFastPathCountersForTesting();
   results.fastPathFrames = counters.fastPathFrames;
   results.slowPathFramesWithDirty = counters.slowPathFramesWithDirty;
   results.noDirtyFrames = counters.noDirtyFrames;

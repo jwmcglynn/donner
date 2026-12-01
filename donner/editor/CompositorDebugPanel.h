@@ -63,7 +63,7 @@ public:
   /// inside an `ImGui::Begin(...) / End()` pair AND on the GL thread.
   ///
   /// @param tiles Unified paint-order tile list from
-  ///   `AsyncRenderer::compositorCompositeTiles`. Each entry produces
+  ///   `RenderWorker::compositorCompositeTiles`. Each entry produces
   ///   one row with an inline thumbnail.
   /// @param state Compositor-wide diagnostic state (active-hints
   ///   count, split-path active flag, drag-target entity, canvas

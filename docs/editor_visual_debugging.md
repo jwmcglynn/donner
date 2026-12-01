@@ -25,7 +25,7 @@ test boundary.
 | Input and viewport | Mouse state, pan, zoom, DPR, pane geometry                                      | Wrong document point, resize race, zoom focal drift                              | `.rnr` frame data and viewport diagnostics                                   |
 | DOM and selection  | Mutations, drag preview, selection bounds                                       | Overlay lags live DOM, stale hit-test bounds                                     | active drag diagnostics, selection label, source writeback                   |
 | Compositor         | Layer segmentation, cached raster payloads, compose offsets                     | Old element pops back, filtered layer offset, stale canvas epoch                 | compositor state, tile metadata, pixel crop comparisons                      |
-| Async renderer     | Worker scheduling, cancellation, result publication                             | Late result wins, rejected result leaves side effects                            | `RenderCoordinator` tests and frame history                                  |
+| Render worker     | Worker scheduling, cancellation, result publication                             | Late result wins, rejected result leaves side effects                            | `RenderCoordinator` tests and frame history                                  |
 | Texture cache      | GL or GPU runtime texture ownership and tile reuse                              | metadata-only tile aliases wrong payload, retired GPU snapshot dies too early    | `GlTextureCache` unit tests and texture handle diagnostics                   |
 | Presenter          | Tile rectangle mapping and overlay composition                                  | right texture at wrong rect, overlay/current viewport mismatch                   | `PresentedFrameComposer` tests and captured frames                           |
 | ImGui/backend      | `UiTextureId` registrations, bind groups, command buffers, framebuffer readback | stale texture registration, stale bind group, wrong texture through correct quad | `ImGuiRuntimeRenderer` and `UiTextureRegistry` audit plus replay screenshots |
@@ -177,7 +177,7 @@ Use focused tests before reaching for full replay tests:
 - Viewport math: `RenderPaneViewport_tests.cc`
 - Gesture/pan/zoom input: `RenderPaneGesture_tests.cc`
 - Click/hit-test behavior: `RenderPaneClick_tests.cc`
-- Async rendering and result acceptance: `AsyncRenderer_tests.cc`
+- Async rendering and result acceptance: `RenderWorker_tests.cc`
 - Texture cache identity and lifetime: `GlTextureCache_tests.cc`
 - Presenter geometry: `PresentedFrameComposer` tests
 - Full visual replay: `GlRnrReplay_tests.cc`

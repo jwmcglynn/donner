@@ -4,7 +4,7 @@
 
 ## Overview
 
-The editor renders on a background `AsyncRenderer` worker thread while the UI
+The editor renders on a background `RenderWorker` thread while the UI
 thread runs `EditorShell::runFrame()`. Because a worker render lands whenever it
 finishes relative to wall-clock, a test that replays a recorded `.rnr` session
 and compares specific frames can pass or fail by luck: the frame at which a
@@ -46,12 +46,12 @@ at the top (`RenderCoordinator::pollRenderResult`) and may request a new render
 near the bottom (`maybeRequestRender`).
 
 - **`DrainEachFrame`**. Before a frame reaches `pollRenderResult`, the harness
-  waits until `AsyncRenderer::hasRenderInFlightForTesting()` is false. A staged
+  waits until `RenderWorker::hasRenderInFlightForTesting()` is false. A staged
   `DoneState` result is *not* in flight, so it is left for the normal poll to
   consume. Every render then lands exactly one frame after its request, and
   UI-thread document reads happen after the worker has released document access.
 - **`HoldFramesBehind(n)`**. Installed at the poll seam
-  (`AsyncRenderer::setReplayResultHoldFramesForTesting`) rather than in the
+  (`RenderWorker::setReplayResultHoldFramesForTesting`) rather than in the
   harness, because `runFrame()` already owns `pollRenderResult`. A completed
   result is withheld for `n` poll attempts; during that window the editor's
   existing `isBusy()` checks observe the worker as busy, exactly as a slow render
@@ -68,7 +68,7 @@ near the bottom (`maybeRequestRender`).
   palette, context-menu affordances). It does not clear the overlay texture or
   skip overlay rasterization, so the next normal frame is unaffected.
 - **Worker-delay injection**.
-  `AsyncRenderer::setReplayRenderDelayForTesting(delay)` makes the worker sleep a
+  `RenderWorker::setReplayRenderDelayForTesting(delay)` makes the worker sleep a
   fixed duration per render, outside any mutex-held region. It exists so a
   deterministic test can demonstrate that it would catch the timing bug; the
   suite keeps no permanent "realtime must fail" assertion.
@@ -111,7 +111,7 @@ non-zero `holdFramesBehind` without `HoldFramesBehind` scheduling.
 held-frame count, and whether a result was withheld), and
 `finalSelectedElementLabel`.
 
-Worker-state hooks (`donner/editor/AsyncRenderer.h`, all test-only, no-ops at
+Worker-state hooks (`donner/editor/RenderWorker.h`, all test-only, no-ops at
 defaults):
 
 ```cpp
@@ -128,7 +128,7 @@ so a drain that waited on `isBusy()` would hang forever on a staged result.
 
 ## Testing and Observability
 
-- **`//donner/editor/tests:async_renderer_tests`**. Pins the
+- **`//donner/editor/tests:render_worker_tests`**. Pins the
   `Rendering`/`Cancelling`/`Done` distinctions, default-zero delay, and the hold
   semantics.
 - **`//donner/editor/tests:gl_rnr_replay_tests`**. The end-to-end GL replay

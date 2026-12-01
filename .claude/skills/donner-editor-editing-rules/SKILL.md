@@ -30,7 +30,7 @@ Mechanics (all UI-thread only):
 - `applyMutation` pushes onto the per-frame `CommandQueue` (`donner/editor/CommandQueue.h`).
   Nothing is applied until `EditorApp::flushFrame()` runs at the start of the main loop.
 - `flushFrame()` does NOT check the renderer itself — every call site must gate on
-  `!AsyncRenderer::isBusy()` and defer to the next idle frame while a render is in flight
+  `!RenderWorker::isBusy()` and defer to the next idle frame while a render is in flight
   (never block the UI thread waiting for the worker).
   `EditorShell::flushQueuedMutationAndRefreshOverlay()` is the canonical gated pattern; do not
   assume a new `flushFrame()` call site self-gates.
@@ -182,7 +182,7 @@ or shape silhouette is not — render those through Donner.
 Rendering runs on a background worker thread; the UI thread never blocks on a render.
 `CommandQueue` and `EditorApp` public methods are UI-thread only; the render thread reads
 document state via the snapshot hand-off in `AsyncSVGDocument` (`acquireRenderSnapshot`), never
-via the queue. Registry reads on the UI thread are gated on `!AsyncRenderer::isBusy()`. The
+via the queue. Registry reads on the UI thread are gated on `!RenderWorker::isBusy()`. The
 frame loop is event-driven (`waitEvents` + `nextIdleWakeSeconds`), so throttled work like the
 source-pane debounce must report its wake time (`DocumentSyncController::nextTextSyncWakeSeconds`)
 instead of assuming a free-running loop. Depth: `docs/editor_architecture.md`.

@@ -1891,7 +1891,7 @@ EditorWindow::EditorWindow(EditorWindowOptions options) : options_(std::move(opt
   wgpuState_->framebufferGeodeDevice =
       CreateBrowserUiContext(wgpuState_->physicalDevice, wgpuState_->surfaceFormat);
 #else
-  // Native AsyncRenderer shares the primary wrapper with its background
+  // Native RenderWorker shares the primary wrapper with its background
   // thread. Keep the UI framebuffer's mutable counters and deferred-destroy
   // queues isolated in a second wrapper even though both wrap the same raw
   // WebGPU device and queue.

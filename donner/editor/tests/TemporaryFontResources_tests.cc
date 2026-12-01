@@ -3,7 +3,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include "donner/editor/AsyncRenderer.h"
+#include "donner/editor/RenderWorker.h"
 #include "donner/svg/resources/FontCatalog.h"
 #include "donner/svg/resources/FontManager.h"
 

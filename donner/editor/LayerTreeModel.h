@@ -93,7 +93,7 @@ public:
   LayerTreeModel() = default;
 
   /// Rebuild the row snapshot from live editor state. Safe to call only when
-  /// the async renderer is idle (mirrors `SidebarPresenter::refreshSnapshot`,
+  /// the render worker is idle (mirrors `SidebarPresenter::refreshSnapshot`,
   /// taking document write access for the duration of the walk). Preserves
   /// expansion state across calls.
   void refresh(const EditorApp& app);

@@ -1111,7 +1111,7 @@ public:
    *    the resolver strip the now-orphan `ComputedLayerAssignment
    *    Component`s.
    *
-   * - `documentReplaced = true` (used by `AsyncRenderer` when it detects
+   * - `documentReplaced = true` (used by `RenderWorker` when it detects
    *    `documentGeneration` has bumped, i.e. a `ReplaceDocumentCommand`
    *    swapped the inner `SVGDocument` at the same optional storage
    *    address): the old Registry was destroyed in place and a brand-new

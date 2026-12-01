@@ -1,7 +1,7 @@
 #pragma once
 /// @file
 ///
-/// `AsyncRenderer` owns a `svg::Renderer` and runs compositor rendering plus
+/// `RenderWorker` owns a `svg::Renderer` and runs compositor rendering plus
 /// any final presentation snapshot handoff on a dedicated worker thread so
 /// heavy renders don't block the UI thread.
 ///
@@ -24,7 +24,7 @@
 ///    gets processed and queued - just not dispatched to the ECS.
 /// 5. The editor overlay is the exception: it may take guarded document access for immediate
 ///    presentation chrome. That access serializes behind the worker's render access instead of
-///    racing it, and must not be taken while holding `AsyncRenderer`'s mutex.
+///    racing it, and must not be taken while holding `RenderWorker`'s mutex.
 ///
 /// The safety invariant: between `requestRender()` and a non-`nullopt`
 /// return from `pollResult()`, the UI thread must not mutate the
@@ -670,23 +670,30 @@ struct SampleThumbnailRenderStats {
 };
 
 /// Whether construction starts the render worker or leaves it inert until an explicit start call.
-enum class AsyncRendererStartMode : std::uint8_t {
+enum class RenderWorkerStartMode : std::uint8_t {
   Immediate,
   Deferred,
 };
 
+/// Construction options for \ref RenderWorker.
+struct RenderWorkerOptions {
+  /// Whether construction starts the worker thread or waits for \ref RenderWorker::start.
+  RenderWorkerStartMode startMode = RenderWorkerStartMode::Immediate;
+};
+
 /// Background render worker with foreground document and low-priority thumbnail lanes.
-class AsyncRenderer {
+class RenderWorker {
 public:
   /// Construct the worker, starting its thread unless deferred.
-  /// @param startMode Whether to start immediately or wait for an explicit start call.
-  explicit AsyncRenderer(AsyncRendererStartMode startMode = AsyncRendererStartMode::Immediate);
-  ~AsyncRenderer();
+  /// @param options Construction options, including whether to start immediately or wait for an
+  /// explicit start call.
+  explicit RenderWorker(RenderWorkerOptions options = {});
+  ~RenderWorker();
 
-  AsyncRenderer(const AsyncRenderer&) = delete;
-  AsyncRenderer& operator=(const AsyncRenderer&) = delete;
-  AsyncRenderer(AsyncRenderer&&) = delete;
-  AsyncRenderer& operator=(AsyncRenderer&&) = delete;
+  RenderWorker(const RenderWorker&) = delete;
+  RenderWorker& operator=(const RenderWorker&) = delete;
+  RenderWorker(RenderWorker&&) = delete;
+  RenderWorker& operator=(RenderWorker&&) = delete;
 
   /**
    * Start the render worker after its borrowed main-thread dependencies are ready.
@@ -981,7 +988,7 @@ public:
   /// produces identical pixels.
   ///
   /// Same threading contract as
-  /// \ref donner::editor::AsyncRenderer::setTightBoundedSegmentsEnabled
+  /// \ref donner::editor::RenderWorker::setTightBoundedSegmentsEnabled
   /// "setTightBoundedSegmentsEnabled":
   /// safe to call from the UI thread while a render is in flight.
   void setCompositedRenderingMode(CompositedRenderingMode mode) {
@@ -1005,7 +1012,7 @@ public:
   /// reset, then normal retained promotion resumes.
   ///
   /// Same threading contract as
-  /// \ref donner::editor::AsyncRenderer::setTightBoundedSegmentsEnabled
+  /// \ref donner::editor::RenderWorker::setTightBoundedSegmentsEnabled
   /// "setTightBoundedSegmentsEnabled":
   /// safe to call from the UI thread while a render is in flight.
   void setGeometryDebugOverlayEnabled(bool enabled) {

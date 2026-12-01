@@ -11,10 +11,10 @@
 
 #include "donner/base/RcString.h"
 #include "donner/base/Transform.h"
-#include "donner/editor/AsyncRenderer.h"
 #include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
+#include "donner/editor/RenderWorker.h"
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/SelectionAabb.h"
 #include "donner/editor/TextPatch.h"
@@ -152,7 +152,7 @@ bool DrainElementRemoveWritebacksAndQueueReparse(EditorApp& app, std::string* so
   return true;
 }
 
-std::optional<RenderResult> RequestRenderAndWait(AsyncRenderer& asyncRenderer,
+std::optional<RenderResult> RequestRenderAndWait(RenderWorker& renderWorker,
                                                  svg::Renderer& renderer, EditorApp& app,
                                                  SelectTool& selectTool, std::uint64_t version,
                                                  std::string_view phase,
@@ -182,14 +182,14 @@ std::optional<RenderResult> RequestRenderAndWait(AsyncRenderer& asyncRenderer,
     repostRequest.emplace(buildRequest());
   }
 
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
   if (repostRequest.has_value()) {
-    asyncRenderer.requestRender(*repostRequest);
+    renderWorker.requestRender(*repostRequest);
   }
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   while (std::chrono::steady_clock::now() < deadline) {
-    auto result = asyncRenderer.pollResult();
+    auto result = renderWorker.pollResult();
     if (result.has_value()) {
       return result;
     }
@@ -293,14 +293,14 @@ protected:
   void CommitViewportCanvasSize() { SetCanvasSize(viewport_.desiredCanvasSize()); }
 
   RenderResult RenderPhase(std::string_view phase, bool repostWhileBusy = false) {
-    auto result = RequestRenderAndWait(asyncRenderer_, renderer_, app_, selectTool_, ++version_,
+    auto result = RequestRenderAndWait(renderWorker_, renderer_, app_, selectTool_, ++version_,
                                        phase, repostWhileBusy);
     // The result is already the correct frame, but the compositor defers its first-frame cache
     // warmup to a later worker turn (`CompositorConfig::deferFirstFrameWarmup`), which keeps the
     // renderer busy past `pollResult()`. The invariant under test is that the worker always
     // drains, not that it is idle the instant a result is handed over.
-    EXPECT_TRUE(asyncRenderer_.waitUntilNoRenderInFlightForTesting(
-        std::chrono::steady_clock::now() + std::chrono::seconds(5)))
+    EXPECT_TRUE(renderWorker_.waitUntilNoRenderInFlightForTesting(std::chrono::steady_clock::now() +
+                                                                  std::chrono::seconds(5)))
         << phase << ": worker stayed busy after result";
     EXPECT_TRUE(result.has_value()) << phase;
     return std::move(*result);
@@ -327,29 +327,29 @@ protected:
 
   void WaitForRendererIdle(std::string_view phase) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (asyncRenderer_.isBusy() && std::chrono::steady_clock::now() < deadline) {
-      (void)asyncRenderer_.pollResult();
+    while (renderWorker_.isBusy() && std::chrono::steady_clock::now() < deadline) {
+      (void)renderWorker_.pollResult();
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    ASSERT_FALSE(asyncRenderer_.isBusy()) << phase << ": renderer stayed busy after cancel";
+    ASSERT_FALSE(renderWorker_.isBusy()) << phase << ": renderer stayed busy after cancel";
   }
 
   void PostSupersededRenderAndCancel(std::string_view phase) {
-    asyncRenderer_.requestRender(BuildRenderRequest(++version_));
-    asyncRenderer_.requestRender(BuildRenderRequest(version_));
-    ASSERT_TRUE(asyncRenderer_.isBusy()) << phase << ": render did not enter busy state";
-    asyncRenderer_.cancelInFlight();
+    renderWorker_.requestRender(BuildRenderRequest(++version_));
+    renderWorker_.requestRender(BuildRenderRequest(version_));
+    ASSERT_TRUE(renderWorker_.isBusy()) << phase << ": render did not enter busy state";
+    renderWorker_.cancelInFlight();
     WaitForRendererIdle(phase);
-    EXPECT_FALSE(asyncRenderer_.pollResult().has_value())
+    EXPECT_FALSE(renderWorker_.pollResult().has_value())
         << phase << ": cancelled render published a stale result";
   }
 
   void ClickSelectAfterCancellingBusyRender(std::string_view phase, const Vector2d& documentPoint,
                                             std::string_view expectedId) {
-    ASSERT_TRUE(asyncRenderer_.isBusy()) << phase << ": expected a busy render before click";
-    asyncRenderer_.cancelInFlight();
+    ASSERT_TRUE(renderWorker_.isBusy()) << phase << ": expected a busy render before click";
+    renderWorker_.cancelInFlight();
     WaitForRendererIdle(phase);
-    EXPECT_FALSE(asyncRenderer_.pollResult().has_value())
+    EXPECT_FALSE(renderWorker_.pollResult().has_value())
         << phase << ": cancelled render published a stale result";
 
     selectTool_.onMouseDown(app_, documentPoint, MouseModifiers{});
@@ -361,14 +361,14 @@ protected:
 
     RenderResult result = RenderPhase(std::string(phase) + " post-click render",
                                       /*repostWhileBusy=*/true);
-    EXPECT_FALSE(asyncRenderer_.isBusy()) << phase << ": worker stayed busy after click render";
+    EXPECT_FALSE(renderWorker_.isBusy()) << phase << ": worker stayed busy after click render";
   }
 
   void ClickSelectThroughBusyGate(std::string_view phase, const Vector2d& documentPoint,
                                   std::string_view expectedId) {
     PostSupersededRenderAndCancel(phase);
-    ASSERT_FALSE(asyncRenderer_.isBusy()) << phase << ": synthetic cancel did not idle";
-    asyncRenderer_.requestRender(BuildRenderRequest(++version_));
+    ASSERT_FALSE(renderWorker_.isBusy()) << phase << ": synthetic cancel did not idle";
+    renderWorker_.requestRender(BuildRenderRequest(++version_));
     ClickSelectAfterCancellingBusyRender(phase, documentPoint, expectedId);
   }
 
@@ -379,8 +379,8 @@ protected:
         << phase << ": missing drag writeback";
     ASSERT_TRUE(app_.flushFrame()) << phase << ": writeback reparse did not flush";
     SetCanvasSize(canvasSize_);
-    asyncRenderer_.requestRender(BuildRenderRequest(++version_));
-    ASSERT_TRUE(asyncRenderer_.isBusy()) << phase << ": settling render did not start";
+    renderWorker_.requestRender(BuildRenderRequest(++version_));
+    ASSERT_TRUE(renderWorker_.isBusy()) << phase << ": settling render did not start";
   }
 
   void DeleteSelectedAndPostSettlingRender(std::string_view phase) {
@@ -403,21 +403,21 @@ protected:
     ASSERT_TRUE(app_.flushFrame()) << phase << ": delete writeback reparse did not flush";
     SetCanvasSize(canvasSize_);
 
-    asyncRenderer_.requestRender(BuildRenderRequest(++version_));
-    ASSERT_TRUE(asyncRenderer_.isBusy()) << phase << ": delete settling render did not start";
+    renderWorker_.requestRender(BuildRenderRequest(++version_));
+    ASSERT_TRUE(renderWorker_.isBusy()) << phase << ": delete settling render did not start";
   }
 
   void DeleteSelectedAfterCancellingBusyRender(std::string_view phase) {
-    ASSERT_TRUE(asyncRenderer_.isBusy()) << phase << ": expected a busy render before delete";
-    asyncRenderer_.cancelInFlight();
+    ASSERT_TRUE(renderWorker_.isBusy()) << phase << ": expected a busy render before delete";
+    renderWorker_.cancelInFlight();
     WaitForRendererIdle(phase);
-    EXPECT_FALSE(asyncRenderer_.pollResult().has_value())
+    EXPECT_FALSE(renderWorker_.pollResult().has_value())
         << phase << ": cancelled render published a stale result";
 
     DeleteSelectedAndPostSettlingRender(phase);
     RenderResult result = RenderPhase(std::string(phase) + " post-delete render",
                                       /*repostWhileBusy=*/true);
-    EXPECT_FALSE(asyncRenderer_.isBusy()) << phase << ": worker stayed busy after delete render";
+    EXPECT_FALSE(renderWorker_.isBusy()) << phase << ": worker stayed busy after delete render";
     svg::RendererBitmap reference = RenderReference(source_, canvasSize_);
     tests::CompareBitmapToBitmap(result.bitmap, reference, phase);
   }
@@ -431,7 +431,7 @@ protected:
     ASSERT_TRUE(selectTool_.isDragging()) << phase << ": drag did not start";
 
     RenderResult result = RenderPhase(std::string(phase) + " prewarm", /*repostWhileBusy=*/true);
-    EXPECT_FALSE(asyncRenderer_.isBusy()) << phase << ": worker stayed busy after drag prewarm";
+    EXPECT_FALSE(renderWorker_.isBusy()) << phase << ": worker stayed busy after drag prewarm";
   }
 
   void ZoomAroundScreenPoint(std::string_view phase, const Vector2d& screenPoint,
@@ -546,7 +546,7 @@ protected:
   EditorApp app_;
   SelectTool selectTool_;
   svg::Renderer renderer_;
-  AsyncRenderer asyncRenderer_;
+  RenderWorker renderWorker_;
   std::string source_;
   ViewportState viewport_;
   Vector2i canvasSize_;
@@ -585,9 +585,9 @@ TEST_F(EditorLayerStressTest, DragZoomWritebackStressKeepsCompositionAlignedAndD
   SetCanvasSize(Vector2i(360, 180));
   ExpectSettledMatchesReference("final zoomed settle");
 
-  EXPECT_EQ(asyncRenderer_.compositorResetCountForTesting(), 0u)
+  EXPECT_EQ(renderWorker_.compositorResetCountForTesting(), 0u)
       << "structurally-equivalent drag writebacks should remap, not reset the compositor";
-  EXPECT_EQ(asyncRenderer_.compositorReconstructCountForTesting(), 1u)
+  EXPECT_EQ(renderWorker_.compositorReconstructCountForTesting(), 1u)
       << "stress sequence rebuilt the compositor; cached layers should survive";
 }
 
@@ -636,7 +636,7 @@ TEST_F(EditorLayerStressTest, RepeatedScreenSpaceZoomDragKeepsActiveTileAnchored
   ClickSelectThroughBusyGate("busy-gated click selects drag-a again", Vector2d(32.0, 42.0),
                              "drag-a");
 
-  EXPECT_FALSE(asyncRenderer_.isBusy()) << "worker stayed busy after repeated zoom/drag stress";
+  EXPECT_FALSE(renderWorker_.isBusy()) << "worker stayed busy after repeated zoom/drag stress";
 }
 
 // Regression coverage for #601: mixed delete/filter stress now avoids repost-time
@@ -661,7 +661,7 @@ TEST_F(EditorLayerStressTest, MixedClicksDragsDeletesAndFilteredMovesStayRespons
 
   ClickSelectAfterCancellingBusyRender("mixed delete/filter click middle while glow settle busy",
                                        Vector2d(106.0, 86.0), "middle");
-  asyncRenderer_.requestRender(BuildRenderRequest(++version_));
+  renderWorker_.requestRender(BuildRenderRequest(++version_));
   DeleteSelectedAfterCancellingBusyRender("mixed delete/filter delete middle while prewarm busy");
 
   ClickSelectThroughBusyGate("mixed delete/filter old middle point selects bg",
@@ -692,7 +692,7 @@ TEST_F(EditorLayerStressTest, MixedClicksDragsDeletesAndFilteredMovesStayRespons
                                        Vector2d(8.0, 108.0), "bg");
   ExpectSettledMatchesReference("mixed delete/filter final settle");
 
-  EXPECT_FALSE(asyncRenderer_.isBusy())
+  EXPECT_FALSE(renderWorker_.isBusy())
       << "worker stayed busy after mixed delete/filter interactions";
 }
 
@@ -745,7 +745,7 @@ TEST_F(EditorLayerStressTest, MixedClicksDragsAndZoomsKeepSelectionResponsive) {
                                        Vector2d(8.0, 108.0), "bg");
   ExpectSettledMatchesReference("mixed final settle");
 
-  EXPECT_FALSE(asyncRenderer_.isBusy()) << "worker stayed busy after mixed interactions";
+  EXPECT_FALSE(renderWorker_.isBusy()) << "worker stayed busy after mixed interactions";
 }
 
 }  // namespace

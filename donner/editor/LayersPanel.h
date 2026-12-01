@@ -8,7 +8,7 @@
 ///
 /// Selection requests flow out through the live `EditorApp` (`setSelection`,
 /// `toggleInSelection`), mirroring `SidebarPresenter`'s discipline: when the
-/// async renderer owns the document, clicks are dropped rather than racing the
+/// render worker owns the document, clicks are dropped rather than racing the
 /// worker.
 ///
 /// The panel deliberately exposes non-ImGui testing seams (`rows`,

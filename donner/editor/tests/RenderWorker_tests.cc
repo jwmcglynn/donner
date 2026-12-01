@@ -1,4 +1,4 @@
-#include "donner/editor/AsyncRenderer.h"
+#include "donner/editor/RenderWorker.h"
 
 #include <gmock/gmock.h>
 
@@ -138,8 +138,8 @@ bool TileCoversDocPoint(const RenderResult::CompositedTile& tile, const Vector2d
 /// Waits for the worker's next result under the shared stall guard. How long a render takes depends
 /// on the build and the host, so no case here bounds it more tightly; latency budgets live in the
 /// wall-clock performance target. @return The result, or nothing if the guard expired.
-std::optional<RenderResult> WaitForRenderResult(AsyncRenderer& asyncRenderer) {
-  return PollForResult([&] { return asyncRenderer.pollResult(); });
+std::optional<RenderResult> WaitForRenderResult(RenderWorker& renderWorker) {
+  return PollForResult([&] { return renderWorker.pollResult(); });
 }
 
 /// Consumes the coordinator's worker results until its worker is idle, as the editor's frame loop
@@ -147,7 +147,7 @@ std::optional<RenderResult> WaitForRenderResult(AsyncRenderer& asyncRenderer) {
 bool DrainCoordinator(RenderCoordinator& coordinator, EditorApp& app, const ViewportState& viewport,
                       GlTextureCache& textures) {
   return PollUntil([&] { coordinator.pollRenderResult(app, viewport, textures); },
-                   [&] { return !coordinator.asyncRenderer().isBusy(); });
+                   [&] { return !coordinator.renderWorker().isBusy(); });
 }
 
 std::string DescribeCompositeSegments(
@@ -192,7 +192,7 @@ EditorRasterViewport SplashDonnerHighZoomRasterViewport(Vector2d panDocPoint = V
   return result;
 }
 
-TEST(AsyncRendererPresentationPolicyTest, LayerPanelFixtureDownsamplesTheSameHighZoomCrop) {
+TEST(RenderWorkerPresentationPolicyTest, LayerPanelFixtureDownsamplesTheSameHighZoomCrop) {
   for (const Vector2d panDocPoint : {Vector2d(302.0, 390.0), Vector2d(435.0, 350.0)}) {
     SCOPED_TRACE(::testing::PrintToString(panDocPoint));
     const EditorRasterViewport full = SplashDonnerHighZoomRasterViewport(panDocPoint, 2.0);
@@ -217,7 +217,7 @@ TEST(AsyncRendererPresentationPolicyTest, LayerPanelFixtureDownsamplesTheSameHig
   }
 }
 
-TEST(AsyncRendererPresentationPolicyTest, TexturePresentationSkipsFinalSnapshotWhenTilesExist) {
+TEST(RenderWorkerPresentationPolicyTest, TexturePresentationSkipsFinalSnapshotWhenTilesExist) {
   const PresentationSnapshotPlan plan = ChoosePresentationSnapshotPlan(
       /*hasCompositedPreview=*/true, /*fullCanvasPresentationAllowed=*/false,
       /*requiresTextureSnapshotPresentation=*/true,
@@ -227,7 +227,7 @@ TEST(AsyncRendererPresentationPolicyTest, TexturePresentationSkipsFinalSnapshotW
   EXPECT_FALSE(plan.captureTextureSnapshot);
 }
 
-TEST(AsyncRendererPresentationPolicyTest, TexturePresentationCapturesFallbackWhenTilesAreMissing) {
+TEST(RenderWorkerPresentationPolicyTest, TexturePresentationCapturesFallbackWhenTilesAreMissing) {
   const PresentationSnapshotPlan plan = ChoosePresentationSnapshotPlan(
       /*hasCompositedPreview=*/false, /*fullCanvasPresentationAllowed=*/true,
       /*requiresTextureSnapshotPresentation=*/true,
@@ -258,7 +258,7 @@ public:
 
 }  // namespace
 
-TEST(AsyncRendererTileTransportTest, GpuReceiverKeepsTextureWithoutReadback) {
+TEST(RenderWorkerTileTransportTest, GpuReceiverKeepsTextureWithoutReadback) {
   auto original = std::make_shared<TileTransportTexture>();
   std::shared_ptr<const svg::RendererTextureSnapshot> texture = original;
   svg::RendererBitmap bitmap;
@@ -268,7 +268,7 @@ TEST(AsyncRendererTileTransportTest, GpuReceiverKeepsTextureWithoutReadback) {
   EXPECT_TRUE(bitmap.empty());
 }
 
-TEST(AsyncRendererTileTransportTest, CpuReceiverRefusesGpuTextureWithoutReadback) {
+TEST(RenderWorkerTileTransportTest, CpuReceiverRefusesGpuTextureWithoutReadback) {
   auto original = std::make_shared<TileTransportTexture>();
   std::shared_ptr<const svg::RendererTextureSnapshot> texture = original;
   svg::RendererBitmap bitmap;
@@ -278,21 +278,21 @@ TEST(AsyncRendererTileTransportTest, CpuReceiverRefusesGpuTextureWithoutReadback
   EXPECT_TRUE(bitmap.empty());
 }
 
-TEST(AsyncRendererTileTransportTest, GpuReceiverRefusesCpuFallback) {
+TEST(RenderWorkerTileTransportTest, GpuReceiverRefusesCpuFallback) {
   std::shared_ptr<const svg::RendererTextureSnapshot> texture;
   const svg::RendererBitmap bitmap = svg::tests::MockRendererInterface::makeDummyBitmap();
   EXPECT_FALSE(CanPresentTilePayload(true, bitmap, texture, {}));
   EXPECT_TRUE(CanPresentTilePayload(false, bitmap, texture, {}));
 }
 
-TEST(AsyncRendererTileTransportTest, GpuReceiverRefusesRedundantCpuPixels) {
+TEST(RenderWorkerTileTransportTest, GpuReceiverRefusesRedundantCpuPixels) {
   auto original = std::make_shared<TileTransportTexture>();
   const svg::RendererBitmap bitmap = svg::tests::MockRendererInterface::makeDummyBitmap();
   EXPECT_FALSE(CanPresentTilePayload(true, bitmap, original, {}));
   EXPECT_EQ(original->captures, 0);
 }
 
-TEST(AsyncRendererTileTransportTest, CancelledCaptureDoesNotReadback) {
+TEST(RenderWorkerTileTransportTest, CancelledCaptureDoesNotReadback) {
   auto original = std::make_shared<TileTransportTexture>();
   std::shared_ptr<const svg::RendererTextureSnapshot> texture = original;
   svg::RendererBitmap bitmap;
@@ -302,7 +302,7 @@ TEST(AsyncRendererTileTransportTest, CancelledCaptureDoesNotReadback) {
   EXPECT_TRUE(bitmap.empty());
 }
 
-TEST(AsyncRendererTileTransportTest, MetadataOnlyNeedsNoPayloadWork) {
+TEST(RenderWorkerTileTransportTest, MetadataOnlyNeedsNoPayloadWork) {
   std::shared_ptr<const svg::RendererTextureSnapshot> texture;
   svg::RendererBitmap bitmap;
   EXPECT_TRUE(CanPresentTilePayload(false, bitmap, texture, {}));
@@ -310,7 +310,7 @@ TEST(AsyncRendererTileTransportTest, MetadataOnlyNeedsNoPayloadWork) {
   EXPECT_TRUE(bitmap.empty());
 }
 
-TEST(AsyncRendererPresentationPolicyTest, CpuPresentationSkipsRedundantSnapshotWhenTilesExist) {
+TEST(RenderWorkerPresentationPolicyTest, CpuPresentationSkipsRedundantSnapshotWhenTilesExist) {
   const PresentationSnapshotPlan plan = ChoosePresentationSnapshotPlan(
       /*hasCompositedPreview=*/true, /*fullCanvasPresentationAllowed=*/false,
       /*requiresTextureSnapshotPresentation=*/false,
@@ -320,7 +320,7 @@ TEST(AsyncRendererPresentationPolicyTest, CpuPresentationSkipsRedundantSnapshotW
   EXPECT_FALSE(plan.captureTextureSnapshot);
 }
 
-TEST(AsyncRendererPresentationPolicyTest, CpuPresentationHonorsExplicitSnapshotRequestWithTiles) {
+TEST(RenderWorkerPresentationPolicyTest, CpuPresentationHonorsExplicitSnapshotRequestWithTiles) {
   const PresentationSnapshotPlan plan = ChoosePresentationSnapshotPlan(
       /*hasCompositedPreview=*/true, /*fullCanvasPresentationAllowed=*/false,
       /*requiresTextureSnapshotPresentation=*/false,
@@ -332,7 +332,7 @@ TEST(AsyncRendererPresentationPolicyTest, CpuPresentationHonorsExplicitSnapshotR
   EXPECT_FALSE(plan.captureTextureSnapshot);
 }
 
-TEST(AsyncRendererPresentationPolicyTest, CpuPresentationCapturesFallbackWhenTilesAreMissing) {
+TEST(RenderWorkerPresentationPolicyTest, CpuPresentationCapturesFallbackWhenTilesAreMissing) {
   const PresentationSnapshotPlan plan = ChoosePresentationSnapshotPlan(
       /*hasCompositedPreview=*/false, /*fullCanvasPresentationAllowed=*/true,
       /*requiresTextureSnapshotPresentation=*/false,
@@ -358,16 +358,16 @@ TEST_P(GeodeSplashReplacementTest, PublishesTilesAfterDocumentReplacement) {
   svg::SVGDocument splash = svg::instantiateSubtree(source.contents);
   splash.setCanvasSize(1536, 1024);
 
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   RenderRequest initial(renderer, welcome);
   initial.version = 1;
   initial.documentGeneration = 1;
-  asyncRenderer.requestRender(initial);
-  ASSERT_THAT(WaitForRenderResult(asyncRenderer), ::testing::Optional(::testing::_));
+  renderWorker.requestRender(initial);
+  ASSERT_THAT(WaitForRenderResult(renderWorker), ::testing::Optional(::testing::_));
 
   if (GetParam()) {
     // The preview never finishes on its own, so it is still running when it is cancelled below.
-    asyncRenderer.setSampleThumbnailRenderDelayForTesting(tests::kUnelapsedDelay);
+    renderWorker.setSampleThumbnailRenderDelayForTesting(tests::kUnelapsedDelay);
     SampleThumbnailRenderRequest preview{
         .kind = AuxiliaryPreviewKind::FontFamily,
         .key = 1,
@@ -376,17 +376,17 @@ TEST_P(GeodeSplashReplacementTest, PublishesTilesAfterDocumentReplacement) {
         .dimensions = Vector2i(196, 24),
         .nativeRenderer = &renderer,
     };
-    ASSERT_TRUE(asyncRenderer.requestSampleThumbnail(std::move(preview)));
-    EXPECT_TRUE(WaitUntil([&] { return asyncRenderer.sampleThumbnailRenderStats().started > 0; }))
+    ASSERT_TRUE(renderWorker.requestSampleThumbnail(std::move(preview)));
+    EXPECT_TRUE(WaitUntil([&] { return renderWorker.sampleThumbnailRenderStats().started > 0; }))
         << "the preview never started";
-    asyncRenderer.cancelSampleThumbnailWork();
+    renderWorker.cancelSampleThumbnailWork();
   }
 
   RenderRequest replacement(renderer, splash);
   replacement.version = 2;
   replacement.documentGeneration = 2;
-  asyncRenderer.requestRender(replacement);
-  const auto result = WaitForRenderResult(asyncRenderer);
+  renderWorker.requestRender(replacement);
+  const auto result = WaitForRenderResult(renderWorker);
   ASSERT_THAT(result, ::testing::Optional(::testing::_));
   ASSERT_THAT(result->compositedPreview, ::testing::Optional(::testing::_));
   EXPECT_THAT(result->compositedPreview->tiles, ::testing::Not(::testing::IsEmpty()));
@@ -395,7 +395,7 @@ TEST_P(GeodeSplashReplacementTest, PublishesTilesAfterDocumentReplacement) {
 INSTANTIATE_TEST_SUITE_P(WithoutAndWithCancelledPreview, GeodeSplashReplacementTest,
                          ::testing::Values(false, true));
 
-TEST(AsyncRendererPresentationPolicyTest, MissingTilesCaptureNothingWhenFullCanvasIsForbidden) {
+TEST(RenderWorkerPresentationPolicyTest, MissingTilesCaptureNothingWhenFullCanvasIsForbidden) {
   for (const bool requiresTexture : {false, true}) {
     for (const bool captureCpuSnapshot : {false, true}) {
       SCOPED_TRACE(::testing::Message() << "requiresTexture=" << requiresTexture
@@ -413,7 +413,7 @@ TEST(AsyncRendererPresentationPolicyTest, MissingTilesCaptureNothingWhenFullCanv
   }
 }
 
-TEST(AsyncRendererTest, GeometryOverlayForcesFlatFrameThenRepromotesSelectionWhenDisabled) {
+TEST(RenderWorkerTest, GeometryOverlayForcesFlatFrameThenRepromotesSelectionWhenDisabled) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <rect id="target" x="8" y="8" width="24" height="20" fill="red"/>
@@ -429,29 +429,29 @@ TEST(AsyncRendererTest, GeometryOverlayForcesFlatFrameThenRepromotesSelectionWhe
   renderer.setDebugGeometryOverlay(true);
   const bool geometryOverlaySupported = renderer.debugGeometryOverlay();
   renderer.setDebugGeometryOverlay(false);
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   const auto renderSelected = [&](std::uint64_t version) {
     RenderRequest request(renderer, document);
     request.version = version;
     request.documentGeneration = 1;
     request.selectedEntity = entity;
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
 
   ASSERT_TRUE(renderSelected(1).has_value());
-  ASSERT_EQ(asyncRenderer.workerCompositorEntity(), entity);
-  ASSERT_GT(asyncRenderer.compositorState().activeHintsCount, 0u);
+  ASSERT_EQ(renderWorker.workerCompositorEntity(), entity);
+  ASSERT_GT(renderWorker.compositorState().activeHintsCount, 0u);
 
-  asyncRenderer.setGeometryDebugOverlayEnabled(true);
+  renderWorker.setGeometryDebugOverlayEnabled(true);
   const std::optional<RenderResult> firstDebugResult = renderSelected(2);
   ASSERT_TRUE(firstDebugResult.has_value());
 
   if (!geometryOverlaySupported) {
-    EXPECT_EQ(asyncRenderer.workerCompositorEntity(), entity);
-    EXPECT_GT(asyncRenderer.compositorState().activeHintsCount, 0u)
+    EXPECT_EQ(renderWorker.workerCompositorEntity(), entity);
+    EXPECT_GT(renderWorker.compositorState().activeHintsCount, 0u)
         << "An unsupported geometry-overlay request must not disable normal selection prewarm";
-    EXPECT_EQ(asyncRenderer.compositorResetCountForTesting(), 0u);
+    EXPECT_EQ(renderWorker.compositorResetCountForTesting(), 0u);
     return;
   }
 
@@ -460,13 +460,13 @@ TEST(AsyncRendererTest, GeometryOverlayForcesFlatFrameThenRepromotesSelectionWhe
   EXPECT_EQ(firstDebugResult->compositedPreview->tiles.front().id, "geometry-debug-flat");
   EXPECT_NE(firstDebugResult->compositedPreview->tiles.front().id, "full-canvas");
 
-  const auto state = asyncRenderer.compositorState();
-  EXPECT_TRUE(asyncRenderer.workerCompositorEntity() == entt::null);
+  const auto state = renderWorker.compositorState();
+  EXPECT_TRUE(renderWorker.workerCompositorEntity() == entt::null);
   EXPECT_EQ(state.activeHintsCount, 0u);
   EXPECT_EQ(state.layerCount, 0u);
   EXPECT_FALSE(state.splitPathActive);
   EXPECT_FALSE(state.firstFrameWarmupPending);
-  const std::uint64_t resetCountAfterEnable = asyncRenderer.compositorResetCountForTesting();
+  const std::uint64_t resetCountAfterEnable = renderWorker.compositorResetCountForTesting();
   EXPECT_EQ(resetCountAfterEnable, 1u);
 
   const std::optional<RenderResult> consecutiveDebugResult = renderSelected(3);
@@ -475,27 +475,27 @@ TEST(AsyncRendererTest, GeometryOverlayForcesFlatFrameThenRepromotesSelectionWhe
   ASSERT_EQ(consecutiveDebugResult->compositedPreview->tiles.size(), 1u);
   EXPECT_EQ(consecutiveDebugResult->compositedPreview->tiles.front().id, "geometry-debug-flat");
   EXPECT_NE(consecutiveDebugResult->compositedPreview->tiles.front().id, "full-canvas");
-  const auto consecutiveDebugState = asyncRenderer.compositorState();
-  EXPECT_TRUE(asyncRenderer.workerCompositorEntity() == entt::null);
+  const auto consecutiveDebugState = renderWorker.compositorState();
+  EXPECT_TRUE(renderWorker.workerCompositorEntity() == entt::null);
   EXPECT_EQ(consecutiveDebugState.activeHintsCount, 0u);
   EXPECT_EQ(consecutiveDebugState.layerCount, 0u);
   EXPECT_FALSE(consecutiveDebugState.firstFrameWarmupPending);
-  EXPECT_EQ(asyncRenderer.compositorResetCountForTesting(), resetCountAfterEnable)
+  EXPECT_EQ(renderWorker.compositorResetCountForTesting(), resetCountAfterEnable)
       << "A steady geometry-debug frame must not reset empty compositor state again";
 
-  asyncRenderer.setGeometryDebugOverlayEnabled(false);
+  renderWorker.setGeometryDebugOverlayEnabled(false);
   ASSERT_TRUE(renderSelected(4).has_value());
-  const auto restoredState = asyncRenderer.compositorState();
-  EXPECT_EQ(asyncRenderer.workerCompositorEntity(), entity);
+  const auto restoredState = renderWorker.compositorState();
+  EXPECT_EQ(renderWorker.workerCompositorEntity(), entity);
   EXPECT_GT(restoredState.activeHintsCount, 0u)
       << "Disabling geometry debug must restore selection prewarm on the next frame";
   EXPECT_GT(restoredState.layerCount, 0u);
-  EXPECT_EQ(asyncRenderer.compositorResetCountForTesting(), resetCountAfterEnable + 1u);
+  EXPECT_EQ(renderWorker.compositorResetCountForTesting(), resetCountAfterEnable + 1u);
 }
 
-TEST(AsyncRendererTest, StagedDocumentEntersConcurrentModeBeforeWorkerHandoff) {
+TEST(RenderWorkerTest, StagedDocumentEntersConcurrentModeBeforeWorkerHandoff) {
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   svg::SVGDocument blockingDocument = svg::instantiateSubtree(
       R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8"/></svg>)");
@@ -506,10 +506,9 @@ TEST(AsyncRendererTest, StagedDocumentEntersConcurrentModeBeforeWorkerHandoff) {
 
   RenderRequest blockingRequest(renderer, blockingDocument);
   blockingRequest.version = 1;
-  asyncRenderer.requestRender(blockingRequest);
+  renderWorker.requestRender(blockingRequest);
   ASSERT_TRUE(WaitUntil([&] {
-    return asyncRenderer.hasRenderInFlightForTesting() &&
-           !asyncRenderer.hasPendingRenderForTesting();
+    return renderWorker.hasRenderInFlightForTesting() && !renderWorker.hasPendingRenderForTesting();
   }));
 
   svg::SVGDocument stagedDocument = svg::instantiateSubtree(
@@ -519,11 +518,11 @@ TEST(AsyncRendererTest, StagedDocumentEntersConcurrentModeBeforeWorkerHandoff) {
 
   RenderRequest stagedRequest(renderer, stagedDocument);
   stagedRequest.version = 2;
-  asyncRenderer.requestRender(stagedRequest);
+  renderWorker.requestRender(stagedRequest);
   EXPECT_EQ(stagedDocument.threadingMode(), svg::ThreadingMode::ConcurrentDom);
 
   blockingAccess.reset();
-  const std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+  const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
   ASSERT_TRUE(result.has_value());
   EXPECT_EQ(result->version, 2u);
 }
@@ -532,40 +531,40 @@ TEST(AsyncRendererTest, StagedDocumentEntersConcurrentModeBeforeWorkerHandoff) {
 /// publisher, so its generation is the whole contract: device loss is sticky
 /// and every later frame re-reports it, and a generation that moved each time
 /// would republish the same failure for the rest of the session.
-TEST(AsyncRendererGpuWaitFailureTest, RepeatedIdenticalLossBumpsTheGenerationOnce) {
-  AsyncRenderer asyncRenderer(AsyncRendererStartMode::Deferred);
+TEST(RenderWorkerGpuWaitFailureTest, RepeatedIdenticalLossBumpsTheGenerationOnce) {
+  RenderWorker renderWorker({.startMode = RenderWorkerStartMode::Deferred});
 
-  EXPECT_FALSE(asyncRenderer.gpuWaitFailure().deviceLost);
-  EXPECT_EQ(asyncRenderer.gpuWaitFailure().generation, 0u);
+  EXPECT_FALSE(renderWorker.gpuWaitFailure().deviceLost);
+  EXPECT_EQ(renderWorker.gpuWaitFailure().generation, 0u);
 
-  asyncRenderer.noteGpuWaitOutcomeForTesting(svg::RendererReadbackStats{});
-  EXPECT_EQ(asyncRenderer.gpuWaitFailure().generation, 0u)
+  renderWorker.noteGpuWaitOutcomeForTesting(svg::RendererReadbackStats{});
+  EXPECT_EQ(renderWorker.gpuWaitFailure().generation, 0u)
       << "a healthy frame must not manufacture a failure to publish";
 
   svg::RendererReadbackStats lost;
   lost.deviceLost = true;
   lost.timedOutWaitSite = svg::GpuWaitTimeoutSite::ReadbackMap;
   lost.timedOutWaitMs = 10000;
-  asyncRenderer.noteGpuWaitOutcomeForTesting(lost);
+  renderWorker.noteGpuWaitOutcomeForTesting(lost);
 
-  const AsyncRenderer::GpuWaitFailure declared = asyncRenderer.gpuWaitFailure();
+  const RenderWorker::GpuWaitFailure declared = renderWorker.gpuWaitFailure();
   EXPECT_TRUE(declared.deviceLost);
   EXPECT_EQ(declared.timedOutWaitSite, svg::GpuWaitTimeoutSite::ReadbackMap);
   EXPECT_EQ(declared.timedOutWaitMs, 10000);
   EXPECT_EQ(declared.generation, 1u);
 
   for (int frame = 0; frame < 5; ++frame) {
-    asyncRenderer.noteGpuWaitOutcomeForTesting(lost);
+    renderWorker.noteGpuWaitOutcomeForTesting(lost);
   }
-  EXPECT_EQ(asyncRenderer.gpuWaitFailure().generation, 1u)
+  EXPECT_EQ(renderWorker.gpuWaitFailure().generation, 1u)
       << "the same sticky loss must be reported once, not once per frame";
 
   // A different outcome is a different failure and has to reach the page.
   svg::RendererReadbackStats escalated = lost;
   escalated.timedOutWaitSite = svg::GpuWaitTimeoutSite::QueueIdle;
-  asyncRenderer.noteGpuWaitOutcomeForTesting(escalated);
-  EXPECT_EQ(asyncRenderer.gpuWaitFailure().generation, 2u);
-  EXPECT_EQ(asyncRenderer.gpuWaitFailure().timedOutWaitSite, svg::GpuWaitTimeoutSite::QueueIdle);
+  renderWorker.noteGpuWaitOutcomeForTesting(escalated);
+  EXPECT_EQ(renderWorker.gpuWaitFailure().generation, 2u);
+  EXPECT_EQ(renderWorker.gpuWaitFailure().timedOutWaitSite, svg::GpuWaitTimeoutSite::QueueIdle);
 }
 
 namespace {
@@ -602,7 +601,7 @@ const RenderResult::CompositedTile* FindLayerTile(const RenderResult& result, En
 
 }  // namespace
 
-TEST(AsyncRendererTest, CompositedRenderingModesProduceIdenticalPixels) {
+TEST(RenderWorkerTest, CompositedRenderingModesProduceIdenticalPixels) {
   // One entity per isolation signal class: a filter (stays composited in
   // FilterOnly), an opacity group (inline in FilterOnly), and a plain rect.
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
@@ -627,15 +626,15 @@ TEST(AsyncRendererTest, CompositedRenderingModesProduceIdenticalPixels) {
   document.setCanvasSize(64, 64);
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   std::uint64_t version = 0;
   const auto renderAndCapture = [&]() -> std::optional<RenderResult> {
     RenderRequest request(renderer, document);
     request.version = ++version;
     request.documentGeneration = 1;
     request.captureCpuSnapshot = true;
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
 
   const std::optional<RenderResult> onResult = renderAndCapture();
@@ -644,42 +643,42 @@ TEST(AsyncRendererTest, CompositedRenderingModesProduceIdenticalPixels) {
   EXPECT_FALSE(ContainsFullCanvasTile(*onResult));
   const svg::RendererBitmap onPixels = FullCanvasPixels(*onResult);
   ASSERT_FALSE(onPixels.empty());
-  EXPECT_EQ(asyncRenderer.compositorReconstructCountForTesting(), 1u);
+  EXPECT_EQ(renderWorker.compositorReconstructCountForTesting(), 1u);
 
-  asyncRenderer.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
   const std::optional<RenderResult> filterOnlyResult = renderAndCapture();
   ASSERT_TRUE(filterOnlyResult.has_value());
   ASSERT_TRUE(filterOnlyResult->compositedPreview.has_value());
   EXPECT_FALSE(ContainsFullCanvasTile(*filterOnlyResult));
   const svg::RendererBitmap filterOnlyPixels = FullCanvasPixels(*filterOnlyResult);
   ASSERT_FALSE(filterOnlyPixels.empty());
-  EXPECT_EQ(asyncRenderer.compositorReconstructCountForTesting(), 2u)
+  EXPECT_EQ(renderWorker.compositorReconstructCountForTesting(), 2u)
       << "A mode change between composited modes must reconstruct the controller";
   ASSERT_EQ(filterOnlyPixels.dimensions, onPixels.dimensions);
   EXPECT_TRUE(filterOnlyPixels.pixels == onPixels.pixels)
       << "FilterOnly must render pixel-identically to full compositing";
 
-  asyncRenderer.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
   const std::optional<RenderResult> offResult = renderAndCapture();
   ASSERT_TRUE(offResult.has_value());
   EXPECT_TRUE(ContainsFullCanvasTile(*offResult));
   const svg::RendererBitmap offPixels = FullCanvasPixels(*offResult);
   ASSERT_FALSE(offPixels.empty());
-  const auto offState = asyncRenderer.compositorState();
+  const auto offState = renderWorker.compositorState();
   EXPECT_EQ(offState.activeHintsCount, 0u);
   EXPECT_EQ(offState.layerCount, 0u);
   ASSERT_EQ(offPixels.dimensions, onPixels.dimensions);
   EXPECT_TRUE(offPixels.pixels == onPixels.pixels)
       << "The direct (no compositor) path must render pixel-identically to full compositing";
 
-  asyncRenderer.setCompositedRenderingMode(CompositedRenderingMode::On);
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::On);
   const std::optional<RenderResult> restoredResult = renderAndCapture();
   ASSERT_TRUE(restoredResult.has_value());
   ASSERT_TRUE(restoredResult->compositedPreview.has_value());
   EXPECT_FALSE(ContainsFullCanvasTile(*restoredResult));
   const svg::RendererBitmap restoredPixels = FullCanvasPixels(*restoredResult);
   ASSERT_FALSE(restoredPixels.empty());
-  EXPECT_EQ(asyncRenderer.compositorReconstructCountForTesting(), 3u)
+  EXPECT_EQ(renderWorker.compositorReconstructCountForTesting(), 3u)
       << "Leaving Off must reconstruct the controller";
   ASSERT_EQ(restoredPixels.dimensions, onPixels.dimensions);
   EXPECT_TRUE(restoredPixels.pixels == onPixels.pixels)
@@ -688,7 +687,7 @@ TEST(AsyncRendererTest, CompositedRenderingModesProduceIdenticalPixels) {
 
 // The editor presents every frame from the compositor. An image there is placed in, and clipped
 // to, its viewport as a direct render places it.
-TEST(AsyncRendererTest, PresentedFramePlacesAnImageAsADirectRender) {
+TEST(RenderWorkerTest, PresentedFramePlacesAnImageAsADirectRender) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <rect width="64" height="64" fill="#eee"/>
@@ -699,13 +698,13 @@ TEST(AsyncRendererTest, PresentedFramePlacesAnImageAsADirectRender) {
   document.setCanvasSize(64, 64);
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   RenderRequest request(renderer, document);
   request.version = 1;
   request.documentGeneration = 1;
   request.captureCpuSnapshot = true;
-  asyncRenderer.requestRender(request);
-  const std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+  renderWorker.requestRender(request);
+  const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
   ASSERT_TRUE(result.has_value());
   const svg::RendererBitmap presented = FullCanvasPixels(*result);
   ASSERT_FALSE(presented.empty());
@@ -719,7 +718,7 @@ TEST(AsyncRendererTest, PresentedFramePlacesAnImageAsADirectRender) {
                                tests::PixelmatchIdentityParams());
 }
 
-TEST(AsyncRendererTest, FilterOnlyRestrictsMandatoryHintsButKeepsSelectionLayer) {
+TEST(RenderWorkerTest, FilterOnlyRestrictsMandatoryHintsButKeepsSelectionLayer) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <defs>
@@ -743,32 +742,32 @@ TEST(AsyncRendererTest, FilterOnlyRestrictsMandatoryHintsButKeepsSelectionLayer)
   const Entity filteredEntity = filtered->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   std::uint64_t version = 0;
   const auto renderSelected = [&]() {
     RenderRequest request(renderer, document);
     request.version = ++version;
     request.documentGeneration = 1;
     request.selectedEntity = entity;
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
 
   // `activeHintsCount` counts editor-explicit `promoteEntity` hints only;
   // mandatory (detector) promotions are observed through `layerCount`.
   ASSERT_TRUE(renderSelected().has_value());
-  EXPECT_EQ(asyncRenderer.workerCompositorEntity(), entity);
-  const auto onState = asyncRenderer.compositorState();
+  EXPECT_EQ(renderWorker.workerCompositorEntity(), entity);
+  const auto onState = renderWorker.compositorState();
   EXPECT_EQ(onState.activeHintsCount, 1u) << "The selection promotion must take";
   EXPECT_GE(onState.layerCount, 2u)
       << "Full compositing promotes at least the filter subtree and the selection";
 
-  asyncRenderer.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
   const std::optional<RenderResult> filterOnlyResult = renderSelected();
   ASSERT_TRUE(filterOnlyResult.has_value());
-  EXPECT_EQ(asyncRenderer.workerCompositorEntity(), entity)
+  EXPECT_EQ(renderWorker.workerCompositorEntity(), entity)
       << "FilterOnly must preserve the editor's structural selection layer";
-  const auto filterOnlyState = asyncRenderer.compositorState();
+  const auto filterOnlyState = renderWorker.compositorState();
   EXPECT_EQ(filterOnlyState.activeHintsCount, 1u)
       << "FilterOnly keeps the selected entity explicitly promoted";
   EXPECT_EQ(filterOnlyState.layerCount, 2u)
@@ -782,15 +781,15 @@ TEST(AsyncRendererTest, FilterOnlyRestrictsMandatoryHintsButKeepsSelectionLayer)
   EXPECT_NE(FindLayerTile(*filterOnlyResult, entity), nullptr)
       << "FilterOnly must publish the selected entity as its own editor layer";
 
-  asyncRenderer.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
   ASSERT_TRUE(renderSelected().has_value());
-  EXPECT_TRUE(asyncRenderer.workerCompositorEntity() == entt::null);
-  const auto offState = asyncRenderer.compositorState();
+  EXPECT_TRUE(renderWorker.workerCompositorEntity() == entt::null);
+  const auto offState = renderWorker.compositorState();
   EXPECT_EQ(offState.activeHintsCount, 0u);
   EXPECT_EQ(offState.layerCount, 0u);
 }
 
-TEST(AsyncRendererE2ETest, FilterOnlyPublishesSplashBlurGroupsAsSeparateLayers) {
+TEST(RenderWorkerE2ETest, FilterOnlyPublishesSplashBlurGroupsAsSeparateLayers) {
   const donner::tests::RequiredRunfile splashFile =
       donner::tests::ReadRequiredRunfile("donner_splash.svg");
   DONNER_REQUIRE_RUNFILE(splashFile);
@@ -810,14 +809,14 @@ TEST(AsyncRendererE2ETest, FilterOnlyPublishesSplashBlurGroupsAsSeparateLayers) 
   }
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
-  asyncRenderer.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
+  RenderWorker renderWorker;
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
 
   RenderRequest request(renderer, document);
   request.version = 1;
   request.documentGeneration = 1;
-  asyncRenderer.requestRender(request);
-  const std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+  renderWorker.requestRender(request);
+  const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
 
   ASSERT_TRUE(result.has_value());
   ASSERT_TRUE(result->compositedPreview.has_value());
@@ -828,7 +827,7 @@ TEST(AsyncRendererE2ETest, FilterOnlyPublishesSplashBlurGroupsAsSeparateLayers) 
   }
 }
 
-TEST(AsyncRendererTest, FilterOnlyPublishesNewFilterLayerOnFirstFilteredFrame) {
+TEST(RenderWorkerTest, FilterOnlyPublishesNewFilterLayerOnFirstFilteredFrame) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <defs><filter id="blur"><feGaussianBlur stdDeviation="2"/></filter></defs>
@@ -841,14 +840,14 @@ TEST(AsyncRendererTest, FilterOnlyPublishesNewFilterLayerOnFirstFilteredFrame) {
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
-  asyncRenderer.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
+  RenderWorker renderWorker;
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
   const auto render = [&](std::uint64_t version) {
     RenderRequest request(renderer, document);
     request.version = version;
     request.documentGeneration = 1;
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
 
   const std::optional<RenderResult> before = render(1);
@@ -865,7 +864,7 @@ TEST(AsyncRendererTest, FilterOnlyPublishesNewFilterLayerOnFirstFilteredFrame) {
          "and publish the new filter layer";
 }
 
-TEST(AsyncRendererTest, FilterOnlyColdSelectionDoesNotSplitInlineOpacityAncestor) {
+TEST(RenderWorkerTest, FilterOnlyColdSelectionDoesNotSplitInlineOpacityAncestor) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <g opacity="0.5">
@@ -881,18 +880,18 @@ TEST(AsyncRendererTest, FilterOnlyColdSelectionDoesNotSplitInlineOpacityAncestor
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   const auto renderAndCapture = [&](std::uint64_t version) {
     RenderRequest request(renderer, document);
     request.version = version;
     request.documentGeneration = 1;
     request.selectedEntity = targetEntity;
     request.captureCpuSnapshot = true;
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
 
-  asyncRenderer.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
   const std::optional<RenderResult> filterOnly = renderAndCapture(1);
   ASSERT_TRUE(filterOnly.has_value());
   EXPECT_FALSE(ContainsFullCanvasTile(*filterOnly));
@@ -902,7 +901,7 @@ TEST(AsyncRendererTest, FilterOnlyColdSelectionDoesNotSplitInlineOpacityAncestor
   const svg::RendererBitmap filterOnlyPixels = FullCanvasPixels(*filterOnly);
   ASSERT_FALSE(filterOnlyPixels.empty());
 
-  asyncRenderer.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
   const std::optional<RenderResult> off = renderAndCapture(2);
   ASSERT_TRUE(off.has_value());
   const svg::RendererBitmap offPixels = FullCanvasPixels(*off);
@@ -911,7 +910,7 @@ TEST(AsyncRendererTest, FilterOnlyColdSelectionDoesNotSplitInlineOpacityAncestor
       << "Refusing the unsafe selection split must preserve the inline opacity group's pixels";
 }
 
-TEST(AsyncRendererTest, FilterOnlyDropsSelectionLayerWhenAncestorBecomesInlineOpacityGroup) {
+TEST(RenderWorkerTest, FilterOnlyDropsSelectionLayerWhenAncestorBecomesInlineOpacityGroup) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <g id="group">
@@ -929,15 +928,15 @@ TEST(AsyncRendererTest, FilterOnlyDropsSelectionLayerWhenAncestorBecomesInlineOp
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
-  asyncRenderer.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
+  RenderWorker renderWorker;
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
   const auto renderSelected = [&](std::uint64_t version) {
     RenderRequest request(renderer, document);
     request.version = version;
     request.documentGeneration = 1;
     request.selectedEntity = targetEntity;
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
 
   const std::optional<RenderResult> before = renderSelected(1);
@@ -951,7 +950,7 @@ TEST(AsyncRendererTest, FilterOnlyDropsSelectionLayerWhenAncestorBecomesInlineOp
   EXPECT_EQ(FindLayerTile(*after, targetEntity), nullptr)
       << "The first prepared frame after adding ancestor opacity must fold the selection back "
          "into that inline compositing context";
-  EXPECT_TRUE(asyncRenderer.workerCompositorEntity() == entt::null)
+  EXPECT_TRUE(renderWorker.workerCompositorEntity() == entt::null)
       << "Worker promotion bookkeeping must follow compositor safety demotion";
 
   AsGraphicsElement(*group).setStyle("");
@@ -959,10 +958,10 @@ TEST(AsyncRendererTest, FilterOnlyDropsSelectionLayerWhenAncestorBecomesInlineOp
   ASSERT_TRUE(restored.has_value());
   EXPECT_NE(FindLayerTile(*restored, targetEntity), nullptr)
       << "Removing the inline ancestor context must restore the still-selected entity layer";
-  EXPECT_EQ(asyncRenderer.workerCompositorEntity(), targetEntity);
+  EXPECT_EQ(renderWorker.workerCompositorEntity(), targetEntity);
 }
 
-TEST(AsyncRendererTest, FilterOnlyDropsSelectedParentWhenChildBecomesFilterLayer) {
+TEST(RenderWorkerTest, FilterOnlyDropsSelectedParentWhenChildBecomesFilterLayer) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <defs><filter id="blur"><feGaussianBlur stdDeviation="2"/></filter></defs>
@@ -981,15 +980,15 @@ TEST(AsyncRendererTest, FilterOnlyDropsSelectedParentWhenChildBecomesFilterLayer
   const Entity childEntity = child->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
-  asyncRenderer.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
+  RenderWorker renderWorker;
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
   const auto renderSelected = [&](std::uint64_t version) {
     RenderRequest request(renderer, document);
     request.version = version;
     request.documentGeneration = 1;
     request.selectedEntity = targetEntity;
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
 
   const std::optional<RenderResult> before = renderSelected(1);
@@ -1004,10 +1003,10 @@ TEST(AsyncRendererTest, FilterOnlyDropsSelectedParentWhenChildBecomesFilterLayer
       << "A selected parent must not overlap a newly mandatory descendant layer";
   EXPECT_NE(FindLayerTile(*after, childEntity), nullptr)
       << "The new filter descendant must own its isolated layer on the first changed frame";
-  EXPECT_TRUE(asyncRenderer.workerCompositorEntity() == entt::null);
+  EXPECT_TRUE(renderWorker.workerCompositorEntity() == entt::null);
 }
 
-TEST(AsyncRendererTest, OnDropsSelectionLayerWhenAncestorBecomesCompositingGroup) {
+TEST(RenderWorkerTest, OnDropsSelectionLayerWhenAncestorBecomesCompositingGroup) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <g id="group">
@@ -1024,14 +1023,14 @@ TEST(AsyncRendererTest, OnDropsSelectionLayerWhenAncestorBecomesCompositingGroup
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   const auto renderSelected = [&](std::uint64_t version) {
     RenderRequest request(renderer, document);
     request.version = version;
     request.documentGeneration = 1;
     request.selectedEntity = targetEntity;
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
 
   const std::optional<RenderResult> before = renderSelected(1);
@@ -1044,102 +1043,102 @@ TEST(AsyncRendererTest, OnDropsSelectionLayerWhenAncestorBecomesCompositingGroup
   EXPECT_FALSE(ContainsFullCanvasTile(*after));
   EXPECT_EQ(FindLayerTile(*after, targetEntity), nullptr)
       << "On must not keep an interaction layer extracted from a newly isolated ancestor";
-  EXPECT_TRUE(asyncRenderer.workerCompositorEntity() == entt::null);
+  EXPECT_TRUE(renderWorker.workerCompositorEntity() == entt::null);
 }
 
-TEST(AsyncRendererTest, DeferredStartQueuesWorkAndStartsExactlyOnce) {
+TEST(RenderWorkerTest, DeferredStartQueuesWorkAndStartsExactlyOnce) {
   svg::SVGDocument document = svg::instantiateSubtree(
       R"svg(<rect id="rect" x="1" y="1" width="8" height="8" fill="blue" />)svg");
   document.setCanvasSize(16, 16);
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer(AsyncRendererStartMode::Deferred);
+  RenderWorker renderWorker({.startMode = RenderWorkerStartMode::Deferred});
 
-  EXPECT_FALSE(asyncRenderer.workerStartedForTesting());
+  EXPECT_FALSE(renderWorker.workerStartedForTesting());
   RenderRequest request(renderer, document);
   request.version = 41;
   request.documentGeneration = 1;
-  asyncRenderer.requestRender(request);
-  EXPECT_TRUE(asyncRenderer.isBusy());
-  EXPECT_EQ(asyncRenderer.compositorReconstructCountForTesting(), 0u);
-  EXPECT_FALSE(asyncRenderer.pollResult().has_value());
+  renderWorker.requestRender(request);
+  EXPECT_TRUE(renderWorker.isBusy());
+  EXPECT_EQ(renderWorker.compositorReconstructCountForTesting(), 0u);
+  EXPECT_FALSE(renderWorker.pollResult().has_value());
 
-  asyncRenderer.start();
-  EXPECT_TRUE(asyncRenderer.workerStartedForTesting());
-  asyncRenderer.start();
-  EXPECT_TRUE(asyncRenderer.workerStartedForTesting());
+  renderWorker.start();
+  EXPECT_TRUE(renderWorker.workerStartedForTesting());
+  renderWorker.start();
+  EXPECT_TRUE(renderWorker.workerStartedForTesting());
 
-  const std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+  const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
   ASSERT_TRUE(result.has_value());
   EXPECT_EQ(result->version, 41u);
-  EXPECT_EQ(asyncRenderer.compositorReconstructCountForTesting(), 1u);
+  EXPECT_EQ(renderWorker.compositorReconstructCountForTesting(), 1u);
 }
 
-TEST(AsyncRendererTest, ShutdownBeforeDeferredStartCannotRestartWorker) {
-  AsyncRenderer asyncRenderer(AsyncRendererStartMode::Deferred);
-  EXPECT_FALSE(asyncRenderer.workerStartedForTesting());
+TEST(RenderWorkerTest, ShutdownBeforeDeferredStartCannotRestartWorker) {
+  RenderWorker renderWorker({.startMode = RenderWorkerStartMode::Deferred});
+  EXPECT_FALSE(renderWorker.workerStartedForTesting());
 
-  asyncRenderer.shutdown();
-  asyncRenderer.start();
+  renderWorker.shutdown();
+  renderWorker.start();
 
-  EXPECT_FALSE(asyncRenderer.workerStartedForTesting());
-  EXPECT_FALSE(asyncRenderer.isBusy());
+  EXPECT_FALSE(renderWorker.workerStartedForTesting());
+  EXPECT_FALSE(renderWorker.isBusy());
 }
 
-TEST(AsyncRendererTest, ReplayDocumentHoldAllowsCancellationBeforeDequeue) {
+TEST(RenderWorkerTest, ReplayDocumentHoldAllowsCancellationBeforeDequeue) {
   svg::SVGDocument document =
       svg::instantiateSubtree(R"svg(<rect width="8" height="8" fill="blue"/>)svg");
   document.setCanvasSize(8, 8);
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer(AsyncRendererStartMode::Deferred);
-  asyncRenderer.setReplayDocumentAccessBlockedForTesting(true);
-  asyncRenderer.requestRender(RenderRequest(renderer, document));
-  asyncRenderer.cancelInFlight();
-  asyncRenderer.start();
-  EXPECT_THAT(WaitForNoRenderInFlight(asyncRenderer), testing::IsTrue());
-  EXPECT_THAT(asyncRenderer.isBusy(), testing::IsFalse());
-  EXPECT_THAT(asyncRenderer.pollResult(), testing::Eq(std::nullopt));
+  RenderWorker renderWorker({.startMode = RenderWorkerStartMode::Deferred});
+  renderWorker.setReplayDocumentAccessBlockedForTesting(true);
+  renderWorker.requestRender(RenderRequest(renderer, document));
+  renderWorker.cancelInFlight();
+  renderWorker.start();
+  EXPECT_THAT(WaitForNoRenderInFlight(renderWorker), testing::IsTrue());
+  EXPECT_THAT(renderWorker.isBusy(), testing::IsFalse());
+  EXPECT_THAT(renderWorker.pollResult(), testing::Eq(std::nullopt));
 }
 
-TEST(AsyncRendererTest, ReplayDocumentHoldDoesNotBlockAuxiliaryWarmup) {
-  AsyncRenderer asyncRenderer(AsyncRendererStartMode::Deferred);
-  asyncRenderer.setReplayDocumentAccessBlockedForTesting(true);
-  asyncRenderer.stageCompositorWarmupForTesting(true, false);
-  asyncRenderer.start();
-  EXPECT_THAT(WaitForNoRenderInFlight(asyncRenderer), testing::IsTrue());
-  EXPECT_THAT(asyncRenderer.isBusy(), testing::IsFalse());
+TEST(RenderWorkerTest, ReplayDocumentHoldDoesNotBlockAuxiliaryWarmup) {
+  RenderWorker renderWorker({.startMode = RenderWorkerStartMode::Deferred});
+  renderWorker.setReplayDocumentAccessBlockedForTesting(true);
+  renderWorker.stageCompositorWarmupForTesting(true, false);
+  renderWorker.start();
+  EXPECT_THAT(WaitForNoRenderInFlight(renderWorker), testing::IsTrue());
+  EXPECT_THAT(renderWorker.isBusy(), testing::IsFalse());
 }
 
-TEST(AsyncRendererTest, ReplayDocumentHoldAllowsShutdown) {
+TEST(RenderWorkerTest, ReplayDocumentHoldAllowsShutdown) {
   svg::SVGDocument document =
       svg::instantiateSubtree(R"svg(<rect width="8" height="8" fill="blue"/>)svg");
   document.setCanvasSize(8, 8);
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer(AsyncRendererStartMode::Deferred);
-  asyncRenderer.setReplayDocumentAccessBlockedForTesting(true);
-  asyncRenderer.requestRender(RenderRequest(renderer, document));
-  asyncRenderer.start();
-  asyncRenderer.shutdown();
-  EXPECT_THAT(asyncRenderer.workerStartedForTesting(), testing::IsFalse());
-  EXPECT_THAT(asyncRenderer.isBusy(), testing::IsFalse());
+  RenderWorker renderWorker({.startMode = RenderWorkerStartMode::Deferred});
+  renderWorker.setReplayDocumentAccessBlockedForTesting(true);
+  renderWorker.requestRender(RenderRequest(renderer, document));
+  renderWorker.start();
+  renderWorker.shutdown();
+  EXPECT_THAT(renderWorker.workerStartedForTesting(), testing::IsFalse());
+  EXPECT_THAT(renderWorker.isBusy(), testing::IsFalse());
 }
 
 /// The completion barrier is process-wide. Each case turns it off on exit so a failure cannot leave
 /// it armed for later cases.
 class CompletionBarrierTest : public testing::Test {
 protected:
-  using Barrier = AsyncRenderer::CompletionBarrier;
+  using Barrier = RenderWorker::CompletionBarrier;
 
   CompletionBarrierTest() { document_.setCanvasSize(8, 8); }
-  ~CompletionBarrierTest() override { (void)AsyncRenderer::releaseCompletionBarrierForTesting(); }
+  ~CompletionBarrierTest() override { (void)RenderWorker::releaseCompletionBarrierForTesting(); }
 
   static void armBarrier() {
-    ASSERT_EQ(AsyncRenderer::requestCompletionBarrierForTesting(), Barrier::Off);
-    AsyncRenderer::armRequestedCompletionBarrierForTesting();
-    ASSERT_EQ(AsyncRenderer::completionBarrierForTesting(), Barrier::Armed);
+    ASSERT_EQ(RenderWorker::requestCompletionBarrierForTesting(), Barrier::Off);
+    RenderWorker::armRequestedCompletionBarrierForTesting();
+    ASSERT_EQ(RenderWorker::completionBarrierForTesting(), Barrier::Armed);
   }
 
   static bool waitForBarrier(Barrier state) {
-    return WaitUntil([state] { return AsyncRenderer::completionBarrierForTesting() == state; });
+    return WaitUntil([state] { return RenderWorker::completionBarrierForTesting() == state; });
   }
 
   RenderRequest request(std::uint64_t version) {
@@ -1155,177 +1154,176 @@ protected:
 
 TEST_F(CompletionBarrierTest, HoldsAFinishedRenderOnlyOnceArmed) {
   std::atomic<int> wakeCount = 0;
-  AsyncRenderer asyncRenderer;
-  asyncRenderer.setWakeCallback([&] { ++wakeCount; });
+  RenderWorker renderWorker;
+  renderWorker.setWakeCallback([&] { ++wakeCount; });
 
   // Every sample activation arms the barrier; without a request that must change nothing.
-  AsyncRenderer::armRequestedCompletionBarrierForTesting();
-  EXPECT_EQ(AsyncRenderer::completionBarrierForTesting(), Barrier::Off);
-  ASSERT_EQ(AsyncRenderer::requestCompletionBarrierForTesting(), Barrier::Off);
-  asyncRenderer.requestRender(request(1));
-  ASSERT_TRUE(WaitForNoRenderInFlight(asyncRenderer));
+  RenderWorker::armRequestedCompletionBarrierForTesting();
+  EXPECT_EQ(RenderWorker::completionBarrierForTesting(), Barrier::Off);
+  ASSERT_EQ(RenderWorker::requestCompletionBarrierForTesting(), Barrier::Off);
+  renderWorker.requestRender(request(1));
+  ASSERT_TRUE(WaitForNoRenderInFlight(renderWorker));
   const std::optional<RenderResult> unheld =
-      PollForResult([&] { return asyncRenderer.pollResult(); });
+      PollForResult([&] { return renderWorker.pollResult(); });
   ASSERT_TRUE(unheld.has_value()) << "A requested barrier holds nothing until it is armed.";
   EXPECT_EQ(unheld->version, 1u);
   // The wake fires after the result is staged; count it before measuring the held render.
   ASSERT_TRUE(WaitUntil([&] { return wakeCount >= 1; }));
-  EXPECT_EQ(AsyncRenderer::completionBarrierForTesting(), Barrier::Requested);
+  EXPECT_EQ(RenderWorker::completionBarrierForTesting(), Barrier::Requested);
 
-  AsyncRenderer::armRequestedCompletionBarrierForTesting();
+  RenderWorker::armRequestedCompletionBarrierForTesting();
   const int wakesBeforeHold = wakeCount;
-  asyncRenderer.requestRender(request(2));
+  renderWorker.requestRender(request(2));
   ASSERT_TRUE(waitForBarrier(Barrier::Holding));
-  EXPECT_TRUE(asyncRenderer.isBusy());
-  EXPECT_EQ(asyncRenderer.pollResult(), std::nullopt) << "A held render has no result to poll.";
+  EXPECT_TRUE(renderWorker.isBusy());
+  EXPECT_EQ(renderWorker.pollResult(), std::nullopt) << "A held render has no result to poll.";
   EXPECT_EQ(wakeCount, wakesBeforeHold) << "A held render has not fired its completion wake.";
 
-  EXPECT_EQ(AsyncRenderer::releaseCompletionBarrierForTesting(), Barrier::Holding);
+  EXPECT_EQ(RenderWorker::releaseCompletionBarrierForTesting(), Barrier::Holding);
   ASSERT_TRUE(WaitUntil([&] { return wakeCount > wakesBeforeHold; }))
       << "The released render must wake its owner.";
-  const std::optional<RenderResult> held =
-      PollForResult([&] { return asyncRenderer.pollResult(); });
+  const std::optional<RenderResult> held = PollForResult([&] { return renderWorker.pollResult(); });
   ASSERT_TRUE(held.has_value());
   EXPECT_EQ(held->version, 2u);
-  EXPECT_EQ(AsyncRenderer::completionBarrierForTesting(), Barrier::Off);
+  EXPECT_EQ(RenderWorker::completionBarrierForTesting(), Barrier::Off);
 }
 
 TEST_F(CompletionBarrierTest, PassesASupersededRenderAndHoldsItsReplacement) {
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   ASSERT_NO_FATAL_FAILURE(armBarrier());
-  asyncRenderer.requestRender(request(1));
+  renderWorker.requestRender(request(1));
   ASSERT_TRUE(waitForBarrier(Barrier::Holding));
 
   // Pause the replacement before it renders, so the barrier is seen re-armed in between.
-  asyncRenderer.setReplayDocumentAccessBlockedForTesting(true);
-  asyncRenderer.requestRender(request(2));
+  renderWorker.setReplayDocumentAccessBlockedForTesting(true);
+  renderWorker.requestRender(request(2));
   ASSERT_TRUE(waitForBarrier(Barrier::Armed))
       << "A superseded render publishes nothing, so it must pass the barrier unreleased.";
-  asyncRenderer.setReplayDocumentAccessBlockedForTesting(false);
+  renderWorker.setReplayDocumentAccessBlockedForTesting(false);
   ASSERT_TRUE(waitForBarrier(Barrier::Holding)) << "The replacement must be held in turn.";
-  EXPECT_EQ(asyncRenderer.pollResult(), std::nullopt);
+  EXPECT_EQ(renderWorker.pollResult(), std::nullopt);
 
-  EXPECT_EQ(AsyncRenderer::releaseCompletionBarrierForTesting(), Barrier::Holding);
+  EXPECT_EQ(RenderWorker::releaseCompletionBarrierForTesting(), Barrier::Holding);
   const std::optional<RenderResult> result =
-      PollForResult([&] { return asyncRenderer.pollResult(); });
+      PollForResult([&] { return renderWorker.pollResult(); });
   ASSERT_TRUE(result.has_value());
   EXPECT_EQ(result->version, 2u);
 }
 
 TEST_F(CompletionBarrierTest, PassesCancelledAndShutDownRenders) {
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   ASSERT_NO_FATAL_FAILURE(armBarrier());
-  asyncRenderer.requestRender(request(1));
+  renderWorker.requestRender(request(1));
   ASSERT_TRUE(waitForBarrier(Barrier::Holding));
-  asyncRenderer.cancelInFlight();
-  ASSERT_TRUE(WaitForNoRenderInFlight(asyncRenderer))
+  renderWorker.cancelInFlight();
+  ASSERT_TRUE(WaitForNoRenderInFlight(renderWorker))
       << "A cancelled render must pass the barrier unreleased.";
-  EXPECT_EQ(asyncRenderer.pollResult(), std::nullopt);
-  EXPECT_EQ(AsyncRenderer::completionBarrierForTesting(), Barrier::Armed);
+  EXPECT_EQ(renderWorker.pollResult(), std::nullopt);
+  EXPECT_EQ(RenderWorker::completionBarrierForTesting(), Barrier::Armed);
 
-  asyncRenderer.requestRender(request(2));
+  renderWorker.requestRender(request(2));
   ASSERT_TRUE(waitForBarrier(Barrier::Holding));
   // Shutdown joins the worker, so returning at all shows the held render passed.
-  asyncRenderer.shutdown();
-  EXPECT_EQ(AsyncRenderer::completionBarrierForTesting(), Barrier::Armed);
+  renderWorker.shutdown();
+  EXPECT_EQ(RenderWorker::completionBarrierForTesting(), Barrier::Armed);
 }
 
-TEST(AsyncRendererTest, DeferredCompositorWarmupParticipatesInDocumentAccessGate) {
-  AsyncRenderer asyncRenderer(AsyncRendererStartMode::Deferred);
+TEST(RenderWorkerTest, DeferredCompositorWarmupParticipatesInDocumentAccessGate) {
+  RenderWorker renderWorker({.startMode = RenderWorkerStartMode::Deferred});
 
-  asyncRenderer.stageCompositorWarmupForTesting(/*pending=*/true, /*active=*/false);
-  EXPECT_TRUE(asyncRenderer.isBusy())
+  renderWorker.stageCompositorWarmupForTesting(/*pending=*/true, /*active=*/false);
+  EXPECT_TRUE(renderWorker.isBusy())
       << "A queued warmup is about to take DocumentWriteAccess, so input must cancel it before "
          "touching the live DOM.";
-  asyncRenderer.cancelInFlight();
-  EXPECT_FALSE(asyncRenderer.isBusy()) << "Cancelling an unclaimed warmup releases the gate now.";
+  renderWorker.cancelInFlight();
+  EXPECT_FALSE(renderWorker.isBusy()) << "Cancelling an unclaimed warmup releases the gate now.";
 
-  asyncRenderer.stageCompositorWarmupForTesting(/*pending=*/false, /*active=*/true);
-  EXPECT_TRUE(asyncRenderer.isBusy());
-  asyncRenderer.cancelInFlight();
-  EXPECT_TRUE(asyncRenderer.isBusy())
+  renderWorker.stageCompositorWarmupForTesting(/*pending=*/false, /*active=*/true);
+  EXPECT_TRUE(renderWorker.isBusy());
+  renderWorker.cancelInFlight();
+  EXPECT_TRUE(renderWorker.isBusy())
       << "An active warmup keeps the gate closed until the worker observes cancellation and "
          "releases DocumentWriteAccess.";
-  asyncRenderer.completeCompositorWarmupForTesting();
-  EXPECT_FALSE(asyncRenderer.isBusy());
+  renderWorker.completeCompositorWarmupForTesting();
+  EXPECT_FALSE(renderWorker.isBusy());
 }
 
-TEST(AsyncRendererTest, CancellingDeferredCompositorWarmupCannotLoseDocumentWaiterWake) {
-  AsyncRenderer asyncRenderer(AsyncRendererStartMode::Deferred);
+TEST(RenderWorkerTest, CancellingDeferredCompositorWarmupCannotLoseDocumentWaiterWake) {
+  RenderWorker renderWorker({.startMode = RenderWorkerStartMode::Deferred});
   int wakeCount = 0;
-  asyncRenderer.setWakeCallback([&] { ++wakeCount; });
+  renderWorker.setWakeCallback([&] { ++wakeCount; });
 
-  asyncRenderer.stageCompositorWarmupForTesting(/*pending=*/true, /*active=*/false);
-  asyncRenderer.cancelInFlight();
+  renderWorker.stageCompositorWarmupForTesting(/*pending=*/true, /*active=*/false);
+  renderWorker.cancelInFlight();
   EXPECT_EQ(wakeCount, 1)
       << "Cancelling an unclaimed warmup releases the document gate immediately, so deferred "
          "input needs an immediate retry frame.";
 
-  asyncRenderer.stageCompositorWarmupForTesting(/*pending=*/false, /*active=*/true);
-  asyncRenderer.cancelInFlight();
+  renderWorker.stageCompositorWarmupForTesting(/*pending=*/false, /*active=*/true);
+  renderWorker.cancelInFlight();
   EXPECT_EQ(wakeCount, 1)
       << "An active warmup must keep the document gate closed until its write access is released.";
 
   // Model cancellation arriving after warmup code's final token check but before its document
   // guard and active-state flag are released. The durable waiter, rather than the sampled token,
   // must cause the retry wake at the actual release edge.
-  asyncRenderer.completeCompositorWarmupForTesting();
+  renderWorker.completeCompositorWarmupForTesting();
   EXPECT_EQ(wakeCount, 2);
 
-  asyncRenderer.stageCompositorWarmupForTesting(/*pending=*/false, /*active=*/true);
-  asyncRenderer.completeCompositorWarmupForTesting();
+  renderWorker.stageCompositorWarmupForTesting(/*pending=*/false, /*active=*/true);
+  renderWorker.completeCompositorWarmupForTesting();
   EXPECT_EQ(wakeCount, 2) << "Successful speculative work has no visible state to publish.";
-  asyncRenderer.cancelInFlight();
+  renderWorker.cancelInFlight();
   EXPECT_EQ(wakeCount, 3)
       << "The cancellation API must also close the check-then-act race where the caller observed "
          "busy immediately before the worker released the gate.";
 }
 
-TEST(AsyncRendererTest, BusyWithIdleWakeWakesOnceWhenTheGateOpens) {
+TEST(RenderWorkerTest, BusyWithIdleWakeWakesOnceWhenTheGateOpens) {
   // Everything the worker can reach outlives the renderer, which joins the worker on destruction.
   std::atomic<int> wakeCount = 0;
   svg::SVGDocument document =
       svg::instantiateSubtree(R"svg(<rect width="8" height="8" fill="blue"/>)svg");
   document.setCanvasSize(8, 8);
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer(AsyncRendererStartMode::Deferred);
-  asyncRenderer.setWakeCallback([&] { ++wakeCount; });
+  RenderWorker renderWorker({.startMode = RenderWorkerStartMode::Deferred});
+  renderWorker.setWakeCallback([&] { ++wakeCount; });
 
-  EXPECT_FALSE(asyncRenderer.isBusyWithIdleWake());
-  asyncRenderer.stageCompositorWarmupForTesting(/*pending=*/false, /*active=*/true);
-  asyncRenderer.completeCompositorWarmupForTesting();
+  EXPECT_FALSE(renderWorker.isBusyWithIdleWake());
+  renderWorker.stageCompositorWarmupForTesting(/*pending=*/false, /*active=*/true);
+  renderWorker.completeCompositorWarmupForTesting();
   EXPECT_EQ(wakeCount, 0) << "An idle check must not register a wake for later warmup.";
 
-  asyncRenderer.stageCompositorWarmupForTesting(/*pending=*/true, /*active=*/false);
-  EXPECT_TRUE(asyncRenderer.isBusyWithIdleWake());
+  renderWorker.stageCompositorWarmupForTesting(/*pending=*/true, /*active=*/false);
+  EXPECT_TRUE(renderWorker.isBusyWithIdleWake());
   EXPECT_EQ(wakeCount, 0) << "The caller waits; it must not be woken while the gate is closed.";
   // The worker claims the queued warmup and later releases the document guard.
-  asyncRenderer.stageCompositorWarmupForTesting(/*pending=*/false, /*active=*/true);
-  asyncRenderer.completeCompositorWarmupForTesting();
+  renderWorker.stageCompositorWarmupForTesting(/*pending=*/false, /*active=*/true);
+  renderWorker.completeCompositorWarmupForTesting();
   EXPECT_EQ(wakeCount, 1) << "Speculative warmup publishes nothing, so the release must wake.";
-  asyncRenderer.stageCompositorWarmupForTesting(/*pending=*/false, /*active=*/true);
-  asyncRenderer.completeCompositorWarmupForTesting();
+  renderWorker.stageCompositorWarmupForTesting(/*pending=*/false, /*active=*/true);
+  renderWorker.completeCompositorWarmupForTesting();
   EXPECT_EQ(wakeCount, 1) << "One check registers one wake.";
 
   // A foreground render supplies its own completion wake. Warmup above is staged through the test
   // hooks; this path runs the real worker.
-  asyncRenderer.setReplayDocumentAccessBlockedForTesting(true);
-  asyncRenderer.requestRender(RenderRequest(renderer, document));
-  asyncRenderer.start();
-  EXPECT_TRUE(asyncRenderer.isBusyWithIdleWake());
+  renderWorker.setReplayDocumentAccessBlockedForTesting(true);
+  renderWorker.requestRender(RenderRequest(renderer, document));
+  renderWorker.start();
+  EXPECT_TRUE(renderWorker.isBusyWithIdleWake());
   EXPECT_EQ(wakeCount, 1);
-  asyncRenderer.setReplayDocumentAccessBlockedForTesting(false);
+  renderWorker.setReplayDocumentAccessBlockedForTesting(false);
   // The worker stages the result, then calls the wake callback after releasing its lock, so the
   // render can leave flight before its wake runs. Wait for the wake itself; the bound only guards
   // against a hang.
   const tests::HangGuard guard;
-  ASSERT_TRUE(asyncRenderer.waitUntilNoRenderInFlightForTesting(guard.deadline()));
+  ASSERT_TRUE(renderWorker.waitUntilNoRenderInFlightForTesting(guard.deadline()));
   EXPECT_TRUE(WaitUntil([&] { return wakeCount.load() >= 2; }, guard.deadline()))
       << "The foreground render must wake the caller when it completes; wakes=" << wakeCount;
-  EXPECT_TRUE(asyncRenderer.pollResult().has_value());
+  EXPECT_TRUE(renderWorker.pollResult().has_value());
 }
 
-TEST(AsyncRendererTest, FirstDocumentResultWarmsLayerTilesBeforePublishing) {
+TEST(RenderWorkerTest, FirstDocumentResultWarmsLayerTilesBeforePublishing) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <defs>
       <filter id="f"><feGaussianBlur stdDeviation="2"/></filter>
@@ -1336,27 +1334,27 @@ TEST(AsyncRendererTest, FirstDocumentResultWarmsLayerTilesBeforePublishing) {
   )svg");
   document.setCanvasSize(16, 16);
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   RenderRequest request(renderer, document);
   request.version = 1;
   request.documentGeneration = 1;
-  asyncRenderer.requestRender(request);
-  const std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+  renderWorker.requestRender(request);
+  const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
   ASSERT_TRUE(result.has_value());
 
-  const auto stats = asyncRenderer.compositorRenderFrameStats();
+  const auto stats = renderWorker.compositorRenderFrameStats();
   EXPECT_GT(stats.firstFrameDrawMs, 0.0);
   EXPECT_GT(stats.firstFrameWarmupMs, 0.0)
       << "The first accepted non-Off result must finish its compositor tile warmup";
-  EXPECT_FALSE(asyncRenderer.compositorState().firstFrameWarmupPending);
+  EXPECT_FALSE(renderWorker.compositorState().firstFrameWarmupPending);
   EXPECT_FALSE(ContainsFullCanvasTile(*result));
   auto filtered = document.querySelector("#filtered");
   ASSERT_TRUE(filtered.has_value());
   EXPECT_NE(FindLayerTile(*result, filtered->unsafeEntityHandle().entity()), nullptr);
 }
 
-TEST(AsyncRendererTest, MultiSelectActiveDragMarksEverySelectedLayerAsDragTarget) {
+TEST(RenderWorkerTest, MultiSelectActiveDragMarksEverySelectedLayerAsDragTarget) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="r1" x="10" y="10" width="20" height="20" fill="red" />
     <rect id="r2" x="50" y="10" width="20" height="20" fill="blue" />
@@ -1371,7 +1369,7 @@ TEST(AsyncRendererTest, MultiSelectActiveDragMarksEverySelectedLayerAsDragTarget
   const Entity r2Entity = r2->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   RenderRequest request(renderer, document);
   request.version = 1;
@@ -1388,9 +1386,9 @@ TEST(AsyncRendererTest, MultiSelectActiveDragMarksEverySelectedLayerAsDragTarget
       .dragGeneration = 17,
       .contentIdentity = PresentationIdentity{.documentGeneration = 1, .version = 1},
   };
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
-  const std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+  const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
   ASSERT_TRUE(result.has_value());
   ASSERT_TRUE(result->compositedPreview.has_value());
   ASSERT_TRUE(result->compositedPreview->representedDragPreview.has_value());
@@ -1412,7 +1410,7 @@ TEST(AsyncRendererTest, MultiSelectActiveDragMarksEverySelectedLayerAsDragTarget
   EXPECT_NE(dragTileFor(r2Entity), result->compositedPreview->tiles.end());
 }
 
-TEST(AsyncRendererTest, SelectedZoomOnlyComposesRequestedSnapshots) {
+TEST(RenderWorkerTest, SelectedZoomOnlyComposesRequestedSnapshots) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <rect width="64" height="64" fill="white"/>
@@ -1432,7 +1430,7 @@ TEST(AsyncRendererTest, SelectedZoomOnlyComposesRequestedSnapshots) {
   viewport.panScreenPoint = Vector2d(32.0, 32.0);
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   std::uint64_t version = 0;
   const auto renderAtZoom = [&](double zoom, bool capture) {
     viewport.zoomAround(zoom, viewport.paneCenter());
@@ -1449,8 +1447,8 @@ TEST(AsyncRendererTest, SelectedZoomOnlyComposesRequestedSnapshots) {
         .interactionKind = svg::compositor::InteractionHint::Selection,
     };
     request.captureCpuSnapshot = capture;
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
   ASSERT_THAT(renderAtZoom(1.0, false), testing::Optional(testing::_));
 
@@ -1460,24 +1458,24 @@ TEST(AsyncRendererTest, SelectedZoomOnlyComposesRequestedSnapshots) {
   EXPECT_THAT(tiled->compositedPreview->tiles, testing::Not(testing::IsEmpty()));
   EXPECT_THAT(FindLayerTile(*tiled, entity), testing::NotNull());
   EXPECT_THAT(tiled->bitmap.pixels, testing::IsEmpty());
-  EXPECT_EQ(asyncRenderer.compositorRenderFrameStats().mainComposeCount, 0)
+  EXPECT_EQ(renderWorker.compositorRenderFrameStats().mainComposeCount, 0)
       << "tile presentation must not also compose an unused main frame after zoom";
 
   const auto captured = renderAtZoom(2.0, true);
   ASSERT_THAT(captured, testing::Optional(testing::_));
-  EXPECT_EQ(asyncRenderer.compositorRenderFrameStats().mainComposeCount, 1);
+  EXPECT_EQ(renderWorker.compositorRenderFrameStats().mainComposeCount, 1);
   ASSERT_THAT(captured->bitmap.pixels, testing::Not(testing::IsEmpty()));
 
   svg::Renderer referenceRenderer;
-  AsyncRenderer referenceAsyncRenderer;
-  referenceAsyncRenderer.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  RenderWorker referenceRenderWorker;
+  referenceRenderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
   RenderRequest referenceRequest(referenceRenderer, document);
   referenceRequest.version = 1;
   referenceRequest.documentGeneration = 1;
   referenceRequest.rasterViewport = viewport.rasterViewport();
   referenceRequest.captureCpuSnapshot = true;
-  referenceAsyncRenderer.requestRender(referenceRequest);
-  const auto reference = WaitForRenderResult(referenceAsyncRenderer);
+  referenceRenderWorker.requestRender(referenceRequest);
+  const auto reference = WaitForRenderResult(referenceRenderWorker);
   ASSERT_THAT(reference, testing::Optional(testing::_));
   tests::CompareBitmapToBitmap(captured->bitmap, reference->bitmap, "selected_zoom_capture",
                                tests::PixelmatchIdentityParams());
@@ -1486,11 +1484,11 @@ TEST(AsyncRendererTest, SelectedZoomOnlyComposesRequestedSnapshots) {
   ASSERT_THAT(tiledAgain, testing::Optional(testing::_));
   ASSERT_THAT(tiledAgain->compositedPreview, testing::Optional(testing::_));
   EXPECT_THAT(tiledAgain->compositedPreview->tiles, testing::Not(testing::IsEmpty()));
-  EXPECT_EQ(asyncRenderer.compositorRenderFrameStats().mainComposeCount, 0)
+  EXPECT_EQ(renderWorker.compositorRenderFrameStats().mainComposeCount, 0)
       << "a prior snapshot request must not make tile-only frames compose again";
 }
 
-TEST(AsyncRendererTest, NestedMultiSelectionNeverPublishesOverlappingLayers) {
+TEST(RenderWorkerTest, NestedMultiSelectionNeverPublishesOverlappingLayers) {
   constexpr std::string_view kNestedSelectionSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <rect x="0" y="0" width="64" height="64" fill="white"/>
@@ -1509,7 +1507,7 @@ TEST(AsyncRendererTest, NestedMultiSelectionNeverPublishesOverlappingLayers) {
   const Entity childEntity = child->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   RenderRequest request(renderer, document);
   request.version = 1;
   request.documentGeneration = 1;
@@ -1520,8 +1518,8 @@ TEST(AsyncRendererTest, NestedMultiSelectionNeverPublishesOverlappingLayers) {
       .extraEntities = {childEntity},
       .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
   };
-  asyncRenderer.requestRender(request);
-  const std::optional<RenderResult> layered = WaitForRenderResult(asyncRenderer);
+  renderWorker.requestRender(request);
+  const std::optional<RenderResult> layered = WaitForRenderResult(renderWorker);
 
   ASSERT_TRUE(layered.has_value());
   ASSERT_TRUE(layered->compositedPreview.has_value());
@@ -1540,7 +1538,7 @@ TEST(AsyncRendererTest, NestedMultiSelectionNeverPublishesOverlappingLayers) {
   const Entity reversedParentEntity = reversedParent->unsafeEntityHandle().entity();
   const Entity reversedChildEntity = reversedChild->unsafeEntityHandle().entity();
   svg::Renderer reversedRenderer;
-  AsyncRenderer reversedAsyncRenderer;
+  RenderWorker reversedRenderWorker;
   RenderRequest reversedRequest(reversedRenderer, reversedDocument);
   reversedRequest.version = 1;
   reversedRequest.documentGeneration = 1;
@@ -1551,8 +1549,8 @@ TEST(AsyncRendererTest, NestedMultiSelectionNeverPublishesOverlappingLayers) {
       .extraEntities = {reversedParentEntity},
       .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
   };
-  reversedAsyncRenderer.requestRender(reversedRequest);
-  const std::optional<RenderResult> reversed = WaitForRenderResult(reversedAsyncRenderer);
+  reversedRenderWorker.requestRender(reversedRequest);
+  const std::optional<RenderResult> reversed = WaitForRenderResult(reversedRenderWorker);
   ASSERT_TRUE(reversed.has_value());
   ASSERT_TRUE(reversed->compositedPreview.has_value());
   EXPECT_NE(FindLayerTile(*reversed, reversedChildEntity), nullptr);
@@ -1563,7 +1561,7 @@ TEST(AsyncRendererTest, NestedMultiSelectionNeverPublishesOverlappingLayers) {
   svg::SVGDocument referenceDocument = svg::instantiateSubtree(std::string(kNestedSelectionSvg));
   referenceDocument.setCanvasSize(64, 64);
   svg::Renderer referenceRenderer;
-  AsyncRenderer directRenderer;
+  RenderWorker directRenderer;
   directRenderer.setCompositedRenderingMode(CompositedRenderingMode::Off);
   RenderRequest referenceRequest(referenceRenderer, referenceDocument);
   referenceRequest.version = 1;
@@ -1604,7 +1602,7 @@ std::vector<RenderResult> RenderSelectionSequence(std::string_view svgSource, co
   *selectedEntity = selected->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   std::vector<RenderResult> results;
   for (std::size_t index = 0; index < selectPerRender.size(); ++index) {
     RenderRequest request(renderer, document);
@@ -1617,8 +1615,8 @@ std::vector<RenderResult> RenderSelectionSequence(std::string_view svgSource, co
           .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
       };
     }
-    asyncRenderer.requestRender(request);
-    std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
     if (!result.has_value()) {
       ADD_FAILURE() << "render " << index + 1 << " produced no result";
       return {};
@@ -1628,7 +1626,7 @@ std::vector<RenderResult> RenderSelectionSequence(std::string_view svgSource, co
   return results;
 }
 
-TEST(AsyncRendererTest, PublishesAdmittedInteractionPromotionWithItsBudgetInputs) {
+TEST(RenderWorkerTest, PublishesAdmittedInteractionPromotionWithItsBudgetInputs) {
   // The first render has no selection, so its retained tiles exist when the second render
   // requests the promotion and the sampled retained total is nonzero.
   constexpr std::array<bool, 2> kSelectPerRender = {false, true};
@@ -1660,7 +1658,7 @@ TEST(AsyncRendererTest, PublishesAdmittedInteractionPromotionWithItsBudgetInputs
             Field("memoryBudgetBytes", &InteractionPromotionOutcome::memoryBudgetBytes, budget)));
 }
 
-TEST(AsyncRendererTest, PublishesRefusedInteractionPromotionReason) {
+TEST(RenderWorkerTest, PublishesRefusedInteractionPromotionReason) {
   // The selected rectangle's complete interaction tile is far larger than the largest tile the
   // compositor admits. The first request is admitted before the compositor has a viewport, and its
   // first frame drops the oversized tile. Every later request, the retry in that render and the
@@ -1693,7 +1691,7 @@ TEST(AsyncRendererTest, PublishesRefusedInteractionPromotionReason) {
             Field("memoryBudgetBytes", &InteractionPromotionOutcome::memoryBudgetBytes, budget)));
 }
 
-TEST(AsyncRendererTest, PendingParentDemotionDoesNotClaimMovableChildCoverage) {
+TEST(RenderWorkerTest, PendingParentDemotionDoesNotClaimMovableChildCoverage) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <g id="parent">
@@ -1710,7 +1708,7 @@ TEST(AsyncRendererTest, PendingParentDemotionDoesNotClaimMovableChildCoverage) {
   const Entity childEntity = child->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   const auto renderSelected = [&](std::uint64_t version, Entity selectedEntity) {
     RenderRequest request(renderer, document);
     request.version = version;
@@ -1720,8 +1718,8 @@ TEST(AsyncRendererTest, PendingParentDemotionDoesNotClaimMovableChildCoverage) {
         .entity = selectedEntity,
         .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
     };
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
 
   const std::optional<RenderResult> parentResult = renderSelected(1, parentEntity);
@@ -1739,7 +1737,7 @@ TEST(AsyncRendererTest, PendingParentDemotionDoesNotClaimMovableChildCoverage) {
       << "A pending previous-selection parent is not a movable layer for the child request";
 }
 
-TEST(AsyncRendererE2ETest, UnbundledDonnerDDragMarksEveryComponentAsDragTarget) {
+TEST(RenderWorkerE2ETest, UnbundledDonnerDDragMarksEveryComponentAsDragTarget) {
   const donner::tests::RequiredRunfile splashFile =
       donner::tests::ReadRequiredRunfile("donner_splash.svg");
   DONNER_REQUIRE_RUNFILE(splashFile);
@@ -1766,7 +1764,7 @@ TEST(AsyncRendererE2ETest, UnbundledDonnerDDragMarksEveryComponentAsDragTarget) 
   EXPECT_EQ(activeDrag->extraEntities, std::vector<Entity>{secondEntity});
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   RenderRequest request(renderer, app.document().document());
   request.version = 1;
@@ -1780,9 +1778,9 @@ TEST(AsyncRendererE2ETest, UnbundledDonnerDDragMarksEveryComponentAsDragTarget) 
       .documentFromCachedDocument = activeDrag->documentFromCachedDocument,
       .dragGeneration = activeDrag->dragGeneration,
   };
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
-  const std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+  const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
   ASSERT_TRUE(result.has_value());
   ASSERT_TRUE(result->compositedPreview.has_value());
   ASSERT_TRUE(result->compositedPreview->representedDragPreview.has_value());
@@ -1799,7 +1797,7 @@ TEST(AsyncRendererE2ETest, UnbundledDonnerDDragMarksEveryComponentAsDragTarget) 
   EXPECT_NE(dragTileFor(secondEntity), result->compositedPreview->tiles.end());
 }
 
-TEST(AsyncRendererTest, OffModeFullCanvasCarriesBoundedRasterViewportGeometry) {
+TEST(RenderWorkerTest, OffModeFullCanvasCarriesBoundedRasterViewportGeometry) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect x="150" y="250" width="20" height="20" fill="red" />
   )svg");
@@ -1807,8 +1805,8 @@ TEST(AsyncRendererTest, OffModeFullCanvasCarriesBoundedRasterViewportGeometry) {
   document.setCanvasSize(8192, 8192);
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
-  asyncRenderer.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  RenderWorker renderWorker;
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
 
   RenderRequest request(renderer, document);
   request.version = 1;
@@ -1820,9 +1818,9 @@ TEST(AsyncRendererTest, OffModeFullCanvasCarriesBoundedRasterViewportGeometry) {
           Transform2d::Translate(Vector2d(-150.0, -250.0)) * Transform2d::Scale(4.0),
       .viewportBounded = true,
   };
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
-  const std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+  const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
   ASSERT_TRUE(result.has_value());
   ASSERT_TRUE(result->compositedPreview.has_value());
   ASSERT_EQ(result->compositedPreview->tiles.size(), 1u);
@@ -1833,7 +1831,7 @@ TEST(AsyncRendererTest, OffModeFullCanvasCarriesBoundedRasterViewportGeometry) {
   EXPECT_EQ(tile.bitmapDimsDoc, Vector2d(100.0, 80.0));
 }
 
-TEST(AsyncRendererTest, FreshOffModeFullCanvasFramesHaveDistinctTextureIdentity) {
+TEST(RenderWorkerTest, FreshOffModeFullCanvasFramesHaveDistinctTextureIdentity) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">
       <rect x="0" y="0" width="100" height="100" fill="red"/>
@@ -1843,8 +1841,8 @@ TEST(AsyncRendererTest, FreshOffModeFullCanvasFramesHaveDistinctTextureIdentity)
   document.setCanvasSize(200, 100);
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
-  asyncRenderer.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  RenderWorker renderWorker;
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
   RenderRequest request(renderer, document);
   request.version = 7;
   request.documentGeneration = 1;
@@ -1855,14 +1853,14 @@ TEST(AsyncRendererTest, FreshOffModeFullCanvasFramesHaveDistinctTextureIdentity)
       .outputFromDocument = Transform2d::Scale(0.64),
       .viewportBounded = true,
   };
-  asyncRenderer.requestRender(request);
-  const std::optional<RenderResult> first = WaitForRenderResult(asyncRenderer);
+  renderWorker.requestRender(request);
+  const std::optional<RenderResult> first = WaitForRenderResult(renderWorker);
 
   request.rasterViewport.documentRect = Box2d::FromXYWH(100.0, 0.0, 100.0, 100.0);
   request.rasterViewport.outputFromDocument =
       Transform2d::Translate(Vector2d(-100.0, 0.0)) * Transform2d::Scale(0.64);
-  asyncRenderer.requestRender(request);
-  const std::optional<RenderResult> second = WaitForRenderResult(asyncRenderer);
+  renderWorker.requestRender(request);
+  const std::optional<RenderResult> second = WaitForRenderResult(renderWorker);
 
   ASSERT_TRUE(first.has_value());
   ASSERT_TRUE(second.has_value());
@@ -1898,7 +1896,7 @@ TEST(AsyncRendererTest, FreshOffModeFullCanvasFramesHaveDistinctTextureIdentity)
               Rgba(::testing::Lt(80), ::testing::Lt(80), Gt(200), Gt(200)));
 }
 
-TEST(AsyncRendererTest, SimpleIdleSelectionPublishesThreeImmediateLayers) {
+TEST(RenderWorkerTest, SimpleIdleSelectionPublishesThreeImmediateLayers) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="under" x="2" y="2" width="8" height="8" fill="blue" />
     <rect id="target" x="24" y="2" width="8" height="8" fill="red" />
@@ -1911,19 +1909,19 @@ TEST(AsyncRendererTest, SimpleIdleSelectionPublishesThreeImmediateLayers) {
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
     // 30s budget - generous for a loaded self-hosted CI runner (see
     // WaitForRenderResult).
-    return WaitForRenderResult(asyncRenderer);
+    return WaitForRenderResult(renderWorker);
   };
   const auto postSelection = [&](std::uint64_t version) {
     RenderRequest request(renderer, document);
     request.version = version;
     request.documentGeneration = 1;
     request.selectedEntity = targetEntity;
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
     return waitForResult();
   };
 
@@ -1939,7 +1937,7 @@ TEST(AsyncRendererTest, SimpleIdleSelectionPublishesThreeImmediateLayers) {
     EXPECT_EQ(result->compositedPreview->tiles[2].kind,
               RenderResult::CompositedTile::Kind::Immediate);
 
-    const auto compositeTiles = asyncRenderer.compositorCompositeTiles();
+    const auto compositeTiles = renderWorker.compositorCompositeTiles();
     ASSERT_EQ(compositeTiles.size(), 3u) << DescribeCompositeSegments(compositeTiles);
     EXPECT_TRUE(
         std::ranges::all_of(compositeTiles, [](const auto& tile) { return tile.immediate; }))
@@ -1949,11 +1947,11 @@ TEST(AsyncRendererTest, SimpleIdleSelectionPublishesThreeImmediateLayers) {
   };
 
   expectThreeImmediateLayers(postSelection(1));
-  asyncRenderer.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
+  renderWorker.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
   expectThreeImmediateLayers(postSelection(2));
 }
 
-TEST(AsyncRendererE2ETest, SplashDonnerSelectionExposesEligibleStaticSpansForLayerPanel) {
+TEST(RenderWorkerE2ETest, SplashDonnerSelectionExposesEligibleStaticSpansForLayerPanel) {
   const donner::tests::RequiredRunfile splashFile =
       donner::tests::ReadRequiredRunfile("donner_splash.svg");
   DONNER_REQUIRE_RUNFILE(splashFile);
@@ -1969,7 +1967,7 @@ TEST(AsyncRendererE2ETest, SplashDonnerSelectionExposesEligibleStaticSpansForLay
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   RenderRequest request(renderer, app.document().document());
   request.version = 1;
@@ -1980,14 +1978,14 @@ TEST(AsyncRendererE2ETest, SplashDonnerSelectionExposesEligibleStaticSpansForLay
       .entity = targetEntity,
       .interactionKind = svg::compositor::InteractionHint::Selection,
   };
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
-  const std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+  const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
   ASSERT_THAT(result, ::testing::Optional(::testing::_))
       << "No layer preview at output size " << rasterViewport.outputSizePx;
   ASSERT_TRUE(result->compositedPreview.has_value());
 
-  const auto compositeTiles = asyncRenderer.compositorCompositeTiles();
+  const auto compositeTiles = renderWorker.compositorCompositeTiles();
   const auto isSegment = [](const auto& tile) {
     return tile.kind == svg::compositor::CompositorController::CompositeTileSnapshot::Kind::Segment;
   };
@@ -2016,7 +2014,7 @@ TEST(AsyncRendererE2ETest, SplashDonnerSelectionExposesEligibleStaticSpansForLay
       << DescribeCompositeSegments(compositeTiles);
 }
 
-TEST(AsyncRendererE2ETest, SplashDonnerNDragPublishesImmediateLayerForLayerPanel) {
+TEST(RenderWorkerE2ETest, SplashDonnerNDragPublishesImmediateLayerForLayerPanel) {
   const donner::tests::RequiredRunfile splashFile =
       donner::tests::ReadRequiredRunfile("donner_splash.svg");
   DONNER_REQUIRE_RUNFILE(splashFile);
@@ -2033,7 +2031,7 @@ TEST(AsyncRendererE2ETest, SplashDonnerNDragPublishesImmediateLayerForLayerPanel
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   RenderRequest request(renderer, app.document().document());
   request.version = 1;
@@ -2044,9 +2042,9 @@ TEST(AsyncRendererE2ETest, SplashDonnerNDragPublishesImmediateLayerForLayerPanel
       .entity = targetEntity,
       .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
   };
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
-  const std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+  const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
   ASSERT_THAT(result, ::testing::Optional(::testing::_))
       << "No layer preview at output size " << rasterViewport.outputSizePx;
   ASSERT_TRUE(result->compositedPreview.has_value());
@@ -2054,7 +2052,7 @@ TEST(AsyncRendererE2ETest, SplashDonnerNDragPublishesImmediateLayerForLayerPanel
   EXPECT_FALSE(resources.filterBudgetRejected);
   EXPECT_FALSE(resources.surfaceBudgetRejected);
 
-  const auto compositeTiles = asyncRenderer.compositorCompositeTiles();
+  const auto compositeTiles = renderWorker.compositorCompositeTiles();
   const std::string targetTileId = "layer:" + std::to_string(static_cast<unsigned>(targetEntity));
   const auto dragTile =
       std::find_if(compositeTiles.begin(), compositeTiles.end(), [&](const auto& tile) {
@@ -2071,16 +2069,16 @@ TEST(AsyncRendererE2ETest, SplashDonnerNDragPublishesImmediateLayerForLayerPanel
       << DescribeCompositeSegments(compositeTiles);
 }
 
-constexpr bool kAsyncRendererWallclockTestsEnabled =
-#ifdef DONNER_ASYNC_RENDERER_WALLCLOCK_TESTS
+constexpr bool kRenderWorkerWallclockTestsEnabled =
+#ifdef DONNER_RENDER_WORKER_WALLCLOCK_TESTS
     true;
 #else
     false;
 #endif
 
-TEST(AsyncRendererTest, IdleMaintenanceWakeRunsOnWorkerWithoutAFrame) {
+TEST(RenderWorkerTest, IdleMaintenanceWakeRunsOnWorkerWithoutAFrame) {
   std::atomic<int> polls{0};
-  AsyncRenderer renderer;
+  RenderWorker renderer;
   renderer.setIdleMaintenance([&] { polls.fetch_add(1, std::memory_order_release); },
                               [] { return false; });
   const tests::HangGuard guard;
@@ -2099,7 +2097,7 @@ TEST(AsyncRendererTest, IdleMaintenanceWakeRunsOnWorkerWithoutAFrame) {
 // render, the editor's main loop must learn about the result on the
 // NEXT ImGui frame, not on the next mouse event. The mechanism is the
 // `setWakeCallback` hook, which the worker invokes after every
-// Busy→Done transition (`AsyncRenderer.cc` releases the mutex before
+// Busy→Done transition (`RenderWorker.cc` releases the mutex before
 // firing it). The editor wires this to `glfwPostEmptyEvent` so a
 // blocked `glfwWaitEvents` returns immediately.
 //
@@ -2108,7 +2106,7 @@ TEST(AsyncRendererTest, IdleMaintenanceWakeRunsOnWorkerWithoutAFrame) {
 // before any `pollResult()` call. Without the wake (or if the worker
 // regresses to firing it inside the lock + before state==Done), the
 // future never completes and the test times out.
-TEST(AsyncRendererTest, WakeCallbackFiresOnDoneTransitionBeforePollResult) {
+TEST(RenderWorkerTest, WakeCallbackFiresOnDoneTransitionBeforePollResult) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="r" x="0" y="0" width="16" height="16" fill="red" />
   )svg");
@@ -2118,9 +2116,9 @@ TEST(AsyncRendererTest, WakeCallbackFiresOnDoneTransitionBeforePollResult) {
   // Wake state outlives the worker that calls into it.
   std::promise<void> wakeFired;
   std::atomic<int> wakeCount{0};
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
-  asyncRenderer.setWakeCallback([&] {
+  renderWorker.setWakeCallback([&] {
     // First wake completes the promise; subsequent wakes (if any -
     // they shouldn't happen for a single request) just bump the count.
     const int prev = wakeCount.fetch_add(1, std::memory_order_acq_rel);
@@ -2131,7 +2129,7 @@ TEST(AsyncRendererTest, WakeCallbackFiresOnDoneTransitionBeforePollResult) {
 
   RenderRequest request(renderer, document);
   request.version = 1;
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
   // Block on the wake. Without the callback, this would never fire and
   // the wait would end at the stall guard.
@@ -2141,7 +2139,7 @@ TEST(AsyncRendererTest, WakeCallbackFiresOnDoneTransitionBeforePollResult) {
 
   // Wake fires after the Done transition, so pollResult() must now
   // return the result on the first call - no spinning needed.
-  std::optional<RenderResult> result = asyncRenderer.pollResult();
+  std::optional<RenderResult> result = renderWorker.pollResult();
   ASSERT_TRUE(result.has_value())
       << "pollResult returned nothing after wake fired; state machine bug.";
 
@@ -2149,13 +2147,13 @@ TEST(AsyncRendererTest, WakeCallbackFiresOnDoneTransitionBeforePollResult) {
   EXPECT_EQ(wakeCount.load(std::memory_order_acquire), 1);
 }
 
-TEST(AsyncRendererTest, HiddenCompositorDiagnosticsSkipInspectorSnapshots) {
+TEST(RenderWorkerTest, HiddenCompositorDiagnosticsSkipInspectorSnapshots) {
   svg::SVGDocument document =
       svg::instantiateSubtree(R"svg(<rect x="8" y="8" width="24" height="24" fill="blue"/>)svg");
   document.setCanvasSize(64, 64);
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
-  asyncRenderer.setCompositorDiagnosticsEnabled(false);
+  RenderWorker renderWorker;
+  renderWorker.setCompositorDiagnosticsEnabled(false);
 
   RenderRequest request(renderer, document);
   request.version = 1;
@@ -2166,17 +2164,17 @@ TEST(AsyncRendererTest, HiddenCompositorDiagnosticsSkipInspectorSnapshots) {
       .semanticCanvasSizePx = Vector2i(64, 64),
       .outputFromDocument = Transform2d(),
   };
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
-  const std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+  const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
   ASSERT_TRUE(result.has_value());
   EXPECT_DOUBLE_EQ(result->workerTiming.diagnosticsMs, 0.0);
-  EXPECT_THAT(asyncRenderer.compositorLayerInspectorRows(), testing::IsEmpty());
-  EXPECT_THAT(asyncRenderer.compositorSegmentInspectorRows(), testing::IsEmpty());
-  EXPECT_THAT(asyncRenderer.compositorCompositeTiles(), testing::IsEmpty());
+  EXPECT_THAT(renderWorker.compositorLayerInspectorRows(), testing::IsEmpty());
+  EXPECT_THAT(renderWorker.compositorSegmentInspectorRows(), testing::IsEmpty());
+  EXPECT_THAT(renderWorker.compositorCompositeTiles(), testing::IsEmpty());
 }
 
-TEST(AsyncRendererTest, RenderInFlightForTestingExcludesStagedDoneResult) {
+TEST(RenderWorkerTest, RenderInFlightForTestingExcludesStagedDoneResult) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect x="0" y="0" width="16" height="16" fill="red" />
   )svg");
@@ -2185,97 +2183,97 @@ TEST(AsyncRendererTest, RenderInFlightForTestingExcludesStagedDoneResult) {
   svg::Renderer renderer;
   // Wake state outlives the worker that calls into it.
   std::promise<void> wakeFired;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
-  asyncRenderer.setWakeCallback([&] { wakeFired.set_value(); });
+  renderWorker.setWakeCallback([&] { wakeFired.set_value(); });
 
   RenderRequest request(renderer, document);
   request.version = 1;
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
   auto wakeFuture = wakeFired.get_future();
   const auto status = wakeFuture.wait_until(tests::HangGuard().deadline());
   ASSERT_EQ(status, std::future_status::ready) << "render result was not staged";
 
-  EXPECT_FALSE(asyncRenderer.hasRenderInFlightForTesting());
-  EXPECT_TRUE(asyncRenderer.isBusy()) << "staged Done result should still block new requests";
+  EXPECT_FALSE(renderWorker.hasRenderInFlightForTesting());
+  EXPECT_TRUE(renderWorker.isBusy()) << "staged Done result should still block new requests";
 
-  std::optional<RenderResult> result = asyncRenderer.pollResult();
+  std::optional<RenderResult> result = renderWorker.pollResult();
   ASSERT_TRUE(result.has_value());
-  ASSERT_TRUE(WaitForNoRenderInFlight(asyncRenderer));
-  EXPECT_FALSE(asyncRenderer.isBusy());
+  ASSERT_TRUE(WaitForNoRenderInFlight(renderWorker));
+  EXPECT_FALSE(renderWorker.isBusy());
 }
 
-TEST(AsyncRendererTest, ReplayResultHoldWithholdsStagedDoneResultForPollAttempts) {
+TEST(RenderWorkerTest, ReplayResultHoldWithholdsStagedDoneResultForPollAttempts) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect x="0" y="0" width="16" height="16" fill="red" />
   )svg");
   document.setCanvasSize(32, 32);
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
-  asyncRenderer.setReplayResultHoldFramesForTesting(2);
+  RenderWorker renderWorker;
+  renderWorker.setReplayResultHoldFramesForTesting(2);
 
   RenderRequest request(renderer, document);
   request.version = 1;
-  asyncRenderer.requestRender(request);
-  ASSERT_TRUE(WaitForNoRenderInFlight(asyncRenderer));
+  renderWorker.requestRender(request);
+  ASSERT_TRUE(WaitForNoRenderInFlight(renderWorker));
 
-  EXPECT_FALSE(asyncRenderer.pollResult().has_value());
-  EXPECT_TRUE(asyncRenderer.isBusy());
-  EXPECT_FALSE(asyncRenderer.pollResult().has_value());
-  EXPECT_TRUE(asyncRenderer.isBusy());
-  EXPECT_EQ(asyncRenderer.replayResultHoldPollCountForTesting(), 2u);
+  EXPECT_FALSE(renderWorker.pollResult().has_value());
+  EXPECT_TRUE(renderWorker.isBusy());
+  EXPECT_FALSE(renderWorker.pollResult().has_value());
+  EXPECT_TRUE(renderWorker.isBusy());
+  EXPECT_EQ(renderWorker.replayResultHoldPollCountForTesting(), 2u);
 
-  std::optional<RenderResult> result = asyncRenderer.pollResult();
+  std::optional<RenderResult> result = renderWorker.pollResult();
   ASSERT_TRUE(result.has_value());
-  ASSERT_TRUE(WaitForNoRenderInFlight(asyncRenderer));
-  EXPECT_FALSE(asyncRenderer.isBusy());
+  ASSERT_TRUE(WaitForNoRenderInFlight(renderWorker));
+  EXPECT_FALSE(renderWorker.isBusy());
 }
 
-TEST(AsyncRendererTest, ExplicitReplayResultHoldReleaseAdoptsCurrentAndFutureResults) {
+TEST(RenderWorkerTest, ExplicitReplayResultHoldReleaseAdoptsCurrentAndFutureResults) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect x="0" y="0" width="16" height="16" fill="red" />
   )svg");
   document.setCanvasSize(32, 32);
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
-  asyncRenderer.setReplayResultHoldFramesForTesting(2);
+  RenderWorker renderWorker;
+  renderWorker.setReplayResultHoldFramesForTesting(2);
   RenderRequest request(renderer, document);
   request.version = 1;
-  asyncRenderer.requestRender(request);
-  ASSERT_THAT(WaitForNoRenderInFlight(asyncRenderer), testing::IsTrue());
-  EXPECT_THAT(asyncRenderer.pollResult(), testing::Eq(std::nullopt));
-  ASSERT_THAT(asyncRenderer.isBusy(), testing::IsTrue());
-  const std::uint64_t heldPolls = asyncRenderer.replayResultHoldPollCountForTesting();
+  renderWorker.requestRender(request);
+  ASSERT_THAT(WaitForNoRenderInFlight(renderWorker), testing::IsTrue());
+  EXPECT_THAT(renderWorker.pollResult(), testing::Eq(std::nullopt));
+  ASSERT_THAT(renderWorker.isBusy(), testing::IsTrue());
+  const std::uint64_t heldPolls = renderWorker.replayResultHoldPollCountForTesting();
 
   const std::thread::id hostThread = std::this_thread::get_id();
   bool releaseWakeObserved = false;
-  asyncRenderer.setWakeCallback([hostThread, &releaseWakeObserved] {
+  renderWorker.setWakeCallback([hostThread, &releaseWakeObserved] {
     if (std::this_thread::get_id() == hostThread) {
       releaseWakeObserved = true;
     }
   });
-  asyncRenderer.releaseReplayResultHoldForTesting();
-  asyncRenderer.setWakeCallback({});
+  renderWorker.releaseReplayResultHoldForTesting();
+  renderWorker.setWakeCallback({});
   EXPECT_THAT(releaseWakeObserved, testing::IsTrue());
-  std::optional<RenderResult> heldResult = asyncRenderer.pollResult();
+  std::optional<RenderResult> heldResult = renderWorker.pollResult();
   ASSERT_THAT(heldResult, testing::Optional(testing::_));
   EXPECT_THAT(heldResult->version, testing::Eq(1u));
-  EXPECT_THAT(asyncRenderer.replayResultHoldPollCountForTesting(), testing::Eq(heldPolls));
+  EXPECT_THAT(renderWorker.replayResultHoldPollCountForTesting(), testing::Eq(heldPolls));
 
   request.version = 2;
-  asyncRenderer.requestRender(request);
-  ASSERT_THAT(WaitForNoRenderInFlight(asyncRenderer), testing::IsTrue());
-  std::optional<RenderResult> futureResult = asyncRenderer.pollResult();
+  renderWorker.requestRender(request);
+  ASSERT_THAT(WaitForNoRenderInFlight(renderWorker), testing::IsTrue());
+  std::optional<RenderResult> futureResult = renderWorker.pollResult();
   ASSERT_THAT(futureResult, testing::Optional(testing::_));
   EXPECT_THAT(futureResult->version, testing::Eq(2u));
-  EXPECT_THAT(asyncRenderer.replayResultHoldPollCountForTesting(), testing::Eq(heldPolls));
+  EXPECT_THAT(renderWorker.replayResultHoldPollCountForTesting(), testing::Eq(heldPolls));
 }
 
 // A second wake should fire for a second render request - the worker
 // loop is reusable; the callback is not single-shot.
-TEST(AsyncRendererTest, WakeCallbackFiresPerRequest) {
+TEST(RenderWorkerTest, WakeCallbackFiresPerRequest) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect x="0" y="0" width="16" height="16" fill="red" />
   )svg");
@@ -2286,9 +2284,9 @@ TEST(AsyncRendererTest, WakeCallbackFiresPerRequest) {
   std::atomic<int> wakeCount{0};
   std::mutex mu;
   std::condition_variable cv;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
-  asyncRenderer.setWakeCallback([&] {
+  renderWorker.setWakeCallback([&] {
     wakeCount.fetch_add(1, std::memory_order_acq_rel);
     cv.notify_all();
   });
@@ -2301,19 +2299,19 @@ TEST(AsyncRendererTest, WakeCallbackFiresPerRequest) {
 
   RenderRequest request(renderer, document);
   request.version = 1;
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
   ASSERT_TRUE(waitForCount(1));
-  asyncRenderer.pollResult();  // Drain to Idle so the worker accepts a new request.
+  renderWorker.pollResult();  // Drain to Idle so the worker accepts a new request.
 
   request.version = 2;
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
   ASSERT_TRUE(waitForCount(2));
-  asyncRenderer.pollResult();
+  renderWorker.pollResult();
 
   EXPECT_EQ(wakeCount.load(std::memory_order_acquire), 2);
 }
 
-TEST(AsyncRendererTest, WakeCallbackFiresWhenCancellationReturnsWorkerToIdle) {
+TEST(RenderWorkerTest, WakeCallbackFiresWhenCancellationReturnsWorkerToIdle) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect x="0" y="0" width="4096" height="4096" fill="red" />
   )svg");
@@ -2323,9 +2321,9 @@ TEST(AsyncRendererTest, WakeCallbackFiresWhenCancellationReturnsWorkerToIdle) {
   // Wake state outlives the worker that calls into it.
   std::promise<void> wakeFired;
   std::atomic<int> wakeCount{0};
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
-  asyncRenderer.setWakeCallback([&] {
+  renderWorker.setWakeCallback([&] {
     const int prev = wakeCount.fetch_add(1, std::memory_order_acq_rel);
     if (prev == 0) {
       wakeFired.set_value();
@@ -2334,41 +2332,41 @@ TEST(AsyncRendererTest, WakeCallbackFiresWhenCancellationReturnsWorkerToIdle) {
 
   RenderRequest request(renderer, document);
   request.version = 1;
-  asyncRenderer.requestRender(request);
-  ASSERT_TRUE(asyncRenderer.isBusy());
-  asyncRenderer.cancelInFlight();
+  renderWorker.requestRender(request);
+  ASSERT_TRUE(renderWorker.isBusy());
+  renderWorker.cancelInFlight();
 
   auto wakeFuture = wakeFired.get_future();
   const auto status = wakeFuture.wait_until(tests::HangGuard().deadline());
   ASSERT_EQ(status, std::future_status::ready)
       << "cancelInFlight returned the worker to idle without waking the UI loop";
 
-  ASSERT_TRUE(WaitForIdle(asyncRenderer));
-  EXPECT_FALSE(asyncRenderer.pollResult().has_value());
+  ASSERT_TRUE(WaitForIdle(renderWorker));
+  EXPECT_FALSE(renderWorker.pollResult().has_value());
   EXPECT_GE(wakeCount.load(std::memory_order_acquire), 1);
 }
 
 // `setWakeCallback` is optional - callers that don't set it must still
 // see the result via plain polling, with no regression in the legacy
 // pollResult-driven path.
-TEST(AsyncRendererTest, PollResultStillWorksWithoutWakeCallback) {
+TEST(RenderWorkerTest, PollResultStillWorksWithoutWakeCallback) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect x="0" y="0" width="16" height="16" fill="red" />
   )svg");
   document.setCanvasSize(32, 32);
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   // No setWakeCallback - the editor's old pollResult-on-each-frame
   // path must continue to work.
 
   RenderRequest request(renderer, document);
   request.version = 1;
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
   std::optional<RenderResult> result;
   if (!result.has_value()) {
-    result = WaitForRenderResult(asyncRenderer);
+    result = WaitForRenderResult(renderWorker);
   }
   ASSERT_TRUE(result.has_value());
 }
@@ -2384,7 +2382,7 @@ TEST(AsyncRendererTest, PollResultStillWorksWithoutWakeCallback) {
 // hysteresis window, then pop forward again when the demote actually
 // fired and the segment re-rasterized. Fix: extract the translation
 // for every layer tile, not just the active drag target.
-TEST(AsyncRendererTest, PendingDemotePreviousDragTargetKeepsDragTranslationInTile) {
+TEST(RenderWorkerTest, PendingDemotePreviousDragTargetKeepsDragTranslationInTile) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="a" x="0" y="0" width="16" height="16" fill="red" />
     <rect id="b" x="40" y="0" width="16" height="16" fill="blue" />
@@ -2399,10 +2397,10 @@ TEST(AsyncRendererTest, PendingDemotePreviousDragTargetKeepsDragTranslationInTil
   const Entity entityB = elemB->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
-    return WaitForRenderResult(asyncRenderer);
+    return WaitForRenderResult(renderWorker);
   };
 
   // 1. Pre-warm A - promote with Selection so A's layer rasterizes at
@@ -2419,7 +2417,7 @@ TEST(AsyncRendererTest, PendingDemotePreviousDragTargetKeepsDragTranslationInTil
         .entity = entityA,
         .interactionKind = svg::compositor::InteractionHint::Selection,
     };
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
   ASSERT_TRUE(waitForResult().has_value());
 
@@ -2434,7 +2432,7 @@ TEST(AsyncRendererTest, PendingDemotePreviousDragTargetKeepsDragTranslationInTil
     request.version = 2;
     request.selectedEntity = entityA;
     request.dragPreview = RenderRequest::DragPreview{.entity = entityA};
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
   auto resultA = waitForResult();
   ASSERT_TRUE(resultA.has_value());
@@ -2449,7 +2447,7 @@ TEST(AsyncRendererTest, PendingDemotePreviousDragTargetKeepsDragTranslationInTil
     request.version = 3;
     request.selectedEntity = entityB;
     request.dragPreview = RenderRequest::DragPreview{.entity = entityB};
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
   auto resultB = waitForResult();
   ASSERT_TRUE(resultB.has_value());
@@ -2483,7 +2481,7 @@ TEST(AsyncRendererTest, PendingDemotePreviousDragTargetKeepsDragTranslationInTil
                               "result so the editor can keep blitting it while the demote ages.";
 }
 
-TEST(AsyncRendererTest, DisplayNoneSelectionDropsStaleCompositedLayerImmediately) {
+TEST(RenderWorkerTest, DisplayNoneSelectionDropsStaleCompositedLayerImmediately) {
   svg::SVGDocument document =
       svg::instantiateSubtree(R"svg(
     <defs>
@@ -2502,10 +2500,10 @@ TEST(AsyncRendererTest, DisplayNoneSelectionDropsStaleCompositedLayerImmediately
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
-    return WaitForRenderResult(asyncRenderer);
+    return WaitForRenderResult(renderWorker);
   };
 
   {
@@ -2516,7 +2514,7 @@ TEST(AsyncRendererTest, DisplayNoneSelectionDropsStaleCompositedLayerImmediately
         .entity = targetEntity,
         .interactionKind = svg::compositor::InteractionHint::Selection,
     };
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
 
   const std::optional<RenderResult> selected = waitForResult();
@@ -2544,7 +2542,7 @@ TEST(AsyncRendererTest, DisplayNoneSelectionDropsStaleCompositedLayerImmediately
     RenderRequest request(renderer, document);
     request.version = 2;
     request.selectedEntity = entt::null;
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
 
   const std::optional<RenderResult> hidden = waitForResult();
@@ -2559,7 +2557,7 @@ TEST(AsyncRendererTest, DisplayNoneSelectionDropsStaleCompositedLayerImmediately
   }
 }
 
-TEST(AsyncRendererTest, DisplayNoneSelectionDoesNotLeaveStaleBackgroundPixelsWhenDragSwitches) {
+TEST(RenderWorkerTest, DisplayNoneSelectionDoesNotLeaveStaleBackgroundPixelsWhenDragSwitches) {
   svg::SVGDocument document =
       svg::instantiateSubtree(R"svg(
     <rect id="under" x="0" y="0" width="96" height="32" fill="white" />
@@ -2576,12 +2574,12 @@ TEST(AsyncRendererTest, DisplayNoneSelectionDoesNotLeaveStaleBackgroundPixelsWhe
   const Entity nextEntity = next->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
     // 30s budget - generous for a loaded self-hosted CI runner (see
     // WaitForRenderResult).
-    return WaitForRenderResult(asyncRenderer);
+    return WaitForRenderResult(renderWorker);
   };
   const auto pixelAt = [](const svg::RendererBitmap& bitmap, int x,
                           int y) -> std::array<uint8_t, 4> {
@@ -2630,7 +2628,7 @@ TEST(AsyncRendererTest, DisplayNoneSelectionDoesNotLeaveStaleBackgroundPixelsWhe
         .entity = hiddenSoonEntity,
         .interactionKind = svg::compositor::InteractionHint::Selection,
     };
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
   const std::optional<RenderResult> selected = waitForResult();
   ASSERT_TRUE(selected.has_value());
@@ -2642,7 +2640,7 @@ TEST(AsyncRendererTest, DisplayNoneSelectionDoesNotLeaveStaleBackgroundPixelsWhe
     request.captureCpuSnapshot = true;
     request.version = 2;
     request.selectedEntity = entt::null;
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
   const std::optional<RenderResult> hidden = waitForResult();
   ASSERT_TRUE(hidden.has_value());
@@ -2665,7 +2663,7 @@ TEST(AsyncRendererTest, DisplayNoneSelectionDoesNotLeaveStaleBackgroundPixelsWhe
         .entity = nextEntity,
         .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
     };
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
   const std::optional<RenderResult> draggingNext = waitForResult();
   ASSERT_TRUE(draggingNext.has_value());
@@ -2707,7 +2705,7 @@ TEST(AsyncRendererTest, DisplayNoneSelectionDoesNotLeaveStaleBackgroundPixelsWhe
 //   * discard the partial in-flight result instead of committing it;
 //   * bump `cancelledRenderCount()` so the test (and the editor) can
 //     observe preemption happening.
-TEST(AsyncRendererTest, RequestRenderDuringBusySignalsCancellationAndPicksUpNewRequest) {
+TEST(RenderWorkerTest, RequestRenderDuringBusySignalsCancellationAndPicksUpNewRequest) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="a" x="0" y="0" width="16" height="16" fill="red" />
     <rect id="b" x="40" y="0" width="16" height="16" fill="blue" />
@@ -2720,8 +2718,8 @@ TEST(AsyncRendererTest, RequestRenderDuringBusySignalsCancellationAndPicksUpNewR
   ASSERT_TRUE(elemB.has_value());
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
-  ASSERT_EQ(asyncRenderer.cancelledRenderCount(), 0u);
+  RenderWorker renderWorker;
+  ASSERT_EQ(renderWorker.cancelledRenderCount(), 0u);
 
   // Post request 1 (drag A) immediately followed by request 2 (drag B)
   // without waiting for the first to complete. The second
@@ -2733,7 +2731,7 @@ TEST(AsyncRendererTest, RequestRenderDuringBusySignalsCancellationAndPicksUpNewR
     request.selectedEntity = elemA->unsafeEntityHandle().entity();
     request.dragPreview =
         RenderRequest::DragPreview{.entity = elemA->unsafeEntityHandle().entity()};
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
   {
     RenderRequest request(renderer, document);
@@ -2741,12 +2739,12 @@ TEST(AsyncRendererTest, RequestRenderDuringBusySignalsCancellationAndPicksUpNewR
     request.selectedEntity = elemB->unsafeEntityHandle().entity();
     request.dragPreview =
         RenderRequest::DragPreview{.entity = elemB->unsafeEntityHandle().entity()};
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
 
   std::optional<RenderResult> result;
   if (!result.has_value()) {
-    result = WaitForRenderResult(asyncRenderer);
+    result = WaitForRenderResult(renderWorker);
   }
   ASSERT_TRUE(result.has_value());
 
@@ -2763,7 +2761,7 @@ TEST(AsyncRendererTest, RequestRenderDuringBusySignalsCancellationAndPicksUpNewR
   // load-bearing invariant is "the worker delivers request 2's
   // result regardless of timing"; the counter is a best-effort
   // observation that doesn't flake on scheduling jitter.
-  EXPECT_GE(asyncRenderer.cancelledRenderCount(), 0u);
+  EXPECT_GE(renderWorker.cancelledRenderCount(), 0u);
 }
 
 // `cancelInFlight()` bails a long render that's no
@@ -2778,7 +2776,7 @@ TEST(AsyncRendererTest, RequestRenderDuringBusySignalsCancellationAndPicksUpNewR
 // `pollResult() == nullopt`. This is what unblocks `EditorShell`'s
 // deferred slow-path `onMouseDown` (gated on `!isBusy()`) when the
 // editor's stale post-pinch selection prewarm is still in flight.
-TEST(AsyncRendererTest, CancelInFlightDropsResultAndReturnsWorkerToIdle) {
+TEST(RenderWorkerTest, CancelInFlightDropsResultAndReturnsWorkerToIdle) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="target" x="0" y="0" width="64" height="64" fill="red"/>
   )svg");
@@ -2788,56 +2786,56 @@ TEST(AsyncRendererTest, CancelInFlightDropsResultAndReturnsWorkerToIdle) {
   ASSERT_TRUE(target.has_value());
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
-  ASSERT_FALSE(asyncRenderer.isBusy());
+  RenderWorker renderWorker;
+  ASSERT_FALSE(renderWorker.isBusy());
 
   RenderRequest request(renderer, document);
   request.version = 1;
   request.documentGeneration = 1;
   request.selectedEntity = target->unsafeEntityHandle().entity();
-  asyncRenderer.requestRender(request);
-  EXPECT_TRUE(asyncRenderer.isBusy());
+  renderWorker.requestRender(request);
+  EXPECT_TRUE(renderWorker.isBusy());
 
-  asyncRenderer.cancelInFlight();
+  renderWorker.cancelInFlight();
 
   // Spin-wait for the worker to settle. Whether the cancel poll
   // fired mid-render or the render completed and `result_` got
   // dropped via the state-flip, the worker must end up parked.
-  ASSERT_TRUE(WaitForIdle(asyncRenderer)) << "cancelInFlight failed to return the worker to idle";
+  ASSERT_TRUE(WaitForIdle(renderWorker)) << "cancelInFlight failed to return the worker to idle";
 
-  EXPECT_FALSE(asyncRenderer.pollResult().has_value())
+  EXPECT_FALSE(renderWorker.pollResult().has_value())
       << "cancelInFlight must drop the render result rather than publishing it for "
          "`pollResult` - otherwise the caller picks up stale pre-cancel state";
 }
 
-TEST(AsyncRendererTest, CompositorBindsToRetainedDocumentBeforeDeferredWarmup) {
+TEST(RenderWorkerTest, CompositorBindsToRetainedDocumentBeforeDeferredWarmup) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="target" x="0" y="0" width="64" height="64" fill="red"/>
   )svg");
   document.setCanvasSize(64, 64);
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   {
     RenderRequest request(renderer, document);
     request.version = 1;
     request.documentGeneration = 1;
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
 
-  ASSERT_TRUE(WaitForNoRenderInFlight(asyncRenderer));
-  EXPECT_TRUE(asyncRenderer.compositorUsesRetainedDocumentForTesting())
+  ASSERT_TRUE(WaitForNoRenderInFlight(renderWorker));
+  EXPECT_TRUE(renderWorker.compositorUsesRetainedDocumentForTesting())
       << "Deferred warmup outlives the request, so the compositor must reference the "
          "renderer-owned SVGDocument value rather than RenderLease::document().";
 
-  ASSERT_TRUE(asyncRenderer.pollResult().has_value());
+  ASSERT_TRUE(renderWorker.pollResult().has_value());
 }
 
 // Same contract, but assert that a follow-up `requestRender` after the
 // cancel runs through cleanly. The cancel must not leave the
-// AsyncRenderer in a state where the next request stalls or is treated
+// RenderWorker in a state where the next request stalls or is treated
 // as a continuation of the cancelled one.
-TEST(AsyncRendererTest, CancelInFlightFollowedByRequestRenderRunsCleanly) {
+TEST(RenderWorkerTest, CancelInFlightFollowedByRequestRenderRunsCleanly) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="target" x="0" y="0" width="64" height="64" fill="red"/>
   )svg");
@@ -2847,31 +2845,31 @@ TEST(AsyncRendererTest, CancelInFlightFollowedByRequestRenderRunsCleanly) {
   ASSERT_TRUE(target.has_value());
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   RenderRequest request(renderer, document);
   request.version = 1;
   request.documentGeneration = 1;
   request.selectedEntity = target->unsafeEntityHandle().entity();
 
-  asyncRenderer.requestRender(request);
-  asyncRenderer.cancelInFlight();
+  renderWorker.requestRender(request);
+  renderWorker.cancelInFlight();
 
   // Drain the cancelled state. ASSERT, so a cancel that never settles stops the test here instead
   // of asserting against a half-cancelled renderer.
-  ASSERT_TRUE(WaitForIdle(asyncRenderer)) << "cancelInFlight never returned the worker to idle";
-  EXPECT_FALSE(asyncRenderer.pollResult().has_value());
+  ASSERT_TRUE(WaitForIdle(renderWorker)) << "cancelInFlight never returned the worker to idle";
+  EXPECT_FALSE(renderWorker.pollResult().has_value());
 
   // Post a fresh request and verify it produces a result. If the
   // cancel left the renderer in a stuck state, this would time out.
   request.version = 2;
-  asyncRenderer.requestRender(request);
-  const std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+  renderWorker.requestRender(request);
+  const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
   ASSERT_TRUE(result.has_value()) << "requestRender after cancelInFlight stalled";
   EXPECT_EQ(result->version, 2u);
 }
 
-TEST(AsyncRendererTest, DragPreviewRequestReturnsCompositedPreviewLayers) {
+TEST(RenderWorkerTest, DragPreviewRequestReturnsCompositedPreviewLayers) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="under" x="0" y="0" width="16" height="16" fill="blue" />
     <rect id="target" x="20" y="0" width="16" height="16" fill="red" />
@@ -2883,7 +2881,7 @@ TEST(AsyncRendererTest, DragPreviewRequestReturnsCompositedPreviewLayers) {
   ASSERT_TRUE(target.has_value());
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   RenderRequest request(renderer, document);
   request.version = 1;
@@ -2893,11 +2891,11 @@ TEST(AsyncRendererTest, DragPreviewRequestReturnsCompositedPreviewLayers) {
       .entity = target->unsafeEntityHandle().entity(),
   };
 
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
   std::optional<RenderResult> result;
   if (!result.has_value()) {
-    result = WaitForRenderResult(asyncRenderer);
+    result = WaitForRenderResult(renderWorker);
   }
 
   ASSERT_TRUE(result.has_value());
@@ -2920,7 +2918,7 @@ TEST(AsyncRendererTest, DragPreviewRequestReturnsCompositedPreviewLayers) {
   EXPECT_TRUE(sawLayerTile);
 }
 
-TEST(AsyncRendererTest, PreviewRequestWithoutDomTransformReturnsCompositedPreviewLayers) {
+TEST(RenderWorkerTest, PreviewRequestWithoutDomTransformReturnsCompositedPreviewLayers) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="under" x="0" y="0" width="16" height="16" fill="blue" />
     <rect id="target" x="20" y="0" width="16" height="16" fill="red" />
@@ -2932,7 +2930,7 @@ TEST(AsyncRendererTest, PreviewRequestWithoutDomTransformReturnsCompositedPrevie
   ASSERT_TRUE(target.has_value());
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   RenderRequest request(renderer, document);
   request.version = 1;
@@ -2940,11 +2938,11 @@ TEST(AsyncRendererTest, PreviewRequestWithoutDomTransformReturnsCompositedPrevie
       .entity = target->unsafeEntityHandle().entity(),
   };
 
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
   std::optional<RenderResult> result;
   if (!result.has_value()) {
-    result = WaitForRenderResult(asyncRenderer);
+    result = WaitForRenderResult(renderWorker);
   }
 
   ASSERT_TRUE(result.has_value());
@@ -2952,7 +2950,7 @@ TEST(AsyncRendererTest, PreviewRequestWithoutDomTransformReturnsCompositedPrevie
   EXPECT_TRUE(result->compositedPreview->valid());
 }
 
-TEST(AsyncRendererTest, CompositorResetOnDocumentVersionChange) {
+TEST(RenderWorkerTest, CompositorResetOnDocumentVersionChange) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="under" x="0" y="0" width="16" height="16" fill="blue" />
     <rect id="target" x="20" y="0" width="16" height="16" fill="red" />
@@ -2964,7 +2962,7 @@ TEST(AsyncRendererTest, CompositorResetOnDocumentVersionChange) {
   ASSERT_TRUE(target.has_value());
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   // First render at version 1.
   {
@@ -2974,11 +2972,11 @@ TEST(AsyncRendererTest, CompositorResetOnDocumentVersionChange) {
         .entity = target->unsafeEntityHandle().entity(),
     };
 
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
 
     std::optional<RenderResult> result;
     if (!result.has_value()) {
-      result = WaitForRenderResult(asyncRenderer);
+      result = WaitForRenderResult(renderWorker);
     }
     ASSERT_TRUE(result.has_value());
     ASSERT_TRUE(result->compositedPreview.has_value());
@@ -2992,11 +2990,11 @@ TEST(AsyncRendererTest, CompositorResetOnDocumentVersionChange) {
         .entity = target->unsafeEntityHandle().entity(),
     };
 
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
 
     std::optional<RenderResult> result;
     if (!result.has_value()) {
-      result = WaitForRenderResult(asyncRenderer);
+      result = WaitForRenderResult(renderWorker);
     }
     ASSERT_TRUE(result.has_value());
     // After a version change, the compositor should still produce valid composited output.
@@ -3010,7 +3008,7 @@ TEST(AsyncRendererTest, CompositorResetOnDocumentVersionChange) {
 // A request with `selectedEntity` set and no `dragPreview` must publish the same
 // paint-order layer topology used during a drag. Idle presentation must not
 // collapse back to a monolithic full-canvas render.
-TEST(AsyncRendererTest, SelectedEntityWithoutDragPreviewProducesCompositedPreview) {
+TEST(RenderWorkerTest, SelectedEntityWithoutDragPreviewProducesCompositedPreview) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="under" x="0" y="0" width="16" height="16" fill="blue" />
     <rect id="target" x="20" y="0" width="16" height="16" fill="red" />
@@ -3022,7 +3020,7 @@ TEST(AsyncRendererTest, SelectedEntityWithoutDragPreviewProducesCompositedPrevie
   ASSERT_TRUE(target.has_value());
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   RenderRequest request(renderer, document);
   request.version = 1;
@@ -3030,11 +3028,11 @@ TEST(AsyncRendererTest, SelectedEntityWithoutDragPreviewProducesCompositedPrevie
   // No dragPreview - editor is holding a selection pre-warmed but not
   // dragging yet.
 
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
   std::optional<RenderResult> result;
   if (!result.has_value()) {
-    result = WaitForRenderResult(asyncRenderer);
+    result = WaitForRenderResult(renderWorker);
   }
 
   ASSERT_TRUE(result.has_value());
@@ -3054,23 +3052,23 @@ TEST(AsyncRendererTest, SelectedEntityWithoutDragPreviewProducesCompositedPrevie
   EXPECT_TRUE(std::ranges::any_of(result->compositedPreview->tiles, HasPresentationPayload));
 }
 
-TEST(AsyncRendererTest, ColdRenderWithoutSelectionProducesCompositorSegment) {
+TEST(RenderWorkerTest, ColdRenderWithoutSelectionProducesCompositorSegment) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect x="0" y="0" width="64" height="64" fill="red" />
   )svg");
   document.setCanvasSize(64, 64);
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   RenderRequest request(renderer, document);
   request.version = 1;
 
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
   std::optional<RenderResult> result;
   if (!result.has_value()) {
-    result = WaitForRenderResult(asyncRenderer);
+    result = WaitForRenderResult(renderWorker);
   }
 
   ASSERT_TRUE(result.has_value());
@@ -3095,19 +3093,19 @@ TEST(AsyncRendererTest, ColdRenderWithoutSelectionProducesCompositorSegment) {
   EXPECT_TRUE(result->compositedPreview->entity == entt::null);
 }
 
-TEST(AsyncRendererTest, EmptyDocumentProducesTransparentCompositorSegment) {
+TEST(RenderWorkerTest, EmptyDocumentProducesTransparentCompositorSegment) {
   svg::SVGDocument document = svg::instantiateSubtree(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" display="none"/>)svg");
   document.setCanvasSize(64, 64);
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   RenderRequest request(renderer, document);
   request.version = 1;
   request.documentGeneration = 1;
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
-  const std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+  const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
   ASSERT_TRUE(result.has_value());
   ASSERT_TRUE(result->compositedPreview.has_value());
   ASSERT_EQ(result->compositedPreview->tiles.size(), 1u);
@@ -3193,7 +3191,7 @@ std::string DescribePresentation(const RenderResult& result) {
 // A render whose renderer can allocate no surface produces no compositor tile and no snapshot. That
 // is a frame with nothing to present, not an impossible state: the worker must hand it back as
 // such, without aborting the editor and without a monolithic full-canvas payload in its place.
-TEST(AsyncRendererTest, RenderWithoutAnAllocatableSurfacePublishesNothingToPresent) {
+TEST(RenderWorkerTest, RenderWithoutAnAllocatableSurfacePublishesNothingToPresent) {
   svg::SVGDocument document = svg::instantiateSubtree(kFullCanvasTargetSvg);
   document.setCanvasSize(64, 64);
   auto target = document.querySelector("#target");
@@ -3201,7 +3199,7 @@ TEST(AsyncRendererTest, RenderWithoutAnAllocatableSurfacePublishesNothingToPrese
   const Entity entity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   const auto renderSelected = [&](std::uint64_t version,
                                   std::optional<EditorRasterViewport> rasterViewport) {
     RenderRequest request(renderer, document);
@@ -3211,8 +3209,8 @@ TEST(AsyncRendererTest, RenderWithoutAnAllocatableSurfacePublishesNothingToPrese
     if (rasterViewport.has_value()) {
       request.rasterViewport = *rasterViewport;
     }
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
 
   const std::optional<RenderResult> empty = renderSelected(1, UnallocatableRasterViewport());
@@ -3237,7 +3235,7 @@ TEST(AsyncRendererTest, RenderWithoutAnAllocatableSurfacePublishesNothingToPrese
 // payloads the compositor kept were drawn for the previous raster; published as tiles of the new
 // raster they would present at the old scale, about 140 times too small here. Such a frame must
 // publish nothing to present instead.
-TEST(AsyncRendererTest, ZoomWhoseTilesCannotReRasterizeNeverPublishesTheOldScalePayload) {
+TEST(RenderWorkerTest, ZoomWhoseTilesCannotReRasterizeNeverPublishesTheOldScalePayload) {
   svg::SVGDocument document = svg::instantiateSubtree(kFullCanvasTargetSvg);
   document.setCanvasSize(64, 64);
   auto target = document.querySelector("#target");
@@ -3245,7 +3243,7 @@ TEST(AsyncRendererTest, ZoomWhoseTilesCannotReRasterizeNeverPublishesTheOldScale
   const Entity entity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   const auto renderSelected = [&](std::uint64_t version,
                                   std::optional<EditorRasterViewport> rasterViewport) {
     RenderRequest request(renderer, document);
@@ -3255,8 +3253,8 @@ TEST(AsyncRendererTest, ZoomWhoseTilesCannotReRasterizeNeverPublishesTheOldScale
     if (rasterViewport.has_value()) {
       request.rasterViewport = *rasterViewport;
     }
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
 
   const std::optional<RenderResult> before = renderSelected(1, std::nullopt);
@@ -3282,7 +3280,7 @@ TEST(AsyncRendererTest, ZoomWhoseTilesCannotReRasterizeNeverPublishesTheOldScale
   EXPECT_TRUE(HasPresentationPayload(*layer)) << DescribePresentation(*restored);
 }
 
-TEST(AsyncRendererTest, PartialBudgetZoomKeepsPreviousCompletePresentation) {
+TEST(RenderWorkerTest, PartialBudgetZoomKeepsPreviousCompletePresentation) {
   svg::SVGDocument document = svg::instantiateSubtree(kSmallFilteredTargetSvg);
   document.setCanvasSize(64, 64);
   auto target = document.querySelector("#target");
@@ -3290,7 +3288,7 @@ TEST(AsyncRendererTest, PartialBudgetZoomKeepsPreviousCompletePresentation) {
   const Entity entity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   const auto renderSelected = [&](std::uint64_t version,
                                   std::optional<EditorRasterViewport> rasterViewport) {
     RenderRequest request(renderer, document);
@@ -3300,8 +3298,8 @@ TEST(AsyncRendererTest, PartialBudgetZoomKeepsPreviousCompletePresentation) {
     if (rasterViewport.has_value()) {
       request.rasterViewport = *rasterViewport;
     }
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
 
   const std::optional<RenderResult> before = renderSelected(1, std::nullopt);
@@ -3315,7 +3313,7 @@ TEST(AsyncRendererTest, PartialBudgetZoomKeepsPreviousCompletePresentation) {
 
   const std::optional<RenderResult> zoomed = renderSelected(2, PartialBudgetRasterViewport());
   ASSERT_TRUE(zoomed.has_value());
-  const auto tiles = asyncRenderer.compositorCompositeTiles();
+  const auto tiles = renderWorker.compositorCompositeTiles();
   using Kind = svg::compositor::CompositorController::CompositeTileSnapshot::Kind;
   const bool layerHasPayload = std::ranges::any_of(tiles, [](const auto& tile) {
     return tile.kind == Kind::Layer && tile.bitmapDims.x > 0 && tile.bitmapDims.y > 0;
@@ -3325,7 +3323,7 @@ TEST(AsyncRendererTest, PartialBudgetZoomKeepsPreviousCompletePresentation) {
   ASSERT_TRUE(layerHasPayload && segmentMissing)
       << "the zoom must reproduce a partial new raster: " << DescribeCompositeSegments(tiles)
       << " result=" << DescribePresentation(*zoomed);
-  ASSERT_GT(asyncRenderer.compositorRenderFrameStats().textureAllocationFailureCount, 0);
+  ASSERT_GT(renderWorker.compositorRenderFrameStats().textureAllocationFailureCount, 0);
   EXPECT_FALSE(zoomed->compositedPreview.has_value()) << DescribePresentation(*zoomed);
   EXPECT_TRUE(zoomed->workerTiming.nothingToPresent) << DescribePresentation(*zoomed);
 
@@ -3374,19 +3372,19 @@ void SetSurfaceBudgetIn64PxCanvases(svg::Renderer& renderer, double canvasSurfac
 // warm-up. A budget that holds the flat frame's target but not the root tile beside it refuses the
 // tile in every frame. The flat frame is the whole document, so it is presented as one
 // full-canvas frame rather than nothing.
-TEST(AsyncRendererTest, FlatFrameIsPresentedWhenTheRootTileDoesNotFitBesideIt) {
+TEST(RenderWorkerTest, FlatFrameIsPresentedWhenTheRootTileDoesNotFitBesideIt) {
   svg::SVGDocument document = svg::instantiateSubtree(kFullCanvasTargetSvg);
   document.setCanvasSize(64, 64);
   svg::Renderer renderer;
   SetSurfaceBudgetIn64PxCanvases(renderer, 1.5);
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   for (std::uint64_t version = 1; version <= 3; ++version) {
     SCOPED_TRACE(version);
     RenderRequest request(renderer, document);
     request.version = version;
     request.documentGeneration = 1;
-    asyncRenderer.requestRender(request);
-    const std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
     ASSERT_THAT(result, ::testing::Optional(::testing::_));
     EXPECT_FALSE(result->workerTiming.nothingToPresent) << DescribePresentation(*result);
     EXPECT_TRUE(ContainsFullCanvasTile(*result)) << DescribePresentation(*result);
@@ -3395,21 +3393,21 @@ TEST(AsyncRendererTest, FlatFrameIsPresentedWhenTheRootTileDoesNotFitBesideIt) {
 
 // A budget below one surface switches every slot to direct presentation; once it holds the frame
 // target again, the composed frame of direct draws is presented as one full-canvas frame.
-TEST(AsyncRendererTest, ComposedFrameOfDirectlyDrawnSlotsIsPresented) {
+TEST(RenderWorkerTest, ComposedFrameOfDirectlyDrawnSlotsIsPresented) {
   svg::SVGDocument document = svg::instantiateSubtree(kSmallFilteredTargetSvg);
   document.setCanvasSize(64, 64);
   auto target = document.querySelector("#target");
   ASSERT_THAT(target, ::testing::Optional(::testing::_));
   svg::Renderer renderer;
   SetSurfaceBudgetIn64PxCanvases(renderer, 0.5);
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   const auto renderSelected = [&](std::uint64_t version) {
     RenderRequest request(renderer, document);
     request.version = version;
     request.documentGeneration = 1;
     request.selectedEntity = target->unsafeEntityHandle().entity();
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
   for (std::uint64_t version = 1; version <= 10; ++version) {
     const std::optional<RenderResult> starved = renderSelected(version);
@@ -3424,7 +3422,7 @@ TEST(AsyncRendererTest, ComposedFrameOfDirectlyDrawnSlotsIsPresented) {
   EXPECT_TRUE(ContainsFullCanvasTile(*presented)) << DescribePresentation(*presented);
 }
 
-TEST(AsyncRendererTest, UnboundedStaticBudgetFallbackNeverPublishesLayerAlone) {
+TEST(RenderWorkerTest, UnboundedStaticBudgetFallbackNeverPublishesLayerAlone) {
   svg::SVGDocument document = svg::instantiateSubtree(kSmallFilteredTargetSvg);
   document.setCanvasSize(64, 64);
   auto target = document.querySelector("#target");
@@ -3432,8 +3430,8 @@ TEST(AsyncRendererTest, UnboundedStaticBudgetFallbackNeverPublishesLayerAlone) {
   const Entity entity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
-  asyncRenderer.setTightBoundedSegmentsEnabled(false);
+  RenderWorker renderWorker;
+  renderWorker.setTightBoundedSegmentsEnabled(false);
   const auto renderSelected = [&](std::uint64_t version,
                                   std::optional<EditorRasterViewport> rasterViewport) {
     RenderRequest request(renderer, document);
@@ -3443,8 +3441,8 @@ TEST(AsyncRendererTest, UnboundedStaticBudgetFallbackNeverPublishesLayerAlone) {
     if (rasterViewport.has_value()) {
       request.rasterViewport = *rasterViewport;
     }
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
 
   const std::optional<RenderResult> before = renderSelected(1, std::nullopt);
@@ -3455,7 +3453,7 @@ TEST(AsyncRendererTest, UnboundedStaticBudgetFallbackNeverPublishesLayerAlone) {
     const std::optional<RenderResult> zoomed =
         renderSelected(version, UnallocatableRasterViewport());
     ASSERT_TRUE(zoomed.has_value());
-    const auto tiles = asyncRenderer.compositorCompositeTiles();
+    const auto tiles = renderWorker.compositorCompositeTiles();
     using Kind = svg::compositor::CompositorController::CompositeTileSnapshot::Kind;
     const bool layerHasPayload = std::ranges::any_of(tiles, [](const auto& tile) {
       return tile.kind == Kind::Layer && tile.bitmapDims.x > 0 && tile.bitmapDims.y > 0;
@@ -3470,7 +3468,7 @@ TEST(AsyncRendererTest, UnboundedStaticBudgetFallbackNeverPublishesLayerAlone) {
 // holds the last frame it composed, which a drag frame skips recomposing, so it shows the dragged
 // shape at a position the gesture already left. Presenting it as a full-canvas payload in place of
 // the missing tiles would put the shape back there.
-TEST(AsyncRendererTest, DragFrameWithoutTilesNeverPresentsTheEarlierFrame) {
+TEST(RenderWorkerTest, DragFrameWithoutTilesNeverPresentsTheEarlierFrame) {
   svg::SVGDocument document = svg::instantiateSubtree(kFullCanvasTargetSvg);
   document.setCanvasSize(64, 64);
   auto target = document.querySelector("#target");
@@ -3478,7 +3476,7 @@ TEST(AsyncRendererTest, DragFrameWithoutTilesNeverPresentsTheEarlierFrame) {
   const Entity entity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   const auto postDrag = [&](std::uint64_t version, double x) {
     SetGraphicsElementTranslation(*target, Vector2d(x, 0.0));
     RenderRequest request(renderer, document);
@@ -3489,22 +3487,22 @@ TEST(AsyncRendererTest, DragFrameWithoutTilesNeverPresentsTheEarlierFrame) {
         .entity = entity,
         .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
     };
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
 
   const std::optional<RenderResult> started = postDrag(1, 2.0);
   ASSERT_TRUE(started.has_value());
   ASSERT_TRUE(started->compositedPreview.has_value()) << DescribePresentation(*started);
 
-  asyncRenderer.setWithholdCompositorTilesForTesting(true);
+  renderWorker.setWithholdCompositorTilesForTesting(true);
   const std::optional<RenderResult> stalled = postDrag(2, 4.0);
   ASSERT_TRUE(stalled.has_value()) << "the worker must publish the iteration instead of aborting";
   EXPECT_FALSE(stalled->compositedPreview.has_value()) << DescribePresentation(*stalled);
   EXPECT_THAT(stalled->bitmap.pixels, ::testing::IsEmpty()) << DescribePresentation(*stalled);
   EXPECT_TRUE(stalled->workerTiming.nothingToPresent) << DescribePresentation(*stalled);
 
-  asyncRenderer.setWithholdCompositorTilesForTesting(false);
+  renderWorker.setWithholdCompositorTilesForTesting(false);
   const std::optional<RenderResult> resumed = postDrag(3, 6.0);
   ASSERT_TRUE(resumed.has_value());
   ASSERT_TRUE(resumed->compositedPreview.has_value()) << DescribePresentation(*resumed);
@@ -3514,7 +3512,7 @@ TEST(AsyncRendererTest, DragFrameWithoutTilesNeverPresentsTheEarlierFrame) {
   EXPECT_NE(dragTile, nullptr) << DescribePresentation(*resumed);
 }
 
-TEST(AsyncRendererTest, CompositedTilesCarryRasterCanvasSizeForCacheIdentity) {
+TEST(RenderWorkerTest, CompositedTilesCarryRasterCanvasSizeForCacheIdentity) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="target" x="8" y="8" width="20" height="20" fill="red" />
   )svg");
@@ -3524,7 +3522,7 @@ TEST(AsyncRendererTest, CompositedTilesCarryRasterCanvasSizeForCacheIdentity) {
   ASSERT_TRUE(target.has_value());
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   RenderRequest request(renderer, document);
   request.version = 1;
@@ -3533,11 +3531,11 @@ TEST(AsyncRendererTest, CompositedTilesCarryRasterCanvasSizeForCacheIdentity) {
       .entity = target->unsafeEntityHandle().entity(),
       .interactionKind = svg::compositor::InteractionHint::Selection,
   };
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
   std::optional<RenderResult> result;
   if (!result.has_value()) {
-    result = WaitForRenderResult(asyncRenderer);
+    result = WaitForRenderResult(renderWorker);
   }
 
   ASSERT_TRUE(result.has_value());
@@ -3550,7 +3548,7 @@ TEST(AsyncRendererTest, CompositedTilesCarryRasterCanvasSizeForCacheIdentity) {
   }
 }
 
-TEST(AsyncRendererTest, CompositingContextDescendantsStillProduceLayeredPreview) {
+TEST(RenderWorkerTest, CompositingContextDescendantsStillProduceLayeredPreview) {
   const std::array<std::string_view, 3> cases = {
       R"svg(
         <defs><filter id="blur"><feGaussianBlur stdDeviation="4"/></filter></defs>
@@ -3579,7 +3577,7 @@ TEST(AsyncRendererTest, CompositingContextDescendantsStillProduceLayeredPreview)
     ASSERT_TRUE(target.has_value());
 
     svg::Renderer renderer;
-    AsyncRenderer asyncRenderer;
+    RenderWorker renderWorker;
 
     RenderRequest request(renderer, document);
     request.version = 1;
@@ -3590,11 +3588,11 @@ TEST(AsyncRendererTest, CompositingContextDescendantsStillProduceLayeredPreview)
         .translation = Vector2d(3.0, 2.0),
     };
 
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
 
     std::optional<RenderResult> result;
     if (!result.has_value()) {
-      result = WaitForRenderResult(asyncRenderer);
+      result = WaitForRenderResult(renderWorker);
     }
 
     ASSERT_TRUE(result.has_value());
@@ -3619,7 +3617,7 @@ TEST(AsyncRendererTest, CompositingContextDescendantsStillProduceLayeredPreview)
 // produced while the first drag was in flight (same entity, same document
 // version, same canvas size). That proves the compositor was not torn down
 // between drags - a teardown would force re-rasterization from scratch.
-TEST(AsyncRendererTest, CompositorStaysAliveAcrossDragRelease) {
+TEST(RenderWorkerTest, CompositorStaysAliveAcrossDragRelease) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="target" x="0" y="0" width="16" height="16" fill="red" />
   )svg");
@@ -3629,12 +3627,12 @@ TEST(AsyncRendererTest, CompositorStaysAliveAcrossDragRelease) {
   ASSERT_TRUE(target.has_value());
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() {
     std::optional<RenderResult> result;
     if (!result.has_value()) {
-      result = WaitForRenderResult(asyncRenderer);
+      result = WaitForRenderResult(renderWorker);
     }
     return result;
   };
@@ -3648,7 +3646,7 @@ TEST(AsyncRendererTest, CompositorStaysAliveAcrossDragRelease) {
     request.dragPreview = RenderRequest::DragPreview{
         .entity = target->unsafeEntityHandle().entity(),
     };
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
   auto drag1 = waitForResult();
   ASSERT_TRUE(drag1.has_value());
@@ -3685,7 +3683,7 @@ TEST(AsyncRendererTest, CompositorStaysAliveAcrossDragRelease) {
     RenderRequest request(renderer, document);
     request.version = 1;
     request.selectedEntity = target->unsafeEntityHandle().entity();
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
   auto held = waitForResult();
   ASSERT_TRUE(held.has_value());
@@ -3705,7 +3703,7 @@ TEST(AsyncRendererTest, CompositorStaysAliveAcrossDragRelease) {
     request.dragPreview = RenderRequest::DragPreview{
         .entity = target->unsafeEntityHandle().entity(),
     };
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
   auto drag2 = waitForResult();
   ASSERT_TRUE(drag2.has_value());
@@ -3717,7 +3715,7 @@ TEST(AsyncRendererTest, CompositorStaysAliveAcrossDragRelease) {
          "drag-again; a metadata-only second result reuses the payload published before release";
 }
 
-TEST(AsyncRendererTest, ActiveDragCanvasResizePublishesFreshFinalOnly) {
+TEST(RenderWorkerTest, ActiveDragCanvasResizePublishesFreshFinalOnly) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="under" x="0" y="0" width="160" height="100" fill="#102030" />
     <rect id="target" x="48" y="30" width="32" height="32" fill="#f4d21f" />
@@ -3731,10 +3729,10 @@ TEST(AsyncRendererTest, ActiveDragCanvasResizePublishesFreshFinalOnly) {
   const Entity entity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
-    return WaitForRenderResult(asyncRenderer);
+    return WaitForRenderResult(renderWorker);
   };
 
   {
@@ -3746,10 +3744,10 @@ TEST(AsyncRendererTest, ActiveDragCanvasResizePublishesFreshFinalOnly) {
         .entity = entity,
         .interactionKind = svg::compositor::InteractionHint::Selection,
     };
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
   ASSERT_TRUE(waitForResult().has_value());
-  EXPECT_EQ(asyncRenderer.compositorState().canvasSize, initialCanvasSize);
+  EXPECT_EQ(renderWorker.compositorState().canvasSize, initialCanvasSize);
 
   // The editor can commit a new zoom-derived canvas size while the user
   // is still dragging. The worker must publish one final result whose
@@ -3768,7 +3766,7 @@ TEST(AsyncRendererTest, ActiveDragCanvasResizePublishesFreshFinalOnly) {
         .entity = entity,
         .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
     };
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
 
   auto result = waitForResult();
@@ -3780,22 +3778,22 @@ TEST(AsyncRendererTest, ActiveDragCanvasResizePublishesFreshFinalOnly) {
           << "final composited tiles must carry fresh presentation payloads";
     }
   }
-  EXPECT_EQ(asyncRenderer.lastDocumentCanvasSize(), resizedCanvasSize);
-  EXPECT_EQ(asyncRenderer.compositorState().canvasSize, resizedCanvasSize);
+  EXPECT_EQ(renderWorker.lastDocumentCanvasSize(), resizedCanvasSize);
+  EXPECT_EQ(renderWorker.compositorState().canvasSize, resizedCanvasSize);
 }
 
 // Regression: mimic the editor's splash scenario - a drag target living
 // alongside multiple mandatory-promoted filter-group siblings - and run
-// many drag frames through the real `AsyncRenderer` worker. Every drag
+// many drag frames through the real `RenderWorker`. Every drag
 // frame must succeed (no crash in the worker) and the composited-preview
 // stream must stay live across the whole sequence.
 //
 // This is the specific shape behind crash #2: dragging in the real editor
 // against `donner_splash.svg` SIGSEGV'd in `Renderer::createOffscreenInstance`
-// deep in `rasterizeLayer()`. The AsyncRenderer flavor of the test shakes out
+// deep in `rasterizeLayer()`. The RenderWorker flavor of the test shakes out
 // interactions between the worker thread, the compositor, and the live
 // `svg::Renderer` that the pure-compositor golden version can't reproduce.
-TEST(AsyncRendererTest, SplashShapeDragFramesDoNotCrash) {
+TEST(RenderWorkerTest, SplashShapeDragFramesDoNotCrash) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <defs>
       <filter id="blur-a"><feGaussianBlur in="SourceGraphic" stdDeviation="4.5"/></filter>
@@ -3823,12 +3821,12 @@ TEST(AsyncRendererTest, SplashShapeDragFramesDoNotCrash) {
   const Entity entity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() {
     std::optional<RenderResult> result;
     if (!result.has_value()) {
-      result = WaitForRenderResult(asyncRenderer);
+      result = WaitForRenderResult(renderWorker);
     }
     return result;
   };
@@ -3845,7 +3843,7 @@ TEST(AsyncRendererTest, SplashShapeDragFramesDoNotCrash) {
         .entity = entity,
         .interactionKind = svg::compositor::InteractionHint::Selection,
     };
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
   auto prewarm = waitForResult();
   ASSERT_TRUE(prewarm.has_value());
@@ -3882,7 +3880,7 @@ TEST(AsyncRendererTest, SplashShapeDragFramesDoNotCrash) {
         .entity = entity,
         .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
     };
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
     auto result = waitForResult();
     ASSERT_TRUE(result.has_value()) << "drag frame " << i << " did not complete";
     ASSERT_TRUE(result->compositedPreview.has_value())
@@ -3893,10 +3891,10 @@ TEST(AsyncRendererTest, SplashShapeDragFramesDoNotCrash) {
 
   // The compositor should not have been reset a single time - only frame
   // version changed, not documentGeneration.
-  EXPECT_EQ(asyncRenderer.compositorResetCountForTesting(), 0u);
+  EXPECT_EQ(renderWorker.compositorResetCountForTesting(), 0u);
 }
 
-TEST(AsyncRendererTest, ActiveDragStartDoesNotAdvanceUnchangedTileGenerations) {
+TEST(RenderWorkerTest, ActiveDragStartDoesNotAdvanceUnchangedTileGenerations) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <defs>
       <filter id="blur-a"><feGaussianBlur in="SourceGraphic" stdDeviation="4.5"/></filter>
@@ -3918,10 +3916,10 @@ TEST(AsyncRendererTest, ActiveDragStartDoesNotAdvanceUnchangedTileGenerations) {
   const Entity entity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
-    return WaitForRenderResult(asyncRenderer);
+    return WaitForRenderResult(renderWorker);
   };
   const auto postRequest = [&](std::uint64_t version,
                                svg::compositor::InteractionHint interactionHint) {
@@ -3933,7 +3931,7 @@ TEST(AsyncRendererTest, ActiveDragStartDoesNotAdvanceUnchangedTileGenerations) {
         .entity = entity,
         .interactionKind = interactionHint,
     };
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
     return waitForResult();
   };
   const auto tileGenerations = [](const RenderResult::CompositedPreview& preview)
@@ -4030,7 +4028,7 @@ TEST(AsyncRendererTest, ActiveDragStartDoesNotAdvanceUnchangedTileGenerations) {
       << testing::PrintToString(changedTiles);
 }
 
-TEST(AsyncRendererTest, SelectionResendsOnlyChangedTilePayloads) {
+TEST(RenderWorkerTest, SelectionResendsOnlyChangedTilePayloads) {
   svg::Renderer renderer;
   if (!renderer.supportsTextureSnapshotCompositing()) {
     GTEST_SKIP() << "Requires retained GPU tiles";
@@ -4044,7 +4042,7 @@ TEST(AsyncRendererTest, SelectionResendsOnlyChangedTilePayloads) {
   auto target = document.querySelector("#target");
   ASSERT_THAT(target, ::testing::Optional(::testing::_));
   const Entity entity = target->unsafeEntityHandle().entity();
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   const auto renderSelection = [&](std::uint64_t version) {
     RenderRequest request(renderer, document);
     request.version = version;
@@ -4054,8 +4052,8 @@ TEST(AsyncRendererTest, SelectionResendsOnlyChangedTilePayloads) {
         .entity = entity,
         .interactionKind = svg::compositor::InteractionHint::Selection,
     };
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
   const auto first = renderSelection(1);
   ASSERT_THAT(first, ::testing::Optional(::testing::_));
@@ -4090,7 +4088,7 @@ TEST(AsyncRendererTest, SelectionResendsOnlyChangedTilePayloads) {
   EXPECT_TRUE(sawChangedTile);
 }
 
-TEST(AsyncRendererTest, SteadyActiveDragTargetReusesPublishedTextureMetadataOnly) {
+TEST(RenderWorkerTest, SteadyActiveDragTargetReusesPublishedTextureMetadataOnly) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="before" x="0" y="0" width="12" height="12" fill="blue"/>
     <rect id="target" x="20" y="0" width="20" height="20" fill="red"/>
@@ -4103,10 +4101,10 @@ TEST(AsyncRendererTest, SteadyActiveDragTargetReusesPublishedTextureMetadataOnly
   const Entity entity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
-    return WaitForRenderResult(asyncRenderer);
+    return WaitForRenderResult(renderWorker);
   };
   const auto postActiveDrag = [&](std::uint64_t version, double x) {
     target->cast<svg::SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(x, 0.0)));
@@ -4118,7 +4116,7 @@ TEST(AsyncRendererTest, SteadyActiveDragTargetReusesPublishedTextureMetadataOnly
         .entity = entity,
         .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
     };
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
     return waitForResult();
   };
   const auto findDragTile = [entity](const RenderResult::CompositedPreview& preview) {
@@ -4151,19 +4149,19 @@ TEST(AsyncRendererTest, SteadyActiveDragTargetReusesPublishedTextureMetadataOnly
   EXPECT_NE(secondDragTile->dragTranslationDoc, firstDragTile->dragTranslationDoc)
       << "Metadata-only reuse must still carry updated presentation geometry.";
 
-  for (const auto& row : asyncRenderer.compositorLayerInspectorRows()) {
+  for (const auto& row : renderWorker.compositorLayerInspectorRows()) {
     EXPECT_TRUE(row.thumbnailPixels.empty())
         << "Active-drag diagnostics should keep metadata current without rebuilding layer "
            "thumbnails on the drag hot path.";
   }
-  for (const auto& tile : asyncRenderer.compositorCompositeTiles()) {
+  for (const auto& tile : renderWorker.compositorCompositeTiles()) {
     EXPECT_TRUE(tile.thumbnailPixels.empty())
         << "Active-drag diagnostics should keep tile metadata current without rebuilding composite "
            "thumbnails on the drag hot path.";
   }
 }
 
-TEST(AsyncRendererTest, CancelledDoneResultDoesNotAuthorizeMetadataOnlyFollowUp) {
+TEST(RenderWorkerTest, CancelledDoneResultDoesNotAuthorizeMetadataOnlyFollowUp) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="before" x="0" y="0" width="12" height="12" fill="blue"/>
     <rect id="target" x="20" y="0" width="20" height="20" fill="red"/>
@@ -4176,8 +4174,8 @@ TEST(AsyncRendererTest, CancelledDoneResultDoesNotAuthorizeMetadataOnlyFollowUp)
   const Entity entity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
-  asyncRenderer.setReplayResultHoldFramesForTesting(1);
+  RenderWorker renderWorker;
+  renderWorker.setReplayResultHoldFramesForTesting(1);
 
   const auto postActiveDrag = [&](std::uint64_t version, double x) {
     target->cast<svg::SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(x, 0.0)));
@@ -4189,20 +4187,20 @@ TEST(AsyncRendererTest, CancelledDoneResultDoesNotAuthorizeMetadataOnlyFollowUp)
         .entity = entity,
         .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
     };
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   };
 
   postActiveDrag(/*version=*/1, /*x=*/4.0);
-  ASSERT_TRUE(WaitForNoRenderInFlight(asyncRenderer));
-  EXPECT_FALSE(asyncRenderer.pollResult().has_value())
+  ASSERT_TRUE(WaitForNoRenderInFlight(renderWorker));
+  EXPECT_FALSE(renderWorker.pollResult().has_value())
       << "The replay hold must leave the completed result staged in DoneState.";
-  asyncRenderer.cancelInFlight();
-  EXPECT_FALSE(asyncRenderer.pollResult().has_value())
+  renderWorker.cancelInFlight();
+  EXPECT_FALSE(renderWorker.pollResult().has_value())
       << "Cancelling a staged DoneState must prevent its tile payloads from reaching the UI.";
 
-  asyncRenderer.setReplayResultHoldFramesForTesting(0);
+  renderWorker.setReplayResultHoldFramesForTesting(0);
   postActiveDrag(/*version=*/2, /*x=*/8.0);
-  std::optional<RenderResult> followUp = WaitForRenderResult(asyncRenderer);
+  std::optional<RenderResult> followUp = WaitForRenderResult(renderWorker);
   ASSERT_TRUE(followUp.has_value());
   ASSERT_TRUE(followUp->compositedPreview.has_value());
 
@@ -4228,7 +4226,7 @@ TEST(AsyncRendererTest, CancelledDoneResultDoesNotAuthorizeMetadataOnlyFollowUp)
   }
 }
 
-TEST(AsyncRendererTest, SelectedPathStyleChangePublishesFreshPromotedLayerPixels) {
+TEST(RenderWorkerTest, SelectedPathStyleChangePublishesFreshPromotedLayerPixels) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
@@ -4244,7 +4242,7 @@ TEST(AsyncRendererTest, SelectedPathStyleChangePublishesFreshPromotedLayerPixels
   const Entity entity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto postSelectedPrewarm = [&](std::uint64_t version) {
     RenderRequest request(renderer, app.document().document());
@@ -4256,8 +4254,8 @@ TEST(AsyncRendererTest, SelectedPathStyleChangePublishesFreshPromotedLayerPixels
         .entity = entity,
         .interactionKind = svg::compositor::InteractionHint::Selection,
     };
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
   const auto findLayerTile = [entity](const RenderResult::CompositedPreview& preview) {
     return std::find_if(preview.tiles.begin(), preview.tiles.end(),
@@ -4334,7 +4332,7 @@ TEST(AsyncRendererTest, SelectedPathStyleChangePublishesFreshPromotedLayerPixels
       << testing::PrintToString(*afterInterior);
 }
 
-TEST(AsyncRendererTest, SelectedSplashStylesheetSourceEditMatchesFreshCompositorPixels) {
+TEST(RenderWorkerTest, SelectedSplashStylesheetSourceEditMatchesFreshCompositorPixels) {
   const donner::tests::RequiredRunfile splash =
       donner::tests::ReadRequiredRunfile("donner_splash.svg");
   DONNER_REQUIRE_RUNFILE(splash);
@@ -4363,7 +4361,7 @@ TEST(AsyncRendererTest, SelectedSplashStylesheetSourceEditMatchesFreshCompositor
   ASSERT_NE(cachedStyleProbe->unsafeEntityHandle().entity(), entity);
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   const auto renderSelected = [&](std::uint64_t version) {
     RenderRequest request(renderer, app.document().document());
     request.version = version;
@@ -4373,8 +4371,8 @@ TEST(AsyncRendererTest, SelectedSplashStylesheetSourceEditMatchesFreshCompositor
         .entity = entity,
         .interactionKind = svg::compositor::InteractionHint::Selection,
     };
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
   const auto findSelectedLayer = [entity](const auto& tiles) {
     return std::find_if(tiles.begin(), tiles.end(),
@@ -4386,7 +4384,7 @@ TEST(AsyncRendererTest, SelectedSplashStylesheetSourceEditMatchesFreshCompositor
   ASSERT_TRUE(red->compositedPreview.has_value());
   const auto redLayer = findSelectedLayer(red->compositedPreview->tiles);
   ASSERT_NE(redLayer, red->compositedPreview->tiles.end());
-  const auto countersBefore = asyncRenderer.compositorFastPathCountersForTesting();
+  const auto countersBefore = renderWorker.compositorFastPathCountersForTesting();
 
   const std::size_t greenEditOffset =
       app.document().document().source().find("fill: red;", ruleOffset);
@@ -4407,11 +4405,11 @@ TEST(AsyncRendererTest, SelectedSplashStylesheetSourceEditMatchesFreshCompositor
   const std::optional<RenderResult> green = renderSelected(2);
   ASSERT_TRUE(green.has_value());
   ASSERT_TRUE(green->compositedPreview.has_value());
-  EXPECT_GT(asyncRenderer.compositorRenderFrameStats().cachedTileCount, 0)
+  EXPECT_GT(renderWorker.compositorRenderFrameStats().cachedTileCount, 0)
       << "a stylesheet edit matching an unselected element must re-rasterize its cached layer";
   const auto greenLayer = findSelectedLayer(green->compositedPreview->tiles);
   ASSERT_NE(greenLayer, green->compositedPreview->tiles.end());
-  const auto countersAfter = asyncRenderer.compositorFastPathCountersForTesting();
+  const auto countersAfter = renderWorker.compositorFastPathCountersForTesting();
   ASSERT_GT(greenLayer->generation, redLayer->generation)
       << "noDirtyFrames " << countersBefore.noDirtyFrames << " -> " << countersAfter.noDirtyFrames
       << ", slowPathFramesWithDirty " << countersBefore.slowPathFramesWithDirty << " -> "
@@ -4441,7 +4439,7 @@ TEST(AsyncRendererTest, SelectedSplashStylesheetSourceEditMatchesFreshCompositor
       "selected_splash_stylesheet_source_edit", tests::PixelmatchIdentityParams());
 }
 
-TEST(AsyncRendererE2ETest, DragOThenSelectEDoesNotAdvanceExistingLayerGenerations) {
+TEST(RenderWorkerE2ETest, DragOThenSelectEDoesNotAdvanceExistingLayerGenerations) {
   const donner::tests::RequiredRunfile splashFile =
       donner::tests::ReadRequiredRunfile("donner_splash.svg");
   DONNER_REQUIRE_RUNFILE(splashFile);
@@ -4460,10 +4458,10 @@ TEST(AsyncRendererE2ETest, DragOThenSelectEDoesNotAdvanceExistingLayerGeneration
 
   SelectTool selectTool;
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
-    return WaitForRenderResult(asyncRenderer);
+    return WaitForRenderResult(renderWorker);
   };
   uint64_t renderVersion = 0;
   const auto postRequest = [&]() {
@@ -4486,7 +4484,7 @@ TEST(AsyncRendererE2ETest, DragOThenSelectEDoesNotAdvanceExistingLayerGeneration
           .interactionKind = svg::compositor::InteractionHint::Selection,
       };
     }
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
     return waitForResult();
   };
   const auto applyDragSourceStoreWriteback = [&]() -> bool {
@@ -4571,7 +4569,7 @@ TEST(AsyncRendererE2ETest, DragOThenSelectEDoesNotAdvanceExistingLayerGeneration
   ASSERT_TRUE(postRequest().has_value());
 
   const std::vector<svg::compositor::CompositorController::LayerInspectorRow> afterODragLayers =
-      asyncRenderer.compositorLayerInspectorRows();
+      renderWorker.compositorLayerInspectorRows();
   const std::unordered_map<uint32_t, uint64_t> afterODragGenerations =
       generationByLayerEntity(afterODragLayers);
   ASSERT_FALSE(afterODragGenerations.empty());
@@ -4599,7 +4597,7 @@ TEST(AsyncRendererE2ETest, DragOThenSelectEDoesNotAdvanceExistingLayerGeneration
   ASSERT_TRUE(postRequest().has_value());
 
   const std::vector<svg::compositor::CompositorController::LayerInspectorRow> afterEClickLayers =
-      asyncRenderer.compositorLayerInspectorRows();
+      renderWorker.compositorLayerInspectorRows();
   const std::unordered_map<uint32_t, uint64_t> afterEClickGenerations =
       generationByLayerEntity(afterEClickLayers);
   const auto [changedLayers, newLayers] =
@@ -4613,7 +4611,7 @@ TEST(AsyncRendererE2ETest, DragOThenSelectEDoesNotAdvanceExistingLayerGeneration
       << "after_e_click=" << testing::PrintToString(describeLayers(afterEClickLayers));
 }
 
-TEST(AsyncRendererE2ETest, BackgroundStickerDragPresentsLiveDeltaFromStaleCache) {
+TEST(RenderWorkerE2ETest, BackgroundStickerDragPresentsLiveDeltaFromStaleCache) {
   const donner::tests::RequiredRunfile splashFile =
       donner::tests::ReadRequiredRunfile("donner_splash.svg");
   DONNER_REQUIRE_RUNFILE(splashFile);
@@ -4638,7 +4636,7 @@ TEST(AsyncRendererE2ETest, BackgroundStickerDragPresentsLiveDeltaFromStaleCache)
   ASSERT_TRUE(selectTool.activeDragPreview().has_value());
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   RenderRequest request(renderer, app.document().document());
   request.version = 1;
   request.documentGeneration = app.document().documentGeneration();
@@ -4650,9 +4648,9 @@ TEST(AsyncRendererE2ETest, BackgroundStickerDragPresentsLiveDeltaFromStaleCache)
       .documentFromCachedDocument = selectTool.activeDragPreview()->documentFromCachedDocument,
       .dragGeneration = selectTool.activeDragPreview()->dragGeneration,
   };
-  asyncRenderer.requestRender(request);
+  renderWorker.requestRender(request);
 
-  std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+  std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
   ASSERT_TRUE(result.has_value());
   ASSERT_TRUE(result->compositedPreview.has_value());
   ASSERT_TRUE(result->compositedPreview->representedDragPreview.has_value());
@@ -4707,7 +4705,7 @@ TEST(AsyncRendererE2ETest, BackgroundStickerDragPresentsLiveDeltaFromStaleCache)
 // lockstep - exactly what the editor does between async captures. Compositor-unit
 // repros pass; this exercises the async presentation telescoping that those
 // can't see. Diagnostic for now: prints the telescoped transforms.
-TEST(AsyncRendererE2ETest, AffineScaleDragTileTracksLiveTransformInLockstep) {
+TEST(RenderWorkerE2ETest, AffineScaleDragTileTracksLiveTransformInLockstep) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
@@ -4731,7 +4729,7 @@ TEST(AsyncRendererE2ETest, AffineScaleDragTileTracksLiveTransformInLockstep) {
       << "corner-handle drag should be a genuine affine, not a translation";
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   RenderRequest request(renderer, app.document().document());
   request.version = app.document().documentGeneration();
   request.documentGeneration = app.document().documentGeneration();
@@ -4743,8 +4741,8 @@ TEST(AsyncRendererE2ETest, AffineScaleDragTileTracksLiveTransformInLockstep) {
       .documentFromCachedDocument = capturedDrag.documentFromCachedDocument,
       .dragGeneration = capturedDrag.dragGeneration,
   };
-  asyncRenderer.requestRender(request);
-  const std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+  renderWorker.requestRender(request);
+  const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
   ASSERT_TRUE(result.has_value());
   ASSERT_TRUE(result->compositedPreview.has_value());
   ASSERT_TRUE(result->compositedPreview->representedDragPreview.has_value());
@@ -4804,7 +4802,7 @@ TEST(AsyncRendererE2ETest, AffineScaleDragTileTracksLiveTransformInLockstep) {
   }
 }
 
-TEST(AsyncRendererE2ETest, SchedulerAffineScaleCaptureRerasterizesDragTargetTile) {
+TEST(RenderWorkerE2ETest, SchedulerAffineScaleCaptureRerasterizesDragTargetTile) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="target" x="8" y="8" width="16" height="16" fill="red"/>
   )svg");
@@ -4822,7 +4820,7 @@ TEST(AsyncRendererE2ETest, SchedulerAffineScaleCaptureRerasterizesDragTargetTile
   rasterViewport.viewportBounded = false;
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   PresentationRenderScheduler scheduler;
   CompositedPresentation presentation;
   constexpr std::uint64_t kDragGeneration = 7;
@@ -4847,8 +4845,8 @@ TEST(AsyncRendererE2ETest, SchedulerAffineScaleCaptureRerasterizesDragTargetTile
     request.rasterViewport = rasterViewport;
     request.selectedEntity = targetEntity;
     request.dragPreview = decision.dragPreview;
-    asyncRenderer.requestRender(request);
-    return WaitForRenderResult(asyncRenderer);
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
   };
 
   const SelectTool::ActiveDragPreview representedDrag{
@@ -4917,7 +4915,7 @@ TEST(AsyncRendererE2ETest, SchedulerAffineScaleCaptureRerasterizesDragTargetTile
 // `documentGeneration` (bumped ONLY on document replacement); this test
 // drives many drag frames with bumped `version` but identical
 // `documentGeneration` and asserts the reset counter stays at zero.
-TEST(AsyncRendererTest, DragFrameVersionBumpDoesNotResetCompositor) {
+TEST(RenderWorkerTest, DragFrameVersionBumpDoesNotResetCompositor) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="target" x="0" y="0" width="16" height="16" fill="red" />
   )svg");
@@ -4928,12 +4926,12 @@ TEST(AsyncRendererTest, DragFrameVersionBumpDoesNotResetCompositor) {
   const Entity entity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() {
     std::optional<RenderResult> result;
     if (!result.has_value()) {
-      result = WaitForRenderResult(asyncRenderer);
+      result = WaitForRenderResult(renderWorker);
     }
     return result;
   };
@@ -4948,11 +4946,11 @@ TEST(AsyncRendererTest, DragFrameVersionBumpDoesNotResetCompositor) {
         .entity = entity,
         .interactionKind = svg::compositor::InteractionHint::Selection,
     };
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
   ASSERT_TRUE(waitForResult().has_value());
   // Compositor was just created; no reset has fired yet.
-  EXPECT_EQ(asyncRenderer.compositorResetCountForTesting(), 0u);
+  EXPECT_EQ(renderWorker.compositorResetCountForTesting(), 0u);
 
   // Simulate a sequence of drag frames: `version` bumps each time (as
   // `flushFrame` does when a `SetTransformCommand` is applied), but
@@ -4969,7 +4967,7 @@ TEST(AsyncRendererTest, DragFrameVersionBumpDoesNotResetCompositor) {
         .entity = entity,
         .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
     };
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
     ASSERT_TRUE(waitForResult().has_value()) << "drag frame " << i;
   }
 
@@ -4977,8 +4975,8 @@ TEST(AsyncRendererTest, DragFrameVersionBumpDoesNotResetCompositor) {
   // having bumped `kDragFrames` times. A regressed gate (e.g. comparing
   // `version` instead of `documentGeneration`) would trip this on the first
   // drag frame.
-  EXPECT_EQ(asyncRenderer.compositorResetCountForTesting(), 0u)
-      << "compositor was reset " << asyncRenderer.compositorResetCountForTesting()
+  EXPECT_EQ(renderWorker.compositorResetCountForTesting(), 0u)
+      << "compositor was reset " << renderWorker.compositorResetCountForTesting()
       << " times during drag - the `documentGeneration` vs `frameVersion` gate regressed";
 
   // Bumping `documentGeneration` (e.g. source-pane reparse) *should* fire a
@@ -4988,10 +4986,10 @@ TEST(AsyncRendererTest, DragFrameVersionBumpDoesNotResetCompositor) {
     request.version = 100;
     request.documentGeneration = 2;
     request.selectedEntity = entity;
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   }
   ASSERT_TRUE(waitForResult().has_value());
-  EXPECT_EQ(asyncRenderer.compositorResetCountForTesting(), 1u)
+  EXPECT_EQ(renderWorker.compositorResetCountForTesting(), 1u)
       << "bumping documentGeneration must trigger exactly one reset";
 }
 
@@ -5038,7 +5036,7 @@ auto CountsOneFramePerRender() {
   });
 }
 
-TEST(AsyncRendererTest, CombineIterationRenderFrameStatsSumsPerRenderWork) {
+TEST(RenderWorkerTest, CombineIterationRenderFrameStatsSumsPerRenderWork) {
   RenderFrameStats earlier;
   earlier.cachedRasterizeMs = 2.0;
   earlier.cachedTileCount = 3;
@@ -5066,7 +5064,7 @@ TEST(AsyncRendererTest, CombineIterationRenderFrameStatsSumsPerRenderWork) {
 // Browser telemetry publishes each worker result's own compositor counters and tile counts, so
 // every result of a masked child's held drag must carry exactly the compositor's work for that
 // result's renders.
-TEST(AsyncRendererTest, MaskedChildHeldDragResultsReportTheirCompositorCounters) {
+TEST(RenderWorkerTest, MaskedChildHeldDragResultsReportTheirCompositorCounters) {
   svg::Renderer renderer;
   if (!renderer.requiresTextureSnapshotPresentation()) {
     GTEST_SKIP() << "Geode texture presentation is unavailable in this configuration";
@@ -5081,7 +5079,7 @@ TEST(AsyncRendererTest, MaskedChildHeldDragResultsReportTheirCompositorCounters)
   ASSERT_TRUE(target.has_value());
   const Entity entity = target->unsafeEntityHandle().entity();
 
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   std::uint64_t version = 0;
   struct Rendered {
     std::optional<RenderResult> result;
@@ -5089,7 +5087,7 @@ TEST(AsyncRendererTest, MaskedChildHeldDragResultsReportTheirCompositorCounters)
   };
   const auto render = [&](svg::compositor::InteractionHint interactionKind,
                           Vector2d dragTranslation) {
-    const FastPathCounters before = asyncRenderer.compositorFastPathCountersForTesting();
+    const FastPathCounters before = renderWorker.compositorFastPathCountersForTesting();
     RenderRequest request(renderer, document);
     request.version = ++version;
     request.documentGeneration = 1;
@@ -5100,10 +5098,10 @@ TEST(AsyncRendererTest, MaskedChildHeldDragResultsReportTheirCompositorCounters)
         .translation = dragTranslation,
         .dragGeneration = interactionKind == svg::compositor::InteractionHint::ActiveDrag ? 1u : 0u,
     };
-    asyncRenderer.requestRender(request);
-    Rendered rendered{.result = WaitForRenderResult(asyncRenderer)};
+    renderWorker.requestRender(request);
+    Rendered rendered{.result = WaitForRenderResult(renderWorker)};
     rendered.compositorIncrease =
-        FastPathCounterIncrease(before, asyncRenderer.compositorFastPathCountersForTesting());
+        FastPathCounterIncrease(before, renderWorker.compositorFastPathCountersForTesting());
     return rendered;
   };
   // Checks that a result's counters are the compositor's own for its renders.
@@ -5149,7 +5147,7 @@ TEST(AsyncRendererTest, MaskedChildHeldDragResultsReportTheirCompositorCounters)
 // An iteration that renders the compositor twice reports both renders in its counters and tile
 // counts. A pending style write refuses the promotion until a render has prepared the document, so
 // the worker renders once, promotes the selected shape, and renders again.
-TEST(AsyncRendererTest, TwoRenderIterationReportsBothRenders) {
+TEST(RenderWorkerTest, TwoRenderIterationReportsBothRenders) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="other" x="40" y="40" width="16" height="16" fill="blue" />
     <rect id="target" x="0" y="0" width="16" height="16" fill="red" />
@@ -5162,12 +5160,12 @@ TEST(AsyncRendererTest, TwoRenderIterationReportsBothRenders) {
   const Entity entity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   RenderRequest cold(renderer, document);
   cold.version = 1;
   cold.documentGeneration = 1;
-  asyncRenderer.requestRender(cold);
-  ASSERT_THAT(WaitForRenderResult(asyncRenderer), ::testing::Optional(::testing::_));
+  renderWorker.requestRender(cold);
+  ASSERT_THAT(WaitForRenderResult(renderWorker), ::testing::Optional(::testing::_));
 
   AsGraphicsElement(*other).setStyle("opacity:0.5");
   RenderRequest selected(renderer, document);
@@ -5178,14 +5176,14 @@ TEST(AsyncRendererTest, TwoRenderIterationReportsBothRenders) {
       .entity = entity,
       .interactionKind = svg::compositor::InteractionHint::Selection,
   };
-  asyncRenderer.requestRender(selected);
-  const std::optional<RenderResult> result = WaitForRenderResult(asyncRenderer);
+  renderWorker.requestRender(selected);
+  const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
   ASSERT_THAT(result, ::testing::Optional(::testing::_));
   EXPECT_EQ(result->compositorRenderCount, 2)
       << "the selected shape is promoted only after the first render prepares the style write";
   EXPECT_THAT(*result, CountsOneFramePerRender())
       << "delta=" << ::testing::PrintToString(result->compositorFastPathDelta);
-  const RenderFrameStats lastRender = asyncRenderer.compositorRenderFrameStats();
+  const RenderFrameStats lastRender = renderWorker.compositorRenderFrameStats();
   EXPECT_THAT(result->compositorFrameStats.cachedTileCount +
                   result->compositorFrameStats.immediateTileCount,
               Gt(lastRender.cachedTileCount + lastRender.immediateTileCount))
@@ -5244,10 +5242,10 @@ EndToEndDragStats RunEditorFlowDragHarness(AsyncSVGDocument& asyncDoc, svg::Rend
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
   };
 
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
-    return WaitForRenderResult(asyncRenderer);
+    return WaitForRenderResult(renderWorker);
   };
 
   const auto postRequest = [&](uint64_t version, bool hasSelection, bool hasDrag) {
@@ -5264,7 +5262,7 @@ EndToEndDragStats RunEditorFlowDragHarness(AsyncSVGDocument& asyncDoc, svg::Rend
           .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
       };
     }
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   };
 
   EndToEndDragStats stats;
@@ -5382,10 +5380,10 @@ FaithfulFrameDragStats RunFaithfulEditorFrameDragHarness(AsyncSVGDocument& async
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
   };
 
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
-    return WaitForRenderResult(asyncRenderer);
+    return WaitForRenderResult(renderWorker);
   };
 
   const auto postRequest = [&](uint64_t version, bool hasSelection, bool hasDrag) {
@@ -5402,7 +5400,7 @@ FaithfulFrameDragStats RunFaithfulEditorFrameDragHarness(AsyncSVGDocument& async
           .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
       };
     }
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   };
 
   const auto captureOverlay = [&]() {
@@ -5453,7 +5451,7 @@ FaithfulFrameDragStats RunFaithfulEditorFrameDragHarness(AsyncSVGDocument& async
     auto result = waitForResult();
     EXPECT_TRUE(result.has_value());
     const double workerMs = result.has_value() ? result->workerMs : elapsedMs(tWorker);
-    const auto clickRenderStats = asyncRenderer.compositorRenderFrameStats();
+    const auto clickRenderStats = renderWorker.compositorRenderFrameStats();
 
     const auto tOverlay = Clock::now();
     const SelectionChromeSnapshot overlaySnapshot = captureOverlay();
@@ -5498,7 +5496,7 @@ FaithfulFrameDragStats RunFaithfulEditorFrameDragHarness(AsyncSVGDocument& async
     auto result = waitForResult();
     EXPECT_TRUE(result.has_value());
     const double workerMs = result.has_value() ? result->workerMs : elapsedMs(tWorker);
-    const auto renderStats = asyncRenderer.compositorRenderFrameStats();
+    const auto renderStats = renderWorker.compositorRenderFrameStats();
 
     const auto tOverlay = Clock::now();
     (void)captureOverlay();
@@ -5540,7 +5538,7 @@ FaithfulFrameDragStats RunFaithfulEditorFrameDragHarness(AsyncSVGDocument& async
   stats.workerDiagnosticsAvgMs = workerDiagnosticsTotal / steadyFrames;
   stats.immediateRasterizeAvgMs = immediateRasterizeTotal / steadyFrames;
   stats.cachedRasterizeAvgMs = cachedRasterizeTotal / steadyFrames;
-  const auto fastPathCounters = asyncRenderer.compositorFastPathCountersForTesting();
+  const auto fastPathCounters = renderWorker.compositorFastPathCountersForTesting();
   stats.fastPathFrames = fastPathCounters.fastPathFrames;
   stats.slowPathFramesWithDirty = fastPathCounters.slowPathFramesWithDirty;
   stats.noDirtyFrames = fastPathCounters.noDirtyFrames;
@@ -5569,10 +5567,10 @@ FaithfulFrameDragStats RunFaithfulEditorFrameDragHarness(AsyncSVGDocument& async
 constexpr double kClickToFirstPixelBudgetMs = 1500.0;
 constexpr double kDragFrameBudgetMs = 40.0;
 
-TEST(AsyncRendererE2ETest, ClickThenDragOnSplashShapeMeetsLatencyBudget) {
-  if (!kAsyncRendererWallclockTestsEnabled) {
+TEST(RenderWorkerE2ETest, ClickThenDragOnSplashShapeMeetsLatencyBudget) {
+  if (!kRenderWorkerWallclockTestsEnabled) {
     GTEST_SKIP() << "Runner-speed-sensitive wall-clock budget test runs in the manual perf "
-                    "target //donner/editor/tests:async_renderer_wallclock_tests.";
+                    "target //donner/editor/tests:render_worker_wallclock_tests.";
   }
 
   // Read the ACTUAL `donner_splash.svg` (112 paths, complex filter
@@ -5639,10 +5637,10 @@ TEST(AsyncRendererE2ETest, ClickThenDragOnSplashShapeMeetsLatencyBudget) {
                                tests::ApprovedPixelToleranceParams(0.025f, 0, true));
 }
 
-TEST(AsyncRendererE2ETest, EndToEndDragHarnessOnSplashShape) {
-  if (!kAsyncRendererWallclockTestsEnabled) {
+TEST(RenderWorkerE2ETest, EndToEndDragHarnessOnSplashShape) {
+  if (!kRenderWorkerWallclockTestsEnabled) {
     GTEST_SKIP() << "Runner-speed-sensitive wall-clock budget test runs in the manual perf "
-                    "target //donner/editor/tests:async_renderer_wallclock_tests.";
+                    "target //donner/editor/tests:render_worker_wallclock_tests.";
   }
 
   AsyncSVGDocument asyncDoc;
@@ -5694,10 +5692,10 @@ TEST(AsyncRendererE2ETest, EndToEndDragHarnessOnSplashShape) {
 // data dep) and drives the same end-to-end harness. This is the test
 // whose numbers should match the editor's observed behavior on the same
 // document.
-TEST(AsyncRendererE2ETest, EndToEndDragHarnessOnRealSplash) {
-  if (!kAsyncRendererWallclockTestsEnabled) {
+TEST(RenderWorkerE2ETest, EndToEndDragHarnessOnRealSplash) {
+  if (!kRenderWorkerWallclockTestsEnabled) {
     GTEST_SKIP() << "Runner-speed-sensitive wall-clock budget test runs in the manual perf "
-                    "target //donner/editor/tests:async_renderer_wallclock_tests.";
+                    "target //donner/editor/tests:render_worker_wallclock_tests.";
   }
 
   const donner::tests::RequiredRunfile splashFile =
@@ -5746,10 +5744,10 @@ TEST(AsyncRendererE2ETest, EndToEndDragHarnessOnRealSplash) {
 // budget (16ms for 60Hz, aspirational 8ms for 120Hz) because that's
 // what the user feels - but with a current-reality gate so the test
 // reports the number without hiding regressions.
-TEST(AsyncRendererE2ETest, FaithfulFrameDragOnRealSplashBreaksDownPerFrameCost) {
-  if (!kAsyncRendererWallclockTestsEnabled) {
+TEST(RenderWorkerE2ETest, FaithfulFrameDragOnRealSplashBreaksDownPerFrameCost) {
+  if (!kRenderWorkerWallclockTestsEnabled) {
     GTEST_SKIP() << "Runner-speed-sensitive wall-clock budget test runs in the manual perf "
-                    "target //donner/editor/tests:async_renderer_wallclock_tests.";
+                    "target //donner/editor/tests:render_worker_wallclock_tests.";
   }
 
   const donner::tests::RequiredRunfile splashFile =
@@ -5822,10 +5820,10 @@ TEST(AsyncRendererE2ETest, FaithfulFrameDragOnRealSplashBreaksDownPerFrameCost) 
          "tells you WHICH component grew - worker (compositor) vs overlay capture.";
 }
 
-TEST(AsyncRendererE2ETest, FaithfulFrameDragOnRealSplashBlueCenterBurstBreaksDownPerFrameCost) {
-  if (!kAsyncRendererWallclockTestsEnabled) {
+TEST(RenderWorkerE2ETest, FaithfulFrameDragOnRealSplashBlueCenterBurstBreaksDownPerFrameCost) {
+  if (!kRenderWorkerWallclockTestsEnabled) {
     GTEST_SKIP() << "Runner-speed-sensitive wall-clock budget test runs in the manual perf "
-                    "target //donner/editor/tests:async_renderer_wallclock_tests.";
+                    "target //donner/editor/tests:render_worker_wallclock_tests.";
   }
 
   const donner::tests::RequiredRunfile splashFile =
@@ -5884,10 +5882,10 @@ TEST(AsyncRendererE2ETest, FaithfulFrameDragOnRealSplashBlueCenterBurstBreaksDow
          "whether the regression is worker, overlay, or upload volume.";
 }
 
-TEST(AsyncRendererE2ETest, RawSelectedZoomRenderOnRealSplashBreaksDownPerFrameCost) {
-  if (!kAsyncRendererWallclockTestsEnabled) {
+TEST(RenderWorkerE2ETest, RawSelectedZoomRenderOnRealSplashBreaksDownPerFrameCost) {
+  if (!kRenderWorkerWallclockTestsEnabled) {
     GTEST_SKIP() << "Runner-speed-sensitive wall-clock budget test runs in the manual perf "
-                    "target //donner/editor/tests:async_renderer_wallclock_tests.";
+                    "target //donner/editor/tests:render_worker_wallclock_tests.";
   }
 
   const donner::tests::RequiredRunfile splashFile =
@@ -5914,14 +5912,14 @@ TEST(AsyncRendererE2ETest, RawSelectedZoomRenderOnRealSplashBreaksDownPerFrameCo
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   using Clock = std::chrono::steady_clock;
   const auto elapsedMs = [](Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
   };
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
-    return WaitForRenderResult(asyncRenderer);
+    return WaitForRenderResult(renderWorker);
   };
   const auto postSelectionPrewarm = [&](std::uint64_t version,
                                         const EditorRasterViewport& rasterViewport) {
@@ -5934,7 +5932,7 @@ TEST(AsyncRendererE2ETest, RawSelectedZoomRenderOnRealSplashBreaksDownPerFrameCo
         .entity = targetEntity,
         .interactionKind = svg::compositor::InteractionHint::Selection,
     };
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   };
 
   {
@@ -5975,7 +5973,7 @@ TEST(AsyncRendererE2ETest, RawSelectedZoomRenderOnRealSplashBreaksDownPerFrameCo
     renderFrameTotalMs += result->workerTiming.renderFrameMs;
     buildPreviewTotalMs += result->workerTiming.buildPreviewMs;
     diagnosticsTotalMs += result->workerTiming.diagnosticsMs;
-    const auto renderStats = asyncRenderer.compositorRenderFrameStats();
+    const auto renderStats = renderWorker.compositorRenderFrameStats();
     immediateTotalMs += renderStats.immediateRasterizeMs;
     cachedTotalMs += renderStats.cachedRasterizeMs;
     mainComposeTotalMs += renderStats.mainComposeMs;
@@ -6031,10 +6029,10 @@ TEST(AsyncRendererE2ETest, RawSelectedZoomRenderOnRealSplashBreaksDownPerFrameCo
 // list, raster-time column, and state header (active hints, split
 // path, last promote-refusal reason) give the equivalent breakdown
 // live.
-TEST(AsyncRendererE2ETest, MultiShapeClickDragHiDpiRepro) {
-  if (!kAsyncRendererWallclockTestsEnabled) {
+TEST(RenderWorkerE2ETest, MultiShapeClickDragHiDpiRepro) {
+  if (!kRenderWorkerWallclockTestsEnabled) {
     GTEST_SKIP() << "Runner-speed-sensitive wall-clock budget test runs in the manual perf "
-                    "target //donner/editor/tests:async_renderer_wallclock_tests.";
+                    "target //donner/editor/tests:render_worker_wallclock_tests.";
   }
 
   const donner::tests::RequiredRunfile splashFile =
@@ -6057,14 +6055,14 @@ TEST(AsyncRendererE2ETest, MultiShapeClickDragHiDpiRepro) {
   const Entity donnerEntity = donnerPath->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   using Clock = std::chrono::steady_clock;
   const auto elapsedMs = [](Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
   };
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
-    return WaitForRenderResult(asyncRenderer);
+    return WaitForRenderResult(renderWorker);
   };
   const auto post = [&](uint64_t version, Entity selectedEntity, Entity dragEntity) {
     RenderRequest request(renderer, asyncDoc.document());
@@ -6078,7 +6076,7 @@ TEST(AsyncRendererE2ETest, MultiShapeClickDragHiDpiRepro) {
           .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
       };
     }
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   };
 
   struct PhaseTiming {
@@ -6211,7 +6209,7 @@ TEST(AsyncRendererE2ETest, MultiShapeClickDragHiDpiRepro) {
 // click-D → drag-D → release-D → click-O sequence. A fallback CPU snapshot must
 // contain real pixels, while a split preview may omit that redundant full-frame
 // copy only when its current tiles resolve to retained non-transparent pixels.
-TEST(AsyncRendererE2ETest, PresentationStaysNonTransparentAcrossDragTargetSwap) {
+TEST(RenderWorkerE2ETest, PresentationStaysNonTransparentAcrossDragTargetSwap) {
   const donner::tests::RequiredRunfile splashFile =
       donner::tests::ReadRequiredRunfile("donner_splash.svg");
   DONNER_REQUIRE_RUNFILE(splashFile);
@@ -6227,10 +6225,10 @@ TEST(AsyncRendererE2ETest, PresentationStaysNonTransparentAcrossDragTargetSwap) 
   const Entity donnerEntity = donnerPath->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
-    return WaitForRenderResult(asyncRenderer);
+    return WaitForRenderResult(renderWorker);
   };
   const auto post = [&](uint64_t version, Entity selectedEntity, Entity dragEntity) {
     RenderRequest request(renderer, asyncDoc.document());
@@ -6245,7 +6243,7 @@ TEST(AsyncRendererE2ETest, PresentationStaysNonTransparentAcrossDragTargetSwap) 
           .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
       };
     }
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   };
   const auto isBitmapMostlyTransparent = [](const svg::RendererBitmap& bitmap) {
     if (bitmap.empty()) {
@@ -6346,7 +6344,7 @@ TEST(AsyncRendererE2ETest, PresentationStaysNonTransparentAcrossDragTargetSwap) 
 // should route through `remapAfterStructuralReplace`, not
 // `resetAllLayers(documentReplaced=true)`. Asserts the reset counter
 // does NOT bump - if it did, the remap path regressed.
-TEST(AsyncRendererE2ETest, DragEndWritebackTakesStructuralRemapPath) {
+TEST(RenderWorkerE2ETest, DragEndWritebackTakesStructuralRemapPath) {
   const char* kSvgSource = R"svg(
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="400" height="200">
@@ -6366,10 +6364,10 @@ TEST(AsyncRendererE2ETest, DragEndWritebackTakesStructuralRemapPath) {
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
-    return WaitForRenderResult(asyncRenderer);
+    return WaitForRenderResult(renderWorker);
   };
 
   const auto postRequest = [&](uint64_t version, bool drag) {
@@ -6385,7 +6383,7 @@ TEST(AsyncRendererE2ETest, DragEndWritebackTakesStructuralRemapPath) {
           .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
       };
     }
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   };
 
   // Drive: prewarm + 3 drag frames.
@@ -6400,7 +6398,7 @@ TEST(AsyncRendererE2ETest, DragEndWritebackTakesStructuralRemapPath) {
 
   // At this point the compositor should be fully warm. Reset counter
   // must still be zero.
-  EXPECT_EQ(asyncRenderer.compositorResetCountForTesting(), 0u);
+  EXPECT_EQ(renderWorker.compositorResetCountForTesting(), 0u);
 
   // Simulate drag-end writeback: push a `ReplaceDocumentCommand` with
   // the same structural tree but updated transform attribute on
@@ -6436,7 +6434,7 @@ TEST(AsyncRendererE2ETest, DragEndWritebackTakesStructuralRemapPath) {
   postReplaceRequest.selectedEntity = targetAfterReplace->unsafeEntityHandle().entity();
   ASSERT_FALSE(postReplaceRequest.structuralRemap.empty())
       << "structural remap should be populated after preserve-undo ReplaceDocumentCommand";
-  asyncRenderer.requestRender(postReplaceRequest);
+  renderWorker.requestRender(postReplaceRequest);
   auto postReplaceResult = waitForResult();
   ASSERT_TRUE(postReplaceResult.has_value());
 
@@ -6455,12 +6453,12 @@ TEST(AsyncRendererE2ETest, DragEndWritebackTakesStructuralRemapPath) {
   EXPECT_THAT(originalOnlyPixel, Rgba(Gt(200), Gt(200), Gt(200), ::testing::_))
       << "post-release CPU snapshot should have the white background at the old position";
 
-  EXPECT_EQ(asyncRenderer.compositorResetCountForTesting(), 0u)
+  EXPECT_EQ(renderWorker.compositorResetCountForTesting(), 0u)
       << "drag-end writeback took the full-reset path instead of the structural remap path - "
          "Option B regressed";
 }
 
-TEST(AsyncRendererE2ETest, StructuralRemapSurvivesSupersededWritebackRequest) {
+TEST(RenderWorkerE2ETest, StructuralRemapSurvivesSupersededWritebackRequest) {
   const char* kSvgSource = R"svg(
 <svg xmlns="http://www.w3.org/2000/svg" width="400" height="200">
   <defs><filter id="blur"><feGaussianBlur in="SourceGraphic" stdDeviation="3"/></filter></defs>
@@ -6486,14 +6484,14 @@ TEST(AsyncRendererE2ETest, StructuralRemapSurvivesSupersededWritebackRequest) {
   ASSERT_TRUE(target.has_value());
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
-    return WaitForRenderResult(asyncRenderer);
+    return WaitForRenderResult(renderWorker);
   };
   const auto waitUntilIdle = [&]() -> bool {
-    return PollUntil([&] { (void)asyncRenderer.pollResult(); },
-                     [&] { return !asyncRenderer.isBusy(); });
+    return PollUntil([&] { (void)renderWorker.pollResult(); },
+                     [&] { return !renderWorker.isBusy(); });
   };
 
   RenderRequest initialRequest(renderer, asyncDoc.document());
@@ -6504,9 +6502,9 @@ TEST(AsyncRendererE2ETest, StructuralRemapSurvivesSupersededWritebackRequest) {
       .entity = target->unsafeEntityHandle().entity(),
       .interactionKind = svg::compositor::InteractionHint::Selection,
   };
-  asyncRenderer.requestRender(initialRequest);
+  renderWorker.requestRender(initialRequest);
   ASSERT_TRUE(waitForResult().has_value());
-  ASSERT_EQ(asyncRenderer.compositorResetCountForTesting(), 0u);
+  ASSERT_EQ(renderWorker.compositorResetCountForTesting(), 0u);
 
   asyncDoc.applyMutation(
       EditorCommand::ReplaceDocumentCommand(kSvgAfterWriteback, /*preserveUndoOnReparse=*/true));
@@ -6522,7 +6520,7 @@ TEST(AsyncRendererE2ETest, StructuralRemapSurvivesSupersededWritebackRequest) {
   // Simulate a writeback render request that got superseded before the worker
   // advanced its compositor to the replacement document generation. The remap
   // must remain available for the next real request.
-  asyncRenderer.requestRender(supersededRequest);
+  renderWorker.requestRender(supersededRequest);
   ASSERT_TRUE(waitUntilIdle());
 
   RenderRequest followupRequest(renderer, asyncDoc.document());
@@ -6534,15 +6532,15 @@ TEST(AsyncRendererE2ETest, StructuralRemapSurvivesSupersededWritebackRequest) {
       .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
   };
   ASSERT_TRUE(followupRequest.structuralRemap.empty());
-  asyncRenderer.requestRender(followupRequest);
+  renderWorker.requestRender(followupRequest);
   ASSERT_TRUE(waitForResult().has_value());
 
-  EXPECT_EQ(asyncRenderer.compositorResetCountForTesting(), 0u)
+  EXPECT_EQ(renderWorker.compositorResetCountForTesting(), 0u)
       << "A superseded writeback request consumed the only structural remap, so the follow-up "
          "drag request reset every compositor layer.";
 }
 
-TEST(AsyncRendererE2ETest, StructuralWritebackDoesNotResizeCanvasAndRerasterFilterLayers) {
+TEST(RenderWorkerE2ETest, StructuralWritebackDoesNotResizeCanvasAndRerasterFilterLayers) {
   const char* kSvgSource = R"svg(
 <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
   <defs><filter id="blur"><feGaussianBlur in="SourceGraphic" stdDeviation="3"/></filter></defs>
@@ -6571,10 +6569,10 @@ TEST(AsyncRendererE2ETest, StructuralWritebackDoesNotResizeCanvasAndRerasterFilt
   ASSERT_TRUE(glow.has_value());
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
-    return WaitForRenderResult(asyncRenderer);
+    return WaitForRenderResult(renderWorker);
   };
   const auto postRequest = [&](uint64_t version, Entity selectedEntity) {
     RenderRequest request(renderer, asyncDoc.document());
@@ -6588,10 +6586,10 @@ TEST(AsyncRendererE2ETest, StructuralWritebackDoesNotResizeCanvasAndRerasterFilt
           .interactionKind = svg::compositor::InteractionHint::Selection,
       };
     }
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   };
   const auto layerGeneration = [&](Entity entity) -> std::optional<uint64_t> {
-    for (const auto& row : asyncRenderer.compositorLayerInspectorRows()) {
+    for (const auto& row : renderWorker.compositorLayerInspectorRows()) {
       if (row.entity == entity) {
         return row.generation;
       }
@@ -6623,7 +6621,7 @@ TEST(AsyncRendererE2ETest, StructuralWritebackDoesNotResizeCanvasAndRerasterFilt
   postRequest(2, targetAfterWriteback->unsafeEntityHandle().entity());
   ASSERT_TRUE(waitForResult().has_value());
 
-  EXPECT_EQ(asyncRenderer.compositorResetCountForTesting(), 0u);
+  EXPECT_EQ(renderWorker.compositorResetCountForTesting(), 0u);
   const auto glowGenerationAfter =
       layerGeneration(glowAfterWriteback->unsafeEntityHandle().entity());
   ASSERT_TRUE(glowGenerationAfter.has_value());
@@ -6642,7 +6640,7 @@ TEST(AsyncRendererE2ETest, StructuralWritebackDoesNotResizeCanvasAndRerasterFilt
 // The distinction from `DragEndWritebackTakesStructuralRemapPath` is the command's origin: source
 // pane fallback emits `preserveUndoOnReparse=false`, while self-writeback emits true. Undo metadata
 // must not determine whether an equivalent tree preserves the compositor entity space.
-TEST(AsyncRendererE2ETest, SourcePaneStructurallyEquivalentReparseAvoidsReset) {
+TEST(RenderWorkerE2ETest, SourcePaneStructurallyEquivalentReparseAvoidsReset) {
   const char* kSvgOriginal = R"svg(
 <svg xmlns="http://www.w3.org/2000/svg" width="400" height="200">
   <defs><filter id="blur"><feGaussianBlur in="SourceGraphic" stdDeviation="3"/></filter></defs>
@@ -6671,10 +6669,10 @@ TEST(AsyncRendererE2ETest, SourcePaneStructurallyEquivalentReparseAvoidsReset) {
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
-    return WaitForRenderResult(asyncRenderer);
+    return WaitForRenderResult(renderWorker);
   };
 
   const auto postRequest = [&](uint64_t version, bool drag) {
@@ -6689,13 +6687,13 @@ TEST(AsyncRendererE2ETest, SourcePaneStructurallyEquivalentReparseAvoidsReset) {
           .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
       };
     }
-    asyncRenderer.requestRender(request);
+    renderWorker.requestRender(request);
   };
 
   // Prewarm so the compositor has filter + segment caches.
   postRequest(1, false);
   ASSERT_TRUE(waitForResult().has_value());
-  EXPECT_EQ(asyncRenderer.compositorResetCountForTesting(), 0u);
+  EXPECT_EQ(renderWorker.compositorResetCountForTesting(), 0u);
 
   // Force the source-pane fallback command rather than the targeted attribute classifier. The
   // parsed tree is equivalent, so it must still take the structural-remap path.
@@ -6711,10 +6709,10 @@ TEST(AsyncRendererE2ETest, SourcePaneStructurallyEquivalentReparseAvoidsReset) {
   postEditRequest.documentGeneration = asyncDoc.documentGeneration();
   postEditRequest.structuralRemap = asyncDoc.consumePendingStructuralRemap();
   postEditRequest.selectedEntity = targetAfterEdit->unsafeEntityHandle().entity();
-  asyncRenderer.requestRender(postEditRequest);
+  renderWorker.requestRender(postEditRequest);
   ASSERT_TRUE(waitForResult().has_value());
 
-  const uint64_t resetCount = asyncRenderer.compositorResetCountForTesting();
+  const uint64_t resetCount = renderWorker.compositorResetCountForTesting();
   EXPECT_EQ(resetCount, 0u) << "source-pane structurally-equivalent edit took the reset path";
 }
 
@@ -6739,15 +6737,15 @@ TEST(RenderCoordinatorTest, TearingDownWithInFlightRenderDoesNotCrashOnExit) {
 
   // Hold the dequeued render in a delay that only cancellation ends, so teardown always meets a
   // render the worker owns and has not finished, however fast the host.
-  coordinator->asyncRenderer().setReplayRenderDelayForTesting(tests::kUnelapsedDelay);
+  coordinator->renderWorker().setReplayRenderDelayForTesting(tests::kUnelapsedDelay);
   RenderRequest request(coordinator->renderer(), document);
   request.version = 1;
   request.documentGeneration = 1;
-  coordinator->asyncRenderer().requestRender(request);
+  coordinator->renderWorker().requestRender(request);
 
   ASSERT_TRUE(WaitUntil([&] {
-    return coordinator->asyncRenderer().hasRenderInFlightForTesting() &&
-           !coordinator->asyncRenderer().hasPendingRenderForTesting();
+    return coordinator->renderWorker().hasRenderInFlightForTesting() &&
+           !coordinator->renderWorker().hasPendingRenderForTesting();
   })) << "the worker never took the render";
 
   // Reaching the end of this test without a crash is the assertion.
@@ -6802,7 +6800,7 @@ TEST(RenderCoordinatorTest, NothingToPresentKeepsThePresentedFrameUntilARenderPr
   }
   RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator);
   const auto runFrame = [&] {
-    if (coordinator.asyncRenderer().isBusy()) {
+    if (coordinator.renderWorker().isBusy()) {
       EXPECT_TRUE(DrainCoordinator(coordinator, app, viewport, textures))
           << "the worker never finished its render";
     }
@@ -6827,7 +6825,7 @@ TEST(RenderCoordinatorTest, NothingToPresentKeepsThePresentedFrameUntilARenderPr
   const std::uint64_t editedVersion = app.document().currentFrameVersion();
   ASSERT_GT(editedVersion, presentedVersion);
 
-  coordinator.asyncRenderer().setWithholdCompositorTilesForTesting(true);
+  coordinator.renderWorker().setWithholdCompositorTilesForTesting(true);
   int posted = 0;
   for (int frame = 0; frame < 10; ++frame) {
     if (runFrame()) {
@@ -6841,7 +6839,7 @@ TEST(RenderCoordinatorTest, NothingToPresentKeepsThePresentedFrameUntilARenderPr
       << "the presented frame stays until a render presents";
   EXPECT_EQ(coordinator.nothingToPresentResultTotalForDiagnostics(), 1u);
 
-  coordinator.asyncRenderer().setWithholdCompositorTilesForTesting(false);
+  coordinator.renderWorker().setWithholdCompositorTilesForTesting(false);
   RenderCoordinatorTestAccess::advanceFakeSchedulingClock(
       NothingToPresentRetry::kRetryDelays.front());
   EXPECT_EQ(presentCurrentVersion(), editedVersion)
@@ -6863,12 +6861,12 @@ TEST(RenderCoordinatorTest, DeferredRenderDemandWakesAfterSpeculativeWarmup) {
   SelectTool selectTool;
   std::atomic<int> wakes = 0;
   RenderCoordinator coordinator;
-  coordinator.asyncRenderer().setWakeCallback([&] { ++wakes; });
-  coordinator.asyncRenderer().stageCompositorWarmupForTesting(/*pending=*/false, /*active=*/true);
+  coordinator.renderWorker().setWakeCallback([&] { ++wakes; });
+  coordinator.renderWorker().stageCompositorWarmupForTesting(/*pending=*/false, /*active=*/true);
 
   EXPECT_FALSE(coordinator.maybeRequestRender(app, selectTool, viewport));
   EXPECT_EQ(wakes.load(), 0);
-  coordinator.asyncRenderer().completeCompositorWarmupForTesting();
+  coordinator.renderWorker().completeCompositorWarmupForTesting();
   EXPECT_EQ(wakes.load(), 1)
       << "A render deferred behind speculative warmup needs a retry even without a zoom deadline.";
 }
@@ -6922,7 +6920,7 @@ TEST(RenderCoordinatorTest, StableSelectedFullDocumentPrewarmStaysIdle) {
 
   for (int idleFrame = 0; idleFrame < 3; ++idleFrame) {
     coordinator.maybeRequestRender(app, selectTool, viewport, &textures);
-    EXPECT_FALSE(coordinator.asyncRenderer().isBusy())
+    EXPECT_FALSE(coordinator.renderWorker().isBusy())
         << "A stable selected viewport must not post another worker update on idle frame "
         << idleFrame;
   }
@@ -7092,7 +7090,7 @@ TEST(RenderCoordinatorTest, ContinuousSelectedZoomDefersViewportPrewarmUntilStab
                     "for composited texture upload.";
   }
   RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator);
-  coordinator.asyncRenderer().setReplayRenderDelayForTesting(std::chrono::milliseconds(50));
+  coordinator.renderWorker().setReplayRenderDelayForTesting(std::chrono::milliseconds(50));
 
   const auto waitForCoordinator = [&]() {
     return DrainCoordinator(coordinator, app, viewport, textures);
@@ -7107,7 +7105,7 @@ TEST(RenderCoordinatorTest, ContinuousSelectedZoomDefersViewportPrewarmUntilStab
   viewport.zoomAround(6.0, viewport.paneCenter());
   coordinator.maybeRequestRender(app, selectTool, viewport, &textures);
 
-  EXPECT_FALSE(coordinator.asyncRenderer().isBusy())
+  EXPECT_FALSE(coordinator.renderWorker().isBusy())
       << "A selected zoom step should keep presenting cached textures and defer the crisp prewarm.";
   EXPECT_EQ(app.document().document().canvasSize(), warmCanvasSize)
       << "Continuous zoom should debounce SVGDocument::setCanvasSize instead of invalidating the "
@@ -7126,7 +7124,7 @@ TEST(RenderCoordinatorTest, ContinuousSelectedZoomDefersViewportPrewarmUntilStab
   EXPECT_TRUE(coordinator.hasPendingViewportSettle());
   EXPECT_THAT(coordinator.nextViewportSettleWakeSeconds(), testing::Optional(testing::Eq(0.0f)));
   coordinator.maybeRequestRender(app, selectTool, viewport, &textures);
-  EXPECT_TRUE(coordinator.asyncRenderer().isBusy())
+  EXPECT_TRUE(coordinator.renderWorker().isBusy())
       << "Once the viewport has settled, the coordinator should request one crisp selected "
          "prewarm.";
   EXPECT_TRUE(waitForCoordinator());
@@ -7191,18 +7189,18 @@ TEST(RenderCoordinatorTest,
   app.setSelection(*target);
   // The prewarm waits at the replay document hold, which only cancellation ends, so the zoom below
   // always finds it in flight and the worker can go idle only by cancelling it.
-  coordinator.asyncRenderer().setReplayDocumentAccessBlockedForTesting(true);
+  coordinator.renderWorker().setReplayDocumentAccessBlockedForTesting(true);
   coordinator.maybeRequestRender(app, selectTool, viewport);
-  ASSERT_TRUE(coordinator.asyncRenderer().isBusy())
+  ASSERT_TRUE(coordinator.renderWorker().isBusy())
       << "Selection should start a selected-layer prewarm after the initial cache exists.";
 
   viewport.zoomAround(6.0, viewport.paneCenter());
   coordinator.maybeRequestRender(app, selectTool, viewport);
 
-  EXPECT_TRUE(WaitForIdle(coordinator.asyncRenderer()))
+  EXPECT_TRUE(WaitForIdle(coordinator.renderWorker()))
       << "The first zoom step must cancel a stale in-flight selected prewarm instead of letting it "
          "finish over the next few frames.";
-  EXPECT_FALSE(coordinator.asyncRenderer().pollResult().has_value())
+  EXPECT_FALSE(coordinator.renderWorker().pollResult().has_value())
       << "Cancelled selected prewarm should not publish stale selected-viewport tiles.";
   EXPECT_EQ(coordinator.displayedDocVersion(), displayedVersion)
       << "Zoom cancellation should keep presenting the previously displayed full-frame content.";
@@ -7252,7 +7250,7 @@ TEST(RenderCoordinatorTest, ViewportBoundedSelectionRequestsOverviewBeforeActive
   RenderCoordinatorTestAccess::advanceFakeSchedulingClock(
       RenderCoordinatorTestAccess::kCanvasSizeCommitDelay);
   coordinator.maybeRequestRender(app, selectTool, viewport, &textures);
-  ASSERT_TRUE(coordinator.asyncRenderer().isBusy());
+  ASSERT_TRUE(coordinator.renderWorker().isBusy());
   ASSERT_TRUE(waitForCoordinator());
   EXPECT_FALSE(RenderCoordinatorTestAccess::lastPostedAttempt(coordinator)->overviewInfillOnly)
       << "The resolved layout is unchanged, so the first overview stays valid.";
@@ -7261,7 +7259,7 @@ TEST(RenderCoordinatorTest, ViewportBoundedSelectionRequestsOverviewBeforeActive
   const auto posted = RenderCoordinatorTestAccess::lastPostedAttempt(coordinator);
   ASSERT_TRUE(posted.has_value());
   const auto cached = coordinator.compositedPresentation().diagnostics();
-  const auto frameStats = coordinator.asyncRenderer().compositorRenderFrameStats();
+  const auto frameStats = coordinator.renderWorker().compositorRenderFrameStats();
   EXPECT_EQ(frameStats.textureAllocationFailureCount, 0)
       << "Oversized selected geometry should fall back before attempting a rejected tile";
   EXPECT_FALSE(textures.tiles().empty())
@@ -7281,7 +7279,7 @@ TEST(RenderCoordinatorTest, ViewportBoundedSelectionRequestsOverviewBeforeActive
     EXPECT_FALSE(coordinator.maybeRequestRender(app, selectTool, viewport, &textures))
         << "An unavailable selected tile must not launch the same prewarm on every idle frame "
         << idleFrame;
-    EXPECT_FALSE(coordinator.asyncRenderer().isBusy());
+    EXPECT_FALSE(coordinator.renderWorker().isBusy());
   }
 }
 
@@ -7432,14 +7430,14 @@ TEST(RenderCoordinatorTest, ZoomedPaintUsesCompletedOverviewWhenDetailedRenderFa
   ASSERT_TRUE(RenderCoordinatorTestAccess::lastPostedAttempt(coordinator)->overviewInfillOnly);
   EXPECT_EQ(coordinator.displayedDocVersion(), oldVersion);
 
-  coordinator.asyncRenderer().setWithholdCompositorTilesForTesting(true);
+  coordinator.renderWorker().setWithholdCompositorTilesForTesting(true);
   ASSERT_TRUE(render());
   EXPECT_EQ(coordinator.displayedDocVersion(), app.document().currentFrameVersion())
       << "A completed overview must remain usable when detailed rendering produces no pixels";
   EXPECT_FALSE(textures.activeTilesViewportBounded());
   EXPECT_GT(coordinator.nothingToPresentResultTotalForDiagnostics(), 0u);
 
-  coordinator.asyncRenderer().setWithholdCompositorTilesForTesting(false);
+  coordinator.renderWorker().setWithholdCompositorTilesForTesting(false);
   RenderCoordinatorTestAccess::advanceFakeSchedulingClock(
       NothingToPresentRetry::kRetryDelays.front());
   ASSERT_TRUE(render());
@@ -7698,7 +7696,7 @@ TEST(RenderCoordinatorTest, UnsupportedTextSelectionDoesNotRepeatIdlePrewarm) {
     EXPECT_FALSE(coordinator.maybeRequestRender(app, selectTool, viewport, &textures))
         << "An unsupported selected text tile must not keep the worker busy on idle frame "
         << idleFrame;
-    EXPECT_FALSE(coordinator.asyncRenderer().isBusy());
+    EXPECT_FALSE(coordinator.renderWorker().isBusy());
   }
 
   ASSERT_TRUE(app.setStylePropertyOnSelection("fill", "#00ff00"));
@@ -7713,7 +7711,7 @@ TEST(RenderCoordinatorTest, UnsupportedTextSelectionDoesNotRepeatIdlePrewarm) {
   for (int idleFrame = 0; idleFrame < 4; ++idleFrame) {
     EXPECT_FALSE(coordinator.maybeRequestRender(app, selectTool, viewport, &textures))
         << "Text style refresh must not restart the selected prewarm on idle frame " << idleFrame;
-    EXPECT_FALSE(coordinator.asyncRenderer().isBusy());
+    EXPECT_FALSE(coordinator.renderWorker().isBusy());
   }
 }
 
@@ -7749,7 +7747,7 @@ TEST(RenderCoordinatorTest, CoveredBoundedResultPresentsAndZoomOutWaitsForOvervi
   };
 
   coordinator.maybeRequestRender(app, selectTool, viewport);
-  ASSERT_THAT(coordinator.asyncRenderer().isBusy(), testing::IsTrue());
+  ASSERT_THAT(coordinator.renderWorker().isBusy(), testing::IsTrue());
   ASSERT_THAT(waitForCoordinator(), testing::IsTrue());
   ASSERT_THAT(textures.tiles(), testing::Not(testing::IsEmpty()));
   EXPECT_THAT(textures.overviewTiles().empty(), testing::IsTrue());
@@ -7936,7 +7934,7 @@ TEST(RenderCoordinatorTest, DeletedBackgroundKeepsPresentationUntilReplacementRe
   EXPECT_TRUE(coordinator.compositedPresentation().hasCachedTextures())
       << "Render scheduling should keep the previous presentation alive until a current-version "
          "render atomically replaces it.";
-  ASSERT_TRUE(coordinator.asyncRenderer().isBusy());
+  ASSERT_TRUE(coordinator.renderWorker().isBusy());
 
   EXPECT_TRUE(DrainCoordinator(coordinator, app, viewport, textures));
   EXPECT_EQ(coordinator.displayedDocVersion(), deletedVersion);
@@ -8041,7 +8039,7 @@ TEST(RenderCoordinatorTest, DisplayNoneSuppressionClearsWhenSameElementBecomesVi
          "cached layer to render again.";
 }
 
-TEST(AsyncRendererTest, MutationAfterTraversalCannotRelabelCapturedPixelsOrChrome) {
+TEST(RenderWorkerTest, MutationAfterTraversalCannotRelabelCapturedPixelsOrChrome) {
   auto document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
       <rect id="target" x="10" y="10" width="20" height="20" fill="red"/>
@@ -8050,7 +8048,7 @@ TEST(AsyncRendererTest, MutationAfterTraversalCannotRelabelCapturedPixelsOrChrom
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
   svg::Renderer renderer;
-  AsyncRenderer asyncRenderer;
+  RenderWorker renderWorker;
   RenderRequest request(renderer, document);
   request.version = 7;
   request.documentGeneration = 1;
@@ -8061,8 +8059,8 @@ TEST(AsyncRendererTest, MutationAfterTraversalCannotRelabelCapturedPixelsOrChrom
     target->setAttribute("x", "60");
     revisionAfterMutation = document.handle()->revision();
   };
-  asyncRenderer.requestRender(request);
-  const auto result = WaitForRenderResult(asyncRenderer);
+  renderWorker.requestRender(request);
+  const auto result = WaitForRenderResult(renderWorker);
   ASSERT_TRUE(result.has_value());
   ASSERT_NE(result->capturedPresentation, nullptr);
   const auto captured = result->capturedPresentation;
@@ -8184,7 +8182,7 @@ TEST(RenderCoordinatorTest, FullCanvasPreviewCanStretchAcrossCanvasEpochs) {
   EXPECT_TRUE(ShouldPresentCompositedPreviewForViewport(preview, Vector2i(1896, 1088)));
 }
 
-TEST(AsyncRendererTest, FullCanvasTextureAllocationFailureNeverReadsBack) {
+TEST(RenderWorkerTest, FullCanvasTextureAllocationFailureNeverReadsBack) {
   ::testing::NiceMock<svg::tests::MockRendererInterface> renderer;
   EXPECT_CALL(renderer, takeTextureSnapshot())
       .WillOnce(::testing::Return(std::shared_ptr<const svg::RendererTextureSnapshot>{}));
@@ -8195,7 +8193,7 @@ TEST(AsyncRendererTest, FullCanvasTextureAllocationFailureNeverReadsBack) {
 }
 
 // A successful texture capture reports no fallback and touches no CPU snapshot.
-TEST(AsyncRendererTest, FullCanvasTextureCaptureSuccessReportsNoFallback) {
+TEST(RenderWorkerTest, FullCanvasTextureCaptureSuccessReportsNoFallback) {
   ::testing::NiceMock<svg::tests::MockRendererInterface> renderer;
   class FakeTexture final : public svg::RendererTextureSnapshot {
   public:
@@ -8216,7 +8214,7 @@ TEST(AsyncRendererTest, FullCanvasTextureCaptureSuccessReportsNoFallback) {
 }
 
 }  // namespace
-TEST(AsyncRendererTest, PersistentSelectionCaptureCertifiesTheActualPromotedLayer) {
+TEST(RenderWorkerTest, PersistentSelectionCaptureCertifiesTheActualPromotedLayer) {
   auto document = svg::instantiateSubtree(
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect id="r" x="10" y="10" width="20" height="20" fill="red"/></svg>)");
   document.setCanvasSize(100, 100);
@@ -8224,7 +8222,7 @@ TEST(AsyncRendererTest, PersistentSelectionCaptureCertifiesTheActualPromotedLaye
   ASSERT_THAT(selected, testing::Ne(std::nullopt));
   const Entity entity = selected->unsafeEntityHandle().entity();
   svg::Renderer renderer;
-  AsyncRenderer worker;
+  RenderWorker worker;
   RenderRequest request(renderer, document);
   request.version = 1;
   request.documentGeneration = 1;
@@ -8242,7 +8240,7 @@ TEST(AsyncRendererTest, PersistentSelectionCaptureCertifiesTheActualPromotedLaye
       << "certification follows rendered layer ownership, not the presence of a drag request";
 }
 
-TEST(AsyncRendererTest, OverviewCapturePreservesPromotedSelectionTopology) {
+TEST(RenderWorkerTest, OverviewCapturePreservesPromotedSelectionTopology) {
   auto document = svg::instantiateSubtree(
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect id="r" x="10" y="10" width="20" height="20" fill="red"/></svg>)");
   document.setCanvasSize(100, 100);
@@ -8250,7 +8248,7 @@ TEST(AsyncRendererTest, OverviewCapturePreservesPromotedSelectionTopology) {
   ASSERT_THAT(selected, testing::Ne(std::nullopt));
   const Entity entity = selected->unsafeEntityHandle().entity();
   svg::Renderer renderer;
-  AsyncRenderer worker;
+  RenderWorker worker;
   RenderRequest request(renderer, document);
   request.version = 1;
   request.documentGeneration = 1;
@@ -8400,9 +8398,9 @@ SampleThumbnailRenderRequest WallclockThumbnailRequest(std::uint64_t key,
 }
 
 TEST(RenderCoordinatorWallclockTest, WriterSnapshotsMeetLatencyBudget) {
-  if (!kAsyncRendererWallclockTestsEnabled) {
+  if (!kRenderWorkerWallclockTestsEnabled) {
     GTEST_SKIP() << "Runner-speed-sensitive wall-clock budget test runs in the manual perf "
-                    "target //donner/editor/tests:async_renderer_wallclock_tests.";
+                    "target //donner/editor/tests:render_worker_wallclock_tests.";
   }
   {
     EditorApp app;
@@ -8447,9 +8445,9 @@ TEST(RenderCoordinatorWallclockTest, WriterSnapshotsMeetLatencyBudget) {
 }
 
 TEST(SampleThumbnailWallclockTest, MainDocumentPreemptsSlowReadbackWithinBudget) {
-  if (!kAsyncRendererWallclockTestsEnabled) {
+  if (!kRenderWorkerWallclockTestsEnabled) {
     GTEST_SKIP() << "Runner-speed-sensitive wall-clock budget test runs in the manual perf "
-                    "target //donner/editor/tests:async_renderer_wallclock_tests.";
+                    "target //donner/editor/tests:render_worker_wallclock_tests.";
   }
   ::testing::NiceMock<svg::tests::MockRendererInterface> thumbnailRoot;
   const auto readbackEntered = std::make_shared<std::atomic<bool>>(false);
@@ -8460,7 +8458,7 @@ TEST(SampleThumbnailWallclockTest, MainDocumentPreemptsSlowReadbackWithinBudget)
       svg::instantiateSubtree(R"svg(<rect width="64" height="48" fill="#2050e0"/>)svg");
   document.setCanvasSize(64, 48);
   svg::Renderer documentRenderer;
-  AsyncRenderer renderer;
+  RenderWorker renderer;
   ASSERT_TRUE(renderer.requestSampleThumbnail(WallclockThumbnailRequest(51u, thumbnailRoot)));
   ASSERT_TRUE(WaitUntil([&] { return readbackEntered->load(std::memory_order_acquire); }))
       << "the thumbnail never reached its readback";
@@ -8478,12 +8476,12 @@ TEST(SampleThumbnailWallclockTest, MainDocumentPreemptsSlowReadbackWithinBudget)
 }
 
 TEST(SampleThumbnailWallclockTest, ShutdownCancelsActiveThumbnailWithinBudget) {
-  if (!kAsyncRendererWallclockTestsEnabled) {
+  if (!kRenderWorkerWallclockTestsEnabled) {
     GTEST_SKIP() << "Runner-speed-sensitive wall-clock budget test runs in the manual perf "
-                    "target //donner/editor/tests:async_renderer_wallclock_tests.";
+                    "target //donner/editor/tests:render_worker_wallclock_tests.";
   }
   svg::Renderer thumbnailRoot;
-  AsyncRenderer renderer;
+  RenderWorker renderer;
   renderer.setSampleThumbnailRenderDelayForTesting(std::chrono::seconds(5));
   ASSERT_TRUE(renderer.requestSampleThumbnail(WallclockThumbnailRequest(62u, thumbnailRoot)));
   ASSERT_TRUE(WaitUntil([&] { return renderer.sampleThumbnailRenderStats().active; }));

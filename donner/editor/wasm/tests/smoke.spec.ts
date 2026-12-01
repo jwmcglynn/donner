@@ -1947,7 +1947,7 @@ async function releaseWorkerAnimationFrames(page: Page) {
 }
 
 // The test-only barrier between a finished document render and its result
-// (`AsyncRenderer::requestCompletionBarrierForTesting`). A request arms it when the next sample
+// (`RenderWorker::requestCompletionBarrierForTesting`). A request arms it when the next sample
 // activates; the first render of that sample to finish then waits in "holding", with no result to
 // poll and no completion wake fired, until it is released. Each command returns the prior state.
 const completionBarrierStates = ["off", "requested", "armed", "holding"] as const;

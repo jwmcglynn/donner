@@ -40,7 +40,7 @@ operational how-to.
 **Stale-doc warning:** older docs and design docs still name `EditorBackendCore` — that type no
 longer exists in source. The live orchestration types are `EditorShell`
 (donner/editor/EditorShell.h), `RenderCoordinator` (donner/editor/RenderCoordinator.h), and
-`AsyncRenderer` (donner/editor/AsyncRenderer.h); `CompositorController` lives in
+`RenderWorker` (donner/editor/RenderWorker.h); `CompositorController` lives in
 donner/svg/compositor/. Replay tests are `donner/editor/tests/RnrReplay_tests.cc` (non-GL) and
 `GlRnrReplay_tests.cc` (GL). Verify any path or symbol a doc cites before relying on it.
 
@@ -167,7 +167,7 @@ id/class to target before `select_by_selector`/`drag_selector`/`transform_select
 Per-frame drag/transform results include three views — compare them to localize a stale
 handoff:
 
-- `composited_preview` — worker-side split tile list from `AsyncRenderer`.
+- `composited_preview` — worker-side split tile list from `RenderWorker`.
 - `display_preview` — what the editor-side tile cache would blit after the render lands.
 - `display_before_render` — presentation state right after the input event, before the next
   async result. **This is the frame that catches stale cached-tile handoff bugs.**
@@ -208,7 +208,7 @@ Vocabulary (grep target in parentheses):
 
 - **Split tiles** — the compositor splits the document into layers around the promoted
   (selected/dragged) element and caches the underlay/overlay rasters; per-frame split tile lists
-  come from `AsyncRenderer` (`CompositorController` in donner/svg/compositor/).
+  come from `RenderWorker` (`CompositorController` in donner/svg/compositor/).
 - **Metadata-only tile / miss** — a tile update that reuses an already-uploaded texture and only
   refreshes offset/generation metadata; a miss means the referenced payload was absent
   (`metadataOnlyMissCount`, `GlTextureCache`).
@@ -223,7 +223,7 @@ Unit-test a boundary before reaching for a full replay test (all in `donner/edit
 - Viewport math: `RenderPaneViewport_tests.cc`
 - Pan/zoom gestures: `RenderPaneGesture_tests.cc`
 - Click/hit-test: `RenderPaneClick_tests.cc`
-- Async result acceptance: `AsyncRenderer_tests.cc`
+- Async result acceptance: `RenderWorker_tests.cc`
 - Texture identity/lifetime: `GlTextureCache_tests.cc`
 - Presenter geometry: `PresentedFrameComposer_tests.cc`
 - Full visual replay: `GlRnrReplay_tests.cc` (expensive, timing-sensitive — integration
@@ -253,12 +253,12 @@ correct but pixels are impossible, move down to texture/backend lifetime.
 API: `RunGlRnrReplay(options, &result, &error)` in `donner/editor/repro/GlRnrReplay.h`. For
 byte-identical captures set `workerScheduling = GlRnrReplayWorkerScheduling::DrainEachFrame` and
 `contentOnlyCapture = true`; `HoldFramesBehind` + `holdFramesBehind = n` models a worker held n
-frames behind; `AsyncRenderer::setReplayRenderDelayForTesting(delay)` proves a test would catch
+frames behind; `RenderWorker::setReplayRenderDelayForTesting(delay)` proves a test would catch
 a timing regression. Full semantics: `docs/deterministic_replay_testing.md`.
 
 Traps:
 
-- **Never drain on `AsyncRenderer::isBusy()`** — a staged `DoneState` result is "busy" but not
+- **Never drain on `RenderWorker::isBusy()`** — a staged `DoneState` result is "busy" but not
   in flight, so that wait hangs forever. Wait on `hasRenderInFlightForTesting()` and bound every
   wait with a deadline.
 - Content-only capture is a readback-only presenter mode — it must not clear overlay textures or

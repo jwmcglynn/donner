@@ -38,7 +38,7 @@ text_full=True
           Growth is fatal on all three engines, not slow, so a build that can
           grow is a build that can trap an unrelated thread.
         - ``pthread_pool_size=2`` pre-warms the app pthread and
-          ``AsyncRenderer``'s raster ``std::thread``.
+          ``RenderWorker``'s raster ``std::thread``.
         """
         actual = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
         expected = """\

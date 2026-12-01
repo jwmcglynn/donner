@@ -58,7 +58,7 @@ struct FillStrokeWidgetInteractionState {
  * element, not merely whether any snapshot exists.
  *
  * @param hasDocument Whether the editor currently owns a document.
- * @param rendererBusy Whether the async renderer currently owns document access.
+ * @param rendererBusy Whether the render worker currently owns document access.
  * @param authoringSuspended Whether a canvas gesture or Preview suspends authoring.
  * @param paintSnapshotMatchesSelection Whether the cached paint belongs to the current selection.
  * @return Editability and snapshot-refresh policy for the current toolbar frame.

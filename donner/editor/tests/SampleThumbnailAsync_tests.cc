@@ -18,8 +18,8 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
-#include "donner/editor/AsyncRenderer.h"
 #include "donner/editor/EditorSampleCatalog.h"
+#include "donner/editor/RenderWorker.h"
 #include "donner/editor/tests/AsyncTestPolling.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -80,7 +80,7 @@ private:
 };
 
 /// Releases a \ref BlockingSnapshotState when the test ends, including on an early `ASSERT`, so
-/// the worker can join. Declare it after the `AsyncRenderer` so it runs first.
+/// the worker can join. Declare it after the `RenderWorker` so it runs first.
 class ScopedSnapshotRelease {
 public:
   explicit ScopedSnapshotRelease(std::shared_ptr<BlockingSnapshotState> state)
@@ -95,17 +95,17 @@ private:
 };
 
 /// Cancels any thumbnail work still running when the test ends, so an early `ASSERT` does not leave
-/// teardown waiting out a simulated delay. Declare it after the `AsyncRenderer` so it runs first.
+/// teardown waiting out a simulated delay. Declare it after the `RenderWorker` so it runs first.
 class ScopedThumbnailCancel {
 public:
-  explicit ScopedThumbnailCancel(AsyncRenderer& renderer) : renderer_(renderer) {}
+  explicit ScopedThumbnailCancel(RenderWorker& renderer) : renderer_(renderer) {}
   ~ScopedThumbnailCancel() { renderer_.cancelSampleThumbnailWork(); }
 
   ScopedThumbnailCancel(const ScopedThumbnailCancel&) = delete;
   ScopedThumbnailCancel& operator=(const ScopedThumbnailCancel&) = delete;
 
 private:
-  AsyncRenderer& renderer_;
+  RenderWorker& renderer_;
 };
 
 class ScopedDefaultFontProvider {
@@ -140,7 +140,7 @@ constexpr std::string_view kFilteredSvg = R"svg(
 </svg>
 )svg";
 
-std::optional<SampleThumbnailRenderResult> WaitForThumbnailResult(AsyncRenderer& renderer) {
+std::optional<SampleThumbnailRenderResult> WaitForThumbnailResult(RenderWorker& renderer) {
   return PollForResult([&] { return renderer.pollSampleThumbnailResult(); });
 }
 
@@ -212,7 +212,7 @@ TEST(SampleThumbnailAsyncTest, MainDocumentPreemptsThumbnailDuringSnapshotReadba
   document.setCanvasSize(64, 48);
   svg::Renderer documentRenderer;
 
-  AsyncRenderer renderer;
+  RenderWorker renderer;
   const ScopedSnapshotRelease releaseSnapshotAtEnd(snapshotState);
   ASSERT_TRUE(renderer.requestSampleThumbnail(ThumbnailRequest(51u, kRedSvg, thumbnailRoot)));
   ASSERT_TRUE(WaitUntil([&] { return snapshotState->entered.load(std::memory_order_acquire); }))
@@ -287,7 +287,7 @@ private:
 };
 
 /// Releases a \ref BlockingFontLoadState when the test ends, including on an early `ASSERT`, so
-/// the worker can join. Declare it after the `AsyncRenderer` so it runs first.
+/// the worker can join. Declare it after the `RenderWorker` so it runs first.
 class ScopedFontLoadRelease {
 public:
   explicit ScopedFontLoadRelease(std::shared_ptr<BlockingFontLoadState> state)
@@ -314,7 +314,7 @@ TEST(SampleThumbnailAsyncTest, MainDocumentPreemptsThumbnailDuringProviderFontLo
   svg::Renderer documentRenderer;
   svg::Renderer thumbnailRoot;
 
-  AsyncRenderer renderer;
+  RenderWorker renderer;
   const ScopedFontLoadRelease releaseFontLoadAtEnd(fontLoadState);
   SampleThumbnailRenderRequest preview =
       ThumbnailRequest(52u,
@@ -376,7 +376,7 @@ TEST(SampleThumbnailAsyncTest, FirstOffscreenCreationCompletesBeforeForegroundHa
   svg::SVGDocument document = std::move(parsed.result());
   document.setCanvasSize(64, 48);
   svg::Renderer documentRenderer;
-  AsyncRenderer renderer;
+  RenderWorker renderer;
   ASSERT_TRUE(renderer.requestSampleThumbnail(ThumbnailRequest(52u, kRedSvg, thumbnailRoot)));
   ASSERT_TRUE(WaitUntil([&] { return gate->entered.load(std::memory_order_acquire); }));
 
@@ -409,7 +409,7 @@ TEST(SampleThumbnailAsyncTest, FirstOffscreenCreationCompletesBeforeForegroundHa
 
 TEST(SampleThumbnailAsyncTest, ShutdownRejectsBothPriorityLanesWithoutResurrectingWorker) {
   svg::Renderer thumbnailRoot;
-  AsyncRenderer renderer;
+  RenderWorker renderer;
   renderer.shutdown();
 
   EXPECT_FALSE(renderer.requestSampleThumbnail(ThumbnailRequest(61u, kRedSvg, thumbnailRoot)));
@@ -435,7 +435,7 @@ TEST(SampleThumbnailAsyncTest, ShutdownCancelsActiveThumbnailJoinsPromptlyAndSup
   svg::Renderer thumbnailRoot;
   // Callback state outlives the worker that calls into it.
   std::atomic<int> wakeCount{0};
-  AsyncRenderer renderer;
+  RenderWorker renderer;
   renderer.setWakeCallback([&] { wakeCount.fetch_add(1, std::memory_order_relaxed); });
   renderer.setSampleThumbnailRenderDelayForTesting(tests::kUnelapsedDelay);
   ASSERT_TRUE(renderer.requestSampleThumbnail(ThumbnailRequest(62u, kRedSvg, thumbnailRoot)));
@@ -463,7 +463,7 @@ TEST(SampleThumbnailAsyncTest, ShutdownCancelsActiveThumbnailJoinsPromptlyAndSup
 
 TEST(SampleThumbnailAsyncTest, RendersSourceDependentBitmapsThroughOneBoundedWorkerSlot) {
   svg::Renderer thumbnailRoot;
-  AsyncRenderer renderer;
+  RenderWorker renderer;
 
   ASSERT_TRUE(renderer.requestSampleThumbnail(ThumbnailRequest(11u, kRedSvg, thumbnailRoot)));
   EXPECT_FALSE(renderer.requestSampleThumbnail(ThumbnailRequest(12u, kBlueSvg, thumbnailRoot)))
@@ -507,7 +507,7 @@ TEST(SampleThumbnailAsyncTest, ReusedOffscreenRendererStartsFreshFilterPreparati
   limits.graphs = 1u;
   budget->setLimitsForTesting(limits);
 
-  AsyncRenderer renderer;
+  RenderWorker renderer;
   ASSERT_TRUE(renderer.requestSampleThumbnail(ThumbnailRequest(21u, kFilteredSvg, thumbnailRoot)));
   std::optional<SampleThumbnailRenderResult> first = WaitForThumbnailResult(renderer);
   ASSERT_TRUE(first.has_value());
@@ -531,7 +531,7 @@ TEST(SampleThumbnailAsyncTest, TextAndStyleThumbnailContainsDonnerRenderedGlyphP
   const ScopedDefaultFontProvider scopedFonts(&fontCatalog);
   ASSERT_TRUE(fontCatalog.hasFamily("Inter"));
   svg::Renderer thumbnailRoot;
-  AsyncRenderer renderer;
+  RenderWorker renderer;
   ASSERT_TRUE(renderer.requestSampleThumbnail(
       ThumbnailRequest(21u, sample->source, thumbnailRoot, Vector2i(192, 120))));
 
@@ -556,7 +556,7 @@ TEST(SampleThumbnailAsyncTest, MainDocumentRenderPreemptsAndStaysAheadOfLowPrior
   svg::SVGDocument document = std::move(parsed.result());
   document.setCanvasSize(64, 48);
   svg::Renderer documentRenderer;
-  AsyncRenderer renderer;
+  RenderWorker renderer;
   // If an assertion below ends the case while the first thumbnail still waits out its hour-long
   // delay, cancel it so teardown does not wait for it.
   const ScopedThumbnailCancel cancelThumbnailAtEnd(renderer);
@@ -623,7 +623,7 @@ TEST(SampleThumbnailAsyncTest, CompletionWakesOnceThenWorkerRemainsQuiescent) {
   svg::SVGDocument document = std::move(parsed.result());
   document.setCanvasSize(32, 24);
   svg::Renderer documentRenderer;
-  AsyncRenderer renderer;
+  RenderWorker renderer;
   renderer.setWakeCallback([&] { wakeCount.fetch_add(1, std::memory_order_relaxed); });
   // Count the worker's idle cycles: with an idle poll installed, the idle worker wakes on its own
   // about once a second, runs the poll and parks again, publishing nothing.
@@ -663,7 +663,7 @@ TEST(SampleThumbnailAsyncTest, CompletionWakesOnceThenWorkerRemainsQuiescent) {
 
 TEST(SampleThumbnailAsyncTest, FontAdoptionWaitsForHeldAuxiliaryResult) {
   svg::Renderer thumbnailRoot;
-  AsyncRenderer renderer;
+  RenderWorker renderer;
   auto request = ThumbnailRequest(91u, kRedSvg, thumbnailRoot);
   request.taskGeneration = 8;
   request.fontWakeRevision = 12;
@@ -680,7 +680,7 @@ TEST(SampleThumbnailAsyncTest, FontAdoptionWaitsForHeldAuxiliaryResult) {
 
 TEST(SampleThumbnailAsyncTest, FontAdoptionWaitsForHeldDocumentResultAndPreservesItsEpoch) {
   svg::Renderer root;
-  AsyncRenderer renderer;
+  RenderWorker renderer;
   renderer.setCompositedRenderingMode(CompositedRenderingMode::Off);
   ParseWarningSink warnings;
   auto parsed = svg::parser::SVGParser::ParseSVG(kRedSvg, warnings);

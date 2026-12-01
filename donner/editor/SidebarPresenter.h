@@ -90,7 +90,7 @@ struct InspectorStyleDisplayValue {
 /// Renders the editor's tree view and inspector panes.
 ///
 /// The panes are always rendered from an internal snapshot so they stay
-/// visible even while the async renderer is mutating the document (the
+/// visible even while the render worker is mutating the document (the
 /// "(rendering...)" placeholder used to cover this gap, which made the panes
 /// flash to a disabled message on every render). The snapshot is refreshed
 /// from the live `EditorApp` when the caller indicates the worker thread
@@ -132,7 +132,7 @@ public:
       std::function<IconTexture(std::uint64_t stableId, const svg::RendererBitmap& bitmap)>;
 
   /// Refresh the tree / inspector snapshot from live app state. Safe to
-  /// call only when the async renderer is idle.
+  /// call only when the render worker is idle.
   void refreshSnapshot(const EditorApp& app);
 
   /// Render the tree pane from the current snapshot. When @p liveApp is
