@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
-#include <map>
 #include <mutex>
 #include <utility>
 
@@ -178,7 +177,7 @@ struct GeodeDevice::Impl {
     SnapshotReadbackResources resources;
     uint64_t lastUsedTick = 0;
   };
-  std::map<std::pair<uint32_t, uint32_t>, SnapshotReadbackPoolEntry> snapshotReadbackPool;
+  VectorMap<std::pair<uint32_t, uint32_t>, SnapshotReadbackPoolEntry> snapshotReadbackPool;
   uint64_t snapshotReadbackPoolTick = 0;
 
   std::timed_mutex snapshotCaptureMutex;
@@ -592,8 +591,8 @@ void GeodeDevice::finishSnapshotCapture(GeodeDevice& context) {
   readbackLifetimeBufferCreates_.fetch_add(counters.bufferCreates, std::memory_order_relaxed);
   readbackLifetimeTextureCreates_.fetch_add(counters.textureCreates, std::memory_order_relaxed);
   uint64_t poolBytes = 0;
-  for (const auto& [unusedSize, entry] : context.impl_->snapshotReadbackPool) {
-    (void)unusedSize;
+  for (const auto& [unusedKey, entry] : context.impl_->snapshotReadbackPool) {
+    (void)unusedKey;
     const auto& resources = entry.resources;
     poolBytes +=
         static_cast<uint64_t>(resources.height) * (static_cast<uint64_t>(resources.width) * 4u +
@@ -739,12 +738,12 @@ GeodeSnapshotReadbackPipeline& GeodeDevice::snapshotReadbackPipeline() const {
 SnapshotReadbackResources GeodeDevice::acquireSnapshotReadbackResources(uint32_t width,
                                                                         uint32_t height) {
   UTILS_RELEASE_ASSERT(readbackOnly_);
-  const std::pair<uint32_t, uint32_t> key(width, height);
   {
-    auto it = impl_->snapshotReadbackPool.find(key);
-    if (it != impl_->snapshotReadbackPool.end()) {
+    auto& pool = impl_->snapshotReadbackPool;
+    const std::pair<uint32_t, uint32_t> key(width, height);
+    if (auto* it = pool.find(key); it != pool.end()) {
       SnapshotReadbackResources result = std::move(it->second.resources);
-      impl_->snapshotReadbackPool.erase(it);
+      pool.eraseUnsorted(it);
       return result;
     }
   }
@@ -793,27 +792,22 @@ void GeodeDevice::releaseSnapshotReadbackResources(SnapshotReadbackResources res
   if (resources.empty()) {
     return;
   }
+  auto& pool = impl_->snapshotReadbackPool;
   const std::pair<uint32_t, uint32_t> key(resources.width, resources.height);
-  Impl::SnapshotReadbackPoolEntry entry;
-  entry.resources = std::move(resources);
-  entry.lastUsedTick = ++impl_->snapshotReadbackPoolTick;
-  impl_->snapshotReadbackPool.insert_or_assign(key, std::move(entry));
+  const uint64_t tick = ++impl_->snapshotReadbackPoolTick;
+  pool.insertOrAssign(key, Impl::SnapshotReadbackPoolEntry{std::move(resources), tick});
 
-  while (impl_->snapshotReadbackPool.size() > kMaxSnapshotReadbackPoolEntries) {
-    auto lruIt = impl_->snapshotReadbackPool.begin();
-    for (auto it = std::next(impl_->snapshotReadbackPool.begin());
-         it != impl_->snapshotReadbackPool.end(); ++it) {
-      if (it->second.lastUsedTick < lruIt->second.lastUsedTick) {
-        lruIt = it;
-      }
-    }
+  while (pool.size() > kMaxSnapshotReadbackPoolEntries) {
+    auto* lruIt = std::min_element(pool.begin(), pool.end(), [](const auto& lhs, const auto& rhs) {
+      return lhs.second.lastUsedTick < rhs.second.lastUsedTick;
+    });
     // Pooled entries are idle by construction (release happens only after
     // the readback unmaps), so their backings can be destroyed eagerly
     // instead of deferred to a frame boundary.
     DestroyPooledReadbackTexture(impl_->runtimeDevice, lruIt->second.resources.stagingView,
                                  lruIt->second.resources.staging);
     DestroyPooledReadbackBuffer(impl_->runtimeDevice, lruIt->second.resources.readback);
-    impl_->snapshotReadbackPool.erase(lruIt);
+    pool.eraseUnsorted(lruIt);
   }
 }
 GeodeCheckerboardPipeline& GeodeDevice::checkerboardPipeline() const {
@@ -1050,48 +1044,34 @@ void GeodeDevice::initSharedPipelines() {
 }
 
 const gpu::BindGroup* GeodeDevice::findSceneBatchBindGroup(const SceneBatchBindGroupKey& key) {
-  const auto it = sceneBatchBindGroups_.find(key);
-  if (it == sceneBatchBindGroups_.end()) {
-    return nullptr;
+  if (auto* it = sceneBatchBindGroups_.find(key); it != sceneBatchBindGroups_.end()) {
+    it->second.lastUsedTick = ++sceneBatchBindGroupTick_;
+    return &it->second.group;
   }
-  // Refresh recency: move the key to the back of the eviction order so the
-  // cap evicts least-recently-USED. One linear scan of at most
-  // kSceneBatchBindGroupCacheCap small keys, only on a hit.
-  const auto orderIt =
-      std::find(sceneBatchBindGroupOrder_.begin(), sceneBatchBindGroupOrder_.end(), key);
-  if (orderIt != sceneBatchBindGroupOrder_.end() &&
-      std::next(orderIt) != sceneBatchBindGroupOrder_.end()) {
-    sceneBatchBindGroupOrder_.erase(orderIt);
-    sceneBatchBindGroupOrder_.push_back(key);
-  }
-  return &it->second;
+  return nullptr;
 }
 
 const gpu::BindGroup& GeodeDevice::storeSceneBatchBindGroup(const SceneBatchBindGroupKey& key,
                                                             gpu::BindGroup group) {
-  // The deque holds one entry per live map key, least recently used first: a
-  // key is pushed only when it was newly inserted, moved to the back on a hit
-  // in findSceneBatchBindGroup, and popped only together with the erase of
-  // that same key. Nothing else touches either container, so the two stay the
-  // same size and eviction always finds a key that is really there.
-  assert(sceneBatchBindGroupOrder_.size() == sceneBatchBindGroups_.size());
-  while (sceneBatchBindGroups_.size() >= kSceneBatchBindGroupCacheCap &&
-         !sceneBatchBindGroupOrder_.empty()) {
+  if (auto* it = sceneBatchBindGroups_.find(key); it != sceneBatchBindGroups_.end()) {
+    it->second.group = std::move(group);
+    it->second.lastUsedTick = ++sceneBatchBindGroupTick_;
+    return it->second.group;
+  }
+  while (sceneBatchBindGroups_.size() >= kSceneBatchBindGroupCacheCap) {
     // Hand the evicted group to the frame-boundary destroy pass rather than dropping it here:
     // draws recorded earlier in this frame may still name it, and they are only replayed to the
     // backend later.
-    const auto evicted = sceneBatchBindGroups_.find(sceneBatchBindGroupOrder_.front());
-    if (evicted != sceneBatchBindGroups_.end()) {
-      deferDestroy(std::move(evicted->second));
-      sceneBatchBindGroups_.erase(evicted);
-    }
-    sceneBatchBindGroupOrder_.pop_front();
+    auto* victim = std::min_element(sceneBatchBindGroups_.begin(), sceneBatchBindGroups_.end(),
+                                    [](const auto& lhs, const auto& rhs) {
+                                      return lhs.second.lastUsedTick < rhs.second.lastUsedTick;
+                                    });
+    deferDestroy(std::move(victim->second.group));
+    sceneBatchBindGroups_.eraseUnsorted(victim);
   }
-  const auto inserted = sceneBatchBindGroups_.insert_or_assign(key, std::move(group));
-  if (inserted.second) {
-    sceneBatchBindGroupOrder_.push_back(key);
-  }
-  return inserted.first->second;
+  auto [it, inserted] = sceneBatchBindGroups_.tryEmplace(
+      key, SceneBatchBindGroupEntry{std::move(group), ++sceneBatchBindGroupTick_});
+  return it->second.group;
 }
 
 void GeodeDevice::deferDestroy(gpu::BindGroup bindGroup) {

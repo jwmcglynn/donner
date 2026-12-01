@@ -8,10 +8,10 @@
 #include <memory>
 #include <optional>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "donner/base/VectorMap.h"
 #include "donner/gpu/Device.h"
 #include "donner/gpu/shader/LinkedProjection.h"
 #include "donner/gpu/shader/programs/SlugFill.h"
@@ -1114,9 +1114,9 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
   /// Stops of the gradient the last `build*GradientUniforms` call saw, when it has more than the
   /// uniform carries inline. The draw that follows reads them from a stop ramp.
   std::span<const GradientStop> rampStops;
-  /// Ramps this encoder's draws bound, bucketed by `hashStops`. Holding them here also keeps each
-  /// one alive until the encoder's commands are submitted.
-  std::unordered_map<uint64_t, std::vector<std::shared_ptr<const GeodeGradientRamp>>> frameRamps;
+  /// Ramps this encoder's draws bound, bucketed by `hashStops`. Holding them
+  /// here also keeps each one alive until the encoder's commands are submitted.
+  VectorMap<uint64_t, std::vector<std::shared_ptr<const GeodeGradientRamp>>> frameRamps;
 
   /// Cheap size fingerprint of an encode, used alongside the
   /// `EncodedPath*` address to defend a resident slot against a missed

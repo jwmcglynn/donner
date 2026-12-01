@@ -12,14 +12,14 @@
 #include <numbers>
 #include <span>
 #include <string_view>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
 
 #include "donner/base/SmallVector.h"
 #include "donner/base/Utils.h"
+#include "donner/base/VectorMap.h"
+#include "donner/base/VectorSet.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/shader/CompiledShader.h"
 #include "donner/gpu/shader/LinkedProjection.h"
@@ -143,19 +143,19 @@ struct FilterResourceCache {
   /// @param label Debug label used when the view is created; a hit keeps its original label.
   const gpu::TextureView* view(GeodeDevice& device, const gpu::Texture& texture, RcString label) {
     std::lock_guard<std::mutex> lock(mutex);
-    const auto [it, inserted] =
-        views_.try_emplace(IdentityWord(texture.slotIndex(), texture.generation()));
-    if (inserted) {
-      gpu::Result<gpu::TextureView> created = device.runtimeDevice().createTextureView(
-          texture, gpu::TextureViewDescriptor{std::move(label)});
-      if (!created.hasResult()) {
-        views_.erase(it);
-        return nullptr;
-      }
-      it->second.view = std::move(created).result();
+    const uint64_t key = IdentityWord(texture.slotIndex(), texture.generation());
+    if (auto* it = views_.find(key); it != views_.end()) {
+      it->second.lastUsedFrame = frame_;
+      return it->second.view.get();
     }
-    it->second.lastUsedFrame = frame_;
-    return &it->second.view;
+    gpu::Result<gpu::TextureView> created = device.runtimeDevice().createTextureView(
+        texture, gpu::TextureViewDescriptor{std::move(label)});
+    if (!created.hasResult()) {
+      return nullptr;
+    }
+    auto [it, inserted] = views_.tryEmplace(
+        key, CachedView{std::make_unique<gpu::TextureView>(std::move(created).result()), frame_});
+    return it->second.view.get();
   }
 
   /// A bind group over \p entries, cached across frames under its whole descriptor. Null when the
@@ -170,18 +170,20 @@ struct FilterResourceCache {
     for (const gpu::BindGroupEntry& entry : entries) {
       AppendEntryWords(entry, lookupKey_);
     }
-    auto it = bindGroups_.find(lookupKey_);
-    if (it == bindGroups_.end()) {
-      gpu::Result<gpu::BindGroup> created = device.runtimeDevice().createBindGroup(
-          gpu::BindGroupDescriptor{std::move(label), layout, std::move(entries)});
-      if (!created.hasResult()) {
-        return nullptr;
-      }
-      // No count here: the runtime counts the bind group it creates.
-      it = bindGroups_.emplace(lookupKey_, CachedBindGroup{std::move(created).result(), 0}).first;
+    if (auto* it = bindGroups_.find(lookupKey_); it != bindGroups_.end()) {
+      it->second.lastUsedFrame = frame_;
+      return it->second.group.get();
     }
-    it->second.lastUsedFrame = frame_;
-    return &it->second.group;
+    gpu::Result<gpu::BindGroup> created = device.runtimeDevice().createBindGroup(
+        gpu::BindGroupDescriptor{std::move(label), layout, std::move(entries)});
+    if (!created.hasResult()) {
+      return nullptr;
+    }
+    // No count here: the runtime counts the bind group it creates.
+    auto [it, inserted] = bindGroups_.tryEmplace(
+        lookupKey_,
+        CachedBindGroup{std::make_unique<gpu::BindGroup>(std::move(created).result()), frame_});
+    return it->second.group.get();
   }
 
   /// Rewinds the parameter cursor and destroys every view and bind group no execution used since
@@ -191,13 +193,15 @@ struct FilterResourceCache {
     std::lock_guard<std::mutex> lock(mutex);
     runtimeIndex = 0;
     runtimeCursor = 0;
-    std::erase_if(views_, [&](const auto& entry) { return entry.second.lastUsedFrame != frame_; });
-    std::unordered_set<uint64_t> liveViews;
-    for (const auto& [unusedTexture, cached] : views_) {
-      liveViews.insert(IdentityWord(cached.view.slotIndex(), cached.view.generation()));
+    views_.eraseIf([&](const auto& entry) { return entry.second.lastUsedFrame != frame_; });
+    VectorSet<uint64_t> liveViews;
+    liveViews.reserve(views_.size());
+    for (const auto& [unusedKey, cached] : views_) {
+      (void)unusedKey;
+      liveViews.insert(IdentityWord(cached.view->slotIndex(), cached.view->generation()));
     }
     // A group naming a view that was just destroyed could never validate again.
-    std::erase_if(bindGroups_, [&](const auto& entry) {
+    bindGroups_.eraseIf([&](const auto& entry) {
       return entry.second.lastUsedFrame != frame_ || !NamesOnlyViewsIn(entry.first, liveViews);
     });
     ++frame_;
@@ -215,23 +219,13 @@ private:
   enum class EntryKind : uint64_t { Buffer = 1, TextureView = 2, Sampler = 3 };
 
   struct CachedView {
-    gpu::TextureView view;
+    std::unique_ptr<gpu::TextureView> view;
     uint64_t lastUsedFrame = 0;
   };
 
   struct CachedBindGroup {
-    gpu::BindGroup group;
+    std::unique_ptr<gpu::BindGroup> group;
     uint64_t lastUsedFrame = 0;
-  };
-
-  struct KeyHash {
-    size_t operator()(const std::vector<uint64_t>& key) const {
-      uint64_t hash = 1469598103934665603ull;
-      for (uint64_t word : key) {
-        hash = (hash ^ word) * 1099511628211ull;
-      }
-      return static_cast<size_t>(hash);
-    }
   };
 
   static uint64_t IdentityWord(uint32_t slotIndex, uint32_t generation) {
@@ -259,7 +253,7 @@ private:
 
   /// True when every view \p key binds is in \p liveViews.
   static bool NamesOnlyViewsIn(const std::vector<uint64_t>& key,
-                               const std::unordered_set<uint64_t>& liveViews) {
+                               const VectorSet<uint64_t>& liveViews) {
     // Word 0 is the layout; then each entry is a tag, an identity, and a buffer's range.
     for (size_t index = 1; index < key.size();) {
       const auto kind = static_cast<EntryKind>(key[index] & 0xff);
@@ -283,8 +277,8 @@ private:
   uint64_t runtimeCursor = 0;
   /// Frame boundaries passed so far; entries record the last one they were used after.
   uint64_t frame_ = 0;
-  std::unordered_map<uint64_t, CachedView> views_;
-  std::unordered_map<std::vector<uint64_t>, CachedBindGroup, KeyHash> bindGroups_;
+  VectorMap<uint64_t, CachedView> views_;
+  VectorMap<std::vector<uint64_t>, CachedBindGroup> bindGroups_;
   /// Reused for every lookup, so a hit allocates nothing.
   std::vector<uint64_t> lookupKey_;
 };

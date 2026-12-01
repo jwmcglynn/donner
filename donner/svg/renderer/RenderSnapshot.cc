@@ -1,15 +1,14 @@
 #include "donner/svg/renderer/RenderSnapshot.h"
 
 #include <cstdint>
-#include <map>
 #include <memory>
 #include <optional>
 #include <span>
-#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "donner/base/VectorMap.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
@@ -129,7 +128,7 @@ struct SnapshotReplayFontState {
     Registry registry;
     std::shared_ptr<components::DocumentResourceFamilyBudget> decorationFamily;
 #ifdef DONNER_TEXT_ENABLED
-    std::unordered_map<const SnapshotFontPayload*, FontHandle> handles;
+    VectorMap<const SnapshotFontPayload*, FontHandle> handles;
 #endif
   };
 
@@ -181,15 +180,6 @@ struct SourceEntityKey {
   bool operator==(const SourceEntityKey& other) const = default;
 };
 
-struct SourceEntityKeyHash {
-  std::size_t operator()(const SourceEntityKey& key) const {
-    const std::size_t registryHash = std::hash<Registry*>{}(key.registry);
-    const std::size_t entityHash =
-        std::hash<std::uint32_t>{}(static_cast<std::uint32_t>(key.entity));
-    return registryHash ^ (entityHash + 0x9e3779b9 + (registryHash << 6) + (registryHash >> 2));
-  }
-};
-
 // Font identities use weak ownership, so a destroyed source cannot alias a new source at the
 // same address. The pointer is used only for sources without an installed font-loading domain.
 struct FontDomainKey {
@@ -197,15 +187,9 @@ struct FontDomainKey {
   Registry* uninitializedSource = nullptr;
   size_t retainedIdentityBytes = 0;
 
-  bool operator<(const FontDomainKey& other) const {
-    const std::owner_less<std::weak_ptr<const void>> less;
-    if (less(owner, other.owner)) {
-      return true;
-    }
-    if (less(other.owner, owner)) {
-      return false;
-    }
-    return std::less<Registry*>{}(uninitializedSource, other.uninitializedSource);
+  bool operator==(const FontDomainKey& other) const {
+    return !owner.owner_before(other.owner) && !other.owner.owner_before(owner) &&
+           uninitializedSource == other.uninitializedSource;
   }
 };
 
@@ -227,15 +211,7 @@ struct FontSourceKey {
   FontDomainKey domain;
   Entity entity = entt::null;
 
-  bool operator<(const FontSourceKey& other) const {
-    if (domain < other.domain) {
-      return true;
-    }
-    if (other.domain < domain) {
-      return false;
-    }
-    return entity < other.entity;
-  }
+  bool operator==(const FontSourceKey& other) const = default;
 };
 
 // Conservative map-node/control-block allowances supplement the owned value sizes. The cap
@@ -328,7 +304,7 @@ public:
 
   std::optional<size_t> captureTextDomain(Registry& sourceRegistry) {
     const FontDomainKey key = GetFontDomainKey(sourceRegistry);
-    if (const auto it = textDomains_.find(key); it != textDomains_.end()) {
+    if (const auto* it = textDomains_.find(key); it != textDomains_.end()) {
       return it->second;
     }
     const size_t cost =
@@ -337,7 +313,7 @@ public:
       return std::nullopt;
     }
     const size_t domain = textDomains_.size();
-    textDomains_.emplace(key, domain);
+    textDomains_.tryEmplace(key, domain);
     return domain;
   }
 
@@ -358,7 +334,7 @@ public:
     }
     // Entity IDs can collide across subdocuments; capture bytes once per source font.
     const FontSourceKey key{GetFontDomainKey(sourceRegistry), handle.entity()};
-    if (const auto it = capturedFonts_.find(key); it != capturedFonts_.end()) {
+    if (const auto* it = capturedFonts_.find(key); it != capturedFonts_.end()) {
       return it->second;
     }
     const auto* manager = sourceRegistry.ctx().find<FontManager>();
@@ -384,7 +360,7 @@ public:
     payload->rendering = FontDataRenderingOptions{manager->providerFaceRequest(handle),
                                                   manager->isGenericSansProviderFont(handle),
                                                   manager->isImmutableCatalogFont(handle)};
-    capturedFonts_.emplace(key, payload);
+    capturedFonts_.tryEmplace(key, payload);
     return payload;
   }
 #endif
@@ -425,13 +401,13 @@ private:
       return EntityHandle();
     }
 
-    SourceEntityKey key{source.registry(), source.entity()};
-    if (auto it = mappedEntities_.find(key); it != mappedEntities_.end()) {
+    const SourceEntityKey key{source.registry(), source.entity()};
+    if (const auto* it = mappedEntities_.find(key); it != mappedEntities_.end()) {
       return EntityHandle(registry_, it->second);
     }
 
     const Entity target = registry_.create();
-    mappedEntities_.emplace(key, target);
+    mappedEntities_.tryEmplace(key, target);
 
     cloneIfPresent<components::ComputedGradientComponent>(source, target);
     cloneIfPresent<components::ComputedLinearGradientComponent>(source, target);
@@ -467,13 +443,13 @@ private:
   std::size_t maximumCapturedDecorationBytes_ = RenderSnapshot::kMaximumCapturedDecorationBytes;
   std::size_t capturedDecorationBytes_ = 0;
   Registry& registry_;
-  std::unordered_map<SourceEntityKey, Entity, SourceEntityKeyHash> mappedEntities_;
-  std::map<FontDomainKey, size_t> textDomains_;
+  VectorMap<SourceEntityKey, Entity> mappedEntities_;
+  VectorMap<FontDomainKey, size_t> textDomains_;
   size_t maximumCapturedFontBytes_ = RenderSnapshot::kMaximumCapturedFontBytes;
   size_t capturedFontBytes_ = 0;
   bool fontPayloadLimitExceeded_ = false;
 #ifdef DONNER_TEXT_ENABLED
-  std::map<FontSourceKey, SnapshotFont> capturedFonts_;
+  VectorMap<FontSourceKey, SnapshotFont> capturedFonts_;
 #endif
 };
 
@@ -556,13 +532,15 @@ FontHandle LoadSnapshotFont(FontManager& manager, const SnapshotFont& font,
   if (!font) {
     return FontHandle();
   }
-  const auto [it, inserted] = domain.handles.try_emplace(font.get());
-  if (inserted) {
-    it->second =
-        manager.loadFontData(std::span<const uint8_t>(font->bytes.data(), font->bytes.size()),
-                             font->trust, font->rendering);
+  const SnapshotFontPayload* key = font.get();
+  if (const auto* it = domain.handles.find(key); it != domain.handles.end()) {
+    return it->second;
   }
-  return it->second;
+  const FontHandle loaded =
+      manager.loadFontData(std::span<const uint8_t>(font->bytes.data(), font->bytes.size()),
+                           font->trust, font->rendering);
+  domain.handles.tryEmplace(key, loaded);
+  return loaded;
 }
 
 /// Replaces recorded prepared-run and fallback-glyph fonts with faces loaded into \p manager.
