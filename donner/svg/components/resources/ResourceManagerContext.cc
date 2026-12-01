@@ -261,19 +261,59 @@ void LoadSvgImage(Registry& registry, Entity entity, const ImageComponent& image
 struct BudgetedImageLoadResult {
   ImageLoader::Result result;
   std::optional<size_t> deferredBytes;
+  std::shared_ptr<DecodedImageReservation> animationReservation;
+  std::shared_ptr<DocumentResourceFamilyBudget> familyBudget;
 };
+
+ImageLoader::DecodedImageAdmission MakeAnimationAdmission(
+    const Registry& registry, const std::shared_ptr<DocumentResourceFamilyBudget>& familyBudget,
+    std::shared_ptr<DecodedImageReservation>& animationReservation) {
+  const auto* resources = registry.ctx().find<ResourceManagerContext>();
+  const bool allowAnimation =
+      resources == nullptr || resources->processingMode() != ProcessingMode::SecureStatic;
+  if (!allowAnimation) {
+    return [](size_t) { return false; };
+  }
+  if (!familyBudget) {
+    return {};
+  }
+  return [&animationReservation, familyBudget](size_t bytes) {
+    animationReservation = DecodedImageReservation::TryCreate(familyBudget, bytes);
+    return animationReservation != nullptr;
+  };
+}
+
+void FinalizeImageReservations(const ImageLoader::Result& result,
+                               std::shared_ptr<DecodedImageReservation>& reservation,
+                               std::shared_ptr<DecodedImageReservation>& animationReservation) {
+  const auto* pixels = std::get_if<ImageResource>(&result);
+  if (pixels == nullptr) {
+    reservation.reset();
+    animationReservation.reset();
+    return;
+  }
+  if (reservation) {
+    reservation->shrinkTo(pixels->data.size());
+  }
+  if (!pixels->animation) {
+    animationReservation.reset();
+  }
+}
 
 BudgetedImageLoadResult LoadBudgetedImage(Registry& registry, ResourceLoaderInterface& loader,
                                           std::string_view href, size_t& remainingResourceBytes,
                                           std::shared_ptr<DecodedImageReservation>& reservation) {
   size_t maximumDecodedBytes = ImageLoader::kDefaultMaximumDecodedImageSize;
   ImageLoader::DecodedImageAdmission admission;
+  std::shared_ptr<DecodedImageReservation> animationReservation;
+  std::shared_ptr<DocumentResourceFamilyBudget> familyBudget;
   size_t requiredBytes = 0;
+
   if (const auto* context = registry.ctx().find<DocumentResourceFamilyContext>();
       context != nullptr && context->budget) {
-    const auto family = context->budget;
-    maximumDecodedBytes = std::min(maximumDecodedBytes, family->limits().decodedImageBytes);
-    admission = [&registry, &reservation, &requiredBytes, family](size_t bytes) {
+    familyBudget = context->budget;
+    maximumDecodedBytes = std::min(maximumDecodedBytes, familyBudget->limits().decodedImageBytes);
+    admission = [&registry, &reservation, &requiredBytes, family = familyBudget](size_t bytes) {
       requiredBytes = bytes;
       if (const auto* reclaimer = registry.ctx().find<DecodedImageCacheReclaimer>();
           reclaimer && reclaimer->callback) {
@@ -286,16 +326,16 @@ BudgetedImageLoadResult LoadBudgetedImage(Registry& registry, ResourceLoaderInte
       return reservation != nullptr;
     };
   }
+
+  ImageLoader::DecodedImageAdmission animationAdmission =
+      MakeAnimationAdmission(registry, familyBudget, animationReservation);
   ImageLoader imageLoader(loader, UrlLoader::kDefaultMaximumResourceSize, &remainingResourceBytes,
-                          maximumDecodedBytes, std::move(admission));
+                          maximumDecodedBytes, std::move(admission), std::move(animationAdmission));
   auto result = imageLoader.fromUri(href);
-  if (const auto* pixels = std::get_if<ImageResource>(&result); pixels != nullptr && reservation) {
-    reservation->shrinkTo(pixels->data.size());
-  } else {
-    reservation.reset();
-  }
+  FinalizeImageReservations(result, reservation, animationReservation);
   return {std::move(result),
-          imageLoader.decodedImageAdmissionRefused() ? std::optional(requiredBytes) : std::nullopt};
+          imageLoader.decodedImageAdmissionRefused() ? std::optional(requiredBytes) : std::nullopt,
+          std::move(animationReservation), std::move(familyBudget)};
 }
 
 bool DeferredImageStillBlocked(Registry& registry, Entity entity, const RcString& href) {
@@ -384,8 +424,9 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
     return;
   }
   registry.remove<DeferredDecodedImageComponent>(entity);
-  registry.emplace<LoadedImageComponent>(entity, std::get<ImageResource>(std::move(imageResult)),
-                                         std::move(reservation));
+  registry.emplace<LoadedImageComponent>(
+      entity, std::get<ImageResource>(std::move(imageResult)), std::move(reservation),
+      std::move(loadedResult.animationReservation), std::move(loadedResult.familyBudget));
 }
 
 void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
@@ -837,6 +878,13 @@ std::optional<Vector2i> ResourceManagerContext::getImageSize(Entity entity) cons
   return std::nullopt;
 }
 
+void ResourceManagerContext::loadInlineImageResources() {
+  NullResourceLoader nullLoader;
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  LoadImages(registry_, nullLoader, svgParseCallback_, remainingResourceBytes_, failedImageUrls_,
+             fetchSecurityStats_, /*allowExternalResources=*/false, disabledSink);
+}
+
 const LoadedImageComponent* ResourceManagerContext::getLoadedImageComponent(Entity entity) const {
   const auto* image = registry_.try_get<ImageComponent>(entity);
   const bool allowExternalResources = processingMode_ == ProcessingMode::DynamicInteractive;
@@ -876,7 +924,8 @@ const LoadedImageComponent* ResourceManagerContext::getLoadedImageComponent(Enti
   if (std::holds_alternative<ImageResource>(imageResult)) {
     registry_.remove<DeferredDecodedImageComponent>(entity);
     return &registry_.emplace<LoadedImageComponent>(
-        entity, std::get<ImageResource>(std::move(imageResult)), std::move(reservation));
+        entity, std::get<ImageResource>(std::move(imageResult)), std::move(reservation),
+        std::move(loadedResult.animationReservation), std::move(loadedResult.familyBudget));
   }
 
   if (loadedResult.deferredBytes) {

@@ -15,10 +15,12 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <optional>
 #include <ostream>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -42,6 +44,7 @@
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/RendererOptions.h"
@@ -79,8 +82,8 @@ struct CliOptions {
   bool interactive = false;
   /// Animated GIF output path; when set, the tool renders an animation instead of a PNG.
   std::string gifFile;
-  /// Whether any of --start, --end, --fps or --background was given.
-  bool animationOptionSet = false;
+  /// Whether any of --start, --end or --fps was given.
+  bool timingOptionSet = false;
   double startSeconds = 0.0;
   std::optional<double> endSeconds;
   double fps = 20.0;
@@ -155,15 +158,16 @@ void PrintUsage(std::ostream& out) {
   out << "donner-cli: Render SVG files to PNG and terminal previews\n\n"
       << "USAGE:\n"
       << "  donner-cli <input.svg> [--output <file.png>] [--width <px>] [--height <px>]\n"
-      << "             [--preview] [--interactive] [--quiet] [--verbose] [--experimental]\n"
-      << "             [--threads <n>]\n"
+      << "             [--preview] [--interactive] [--start <s>] [--end <s>] [--fps <n>]\n"
+      << "             [--quiet] [--verbose] [--experimental] [--threads <n>]\n"
       << "  donner-cli <input.svg> --gif <file.gif> --end <s> [--start <s>] [--fps <n>]\n"
       << "             [--scale <factor> | --width <px> --height <px>] [--background <color>]\n\n"
       << "FLAGS:\n"
       << "  --output <png>    Output PNG filename (default: output.png)\n"
       << "  --width <px>      Override canvas width in pixels\n"
       << "  --height <px>     Override canvas height in pixels\n"
-      << "  --preview         Show terminal preview with TerminalImageViewer\n"
+      << "  --preview         Show terminal preview with TerminalImageViewer (animates\n"
+      << "                    animated SVGs and embedded animated GIFs in place)\n"
       << "  --interactive     Enter interactive terminal mode (implies --preview)\n"
       << "  --quiet           Suppress parse and render warnings\n"
       << "  --verbose         Enable verbose renderer logging\n"
@@ -171,9 +175,9 @@ void PrintUsage(std::ostream& out) {
       << "  --threads <n>     Render with n worker threads, from 0 (serial) to 64\n"
       << "                    (default: the available CPUs minus one, from 1 to 32)\n"
       << "  --gif <gif>       Render the animation to a looping animated GIF\n"
-      << "  --start <s>       GIF: first frame's document time in seconds (default: 0)\n"
-      << "  --end <s>         GIF: animation end time in seconds; frames cover [start, end)\n"
-      << "  --fps <n>         GIF: frames per second (default: 20)\n"
+      << "  --start <s>       Animation start time in seconds (default: 0; with --gif/--preview)\n"
+      << "  --end <s>         Animation end time in seconds; frames cover [start, end)\n"
+      << "  --fps <n>         Animation frames per second (default: 20; with --gif/--preview)\n"
       << "  --scale <factor>  Scale the document's intrinsic size by this factor\n"
       << "  --background <c>  GIF: composite onto this CSS color instead of keeping\n"
       << "                    binary transparency\n"
@@ -341,6 +345,29 @@ void ConfigureThreads(const CliOptions& options) {
   UTILS_RELEASE_ASSERT_MSG(configured, "--threads applies before the default scheduler exists");
 }
 
+bool ValidatePreviewTimingOptions(const CliOptions& options, std::ostream& err) {
+  if (options.background.has_value()) {
+    err << "--background requires --gif\n";
+    return false;
+  }
+  if (options.timingOptionSet && !options.preview) {
+    err << "--start, --end and --fps require --gif or --preview\n";
+    return false;
+  }
+  if (!options.endSeconds) {
+    return true;
+  }
+  if (*options.endSeconds <= options.startSeconds) {
+    err << "--end must be greater than --start\n";
+    return false;
+  }
+  if (!GifFrameCount(options.startSeconds, *options.endSeconds, options.fps)) {
+    err << "Animation would have more than " << kMaxGifFrames << " frames\n";
+    return false;
+  }
+  return true;
+}
+
 /**
  * Parse command line arguments.
  *
@@ -378,7 +405,7 @@ bool ParseArgs(int argc, char* argv[], CliOptions* options, std::ostream& out, s
       }
 
       const std::string_view value = argv[++i];
-      options->animationOptionSet |= arg != "--gif" && arg != "--scale";
+      options->timingOptionSet |= arg == "--start" || arg == "--end" || arg == "--fps";
       if (arg == "--gif") {
         if (value.empty()) {
           err << "Invalid --gif value: empty path\n";
@@ -472,11 +499,7 @@ bool ParseArgs(int argc, char* argv[], CliOptions* options, std::ostream& out, s
   }
 
   if (options->gifFile.empty()) {
-    if (options->animationOptionSet) {
-      err << "--start, --end, --fps and --background require --gif\n";
-      return false;
-    }
-    return true;
+    return ValidatePreviewTimingOptions(*options, err);
   }
 
   if (options->outputFileSet || options->preview) {
@@ -1107,6 +1130,291 @@ int RenderAnimatedGif(const CliOptions& options, SVGDocument& document, Renderer
   return 0;
 }
 
+std::optional<double> NextPreviewFrameTime(SVGDocument& document) {
+  return document.withWriteAccess([](DocumentWriteAccess& access) {
+    return components::AnimationSystem().nextAnimationFrameTime(access.registry());
+  });
+}
+
+class ScopedHiddenTerminalCursor {
+public:
+  ScopedHiddenTerminalCursor(std::ostream& out, bool enabled) : out_(out), enabled_(enabled) {
+    if (enabled_) {
+      out_ << "\x1b[?25l";
+      out_.flush();
+    }
+  }
+
+  ~ScopedHiddenTerminalCursor() {
+    if (enabled_) {
+      out_ << "\r\x1b[2K\x1b[?25h";
+      out_.flush();
+    }
+  }
+
+private:
+  std::ostream& out_;
+  bool enabled_;
+};
+
+std::string FormatPreviewTime(double seconds) {
+  std::ostringstream stream;
+  stream << std::fixed << std::setprecision(2) << seconds;
+  return stream.str();
+}
+
+void WritePreviewStatusLine(double documentTime, bool paused, bool ttyMode, std::ostream& out) {
+  out << "\r\x1b[2K" << (paused ? "Paused t=" : "Playing t=") << FormatPreviewTime(documentTime)
+      << "s";
+  if (ttyMode) {
+    out << " ('q' quit, space pause, 'r' restart)";
+  }
+  out.flush();
+}
+
+enum class PreviewKeyAction { None, Quit, TogglePause, Restart };
+
+PreviewKeyAction ParsePreviewKey(std::string_view input) {
+  for (const char ch : input) {
+    if (ch == 'q' || ch == 'Q' || ch == '\x03') {
+      return PreviewKeyAction::Quit;
+    }
+    if (ch == ' ') {
+      return PreviewKeyAction::TogglePause;
+    }
+    if (ch == 'r' || ch == 'R') {
+      return PreviewKeyAction::Restart;
+    }
+  }
+  return PreviewKeyAction::None;
+}
+
+/// Maximum wall-clock duration converted to `steady_clock::duration` to prevent signed overflow on
+/// untrusted documents with huge finite animation timestamps.
+constexpr double kMaxBoundedWaitSeconds = 86400.0;
+
+std::chrono::steady_clock::duration BoundedSteadyDuration(double seconds) {
+  if (!(seconds > 0.0)) {
+    return std::chrono::steady_clock::duration::zero();
+  }
+  const double clamped = std::min(seconds, kMaxBoundedWaitSeconds);
+  return std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+      std::chrono::duration<double>(clamped));
+}
+
+PreviewKeyAction WaitForPreviewDeadline(std::chrono::steady_clock::time_point deadline,
+                                        bool ttyMode) {
+  if (!ttyMode) {
+    const auto now = std::chrono::steady_clock::now();
+    if (deadline > now) {
+      std::this_thread::sleep_for(deadline - now);
+    }
+    return PreviewKeyAction::None;
+  }
+
+  while (true) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) {
+      return PreviewKeyAction::None;
+    }
+    const auto remainingUs = std::min<std::int64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(deadline - now).count(), 1000000);
+    timeval timeout;
+    timeout.tv_sec = static_cast<decltype(timeout.tv_sec)>(remainingUs / 1000000);
+    timeout.tv_usec = static_cast<decltype(timeout.tv_usec)>(remainingUs % 1000000);
+
+    fd_set readSet;
+    FD_ZERO(&readSet);
+    FD_SET(STDIN_FILENO, &readSet);
+    const int ready = select(STDIN_FILENO + 1, &readSet, nullptr, nullptr, &timeout);
+    if (ready <= 0 || !FD_ISSET(STDIN_FILENO, &readSet)) {
+      continue;
+    }
+    char chunk[64];
+    const ssize_t bytesRead = read(STDIN_FILENO, chunk, sizeof(chunk));
+    if (bytesRead == 0) {
+      return PreviewKeyAction::Quit;
+    }
+    if (bytesRead < 0) {
+      continue;
+    }
+    const PreviewKeyAction action =
+        ParsePreviewKey(std::string_view(chunk, static_cast<size_t>(bytesRead)));
+    if (action != PreviewKeyAction::None) {
+      return action;
+    }
+  }
+}
+
+std::optional<double> ComputeNextPreviewSampleTime(double currentTime,
+                                                   const std::optional<double>& reportedNext,
+                                                   double wallElapsedSeconds,
+                                                   const CliOptions& options, bool ttyMode) {
+  if (!reportedNext.has_value()) {
+    return std::nullopt;
+  }
+  double nextTime = *reportedNext;
+  if (nextTime <= currentTime) {
+    const double step = 1.0 / options.fps;
+    nextTime = currentTime + step;
+    if (ttyMode) {
+      nextTime = std::max(nextTime, options.startSeconds + wallElapsedSeconds);
+    }
+  }
+  if (options.endSeconds.has_value() && nextTime >= *options.endSeconds) {
+    return std::nullopt;
+  }
+  return nextTime;
+}
+
+void RedrawFittedPreviewFrame(const RendererBitmap& snapshot, const Vector2i& canvasSize,
+                              int imageRows, const TerminalImageViewerConfig& viewerConfig,
+                              std::ostream& out) {
+  if (snapshot.dimensions == canvasSize) {
+    RedrawImage(MakeView(snapshot), imageRows, out, viewerConfig);
+    return;
+  }
+  const std::vector<uint8_t> fitted = FitFrameToCanvas(snapshot, canvasSize);
+  TerminalImageView view;
+  view.data = fitted;
+  view.width = canvasSize.x;
+  view.height = canvasSize.y;
+  view.strideInPixels = static_cast<size_t>(canvasSize.x);
+  RedrawImage(view, imageRows, out, viewerConfig);
+}
+
+bool WaitWhilePreviewPaused(double currentTime, double startSeconds,
+                            std::chrono::steady_clock::time_point* wallOrigin, std::ostream& out) {
+  while (true) {
+    const PreviewKeyAction action = WaitForPreviewDeadline(
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(100), /*ttyMode=*/true);
+    if (action == PreviewKeyAction::Quit) {
+      return false;
+    }
+    if (action == PreviewKeyAction::TogglePause) {
+      *wallOrigin =
+          std::chrono::steady_clock::now() - BoundedSteadyDuration(currentTime - startSeconds);
+      WritePreviewStatusLine(currentTime, /*paused=*/false, /*ttyMode=*/true, out);
+      return true;
+    }
+  }
+}
+
+enum class PreviewStepOutcome { DrawFrame, ContinueLoop, ExitLoop };
+
+PreviewStepOutcome ApplyPreviewAction(PreviewKeyAction action, double nextTime,
+                                      const CliOptions& options, bool ttyMode,
+                                      SVGDocument& document, double* currentTime,
+                                      std::chrono::steady_clock::time_point* wallOrigin,
+                                      std::ostream& out) {
+  if (action == PreviewKeyAction::Quit) {
+    return PreviewStepOutcome::ExitLoop;
+  }
+  if (action == PreviewKeyAction::TogglePause) {
+    WritePreviewStatusLine(*currentTime, /*paused=*/true, ttyMode, out);
+    return WaitWhilePreviewPaused(*currentTime, options.startSeconds, wallOrigin, out)
+               ? PreviewStepOutcome::ContinueLoop
+               : PreviewStepOutcome::ExitLoop;
+  }
+  if (action == PreviewKeyAction::Restart) {
+    document.restartAnimations();
+    *currentTime = options.startSeconds;
+    *wallOrigin = std::chrono::steady_clock::now();
+  } else {
+    *currentTime = nextTime;
+  }
+  document.setTime(*currentTime);
+  return PreviewStepOutcome::DrawFrame;
+}
+
+void RunAnimatedPreview(const CliOptions& options, SVGDocument& document,
+                        RendererTinySkia& renderer, const RendererBitmap& initialSnapshot,
+                        RenderWarningLog& renderWarnings, std::ostream& out, std::ostream& err) {
+  ScopedTerminalRawMode rawMode;
+  if (!rawMode.enabled() && !options.endSeconds.has_value()) {
+    RenderPreview(initialSnapshot, /*interactive=*/false, out, err);
+    return;
+  }
+
+  const Vector2i canvasSize = initialSnapshot.dimensions;
+  document.setCanvasSize(canvasSize.x, canvasSize.y);
+
+  TerminalImageViewerConfig viewerConfig = TerminalImageViewer::DetectConfigFromEnvironment();
+  viewerConfig.autoScale = true;
+  viewerConfig.enableITermInlineImages = false;
+  viewerConfig.imageName = "donner-cli preview";
+
+  const SampledImageInfo imageInfo = RenderPreview(initialSnapshot, /*interactive=*/true, out, err);
+  ScopedHiddenTerminalCursor hiddenCursor(out, rawMode.enabled());
+  double currentTime = options.startSeconds;
+  WritePreviewStatusLine(currentTime, /*paused=*/false, rawMode.enabled(), out);
+
+  auto wallOrigin = std::chrono::steady_clock::now();
+  int renderedFrames = 1;
+  while (true) {
+    const double wallElapsed =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - wallOrigin).count();
+    const auto nextTime = ComputeNextPreviewSampleTime(currentTime, NextPreviewFrameTime(document),
+                                                       wallElapsed, options, rawMode.enabled());
+    if (!nextTime.has_value() || (!rawMode.enabled() && renderedFrames >= kMaxGifFrames)) {
+      break;
+    }
+
+    const auto targetWall = wallOrigin + BoundedSteadyDuration(*nextTime - options.startSeconds);
+    const PreviewKeyAction action = WaitForPreviewDeadline(targetWall, rawMode.enabled());
+    const PreviewStepOutcome outcome = ApplyPreviewAction(
+        action, *nextTime, options, rawMode.enabled(), document, &currentTime, &wallOrigin, out);
+    if (outcome == PreviewStepOutcome::ExitLoop) {
+      break;
+    }
+    if (outcome == PreviewStepOutcome::ContinueLoop) {
+      continue;
+    }
+
+    renderWarnings.draw(renderer, document);
+    RedrawFittedPreviewFrame(renderer.takeSnapshot(), canvasSize, imageInfo.rows, viewerConfig,
+                             out);
+    WritePreviewStatusLine(currentTime, /*paused=*/false, rawMode.enabled(), out);
+    ++renderedFrames;
+  }
+
+  if (!rawMode.enabled()) {
+    out << "\n";
+  }
+}
+
+void RunPreviewOutput(const CliOptions& options, SVGDocument& document, RendererTinySkia& renderer,
+                      const RendererBitmap& snapshot, RenderWarningLog& renderWarnings,
+                      std::ostream& out, std::ostream& err) {
+  if (options.interactive) {
+    RunInteractiveSelection(document, renderer, snapshot, out, err);
+    return;
+  }
+  if (!options.preview) {
+    return;
+  }
+  if (NextPreviewFrameTime(document).has_value() || options.endSeconds.has_value()) {
+    RunAnimatedPreview(options, document, renderer, snapshot, renderWarnings, out, err);
+  } else {
+    RenderPreview(snapshot, /*interactive=*/false, out, err);
+  }
+}
+
+bool SavePngOutputIfRequested(const CliOptions& options, RendererTinySkia& renderer,
+                              std::ostream& out, std::ostream& err) {
+  if (!options.outputFileSet && options.preview) {
+    return true;
+  }
+  if (!renderer.save(options.outputFile.c_str())) {
+    err << "Failed to save PNG: "
+        << EscapeTerminalText(std::filesystem::absolute(options.outputFile).string()) << "\n";
+    return false;
+  }
+  out << "Saved PNG: " << EscapeTerminalText(std::filesystem::absolute(options.outputFile).string())
+      << "\n";
+  return true;
+}
+
 }  // namespace
 
 int RunDonnerSvgTool(int argc, char* argv[], std::ostream& out, std::ostream& err) {
@@ -1146,8 +1454,8 @@ int RunDonnerSvgTool(int argc, char* argv[], std::ostream& out, std::ostream& er
   RendererTinySkia renderer(
       RendererOptions{.verbose = options.verbose, .scheduler = &tasks::DefaultTaskScheduler()});
   // Animated root width and height are applied when drawing, so size the canvas from the
-  // document as drawn at the time being rendered: --start for a GIF, the initial time for PNG.
-  if (!options.gifFile.empty()) {
+  // document as drawn at the time being rendered: --start for a GIF or preview, time zero for PNG.
+  if (!options.gifFile.empty() || (options.preview && options.startSeconds > 0.0)) {
     document.setTime(options.startSeconds);
   }
   if (!options.gifFile.empty() || options.scale || options.width > 0 || options.height > 0) {
@@ -1168,28 +1476,12 @@ int RunDonnerSvgTool(int argc, char* argv[], std::ostream& out, std::ostream& er
   renderWarnings.draw(renderer, document);
   renderWarnings.print(out);
 
-  const bool shouldSavePng = options.outputFileSet || !options.preview;
-  if (shouldSavePng) {
-    const bool saved = renderer.save(options.outputFile.c_str());
-    if (!saved) {
-      err << "Failed to save PNG: "
-          << EscapeTerminalText(std::filesystem::absolute(options.outputFile).string()) << "\n";
-      return 4;
-    }
-
-    out << "Saved PNG: "
-        << EscapeTerminalText(std::filesystem::absolute(options.outputFile).string()) << "\n";
+  if (!SavePngOutputIfRequested(options, renderer, out, err)) {
+    return 4;
   }
 
   out << "Rendered size: " << renderer.width() << "x" << renderer.height() << "\n";
-
-  const RendererBitmap snapshot = renderer.takeSnapshot();
-  if (options.interactive) {
-    RunInteractiveSelection(document, renderer, snapshot, out, err);
-  } else if (options.preview) {
-    RenderPreview(snapshot, /*interactive=*/false, out, err);
-  }
-
+  RunPreviewOutput(options, document, renderer, renderer.takeSnapshot(), renderWarnings, out, err);
   return 0;
 }
 

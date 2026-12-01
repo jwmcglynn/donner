@@ -40,9 +40,11 @@
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/animation/AnimationTimeline.h"
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
+#include "donner/svg/components/animation/SetAnimationComponent.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/TransformComponent.h"
+#include "donner/svg/components/resources/GifPlayback.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/SelectorContent.h"
@@ -1015,6 +1017,19 @@ void SVGDocument::setCanvasSize(int width, int height) {
   documentContext.canvasSize = Vector2i(width, height);
 }
 
+namespace {
+
+bool NeedsDeclarativeRenderTreeInvalidation(const Registry& registry) {
+  const auto* renderState = registry.ctx().find<components::RenderTreeState>();
+  if (renderState == nullptr || !renderState->hasBeenBuilt) {
+    return true;
+  }
+  return !registry.view<const components::AnimationTimingComponent>().empty() ||
+         !registry.view<const components::AnimatedValuesComponent>().empty();
+}
+
+}  // namespace
+
 void SVGDocument::setTime(double seconds) {
   if (!std::isfinite(seconds)) {
     return;
@@ -1029,8 +1044,12 @@ void SVGDocument::setTime(double seconds) {
     mutation.cancel();
     return;
   }
-  components::RenderingContext(registry).invalidateRenderTree();
   documentContext.documentTime = seconds;
+  if (NeedsDeclarativeRenderTreeInvalidation(registry)) {
+    components::RenderingContext(registry).invalidateRenderTree();
+  } else {
+    components::MarkAnimatedImagesAtTime(registry, seconds);
+  }
 }
 
 bool SVGDocument::dispatchMouseEvent(EventType type, const SVGElement& target) {
@@ -1293,7 +1312,11 @@ void SVGDocument::restartAnimations() {
   Registry& registry = mutation.access().registry();
   registry.clear<components::AnimationStateComponent>();
   registry.ctx().get<components::SVGDocumentContext>().documentTime = 0.0;
-  components::RenderingContext(registry).invalidateRenderTree();
+  if (NeedsDeclarativeRenderTreeInvalidation(registry)) {
+    components::RenderingContext(registry).invalidateRenderTree();
+  } else {
+    components::RestartAnimatedImages(registry);
+  }
 }
 
 double SVGDocument::currentTime() const {

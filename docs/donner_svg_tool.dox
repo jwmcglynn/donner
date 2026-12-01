@@ -35,8 +35,11 @@
  * - `--scale <factor>`: Scale the document's intrinsic size, for example `--scale 2` for a 2x
  *   render. Cannot be combined with `--width` or `--height`, and each scaled side must be at most
  *   65535 pixels.
- * - `--preview`: Show a terminal preview.
+ * - `--preview`: Show a terminal preview. Animated SVGs and embedded animated GIFs play in place
+ *   using synchronized terminal updates (`q` quits, Space pauses/resumes, `r` restarts).
  * - `--interactive`: Enable mouse-driven terminal selection mode (implies `--preview`).
+ * - `--start <s>` / `--end <s>` / `--fps <n>`: Optional animation window and frame rate for
+ *   `--gif` and `--preview` (`--end` is required for `--gif` and optional for `--preview`).
  * - `--quiet`: Suppress parser warnings and the render warnings printed after drawing.
  * - `--verbose`: Enable verbose renderer logs.
  * - `--experimental`: Enable experimental parser features.
@@ -98,6 +101,13 @@
  *
  * `--preview` renders the SVG directly in the terminal using Unicode quadrant block characters
  * with 24-bit truecolor foreground and background, giving 2x2 sub-pixels per character cell.
+ *
+ * When the document contains declarative SVG animations or animated GIF `<image>` elements,
+ * `--preview` plays them in place using synchronized terminal output: continuous animations step
+ * at `--fps` (default 20), discrete frame sources (such as animated GIFs and `<set>` transitions)
+ * wake on exact frame boundaries, and static documents exit immediately after drawing one frame.
+ * Pass `--start <s>`, `--end <s>`, or `--fps <n>` to bound or tune terminal playback; in a TTY,
+ * press `q` to quit, Space to pause/resume, or `r` to restart.
  *
  * @image html donner_svg_preview_icon.svg width=640
  *

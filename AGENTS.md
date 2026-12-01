@@ -48,6 +48,17 @@ Donner is a dynamic SVG engine (browser-like, not a static renderer). It builds 
   method touches internal storage for legacy or advanced use, document it as an advanced/internal
   escape hatch and keep it out of general API guides, getting-started docs, examples, and release
   notes.
+- **`SVG*` APIs are strictly a one-way facade — core systems never depend on them.** `SVGDocument`,
+  `SVGElement`, and `SVG*Element` (`//donner/svg:svg_element_impl`, `//donner/svg:svg_core`,
+  `//donner/svg`) are thin DOM wrappers over the ECS. Core systems (`//donner/svg/components/**`,
+  `//donner/svg/renderer:rendering_context`, `//donner/svg/resources/**`,
+  `//donner/svg/properties/**`, `//donner/svg/parser:parser_core`, `//donner/svg/text/**`) must
+  never take a build or header dependency on `SVG*` facade targets, and subsystem logic or internal
+  queries (such as `components::AnimationSystem::nextAnimationFrameTime(Registry&)`) belong on the
+  owning `*System` rather than on `SVGDocument` or `SVG*Element`. Internal callers invoke the
+  owning system directly under document access instead of adding internal-only methods to
+  `SVGDocument`. See `docs/design_docs/0076-svg_facade_boundary.md`; enforced by
+  `//donner/svg:svg_systems_facade_boundary_audit_test`.
 
 ### Core Components
 

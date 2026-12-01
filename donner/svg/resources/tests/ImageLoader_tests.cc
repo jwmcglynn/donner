@@ -14,7 +14,9 @@
 
 #include "donner/base/tests/Runfiles.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/RendererInterface.h"
+#include "donner/svg/resources/GifAnimation.h"
 #include "donner/svg/resources/NullResourceLoader.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 
@@ -570,6 +572,67 @@ TEST(ImageLoader, GifAdmissionRefusalSetsFlagAndSkipsCorruptInputs) {
                             });
     ExpectImageLoaderError(imageLoader.fromUri("corrupt.gif"), UrlLoaderError::DataCorrupt);
     EXPECT_THAT(admissionCalled, testing::IsFalse());
+    EXPECT_THAT(imageLoader.decodedImageAdmissionRefused(), testing::IsFalse());
+  }
+}
+
+std::vector<uint8_t> MakeSolidTwoFrameGif() {
+  GifEncoder encoder({.width = 4, .height = 4, .loopCount = 2});
+  std::vector<uint8_t> red(4u * 4u * 4u, 0);
+  std::vector<uint8_t> green(4u * 4u * 4u, 0);
+  for (size_t i = 0; i < red.size(); i += 4) {
+    red[i] = 255;
+    red[i + 3] = 255;
+    green[i + 1] = 255;
+    green[i + 3] = 255;
+  }
+  EXPECT_TRUE(encoder.addFrame(red, 0, 10));
+  EXPECT_TRUE(encoder.addFrame(green, 0, 15));
+  return encoder.finish();
+}
+
+TEST(ImageLoader, MultiFrameGifAttachesAnimationAndSingleFrameLeavesNull) {
+  {
+    StaticResourceLoader resourceLoader(BuildPartialFirstFrameGif(/*backgroundIndex=*/1));
+    bool animationAdmissionCalled = false;
+    ImageLoader imageLoader(resourceLoader, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                            ImageLoader::kDefaultMaximumDecodedImageSize, {}, [&](size_t) {
+                              animationAdmissionCalled = true;
+                              return true;
+                            });
+    const ImageLoader::Result result = imageLoader.fromUri("single.gif");
+    const auto* image = std::get_if<ImageResource>(&result);
+    ASSERT_THAT(image, testing::NotNull());
+    EXPECT_THAT(image->animation, testing::IsNull());
+    EXPECT_THAT(animationAdmissionCalled, testing::IsFalse());
+  }
+  {
+    StaticResourceLoader resourceLoader(MakeSolidTwoFrameGif());
+    size_t animationBytesAdmitted = 0;
+    ImageLoader imageLoader(resourceLoader, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                            ImageLoader::kDefaultMaximumDecodedImageSize, {}, [&](size_t bytes) {
+                              animationBytesAdmitted = bytes;
+                              return true;
+                            });
+    const ImageLoader::Result result = imageLoader.fromUri("anim.gif");
+    const auto* image = std::get_if<ImageResource>(&result);
+    ASSERT_THAT(image, testing::NotNull());
+    ASSERT_THAT(image->animation, testing::NotNull());
+    EXPECT_THAT(image->animation->frames(), testing::SizeIs(2));
+    EXPECT_THAT(animationBytesAdmitted, testing::Eq(image->animation->heldBytes()));
+  }
+  {
+    // Refusing animationAdmission degrades gracefully to static frame 0 without latching refusal.
+    StaticResourceLoader resourceLoader(MakeSolidTwoFrameGif());
+    ImageLoader imageLoader(resourceLoader, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                            ImageLoader::kDefaultMaximumDecodedImageSize, {},
+                            [](size_t) { return false; });
+    const ImageLoader::Result result = imageLoader.fromUri("anim-refused.gif");
+    const auto* image = std::get_if<ImageResource>(&result);
+    ASSERT_THAT(image, testing::NotNull());
+    EXPECT_THAT(image->width, testing::Eq(4));
+    EXPECT_THAT(image->height, testing::Eq(4));
+    EXPECT_THAT(image->animation, testing::IsNull());
     EXPECT_THAT(imageLoader.decodedImageAdmissionRefused(), testing::IsFalse());
   }
 }

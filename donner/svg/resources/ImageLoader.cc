@@ -137,9 +137,55 @@ size_t AmplificationBudget(size_t inputBytes, size_t maximumDecodedImageSize) {
                   std::max(ImageLoader::kMinimumDecodedImageAllowance, ratioBudget));
 }
 
+struct ParsedGifResult {
+  std::optional<GifAnimation> animation;
+  bool animatedCandidate = false;
+};
+
+ParsedGifResult ParseGifForLoader(const std::shared_ptr<const std::vector<std::uint8_t>>& bytes,
+                                  size_t decodedLimit) {
+  GifAnimationLimits fullLimits;
+  fullLimits.maxDimension = kMaxImageDimension;
+  fullLimits.maxDecodedBytesPerPass =
+      std::max(fullLimits.maxDecodedBytesPerPass, static_cast<std::uint64_t>(decodedLimit));
+  if (std::optional<GifAnimation> parsed = GifAnimation::Parse(bytes, fullLimits)) {
+    const bool animatedCandidate = parsed->frames().size() > 1;
+    return {std::move(parsed), animatedCandidate};
+  }
+
+  GifAnimationLimits singleFrameLimits;
+  singleFrameLimits.maxDimension = kMaxImageDimension;
+  singleFrameLimits.maxFrames = 1;
+  singleFrameLimits.maxTotalDurationMs = std::numeric_limits<std::uint64_t>::max();
+  singleFrameLimits.maxDecodedBytesPerPass =
+      std::max(singleFrameLimits.maxDecodedBytesPerPass, static_cast<std::uint64_t>(decodedLimit));
+  return {GifAnimation::Parse(bytes, singleFrameLimits), false};
+}
+
+std::variant<ImageResource, UrlLoaderError> DecodeGifFirstFrame(
+    ParsedGifResult&& parsed, int width, int height,
+    const ImageLoader::DecodedImageAdmission& animationAdmission) {
+  auto animation = std::make_shared<const GifAnimation>(std::move(*parsed.animation));
+  std::unique_ptr<GifFrameDecoder> decoder = GifFrameDecoder::Create(animation, {});
+  if (!decoder || !decoder->advance()) {
+    return UrlLoaderError::DataCorrupt;
+  }
+
+  ImageResource result;
+  result.data = decoder->takeCanvas();
+  result.width = width;
+  result.height = height;
+  if (parsed.animatedCandidate &&
+      (!animationAdmission || animationAdmission(animation->heldBytes()))) {
+    result.animation = std::move(animation);
+  }
+  return result;
+}
+
 std::variant<ImageResource, UrlLoaderError> LoadGifImage(
     std::vector<uint8_t>&& fileContents, size_t maximumDecodedImageSize,
     const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
+    const ImageLoader::DecodedImageAdmission& animationAdmission,
     bool& decodedImageAdmissionRefused) {
   if (fileContents.size() < 13) {
     return UrlLoaderError::DataCorrupt;
@@ -155,16 +201,9 @@ std::variant<ImageResource, UrlLoaderError> LoadGifImage(
     return UrlLoaderError::ResourceTooLarge;
   }
 
-  GifAnimationLimits limits;
-  limits.maxDimension = kMaxImageDimension;
-  limits.maxFrames = 1;
-  limits.maxTotalDurationMs = std::numeric_limits<std::uint64_t>::max();
-  limits.maxDecodedBytesPerPass =
-      std::max(limits.maxDecodedBytesPerPass, static_cast<std::uint64_t>(decodedLimit));
-
   auto sharedBytes = std::make_shared<const std::vector<std::uint8_t>>(std::move(fileContents));
-  std::optional<GifAnimation> parsed = GifAnimation::Parse(std::move(sharedBytes), limits);
-  if (!parsed.has_value()) {
+  ParsedGifResult parsed = ParseGifForLoader(sharedBytes, decodedLimit);
+  if (!parsed.animation.has_value()) {
     return UrlLoaderError::DataCorrupt;
   }
   if (decodedImageAdmission && !decodedImageAdmission(*dataSize)) {
@@ -172,17 +211,7 @@ std::variant<ImageResource, UrlLoaderError> LoadGifImage(
     return UrlLoaderError::ResourceTooLarge;
   }
 
-  auto animation = std::make_shared<const GifAnimation>(std::move(*parsed));
-  std::unique_ptr<GifFrameDecoder> decoder = GifFrameDecoder::Create(std::move(animation), {});
-  if (!decoder || !decoder->advance()) {
-    return UrlLoaderError::DataCorrupt;
-  }
-
-  ImageResource result;
-  result.data = decoder->takeCanvas();
-  result.width = width;
-  result.height = height;
-  return result;
+  return DecodeGifFirstFrame(std::move(parsed), width, height, animationAdmission);
 }
 
 struct StbiImageInfo {
@@ -281,6 +310,7 @@ std::variant<ImageResource, UrlLoaderError> LoadRasterWithStbi(
 std::variant<ImageResource, UrlLoaderError> LoadImage(
     std::string_view mimeType, std::vector<uint8_t>&& fileContents, size_t maximumDecodedImageSize,
     const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
+    const ImageLoader::DecodedImageAdmission& animationAdmission,
     bool& decodedImageAdmissionRefused) {
   // Allow known formats and an empty mime type (the decoder sniffs by magic bytes).
   if (mimeType != "" && mimeType != "image/png" && mimeType != "image/jpeg" &&
@@ -299,7 +329,7 @@ std::variant<ImageResource, UrlLoaderError> LoadImage(
 
   if (IsGif(fileContents)) {
     return LoadGifImage(std::move(fileContents), maximumDecodedImageSize, decodedImageAdmission,
-                        decodedImageAdmissionRefused);
+                        animationAdmission, decodedImageAdmissionRefused);
   }
 
   return LoadRasterWithStbi(fileContents, maximumDecodedImageSize, decodedImageAdmission,
@@ -327,8 +357,9 @@ ImageLoader::Result ImageLoader::fromUri(std::string_view uri) {
   const size_t remainingDecodedBytes =
       remainingResourceBytes_ != nullptr ? *remainingResourceBytes_ : maximumDecodedImageSize_;
   const size_t decodedLimit = std::min(maximumDecodedImageSize_, remainingDecodedBytes);
-  auto rasterResult = LoadImage(urlResult.mimeType, std::move(urlResult.data), decodedLimit,
-                                decodedImageAdmission_, decodedImageAdmissionRefused_);
+  auto rasterResult =
+      LoadImage(urlResult.mimeType, std::move(urlResult.data), decodedLimit, decodedImageAdmission_,
+                animationAdmission_, decodedImageAdmissionRefused_);
   if (std::holds_alternative<UrlLoaderError>(rasterResult)) {
     const UrlLoaderError error = std::get<UrlLoaderError>(rasterResult);
     if (error == UrlLoaderError::ResourceTooLarge && remainingResourceBytes_ != nullptr &&

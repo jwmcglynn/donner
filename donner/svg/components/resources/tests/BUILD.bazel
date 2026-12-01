@@ -22,6 +22,31 @@ donner_cc_test(
     ],
 )
 
+donner_cc_test(
+    name = "gif_playback_tests",
+    srcs = ["GifPlayback_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base/encoding:base64",
+        "//donner/svg",
+        "//donner/svg/components:components_core",
+        "//donner/svg/components:document_resource_family_budget",
+        "//donner/svg/components/animation:animation_system",
+        "//donner/svg/components/resources:components",
+        "//donner/svg/components/resources:gif_playback",
+        "//donner/svg/renderer",
+        "//donner/svg/renderer:gif_encoder",
+        "//donner/svg/resources:gif_animation",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 donner_cc_fuzzer(
     name = "resource_manager_context_fuzzer",
     srcs = ["ResourceManagerContext_fuzzer.cc"],

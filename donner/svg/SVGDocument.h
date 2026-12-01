@@ -469,7 +469,9 @@ public:
    * Set the current document time for animations, in seconds from the document start.
    *
    * Advancing the document time causes the animation system to update animated attribute values
-   * on the next render. This invalidates the render tree. Non-finite values are ignored.
+   * on the next render. Declarative animations invalidate the render tree; animated raster images
+   * mark only their content frame when their displayed frame changes. Non-finite values are
+   * ignored.
    *
    * Donner has no animation clock of its own: the host supplies every sample time, typically from
    * its frame clock. Any finite time is accepted, including an earlier one; seeking backward

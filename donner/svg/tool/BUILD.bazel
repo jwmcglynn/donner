@@ -87,6 +87,7 @@ donner_cc_library(
         "//donner/css:core",
         "//donner/css/parser",
         "//donner/svg",
+        "//donner/svg/components/animation:animation_system",
         "//donner/svg/renderer:gif_encoder",
         "//donner/svg/renderer:renderer_options",
         # The CLI renders exactly one frame per invocation, so the GPU

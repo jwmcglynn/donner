@@ -14,6 +14,10 @@
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/resources/ImageResource.h"
 
+namespace donner::svg {
+class GifFrameDecoder;
+}  // namespace donner::svg
+
 namespace donner::svg::components {
 
 /// Optional decoded-animation cache hook invoked before a family-budget reservation.
@@ -85,6 +89,14 @@ public:
   /// Reserve independent storage for a deep copy of the owned pixels.
   std::shared_ptr<DecodedImageReservation> duplicate() const { return Create(family_, bytes_); }
 
+  /// Reserve independent storage when it fits, without latching the family budget on refusal.
+  std::shared_ptr<DecodedImageReservation> duplicateNonLatching() const {
+    return TryCreate(family_, bytes_);
+  }
+
+  /// Shared document-family budget backing this reservation.
+  const std::shared_ptr<DocumentResourceFamilyBudget>& family() const { return family_; }
+
 private:
   DecodedImageReservation(std::shared_ptr<DocumentResourceFamilyBudget> family, std::size_t bytes)
       : family_(std::move(family)), bytes_(bytes) {}
@@ -93,55 +105,72 @@ private:
 };
 
 /**
+ * Per-element playback state for an animated GIF `<image>`, owned by \ref LoadedImageComponent.
+ * The incremental decoder is created lazily on the first draw past frame 0 and destroyed before
+ * releasing its document-family byte reservation.
+ */
+struct GifPlaybackState {
+  GifPlaybackState();
+  ~GifPlaybackState();
+  GifPlaybackState(const GifPlaybackState&) = delete;
+  GifPlaybackState& operator=(const GifPlaybackState&) = delete;
+  GifPlaybackState(GifPlaybackState&&) noexcept;
+  GifPlaybackState& operator=(GifPlaybackState&&) noexcept;
+
+  /// Destroy the incremental decoder while its family-budget reservation is still held.
+  void resetDecoder();
+
+  std::shared_ptr<DocumentResourceFamilyBudget> familyBudget;
+  std::shared_ptr<DecodedImageReservation> decoderReservation;
+  std::unique_ptr<GifFrameDecoder> decoder;
+  std::size_t playableFrameCount = 0;
+  std::size_t displayedFrame = 0;
+  bool caughtUp = true;
+  bool decoderRefused = false;
+};
+
+/**
  * Loaded raster image resource, created from a \ref ImageComponent when the href references a
  * raster image (PNG, JPEG, GIF).
  */
 struct LoadedImageComponent {
-  LoadedImageComponent() : revision_(NextRevision()) {}
+  LoadedImageComponent();
   /// Store a decoded image with a fresh revision for cache invalidation.
   /// @param loadedImage Decoded image payload to own.
   /// @param reservation Optional shared-family reservation acquired before decoding.
-  explicit LoadedImageComponent(ImageResource loadedImage,
-                                std::shared_ptr<DecodedImageReservation> reservation = nullptr)
-      : image(std::move(loadedImage)),
-        revision_(NextRevision()),
-        reservation_(std::move(reservation)) {}
+  /// @param animationReservation Optional non-latching reservation for animated-GIF index bytes.
+  /// @param familyBudget Optional shared family budget for lazy incremental decoder allocation.
+  explicit LoadedImageComponent(
+      ImageResource loadedImage, std::shared_ptr<DecodedImageReservation> reservation = nullptr,
+      std::shared_ptr<DecodedImageReservation> animationReservation = nullptr,
+      std::shared_ptr<DocumentResourceFamilyBudget> familyBudget = nullptr);
 
-  /// Destroy pixel storage while its reservation is still held.
-  ~LoadedImageComponent() { image.reset(); }
+  /// Destroy playback decoder and pixel storage while their reservations are still held.
+  ~LoadedImageComponent();
 
   /// Copy pixels only after reserving independent storage; refused copies contain no image.
   /// @param other Image to copy, including its existing family-budget policy.
-  LoadedImageComponent(const LoadedImageComponent& other) : revision_(other.revision_) {
-    if (other.reservation_) {
-      reservation_ = other.reservation_->duplicate();
-      if (!reservation_) {
-        return;
-      }
-    }
-    image = other.image;
-  }
+  LoadedImageComponent(const LoadedImageComponent& other);
   /// Replace the image with a separately budgeted copy.
   /// @param other Image to copy.
-  LoadedImageComponent& operator=(const LoadedImageComponent& other) {
-    if (this != &other) {
-      LoadedImageComponent copy(other);
-      *this = std::move(copy);
-    }
-    return *this;
-  }
-  /// Transfer pixels and their reservation without an additional charge.
+  LoadedImageComponent& operator=(const LoadedImageComponent& other);
+  /// Transfer pixels and their reservations without an additional charge.
   /// @param other Image whose storage is transferred.
-  LoadedImageComponent(LoadedImageComponent&& other) noexcept = default;
-  /// Replace pixels by transferring their existing reservation.
+  LoadedImageComponent(LoadedImageComponent&& other) noexcept;
+  /// Replace pixels by transferring their existing reservations.
   /// @param other Image whose storage is transferred.
-  LoadedImageComponent& operator=(LoadedImageComponent&& other) noexcept = default;
+  LoadedImageComponent& operator=(LoadedImageComponent&& other) noexcept;
 
   /// Monotonic identity for the current decoded image payload.
   std::uint64_t revision() const { return revision_; }
 
   /// Mark a direct mutation of the decoded image payload.
   void markImageModified() { revision_ = NextRevision(); }
+
+  /// Mutable access to animated-GIF playback state for this image element.
+  GifPlaybackState& gifPlayback() { return playback_; }
+  /// Read-only access to animated-GIF playback state for this image element.
+  const GifPlaybackState& gifPlayback() const { return playback_; }
 
   std::optional<ImageResource> image;  //!< Loaded image resource.
 
@@ -153,6 +182,8 @@ private:
 
   std::uint64_t revision_ = 0;
   std::shared_ptr<DecodedImageReservation> reservation_;
+  std::shared_ptr<DecodedImageReservation> animationReservation_;
+  GifPlaybackState playback_;
 };
 
 /**

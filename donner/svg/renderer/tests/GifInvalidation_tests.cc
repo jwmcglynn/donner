@@ -1,0 +1,414 @@
+/// @file
+/// Tests that animated GIF `<image>` playback advances frames on `setTime`, reports scheduling
+/// boundaries via `AnimationSystem::nextAnimationFrameTime()`, updates rendered output without
+/// reparsing, restyling, re-laying out, or rebuilding the render tree, enforces `SecureStatic` and
+/// sub-document frame-0 boundaries, and uploads exactly one resident GPU texture per frame change
+/// with zero readbacks on Geode.
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <ostream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "donner/base/ParseWarningSink.h"
+#include "donner/base/encoding/Base64.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/DonnerController.h"
+#include "donner/svg/SVG.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/animation/AnimationSystem.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
+#include "donner/svg/components/layout/SizedElementComponent.h"
+#include "donner/svg/components/layout/TransformComponent.h"
+#include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/components/style/StyleCascadeMetrics.h"
+#include "donner/svg/renderer/GifEncoder.h"
+#include "donner/svg/renderer/Renderer.h"
+
+#ifdef DONNER_GEODE_BACKEND_AVAILABLE
+#include "donner/svg/renderer/RendererGeode.h"
+#include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/tests/HostTextureTestUtils.h"
+#endif
+
+namespace donner::svg {
+namespace {
+
+using editor::tests::CompareBitmapToBitmap;
+using editor::tests::PixelmatchIdentityParams;
+using testing::DoubleEq;
+using testing::Eq;
+using testing::Field;
+using testing::Gt;
+using testing::IsFalse;
+using testing::IsTrue;
+using testing::NotNull;
+using testing::Optional;
+
+std::vector<uint8_t> SolidRgba(int width, int height, std::array<uint8_t, 4> rgba) {
+  std::vector<uint8_t> pixels(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
+  for (size_t i = 0; i < pixels.size(); i += 4) {
+    pixels[i] = rgba[0];
+    pixels[i + 1] = rgba[1];
+    pixels[i + 2] = rgba[2];
+    pixels[i + 3] = rgba[3];
+  }
+  return pixels;
+}
+
+std::string MakeSolidGifDataUri(int width, int height,
+                                const std::vector<std::array<uint8_t, 4>>& colors,
+                                uint16_t delayCentiseconds, uint16_t loopCount = 0) {
+  GifEncoder encoder({.width = width, .height = height, .loopCount = loopCount});
+  for (const auto& color : colors) {
+    const std::vector<uint8_t> frame = SolidRgba(width, height, color);
+    EXPECT_TRUE(encoder.addFrame(frame, 0, delayCentiseconds));
+  }
+  return "data:image/gif;base64," + EncodeBase64Data(encoder.finish());
+}
+
+SVGDocument ParseOrDie(std::string_view source, SVGDocument::Settings settings = {}) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings, {}, std::move(settings));
+  EXPECT_FALSE(parsed.hasError());
+  return std::move(parsed.result());
+}
+
+RendererBitmap RenderSolidRect(int width, int height, std::string_view fill) {
+  const std::string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" +
+                          std::to_string(width) + "\" height=\"" + std::to_string(height) +
+                          "\"><rect width=\"" + std::to_string(width) + "\" height=\"" +
+                          std::to_string(height) + "\" fill=\"" + std::string(fill) + "\"/></svg>";
+  SVGDocument doc = ParseOrDie(svg);
+  Renderer renderer;
+  renderer.draw(doc);
+  return renderer.takeSnapshot();
+}
+
+/// Counts every computed layout or transform component created or replaced in one registry.
+class LayoutWork {
+public:
+  explicit LayoutWork(Registry& registry) : registry_(registry) {
+    registry_.ctx().insert_or_assign(Count{});
+    Connect<components::ComputedSizedElementComponent>();
+    Connect<components::ComputedLocalTransformComponent>();
+    Connect<components::ComputedAbsoluteTransformComponent>();
+  }
+
+  ~LayoutWork() {
+    Disconnect<components::ComputedSizedElementComponent>();
+    Disconnect<components::ComputedLocalTransformComponent>();
+    Disconnect<components::ComputedAbsoluteTransformComponent>();
+  }
+
+  LayoutWork(const LayoutWork&) = delete;
+  LayoutWork& operator=(const LayoutWork&) = delete;
+
+  std::size_t count() const { return registry_.ctx().get<Count>().value; }
+
+private:
+  struct Count {
+    std::size_t value = 0;
+  };
+
+  static void Increment(Registry& registry, Entity) { ++registry.ctx().get<Count>().value; }
+
+  template <typename Component>
+  void Connect() {
+    registry_.on_construct<Component>().template connect<&LayoutWork::Increment>();
+    registry_.on_update<Component>().template connect<&LayoutWork::Increment>();
+  }
+
+  template <typename Component>
+  void Disconnect() {
+    registry_.on_construct<Component>().template disconnect<&LayoutWork::Increment>();
+    registry_.on_update<Component>().template disconnect<&LayoutWork::Increment>();
+  }
+
+  Registry& registry_;
+};
+
+struct PreparationWork {
+  std::uint64_t sourceVersion = 0;
+  Entity rootEntity = entt::null;
+  std::uint64_t elementsCascaded = 0;
+  std::size_t layoutComponents = 0;
+  std::uint64_t fullRebuilds = 0;
+  std::uint64_t retainedUpdates = 0;
+  std::uint64_t instanceRebuilds = 0;
+
+  bool operator==(const PreparationWork&) const = default;
+
+  friend std::ostream& operator<<(std::ostream& os, const PreparationWork& work) {
+    return os << "{sourceVersion=" << work.sourceVersion
+              << ", elementsCascaded=" << work.elementsCascaded
+              << ", layoutComponents=" << work.layoutComponents
+              << ", fullRebuilds=" << work.fullRebuilds
+              << ", retainedUpdates=" << work.retainedUpdates
+              << ", instanceRebuilds=" << work.instanceRebuilds << "}";
+  }
+};
+
+testing::Matcher<const PreparationWork&> SameWork(const PreparationWork& expected) {
+  return testing::AllOf(
+      Field("sourceVersion", &PreparationWork::sourceVersion, Eq(expected.sourceVersion)),
+      Field("rootEntity", &PreparationWork::rootEntity, Eq(expected.rootEntity)),
+      Field("elementsCascaded", &PreparationWork::elementsCascaded, Eq(expected.elementsCascaded)),
+      Field("layoutComponents", &PreparationWork::layoutComponents, Eq(expected.layoutComponents)),
+      Field("fullRebuilds", &PreparationWork::fullRebuilds, Eq(expected.fullRebuilds)),
+      Field("retainedUpdates", &PreparationWork::retainedUpdates, Eq(expected.retainedUpdates)),
+      Field("instanceRebuilds", &PreparationWork::instanceRebuilds, Eq(expected.instanceRebuilds)));
+}
+
+PreparationWork CaptureWork(SVGDocument& document, const LayoutWork& layout) {
+  Registry& registry = document.registry();
+  const auto& render = registry.ctx().get<components::RenderTreeState>();
+  return PreparationWork{
+      .sourceVersion = document.sourceVersion(),
+      .rootEntity = registry.ctx().get<components::SVGDocumentContext>().rootEntity,
+      .elementsCascaded =
+          registry.ctx().get<components::StyleCascadeMetrics>().counters.elementsCascaded,
+      .layoutComponents = layout.count(),
+      .fullRebuilds = render.counters.fullRebuilds,
+      .retainedUpdates = render.counters.retainedUpdates,
+      .instanceRebuilds = render.counters.instanceRebuilds,
+  };
+}
+
+TEST(GifInvalidationTest, MultiFrameGifAdvancesSeekAndRestartsWithoutPreparationWork) {
+  const std::string dataUri =
+      MakeSolidGifDataUri(8, 8, {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}}, 10, 0);
+  const std::string svg =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\">"
+      "<style>.shape { fill: #3070c0 }</style>"
+      "<rect class=\"shape\" x=\"20\" y=\"20\" width=\"20\" height=\"10\"/>"
+      "<image id=\"gif\" x=\"0\" y=\"0\" width=\"8\" height=\"8\" href=\"" +
+      dataUri + "\"/></svg>";
+
+  SVGDocument document = ParseOrDie(svg);
+  Renderer renderer;
+  renderer.draw(document);
+  LayoutWork layout(document.registry());
+  const PreparationWork before = CaptureWork(document, layout);
+  ASSERT_THAT(before.elementsCascaded, Gt(0u));
+
+  const Entity gifEntity = document.querySelector("#gif")->entityHandle().entity();
+
+  // Staying within frame 0 delay marks no invalidation.
+  document.setTime(0.05);
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), IsFalse());
+
+  // Advancing to frame 1 marks only ContentFrame and performs zero preparation work on draw.
+  document.setTime(0.15);
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), IsTrue());
+  const auto* dirty = document.registry().try_get<components::DirtyFlagsComponent>(gifEntity);
+  ASSERT_THAT(dirty, NotNull());
+  EXPECT_THAT(dirty->flags, Eq(components::DirtyFlagsComponent::ContentFrame));
+
+  renderer.draw(document);
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), IsFalse());
+  EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+
+  // Coalesced setTime calls and large modular loop jump (100 cycles + 0.25s -> frame 2).
+  document.setTime(0.25);
+  document.setTime(0.35);
+  document.setTime(30.25);
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), IsTrue());
+  renderer.draw(document);
+  EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+  EXPECT_THAT(document.registry()
+                  .get<components::LoadedImageComponent>(gifEntity)
+                  .gifPlayback()
+                  .displayedFrame,
+              Eq(2u));
+
+  // Hit testing between setTime and draw preserves pending invalidation and does zero work.
+  document.setTime(0.05);
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), IsTrue());
+  DonnerController hitTester(document);
+  std::ignore = hitTester.findIntersecting(Vector2d(4, 4));
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), IsTrue());
+  EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+  renderer.draw(document);
+  EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+  EXPECT_THAT(document.registry()
+                  .get<components::LoadedImageComponent>(gifEntity)
+                  .gifPlayback()
+                  .displayedFrame,
+              Eq(0u));
+
+  // Advance to frame 1 then restartAnimations() back to frame 0 with zero preparation work.
+  document.setTime(0.15);
+  renderer.draw(document);
+  document.restartAnimations();
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), IsTrue());
+  renderer.draw(document);
+  EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+  EXPECT_THAT(document.registry()
+                  .get<components::LoadedImageComponent>(gifEntity)
+                  .gifPlayback()
+                  .displayedFrame,
+              Eq(0u));
+  // 5 frame-changing draws + 1 hit-test prepare traversing ContentFrameMarksAside.
+  EXPECT_THAT(document.registry()
+                  .ctx()
+                  .get<components::RenderTreeState>()
+                  .counters.contentFrameOnlyPrepares,
+              Eq(6u));
+}
+
+TEST(GifInvalidationTest, PixelParityAcrossFramesAndPreFirstDrawSetTime) {
+  const std::string dataUri =
+      MakeSolidGifDataUri(8, 8, {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}}, 10, 0);
+  const std::string svg =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\">"
+      "<image x=\"0\" y=\"0\" width=\"8\" height=\"8\" href=\"" +
+      dataUri + "\"/></svg>";
+
+  const RendererBitmap expectedRed = RenderSolidRect(8, 8, "#ff0000");
+  const RendererBitmap expectedGreen = RenderSolidRect(8, 8, "#00ff00");
+  const RendererBitmap expectedBlue = RenderSolidRect(8, 8, "#0000ff");
+
+  // Pre-first-draw setTime(0.15) renders frame 1 on the very first draw.
+  {
+    SVGDocument document = ParseOrDie(svg);
+    document.setTime(0.15);
+    Renderer renderer;
+    renderer.draw(document);
+    CompareBitmapToBitmap(renderer.takeSnapshot(), expectedGreen, "gif_pre_first_draw_frame1",
+                          PixelmatchIdentityParams());
+  }
+
+  // Forward, backward, and restart pixel parity.
+  {
+    SVGDocument document = ParseOrDie(svg);
+    Renderer renderer;
+    renderer.draw(document);
+    CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRed, "gif_parity_frame0",
+                          PixelmatchIdentityParams());
+    EXPECT_THAT(components::AnimationSystem().nextAnimationFrameTime(document.registry()),
+                Optional(DoubleEq(0.1)));
+
+    document.setTime(0.25);
+    renderer.draw(document);
+    CompareBitmapToBitmap(renderer.takeSnapshot(), expectedBlue, "gif_parity_frame2",
+                          PixelmatchIdentityParams());
+
+    document.setTime(0.15);
+    renderer.draw(document);
+    CompareBitmapToBitmap(renderer.takeSnapshot(), expectedGreen, "gif_parity_backward_frame1",
+                          PixelmatchIdentityParams());
+
+    document.restartAnimations();
+    renderer.draw(document);
+    CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRed, "gif_parity_restart_frame0",
+                          PixelmatchIdentityParams());
+  }
+}
+
+TEST(GifInvalidationTest, SecureStaticAndSubDocumentKeepFrameZeroAndAnimatedHrefSwitches) {
+  const std::string redGreenUri =
+      MakeSolidGifDataUri(8, 8, {{255, 0, 0, 255}, {0, 255, 0, 255}}, 10, 0);
+  const std::string blueYellowUri =
+      MakeSolidGifDataUri(8, 8, {{0, 0, 255, 255}, {255, 255, 0, 255}}, 10, 0);
+  const RendererBitmap expectedRed = RenderSolidRect(8, 8, "#ff0000");
+  const RendererBitmap expectedYellow = RenderSolidRect(8, 8, "#ffff00");
+
+  // SecureStatic mode renders frame 0 even after setTime.
+  {
+    SVGDocument::Settings settings;
+    settings.processingMode = ProcessingMode::SecureStatic;
+    SVGDocument document = ParseOrDie(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\">"
+        "<image x=\"0\" y=\"0\" width=\"8\" height=\"8\" href=\"" +
+            redGreenUri + "\"/></svg>",
+        std::move(settings));
+    Renderer renderer;
+    renderer.draw(document);
+    document.setTime(0.15);
+    renderer.draw(document);
+    CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRed, "gif_secure_static_frame0",
+                          PixelmatchIdentityParams());
+  }
+
+  // An SVG sub-document referenced by <image> is static, so its GIF stays on frame 0.
+  {
+    const std::string innerSvg =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\">"
+        "<image x=\"0\" y=\"0\" width=\"8\" height=\"8\" href=\"" +
+        redGreenUri + "\"/></svg>";
+    const std::vector<uint8_t> innerBytes(innerSvg.begin(), innerSvg.end());
+    const std::string innerUri = "data:image/svg+xml;base64," + EncodeBase64Data(innerBytes);
+    SVGDocument outer = ParseOrDie(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\">"
+        "<image x=\"0\" y=\"0\" width=\"8\" height=\"8\" href=\"" +
+        innerUri + "\"/></svg>");
+    Renderer renderer;
+    renderer.draw(outer);
+    outer.setTime(0.15);
+    renderer.draw(outer);
+    CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRed, "gif_subdocument_stays_frame0",
+                          PixelmatchIdentityParams());
+  }
+
+  // Animated <set attributeName="href"> swaps to the second GIF and renders its frame at t=0.35s.
+  {
+    SVGDocument document = ParseOrDie(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\">"
+        "<image x=\"0\" y=\"0\" width=\"8\" height=\"8\" href=\"" +
+        redGreenUri + "\"><set attributeName=\"href\" to=\"" + blueYellowUri +
+        "\" begin=\"0.2s\" dur=\"1s\"/></image></svg>");
+    Renderer renderer;
+    renderer.draw(document);
+    CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRed, "gif_set_href_before",
+                          PixelmatchIdentityParams());
+
+    document.setTime(0.35);
+    renderer.draw(document);
+    CompareBitmapToBitmap(renderer.takeSnapshot(), expectedYellow, "gif_set_href_after",
+                          PixelmatchIdentityParams());
+  }
+}
+
+#ifdef DONNER_GEODE_BACKEND_AVAILABLE
+TEST(GifInvalidationTest, GeodeReplacesResidentTextureOncePerFrameChangeWithZeroReadback) {
+  const std::string dataUri =
+      MakeSolidGifDataUri(8, 8, {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}}, 10, 0);
+  SVGDocument document = ParseOrDie(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\">"
+      "<image x=\"0\" y=\"0\" width=\"8\" height=\"8\" href=\"" +
+      dataUri + "\"/></svg>");
+
+  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  RendererGeode renderer(device);
+  renderer.draw(document);
+
+  test::DeviceTextureUploadCounter uploads(*device);
+  (void)device->consumeReadbackStats();
+  (void)uploads.consumeTextureWriteBytes();
+
+  // Staying on frame 0 uploads zero textures and performs zero readbacks.
+  document.setTime(0.05);
+  renderer.draw(document);
+  EXPECT_THAT(device->consumeReadbackStats().count, Eq(0));
+  EXPECT_THAT(uploads.consumeTextureWriteBytes(), Eq(0u));
+
+  // Advancing to frame 1 uploads exactly one 8x8 RGBA texture (256 bytes) with zero readbacks.
+  document.setTime(0.15);
+  renderer.draw(document);
+  EXPECT_THAT(device->consumeReadbackStats().count, Eq(0));
+  EXPECT_THAT(uploads.consumeTextureWriteBytes(), Eq(8u * 8u * 4u));
+}
+#endif
+
+}  // namespace
+}  // namespace donner::svg

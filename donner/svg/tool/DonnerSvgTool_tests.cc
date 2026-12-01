@@ -1033,5 +1033,123 @@ TEST_F(DonnerSvgToolFileTest, InteractiveModeReadsMouseEventsFromTerminalAndQuit
   EXPECT_THAT(out.str(), testing::Not(testing::HasSubstr("Interactive mode needs a TTY")));
 }
 
+class ScopedEnvVar {
+public:
+  ScopedEnvVar(const char* name, const char* value) : name_(name) {
+    if (const char* existing = std::getenv(name)) {
+      previous_ = existing;
+    }
+    setenv(name, value, 1);
+  }
+
+  ~ScopedEnvVar() {
+    if (previous_) {
+      setenv(name_, previous_->c_str(), 1);
+    } else {
+      unsetenv(name_);
+    }
+  }
+
+private:
+  const char* name_;
+  std::optional<std::string> previous_;
+};
+
+TEST_F(DonnerSvgToolFileTest, PreviewAnimatesDeclarativeSvgAcrossFramesUntilEnd) {
+  ScopedEnvVar colorterm("COLORTERM", "truecolor");
+  ScopedEnvVar term("TERM", "xterm-256color");
+  const std::filesystem::path inputPath = WriteSvg("animated.svg", kAnimatedSvg);
+
+  std::ostringstream out;
+  std::ostringstream err;
+  ASSERT_EQ(RunTool({"--preview", "--end", "0.25", "--fps", "10", inputPath.string()}, &out, &err),
+            0)
+      << err.str();
+
+  EXPECT_TRUE(err.str().empty());
+  EXPECT_THAT(out.str(), testing::Not(testing::HasSubstr("Saved PNG:")));
+  // Synchronized-output cursor-up redraws prove multiple terminal frames were rendered in place.
+  EXPECT_THAT(out.str(), testing::HasSubstr("\x1b[?2026h"));
+  EXPECT_THAT(out.str(), testing::HasSubstr("\x1b[?2026l"));
+}
+
+TEST_F(DonnerSvgToolFileTest, PreviewAnimatesEmbeddedGifOnFrameBoundaries) {
+  ScopedEnvVar colorterm("COLORTERM", "truecolor");
+  ScopedEnvVar term("TERM", "xterm-256color");
+  // 1x1 2-frame GIF89a (single play): frame 0 is solid red (100 ms), frame 1 is solid blue (200ms).
+  constexpr std::string_view kAnimatedGifSvg = R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
+      <image width="4" height="4"
+        href="data:image/gif;base64,R0lGODlhAQABAIAAAP8AAAAA/yH5BAAKAAAALAAAAAABAAEAAAICRAEAIfkEABQAAAAsAAAAAAEAAQAAAgJMAQA7" />
+    </svg>)";
+  const std::filesystem::path inputPath = WriteSvg("gif.svg", kAnimatedGifSvg);
+
+  std::ostringstream out;
+  std::ostringstream err;
+  ASSERT_EQ(RunTool({"--preview", "--end", "0.25", inputPath.string()}, &out, &err), 0)
+      << err.str();
+
+  EXPECT_TRUE(err.str().empty());
+  EXPECT_THAT(out.str(), testing::HasSubstr("\x1b[?2026h"));
+  EXPECT_THAT(out.str(), testing::HasSubstr("255;0;0m"));
+  EXPECT_THAT(out.str(), testing::HasSubstr("0;0;255m"));
+}
+
+TEST_F(DonnerSvgToolFileTest, PreviewAnimatedTtyQuitsOnKeyPressAndStaticExitsImmediately) {
+  ScopedPseudoTerminalStdin stdinTty;
+  if (!stdinTty.active()) {
+    GTEST_SKIP() << "pseudo-terminal setup failed";
+  }
+
+  // Static SVG on a TTY exits immediately without waiting for input.
+  {
+    const std::filesystem::path staticPath = WriteSvg("static.svg", kSimpleSvg);
+    std::ostringstream out;
+    std::ostringstream err;
+    ASSERT_EQ(RunTool({"--preview", staticPath.string()}, &out, &err), 0) << err.str();
+    EXPECT_THAT(out.str(), testing::HasSubstr("Rendered size: 4x3"));
+  }
+
+  // Indefinitely repeating animation plays on a TTY until 'q' is pressed and restores the cursor.
+  {
+    constexpr std::string_view kLoopingSvg = R"(
+      <svg xmlns="http://www.w3.org/2000/svg" width="8" height="4">
+        <rect width="8" height="4" fill="red">
+          <animate attributeName="fill" values="red;blue;red" dur="0.4s" repeatCount="indefinite"/>
+        </rect>
+      </svg>)";
+    const std::filesystem::path loopPath = WriteSvg("loop.svg", kLoopingSvg);
+    std::thread inputThread([masterFd = stdinTty.masterFd()] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(120));
+      constexpr std::string_view kQuit = "q";
+      const ssize_t quitBytes = write(masterFd, kQuit.data(), kQuit.size());
+      (void)quitBytes;
+    });
+
+    std::ostringstream out;
+    std::ostringstream err;
+    const int exitCode = RunTool({"--preview", "--fps", "20", loopPath.string()}, &out, &err);
+    inputThread.join();
+
+    EXPECT_EQ(exitCode, 0);
+    EXPECT_TRUE(err.str().empty());
+    EXPECT_THAT(out.str(), testing::HasSubstr("\x1b[?25l"));
+    EXPECT_THAT(out.str(), testing::HasSubstr("\x1b[?25h"));
+    EXPECT_THAT(out.str(), testing::HasSubstr("\x1b[?2026h"));
+  }
+}
+
+TEST(DonnerSvgTool, PreviewValidationRejectsInvalidTimingCombinations) {
+  std::ostringstream out;
+  std::ostringstream err;
+
+  EXPECT_EQ(RunTool({"--preview", "--background", "white", "input.svg"}, &out, &err), 1);
+  EXPECT_THAT(err.str(), testing::HasSubstr("--background requires --gif"));
+
+  err.str("");
+  EXPECT_EQ(RunTool({"--preview", "--start", "2", "--end", "1", "input.svg"}, &out, &err), 1);
+  EXPECT_THAT(err.str(), testing::HasSubstr("--end must be greater than --start"));
+}
+
 }  // namespace
 }  // namespace donner::svg
