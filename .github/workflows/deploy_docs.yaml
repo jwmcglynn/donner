@@ -67,7 +67,7 @@ jobs:
           python3 -B -m tools.docs_publish finalize --work "$RUNNER_TEMP/docs-site" \
             --archive "$RUNNER_TEMP/artifact.tar" --artifact-id "$PAGES_ARTIFACT_ID"
       - name: Attest the composition record and exact Pages archive
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
             ${{ runner.temp }}/docs-site/payload/composition.json
@@ -245,7 +245,7 @@ jobs:
       - name: Attest the automatic composition and exact archive
         id: attest
         if: steps.prepare.outputs.ready == 'true'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
             ${{ runner.temp }}/docs-auto/candidate/payload/composition.json
