@@ -36,6 +36,7 @@ donner_cc_library(
     ],
     deps = [
         ":components",
+        "//donner/base:mutex",
         "//donner/base/encoding:decompress",
         "//donner/css:core",
         "//donner/css/parser",

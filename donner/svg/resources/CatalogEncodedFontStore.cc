@@ -4,6 +4,8 @@
 #include <mutex>
 #include <utility>
 
+#include "donner/base/Mutex.h"
+
 namespace donner::svg {
 namespace {
 
@@ -37,7 +39,7 @@ struct CatalogEncodedFontStore::State {
     }
   };
 
-  mutable std::mutex mutex;
+  mutable Mutex mutex;
   std::vector<Entry> entries;
   size_t retainedBytes = 0;
   uint64_t nextRequestToken = 1;

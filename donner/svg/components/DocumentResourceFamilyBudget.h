@@ -8,6 +8,8 @@
 #include <memory>
 #include <mutex>
 
+#include "donner/base/Mutex.h"
+
 namespace donner::svg::components {
 
 class SubDocumentAdmission;
@@ -216,8 +218,11 @@ public:
    * Release up to the currently retained bytes for one resource category.
    * @param kind Resource category to debit.
    * @param bytes Requested byte reduction, clamped to the retained amount.
+   *
+   * Kept out of line: it has many callers, and with threading compiled out its lock costs
+   * nothing, which would otherwise let the optimizer copy the body into each of them.
    */
-  void release(Kind kind, std::size_t bytes) {
+  [[gnu::noinline]] void release(Kind kind, std::size_t bytes) {
     const std::lock_guard lock(mutex_);
     const std::size_t index = static_cast<std::size_t>(kind);
     if (index >= stats_.retainedBytes.size()) {
@@ -288,7 +293,7 @@ private:
   }
 
   Limits limits_;
-  mutable std::mutex mutex_;
+  mutable Mutex mutex_;
   SecurityStats stats_;
   std::size_t textPathMeasurementWorkEpochDepth_ = 0;
 };

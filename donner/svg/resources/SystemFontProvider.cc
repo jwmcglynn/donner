@@ -306,7 +306,7 @@ bool SystemFontProvider::isSupported() {
 }
 
 const std::vector<std::string>& SystemFontProvider::enumeratedFamilies() const {
-  std::call_once(enumeratedOnce_, [this]() {
+  CallOnce(enumeratedOnce_, [this]() {
     CFRef<CFArrayRef> names(CTFontManagerCopyAvailableFontFamilyNames());
     if (!names) {
       return;
@@ -396,7 +396,7 @@ bool SystemFontProvider::isSupported() {
 }
 
 const std::vector<std::string>& SystemFontProvider::enumeratedFamilies() const {
-  std::call_once(enumeratedOnce_, []() {});
+  CallOnce(enumeratedOnce_, []() {});
   return familyNames_;
 }
 

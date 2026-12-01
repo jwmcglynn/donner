@@ -46,6 +46,11 @@ SANITIZER_VARIANTS = {
 # Native CI emits sanitizer variants after the package's own rules. A None test list includes
 # every eligible test in that package. Manual and fuzzer corpus tests have separate scheduling.
 SANITIZER_VARIANT_PACKAGES = {
+    "donner/base": struct(
+        sanitizers = ("tsan",),
+        test_names = ("mutex_tests",),
+        shard_count = None,
+    ),
     "donner/base/tasks": struct(
         sanitizers = ("asan", "tsan"),
         test_names = None,

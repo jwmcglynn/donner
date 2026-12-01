@@ -72,7 +72,6 @@ donner_cc_library(
         "CoroutineFramePool.h",
         "DefaultTaskScheduler.h",
         "ParallelFor.h",
-        "SchedulerMutex.h",
         "Task.h",
         "TaskScheduler.h",
         "TaskScope.h",
@@ -92,6 +91,7 @@ donner_cc_library(
         ":work_stealing_deque",
         ":worker_stack",
         "//donner/base",
+        "//donner/base:mutex",
         "//donner/base:threading_config",
     ] + select({
         # With threading compiled out, nothing parks a thread that is not a worker.

@@ -72,6 +72,7 @@ donner_cc_library(
     name = "document_resource_family_budget",
     hdrs = ["DocumentResourceFamilyBudget.h"],
     visibility = ["//donner/svg:__subpackages__"],
+    deps = ["//donner/base:mutex"],
 )
 
 donner_cc_library(

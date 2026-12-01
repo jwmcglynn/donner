@@ -181,6 +181,7 @@ donner_perf_sensitive_cc_library(
         ":style_pass_scheduler",
         ":style_system_headers",
         "//donner/base",
+        "//donner/base:mutex",
         "//donner/base/parser",
         "//donner/base/tasks:task_scheduler",
         "//donner/base/xml",
