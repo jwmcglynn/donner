@@ -1,0 +1,370 @@
+/// @file
+/// A frame bound to a `<foreignObject>` reaches the compositor's output: after a new frame is
+/// bound, the composited frame matches a full render of the document, wherever the element and
+/// the instances that copy it sit among the static segments and promoted layers.
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <initializer_list>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+
+#include "donner/base/ParseWarningSink.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/DonnerController.h"
+#include "donner/svg/SVG.h"
+#include "donner/svg/SVGForeignObjectElement.h"
+#include "donner/svg/compositor/CompositorController.h"
+#include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/RendererDriver.h"
+
+namespace donner::svg {
+namespace {
+
+using compositor::CompositorController;
+using editor::tests::CompareBitmapToBitmap;
+using editor::tests::PixelmatchIdentityParams;
+using testing::Eq;
+using testing::Ge;
+using testing::IsTrue;
+
+const RenderViewport kViewport{.size = Vector2d(32, 16)};
+
+/// A 4x3 opaque frame filled with (\p red, \p green, 40).
+RendererImage Frame(std::uint8_t red, std::uint8_t green) {
+  RendererBitmap bitmap;
+  bitmap.dimensions = Vector2i(4, 3);
+  bitmap.rowBytes = 16;
+  bitmap.alphaType = AlphaType::Unpremultiplied;
+  for (int i = 0; i < 12; ++i) {
+    bitmap.pixels.insert(bitmap.pixels.end(), {red, green, 40, 255});
+  }
+  return RendererImage(std::move(bitmap));
+}
+
+/// Parses the 32x16 document \p body.
+std::optional<SVGDocument> Parse(std::string_view body) {
+  const std::string source =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='16'>"
+      "<rect width='32' height='16' fill='#3070c0'/>" +
+      std::string(body) + "</svg>";
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+  if (parsed.hasError()) {
+    ADD_FAILURE() << "Parse error: " << parsed.error();
+    return std::nullopt;
+  }
+  return std::move(parsed.result());
+}
+
+/// The entity of the element with id \p id in \p document.
+Entity EntityOf(SVGDocument& document, std::string_view id) {
+  std::optional<SVGElement> element = document.querySelector("#" + std::string(id));
+  EXPECT_THAT(element.has_value(), IsTrue()) << "no #" << id;
+  return element ? element->entityHandle().entity() : Entity(entt::null);
+}
+
+/// What a composited frame is compared with.
+enum class Oracle {
+  /// A full render of the same document.
+  FullRender,
+  /// A fresh compositor's first frames of a new document with the same frame bound, for content
+  /// where the compositor and a full render differ on some backend whatever is bound.
+  FreshCompositor,
+};
+
+/// Composites \p body with (\p red, \p green) bound, promoting \p promoted, in a new document and
+/// a new compositor.
+RendererBitmap CompositeFresh(std::string_view body,
+                              std::initializer_list<std::string_view> promoted, std::uint8_t red,
+                              std::uint8_t green) {
+  std::optional<SVGDocument> document = Parse(body);
+  if (!document) {
+    return {};
+  }
+  EXPECT_THAT(document->querySelector("#fo")->cast<SVGForeignObjectElement>().setRenderTarget(
+                  Frame(red, green)),
+              IsTrue());
+  Renderer renderer;
+  CompositorController compositor(*document, renderer);
+  compositor.renderFrame(kViewport);
+  for (std::string_view id : promoted) {
+    compositor.promoteEntity(EntityOf(*document, id));
+  }
+  compositor.renderFrame(kViewport);
+  return renderer.takeSnapshot();
+}
+
+/**
+ * Composites \p body with frame A bound to `#fo` and the elements \p promoted promoted, binds frame
+ * B, composites again, and compares each composited frame with \p oracle.
+ *
+ * @param body Document content.
+ * @param promoted Ids of the elements to promote to their own layers.
+ * @param label Comparison label.
+ * @param oracle What each composited frame is compared with.
+ */
+void ExpectNewFrameComposited(std::string_view body,
+                              std::initializer_list<std::string_view> promoted,
+                              std::string_view label, Oracle oracle = Oracle::FullRender) {
+  std::optional<SVGDocument> document = Parse(body);
+  ASSERT_THAT(document.has_value(), IsTrue());
+  SVGForeignObjectElement element = document->querySelector("#fo")->cast<SVGForeignObjectElement>();
+  ASSERT_THAT(element.setRenderTarget(Frame(200, 40)), IsTrue());
+
+  Renderer renderer;
+  CompositorController compositor(*document, renderer);
+  compositor.renderFrame(kViewport);
+  for (std::string_view id : promoted) {
+    compositor.promoteEntity(EntityOf(*document, id));
+  }
+  compositor.renderFrame(kViewport);
+  ASSERT_THAT(compositor.layerCount(), Ge(promoted.size()));
+
+  RendererDriver reference(renderer);
+  for (const auto& [red, green] : {std::pair<std::uint8_t, std::uint8_t>(200, 40), {40, 200}}) {
+    SCOPED_TRACE(testing::Message() << "frame " << int(red) << "," << int(green));
+    ASSERT_THAT(element.setRenderTarget(Frame(red, green)), IsTrue());
+    compositor.renderFrame(kViewport);
+    const RendererBitmap composited = renderer.takeSnapshot();
+    if (oracle == Oracle::FreshCompositor) {
+      CompareBitmapToBitmap(composited, CompositeFresh(body, promoted, red, green), label,
+                            PixelmatchIdentityParams());
+      continue;
+    }
+    reference.draw(*document);
+    CompareBitmapToBitmap(composited, renderer.takeSnapshot(), label, PixelmatchIdentityParams());
+  }
+}
+
+constexpr std::string_view kElement = "<foreignObject id='fo' x='2' y='2' width='4' height='3'/>";
+constexpr std::string_view kDivider = "<rect id='divider' x='12' y='10' width='4' height='4'/>";
+
+TEST(ForeignObjectCompositorTests, ElementInStaticSegment) {
+  ExpectNewFrameComposited(std::string(kElement) + std::string(kDivider), {"divider"},
+                           "foreign_object_compositor_segment");
+}
+
+TEST(ForeignObjectCompositorTests, ElementInItsOwnLayer) {
+  ExpectNewFrameComposited(std::string(kElement) + std::string(kDivider), {"fo"},
+                           "foreign_object_compositor_layer");
+}
+
+TEST(ForeignObjectCompositorTests, UseCopyInAnotherSegment) {
+  // The promoted divider splits the static content: the element and its copy are in different
+  // segments.
+  ExpectNewFrameComposited(
+      std::string(kElement) + std::string(kDivider) + "<use id='copy' href='#fo' x='20'/>",
+      {"divider"}, "foreign_object_compositor_use_segment");
+}
+
+TEST(ForeignObjectCompositorTests, UseCopyInItsOwnLayer) {
+  ExpectNewFrameComposited(
+      std::string(kElement) + std::string(kDivider) + "<use id='copy' href='#fo' x='20'/>",
+      {"copy"}, "foreign_object_compositor_use_layer");
+}
+
+TEST(ForeignObjectCompositorTests, ElementOnlyInDefs) {
+  ExpectNewFrameComposited("<defs>" + std::string(kElement) + "</defs>" + std::string(kDivider) +
+                               "<use id='copy' href='#fo' x='20'/>",
+                           {"divider"}, "foreign_object_compositor_defs");
+}
+
+TEST(ForeignObjectCompositorTests, PatternContent) {
+  ExpectNewFrameComposited(
+      "<defs><pattern id='p' patternUnits='userSpaceOnUse' width='8' "
+      "height='8'>" +
+          std::string(kElement) + "</pattern></defs>" + std::string(kDivider) +
+          "<rect id='painted' x='18' y='2' width='12' height='12' "
+          "fill='url(#p)'/>",
+      {"divider"}, "foreign_object_compositor_pattern");
+}
+
+/// A frame bound to an element drawn at (20, 4) through the reference that \p host makes.
+constexpr std::string_view kReferencedElement =
+    "<foreignObject id='fo' x='20' y='4' width='6' height='4'/>";
+
+TEST(ForeignObjectCompositorTests, NestedUseChain) {
+  ExpectNewFrameComposited("<defs>" + std::string(kElement) +
+                               "<use id='inner' href='#fo' x='4'/></defs>" + std::string(kDivider) +
+                               "<use id='copy' href='#inner' x='16'/>",
+                           {"divider"}, "foreign_object_compositor_nested_use");
+}
+
+TEST(ForeignObjectCompositorTests, MaskContent) {
+  ExpectNewFrameComposited(
+      "<mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='32' "
+      "height='16'>" +
+          std::string(kReferencedElement) + "</mask>" + std::string(kDivider) +
+          "<rect id='masked' x='18' y='2' width='12' height='12' "
+          "fill='yellow' mask='url(#m)'/>",
+      {"divider"}, "foreign_object_compositor_mask",
+      // On Geode the compositor draws userSpaceOnUse mask content differently from a full render,
+      // even for a plain rect and with nothing bound.
+      Oracle::FreshCompositor);
+}
+
+TEST(ForeignObjectCompositorTests, MarkerContent) {
+  ExpectNewFrameComposited(
+      "<marker id='mk' markerUnits='userSpaceOnUse' markerWidth='8' "
+      "markerHeight='8' overflow='visible'>" +
+          std::string(kElement) + "</marker>" + std::string(kDivider) +
+          "<path id='marked' d='M20 4 L28 4' stroke='black' "
+          "marker-start='url(#mk)'/>",
+      {"divider"}, "foreign_object_compositor_marker");
+}
+
+TEST(ForeignObjectCompositorTests, FeImageReference) {
+  ExpectNewFrameComposited("<defs>" + std::string(kReferencedElement) +
+                               "<filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' "
+                               "width='32' height='16'><feImage href='#fo'/></filter></defs>" +
+                               std::string(kDivider) +
+                               "<rect id='filtered' x='18' y='2' width='12' height='12' "
+                               "filter='url(#f)'/>",
+                           {"divider"}, "foreign_object_compositor_feimage");
+}
+
+TEST(ForeignObjectCompositorTests, PatternOfADefsElementDrawnThroughUse) {
+  ExpectNewFrameComposited(
+      "<defs><pattern id='p' patternUnits='userSpaceOnUse' width='8' "
+      "height='8'>" +
+          std::string(kElement) +
+          "</pattern><rect id='r' width='8' height='8' fill='url(#p)'/>"
+          "</defs>" +
+          std::string(kDivider) + "<use id='copy' href='#r' x='20' y='2'/>",
+      {"divider"}, "foreign_object_compositor_defs_pattern");
+}
+
+TEST(ForeignObjectCompositorTests, MarkerOfADefsElementDrawnThroughUse) {
+  ExpectNewFrameComposited(
+      "<defs><marker id='mk' markerUnits='userSpaceOnUse' markerWidth='8' "
+      "markerHeight='8' overflow='visible'>" +
+          std::string(kElement) +
+          "</marker><path id='marked' d='M0 2 L8 2' stroke='black' "
+          "marker-start='url(#mk)'/></defs>" +
+          std::string(kDivider) + "<use id='copy' href='#marked' x='20'/>",
+      {"divider"}, "foreign_object_compositor_defs_marker");
+}
+
+TEST(ForeignObjectCompositorTests, BindingRedrawsOnlyWhatDrawsTheFrame) {
+  // The element is only in <defs>; its <use> copy sits in the segment after the promoted divider.
+  // A new frame must redraw that segment alone: not the segments before and after it, which a
+  // mark left on the undrawn element in <defs> would reach, and not the promoted layers.
+  std::optional<SVGDocument> document =
+      Parse("<rect x='1' y='10' width='4' height='4' fill='yellow'/><defs>" +
+            std::string(kElement) + "</defs>" + std::string(kDivider) +
+            "<use id='copy' href='#fo' x='20'/><rect id='other' x='26' y='10' width='4' height='4' "
+            "fill='white'/><rect x='1' y='1' width='2' height='2' fill='black'/>");
+  ASSERT_THAT(document.has_value(), IsTrue());
+  SVGForeignObjectElement element = document->querySelector("#fo")->cast<SVGForeignObjectElement>();
+  ASSERT_THAT(element.setRenderTarget(Frame(200, 40)), IsTrue());
+  Renderer renderer;
+  CompositorController compositor(*document, renderer);
+  compositor.renderFrame(kViewport);
+  compositor.promoteEntity(EntityOf(*document, "divider"));
+  compositor.promoteEntity(EntityOf(*document, "other"));
+  compositor.renderFrame(kViewport);
+  compositor.renderFrame(kViewport);
+  const auto segmentsBefore = compositor.snapshotSegmentInspectorRows();
+  const auto layersBefore =
+      compositor.snapshotLayerInspectorRows(CompositorController::SnapshotThumbnails::Omit);
+  ASSERT_THAT(segmentsBefore.size(), Eq(3u));
+  ASSERT_THAT(layersBefore.size(), Eq(2u));
+
+  ASSERT_THAT(element.setRenderTarget(Frame(40, 200)), IsTrue());
+  compositor.renderFrame(kViewport);
+  const RendererBitmap composited = renderer.takeSnapshot();
+  const auto segmentsAfter = compositor.snapshotSegmentInspectorRows();
+  const auto layersAfter =
+      compositor.snapshotLayerInspectorRows(CompositorController::SnapshotThumbnails::Omit);
+
+  EXPECT_THAT(segmentsAfter[0].generation, Eq(segmentsBefore[0].generation))
+      << "the segment before the divider does not draw the frame";
+  EXPECT_THAT(segmentsAfter[1].generation, testing::Ne(segmentsBefore[1].generation))
+      << "the segment with the <use> copy draws the frame";
+  EXPECT_THAT(segmentsAfter[2].generation, Eq(segmentsBefore[2].generation))
+      << "the segment after the last layer does not draw the frame";
+  ASSERT_THAT(layersAfter.size(), Eq(layersBefore.size()));
+  for (std::size_t i = 0; i < layersAfter.size(); ++i) {
+    EXPECT_THAT(layersAfter[i].rasterizeCount, Eq(layersBefore[i].rasterizeCount))
+        << "layer " << i << " does not draw the frame";
+  }
+  RendererDriver reference(renderer);
+  reference.draw(*document);
+  CompareBitmapToBitmap(composited, renderer.takeSnapshot(), "foreign_object_compositor_targeted",
+                        PixelmatchIdentityParams());
+}
+
+/**
+ * Composites \p body, applies \p edit, runs a hit test before the next frame, composites again
+ * and compares with a full render.
+ *
+ * @param body Document content.
+ * @param edit Change made between the frames.
+ * @param expectStillPending Whether the document must still report the change as pending after
+ *   the hit test.
+ * @param label Comparison label.
+ */
+void ExpectEditSurvivesHitTest(std::string_view body, const std::function<void(SVGDocument&)>& edit,
+                               bool expectStillPending, std::string_view label) {
+  std::optional<SVGDocument> document = Parse(body);
+  ASSERT_THAT(document.has_value(), IsTrue());
+  ASSERT_THAT(document->querySelector("#fo")->cast<SVGForeignObjectElement>().setRenderTarget(
+                  Frame(200, 40)),
+              IsTrue());
+  Renderer renderer;
+  CompositorController compositor(*document, renderer);
+  compositor.renderFrame(kViewport);
+  compositor.promoteEntity(EntityOf(*document, "divider"));
+  compositor.renderFrame(kViewport);
+
+  edit(*document);
+  DonnerController hitTester(*document);
+  std::ignore = hitTester.findIntersecting(Vector2d(3, 3));
+  if (expectStillPending) {
+    EXPECT_THAT(document->hasPendingRenderInvalidation(), IsTrue())
+        << "a hit test must not consume the change before the next frame draws it";
+  }
+
+  compositor.renderFrame(kViewport);
+  const RendererBitmap composited = renderer.takeSnapshot();
+  RendererDriver reference(renderer);
+  reference.draw(*document);
+  CompareBitmapToBitmap(composited, renderer.takeSnapshot(), label, PixelmatchIdentityParams());
+}
+
+constexpr std::string_view kHitTestBody =
+    "<foreignObject id='fo' x='2' y='2' width='4' height='3'/>"
+    "<rect id='divider' x='12' y='10' width='4' height='4'/>"
+    "<rect id='shape' x='8' y='2' width='3' height='3' fill='green'/>";
+
+// An ordinary edit reaches the next composited frame even when a hit test prepares the document
+// first, although the document no longer reports it as pending after that hit test.
+TEST(ForeignObjectCompositorTests, FillEditSurvivesHitTestBeforeFrame) {
+  ExpectEditSurvivesHitTest(
+      kHitTestBody,
+      [](SVGDocument& document) { document.querySelector("#shape")->setStyle("fill: orange"); },
+      /*expectStillPending=*/false, "compositor_fill_edit_hit_test");
+}
+
+TEST(ForeignObjectCompositorTests, BindingSurvivesHitTestBeforeFrame) {
+  ExpectEditSurvivesHitTest(
+      kHitTestBody,
+      [](SVGDocument& document) {
+        ASSERT_THAT(document.querySelector("#fo")->cast<SVGForeignObjectElement>().setRenderTarget(
+                        Frame(40, 200)),
+                    IsTrue());
+      },
+      /*expectStillPending=*/true, "compositor_binding_hit_test");
+}
+
+}  // namespace
+}  // namespace donner::svg

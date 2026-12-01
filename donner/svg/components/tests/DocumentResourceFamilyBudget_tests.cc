@@ -85,6 +85,17 @@ TEST(DocumentResourceFamilyBudgetTest, RejectionIsAtomicAndLatches) {
   EXPECT_EQ(budget.securityStats().rejectedReservations, 2u);
 }
 
+TEST(DocumentResourceFamilyBudgetTest, TryReserveRefusesWithoutLatching) {
+  DocumentResourceFamilyBudget budget(MakeLimits(100, 50));
+  EXPECT_THAT(budget.tryReserve(DocumentResourceFamilyBudget::Kind::DecodedImage, 30), IsTrue());
+  EXPECT_THAT(budget.tryReserve(DocumentResourceFamilyBudget::Kind::DecodedImage, 21), IsFalse());
+  EXPECT_THAT(budget.securityStats().retainedBytes, ElementsAre(0, 0, 0, 0, 30));
+  EXPECT_THAT(budget.securityStats().rejectedReservations, testing::Eq(0u));
+  EXPECT_THAT(budget.tryReserve(DocumentResourceFamilyBudget::Kind::DecodedImage, 20), IsTrue())
+      << "a refused request must not refuse later ones that fit";
+  EXPECT_THAT(budget.reserve(DocumentResourceFamilyBudget::Kind::Geometry, 0), IsTrue());
+}
+
 TEST(DocumentResourceFamilyBudgetTest, RejectsPerKindBoundaryWithoutChargingTotal) {
   DocumentResourceFamilyBudget budget(MakeLimits(10, 100));
   EXPECT_THAT(budget.reserve(DocumentResourceFamilyBudget::Kind::ComputedFilter, 10), IsTrue());

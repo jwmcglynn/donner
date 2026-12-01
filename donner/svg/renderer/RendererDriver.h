@@ -540,8 +540,8 @@ private:
 
   /**
    * Draw what \p entity itself paints: its path with markers, its text, the image or SVG image it
-   * places in its viewport, or the external `<use>` content it references. Shared by every
-   * traversal, so each draws an element kind the same way.
+   * places in its viewport, the external `<use>` content it references, or the frame a host bound
+   * to a `foreignObject`. Shared by every traversal, so each draws an element kind the same way.
    */
   void drawElementContent(RenderingInstanceView& view, Registry& registry,
                           const components::RenderingInstanceComponent& instance, Entity entity,
@@ -555,6 +555,14 @@ private:
   void drawElementImage(Registry& registry, const components::RenderingInstanceComponent& instance,
                         const components::ComputedStyleComponent& style,
                         const components::LoadedImageComponent& image);
+
+  /**
+   * Draw the frame a host bound to the `foreignObject` element @p instance draws, stretched over
+   * its rectangle and clipped to it when its `overflow` hides content. Draws nothing when no
+   * frame is bound. A GPU frame paints nothing and is counted.
+   */
+  void drawRenderTarget(Registry& registry, const components::RenderingInstanceComponent& instance,
+                        const components::ComputedStyleComponent& style);
 
   void drawExternalUse(SVGDocument& subDocument, std::string_view fragment,
                        const components::RenderingInstanceComponent& instance,

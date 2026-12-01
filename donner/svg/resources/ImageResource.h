@@ -6,6 +6,9 @@
 
 namespace donner::svg {
 
+/// Largest width or height, in pixels, of a raster that Donner decodes or accepts from a host.
+inline constexpr int kMaxImageDimension = 16384;
+
 /// Contains a decoded image resource in RGBA format.
 struct ImageResource {
   /// Pixel data in RGBA format.

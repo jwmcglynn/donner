@@ -32,12 +32,12 @@ The matrix has 4,140 rows in 17 ledgers:
 
 | Class                 | Rows  | Meaning                                                                |
 | --------------------- | ----- | ---------------------------------------------------------------------- |
-| `conformant`          | 1,781 | The code was read and a named test asserts the behavior.               |
+| `conformant`          | 1,782 | The code was read and a named test asserts the behavior.               |
 | `conformant-untested` | 344   | The code was read and matches; no test asserts it.                     |
 | `partial`             | 537   | Implemented with named missing values, cases or sub-features.          |
-| `divergent`           | 210   | Implemented, and behaves differently from the specification.           |
+| `divergent`           | 211   | Implemented, and behaves differently from the specification.           |
 | `missing`             | 827   | Not implemented.                                                       |
-| `not-applicable`      | 363   | Outside what a script-free XML renderer must do, with a stated reason. |
+| `not-applicable`      | 361   | Outside what a script-free XML renderer must do, with a stated reason. |
 | `spec-ambiguity`      | 45    | The text is unclear, or two normative texts conflict.                  |
 | `legacy`              | 33    | Donner implements something the CR or the dependent TR removed.        |
 
@@ -551,7 +551,7 @@ Per ledger:
 | [shapes_paths](../spec_audit/shapes_paths.md)                                 | 156   | 107          | 16                    | 18        | 4           | 5         | 2                | 4                | 0        | 0                    | 0      | 27    |
 | [text_layout](../spec_audit/text_layout.md)                                   | 185   | 111          | 8                     | 28        | 9           | 10        | 8                | 3                | 8        | 1                    | 5      | 41    |
 | [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md) | 199   | 129          | 16                    | 28        | 11          | 8         | 4                | 2                | 1        | 0                    | 14     | 33    |
-| [clipping_masking](../spec_audit/clipping_masking.md)                         | 192   | 77           | 2                     | 19        | 8           | 76        | 6                | 4                | 0        | 0                    | 16     | 87    |
+| [clipping_masking](../spec_audit/clipping_masking.md)                         | 192   | 78           | 2                     | 19        | 8           | 76        | 5                | 4                | 0        | 0                    | 16     | 87    |
 | [filters_core](../spec_audit/filters_core.md)                                 | 212   | 147          | 22                    | 22        | 6           | 6         | 4                | 4                | 1        | 0                    | 8      | 26    |
 | [filters_generators_lighting](../spec_audit/filters_generators_lighting.md)   | 151   | 94           | 0                     | 18        | 22          | 7         | 2                | 6                | 2        | 0                    | 6      | 41    |
 | [animation](../spec_audit/animation.md)                                       | 145   | 99           | 8                     | 20        | 3           | 8         | 6                | 1                | 0        | 0                    | 4      | 27    |
@@ -561,10 +561,10 @@ Per ledger:
 | [styling_properties](../spec_audit/styling_properties.md)                     | 374   | 119          | 137                   | 16        | 12          | 63        | 22               | 2                | 3        | 3                    | 8      | 80    |
 | [css_syntax_values](../spec_audit/css_syntax_values.md)                       | 355   | 114          | 14                    | 25        | 17          | 155       | 30               | 0                | 0        | 4                    | 13     | 180   |
 | [selectors_cascade](../spec_audit/selectors_cascade.md)                       | 200   | 78           | 5                     | 17        | 17          | 33        | 50               | 0                | 0        | 3                    | 11     | 53    |
-| [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 127          | 37                    | 18        | 15          | 102       | 46               | 5                | 1        | 1                    | 10     | 124   |
+| [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 127          | 37                    | 18        | 16          | 102       | 45               | 5                | 1        | 1                    | 10     | 125   |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 112          | 29                    | 37        | 14          | 19        | 39               | 4                | 0        | 7                    | 9      | 54    |
 | [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 57           | 5                     | 33        | 35          | 20        | 10               | 2                | 0        | 9                    | 7      | 72    |
-| **Total**                                                                     | 4,140 | 1,781        | 344                   | 537       | 210         | 827       | 363              | 45               | 33       | 35                   | 196    | 1,343 |
+| **Total**                                                                     | 4,140 | 1,782        | 344                   | 537       | 211         | 827       | 361              | 45               | 33       | 35                   | 196    | 1,344 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
@@ -573,14 +573,14 @@ Per ledger:
 | ------ | ----- | --------- | ----------- | --------- |
 | high   | 35    | 17        | 12          | 6         |
 | medium | 196   | 84        | 39          | 73        |
-| low    | 1,343 | 436       | 159         | 748       |
+| low    | 1,344 | 436       | 160         | 748       |
 
 | Size | S     | M   | L   | XL |
 | ---- | ----- | --- | --- | -- |
-| Rows | 1,160 | 299 | 109 | 6  |
+| Rows | 1,161 | 299 | 109 | 6  |
 
-602 of these 1,574 rows have a test that touches the area; 972 have none. Of the 2,125 rows in the
-two conformant classes, 1,781 name an asserting test and 344 do not.
+603 of these 1,575 rows have a test that touches the area; 972 have none. Of the 2,126 rows in the
+two conformant classes, 1,782 name an asserting test and 344 do not.
 
 ## Audit Method
 
@@ -620,7 +620,7 @@ and each row it did not cover as not covered. The same re-read sampled 42 rows c
   the cited lines.
 - The sample puts the rate of `conformant` rows that are not actually conformant at about 5 percent
   (2 of 42), and the rate of rows whose named test does not assert the behavior at about 5 percent
-  more. The 1,781 `conformant` total should be read with that error rate: outside the sample, the
+  more. The 1,782 `conformant` total should be read with that error rate: outside the sample, the
   class was read once.
 - Test evidence is a named test read far enough to see what it asserts. For resvg cases it is the
   registration in `donner/svg/renderer/tests/resvg_test_suite.cc` (compared, thresholded,
@@ -819,7 +819,7 @@ errors are solid.
 | `feat:svg2/style-multiple-sheets-order`                                                                          | divergent          | medium | S      | Several `style` elements cascade newest first.                                                                                                                                                                                                                                              |
 | `feat:svg2/xml-stylesheet-processing-instruction`                                                                | divergent          | medium | S      | A document with `<?xml-stylesheet?>` does not load. Rated high in [xml_data_formats](../spec_audit/xml_data_formats.md).                                                                                                                                                                    |
 | `attr:media@style`                                                                                               | missing            | medium | S      | `media` is not parsed; print-only sheets apply.                                                                                                                                                                                                                                             |
-| `el:foreignObject`                                                                                               | partial            | medium | L      | Element type with geometry and an object bounding box; its children are kept and not rendered, which the CR allows. Missing: content supplied by the host for the rectangle (#1237).                                                                                                        |
+| `el:foreignObject`                                                                                               | partial            | medium | L      | Element type with geometry and an object bounding box; its children are kept and not rendered, which the CR allows. A host can bind a CPU frame that fills the rectangle; a bound GPU frame paints nothing yet (#1237).                                                                     |
 | `el:view`, `feat:svg2/fragment-bare-name-view`, `feat:svg2/fragment-svgview`, `feat:svg2/fragment-media-spatial` | missing            | low    | S to M | No view element, `svgView()` or media fragments, and no API to render a document at a view.                                                                                                                                                                                                 |
 | `val:requiredExtensions/empty-string`                                                                            | divergent          | low    | S      | An empty `requiredExtensions` evaluates true; the CR says false. One-line fix.                                                                                                                                                                                                              |
 | `feat:svg2/style-child-element-error`                                                                            | divergent          | low    | S      | An element child inside `style` makes the whole file unloadable.                                                                                                                                                                                                                            |
@@ -900,8 +900,8 @@ are solid on both renderers.
 
 ### Clipping and masking
 
-Ledger: [clipping_masking](../spec_audit/clipping_masking.md). 192 rows: 77 `conformant`, 2
-`conformant-untested`, 19 `partial`, 8 `divergent`, 76 `missing`, 6 `not-applicable`, 4
+Ledger: [clipping_masking](../spec_audit/clipping_masking.md). 192 rows: 78 `conformant`, 2
+`conformant-untested`, 19 `partial`, 8 `divergent`, 76 `missing`, 5 `not-applicable`, 4
 `spec-ambiguity`.
 
 `clipPath` with `clipPathUnits`, nested clip paths, basic-shape `clip-path` functions, `mask` with
@@ -1158,7 +1158,7 @@ specificity computation, `@import`, origins and `!important` are solid. 30 of th
 ### Color, compositing and the rendering model
 
 Ledger: [color_compositing](../spec_audit/color_compositing.md). 351 rows: 127 `conformant`, 37
-`conformant-untested`, 18 `partial`, 15 `divergent`, 102 `missing`, 46 `not-applicable`, 5
+`conformant-untested`, 18 `partial`, 16 `divergent`, 102 `missing`, 45 `not-applicable`, 5
 `spec-ambiguity`, 1 `legacy`.
 
 Hex, `rgb()`, `hsl()`, `lab()` and `lch()` parsing, `currentcolor`, all sixteen `mix-blend-mode`

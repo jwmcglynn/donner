@@ -74,7 +74,7 @@ the whole path.
 
 ## Next Steps
 
-- Land stages 3, 4 and 6, which are in review, stacked in that order.
+- Land stages 4 and 6, which are in review, stacked in that order.
 - Implement stage 5 (compositor performance for bound frames).
 - Get a maintainer decision on the video decoder dependency and the test clip (Open Questions).
 
@@ -111,19 +111,19 @@ is on `main`.
   - [x] `requiredExtensions` passes when every listed IRI is declared, for `switch` children and for
         ordinary elements, and the existing empty-value behavior is kept.
   - [x] Tests for switch fallback with and without the declaration.
-- [ ] Stage 3: CPU render targets, the content-frame mark and its lifecycle, painted bounds, hit
+- [x] Stage 3: CPU render targets, the content-frame mark and its lifecycle, painted bounds, hit
       testing, and compositor correctness through its existing dirty path.
-  - [ ] `SVGForeignObjectElement::setRenderTarget`, `clearRenderTarget` and `hasRenderTarget`
+  - [x] `SVGForeignObjectElement::setRenderTarget`, `clearRenderTarget` and `hasRenderTarget`
         taking a `RendererImage`; a bitmap frame draws on TinySkia and is uploaded once per bound
         frame on Geode; a texture frame paints nothing and is counted. Bound CPU frames are charged
         to the document's decoded-image budget through a non-latching reservation.
-  - [ ] Content box mapping (fill), `overflow` clipping for `hidden` and `scroll`, frame
+  - [x] Content box mapping (fill), `overflow` clipping for `hidden` and `scroll`, frame
         validation.
-  - [ ] The `DirtyFlagsComponent::ContentFrame` mark and its lifecycle, and the counters that prove
+  - [x] The `DirtyFlagsComponent::ContentFrame` mark and its lifecycle, and the counters that prove
         no reparse, no style pass, no layout pass and no render-tree rebuild.
-  - [ ] A bound element contributes its content box to painted-bounds estimation and to hit
+  - [x] A bound element contributes its content box to painted-bounds estimation and to hit
         testing.
-  - [ ] Compositor correctness: a new frame reaches the composited output through the compositor's
+  - [x] Compositor correctness: a new frame reaches the composited output through the compositor's
         existing dirty path, redrawing only the segments and layers that draw the element.
 - [ ] Stage 4: GPU texture frames on Geode.
   - [ ] `geode::WrapHostTexture` with device identity, format and usage validation and the retire

@@ -26,6 +26,7 @@
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/paint/RadialGradientComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #ifdef DONNER_FILTERS_ENABLED
 #include "donner/svg/renderer/FilterGraphExecutor.h"
@@ -821,6 +822,10 @@ void EnsureCacheInvalidationWired(Registry& registry, const Registry*& checkedTh
   registry.on_destroy<components::ComputedPathComponent>().connect<&OnComputedPathChanged>();
   registry.on_update<components::LoadedImageComponent>().connect<&OnLoadedImageChanged>();
   registry.on_destroy<components::LoadedImageComponent>().connect<&OnLoadedImageChanged>();
+  // A `foreignObject` frame is drawn as an image from its element too; binding another frame
+  // replaces the component, and clearing it destroys the component.
+  registry.on_update<components::RenderTargetComponent>().connect<&OnLoadedImageChanged>();
+  registry.on_destroy<components::RenderTargetComponent>().connect<&OnLoadedImageChanged>();
   // Leaving the connections attached across renderer destruction is intentional: these are
   // free functions with no captured state, so they are safe to outlive any renderer, and the
   // connections die with the registry.

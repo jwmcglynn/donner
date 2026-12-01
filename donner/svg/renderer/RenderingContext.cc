@@ -39,6 +39,7 @@
 #include "donner/svg/components/paint/PaintSystem.h"
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shape/CircleComponent.h"
@@ -1790,6 +1791,65 @@ bool IsProvablySameContextPaint(const std::optional<ResolvedPaintServer>& lhs,
   return lhs.has_value() == rhs.has_value() && (!lhs || IsProvablySamePaint(*lhs, *rhs));
 }
 
+/// Remove \ref DirtyFlagsComponent::ContentFrame from every entity, dropping components left
+/// without flags.
+/// @param registry Document registry.
+/// @return The entities that carried the flag.
+std::vector<Entity> StripContentFrameMarks(Registry& registry) {
+  std::vector<Entity> marked;
+  std::vector<Entity> clean;
+  for (const auto& [entity, dirty] : registry.view<DirtyFlagsComponent>().each()) {
+    if (!dirty.test(DirtyFlagsComponent::ContentFrame)) {
+      continue;
+    }
+    marked.push_back(entity);
+    dirty.clear(DirtyFlagsComponent::ContentFrame);
+    if (dirty.flags == DirtyFlagsComponent::None) {
+      clean.push_back(entity);
+    }
+  }
+  registry.remove<DirtyFlagsComponent>(clean.begin(), clean.end());
+  return marked;
+}
+
+/**
+ * Sets \ref DirtyFlagsComponent::ContentFrame marks aside while the render tree is prepared, so
+ * they cause no preparation work, and puts them back afterwards. A changed frame needs no
+ * preparation: the next draw reads the bound frame. Only drawing consumes the marks, so a
+ * preparation for a hit test or a bounds query between a binding and the next frame leaves them
+ * for that frame's renderer and does no work for them. Spreading the marks to what draws the
+ * element happens in the drawing preparation and in a compositor's reference invalidation.
+ */
+class ContentFrameMarksAside {
+public:
+  /// Set aside the marks in \p registry.
+  explicit ContentFrameMarksAside(Registry& registry) : registry_(registry) {
+    if (HasContentFrameMarks(registry_)) {
+      marked_ = StripContentFrameMarks(registry_);
+    }
+  }
+
+  /// Put the marks back on the entities that still exist.
+  ~ContentFrameMarksAside() {
+    for (const Entity entity : marked_) {
+      if (registry_.valid(entity)) {
+        registry_.get_or_emplace<DirtyFlagsComponent>(entity).mark(
+            DirtyFlagsComponent::ContentFrame);
+      }
+    }
+  }
+
+  ContentFrameMarksAside(const ContentFrameMarksAside&) = delete;
+  ContentFrameMarksAside& operator=(const ContentFrameMarksAside&) = delete;
+
+  /// Whether any mark was set aside.
+  bool any() const { return !marked_.empty(); }
+
+private:
+  Registry& registry_;
+  std::vector<Entity> marked_;
+};
+
 }  // namespace
 
 void RenderingContext::setInitialContextPaint(const ResolvedPaintServer& fill,
@@ -1821,22 +1881,29 @@ void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& war
   }
 
   auto& renderState = getRenderTreeState(registry_);
+  const ContentFrameMarksAside contentFrames(registry_);
   const bool hasDirtyEntities = !registry_.view<DirtyFlagsComponent>().empty();
 
   // Fast path: if the render tree has been built, nothing is dirty, and no rebuild is required,
   // skip all recomputation.
   if (renderState.hasBeenBuilt && !renderState.needsFullStyleRecompute &&
       !renderState.needsFullRebuild && !renderState.needsInstanceRebuild && !hasDirtyEntities) {
+    renderState.counters.contentFrameOnlyPrepares += contentFrames.any() ? 1 : 0;
     return;
   }
 
   ensureComputedComponents(warningSink, scheduler);
+  ++renderState.counters.instanceRebuilds;
   instantiateRenderTreeWithPrecomputedTree(verbose);
 
   renderState.needsFullRebuild = false;
   renderState.needsFullStyleRecompute = false;
   renderState.needsInstanceRebuild = false;
   renderState.hasBeenBuilt = true;
+}
+
+void RenderingContext::consumeContentFrameMarks() {
+  std::ignore = StripContentFrameMarks(registry_);
 }
 
 void RenderingContext::ensureComputedComponents(ParseWarningSink& warningSink,
@@ -1998,7 +2065,9 @@ bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, 
     return false;
   }
   geometry.documentBounds = bounds->inflatedBy(geometry.strokeWidth);
-  geometry.boundsOnly = pointerEvents == PointerEvents::BoundingBox;
+  // A frame bound to a `foreignObject` paints the whole rectangle.
+  geometry.boundsOnly = pointerEvents == PointerEvents::BoundingBox ||
+                        instance->dataHandle(registry_).all_of<RenderTargetComponent>();
   if (const auto* computed = ShapeSystem().createComputedPathIfShape(
           EntityHandle(registry_, entity), FontMetrics(), sink)) {
     path = &computed->spline;

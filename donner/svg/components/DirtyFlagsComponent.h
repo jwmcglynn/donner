@@ -49,12 +49,35 @@ struct DirtyFlagsComponent {
     /// Old style order is recorded and the live renderer can verify the narrowed style.
     NarrowedStyle = 1 << 12,
 
+    /**
+     * Only the pixels of the frame bound to this `foreignObject` element changed: a frame was
+     * bound, replaced or cleared. No style, layout, geometry or render-tree input changed, so
+     * render-tree preparation does no work for the flag and a preparation for a hit test or a
+     * bounds query leaves it in place.
+     *
+     * Reference invalidation, run by the drawing preparation
+     * (RendererUtils::prepareDocumentForRendering) and by a compositor before it reads the dirty
+     * set, moves the flag onto what draws the element: its `<use>` copies in paint order keep the
+     * flag, an element that draws it through mask, clip path, pattern, marker or `feImage` content
+     * is marked as redrawing referenced content, and the flag is dropped from entities without a
+     * render instance, such as an element inside `<defs>`.
+     *
+     * Content-changed set: the entities carrying this flag are the instances whose drawn content
+     * changed since the last draw. Single consumer: the first drawing preparation consumes the
+     * flag. A host that draws the document twice per binding, for example a screenshot through
+     * `Renderer::draw` before a compositor frame, leaves the second renderer without the change;
+     * a compositor must be the only renderer that draws the document between bindings.
+     */
+    ContentFrame = 1 << 13,
+
     /// Compound flag: style change that may affect paint, filter, and render instance.
     StyleCascade = Style | Paint | Filter | RenderInstance,
     /// Compound flag: layout change that affects transforms and render instance.
     LayoutCascade = Layout | Transform | WorldTransform | RenderInstance,
-    /// All flags set.
-    All = 0xFFFF,
+    /// Every input flag: what an edit that may change anything marks. It leaves out
+    /// \ref ContentFrame, which records changed host pixels rather than a changed input, and which
+    /// only drawing consumes.
+    All = 0xFFFF & ~ContentFrame,
   };
 
   uint16_t flags = Flags::None;     //!< Bitfield of dirty flags.
@@ -111,6 +134,11 @@ struct RenderTreeState {
     /// Times reference invalidation rebuilt its map from elements to the `<use>` copies that a
     /// clip path or mask can draw.
     uint64_t useCopyRelationBuilds = 0;
+    /// Prepares that rebuilt the rendering instances, whether or not they recomputed components.
+    uint64_t instanceRebuilds = 0;
+    /// Prepares that found only \ref DirtyFlagsComponent::ContentFrame changes and kept the
+    /// render tree as it was.
+    uint64_t contentFrameOnlyPrepares = 0;
   };
 
   /// Preparation counters for this document.

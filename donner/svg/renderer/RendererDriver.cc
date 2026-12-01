@@ -51,6 +51,7 @@
 #include "donner/svg/components/paint/MaskComponent.h"
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowBranch.h"
@@ -518,7 +519,8 @@ bool IsNonDrawingContainer(const EntityHandle& dataHandle) {
 }
 
 /// Whether \p dataHandle paints nothing itself: a non-drawing container, or a `foreignObject`,
-/// whose children are never drawn and which has no content of its own.
+/// whose children are never drawn and which paints only a frame bound to it. Callers handle a
+/// bound frame before asking.
 bool PaintsNoOwnContent(const EntityHandle& dataHandle) {
   const auto* type = dataHandle.try_get<components::ElementTypeComponent>();
   return IsNonDrawingContainer(dataHandle) ||
@@ -3225,6 +3227,8 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
     }
   } else if (const auto* image = data.try_get<components::LoadedImageComponent>()) {
     drawElementImage(registry, instance, style, *image);
+  } else {
+    drawRenderTarget(registry, instance, style);
   }
 }
 
@@ -3558,6 +3562,20 @@ RangeBoundContribution BoundPathEntity(Registry& registry, Entity entity,
   return {.bounds = *canvas};
 }
 
+/// The rectangle that the frame bound to the `foreignObject` element \p data fills, mapped to the
+/// render surface by \p finalTransform.
+RangeBoundContribution BoundRenderTarget(Entity entity, const EntityHandle& data,
+                                         const Transform2d& finalTransform) {
+  const auto* sizedElement = data.try_get<components::ComputedSizedElementComponent>();
+  if (sizedElement == nullptr) {
+    TraceBoundReason(entity, "render target without layout");
+    return {.unknown = true};
+  }
+  const Box2d box = finalTransform.transformBox(sizedElement->bounds);
+  TraceBoundBox(entity, "render target", box);
+  return {.bounds = box};
+}
+
 void TraceUnknownDrawable(Registry& registry, Entity entity,
                           const components::RenderingInstanceComponent& instance) {
   if (TraceRangeBounds()) {
@@ -3567,6 +3585,21 @@ void TraceUnknownDrawable(Registry& registry, Entity entity,
                  static_cast<unsigned>(entity), static_cast<unsigned>(data.entity()),
                  type != nullptr ? static_cast<int>(type->type()) : -1);
   }
+}
+
+/// The kind of content \p data draws that the bound scan does not model, or null: text, an image,
+/// or external `<use>` content, which is drawn from its sub-document and so not visited here.
+const char* UnmodeledContentKind(const EntityHandle& data) {
+  if (data.try_get<components::ComputedTextComponent>()) {
+    return "text";
+  }
+  if (data.try_get<components::LoadedImageComponent>()) {
+    return "image";
+  }
+  if (data.try_get<components::ExternalUseComponent>()) {
+    return "external use";
+  }
+  return nullptr;
 }
 
 RangeBoundContribution BoundVisibleEntity(Registry& registry, Entity entity,
@@ -3588,18 +3621,12 @@ RangeBoundContribution BoundVisibleEntity(Registry& registry, Entity entity,
                              .try_get<components::ComputedPathComponent>()) {
     return BoundPathEntity(registry, entity, instance, style, surfaceFromCanvas, *path);
   }
-  if (data.try_get<components::ComputedTextComponent>()) {
-    TraceBoundReason(entity, "text");
+  if (const char* reason = UnmodeledContentKind(data)) {
+    TraceBoundReason(entity, reason);
     return {.unknown = true};
   }
-  if (data.try_get<components::LoadedImageComponent>()) {
-    TraceBoundReason(entity, "image");
-    return {.unknown = true};
-  }
-  // External `<use>` content is drawn from its sub-document, which this scan does not visit.
-  if (data.try_get<components::ExternalUseComponent>()) {
-    TraceBoundReason(entity, "external use");
-    return {.unknown = true};
+  if (data.all_of<components::RenderTargetComponent>()) {
+    return BoundRenderTarget(entity, data, finalTransform);
   }
   if (PaintsNoOwnContent(data) || instance.subtreeInfo) {
     return {};
@@ -5810,6 +5837,43 @@ std::shared_ptr<const FontManager::HostFontOverlay> RendererDriver::hostFontOver
   (void)child;
   return nullptr;
 #endif
+}
+
+void RendererDriver::drawRenderTarget(Registry& registry,
+                                      const components::RenderingInstanceComponent& instance,
+                                      const components::ComputedStyleComponent& style) {
+  const EntityHandle data = instance.dataHandle(registry);
+  const auto* target = data.try_get<components::RenderTargetComponent>();
+  const auto* sizedElement = data.try_get<components::ComputedSizedElementComponent>();
+  if (target == nullptr || sizedElement == nullptr) {
+    return;
+  }
+
+  // Hold the frame for the whole draw: a host that binds a newer one replaces the component, not
+  // these pixels.
+  const std::shared_ptr<const components::RenderTargetFrame> frame = target->frame;
+  if (!frame->pixels.has_value()) {
+    // Emplacing returns the counters setRenderTarget created.
+    ++registry.ctx().emplace<components::RenderTargetCounters>().skippedTextureDraws;
+    return;
+  }
+
+  ImageParams params;
+  params.targetRect = sizedElement->bounds;
+  params.sourceEntity = data;
+  params.imageRendering = style.properties()->imageRendering.get().value();
+
+  const Overflow overflow = style.properties()->overflow.get().value();
+  const bool clips = overflow != Overflow::Visible && overflow != Overflow::Auto;
+  if (clips) {
+    ResolvedClip clip;
+    clip.clipRect = sizedElement->bounds;
+    renderer_.pushClip(clip);
+  }
+  renderer_.drawImage(*frame->pixels, params);
+  if (clips) {
+    renderer_.popClip();
+  }
 }
 
 void RendererDriver::drawExternalUse(SVGDocument& subDocument, std::string_view fragment,

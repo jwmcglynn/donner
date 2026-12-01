@@ -1,5 +1,6 @@
 #include "donner/svg/components/ReferenceInvalidation.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <optional>
 #include <unordered_map>
@@ -18,6 +19,8 @@
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
 #include "donner/svg/components/paint/MaskComponent.h"
+#include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
@@ -452,6 +455,95 @@ void InvalidateFeImageHosts(Registry& registry, ChangedContent& changes) {
   }
 }
 
+/// The entities marked with \ref DirtyFlagsComponent::ContentFrame.
+std::unordered_set<Entity> ContentFrameMarked(Registry& registry) {
+  std::unordered_set<Entity> marked;
+  for (const auto& [entity, dirty] : registry.view<const DirtyFlagsComponent>().each()) {
+    if (dirty.test(DirtyFlagsComponent::ContentFrame)) {
+      marked.insert(entity);
+    }
+  }
+  return marked;
+}
+
+/// Mark each copy in \p branch of an element in \p marked, adding it to \p marked.
+/// @return Whether any copy was newly marked.
+bool MarkCopies(Registry& registry, const ComputedShadowTreeComponent::BranchStorage& branch,
+                std::unordered_set<Entity>& marked) {
+  bool added = false;
+  for (const Entity copy : branch.shadowEntities) {
+    const auto* shadow = registry.try_get<ShadowEntityComponent>(copy);
+    if (shadow != nullptr && marked.contains(shadow->lightEntity) && marked.insert(copy).second) {
+      registry.get_or_emplace<DirtyFlagsComponent>(copy).mark(DirtyFlagsComponent::ContentFrame);
+      added = true;
+    }
+  }
+  return added;
+}
+
+/// Whether \p branch copies an element in \p marked.
+bool CopiesAnyOf(const Registry& registry, const ComputedShadowTreeComponent::BranchStorage& branch,
+                 const std::unordered_set<Entity>& marked) {
+  return std::any_of(branch.shadowEntities.begin(), branch.shadowEntities.end(), [&](Entity copy) {
+    const auto* shadow = registry.try_get<ShadowEntityComponent>(copy);
+    return shadow != nullptr && marked.contains(shadow->lightEntity);
+  });
+}
+
+/**
+ * Carry \ref DirtyFlagsComponent::ContentFrame from each marked element to the instances that
+ * draw it in the document's own paint order: the copies a `<use>` instantiates, through any chain
+ * of `<use>` elements. An element that draws a marked element through an offscreen copy (the
+ * content of its mask, clip path, pattern or marker) is marked as redrawing referenced content
+ * instead. `feImage` hosts are marked by the reference closure.
+ *
+ * @param registry Document registry.
+ * @param marked The marked elements; copies that get marked are added.
+ */
+void SpreadContentFrameMarks(Registry& registry, std::unordered_set<Entity>& marked) {
+  const auto trees = registry.view<const ComputedShadowTreeComponent>();
+  for (bool added = true; added;) {
+    added = false;
+    for (const auto& [host, tree] : trees.each()) {
+      if (tree.mainBranch.has_value()) {
+        added = MarkCopies(registry, *tree.mainBranch, marked) || added;
+      }
+    }
+  }
+  std::vector<Entity> hosts;
+  for (const auto& [host, tree] : trees.each()) {
+    if (std::any_of(tree.branches.begin(), tree.branches.end(),
+                    [&](const auto& branch) { return CopiesAnyOf(registry, branch, marked); })) {
+      hosts.push_back(host);
+    }
+  }
+  for (const Entity host : hosts) {
+    registry.get_or_emplace<DirtyFlagsComponent>(host).mark(kReferencedContentFlags);
+  }
+}
+
+/**
+ * Drop \ref DirtyFlagsComponent::ContentFrame from entities that have no render instance, such
+ * as an element inside `<defs>`. Nothing draws them in paint order, so a compositor could place
+ * them in no segment or layer and would redraw the whole canvas. The instances and hosts that do
+ * draw them carry the change.
+ *
+ * @param registry Document registry.
+ */
+void DropUndrawnContentFrameMarks(Registry& registry) {
+  std::vector<Entity> clean;
+  for (const auto& [entity, dirty] : registry.view<DirtyFlagsComponent>().each()) {
+    if (dirty.test(DirtyFlagsComponent::ContentFrame) &&
+        !registry.all_of<RenderingInstanceComponent>(entity)) {
+      dirty.clear(DirtyFlagsComponent::ContentFrame);
+      if (dirty.flags == DirtyFlagsComponent::None) {
+        clean.push_back(entity);
+      }
+    }
+  }
+  registry.remove<DirtyFlagsComponent>(clean.begin(), clean.end());
+}
+
 }  // namespace
 
 void InvalidateReferenceDependents(Registry& registry) {
@@ -463,14 +555,27 @@ void InvalidateReferenceDependents(Registry& registry) {
     return;
   }
   InvalidateTextPathLayouts(registry);
+  std::unordered_set<Entity> contentFrames = ContentFrameMarked(registry);
+  if (!contentFrames.empty()) {
+    SpreadContentFrameMarks(registry, contentFrames);
+  }
   const bool hasFeImage = !registry.view<const FEImageComponent>().empty();
   const bool hasClipOrMask = !registry.view<const ClipPathComponent>().empty() ||
                              !registry.view<const MaskComponent>().empty();
-  if (!hasFeImage && !hasClipOrMask) {
-    return;
+  if (hasFeImage || hasClipOrMask) {
+    ChangedContent changes(registry, hasClipOrMask, hasFeImage);
+    InvalidateFeImageHosts(registry, changes);
   }
-  ChangedContent changes(registry, hasClipOrMask, hasFeImage);
-  InvalidateFeImageHosts(registry, changes);
+  if (!contentFrames.empty()) {
+    DropUndrawnContentFrameMarks(registry);
+  }
+}
+
+bool HasContentFrameMarks(const Registry& registry) {
+  const auto view = registry.view<const DirtyFlagsComponent>();
+  return std::any_of(view.begin(), view.end(), [&](Entity entity) {
+    return view.get<const DirtyFlagsComponent>(entity).test(DirtyFlagsComponent::ContentFrame);
+  });
 }
 
 }  // namespace donner::svg::components
