@@ -6117,7 +6117,7 @@ void EditorShell::requestCatalogFonts(std::span<const svg::FontFaceDependency> d
     }
     store->queue(id);
     if (const auto token = store->beginFetch(id)) {
-      const bool retry = explicitFontRetries_.erase(id) != 0;
+      const bool retry = explicitFontRetries_.erase(id);
       whole_app_worker::RequestCatalogFont(catalogFontSession_, id, token, priority, retry);
     }
   }
@@ -6226,7 +6226,7 @@ void EditorShell::rememberOutputFontDemand(std::span<const svg::FontFaceDependen
     if (!id.empty() && dependency.state != svg::FontFaceLoadState::Loaded &&
         std::ranges::any_of(svg::CatalogFontAssets(),
                             [&](const auto& asset) { return asset.contentId == id; })) {
-      outputFontDemand_.insert_or_assign(id, dependency);
+      outputFontDemand_.insertOrAssign(id, dependency);
     }
   }
 }
@@ -6251,7 +6251,7 @@ void EditorShell::drainOutputFontDemand() {
   if (!store) {
     return;
   }
-  std::erase_if(outputFontDemand_, [&](const auto& entry) {
+  outputFontDemand_.eraseIf([&](const auto& entry) {
     const auto state = store->availability(entry.first).state;
     if (state == svg::FontAssetState::Ready || state == svg::FontAssetState::Failed) {
       explicitFontRetries_.erase(entry.first);
@@ -6351,13 +6351,13 @@ void EditorShell::handleFontPreviewResult(SampleThumbnailRenderResult result, bo
   const std::string family = std::move(*fontPreviewInFlight_);
   fontPreviewInFlight_.reset();
   if (pending) {
-    waitingFontPreviews_.insert_or_assign(
+    waitingFontPreviews_.insertOrAssign(
         family, PendingPreviewFonts{.dependencies = std::move(result.fontDependencies),
                                     .wakeRevision = result.fontWakeRevision,
                                     .taskGeneration = result.taskGeneration});
   } else if (rendered) {
-    fontPreviewBitmaps_.insert_or_assign(family, std::move(result.bitmap));
-    fontPreviewIdentities_.insert_or_assign(
+    fontPreviewBitmaps_.insertOrAssign(family, std::move(result.bitmap));
+    fontPreviewIdentities_.insertOrAssign(
         family, PreviewFontIdentity{.resourceRevision = result.fontResourceRevision,
                                     .dependencies = std::move(result.fontDependencies)});
     persistFontPreview(family, result.outlinedSvg);
@@ -6365,7 +6365,7 @@ void EditorShell::handleFontPreviewResult(SampleThumbnailRenderResult result, bo
     fontPreviewOrder_.push_back(family);
     trimFontPreviewMemory();
   } else if (result.outcome != SampleThumbnailRenderOutcome::Cancelled) {
-    fontPreviewBitmaps_.insert_or_assign(family, std::nullopt);
+    fontPreviewBitmaps_.insertOrAssign(family, std::nullopt);
     std::erase(fontPreviewOrder_, family);
     fontPreviewOrder_.push_back(family);
     trimFontPreviewMemory();
@@ -6383,7 +6383,7 @@ void EditorShell::handleSamplePreviewResult(SampleThumbnailRenderResult result, 
     return;
   }
   if (pending) {
-    waitingSamplePreviews_.insert_or_assign(
+    waitingSamplePreviews_.insertOrAssign(
         index, PendingPreviewFonts{.dependencies = std::move(result.fontDependencies),
                                    .wakeRevision = result.fontWakeRevision,
                                    .taskGeneration = result.taskGeneration});
@@ -6391,7 +6391,7 @@ void EditorShell::handleSamplePreviewResult(SampleThumbnailRenderResult result, 
     finishedSamplePreviewIndices_.insert(index);
     if (rendered && index < sampleThumbnailBitmaps_.size()) {
       sampleThumbnailBitmaps_[index] = std::move(result.bitmap);
-      samplePreviewIdentities_.insert_or_assign(
+      samplePreviewIdentities_.insertOrAssign(
           index, PreviewFontIdentity{.resourceRevision = result.fontResourceRevision,
                                      .dependencies = std::move(result.fontDependencies)});
     }
@@ -6427,7 +6427,7 @@ void EditorShell::retryPendingFontPreviews() {
     requestCatalogFonts(it->second.dependencies, 1);
     if (mayRetry(it->second)) {
       pendingFontPreviews_.push_back(it->first);
-      it = waitingFontPreviews_.erase(it);
+      it = waitingFontPreviews_.eraseUnsorted(it);
     } else {
       ++it;
     }
@@ -6435,7 +6435,7 @@ void EditorShell::retryPendingFontPreviews() {
   for (auto it = waitingSamplePreviews_.begin(); it != waitingSamplePreviews_.end();) {
     requestCatalogFonts(it->second.dependencies, 1);
     if (mayRetry(it->second)) {
-      it = waitingSamplePreviews_.erase(it);
+      it = waitingSamplePreviews_.eraseUnsorted(it);
     } else {
       ++it;
     }
@@ -6450,7 +6450,7 @@ void EditorShell::invalidateChangedFontPreviews() {
              current.contentGeneration != dependency.availability.contentGeneration;
     });
   };
-  std::erase_if(fontPreviewIdentities_, [&](const auto& entry) {
+  fontPreviewIdentities_.eraseIf([&](const auto& entry) {
     if (!identityChanged(entry.second)) {
       return false;
     }
@@ -6461,7 +6461,7 @@ void EditorShell::invalidateChangedFontPreviews() {
     }
     return true;
   });
-  std::erase_if(samplePreviewIdentities_, [&](const auto& entry) {
+  samplePreviewIdentities_.eraseIf([&](const auto& entry) {
     if (!identityChanged(entry.second)) {
       return false;
     }
@@ -6474,7 +6474,7 @@ void EditorShell::invalidateChangedFontPreviews() {
 
 void EditorShell::updateVisiblePreviewTasks() {
   invalidateChangedFontPreviews();
-  std::erase_if(waitingSamplePreviews_, [&](const auto& entry) {
+  waitingSamplePreviews_.eraseIf([&](const auto& entry) {
     return !showSamplePicker_ || !visibleSamplePreviewIndices_.contains(entry.first);
   });
   if (sampleThumbnailInFlightIndex_ &&
@@ -6642,8 +6642,8 @@ void EditorShell::advanceFontPreviewGeneration() {
                                               dimensions)) {
       const std::string family = std::move(pendingFontPreviews_.front());
       pendingFontPreviews_.pop_front();
-      fontPreviewBitmaps_.insert_or_assign(family, std::move(*bitmap));
-      fontPreviewIdentities_.insert_or_assign(
+      fontPreviewBitmaps_.insertOrAssign(family, std::move(*bitmap));
+      fontPreviewIdentities_.insertOrAssign(
           family, PreviewFontIdentity{.dependencies = {svg::FontFaceDependency{
                                           .family = family,
                                           .request = {},
@@ -6728,7 +6728,7 @@ FormatBarFontPreview EditorShell::fontPreviewForFamily(std::string_view family) 
       std::max(1, static_cast<int>(std::ceil(kFontPreviewHeight * window_.displayScale()))));
   if (it->second->dimensions != dimensions) {
     fontPreviewIdentities_.erase(it->first);
-    fontPreviewBitmaps_.erase(it);
+    fontPreviewBitmaps_.eraseUnsorted(it);
     return {};
   }
   const GlTextureCache::ThumbnailTextureView uploaded =
@@ -6787,8 +6787,8 @@ void EditorShell::renderSamplePicker(const ImVec2& paneOrigin, const ImVec2& con
                                                       .loading = !pendingSampleLoadId_.empty(),
                                                       .error = sampleLoadError_},
                                     thumbnailProvider);
-  visibleSamplePreviewIndices_.insert(actions.visibleSampleIndices.begin(),
-                                      actions.visibleSampleIndices.end());
+  std::ranges::for_each(actions.visibleSampleIndices,
+                        [this](std::size_t index) { visibleSamplePreviewIndices_.insert(index); });
   ImGui::EndChild();
 
   if (pendingSampleLoadNeedsConfirmation_) {

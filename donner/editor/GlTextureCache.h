@@ -6,8 +6,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 // The browser tier is Geode-only, so the OpenGL presentation path is desktop-only.
@@ -18,6 +16,8 @@
 #include "donner/base/Box.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
+#include "donner/base/VectorMap.h"
+#include "donner/base/VectorSet.h"
 #include "donner/editor/AsyncRenderer.h"
 #include "donner/editor/FrameCostBreakdown.h"
 #include "donner/editor/ImGuiIncludes.h"
@@ -303,7 +303,7 @@ public:
     friend struct FramePresentationTestAccess;
     PresentationResources() = default;
     void indexCoverage();
-    using CoverageIndex = std::unordered_map<Entity, std::vector<RasterCoverageGroup>>;
+    using CoverageIndex = VectorMap<Entity, std::vector<RasterCoverageGroup>>;
     static CoverageIndex IndexCoverage(const CapturedPresentation& capture,
                                        const std::vector<TileView>& tiles);
     CoverageIndex activeCoverage_;
@@ -396,7 +396,7 @@ private:
     Vector2d uvBottomRight = Vector2d(1.0, 1.0);
   };
 
-  using TextureEntries = std::unordered_map<std::string, CachedTextureEntry>;
+  using TextureEntries = VectorMap<std::string, CachedTextureEntry>;
   void releaseCachedEntry(const CachedTextureEntry& entry);
   static const CachedTextureEntry* reusableEntry(const RenderResult::CompositedTile& tile,
                                                  const TextureEntries& entries);
@@ -448,23 +448,23 @@ private:
 
   std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice_;
   /// Handles backing each live registration, dropped when that registration is retired.
-  std::unordered_map<ImTextureID, std::weak_ptr<const void>> registeredBackings_;
+  VectorMap<ImTextureID, std::weak_ptr<const void>> registeredBackings_;
 #endif
 
   /// Tile payload cache keyed on `CompositedTile::id`; unchanged identities reuse their
   /// GL texture or Geode UI registration across frames.
-  std::unordered_map<std::string, CachedTextureEntry> tileTextures_;
+  VectorMap<std::string, CachedTextureEntry> tileTextures_;
   /// Separately-owned copy of the last unbounded tile set. Active
   /// high-zoom uploads may reuse the same tile ids at a smaller raster
   /// size, so overview textures cannot share the active cache entries.
-  std::unordered_map<std::string, CachedTextureEntry> overviewTileTextures_;
+  VectorMap<std::string, CachedTextureEntry> overviewTileTextures_;
 
   /// Layers-panel thumbnail texture cache keyed on the row stable id. Each
   /// entry owns one GL/WGPU texture, reuploaded only when the row's thumbnail
   /// bitmap changes (tracked via `CachedTextureEntry::uploadedGeneration`
   /// holding a content fingerprint plus the cached width/height). Evicted by
   /// `retainThumbnailsOnly` when a row leaves the panel.
-  std::unordered_map<std::uint64_t, CachedTextureEntry> thumbnailTextures_;
+  VectorMap<std::uint64_t, CachedTextureEntry> thumbnailTextures_;
 
   /// Paint-order view of the most recent `uploadComposited` call.
   /// Rebuilt every upload (cheap - N tiles, plain values).

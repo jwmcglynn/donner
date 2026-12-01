@@ -374,7 +374,7 @@ std::optional<GlTextureCache::PreparedTileSet> GlTextureCache::prepareTileSet(
       return std::nullopt;
     }
     prepared.views.push_back(makeTileView(tile, *entry));
-    prepared.entries.emplace(tile.id, std::move(*entry));
+    prepared.entries.tryEmplace(tile.id, std::move(*entry));
   }
   return prepared;
 }
@@ -427,9 +427,9 @@ void GlTextureCache::recordActiveCoverage(
   activeOutputSizePx_ =
       rasterViewport.has_value() ? rasterViewport->outputSizePx : Vector2i::Zero();
   duplicateLiveTextureCount_ = 0;
-  std::unordered_set<ImTextureID> identities;
+  VectorSet<ImTextureID> identities;
   for (const auto& tile : tiles_) {
-    if (tile.texture != 0 && !identities.insert(tile.texture).second) {
+    if (tile.texture != 0 && !identities.insert(tile.texture)) {
       ++duplicateLiveTextureCount_;
     }
   }
@@ -766,12 +766,16 @@ void GlTextureCache::retainThumbnailsOnly(const std::vector<std::uint64_t>& live
   if (thumbnailTextures_.empty()) {
     return;
   }
-  const std::unordered_set<std::uint64_t> liveKeySet(liveKeys.begin(), liveKeys.end());
+  VectorSet<std::uint64_t> liveKeySet;
+  liveKeySet.reserve(liveKeys.size());
+  for (const std::uint64_t key : liveKeys) {
+    liveKeySet.insert(key);
+  }
 #ifdef DONNER_EDITOR_WGPU
   RetiredSnapshotBatch retiredSnapshots;
 #endif
   for (auto it = thumbnailTextures_.begin(); it != thumbnailTextures_.end();) {
-    if (liveKeySet.find(it->first) == liveKeySet.end()) {
+    if (!liveKeySet.contains(it->first)) {
 #ifndef DONNER_EDITOR_WGPU
       if (it->second.texture != 0) {
         glDeleteTextures(1, &it->second.texture);
@@ -786,7 +790,7 @@ void GlTextureCache::retainThumbnailsOnly(const std::vector<std::uint64_t>& live
         });
       }
 #endif
-      it = thumbnailTextures_.erase(it);
+      it = thumbnailTextures_.eraseUnsorted(it);
     } else {
       ++it;
     }

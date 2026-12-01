@@ -13,10 +13,11 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
+#include "donner/base/VectorMap.h"
+#include "donner/base/VectorSet.h"
 #include "donner/editor/BrowserFileDialog.h"
 #include "donner/editor/CanvasScrollbars.h"
 #include "donner/editor/ClipboardInterface.h"
@@ -1024,7 +1025,7 @@ private:
   /// still initializing. Nothing else wakes the on-demand loop for that, so the
   /// picker arms its own short idle retry. @see nextIdleWakeSeconds
   bool sampleThumbnailRetryPending_ = false;
-  std::unordered_map<std::string, std::optional<svg::RendererBitmap>> fontPreviewBitmaps_;
+  VectorMap<std::string, std::optional<svg::RendererBitmap>> fontPreviewBitmaps_;
 #ifndef __EMSCRIPTEN__
   std::unique_ptr<FontPreviewCache> fontPreviewCache_;
 #endif
@@ -1042,17 +1043,17 @@ private:
     std::uint64_t resourceRevision = 0;
     std::vector<svg::FontFaceDependency> dependencies;
   };
-  std::unordered_map<std::string, PendingPreviewFonts> waitingFontPreviews_;
-  std::unordered_map<std::size_t, PendingPreviewFonts> waitingSamplePreviews_;
-  std::unordered_map<std::string, PreviewFontIdentity> fontPreviewIdentities_;
-  std::unordered_map<std::size_t, PreviewFontIdentity> samplePreviewIdentities_;
+  VectorMap<std::string, PendingPreviewFonts> waitingFontPreviews_;
+  VectorMap<std::size_t, PendingPreviewFonts> waitingSamplePreviews_;
+  VectorMap<std::string, PreviewFontIdentity> fontPreviewIdentities_;
+  VectorMap<std::size_t, PreviewFontIdentity> samplePreviewIdentities_;
   std::unordered_set<std::string> visibleFontPreviewFamilies_;
-  std::unordered_set<std::size_t> visibleSamplePreviewIndices_;
-  std::unordered_set<std::size_t> finishedSamplePreviewIndices_;
+  VectorSet<std::size_t> visibleSamplePreviewIndices_;
+  VectorSet<std::size_t> finishedSamplePreviewIndices_;
   std::uint64_t previewTaskGeneration_ = 1;
   /// Only immutable asset IDs survive an output preflight; no output action is retained.
-  std::unordered_map<std::string, svg::FontFaceDependency> outputFontDemand_;
-  std::unordered_set<std::string> explicitFontRetries_;
+  VectorMap<std::string, svg::FontFaceDependency> outputFontDemand_;
+  VectorSet<std::string> explicitFontRetries_;
   std::uint64_t outputFontDocumentGeneration_ = 0;
   std::uint64_t outputFontSourceVersion_ = 0;
   std::uint64_t outputFontAuthoredFrameVersion_ = 0;

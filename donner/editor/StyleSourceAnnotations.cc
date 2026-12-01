@@ -7,7 +7,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -15,6 +14,7 @@
 #include "donner/base/FileOffset.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/StringUtils.h"
+#include "donner/base/VectorMap.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/css/CSS.h"
@@ -39,21 +39,6 @@ struct ContributionKey {
   std::string propertyName;
 
   bool operator==(const ContributionKey& other) const = default;
-};
-
-struct ContributionKeyHash {
-  std::size_t operator()(const ContributionKey& key) const {
-    std::size_t hash = std::hash<int>()(static_cast<int>(key.kind));
-    hash ^= std::hash<std::uint32_t>()(static_cast<std::uint32_t>(key.elementEntity)) +
-            0x9e3779b9u + (hash << 6u) + (hash >> 2u);
-    hash ^= std::hash<std::uint32_t>()(static_cast<std::uint32_t>(key.stylesheetEntity)) +
-            0x9e3779b9u + (hash << 6u) + (hash >> 2u);
-    hash ^= std::hash<std::size_t>()(key.ruleIndex) + 0x9e3779b9u + (hash << 6u) + (hash >> 2u);
-    hash ^=
-        std::hash<std::size_t>()(key.declarationIndex) + 0x9e3779b9u + (hash << 6u) + (hash >> 2u);
-    hash ^= std::hash<std::string>()(key.propertyName) + 0x9e3779b9u + (hash << 6u) + (hash >> 2u);
-    return hash;
-  }
 };
 
 struct CascadeEntry {
@@ -331,20 +316,18 @@ void ApplyReverseReferenceFanoutMarker(StyleSourceContribution* contribution) {
   contribution->overflowTooltip = std::string(kReverseReferenceOverflowTooltip);
 }
 
-void AddContribution(
-    StyleSourceContribution contribution, const ContributionKey& key,
-    StyleSourceAnnotations* annotations,
-    std::unordered_map<ContributionKey, std::size_t, ContributionKeyHash>* contributionIndexByKey) {
+void AddContribution(StyleSourceContribution contribution, const ContributionKey& key,
+                     StyleSourceAnnotations* annotations,
+                     VectorMap<ContributionKey, std::size_t>* contributionIndexByKey) {
   contribution.id = annotations->contributions.size() + 1u;
   const std::size_t index = annotations->contributions.size();
   annotations->contributions.push_back(std::move(contribution));
-  contributionIndexByKey->emplace(key, index);
+  contributionIndexByKey->tryEmplace(key, index);
 }
 
-void AddStylesheetContributions(
-    std::span<const svg::SVGStylesheetRule> styleRules, std::string_view source,
-    StyleSourceAnnotations* annotations,
-    std::unordered_map<ContributionKey, std::size_t, ContributionKeyHash>* contributionIndexByKey) {
+void AddStylesheetContributions(std::span<const svg::SVGStylesheetRule> styleRules,
+                                std::string_view source, StyleSourceAnnotations* annotations,
+                                VectorMap<ContributionKey, std::size_t>* contributionIndexByKey) {
   for (const svg::SVGStylesheetRule& rule : styleRules) {
     const std::optional<SourceByteRange> selectorRange = SelectorDocumentRange(rule, source);
     bool chipAssignedForRule = false;
@@ -419,18 +402,104 @@ void AppendStylesheetFragmentReferences(std::span<const svg::SVGStylesheetRule> 
   }
 }
 
+struct ReferenceResourceSourceRanges {
+  SourceByteRange sourceRange;
+  SourceByteRange chipRange;
+};
+
+std::optional<ReferenceResourceSourceRanges> ResolveReferenceResourceRanges(
+    const svg::SVGElement& element, std::size_t sourceSize) {
+  std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.entityHandle());
+  if (!xmlNode.has_value()) {
+    return std::nullopt;
+  }
+
+  std::optional<SourceRange> nodeLocation = xmlNode->getNodeLocation();
+  if (!nodeLocation.has_value()) {
+    return std::nullopt;
+  }
+
+  std::optional<SourceByteRange> sourceRange = ToByteRange(*nodeLocation, sourceSize);
+  if (!sourceRange.has_value()) {
+    return std::nullopt;
+  }
+
+  std::optional<SourceByteRange> chipRange;
+  if (std::optional<SourceRange> openingTagRange = xmlNode->getOpeningTagLocation()) {
+    chipRange = ToByteRange(*openingTagRange, sourceSize);
+  }
+  return ReferenceResourceSourceRanges{
+      .sourceRange = *sourceRange,
+      .chipRange = chipRange.value_or(*sourceRange),
+  };
+}
+
+void AddReferenceResourceElementContribution(
+    std::string_view source, const svg::SVGElement& element,
+    const VectorMap<std::string, std::size_t>& referenceCountById,
+    const VectorMap<std::string, std::vector<svg::SVGElement>>& referencingElementsById,
+    StyleSourceAnnotations* annotations,
+    VectorMap<ContributionKey, std::size_t>* contributionIndexByKey) {
+  if (!IsReferenceResourceElement(element)) {
+    return;
+  }
+
+  const RcString id = element.id();
+  if (id.empty()) {
+    return;
+  }
+
+  const std::optional<ReferenceResourceSourceRanges> ranges =
+      ResolveReferenceResourceRanges(element, source.size());
+  if (!ranges.has_value()) {
+    return;
+  }
+
+  const std::string idString{std::string_view(id)};
+  const auto referenceCountIter = referenceCountById.find(idString);
+  const int referenceCount = referenceCountIter == referenceCountById.end()
+                                 ? 0
+                                 : static_cast<int>(referenceCountIter->second);
+  const std::string tagName = TagNameForElement(element);
+
+  StyleSourceContribution contribution;
+  contribution.sourceRange = ranges->sourceRange;
+  contribution.chipRange = ranges->chipRange;
+  contribution.propertyName = tagName;
+  contribution.kind = StyleContributionKind::ReferenceResourceElement;
+  contribution.effective = referenceCount > 0;
+  contribution.showChip = true;
+  contribution.matchedElementCount = referenceCount;
+  ApplyReverseReferenceFanoutMarker(&contribution);
+  if (auto referencingElementsIter = referencingElementsById.find(idString);
+      referencingElementsIter != referencingElementsById.end()) {
+    contribution.matchedElements = referencingElementsIter->second;
+  }
+  contribution.tooltip = tagName + " #" + idString + " is not referenced";
+  contribution.chipTooltip =
+      "Referenced " + std::to_string(referenceCount) + " time" + (referenceCount == 1 ? "" : "s");
+
+  AddContribution(std::move(contribution),
+                  ContributionKey{
+                      .kind = StyleContributionKind::ReferenceResourceElement,
+                      .elementEntity = element.unsafeEntityHandle().entity(),
+                      .propertyName = tagName,
+                  },
+                  annotations, contributionIndexByKey);
+}
+
 void AddReferenceResourceContributions(
     std::string_view source, std::span<const svg::SVGStylesheetRule> styleRules,
     const std::vector<svg::SVGElement>& elements, StyleSourceAnnotations* annotations,
-    std::unordered_map<ContributionKey, std::size_t, ContributionKeyHash>* contributionIndexByKey) {
+    VectorMap<ContributionKey, std::size_t>* contributionIndexByKey) {
   std::vector<FragmentReference> references;
   for (const svg::SVGElement& element : elements) {
     AppendAttributeFragmentReferences(element, &references);
   }
   AppendStylesheetFragmentReferences(styleRules, source, &references);
 
-  std::unordered_map<std::string, std::size_t> referenceCountById;
-  std::unordered_map<std::string, std::vector<svg::SVGElement>> referencingElementsById;
+  VectorMap<std::string, std::size_t> referenceCountById;
+  VectorMap<std::string, std::vector<svg::SVGElement>> referencingElementsById;
   for (const FragmentReference& reference : references) {
     ++referenceCountById[reference.fragmentId];
     if (reference.referencingElement.has_value()) {
@@ -444,72 +513,15 @@ void AddReferenceResourceContributions(
   }
 
   for (const svg::SVGElement& element : elements) {
-    if (!IsReferenceResourceElement(element)) {
-      continue;
-    }
-
-    const RcString id = element.id();
-    if (id.empty()) {
-      continue;
-    }
-
-    std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.entityHandle());
-    if (!xmlNode.has_value()) {
-      continue;
-    }
-
-    std::optional<SourceRange> nodeLocation = xmlNode->getNodeLocation();
-    if (!nodeLocation.has_value()) {
-      continue;
-    }
-
-    std::optional<SourceByteRange> sourceRange = ToByteRange(*nodeLocation, source.size());
-    if (!sourceRange.has_value()) {
-      continue;
-    }
-
-    std::optional<SourceByteRange> chipRange;
-    if (std::optional<SourceRange> openingTagRange = xmlNode->getOpeningTagLocation()) {
-      chipRange = ToByteRange(*openingTagRange, source.size());
-    }
-
-    const std::string idString{std::string_view(id)};
-    const auto referenceCountIter = referenceCountById.find(idString);
-    const int referenceCount = referenceCountIter == referenceCountById.end()
-                                   ? 0
-                                   : static_cast<int>(referenceCountIter->second);
-    const std::string tagName = TagNameForElement(element);
-
-    StyleSourceContribution contribution;
-    contribution.sourceRange = *sourceRange;
-    contribution.chipRange = chipRange.value_or(*sourceRange);
-    contribution.propertyName = tagName;
-    contribution.kind = StyleContributionKind::ReferenceResourceElement;
-    contribution.effective = referenceCount > 0;
-    contribution.showChip = true;
-    contribution.matchedElementCount = referenceCount;
-    ApplyReverseReferenceFanoutMarker(&contribution);
-    if (auto referencingElementsIter = referencingElementsById.find(idString);
-        referencingElementsIter != referencingElementsById.end()) {
-      contribution.matchedElements = referencingElementsIter->second;
-    }
-    contribution.tooltip = tagName + " #" + idString + " is not referenced";
-    contribution.chipTooltip =
-        "Referenced " + std::to_string(referenceCount) + " time" + (referenceCount == 1 ? "" : "s");
-
-    AddContribution(std::move(contribution),
-                    ContributionKey{
-                        .kind = StyleContributionKind::ReferenceResourceElement,
-                        .elementEntity = element.unsafeEntityHandle().entity(),
-                        .propertyName = tagName,
-                    },
-                    annotations, contributionIndexByKey);
+    AddReferenceResourceElementContribution(source, element, referenceCountById,
+                                            referencingElementsById, annotations,
+                                            contributionIndexByKey);
   }
 }
 
-void AddElementLocalContributions(
-    const svg::SVGElement& element, std::string_view source, StyleSourceAnnotations* annotations,
-    std::unordered_map<ContributionKey, std::size_t, ContributionKeyHash>* contributionIndexByKey) {
+void AddElementLocalContributions(const svg::SVGElement& element, std::string_view source,
+                                  StyleSourceAnnotations* annotations,
+                                  VectorMap<ContributionKey, std::size_t>* contributionIndexByKey) {
   std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.entityHandle());
   if (!xmlNode.has_value()) {
     return;
@@ -595,8 +607,7 @@ void AddElementLocalContributions(
 void AddStylesheetMatches(const std::vector<svg::SVGElement>& elements,
                           std::span<const svg::SVGStylesheetRule> styleRules,
                           StyleSourceAnnotations* annotations,
-                          const std::unordered_map<ContributionKey, std::size_t,
-                                                   ContributionKeyHash>& contributionIndexByKey) {
+                          const VectorMap<ContributionKey, std::size_t>& contributionIndexByKey) {
   for (const svg::SVGElement& element : elements) {
     const std::vector<svg::SVGMatchedStyleRule> matches = svg::CollectMatchedStyleRules(element);
     for (const svg::SVGMatchedStyleRule& match : matches) {
@@ -639,8 +650,7 @@ void AddStylesheetMatches(const std::vector<svg::SVGElement>& elements,
 }
 
 void AddLocalCascadeEntries(const svg::SVGElement& element,
-                            const std::unordered_map<ContributionKey, std::size_t,
-                                                     ContributionKeyHash>& contributionIndexByKey,
+                            const VectorMap<ContributionKey, std::size_t>& contributionIndexByKey,
                             std::vector<CascadeEntry>* entries) {
   std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.entityHandle());
   if (!xmlNode.has_value()) {
@@ -701,8 +711,7 @@ void AddLocalCascadeEntries(const svg::SVGElement& element,
 
 void AddStylesheetCascadeEntries(
     const svg::SVGElement& element, std::span<const svg::SVGStylesheetRule> styleRules,
-    const std::unordered_map<ContributionKey, std::size_t, ContributionKeyHash>&
-        contributionIndexByKey,
+    const VectorMap<ContributionKey, std::size_t>& contributionIndexByKey,
     std::vector<CascadeEntry>* entries) {
   const std::vector<svg::SVGMatchedStyleRule> matches = svg::CollectMatchedStyleRules(element);
   for (const svg::SVGMatchedStyleRule& match : matches) {
@@ -739,13 +748,12 @@ void AddStylesheetCascadeEntries(
 void MarkEffectiveContributionsForElement(
     const svg::SVGElement& element, std::span<const svg::SVGStylesheetRule> styleRules,
     StyleSourceAnnotations* annotations,
-    const std::unordered_map<ContributionKey, std::size_t, ContributionKeyHash>&
-        contributionIndexByKey) {
+    const VectorMap<ContributionKey, std::size_t>& contributionIndexByKey) {
   std::vector<CascadeEntry> entries;
   AddLocalCascadeEntries(element, contributionIndexByKey, &entries);
   AddStylesheetCascadeEntries(element, styleRules, contributionIndexByKey, &entries);
 
-  std::unordered_map<std::string, Winner> winnersByProperty;
+  VectorMap<std::string, Winner> winnersByProperty;
   std::size_t order = 0;
   for (const CascadeEntry& entry : entries) {
     ++order;
@@ -790,7 +798,7 @@ StyleSourceAnnotations ComputeStyleSourceAnnotations(svg::SVGDocument& document,
 
   return document.withWriteAccess([&document, source](svg::DocumentWriteAccess&) {
     StyleSourceAnnotations annotations;
-    std::unordered_map<ContributionKey, std::size_t, ContributionKeyHash> contributionIndexByKey;
+    VectorMap<ContributionKey, std::size_t> contributionIndexByKey;
     const std::vector<svg::SVGStylesheetRule> styleRules =
         svg::CollectStylesheetRules(document, /*includeUserAgent=*/true);
     AddStylesheetContributions(styleRules, source, &annotations, &contributionIndexByKey);

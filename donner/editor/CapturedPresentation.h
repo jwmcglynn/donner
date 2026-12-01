@@ -4,10 +4,11 @@
 
 #include <memory>
 #include <span>
-#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
+#include "donner/base/VectorMap.h"
+#include "donner/base/VectorSet.h"
 #include "donner/editor/OverlayRenderer.h"
 #include "donner/editor/PresentationPose.h"
 #include "donner/svg/DonnerController.h"
@@ -138,10 +139,10 @@ private:
                          const std::optional<LockedRejectionFlashInput>& lockedFlash);
   std::vector<Object> objects_;
   std::vector<Adornment> adornments_;
-  std::unordered_map<Entity, PresentationPose> trackedPoses_;
-  std::unordered_map<Entity, std::vector<Box2d>> trackedPaintBounds_;
-  std::unordered_set<Entity> absent_;
-  std::unordered_set<Entity> rasterBound_;
+  VectorMap<Entity, PresentationPose> trackedPoses_;
+  VectorMap<Entity, std::vector<Box2d>> trackedPaintBounds_;
+  VectorSet<Entity> absent_;
+  VectorSet<Entity> rasterBound_;
   std::unordered_set<Entity> independentlyMovable_;
   Vector2i canvasSize_;
   Vector2d documentOrigin_;

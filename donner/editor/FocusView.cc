@@ -7,14 +7,14 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "donner/base/FileOffset.h"
 #include "donner/base/MathUtils.h"
 #include "donner/base/StringUtils.h"
+#include "donner/base/VectorMap.h"
+#include "donner/base/VectorSet.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/css/parser/DeclarationListParser.h"
 #include "donner/css/parser/ValueParser.h"
@@ -58,42 +58,11 @@ struct ElementReferenceLinkKey {
   bool operator==(const ElementReferenceLinkKey& other) const = default;
 };
 
-struct ElementReferenceLinkKeyHash {
-  std::size_t operator()(const ElementReferenceLinkKey& key) const {
-    std::size_t result = std::hash<std::size_t>{}(key.fromOffset);
-    result ^= std::hash<std::uint32_t>{}(static_cast<std::uint32_t>(key.referencedEntity)) +
-              0x9e3779b9u + (result << 6u) + (result >> 2u);
-    result ^=
-        std::hash<bool>{}(key.reverseReference) + 0x9e3779b9u + (result << 6u) + (result >> 2u);
-    return result;
-  }
-};
-
-struct FocusReferenceLinkHash {
-  std::size_t operator()(const FocusReferenceLink& link) const {
-    std::size_t result = std::hash<int>{}(link.from.line);
-    for (const int value : {link.from.column, link.to.line, link.to.column}) {
-      result ^= std::hash<int>{}(value) + 0x9e3779b9u + (result << 6u) + (result >> 2u);
-    }
-    return result;
-  }
-};
-
 struct CssRuleKey {
   Entity stylesheetEntity = entt::null;
   std::size_t ruleIndex = 0;
 
   bool operator==(const CssRuleKey& other) const = default;
-};
-
-struct CssRuleKeyHash {
-  std::size_t operator()(const CssRuleKey& key) const {
-    std::size_t result =
-        std::hash<std::uint32_t>{}(static_cast<std::uint32_t>(key.stylesheetEntity));
-    result ^=
-        std::hash<std::size_t>{}(key.ruleIndex) + 0x9e3779b9u + (result << 6u) + (result >> 2u);
-    return result;
-  }
 };
 
 struct IndexedCssReference {
@@ -108,7 +77,7 @@ struct IndexedCssRule {
   std::vector<IndexedCssReference> references;
 };
 
-using CssRuleReferenceIndex = std::unordered_map<CssRuleKey, IndexedCssRule, CssRuleKeyHash>;
+using CssRuleReferenceIndex = VectorMap<CssRuleKey, IndexedCssRule>;
 
 class FocusTraversalBudget {
 public:
@@ -130,7 +99,7 @@ public:
 private:
   std::size_t work_ = 0;
   bool rejected_ = false;
-  std::unordered_map<const Registry*, CssRuleReferenceIndex> cssRules_;
+  VectorMap<const Registry*, CssRuleReferenceIndex> cssRules_;
 };
 
 struct FocusVariableUse {
@@ -149,11 +118,11 @@ struct FocusElementCollection {
   std::vector<ElementReferenceLink> links;
   std::vector<FocusCssRule> cssRules;
   std::vector<FocusReferenceLink> cssLinks;
-  std::unordered_set<Entity> visitedElements;
-  std::unordered_set<ElementReferenceLinkKey, ElementReferenceLinkKeyHash> elementReferenceKeys;
-  std::unordered_set<FocusReferenceLink, FocusReferenceLinkHash> cssLinkKeys;
+  VectorSet<Entity> visitedElements;
+  VectorSet<ElementReferenceLinkKey> elementReferenceKeys;
+  VectorSet<FocusReferenceLink> cssLinkKeys;
   std::vector<ElementVariableUses> variableGroups;
-  std::unordered_map<Entity, std::size_t> variableGroupIndices;
+  VectorMap<Entity, std::size_t> variableGroupIndices;
   std::size_t variableUseCount = 0;
   FocusTraversalBudget traversalBudget;
 };
@@ -522,8 +491,8 @@ const IndexedCssRule* GetIndexedRuleReferences(const svg::SVGStyleElement& owner
                                                FocusTraversalBudget& budget) {
   const auto handle = owner.entityHandle();
   auto& cache = budget.cssRules(handle.registry());
-  const auto [entry, added] = cache.try_emplace(
-      {handle.entity(), ruleIndex}, IndexedCssRule{.cssRange = range, .references = {}});
+  const auto [entry, added] = cache.tryEmplace(CssRuleKey{handle.entity(), ruleIndex},
+                                               IndexedCssRule{.cssRange = range, .references = {}});
   if (added) {
     auto& references = entry->second.references;
     const bool found = svg::VisitAuthoredStylesheetDeclarations(
@@ -730,7 +699,7 @@ bool IsRenderedStyleTarget(const svg::SVGElement& element) {
 bool AddUniqueElement(const svg::SVGElement& element, std::vector<svg::SVGElement>* elements);
 
 bool ReferencesAnyFragmentId(std::span<const FragmentReference> references,
-                             const std::unordered_set<std::string>& fragmentIds) {
+                             const VectorSet<std::string>& fragmentIds) {
   return std::ranges::any_of(references, [&fragmentIds](const FragmentReference& reference) {
     return fragmentIds.contains(reference.fragmentId);
   });
@@ -809,9 +778,9 @@ void AppendDocumentElements(const svg::SVGElement& root, std::vector<svg::SVGEle
   }
 }
 
-std::unordered_map<std::string, svg::SVGElement> BuildElementByIdIndex(
+VectorMap<std::string, svg::SVGElement> BuildElementByIdIndex(
     std::span<const svg::SVGElement> elements, FocusTraversalBudget* budget = nullptr) {
-  std::unordered_map<std::string, svg::SVGElement> result;
+  VectorMap<std::string, svg::SVGElement> result;
   result.reserve(elements.size());
   for (const svg::SVGElement& element : elements) {
     if (budget != nullptr && !budget->consume()) {
@@ -819,15 +788,14 @@ std::unordered_map<std::string, svg::SVGElement> BuildElementByIdIndex(
     }
     const RcString id = SafeId(element);
     if (!id.empty()) {
-      result.emplace(std::string(std::string_view(id)), element);
+      result.tryEmplace(std::string(std::string_view(id)), element);
     }
   }
 
   return result;
 }
 
-bool HasSelectedAncestor(const svg::SVGElement& element,
-                         const std::unordered_set<Entity>& selectedEntities,
+bool HasSelectedAncestor(const svg::SVGElement& element, const VectorSet<Entity>& selectedEntities,
                          FocusTraversalBudget* budget) {
   std::size_t depth = 0;
   for (std::optional<svg::SVGElement> ancestor = SafeParentElement(element); ancestor.has_value();
@@ -845,7 +813,7 @@ bool HasSelectedAncestor(const svg::SVGElement& element,
 }
 
 bool MatchedCssReferencesAnyFragmentId(std::string_view source, const svg::SVGElement& element,
-                                       const std::unordered_set<std::string>& fragmentIds,
+                                       const VectorSet<std::string>& fragmentIds,
                                        FocusTraversalBudget* budget) {
   if (!IsRenderedStyleTarget(element)) {
     return false;
@@ -877,13 +845,12 @@ bool MatchedCssReferencesAnyFragmentId(std::string_view source, const svg::SVGEl
 }
 
 bool AddUniqueSummaryElement(const svg::SVGElement& element, std::vector<svg::SVGElement>* elements,
-                             std::unordered_set<Entity>* elementEntities,
-                             FocusTraversalBudget* budget) {
+                             VectorSet<Entity>* elementEntities, FocusTraversalBudget* budget) {
   if (!HasLiveSvgTreeComponents(element)) {
     return false;
   }
   const Entity entity = element.unsafeEntityHandle().entity();
-  if (!elementEntities->insert(entity).second) {
+  if (!elementEntities->insert(entity)) {
     return false;
   }
   if (elements->size() >= kMaximumFocusElements) {
@@ -894,12 +861,13 @@ bool AddUniqueSummaryElement(const svg::SVGElement& element, std::vector<svg::SV
   return true;
 }
 
-void AppendReverseReferenceElementsForSelectedIds(
-    std::string_view source, std::span<const svg::SVGElement> documentElements,
-    const std::unordered_set<std::string>& selectedIds,
-    const std::unordered_set<Entity>& selectedEntities,
-    std::vector<svg::SVGElement>* referencingElements,
-    std::unordered_set<Entity>* referencingEntities, FocusTraversalBudget* budget) {
+void AppendReverseReferenceElementsForSelectedIds(std::string_view source,
+                                                  std::span<const svg::SVGElement> documentElements,
+                                                  const VectorSet<std::string>& selectedIds,
+                                                  const VectorSet<Entity>& selectedEntities,
+                                                  std::vector<svg::SVGElement>* referencingElements,
+                                                  VectorSet<Entity>* referencingEntities,
+                                                  FocusTraversalBudget* budget) {
   if (selectedIds.empty()) {
     return;
   }
@@ -1000,7 +968,7 @@ void AddElementReferenceLink(std::size_t fromOffset, const svg::SVGElement& refe
     result->traversalBudget.reject();
     return;
   }
-  if (result->elementReferenceKeys.insert(key).second) {
+  if (result->elementReferenceKeys.insert(key)) {
     result->links.push_back(ElementReferenceLink{
         .fromOffset = fromOffset,
         .referenced = referenced,
@@ -1015,7 +983,7 @@ void AddSourceReferenceLink(FocusReferenceLink link, FocusElementCollection* res
     result->traversalBudget.reject();
     return;
   }
-  if (result->cssLinkKeys.insert(link).second) {
+  if (result->cssLinkKeys.insert(link)) {
     result->cssLinks.push_back(link);
   }
 }
@@ -1166,7 +1134,7 @@ std::optional<FocusCssRule> FocusCssRuleFromMatchedRule(
 
 void AddMatchedCssRule(std::string_view source, Registry& registry,
                        const svg::SVGMatchedStyleRule& matchedRule, FocusElementCollection* result,
-                       std::unordered_set<CssRuleKey, CssRuleKeyHash>* visitedCssRules) {
+                       VectorSet<CssRuleKey>* visitedCssRules) {
   const CssRuleKey key{
       .stylesheetEntity = matchedRule.stylesheetEntity,
       .ruleIndex = matchedRule.ruleIndex,
@@ -1203,7 +1171,7 @@ VariableLinkSink VariableLinksForFocus(std::string_view source, FocusElementColl
       result->traversalBudget.reject();
       return;
     }
-    const auto [it, inserted] = result->variableGroupIndices.try_emplace(
+    const auto [it, inserted] = result->variableGroupIndices.tryEmplace(
         element.unsafeEntityHandle().entity(), result->variableGroups.size());
     if (inserted) {
       result->variableGroups.push_back({element, {}});
@@ -1254,10 +1222,54 @@ void ResolveVariableLinks(std::string_view source, const std::vector<std::size_t
   }
 }
 
+void AppendMatchedCssRulesForElement(std::string_view source,
+                                     const std::vector<std::size_t>& lineStarts,
+                                     const svg::SVGElement& root, FocusElementCollection* result,
+                                     VectorSet<CssRuleKey>* visitedCssRules,
+                                     FocusLinkSourceMode linkSourceMode,
+                                     std::vector<FragmentReference>* references,
+                                     FocusTraversalBudget* budget) {
+  Registry& registry = *root.entityHandle().registry();
+  const bool emitLinks = linkSourceMode != FocusLinkSourceMode::None;
+  const std::optional<std::size_t> selectorLinkSource = SelectorLinkSourceOffset(source, root);
+  for (const svg::SVGMatchedStyleRule& matchedRule :
+       svg::CollectMatchedStyleRules(root, /*includeDeclarations=*/false)) {
+    if (!budget->consume()) {
+      return;
+    }
+    if (!matchedRule.ruleSourceRange.has_value() || !matchedRule.selectorSourceRange.has_value()) {
+      continue;
+    }
+
+    std::optional<ByteRange> ruleRange = ResolveSourceRange(source, *matchedRule.ruleSourceRange);
+    std::optional<ByteRange> selectorRange =
+        ResolveSourceRange(source, *matchedRule.selectorSourceRange);
+    if (!ruleRange.has_value() || !selectorRange.has_value()) {
+      continue;
+    }
+
+    AddMatchedCssRule(source, registry, matchedRule, result, visitedCssRules);
+
+    if (emitLinks && selectorLinkSource.has_value() && *selectorLinkSource <= source.size()) {
+      AddSourceReferenceLink(
+          FocusReferenceLink{
+              .from = PointForOffset(lineStarts, *selectorLinkSource),
+              .to = PointForOffset(lineStarts, selectorRange->start),
+          },
+          result);
+    }
+
+    std::vector<FragmentReference> ruleReferences;
+    AppendMatchedRuleReferences(matchedRule, root, &ruleReferences, budget,
+                                VariableLinksForFocus(source, result, linkSourceMode));
+    AppendFragmentReferences(std::move(ruleReferences), linkSourceMode, references);
+  }
+}
+
 void AppendMatchedCssRulesInSubtree(std::string_view source,
                                     const std::vector<std::size_t>& lineStarts,
                                     const svg::SVGElement& root, FocusElementCollection* result,
-                                    std::unordered_set<CssRuleKey, CssRuleKeyHash>* visitedCssRules,
+                                    VectorSet<CssRuleKey>* visitedCssRules,
                                     FocusLinkSourceMode linkSourceMode,
                                     std::vector<FragmentReference>* references,
                                     FocusTraversalBudget* budget, std::size_t depth = 0) {
@@ -1269,43 +1281,9 @@ void AppendMatchedCssRulesInSubtree(std::string_view source,
     return;
   }
 
-  Registry& registry = *root.entityHandle().registry();
-  const bool emitLinks = linkSourceMode != FocusLinkSourceMode::None;
-  const std::optional<std::size_t> selectorLinkSource = SelectorLinkSourceOffset(source, root);
   if (IsRenderedStyleTarget(root)) {
-    for (const svg::SVGMatchedStyleRule& matchedRule :
-         svg::CollectMatchedStyleRules(root, /*includeDeclarations=*/false)) {
-      if (!budget->consume()) {
-        return;
-      }
-      if (!matchedRule.ruleSourceRange.has_value() ||
-          !matchedRule.selectorSourceRange.has_value()) {
-        continue;
-      }
-
-      std::optional<ByteRange> ruleRange = ResolveSourceRange(source, *matchedRule.ruleSourceRange);
-      std::optional<ByteRange> selectorRange =
-          ResolveSourceRange(source, *matchedRule.selectorSourceRange);
-      if (!ruleRange.has_value() || !selectorRange.has_value()) {
-        continue;
-      }
-
-      AddMatchedCssRule(source, registry, matchedRule, result, visitedCssRules);
-
-      if (emitLinks && selectorLinkSource.has_value() && *selectorLinkSource <= source.size()) {
-        AddSourceReferenceLink(
-            FocusReferenceLink{
-                .from = PointForOffset(lineStarts, *selectorLinkSource),
-                .to = PointForOffset(lineStarts, selectorRange->start),
-            },
-            result);
-      }
-
-      std::vector<FragmentReference> ruleReferences;
-      AppendMatchedRuleReferences(matchedRule, root, &ruleReferences, budget,
-                                  VariableLinksForFocus(source, result, linkSourceMode));
-      AppendFragmentReferences(std::move(ruleReferences), linkSourceMode, references);
-    }
+    AppendMatchedCssRulesForElement(source, lineStarts, root, result, visitedCssRules,
+                                    linkSourceMode, references, budget);
   }
 
   for (auto child = SafeFirstChild(root); child.has_value();) {
@@ -1358,11 +1336,80 @@ void AppendReverseAttributeReferences(std::string_view source, const svg::SVGEle
   }
 }
 
+bool AddReverseRuleTargetLinks(const std::vector<FragmentReference>& references,
+                               std::string_view targetId, const svg::SVGElement& targetElement,
+                               FocusElementCollection* result) {
+  bool referencesTarget = false;
+  for (const FragmentReference& reference : references) {
+    if (reference.fragmentId != targetId) {
+      continue;
+    }
+
+    referencesTarget = true;
+    if (reference.sourceOffset.has_value()) {
+      AddElementReferenceLink(*reference.sourceOffset, targetElement, /*reverseReference=*/true,
+                              result, reference.url);
+    }
+  }
+  return referencesTarget;
+}
+
+void AppendReverseCssSelectorLink(std::string_view source,
+                                  const std::vector<std::size_t>& lineStarts,
+                                  const svg::SVGElement& root,
+                                  const svg::SVGMatchedStyleRule& matchedRule,
+                                  FocusElementCollection* result) {
+  if (!matchedRule.selectorSourceRange.has_value()) {
+    return;
+  }
+  std::optional<ByteRange> selectorRange =
+      ResolveSourceRange(source, *matchedRule.selectorSourceRange);
+  std::optional<std::size_t> selectorLinkSource = SelectorLinkSourceOffset(source, root);
+  if (selectorRange.has_value() && selectorLinkSource.has_value() &&
+      *selectorLinkSource <= source.size()) {
+    AddSourceReferenceLink(
+        FocusReferenceLink{
+            .from = PointForOffset(lineStarts, *selectorLinkSource),
+            .to = PointForOffset(lineStarts, selectorRange->start),
+        },
+        result);
+  }
+}
+
+void AppendReverseCssRulesForElement(
+    std::string_view source, const std::vector<std::size_t>& lineStarts,
+    const svg::SVGElement& root, std::string_view targetId, const svg::SVGElement& targetElement,
+    FocusElementCollection* result, VectorSet<CssRuleKey>* visitedCssRules,
+    std::vector<Entity>* reverseExpandableEntities, FocusTraversalBudget* budget) {
+  Registry& registry = *root.entityHandle().registry();
+  for (const svg::SVGMatchedStyleRule& matchedRule :
+       svg::CollectMatchedStyleRules(root, /*includeDeclarations=*/false)) {
+    if (!budget->consume()) {
+      return;
+    }
+    if (!matchedRule.ruleSourceRange.has_value() ||
+        !ResolveSourceRange(source, *matchedRule.ruleSourceRange).has_value()) {
+      continue;
+    }
+
+    std::vector<FragmentReference> references;
+    AppendMatchedRuleReferences(matchedRule, root, &references, budget);
+    if (!AddReverseRuleTargetLinks(references, targetId, targetElement, result)) {
+      continue;
+    }
+
+    AddMatchedCssRule(source, registry, matchedRule, result, visitedCssRules);
+    AppendReverseCssSelectorLink(source, lineStarts, root, matchedRule, result);
+    AddFocusElement(root, result);
+    MarkReverseExpandableIfResource(root, reverseExpandableEntities);
+  }
+}
+
 void AppendReverseCssReferences(std::string_view source, const std::vector<std::size_t>& lineStarts,
                                 const svg::SVGElement& root, std::string_view targetId,
                                 const svg::SVGElement& targetElement,
                                 FocusElementCollection* result,
-                                std::unordered_set<CssRuleKey, CssRuleKeyHash>* visitedCssRules,
+                                VectorSet<CssRuleKey>* visitedCssRules,
                                 std::vector<Entity>* reverseExpandableEntities,
                                 FocusTraversalBudget* budget, std::size_t depth = 0) {
   if (depth > kMaximumFocusTraversalDepth) {
@@ -1373,60 +1420,9 @@ void AppendReverseCssReferences(std::string_view source, const std::vector<std::
     return;
   }
 
-  Registry& registry = *root.entityHandle().registry();
   if (IsRenderedStyleTarget(root)) {
-    for (const svg::SVGMatchedStyleRule& matchedRule :
-         svg::CollectMatchedStyleRules(root, /*includeDeclarations=*/false)) {
-      if (!budget->consume()) {
-        return;
-      }
-      if (!matchedRule.ruleSourceRange.has_value()) {
-        continue;
-      }
-
-      std::optional<ByteRange> ruleRange = ResolveSourceRange(source, *matchedRule.ruleSourceRange);
-      if (!ruleRange.has_value()) {
-        continue;
-      }
-
-      std::vector<FragmentReference> references;
-      AppendMatchedRuleReferences(matchedRule, root, &references, budget);
-
-      bool referencesTarget = false;
-      for (const FragmentReference& reference : references) {
-        if (reference.fragmentId != targetId) {
-          continue;
-        }
-
-        referencesTarget = true;
-        if (reference.sourceOffset.has_value()) {
-          AddElementReferenceLink(*reference.sourceOffset, targetElement,
-                                  /*reverseReference=*/true, result, reference.url);
-        }
-      }
-
-      if (!referencesTarget) {
-        continue;
-      }
-
-      AddMatchedCssRule(source, registry, matchedRule, result, visitedCssRules);
-      if (matchedRule.selectorSourceRange.has_value()) {
-        std::optional<ByteRange> selectorRange =
-            ResolveSourceRange(source, *matchedRule.selectorSourceRange);
-        std::optional<std::size_t> selectorLinkSource = SelectorLinkSourceOffset(source, root);
-        if (selectorRange.has_value() && selectorLinkSource.has_value() &&
-            *selectorLinkSource <= source.size()) {
-          AddSourceReferenceLink(
-              FocusReferenceLink{
-                  .from = PointForOffset(lineStarts, *selectorLinkSource),
-                  .to = PointForOffset(lineStarts, selectorRange->start),
-              },
-              result);
-        }
-      }
-      AddFocusElement(root, result);
-      MarkReverseExpandableIfResource(root, reverseExpandableEntities);
-    }
+    AppendReverseCssRulesForElement(source, lineStarts, root, targetId, targetElement, result,
+                                    visitedCssRules, reverseExpandableEntities, budget);
   }
 
   for (auto child = SafeFirstChild(root); child.has_value();) {
@@ -1537,7 +1533,7 @@ FocusElementCollection CollectFocusElements(const svg::SVGDocument& document,
   std::vector<Entity> selectedGroupEntities;
   std::vector<Entity> reverseExpandableEntities;
   std::vector<std::string> reverseProcessedIds;
-  std::unordered_set<CssRuleKey, CssRuleKeyHash> visitedCssRules;
+  VectorSet<CssRuleKey> visitedCssRules;
   for (const svg::SVGElement& element : initialElements) {
     if (AddFocusElement(element, &result)) {
       if (IsGroupElement(element)) {
@@ -1548,7 +1544,7 @@ FocusElementCollection CollectFocusElements(const svg::SVGDocument& document,
   }
 
   const svg::SVGElement root = document.svgElement();
-  std::optional<std::unordered_map<std::string, svg::SVGElement>> elementById;
+  std::optional<VectorMap<std::string, svg::SVGElement>> elementById;
   for (std::size_t i = 0; i < result.elements.size(); ++i) {
     if (result.traversalBudget.rejected()) {
       break;
@@ -1634,11 +1630,11 @@ FocusElementCollection CollectFocusElements(const svg::SVGDocument& document,
   return result;
 }
 
-void AppendForwardReferenceElements(
-    std::string_view source, const svg::SVGElement& element,
-    const std::unordered_map<std::string, svg::SVGElement>& elementById,
-    std::vector<svg::SVGElement>* elements, std::unordered_set<Entity>* elementEntities,
-    FocusTraversalBudget* budget) {
+void AppendForwardReferenceElements(std::string_view source, const svg::SVGElement& element,
+                                    const VectorMap<std::string, svg::SVGElement>& elementById,
+                                    std::vector<svg::SVGElement>* elements,
+                                    VectorSet<Entity>* elementEntities,
+                                    FocusTraversalBudget* budget) {
   if (!HasLiveSvgTreeComponents(element) || !budget->consume()) {
     return;
   }
@@ -1747,13 +1743,13 @@ void Normalize(std::vector<LineRange>* ranges) {
 
 void DeduplicateLinks(std::vector<FocusReferenceLink>* links) {
   std::vector<FocusReferenceLink> unique;
-  std::unordered_set<FocusReferenceLink, FocusReferenceLinkHash> seen;
+  VectorSet<FocusReferenceLink> seen;
   unique.reserve(std::min(links->size(), kMaximumFocusReferenceLinks));
   for (const FocusReferenceLink& link : *links) {
     if (unique.size() >= kMaximumFocusReferenceLinks) {
       break;
     }
-    if (seen.insert(link).second) {
+    if (seen.insert(link)) {
       unique.push_back(link);
     }
   }
@@ -2094,12 +2090,12 @@ ReferenceHighlightSummary ComputeReferenceHighlightSummary(
   const svg::SVGElement root = document.svgElement();
   std::vector<svg::SVGElement> documentElements;
   AppendDocumentElements(root, &documentElements, &budget, 0, kMaximumFocusElements);
-  const std::unordered_map<std::string, svg::SVGElement> elementById =
+  const VectorMap<std::string, svg::SVGElement> elementById =
       BuildElementByIdIndex(documentElements, &budget);
 
   std::vector<svg::SVGElement> liveSelectedElements;
-  std::unordered_set<Entity> selectedEntities;
-  std::unordered_set<std::string> selectedIds;
+  VectorSet<Entity> selectedEntities;
+  VectorSet<std::string> selectedIds;
   for (const svg::SVGElement& selected : selectedElements) {
     if (!budget.consume()) {
       break;
@@ -2108,7 +2104,7 @@ ReferenceHighlightSummary ComputeReferenceHighlightSummary(
       continue;
     }
     const Entity entity = selected.unsafeEntityHandle().entity();
-    if (!selectedEntities.insert(entity).second) {
+    if (!selectedEntities.insert(entity)) {
       continue;
     }
     if (liveSelectedElements.size() >= kMaximumFocusElements) {
@@ -2130,8 +2126,8 @@ ReferenceHighlightSummary ComputeReferenceHighlightSummary(
   }
 
   const std::string_view source = document.source();
-  std::unordered_set<Entity> referencedEntities;
-  std::unordered_set<Entity> referencingEntities;
+  VectorSet<Entity> referencedEntities;
+  VectorSet<Entity> referencingEntities;
   for (const svg::SVGElement& selected : liveSelectedElements) {
     if (!budget.consume()) {
       break;
