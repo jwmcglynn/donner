@@ -134,18 +134,29 @@ bool UpdateAnchorForReplacement(AnchorT& anchor, std::size_t offset, std::size_t
   return true;
 }
 
-template <typename AnchorMapT, typename RetireCallbackT>
-void UpdateAnchorsForReplacement(AnchorMapT& anchors, std::size_t offset, std::size_t removedLength,
+template <typename AnchorVecT, typename RetireCallbackT>
+void UpdateAnchorsForReplacement(AnchorVecT& anchors, std::size_t offset, std::size_t removedLength,
                                  std::size_t insertedLength, RetireCallbackT&& retireCallback) {
   const std::size_t end = offset + removedLength;
-  for (auto it = anchors.begin(); it != anchors.end();) {
-    if (UpdateAnchorForReplacement(it->second, offset, removedLength, end, insertedLength)) {
-      it = anchors.erase(it);
+  std::size_t write = 0;
+  for (std::size_t read = 0; read < anchors.size(); ++read) {
+    if (UpdateAnchorForReplacement(anchors[read].anchor, offset, removedLength, end,
+                                   insertedLength)) {
       retireCallback();
     } else {
-      ++it;
+      if (write != read) {
+        anchors[write] = anchors[read];
+      }
+      ++write;
     }
   }
+  anchors.resize(write);
+}
+
+template <typename AnchorVecT>
+auto LowerBoundAnchor(AnchorVecT& anchors, std::uint32_t id) {
+  return std::lower_bound(anchors.begin(), anchors.end(), id,
+                          [](const auto& entry, std::uint32_t value) { return entry.id < value; });
 }
 
 }  // namespace
@@ -191,10 +202,14 @@ std::optional<SourceAnchorId> XMLSourceStore::createAnchor(std::size_t offset,
   }
 
   const SourceAnchorId id{nextAnchorId_++};
-  anchors_.emplace(id.value, Anchor{
-                                 .offset = offset,
-                                 .bias = bias,
-                             });
+  anchors_.push_back(AnchorEntry{
+      .id = id.value,
+      .anchor =
+          Anchor{
+              .offset = offset,
+              .bias = bias,
+          },
+  });
   recordCreatedAnchor();
   return id;
 }
@@ -246,7 +261,13 @@ std::optional<ResolvedSourceSpan> XMLSourceStore::resolveSpan(SourceAnchorSpan s
 }
 
 void XMLSourceStore::invalidateAnchor(SourceAnchorId id) {
-  if (id.isValid() && anchors_.erase(id.value) != 0) {
+  if (!id.isValid()) {
+    return;
+  }
+
+  const auto it = LowerBoundAnchor(anchors_, id.value);
+  if (it != anchors_.end() && it->id == id.value) {
+    anchors_.erase(it);
     recordRetiredAnchor();
   }
 }
@@ -336,8 +357,8 @@ XMLSourceStore::Anchor* XMLSourceStore::findAnchor(SourceAnchorId id) {
     return nullptr;
   }
 
-  auto it = anchors_.find(id.value);
-  return it != anchors_.end() ? &it->second : nullptr;
+  const auto it = LowerBoundAnchor(anchors_, id.value);
+  return (it != anchors_.end() && it->id == id.value) ? &it->anchor : nullptr;
 }
 
 const XMLSourceStore::Anchor* XMLSourceStore::findAnchor(SourceAnchorId id) const {
@@ -345,8 +366,8 @@ const XMLSourceStore::Anchor* XMLSourceStore::findAnchor(SourceAnchorId id) cons
     return nullptr;
   }
 
-  auto it = anchors_.find(id.value);
-  return it != anchors_.end() ? &it->second : nullptr;
+  const auto it = LowerBoundAnchor(anchors_, id.value);
+  return (it != anchors_.end() && it->id == id.value) ? &it->anchor : nullptr;
 }
 
 void XMLSourceStore::recordCreatedAnchor() {

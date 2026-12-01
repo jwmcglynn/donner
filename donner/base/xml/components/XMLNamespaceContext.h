@@ -1,21 +1,21 @@
 #pragma once
 /// @file
 
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <limits>
-#include <map>
 #include <memory>
 #include <optional>
-#include <type_traits>
-#include <unordered_map>
-#include <unordered_set>
+#include <utility>
+#include <vector>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/RcString.h"
 #include "donner/base/SmallVector.h"
+#include "donner/base/VectorMap.h"
+#include "donner/base/VectorSet.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -70,7 +70,7 @@ public:
       return;
     }
 
-    declarations_[entity].insert_or_assign(prefix.value(), uri);
+    declarations_[entity].insertOrAssign(prefix.value(), uri);
     invalidateScopes();
   }
 
@@ -87,11 +87,10 @@ public:
       return;
     }
 
-    const auto it = declarations_.find(entity);
-    if (it != declarations_.end()) {
+    if (auto* it = declarations_.find(entity); it != declarations_.end()) {
       it->second.erase(prefix.value());
       if (it->second.empty()) {
-        declarations_.erase(it);
+        declarations_.eraseUnsorted(it);
       }
     }
 
@@ -124,12 +123,11 @@ public:
       return resolveNamespaceUriUncached(registry, entity, prefix);
     }
 
-    const auto it = scope.find(prefix);
-    if (it == scope.end()) {
-      return std::nullopt;
+    if (const auto* match = scope.find(prefix); match != scope.end()) {
+      return match->second;
     }
 
-    return it->second;
+    return std::nullopt;
   }
 
   /**
@@ -163,18 +161,10 @@ public:
 private:
   /// Namespace declarations made by a single element, mapping prefix to URI. The default
   /// namespace (`xmlns="..."`) uses an empty prefix.
-  using DeclarationMap = std::map<RcString, RcString>;
+  using DeclarationMap = VectorMap<RcString, RcString>;
 
   /// Every prefix in scope for an element: its own declarations layered over its ancestors'.
   using ScopeMap = DeclarationMap;
-
-  /// Hash for an \c Entity key, which is a scoped enum over an integer id.
-  struct EntityHash {
-    std::size_t operator()(Entity entity) const {
-      return std::hash<std::underlying_type_t<Entity>>{}(
-          static_cast<std::underlying_type_t<Entity>>(entity));
-    }
-  };
 
   /// Map the `xmlns` or `xmlns:prefix` attribute name to the prefix it declares, or
   /// `std::nullopt` if the name is not a namespace declaration.
@@ -209,10 +199,8 @@ private:
         maximumNodes == std::numeric_limits<std::uint64_t>::max() ? maximumNodes : maximumNodes + 1;
     Entity current = entity;
     while (current != entt::null && remaining > 0) {
-      const auto declarations = declarations_.find(current);
-      if (declarations != declarations_.end()) {
-        const auto match = declarations->second.find(prefix);
-        if (match != declarations->second.end()) {
+      if (const auto* it = declarations_.find(current); it != declarations_.end()) {
+        if (const auto* match = it->second.find(prefix); match != it->second.end()) {
           return match->second;
         }
       }
@@ -247,8 +235,7 @@ private:
 
     Entity current = entity;
     while (current != entt::null) {
-      const auto it = scopeCache_.find(current);
-      if (it != scopeCache_.end()) {
+      if (const auto* it = scopeCache_.find(current); it != scopeCache_.end()) {
         nearestCached = &it->second;
         break;
       }
@@ -261,6 +248,10 @@ private:
       }
     }
 
+    if (pending.empty()) {
+      return *nearestCached;
+    }
+
     // Extend that scope back down towards `entity`, caching each level on the way.
     std::shared_ptr<const ScopeMap> scope = *nearestCached;
     for (size_t i = pending.size(); i > 0; --i) {
@@ -269,13 +260,12 @@ private:
       if (scopeCacheRejected_) {
         return EmptyScope();
       }
-      scopeCache_.insert_or_assign(pendingEntity, scope);
+      scopeCache_.insertOrAssign(pendingEntity, scope);
       ++scopeResolutionCount_;
     }
 
-    // `entity` is either the deepest entry just cached, or was already cached.
-    const auto it = scopeCache_.find(entity);
-    return it != scopeCache_.end() ? it->second : *nearestCached;
+    const auto* cached = scopeCache_.find(entity);
+    return cached != scopeCache_.end() ? cached->second : EmptyScope();
   }
 
   /**
@@ -295,7 +285,7 @@ private:
       return parentScope;
     }
 
-    const auto it = declarations_.find(entity);
+    const auto* it = declarations_.find(entity);
     if (it == declarations_.end() || it->second.empty()) {
       return parentScope;
     }
@@ -311,7 +301,7 @@ private:
 
     auto extended = std::make_shared<ScopeMap>(*parentScope);
     for (const auto& [prefix, uri] : it->second) {
-      extended->insert_or_assign(prefix, uri);
+      extended->insertOrAssign(prefix, uri);
     }
 
     if (extended->size() > maximumCachedScopeBindings_ - cachedScopeBindings_) {
@@ -358,11 +348,11 @@ private:
   }
 
   void recomputeCachedScopeBindings() {
-    std::unordered_set<const ScopeMap*> seen;
+    VectorSet<const ScopeMap*> seen;
     std::size_t total = 0;
     for (const auto& [entity, scope] : scopeCache_) {
       (void)entity;
-      if (scope && seen.insert(scope.get()).second) {
+      if (scope && seen.insert(scope.get())) {
         total += scope->size();
       }
     }
@@ -383,7 +373,7 @@ private:
   }
 
   /// Namespace declarations made by each element that has any.
-  std::unordered_map<Entity, DeclarationMap, EntityHash> declarations_;
+  VectorMap<Entity, DeclarationMap> declarations_;
 
   /**
    * Resolved scopes, rebuilt on demand after any declaration or tree-structure change.
@@ -396,7 +386,7 @@ private:
    * subtree, and entt bumps an entity's version when the id is released, so a recycled id is a
    * different key and can never hit a stale entry.
    */
-  mutable std::unordered_map<Entity, std::shared_ptr<const ScopeMap>, EntityHash> scopeCache_;
+  mutable VectorMap<Entity, std::shared_ptr<const ScopeMap>> scopeCache_;
 
   std::size_t maximumCachedScopeBindings_ = kMaximumCachedScopeBindings;
   mutable std::size_t cachedScopeBindings_ = 0;

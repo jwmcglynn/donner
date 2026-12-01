@@ -7,13 +7,13 @@
 #include <optional>
 #include <span>
 #include <string_view>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/FileOffset.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/VectorSet.h"
 #include "donner/css/Specificity.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
@@ -514,7 +514,7 @@ private:
   void resetContextualAnimationWork();
 
   bool ownerActive_ = false;
-  std::unordered_set<const Registry*> activeRegistries_;
+  VectorSet<const Registry*> activeRegistries_;
   std::shared_ptr<AnimationContextualWorkBudget> contextualAnimationWork_;
   std::size_t externalInstanceWork_ = 0;
   std::size_t externalMeasureWork_ = 0;

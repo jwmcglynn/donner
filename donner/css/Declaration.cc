@@ -1,9 +1,11 @@
 #include "donner/css/Declaration.h"
 
 #include <limits>
-#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "donner/base/StringUtils.h"
+#include "donner/base/VectorMap.h"
 
 namespace donner::css {
 
@@ -96,16 +98,17 @@ bool ReplacesStyleDeclaration(const Declaration& previous, const Declaration& ne
   return next.important || !previous.important || !respectsImportance;
 }
 
-std::unordered_map<std::string, size_t> SelectStyleUpdates(std::span<const Declaration> updates) {
-  // Build set of update property names for O(1) lookup.
-  std::unordered_map<std::string, size_t> updateIndexByName;
+using StyleUpdateIndex = VectorMap<std::string, size_t>;
+
+StyleUpdateIndex SelectStyleUpdates(std::span<const Declaration> updates) {
+  StyleUpdateIndex updateIndexByName;
   updateIndexByName.reserve(updates.size());
   for (size_t i = 0; i < updates.size(); ++i) {
     if (updates[i].variableReferences == VariableReferences::Invalid) {
       continue;
     }
     // Custom properties and ordinary variable values retain importance before source order.
-    const auto [it, inserted] = updateIndexByName.try_emplace(PropertyKey(updates[i].name), i);
+    const auto [it, inserted] = updateIndexByName.tryEmplace(PropertyKey(updates[i].name), i);
     if (!inserted && ReplacesStyleDeclaration(updates[it->second], updates[i])) {
       it->second = i;
     }
@@ -273,7 +276,7 @@ std::string mergeStyleDeclarations(std::span<const Declaration> existing,
   };
   for (std::size_t i = 0; i < existing.size(); ++i) {
     const auto& decl = existing[i];
-    const auto update = updateIndexByName.find(PropertyKey(decl.name));
+    const auto* update = updateIndexByName.find(PropertyKey(decl.name));
     if (update == updateIndexByName.end() ||
         !ReplacesStyleDeclaration(decl, updates[update->second])) {
       append(decl, existingSpellings, i);
@@ -283,7 +286,7 @@ std::string mergeStyleDeclarations(std::span<const Declaration> existing,
   // Emit the selected occurrences in source order.
   for (size_t i = 0; i < updates.size(); ++i) {
     const std::string key = PropertyKey(updates[i].name);
-    const auto selected = updateIndexByName.find(key);
+    const auto* selected = updateIndexByName.find(key);
     if (selected != updateIndexByName.end() && selected->second == i) {
       append(updates[i], updateSpellings, i);
     }

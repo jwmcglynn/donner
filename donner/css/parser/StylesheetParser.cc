@@ -5,12 +5,12 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <map>
 #include <span>
 #include <vector>
 
 #include "donner/base/StringUtils.h"
 #include "donner/base/Utils.h"
+#include "donner/base/VectorMap.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/base/parser/DataUrlParser.h"
 #include "donner/css/FontFace.h"
@@ -796,7 +796,7 @@ struct StylesheetParseState {
   std::vector<FontFace> fontFaces;
   std::vector<ImportRule> imports;
   StylesheetLayers layers;
-  std::map<std::pair<LayerId, RcString>, LayerId> namedLayers;
+  VectorMap<std::pair<LayerId, RcString>, LayerId> namedLayers;
   Stylesheet::SecurityStats securityStats;
   std::size_t nestedRulesRemaining = 0;
   bool importsAllowed = true;
@@ -830,8 +830,8 @@ std::optional<LayerId> AddLayerSegment(StylesheetParseState& state, LayerId pare
                                        const RcString& name) {
   const auto key = std::pair(parent, name);
   if (!name.empty()) {
-    if (const auto it = state.namedLayers.find(key); it != state.namedLayers.end()) {
-      return it->second;
+    if (const auto* existing = state.namedLayers.find(key); existing != state.namedLayers.end()) {
+      return existing->second;
     }
   }
   if (state.layers.nodes.size() == Stylesheet::kMaximumLayers) {
@@ -840,7 +840,7 @@ std::optional<LayerId> AddLayerSegment(StylesheetParseState& state, LayerId pare
   const LayerId layer = static_cast<LayerId>(state.layers.nodes.size());
   state.layers.nodes.push_back({parent, name});
   if (!name.empty()) {
-    state.namedLayers.emplace(key, layer);
+    state.namedLayers.tryEmplace(key, layer);
   }
   return layer;
 }
@@ -865,12 +865,9 @@ std::optional<LayerId> AddLayerPath(StylesheetParseState& state, LayerId parent,
 }
 
 void UndoNewLayers(StylesheetParseState& state, std::size_t checkpoint) {
-  while (state.layers.nodes.size() > checkpoint) {
-    const auto& node = state.layers.nodes.back();
-    if (!node.name.empty()) {
-      state.namedLayers.erase({node.parent, node.name});
-    }
-    state.layers.nodes.pop_back();
+  state.layers.nodes.resize(checkpoint);
+  while (!state.namedLayers.empty() && state.namedLayers.back().second >= checkpoint) {
+    state.namedLayers.popBack();
   }
 }
 
