@@ -1,8 +1,10 @@
 /// @file
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string_view>
 
 #include "donner/svg/SVGDocument.h"
@@ -167,6 +169,61 @@ void RegisterTinySkiaBackend();
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
 /// Registers the geode test backend (linked only in the geode-enabled build).
 void RegisterGeodeBackend();
+
+/// What the Geode test backend's frame stall bound depends on, passed in so the derivation can be
+/// tested on its own.
+struct TestFrameStallInputs {
+  /// Bazel's `TEST_TIMEOUT`, or null outside Bazel.
+  std::optional<std::chrono::milliseconds> testTimeout;
+  /// The per-case watchdog budget: `DONNER_TEST_TIMEOUT_SECONDS`, else its 60-second default.
+  std::chrono::milliseconds perCaseBudget;
+  /// Time since the test run started.
+  std::chrono::milliseconds elapsed;
+};
+
+/// Time kept between the end of a frame stall wait and the watchdog deadline, so the stall is
+/// reported before the watchdog fires.
+inline constexpr std::chrono::milliseconds kTestFrameStallReportMargin = std::chrono::seconds(2);
+
+/**
+ * How long a test frame's GPU work may go without completing a submission before the Geode test
+ * backend reports a stall.
+ *
+ * The production bound (`geode::kDefaultGpuWaitTimeout`, 5 seconds) counts progress per completed
+ * submission, and a software rasterizer completes a submission only when all of its work is done,
+ * so one heavy frame on a busy executor can go longer than that without signalling while it is
+ * still running. A correctness test only needs to catch a device that really stopped, so it waits
+ * longer, and never less than the production bound:
+ *
+ * - `max(production bound, min(testTimeout / 2, perCaseBudget / 2))`;
+ * - then at most the time left before the watchdog's whole-run deadline (`testTimeout` less the
+ *   watchdog margin, minus `elapsed` and \ref kTestFrameStallReportMargin), but only while that is
+ *   still at least the production bound. Nearer the deadline the production bound applies, and if
+ *   the run reaches the deadline the watchdog names the case.
+ *
+ * @param inputs The test timeout, per-case budget and elapsed time.
+ */
+std::chrono::milliseconds TestFrameStallBoundFor(const TestFrameStallInputs& inputs);
+
+/// How many times per process the Geode backend replaces its shared test device after a loss.
+/// Past this the lost device is kept, so a defect that loses the device in every case fails fast
+/// instead of creating a device per case.
+inline constexpr int kMaxSharedGeodeTestDeviceReplacements = 2;
+
+/// Declares the Geode backend's shared test device lost, as a failed frame would, creating the
+/// device first if needed. Test seam.
+void MarkSharedGeodeTestDeviceLostForTesting();
+
+/// The Geode backend's current shared test device, for identity checks only; null before the first
+/// render or after a replacement until the next one. Test seam.
+const void* SharedGeodeTestDeviceForTesting();
+
+/// How many lost shared test devices the Geode backend has replaced in this process. Test seam.
+int SharedGeodeTestDeviceReplacementsForTesting();
+
+/// Forgets earlier replacements, so a test that spent the cap leaves later tests a working device.
+/// Test seam.
+void ResetSharedGeodeTestDeviceReplacementsForTesting();
 #endif
 
 // ---------------------------------------------------------------------------
