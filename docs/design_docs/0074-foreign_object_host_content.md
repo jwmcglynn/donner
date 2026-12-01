@@ -74,7 +74,7 @@ the whole path.
 
 ## Next Steps
 
-- Land stages 4 and 6, which are in review, stacked in that order.
+- Land stage 6, the video example, which is in review.
 - Implement stage 5 (compositor performance for bound frames).
 - Get a maintainer decision on the video decoder dependency and the test clip (Open Questions).
 
@@ -125,16 +125,18 @@ is on `main`.
         testing.
   - [x] Compositor correctness: a new frame reaches the composited output through the compositor's
         existing dirty path, redrawing only the segments and layers that draw the element.
-- [ ] Stage 4: GPU texture frames on Geode.
-  - [ ] `geode::WrapHostTexture` with device identity, format and usage validation and the retire
+- [x] Stage 4: GPU texture frames on Geode.
+  - [x] `geode::WrapHostTexture` with device identity, format and usage validation and the retire
         signal described below.
-  - [ ] Draw through the element's transform, clip, mask, opacity and filter state; retire the frame
+  - [x] Draw through the element's transform, clip, mask, opacity and filter state; retire the frame
         only after every submission that sampled it completes, and on device loss.
-  - [ ] Lifetime tests that `onRetired` fires exactly once for a frame that is never bound, a bound
-        element removed from the DOM, a document destroyed with frames bound, and a renderer or
-        device torn down with retirements pending.
-  - [ ] Readback accounting tests that require zero readbacks and zero uploads for GPU frames,
-        including when the compositor re-rasterizes the segment or layer that draws one.
+  - [x] Lifetime tests that `onRetired` fires exactly once for a frame replaced or cleared before
+        any draw, a wrapped frame never bound and then dropped, a bound element removed from the
+        DOM, a document destroyed with frames bound, renderer teardown, device teardown and device
+        loss; and callback reentrancy tests.
+  - [x] Readback accounting tests that require zero readbacks and zero uploads for GPU frames,
+        including when the compositor re-rasterizes the segment or layer that draws one, counted
+        for every renderer on the device.
 - [ ] Stage 5: compositor performance for bound frames.
   - [ ] Publish a `HintSource::Animation` compositor hint for every element with a bound frame, so
         the element is promoted to its own layer.
@@ -286,25 +288,38 @@ namespace donner::geode {
 /// Thread-safe retirement state of a host texture lent to Donner.
 class HostTextureLease {
 public:
-  /// True once Donner will never sample the texture again.
+  /// True once Donner will never sample the texture again. Any thread may ask.
   bool retired() const;
+  /// The texture handle, once, after retirement; a null handle before it or on a second call.
+  gpu::Texture reclaimTexture();
 };
 
 /// A host texture wrapped for binding, and the lease that reports its retirement.
 struct HostTextureFrame {
-  svg::RendererImage frame;                       //!< Pass to setRenderTarget.
-  std::shared_ptr<const HostTextureLease> lease;  //!< Query or keep for retirement.
+  svg::RendererImage frame;                 //!< Pass to setRenderTarget.
+  std::shared_ptr<HostTextureLease> lease;  //!< Query, keep, or reclaim the texture from.
 };
 
 /**
- * Wrap a host-owned texture as a frame for SVGForeignObjectElement::setRenderTarget. The texture
- * must belong to \p device, be RGBA8 with premultiplied alpha, and allow texture binding.
+ * Wrap a host-owned texture as a frame for SVGForeignObjectElement::setRenderTarget. The handle
+ * moves into the frame. The texture must be one \p device allocated, RGBA8 with premultiplied
+ * alpha and one sample, allow sampling, and be at least \p dimensions large.
  *
- * @param onRetired Called exactly once, without document access held, when Donner will never
- *   sample the texture again. It must not block and must not call document APIs.
+ * @param onRetired Called exactly once when Donner will never sample the texture again, on the
+ *   device's thread, from GeodeDevice::processHostTextureRetirements or the device's teardown.
+ *   Donner holds no document access when it runs it.
  */
 HostTextureFrame WrapHostTexture(GeodeDevice& device, gpu::Texture texture, Vector2i dimensions,
                                  std::function<void()> onRetired = {});
+}  // namespace donner::geode
+
+namespace donner::geode {
+class GeodeDevice {
+public:
+  /// Retires the lent textures nothing samples any more and runs the callbacks of every lease
+  /// retired so far. Never waits on the GPU.
+  void processHostTextureRetirements();
+};
 }  // namespace donner::geode
 ```
 
@@ -320,31 +335,49 @@ code while it holds document access, the same rule animation events follow. The 
 component on the element holding a shared reference to the frame, captured once at the start of a
 draw so a frame samples one consistent image even if the host binds a newer one on another thread.
 Binding is a document write and goes through the document's normal mutation access, so it is safe
-under `ThreadingMode::ConcurrentDom`.
+under `ThreadingMode::ConcurrentDom`. A draw recorded for replay there does not sample texture
+frames: they paint nothing in it and are counted, as on TinySkia.
+
+Ownership. The texture handle moves into the frame, because `gpu::Texture` is a move-only owning
+handle. When the lease retires, `HostTextureLease::reclaimTexture()` returns the handle once, so a
+host can write it again and wrap it for a later frame. A handle reclaimed after its device was lost
+or torn down names nothing usable.
 
 Lifetime. Donner holds each frame until the work that sampled it completes. On TinySkia that is the
 end of the draw: the binding holds the frame, and the renderer keeps no copy of its pixels after the
-draw. On Geode a texture frame is
-parked with the device's handle retirement and retired at the first frame boundary that no open
-submission precedes, the same rule `GeodeImageResidency` follows for decoded images. Retirement is
+draw. On Geode a released texture frame is fenced to the device's last submission when the device
+next processes retirements, and retires once that submission has completed. Retirement is
 signalled explicitly, not through reference counts: `HostTextureLease::retired()` becomes true and
-`onRetired` runs once, on the thread that processes the device's retirements and never under
-document access. A frame that is replaced or cleared before any draw sampled it retires at the
-next retirement pass. A host that recycles textures through a pool reuses a texture only after its
-lease reports retirement.
+`onRetired` runs once, from `GeodeDevice::processHostTextureRetirements`, which
+`RendererGeode::drawDocument` calls after each draw; a host that composites without `drawDocument`
+calls it between frames. Retirement never waits on the GPU, and renderer teardown and compositor
+frames neither wait for it nor run callbacks. A frame that is replaced or cleared before any draw
+sampled it retires once the submissions made before its release complete, which can be a later
+retirement pass than the next. A host that recycles textures through a pool reuses a texture only
+after its lease reports retirement.
 
 `onRetired` fires exactly once in every lifetime, including teardown: when a wrapped frame is never
 bound and its last reference is dropped; when a bound element is removed from the DOM; when the
-document is destroyed with frames still bound; and when the renderer or the device is torn down
-with retirements pending, in which case the frames retire during that teardown before the device
-handles are released.
+document is destroyed with frames still bound; and when the device is torn down, in which case
+every frame retires during that teardown, after its queue is idle and before its handles are
+released. A renderer's teardown releases its frames without waiting; their leases retire at the
+device's next retirement pass, or at the device's teardown when the renderer held the last
+reference to the device.
+
+Donner holds no document access when it runs a callback. A callback may reclaim, write and wrap
+the texture again, bind the next frame (taking document access itself), and drop the renderer or
+its last reference to the device. It must not block on other threads, process retirements or draw
+a document, or use the device during that device's teardown.
 
 Scope. The first version of `WrapHostTexture` supports native Geode hosts, called on the thread
 that owns the GPU device. Texture objects never cross threads or workers: GPU composition stays
 GPU resident with one device owner, and workers carry only commands and resource identities. The
 browser and Wasm editor path, where the application thread owns the device and raster workers
 dispatch commands, is out of scope until it is designed; there, a frame would need a resource
-identity owned by the device thread rather than a transported texture.
+identity owned by the device thread rather than a transported texture. WebAssembly builds refuse
+every host texture: the frame paints nothing and is counted. A frame belongs to the `GeodeDevice`
+context that wrapped it. Contexts never share a runtime device, so a renderer on any other context
+paints nothing for it and counts it.
 
 Ordering. The host finishes writing a texture before binding it: its writes, through
 `gpu::Device::writeTexture` or its own encoders, are submitted to the same device's queue before
@@ -486,9 +519,12 @@ reaching host content it was not given, and malformed host frames.
 - Frame validation. A bound frame must have positive dimensions no larger than the image decode
   limit (16384 pixels per side) and, for a CPU frame, a row stride that covers its width and fits
   its pixel buffer; `setRenderTarget` refuses anything else, counts it and keeps the previous
-  frame. On Geode a texture frame must also have an RGBA8 premultiplied format, texture-binding
-  usage and the drawing device; a frame that fails those checks at draw time paints nothing and
-  increments a counter. Neither aborts the frame.
+  frame. On Geode a texture frame must belong to the wrapping device, be a texture that device
+  allocated (not a registration of another context's export or a surface frame), be RGBA8Unorm
+  premultiplied with one sample, allow sampled usage and be at least the frame's dimensions; every
+  runtime texture is 2D with one layer and one mip level. A frame that fails these checks still
+  binds, paints nothing and increments a counter, and its lease retires as usual. Neither aborts the
+  frame.
 - Parser. Foreign children are ordinary XML subtrees, charged to the existing element-count and
   depth caps; the parser fuzzer corpus gains `foreignObject` seeds with XHTML, nested `svg` and
   hostile geometry.
@@ -520,8 +556,11 @@ reaching host content it was not given, and malformed host frames.
   texture frames paint nothing and are never read back; validation, budget and extreme-geometry
   limits; painted bounds and hit testing; the invalidation and compositor checks described above.
 - Stage 4: Geode readback and upload accounting asserts zero for texture frames, including through
-  compositor re-rasterization; device-mismatch and invalid-frame tests; lifetime tests that the
-  host's texture reference is released only after retirement.
+  compositor re-rasterization and for every renderer on the device; device-mismatch and
+  invalid-frame tests; lifetime tests that the host's texture reference is released only after
+  retirement; callback reentrancy (a callback that drops the renderer and its device, and one that
+  binds the next frame); and a new host frame per composite adding no queue-idle waits over CPU
+  frames and running no callback inside a composite.
 - Stage 6: the example runs as a test that decodes the committed clip, checks frame count and size,
   and compares one rendered frame with an expected bitmap composed from the same decoded pixels.
 

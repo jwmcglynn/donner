@@ -27,9 +27,10 @@ namespace donner::svg {
  * tree and in the source, but are never drawn, including any SVG elements among them, and they
  * never count toward a bounding box. Instead, the host application can bind a frame of pixels to
  * the element with \ref SVGForeignObjectElement::setRenderTarget, which the element draws stretched
- * to fill its rectangle. The rectangle is the element's object bounding box: an ancestor's
- * `filter`, `mask` and `clip-path` with `objectBoundingBox` units include it, and the element's own
- * `filter`, `mask` and `clip-path` size against it. The element is an eligible child of \ref
+ * to fill its rectangle: CPU pixels on any renderer, or on Geode a host GPU texture sampled
+ * directly. The rectangle is the element's object bounding box: an ancestor's `filter`, `mask` and
+ * `clip-path` with `objectBoundingBox` units include it, and the element's own `filter`, `mask` and
+ * `clip-path` size against it. The element is an eligible child of \ref
  * xml_switch, so a fallback can follow it. A non-empty `requiredExtensions` is false unless the
  * host declares every extension it lists with `SVGDocument::setSupportedExtensions`, so the
  * `<text>` fallback draws unless the host declares the XHTML namespace:
@@ -164,8 +165,13 @@ public:
    * with straight alpha, converted once when bound if needed, and are charged to the decoded-image
    * budget the document's `<image>` elements share. A replacement is charged for both frames at
    * once, until the previous frame is released, so a frame larger than the room left beside the
-   * bound frame is refused. A GPU frame (a \ref RendererTextureSnapshot) can be bound but paints
-   * nothing yet.
+   * bound frame is refused.
+   *
+   * A GPU frame wraps a host texture with `geode::WrapHostTexture` (see `GeodeHostTexture.h`). A
+   * Geode renderer on the texture's device samples it directly, with no readback and no upload,
+   * and Donner hands the texture back through the frame's lease once nothing samples it. Any other
+   * renderer, including the TinySkia renderer and a recorded concurrent-DOM draw, paints nothing
+   * for a GPU frame and counts it.
    *
    * @param frame Frame to bind.
    * @return False, leaving the previous binding, when the frame is invalid or a CPU frame would

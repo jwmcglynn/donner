@@ -72,7 +72,9 @@ struct RenderTargetCounters {
   std::uint64_t invalidFrames = 0;
   /// CPU frames refused by the document's decoded-image budget.
   std::uint64_t budgetRefusals = 0;
-  /// Draws of a GPU frame, which paint nothing because GPU frames are not supported yet.
+  /// Draws of a GPU frame that painted nothing: on a renderer that cannot sample it (TinySkia, a
+  /// recorded concurrent-DOM draw, a renderer on another device) or for a frame that failed the
+  /// device, format or usage checks or whose device was lost.
   std::uint64_t skippedTextureDraws = 0;
 };
 

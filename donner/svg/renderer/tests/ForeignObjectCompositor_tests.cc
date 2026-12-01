@@ -11,20 +11,30 @@
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/SVGForeignObjectElement.h"
+#include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
+
+#ifdef DONNER_GEODE_BACKEND_AVAILABLE
+#include "donner/svg/renderer/GeodeHostTexture.h"
+#include "donner/svg/renderer/RendererGeode.h"
+#include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/tests/HostTextureTestUtils.h"
+#endif
 
 namespace donner::svg {
 namespace {
@@ -34,6 +44,7 @@ using editor::tests::CompareBitmapToBitmap;
 using editor::tests::PixelmatchIdentityParams;
 using testing::Eq;
 using testing::Ge;
+using testing::IsFalse;
 using testing::IsTrue;
 
 const RenderViewport kViewport{.size = Vector2d(32, 16)};
@@ -365,6 +376,157 @@ TEST(ForeignObjectCompositorTests, BindingSurvivesHitTestBeforeFrame) {
       },
       /*expectStillPending=*/true, "compositor_binding_hit_test");
 }
+
+#ifdef DONNER_GEODE_BACKEND_AVAILABLE
+/// A host texture frame of one color, on \p device.
+geode::HostTextureFrame HostFrame(geode::GeodeDevice& device, test::Texel color,
+                                  std::function<void()> onRetired = {}) {
+  return geode::WrapHostTexture(
+      device, test::MakeHostTexture(device, Vector2i(4, 3), [color](int, int) { return color; }),
+      Vector2i(4, 3), std::move(onRetired));
+}
+
+/// The document every Geode host texture case composites: the frame, a promoted divider and a
+/// `<use>` copy of the frame, so a rebind re-rasterizes segments through offscreen renderers.
+std::optional<SVGDocument> HostTextureDocument() {
+  return Parse(std::string(kElement) + std::string(kDivider) +
+               "<use id='copy' href='#fo' x='20'/>");
+}
+
+TEST(ForeignObjectCompositorTests, HostTextureFrameStaysGpuResident) {
+  // A host texture frame reaches the composited output through the same dirty path as a CPU frame,
+  // sampled by the segment's re-raster on the device: no readback and no upload in the frame, from
+  // the main renderer or any offscreen instance on the device.
+  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::optional<SVGDocument> document = HostTextureDocument();
+  ASSERT_THAT(document.has_value(), IsTrue());
+  SVGForeignObjectElement element = document->querySelector("#fo")->cast<SVGForeignObjectElement>();
+  ASSERT_THAT(element.setRenderTarget(HostFrame(*device, {200, 40, 40, 255}).frame), IsTrue());
+
+  RendererGeode renderer(device);
+  CompositorController compositor(*document, renderer);
+  compositor.renderFrame(kViewport);
+  compositor.promoteEntity(EntityOf(*document, "divider"));
+  compositor.renderFrame(kViewport);
+  ASSERT_THAT(compositor.layerCount(), Ge(1u));
+
+  test::DeviceTextureUploadCounter uploads(*device);
+  RendererDriver reference(renderer);
+  for (const test::Texel color : {test::Texel{40, 200, 40, 255}, test::Texel{40, 40, 200, 255}}) {
+    // The device's readback count covers every renderer on it, offscreen instances included.
+    (void)device->consumeReadbackStats();
+    (void)uploads.consumeTextureWriteBytes();
+    const geode::HostTextureFrame frame = HostFrame(*device, color);
+    (void)uploads.consumeTextureWriteBytes();  // The host's own write of the new texture.
+    ASSERT_THAT(element.setRenderTarget(frame.frame), IsTrue());
+    compositor.renderFrame(kViewport);
+    EXPECT_THAT(device->consumeReadbackStats().count, Eq(0));
+    EXPECT_THAT(uploads.consumeTextureWriteBytes(), Eq(0u));
+    // The captures below are the test's own explicit readbacks.
+    const RendererBitmap composited = renderer.takeSnapshot();
+    reference.draw(*document);
+    CompareBitmapToBitmap(composited, renderer.takeSnapshot(),
+                          "foreign_object_compositor_host_texture", PixelmatchIdentityParams());
+  }
+  EXPECT_THAT(
+      document->registry().ctx().get<components::RenderTargetCounters>().skippedTextureDraws,
+      Eq(0u));
+}
+
+/// Queue-idle waits on \p device across \p frames composites of the host texture document, each
+/// after \p bind binds a new frame to `#fo`. The host retires leases between composites, and
+/// \p compositing is true exactly while a composite runs.
+template <typename Bind>
+std::uint64_t QueueWaitsAcrossComposites(geode::GeodeDevice& device, SVGDocument& document,
+                                         RendererGeode& renderer, int frames, bool& compositing,
+                                         Bind bind) {
+  SVGForeignObjectElement element = document.querySelector("#fo")->cast<SVGForeignObjectElement>();
+  // The pixel-identity check creates and tears down an offscreen renderer on the device inside
+  // every composite.
+  CompositorController compositor(document, renderer,
+                                  compositor::CompositorConfig{.verifyPixelIdentity = true});
+  const auto composite = [&] {
+    compositing = true;
+    compositor.renderFrame(kViewport);
+    compositing = false;
+  };
+  bind(element, 0);
+  composite();
+  compositor.promoteEntity(EntityOf(document, "divider"));
+  composite();
+  EXPECT_THAT(compositor.layerCount(), Ge(1u));
+  std::uint64_t waits = 0;
+  for (int i = 1; i <= frames; ++i) {
+    bind(element, i);
+    const std::uint64_t before = device.queueIdleWaitCountForTesting();
+    composite();
+    waits += device.queueIdleWaitCountForTesting() - before;
+    EXPECT_THAT(compositor.lastRenderFrameStats().pixelIdentityVerification,
+                Eq(compositor::PixelIdentityVerificationStatus::Compared));
+    device.processHostTextureRetirements();
+  }
+  return waits;
+}
+
+TEST(ForeignObjectCompositorTests, HostTextureFramePerCompositeNeitherWaitsNorCallsBack) {
+  // A host binding a new texture frame before every composite: the composites, which tear down an
+  // offscreen renderer on the device, add no queue-idle waits over the same composites with CPU
+  // frames, and run no lease callbacks; every lease retires once, outside document access.
+  constexpr int kFrames = 4;
+  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+
+  std::uint64_t cpuWaits = 0;
+  {
+    std::optional<SVGDocument> document = HostTextureDocument();
+    ASSERT_THAT(document.has_value(), IsTrue());
+    RendererGeode renderer(device);
+    bool compositing = false;
+    cpuWaits = QueueWaitsAcrossComposites(
+        *device, *document, renderer, kFrames, compositing,
+        [](SVGForeignObjectElement& element, int i) {
+          EXPECT_THAT(element.setRenderTarget(Frame(static_cast<std::uint8_t>(40 * i), 200)),
+                      IsTrue());
+        });
+  }
+
+  std::optional<SVGDocument> document = HostTextureDocument();
+  ASSERT_THAT(document.has_value(), IsTrue());
+  std::vector<std::shared_ptr<geode::HostTextureLease>> leases;
+  std::vector<int> calls(kFrames + 1, 0);
+  bool calledUnderAccess = false;
+  bool calledDuringComposite = false;
+  bool compositing = false;
+  std::uint64_t hostWaits = 0;
+  {
+    RendererGeode renderer(device);
+    hostWaits = QueueWaitsAcrossComposites(
+        *device, *document, renderer, kFrames, compositing,
+        [&](SVGForeignObjectElement& element, int i) {
+          geode::HostTextureFrame frame =
+              HostFrame(*device, {static_cast<std::uint8_t>(40 * i), 40, 200, 255}, [&, i] {
+                ++calls[i];
+                calledUnderAccess |= document->handle()->currentThreadHasAccess();
+                calledDuringComposite |= compositing;
+              });
+          leases.push_back(frame.lease);
+          EXPECT_THAT(element.setRenderTarget(std::move(frame.frame)), IsTrue());
+        });
+  }
+  EXPECT_THAT(hostWaits, Eq(cpuWaits)) << "host frames add no queue-idle waits to a composite";
+
+  document->querySelector("#fo")->cast<SVGForeignObjectElement>().clearRenderTarget();
+  (void)device->waitForQueueIdle();
+  device->processHostTextureRetirements();
+  ASSERT_THAT(leases.size(), Eq(static_cast<std::size_t>(kFrames + 1)));
+  for (int i = 0; i <= kFrames; ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_THAT(leases[i]->retired(), IsTrue());
+    EXPECT_THAT(calls[i], Eq(1));
+  }
+  EXPECT_THAT(calledUnderAccess, IsFalse());
+  EXPECT_THAT(calledDuringComposite, IsFalse()) << "no callback runs inside a composite";
+}
+#endif
 
 }  // namespace
 }  // namespace donner::svg

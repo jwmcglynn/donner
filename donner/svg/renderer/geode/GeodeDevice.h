@@ -20,6 +20,7 @@
 #include "donner/svg/renderer/geode/GeodeGpuContext.h"
 #include "donner/svg/renderer/geode/GeodeGpuWait.h"
 #include "donner/svg/renderer/geode/GeodeHandleRetirement.h"
+#include "donner/svg/renderer/geode/GeodeHostTextureRetirement.h"
 
 namespace donner::svg {
 class RendererGeodeTextureSnapshot;
@@ -286,6 +287,12 @@ public:
   GpuWaitResult waitForQueueIdle(
       std::chrono::milliseconds stallBound = kDefaultGpuWaitTimeout) const;
 
+  /// Number of \ref waitForQueueIdle calls on this context so far, including ones that returned at
+  /// once. Test accessor.
+  [[nodiscard]] uint64_t queueIdleWaitCountForTesting() const {
+    return queueIdleWaitCount_.load(std::memory_order_relaxed);
+  }
+
   /// On native Metal, admit frame work only when fewer than three submissions remain outstanding.
   /// Waits only for the oldest serial needed to make room. Other backends keep their own pacing.
   /// @return False if the queue reported a failure or stopped progressing.
@@ -472,6 +479,25 @@ public:
   /// Releases the handles other threads retired to this context. Call on this context's thread;
   /// the renderer does at every frame boundary.
   void releaseRetiredHandles();
+
+  /// Textures hosts lent to this context with \ref WrapHostTexture, and their retirement.
+  const std::shared_ptr<GeodeHostTextureRetirement>& hostTextureRetirement() const
+      UTILS_LIFETIME_BOUND {
+    return hostTextureRetirement_;
+  }
+
+  /**
+   * Retires the lent host textures nothing samples any more, and runs the callbacks of every lease
+   * retired so far. Never waits on the GPU: a texture whose sampling submissions are still running
+   * retires on a later call. Call on this context's thread. Donner holds no document access while
+   * the callbacks run.
+   *
+   * `RendererGeode::drawDocument` calls it after each document draw. A host that renders through
+   * other paths, such as a `CompositorController`, must call it itself between frames, or its
+   * leases retire only at the next document draw or at this context's teardown. A callback may
+   * destroy this context (see \ref WrapHostTexture for what a callback may do).
+   */
+  void processHostTextureRetirements();
 
   /// Handles retired to this context and not yet released. Test accessor.
   [[nodiscard]] GeodeHandleRetirement::HeldCounts retiredHandleCountsForTesting() const;
@@ -1033,6 +1059,10 @@ private:
 
   void initSharedPipelines();
 
+  /// Retires the lent host textures whose sampling submissions completed, or every one of them
+  /// once this context is lost, without running lease callbacks.
+  void drainHostTextureRetirements();
+
   // Declared before every logical resource so it is destroyed last.
   std::shared_ptr<GeodePhysicalDeviceOwner> physicalDevice_;
 
@@ -1042,6 +1072,12 @@ private:
   /// handles retired to it after it closed, go only once that device is gone (checked by
   /// \ref retirementOutlivesOwnedRuntimeDeviceForTesting).
   std::shared_ptr<GeodeHandleRetirement> handleRetirement_;
+
+  /// See \ref hostTextureRetirement. Every loan retires during this context's teardown.
+  std::shared_ptr<GeodeHostTextureRetirement> hostTextureRetirement_;
+
+  /// See \ref queueIdleWaitCountForTesting.
+  mutable std::atomic<uint64_t> queueIdleWaitCount_{0};
 
   /// Held only when this context created its own runtime device; null when it renders through the
   /// owner's. Declared before \ref impl_ so the pipelines and pooled resources there, which

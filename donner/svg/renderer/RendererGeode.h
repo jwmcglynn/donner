@@ -21,6 +21,7 @@
 #include "donner/gpu/Handles.h"
 #include "donner/gpu/TextureExport.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/renderer/GeodeHostTexture.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/geode/GeodeCounters.h"
 #include "donner/svg/renderer/geode/GeodeGpuWait.h"
@@ -140,6 +141,22 @@ public:
 
 private:
   friend class RendererGeode;
+
+  friend geode::HostTextureFrame geode::WrapHostTexture(geode::GeodeDevice& device,
+                                                        gpu::Texture texture, Vector2i dimensions,
+                                                        std::function<void()> onRetired);
+
+  /**
+   * Construct a snapshot that samples a texture a host lent through \ref geode::WrapHostTexture.
+   * It owns no device and never reads the texture back; when it is destroyed the loan is released
+   * to its device's retirement.
+   * @param loan The lent texture. @param dimensions Valid content extent in device pixels.
+   * @param allocation Extent of the texture. @param sampleable Whether the texture passed the
+   *   device, format and usage checks; a snapshot that did not paints nothing.
+   */
+  static RendererGeodeTextureSnapshot LendHostTexture(std::shared_ptr<geode::HostTextureLoan> loan,
+                                                      Vector2i dimensions, Vector2i allocation,
+                                                      bool sampleable);
 
   /// Construct a frame-local view that does not retain or release the texture backing.
   /// The renderer destroys this view before replacing, detaching, or releasing its target.
