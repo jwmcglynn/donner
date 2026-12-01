@@ -91,9 +91,13 @@ exists. After `ShutdownDefaultTaskScheduler()`, the default scheduler is not cre
 no scope of it is live. With zero workers, every client gets the same results as with workers.
 
 Threading can also be compiled out with the `//donner/base:threading` build setting; see
-\ref BuildingDonnerThreading. Then no worker starts whatever the configuration asks for. Geode
-always builds with threads and is incompatible with `--//donner/base:threading=false` (and with
-`donner.configure(renderer = "geode", threading = False)`).
+\ref BuildingDonnerThreading. Then no worker starts whatever the configuration asks for,
+Donner's internal locks become no-ops (callers sharing a process across threads must serialize
+Donner access externally), selecting `ThreadingMode::ConcurrentDom` fails a release assertion,
+and `editor::RenderWorker` runs synchronously in `RenderThreadMode::Inline` (with
+`runIdleWork(budget)` servicing low-priority warmup and thumbnail slices on the caller's thread).
+Geode always builds with threads and is incompatible with `--//donner/base:threading=false` (and
+with `donner.configure(renderer = "geode", threading = False)`).
 
 ## Validation
 

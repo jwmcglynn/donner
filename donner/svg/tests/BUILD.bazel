@@ -10,10 +10,27 @@ donner_cc_test(
     srcs = [
         "SVGDocumentConcurrency_tests.cc",
     ],
+    target_compatible_with = select({
+        "//donner/base:threading_disabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     deps = [
         "//donner/base",
         "//donner/svg",
         "//donner/svg/parser",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "svg_document_threading_mode_tests",
+    size = "small",
+    srcs = [
+        "SVGDocumentThreadingMode_tests.cc",
+    ],
+    deps = [
+        "//donner/base:threading_config",
+        "//donner/svg",
         "@com_google_gtest//:gtest_main",
     ],
 )

@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
-#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -15,6 +14,12 @@
 #include <string_view>
 #include <unordered_set>
 #include <vector>
+
+#include "donner/base/Mutex.h"
+#include "donner/base/ThreadingConfig.h"
+#if DONNER_THREADING_ENABLED
+#include <future>
+#endif
 
 #include "donner/base/VectorMap.h"
 #include "donner/base/VectorSet.h"
@@ -937,6 +942,10 @@ private:
   [[nodiscard]] bool sourcePaneAwaitsDocumentEdits() const;
   void clearSourceStyleDecorations(bool pending);
   void updateSourceStyleDecorations();
+  [[nodiscard]] bool ensureStyleSourceAnnotationsReady(const std::string& documentSource,
+                                                       std::uint64_t documentGeneration,
+                                                       std::uint64_t sourceVersion);
+  [[nodiscard]] DetachedStyleSourceAnnotations takeReadyStyleSourceAnnotations();
   /// Adopt a ready annotation result only when document access is immediately available.
   void adoptReadySourceStyleAnnotations();
   void applySourceStyleDecorationChipClick();
@@ -1061,7 +1070,7 @@ private:
   std::uint64_t outputFontAuthoredFrameVersion_ = 0;
   /// The mutex synchronizes copied store callbacks against shell teardown.
   struct CatalogFontWakeTarget {
-    std::mutex mutex;
+    donner::Mutex mutex;
     gui::EditorWindow* window = nullptr;
   };
   std::shared_ptr<CatalogFontWakeTarget> catalogFontWakeTarget_;
@@ -1258,7 +1267,11 @@ private:
   bool referenceHighlightActive_ = false;
   bool referenceHighlightChipHovered_ = false;
   std::vector<StyleSourceContribution> styleSourceContributions_;
+#if DONNER_THREADING_ENABLED
   std::future<DetachedStyleSourceAnnotations> styleSourceAnnotationsFuture_;
+#else
+  std::optional<DetachedStyleSourceAnnotations> pendingStyleSourceAnnotations_;
+#endif
   std::uint64_t styleSourceAnnotationPendingDocumentGeneration_ = 0;
   std::uint64_t styleSourceAnnotationPendingSourceVersion_ = 0;
   bool styleSourceDecorationsValid_ = false;

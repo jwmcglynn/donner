@@ -787,6 +787,21 @@ _RENDER_WORKER_TEST_DEPS = [
 ]
 
 donner_cc_test(
+    name = "render_worker_inline_tests",
+    size = "small",
+    srcs = ["RenderWorkerInline_tests.cc"],
+    deps = [
+        "//donner/base:threading_config",
+        "//donner/base/tasks:task_scheduler",
+        "//donner/editor:render_worker",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "render_worker_tests",
     srcs = ["RenderWorker_tests.cc"],
     data = [

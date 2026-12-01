@@ -328,7 +328,7 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
   - Done when: the compiled-out variant and the default (threaded) build both run the scheduler
     tests in CI, and a consumer-module build with `threading = False` builds `@donner//:donner`.
 - [ ] Milestone S8: Renderer threading and the render worker (13 days). After S5 and S7.
-  - [ ] The Donner lock type and the conversions in the software path (`PackagedResource`,
+  - [x] The Donner lock type and the conversions in the software path (`PackagedResource`,
         `SubDocumentAdmission`, `CatalogEncodedFontStore`, `DocumentResourceFamilyBudget`, the
         style pass's worker registry, the scheduler's own mutexes, `SystemFontProvider`'s once
         flag), and `-fno-threadsafe-statics` for Donner's sources when compiled out (1.5 days).
@@ -342,12 +342,13 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         `RenderWorkerOptions` that holds its start mode, across the editor, the editor-control
         tool, the replay tool and the tests (1.5 days): `//donner/editor/tests:render_worker_tests`.
         The options' `RenderThreadMode` and scheduler fields belong to the `Inline` mode item.
-  - [ ] The shared iteration function, `Inline` mode, `runIdleWork` slices, and the
+  - [x] The shared iteration function, `Inline` mode, `runIdleWork` slices, and the
         style-source annotation parse run inline when compiled out, with `DocumentState`'s locks
         converted, the symbol check's `DocumentState` allow-list entry removed, and
-        `ThreadingMode::ConcurrentDom` rejected when compiled out (4.5 days). They land with
-        `Inline` mode because until then the editor's render thread selects `ConcurrentDom`, so
-        the document needs real locks in both builds.
+        `ThreadingMode::ConcurrentDom` rejected when compiled out (4.5 days):
+        `//donner/editor/tests:render_worker_inline_tests` and
+        `//donner/svg/tests:svg_document_threading_mode_tests`, each also as `ci_no_threads_`
+        variants.
   - [ ] The editor Wasm build creates its scheduler at start-up on the application pthread from
         `EditorWasmTaskSchedulerOptions()` and raises `PTHREAD_POOL_SIZE` by its worker count; an
         editor smoke test records the worker count it obtained and the peak heap with the scheduler
@@ -357,11 +358,11 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
   - [ ] The render-worker tests parameterised by mode (preemption tests in `Dedicated` only),
         replay pixel goldens identical across modes, and a ThreadSanitizer run of the render worker
         in `Dedicated` mode with scheduler workers (2 days).
-  - [ ] The native symbol check of [Renderer threading](#renderer-threading) over Donner's own
-        object files, `//donner:threading_symbol_check_test`, with its one allow-list entry for
-        `DocumentState`'s lock functions and `//donner:threading_symbol_allowlist_test` holding
-        the list to that entry (0.5 day).
-  - [ ] Native Geode and the Geode editor marked incompatible with the setting (0.5 day).
+  - [x] The native symbol check of [Renderer threading](#renderer-threading) over Donner's own
+        object files, `//donner:threading_symbol_check_test`, and
+        `//donner:threading_symbol_allowlist_test` holding the allow list empty (0.5 day).
+  - [x] Native Geode, the Geode editor and the Geode browser module marked incompatible with the
+        setting (the maintainer decided on 2026-11-30 that Geode always builds with threads) (0.5 day).
   - [ ] The plain Wasm module's target-level transition to `threading = false`, registered in
         `build_defs/check_variant_transitions.py` because it writes a `CARRIED_VARIANT_SETTINGS`
         member, and the symbol check run on it in the Wasm CI job (0.5 day).
@@ -902,11 +903,10 @@ compiled in, and with it compiled out a lock that does nothing, constant-initial
 destructible, so a function-local static one needs no guard. The same header gives
 `donner::OnceFlag` and `donner::CallOnce`, `std::call_once` or a plain flag.
 `//donner/base:mutex_tests` runs in both builds and under ThreadSanitizer. A lock that does
-nothing is correct only while no Donner code starts a thread, so the two editor libraries that
-start their own threads, `//donner/editor:render_worker` (the render thread) and
-`//donner/editor:editor_shell` (a background parse), are incompatible with
-`//donner/base:threading_disabled` until the render worker runs `Inline`, and a broad
-compiled-out build skips the editor products that link them.
+nothing is correct only while no Donner code starts a thread: with threading compiled out,
+`RenderWorker` runs in `Inline` mode and `EditorShell` runs its style-source annotation parse
+inline, so the software editor builds and runs without starting threads while Geode targets stay
+incompatible with `//donner/base:threading_disabled`.
 
 With threading compiled out, the threading library dependency is gone from the scheduler, the
 library's caches, `DocumentState` and the render worker. A symbol check verifies it, scoped to

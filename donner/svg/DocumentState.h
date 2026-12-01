@@ -5,19 +5,24 @@
 #include <atomic>
 #include <cassert>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <thread>
 #include <utility>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/Mutex.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/Utils.h"
+
+#if DONNER_THREADING_ENABLED
+#include <condition_variable>
+#include <thread>
+#endif
 
 #if defined(__clang__)
 #define DONNER_NO_THREAD_SAFETY_ANALYSIS __attribute__((no_thread_safety_analysis))
@@ -80,8 +85,7 @@ public:
     const std::uint32_t previous = activeReaders_.fetch_sub(1, std::memory_order_release);
     assert(previous > 0 && "DocumentAccessLock read underflow");
     if (previous == 1 && writerPendingOrActive_.load(std::memory_order_acquire)) {
-      std::lock_guard<std::mutex> lock(waitMutex_);
-      waitCondition_.notify_all();
+      notifyWaiters();
     }
   }
 
@@ -89,11 +93,16 @@ public:
   void lockWrite() DONNER_NO_THREAD_SAFETY_ANALYSIS {
     writerMutex_.lock();
     writerPendingOrActive_.store(true, std::memory_order_release);
+#if DONNER_THREADING_ENABLED
     if (activeReaders_.load(std::memory_order_acquire) != 0) {
-      std::unique_lock<std::mutex> lock(waitMutex_);
+      std::unique_lock<donner::Mutex> lock(waitMutex_);
       waitCondition_.wait(lock,
                           [this]() { return activeReaders_.load(std::memory_order_acquire) == 0; });
     }
+#else
+    assert(activeReaders_.load(std::memory_order_acquire) == 0 &&
+           "DocumentAccessLock write while readers active with threading disabled");
+#endif
   }
 
   /// Try to acquire exclusive write access without waiting.
@@ -155,8 +164,10 @@ public:
 
 private:
   void notifyWaiters() {
-    std::lock_guard<std::mutex> lock(waitMutex_);
+#if DONNER_THREADING_ENABLED
+    std::lock_guard<donner::Mutex> lock(waitMutex_);
     waitCondition_.notify_all();
+#endif
   }
 
   void waitForWriterToLeave() {
@@ -164,16 +175,22 @@ private:
       return;
     }
 
-    std::unique_lock<std::mutex> lock(waitMutex_);
+#if DONNER_THREADING_ENABLED
+    std::unique_lock<donner::Mutex> lock(waitMutex_);
     waitCondition_.wait(
         lock, [this]() { return !writerPendingOrActive_.load(std::memory_order_acquire); });
+#else
+    assert(false && "DocumentAccessLock writer active while locking read with threading disabled");
+#endif
   }
 
   std::atomic<std::uint32_t> activeReaders_ = 0;
   std::atomic<bool> writerPendingOrActive_ = false;
-  std::mutex writerMutex_;
-  std::mutex waitMutex_;
+  donner::Mutex writerMutex_;
+#if DONNER_THREADING_ENABLED
+  donner::Mutex waitMutex_;
   std::condition_variable waitCondition_;
+#endif
 };
 
 /// Summary of detached-node collection state.
@@ -351,7 +368,7 @@ public:
 
   /// Latest mutation-log sequence number.
   std::uint64_t mutationSequence() const {
-    std::lock_guard<std::mutex> lock(mutationLogMutex_);
+    std::lock_guard<donner::Mutex> lock(mutationLogMutex_);
     return latestMutationSequence_;
   }
 
@@ -365,7 +382,7 @@ public:
    */
   DocumentMutationLogSnapshot mutationRecordsSince(std::uint64_t afterSequence) const {
     DocumentMutationLogSnapshot result;
-    std::lock_guard<std::mutex> lock(mutationLogMutex_);
+    std::lock_guard<donner::Mutex> lock(mutationLogMutex_);
     result.latestSequence = latestMutationSequence_;
     if (!mutationLog_.empty()) {
       const std::uint64_t oldestSequence = mutationLog_.front().sequence;
@@ -467,12 +484,20 @@ public:
    *
    * @param mode New threading mode.
    */
-  void setThreadingMode(ThreadingMode mode) { threadingMode_ = mode; }
+  void setThreadingMode(ThreadingMode mode) {
+#if !DONNER_THREADING_ENABLED
+    UTILS_RELEASE_ASSERT_MSG(mode != ThreadingMode::ConcurrentDom,
+                             "ThreadingMode::ConcurrentDom requires threading enabled");
+#endif
+    threadingMode_ = mode;
+  }
 
 private:
   void assertSingleThreadedAccess() const {
+#if DONNER_THREADING_ENABLED
     assert(threadingMode_ != ThreadingMode::SingleThreaded ||
            ownerThread_ == std::this_thread::get_id());
+#endif
   }
 
   bool beginMutationBatch() {
@@ -511,7 +536,7 @@ private:
   }
 
   void recordMutation(std::uint64_t revision) {
-    std::lock_guard<std::mutex> lock(mutationLogMutex_);
+    std::lock_guard<donner::Mutex> lock(mutationLogMutex_);
     const std::uint64_t sequence = ++latestMutationSequence_;
     mutationLog_.push_back(DocumentMutationRecord{sequence, revision});
     if (mutationLog_.size() > kMaxMutationLogRecords) {
@@ -656,12 +681,14 @@ private:
   std::atomic<std::uint32_t> activeWriteLocks_ = 0;
   std::atomic<std::uint32_t> activeDetachedCollectionDeferrals_ = 0;
   std::atomic<std::uint64_t> detachedCollectionEpoch_ = 0;
-  mutable std::mutex mutationLogMutex_;
+  mutable donner::Mutex mutationLogMutex_;
   std::deque<DocumentMutationRecord> mutationLog_;
   std::uint64_t latestMutationSequence_ = 0;
   DetachedNodeState detachedNodeState_;
   ThreadingMode threadingMode_ = ThreadingMode::SingleThreaded;
+#if DONNER_THREADING_ENABLED
   std::thread::id ownerThread_ = std::this_thread::get_id();
+#endif
   mutable DocumentAccessLock accessMutex_;
 
   static constexpr std::size_t kMaxMutationLogRecords = 4096;

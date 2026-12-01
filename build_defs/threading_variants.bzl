@@ -10,6 +10,8 @@ THREADING_DISABLED_VARIANT_TESTS = {
     "donner/base": ("mutex_tests",),
     "donner/base/tasks": ("default_task_scheduler_tests", "scheduler_api_tests"),
     "donner/benchmarks": ("css_cascade_renderer_options_tests",),
+    "donner/editor/tests": ("render_worker_inline_tests",),
     "donner/svg/renderer/tests": ("renderer_options_tests",),
+    "donner/svg/tests": ("svg_document_threading_mode_tests",),
     "donner/svg/tool": ("donner_svg_tool_threads_tests",),
 }

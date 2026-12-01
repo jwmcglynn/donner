@@ -36,7 +36,6 @@
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -46,14 +45,20 @@
 #include <ostream>
 #include <span>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <variant>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/Mutex.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
+
+#if DONNER_THREADING_ENABLED
+#include <condition_variable>
+#include <thread>
+#endif
 #include "donner/editor/CapturedPresentation.h"
 #include "donner/editor/CompositedRenderingMode.h"
 #include "donner/editor/OverlayRenderer.h"
@@ -74,6 +79,10 @@ class CompositorController;
 
 namespace donner::geode {
 class GeodeDevice;
+}
+
+namespace donner::tasks {
+class TaskScheduler;
 }
 
 namespace donner::editor {
@@ -675,10 +684,32 @@ enum class RenderWorkerStartMode : std::uint8_t {
   Deferred,
 };
 
+/// Whether \ref RenderWorker runs renders on a dedicated background thread or synchronously inline
+/// on the caller's thread.
+enum class RenderThreadMode : std::uint8_t {
+  Dedicated,
+  Inline,
+};
+
+/// Ostream output operator for \ref RenderThreadMode, for test diagnostics.
+inline std::ostream& operator<<(std::ostream& os, RenderThreadMode mode) {
+  switch (mode) {
+    case RenderThreadMode::Dedicated: return os << "Dedicated";
+    case RenderThreadMode::Inline: return os << "Inline";
+  }
+  UTILS_UNREACHABLE();
+}
+
 /// Construction options for \ref RenderWorker.
 struct RenderWorkerOptions {
   /// Whether construction starts the worker thread or waits for \ref RenderWorker::start.
   RenderWorkerStartMode startMode = RenderWorkerStartMode::Immediate;
+  /// Explicit thread mode override. When unset, selects `Inline` if threading is compiled out or
+  /// disabled by configuration on \ref scheduler (except in threaded browser builds, which always
+  /// run `Dedicated`), and `Dedicated` otherwise.
+  std::optional<RenderThreadMode> mode = std::nullopt;
+  /// Optional scheduler used to check configured threading state. Non-owning; may be null.
+  tasks::TaskScheduler* scheduler = nullptr;
 };
 
 /// Background render worker with foreground document and low-priority thumbnail lanes.
@@ -705,10 +736,28 @@ public:
    */
   void start();
 
+  /// Effective execution mode resolved at construction.
+  [[nodiscard]] RenderThreadMode mode() const noexcept { return mode_; }
+
+  /**
+   * Run bounded slices of pending low-priority work (idle GPU maintenance, compositor cache
+   * warmup, and sample/font thumbnails) on the caller's thread when in \ref
+   * RenderThreadMode::Inline mode. Polls cancellation tokens between slices and stops once \p
+   * budget elapses. No-op in
+   * \ref RenderThreadMode::Dedicated mode.
+   *
+   * @param budget Maximum wall-clock time budget for this idle slice.
+   */
+  void runIdleWork(std::chrono::milliseconds budget);
+
   /// True when this instance currently owns a joinable/running render worker.
   [[nodiscard]] bool workerStartedForTesting() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
+#if DONNER_THREADING_ENABLED
     return thread_.joinable();
+#else
+    return false;
+#endif
   }
 
   /**
@@ -735,6 +784,17 @@ public:
    */
   [[nodiscard]] bool isBusyWithIdleWake();
 
+  /// Returns true when a completed render result is staged and waiting for \ref pollResult.
+  /// Unlike \ref isBusy, this returns true in \ref RenderThreadMode::Inline mode as well so
+  /// callers do not post a duplicate render before consuming the staged result.
+  [[nodiscard]] bool hasUnpolledResult() const;
+
+  /// Returns true while \ref isBusy or \ref hasUnpolledResult holds.
+  [[nodiscard]] bool isBusyOrHasUnpolledResult() const;
+
+  /// Returns true while \ref isBusyWithIdleWake or \ref hasUnpolledResult holds.
+  [[nodiscard]] bool isBusyOrHasUnpolledResultWithIdleWake();
+
   /// True only when no document, warmup, or auxiliary preview can observe a changed font store.
   /// Pending results must be consumed before adoption so they retain their original font epoch.
   [[nodiscard]] bool isFontResourceAdoptionSafe() const;
@@ -757,7 +817,7 @@ public:
   /// Whether the compositor's document reference is bound to the renderer-owned retained value.
   /// A compositor bound to a request-local RenderLease becomes dangling before deferred warmup.
   [[nodiscard]] bool compositorUsesRetainedDocumentForTesting() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     return compositor_ != nullptr && compositorDocument_.has_value() &&
            &compositor_->document() == &*compositorDocument_;
   }
@@ -841,7 +901,7 @@ public:
 
   /// Install a synthetic low-priority warmup state for document-access gate tests.
   void stageCompositorWarmupForTesting(bool pending, bool active) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     if (std::holds_alternative<ShutdownState>(workerState_)) {
       return;
     }
@@ -853,14 +913,14 @@ public:
   void completeCompositorWarmupForTesting() {
     std::function<void()> wake;
     {
-      std::lock_guard<std::mutex> lock(mutex_);
+      std::lock_guard<donner::Mutex> lock(mutex_);
       pendingCompositorWarmup_ = false;
       compositorWarmupActive_ = false;
       if (std::exchange(compositorWarmupReleaseWakePending_, false)) {
         wake = wakeCallback_;
       }
     }
-    cv_.notify_all();
+    notifyAll();
     if (wake) {
       wake();
     }
@@ -1049,7 +1109,7 @@ public:
   /// UI-thread safe.
   [[nodiscard]] svg::compositor::CompositorController::FastPathCounters
   compositorFastPathCountersForTesting() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     return lastFastPathCounters_;
   }
 
@@ -1057,7 +1117,7 @@ public:
   /// completed render.
   [[nodiscard]] svg::compositor::CompositorController::RenderFrameStats compositorRenderFrameStats()
       const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     return lastCompositorRenderFrameStats_;
   }
 
@@ -1085,7 +1145,7 @@ public:
 
   /// Snapshot of the worker's GPU-wait failure record. UI-thread safe.
   [[nodiscard]] GpuWaitFailure gpuWaitFailure() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     return gpuWaitFailure_;
   }
 
@@ -1103,7 +1163,7 @@ public:
   /// instantiated.
   [[nodiscard]] std::vector<svg::compositor::CompositorController::LayerInspectorRow>
   compositorLayerInspectorRows() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     return lastLayerInspectorRows_;
   }
 
@@ -1111,7 +1171,7 @@ public:
   /// capture point and locking as the per-layer rows.
   [[nodiscard]] std::vector<svg::compositor::CompositorController::SegmentInspectorRow>
   compositorSegmentInspectorRows() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     return lastSegmentInspectorRows_;
   }
 
@@ -1122,7 +1182,7 @@ public:
   /// comprehensive composite at a glance.
   [[nodiscard]] std::vector<svg::compositor::CompositorController::CompositeTileSnapshot>
   compositorCompositeTiles() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     return lastCompositeTiles_;
   }
 
@@ -1132,7 +1192,7 @@ public:
   /// state header so the operator can spot mismatches between the
   /// editor's idea of the drag target and the compositor's.
   [[nodiscard]] svg::compositor::CompositorController::StateSnapshot compositorState() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     return lastStateSnapshot_;
   }
 
@@ -1144,7 +1204,7 @@ public:
   /// between the editor's `selectedEntity` and what the compositor
   /// actually holds.
   [[nodiscard]] Entity workerCompositorEntity() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     return lastWorkerCompositorEntity_;
   }
 
@@ -1153,7 +1213,7 @@ public:
   /// document's semantic canvas size because the worker rendered only the
   /// visible viewport plus margin.
   [[nodiscard]] Vector2i lastDocumentCanvasSize() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     return lastDocumentCanvasSize_;
   }
 
@@ -1164,23 +1224,148 @@ public:
   }
 
 private:
+  void notifyOne() {
+#if DONNER_THREADING_ENABLED
+    cv_.notify_one();
+#endif
+  }
+  void notifyAll() {
+#if DONNER_THREADING_ENABLED
+    cv_.notify_all();
+#endif
+  }
+
+#if DONNER_THREADING_ENABLED
   void workerLoop();
   /// Wait for the replay-only input pause; returns with the worker mutex held, including shutdown.
-  void waitForReplayDocumentAccess(std::unique_lock<std::mutex>& lock);
+  void waitForReplayDocumentAccess(std::unique_lock<donner::Mutex>& lock);
+  /// Poll an idle GPU context, then wait for work with a short completion timer only while needed.
+  /// Returns with \p lock held so the worker can consume its state without a race.
+  /// @param lock Deferred worker-state lock. @param timing Receives the preceding idle-pass
+  /// timings.
+  bool waitForRenderOrIdleMaintenance(std::unique_lock<donner::Mutex>& lock,
+                                      RenderResult::WorkerTimingBreakdown& timing);
+  /// Complete a cancellation dequeued before rendering and notify its waiting owner.
+  bool finishCancelledBeforeRender(std::unique_lock<donner::Mutex>& lock);
+#endif
+  /// Stage a render request under mutex_ with capture ID and structural remap lookup.
+  RenderRequest stageRenderRequestLocked(const RenderRequest& request);
+  /// Execute a foreground render synchronously on the caller's thread in Inline mode.
+  void requestRenderInline(const RenderRequest& request);
+  /// Run one idle-maintenance callback slice for Inline mode.
+  void runIdlePollSlice();
+  /// Run one pending compositor-warmup slice for Inline mode.
+  void runIdleWarmupSlice();
+  /// Run one pending sample-thumbnail slice for Inline mode.
+  void runIdleThumbnailSlice();
+  /// Run one foreground render iteration shared by Dedicated and Inline modes.
+  void runForegroundIteration(RenderRequest& request, svg::Renderer& requestRenderer,
+                              RenderResult::WorkerTimingBreakdown& workerTiming);
+  /// Clear compositor state when entering CompositedRenderingMode::Off.
+  void resetCompositorForOffMode();
+  /// Reconstruct compositor controller for a new renderer or composited mode.
+  void reconstructCompositorForRequest(const RenderRequest& request,
+                                       svg::SVGDocument& requestDocument,
+                                       svg::Renderer& requestRenderer,
+                                       CompositedRenderingMode renderMode);
+  /// Remap or reset compositor state when the underlying document handle swaps.
+  void handleDocumentSwapForRequest(const RenderRequest& request,
+                                    svg::SVGDocument& requestDocument);
+  /// Sync compositor existence, mode, and document-replacement remap for one render request.
+  void syncCompositorForRequest(const RenderRequest& request, svg::SVGDocument& requestDocument,
+                                svg::Renderer& requestRenderer);
+  /// Apply geometry debug overlay state transitions for one render request.
+  bool applyGeometryDebugOverlayForRequest(svg::Renderer& requestRenderer);
+  /// Demote previously promoted entities no longer in desiredEntities.
+  void demoteRemovedEntities(const std::vector<Entity>& desiredEntities);
+  /// Promote desired entities and record the latest promotion outcome.
+  void promoteDesiredEntities(const std::vector<Entity>& desiredEntities,
+                              svg::compositor::InteractionHint desiredKind,
+                              InteractionPromotionOutcome& interactionPromotion);
+  /// Synchronize desired interaction promotions for one render request.
+  void syncPromotionsForRequest(const RenderRequest& request,
+                                const std::vector<Entity>& desiredEntities,
+                                svg::compositor::InteractionHint desiredKind,
+                                InteractionPromotionOutcome& interactionPromotion);
+  /// Execute one compositor or direct render pass and any post-prepare promotion retry.
+  bool executeRenderPass(
+      const svg::RenderViewport& viewport, const Transform2d& surfaceFromCanvas,
+      svg::Renderer& requestRenderer, svg::SVGDocument& requestDocument,
+      const std::vector<Entity>& desiredEntities, svg::compositor::InteractionHint desiredKind,
+      InteractionPromotionOutcome& interactionPromotion, int& compositorRenderCount,
+      std::optional<svg::compositor::CompositorController::RenderFrameStats>& earlierRenderStats);
+  /// Whether a tile with the given identity and dimensions was already published.
+  [[nodiscard]] bool publishedTextureMatches(const std::string& tileId,
+                                             RenderResult::CompositedTile::Kind kind,
+                                             std::uint64_t generation, const Vector2i& bitmapDims,
+                                             const Vector2i& outputCanvasSize) const;
+  /// Decide which tile bitmap payloads must be snapshotted for upload.
+  [[nodiscard]] svg::compositor::CompositorTileBitmapPayload chooseCompositedPreviewPayload(
+      const std::vector<svg::compositor::CompositorTile>& compositorTiles,
+      const std::vector<Entity>& dragPreviewEntities, const Vector2i& outputCanvasSize,
+      bool activeDragRequest) const;
+  /// Convert one compositor tile into a presentation CompositedTile.
+  [[nodiscard]] std::optional<RenderResult::CompositedTile> buildCompositedPreviewTile(
+      svg::compositor::CompositorTile& ct, const EditorRasterViewport& rasterViewport,
+      const Transform2d& documentFromOutput, const Box2d& documentViewBox,
+      const Vector2i& outputCanvasSize, svg::Renderer& requestRenderer, bool& cancelled);
+  /// Build a composited preview from the compositor's current tile state.
+  std::optional<RenderResult::CompositedPreview> buildCompositedPreviewForRequest(
+      const RenderRequest& request, const EditorRasterViewport& rasterViewport,
+      const Box2d& documentViewBox, const Vector2i& outputCanvasSize, bool activeDragRequest,
+      bool desiredPromotionCoverageComplete, svg::Renderer& requestRenderer);
+  /// Finalize full-canvas snapshots, fallback preview, and memory attribution for one iteration.
+  void finalizePresentationOutput(const RenderRequest& request,
+                                  const EditorRasterViewport& rasterViewport,
+                                  const Box2d& documentViewBox, bool geometryDebugOverlay,
+                                  svg::Renderer& requestRenderer,
+                                  const svg::RendererReadbackStats& compositorReadbackStats,
+                                  const svg::RendererReadbackStats& handoffReadbackStats,
+                                  std::optional<RenderResult::CompositedPreview>& compositedPreview,
+                                  svg::RendererBitmap& bitmap,
+                                  RenderResult::WorkerTimingBreakdown& workerTiming);
+  /// Publish a completed render result into DoneState and fire any installed wake callback.
+  void publishCompletedRender(
+      const RenderRequest& request, const EditorRasterViewport& rasterViewport,
+      const Vector2i& outputCanvasSize, bool activeDragRequest,
+      std::chrono::steady_clock::time_point workerStart,
+      std::shared_ptr<const CapturedPresentation> capturedPresentation,
+      std::vector<svg::FontFaceDependency> fontDependencies, svg::RendererBitmap bitmap,
+      std::optional<RenderResult::CompositedPreview> compositedPreview,
+      const svg::compositor::CompositorController::FastPathCounters& fastPathCountersBeforeRender,
+      int compositorRenderCount,
+      const std::optional<svg::compositor::CompositorController::RenderFrameStats>&
+          earlierRenderStats,
+      const InteractionPromotionOutcome& interactionPromotion,
+      RenderResult::WorkerTimingBreakdown& workerTiming);
+  /// Record a cancelled foreground iteration and notify any waiting caller.
+  void finishCancelledForegroundIteration(svg::Renderer& requestRenderer);
+  /// Run one compositor first-frame warmup pass shared by Dedicated and Inline modes.
+  void runCompositorWarmupIteration();
+  /// Acquire or reuse the offscreen renderer for one sample thumbnail request.
+  svg::RendererInterface* acquireSampleThumbnailOffscreenRenderer(
+      const SampleThumbnailRenderRequest& request, svg::RendererInterface* workerRoot,
+      bool delaySampleThumbnailRendererCreation);
+#if defined(__EMSCRIPTEN__)
+  /// Create the Emscripten offscreen thumbnail renderer, installing any test delay hook on
+  /// \p workerRoot when present.
+  std::unique_ptr<svg::RendererInterface> createEmscriptenSampleThumbnailRenderer(
+      svg::RendererInterface& effectiveRoot, svg::RendererInterface* workerRoot,
+      bool delaySampleThumbnailRendererCreation);
+#endif
+  /// Publish a completed sample thumbnail result and wake any registered caller.
+  void publishSampleThumbnailResult(SampleThumbnailRenderResult result,
+                                    const svg::RendererReadbackStats& previewReadbackStats);
+  /// Run one sample/font thumbnail iteration shared by Dedicated and Inline modes.
+  void runSampleThumbnailIteration(SampleThumbnailRenderRequest request,
+                                   svg::RendererInterface* workerRoot,
+                                   bool delaySampleThumbnailRendererCreation);
   /// Run the replay-only render delay inside the worker's document access.
   /// @return True when no delay is set; otherwise false if the render is cancelled when the delay
   /// ends.
   bool runReplayRenderDelay();
   /// Wait at an armed completion barrier while this finished render still has a result to publish.
   void waitAtCompletionBarrierForTesting();
-  /// Poll an idle GPU context, then wait for work with a short completion timer only while needed.
-  /// Returns with \p lock held so the worker can consume its state without a race.
-  /// @param lock Deferred worker-state lock. @param timing Receives the preceding idle-pass
-  /// timings.
-  bool waitForRenderOrIdleMaintenance(std::unique_lock<std::mutex>& lock,
-                                      RenderResult::WorkerTimingBreakdown& timing);
-  /// Complete a cancellation dequeued before rendering and notify its waiting owner.
-  bool finishCancelledBeforeRender(std::unique_lock<std::mutex>& lock);
   bool prepareSampleThumbnailRendererForRequest(std::unique_ptr<svg::RendererInterface>& renderer,
                                                 svg::RendererInterface*& rendererRoot,
                                                 svg::RendererInterface* requestedRoot);
@@ -1188,11 +1373,18 @@ private:
                                                       int constructionStart) const;
   void finishSampleThumbnailRendererCreation();
 
+  RenderThreadMode mode_ = RenderThreadMode::Dedicated;
+#if DONNER_THREADING_ENABLED
   std::thread thread_;
-  std::atomic<bool> workerExited_{true};
-  mutable std::mutex mutex_;
-  std::uint64_t nextCaptureId_ = 1;
   std::condition_variable cv_;
+#endif
+  std::atomic<bool> workerExited_{true};
+  mutable donner::Mutex mutex_;
+  std::uint64_t nextCaptureId_ = 1;
+  std::unique_ptr<svg::RendererInterface> sampleThumbnailRenderer_;
+  svg::RendererInterface* sampleThumbnailRendererRoot_ = nullptr;
+  std::optional<std::chrono::steady_clock::time_point> inlineIdleDeadline_;
+  bool warmupPausedByBudget_ = false;
   std::function<void()> idlePoll_;
   std::function<bool()> idleHasWork_;
   std::atomic<bool> idleWakeRequested_{false};
