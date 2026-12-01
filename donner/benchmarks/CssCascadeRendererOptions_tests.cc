@@ -45,7 +45,7 @@ TEST_F(CascadeRendererOptions, SchedulingIsSelectedByTheCaller) {
   auto serial = ParseCascadeDocument(source);
   auto scheduled = ParseCascadeDocument(source);
   ASSERT_TRUE(serial && scheduled);
-  svg::Renderer serialRenderer;
+  svg::Renderer serialRenderer(svg::RendererOptions{.threading = svg::RendererThreading::Serial});
   serialRenderer.draw(*serial);
   tasks::TaskScheduler scheduler({.workerCount = 2});
   svg::Renderer parallelRenderer(svg::RendererOptions{.scheduler = &scheduler});

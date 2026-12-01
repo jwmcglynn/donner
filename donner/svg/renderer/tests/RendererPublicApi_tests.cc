@@ -2437,7 +2437,7 @@ TEST(RendererPublicApiTest, DrawReportsExternalUseSubDocumentPreparationWarnings
   // is delivered once.
   SVGDocument document = ParseExternalUseHostWithChildPreparationWarning();
   // Verbose, so the stderr check shows the sink takes precedence over printing.
-  Renderer renderer(/*verbose=*/true);
+  Renderer renderer(RendererOptions{.verbose = true});
   ParseWarningSink firstDraw;
   testing::internal::CaptureStderr();
   renderer.draw(document, firstDraw);
@@ -2503,7 +2503,7 @@ TEST(RendererPublicApiTest, RedrawOfUnchangedDocumentReportsNoRepeatedWarnings) 
 
 TEST(RendererPublicApiTest, VerboseDrawWithoutWarningSinkPrintsWarnings) {
   SVGDocument document = ParseDocument(kUnresolvedUseSvg);
-  Renderer renderer(/*verbose=*/true);
+  Renderer renderer(RendererOptions{.verbose = true});
   testing::internal::CaptureStderr();
   renderer.draw(document);
   EXPECT_THAT(testing::internal::GetCapturedStderr(), testing::HasSubstr(kUnresolvedUseWarning));
@@ -2513,7 +2513,7 @@ TEST(RendererPublicApiTest, VerboseDrawWithWarningSinkDoesNotPrintWarnings) {
   for (const bool disabled : {false, true}) {
     SCOPED_TRACE(disabled ? "disabled sink" : "collecting sink");
     SVGDocument document = ParseDocument(kUnresolvedUseSvg);
-    Renderer renderer(/*verbose=*/true);
+    Renderer renderer(RendererOptions{.verbose = true});
     ParseWarningSink warnings = disabled ? ParseWarningSink::Disabled() : ParseWarningSink();
     testing::internal::CaptureStderr();
     renderer.draw(document, warnings);

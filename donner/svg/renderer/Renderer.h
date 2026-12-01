@@ -4,13 +4,11 @@
 #include <memory>
 #include <span>
 
+#include "donner/base/ThreadingConfig.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/renderer/RendererInterface.h"
-
-namespace donner::geode {
-class GeodeDevice;
-}
+#include "donner/svg/renderer/RendererOptions.h"
 
 namespace donner::svg {
 
@@ -64,15 +62,6 @@ struct AtlasDocumentPlacement {
     RendererInterface& renderer, std::span<const AtlasDocumentPlacement> placements,
     Vector2i atlasSizePx);
 
-/// Options for frame preparation and rendering.
-struct RendererOptions {
-  bool verbose = false;  ///< Enable verbose rendering diagnostics.
-  /// Optional scheduler for frame preparation. It must outlive the renderer. Its other tasks
-  /// must leave capacity for frame preparation without waiting on the drawing thread or
-  /// acquiring its document guard. Drawing on this scheduler's worker uses serial style.
-  StylePassScheduler scheduler = {};
-};
-
 /**
  * Backend-agnostic renderer that resolves to the active build backend (tiny-skia by default, or
  * Geode).
@@ -84,6 +73,10 @@ struct RendererOptions {
  * renderer.save("output.png");
  * ```
  *
+ * A renderer prepares frames on the default task scheduler unless its \ref RendererOptions name
+ * another scheduler or ask for serial rendering. It is still synchronous: `draw()` returns when the
+ * frame is complete, and a renderer is used from one thread at a time.
+ *
  * The `draw()` method handles the full rendering pipeline internally: computing styles, building
  * the render tree, and rasterizing. For frame-based rendering (e.g., in a viewer), use
  * `beginFrame()` / `endFrame()` directly via the \ref RendererInterface API.
@@ -93,23 +86,14 @@ public:
   /**
    * Creates a renderer for the active backend.
    *
-   * @param verbose If true, enables backend-specific verbose logging.
+   * @param options Verbosity, the Geode device, and the scheduler for frame preparation. The
+   *   default options prepare frames on `tasks::DefaultTaskScheduler()`; see \ref RendererOptions.
    */
-  explicit Renderer(bool verbose = false);
-  /// Construct the configured backend with explicit frame preparation options.
-  /// @param options Options retained by this renderer; a null scheduler uses serial preparation.
-  explicit Renderer(RendererOptions options);
-
-  /**
-   * Creates a renderer for the active backend using an externally-owned
-   * Geode device when the Geode backend is selected.
-   *
-   * Non-Geode backends ignore \p device and construct their normal backend.
-   *
-   * @param device Shared Geode device.
-   * @param verbose If true, enables backend-specific verbose logging.
-   */
-  explicit Renderer(std::shared_ptr<geode::GeodeDevice> device, bool verbose = false);
+  [[gnu::always_inline]] explicit Renderer(const RendererOptions& options = {})
+      : Renderer(options,
+                 options.threading == RendererThreading::Scheduled && options.scheduler == nullptr
+                     ? DefaultPreparationScheduler()
+                     : GivenPreparationScheduler(options)) {}
 
   /// Destructor.
   ~Renderer() override;
@@ -430,6 +414,24 @@ public:
   [[nodiscard]] int height() const override;
 
 private:
+  // The public constructor selects the scheduler in the caller, always inlined, so a caller whose
+  // options are constant and select no scheduler (such as `RendererThreading::Serial`) links
+  // neither the default scheduler nor the scheduled style pass. A size-optimized build would not
+  // inline it otherwise, and the editor's WebAssembly module, whose renderers are serial, would
+  // carry both. The options must reach this constructor at the call site: forwarding them through
+  // `std::make_unique` or `std::optional::emplace` keeps both branches, so construct the renderer
+  // there and move it. `//donner/editor/wasm:wasm_geode_package_size_tests` fails if the editor's
+  // module links either.
+  Renderer(const RendererOptions& options, StylePassScheduler preparationScheduler);
+
+#if DONNER_THREADING_ENABLED
+  /// The default scheduler.
+  static StylePassScheduler DefaultPreparationScheduler();
+#else
+  /// With threading compiled out there is no default scheduler to prepare on.
+  static StylePassScheduler DefaultPreparationScheduler() { return {}; }
+#endif
+
   std::unique_ptr<RendererInterface> impl_;
   /// Isolated instance \ref renderElement draws element subtrees into, created on first use and
   /// reused so a per-row thumbnail batch does not rebuild backend state for every row.

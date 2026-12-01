@@ -101,6 +101,8 @@ cc_binary(
         "-sUSE_PTHREADS=0",
         "-sSTACK_SIZE=1048576",
         "--no-entry",
+        # Function names for :wasm_size_tests, written beside the module; the module keeps none.
+        "--emit-symbol-map",
     ] + select({
         "//donner/svg/renderer:text_enabled": ["-sEXPORTED_FUNCTIONS=_donner_init,_donner_render_svg,_donner_render_svg_len,_donner_free_pixels,_donner_get_last_error,_malloc,_free,_donner_prepare_resources"],
         "//conditions:default": ["-sEXPORTED_FUNCTIONS=_donner_init,_donner_render_svg,_donner_render_svg_len,_donner_free_pixels,_donner_get_last_error,_malloc,_free"],
@@ -129,6 +131,14 @@ wasm_cc_binary(
         "donner_wasm_bin.wasm",
     ],
     tags = ["codeql_wasm"],
+    target_compatible_with = _WASM_TINY_SKIA_COMPATIBLE_WITH,
+)
+
+# The module's function names from the same link, read by :wasm_size_tests. Never packaged.
+wasm_cc_binary(
+    name = "donner_wasm_symbols",
+    cc_target = ":donner_wasm_bin",
+    outputs = ["donner_wasm_bin.js.symbols"],
     target_compatible_with = _WASM_TINY_SKIA_COMPATIBLE_WITH,
 )
 
@@ -205,7 +215,8 @@ exports_files(
 )
 
 # Size gate for the shipped (`--config=wasm-size`) module and its JavaScript glue, run by
-# //tools/ci:wasm_size_tests. Module and JavaScript ceilings are enforced independently.
+# //tools/ci:wasm_size_tests. Module and JavaScript ceilings are enforced independently, and the
+# module may link no task scheduler.
 # Lower ceilings as the module shrinks; increases require an explicit maintainer decision.
 py_test(
     name = "wasm_size_tests",
@@ -226,9 +237,14 @@ py_test(
         "5900",
         "--max-js-gzip-bytes",
         "2900",
+        # The module has no threads, so its renderer prepares serially.
+        "--wasm-symbol-map",
+        "$(rootpath :donner_wasm_bin.js.symbols)",
+        "--forbid-task-scheduler",
     ],
     data = [
         ":donner_wasm_bin.js",
+        ":donner_wasm_bin.js.symbols",
         ":donner_wasm_bin.wasm",
     ],
     main = "//donner/editor/wasm:wasm_package_size_tests.py",

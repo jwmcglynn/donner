@@ -190,6 +190,7 @@ donner_cc_library(
         ":scale_cursor_svg",
         ":select_cursor_svg",
         ":selection_transform_handles",
+        ":serial_renderer",
         "//donner/base",
         "//donner/svg",
         "//donner/svg/parser",
@@ -660,6 +661,7 @@ donner_cc_library(
         ":captured_presentation",
         ":composited_rendering_mode",
         ":overlay_renderer",
+        ":serial_renderer",
         ":tracy_wrapper",
         ":viewport_state",
         "//donner/base",
@@ -905,11 +907,20 @@ donner_cc_library(
     ],
 )
 
+# The editor's renderers, which prepare serially until the editor starts a task scheduler.
+donner_cc_library(
+    name = "serial_renderer",
+    srcs = ["SerialRenderer.cc"],
+    hdrs = ["SerialRenderer.h"],
+    deps = ["//donner/svg/renderer"],
+)
+
 donner_cc_library(
     name = "embedded_svg_icon",
     srcs = ["EmbeddedSvgIcon.cc"],
     hdrs = ["EmbeddedSvgIcon.h"],
     deps = [
+        ":serial_renderer",
         "//donner/base",
         "//donner/base:packaged_resource",
         "//donner/svg",
@@ -1210,6 +1221,7 @@ donner_cc_library(
         ":presented_frame_composer",
         ":render_pane_presenter",
         ":select_tool",
+        ":serial_renderer",
         ":viewport_state",
         "//donner/base",
         "//donner/svg/renderer",
@@ -1251,6 +1263,7 @@ donner_cc_library(
         ":render_pane_presenter",
         ":select_tool",
         ":selection_aabb",
+        ":serial_renderer",
         ":tracy_wrapper",
         ":viewport_interaction_controller",
         "//donner/base",
@@ -1341,6 +1354,7 @@ donner_cc_library(
         ":sample_picker_presenter",
         ":select_tool",
         ":selection_transform_handles",
+        ":serial_renderer",
         ":shape_clipboard_commands",
         ":shape_clipboard_payload",
         ":sidebar_presenter",
@@ -1984,6 +1998,7 @@ donner_cc_library(
         ":imgui_headers",
         ":layer_tree_model",
         ":lock_state",
+        ":serial_renderer",
         "//donner/base",
         "//donner/svg",
         "//donner/svg/renderer",

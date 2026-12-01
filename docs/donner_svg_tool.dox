@@ -40,6 +40,9 @@
  * - `--quiet`: Suppress parser warnings and the render warnings printed after drawing.
  * - `--verbose`: Enable verbose renderer logs.
  * - `--experimental`: Enable experimental parser features.
+ * - `--threads <n>`: Render with `n` worker threads, from 0 to 64; `0` renders serially on the
+ *   calling thread. The output is the same for every count. Without it, the CLI uses the default
+ *   task scheduler's worker count (the available CPUs minus one, from 1 to 32).
  * - `--help`: Print usage.
  *
  * @section DonnerSvgToolGif Animated GIF export

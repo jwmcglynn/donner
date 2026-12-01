@@ -11,6 +11,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -33,6 +34,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Utils.h"
 #include "donner/base/parser/NumberParser.h"
+#include "donner/base/tasks/DefaultTaskScheduler.h"
 #include "donner/css/Color.h"
 #include "donner/css/parser/ColorParser.h"
 #include "donner/svg/DonnerController.h"
@@ -42,6 +44,7 @@
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/RendererInterface.h"
+#include "donner/svg/renderer/RendererOptions.h"
 #include "donner/svg/renderer/RendererTinySkia.h"
 #include "donner/svg/renderer/TerminalImageViewer.h"
 #include "donner/svg/resources/SandboxedFileResourceLoader.h"
@@ -85,7 +88,14 @@ struct CliOptions {
   int gifFrameCount = 0;
   std::optional<double> scale;
   std::optional<GifEncoder::Rgb> background;
+  /// Worker count of the default task scheduler, from --threads; 0 renders serially. Unset keeps
+  /// the library default.
+  std::optional<int> threads;
 };
+
+/// Largest accepted --threads value. The count comes from the command line, so it is bounded
+/// before it sizes the scheduler.
+constexpr int kMaxThreads = 64;
 
 /// Upper bound on rendered GIF frames, so a typo in --end or --fps cannot run for hours.
 constexpr int kMaxGifFrames = 10000;
@@ -146,6 +156,7 @@ void PrintUsage(std::ostream& out) {
       << "USAGE:\n"
       << "  donner-cli <input.svg> [--output <file.png>] [--width <px>] [--height <px>]\n"
       << "             [--preview] [--interactive] [--quiet] [--verbose] [--experimental]\n"
+      << "             [--threads <n>]\n"
       << "  donner-cli <input.svg> --gif <file.gif> --end <s> [--start <s>] [--fps <n>]\n"
       << "             [--scale <factor> | --width <px> --height <px>] [--background <color>]\n\n"
       << "FLAGS:\n"
@@ -157,6 +168,8 @@ void PrintUsage(std::ostream& out) {
       << "  --quiet           Suppress parse and render warnings\n"
       << "  --verbose         Enable verbose renderer logging\n"
       << "  --experimental    Enable experimental parser features\n"
+      << "  --threads <n>     Render with n worker threads, from 0 (serial) to 64\n"
+      << "                    (default: the available CPUs minus one, from 1 to 32)\n"
       << "  --gif <gif>       Render the animation to a looping animated GIF\n"
       << "  --start <s>       GIF: first frame's document time in seconds (default: 0)\n"
       << "  --end <s>         GIF: animation end time in seconds; frames cover [start, end)\n"
@@ -265,6 +278,70 @@ std::optional<int> GifFrameCount(double startSeconds, double endSeconds, double 
 }
 
 /**
+ * Apply a command line flag that takes no value.
+ *
+ * @param arg The argument.
+ * @param options Parsed option output.
+ * @return True if \p arg is such a flag.
+ */
+bool ApplyFlag(std::string_view arg, CliOptions* options) {
+  static constexpr std::pair<std::string_view, bool CliOptions::*> kFlags[] = {
+      {"--quiet", &CliOptions::quiet},
+      {"--verbose", &CliOptions::verbose},
+      {"--experimental", &CliOptions::experimental},
+      {"--preview", &CliOptions::preview},
+      {"--interactive", &CliOptions::interactive},
+  };
+  for (const auto& [name, member] : kFlags) {
+    if (arg == name) {
+      options->*member = true;
+      // Interactive mode implies the preview.
+      options->preview |= member == &CliOptions::interactive;
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Parse the value of --threads, which the command line bounds before it sizes the scheduler.
+ *
+ * @param value The value, or null when it is missing.
+ * @param options Parsed option output.
+ * @param err Stream for parse errors.
+ * @return True on success.
+ */
+bool ParseThreads(const char* value, CliOptions* options, std::ostream& err) {
+  if (value == nullptr) {
+    err << "Missing value for --threads\n";
+    return false;
+  }
+  int threads = 0;
+  if (!TryParseIntWithMin(value, 0, &threads) || threads > kMaxThreads) {
+    err << "Invalid --threads value (must be an integer from 0 to " << kMaxThreads
+        << "): " << EscapeTerminalText(value) << "\n";
+    return false;
+  }
+  options->threads = threads;
+  return true;
+}
+
+/**
+ * Configure the default task scheduler from --threads, before anything uses it.
+ *
+ * @param options Parsed options.
+ */
+void ConfigureThreads(const CliOptions& options) {
+  if (!options.threads) {
+    return;
+  }
+  // Nothing in the tool uses the default scheduler before this point.
+  const bool configured = tasks::ConfigureDefaultTaskScheduler(
+      {.workerCount = static_cast<std::size_t>(*options.threads)});
+  UTILS_RELEASE_ASSERT_MSG(configured, "--threads applies before the default scheduler exists");
+}
+
+/**
  * Parse command line arguments.
  *
  * @param argc Argument count.
@@ -289,25 +366,7 @@ bool ParseArgs(int argc, char* argv[], CliOptions* options, std::ostream& out, s
       return false;
     }
 
-    if (arg == "--quiet") {
-      options->quiet = true;
-      continue;
-    }
-    if (arg == "--verbose") {
-      options->verbose = true;
-      continue;
-    }
-    if (arg == "--experimental") {
-      options->experimental = true;
-      continue;
-    }
-    if (arg == "--preview") {
-      options->preview = true;
-      continue;
-    }
-    if (arg == "--interactive") {
-      options->preview = true;
-      options->interactive = true;
+    if (ApplyFlag(arg, options)) {
       continue;
     }
 
@@ -355,6 +414,13 @@ bool ParseArgs(int argc, char* argv[], CliOptions* options, std::ostream& out, s
         options->fps = *number;
       } else {
         options->scale = *number;
+      }
+      continue;
+    }
+
+    if (arg == "--threads") {
+      if (!ParseThreads(i + 1 < argc ? argv[++i] : nullptr, options, err)) {
+        return false;
       }
       continue;
     }
@@ -1055,6 +1121,8 @@ int RunDonnerSvgTool(int argc, char* argv[], std::ostream& out, std::ostream& er
     return 1;
   }
 
+  ConfigureThreads(options);
+
   const auto fileData = ReadInputWithPackagedResources(options, err);
   if (!fileData) {
     return 2;
@@ -1073,7 +1141,10 @@ int RunDonnerSvgTool(int argc, char* argv[], std::ostream& out, std::ostream& er
   // single-frame output. The GPU backend serves interactive, multi-frame
   // rendering such as the editor.
   RenderWarningLog renderWarnings(!options.quiet);
-  RendererTinySkia renderer(options.verbose);
+  // A backend uses only the scheduler it is given, so hand it the default task scheduler, which
+  // --threads configures. With zero workers it prepares serially.
+  RendererTinySkia renderer(
+      RendererOptions{.verbose = options.verbose, .scheduler = &tasks::DefaultTaskScheduler()});
   // Animated root width and height are applied when drawing, so size the canvas from the
   // document as drawn at the time being rendered: --start for a GIF, the initial time for PNG.
   if (!options.gifFile.empty()) {

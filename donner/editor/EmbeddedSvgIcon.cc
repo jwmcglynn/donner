@@ -10,6 +10,7 @@
 
 #include "donner/base/Length.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/editor/SerialRenderer.h"
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -61,7 +62,7 @@ svg::RendererInterface& SharedIconRenderer() {
     return *state.configuredRenderer;
   }
   if (state.fallbackRenderer == nullptr) {
-    state.fallbackRenderer = std::make_unique<svg::Renderer>();
+    state.fallbackRenderer = std::make_unique<svg::Renderer>(CreateSerialRenderer());
   }
   return *state.fallbackRenderer;
 }

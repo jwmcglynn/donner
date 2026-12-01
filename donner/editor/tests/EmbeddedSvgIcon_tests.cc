@@ -82,7 +82,7 @@ TEST(EmbeddedSvgIcon, ConfiguredDeviceAvoidsASecondHeadlessDeviceAndPreservesPix
     GTEST_SKIP() << "A Geode device is unavailable on this host";
   }
 
-  svg::Renderer renderer(device);
+  svg::Renderer renderer(svg::RendererOptions{.geodeDevice = device});
   ConfigureEmbeddedSvgIconRenderer(renderer);
   const ScopedEmbeddedIconRendererDeviceReset reset{&renderer};
   const int creationsBeforeIcons = geode::GeodeDevice::headlessCreationCountForTesting();
@@ -109,8 +109,8 @@ TEST(EmbeddedSvgIcon, ResetFromOlderOwnerDoesNotClearNewerRenderer) {
     GTEST_SKIP() << "A Geode device is unavailable on this host";
   }
 
-  svg::Renderer olderRenderer(device);
-  svg::Renderer newerRenderer(device);
+  svg::Renderer olderRenderer(svg::RendererOptions{.geodeDevice = device});
+  svg::Renderer newerRenderer(svg::RendererOptions{.geodeDevice = device});
   ConfigureEmbeddedSvgIconRenderer(olderRenderer);
   ConfigureEmbeddedSvgIconRenderer(newerRenderer);
   const ScopedEmbeddedIconRendererDeviceReset reset{&newerRenderer};

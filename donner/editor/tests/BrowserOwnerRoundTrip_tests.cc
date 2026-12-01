@@ -70,7 +70,7 @@ TEST(BrowserOwnerRoundTripTest, MaskedChildHeldDragFrameMatchesTheRecordedBaseli
   const std::optional<svg::SVGElement> target = document.querySelector("#central-crown-face-3");
   ASSERT_TRUE(target.has_value());
 
-  svg::Renderer renderer(context.device);
+  svg::Renderer renderer(svg::RendererOptions{.geodeDevice = context.device});
   svg::compositor::CompositorConfig config;
   config.deferFirstFrameWarmup = false;
   CompositorController compositor(document, renderer, config);

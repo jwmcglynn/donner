@@ -83,10 +83,12 @@ donner_cc_library(
         "//donner/base:diagnostic_renderer",
         "//donner/base:packaged_resource",
         "//donner/base/parser",
+        "//donner/base/tasks:task_scheduler",
         "//donner/css:core",
         "//donner/css/parser",
         "//donner/svg",
         "//donner/svg/renderer:gif_encoder",
+        "//donner/svg/renderer:renderer_options",
         # The CLI renders exactly one frame per invocation, so the GPU
         # backend's fixed device and shader setup cost can never amortize;
         # the CPU (tiny-skia) backend is strictly faster for one-shot
@@ -129,6 +131,20 @@ donner_cc_test(
         "//donner/svg/renderer/tests:gif_test_decoder",
         "//donner/svg/text:text_tier",
         "@com_google_gtest//:gtest_main",
+    ],
+)
+
+# Also runs with threading compiled out, as ci_no_threads_donner_svg_tool_threads_tests, and
+# under ThreadSanitizer, as ci_tsan_donner_svg_tool_threads_tests.
+donner_cc_test(
+    name = "donner_svg_tool_threads_tests",
+    srcs = ["DonnerSvgToolThreads_tests.cc"],
+    deps = [
+        ":donner_svg_tool_lib",
+        "//donner/base:gtest_timeout_main",
+        "//donner/base:threading_config",
+        "//donner/base/tasks:task_scheduler",
+        "@com_google_gtest//:gtest",
     ],
 )
 

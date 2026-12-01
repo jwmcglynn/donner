@@ -4,6 +4,7 @@ third_party/resvg-test-suite/fonts/NotoSansArabic-LICENSE-OFL.txt -text -whitesp
 third_party/resvg-test-suite/fonts/NotoSansMalayalam-LICENSE-OFL.txt -text -whitespace
 third_party/woff2_bounded_decode.patch -text -whitespace
 third_party/patches/emsdk_declared_java_runtime.patch -text -whitespace
+third_party/patches/emsdk_link_wrapper_symbol_map.patch -text -whitespace
 
 # Keep the local Bazel convenience symlink out of source releases.
 /external export-ignore

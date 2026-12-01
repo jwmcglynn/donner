@@ -1771,6 +1771,11 @@ struct RendererTinySkia::DashedPathWorkBudget {
 RendererTinySkia::RendererTinySkia(bool verbose)
     : verbose_(verbose), dashedPathWorkBudget_(std::make_shared<DashedPathWorkBudget>()) {}
 
+RendererTinySkia::RendererTinySkia(const RendererOptions& options)
+    : RendererTinySkia(options.verbose) {
+  setPreparationScheduler(GivenPreparationScheduler(options));
+}
+
 RendererTinySkia::~RendererTinySkia() = default;
 RendererTinySkia::RendererTinySkia(RendererTinySkia&&) noexcept = default;
 RendererTinySkia& RendererTinySkia::operator=(RendererTinySkia&&) noexcept = default;

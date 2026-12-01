@@ -224,6 +224,44 @@ To render an SVG document, use the \ref donner::svg::Renderer class.
 
 `Renderer` resolves to the backend selected at build time, either tiny_skia or Geode.
 
+A `Renderer` is constructed from \ref donner::svg::RendererOptions: verbosity, the Geode device to
+share, and the task scheduler for frame preparation. **The public renderer defaults to the default
+scheduler; a backend constructed directly uses only the scheduler it is given.** A `Renderer` given
+no scheduler prepares frames on `tasks::DefaultTaskScheduler()` (see \ref Multithreading), while
+`RendererTinySkia` constructed directly prepares serially unless handed a scheduler through
+`RendererOptions`, and `RendererGeode` constructed directly prepares serially. To render serially
+on the calling thread without creating a scheduler, or to use a scheduler of your own:
+
+```cpp
+#include "donner/svg/renderer/Renderer.h"
+
+using donner::svg::Renderer;
+using donner::svg::RendererOptions;
+using donner::svg::RendererThreading;
+
+Renderer threaded;                                                  // The default scheduler.
+Renderer serial(RendererOptions{.threading = RendererThreading::Serial});
+Renderer scheduled(RendererOptions{.scheduler = &myScheduler});    // Must outlive the renderer.
+Renderer shared(RendererOptions{.geodeDevice = device});            // Share a Geode device.
+```
+
+The output is the same in every mode. With threading compiled out (\ref BuildingDonnerThreading),
+every option is accepted and rendering is serial.
+
+**Migrating from the earlier constructors.** `RendererOptions` replaces `Renderer(bool verbose)` and
+`Renderer(std::shared_ptr<geode::GeodeDevice>, bool verbose)`; no overloads are kept.
+
+| Before | After |
+|--------|-------|
+| `Renderer renderer;` | `Renderer renderer;` (now prepares on the default scheduler) |
+| `Renderer renderer(verbose);` | `Renderer renderer(RendererOptions{.verbose = verbose});` |
+| `Renderer renderer(device);` | `Renderer renderer(RendererOptions{.geodeDevice = device});` |
+| `Renderer renderer(device, verbose);` | `Renderer renderer(RendererOptions{.verbose = verbose, .geodeDevice = device});` |
+
+A null `device` still gives a renderer without a device, whose draw calls do nothing; leaving
+`geodeDevice` unset leases a headless device as `Renderer(verbose)` did. A caller that relied on the
+earlier serial preparation passes `.threading = RendererThreading::Serial`.
+
 The output size comes from the \ref donner::svg::SVGDocument. It is detected from the file itself, or overridden with these APIs:
 
 - \ref donner::svg::SVGDocument::setCanvasSize()

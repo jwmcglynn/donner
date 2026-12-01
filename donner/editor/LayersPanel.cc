@@ -17,6 +17,7 @@
 #include "donner/editor/EditorTheme.h"
 #include "donner/editor/EmbeddedSvgIcon.h"
 #include "donner/editor/ImGuiIncludes.h"
+#include "donner/editor/SerialRenderer.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/properties/PropertyRegistry.h"
@@ -350,7 +351,7 @@ void LayersPanel::refreshSnapshot(const EditorApp& app, svg::Renderer* renderer,
 
   std::optional<svg::Renderer> fallbackRenderer;
   if (renderer == nullptr) {
-    fallbackRenderer.emplace();
+    fallbackRenderer.emplace(CreateSerialRenderer());
     renderer = &*fallbackRenderer;
   }
 

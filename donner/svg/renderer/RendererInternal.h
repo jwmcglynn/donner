@@ -5,10 +5,7 @@
 
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/renderer/RendererInterface.h"
-
-namespace donner::geode {
-class GeodeDevice;
-}
+#include "donner/svg/renderer/RendererOptions.h"
 
 namespace donner::svg {
 
@@ -20,9 +17,8 @@ namespace donner::svg {
 // "implementation" interface - an earlier RendererImplementation layer added
 // only hand-written forwarding, where a missed forward silently fell back to
 // a base-class default (a real perf bug for drawBitmap).
-std::unique_ptr<RendererInterface> CreateRendererImplementation(bool verbose);
-std::unique_ptr<RendererInterface> CreateRendererImplementation(
-    std::shared_ptr<geode::GeodeDevice> device, bool verbose);
+// The factories use the verbosity and the Geode device; \ref Renderer sets the scheduler.
+std::unique_ptr<RendererInterface> CreateRendererImplementation(const RendererOptions& options);
 /// @endcond
 
 }  // namespace donner::svg

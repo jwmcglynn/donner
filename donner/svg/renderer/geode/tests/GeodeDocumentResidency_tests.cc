@@ -668,7 +668,7 @@ TEST_F(GeodeDocumentResidencyTest, ADeviceThatGoesStopsCountingAgainstTheDocumen
   constexpr Vector2i kThumbnailSizePx(64, 64);
 
   // The first device draws only one element, as a thumbnail pass does.
-  Renderer thumbnails(first_);
+  Renderer thumbnails(RendererOptions{.geodeDevice = first_});
   ASSERT_THAT(thumbnails.renderElement(*box, kThumbnailSizePx).empty(), IsFalse());
   const std::shared_ptr<geode::GeodeDocumentGeometryBudget> budget = DocumentBudgetOf(document);
   ASSERT_THAT(budget, NotNull());
