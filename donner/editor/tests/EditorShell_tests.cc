@@ -11883,4 +11883,152 @@ TEST(EditorShellTest, SourceFocusFollowsZOrderAfterTypingThatChangedNothing) {
               testing::AllOf(testing::StartsWith("<rect id=\"filler-3\""), testing::EndsWith("/>")))
       << "the source selection highlight should follow the moved element";
 }
+
+namespace {
+
+/// Synthesizes a persisted ImGui .ini dock layout saved before the animation mode header window
+/// existed.
+std::string BuildLegacyPreAnimationDockIni() {
+  ImGuiContext* previous = ImGui::GetCurrentContext();
+  ImGuiContext* tempContext = ImGui::CreateContext();
+  ImGui::SetCurrentContext(tempContext);
+  ImGuiIO& io = ImGui::GetIO();
+  io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+  io.DisplaySize = ImVec2(1400.0f, 900.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.IniFilename = nullptr;
+  io.Fonts->Build();
+
+  const ImGuiID dockspaceId = EditorDockSpaceId();
+  for (int frame = 0; frame < 2; ++frame) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(io.DisplaySize);
+    ImGui::Begin("##dock_host", nullptr,
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
+                     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus |
+                     ImGuiWindowFlags_NoDocking);
+    if (frame == 0) {
+      EditorDockLayoutParams params;
+      params.size = io.DisplaySize;
+      params.includeCompositorDebug = false;
+      BuildDefaultDockLayout(dockspaceId, params);
+    }
+    ImGui::DockSpace(dockspaceId, ImVec2(0.0f, 0.0f), EditorDockSpaceFlags(/*locked=*/true));
+    ImGui::End();
+    ImGui::Begin(kRenderPaneWindowName);
+    ImGui::End();
+    ImGui::Begin(kLayersWindowName);
+    ImGui::End();
+    ImGui::Begin(kInspectorWindowName);
+    ImGui::End();
+    ImGui::Render();
+  }
+
+  std::size_t iniSize = 0;
+  const char* savedIni = ImGui::SaveIniSettingsToMemory(&iniSize);
+  const std::string iniText = savedIni != nullptr ? std::string(savedIni, iniSize) : std::string();
+  ImGui::DestroyContext(tempContext);
+  ImGui::SetCurrentContext(previous);
+  return iniText;
+}
+
+/// Synthesizes a persisted .ini layout where the docked animation mode header is narrower than its
+/// horizontal window padding (11.2px < 16px) so GetContentRegionAvail().x is non-positive.
+std::string BuildZeroContentWidthAnimationModeIni() {
+  ImGuiContext* previous = ImGui::GetCurrentContext();
+  ImGuiContext* tempContext = ImGui::CreateContext();
+  ImGui::SetCurrentContext(tempContext);
+  ImGuiIO& io = ImGui::GetIO();
+  io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+  io.DisplaySize = ImVec2(1400.0f, 900.0f);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.IniFilename = nullptr;
+  io.Fonts->Build();
+
+  const ImGuiID dockspaceId = EditorDockSpaceId();
+  for (int frame = 0; frame < 3; ++frame) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(io.DisplaySize);
+    ImGui::Begin("##dock_host", nullptr,
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
+                     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus |
+                     ImGuiWindowFlags_NoDocking);
+    if (frame == 0) {
+      EditorDockLayoutParams params;
+      params.size = io.DisplaySize;
+      params.rightColumnRatio = 0.008f;
+      params.includeCompositorDebug = false;
+      BuildDefaultDockLayout(dockspaceId, params);
+    }
+    EnsureAnimationModeDock(dockspaceId, 40.0f);
+    ImGui::DockSpace(dockspaceId, ImVec2(0.0f, 0.0f), EditorDockSpaceFlags(/*locked=*/true));
+    ImGui::End();
+    ImGui::Begin(kRenderPaneWindowName);
+    ImGui::End();
+    ImGui::Begin(kAnimationModeWindowName);
+    ImGui::End();
+    ImGui::Begin(kLayersWindowName);
+    ImGui::End();
+    ImGui::Begin(kInspectorWindowName);
+    ImGui::End();
+    ImGui::Render();
+  }
+
+  std::size_t iniSize = 0;
+  const char* savedIni = ImGui::SaveIniSettingsToMemory(&iniSize);
+  const std::string iniText = savedIni != nullptr ? std::string(savedIni, iniSize) : std::string();
+  ImGui::DestroyContext(tempContext);
+  ImGui::SetCurrentContext(previous);
+  return iniText;
+}
+
+}  // namespace
+
+TEST(EditorShellTest, PersistedPreAnimationDockIniDoesNotCrashOnFirstFrame) {
+  const std::filesystem::path iniPath = TempPathForTest("legacy_dock.ini");
+  WriteTextFile(iniPath, BuildLegacyPreAnimationDockIni());
+
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Donner EditorShell legacy ini test",
+      .initialWidth = 1400,
+      .initialHeight = 900,
+      .imguiIniPath = iniPath.string(),
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  for (int frame = 0; frame < 3; ++frame) {
+    RunShellFrame(window, shell);
+    EXPECT_TRUE(shell.valid());
+    EXPECT_GT(EditorShellTestAccess::AnimationControlRect(shell).width(), 0.0);
+  }
+}
+
+TEST(EditorShellTest, ZeroContentWidthAnimationModePanelSkipsSegmentsWithoutCrashing) {
+  const std::filesystem::path iniPath = TempPathForTest("narrow_mode_panel.ini");
+  WriteTextFile(iniPath, BuildZeroContentWidthAnimationModeIni());
+
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Donner EditorShell narrow mode panel test",
+      .initialWidth = 1400,
+      .initialHeight = 900,
+      .imguiIniPath = iniPath.string(),
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  RunShellFrame(window, shell);
+  EXPECT_TRUE(shell.valid());
+  EXPECT_DOUBLE_EQ(EditorShellTestAccess::AnimationControlRect(shell).width(), 0.0);
+}
 }  // namespace donner::editor

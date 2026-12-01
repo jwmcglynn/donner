@@ -2,6 +2,9 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <string>
+
 #include "donner/editor/ImGuiInternalIncludes.h"
 
 namespace donner::editor {
@@ -164,6 +167,41 @@ TEST_F(EditorDockLayoutTest, RestoredHeaderWaitsForResolvedWidth) {
   RenderDockFrame(dockspaceId, true, false, false, {}, true);
   EXPECT_GT(ImGui::DockBuilderGetNode(headerId)->Size.x, 0.0f);
   EXPECT_EQ(DockNodeIdForWindow(kAnimationModeWindowName), headerId);
+}
+
+TEST_F(EditorDockLayoutTest, MigratesPersistedIniLayoutWithoutAnimationHeaderOnFirstFrame) {
+  const ImGuiID dockspaceId = EditorDockSpaceId();
+  RenderDockFrame(dockspaceId, /*locked=*/true, /*showCompositorDebug=*/false, /*build=*/true,
+                  DefaultParams(/*includeCompositorDebug=*/false), /*includeModeHeader=*/false);
+  RenderDockFrame(dockspaceId, /*locked=*/true, /*showCompositorDebug=*/false, /*build=*/false, {},
+                  /*includeModeHeader=*/false);
+
+  std::size_t iniSize = 0;
+  const char* savedIni = ImGui::SaveIniSettingsToMemory(&iniSize);
+  ASSERT_NE(savedIni, nullptr);
+  const std::string iniText(savedIni, iniSize);
+
+  ImGui::DestroyContext(context_);
+  context_ = ImGui::CreateContext();
+  ImGuiIO& io = ImGui::GetIO();
+  io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+  io.DisplaySize = ImVec2(kWidth, kHeight);
+  io.DeltaTime = 1.0f / 60.0f;
+  io.IniFilename = nullptr;
+  io.Fonts->Build();
+  ImGui::LoadIniSettingsFromMemory(iniText.data(), iniText.size());
+
+  RenderDockFrame(dockspaceId, /*locked=*/true, /*showCompositorDebug=*/false, /*build=*/false, {},
+                  /*includeModeHeader=*/true);
+
+  const ImGuiID headerId = DockNodeIdForWindow(kAnimationModeWindowName);
+  const ImGuiID layersId = DockNodeIdForWindow(kLayersWindowName);
+  EXPECT_NE(headerId, 0u);
+  EXPECT_NE(layersId, 0u);
+  EXPECT_NE(headerId, layersId);
+  ImGuiWindow* modeWindow = ImGui::FindWindowByName(kAnimationModeWindowName);
+  ASSERT_NE(modeWindow, nullptr);
+  EXPECT_GT(modeWindow->Size.x, 0.0f);
 }
 
 TEST_F(EditorDockLayoutTest, DocksEachPanelIntoItsDefaultNode) {
