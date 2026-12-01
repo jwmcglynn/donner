@@ -8,10 +8,10 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
+#include "donner/base/VectorMap.h"
+#include "donner/base/VectorSet.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
@@ -305,8 +305,7 @@ bool ValidTransformAttribute(Registry& registry, Entity target, std::string_view
 }
 
 using ContextualRecipes =
-    std::unordered_map<Entity,
-                       std::unordered_map<std::string, std::vector<ContextualLengthSample>>>;
+    VectorMap<Entity, VectorMap<std::string, std::vector<ContextualLengthSample>>>;
 
 constexpr std::size_t kMaximumFrozenSandwichDepth = 256;
 
@@ -610,7 +609,7 @@ std::optional<std::pair<std::string, std::string>> SampleOrdinaryOverride(
     const SetAnimationComponent* setComp, const AnimateValueComponent* valueComp,
     const AnimateTransformComponent* transformComp, const AnimateMotionComponent* motionComp,
     const std::string& underlying, const AnimationValueContext& context,
-    std::unordered_map<Entity, std::string>& motionBases, AnimationResourceBudget& budget) {
+    VectorMap<Entity, std::string>& motionBases, AnimationResourceBudget& budget) {
   if (!motionComp) {
     return SampleAnimationValue(sample.progress, sample.iteration, setComp, valueComp,
                                 transformComp, underlying, context, &budget);
@@ -618,7 +617,7 @@ std::optional<std::pair<std::string, std::string>> SampleOrdinaryOverride(
   auto motionSample = SampleAnimationMotion(registry, entity, *motionComp, sample.progress,
                                             sample.iteration, budget);
   std::string& motion = motionSample.transform;
-  const auto [base, inserted] = motionBases.try_emplace(target, underlying);
+  const auto [base, inserted] = motionBases.tryEmplace(target, underlying);
   const std::string& prefix = motionSample.additive ? underlying : base->second;
   if (!motion.empty() && !prefix.empty()) {
     motion = prefix + " " + motion;
@@ -650,8 +649,8 @@ bool StoreAnimationOverride(Registry& registry, Entity target,
 
 bool ProcessAnimation(Registry& registry, Entity entity, double documentTime,
                       AnimationResourceBudget& resourceBudget,
-                      std::unordered_map<Entity, std::string>& motionBases,
-                      ContextualRecipes& recipes, std::span<const Entity> documentAnimations) {
+                      VectorMap<Entity, std::string>& motionBases, ContextualRecipes& recipes,
+                      std::span<const Entity> documentAnimations) {
   const auto& timing = registry.get<AnimationTimingComponent>(entity);
   auto& state = registry.get_or_emplace<AnimationStateComponent>(entity);
   const auto* setComp = registry.try_get<SetAnimationComponent>(entity);
@@ -705,13 +704,12 @@ bool ProcessAnimation(Registry& registry, Entity entity, double documentTime,
   return StoreAnimationOverride(registry, state.targetEntity, std::move(sampled), resourceBudget);
 }
 
-void ClearSampledAnimationValues(Registry& registry,
-                                 std::unordered_set<Entity>* invalidatedText = nullptr) {
+void ClearSampledAnimationValues(Registry& registry, VectorSet<Entity>* invalidatedText = nullptr) {
   for (auto [entity, values] : registry.view<AnimatedValuesComponent>().each()) {
     const bool hadContextualValues = !values.contextualLengths.empty();
     values.overrides.clear();
     values.contextualLengths.clear();
-    if (hadContextualValues && (!invalidatedText || invalidatedText->insert(entity).second)) {
+    if (hadContextualValues && (!invalidatedText || invalidatedText->insert(entity))) {
       InvalidateAnimatedText(registry, entity);
     }
   }
@@ -719,7 +717,7 @@ void ClearSampledAnimationValues(Registry& registry,
 
 void PublishContextualRecipes(Registry& registry, ContextualRecipes& recipes,
                               const AnimationResourceBudget& budget,
-                              std::unordered_set<Entity>& invalidatedText) {
+                              VectorSet<Entity>& invalidatedText) {
   if (budget.rejected()) {
     return;
   }
@@ -732,7 +730,7 @@ void PublishContextualRecipes(Registry& registry, ContextualRecipes& recipes,
         return;
       }
       values.contextualLengths.emplace(attribute, recipe);
-      if (invalidatedText.insert(target).second) {
+      if (invalidatedText.insert(target)) {
         InvalidateAnimatedText(registry, target);
       }
     }
@@ -762,10 +760,10 @@ std::string_view MouseEventName(EventType type) {
   }
 }
 
-std::unordered_set<Entity> MouseEventPath(Registry& registry, Entity target, bool bubbles) {
-  std::unordered_set<Entity> path;
+VectorSet<Entity> MouseEventPath(Registry& registry, Entity target, bool bubbles) {
+  VectorSet<Entity> path;
   constexpr std::size_t kMaximumEventDepth = 4096;
-  while (registry.valid(target) && path.size() < kMaximumEventDepth && path.insert(target).second) {
+  while (registry.valid(target) && path.size() < kMaximumEventDepth && path.insert(target)) {
     const auto* tree = registry.try_get<donner::components::TreeComponent>(target);
     if (!bubbles || tree == nullptr) {
       break;
@@ -825,10 +823,16 @@ bool StageEventInstance(Registry& registry, Entity animation, bool begin, double
   return InsertAnimationInstance(pending[*historyIndex].instances, time);
 }
 
+Entity ResolveAnimationEventSource(Registry& registry, const AnimationTimeSpecifier& spec,
+                                   Entity defaultTarget, AnimationResourceBudget& budget) {
+  return spec.sourceId.empty() ? defaultTarget
+                               : FindAnimationReference(registry, spec.sourceId, budget);
+}
+
 bool StageMatchingEvents(Registry& registry, Entity animation,
                          const std::optional<std::string>& value, Entity defaultTarget,
-                         std::string_view event, const std::unordered_set<Entity>& path,
-                         double time, bool begin, bool futureOnly, AnimationResourceBudget& budget,
+                         std::string_view event, const VectorSet<Entity>& path, double time,
+                         bool begin, bool futureOnly, AnimationResourceBudget& budget,
                          std::vector<PendingAnimationEvent>& pending) {
   if (!value) {
     return true;
@@ -842,9 +846,7 @@ bool StageMatchingEvents(Registry& registry, Entity animation,
     if (spec.kind != AnimationTimeSpecifier::Kind::Event || spec.event != event) {
       continue;
     }
-    const Entity source = spec.sourceId.empty()
-                              ? defaultTarget
-                              : FindAnimationReference(registry, spec.sourceId, budget);
+    const Entity source = ResolveAnimationEventSource(registry, spec, defaultTarget, budget);
     if (budget.rejected()) {
       return false;
     }
@@ -859,7 +861,7 @@ bool StageMatchingEvents(Registry& registry, Entity animation,
 
 bool StageAnimationMouseEvent(Registry& registry, Entity entity,
                               const AnimationTimingComponent& timing, std::string_view eventName,
-                              const std::unordered_set<Entity>& path, double time,
+                              const VectorSet<Entity>& path, double time,
                               AnimationResourceBudget& budget,
                               std::vector<PendingAnimationEvent>& pending) {
   const auto& state = registry.get<AnimationStateComponent>(entity);
@@ -1024,7 +1026,7 @@ void AnimationSystem::advance(Registry& registry, double documentTime,
   if (const auto* context = registry.ctx().find<AnimationContextualWorkContext>()) {
     resourceBudget.setContextualWorkBudget(context->budget);
   }
-  std::unordered_set<Entity> invalidatedText;
+  VectorSet<Entity> invalidatedText;
   ClearSampledAnimationValues(registry, &invalidatedText);
 
   if (registry.ctx().get<ResourceManagerContext>().processingMode() ==
@@ -1052,7 +1054,7 @@ void AnimationSystem::advance(Registry& registry, double documentTime,
   std::stable_partition(animations.begin(), animations.end(), [&](Entity entity) {
     return AnimatesContextAttribute(registry, entity, true);
   });
-  std::unordered_map<Entity, std::string> motionBases;
+  VectorMap<Entity, std::string> motionBases;
   ContextualRecipes recipes;
   for (std::size_t index = 0; index < animations.size(); ++index) {
     if (!ProcessAnimation(registry, animations[index], documentTime, resourceBudget, motionBases,

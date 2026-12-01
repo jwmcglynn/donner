@@ -7,10 +7,10 @@
 #include <optional>
 #include <span>
 #include <thread>
-#include <unordered_map>
 #include <vector>
 
 #include "donner/base/SmallVector.h"
+#include "donner/base/VectorMap.h"
 #include "donner/base/tasks/TaskScope.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
@@ -116,32 +116,32 @@ struct Forest {
     return nodes.size() >= threshold;
   }
 
-  Phase& phaseOf(Entity entity, std::unordered_map<Entity, Phase>& outside) {
+  Phase& phaseOf(Entity entity, VectorMap<Entity, Phase>& outside) {
     const Index index = indexOf(entity);
     return index != kEnd ? nodes[index].phase : outside[entity];
   }
 
-  bool classifyNode(Node& node, const Registry& registry,
-                    std::unordered_map<Entity, Phase>& outside, std::vector<Phase*>& path) {
+  bool classifyNode(Node& node, const Registry& registry, VectorMap<Entity, Phase>& outside,
+                    std::vector<Entity>& path) {
     path.clear();
     Entity entity = node.entity;
-    Phase* phase = &node.phase;
-    while (*phase == Phase::Unknown) {
+    Phase current = node.phase;
+    while (current == Phase::Unknown) {
       if (outside.size() > Batch::kMaximumElements + 2 - nodes.size()) {
         return false;
       }
-      *phase = Phase::Visiting;
-      path.push_back(phase);
+      phaseOf(entity, outside) = Phase::Visiting;
+      path.push_back(entity);
       const Index known = indexOf(entity);
       entity =
           known == kEnd ? registry.get<TreeComponent>(entity).parent() : nodes[known].parentEntity;
-      phase = &phaseOf(entity, outside);
+      current = phaseOf(entity, outside);
     }
-    if (*phase == Phase::Visiting) {
+    if (current == Phase::Visiting) {
       return false;
     }
-    for (Phase* visited : path) {
-      *visited = *phase;
+    for (Entity visited : path) {
+      phaseOf(visited, outside) = current;
     }
     return true;
   }
@@ -153,7 +153,7 @@ struct Forest {
     }
     // Collected entities already have a dense slot. Only retained ancestors outside the
     // requested set need a separate entry when classifying a selective pass.
-    std::unordered_map<Entity, Phase> outside;
+    VectorMap<Entity, Phase> outside;
     phaseOf(entt::null, outside) = Phase::Serial;
     phaseOf(document->rootEntity, outside) = Phase::Main;
     const auto shadows = registry.view<const ComputedShadowTreeComponent>();
@@ -166,7 +166,7 @@ struct Forest {
         }
       }
     }
-    std::vector<Phase*> path;
+    std::vector<Entity> path;
     for (Node& node : nodes) {
       if (!classifyNode(node, registry, outside, path)) {
         return false;
