@@ -5,7 +5,7 @@ packaged_resources(
     group = "ui-font",
     header_output = "embed_resources/FiraCodeFont.h",
     resources = {
-        "kFiraCodeRegularTtf": "FiraCode-Regular.ttf",
+        "kFiraCodeRegularTtf": "FiraCode-Regular-UI.ttf",
     },
     visibility = [
         "//donner:__subpackages__",
@@ -14,5 +14,6 @@ packaged_resources(
 
 exports_files([
     "FiraCode-Regular.ttf",
+    "FiraCode-Regular-UI.ttf",
     "FiraCode-LICENSE.txt",
 ])
