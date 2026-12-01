@@ -11,6 +11,14 @@ load("@emsdk//emscripten_toolchain:wasm_cc_binary.bzl", "wasm_cc_binary")
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("//donner/gpu/browser:pthreads_transition.bzl", "pthreads_transitioned_target")
 
+_WASM_GEODE_COMPATIBLE_WITH = select({
+    "//donner/svg/renderer/wasm:wasm_geode": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}) + select({
+    "//donner/base:threading_disabled": ["//donner/base:geode_requires_threading"],
+    "//conditions:default": [],
+})
+
 # Links the bridge against its JavaScript library.
 #
 # What this catches: a function the C++ half references that the JavaScript half does not define.
@@ -35,10 +43,7 @@ cc_binary(
         "--js-library=$(execpath //donner/gpu/browser:library_donner_gpu.js)",
     ],
     tags = ["manual"],
-    target_compatible_with = select({
-        "//donner/svg/renderer/wasm:wasm_geode": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = _WASM_GEODE_COMPATIBLE_WITH,
     deps = [
         "//donner/gpu/browser:browser_device",
         "//donner/gpu/browser:emscripten_browser_bridge",
@@ -56,11 +61,11 @@ wasm_cc_binary(
     # a wildcard build under the WebAssembly Geode configuration, the same way the renderer module
     # beside it is, and carries that lane's tag.
     tags = ["codeql_wasm_geode"],
-    target_compatible_with = select({
-        "//donner/svg/renderer/wasm:wasm_geode": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    visibility = ["//tools/ci:__pkg__"],
+    target_compatible_with = _WASM_GEODE_COMPATIBLE_WITH,
+    visibility = [
+        "//donner/svg/renderer/tests:__pkg__",
+        "//tools/ci:__pkg__",
+    ],
 )
 
 # The same probe with WebAssembly threads enabled, the way the editor's module is built. The bridge
@@ -71,11 +76,11 @@ pthreads_transitioned_target(
     name = "browser_bridge_pthreads_link_probe",
     dep = ":browser_bridge_link_probe",
     tags = ["codeql_wasm_geode"],
-    target_compatible_with = select({
-        "//donner/svg/renderer/wasm:wasm_geode": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    visibility = ["//tools/ci:__pkg__"],
+    target_compatible_with = _WASM_GEODE_COMPATIBLE_WITH,
+    visibility = [
+        "//donner/svg/renderer/tests:__pkg__",
+        "//tools/ci:__pkg__",
+    ],
 )
 
 ci_darwin_targets()

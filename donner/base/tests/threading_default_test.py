@@ -49,6 +49,14 @@ class ThreadingDefaultTest(unittest.TestCase):
         fallback = 'build_setting_default = DONNER_CONFIG.get("threading", True)'
         self.assertIn(fallback, build, _UPDATE)
 
+    def test_the_module_extension_rejects_geode_without_threading(self):
+        extension = _read(0)
+        self.assertRegex(
+            extension,
+            r'if\s+cfg\["renderer"\]\s*==\s*"geode"\s+and\s+not\s+cfg\["threading"\]:\s*\n\s*fail\(',
+            "config/extensions.bzl must reject renderer='geode' with threading=False",
+        )
+
     def test_the_cmake_option_defaults_to_on(self):
         # The generator writes the option across two string literals; the default follows the
         # description's closing escaped quote.

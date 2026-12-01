@@ -27,6 +27,9 @@ cc_binary(
     target_compatible_with = select({
         "//donner/editor/wasm:wasm_enabled": [],
         "//conditions:default": ["@platforms//:incompatible"],
+    }) + select({
+        "//donner/base:threading_disabled": ["//donner/base:geode_requires_threading"],
+        "//conditions:default": [],
     }),
     deps = [
         "//donner/base:stall_guard",
@@ -50,6 +53,9 @@ wasm_cc_binary(
     target_compatible_with = select({
         "//donner/editor/wasm:wasm_enabled": [],
         "//conditions:default": ["@platforms//:incompatible"],
+    }) + select({
+        "//donner/base:threading_disabled": ["//donner/base:geode_requires_threading"],
+        "//conditions:default": [],
     }),
 )
 

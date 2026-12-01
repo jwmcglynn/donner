@@ -278,6 +278,13 @@ setting says, so a downstream WebAssembly build needs no change. Code that must 
 built with threading includes `donner/base/ThreadingConfig.h` and tests `DONNER_THREADING_ENABLED`
 or `donner::kThreadingEnabled`.
 
+Geode always builds with threads. Native Geode targets, the Geode desktop and WebAssembly editor
+targets, and the Geode browser WebAssembly module are incompatible with
+`--//donner/base:threading=false`, and `donner.configure(renderer = "geode", threading = False)`
+fails at module evaluation time. Broad wildcard builds with `--//donner/base:threading=false` skip
+those targets cleanly while keeping tiny-skia, `donner-cli`, and the tiny-skia WebAssembly module
+buildable.
+
 To turn workers off at run time instead, configure the default scheduler with zero workers before
 first use, or construct a renderer with `svg::RendererThreading::Serial`; see \ref Multithreading.
 `donner-cli --threads 0` does the former.

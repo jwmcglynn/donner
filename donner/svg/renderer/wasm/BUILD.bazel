@@ -52,6 +52,9 @@ _WASM_TINY_SKIA_COMPATIBLE_WITH = select({
 _WASM_GEODE_COMPATIBLE_WITH = select({
     ":wasm_geode_browser": [],
     "//conditions:default": ["@platforms//:incompatible"],
+}) + select({
+    "//donner/base:threading_disabled": ["//donner/base:geode_requires_threading"],
+    "//conditions:default": [],
 })
 
 # Transport stays static JavaScript; no editor C++ or worker runtime enters these modules.
@@ -379,7 +382,10 @@ web_package(
 geode_browser_test_package(
     name = "_geode_browser_test_package_for_playwright",
     package = ":geode_browser_test_package",
-    visibility = ["//donner/editor/wasm/tests:__pkg__"],
+    visibility = [
+        "//donner/editor/wasm/tests:__pkg__",
+        "//donner/svg/renderer/tests:__pkg__",
+    ],
 )
 
 # `bazel run :serve_test_geode` starts a local HTTP server at

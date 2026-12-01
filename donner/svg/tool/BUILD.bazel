@@ -58,6 +58,7 @@ donner_cc_binary(
     ],
     visibility = [
         "//donner/benchmarks/tasks:__pkg__",
+        "//donner/svg/renderer/tests:__pkg__",
         "//tools/ci:__pkg__",
     ],
     deps = [

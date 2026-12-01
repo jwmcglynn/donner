@@ -35,7 +35,12 @@ def _test_package_impl(ctx):
         package = package[0]
     return [DefaultInfo(files = package[DefaultInfo].files)]
 
-geode_browser_test_package = rule(
+_GEODE_REQUIRES_THREADING_COMPAT = select({
+    "//donner/base:threading_disabled": ["//donner/base:geode_requires_threading"],
+    "//conditions:default": [],
+})
+
+_geode_browser_test_package = rule(
     implementation = _test_package_impl,
     attrs = {
         "package": attr.label(cfg = _geode_browser_test_transition, mandatory = True),
@@ -44,6 +49,12 @@ geode_browser_test_package = rule(
         ),
     },
 )
+
+def geode_browser_test_package(name, **kwargs):
+    kwargs["target_compatible_with"] = (
+        kwargs.get("target_compatible_with", []) + _GEODE_REQUIRES_THREADING_COMPAT
+    )
+    _geode_browser_test_package(name = name, **kwargs)
 
 def _enable_text_impl(_settings, _attr):
     return {"//donner/svg/renderer:text": True}

@@ -28,7 +28,12 @@ def _editor_wasm_geode_transitioned_target_impl(ctx):
 
     return [DefaultInfo(files = dep[DefaultInfo].files)]
 
-editor_wasm_geode_transitioned_target = rule(
+_GEODE_REQUIRES_THREADING_COMPAT = select({
+    "//donner/base:threading_disabled": ["//donner/base:geode_requires_threading"],
+    "//conditions:default": [],
+})
+
+_editor_wasm_geode_transitioned_target = rule(
     implementation = _editor_wasm_geode_transitioned_target_impl,
     attrs = {
         # Whether the package selects the browser backend for headless work; see
@@ -46,6 +51,12 @@ editor_wasm_geode_transitioned_target = rule(
     },
 )
 
+def editor_wasm_geode_transitioned_target(name, **kwargs):
+    kwargs["target_compatible_with"] = (
+        kwargs.get("target_compatible_with", []) + _GEODE_REQUIRES_THREADING_COMPAT
+    )
+    _editor_wasm_geode_transitioned_target(name = name, **kwargs)
+
 def _select_editor_suspension(_settings, attr):
     return {_BROWSER_MANAGED_SUSPENSION: attr.browser_managed_suspension}
 
@@ -55,7 +66,7 @@ _editor_suspension_transition = transition(
     outputs = [_BROWSER_MANAGED_SUSPENSION],
 )
 
-editor_suspension_wasm = rule(
+_editor_suspension_wasm = rule(
     implementation = _editor_wasm_geode_transitioned_target_impl,
     attrs = {
         "browser_managed_suspension": attr.bool(mandatory = True),
@@ -65,6 +76,12 @@ editor_suspension_wasm = rule(
         ),
     },
 )
+
+def editor_suspension_wasm(name, **kwargs):
+    kwargs["target_compatible_with"] = (
+        kwargs.get("target_compatible_with", []) + _GEODE_REQUIRES_THREADING_COMPAT
+    )
+    _editor_suspension_wasm(name = name, **kwargs)
 
 def _editor_wasm_geode_only_guard_impl(ctx):
     editor_wasm_enabled = ctx.attr._editor_wasm_enabled[BuildSettingInfo].value

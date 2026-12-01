@@ -22,6 +22,19 @@ config_setting(
     visibility = ["//visibility:public"],
 )
 
+# Unsatisfied on every platform. Geode targets require this constraint when
+# //donner/base:threading_disabled is active so wildcard builds skip them cleanly and explicit
+# builds fail naming this target.
+constraint_setting(
+    name = "geode_threading_requirement",
+)
+
+constraint_value(
+    name = "geode_requires_threading",
+    constraint_setting = ":geode_threading_requirement",
+    visibility = ["//visibility:public"],
+)
+
 # DONNER_THREADING_ENABLED, from the setting above and the Emscripten pthreads macro. The define
 # reaches every library that depends on this one, so their compiles follow the setting.
 donner_cc_library(
