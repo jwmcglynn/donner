@@ -139,11 +139,16 @@ class ShippedConfigurationTest(unittest.TestCase):
         inherited_link = ["-Wl,-keep"]
         expected_copts = ["-Os", "-ffunction-sections", "-fdata-sections"]
         expected_cxxopts = ["-fvisibility-inlines-hidden"]
+        expected_platform_links = {
+            "darwin-arm64": ["-Wl,-dead_strip", "-Wl,-deduplicate"],
+            "linux-x86-64": ["-fuse-ld=lld", "-Wl,--gc-sections", "-Wl,--icf=safe"],
+        }
         for platform, commands in plans.items():
             platform_link = [
                 flag.removeprefix("--linkopt=")
                 for flag in bcr_preflight.NATIVE_RELEASE_LINK_FLAGS[platform]
             ]
+            self.assertEqual(platform_link, expected_platform_links[platform], platform)
             attr = type("Attr", (), {"linkopts": platform_link})()
             result = transition({copt: inherited, cxxopt: inherited_cxx, linkopt: inherited_link}, attr)
             self.assertEqual(result[copt], [*inherited, *expected_copts])

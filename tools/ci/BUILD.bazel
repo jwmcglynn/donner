@@ -816,8 +816,15 @@ py_test(
 )
 
 _SHIPPED_LINKOPTS = select({
-    ":macos_arm64": ["-Wl,-dead_strip"],
-    ":linux_x86_64": ["-Wl,--gc-sections"],
+    ":macos_arm64": [
+        "-Wl,-dead_strip",
+        "-Wl,-deduplicate",
+    ],
+    ":linux_x86_64": [
+        "-fuse-ld=lld",
+        "-Wl,--gc-sections",
+        "-Wl,--icf=safe",
+    ],
     "//conditions:default": [],
 })
 
@@ -864,7 +871,7 @@ config_setting(
     ],
 )
 
-# Linked-size budgets for the shipped native products, each about 3% over the size measured in the
+# Linked-size budgets for the shipped native products, each about 4% over the size measured in the
 # shipped configuration. The nightly Perf workflow builds and enforces them on its macOS arm64 and
 # Linux x86_64 runners; no pull-request lane builds these products in the shipped configuration.
 py_test(
@@ -877,14 +884,14 @@ py_test(
         "--product=svg_to_png=$(rootpath :shipped_svg_to_png)",
     ] + select({
         ":macos_arm64": [
-            "--budget=donner_svg=4214700",
-            "--budget=editor=13289000",
-            "--budget=svg_to_png=4898250",
+            "--budget=donner_svg=3240000",
+            "--budget=editor=7230000",
+            "--budget=svg_to_png=3890000",
         ],
         ":linux_x86_64": [
-            "--budget=donner_svg=4738000",
-            "--budget=editor=14824000",
-            "--budget=svg_to_png=5419000",
+            "--budget=donner_svg=4050000",
+            "--budget=editor=8530000",
+            "--budget=svg_to_png=4550000",
         ],
         "//conditions:default": [],
     }),

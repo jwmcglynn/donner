@@ -49,13 +49,17 @@ NATIVE_RELEASE_FLAGS = (
     "--cxxopt=-fvisibility-inlines-hidden",
 )
 NATIVE_RELEASE_LINK_FLAGS = {
-    "darwin-arm64": ("--linkopt=-Wl,-dead_strip",),
-    "linux-x86-64": ("--linkopt=-Wl,--gc-sections",),
+    "darwin-arm64": ("--linkopt=-Wl,-dead_strip", "--linkopt=-Wl,-deduplicate"),
+    "linux-x86-64": (
+        "--linkopt=-fuse-ld=lld",
+        "--linkopt=-Wl,--gc-sections",
+        "--linkopt=-Wl,--icf=safe",
+    ),
 }
 
 
 def native_release_flags(platform: str) -> tuple[str, ...]:
-    """Return the size-optimized release flags, including platform linker GC."""
+    """Return the size-optimized release flags, including platform linker GC and safe ICF."""
     return NATIVE_RELEASE_FLAGS + NATIVE_RELEASE_LINK_FLAGS[platform]
 # The Donner libraries a consumer builds, whose configured closure the consumer audit checks.
 CONSUMER_LIBRARIES = ("@donner//donner/base:base", "@donner//donner/css:css",

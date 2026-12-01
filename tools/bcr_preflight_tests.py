@@ -64,6 +64,19 @@ class NativeProfileAdmissionTest(unittest.TestCase):
         self.assertTrue(any("tools.native_producer" in phase.argv for phase in native))
         self.assertEqual(native[-1].argv[4], "finalize")
 
+    def test_native_release_link_flags_enable_linker_gc_and_safe_icf(self):
+        self.assertEqual(
+            bcr_preflight.NATIVE_RELEASE_LINK_FLAGS,
+            {
+                "darwin-arm64": ("--linkopt=-Wl,-dead_strip", "--linkopt=-Wl,-deduplicate"),
+                "linux-x86-64": (
+                    "--linkopt=-fuse-ld=lld",
+                    "--linkopt=-Wl,--gc-sections",
+                    "--linkopt=-Wl,--icf=safe",
+                ),
+            },
+        )
+
 
 class BcrPreflightTest(unittest.TestCase):
     @classmethod
