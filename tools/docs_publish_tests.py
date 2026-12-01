@@ -1107,6 +1107,91 @@ class DocsPublishTest(unittest.TestCase):
         self.assertIn("pending publication cleanup unconfirmed", result["recovery_error"])
         self.assertIn("HTTP 422", result["recovery_error"])
 
+    def test_preflight_and_promote_handle_large_valid_site_markers(self):
+        # A valid docs-site.json marker (~9 MiB, under site.MAX_FILE = 16 MiB) used to overflow
+        # site.MAX_FILE when preflight_auto duplicated prior_identity into recovery_identity.
+        large_files = {f"main/page_{i:05d}.html": "a" * 64 for i in range(95_000)}
+        large_marker = {"schema": 1, "manifest_sha256": "b" * 64, "files": large_files}
+        large_prior = {"kind": "composition", "marker": large_marker}
+        self.assertLess(len(site.canonical(large_marker)), site.MAX_FILE)
+        self.assertGreater(len(site.canonical({"a": large_prior, "b": large_prior})), site.MAX_FILE)
+
+        work = self.root / "large-auto"
+        current = {"schema": 1, "releases": {}, "current": "f" * 64, "previous": None}
+        record = {
+            "archive_sha256": "e" * 64,
+            "manifest_sha256": "b" * 64,
+            "base_snapshot_commit": "a" * 40,
+            "previous_composition": "f" * 64,
+        }
+
+        def fetch(expected, folder):
+            (folder / "payload").mkdir(parents=True)
+            (folder / "payload/selection.json").write_bytes(site.canonical({
+                "base_snapshot_commit": "a" * 40,
+                "previous_composition": "f" * 64,
+                "releases": {},
+                "source_inputs": {"main": {"source_commit": "c" * 40, "run_id": 1, "attempt": 1}},
+                "bootstrap": None,
+            }))
+            (folder / "pages").mkdir()
+            (folder / "pages/artifact.tar").write_bytes(b"candidate")
+            return record
+
+        def previous(api, snapshot, prior, folder):
+            (folder / "prior-proof/site/_docs").mkdir(parents=True)
+            (folder / "prior-proof/site/_docs/versions.json").write_bytes(site.canonical(
+                {"versions": {"main": {"identity": {"source_commit": "d" * 40}}}}))
+            (folder / "previous-pages").mkdir()
+            (folder / "previous-pages/artifact.tar").write_bytes(b"prior")
+            return large_marker, large_prior
+
+        self.api.tip.return_value = "b" * 40
+        with mock.patch.object(publish, "_fetch_auto_composition", side_effect=fetch), \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish, "_previous", side_effect=previous), \
+             mock.patch.object(publish, "_automatic_scope"), \
+             mock.patch.object(publish, "_verify_auto_source"), \
+             mock.patch.object(publish, "_source_order", return_value=True), \
+             mock.patch.object(publish, "_live_identity", return_value=True):
+            publish.preflight_auto("c" * 64, work, self.api)
+
+        with mock.patch.dict(os.environ, {"VERIFIED_CANDIDATE_ARTIFACT_ID": "11"}), \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish, "_live_identity", return_value=True), \
+             mock.patch.object(publish, "_verified_previous"), \
+             mock.patch.object(publish, "_verified_candidate"), \
+             mock.patch.object(publish.site, "verify_site"), \
+             mock.patch.object(publish.bcr_source, "digest", return_value="e" * 64), \
+             mock.patch.object(publish, "_retain_and_deploy", return_value={"status": "published"}) as deploy:
+            result = publish.promote(work, 9, self.api)
+
+        self.assertEqual(result["status"], "published")
+        deploy.assert_called_once()
+        # Verify recovery_identity is not duplicated when identical to prior_identity.
+        written_plan = site.read_json(work / "preflight.json", maximum=publish.store.MAX_CONTROL)
+        self.assertNotIn("recovery_identity", written_plan)
+
+        # Also verify promote and rollback accept a control-sized preflight.json (> MAX_FILE, <= MAX_CONTROL).
+        oversized_plan = {
+            **written_plan,
+            "recovery_identity": large_prior,
+            "rollback": True,
+        }
+        oversized_bytes = site.canonical(oversized_plan)
+        self.assertGreater(len(oversized_bytes), site.MAX_FILE)
+        self.assertLessEqual(len(oversized_bytes), publish.store.MAX_CONTROL)
+        (work / "preflight.json").write_bytes(oversized_bytes)
+        with mock.patch.dict(os.environ, {"VERIFIED_CANDIDATE_ARTIFACT_ID": "11"}), \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish, "_live_identity", return_value=True), \
+             mock.patch.object(publish, "_verified_previous"), \
+             mock.patch.object(publish, "_verified_candidate"), \
+             mock.patch.object(publish.site, "verify_site"), \
+             mock.patch.object(publish.bcr_source, "digest", return_value="e" * 64), \
+             mock.patch.object(publish, "_retain_and_deploy", return_value={"status": "published"}):
+            self.assertEqual(publish.promote(work, 9, self.api)["status"], "published")
+
 
 if __name__ == "__main__":
     unittest.main()
