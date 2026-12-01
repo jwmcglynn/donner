@@ -166,7 +166,7 @@ MAIN_CACHE_WRITE_FORMS = (MAIN_CACHE_WRITE, "github.ref == 'refs/heads/main'")
 # the ones checked below. A new external action must be reviewed and added here, since an
 # action can cache under any name; local composite actions are scanned step by step.
 REVIEWED_EXTERNAL_ACTIONS = {
-    "actions/attest-build-provenance", "actions/cache", "actions/cache/restore",
+    "actions/attest", "actions/cache", "actions/cache/restore",
     "actions/cache/save", "actions/checkout", "actions/configure-pages",
     "actions/download-artifact", "actions/github-script", "actions/setup-java",
     "actions/setup-node", "actions/upload-artifact", "actions/upload-pages-artifact",
@@ -1693,8 +1693,8 @@ RELEASE_STEPS = ("Reverify the candidate record and stage its release files",
                  "Verify preflight build attestations",
                  "Upload verified release artifacts without replacement")
 RELEASE_FORBIDDEN = ("actions/upload-artifact@", "actions/download-artifact@",
-                     "actions/attest-build-provenance@", "id-token: write", "--lockfile_mode",
-                     "Release-Candidate-Preflight", "select-preflight")
+                     "actions/attest@", "actions/attest-build-provenance@", "id-token: write",
+                     "--lockfile_mode", "Release-Candidate-Preflight", "select-preflight")
 RELEASE_RECORD_ARGUMENTS = ('--record-run-id "$RECORD_RUN_ID"', '--record-attempt "$RECORD_ATTEMPT"',
                             '--record-artifact-id "$RECORD_ARTIFACT_ID"',
                             '--record-sha256 "$RECORD_SHA256"')
@@ -1892,7 +1892,7 @@ def _candidate_job_violations(jobs):
     assemble, attest = jobs["assemble"], jobs["attest-record"]
     guard = "    if: github.repository == 'jwmcglynn/donner' && github.ref == 'refs/heads/main'\n"
     check = attest.find("sha256sum --check --strict candidate.json.sha256")
-    signer = attest.find("uses: actions/attest-build-provenance@")
+    signer = attest.find("uses: actions/attest@")
     return _failed([
         (guard in assemble + "\n", "assembly can run outside main"),
         (_permissions(assemble, 4) == {"contents": "read", "actions": "read", "issues": "read"},
@@ -2062,7 +2062,7 @@ def _docs_automatic_violations(workflow):
          "automatic publisher must serialize with manual publication"),
         ('"$RUNNER_TEMP/artifact.tar"' in assemble and "actions/upload-pages-artifact@" not in assemble,
          "automatic composition must upload normalized tar bytes"),
-        ("actions/attest-build-provenance@" in assemble and "docs-site-attestation-" in assemble,
+        ("actions/attest@" in assemble and "docs-site-attestation-" in assemble,
          "automatic composition must retain the signature bundle"),
         ("docs-rollback-" in deploy and "previous-pages/artifact.tar" in deploy,
          "automatic publication must retain exact recovery bytes"),
@@ -2131,7 +2131,7 @@ def _docs_deploy_violations(workflow):
          "rollback must bind the verified candidate artifact"),
         ("if: always()" in evidence and "result.json" in evidence, "publication evidence must survive failures"),
         ("tools.docs_publish prepare" in assemble and "tools.docs_publish finalize" in assemble
-         and "actions/attest-build-provenance@" in assemble,
+         and "actions/attest@" in assemble,
          "composition must bind and attest the selected uploaded bytes"),
         ("tools.docs_publish seed" in seed and "environment: github-pages" in seed,
          "initial recovery seed must be explicitly protected"),
@@ -2913,7 +2913,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                     % (short, platform, _BCR_COMMIT), commands)
         for platform in ("linux_x86_64.tar.gz", "darwin_arm64.zip"):
             self.assertIn(f"/donner-cli_{platform}.NOTICE.txt\n", preflight)
-        self.assertIn("actions/attest-build-provenance@", preflight)
+        self.assertIn("actions/attest@", preflight)
         self.assertIn("if: github.ref == 'refs/heads/main'", preflight)
         self.assertIn("id-token: write", preflight)
         self.assertIn("attestations: write", preflight)
@@ -3357,7 +3357,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                                     "verified recovery archive"),
             "unbound recovery": (path, workflow.replace("${{ steps.previous.outputs.artifact-id }}",
                                   "${{ inputs.request }}", 1), "bind the verified recovery"),
-            "no composition attestation": (path, workflow.replace("actions/attest-build-provenance@", "other@", 1),
+            "no composition attestation": (path, workflow.replace("actions/attest@", "other@", 1),
                                           "bind and attest"),
             "single-site deployment": (path, workflow.replace("tools.docs_publish promote", "tools/build_docs.sh", 1),
                                        "unreviewed site"),
