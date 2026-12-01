@@ -1035,6 +1035,16 @@ def donner_perf_cc_test(name, correctness_srcs, wallclock_srcs, srcs = [], linko
         **wallclock_kwargs
     )
 
+# With threading compiled out, Donner's own sources take no guard calls for function-local
+# statics. Third-party libraries keep their own compile options. donner_cc_library and
+# donner_perf_sensitive_cc_library add it to a library with sources; a plain cc_library in
+# //donner/... adds it itself. A library without sources does not take it, so the generated CMake
+# build, which turns such a library's options into interface options, does not pass it on.
+DONNER_THREADING_COPTS = select({
+    Label("//donner/base:threading_disabled"): ["-fno-threadsafe-statics"],
+    "//conditions:default": [],
+})
+
 def donner_cc_library(name, srcs = [], hdrs = [], copts = [], tags = [], visibility = None, variant_neutral = None, **kwargs):
     """
     Create a cc_library with donner-specific defaults.
@@ -1073,6 +1083,7 @@ def donner_cc_library(name, srcs = [], hdrs = [], copts = [], tags = [], visibil
                 fail("Invalid visibility, must be under //experimental: " + matcher)
 
     include_prefix = "/".join(package_path)
+    threading_copts = DONNER_THREADING_COPTS if srcs else []
     library_srcs = srcs
     if variant_neutral == None:
         variant_neutral = variant_neutral_default(native.package_name())
@@ -1082,7 +1093,7 @@ def donner_cc_library(name, srcs = [], hdrs = [], copts = [], tags = [], visibil
             srcs = srcs,
             hdrs = hdrs,
             include_prefix = include_prefix,
-            copts = copts + ["-I."],
+            copts = copts + ["-I."] + threading_copts,
             **kwargs
         )
 
@@ -1091,7 +1102,7 @@ def donner_cc_library(name, srcs = [], hdrs = [], copts = [], tags = [], visibil
         srcs = library_srcs,
         hdrs = hdrs,
         include_prefix = include_prefix,
-        copts = copts + ["-I."],
+        copts = copts + ["-I."] + threading_copts,
         tags = tags,
         visibility = visibility,
         **kwargs
@@ -1480,6 +1491,8 @@ def donner_perf_sensitive_cc_library(name, allow_debug_builds_config = None, tar
         kwargs["target_compatible_with"] = target_compatible_with
 
     speed_copts = native_speed_copts(optimization_level)
+    if kwargs.get("srcs", []):
+        kwargs["copts"] = kwargs.get("copts", []) + DONNER_THREADING_COPTS
     optimized_kwargs = dict(kwargs)
     if kwargs.get("srcs", []):
         optimized_kwargs["copts"] = kwargs.get("copts", []) + speed_copts

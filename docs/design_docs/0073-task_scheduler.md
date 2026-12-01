@@ -344,9 +344,10 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         The options' `RenderThreadMode` and scheduler fields belong to the `Inline` mode item.
   - [ ] The shared iteration function, `Inline` mode, `runIdleWork` slices, and the
         style-source annotation parse run inline when compiled out, with `DocumentState`'s locks
-        converted and `ThreadingMode::ConcurrentDom` rejected when compiled out (4.5 days). They
-        land with `Inline` mode because until then the editor's render thread selects
-        `ConcurrentDom`, so the document needs real locks in both builds.
+        converted, the symbol check's `DocumentState` allow-list entry removed, and
+        `ThreadingMode::ConcurrentDom` rejected when compiled out (4.5 days). They land with
+        `Inline` mode because until then the editor's render thread selects `ConcurrentDom`, so
+        the document needs real locks in both builds.
   - [ ] The editor Wasm build creates its scheduler at start-up on the application pthread from
         `EditorWasmTaskSchedulerOptions()` and raises `PTHREAD_POOL_SIZE` by its worker count; an
         editor smoke test records the worker count it obtained and the peak heap with the scheduler
@@ -356,14 +357,17 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
   - [ ] The render-worker tests parameterised by mode (preemption tests in `Dedicated` only),
         replay pixel goldens identical across modes, and a ThreadSanitizer run of the render worker
         in `Dedicated` mode with scheduler workers (2 days).
-  - [ ] Native Geode and the Geode editor marked incompatible with the setting, and the symbol
-        check of [Renderer threading](#renderer-threading) over Donner's own object files (1 day).
+  - [ ] The native symbol check of [Renderer threading](#renderer-threading) over Donner's own
+        object files, `//donner:threading_symbol_check_test`, with its one allow-list entry for
+        `DocumentState`'s lock functions and `//donner:threading_symbol_allowlist_test` holding
+        the list to that entry (0.5 day).
+  - [ ] Native Geode and the Geode editor marked incompatible with the setting (0.5 day).
   - [ ] The plain Wasm module's target-level transition to `threading = false`, registered in
         `build_defs/check_variant_transitions.py` because it writes a `CARRIED_VARIANT_SETTINGS`
         member, and the symbol check run on it in the Wasm CI job (0.5 day).
   - Done when: the compiled-out variant renders the renderer's golden tests and the editor's
     replay goldens bit-identically to the threaded build, and the symbol check is green on both
-    the native compiled-out variant and the plain Wasm module, and was observed red with one
+    the native compiled-out build and the plain Wasm module, and was observed red with one
     `std::mutex` reinstated.
 - [ ] Release gate, before the first client ships with workers enabled (no estimate; checks):
   - [ ] Every peer-benchmark threshold met, or recorded as an open question the maintainer
@@ -372,7 +376,7 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         scheduler and on that client.
   - [ ] The default (threaded) build, the runtime zero-worker runs and the compiled-out variant
         all green in CI, the editor's replay goldens identical in `Dedicated` and `Inline`, and
-        the symbol check green on the native compiled-out variant and the shipped plain Wasm
+        the symbol check green on the native compiled-out build and the shipped plain Wasm
         module.
   - [ ] Bit-identical output between serial and threaded runs for every client that ships,
         asserted by that client's differential tests at 0, 1 and N workers.
@@ -757,8 +761,8 @@ Multithreading is on by default. Two controls change that, one at run time and o
     `Threads::Threads` only when it is on. The CMake mirror builds the libraries only, which is
     what the setting covers.
   - CI: the default build runs threaded. One test variant, a configuration transition in the
-    single native Bazel invocation, builds and tests with threading compiled out; with S8 it also
-    runs the native symbol check. The setting is in `CARRIED_VARIANT_SETTINGS` in
+    single native Bazel invocation, builds and tests with threading compiled out; the native
+    symbol check of S8 applies the same setting through its own transition. The setting is in `CARRIED_VARIANT_SETTINGS` in
     `build_defs/variant_settings.bzl`, the variant settings that the variant-neutral configuration
     keeps instead of resetting, because a define that reaches public headers cannot be reset at
     library compile edges without opting out every dependent library. Libraries still share
@@ -906,17 +910,39 @@ compiled-out build skips the editor products that link them.
 
 With threading compiled out, the threading library dependency is gone from the scheduler, the
 library's caches, `DocumentState` and the render worker. A symbol check verifies it, scoped to
-Donner's own object files: an aspect over the target collects the object files of `cc_library`
-targets whose labels are in this repository's `//donner/...` packages, and the check lists their
-undefined symbols. Objects of third-party targets (external repositories and `//third_party`)
-and of the toolchain's standard and runtime libraries are not collected, so what they link is
-outside the check; the full-text tier's HarfBuzz, for example, is built with thread support. It
-runs on `@donner//:donner` in its default configuration (tiny-skia, base text, filters) on Linux
-and macOS in the native compiled-out variant, and on the shipped plain Wasm module in the Wasm CI
-job. No collected object may reference `pthread_create`, `pthread_once`, `pthread_cond_*`,
-`pthread_mutex_*`, `std::thread`, `std::condition_variable`, `__cxa_guard_acquire`, the standard
-libraries' atomic wait and notify entry points, or `emscripten_futex_wait` and
-`emscripten_futex_wake`. The editor is not in the check: even built with tiny-skia it needs the
+Donner's own object files. `threading_symbol_check_test` (`build_defs/threading_symbol_check.bzl`)
+builds its target with threading compiled out and unoptimized, through its own configuration
+transition, so no call is inlined and each reference stays in the function that makes it. An aspect
+over the target follows `deps` and `implementation_deps` and collects the static libraries of the
+C++ libraries whose labels are in this repository's `//donner/...` packages (`donner_cc_library` and
+the perf-sensitive libraries alike). Libraries of external repositories, of `//third_party` and of
+the toolchain's standard and runtime libraries are not collected, so what they link is outside the
+check; the full-text tier's HarfBuzz, for example, is built with thread support. The check lists
+each collected object's undefined symbols, and the functions it defines that create a thread, with
+the C++ toolchain's `nm`, attributes each forbidden one to the function that references it with the
+toolchain's `objdump`, and fails with the library, object, function and symbol of each reference
+outside the allow list. `//donner:threading_symbol_check_test` runs it on `@donner//:donner` in its
+default configuration (tiny-skia, base text, filters) on Linux and macOS, and
+`//donner/svg/renderer/wasm:threading_symbol_check_test` on the shipped plain Wasm module in the
+Wasm CI job. No collected object may reference `pthread_create`, `pthread_once`, `pthread_cond_*`,
+`pthread_mutex_*`, `std::thread`, `std::jthread`, `std::async` and its shared states,
+`std::condition_variable`, `std::mutex` and the other standard mutex types, `std::call_once`,
+`__cxa_guard_acquire`, `__cxa_guard_release` and `__cxa_guard_abort`, the standard libraries' atomic
+wait and notify entry points, or `emscripten_futex_wait` and `emscripten_futex_wake`. A demangled
+name that mentions one of the standard types anywhere matches, so a standard template instance such
+as `std::lock_guard<std::mutex>` is forbidden too, and its references are reported at the Donner
+function that uses it. A thread-creating template instance, such as a `std::async` instance, counts
+even when the object references no undefined thread symbol of its own. Thread creation
+(`pthread_create`, `std::thread`, `std::jthread`, `std::async`) is never allowed: the check rejects
+an allow list that names one of those rules and reports every such reference. The allow list,
+`donner/threading_symbol_allowlist.json`, has one entry: the lock functions of `DocumentState.h`
+(the reader and writer gate of `DocumentAccessLock`, the `DocumentWriteAccess` guard that an
+optimized library inlines the gate into, and `DocumentState`'s mutation recording), named one by
+one, may reference the standard mutex and condition variable, because those locks are converted with
+`Inline` mode, which removes the entry. A standard mutex in any other function, including one in an
+object that includes `DocumentState.h`, is still reported.
+`//donner:threading_symbol_allowlist_test` fails if the list gains another entry or that entry names
+any other function or rule. The editor is not in the check: even built with tiny-skia it needs the
 full text tier and links GLFW, both of which keep threads, and two of its own UI mutexes (listed
 above) stay. With threading off it is checked by its tests, the render worker running `Inline`.
 Milestone S8 lands this with the scheduler's first release. Geode (native and browser) always
@@ -2188,8 +2214,8 @@ clients that size work from documents.
   the configuration flags against `.bazelrc` and verifies both clients' selection policies.
 - **Both modes.** The default build runs threaded. The compiled-out variant
   ([Configuration](#configuration)) runs the scheduler tests, the renderer's tests and every
-  client's tests with threading compiled out, and the symbol check over Donner's object files of
-  [Renderer threading](#renderer-threading). Client differential tests assert bit-identical
+  client's tests with threading compiled out; the symbol check over Donner's object files of
+  [Renderer threading](#renderer-threading) compiles threading out through its own transition. Client differential tests assert bit-identical
   output between their serial and threaded runs.
 - **No deadlines.** Tests assert ordering and counts; generous hang guards turn a deadlock into a
   named failure.
@@ -2215,7 +2241,9 @@ clients that size work from documents.
     `//donner/benchmarks/tasks:peer_dependency_audit_test`, configured dependency audits of
     `//:donner`, `donner-cli` and the native editor.
   - No thread symbol in Donner's own objects when compiled out:
-    `//donner:threading_symbol_check_test` in the native compiled-out variant and
+    `//donner:threading_symbol_check_test`, which compiles threading out through its own
+    transition, in the native CI invocation, with `//donner:threading_symbol_allowlist_test`
+    holding its allow list to the one `DocumentState` entry, and
     `//donner/svg/renderer/wasm:threading_symbol_check_test` in the Wasm CI job.
   - The plain Wasm module's transition is reviewed: `build_defs/check_variant_transitions.py`.
   - Identical output in `Dedicated` and `Inline`: the render-worker tests

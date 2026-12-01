@@ -1,0 +1,25 @@
+load("@rules_python//python:defs.bzl", "py_test")
+load("//build_defs:rules.bzl", "ci_darwin_targets")
+load("//build_defs:threading_symbol_check.bzl", "threading_symbol_check_test")
+
+ci_darwin_targets()
+
+# With threading compiled out, no object of Donner's own libraries in @donner//:donner references
+# a thread, lock, once, static-guard, atomic-wait or futex symbol outside the allow list.
+threading_symbol_check_test(
+    name = "threading_symbol_check_test",
+    size = "small",
+    allowlist = "threading_symbol_allowlist.json",
+    target = "//:donner",
+)
+
+# The allow list holds one entry, DocumentState's own lock functions, until the Inline render
+# worker converts those locks.
+py_test(
+    name = "threading_symbol_allowlist_test",
+    size = "small",
+    srcs = ["threading_symbol_allowlist_test.py"],
+    args = ["$(rlocationpath threading_symbol_allowlist.json)"],
+    data = ["threading_symbol_allowlist.json"],
+    deps = ["@rules_python//python/runfiles"],
+)

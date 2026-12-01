@@ -532,6 +532,25 @@ string_flag(
     visibility = ["//visibility:public"],
 )
 
+# Lists the threading symbols of Donner's own objects for threading_symbol_check_test
+# (threading_symbol_check.bzl).
+py_binary(
+    name = "threading_symbol_check",
+    srcs = ["threading_symbol_check.py"],
+    main = "threading_symbol_check.py",
+    visibility = ["//visibility:public"],
+)
+
+py_test(
+    name = "threading_symbol_check_tests",
+    size = "small",
+    srcs = [
+        "threading_symbol_check.py",
+        "threading_symbol_check_tests.py",
+    ],
+    main = "threading_symbol_check_tests.py",
+)
+
 py_binary(
     name = "packaged_resources_generator",
     srcs = ["packaged_resources.py"],
