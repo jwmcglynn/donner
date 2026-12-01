@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <cmath>
 #include <functional>
 #include <iterator>
@@ -10,7 +11,6 @@
 #include <memory>
 #include <optional>
 #include <span>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -20,7 +20,7 @@
 #include <variant>
 #include <vector>
 
-#include "donner/base/ClassicNumberStream.h"
+#include "donner/base/FormatNumber.h"
 #include "donner/base/MathUtils.h"
 #include "donner/base/Utf8.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -443,26 +443,47 @@ size_t TextSpanCodepointCount(const components::ComputedTextComponent::TextSpan&
   return count;
 }
 
+void AppendGeneral6(std::string& out, double value) {
+  char buffer[64];
+  const auto [ptr, ec] =
+      std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::general, 6);
+  if (ec == std::errc{}) {
+    out.append(buffer, static_cast<size_t>(ptr - buffer));
+  } else {
+    out += detail::FormatNumberForSVG(value);
+  }
+}
+
+std::string_view LengthUnitSuffix(LengthUnit unit) {
+  constexpr std::array<std::string_view, 17> kUnitNames = {
+      "",   "%",  "cm", "mm",  "q",  "in", "pc",   "pt",   "px",
+      "em", "ex", "ch", "rem", "vw", "vh", "vmin", "vmax",
+  };
+  const auto index = static_cast<size_t>(unit);
+  return index < kUnitNames.size() ? kUnitNames[index] : "";
+}
+
 std::string SerializeTextPositionLengths(std::span<const Lengthd> values) {
-  std::ostringstream output = MakeClassicNumberStream();
+  std::string output;
   for (size_t index = 0; index < values.size(); ++index) {
     if (index != 0) {
-      output << ' ';
+      output += ' ';
     }
-    output << values[index];
+    AppendGeneral6(output, values[index].value);
+    output += LengthUnitSuffix(values[index].unit);
   }
-  return output.str();
+  return output;
 }
 
 std::string SerializeTextPositionRotations(std::span<const double> values) {
-  std::ostringstream output = MakeClassicNumberStream();
+  std::string output;
   for (size_t index = 0; index < values.size(); ++index) {
     if (index != 0) {
-      output << ' ';
+      output += ' ';
     }
-    output << values[index];
+    AppendGeneral6(output, values[index]);
   }
-  return output.str();
+  return output;
 }
 
 template <typename Declaration>

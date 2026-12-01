@@ -1,11 +1,10 @@
 #include "donner/editor/FontPreviewCache.h"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <fstream>
-#include <iomanip>
-#include <sstream>
 #include <vector>
 
 #include "donner/base/MathUtils.h"
@@ -46,9 +45,13 @@ std::uint64_t Hash(std::string_view bytes) {
 }
 
 std::string Hex(std::uint64_t value) {
-  std::ostringstream output;
-  output << std::hex << std::setfill('0') << std::setw(16) << value;
-  return output.str();
+  constexpr char kHexDigits[] = "0123456789abcdef";
+  std::string output(16, '0');
+  for (int index = 15; index >= 0; --index) {
+    output[static_cast<std::size_t>(index)] = kHexDigits[value & 0xfU];
+    value >>= 4U;
+  }
+  return output;
 }
 
 bool ValidBitmap(const svg::RendererBitmap& bitmap) {
@@ -132,22 +135,65 @@ bool ValidSidecarPayload(const SidecarFields& fields) {
          static_cast<std::size_t>(fields.height) <= kMaxBitmapBytes / fields.rowBytes;
 }
 
-std::optional<SidecarHeader> ParseSidecarHeader(const std::string& line, std::string_view identity,
-                                                Vector2i dimensions, std::uint64_t svgHash) {
-  std::istringstream input(line);
-  SidecarFields fields;
-  input >> fields.width >> fields.height >> fields.rowBytes >> fields.alphaType >>
-      fields.identitySize >> fields.svgHash >> fields.pixelHash;
-  std::string trailing;
-  if (!input || (input >> trailing) || !ValidSidecarDimensions(fields, dimensions) ||
-      !ValidSidecarPayload(fields) || fields.identitySize != identity.size() ||
-      fields.svgHash != svgHash ||
-      (fields.alphaType != static_cast<int>(svg::AlphaType::Premultiplied) &&
-       fields.alphaType != static_cast<int>(svg::AlphaType::Unpremultiplied))) {
+bool IsAsciiWhitespace(char ch) {
+  return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v';
+}
+
+std::optional<std::string_view> NextToken(std::string_view& text) {
+  std::size_t begin = 0;
+  while (begin < text.size() && IsAsciiWhitespace(text[begin])) {
+    ++begin;
+  }
+  if (begin == text.size()) {
+    text = {};
     return std::nullopt;
   }
-  return SidecarHeader{fields.rowBytes, static_cast<svg::AlphaType>(fields.alphaType),
-                       fields.pixelHash, fields.rowBytes * static_cast<std::size_t>(fields.height)};
+  std::size_t end = begin;
+  while (end < text.size() && !IsAsciiWhitespace(text[end])) {
+    ++end;
+  }
+  const std::string_view token = text.substr(begin, end - begin);
+  text.remove_prefix(end);
+  return token;
+}
+
+template <typename T>
+bool ParseNextInt(std::string_view& text, T& out) {
+  const std::optional<std::string_view> token = NextToken(text);
+  if (!token.has_value()) {
+    return false;
+  }
+  const char* const begin = token->data();
+  const char* const end = begin + token->size();
+  const auto [ptr, ec] = std::from_chars(begin, end, out);
+  return ec == std::errc{} && ptr == end;
+}
+
+std::optional<SidecarFields> ParseSidecarFields(std::string_view line) {
+  SidecarFields fields;
+  const bool parsed = ParseNextInt(line, fields.width) && ParseNextInt(line, fields.height) &&
+                      ParseNextInt(line, fields.rowBytes) && ParseNextInt(line, fields.alphaType) &&
+                      ParseNextInt(line, fields.identitySize) &&
+                      ParseNextInt(line, fields.svgHash) && ParseNextInt(line, fields.pixelHash);
+  if (!parsed || NextToken(line).has_value()) {
+    return std::nullopt;
+  }
+  return fields;
+}
+
+std::optional<SidecarHeader> ParseSidecarHeader(const std::string& line, std::string_view identity,
+                                                Vector2i dimensions, std::uint64_t svgHash) {
+  const std::optional<SidecarFields> fields = ParseSidecarFields(line);
+  if (!fields.has_value() || !ValidSidecarDimensions(*fields, dimensions) ||
+      !ValidSidecarPayload(*fields) || fields->identitySize != identity.size() ||
+      fields->svgHash != svgHash ||
+      (fields->alphaType != static_cast<int>(svg::AlphaType::Premultiplied) &&
+       fields->alphaType != static_cast<int>(svg::AlphaType::Unpremultiplied))) {
+    return std::nullopt;
+  }
+  return SidecarHeader{fields->rowBytes, static_cast<svg::AlphaType>(fields->alphaType),
+                       fields->pixelHash,
+                       fields->rowBytes * static_cast<std::size_t>(fields->height)};
 }
 
 std::optional<SidecarHeader> ReadSidecarHeader(std::ifstream& file, std::string_view identity,

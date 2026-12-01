@@ -8,7 +8,7 @@
 #include <format>
 #include <memory>
 #include <span>
-#include <sstream>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -24,6 +24,16 @@ namespace {
 /// Builds a \ref GpuError with the given category and message.
 GpuError Err(GpuErrorType type, std::string message) {
   return GpuError{type, std::move(message)};
+}
+
+std::string_view TextureFormatName(TextureFormat value) {
+  switch (value) {
+    case TextureFormat::RGBA8Unorm: return "RGBA8Unorm";
+    case TextureFormat::BGRA8Unorm: return "BGRA8Unorm";
+    case TextureFormat::R8Unorm: return "R8Unorm";
+    case TextureFormat::RGBA32Float: return "RGBA32Float";
+  }
+  return "Unknown";
 }
 
 /// Rejects out-of-range enum values arriving through descriptors (central check so unknown
@@ -447,13 +457,13 @@ Status ValidateWorkgroupSizeAgainstModule(const ComputePipelineDescriptor& descr
       continue;
     }
     if (!(entryPoint.workgroupSize == descriptor.workgroupSize)) {
-      std::ostringstream sizes;
-      sizes << descriptor.workgroupSize << " disagrees with the " << entryPoint.workgroupSize;
       return Err(GpuErrorType::InvalidDescriptor,
-                 std::format("ComputePipelineDescriptor.workgroupSize {} that shader module "
-                             "\"{}\" declares for entry point \"{}\"",
-                             sizes.str(), moduleDescriptor.label.str(),
-                             descriptor.compute.entryPoint.str()));
+                 std::format("ComputePipelineDescriptor.workgroupSize {}x{}x{} disagrees with the "
+                             "{}x{}x{} that shader module \"{}\" declares for entry point \"{}\"",
+                             descriptor.workgroupSize.x, descriptor.workgroupSize.y,
+                             descriptor.workgroupSize.z, entryPoint.workgroupSize.x,
+                             entryPoint.workgroupSize.y, entryPoint.workgroupSize.z,
+                             moduleDescriptor.label.str(), descriptor.compute.entryPoint.str()));
     }
     return OkStatus();
   }
@@ -1096,12 +1106,12 @@ Status Device::validateStorageTextureBindingEntry(const BindGroupLayoutEntry& la
   // The shader's storage-texture declaration names one texel format; a texture of a different
   // format would reinterpret the stores, so the mismatch fails closed here.
   if (textureDescriptor.format != layoutEntry.storageTextureFormat) {
-    std::ostringstream formats;
-    formats << textureDescriptor.format << " vs " << layoutEntry.storageTextureFormat;
     return Err(GpuErrorType::InvalidDescriptor,
                std::format("BindGroupEntry binding {}: texture \"{}\" format does not match the "
-                           "layout's storageTextureFormat ({})",
-                           entry.binding, textureDescriptor.label.str(), formats.str()));
+                           "layout's storageTextureFormat ({} vs {})",
+                           entry.binding, textureDescriptor.label.str(),
+                           TextureFormatName(textureDescriptor.format),
+                           TextureFormatName(layoutEntry.storageTextureFormat)));
   }
   return OkStatus();
 }

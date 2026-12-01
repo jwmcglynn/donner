@@ -1,7 +1,6 @@
 #include "donner/editor/ShapeClipboardPayload.h"
 
 #include <charconv>
-#include <sstream>
 #include <string>
 
 #include "donner/base/parser/NumberParser.h"
@@ -93,23 +92,70 @@ std::optional<double> parseDouble(std::string_view text) {
   return result.result().number;
 }
 
+bool IsAsciiWhitespace(char ch) {
+  return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v';
+}
+
+std::optional<std::string_view> NextToken(std::string_view& text) {
+  size_t begin = 0;
+  while (begin < text.size() && IsAsciiWhitespace(text[begin])) {
+    ++begin;
+  }
+  if (begin == text.size()) {
+    text = {};
+    return std::nullopt;
+  }
+  size_t end = begin;
+  while (end < text.size() && !IsAsciiWhitespace(text[end])) {
+    ++end;
+  }
+  const std::string_view token = text.substr(begin, end - begin);
+  text.remove_prefix(end);
+  return token;
+}
+
+std::optional<Box2d> ParseBoundsValue(std::string_view value) {
+  const auto a = NextToken(value);
+  const auto b = NextToken(value);
+  const auto c = NextToken(value);
+  const auto d = NextToken(value);
+  if (!a || !b || !c || !d) {
+    return std::nullopt;
+  }
+  const auto x0 = parseDouble(*a);
+  const auto y0 = parseDouble(*b);
+  const auto x1 = parseDouble(*c);
+  const auto y1 = parseDouble(*d);
+  if (!x0 || !y0 || !x1 || !y1) {
+    return std::nullopt;
+  }
+  return Box2d(Vector2d(*x0, *y0), Vector2d(*x1, *y1));
+}
+
 }  // namespace
 
 std::string ShapeClipboardPayload::toClipboardText() const {
-  std::ostringstream oss;
-  oss << kHeader << '\n';
+  std::string out(kHeader);
+  out += '\n';
   if (documentBounds) {
-    oss << "bounds: " << formatDouble(documentBounds->topLeft.x) << ' '
-        << formatDouble(documentBounds->topLeft.y) << ' '
-        << formatDouble(documentBounds->bottomRight.x) << ' '
-        << formatDouble(documentBounds->bottomRight.y) << '\n';
+    out += "bounds: ";
+    out += formatDouble(documentBounds->topLeft.x);
+    out += ' ';
+    out += formatDouble(documentBounds->topLeft.y);
+    out += ' ';
+    out += formatDouble(documentBounds->bottomRight.x);
+    out += ' ';
+    out += formatDouble(documentBounds->bottomRight.y);
+    out += '\n';
   }
-  oss << "ids: " << encodeIdList(sourceElementIds) << '\n';
-  oss << "group-selection: " << (wasGroupSelection ? "1" : "0") << '\n';
-  // Blank line terminates the metadata block; everything after is the fragment.
-  oss << '\n';
-  oss << svgFragment;
-  return oss.str();
+  out += "ids: ";
+  out += encodeIdList(sourceElementIds);
+  out += '\n';
+  out += "group-selection: ";
+  out += wasGroupSelection ? "1" : "0";
+  out += "\n\n";
+  out += svgFragment;
+  return out;
 }
 
 std::optional<ShapeClipboardPayload> ShapeClipboardPayload::parse(std::string_view clipboardText) {
@@ -158,19 +204,8 @@ std::optional<ShapeClipboardPayload> ShapeClipboardPayload::parse(std::string_vi
       const std::string_view key = trim(trimmedLine.substr(0, colon));
       const std::string_view value = trim(trimmedLine.substr(colon + 1));
       if (key == "bounds") {
-        std::istringstream iss{std::string(value)};
-        std::string a;
-        std::string b;
-        std::string c;
-        std::string d;
-        if (iss >> a >> b >> c >> d) {
-          auto x0 = parseDouble(a);
-          auto y0 = parseDouble(b);
-          auto x1 = parseDouble(c);
-          auto y1 = parseDouble(d);
-          if (x0 && y0 && x1 && y1) {
-            payload.documentBounds = Box2d(Vector2d(*x0, *y0), Vector2d(*x1, *y1));
-          }
+        if (const std::optional<Box2d> bounds = ParseBoundsValue(value)) {
+          payload.documentBounds = *bounds;
         }
       } else if (key == "ids") {
         payload.sourceElementIds = decodeIdList(value);

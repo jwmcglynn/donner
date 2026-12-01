@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
-#include <sstream>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -16,6 +16,32 @@ namespace {
 /// Builds a \ref GpuError with the given category and message.
 GpuError Err(GpuErrorType type, std::string message) {
   return GpuError{type, std::move(message)};
+}
+
+std::string_view TextureFormatName(TextureFormat value) {
+  switch (value) {
+    case TextureFormat::RGBA8Unorm: return "RGBA8Unorm";
+    case TextureFormat::BGRA8Unorm: return "BGRA8Unorm";
+    case TextureFormat::R8Unorm: return "R8Unorm";
+    case TextureFormat::RGBA32Float: return "RGBA32Float";
+  }
+  return "Unknown";
+}
+
+std::string_view IndexFormatName(IndexFormat value) {
+  switch (value) {
+    case IndexFormat::Uint16: return "Uint16";
+    case IndexFormat::Uint32: return "Uint32";
+  }
+  return "Unknown";
+}
+
+std::string_view PrimitiveTopologyName(PrimitiveTopology value) {
+  switch (value) {
+    case PrimitiveTopology::TriangleList: return "TriangleList";
+    case PrimitiveTopology::TriangleStrip: return "TriangleStrip";
+  }
+  return "Unknown";
 }
 
 /// Validates one vertex or instance element range against its bound buffer.
@@ -352,12 +378,11 @@ Status CommandEncoder::passSetPipeline(const RenderPipeline& pipeline) {
   }
   for (size_t i = 0; i < targets.size(); ++i) {
     if (targets[i].format != passAttachmentFormats_[i]) {
-      std::ostringstream formats;
-      formats << targets[i].format << " vs " << passAttachmentFormats_[i];
       return fail(Err(GpuErrorType::InvalidState,
                       std::format("setPipeline: color target {} format does not match the pass "
-                                  "attachment format ({})",
-                                  i, formats.str())));
+                                  "attachment format ({} vs {})",
+                                  i, TextureFormatName(targets[i].format),
+                                  TextureFormatName(passAttachmentFormats_[i]))));
     }
   }
 
@@ -510,11 +535,9 @@ Status CommandEncoder::passSetIndexBuffer(const Buffer& buffer, IndexFormat form
             std::format("setIndexBuffer: unknown index format {}", static_cast<uint32_t>(format))));
   }
   if (!device_->supportsFullIndexRange(format)) {
-    std::ostringstream formatName;
-    formatName << format;
     return fail(Err(GpuErrorType::Unsupported,
                     std::format("setIndexBuffer: this device cannot honor the full {} index range",
-                                formatName.str())));
+                                IndexFormatName(format))));
   }
   const uint32_t indexBytes = IndexFormatByteSize(format);
   if (offsetBytes % indexBytes != 0) {
@@ -607,12 +630,10 @@ Status CommandEncoder::passDrawIndexed(uint32_t indexCount, uint32_t instanceCou
   // restart, and the WebGPU adapter never declares a strip index format, so an indexed strip
   // would render differently per backend; refuse it rather than pick one behavior silently.
   if (currentPipeline_->topology != PrimitiveTopology::TriangleList) {
-    std::ostringstream topology;
-    topology << currentPipeline_->topology;
     return fail(Err(GpuErrorType::Unsupported,
                     std::format("drawIndexed: only TriangleList pipelines support indexed draws "
                                 "(pipeline topology is {})",
-                                topology.str())));
+                                PrimitiveTopologyName(currentPipeline_->topology))));
   }
   if (!boundIndexBuffer_) {
     return fail(Err(GpuErrorType::InvalidState, "drawIndexed: no index buffer is bound"));
@@ -622,13 +643,11 @@ Status CommandEncoder::passDrawIndexed(uint32_t indexCount, uint32_t instanceCou
       lastIndex ? CheckedMul(*lastIndex, IndexFormatByteSize(boundIndexBuffer_->format))
                 : std::nullopt;
   if (!indexBytesNeeded || *indexBytesNeeded > boundIndexBuffer_->bytesAvailable) {
-    std::ostringstream format;
-    format << boundIndexBuffer_->format;
     return fail(Err(GpuErrorType::OutOfBounds,
                     std::format("drawIndexed: {} index range [{}, {}) overflows the bound index "
                                 "buffer range ({} bytes available)",
-                                format.str(), firstIndex, lastIndex ? *lastIndex : 0,
-                                boundIndexBuffer_->bytesAvailable)));
+                                IndexFormatName(boundIndexBuffer_->format), firstIndex,
+                                lastIndex ? *lastIndex : 0, boundIndexBuffer_->bytesAvailable)));
   }
   if (Status slots = validateVertexSlots("drawIndexed", 0, 0, firstInstance, instanceCount,
                                          /*checkVertexSlots=*/false);
@@ -755,13 +774,12 @@ Status CommandEncoder::validateCopyTexturePair(const Texture& source, const Text
                                 sourceDescriptor.label.str())));
   }
   if (sourceDescriptor.format != destinationDescriptor.format) {
-    std::ostringstream formats;
-    formats << sourceDescriptor.format << " vs " << destinationDescriptor.format;
     return fail(Err(GpuErrorType::InvalidDescriptor,
                     std::format("copyTextureToTexture: source \"{}\" and destination \"{}\" have "
-                                "different formats ({})",
+                                "different formats ({} vs {})",
                                 sourceDescriptor.label.str(), destinationDescriptor.label.str(),
-                                formats.str())));
+                                TextureFormatName(sourceDescriptor.format),
+                                TextureFormatName(destinationDescriptor.format))));
   }
   if (!HasAllFlags(sourceDescriptor.usage, TextureUsage::CopySrc)) {
     return fail(Err(GpuErrorType::UsageMismatch,

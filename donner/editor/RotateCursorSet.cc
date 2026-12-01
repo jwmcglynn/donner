@@ -6,7 +6,6 @@
 #include <memory>
 #include <optional>
 #include <span>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -16,7 +15,7 @@
 #endif
 
 #include "GLFW/glfw3.h"
-#include "donner/base/ClassicNumberStream.h"
+#include "donner/base/FormatNumber.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/editor/PanClosedCursorSvg.h"
 #include "donner/editor/PanCursorSvg.h"
@@ -290,18 +289,16 @@ double RotationDegreesForCorner(SelectionTransformCorner corner) {
 std::string RotatedCursorSvg(ResourceLease bytes, SelectionTransformCorner corner) {
   std::string svg(reinterpret_cast<const char*>(bytes.data()), bytes.size());
   // The cursor art is parsed as SVG, so its numbers must not follow the global locale.
-  std::ostringstream replacement = MakeClassicNumberStream();
-  replacement << "rotate(" << RotationDegreesForCorner(corner) << ",16,16)";
-  ReplaceFirst(&svg, kRotationPlaceholder, replacement.str());
+  const std::string replacement =
+      "rotate(" + detail::FormatNumberForSVG(RotationDegreesForCorner(corner)) + ",16,16)";
+  ReplaceFirst(&svg, kRotationPlaceholder, replacement);
   return svg;
 }
 
 // Substitute the source SVG's declared 32px width/height for the 4x raster
 // size, so Donner rasterizes the art at kCursorRasterSizePx before downsample.
 void ApplyRasterSize(std::string* svg) {
-  std::ostringstream rasterSize = MakeClassicNumberStream();
-  rasterSize << kCursorRasterSizePx;
-  const std::string rasterSizeText = rasterSize.str();
+  const std::string rasterSizeText = std::to_string(kCursorRasterSizePx);
   ReplaceFirst(svg, R"svg(width="32")svg", std::string("width=\"") + rasterSizeText + "\"");
   ReplaceFirst(svg, R"svg(height="32")svg", std::string("height=\"") + rasterSizeText + "\"");
 }

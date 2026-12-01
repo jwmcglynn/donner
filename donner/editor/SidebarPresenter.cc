@@ -2,21 +2,22 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <deque>
 #include <limits>
 #include <optional>
 #include <span>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
-#include "donner/base/ClassicNumberStream.h"
 #include "donner/base/FormatNumber.h"
 #include "donner/base/MathUtils.h"
+#include "donner/base/parser/NumberParser.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/css/CSS.h"
 #include "donner/editor/AttachedNumericStepper.h"
@@ -387,19 +388,54 @@ bool RenderStrokeChoice(const char* id, const char* tooltip, StrokePreviewIcon i
   return pressed;
 }
 
+bool IsDashDelimiter(char ch) {
+  return ch == ',' || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' ||
+         ch == '\v';
+}
+
+std::optional<std::string_view> NextDashToken(std::string_view& text) {
+  std::size_t begin = 0;
+  while (begin < text.size() && IsDashDelimiter(text[begin])) {
+    ++begin;
+  }
+  if (begin == text.size()) {
+    text = {};
+    return std::nullopt;
+  }
+  std::size_t end = begin;
+  while (end < text.size() && !IsDashDelimiter(text[end])) {
+    ++end;
+  }
+  const std::string_view token = text.substr(begin, end - begin);
+  text.remove_prefix(end);
+  return token;
+}
+
+std::optional<float> ParseNonNegativeFloat(std::string_view token) {
+  const auto parsed = donner::parser::NumberParser::Parse(token);
+  if (parsed.hasError() || parsed.result().consumedChars != token.size()) {
+    return std::nullopt;
+  }
+  const float value = static_cast<float>(parsed.result().number);
+  if (!std::isfinite(value) || value < 0.0f) {
+    return std::nullopt;
+  }
+  return value;
+}
+
 std::vector<float> PreviewDashLengths(std::string_view pattern) {
-  std::string normalized(pattern);
-  std::replace(normalized.begin(), normalized.end(), ',', ' ');
-  std::istringstream input(normalized);
   std::vector<float> values;
-  float value = 0.0f;
-  while (values.size() < 12u && input >> value) {
-    if (!std::isfinite(value) || value < 0.0f) {
+  while (const std::optional<std::string_view> token = NextDashToken(pattern)) {
+    if (values.size() >= 12u) {
       return {};
     }
-    values.push_back(value);
+    const std::optional<float> value = ParseNonNegativeFloat(*token);
+    if (!value.has_value()) {
+      return {};
+    }
+    values.push_back(*value);
   }
-  return input.eof() && !values.empty() ? values : std::vector<float>{};
+  return values;
 }
 
 void DrawDashPreview(ImDrawList* draw, const ImVec2& min, const ImVec2& max,
@@ -512,17 +548,124 @@ size_t AttributeSortKey(const donner::xml::XMLNode& node, std::string_view sourc
   return std::numeric_limits<size_t>::max();
 }
 
+std::string FormatGeneral6(double value) {
+  char buffer[64];
+  const auto [ptr, ec] =
+      std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::general, 6);
+  return (ec == std::errc{}) ? std::string(buffer, ptr) : donner::detail::FormatNumberForSVG(value);
+}
+
+std::string_view LengthUnitSuffix(LengthUnit unit) {
+  constexpr std::array<std::string_view, 17> kUnitNames = {
+      "",   "%",  "cm", "mm",  "q",  "in", "pc",   "pt",   "px",
+      "em", "ex", "ch", "rem", "vw", "vh", "vmin", "vmax",
+  };
+  const auto index = static_cast<std::size_t>(unit);
+  return index < kUnitNames.size() ? kUnitNames[index] : "";
+}
+
+std::string FormatComputedValue(double value) {
+  return FormatGeneral6(value);
+}
+
+std::string FormatComputedValue(const Lengthd& value) {
+  std::string out = FormatGeneral6(value.value);
+  out += LengthUnitSuffix(value.unit);
+  return out;
+}
+
+std::string FormatComputedValue(svg::Display value) {
+  constexpr std::array<std::string_view, 15> kDisplayNames = {
+      "inline",
+      "block",
+      "list-item",
+      "inline-block",
+      "table",
+      "inline-table",
+      "table-row-group",
+      "table-header-group",
+      "table-footer-group",
+      "table-row",
+      "table-column-group",
+      "table-column",
+      "table-cell",
+      "table-caption",
+      "none",
+  };
+  const auto index = static_cast<std::size_t>(value);
+  return std::string(index < kDisplayNames.size() ? kDisplayNames[index] : "inline");
+}
+
+std::string FormatComputedValue(svg::Visibility value) {
+  switch (value) {
+    case svg::Visibility::Visible: return "visible";
+    case svg::Visibility::Hidden: return "hidden";
+    case svg::Visibility::Collapse: return "collapse";
+  }
+  return "visible";
+}
+
+std::string FormatComputedValue(const css::RGBA& color) {
+  return "rgba(" + std::to_string(static_cast<int>(color.r)) + ", " +
+         std::to_string(static_cast<int>(color.g)) + ", " +
+         std::to_string(static_cast<int>(color.b)) + ", " +
+         std::to_string(static_cast<int>(color.a)) + ")";
+}
+
+std::string FormatComputedValue(const css::HSLA& color) {
+  return "hsla(" + FormatGeneral6(color.hDeg) + ", " + FormatGeneral6(color.s * 100.0f) + "%, " +
+         FormatGeneral6(color.l * 100.0f) + "%, " + std::to_string(static_cast<int>(color.a)) + ")";
+}
+
+std::string FormatComputedValue(const css::Color& color) {
+  return std::visit(
+      [](const auto& value) -> std::string {
+        using T = std::decay_t<decltype(value)>;
+        if constexpr (std::is_same_v<T, css::Color::CurrentColor>) {
+          return "currentColor";
+        } else {
+          return FormatComputedValue(value);
+        }
+      },
+      color.value);
+}
+
+std::string FormatComputedValue(const svg::PaintServer& paint) {
+  std::string out = "PaintServer(";
+  if (paint.is<svg::PaintServer::None>()) {
+    out += "none";
+  } else if (paint.is<svg::PaintServer::ContextFill>()) {
+    out += "context-fill";
+  } else if (paint.is<svg::PaintServer::ContextStroke>()) {
+    out += "context-stroke";
+  } else if (paint.is<svg::PaintServer::Solid>()) {
+    out += "solid ";
+    out += FormatComputedValue(paint.get<svg::PaintServer::Solid>().color);
+  } else {
+    const svg::PaintServer::ElementReference& ref = paint.get<svg::PaintServer::ElementReference>();
+    out += "url(";
+    out += std::string_view(ref.reference.href);
+    out += ')';
+    if (ref.fallback) {
+      out += ' ';
+      out += FormatComputedValue(*ref.fallback);
+    }
+  }
+  out += ')';
+  return out;
+}
+
 template <typename T, donner::svg::PropertyCascade kCascade>
 void AppendComputedStyleEntry(std::vector<std::pair<std::string, std::string>>& entries,
                               const donner::svg::Property<T, kCascade>& property) {
-  std::ostringstream os;
+  std::string formatted;
   if (const auto value = property.get(); value.has_value()) {
-    os << *value;
+    formatted = FormatComputedValue(*value);
   } else {
-    os << "nullopt";
+    formatted = "nullopt";
   }
-  os << (property.state == donner::svg::PropertyState::NotSet ? " (default)" : " (set)");
-  entries.emplace_back(std::string(property.name), os.str());
+  formatted += (property.state == donner::svg::PropertyState::NotSet ? " (default)" : " (set)");
+  entries.emplace_back(std::string(property.name), std::move(formatted));
 }
 
 enum class InspectorSectionKind : std::uint8_t {
@@ -957,9 +1100,14 @@ void SidebarPresenter::captureStrokeSnapshot(const EditorApp& app,
   if (const auto dasharray = stroke.strokeDasharray.get(); dasharray.has_value()) {
     // This text is written back as `stroke-dasharray`, so it must not follow the global locale.
     // Six significant digits keep the inspector text short.
-    std::ostringstream stream = MakeClassicNumberStream(6);
-    stream << *dasharray;
-    inspector.strokeDasharray = stream.str();
+    std::string formatted;
+    for (std::size_t i = 0; i < dasharray->size(); ++i) {
+      if (i > 0) {
+        formatted += ',';
+      }
+      formatted += FormatComputedValue((*dasharray)[i]);
+    }
+    inspector.strokeDasharray = std::move(formatted);
   }
   inspector.strokeDashoffset = stroke.strokeDashoffset.get().value();
   if (const auto marker = stroke.markerStart.get(); marker.has_value()) {

@@ -2,17 +2,17 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "donner/base/Box.h"
-#include "donner/base/ClassicNumberStream.h"
+#include "donner/base/FormatNumber.h"
 #include "donner/base/Length.h"
 #include "donner/base/ParseDiagnostic.h"
 #include "donner/base/RcString.h"
@@ -56,9 +56,11 @@ std::string FormatNumber(double value) {
     return "0";
   }
   // Exported SVG must not follow the global C++ locale (comma decimals, digit grouping).
-  std::ostringstream stream = MakeClassicNumberStream(6);
-  stream << std::fixed << value;
-  std::string text = stream.str();
+  char buffer[384];
+  const auto [ptr, ec] =
+      std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed, 6);
+  std::string text =
+      (ec == std::errc{}) ? std::string(buffer, ptr) : detail::FormatNumberForSVG(value);
   if (text.find('.') != std::string::npos) {
     while (!text.empty() && text.back() == '0') {
       text.pop_back();
@@ -79,9 +81,10 @@ std::string FormatDimension(double value) {
   if (!std::isfinite(value) || value <= 0.0 || formatted != "0") {
     return formatted;
   }
-  std::ostringstream precise = MakeClassicNumberStream();
-  precise << value;
-  return precise.str();
+  char buffer[64];
+  const auto [ptr, ec] =
+      std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::general, 6);
+  return (ec == std::errc{}) ? std::string(buffer, ptr) : detail::FormatNumberForSVG(value);
 }
 
 /// Whether a document-space box has finite coordinates and positive dimensions.
