@@ -218,6 +218,19 @@ public:
   /// Start a fresh animation session without source edits; retry when document access is busy.
   bool restartAnimations();
 
+  /// Non-blocking snapshot of the document's animation clock and next frame boundary.
+  struct AnimationFrameSchedule {
+    /// True when document access succeeded without blocking.
+    bool available = false;
+    /// Current document time in seconds when `available` is true.
+    double currentTime = 0.0;
+    /// Next change time from `AnimationSystem::nextAnimationFrameTime()`.
+    std::optional<double> nextFrameTime;
+  };
+
+  /// Query the next animation boundary without blocking on a busy render worker.
+  [[nodiscard]] AnimationFrameSchedule nextAnimationFrameSchedule();
+
   /// Deliver a preview mouse event without an authored edit. Busy access is retried by the caller.
   /// @param type Mouse event to deliver. @param target Hit element in the current document.
   /// @return True when an animation interval changed.

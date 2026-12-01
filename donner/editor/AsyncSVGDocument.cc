@@ -15,6 +15,7 @@
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGTextContentElement.h"
 #include "donner/svg/compositor/CompositorController.h"
+#include "donner/svg/internal/AnimationSchedule.h"
 #include "donner/svg/parser/SVGParser.h"
 
 namespace donner::editor {
@@ -457,6 +458,22 @@ bool AsyncSVGDocument::restartAnimations() {
   frameVersion_.fetch_add(1, std::memory_order_release);
   ++nonTransformRevision_;
   return true;
+}
+
+AsyncSVGDocument::AnimationFrameSchedule AsyncSVGDocument::nextAnimationFrameSchedule() {
+  if (!document_) {
+    return {};
+  }
+  const auto access = document_->tryWriteAccess();
+  if (!access.has_value()) {
+    return {};
+  }
+  Registry& registry = access->registry();
+  return AnimationFrameSchedule{
+      .available = true,
+      .currentTime = document_->currentTime(),
+      .nextFrameTime = svg::internal::NextAnimationFrameTime(registry),
+  };
 }
 
 bool AsyncSVGDocument::setAnimationTime(double seconds) {

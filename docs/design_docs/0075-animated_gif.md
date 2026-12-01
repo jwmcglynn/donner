@@ -1,6 +1,6 @@
 # Design: Animated GIF in `<image>`
 
-**Status:** Implementing (Stage A merged; Stage B implemented; Stage C remains)
+**Status:** Implemented
 **Author:** Not attributed
 **Model:** Withheld
 **Requested by:** Jeff McGlynn
@@ -16,6 +16,9 @@ uncovered pixels transparent as browsers do. Animated `<image>` playback builds 
 decoder and advances on the host-driven document clock that SMIL animation already uses, without a
 reparse, a style or layout pass, or a render-tree rebuild when the frame changes, and with
 resource limits that cover the whole animation rather than one frame.
+
+User-facing usage and host scheduling are documented in \ref GettingStartedAnimation and
+\ref xml_image; editor Preview scheduling is documented in \ref EditorArchAnimationPreview.
 
 ## Goals
 
@@ -37,9 +40,7 @@ resource limits that cover the whole animation rather than one frame.
 
 ## Next Steps
 
-- Complete stage C: wire the editor and the animation example to redraw on
-  `components::AnimationSystem::nextAnimationFrameTime(Registry&)` boundaries, and add spec-audit rows and user
-  documentation.
+None.
 
 ## Implementation Plan
 
@@ -64,11 +65,12 @@ Each stage is safe to merge on its own.
         frame boundary through `components::AnimationSystem::nextAnimationFrameTime(Registry&)`.
   - [x] TinySkia and Geode drawing; Geode replaces the resident texture of the image's revision.
   - [x] Zero-work counters and compositor coverage, as for `foreignObject` frames.
-- [ ] Stage C: hosts.
-  - [ ] The editor and the animation example redraw on the reported boundaries.
-  - [ ] Spec audit rows and user documentation.
+- [x] Stage C: hosts.
+  - [x] The editor Preview mode redraws on reported boundaries, and the animation example exercises
+        document-clock GIF playback.
+  - [x] Spec audit rows and user documentation.
 
-## Proposed Architecture
+## Architecture
 
 ### Decoding
 
@@ -129,7 +131,7 @@ Netscape 2.0 extension as browsers implement it: a positive stored count `N` rep
 `N` times after the initial play (`N + 1` plays total) and holds its last frame, `0` repeats
 forever, and a file without the extension plays once and holds its last frame.
 
-### Playback (stage B)
+### Playback
 
 The image's frame at document time `t` comes from the delays: the elapsed time within the current
 loop selects the frame, and after the last loop the last frame is held.
@@ -179,11 +181,11 @@ Memory retained, with every size computed in 64 bits and checked before narrowin
 - `ImageResource` pixels: width x height x 4 of the first frame. Charged at load through the
   decoded-image admission, as today.
 - `GifAnimation`: the encoded file, shared with the caller and never copied, plus one fixed-size
-  entry per frame (48 bytes on 64-bit platforms, at most 4096 entries). In stage B, `ImageLoader`
-  attaches an animation to `ImageResource` only for a GIF with more than one admitted frame and
-  charges its held bytes through the non-latching decoded-image reservation; if refused, the image
-  loads without its animation and only the pixels are charged. A single-frame GIF keeps no
-  animation and holds nothing beyond its pixels.
+  entry per frame (48 bytes on 64-bit platforms, at most 4096 entries). `ImageLoader` attaches an
+  animation to `ImageResource` only for a GIF with more than one admitted frame and charges its
+  held bytes through the non-latching decoded-image reservation; if refused, the image loads
+  without its animation and only the pixels are charged. A single-frame GIF keeps no animation and
+  holds nothing beyond its pixels.
 - `GifFrameDecoder`: the RGBA canvas (screen width x height x 4), a second canvas only when a
   frame restores to previous, and the color indices of the largest frame's part inside the screen,
   at most one byte per screen pixel. Charged by `GifFrameDecoder::Create` before anything is
@@ -235,6 +237,10 @@ Each stage B invariant also has a CI target that enforces it:
 - Compositor parity and non-re-rasterization of unrelated segments and promoted layers across
   direct `<image>`, `<use>`, `<pattern>`, `<mask>`, `<marker>` and `<feImage>` references:
   `//donner/svg/renderer/tests:gif_compositor_tests` (TinySkia and Geode).
+- Non-blocking editor schedule queries, boundary-driven Preview wakes and redraws (staying idle on
+  static or finished documents), and documented example GIF playback:
+  `//donner/editor/tests:async_svg_document_tests`, `//donner/editor/tests:editor_shell_tests`,
+  `//examples:svg_animation_test`, and `//tools:documented_examples_tests`.
 
 ## Testing and Validation
 

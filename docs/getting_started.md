@@ -193,23 +193,31 @@ intervals, for example when playback starts over:
 
 \snippet svg_animation.cc restart
 
+Animated GIFs referenced from `<image>` advance on this same `SVGDocument::setTime()` clock:
+rendering at time zero shows frame 0, frame delays of 10 ms or less are clamped to 100 ms,
+disposal methods and Netscape loop counts follow browsers, and frame updates invalidate only the
+image's pixels without reparsing or relaying out the document. `SVGDocument::restartAnimations()`
+returns animated GIFs to frame 0 alongside declarative animations:
+
+\snippet svg_animation.cc animated_gif
+
 The document's processing mode, set with `SVGDocument::Settings::processingMode` when parsing,
 limits animation for untrusted content:
 
-| Mode                           | Authored animation | Host events and begin/end scheduling |
-| ------------------------------ | ------------------ | ------------------------------------ |
-| `DynamicInteractive` (default) | Runs               | Accepted                             |
-| `SecureAnimated`               | Runs               | Rejected                             |
-| `SecureStatic`                 | Never applies      | Rejected                             |
+| Mode                           | Authored animation and animated GIFs | Host events and begin/end scheduling |
+| ------------------------------ | ------------------------------------ | ------------------------------------ |
+| `DynamicInteractive` (default) | Runs                                 | Accepted                             |
+| `SecureAnimated`               | Runs                                 | Rejected                             |
+| `SecureStatic`                 | Never applies (GIFs stay on frame 0) | Rejected                             |
 
 SVG documents loaded through `<image>` are parsed in `SecureStatic` mode, so they render their
-static content, unless the host replaces `SVGDocument::Settings::svgParseCallback` with its own
-parser callback.
+static content (including frame 0 of any nested GIF), unless the host replaces
+`SVGDocument::Settings::svgParseCallback` with its own parser callback.
 
-The complete program, `examples/svg_animation.cc`, checks that the click starts an animation and
-that the lifecycle boundaries match the document; run it with `bazel run //examples:svg_animation`.
-The editor's Preview mode plays animations with this same API, and `donner-cli --gif` exports an
-animation as an animated GIF (see \ref DonnerSvgTool).
+The complete program, `examples/svg_animation.cc`, checks declarative animation events, restart,
+and animated GIF playback; run it with `bazel run //examples:svg_animation`.
+The editor's Preview mode plays animations and animated GIFs automatically on frame boundaries,
+and `donner-cli --gif` exports an animation as an animated GIF (see \ref DonnerSvgTool).
 
 ## Showing Host Content in a foreignObject {#GettingStartedForeignObject}
 

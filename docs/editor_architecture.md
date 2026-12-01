@@ -430,13 +430,17 @@ describes the editor's consumption of it.
 ### Animation Preview {#EditorArchAnimationPreview}
 
 The **Edit | Preview** control in the dock header above Layers (a floating panel in the compact
-layout) switches the canvas between editing and playing the document's declarative animations.
-Preview drives the document through the same public API an embedder uses (see
+layout) switches the canvas between editing and playing the document's declarative animations and
+animated GIFs. Preview drives the document through the same public API an embedder uses (see
 \ref GettingStartedAnimation):
 
-- **Clock.** `EditorShell` reads a monotonic host clock, quantizes it to 60 Hz ticks, and passes
-  the elapsed time to `SVGDocument::setTime()` through `AsyncSVGDocument`. It advances only after
-  the previous animation frame has been presented, and not while the render worker is busy.
+- **Clock.** `EditorShell` reads a monotonic host clock and queries
+  `svg::components::AnimationSystem::nextAnimationFrameTime()` through `AsyncSVGDocument` after each
+  presented frame.
+  Continuous animations step on 60 Hz / `requestAnimationFrame` ticks, discrete boundaries (such as
+  animated GIF frames and `<set>` transitions) sleep until the reported boundary time, and static or
+  finished documents stay idle until pointer input or leaving Preview. It advances only after the
+  previous animation frame has been presented, and not while the render worker is busy.
 - **Start and stop.** Entering and leaving Preview both call `SVGDocument::restartAnimations()`, so
   playback starts at time zero and Edit restores the authored state without changing the SVG source
   or undo history. Escape also returns to Edit. Preview cannot start while a drag, Pen draft,
