@@ -29,6 +29,7 @@ and summary.
 - \subpage md_docs_2design__docs_20070-app__framework
 - \subpage md_docs_2design__docs_20072-css__cascade
 - \subpage md_docs_2design__docs_20073-task__scheduler
+- \subpage md_docs_2design__docs_20076-svg__facade__boundary
 */
 
 /**

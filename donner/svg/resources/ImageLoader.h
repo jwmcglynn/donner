@@ -55,16 +55,20 @@ public:
    * decoded raster output.
    * @param maximumDecodedImageSize Maximum decoded RGBA bytes accepted for one image.
    * @param decodedImageAdmission Optional exact decoded-byte admission callback.
+   * @param animationAdmission Optional non-fatal admission callback for retained animated-GIF
+   *   index bytes; returning false keeps the static first frame without animation.
    */
   explicit ImageLoader(ResourceLoaderInterface& resourceLoader,
                        size_t maximumResourceSize = UrlLoader::kDefaultMaximumResourceSize,
                        size_t* remainingResourceBytes = nullptr,
                        size_t maximumDecodedImageSize = kDefaultMaximumDecodedImageSize,
-                       DecodedImageAdmission decodedImageAdmission = {})
+                       DecodedImageAdmission decodedImageAdmission = {},
+                       DecodedImageAdmission animationAdmission = {})
       : urlLoader_(resourceLoader, maximumResourceSize, remainingResourceBytes),
         remainingResourceBytes_(remainingResourceBytes),
         maximumDecodedImageSize_(maximumDecodedImageSize),
-        decodedImageAdmission_(std::move(decodedImageAdmission)) {}
+        decodedImageAdmission_(std::move(decodedImageAdmission)),
+        animationAdmission_(std::move(animationAdmission)) {}
 
   /// Destructor.
   ~ImageLoader() = default;
@@ -102,6 +106,9 @@ private:
 
   /// Optional exact decoded-byte admission callback.
   DecodedImageAdmission decodedImageAdmission_;
+
+  /// Optional admission callback for retained multi-frame GIF index bytes.
+  DecodedImageAdmission animationAdmission_;
 
   /// Whether the last request reached and was refused by the admission callback.
   bool decodedImageAdmissionRefused_ = false;

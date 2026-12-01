@@ -87,6 +87,14 @@ The API focuses on:
 
 See \ref DonnerAPI for more details.
 
+The `SVG*` API (`SVGDocument`, `SVGElement`, and concrete `SVG*Element` wrappers) is strictly a
+one-way facade over the internal ECS and core systems. Core systems and runtime pipelines
+(`//donner/svg/components/**`, `//donner/svg/renderer:rendering_context`,
+`//donner/svg/resources/**`, `//donner/svg/properties/**`, `//donner/svg/parser:parser_core`, and
+`//donner/svg/text/**`) operate on `Registry`, `Entity`, components, and narrow handles and never
+depend on `SVG*` facade targets; subsystem algorithms and internal queries live on their owning
+system (enforced by `//donner/svg:svg_systems_facade_boundary_audit_test`).
+
 ### Document Model
 
 The Document Model is built on top of the [EnTT](https://github.com/skypjack/entt) Entity-Component-System (ECS), which is used to build a tree of entities, components, and systems that represent the SVG document. It is designed for efficient modification and rendering of SVG documents.

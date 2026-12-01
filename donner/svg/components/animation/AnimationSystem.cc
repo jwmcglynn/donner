@@ -31,6 +31,7 @@
 #include "donner/svg/components/animation/AnimationValueSampler.h"
 #include "donner/svg/components/animation/SetAnimationComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/resources/GifPlayback.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 
@@ -1067,6 +1068,74 @@ void AnimationSystem::advance(Registry& registry, double documentTime,
 
   PublishContextualRecipes(registry, recipes, resourceBudget, invalidatedText);
   RemoveEmptyAnimationValues(registry);
+}
+
+namespace {
+
+std::optional<double> OptionalMinTime(std::optional<double> a, std::optional<double> b) {
+  if (!a.has_value()) {
+    return b;
+  }
+  if (!b.has_value()) {
+    return a;
+  }
+  return std::min(*a, *b);
+}
+
+std::optional<double> NextIntervalChangeTime(const AnimationInterval& interval,
+                                             const AnimationTimingComponent& timing, bool isSet,
+                                             double currentTime) {
+  if (interval.begin > currentTime) {
+    return std::isfinite(interval.begin) ? std::optional(interval.begin) : std::nullopt;
+  }
+  if (currentTime < interval.end) {
+    if (!isSet && currentTime < interval.begin + interval.repeatDuration) {
+      return currentTime;
+    }
+    if ((isSet || timing.fill == AnimationFill::Remove) && std::isfinite(interval.end)) {
+      return interval.end;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<double> NextDeclarativeAnimationFrameTime(Registry& registry, double currentTime) {
+  if (registry.view<const AnimationTimingComponent>().empty()) {
+    return std::nullopt;
+  }
+  const auto animations =
+      CollectAnimationEntities(registry, AnimationCollectionMode::DiscardExcludedState);
+  if (animations.empty() || !ResolveAnimationTimeline(registry, animations, currentTime)) {
+    return std::nullopt;
+  }
+
+  std::optional<double> earliest;
+  for (Entity entity : animations) {
+    const bool isSet = registry.all_of<SetAnimationComponent>(entity);
+    const auto& timing = registry.get<AnimationTimingComponent>(entity);
+    const auto& state = registry.get<AnimationStateComponent>(entity);
+    for (const auto& interval : state.intervals) {
+      earliest =
+          OptionalMinTime(earliest, NextIntervalChangeTime(interval, timing, isSet, currentTime));
+      if (earliest.has_value() && *earliest <= currentTime) {
+        return currentTime;
+      }
+    }
+  }
+  return earliest;
+}
+
+}  // namespace
+
+std::optional<double> AnimationSystem::nextAnimationFrameTime(Registry& registry) {
+  auto& resources = registry.ctx().get<ResourceManagerContext>();
+  if (resources.processingMode() == ProcessingMode::SecureStatic) {
+    return std::nullopt;
+  }
+  resources.loadInlineImageResources();
+  const double currentTime = registry.ctx().get<SVGDocumentContext>().documentTime;
+  return OptionalMinTime(NextAnimatedImageFrameTime(registry, currentTime),
+                         NextDeclarativeAnimationFrameTime(registry, currentTime));
 }
 
 }  // namespace donner::svg::components

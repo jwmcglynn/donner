@@ -1,6 +1,6 @@
 # Design: Animated GIF in `<image>`
 
-**Status:** Draft. Stage A (decoding) is in review; stages B and C follow it.
+**Status:** Implementing (Stage A merged; Stage B implemented; Stage C remains)
 **Author:** Not attributed
 **Model:** Withheld
 **Requested by:** Jeff McGlynn
@@ -37,15 +37,15 @@ resource limits that cover the whole animation rather than one frame.
 
 ## Next Steps
 
-- Land stage A (decoding).
-- Implement stage B on top of the content-frame mark once
-  [0074](0074-foreign_object_host_content.md) stage 3 is on `main`.
+- Complete stage C: wire the editor and the animation example to redraw on
+  `components::AnimationSystem::nextAnimationFrameTime(Registry&)` boundaries, and add spec-audit rows and user
+  documentation.
 
 ## Implementation Plan
 
 Each stage is safe to merge on its own.
 
-- [ ] Stage A: decoding.
+- [x] Stage A: decoding.
   - [x] `GifAnimation` indexes frames, delays, disposal, transparency, interlace and the loop count
         without decoding pixels, admitting frames until a limit is reached.
   - [x] `GifFrameDecoder` composites one frame per call onto a canvas, lazily, with restart.
@@ -54,16 +54,16 @@ Each stage is safe to merge on its own.
         ([#2899](https://github.com/jwmcglynn/donner/issues/2899)).
   - [x] Unit tests for every disposal method, transparency, interlace, clipping, limits and
         malformed input; the image loader fuzzer indexes and decodes GIF inputs.
-- [ ] Stage B: playback.
-  - [ ] Attach `GifAnimation` to `ImageResource` in `ImageLoader` for GIFs with more than one
+- [x] Stage B: playback.
+  - [x] Attach `GifAnimation` to `ImageResource` in `ImageLoader` for GIFs with more than one
         admitted frame and charge both the index and the decoder's retained buffers through the
         non-latching decoded-image reservation.
-  - [ ] Frame selection from document time (`N + 1` plays for positive loop count `N`, forever for
+  - [x] Frame selection from document time (`N + 1` plays for positive loop count `N`, forever for
         `0`, once when absent), with the per-draw work bound below.
-  - [ ] Mark the `<image>` with the content-frame mark when its frame changes, and report the next
-        frame boundary through the animation scheduling hosts already use.
-  - [ ] TinySkia and Geode drawing; Geode replaces the resident texture of the image's revision.
-  - [ ] Zero-work counters and compositor coverage, as for `foreignObject` frames.
+  - [x] Mark the `<image>` with the content-frame mark when its frame changes, and report the next
+        frame boundary through `components::AnimationSystem::nextAnimationFrameTime(Registry&)`.
+  - [x] TinySkia and Geode drawing; Geode replaces the resident texture of the image's revision.
+  - [x] Zero-work counters and compositor coverage, as for `foreignObject` frames.
 - [ ] Stage C: hosts.
   - [ ] The editor and the animation example redraw on the reported boundaries.
   - [ ] Spec audit rows and user documentation.
@@ -141,11 +141,18 @@ the frame for `t` is reached, the draw shows the newest frame reached and report
 boundary, so the host draws again until the image has caught up. A forward step of one frame, the
 ordinary case, costs one frame.
 
-On a frame change the `<image>` receives the content-frame mark of
-[0074](0074-foreign_object_host_content.md): nothing but its pixels changed, and every consumer
-that draws it (`<use>` copies, patterns, masks, markers, `feImage`) is reached by that mark's
-spread. The decoder's retained buffers are charged to the document's decoded-image budget before
-it is created, through the same reservation as the image's pixels.
+On a frame change `SVGDocument::setTime()` marks only the `<image>` with the content-frame mark of
+[0074](0074-foreign_object_host_content.md) without decoding pixels: nothing but its pixels
+changed, and every consumer that draws it (`<use>` copies, patterns, masks, markers, `feImage`) is
+reached by that mark's spread. `RendererUtils::prepareDocumentForRendering()` decodes up to the
+per-draw budget and updates `LoadedImageComponent` via `registry.patch`, invalidating TinySkia's
+cached premultiplied pixels and replacing Geode's resident GPU texture for the new revision.
+`components::AnimationSystem::nextAnimationFrameTime(Registry&)` returns the earliest next frame
+or declarative animation boundary (current document time when a continuous declarative animation is
+active or a GIF is still catching up, and `std::nullopt` when static, finished, or in
+`ProcessingMode::SecureStatic`). The
+decoder's retained buffers are charged to the document's decoded-image budget before it is created,
+through the non-latching decoded-image reservation.
 
 ## Security / Privacy
 
@@ -210,6 +217,24 @@ Each stage A invariant has a CI target that enforces it. All but the last are ca
   and the canvas size, frame count and work per pass hold for every frame:
   `//donner/svg/resources:image_loader_fuzzer` (corpus replay, including an oversize-frame seed)
   and its `image_loader_fuzzer_soak` run.
+
+Each stage B invariant also has a CI target that enforces it:
+
+- Multi-frame attachment, single-frame fallback and non-latching `heldBytes()` admission:
+  `//donner/svg/resources:image_loader_tests` and
+  `//donner/svg/components/resources/tests:gif_playback_tests`.
+- Exact millisecond boundary rounding, loop-count semantics, truncated-frame stopping, per-draw
+  64 MiB catch-up budget and non-latching `retainedBytes()` reservation / release:
+  `//donner/svg/components/resources/tests:gif_playback_tests`.
+- `components::AnimationSystem::nextAnimationFrameTime(Registry&)` scheduling and
+  `ProcessingMode::SecureStatic` / sub-document frame-0 enforcement: `//donner/svg/tests:svg_tests`
+  and `//donner/svg/renderer/tests:gif_invalidation_tests`.
+- Zero reparse, style, layout and rebuild work on GIF frame changes, hit-test preservation, and
+  single-upload zero-readback Geode texture replacement:
+  `//donner/svg/renderer/tests:gif_invalidation_tests` (TinySkia and Geode).
+- Compositor parity and non-re-rasterization of unrelated segments and promoted layers across
+  direct `<image>`, `<use>`, `<pattern>`, `<mask>`, `<marker>` and `<feImage>` references:
+  `//donner/svg/renderer/tests:gif_compositor_tests` (TinySkia and Geode).
 
 ## Testing and Validation
 

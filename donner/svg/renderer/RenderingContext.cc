@@ -38,6 +38,7 @@
 #include "donner/svg/components/paint/MaskComponent.h"
 #include "donner/svg/components/paint/PaintSystem.h"
 #include "donner/svg/components/paint/PatternComponent.h"
+#include "donner/svg/components/resources/GifPlayback.h"
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
@@ -2383,6 +2384,15 @@ bool ComputeFrameStyles(Registry& registry, ParseWarningSink& warningSink,
   return !refused || !refused(registry);
 }
 
+void AdvanceNewlyLoadedAnimatedImages(Registry& registry) {
+  const double currentTime = registry.ctx().get<components::SVGDocumentContext>().documentTime;
+  if (currentTime != 0.0) {
+    components::AdvanceAnimatedImagesForDraw(registry, currentTime,
+                                             components::kDefaultMaxGifDecodeBytesPerDraw,
+                                             /*markContentFrameDirty=*/false);
+  }
+}
+
 }  // namespace
 
 bool RenderingContext::createComputedComponents(RenderTreeState& renderState,
@@ -2422,6 +2432,7 @@ bool RenderingContext::createComputedComponents(RenderTreeState& renderState,
 
   // After styles are computed, we can load fonts and other embedded resources.
   registry_.ctx().get<components::ResourceManagerContext>().loadResources(warningSink);
+  AdvanceNewlyLoadedAnimatedImages(registry_);
 
 #ifdef DONNER_TEXT_ENABLED
   // Create shared font registry + text engine in the registry context.

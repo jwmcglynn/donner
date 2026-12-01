@@ -679,6 +679,55 @@ donner_cc_test(
     ],
 )
 
+# Animated GIF frames advance on setTime without reparse, style, layout or render-tree work.
+donner_cc_test(
+    name = "gif_invalidation_tests",
+    srcs = ["GifInvalidation_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "geode",
+    ],
+    deps = [
+        "//donner/base/encoding:base64",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/components/animation:animation_system",
+        "//donner/svg/renderer",
+        "//donner/svg/renderer:gif_encoder",
+        "@com_google_gtest//:gtest_main",
+    ] + select({
+        "//donner/svg/renderer:renderer_backend_geode": [
+            ":host_texture_test_utils",
+            "//donner/svg/renderer:renderer_geode",
+            "//donner/svg/renderer/geode:geode_device",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# Animated GIF frame changes composite accurately without re-rasterizing unrelated segments/layers.
+donner_cc_test(
+    name = "gif_compositor_tests",
+    srcs = ["GifCompositor_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "geode",
+    ],
+    deps = [
+        "//donner/base/encoding:base64",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/compositor",
+        "//donner/svg/renderer",
+        "//donner/svg/renderer:gif_encoder",
+        "//donner/svg/renderer:renderer_driver",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 # Bound foreignObject frames are validated, charged to the decoded-image budget, and cost no more
 # than any element under extreme geometry.
 donner_cc_test(

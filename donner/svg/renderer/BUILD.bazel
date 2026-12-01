@@ -326,8 +326,10 @@ donner_cc_library(
     srcs = ["GifEncoder.cc"],
     hdrs = ["GifEncoder.h"],
     visibility = [
+        "//donner/svg/components/resources/tests:__pkg__",
         "//donner/svg/renderer/tests:__pkg__",
         "//donner/svg/resources:__pkg__",
+        "//donner/svg/tests:__pkg__",
         "//donner/svg/tool:__pkg__",
     ],
 )
@@ -354,6 +356,7 @@ donner_cc_library(
     deps = [
         "//donner/svg",
         "//donner/svg/components:reference_invalidation",
+        "//donner/svg/components/resources:gif_playback",
         "//donner/svg/components/style:style_pass_scheduler",
     ],
     # Its compile closure reaches the SheenBidi headers only in the text tiers.
@@ -440,6 +443,7 @@ donner_perf_sensitive_cc_library(
         "//donner/svg/components/animation:animation_system",
         "//donner/svg/components/animation:components",
         "//donner/svg/components/filter:filter_system",
+        "//donner/svg/components/resources:gif_playback",
         "//donner/svg/components/style:style_pass_scheduler",
         "//donner/svg/components/text:text_invalidation",
         "//donner/svg/core",

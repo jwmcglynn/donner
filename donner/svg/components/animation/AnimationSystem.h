@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -90,6 +91,22 @@ public:
    */
   bool dispatchEvent(Registry& registry, Entity targetEntity, std::string_view name, bool bubbles,
                      double documentTime);
+
+  /**
+   * Return the earliest document time, in seconds, at which the document's animated appearance
+   * will next change.
+   *
+   * Returns `std::nullopt` when the document has no future changes (including static documents,
+   * finished animations, and documents parsed in \ref ProcessingMode::SecureStatic). Returns the
+   * current document time when a continuous declarative animation is currently active or when an
+   * animated image is still catching up across draws. Inline `data:` image resources are indexed
+   * on demand; external `<image>` resources participate once loaded by rendering, so this query
+   * never invokes external resource-loader callbacks.
+   *
+   * @param registry Document storage (caller must hold write access).
+   * @return Next change time in seconds, or `std::nullopt` if nothing changes in the future.
+   */
+  std::optional<double> nextAnimationFrameTime(Registry& registry);
 };
 
 }  // namespace donner::svg::components

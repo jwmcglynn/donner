@@ -1,3 +1,4 @@
+load("//build_defs:dep_audit.bzl", "configured_dependency_audit_test")
 load("//build_defs:rules.bzl", "donner_cc_library")
 load(":svg_core_compile_tests.bzl", "svg_core_audit_text_dependencies_test")
 
@@ -194,6 +195,7 @@ donner_cc_library(
         "//donner/svg/components/layout:layout_system_headers",
         "//donner/svg/components/paint:paint_system_headers",
         "//donner/svg/components/resources:components",
+        "//donner/svg/components/resources:gif_playback",
         "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/components/shadow:shadow_tree_system",
         "//donner/svg/components/shape:shape_system_headers",
@@ -243,6 +245,30 @@ donner_cc_library(
         "//donner/svg/properties:property_parsing",
     ],
 )
+
+[
+    configured_dependency_audit_test(
+        name = ("" if tier == "basic" else tier + "_") + "svg_systems_facade_boundary_audit_test",
+        size = "small",
+        forbidden = [
+            "//donner/svg:svg",
+            "//donner/svg:svg_core",
+            "//donner/svg:svg_element_impl",
+        ],
+        required = [
+            "//donner/svg/components:components",
+            "//donner/svg/components/animation:animation_system",
+            "//donner/svg/renderer:rendering_context",
+        ],
+        target = ":svg_system_implementations",
+        text_configuration = tier,
+    )
+    for tier in [
+        "none",
+        "basic",
+        "full",
+    ]
+]
 
 donner_cc_library(
     name = "svg_core",

@@ -166,6 +166,12 @@ public:
   std::optional<Vector2i> getImageSize(Entity entity) const;
 
   /**
+   * Load any unloaded inline (`data:`) `<image>` resources without invoking any external
+   * \ref ResourceLoaderInterface callback.
+   */
+  void loadInlineImageResources();
+
+  /**
    * Add a list of \ref css::FontFace objects to be loaded.
    *
    * Registration is idempotent. The style pass re-announces every stylesheet's `@font-face` rules

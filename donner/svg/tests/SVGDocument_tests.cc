@@ -15,6 +15,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Transform.h"
+#include "donner/base/encoding/Base64.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
@@ -32,6 +33,7 @@
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/animation/AnimationReference.h"
 #include "donner/svg/components/animation/AnimationStateComponent.h"
+#include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
@@ -43,6 +45,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
 
 using testing::Eq;
@@ -199,7 +202,12 @@ TEST(SVGDocument, SetCanvasSizeNoOpDoesNotInvalidateBuiltRenderTree) {
 }
 
 TEST(SVGDocument, SetTimeNoOpDoesNotInvalidateBuiltRenderTree) {
-  SVGDocument document;
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+      <rect width="10" height="10" fill="red">
+        <animate attributeName="opacity" from="1" to="0" dur="10s"/>
+      </rect>
+    </svg>)svg");
   document.setTime(5.0);
   EXPECT_EQ(document.currentTime(), 5.0);
 
@@ -217,6 +225,25 @@ TEST(SVGDocument, SetTimeNoOpDoesNotInvalidateBuiltRenderTree) {
   document.setTime(6.0);
 
   EXPECT_TRUE(document.hasPendingRenderInvalidation());
+  EXPECT_EQ(document.currentTime(), 6.0);
+}
+
+TEST(SVGDocument, SetTimeWithoutDeclarativeAnimationsDoesNotInvalidateRenderTree) {
+  SVGDocument document;
+  document.setTime(5.0);
+  EXPECT_EQ(document.currentTime(), 5.0);
+
+  auto& renderState = EnsureRenderTreeState(document.registry());
+  renderState.hasBeenBuilt = true;
+  renderState.needsFullRebuild = false;
+  renderState.needsFullStyleRecompute = false;
+  document.registry().clear<components::DirtyFlagsComponent>();
+
+  document.setTime(6.0);
+
+  EXPECT_FALSE(document.hasPendingRenderInvalidation());
+  EXPECT_FALSE(renderState.needsFullRebuild);
+  EXPECT_FALSE(renderState.needsFullStyleRecompute);
   EXPECT_EQ(document.currentTime(), 6.0);
 }
 
@@ -3262,6 +3289,93 @@ TEST(SVGDocument, AnimationControlsRejectRetainedForeignNamespaceHandle) {
   EXPECT_EQ(document.endAnimation(animation), false);
   animation.removeAttribute("xmlns");
   EXPECT_EQ(document.beginAnimation(animation), true);
+}
+
+namespace {
+
+std::string MakeTwoFrameGifDataUri(uint16_t delayCs, uint16_t loopCount) {
+  GifEncoder encoder({.width = 2, .height = 2, .loopCount = loopCount});
+  const std::vector<uint8_t> red = {255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255};
+  const std::vector<uint8_t> green = {0, 255, 0, 255, 0, 255, 0, 255,
+                                      0, 255, 0, 255, 0, 255, 0, 255};
+  EXPECT_TRUE(encoder.addFrame(red, 0, delayCs));
+  EXPECT_TRUE(encoder.addFrame(green, 0, delayCs));
+  return "data:image/gif;base64," + EncodeBase64Data(encoder.finish());
+}
+
+std::optional<double> NextAnimationFrameTime(SVGDocument& document) {
+  return document.withWriteAccess([](DocumentWriteAccess& access) {
+    return components::AnimationSystem().nextAnimationFrameTime(access.registry());
+  });
+}
+
+}  // namespace
+
+TEST(SVGDocument, AnimationSystemNextFrameTimeCoversStaticSmilGifAndSecureStatic) {
+  {
+    auto staticDoc = ParseSVG(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>)svg");
+    EXPECT_THAT(NextAnimationFrameTime(staticDoc), testing::Eq(std::nullopt));
+  }
+
+  {
+    auto setDoc =
+        ParseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10">
+      <set attributeName="fill" to="green" begin="0.5s" dur="1s"/>
+    </rect></svg>)svg");
+    EXPECT_THAT(NextAnimationFrameTime(setDoc), testing::Optional(testing::DoubleEq(0.5)));
+    setDoc.setTime(0.5);
+    EXPECT_THAT(NextAnimationFrameTime(setDoc), testing::Optional(testing::DoubleEq(1.5)));
+    setDoc.setTime(1.5);
+    EXPECT_THAT(NextAnimationFrameTime(setDoc), testing::Eq(std::nullopt));
+  }
+
+  {
+    auto animateDoc =
+        ParseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10">
+      <animate attributeName="opacity" from="1" to="0" begin="0.25s" dur="1s"/>
+    </rect></svg>)svg");
+    EXPECT_THAT(NextAnimationFrameTime(animateDoc), testing::Optional(testing::DoubleEq(0.25)));
+    animateDoc.setTime(0.5);
+    EXPECT_THAT(NextAnimationFrameTime(animateDoc), testing::Optional(testing::DoubleEq(0.5)));
+    animateDoc.setTime(1.25);
+    EXPECT_THAT(NextAnimationFrameTime(animateDoc), testing::Eq(std::nullopt));
+  }
+
+  // Combined <set> and finite-loop animated GIF (N=1 -> 2 plays: 0..0.1, 0.1..0.2, 0.2..0.3, hold).
+  {
+    const std::string gifUri = MakeTwoFrameGifDataUri(/*delayCs=*/10, /*loopCount=*/1);
+    auto combined = ParseSVG(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">"
+        "<rect width=\"10\" height=\"10\"><set attributeName=\"fill\" to=\"blue\" begin=\"0.25s\" "
+        "dur=\"1s\"/></rect>"
+        "<image width=\"2\" height=\"2\" href=\"" +
+        gifUri + "\"/></svg>");
+    EXPECT_THAT(NextAnimationFrameTime(combined), testing::Optional(testing::DoubleEq(0.1)));
+    combined.setTime(0.2);
+    EXPECT_THAT(NextAnimationFrameTime(combined), testing::Optional(testing::DoubleEq(0.25)));
+    combined.setTime(0.25);
+    EXPECT_THAT(NextAnimationFrameTime(combined), testing::Optional(testing::DoubleEq(0.3)));
+    combined.setTime(0.3);
+    EXPECT_THAT(NextAnimationFrameTime(combined), testing::Optional(testing::DoubleEq(1.25)));
+    combined.setTime(1.25);
+    EXPECT_THAT(NextAnimationFrameTime(combined), testing::Eq(std::nullopt));
+  }
+
+  // SecureStatic documents never report animation boundaries.
+  {
+    const std::string gifUri = MakeTwoFrameGifDataUri(/*delayCs=*/10, /*loopCount=*/0);
+    const std::string svg =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">"
+        "<image width=\"2\" height=\"2\" href=\"" +
+        gifUri + "\"/></svg>";
+    ParseWarningSink warnings;
+    SVGDocument::Settings settings;
+    settings.processingMode = ProcessingMode::SecureStatic;
+    auto parsed = parser::SVGParser::ParseSVG(svg, warnings, {}, std::move(settings));
+    ASSERT_FALSE(parsed.hasError());
+    EXPECT_THAT(NextAnimationFrameTime(parsed.result()), testing::Eq(std::nullopt));
+  }
 }
 
 }  // namespace donner::svg

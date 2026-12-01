@@ -369,10 +369,12 @@ donner_cc_test(
         "geode",
     ],
     deps = [
+        ":gif_animation",
         ":image_loader",
         ":resource_loader_interface",
         "//donner/base:base_test_utils",
         "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg/renderer:gif_encoder",
         "//donner/svg/renderer:renderer_interface",
         "@com_google_gtest//:gtest_main",
     ],

@@ -2,6 +2,9 @@ load("//build_defs:rules.bzl", "donner_cc_library")
 
 donner_cc_library(
     name = "components",
+    srcs = [
+        "ImageComponent.cc",
+    ],
     hdrs = [
         "ImageComponent.h",
         "RenderTargetComponent.h",
@@ -13,9 +16,33 @@ donner_cc_library(
     deps = [
         "//donner/base",
         "//donner/svg:svg_document_handle",
+        "//donner/svg/components:document_resource_family_budget",
         "//donner/svg/properties:property_parsing",
         "//donner/svg/renderer:renderer_image",
+        "//donner/svg/resources:gif_animation",
         "//donner/svg/resources:image_resource",
+    ],
+)
+
+donner_cc_library(
+    name = "gif_playback",
+    srcs = [
+        "GifPlayback.cc",
+    ],
+    hdrs = [
+        "GifPlayback.h",
+    ],
+    visibility = [
+        "//donner/svg:__subpackages__",
+    ],
+    deps = [
+        ":components",
+        ":resource_manager_context",
+        "//donner/base",
+        "//donner/svg/components:components_core",
+        "//donner/svg/components:node_lifetime_component",
+        "//donner/svg/core",
+        "//donner/svg/resources:gif_animation",
     ],
 )
 
