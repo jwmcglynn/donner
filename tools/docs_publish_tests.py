@@ -1108,7 +1108,7 @@ class DocsPublishTest(unittest.TestCase):
         self.assertIn("HTTP 422", result["recovery_error"])
 
     def test_preflight_and_promote_handle_large_valid_site_markers(self):
-        # A valid docs-site.json marker (~9 MiB, under site.MAX_FILE = 16 MiB) used to overflow
+        # A valid docs-site.json marker (~8.5 MB, under site.MAX_FILE = 16 MiB) used to overflow
         # site.MAX_FILE when preflight_auto duplicated prior_identity into recovery_identity.
         large_files = {f"main/page_{i:05d}.html": "a" * 64 for i in range(95_000)}
         large_marker = {"schema": 1, "manifest_sha256": "b" * 64, "files": large_files}
@@ -1191,6 +1191,96 @@ class DocsPublishTest(unittest.TestCase):
              mock.patch.object(publish.bcr_source, "digest", return_value="e" * 64), \
              mock.patch.object(publish, "_retain_and_deploy", return_value={"status": "published"}):
             self.assertEqual(publish.promote(work, 9, self.api)["status"], "published")
+
+        (work / "site").mkdir()
+        (work / "site/docs-site.json").write_bytes(site.canonical({"manifest_sha256": "b" * 64}))
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": "d" * 40}), \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish, "_verified_previous"), \
+             mock.patch.object(publish, "_verified_candidate"), \
+             mock.patch.object(publish, "_live_identity", return_value=True), \
+             mock.patch.object(publish, "deploy", return_value="dep-1"), \
+             mock.patch.object(publish, "_wait_for_live"), \
+             mock.patch.object(publish.store, "commit", return_value="e" * 40):
+            rollback_result = publish.rollback(work, 11, 9, self.api)
+        self.assertEqual(rollback_result["status"], "published")
+
+    def test_preflight_plan_enforces_max_control_and_rejects_symlinks(self):
+        oversized_dir = self.root / "oversized-write"
+        oversized_dir.mkdir()
+        with mock.patch.object(publish.store, "MAX_CONTROL", 32):
+            with self.assertRaisesRegex(ValueError, "preflight plan is oversized"):
+                publish._write_preflight_plan(oversized_dir, {"payload": "x" * 64})
+        self.assertFalse((oversized_dir / "preflight.json").exists())
+
+        oversized_read_dir = self.root / "oversized-read"
+        oversized_read_dir.mkdir()
+        (oversized_read_dir / "preflight.json").write_bytes(site.canonical({"payload": "x" * 64}))
+        with mock.patch.object(publish.store, "MAX_CONTROL", 32):
+            with self.assertRaisesRegex(ValueError, "missing, linked or oversized JSON file"):
+                publish._read_preflight_plan(oversized_read_dir)
+
+        symlink_dir = self.root / "symlink-read"
+        symlink_dir.mkdir()
+        target = self.root / "real-plan.json"
+        target.write_bytes(site.canonical({"ok": True}))
+        (symlink_dir / "preflight.json").symlink_to(target)
+        with self.assertRaisesRegex(ValueError, "missing, linked or oversized JSON file"):
+            publish._read_preflight_plan(symlink_dir)
+
+    def test_preflight_record_deduplicates_non_bootstrap_and_keeps_bootstrap_recovery(self):
+        current = {"schema": 1, "releases": {}, "current": "f" * 64, "previous": None}
+        record = {
+            "archive_sha256": "e" * 64,
+            "base_snapshot_commit": "a" * 40,
+            "previous_composition": "f" * 64,
+            "bootstrap": None,
+        }
+        normal_work = self.root / "preflight-normal"
+        normal_work.mkdir()
+
+        def previous(api, snapshot, prior, folder):
+            (folder / "previous-pages").mkdir()
+            (folder / "previous-pages/artifact.tar").write_bytes(b"prior")
+            return {}, self.prior
+
+        with mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish, "_previous", side_effect=previous), \
+             mock.patch.object(publish, "_live_identity", return_value=True):
+            publish._preflight_record(record, "f" * 64, normal_work, self.api, bootstrap=None)
+        normal_plan = publish._read_preflight_plan(normal_work)
+        self.assertEqual(normal_plan["prior_identity"], self.prior)
+        self.assertNotIn("recovery_identity", normal_plan)
+
+        bootstrap = {
+            "recovery_archive_sha256": "1" * 64,
+            "observed_index_sha256": "2" * 64,
+            "approve_initial_release_recovery": True,
+        }
+        boot_current = {"schema": 1, "releases": {}, "current": None, "previous": None}
+        boot_record = {
+            "archive_sha256": "e" * 64,
+            "base_snapshot_commit": "a" * 40,
+            "previous_composition": None,
+            "bootstrap": bootstrap,
+        }
+        boot_work = self.root / "preflight-bootstrap"
+        boot_work.mkdir()
+        recovery_identity = {"kind": "composition", "marker": {"manifest_sha256": "3" * 64}}
+
+        def bootstrap_recovery(api, snapshot, cur, approved, folder):
+            (folder / "pages").mkdir(parents=True)
+            (folder / "pages/artifact.tar").write_bytes(b"boot-recovery")
+            return recovery_identity
+
+        with mock.patch.object(publish.store, "index", return_value=boot_current), \
+             mock.patch.object(publish, "_bootstrap_recovery", side_effect=bootstrap_recovery), \
+             mock.patch.object(publish, "_live_identity", return_value=True):
+            publish._preflight_record(boot_record, None, boot_work, self.api, bootstrap=bootstrap)
+        boot_plan = publish._read_preflight_plan(boot_work)
+        self.assertEqual(boot_plan["prior_identity"],
+                         {"kind": "legacy", "index_sha256": bootstrap["observed_index_sha256"]})
+        self.assertEqual(boot_plan["recovery_identity"], recovery_identity)
 
 
 if __name__ == "__main__":
