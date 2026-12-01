@@ -539,6 +539,9 @@ donner_cc_library(
     }) + select({
         "//donner/svg/renderer/geode:geode_enabled": [],
         "//conditions:default": ["@platforms//:incompatible"],
+    }) + select({
+        "//donner/base:threading_disabled": ["//donner/base:geode_requires_threading"],
+        "//conditions:default": [],
     }),
     visibility = ["//visibility:public"],
     deps = [
@@ -574,6 +577,9 @@ donner_cc_library(
     target_compatible_with = select({
         "//donner/svg/renderer/geode:geode_enabled": [],
         "//conditions:default": ["@platforms//:incompatible"],
+    }) + select({
+        "//donner/base:threading_disabled": ["//donner/base:geode_requires_threading"],
+        "//conditions:default": [],
     }),
     visibility = ["//visibility:public"],
     deps = _RENDERER_GEODE_COMMON_DEPS + [

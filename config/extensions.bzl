@@ -32,6 +32,7 @@ Threading:
   - threading=True:  The task scheduler runs work on worker threads (default).
   - threading=False: Threading is compiled out: every task runs inline on its calling thread and
                      no thread is started. Same as --@donner//donner/base:threading=false.
+                     Incompatible with renderer="geode" (Geode always builds with threads).
 """
 
 _DEFAULTS = dict(
@@ -95,6 +96,9 @@ def _donner_impl(module_ctx):
                     text_full = tag.text_full,
                     threading = tag.threading,
                 )
+
+    if cfg["renderer"] == "geode" and not cfg["threading"]:
+        fail('donner.configure: renderer="geode" requires threading = True (Geode always builds with threads)')
 
     _donner_config_repo(name = "donner_config", **cfg)
 

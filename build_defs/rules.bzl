@@ -381,7 +381,12 @@ _TRANSITIONED_TEST_COVERAGE_ATTRS = {
     ),
 }
 
-donner_transitioned_cc_test = rule(
+_GEODE_REQUIRES_THREADING_COMPAT = select({
+    "//donner/base:threading_disabled": ["//donner/base:geode_requires_threading"],
+    "//conditions:default": [],
+})
+
+_donner_transitioned_cc_test = rule(
     implementation = _donner_transitioned_executable_impl,
     test = True,
     attrs = {
@@ -396,6 +401,18 @@ donner_transitioned_cc_test = rule(
         ),
     } | _TRANSITIONED_TEST_COVERAGE_ATTRS,
 )
+
+def donner_transitioned_cc_test(name, dep, renderer_backend, **kwargs):
+    if renderer_backend == "geode":
+        kwargs["target_compatible_with"] = (
+            kwargs.get("target_compatible_with", []) + _GEODE_REQUIRES_THREADING_COMPAT
+        )
+    _donner_transitioned_cc_test(
+        name = name,
+        dep = dep,
+        renderer_backend = renderer_backend,
+        **kwargs
+    )
 
 def _multi_transition_impl(settings, attr):
     disabled = settings["//build_defs:disable_backend_test_transition"]
@@ -663,6 +680,10 @@ def donner_multi_transitioned_test(
     """
     if "size" not in kwargs and "timeout" not in kwargs:
         kwargs["size"] = "small"
+    if renderer_backend == "geode":
+        kwargs["target_compatible_with"] = (
+            kwargs.get("target_compatible_with", []) + _GEODE_REQUIRES_THREADING_COMPAT
+        )
     if linux_hardware_gpu:
         if not opens_gpu_device or renderer_backend != "geode":
             fail("Linux hardware requires a GPU-opening Geode test: " + name)
@@ -698,7 +719,7 @@ def donner_multi_transitioned_test(
             **remote_kwargs
         )
 
-donner_multi_transitioned_binary = rule(
+_donner_multi_transitioned_binary = rule(
     implementation = _donner_transitioned_executable_impl,
     executable = True,
     attrs = {
@@ -722,6 +743,18 @@ donner_multi_transitioned_binary = rule(
         ),
     },
 )
+
+def donner_multi_transitioned_binary(name, dep, renderer_backend, **kwargs):
+    if renderer_backend == "geode":
+        kwargs["target_compatible_with"] = (
+            kwargs.get("target_compatible_with", []) + _GEODE_REQUIRES_THREADING_COMPAT
+        )
+    _donner_multi_transitioned_binary(
+        name = name,
+        dep = dep,
+        renderer_backend = renderer_backend,
+        **kwargs
+    )
 
 def donner_variant_cc_test(
         name,
@@ -1658,6 +1691,9 @@ def wasm_ci_test(actual, profile, required_outputs = [], payload_budget = False)
         "size": source.get("size", "small"),
     }
     args = source.get("args", [])
+    geode_threading_compat = (
+        _GEODE_REQUIRES_THREADING_COMPAT if profile in ["editor-wasm", "wasm-geode"] else []
+    )
     _wasm_ci_test(
         name = "graph_" + actual,
         fixed_args = args,
@@ -1665,7 +1701,7 @@ def wasm_ci_test(actual, profile, required_outputs = [], payload_budget = False)
         target_compatible_with = select({
             "//tools/ci:on_mixed_ci_darwin_gpu" if profile == "editor-wasm" else "//tools/ci:on_mixed_ci_linux": [],
             "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        }) + geode_threading_compat,
         **options
     )
     for report in ([False, True] if payload_budget else [False]):
@@ -1673,7 +1709,7 @@ def wasm_ci_test(actual, profile, required_outputs = [], payload_budget = False)
             name = "hosted_" + actual + ("_report" if report else ""),
             fixed_args = list(args) + (["--payload-budget-mode=report"] if report else []),
             tags = ["manual"],
-            target_compatible_with = ["@platforms//os:macos"],
+            target_compatible_with = ["@platforms//os:macos"] + geode_threading_compat,
             **options
         )
 

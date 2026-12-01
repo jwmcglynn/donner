@@ -31,6 +31,14 @@ config_setting(
     },
 )
 
+_EDITOR_WASM_COMPATIBLE_WITH = select({
+    ":wasm_enabled": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}) + select({
+    "//donner/base:threading_disabled": ["//donner/base:geode_requires_threading"],
+    "//conditions:default": [],
+})
+
 bool_flag(
     name = "browser_managed_suspension",
     build_setting_default = False,
@@ -169,10 +177,7 @@ _EDITOR_LINKOPTS = [
 
 cc_library(
     name = "notice_inputs",
-    target_compatible_with = select({
-        ":wasm_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = _EDITOR_WASM_COMPATIBLE_WITH,
     deps = [
         "//donner/editor:editor_shell",
         "//donner/editor:editor_splash",
@@ -215,10 +220,7 @@ cc_binary(
     ],
     # The editor's only GPU device in a browser is the browser backend, so a build that does not
     # select it has nothing to render with.
-    target_compatible_with = select({
-        ":wasm_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }) + select({
+    target_compatible_with = _EDITOR_WASM_COMPATIBLE_WITH + select({
         "//donner/svg/renderer/geode:browser_backend_requested": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
@@ -243,10 +245,7 @@ wasm_cc_binary(
         "manual",
         "wasm",
     ],
-    target_compatible_with = select({
-        ":wasm_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = _EDITOR_WASM_COMPATIBLE_WITH,
 )
 
 # The module's function names from the same link. Never packaged.
@@ -258,10 +257,7 @@ wasm_cc_binary(
         "manual",
         "wasm",
     ],
-    target_compatible_with = select({
-        ":wasm_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = _EDITOR_WASM_COMPATIBLE_WITH,
 )
 
 # A threaded module that reaches two browser GPU owner abort sites on its application pthread, with
@@ -283,10 +279,7 @@ cc_binary(
         "manual",
         "wasm",
     ],
-    target_compatible_with = select({
-        ":wasm_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = _EDITOR_WASM_COMPATIBLE_WITH,
     deps = [
         "//donner/base:fatal_abort",
         "//donner/gpu/browser:emscripten_browser_bridge",
@@ -306,10 +299,7 @@ wasm_cc_binary(
         "manual",
         "wasm",
     ],
-    target_compatible_with = select({
-        ":wasm_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = _EDITOR_WASM_COMPATIBLE_WITH,
 )
 
 editor_wasm_geode_transitioned_target(
@@ -442,10 +432,7 @@ genrule(
         "manual",
         "wasm",
     ],
-    target_compatible_with = select({
-        ":wasm_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = _EDITOR_WASM_COMPATIBLE_WITH,
 )
 
 _WEB_PACKAGE_COMMON = [
@@ -462,10 +449,7 @@ _WEB_PACKAGE_ASSETS = [
 
 _WEB_PACKAGE_TAGS = ["manual", "wasm"]
 
-_WEB_PACKAGE_COMPATIBILITY = select({
-    ":wasm_enabled": [],
-    "//conditions:default": ["@platforms//:incompatible"],
-})
+_WEB_PACKAGE_COMPATIBILITY = _EDITOR_WASM_COMPATIBLE_WITH
 
 web_package(
     name = "_wasm_web_package_dual",
@@ -633,7 +617,7 @@ editor_wasm_geode_transitioned_target(
     testonly = True,
     browser_backend = True,
     dep = ":_editor_wasm_geode_transition_probe",
-    visibility = ["//visibility:private"],
+    visibility = ["//donner/svg/renderer/tests:__pkg__"],
 )
 
 editor_wasm_runtime_options_probe(
@@ -746,10 +730,7 @@ py_test(
         "manual",
         "wasm",
     ],
-    target_compatible_with = select({
-        ":wasm_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = _EDITOR_WASM_COMPATIBLE_WITH,
 )
 
 # Also the size gate of the standalone renderer module, //donner/svg/renderer/wasm:wasm_size_tests.
@@ -822,10 +803,7 @@ cc_library(
             "manual",
             "wasm",
         ],
-        target_compatible_with = select({
-            ":wasm_enabled": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = _EDITOR_WASM_COMPATIBLE_WITH,
         deps = [
             ":editor_task_scheduler",
             "//donner/base:fatal_abort",
@@ -860,10 +838,7 @@ cc_library(
             "manual",
             "wasm",
         ],
-        target_compatible_with = select({
-            ":wasm_enabled": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = _EDITOR_WASM_COMPATIBLE_WITH,
     )
     for name in [
         "editor_scheduler_probe_module",

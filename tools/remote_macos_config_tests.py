@@ -143,7 +143,7 @@ def wrapper_provider_problems(rules):
                  for name in sorted(returned - WRAPPER_PROVIDERS)]
     rules_using = re.findall(r"(?ms)^(\w+) = rule\(\n    implementation = %s," % WRAPPER_IMPL,
                              rules)
-    if not {"_donner_multi_transitioned_test", "donner_transitioned_cc_test"} <= set(rules_using):
+    if not {"_donner_multi_transitioned_test", "_donner_transitioned_cc_test"} <= set(rules_using):
         problems.append("the transitioned test rules no longer use %s" % WRAPPER_IMPL)
     return problems
 

@@ -101,10 +101,14 @@ selects.config_setting_group(
     visibility = ["//visibility:public"],
 )
 
-# Targets below are only compatible when --//donner/svg/renderer/geode:enable_geode=true.
+# Targets below are only compatible when --//donner/svg/renderer/geode:enable_geode=true and
+# threading is enabled (Geode always builds with threads).
 _GEODE_ONLY = select({
     ":geode_enabled": [],
     "//conditions:default": ["@platforms//:incompatible"],
+}) + select({
+    "//donner/base:threading_disabled": ["//donner/base:geode_requires_threading"],
+    "//conditions:default": [],
 })
 
 # Targets below additionally require the platform-native shader artifacts, which exist only on
