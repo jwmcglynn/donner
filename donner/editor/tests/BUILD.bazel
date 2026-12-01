@@ -153,8 +153,11 @@ donner_cc_test(
     name = "editor_font_assets_tests",
     srcs = ["EditorFontAssets_tests.cc"],
     data = [
+        "//third_party/fira-code:FiraCode-Regular-UI.ttf",
         "//third_party/fira-code:FiraCode-Regular.ttf",
+        "//third_party/roboto:Roboto-Bold-UI.ttf",
         "//third_party/roboto:Roboto-Bold.ttf",
+        "//third_party/roboto:Roboto-Regular-UI.ttf",
         "//third_party/roboto:Roboto-Regular.ttf",
     ],
     deps = [

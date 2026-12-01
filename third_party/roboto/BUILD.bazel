@@ -5,8 +5,8 @@ packaged_resources(
     group = "ui-font",
     header_output = "embed_resources/RobotoFont.h",
     resources = {
-        "kRobotoRegularTtf": "Roboto-Regular.ttf",
-        "kRobotoBoldTtf": "Roboto-Bold.ttf",
+        "kRobotoRegularTtf": "Roboto-Regular-UI.ttf",
+        "kRobotoBoldTtf": "Roboto-Bold-UI.ttf",
     },
     visibility = [
         "//donner:__subpackages__",
@@ -15,6 +15,8 @@ packaged_resources(
 
 exports_files([
     "Roboto-Regular.ttf",
+    "Roboto-Regular-UI.ttf",
     "Roboto-Bold.ttf",
+    "Roboto-Bold-UI.ttf",
     "Roboto-LICENSE.txt",
 ])
