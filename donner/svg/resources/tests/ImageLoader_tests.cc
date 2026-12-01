@@ -13,6 +13,8 @@
 #include <vector>
 
 #include "donner/base/tests/Runfiles.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/resources/NullResourceLoader.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 
@@ -425,6 +427,151 @@ TEST(ImageLoader, ReturnsUrlLoaderErrors) {
   ImageLoader imageLoader(resourceLoader);
 
   ExpectImageLoaderError(imageLoader.fromUri("missing.png"), UrlLoaderError::NotFound);
+}
+
+std::vector<uint8_t> BuildPartialFirstFrameGif(uint8_t backgroundIndex,
+                                               uint16_t delayCentiseconds = 0) {
+  // 8x8 logical screen with a 4-entry global color table:
+  //   0: black, 1: pure red, 2: pure green, 3: pure blue.
+  std::vector<uint8_t> gif = {
+      'G',  'I',
+      'F',  '8',
+      '9',  'a',  // Signature
+      8,    0,
+      8,    0,  // Logical screen 8x8
+      0x81, backgroundIndex,
+      0,  // Global table (4 entries), bg index
+      0,    0,
+      0,  // Index 0: black
+      255,  0,
+      0,  // Index 1: red
+      0,    255,
+      0,  // Index 2: green
+      0,    0,
+      255,  // Index 3: blue
+  };
+  if (delayCentiseconds > 0) {
+    gif.insert(gif.end(), {0x21, 0xF9, 4, 0, static_cast<uint8_t>(delayCentiseconds & 0xFFu),
+                           static_cast<uint8_t>((delayCentiseconds >> 8u) & 0xFFu), 0, 0});
+  }
+  // 4x4 frame at (0, 0), non-interlaced, using the global color table.
+  gif.insert(gif.end(), {0x2C, 0, 0, 0, 0, 4, 0, 4, 0, 0});
+
+  // LZW stream (minimum code size 2): emit clear (4) + index 2 for each of the 16 pixels, then
+  // end-of-information (5), so code width stays 3 bits throughout.
+  std::vector<uint8_t> packed;
+  uint32_t bits = 0;
+  int bitCount = 0;
+  const auto pushCode = [&](uint32_t code) {
+    bits |= code << bitCount;
+    bitCount += 3;
+    while (bitCount >= 8) {
+      packed.push_back(static_cast<uint8_t>(bits & 0xFFu));
+      bits >>= 8;
+      bitCount -= 8;
+    }
+  };
+  for (int i = 0; i < 16; ++i) {
+    pushCode(4);
+    pushCode(2);
+  }
+  pushCode(5);
+  if (bitCount > 0) {
+    packed.push_back(static_cast<uint8_t>(bits & 0xFFu));
+  }
+
+  gif.push_back(2);  // LZW minimum code size.
+  gif.push_back(static_cast<uint8_t>(packed.size()));
+  gif.insert(gif.end(), packed.begin(), packed.end());
+  gif.push_back(0);     // Block terminator.
+  gif.push_back(0x3B);  // Trailer.
+  return gif;
+}
+
+RendererBitmap ExpectedPartialFirstFrameBitmap() {
+  RendererBitmap expected;
+  expected.dimensions = Vector2i(8, 8);
+  expected.rowBytes = 8u * 4u;
+  expected.alphaType = AlphaType::Unpremultiplied;
+  expected.pixels.assign(8u * 8u * 4u, 0);
+  for (int y = 0; y < 4; ++y) {
+    for (int x = 0; x < 4; ++x) {
+      const size_t offset = (static_cast<size_t>(y) * 8u + static_cast<size_t>(x)) * 4u;
+      expected.pixels[offset + 1] = 255;
+      expected.pixels[offset + 3] = 255;
+    }
+  }
+  return expected;
+}
+
+TEST(ImageLoader, GifUncoveredFirstFramePixelsAreTransparent) {
+  StaticResourceLoader resourceLoader(BuildPartialFirstFrameGif(/*backgroundIndex=*/1));
+  ImageLoader imageLoader(resourceLoader);
+
+  const ImageLoader::Result result = imageLoader.fromUri("uncovered.gif");
+  const auto* image = std::get_if<ImageResource>(&result);
+  ASSERT_THAT(image, testing::NotNull());
+  ASSERT_THAT(image->width, testing::Eq(8));
+  ASSERT_THAT(image->height, testing::Eq(8));
+
+  RendererBitmap actual;
+  actual.dimensions = Vector2i(image->width, image->height);
+  actual.rowBytes = static_cast<size_t>(image->width) * 4u;
+  actual.alphaType = AlphaType::Unpremultiplied;
+  actual.pixels = image->data;
+  editor::tests::CompareBitmapToBitmap(actual, ExpectedPartialFirstFrameBitmap(),
+                                       "gif_loader_uncovered_pixels_transparent",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(ImageLoader, GifFirstFrameWithMaximumDelayStillLoads) {
+  StaticResourceLoader resourceLoader(
+      BuildPartialFirstFrameGif(/*backgroundIndex=*/1, /*delayCentiseconds=*/0xFFFF));
+  ImageLoader imageLoader(resourceLoader);
+
+  const ImageLoader::Result result = imageLoader.fromUri("max-delay.gif");
+  const auto* image = std::get_if<ImageResource>(&result);
+  ASSERT_THAT(image, testing::NotNull());
+  ASSERT_THAT(image->width, testing::Eq(8));
+  ASSERT_THAT(image->height, testing::Eq(8));
+
+  RendererBitmap actual;
+  actual.dimensions = Vector2i(image->width, image->height);
+  actual.rowBytes = static_cast<size_t>(image->width) * 4u;
+  actual.alphaType = AlphaType::Unpremultiplied;
+  actual.pixels = image->data;
+  editor::tests::CompareBitmapToBitmap(actual, ExpectedPartialFirstFrameBitmap(),
+                                       "gif_loader_max_delay_first_frame",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(ImageLoader, GifAdmissionRefusalSetsFlagAndSkipsCorruptInputs) {
+  {
+    StaticResourceLoader resourceLoader(BuildPartialFirstFrameGif(/*backgroundIndex=*/1));
+    size_t admittedBytes = 0;
+    ImageLoader imageLoader(resourceLoader, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                            ImageLoader::kDefaultMaximumDecodedImageSize, [&](size_t bytes) {
+                              admittedBytes = bytes;
+                              return false;
+                            });
+    ExpectImageLoaderError(imageLoader.fromUri("refused.gif"), UrlLoaderError::ResourceTooLarge);
+    EXPECT_THAT(admittedBytes, testing::Eq(8u * 8u * 4u));
+    EXPECT_THAT(imageLoader.decodedImageAdmissionRefused(), testing::IsTrue());
+  }
+  {
+    // Truncated after logical screen descriptor: must fail with DataCorrupt before admission runs.
+    StaticResourceLoader resourceLoader(
+        std::vector<uint8_t>{'G', 'I', 'F', '8', '9', 'a', 8, 0, 8, 0, 0x81, 1, 0});
+    bool admissionCalled = false;
+    ImageLoader imageLoader(resourceLoader, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                            ImageLoader::kDefaultMaximumDecodedImageSize, [&](size_t) {
+                              admissionCalled = true;
+                              return true;
+                            });
+    ExpectImageLoaderError(imageLoader.fromUri("corrupt.gif"), UrlLoaderError::DataCorrupt);
+    EXPECT_THAT(admissionCalled, testing::IsFalse());
+    EXPECT_THAT(imageLoader.decodedImageAdmissionRefused(), testing::IsFalse());
+  }
 }
 
 }  // namespace

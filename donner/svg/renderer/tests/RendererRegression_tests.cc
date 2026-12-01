@@ -7781,5 +7781,63 @@ TEST_F(RendererRegressionTests, BitmapGlyphOfAFallbackFaceMatchesItsStrikeDrawnA
   }
 }
 
+TEST_F(RendererRegressionTests, GifImageUncoveredFirstFramePixelsRemainTransparent) {
+  // 8x8 GIF with nonzero background color index 1 (pure red) and a 4x4 opaque green first frame
+  // at (0, 0). Uncovered pixels must remain transparent so the yellow SVG backdrop shows through.
+  std::vector<uint8_t> gif = {
+      'G',  'I', 'F', '8', '9', 'a',              // Signature
+      8,    0,   8,   0,                          // Logical screen 8x8
+      0x81, 1,   0,                               // Global table (4 entries), background index 1
+      0,    0,   0,                               // Index 0: black
+      255,  0,   0,                               // Index 1: red
+      0,    255, 0,                               // Index 2: green
+      0,    0,   255,                             // Index 3: blue
+      0x2C, 0,   0,   0,   0,   4,   0, 4, 0, 0,  // 4x4 frame at (0, 0)
+  };
+  std::vector<uint8_t> packed;
+  uint32_t bits = 0;
+  int bitCount = 0;
+  const auto pushCode = [&](uint32_t code) {
+    bits |= code << bitCount;
+    bitCount += 3;
+    while (bitCount >= 8) {
+      packed.push_back(static_cast<uint8_t>(bits & 0xFFu));
+      bits >>= 8;
+      bitCount -= 8;
+    }
+  };
+  for (int i = 0; i < 16; ++i) {
+    pushCode(4);
+    pushCode(2);
+  }
+  pushCode(5);
+  if (bitCount > 0) {
+    packed.push_back(static_cast<uint8_t>(bits & 0xFFu));
+  }
+  gif.push_back(2);
+  gif.push_back(static_cast<uint8_t>(packed.size()));
+  gif.insert(gif.end(), packed.begin(), packed.end());
+  gif.push_back(0);
+  gif.push_back(0x3B);
+
+  const std::string gifDataUrl = "data:image/gif;base64," + EncodeBase64Data(gif);
+  SVGDocument actualDocument =
+      ParseSvg(std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
+        <rect width="8" height="8" fill="rgb(255, 255, 0)"/>
+        <image x="0" y="0" width="8" height="8" href=")svg") +
+               gifDataUrl + R"svg("/></svg>)svg");
+  SVGDocument expectedDocument = ParseSvg(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
+        <rect width="8" height="8" fill="rgb(255, 255, 0)"/>
+        <rect x="0" y="0" width="4" height="4" fill="rgb(0, 255, 0)"/>
+      </svg>)svg");
+
+  const RendererBitmap actual = RenderDocumentWithBackend(actualDocument, ActiveRendererBackend());
+  const RendererBitmap expected =
+      RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+  editor::tests::CompareBitmapToBitmap(actual, expected, "gif_image_uncovered_pixels_transparent",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

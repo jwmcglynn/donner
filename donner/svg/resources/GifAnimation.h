@@ -139,15 +139,6 @@ public:
   [[nodiscard]] std::size_t heldBytes() const;
   /// The encoded bytes the frame offsets refer to.
   [[nodiscard]] std::span<const std::uint8_t> bytes() const UTILS_LIFETIME_BOUND { return *bytes_; }
-  /**
-   * Color of logical-screen pixels the first frame does not cover. It reproduces the single-image
-   * decode, which fills them with the background entry of the global color table with red and
-   * blue exchanged; set only when the file has a global color table and a nonzero background
-   * index.
-   */
-  [[nodiscard]] std::optional<std::array<std::uint8_t, 4>> firstFrameFill() const {
-    return firstFrameFill_;
-  }
 
 private:
   GifAnimation() = default;
@@ -160,7 +151,6 @@ private:
   std::uint64_t decodedBytesPerPass_ = 0;
   bool usesRestorePrevious_ = false;
   std::uint64_t largestFramePixels_ = 0;
-  std::optional<std::array<std::uint8_t, 4>> firstFrameFill_;
 };
 
 /**
@@ -200,10 +190,14 @@ public:
   /// Index of the frame on the canvas, or null before the first \ref advance.
   [[nodiscard]] std::optional<std::size_t> currentFrame() const { return currentFrame_; }
 
-  /// The composited canvas, straight-alpha RGBA, `size().x * size().y * 4` bytes.
+  /// The composited canvas, straight-alpha RGBA, `size().x * size().y * 4` bytes, or empty after
+  /// \ref takeCanvas until the next \ref restart or \ref advance.
   [[nodiscard]] const std::vector<std::uint8_t>& canvas() const UTILS_LIFETIME_BOUND {
     return canvas_;
   }
+
+  /// Moves the composited canvas out of the decoder and resets it to before the first frame.
+  [[nodiscard]] std::vector<std::uint8_t> takeCanvas();
 
   /// Frames that can be shown: the admitted frames, fewer once one failed to decode.
   [[nodiscard]] std::size_t playableFrameCount() const { return playableFrameCount_; }
@@ -222,7 +216,7 @@ private:
   /// Decodes \p frame's color indices into the scratch buffer. @return False on malformed data.
   bool decodeIndices(const GifFrame& frame);
   /// Draws the decoded indices of \p frame onto the canvas.
-  void drawIndices(const GifFrame& frame, bool firstFrame);
+  void drawIndices(const GifFrame& frame);
 
   std::shared_ptr<const GifAnimation> animation_;
   std::vector<std::uint8_t> canvas_;

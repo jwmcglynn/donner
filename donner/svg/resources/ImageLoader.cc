@@ -3,8 +3,13 @@
 #include <stb/stb_image.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
+#include <utility>
+
+#include "donner/svg/resources/GifAnimation.h"
 
 namespace donner::svg {
 
@@ -78,6 +83,12 @@ bool PngDeclaredChunkLengthsFit(const std::vector<uint8_t>& data) {
   return true;
 }
 
+/// Returns true if \p data begins with the GIF87a or GIF89a signature.
+bool IsGif(const std::vector<uint8_t>& data) {
+  return data.size() >= 6 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8' &&
+         (data[4] == '7' || data[4] == '9') && data[5] == 'a';
+}
+
 /// Returns true if \p data begins with the magic bytes of a raster format we
 /// intend to decode (PNG, JPEG, or GIF). stb_image also auto-detects magic-less
 /// formats such as TGA whose decoders iterate the full declared width*height
@@ -86,19 +97,11 @@ bool PngDeclaredChunkLengthsFit(const std::vector<uint8_t>& data) {
 /// synchronously during document render). We only ever intend to accept the
 /// three formats in the supported MIME list, so gate stb on their magic bytes.
 bool HasSupportedRasterMagic(const std::vector<uint8_t>& data) {
-  if (IsPng(data)) {
+  if (IsPng(data) || IsGif(data)) {
     return true;
   }
   // JPEG: FF D8 FF
-  if (data.size() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) {
-    return true;
-  }
-  // GIF: "GIF87a" or "GIF89a"
-  if (data.size() >= 6 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8' &&
-      (data[4] == '7' || data[4] == '9') && data[5] == 'a') {
-    return true;
-  }
-  return false;
+  return data.size() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF;
 }
 
 std::optional<int> StbiInputLength(size_t byteCount) {
@@ -134,25 +137,64 @@ size_t AmplificationBudget(size_t inputBytes, size_t maximumDecodedImageSize) {
                   std::max(ImageLoader::kMinimumDecodedImageAllowance, ratioBudget));
 }
 
-std::variant<ImageResource, UrlLoaderError> LoadImage(
-    std::string_view mimeType, const std::vector<uint8_t>& fileContents,
-    size_t maximumDecodedImageSize, const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
+std::variant<ImageResource, UrlLoaderError> LoadGifImage(
+    std::vector<uint8_t>&& fileContents, size_t maximumDecodedImageSize,
+    const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
     bool& decodedImageAdmissionRefused) {
-  // Allow known formats and an empty mime type (stb_image will auto-detect)
-  if (mimeType != "" && mimeType != "image/png" && mimeType != "image/jpeg" &&
-      mimeType != "image/jpg" && mimeType != "image/gif") {
-    return UrlLoaderError::UnsupportedFormat;
+  if (fileContents.size() < 13) {
+    return UrlLoaderError::DataCorrupt;
+  }
+  const int width = static_cast<int>(fileContents[6]) | (static_cast<int>(fileContents[7]) << 8);
+  const int height = static_cast<int>(fileContents[8]) | (static_cast<int>(fileContents[9]) << 8);
+  const std::optional<size_t> dataSize = RgbaByteSize(width, height);
+  if (!dataSize.has_value()) {
+    return UrlLoaderError::DataCorrupt;
+  }
+  const size_t decodedLimit = AmplificationBudget(fileContents.size(), maximumDecodedImageSize);
+  if (*dataSize > decodedLimit) {
+    return UrlLoaderError::ResourceTooLarge;
   }
 
-  // Only hand stb inputs that begin with a supported format's magic bytes. This
-  // rejects magic-less formats (e.g. TGA) whose decoders would otherwise run a
-  // full width*height loop on a tiny declared-huge input (decode-bomb DoS). This
-  // is a raster-path decode failure, not an unsupported MIME type, so it returns
-  // DataCorrupt to match the loader's error contract.
-  if (!HasSupportedRasterMagic(fileContents)) {
+  GifAnimationLimits limits;
+  limits.maxDimension = kMaxImageDimension;
+  limits.maxFrames = 1;
+  limits.maxTotalDurationMs = std::numeric_limits<std::uint64_t>::max();
+  limits.maxDecodedBytesPerPass =
+      std::max(limits.maxDecodedBytesPerPass, static_cast<std::uint64_t>(decodedLimit));
+
+  auto sharedBytes = std::make_shared<const std::vector<std::uint8_t>>(std::move(fileContents));
+  std::optional<GifAnimation> parsed = GifAnimation::Parse(std::move(sharedBytes), limits);
+  if (!parsed.has_value()) {
+    return UrlLoaderError::DataCorrupt;
+  }
+  if (decodedImageAdmission && !decodedImageAdmission(*dataSize)) {
+    decodedImageAdmissionRefused = true;
+    return UrlLoaderError::ResourceTooLarge;
+  }
+
+  auto animation = std::make_shared<const GifAnimation>(std::move(*parsed));
+  std::unique_ptr<GifFrameDecoder> decoder = GifFrameDecoder::Create(std::move(animation), {});
+  if (!decoder || !decoder->advance()) {
     return UrlLoaderError::DataCorrupt;
   }
 
+  ImageResource result;
+  result.data = decoder->takeCanvas();
+  result.width = width;
+  result.height = height;
+  return result;
+}
+
+struct StbiImageInfo {
+  int inputLength = 0;
+  size_t dataSize = 0;
+  size_t decodedLimit = 0;
+};
+
+std::variant<StbiImageInfo, UrlLoaderError> ValidateStbiHeader(
+    const std::vector<uint8_t>& fileContents, size_t maximumDecodedImageSize,
+    const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
+    bool& decodedImageAdmissionRefused) {
   // stb_image sizes its IDAT accumulation buffer from each chunk's declared
   // length before it verifies the payload is present, so a truncated PNG can
   // request a multi-gigabyte allocation from a tiny input (memory-exhaustion
@@ -188,11 +230,27 @@ std::variant<ImageResource, UrlLoaderError> LoadImage(
     decodedImageAdmissionRefused = true;
     return UrlLoaderError::ResourceTooLarge;
   }
+  return StbiImageInfo{*inputLength, *dataSize, decodedLimit};
+}
 
+std::variant<ImageResource, UrlLoaderError> LoadRasterWithStbi(
+    const std::vector<uint8_t>& fileContents, size_t maximumDecodedImageSize,
+    const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
+    bool& decodedImageAdmissionRefused) {
+  const auto header = ValidateStbiHeader(fileContents, maximumDecodedImageSize,
+                                         decodedImageAdmission, decodedImageAdmissionRefused);
+  if (const auto* error = std::get_if<UrlLoaderError>(&header)) {
+    return *error;
+  }
+  const StbiImageInfo& info = std::get<StbiImageInfo>(header);
+
+  int width = 0;
+  int height = 0;
+  int channels = 0;
   uint8_t* data =
       stbi_load_from_memory(reinterpret_cast<const unsigned char*>(
                                 fileContents.data()),  // NOLINT, allow reinterpret_cast.
-                            *inputLength, &width, &height, &channels, 4);
+                            info.inputLength, &width, &height, &channels, 4);
   if (!data) {
     return UrlLoaderError::DataCorrupt;
   }
@@ -201,11 +259,11 @@ std::variant<ImageResource, UrlLoaderError> LoadImage(
     stbi_image_free(data);
     return UrlLoaderError::DataCorrupt;
   }
-  if (*loadedDataSize > decodedLimit) {
+  if (*loadedDataSize > info.decodedLimit) {
     stbi_image_free(data);
     return UrlLoaderError::ResourceTooLarge;
   }
-  if (*loadedDataSize != *dataSize) {
+  if (*loadedDataSize != info.dataSize) {
     stbi_image_free(data);
     return UrlLoaderError::DataCorrupt;
   }
@@ -218,6 +276,34 @@ std::variant<ImageResource, UrlLoaderError> LoadImage(
   stbi_image_free(data);
 
   return result;
+}
+
+std::variant<ImageResource, UrlLoaderError> LoadImage(
+    std::string_view mimeType, std::vector<uint8_t>&& fileContents, size_t maximumDecodedImageSize,
+    const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
+    bool& decodedImageAdmissionRefused) {
+  // Allow known formats and an empty mime type (the decoder sniffs by magic bytes).
+  if (mimeType != "" && mimeType != "image/png" && mimeType != "image/jpeg" &&
+      mimeType != "image/jpg" && mimeType != "image/gif") {
+    return UrlLoaderError::UnsupportedFormat;
+  }
+
+  // Only decode inputs that begin with a supported format's magic bytes. This
+  // rejects magic-less formats (e.g. TGA) whose decoders would otherwise run a
+  // full width*height loop on a tiny declared-huge input (decode-bomb DoS). This
+  // is a raster-path decode failure, not an unsupported MIME type, so it returns
+  // DataCorrupt to match the loader's error contract.
+  if (!HasSupportedRasterMagic(fileContents)) {
+    return UrlLoaderError::DataCorrupt;
+  }
+
+  if (IsGif(fileContents)) {
+    return LoadGifImage(std::move(fileContents), maximumDecodedImageSize, decodedImageAdmission,
+                        decodedImageAdmissionRefused);
+  }
+
+  return LoadRasterWithStbi(fileContents, maximumDecodedImageSize, decodedImageAdmission,
+                            decodedImageAdmissionRefused);
 }
 
 }  // namespace
@@ -241,7 +327,7 @@ ImageLoader::Result ImageLoader::fromUri(std::string_view uri) {
   const size_t remainingDecodedBytes =
       remainingResourceBytes_ != nullptr ? *remainingResourceBytes_ : maximumDecodedImageSize_;
   const size_t decodedLimit = std::min(maximumDecodedImageSize_, remainingDecodedBytes);
-  auto rasterResult = LoadImage(urlResult.mimeType, urlResult.data, decodedLimit,
+  auto rasterResult = LoadImage(urlResult.mimeType, std::move(urlResult.data), decodedLimit,
                                 decodedImageAdmission_, decodedImageAdmissionRefused_);
   if (std::holds_alternative<UrlLoaderError>(rasterResult)) {
     const UrlLoaderError error = std::get<UrlLoaderError>(rasterResult);
@@ -254,7 +340,7 @@ ImageLoader::Result ImageLoader::fromUri(std::string_view uri) {
 
   ImageResource result = std::get<ImageResource>(std::move(rasterResult));
   if (remainingResourceBytes_ != nullptr) {
-    // LoadImage checked this against the current budget before asking stb_image to allocate.
+    // LoadImage checked this against the current budget before allocating decoded pixels.
     *remainingResourceBytes_ -= result.data.size();
   }
   return result;

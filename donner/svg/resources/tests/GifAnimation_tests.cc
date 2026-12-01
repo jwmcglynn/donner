@@ -7,7 +7,6 @@
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
-#include <stb/stb_image.h>
 
 #include <array>
 #include <cstddef>
@@ -328,6 +327,17 @@ TEST(GifAnimationTest, DecodesLazilyOneFramePerCall) {
   ASSERT_THAT(decoder->advance(), IsTrue());
   CompareBitmapToBitmap(Snapshot(*decoder, {4, 4}), Canvas({4, 4}, Opaque(kRed)), "gif_restart",
                         PixelmatchIdentityParams());
+
+  svg::RendererBitmap taken = Canvas({4, 4});
+  taken.pixels = decoder->takeCanvas();
+  EXPECT_THAT(decoder->currentFrame(), Eq(std::nullopt));
+  EXPECT_THAT(decoder->canvas(), testing::IsEmpty());
+  EXPECT_THAT(decoder->decodedBytesForTesting(), Eq(0u));
+  CompareBitmapToBitmap(taken, Canvas({4, 4}, Opaque(kRed)), "gif_take_canvas",
+                        PixelmatchIdentityParams());
+  ASSERT_THAT(decoder->advance(), IsTrue());
+  CompareBitmapToBitmap(Snapshot(*decoder, {4, 4}), Canvas({4, 4}, Opaque(kRed)),
+                        "gif_advance_after_take_canvas", PixelmatchIdentityParams());
 }
 
 TEST(GifAnimationTest, DisposalKeepLeavesTheFrame) {
@@ -581,9 +591,9 @@ TEST(GifAnimationTest, PlainTextExtensionsAreSkippedAndKeepTheGraphicControl) {
                         "gif_plain_text_skipped", PixelmatchIdentityParams());
 }
 
-TEST(GifAnimationTest, FirstFrameMatchesTheSingleImageDecode) {
-  // A partial first frame with a background index, transparency, interlace and a local table:
-  // frame 0 must equal what the single-image decoder produces for <image> today.
+TEST(GifAnimationTest, UncoveredFirstFramePixelsRemainTransparent) {
+  // A partial interlaced first frame with a nonzero background index, transparency and a local
+  // table: pixels outside the frame rectangle or matching its transparent index stay transparent.
   GifSpec spec;
   spec.width = 6;
   spec.height = 9;
@@ -598,19 +608,18 @@ TEST(GifAnimationTest, FirstFrameMatchesTheSingleImageDecode) {
   spec.frames = {first, Solid(0)};
   const std::vector<std::uint8_t> bytes = BuildGif(spec);
 
-  int width = 0;
-  int height = 0;
-  int channels = 0;
-  stbi_uc* reference = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width,
-                                             &height, &channels, 4);
-  ASSERT_THAT(reference, NotNull());
-  svg::RendererBitmap expected = Canvas({width, height});
-  expected.pixels.assign(reference, reference + std::size_t(width) * height * 4);
-  stbi_image_free(reference);
+  svg::RendererBitmap expected = Canvas({6, 9}, {0, 0, 0, 0});
+  for (int row = 0; row < 9; ++row) {
+    for (int col = 0; col < 4; ++col) {
+      if ((row * 4 + col) % 3 != 0) {
+        expected = Fill(std::move(expected), 1 + col, row, 1, 1, Opaque(kWhite));
+      }
+    }
+  }
 
   std::unique_ptr<GifFrameDecoder> decoder = Decoder(bytes);
   ASSERT_THAT(decoder->advance(), IsTrue());
-  CompareBitmapToBitmap(Snapshot(*decoder, {6, 9}), expected, "gif_first_frame_matches_stb",
+  CompareBitmapToBitmap(Snapshot(*decoder, {6, 9}), expected, "gif_first_frame_transparent",
                         PixelmatchIdentityParams());
 }
 
@@ -850,6 +859,7 @@ private:
 
 TEST(GifAnimationLoaderTest, FirstFrameMatchesImageLoader) {
   GifSpec spec;
+  spec.backgroundIndex = 1;
   spec.loopCount = 0;
   spec.frames = {Rect(1, 1, 2, 2, 1), Solid(2), Solid(3)};
   const std::vector<std::uint8_t> bytes = BuildGif(spec);
@@ -859,16 +869,8 @@ TEST(GifAnimationLoaderTest, FirstFrameMatchesImageLoader) {
   ASSERT_THAT(std::holds_alternative<ImageResource>(result), IsTrue());
   const ImageResource& image = std::get<ImageResource>(result);
 
-  // ImageLoader's static decode matches stb_image and GifFrameDecoder's frame 0 identically.
-  int width = 0;
-  int height = 0;
-  int channels = 0;
-  stbi_uc* reference = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width,
-                                             &height, &channels, 4);
-  ASSERT_THAT(reference, NotNull());
-  svg::RendererBitmap expected = Canvas({width, height});
-  expected.pixels.assign(reference, reference + std::size_t(width) * height * 4);
-  stbi_image_free(reference);
+  const svg::RendererBitmap expected =
+      Fill(Canvas({4, 4}, {0, 0, 0, 0}), 1, 1, 2, 2, Opaque(kGreen));
 
   svg::RendererBitmap actual = Canvas({image.width, image.height});
   actual.pixels = image.data;
@@ -877,7 +879,7 @@ TEST(GifAnimationLoaderTest, FirstFrameMatchesImageLoader) {
   std::unique_ptr<GifFrameDecoder> decoder = Decoder(bytes);
   ASSERT_THAT(decoder, NotNull());
   ASSERT_THAT(decoder->advance(), IsTrue());
-  CompareBitmapToBitmap(Snapshot(*decoder, {image.width, image.height}), actual,
+  CompareBitmapToBitmap(Snapshot(*decoder, {image.width, image.height}), expected,
                         "gif_decoder_matches_image_loader_first_frame", PixelmatchIdentityParams());
 }
 
