@@ -33,6 +33,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/encoding/Base64.h"
 #include "donner/css/Color.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/EditorDockLayout.h"
@@ -52,6 +53,7 @@
 #include "donner/editor/tests/RenderCoordinatorTestAccess.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererImageIO.h"
 #ifdef DONNER_EDITOR_WGPU
@@ -2645,6 +2647,195 @@ TEST(EditorShellTest, AnimationPreviewEventFrameDoesNotStartAnotherOrdinaryTick)
   EXPECT_DOUBLE_EQ(document.document().currentTime(), 0.0);
   EXPECT_FALSE(EditorShellTestAccess::AnimationResetPending(shell));
   EXPECT_EQ(document.document().source(), source);
+}
+
+namespace {
+
+std::string MakeTwoFrameGifSvg(std::uint16_t delayCentiseconds, std::uint16_t loopCount) {
+  constexpr int kSize = 8;
+  svg::GifEncoder encoder({.width = kSize, .height = kSize, .loopCount = loopCount});
+  const auto fillFrame = [](std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(kSize) * kSize * 4u, 255u);
+    for (std::size_t i = 0; i < pixels.size(); i += 4u) {
+      pixels[i] = r;
+      pixels[i + 1u] = g;
+      pixels[i + 2u] = b;
+    }
+    return pixels;
+  };
+  encoder.addFrame(fillFrame(255u, 0u, 0u), kSize, delayCentiseconds);
+  encoder.addFrame(fillFrame(0u, 0u, 255u), kSize, delayCentiseconds);
+  const std::vector<std::uint8_t> gif = encoder.finish();
+  return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\">"
+         "<image width=\"8\" height=\"8\" href=\"data:image/gif;base64," +
+         std::string(EncodeBase64Data(gif)) + "\"/></svg>";
+}
+
+double PreviewSteadyClockSeconds() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+}  // namespace
+
+TEST(EditorShellTest, AnimationPreviewStaticDocumentStaysIdleAfterInitialPresentation) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  EditorShellTestAccess::DropBackgroundFontPreviews(shell);
+  auto& document = EditorShellTestAccess::App(shell).document();
+  EditorShellTestAccess::SetAnimationPreview(shell, true);
+  const tests::HangGuard guard;
+  while (!EditorShellTestAccess::PreviewInputReady(shell) && guard.active()) {
+    if (!EditorShellTestAccess::AnimationResetPending(shell)) {
+      EditorShellTestAccess::HoldAnimationAtStart(shell);
+    }
+    RunShellFrame(window, shell);
+  }
+  ASSERT_TRUE(EditorShellTestAccess::PreviewInputReady(shell));
+  ASSERT_DOUBLE_EQ(document.document().currentTime(), 0.0);
+
+  EditorShellTestAccess::SetPreviewStart(shell, 10.0);
+  const std::uint64_t versionBefore = document.currentFrameVersion();
+  EXPECT_THAT(shell.nextIdleWakeSeconds(), testing::Eq(std::nullopt));
+  EditorShellTestAccess::AdvanceAnimationPreview(shell, 10.5, EditorFrameKind::Scheduled);
+  EXPECT_EQ(document.currentFrameVersion(), versionBefore);
+  EXPECT_DOUBLE_EQ(document.document().currentTime(), 0.0);
+}
+
+TEST(EditorShellTest, AnimationPreviewRedrawsAnimatedGifOnlyAtReportedFrameBoundaries) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  // loopCount = 1 plays twice (frames at 0.00, 0.07, 0.14, 0.21; holds final frame at >= 0.21).
+  const std::string gifSvg = MakeTwoFrameGifSvg(/*delayCentiseconds=*/7, /*loopCount=*/1);
+  EditorShell shell(window, OptionsWithSource(gifSvg));
+  EditorShellTestAccess::DropBackgroundFontPreviews(shell);
+  auto& app = EditorShellTestAccess::App(shell);
+  auto& document = app.document();
+
+  EditorShellTestAccess::SetAnimationPreview(shell, true);
+  const tests::HangGuard guard;
+  while (!EditorShellTestAccess::PreviewInputReady(shell) && guard.active()) {
+    if (!EditorShellTestAccess::AnimationResetPending(shell)) {
+      EditorShellTestAccess::HoldAnimationAtStart(shell);
+    }
+    RunShellFrame(window, shell);
+  }
+  ASSERT_TRUE(EditorShellTestAccess::PreviewInputReady(shell));
+  ASSERT_DOUBLE_EQ(document.document().currentTime(), 0.0);
+
+  // Frame 0 lasts 70 ms, which is not a multiple of 1/60 s; setting preview start ahead of now
+  // clamps elapsed to 0 deterministically so the idle wake targets 70 ms regardless of scheduler
+  // preemption.
+  EditorShellTestAccess::SetPreviewStart(shell, PreviewSteadyClockSeconds() + 10.0);
+  EXPECT_THAT(shell.nextIdleWakeSeconds(), testing::Optional(testing::FloatNear(0.07f, 1e-4f)));
+
+  EditorShellTestAccess::SetPreviewStart(shell, 10.0);
+  const std::uint64_t v0 = document.currentFrameVersion();
+  EditorShellTestAccess::AdvanceAnimationPreview(shell, 10.02, EditorFrameKind::Scheduled);
+  EditorShellTestAccess::AdvanceAnimationPreview(shell, 10.06, EditorFrameKind::Scheduled);
+  EXPECT_EQ(document.currentFrameVersion(), v0);
+  EXPECT_DOUBLE_EQ(document.document().currentTime(), 0.0);
+
+  EditorShellTestAccess::AdvanceAnimationPreview(shell, 10.07, EditorFrameKind::Scheduled);
+  EXPECT_NEAR(document.document().currentTime(), 0.07, 1e-12);
+  EXPECT_EQ(document.currentFrameVersion(), v0 + 1u);
+
+  // Jump past the final loop boundary (0.21 s), present the held frame, and confirm the shell goes
+  // completely idle with no further redraws.
+  while (!EditorShellTestAccess::PreviewInputReady(shell) && guard.active()) {
+    EditorShellTestAccess::SetPreviewStart(shell, PreviewSteadyClockSeconds());
+    RunShellFrame(window, shell);
+  }
+  ASSERT_TRUE(EditorShellTestAccess::PreviewInputReady(shell));
+  EditorShellTestAccess::SetPreviewStart(shell, 10.0);
+  EditorShellTestAccess::AdvanceAnimationPreview(shell, 10.21, EditorFrameKind::Scheduled);
+  EXPECT_NEAR(document.document().currentTime(), 0.21, 1e-12);
+  while (!EditorShellTestAccess::PreviewInputReady(shell) && guard.active()) {
+    RunShellFrame(window, shell);
+  }
+  ASSERT_TRUE(EditorShellTestAccess::PreviewInputReady(shell));
+  const std::uint64_t vFinal = document.currentFrameVersion();
+  EXPECT_THAT(shell.nextIdleWakeSeconds(), testing::Eq(std::nullopt));
+  EditorShellTestAccess::AdvanceAnimationPreview(shell, 10.5, EditorFrameKind::Scheduled);
+  EditorShellTestAccess::AdvanceAnimationPreview(shell, 12.0, EditorFrameKind::Scheduled);
+  EXPECT_EQ(document.currentFrameVersion(), vFinal);
+
+  EditorShellTestAccess::SetAnimationPreview(shell, false);
+  while ((EditorShellTestAccess::AnimationResetPending(shell) ||
+          !EditorShellTestAccess::PreviewInputReady(shell)) &&
+         guard.active()) {
+    RunShellFrame(window, shell);
+  }
+  EXPECT_DOUBLE_EQ(document.document().currentTime(), 0.0);
+  EXPECT_FALSE(app.isDirty());
+  EXPECT_FALSE(app.canUndo());
+}
+
+TEST(EditorShellTest, AnimationPreviewSchedulesDiscreteContinuousAndClampedLargeWakes) {
+  auto settlePreview = [](gui::EditorWindow& window, EditorShell& shell) {
+    EditorShellTestAccess::DropBackgroundFontPreviews(shell);
+    EditorShellTestAccess::SetAnimationPreview(shell, true);
+    const tests::HangGuard guard;
+    while (!EditorShellTestAccess::PreviewInputReady(shell) && guard.active()) {
+      if (!EditorShellTestAccess::AnimationResetPending(shell)) {
+        EditorShellTestAccess::HoldAnimationAtStart(shell);
+      }
+      RunShellFrame(window, shell);
+    }
+    ASSERT_TRUE(EditorShellTestAccess::PreviewInputReady(shell));
+  };
+
+  // Discrete <set> wakes at its exact begin boundary.
+  {
+    gui::EditorWindow window = MakeHiddenWindow();
+    ASSERT_TRUE(window.valid());
+    constexpr std::string_view kSetSvg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+          <rect width="32" height="32" fill="red">
+            <set attributeName="fill" to="blue" begin="0.5s" dur="1s"/>
+          </rect>
+        </svg>)svg";
+    EditorShell shell(window, OptionsWithSource(kSetSvg));
+    settlePreview(window, shell);
+    EditorShellTestAccess::SetPreviewStart(shell, PreviewSteadyClockSeconds() + 10.0);
+    EXPECT_THAT(shell.nextIdleWakeSeconds(), testing::Optional(testing::FloatNear(0.5f, 1e-4f)));
+  }
+
+  // Continuous <animate> wakes on the 60 Hz tick cadence.
+  {
+    gui::EditorWindow window = MakeHiddenWindow();
+    ASSERT_TRUE(window.valid());
+    constexpr std::string_view kAnimateSvg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+          <rect width="32" height="32" fill="red">
+            <animate attributeName="opacity" from="1" to="0" begin="0s" dur="1s"/>
+          </rect>
+        </svg>)svg";
+    EditorShell shell(window, OptionsWithSource(kAnimateSvg));
+    settlePreview(window, shell);
+    EditorShellTestAccess::SetPreviewStart(shell, PreviewSteadyClockSeconds() + 10.0);
+    EXPECT_THAT(shell.nextIdleWakeSeconds(),
+                testing::Optional(testing::FloatNear(1.0f / 60.0f, 1e-4f)));
+  }
+
+  // Extreme future boundaries clamp to a finite wake rather than overflowing float to +inf.
+  {
+    gui::EditorWindow window = MakeHiddenWindow();
+    ASSERT_TRUE(window.valid());
+    constexpr std::string_view kHugeBeginSvg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+          <rect width="32" height="32" fill="red">
+            <set attributeName="fill" to="blue" begin="1e38s" dur="1s"/>
+          </rect>
+        </svg>)svg";
+    EditorShell shell(window, OptionsWithSource(kHugeBeginSvg));
+    settlePreview(window, shell);
+    EditorShellTestAccess::SetPreviewStart(shell, PreviewSteadyClockSeconds() + 10.0);
+    const auto wake = shell.nextIdleWakeSeconds();
+    ASSERT_TRUE(wake.has_value());
+    EXPECT_TRUE(std::isfinite(*wake));
+    EXPECT_FLOAT_EQ(*wake, 3600.0f);
+  }
 }
 
 TEST(EditorShellTest, AnimationPreviewHeaderRespondsToMouse) {

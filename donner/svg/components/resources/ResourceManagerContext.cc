@@ -374,19 +374,32 @@ bool PrepareDeferredImageRetry(Registry& registry, Entity entity, const RcString
   return true;
 }
 
+void HandleImageLoadError(Registry& registry, Entity entity, const ImageComponent& image,
+                          UrlLoaderError error, const std::optional<size_t>& deferredBytes,
+                          VectorSet<RcString>& failedUrls, ParseWarningSink& warningSink) {
+  warningSink.add(
+      ParseDiagnostic::Error(RcString(std::string(ToString(error))), FileOffset::Offset(0)));
+  if (deferredBytes) {
+    registry.emplace_or_replace<DeferredDecodedImageComponent>(
+        entity, DeferredDecodedImageComponent{image.href, *deferredBytes});
+    registry.emplace<LoadedImageComponent>(entity);
+    return;
+  }
+  RememberImageFailure(failedUrls, image.href);
+  registry.emplace<LoadedImageComponent>(entity);
+}
+
 void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface& loader,
                      const SubDocumentCache::ParseCallback& svgParseCallback,
                      size_t& remainingResourceBytes, VectorSet<RcString>& failedUrls,
                      ResourceManagerContext::FetchSecurityStats& securityStats,
-                     ParseWarningSink& warningSink) {
+                     ParseWarningSink& warningSink, bool loadSvgSubDocuments = true) {
   if (registry.all_of<LoadedSVGImageComponent>(entity)) {
     return;
   }
   const auto& image = registry.get<ImageComponent>(entity);
-  if (!PrepareDeferredImageRetry(registry, entity, image.href)) {
-    return;
-  }
-  if (image.href.empty() || std::string_view(image.href).starts_with("#")) {
+  if (!PrepareDeferredImageRetry(registry, entity, image.href) || image.href.empty() ||
+      std::string_view(image.href).starts_with("#")) {
     return;
   }
   if (failedUrls.contains(image.href)) {
@@ -394,35 +407,32 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
     registry.emplace<LoadedImageComponent>(entity);
     return;
   }
-  if (DeferredImageStillBlocked(registry, entity, image.href)) {
-    return;
-  }
-  if (AttachCachedSubDocument(registry, entity, image.href)) {
+  if (DeferredImageStillBlocked(registry, entity, image.href) ||
+      AttachCachedSubDocument(registry, entity, image.href)) {
     return;
   }
 
   std::shared_ptr<DecodedImageReservation> reservation;
+  size_t remainingBytesCandidate = remainingResourceBytes;
   auto loadedResult =
-      LoadBudgetedImage(registry, loader, image.href, remainingResourceBytes, reservation);
+      LoadBudgetedImage(registry, loader, image.href, remainingBytesCandidate, reservation);
   auto& imageResult = loadedResult.result;
   if (const auto* error = std::get_if<UrlLoaderError>(&imageResult)) {
-    warningSink.add(
-        ParseDiagnostic::Error(RcString(std::string(ToString(*error))), FileOffset::Offset(0)));
-    if (loadedResult.deferredBytes) {
-      registry.emplace_or_replace<DeferredDecodedImageComponent>(
-          entity, DeferredDecodedImageComponent{image.href, *loadedResult.deferredBytes});
-      registry.emplace<LoadedImageComponent>(entity);
-      return;
-    }
-    RememberImageFailure(failedUrls, image.href);
-    registry.emplace<LoadedImageComponent>(entity);
+    remainingResourceBytes = remainingBytesCandidate;
+    HandleImageLoadError(registry, entity, image, *error, loadedResult.deferredBytes, failedUrls,
+                         warningSink);
     return;
   }
   if (auto* svgContent = std::get_if<SvgImageContent>(&imageResult)) {
+    if (!loadSvgSubDocuments) {
+      return;
+    }
+    remainingResourceBytes = remainingBytesCandidate;
     LoadSvgImage(registry, entity, image, *svgContent, svgParseCallback, remainingResourceBytes,
                  failedUrls, warningSink);
     return;
   }
+  remainingResourceBytes = remainingBytesCandidate;
   registry.remove<DeferredDecodedImageComponent>(entity);
   registry.emplace<LoadedImageComponent>(
       entity, std::get<ImageResource>(std::move(imageResult)), std::move(reservation),
@@ -433,14 +443,15 @@ void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
                 const SubDocumentCache::ParseCallback& svgParseCallback,
                 size_t& remainingResourceBytes, VectorSet<RcString>& failedUrls,
                 ResourceManagerContext::FetchSecurityStats& securityStats,
-                bool allowExternalResources, ParseWarningSink& warningSink) {
+                bool allowExternalResources, ParseWarningSink& warningSink,
+                bool loadSvgSubDocuments = true) {
   for (auto view = registry.view<ImageComponent>(); auto entity : view) {
     // Secure-mode external references must not consult either the loader or a warmed cache.
     if (IsBlockedImageReference(&view.get<ImageComponent>(entity), allowExternalResources)) {
       continue;
     }
     LoadImageEntity(registry, entity, loader, svgParseCallback, remainingResourceBytes, failedUrls,
-                    securityStats, warningSink);
+                    securityStats, warningSink, loadSvgSubDocuments);
   }
 }
 
@@ -882,7 +893,8 @@ void ResourceManagerContext::loadInlineImageResources() {
   NullResourceLoader nullLoader;
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   LoadImages(registry_, nullLoader, svgParseCallback_, remainingResourceBytes_, failedImageUrls_,
-             fetchSecurityStats_, /*allowExternalResources=*/false, disabledSink);
+             fetchSecurityStats_, /*allowExternalResources=*/false, disabledSink,
+             /*loadSvgSubDocuments=*/false);
 }
 
 const LoadedImageComponent* ResourceManagerContext::getLoadedImageComponent(Entity entity) const {

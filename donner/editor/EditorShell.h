@@ -714,6 +714,10 @@ private:
   void advanceAnimationPreview(double nowSeconds,
                                EditorFrameKind frameKind = EditorFrameKind::Scheduled);
   void tickAnimationPreview(double nowSeconds);
+  void tickScheduledAnimationPreview(double nowSeconds,
+                                     const AsyncSVGDocument::AnimationFrameSchedule& schedule);
+  [[nodiscard]] std::optional<float> nextAnimationPreviewWakeSeconds();
+  [[nodiscard]] std::optional<float> discreteAnimationWakeSeconds(double nextBoundary) const;
   [[nodiscard]] std::optional<double> animationPreviewTimeAt(double nowSeconds) const;
   /// Moves the preview clock's start so the wall clock reads `seconds` at `nowSeconds`.
   void rebasePreviewClock(double nowSeconds, double seconds);

@@ -3376,6 +3376,55 @@ TEST(SVGDocument, AnimationSystemNextFrameTimeCoversStaticSmilGifAndSecureStatic
     ASSERT_FALSE(parsed.hasError());
     EXPECT_THAT(NextAnimationFrameTime(parsed.result()), testing::Eq(std::nullopt));
   }
+
+  // Active dur="indefinite" does not interpolate, so it sleeps until end (remove) or stays idle
+  // (freeze) rather than returning currentTime.
+  {
+    auto removeDoc =
+        ParseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10">
+      <animate attributeName="opacity" from="1" to="0" begin="0s" dur="indefinite" end="2s"
+               fill="remove"/>
+    </rect></svg>)svg");
+    EXPECT_THAT(NextAnimationFrameTime(removeDoc), testing::Optional(testing::DoubleEq(2.0)));
+
+    auto freezeDoc =
+        ParseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10">
+      <animate attributeName="opacity" from="1" to="0" begin="0s" dur="indefinite" end="2s"
+               fill="freeze"/>
+    </rect></svg>)svg");
+    EXPECT_THAT(NextAnimationFrameTime(freezeDoc), testing::Eq(std::nullopt));
+  }
+
+  // Inline SVG <image> sub-documents are static and must not invoke svgParseCallback under
+  // ConcurrentDom write access.
+  {
+    auto svgImageDoc = ParseSVG(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+      <image width="10" height="10"
+             href="data:image/svg+xml;utf8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='4'%20height='4'%3E%3Crect%20width='4'%20height='4'%20fill='green'/%3E%3C/svg%3E"/>
+    </svg>)svg");
+    svgImageDoc.setThreadingMode(ThreadingMode::ConcurrentDom);
+    EXPECT_THAT(NextAnimationFrameTime(svgImageDoc), testing::Eq(std::nullopt));
+  }
+}
+
+TEST(SVGDocument, SharedGifTimelineSynchronizesMultipleImages) {
+  const std::string gifUri = MakeTwoFrameGifDataUri(/*delayCs=*/10, /*loopCount=*/1);
+  auto doc = ParseSVG(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">"
+      "<image id=\"a\" x=\"0\" y=\"0\" width=\"2\" height=\"2\" href=\"" +
+      gifUri +
+      "\"/>"
+      "<image id=\"b\" x=\"4\" y=\"0\" width=\"2\" height=\"2\" href=\"" +
+      gifUri + "\"/></svg>");
+  EXPECT_THAT(NextAnimationFrameTime(doc), testing::Optional(testing::DoubleEq(0.1)));
+  doc.setTime(0.1);
+  EXPECT_THAT(NextAnimationFrameTime(doc), testing::Optional(testing::DoubleEq(0.2)));
+  doc.setTime(0.3);
+  EXPECT_THAT(NextAnimationFrameTime(doc), testing::Eq(std::nullopt));
+  doc.restartAnimations();
+  EXPECT_DOUBLE_EQ(doc.currentTime(), 0.0);
+  EXPECT_THAT(NextAnimationFrameTime(doc), testing::Optional(testing::DoubleEq(0.1)));
 }
 
 }  // namespace donner::svg

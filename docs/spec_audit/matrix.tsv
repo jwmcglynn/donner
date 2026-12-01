@@ -3679,7 +3679,7 @@ color_compositing	feat:svg2-render/opacity-applies-to	conformant	-	-	yes
 color_compositing	feat:svg2-render/fill-stroke-stop-opacity-are-intermediate	conformant	-	-	yes
 color_compositing	feat:svg2-render/markers-painted-with-shape	conformant	-	-	yes
 color_compositing	feat:svg2-render/raster-resampling	conformant	-	-	yes
-color_compositing	feat:svg2-render/animated-images-synchronised	not-applicable	-	-	yes
+color_compositing	feat:svg2-render/animated-images-synchronised	conformant	-	-	yes
 color_compositing	feat:svg2-render/filtering-painted-regions	conformant	-	-	yes
 color_compositing	feat:svg2-render/clipping-and-masking	not-applicable	-	-	no
 color_compositing	feat:svg2-render/svg-element-is-isolated-group	divergent	low	S	no

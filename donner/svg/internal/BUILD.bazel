@@ -20,3 +20,17 @@ donner_cc_library(
     # Its compile closure reaches the SheenBidi headers only in the text tiers.
     variant_neutral = False,
 )
+
+donner_cc_library(
+    name = "animation_schedule",
+    srcs = ["AnimationSchedule.cc"],
+    hdrs = ["AnimationSchedule.h"],
+    visibility = [
+        "//donner/editor:__pkg__",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/svg/components/animation:animation_system",
+    ],
+    variant_neutral = False,
+)

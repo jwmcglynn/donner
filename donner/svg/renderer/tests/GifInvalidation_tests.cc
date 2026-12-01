@@ -379,6 +379,68 @@ TEST(GifInvalidationTest, SecureStaticAndSubDocumentKeepFrameZeroAndAnimatedHref
   }
 }
 
+TEST(GifInvalidationTest, SharedGifTimelineSynchronizesMultipleImages) {
+  const std::string dataUri =
+      MakeSolidGifDataUri(4, 4, {{255, 0, 0, 255}, {0, 255, 0, 255}}, 10, 1);
+  SVGDocument document = ParseOrDie(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"4\">"
+      "<image id=\"a\" x=\"0\" y=\"0\" width=\"4\" height=\"4\" href=\"" +
+      dataUri +
+      "\"/>"
+      "<image id=\"b\" x=\"4\" y=\"0\" width=\"4\" height=\"4\" href=\"" +
+      dataUri + "\"/></svg>");
+  const RendererBitmap expectedRed = RenderSolidRect(8, 4, "#ff0000");
+  const RendererBitmap expectedGreen = RenderSolidRect(8, 4, "#00ff00");
+
+  Renderer renderer;
+  renderer.draw(document);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRed, "shared_gif_t0",
+                        PixelmatchIdentityParams());
+
+  document.setTime(0.1);
+  renderer.draw(document);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), expectedGreen, "shared_gif_t01",
+                        PixelmatchIdentityParams());
+
+  document.setTime(0.3);
+  renderer.draw(document);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), expectedGreen, "shared_gif_t03_hold",
+                        PixelmatchIdentityParams());
+
+  document.restartAnimations();
+  renderer.draw(document);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRed, "shared_gif_restart",
+                        PixelmatchIdentityParams());
+}
+
+TEST(GifInvalidationTest, NextAnimationFrameTimeDoesNotDrainBudgetOnInlineSvgImage) {
+  // Pad an inline SVG sub-document to ~256 KiB; polling nextAnimationFrameTime() 100 times would
+  // drain > 25 MiB (past the 16 MiB default budget) if skipped SvgImageContent charged bytes.
+  const std::string padding(256u * 1024u, ' ');
+  const std::string innerSvg = "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'>" +
+                               padding + "<rect width='4' height='4' fill='#00ff00'/></svg>";
+  const std::string dataUri =
+      "data:image/svg+xml;base64," +
+      EncodeBase64Data(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(innerSvg.data()),
+                                                innerSvg.size()));
+  SVGDocument document = ParseOrDie(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\">"
+      "<image width=\"4\" height=\"4\" href=\"" +
+      dataUri + "\"/></svg>");
+
+  for (int i = 0; i < 100; ++i) {
+    const auto next = document.withWriteAccess([](DocumentWriteAccess& access) {
+      return components::AnimationSystem().nextAnimationFrameTime(access.registry());
+    });
+    EXPECT_THAT(next, Eq(std::nullopt));
+  }
+
+  Renderer renderer;
+  renderer.draw(document);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), RenderSolidRect(4, 4, "#00ff00"),
+                        "inline_svg_image_after_schedule_polls", PixelmatchIdentityParams());
+}
+
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
 TEST(GifInvalidationTest, GeodeReplacesResidentTextureOncePerFrameChangeWithZeroReadback) {
   const std::string dataUri =

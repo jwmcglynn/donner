@@ -99,14 +99,16 @@ public:
    * Returns `std::nullopt` when the document has no future changes (including static documents,
    * finished animations, and documents parsed in \ref ProcessingMode::SecureStatic). Returns the
    * current document time when a continuous declarative animation is currently active or when an
-   * animated image is still catching up across draws. Inline `data:` image resources are indexed
-   * on demand; external `<image>` resources participate once loaded by rendering, so this query
-   * never invokes external resource-loader callbacks.
+   * animated image is still catching up across draws. When \p loadInlineImages is true, inline
+   * raster `data:` image resources are indexed on demand (inline SVG `<image>` sub-documents are
+   * skipped because they are always static and must not invoke parse callbacks under document
+   * write access); callers whose render worker owns resource loading should pass `false`.
    *
    * @param registry Document storage (caller must hold write access).
+   * @param loadInlineImages Whether to index unloaded inline raster `data:` images on demand.
    * @return Next change time in seconds, or `std::nullopt` if nothing changes in the future.
    */
-  std::optional<double> nextAnimationFrameTime(Registry& registry);
+  std::optional<double> nextAnimationFrameTime(Registry& registry, bool loadInlineImages = true);
 };
 
 }  // namespace donner::svg::components

@@ -1083,13 +1083,15 @@ std::optional<double> OptionalMinTime(std::optional<double> a, std::optional<dou
 }
 
 std::optional<double> NextIntervalChangeTime(const AnimationInterval& interval,
-                                             const AnimationTimingComponent& timing, bool isSet,
+                                             const AnimationTimingComponent& timing,
+                                             double simpleDuration, bool isSet,
                                              double currentTime) {
   if (interval.begin > currentTime) {
     return std::isfinite(interval.begin) ? std::optional(interval.begin) : std::nullopt;
   }
   if (currentTime < interval.end) {
-    if (!isSet && currentTime < interval.begin + interval.repeatDuration) {
+    const bool interpolates = !isSet && std::isfinite(simpleDuration) && simpleDuration > 0.0;
+    if (interpolates && currentTime < interval.begin + interval.repeatDuration) {
       return currentTime;
     }
     if ((isSet || timing.fill == AnimationFill::Remove) && std::isfinite(interval.end)) {
@@ -1115,8 +1117,9 @@ std::optional<double> NextDeclarativeAnimationFrameTime(Registry& registry, doub
     const auto& timing = registry.get<AnimationTimingComponent>(entity);
     const auto& state = registry.get<AnimationStateComponent>(entity);
     for (const auto& interval : state.intervals) {
-      earliest =
-          OptionalMinTime(earliest, NextIntervalChangeTime(interval, timing, isSet, currentTime));
+      earliest = OptionalMinTime(
+          earliest,
+          NextIntervalChangeTime(interval, timing, state.simpleDuration, isSet, currentTime));
       if (earliest.has_value() && *earliest <= currentTime) {
         return currentTime;
       }
@@ -1127,12 +1130,15 @@ std::optional<double> NextDeclarativeAnimationFrameTime(Registry& registry, doub
 
 }  // namespace
 
-std::optional<double> AnimationSystem::nextAnimationFrameTime(Registry& registry) {
+std::optional<double> AnimationSystem::nextAnimationFrameTime(Registry& registry,
+                                                              bool loadInlineImages) {
   auto& resources = registry.ctx().get<ResourceManagerContext>();
   if (resources.processingMode() == ProcessingMode::SecureStatic) {
     return std::nullopt;
   }
-  resources.loadInlineImageResources();
+  if (loadInlineImages) {
+    resources.loadInlineImageResources();
+  }
   const double currentTime = registry.ctx().get<SVGDocumentContext>().documentTime;
   return OptionalMinTime(NextAnimatedImageFrameTime(registry, currentTime),
                          NextDeclarativeAnimationFrameTime(registry, currentTime));

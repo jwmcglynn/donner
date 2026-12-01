@@ -474,6 +474,7 @@ donner_cc_library(
         "//donner/base/xml",
         "//donner/svg",
         "//donner/svg/compositor",
+        "//donner/svg/internal:animation_schedule",
         "//donner/svg/parser",
     ],
 )

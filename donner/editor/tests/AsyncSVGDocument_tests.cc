@@ -7,9 +7,11 @@
 #include <limits>
 #include <thread>
 
+#include "donner/base/encoding/Base64.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RenderingContext.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
@@ -119,6 +121,89 @@ TEST(AsyncSVGDocumentTest, AnimationClockRetriesContendedDocumentAccess) {
   reader.join();
   EXPECT_TRUE(doc.setAnimationTime(0.5));
   EXPECT_EQ(doc.document().currentTime(), 0.5);
+}
+
+TEST(AsyncSVGDocumentTest, NextAnimationFrameScheduleReportsBoundariesAndContention) {
+  const auto scheduleIs = [](bool available, double currentTime,
+                             testing::Matcher<std::optional<double>> nextFrameMatcher) {
+    return testing::AllOf(
+        testing::Field("available", &AsyncSVGDocument::AnimationFrameSchedule::available,
+                       available),
+        testing::Field("currentTime", &AsyncSVGDocument::AnimationFrameSchedule::currentTime,
+                       testing::DoubleEq(currentTime)),
+        testing::Field("nextFrameTime", &AsyncSVGDocument::AnimationFrameSchedule::nextFrameTime,
+                       std::move(nextFrameMatcher)));
+  };
+
+  AsyncSVGDocument staticDoc;
+  ASSERT_TRUE(staticDoc.loadFromString(kTrivialSvg));
+  EXPECT_THAT(staticDoc.nextAnimationFrameSchedule(),
+              scheduleIs(true, 0.0, testing::Eq(std::nullopt)));
+
+  svg::GifEncoder encoder({.width = 4, .height = 4, .loopCount = 1});
+  const std::vector<std::uint8_t> red(4u * 4u * 4u, 255u);
+  std::vector<std::uint8_t> blue(4u * 4u * 4u, 0u);
+  for (std::size_t i = 0; i < blue.size(); i += 4u) {
+    blue[i + 2u] = 255u;
+    blue[i + 3u] = 255u;
+  }
+  encoder.addFrame(red, /*strideInPixels=*/4, /*delayCentiseconds=*/10);
+  encoder.addFrame(blue, /*strideInPixels=*/4, /*delayCentiseconds=*/10);
+  const std::string gifSvg =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\">"
+      "<image width=\"4\" height=\"4\" href=\"data:image/gif;base64," +
+      std::string(EncodeBase64Data(encoder.finish())) + "\"/></svg>";
+
+  AsyncSVGDocument gifDoc;
+  ASSERT_TRUE(gifDoc.loadFromString(gifSvg));
+  // UI-thread schedule queries must not decode inline images before the render worker draws.
+  EXPECT_THAT(gifDoc.nextAnimationFrameSchedule(),
+              scheduleIs(true, 0.0, testing::Eq(std::nullopt)));
+
+  svg::Renderer renderer;
+  renderer.draw(gifDoc.document());
+  EXPECT_THAT(gifDoc.nextAnimationFrameSchedule(),
+              scheduleIs(true, 0.0, testing::Optional(testing::DoubleEq(0.1))));
+
+  ASSERT_TRUE(gifDoc.setAnimationTime(0.3));
+  renderer.draw(gifDoc.document());
+  EXPECT_THAT(gifDoc.nextAnimationFrameSchedule(),
+              scheduleIs(true, 0.3, testing::Eq(std::nullopt)));
+
+  gifDoc.document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  std::promise<void> acquired;
+  std::promise<void> release;
+  auto released = release.get_future();
+  std::jthread reader([&] {
+    const auto access = gifDoc.document().readAccess();
+    acquired.set_value();
+    released.wait();
+  });
+  acquired.get_future().wait();
+  EXPECT_FALSE(gifDoc.nextAnimationFrameSchedule().available);
+  release.set_value();
+  reader.join();
+  EXPECT_TRUE(gifDoc.nextAnimationFrameSchedule().available);
+
+  // Unloaded inline data:image/svg+xml must not invoke svgParseCallback under ConcurrentDom
+  // write access and must still render cleanly afterward.
+  AsyncSVGDocument svgImageDoc;
+  ASSERT_TRUE(svgImageDoc.loadFromString(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
+        <image width="8" height="8"
+               href="data:image/svg+xml;utf8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='4'%20height='4'%3E%3Crect%20width='4'%20height='4'%20fill='green'/%3E%3C/svg%3E"/>
+      </svg>)svg"));
+  svgImageDoc.document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  EXPECT_THAT(svgImageDoc.nextAnimationFrameSchedule(),
+              scheduleIs(true, 0.0, testing::Eq(std::nullopt)));
+  svgImageDoc.document().setThreadingMode(svg::ThreadingMode::SingleThreaded);
+  renderer.draw(svgImageDoc.document());
+  const auto snapshot = renderer.takeSnapshot();
+  ASSERT_GE(snapshot.pixels.size(), 4u);
+  EXPECT_EQ(snapshot.pixels[0], 0u);
+  EXPECT_GT(snapshot.pixels[1], 100u);
+  EXPECT_EQ(snapshot.pixels[2], 0u);
+  EXPECT_EQ(snapshot.pixels[3], 255u);
 }
 
 TEST(AsyncSVGDocumentTest, NewPlaybackSessionRestartsNeverAnimation) {

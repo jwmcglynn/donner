@@ -1848,16 +1848,7 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
     // without running the entire editor frame ten times a second while a save is waiting.
     includeWake(0.25f);
   }
-  if (animationPreview_ || animationResetPending_) {
-#ifdef __EMSCRIPTEN__
-    // Browser scheduled callbacks already follow rAF; a second deadline can discard ready ticks.
-    includeWake(0.0f);
-#else
-    const double elapsed =
-        std::max(0.0, AnimationPreviewClockSeconds() - animationPreviewStartSeconds_);
-    includeWake(static_cast<float>((std::floor(elapsed * 60.0) + 1.0) / 60.0 - elapsed));
-#endif
-  }
+  includeWake(nextAnimationPreviewWakeSeconds());
   includeWake(documentSyncController_.nextTextSyncWakeSeconds());
   includeWake(nextViewportRenderWakeSeconds());
   includeWake(renderCoordinator_.nextNothingToPresentRetryWakeSeconds());
@@ -7520,12 +7511,133 @@ void EditorShell::advanceAnimationPreview(double nowSeconds, EditorFrameKind fra
   tickAnimationPreview(nowSeconds);
 }
 
+namespace {
+
+float RoundUpWakeSeconds(double delta) {
+  float wake = static_cast<float>(std::max(0.0, delta));
+  if (static_cast<double>(wake) < delta) {
+    wake = std::nextafter(wake, std::numeric_limits<float>::infinity());
+  }
+  return wake;
+}
+
+std::optional<float> UnpresentedAnimationWakeSeconds(bool viewportInitialized,
+                                                     bool retryBackoffActive,
+                                                     bool hasQueuedRender) {
+  if (!viewportInitialized || retryBackoffActive) {
+    return std::nullopt;
+  }
+  if (hasQueuedRender) {
+    return 0.0f;
+  }
+#ifdef __EMSCRIPTEN__
+  return 0.0f;
+#else
+  return 1.0f / 60.0f;
+#endif
+}
+
+float ContinuousAnimationWakeSeconds(double previewStartSeconds, double currentTime) {
+#ifdef __EMSCRIPTEN__
+  (void)previewStartSeconds;
+  (void)currentTime;
+  // Browser scheduled callbacks already follow rAF; a second deadline can discard ready ticks.
+  return 0.0f;
+#else
+  const double elapsed = std::max(0.0, AnimationPreviewClockSeconds() - previewStartSeconds);
+  const double base = std::max(elapsed, currentTime);
+  const double delta = (std::floor(base * 60.0) + 1.0) / 60.0 - elapsed;
+  return RoundUpWakeSeconds(delta);
+#endif
+}
+
+}  // namespace
+
+std::optional<float> EditorShell::discreteAnimationWakeSeconds(double nextBoundary) const {
+  const double now = AnimationPreviewClockSeconds();
+  if (!std::isfinite(now) || !std::isfinite(animationPreviewStartSeconds_) ||
+      !std::isfinite(nextBoundary)) {
+    return std::nullopt;
+  }
+  const double elapsed = std::max(0.0, now - animationPreviewStartSeconds_);
+  if (elapsed >= nextBoundary) {
+    return 0.0f;
+  }
+  constexpr double kMaxIdleWakeSeconds = 3600.0;
+  const double delta = nextBoundary - elapsed;
+  if (delta >= kMaxIdleWakeSeconds) {
+    return static_cast<float>(kMaxIdleWakeSeconds);
+  }
+  return RoundUpWakeSeconds(delta);
+}
+
+std::optional<float> EditorShell::nextAnimationPreviewWakeSeconds() {
+  if (!app_.hasDocument() || (!animationPreview_ && !animationResetPending_) ||
+      renderCoordinator_.renderWorker().isBusyWithIdleWake()) {
+    return std::nullopt;
+  }
+  if (animationResetPending_) {
+    return 0.0f;
+  }
+  if (!animationFramePresented()) {
+    return UnpresentedAnimationWakeSeconds(
+        viewportInitialized_, renderCoordinator_.nextNothingToPresentRetryWakeSeconds().has_value(),
+        requestRenderAtEndOfFrame_ || app_.document().hasPendingMutations());
+  }
+  const auto schedule = app_.document().nextAnimationFrameSchedule();
+  if (!schedule.available) {
+#ifdef __EMSCRIPTEN__
+    return 0.0f;
+#else
+    return 1.0f / 60.0f;
+#endif
+  }
+  if (!schedule.nextFrameTime.has_value()) {
+    return std::nullopt;
+  }
+  if (*schedule.nextFrameTime > schedule.currentTime) {
+    return discreteAnimationWakeSeconds(*schedule.nextFrameTime);
+  }
+  return ContinuousAnimationWakeSeconds(animationPreviewStartSeconds_, schedule.currentTime);
+}
+
 void EditorShell::tickAnimationPreview(double nowSeconds) {
+  const auto schedule = app_.document().nextAnimationFrameSchedule();
+  if (!schedule.available) {
+    TracePreviewAdvance(7);
+    return;
+  }
+  if (!schedule.nextFrameTime.has_value()) {
+    TracePreviewAdvance(4);
+    return;
+  }
   if (FramePacedPreviewClockRequested()) {
     const double lastTick = std::round(std::max(0.0, animationPreviewLastTime_) * 60.0);
     const double seconds = (lastTick + 1.0) / 60.0;
     rebasePreviewClock(nowSeconds, seconds);
     applyAnimationPreviewTime(seconds);
+    return;
+  }
+  tickScheduledAnimationPreview(nowSeconds, schedule);
+}
+
+void EditorShell::tickScheduledAnimationPreview(
+    double nowSeconds, const AsyncSVGDocument::AnimationFrameSchedule& schedule) {
+  if (!std::isfinite(nowSeconds) || !std::isfinite(animationPreviewStartSeconds_)) {
+    TracePreviewAdvance(5);
+    return;
+  }
+  const double elapsed = std::max(0.0, nowSeconds - animationPreviewStartSeconds_);
+  if (!std::isfinite(elapsed)) {
+    TracePreviewAdvance(5);
+    return;
+  }
+  if (*schedule.nextFrameTime > schedule.currentTime) {
+    if (elapsed < *schedule.nextFrameTime) {
+      TracePreviewAdvance(4);
+      return;
+    }
+    applyAnimationPreviewTime(elapsed);
     return;
   }
   const auto seconds = animationPreviewTimeAt(nowSeconds);
@@ -7541,7 +7653,12 @@ std::optional<double> EditorShell::animationPreviewTimeAt(double nowSeconds) con
     return std::nullopt;
   }
   const double ticks = std::max(0.0, nowSeconds - animationPreviewStartSeconds_) * 60.0;
-  return std::isfinite(ticks) ? std::optional(std::floor(ticks) / 60.0) : std::nullopt;
+  if (!std::isfinite(ticks)) {
+    return std::nullopt;
+  }
+  const double quantized = std::floor(ticks) / 60.0;
+  return animationPreviewLastTime_ > quantized ? std::optional(animationPreviewLastTime_)
+                                               : std::optional(quantized);
 }
 
 bool EditorShell::applyAnimationPreviewTime(double seconds) {
