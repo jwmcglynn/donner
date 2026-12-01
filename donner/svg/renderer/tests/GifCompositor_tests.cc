@@ -330,5 +330,111 @@ TEST(GifCompositorTests, FrameChangeSurvivesHitTestBeforeComposite) {
                         PixelmatchIdentityParams());
 }
 
+TEST(GifCompositorTests, BlurredGifDirectLayerGroupLayerFeImageAndDeferredWarmup) {
+  const std::string blurDef =
+      "<defs><filter id='blur' x='0' y='0' width='32' height='16' filterUnits='userSpaceOnUse'>"
+      "<feGaussianBlur stdDeviation='1.5'/></filter></defs>";
+
+  // 1. Filter directly on <image> (auto-promoted mandatory filter layer) + unrelated promoted
+  // layer.
+  {
+    SCOPED_TRACE("direct_image_blur_layer");
+    const std::string body = blurDef +
+                             GifImageTag("x='4' y='4' width='6' height='6' filter='url(#blur)'") +
+                             std::string(kDivider);
+    std::optional<SVGDocument> document = Parse(body);
+    ASSERT_THAT(document.has_value(), IsTrue());
+
+    Renderer renderer;
+    CompositorController compositor(*document, renderer);
+    compositor.renderFrame(kViewport);
+    compositor.promoteEntity(EntityOf(*document, "divider"));
+    compositor.renderFrame(kViewport);
+    compositor.renderFrame(kViewport);
+    ASSERT_THAT(compositor.layerCount(), Ge(2u));
+
+    const auto layersBefore =
+        compositor.snapshotLayerInspectorRows(CompositorController::SnapshotThumbnails::Omit);
+    const Entity dividerEntity = EntityOf(*document, "divider");
+    const Entity gifEntity = EntityOf(*document, "gif");
+
+    RendererDriver reference(renderer);
+    for (const double time : {0.15, 0.25}) {
+      SCOPED_TRACE(time);
+      document->setTime(time);
+      compositor.renderFrame(kViewport);
+      const RendererBitmap composited = renderer.takeSnapshot();
+      reference.draw(*document);
+      CompareBitmapToBitmap(composited, renderer.takeSnapshot(), "gif_compositor_direct_blur_layer",
+                            PixelmatchIdentityParams());
+    }
+
+    const auto layersAfter =
+        compositor.snapshotLayerInspectorRows(CompositorController::SnapshotThumbnails::Omit);
+    ASSERT_THAT(layersAfter.size(), Eq(layersBefore.size()));
+    for (std::size_t i = 0; i < layersAfter.size(); ++i) {
+      if (layersAfter[i].entity == dividerEntity) {
+        EXPECT_THAT(layersAfter[i].rasterizeCount, Eq(layersBefore[i].rasterizeCount))
+            << "unrelated promoted divider layer must not re-rasterize";
+      } else if (layersAfter[i].entity == gifEntity) {
+        EXPECT_THAT(layersAfter[i].rasterizeCount, Ne(layersBefore[i].rasterizeCount))
+            << "blurred GIF layer must re-rasterize on frame change";
+      }
+    }
+  }
+
+  // 2. Filter on ancestor <g> wrapping <image>.
+  {
+    SCOPED_TRACE("group_blur_layer");
+    const std::string body = blurDef + "<g id='blurGroup' filter='url(#blur)'>" +
+                             GifImageTag("x='4' y='4' width='6' height='6'") + "</g>" +
+                             std::string(kDivider);
+    ExpectGifFramesComposited(body, {"divider"}, "gif_compositor_group_blur_layer");
+  }
+
+  // 3. <feImage href='#gif'> piped into <feGaussianBlur>.
+  {
+    SCOPED_TRACE("fe_image_blur_layer");
+    const std::string body =
+        "<defs>" + GifImageTag("x='4' y='4' width='6' height='6'") +
+        "<filter id='feBlur' x='0' y='0' width='32' height='16' filterUnits='userSpaceOnUse'>"
+        "<feImage href='#gif' x='4' y='4' width='6' height='6' result='src'/>"
+        "<feGaussianBlur in='src' stdDeviation='1.5'/></filter></defs>"
+        "<rect x='4' y='4' width='6' height='6' filter='url(#feBlur)'/>" +
+        std::string(kDivider);
+    ExpectGifFramesComposited(body, {"divider"}, "gif_compositor_fe_image_blur");
+  }
+
+  // 4. Deferred first-frame warmup path (EditorShell / RenderWorker configuration).
+  {
+    SCOPED_TRACE("deferred_warmup_blur");
+    const std::string body = blurDef +
+                             GifImageTag("x='4' y='4' width='6' height='6' filter='url(#blur)'") +
+                             std::string(kDivider);
+    std::optional<SVGDocument> document = Parse(body);
+    ASSERT_THAT(document.has_value(), IsTrue());
+
+    compositor::CompositorConfig config;
+    config.deferFirstFrameWarmup = true;
+    Renderer renderer;
+    CompositorController compositor(*document, renderer, config);
+    compositor.renderFrame(kViewport);
+    if (compositor.hasPendingFirstFrameWarmup()) {
+      compositor::CancellationToken token;
+      EXPECT_THAT(compositor.warmPendingFirstFrameCaches(token), IsTrue());
+    }
+
+    RendererDriver reference(renderer);
+    for (const double time : {0.15, 0.25}) {
+      document->setTime(time);
+      compositor.renderFrame(kViewport);
+      const RendererBitmap composited = renderer.takeSnapshot();
+      reference.draw(*document);
+      CompareBitmapToBitmap(composited, renderer.takeSnapshot(),
+                            "gif_compositor_deferred_warmup_blur", PixelmatchIdentityParams());
+    }
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

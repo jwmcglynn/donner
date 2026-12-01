@@ -441,6 +441,121 @@ TEST(GifInvalidationTest, NextAnimationFrameTimeDoesNotDrainBudgetOnInlineSvgIma
                         "inline_svg_image_after_schedule_polls", PixelmatchIdentityParams());
 }
 
+TEST(GifInvalidationTest, BlurredGifRerendersAcrossFramesWithoutPreparationWork) {
+  const std::string dataUri =
+      MakeSolidGifDataUri(8, 8, {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}}, 10, 0);
+  const auto renderExpectedBlurredRect = [](std::string_view fill) {
+    const std::string svg =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\">"
+        "<defs><filter id=\"blur\" x=\"0\" y=\"0\" width=\"24\" height=\"24\" "
+        "filterUnits=\"userSpaceOnUse\"><feGaussianBlur stdDeviation=\"2\"/></filter></defs>"
+        "<rect width=\"24\" height=\"24\" fill=\"#101820\"/>"
+        "<rect x=\"8\" y=\"8\" width=\"8\" height=\"8\" fill=\"" +
+        std::string(fill) + "\" filter=\"url(#blur)\"/></svg>";
+    SVGDocument doc = ParseOrDie(svg);
+    Renderer renderer;
+    renderer.draw(doc);
+    return renderer.takeSnapshot();
+  };
+
+  const RendererBitmap expectedRed = renderExpectedBlurredRect("#ff0000");
+  const RendererBitmap expectedGreen = renderExpectedBlurredRect("#00ff00");
+  const RendererBitmap expectedBlue = renderExpectedBlurredRect("#0000ff");
+
+  const std::array<std::string, 2> variants = {
+      // Filter directly on <image>.
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\">"
+      "<defs><filter id=\"blur\" x=\"0\" y=\"0\" width=\"24\" height=\"24\" "
+      "filterUnits=\"userSpaceOnUse\"><feGaussianBlur stdDeviation=\"2\"/></filter></defs>"
+      "<rect width=\"24\" height=\"24\" fill=\"#101820\"/>"
+      "<image id=\"gif\" x=\"8\" y=\"8\" width=\"8\" height=\"8\" filter=\"url(#blur)\" href=\"" +
+          dataUri + "\"/></svg>",
+      // Filter on ancestor <g> wrapping <image>.
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\">"
+      "<defs><filter id=\"blur\" x=\"0\" y=\"0\" width=\"24\" height=\"24\" "
+      "filterUnits=\"userSpaceOnUse\"><feGaussianBlur stdDeviation=\"2\"/></filter></defs>"
+      "<rect width=\"24\" height=\"24\" fill=\"#101820\"/>"
+      "<g filter=\"url(#blur)\">"
+      "<image id=\"gif\" x=\"8\" y=\"8\" width=\"8\" height=\"8\" href=\"" +
+          dataUri + "\"/></g></svg>",
+  };
+
+  for (size_t i = 0; i < variants.size(); ++i) {
+    SCOPED_TRACE(i == 0 ? "direct_image_blur" : "group_blur");
+    SVGDocument document = ParseOrDie(variants[i]);
+    Renderer renderer;
+    renderer.draw(document);
+    CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRed, "blurred_gif_frame0",
+                          PixelmatchIdentityParams());
+
+    LayoutWork layout(document.registry());
+    const PreparationWork before = CaptureWork(document, layout);
+
+    document.setTime(0.15);
+    renderer.draw(document);
+    EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+    CompareBitmapToBitmap(renderer.takeSnapshot(), expectedGreen, "blurred_gif_frame1",
+                          PixelmatchIdentityParams());
+
+    document.setTime(0.25);
+    renderer.draw(document);
+    EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+    CompareBitmapToBitmap(renderer.takeSnapshot(), expectedBlue, "blurred_gif_frame2",
+                          PixelmatchIdentityParams());
+
+    document.restartAnimations();
+    renderer.draw(document);
+    EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+    CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRed, "blurred_gif_restarted",
+                          PixelmatchIdentityParams());
+  }
+}
+
+TEST(GifInvalidationTest, AnimatedBlurAndAnimatedGifAdvanceTogether) {
+  const std::string dataUri =
+      MakeSolidGifDataUri(8, 8, {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}}, 10, 0);
+  const auto renderExpected = [](std::string_view fill, std::string_view stdDev) {
+    const std::string svg =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\">"
+        "<defs><filter id=\"blur\" x=\"0\" y=\"0\" width=\"24\" height=\"24\" "
+        "filterUnits=\"userSpaceOnUse\"><feGaussianBlur stdDeviation=\"" +
+        std::string(stdDev) +
+        "\"/></filter></defs>"
+        "<rect width=\"24\" height=\"24\" fill=\"#101820\"/>"
+        "<rect x=\"8\" y=\"8\" width=\"8\" height=\"8\" fill=\"" +
+        std::string(fill) + "\" filter=\"url(#blur)\"/></svg>";
+    SVGDocument doc = ParseOrDie(svg);
+    Renderer renderer;
+    renderer.draw(doc);
+    return renderer.takeSnapshot();
+  };
+
+  SVGDocument document = ParseOrDie(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\">"
+      "<defs><filter id=\"blur\" x=\"0\" y=\"0\" width=\"24\" height=\"24\" "
+      "filterUnits=\"userSpaceOnUse\"><feGaussianBlur stdDeviation=\"0\">"
+      "<animate attributeName=\"stdDeviation\" from=\"0\" to=\"3\" dur=\"0.3s\" fill=\"freeze\"/>"
+      "</feGaussianBlur></filter></defs>"
+      "<rect width=\"24\" height=\"24\" fill=\"#101820\"/>"
+      "<image x=\"8\" y=\"8\" width=\"8\" height=\"8\" filter=\"url(#blur)\" href=\"" +
+      dataUri + "\"/></svg>");
+
+  Renderer renderer;
+  renderer.draw(document);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), renderExpected("#ff0000", "0"),
+                        "animated_blur_gif_t0", PixelmatchIdentityParams());
+
+  document.setTime(0.15);
+  renderer.draw(document);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), renderExpected("#00ff00", "1.5"),
+                        "animated_blur_gif_t015", PixelmatchIdentityParams());
+
+  document.setTime(0.25);
+  renderer.draw(document);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), renderExpected("#0000ff", "2.5"),
+                        "animated_blur_gif_t025", PixelmatchIdentityParams());
+}
+
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
 TEST(GifInvalidationTest, GeodeReplacesResidentTextureOncePerFrameChangeWithZeroReadback) {
   const std::string dataUri =
