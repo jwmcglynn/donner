@@ -149,6 +149,23 @@ class PackageSizeAccountingTest(unittest.TestCase):
             self.assertEqual(_wasm_section_vector_count(wasm_path, 11), 2)
             self.assertEqual(_wasm_section_vector_count(wasm_path, 12), 0)
 
+    def test_jspi_ceiling_applies_only_to_primary_runtime_and_falls_back_when_omitted(self) -> None:
+        self.assertEqual(_runtime_wasm_limit("editor", "editor", 1000, 600), 600)
+        self.assertEqual(_runtime_wasm_limit("editor-asyncify", "editor", 1000, 600), 1000)
+        self.assertEqual(_runtime_wasm_limit("editor", "editor", 1000, None), 1000)
+        self.assertEqual(_runtime_wasm_limit("editor-asyncify", "editor", 1000, None), 1000)
+
+
+def _runtime_wasm_limit(
+    runtime_prefix: str,
+    primary_prefix: str,
+    default_limit: int | None,
+    jspi_limit: int | None,
+) -> int | None:
+    if runtime_prefix == primary_prefix and jspi_limit is not None:
+        return jspi_limit
+    return default_limit
+
 
 def _for_each_runtime(check):
     @functools.wraps(check)
@@ -168,6 +185,9 @@ class WasmPackageSizeTest(unittest.TestCase):
     max_wasm_raw_bytes: int
     max_wasm_gzip_bytes: int
     max_wasm_function_body_bytes: int | None
+    max_jspi_wasm_raw_bytes: int | None = None
+    max_jspi_wasm_gzip_bytes: int | None = None
+    max_jspi_wasm_function_body_bytes: int | None = None
     max_wasm_data_segments: int | None
     max_js_raw_bytes: int
     max_js_gzip_bytes: int
@@ -225,11 +245,18 @@ class WasmPackageSizeTest(unittest.TestCase):
             f"wasm_raw={wasm_path.stat().st_size} wasm_gzip={wasm_gzip_bytes} "
             f"js_raw={js_path.stat().st_size} js_gzip={js_gzip_bytes}"
         )
+        wasm_raw_limit = _runtime_wasm_limit(
+            prefix, self.prefix, self.max_wasm_raw_bytes, self.max_jspi_wasm_raw_bytes
+        )
+        wasm_gzip_limit = _runtime_wasm_limit(
+            prefix, self.prefix, self.max_wasm_gzip_bytes, self.max_jspi_wasm_gzip_bytes
+        )
+        assert wasm_raw_limit is not None and wasm_gzip_limit is not None
         _check_payload_budget(
             self,
             "wasm_raw",
             wasm_path.stat().st_size,
-            self.max_wasm_raw_bytes,
+            wasm_raw_limit,
             "Wasm module raw decode/compile size exceeded its production budget",
             prefix,
             enforce=self.payload_budget_mode == "enforce",
@@ -238,7 +265,7 @@ class WasmPackageSizeTest(unittest.TestCase):
             self,
             "wasm_gzip",
             wasm_gzip_bytes,
-            self.max_wasm_gzip_bytes,
+            wasm_gzip_limit,
             "Wasm module compressed transfer size exceeded its production budget",
             prefix,
             enforce=self.payload_budget_mode == "enforce",
@@ -264,7 +291,13 @@ class WasmPackageSizeTest(unittest.TestCase):
 
     @_for_each_runtime
     def test_wasm_functions_fit_browser_tier_compiler_budget(self, wasm_path, js_path, prefix) -> None:
-        if self.max_wasm_function_body_bytes is None:
+        function_body_limit = _runtime_wasm_limit(
+            prefix,
+            self.prefix,
+            self.max_wasm_function_body_bytes,
+            self.max_jspi_wasm_function_body_bytes,
+        )
+        if function_body_limit is None:
             self.skipTest("no function-body budget for this module")
         function_body_sizes = _wasm_function_body_sizes(wasm_path)
         largest_body_bytes = max(function_body_sizes, default=0)
@@ -273,7 +306,7 @@ class WasmPackageSizeTest(unittest.TestCase):
             f"largest_body={largest_body_bytes} function_count={len(function_body_sizes)}"
         )
         _check_payload_budget(
-            self, "wasm_function_body", largest_body_bytes, self.max_wasm_function_body_bytes,
+            self, "wasm_function_body", largest_body_bytes, function_body_limit,
             "one Wasm function exceeds the browser tier-compiler complexity budget", prefix,
             enforce=self.payload_budget_mode == "enforce",
         )
@@ -301,6 +334,9 @@ if __name__ == "__main__":
     parser.add_argument("--max-wasm-raw-bytes", type=int, required=True)
     parser.add_argument("--max-wasm-gzip-bytes", type=int, required=True)
     parser.add_argument("--max-wasm-function-body-bytes", type=int)
+    parser.add_argument("--max-jspi-wasm-raw-bytes", type=int)
+    parser.add_argument("--max-jspi-wasm-gzip-bytes", type=int)
+    parser.add_argument("--max-jspi-wasm-function-body-bytes", type=int)
     parser.add_argument("--max-wasm-data-segments", type=int)
     parser.add_argument("--max-js-raw-bytes", type=int, required=True)
     parser.add_argument("--max-js-gzip-bytes", type=int, required=True)
@@ -332,6 +368,9 @@ if __name__ == "__main__":
     WasmPackageSizeTest.max_wasm_raw_bytes = args.max_wasm_raw_bytes
     WasmPackageSizeTest.max_wasm_gzip_bytes = args.max_wasm_gzip_bytes
     WasmPackageSizeTest.max_wasm_function_body_bytes = args.max_wasm_function_body_bytes
+    WasmPackageSizeTest.max_jspi_wasm_raw_bytes = args.max_jspi_wasm_raw_bytes
+    WasmPackageSizeTest.max_jspi_wasm_gzip_bytes = args.max_jspi_wasm_gzip_bytes
+    WasmPackageSizeTest.max_jspi_wasm_function_body_bytes = args.max_jspi_wasm_function_body_bytes
     WasmPackageSizeTest.max_wasm_data_segments = args.max_wasm_data_segments
     WasmPackageSizeTest.max_js_raw_bytes = args.max_js_raw_bytes
     WasmPackageSizeTest.max_js_gzip_bytes = args.max_js_gzip_bytes
