@@ -222,6 +222,86 @@ class EditorWasmLaneTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("invalid WebAssembly header", result.stderr)
 
+    def test_jspi_and_asyncify_ceilings_are_enforced_independently(self):
+        resolver = runfiles.Create()
+        script = resolver.Rlocation("donner/donner/editor/wasm/wasm_package_size_tests.py")
+        package = self.work / "dual-package"
+        package.mkdir()
+        # Small JSPI module (2-byte function body, 19 bytes total).
+        jspi_wasm = b"\x00asm\x01\x00\x00\x00\x0a\x04\x01\x02\x00\x0b\x0b\x03\x01\x01\x00"
+        # Larger Asyncify module (6-byte function body, 23 bytes total).
+        asyncify_wasm = b"\x00asm\x01\x00\x00\x00\x0a\x08\x01\x06\x00\x01\x01\x01\x01\x0b\x0b\x03\x01\x01\x00"
+        (package / "editor.wasm").write_bytes(jspi_wasm)
+        (package / "editor.js").write_text("requiredBridge")
+        (package / "editor-asyncify.wasm").write_bytes(asyncify_wasm)
+        (package / "editor-asyncify.js").write_text("requiredBridge")
+        (package / "index.html").write_text("<script data-asyncify-fallback></script>")
+
+        base = [
+            sys.executable, script, "--package-dir", str(package),
+            "--max-wasm-raw-bytes=30", "--max-wasm-gzip-bytes=100",
+            "--max-wasm-function-body-bytes=8",
+            "--max-js-raw-bytes=100", "--max-js-gzip-bytes=100",
+            "--max-total-raw-bytes=200", "--max-deployment-raw-bytes=400",
+            "--max-wasm-data-segments=4", "--expected-js-property=requiredBridge",
+        ]
+
+        # Backwards-compatible call without --max-jspi-* flags passes using --max-wasm-* for both.
+        compat = subprocess.run(base, capture_output=True, text=True, check=False,
+                                timeout=test_timing.STALL_GUARD_SECONDS)
+        self.assertEqual(compat.returncode, 0, compat.stdout + compat.stderr)
+        self.assertIn("editor-payload-budget metric=wasm_raw actual=19 limit=30", compat.stdout)
+        self.assertIn("editor-asyncify-payload-budget metric=wasm_raw actual=23 limit=30", compat.stdout)
+
+        # Tight JSPI ceilings pass while Asyncify stays under its higher --max-wasm-* ceiling.
+        split_ok = subprocess.run(
+            [*base, "--max-jspi-wasm-raw-bytes=20", "--max-jspi-wasm-gzip-bytes=100",
+             "--max-jspi-wasm-function-body-bytes=3"],
+            capture_output=True, text=True, check=False,
+            timeout=test_timing.STALL_GUARD_SECONDS,
+        )
+        self.assertEqual(split_ok.returncode, 0, split_ok.stdout + split_ok.stderr)
+        self.assertIn("editor-payload-budget metric=wasm_raw actual=19 limit=20", split_ok.stdout)
+        self.assertIn("editor-payload-budget metric=wasm_function_body actual=2 limit=3", split_ok.stdout)
+        self.assertIn("editor-asyncify-payload-budget metric=wasm_raw actual=23 limit=30", split_ok.stdout)
+        self.assertIn("editor-asyncify-payload-budget metric=wasm_function_body actual=6 limit=8", split_ok.stdout)
+
+        # JSPI raw overage fails even though editor.wasm fits --max-wasm-raw-bytes.
+        jspi_raw_fail = subprocess.run(
+            [*base, "--max-jspi-wasm-raw-bytes=18"],
+            capture_output=True, text=True, check=False,
+            timeout=test_timing.STALL_GUARD_SECONDS,
+        )
+        self.assertEqual(jspi_raw_fail.returncode, 1, jspi_raw_fail.stdout + jspi_raw_fail.stderr)
+        self.assertIn("editor-payload-budget metric=wasm_raw actual=19 limit=18 delta=1", jspi_raw_fail.stdout)
+
+        # JSPI function-body overage fails even though editor.wasm fits --max-wasm-function-body-bytes.
+        jspi_body_fail = subprocess.run(
+            [*base, "--max-jspi-wasm-function-body-bytes=1"],
+            capture_output=True, text=True, check=False,
+            timeout=test_timing.STALL_GUARD_SECONDS,
+        )
+        self.assertEqual(jspi_body_fail.returncode, 1, jspi_body_fail.stdout + jspi_body_fail.stderr)
+        self.assertIn("editor-payload-budget metric=wasm_function_body actual=2 limit=1 delta=1",
+                      jspi_body_fail.stdout)
+
+        # Asyncify overage fails even when JSPI passes its own ceiling.
+        asyncify_fail = subprocess.run(
+            [*base[:-9], "--max-wasm-raw-bytes=22", "--max-wasm-gzip-bytes=100",
+             "--max-wasm-function-body-bytes=8",
+             "--max-js-raw-bytes=100", "--max-js-gzip-bytes=100",
+             "--max-total-raw-bytes=200", "--max-deployment-raw-bytes=400",
+             "--max-wasm-data-segments=4", "--expected-js-property=requiredBridge",
+             "--max-jspi-wasm-raw-bytes=20"],
+            capture_output=True, text=True, check=False,
+            timeout=test_timing.STALL_GUARD_SECONDS,
+        )
+        self.assertEqual(asyncify_fail.returncode, 1, asyncify_fail.stdout + asyncify_fail.stderr)
+        self.assertIn("editor-payload-budget metric=wasm_raw actual=19 limit=20 delta=-1",
+                      asyncify_fail.stdout)
+        self.assertIn("editor-asyncify-payload-budget metric=wasm_raw actual=23 limit=22 delta=1",
+                      asyncify_fail.stdout)
+
     def test_prove_lockfile_snapshots_the_checked_lockfile(self):
         result, _ = self._run("prove-lockfile", str(self.snapshot))
         self.assertEqual(result.returncode, 0, result.stderr)

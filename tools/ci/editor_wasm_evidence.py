@@ -17,6 +17,7 @@ QUARANTINE = PACKAGE + "hosted_firefox_quarantine_report"
 RESIDENCY = {PACKAGE + "hosted_chromium_editor_startup_test", PACKAGE + "hosted_firefox_editor_compatibility_test"}
 BUDGETS = {"//donner/svg/renderer/wasm:hosted_wasm_size_tests_report",
            "//donner/editor/wasm:hosted_wasm_geode_package_size_tests_report"}
+SUMMARY_LINE_RE = re.compile(r"^(renderer|editor(?:-asyncify)?)-payload-budget ")
 
 
 def declared_file(uri, root, label, suffix):
@@ -43,7 +44,7 @@ def test_results(stream):
 def report_budget(outputs, root, label):
     log = declared_file(outputs["test.log"], root, label, ("test.log",))
     for row in log.read_text(errors="replace").splitlines():
-        if re.match(r"^(renderer|editor)-payload-budget ", row):
+        if SUMMARY_LINE_RE.match(row):
             print(row)
 
 

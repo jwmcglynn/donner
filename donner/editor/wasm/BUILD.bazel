@@ -602,24 +602,32 @@ py_test(
         "$(rootpath :wasm_web_package)",
         # Independently cap module decode size, compressed transfer and structure complexity.
         # Lower ceilings as the package shrinks; increases require an explicit maintainer decision.
+        # Asyncify fallback (`editor-asyncify.wasm`) ceilings:
         "--max-wasm-raw-bytes",
-        "11274000",
+        "10600000",
         "--max-wasm-gzip-bytes",
-        "3550000",
+        "3490000",
         "--max-wasm-function-body-bytes",
-        "46000",
+        "41500",
+        # Primary JSPI (`editor.wasm`) ceilings:
+        "--max-jspi-wasm-raw-bytes",
+        "5850000",
+        "--max-jspi-wasm-gzip-bytes",
+        "2400000",
+        "--max-jspi-wasm-function-body-bytes",
+        "29500",
         "--max-wasm-data-segments",
         "64",
         "--max-js-raw-bytes",
-        "227000",
+        "217000",
         "--max-js-gzip-bytes",
-        "63000",
+        "60000",
         "--max-total-raw-bytes",
-        "14880000",
+        "13750000",
         # The complete install contains both independently bounded runtimes. This
-        # storage ceiling leaves room above the expected 20.1 MB combined package.
+        # storage ceiling leaves room above the expected 18.9 MB combined package.
         "--max-deployment-raw-bytes",
-        "21200000",
+        "19800000",
         "--expected-js-property",
         "__donnerLastScrollEvent",
         # The abort hook's page record and the thread role it reads from C++.

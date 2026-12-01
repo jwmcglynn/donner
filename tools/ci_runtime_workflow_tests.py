@@ -26,22 +26,25 @@ from tools.ci import lanes
 # The editor Wasm payload ceilings CI enforces. Changing one means editing the size test's
 # arguments and this table together, so a widened ceiling is always a reviewed change.
 ENFORCED_PAYLOAD_CEILINGS = {
-    "--max-deployment-raw-bytes": 21200000,
-    "--max-js-gzip-bytes": 63000,
-    "--max-js-raw-bytes": 227000,
-    "--max-total-raw-bytes": 14880000,
+    "--max-deployment-raw-bytes": 19800000,
+    "--max-js-gzip-bytes": 60000,
+    "--max-js-raw-bytes": 217000,
+    "--max-jspi-wasm-function-body-bytes": 29500,
+    "--max-jspi-wasm-gzip-bytes": 2400000,
+    "--max-jspi-wasm-raw-bytes": 5850000,
+    "--max-total-raw-bytes": 13750000,
     "--max-wasm-data-segments": 64,
-    "--max-wasm-function-body-bytes": 46000,
-    "--max-wasm-gzip-bytes": 3550000,
-    "--max-wasm-raw-bytes": 11274000,
+    "--max-wasm-function-body-bytes": 41500,
+    "--max-wasm-gzip-bytes": 3490000,
+    "--max-wasm-raw-bytes": 10600000,
 }
 PAYLOAD_SIZE_TEST = "//donner/editor/wasm:wasm_geode_package_size_tests"
 # The standalone renderer Wasm ceilings CI enforces, changed together with that test's arguments.
 RENDERER_PAYLOAD_CEILINGS = {
-    "--max-js-gzip-bytes": 3100,
-    "--max-js-raw-bytes": 6200,
-    "--max-wasm-gzip-bytes": 1020000,
-    "--max-wasm-raw-bytes": 2500000,
+    "--max-js-gzip-bytes": 2900,
+    "--max-js-raw-bytes": 5900,
+    "--max-wasm-gzip-bytes": 960000,
+    "--max-wasm-raw-bytes": 2380000,
 }
 RENDERER_SIZE_TEST = "//donner/svg/renderer/wasm:wasm_size_tests"
 SIZE_CHECK_STEP = "- name: Build and size-check Geode editor Wasm package"

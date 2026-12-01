@@ -1,11 +1,13 @@
 """Hosted browser evidence is tied to its test label, package and declared output."""
+import contextlib
+import io
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
-from editor_wasm_evidence import HOSTED, QUARANTINE, RESIDENCY, selected_browsers, stage
+from editor_wasm_evidence import BUDGETS, HOSTED, QUARANTINE, RESIDENCY, selected_browsers, stage
 from hosted_editor_selection import PACKAGE_ROOTS, select
 
 
@@ -110,6 +112,30 @@ class HostedEvidenceTest(unittest.TestCase):
         event["testResult"]["testActionOutput"] = self.event(other)["testResult"]["testActionOutput"]
         with self.assertRaisesRegex(ValueError, "Unexpected Bazel output"):
             stage([json.dumps(event)], self.root, self.destination, complete=False)
+
+    def test_budget_report_captures_renderer_editor_and_asyncify_lines(self):
+        label = "//donner/editor/wasm:hosted_wasm_geode_package_size_tests_report"
+        self.assertIn(label, BUDGETS)
+        event = self.event(label)
+        log = self.root / "config/testlogs/donner/editor/wasm/hosted_wasm_geode_package_size_tests_report/test.log"
+        log.write_text(
+            "unrelated log line\n"
+            "renderer-payload-budget metric=wasm_raw actual=100 limit=200 delta=-100\n"
+            "editor-payload-budget metric=wasm_raw actual=300 limit=400 delta=-100\n"
+            "editor-asyncify-payload-budget metric=wasm_raw actual=500 limit=600 delta=-100\n"
+            "editor-other-payload-budget metric=wasm_raw actual=700 limit=800 delta=-100\n"
+        )
+        captured = io.StringIO()
+        with contextlib.redirect_stdout(captured):
+            stage([json.dumps(event)], self.root, self.destination, complete=False)
+        self.assertEqual(
+            captured.getvalue().splitlines(),
+            [
+                "renderer-payload-budget metric=wasm_raw actual=100 limit=200 delta=-100",
+                "editor-payload-budget metric=wasm_raw actual=300 limit=400 delta=-100",
+                "editor-asyncify-payload-budget metric=wasm_raw actual=500 limit=600 delta=-100",
+            ],
+        )
 
 
 if __name__ == "__main__":
