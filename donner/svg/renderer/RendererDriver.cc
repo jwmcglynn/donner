@@ -3587,6 +3587,21 @@ void TraceUnknownDrawable(Registry& registry, Entity entity,
   }
 }
 
+/// The kind of content \p data draws that the bound scan does not model, or null: text, an image,
+/// or external `<use>` content, which is drawn from its sub-document and so not visited here.
+const char* UnmodeledContentKind(const EntityHandle& data) {
+  if (data.try_get<components::ComputedTextComponent>()) {
+    return "text";
+  }
+  if (data.try_get<components::LoadedImageComponent>()) {
+    return "image";
+  }
+  if (data.try_get<components::ExternalUseComponent>()) {
+    return "external use";
+  }
+  return nullptr;
+}
+
 RangeBoundContribution BoundVisibleEntity(Registry& registry, Entity entity,
                                           const components::RenderingInstanceComponent& instance,
                                           const components::ComputedStyleComponent& style,
@@ -3606,17 +3621,8 @@ RangeBoundContribution BoundVisibleEntity(Registry& registry, Entity entity,
                              .try_get<components::ComputedPathComponent>()) {
     return BoundPathEntity(registry, entity, instance, style, surfaceFromCanvas, *path);
   }
-  if (data.try_get<components::ComputedTextComponent>()) {
-    TraceBoundReason(entity, "text");
-    return {.unknown = true};
-  }
-  if (data.try_get<components::LoadedImageComponent>()) {
-    TraceBoundReason(entity, "image");
-    return {.unknown = true};
-  }
-  // External `<use>` content is drawn from its sub-document, which this scan does not visit.
-  if (data.try_get<components::ExternalUseComponent>()) {
-    TraceBoundReason(entity, "external use");
+  if (const char* reason = UnmodeledContentKind(data)) {
+    TraceBoundReason(entity, reason);
     return {.unknown = true};
   }
   if (data.all_of<components::RenderTargetComponent>()) {
