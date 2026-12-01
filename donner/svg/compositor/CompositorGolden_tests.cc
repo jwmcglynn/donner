@@ -28,6 +28,7 @@
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGStyleElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -864,15 +865,6 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingEle
   for (const IdRetargetCase& item : kCases) {
     for (const char* promoted : {"", "#target", "#other"}) {
       for (const Edit& edit : edits) {
-        // A promoted target whose range loses its bounds (a `<use>` or filter reference that stops
-        // resolving, markers that start to resolve) composes wrongly for another reason (#2879).
-        const std::string_view kindName(item.name);
-        const std::string_view editName(edit.name);
-        if (std::string_view(promoted) == "#target" &&
-            ((editName.ends_with("removed") && (kindName == "use" || kindName == "filter")) ||
-             (editName == "added" && kindName == "marker"))) {
-          continue;
-        }
         const std::string label = std::string("id_retarget_") + item.name + "_" + edit.name +
                                   (*promoted == '\0' ? "" : "_promoted_") +
                                   (*promoted == '\0' ? "" : promoted + 1);
@@ -1172,6 +1164,92 @@ TEST_F(CompositorGoldenTest, OnlyEditsThatMayRetargetReferencesRedrawEveryTile) 
       compositor.renderFrame(viewport_);
       EXPECT_EQ(compositor.fastPathCountersForTesting().fastPathFrames, fastPathFrames + 1u);
       EXPECT_EQ(countRedrawn(), 0) << "the frame after the edit reuses every tile";
+    }
+  }
+}
+
+// A promoted element that stops drawing anything leaves the rest of the frame as a full render
+// draws it: hidden, a `<use>` whose reference no longer resolves or whose target stops drawing, or
+// an element whose filter reference does not resolve. Its interaction layer has no bounds any
+// more, so the element returns to its owning tiles; once it draws again it is composed from them
+// correctly too.
+TEST_F(CompositorGoldenTest, PromotedElementThatStopsDrawingKeepsTheRestOfTheFrame) {
+  struct Edit {
+    const char* name;
+    void (*apply)(SVGDocument& document);
+    void (*undo)(SVGDocument& document);
+  };
+  const std::array<Edit, 6> edits = {{
+      {"display_none",
+       [](SVGDocument& d) {
+         d.querySelector("#target")->setAttribute(xml::XMLQualifiedNameRef("display"), "none");
+       },
+       [](SVGDocument& d) {
+         d.querySelector("#target")->setAttribute(xml::XMLQualifiedNameRef("display"), "inline");
+       }},
+      {"use_href_missing",
+       [](SVGDocument& d) {
+         d.querySelector("#target")->cast<SVGUseElement>().setHref(RcString("#missing"));
+       },
+       [](SVGDocument& d) {
+         d.querySelector("#target")->cast<SVGUseElement>().setHref(RcString("#ref"));
+       }},
+      {"use_target_id_removed", [](SVGDocument& d) { d.querySelector("#ref")->setId("gone"); },
+       [](SVGDocument& d) { d.querySelector("#gone")->setId("ref"); }},
+      // Edits of the referenced element mark neither the `<use>` nor the render tree.
+      {"use_target_collapsed",
+       [](SVGDocument& d) {
+         d.querySelector("#ref")->setAttribute(xml::XMLQualifiedNameRef("width"), "0");
+       },
+       [](SVGDocument& d) {
+         d.querySelector("#ref")->setAttribute(xml::XMLQualifiedNameRef("width"), "80");
+       }},
+      {"use_target_hidden",
+       [](SVGDocument& d) {
+         d.querySelector("#ref")->setAttribute(xml::XMLQualifiedNameRef("display"), "none");
+       },
+       [](SVGDocument& d) {
+         d.querySelector("#ref")->setAttribute(xml::XMLQualifiedNameRef("display"), "inline");
+       }},
+      // A filter reference that does not resolve disables rendering of the element.
+      {"filter_reference_missing",
+       [](SVGDocument& d) {
+         d.querySelector("#target")->setAttribute(xml::XMLQualifiedNameRef("filter"),
+                                                  "url(#missing)");
+       },
+       [](SVGDocument& d) {
+         d.querySelector("#target")->removeAttribute(xml::XMLQualifiedNameRef("filter"));
+       }},
+  }};
+  for (const Edit& edit : edits) {
+    SCOPED_TRACE(edit.name);
+    SVGDocument document = parseDocument(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+        <defs><rect id="ref" x="10" y="10" width="80" height="60" fill="red"/></defs>
+        <rect width="200" height="100" fill="white"/>
+        <use id="target" href="#ref"/>
+        <rect id="other" x="170" y="5" width="20" height="10" fill="green"/>
+      </svg>)svg");
+    CompositorController compositor(document, renderer_);
+    compositor.renderFrame(viewport_);
+    ASSERT_EQ(
+        compositor.promoteEntity(document.querySelector("#target")->unsafeEntityHandle().entity(),
+                                 InteractionHint::Selection),
+        CompositorController::PromoteResult::PromotedLayer);
+    compositor.renderFrame(viewport_);
+    for (int frame = 0; frame < 4; ++frame) {
+      if (frame == 0) {
+        edit.apply(document);
+      } else if (frame == 2) {
+        edit.undo(document);
+      }
+      compositor.renderFrame(viewport_);
+      svg::Renderer referenceRenderer;
+      RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
+      editor::tests::CompareBitmapToBitmap(
+          renderer_.takeSnapshot(), referenceRenderer.takeSnapshot(),
+          std::string("promoted_stops_drawing_") + edit.name + "_" + std::to_string(frame),
+          editor::tests::PixelmatchIdentityParams());
     }
   }
 }

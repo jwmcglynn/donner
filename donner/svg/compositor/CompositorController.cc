@@ -544,6 +544,36 @@ bool CompositorController::hasDirtyMarkedInteraction(
   return false;
 }
 
+bool CompositorController::hasChangedInteraction(Registry& registry,
+                                                 const std::vector<Entity>& dirtyEntities,
+                                                 bool boundsMayHaveChanged) const {
+  return boundsMayHaveChanged || hasDirtyMarkedInteraction(registry, dirtyEntities);
+}
+
+bool CompositorController::interactionBoundsMayHaveChanged(Registry& registry,
+                                                           const std::vector<Entity>& dirtyEntities,
+                                                           bool idsChanged,
+                                                           bool renderTreeRebuilt) const {
+  if (activeHints_.empty()) {
+    return false;
+  }
+  // An `id` edit or a rebuilt render tree can retarget what any interaction entity references.
+  if (idsChanged || renderTreeRebuilt) {
+    return true;
+  }
+  // Any change beyond a position can change what an interaction entity draws: its own style,
+  // paint, filter or geometry, or that of content it references, such as the target of a `<use>`.
+  // A transform-only drag changes positions only, so it keeps its fast path.
+  constexpr uint16_t kPositionFlags = components::DirtyFlagsComponent::Layout |
+                                      components::DirtyFlagsComponent::Transform |
+                                      components::DirtyFlagsComponent::WorldTransform |
+                                      components::DirtyFlagsComponent::RenderInstance;
+  return std::any_of(dirtyEntities.begin(), dirtyEntities.end(), [&](Entity entity) {
+    const auto* dirty = registry.try_get<components::DirtyFlagsComponent>(entity);
+    return dirty != nullptr && (dirty->flags & ~kPositionFlags) != 0;
+  });
+}
+
 void CompositorController::withdrawOutgrownAdmissions(Registry& registry,
                                                       const RenderViewport& viewport,
                                                       const Transform2d& surfaceFromCanvas) {
@@ -574,11 +604,13 @@ void CompositorController::dropOversizedInteractionHintsForViewport(
     Registry& registry, const RenderViewport& viewport, const Transform2d& surfaceFromCanvas,
     bool firstViewport, bool surfaceChanged, bool viewportSizeChanged,
     const std::vector<Entity>& dirtyEntities, const std::vector<Entity>& transformDirtyEntities,
-    bool allowAffineDragPreview) {
-  // A style edit can add unbounded marker geometry to an already-promoted shape.
+    bool allowAffineDragPreview, bool boundsMayHaveChanged) {
+  // A style edit can add unbounded marker geometry to an already-promoted shape, and an edit of
+  // what an element draws or references (a `<use>` whose target stops resolving after an `href` or
+  // `id` edit, or whose target stops drawing) can leave it with no bounds at all.
   if (!firstViewport && !surfaceChanged && !viewportSizeChanged &&
       !hasDirtyFilteredInteraction(registry, transformDirtyEntities) &&
-      !hasDirtyMarkedInteraction(registry, dirtyEntities)) {
+      !hasChangedInteraction(registry, dirtyEntities, boundsMayHaveChanged)) {
     return;
   }
   std::vector<std::pair<Entity, PromoteRefusalReason>> refused;
@@ -1957,7 +1989,12 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   const bool anyEntityDirty = !dirtyEntitySnapshot.empty();
   const bool needsFullRebuild = registry.ctx().contains<components::RenderTreeState>() &&
                                 registry.ctx().get<components::RenderTreeState>().needsFullRebuild;
-  consumeIdEdits(registry);
+  // Consumed unconditionally, before this frame can return early, so an `id` edit is never left
+  // pending.
+  const bool idsChanged = consumeIdEdits(registry);
+  // Read before the prepare below clears the dirty flags.
+  const bool interactionBoundsMayChange =
+      interactionBoundsMayHaveChanged(registry, dirtyEntitySnapshot, idsChanged, needsFullRebuild);
   // `documentDirty` gets flipped to false further down if the fast-path
   // handles the dirty set surgically, so that the subsequent prepare /
   // detector / rasterize steps take the "nothing changed" branch.
@@ -2324,7 +2361,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // no longer fits. The old complete frame remains presentable until this frame is ready.
   dropOversizedInteractionHintsForViewport(registry, viewport, surfaceFromCanvas, firstViewport,
                                            surfaceChanged, viewportSizeChanged, dirtyEntitySnapshot,
-                                           transformDirtyEntities);
+                                           transformDirtyEntities, /*allowAffineDragPreview=*/true,
+                                           interactionBoundsMayChange);
 
   if (layers_.empty()) {
     renderAfterLastLayerRemoved(viewport, surfaceFromCanvas);
@@ -2858,10 +2896,10 @@ size_t CompositorController::findSegmentForEntity(Entity entity) const {
   return layers_.size();
 }
 
-void CompositorController::consumeIdEdits(Registry& registry) {
+bool CompositorController::consumeIdEdits(Registry& registry) {
   auto* state = registry.ctx().find<components::RenderTreeState>();
   if (state == nullptr || !state->idsChanged) {
-    return;
+    return false;
   }
   // An `id` edit marks no entity dirty, but it can retarget any paint, `<use>`, clip, mask, filter
   // or marker reference to either id. No cached tile or layer can be trusted to still show what its
@@ -2872,6 +2910,7 @@ void CompositorController::consumeIdEdits(Registry& registry) {
   rootDirty_ = true;
   hintsScanned_ = false;
   state->idsChanged = false;
+  return true;
 }
 
 void CompositorController::markAllSegmentsDirty() {
