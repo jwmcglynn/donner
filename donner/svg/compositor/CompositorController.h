@@ -1519,6 +1519,10 @@ private:
   /// `DragGroupWithClipPathSiblingAndGradient`.
   void cascadeTransformDirtyToDescendantSegments(const std::vector<Entity>& dirtyEntities);
 
+  /// Consume a pending `id` edit (`RenderTreeState::idsChanged`): rebuild the whole composition
+  /// and rescan the layer detectors after the next prepare.
+  void consumeIdEdits(Registry& registry);
+
   /// Mark every segment dirty (structural rebuilds, layer set changes,
   /// canvas size changes). Resizes `staticSegmentDirty_` to match
   /// `layers_.size() + 1` along the way.

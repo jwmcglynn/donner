@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <map>
 #include <ostream>
 #include <sstream>
 #include <string>
@@ -26,6 +27,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGPathElement.h"
+#include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -790,6 +792,388 @@ TEST_F(CompositorGoldenTest, GroupScaleDragSettleRerasterUsesCurrentChildTransfo
       << "settle re-raster must place the red rect at its resized position";
   EXPECT_THAT(getPixel(flat, 12, 12), IsWhite())
       << "settle re-raster must vacate the red rect's pre-resize position";
+}
+
+/// A document whose `#target` reads `#ref` through one reference kind.
+struct IdRetargetCase {
+  const char* name;  ///< Case name.
+  const char*
+      defs;  ///< Two candidate definitions: `id="%s"` (filled in per edit) and `id="b-def"`.
+  const char* target;  ///< The element with `id="target"` that references `#ref`.
+};
+
+// An `id` edit that changes which element a reference resolves to reaches the next composited
+// frame: it matches a full render whether the referencing element is in the static content, in its
+// own promoted layer, or beside another element's promoted layer. The edits rename the referenced
+// definition away (`removed`) or remove its `id` attribute (`attribute_removed`), give the name to
+// the other definition (`moved`), or give it to a definition when nothing had it (`added`), or move
+// it while the target moves in the same frame.
+TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingElement) {
+  constexpr std::array<IdRetargetCase, 6> kCases = {{
+      {"fill", R"svg(<linearGradient id="%s"><stop offset="0" stop-color="red"/></linearGradient>
+          <linearGradient id="b-def"><stop offset="0" stop-color="blue"/></linearGradient>)svg",
+       R"svg(<rect id="target" x="10" y="10" width="80" height="60" fill="url(#ref) green"/>)svg"},
+      {"use", R"svg(<rect id="%s" x="10" y="10" width="80" height="60" fill="red"/>
+          <circle id="b-def" cx="50" cy="40" r="30" fill="blue"/>)svg",
+       R"svg(<use id="target" href="#ref"/>)svg"},
+      {"clip_path", R"svg(<clipPath id="%s"><rect x="10" y="10" width="40" height="60"/></clipPath>
+          <clipPath id="b-def"><circle cx="60" cy="40" r="25"/></clipPath>)svg",
+       R"svg(<rect id="target" x="10" y="10" width="80" height="60" fill="purple"
+           clip-path="url(#ref)"/>)svg"},
+      {"mask", R"svg(<mask id="%s"><rect x="10" y="10" width="40" height="60" fill="white"/></mask>
+          <mask id="b-def"><circle cx="60" cy="40" r="25" fill="white"/></mask>)svg",
+       R"svg(<rect id="target" x="10" y="10" width="80" height="60" fill="purple"
+           mask="url(#ref)"/>)svg"},
+      {"filter", R"svg(<filter id="%s"><feFlood flood-color="red"/></filter>
+          <filter id="b-def"><feOffset dx="12" dy="8"/></filter>)svg",
+       R"svg(<rect id="target" x="20" y="20" width="40" height="30" fill="purple"
+           filter="url(#ref)"/>)svg"},
+      {"marker", R"svg(<marker id="%s" markerUnits="userSpaceOnUse" markerWidth="20"
+            markerHeight="20" refX="10" refY="10"><rect width="20" height="20" fill="red"/></marker>
+          <marker id="b-def" markerUnits="userSpaceOnUse" markerWidth="20" markerHeight="20"
+            refX="10" refY="10"><circle cx="10" cy="10" r="10" fill="blue"/></marker>)svg",
+       R"svg(<path id="target" d="M 20 40 L 80 40" stroke="black" marker-start="url(#ref)"
+           marker-end="url(#ref)"/>)svg"},
+  }};
+  struct Edit {
+    const char* name;
+    const char* initialId;  ///< The id `#a` starts with.
+    void (*apply)(SVGDocument& document);
+  };
+  const std::array<Edit, 5> edits = {{
+      {"removed", "ref", [](SVGDocument& d) { d.querySelector("#ref")->setId("a-def"); }},
+      {"moved", "ref",
+       [](SVGDocument& d) {
+         d.querySelector("#ref")->setId("a-def");
+         d.querySelector("#b-def")->setId("ref");
+       }},
+      {"added", "a-def", [](SVGDocument& d) { d.querySelector("#b-def")->setId("ref"); }},
+      {"attribute_removed", "ref",
+       [](SVGDocument& d) {
+         d.querySelector("#ref")->removeAttribute(xml::XMLQualifiedNameRef("id"));
+       }},
+      // The same frame also moves the target, which alone takes the transform-only fast path.
+      {"moved_and_translated", "ref",
+       [](SVGDocument& d) {
+         d.querySelector("#ref")->setId("a-def");
+         d.querySelector("#b-def")->setId("ref");
+         d.querySelector("#target")->cast<SVGGraphicsElement>().setTransform(
+             Transform2d::Translate(Vector2d(6, 4)));
+       }},
+  }};
+  for (const IdRetargetCase& item : kCases) {
+    for (const char* promoted : {"", "#target", "#other"}) {
+      for (const Edit& edit : edits) {
+        // A promoted target whose range loses its bounds (a `<use>` or filter reference that stops
+        // resolving, markers that start to resolve) composes wrongly for another reason (#2879).
+        const std::string_view kindName(item.name);
+        const std::string_view editName(edit.name);
+        if (std::string_view(promoted) == "#target" &&
+            ((editName.ends_with("removed") && (kindName == "use" || kindName == "filter")) ||
+             (editName == "added" && kindName == "marker"))) {
+          continue;
+        }
+        const std::string label = std::string("id_retarget_") + item.name + "_" + edit.name +
+                                  (*promoted == '\0' ? "" : "_promoted_") +
+                                  (*promoted == '\0' ? "" : promoted + 1);
+        SCOPED_TRACE(label);
+        std::string defs(item.defs);
+        defs.replace(defs.find("%s"), 2, edit.initialId);
+        SVGDocument document = parseDocument(
+            std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+              <defs>)svg") +
+            defs + R"svg(</defs><rect width="200" height="100" fill="white"/>)svg" + item.target +
+            R"svg(<rect id="other" x="170" y="5" width="20" height="10" fill="green"/></svg>)svg");
+        CompositorController compositor(document, renderer_);
+        compositor.renderFrame(viewport_);
+        if (*promoted != '\0') {
+          // A path with markers has no range bounds, so its promotion is refused and the case
+          // compares its owning tiles instead.
+          // Before the `added` edit no reference resolves: a `<use>` or filtered target draws
+          // nothing and has no bounds, and a path draws no markers, so it is bounded.
+          const std::string_view kind(item.name);
+          const bool added = std::string_view(edit.name) == "added";
+          const bool refused =
+              (added && (kind == "use" || kind == "filter")) || (!added && kind == "marker");
+          const bool expectLayer = std::string_view(promoted) == "#other" || !refused;
+          ASSERT_EQ(
+              compositor
+                  .promoteEntity(document.querySelector(promoted)->unsafeEntityHandle().entity(),
+                                 InteractionHint::Selection)
+                  .promotedLayer(),
+              expectLayer);
+          compositor.renderFrame(viewport_);
+        }
+        const RendererBitmap before = renderer_.takeSnapshot();
+
+        edit.apply(document);
+        compositor.renderFrame(viewport_);
+        const RendererBitmap composited = renderer_.takeSnapshot();
+        svg::Renderer referenceRenderer;
+        RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
+        const RendererBitmap reference = referenceRenderer.takeSnapshot();
+
+        int changed = -1;
+        {
+          testing::TestPartResultArray ignored;
+          testing::ScopedFakeTestPartResultReporter capture(
+              testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
+          editor::tests::CompareBitmapToBitmap(before, reference, label + "_premise",
+                                               editor::tests::PixelmatchIdentityParams(), &changed);
+        }
+        ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change what the target draws";
+        editor::tests::CompareBitmapToBitmap(composited, reference, label,
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+// An `id` edit that a stylesheet selects on can hide an element with a layer of its own. The
+// layer detectors run on the restyled render tree, so the hidden element's layer is not composed.
+TEST_F(CompositorGoldenTest, IdEditThatHidesALayeredElementDropsItsLayer) {
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <style>#hidden { display: none; }</style>
+      <defs><filter id="f"><feOffset dx="2" dy="2"/></filter></defs>
+      <rect width="200" height="100" fill="white"/>
+      <circle id="target" cx="100" cy="50" r="20" fill="purple" filter="url(#f)"/>
+    </svg>)svg");
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(viewport_);
+  compositor.renderFrame(viewport_);
+  const Entity target = document.querySelector("#target")->unsafeEntityHandle().entity();
+  ASSERT_NE(compositor.findLayerForTest(target), nullptr) << "the filtered circle has a layer";
+
+  document.querySelector("#target")->setId("hidden");
+  compositor.renderFrame(viewport_);
+  EXPECT_EQ(compositor.findLayerForTest(target), nullptr);
+  svg::Renderer referenceRenderer;
+  RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
+  editor::tests::CompareBitmapToBitmap(renderer_.takeSnapshot(), referenceRenderer.takeSnapshot(),
+                                       "id_edit_hides_layered_element",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// The same, in a frame that also moves a dragged element: that move alone takes the transform-only
+// fast path, and the detectors must still see the restyled render tree.
+TEST_F(CompositorGoldenTest, IdEditThatHidesALayeredElementDuringADragDropsItsLayer) {
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <style>#hidden { display: none; }</style>
+      <defs><filter id="f"><feOffset dx="2" dy="2"/></filter></defs>
+      <rect width="200" height="100" fill="white"/>
+      <circle id="target" cx="100" cy="50" r="20" fill="purple" filter="url(#f)"/>
+      <rect id="drag" x="150" y="40" width="30" height="30" fill="blue"/>
+    </svg>)svg");
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(viewport_);
+  const Entity drag = document.querySelector("#drag")->unsafeEntityHandle().entity();
+  ASSERT_EQ(compositor.promoteEntity(drag, InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::PromotedLayer);
+  compositor.renderFrame(viewport_);
+  compositor.renderFrame(viewport_);
+  const Entity target = document.querySelector("#target")->unsafeEntityHandle().entity();
+  ASSERT_NE(compositor.findLayerForTest(target), nullptr) << "the filtered circle has a layer";
+
+  document.querySelector("#target")->setId("hidden");
+  document.querySelector("#drag")->cast<SVGGraphicsElement>().setTransform(
+      Transform2d::Translate(Vector2d(7, 3)));
+  for (int frame = 0; frame < 2; ++frame) {
+    compositor.renderFrame(viewport_);
+    EXPECT_EQ(compositor.findLayerForTest(target), nullptr) << "frame " << frame;
+    svg::Renderer referenceRenderer;
+    RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
+    editor::tests::CompareBitmapToBitmap(
+        renderer_.takeSnapshot(), referenceRenderer.takeSnapshot(),
+        "id_edit_hides_layered_element_during_drag_" + std::to_string(frame),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// The editor's structural writeback replaces the document with a reparsed one and remaps the
+// compositor's cached layers and tiles onto it. The ids the parser assigned are not edits, so the
+// unchanged layers survive the remap; an `id` edit made on the new document before its first frame
+// still reaches the frame, for static content, a promoted element and a mandatory filter layer.
+TEST_F(CompositorGoldenTest, IdEditAfterAStructuralRemapRedrawsTheReferencingElement) {
+  const char* kSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <defs>
+        <clipPath id="a"><rect width="100" height="100"/></clipPath>
+        <clipPath id="b"><rect x="100" width="100" height="100"/></clipPath>
+        <filter id="f"><feOffset dx="12"/></filter>
+        <filter id="g"><feOffset dy="12"/></filter>
+      </defs>
+      <rect width="200" height="100" fill="white"/>
+      <rect id="clipped" width="200" height="60" fill="blue" clip-path="url(#a)"/>
+      <g id="glow" filter="url(#f)"><circle cx="60" cy="70" r="12" fill="orange"/></g>
+      <rect id="other" x="170" y="5" width="20" height="10" fill="green"/>
+    </svg>)svg";
+  for (const char* promoted : {"#other", "#clipped"}) {
+    SCOPED_TRACE(promoted);
+    SVGDocument document = parseDocument(kSource);
+    CompositorController compositor(document, renderer_);
+    ASSERT_EQ(
+        compositor.promoteEntity(document.querySelector(promoted)->unsafeEntityHandle().entity(),
+                                 InteractionHint::Selection),
+        CompositorController::PromoteResult::PromotedLayer);
+    compositor.renderFrame(viewport_);
+    compositor.renderFrame(viewport_);
+
+    SVGDocument reparsed = parseDocument(kSource);
+    EXPECT_FALSE(reparsed.unsafeRegistry().ctx().get<components::RenderTreeState>().idsChanged)
+        << "the ids a parse assigns are not edits";
+    const std::unordered_map<Entity, Entity> remap = BuildStructuralEntityRemap(document, reparsed);
+    ASSERT_FALSE(remap.empty());
+    document = std::move(reparsed);
+    ASSERT_TRUE(compositor.remapAfterStructuralReplace(remap));
+
+    document.querySelector("#a")->setId("old-a");
+    document.querySelector("#b")->setId("a");
+    document.querySelector("#f")->setId("old-f");
+    document.querySelector("#g")->setId("f");
+    for (int frame = 0; frame < 2; ++frame) {
+      compositor.renderFrame(viewport_);
+      svg::Renderer referenceRenderer;
+      RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
+      editor::tests::CompareBitmapToBitmap(renderer_.takeSnapshot(),
+                                           referenceRenderer.takeSnapshot(),
+                                           std::string("id_edit_after_structural_remap_") +
+                                               (promoted + 1) + "_" + std::to_string(frame),
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// Only an edit that can retarget references (an `id` edit) or rebuild the tree (a stylesheet edit)
+// redraws every tile. Each edit is applied after warm frames, with `#drag` held in an active drag
+// and a filtered element in a layer of its own; the case prints which invalidation the edit
+// requested and how many tiles the next frame re-rasterized, and checks the frame against a full
+// render. Interactive edits keep their precise invalidation, including ones that request a
+// document-wide restyle, and a drag move takes the fast path and re-rasterizes nothing.
+TEST_F(CompositorGoldenTest, OnlyEditsThatMayRetargetReferencesRedrawEveryTile) {
+  struct Edit {
+    const char* name;
+    bool redrawsEverything;  ///< Whether the edit may retarget references, so every tile redraws.
+    void (*apply)(SVGDocument& document);
+  };
+  const std::array<Edit, 9> edits = {{
+      {"drag_move", false,
+       [](SVGDocument& d) {
+         d.querySelector("#drag")->cast<SVGGraphicsElement>().setTransform(
+             Transform2d::Translate(Vector2d(7, 3)));
+       }},
+      {"fill", false,
+       [](SVGDocument& d) {
+         d.querySelector("#plain")->setAttribute(xml::XMLQualifiedNameRef("fill"), "orange");
+       }},
+      {"opacity", false,
+       [](SVGDocument& d) {
+         d.querySelector("#plain")->setAttribute(xml::XMLQualifiedNameRef("opacity"), "0.5");
+       }},
+      {"geometry", false,
+       [](SVGDocument& d) {
+         d.querySelector("#plain")->setAttribute(xml::XMLQualifiedNameRef("width"), "30");
+       }},
+      {"style_attribute", false,
+       [](SVGDocument& d) {
+         d.querySelector("#plain")->setAttribute(xml::XMLQualifiedNameRef("style"), "fill: teal");
+       }},
+      {"class", false,
+       [](SVGDocument& d) {
+         d.querySelector("#plain")->setAttribute(xml::XMLQualifiedNameRef("class"), "hot");
+       }},
+      {"id", true, [](SVGDocument& d) { d.querySelector("#plain")->setId("renamed"); }},
+      {"generic_attribute", false,
+       [](SVGDocument& d) {
+         d.querySelector("#plain")->setAttribute(xml::XMLQualifiedNameRef("data-note"), "x");
+       }},
+      {"stylesheet", true,
+       [](SVGDocument& d) {
+         d.querySelector("style")->cast<SVGStyleElement>().setContents(".hot { fill: navy; }");
+       }},
+  }};
+  for (const Edit& edit : edits) {
+    SCOPED_TRACE(edit.name);
+    SVGDocument document = parseDocument(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+        <style>.hot { fill: maroon; }</style>
+        <defs><filter id="f"><feOffset dx="2" dy="2"/></filter></defs>
+        <rect width="200" height="100" fill="white"/>
+        <rect id="plain" x="10" y="10" width="40" height="30" fill="green"/>
+        <circle cx="100" cy="50" r="20" fill="purple" filter="url(#f)"/>
+        <rect id="drag" x="150" y="40" width="30" height="30" fill="blue"/>
+      </svg>)svg");
+    CompositorController compositor(document, renderer_);
+    compositor.renderFrame(viewport_);
+    const Entity drag = document.querySelector("#drag")->unsafeEntityHandle().entity();
+    ASSERT_EQ(compositor.promoteEntity(drag, InteractionHint::ActiveDrag),
+              CompositorController::PromoteResult::PromotedLayer);
+    compositor.renderFrame(viewport_);
+    compositor.renderFrame(viewport_);
+    std::map<uint64_t, uint64_t> generations;
+    const auto recordGenerations = [&] {
+      generations.clear();
+      for (const CompositorTile& tile : compositor.snapshotTilesForUpload()) {
+        generations[tile.tileId] = tile.generation;
+      }
+    };
+    int tiles = 0;
+    const auto countRedrawn = [&] {
+      int redrawn = 0;
+      tiles = 0;
+      for (const CompositorTile& tile : compositor.snapshotTilesForUpload()) {
+        ++tiles;
+        const auto it = generations.find(tile.tileId);
+        if (it == generations.end() || it->second != tile.generation) {
+          ++redrawn;
+        }
+      }
+      return redrawn;
+    };
+    recordGenerations();
+    uint64_t fastPathFrames = compositor.fastPathCountersForTesting().fastPathFrames;
+
+    edit.apply(document);
+    const auto& state = document.unsafeRegistry().ctx().get<components::RenderTreeState>();
+    std::cout << "[restyle-cost] " << edit.name
+              << ": document-wide restyle=" << state.needsFullStyleRecompute
+              << " full rebuild=" << state.needsFullRebuild << " ids changed=" << state.idsChanged
+              << "\n";
+    compositor.renderFrame(viewport_);
+
+    const int redrawn = countRedrawn();
+    std::cout << "[restyle-cost] " << edit.name << ": " << redrawn << " of " << tiles
+              << " tiles re-rasterized, rasterize "
+              << compositor.lastRenderFrameStats().cachedRasterizeMs +
+                     compositor.lastRenderFrameStats().immediateRasterizeMs
+              << " ms\n";
+    if (std::string_view(edit.name) == "drag_move") {
+      EXPECT_EQ(compositor.fastPathCountersForTesting().fastPathFrames, fastPathFrames + 1u);
+      EXPECT_EQ(redrawn, 0) << "a drag move reuses every tile";
+    } else if (edit.redrawsEverything) {
+      EXPECT_EQ(redrawn, tiles) << "an edit that may retarget references redraws every tile";
+    } else {
+      EXPECT_LT(redrawn, tiles) << "a precise edit keeps the tiles it does not touch";
+    }
+    svg::Renderer referenceRenderer;
+    RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
+    editor::tests::CompareBitmapToBitmap(renderer_.takeSnapshot(), referenceRenderer.takeSnapshot(),
+                                         std::string("restyle_cost_") + edit.name,
+                                         editor::tests::PixelmatchIdentityParams());
+
+    if (edit.redrawsEverything) {
+      // The invalidation lasts one frame: the next drag move takes the fast path again and
+      // reuses every tile.
+      recordGenerations();
+      fastPathFrames = compositor.fastPathCountersForTesting().fastPathFrames;
+      document.querySelector("#drag")->cast<SVGGraphicsElement>().setTransform(
+          Transform2d::Translate(Vector2d(9, 4)));
+      compositor.renderFrame(viewport_);
+      EXPECT_EQ(compositor.fastPathCountersForTesting().fastPathFrames, fastPathFrames + 1u);
+      EXPECT_EQ(countRedrawn(), 0) << "the frame after the edit reuses every tile";
+    }
+  }
 }
 
 // Editor-reported QA regression (#3, "hiding a layer leaves a ghost"): toggling

@@ -1957,6 +1957,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   const bool anyEntityDirty = !dirtyEntitySnapshot.empty();
   const bool needsFullRebuild = registry.ctx().contains<components::RenderTreeState>() &&
                                 registry.ctx().get<components::RenderTreeState>().needsFullRebuild;
+  consumeIdEdits(registry);
   // `documentDirty` gets flipped to false further down if the fast-path
   // handles the dirty set surgically, so that the subsequent prepare /
   // detector / rasterize steps take the "nothing changed" branch.
@@ -2855,6 +2856,22 @@ size_t CompositorController::findSegmentForEntity(Entity entity) const {
     }
   }
   return layers_.size();
+}
+
+void CompositorController::consumeIdEdits(Registry& registry) {
+  auto* state = registry.ctx().find<components::RenderTreeState>();
+  if (state == nullptr || !state->idsChanged) {
+    return;
+  }
+  // An `id` edit marks no entity dirty, but it can retarget any paint, `<use>`, clip, mask, filter
+  // or marker reference to either id. No cached tile or layer can be trusted to still show what its
+  // references resolve to, so the composition is rebuilt; `rootDirty_` persists until a frame does
+  // that, so the edit is not lost if this frame ends early. The layer detectors must also see the
+  // restyled render tree, which rescanning them after the next prepare does; it also keeps a drag
+  // in the same frame off the transform-only fast path, which skips both.
+  rootDirty_ = true;
+  hintsScanned_ = false;
+  state->idsChanged = false;
 }
 
 void CompositorController::markAllSegmentsDirty() {
