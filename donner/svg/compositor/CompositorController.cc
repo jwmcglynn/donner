@@ -514,6 +514,97 @@ CompositorController::interactionRefusalForFrame(Registry& registry, Entity enti
   return reason;
 }
 
+bool CompositorController::canReuseTranslatedLayerForFastPath(
+    Registry& registry, Entity entity, const CompositorLayer& layer,
+    const components::RenderingInstanceComponent& instance, const RenderViewport& viewport,
+    const Transform2d& surfaceFromCanvas, const Transform2d& bitmapEntityFromEntity) const {
+  if (!instance.resolvedFilter.has_value()) {
+    return true;
+  }
+  const bool isInteractionLayer = activeHints_.contains(entity);
+  if (!bitmapEntityFromEntity.isTranslation()) {
+    return isInteractionLayer;
+  }
+  const Transform2d prevCanvasFromBitmap = layer.bitmapEntityFromWorldTransform()->inverse() *
+                                           (instance.worldFromEntityTransform * surfaceFromCanvas);
+  if (!prevCanvasFromBitmap.isTranslation()) {
+    return isInteractionLayer;
+  }
+  if (WithoutComposeTranslationResidue(bitmapEntityFromEntity).isIdentity() &&
+      WithoutComposeTranslationResidue(prevCanvasFromBitmap).isIdentity()) {
+    return true;
+  }
+
+  RendererDriver boundsDriver(renderer());
+  const std::optional<Box2d> currentRicBounds = boundsDriver.computeEntityRangeBounds(
+      registry, layer.firstEntity(), layer.lastEntity(), viewport, surfaceFromCanvas,
+      RendererDriver::EntityRangeBoundsOptions{
+          .clipToCanvas = false,
+          .allowMaskSuperset = true,
+      });
+  if (!currentRicBounds.has_value()) {
+    return false;
+  }
+  const Vector2d prevOffset = prevCanvasFromBitmap.translation();
+  const Vector2d newOffset = bitmapEntityFromEntity.translation();
+  const Box2d stampBounds(currentRicBounds->topLeft - prevOffset,
+                          currentRicBounds->bottomRight - prevOffset);
+  const Box2d newBounds(stampBounds.topLeft + newOffset, stampBounds.bottomRight + newOffset);
+  if (PaddedLayerBoundsCrossCanvas(newBounds, viewport)) {
+    return false;
+  }
+  return isInteractionLayer || !PaddedLayerBoundsCrossCanvas(stampBounds, viewport);
+}
+
+bool CompositorController::canReuseTranslatedNonInteractionLayer(
+    Registry& registry, const CompositorLayer& layer, const RenderViewport& viewport,
+    const Transform2d& surfaceFromCanvas, const Vector2d& translation) const {
+  RendererDriver boundsDriver(renderer());
+  const std::optional<Box2d> newBounds = boundsDriver.computeEntityRangeBounds(
+      registry, layer.firstEntity(), layer.lastEntity(), viewport, surfaceFromCanvas,
+      RendererDriver::EntityRangeBoundsOptions{
+          .clipToCanvas = false,
+          .allowMaskSuperset = true,
+      });
+  if (!newBounds.has_value()) {
+    return false;
+  }
+  const Box2d stampBounds(newBounds->topLeft - translation, newBounds->bottomRight - translation);
+  return !PaddedLayerBoundsCrossCanvas(stampBounds, viewport) &&
+         !PaddedLayerBoundsCrossCanvas(*newBounds, viewport);
+}
+
+void CompositorController::updateTranslatedLayerComposeTransforms(
+    Registry& registry, const RenderViewport& viewport, const Transform2d& surfaceFromCanvas) {
+  for (auto& layer : layers_) {
+    if (!layer.hasRenderablePayload() || !layer.bitmapEntityFromWorldTransform().has_value()) {
+      continue;
+    }
+    if (!registry.valid(layer.entity()) ||
+        !registry.all_of<components::RenderingInstanceComponent>(layer.entity())) {
+      continue;
+    }
+    const auto& instance = registry.get<components::RenderingInstanceComponent>(layer.entity());
+    const Transform2d& bitmapEntityFromWorldAtStamp = *layer.bitmapEntityFromWorldTransform();
+    const Transform2d canvasFromBitmap = bitmapEntityFromWorldAtStamp.inverse() *
+                                         (instance.worldFromEntityTransform * surfaceFromCanvas);
+    if (!canvasFromBitmap.isTranslation()) {
+      continue;
+    }
+    const Transform2d snappedCanvasFromBitmap = WithoutComposeTranslationResidue(canvasFromBitmap);
+    const bool invalidFilteredMove =
+        !activeHints_.contains(layer.entity()) && instance.resolvedFilter.has_value() &&
+        !snappedCanvasFromBitmap.isIdentity() &&
+        !canReuseTranslatedNonInteractionLayer(registry, layer, viewport, surfaceFromCanvas,
+                                               snappedCanvasFromBitmap.translation());
+    if (invalidFilteredMove) {
+      layer.markDirty();
+      continue;
+    }
+    layer.setCanvasFromBitmap(snappedCanvasFromBitmap);
+  }
+}
+
 bool CompositorController::hasDirtyFilteredInteraction(
     Registry& registry, const std::vector<Entity>& transformDirtyEntities) const {
   for (const auto& [entity, hint] : activeHints_) {
@@ -2076,6 +2167,11 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
       const Transform2d bitmapEntityFromEntity =
           matchedLayer->bitmapEntityFromWorldTransform()->inverse() *
           (newWorldFromEntity * surfaceFromCanvas);
+      const auto& instance = registry.get<components::RenderingInstanceComponent>(entity);
+      if (!canReuseTranslatedLayerForFastPath(registry, entity, *matchedLayer, instance, viewport,
+                                              surfaceFromCanvas, bitmapEntityFromEntity)) {
+        return false;
+      }
 
       const bool isSubtree =
           matchedLayer->firstEntity() != entity || matchedLayer->lastEntity() != entity;
@@ -2390,32 +2486,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // pins the 2× canvas (retina/zoomed) drag delta and
   // `LayerComposeOffsetReflectsDocumentDeltaForResizedElement` pins
   // the previously-resized-element drag delta.
-  for (auto& layer : layers_) {
-    if (!layer.hasRenderablePayload() || !layer.bitmapEntityFromWorldTransform().has_value()) {
-      continue;
-    }
-    if (!registry.valid(layer.entity()) ||
-        !registry.all_of<components::RenderingInstanceComponent>(layer.entity())) {
-      continue;
-    }
-    const auto& instance = registry.get<components::RenderingInstanceComponent>(layer.entity());
-    const Transform2d& bitmapStamp = *layer.bitmapEntityFromWorldTransform();
-    // Compose transform mapping the cached bitmap's stamped canvas space to
-    // the current canvas. The inverse stamp walks from stamped canvas/entity
-    // space back to entity-local, then the current RIC transform walks forward
-    // to the current canvas position.
-    // `LayerComposeOffsetReflectsDocumentDeltaForResizedElement` pins the
-    // non-identity-scale case.
-    const Transform2d canvasFromBitmap =
-        bitmapStamp.inverse() * (instance.worldFromEntityTransform * surfaceFromCanvas);
-    if (canvasFromBitmap.isTranslation()) {
-      layer.setCanvasFromBitmap(WithoutComposeTranslationResidue(canvasFromBitmap));
-    }
-    // Non-translation deltas (scale / rotate of an ancestor) require a
-    // re-rasterize; `consumeDirtyFlags` / the rasterize loop handle
-    // that via `layer.markDirty()`. We just silently leave those
-    // layers alone here.
-  }
+  updateTranslatedLayerComposeTransforms(registry, viewport, surfaceFromCanvas);
 
   if (!offscreenSupportKnown_) {
     // Probe through the pool: a successful probe leaves its instance pooled

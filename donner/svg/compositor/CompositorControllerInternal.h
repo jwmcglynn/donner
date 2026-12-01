@@ -41,6 +41,8 @@ struct LayerRasterGeometry {
 
 inline constexpr std::uint64_t kMaximumInteractionTilePixels = 4ULL * 1024 * 1024;
 inline constexpr int kMaximumInteractionTileSidePx = 4096;
+/// Padding in pixels added around tight layer bounds for AA and filter-edge halos before snapping.
+inline constexpr double kLayerEdgePaddingPx = 2.0;
 
 /// Deterministic cost estimate for a static paint-order span.
 struct StaticSpanCostEstimate {
@@ -110,6 +112,9 @@ RendererBitmap TransparentPlaceholderBitmap();
 /// True when @p bounds are finite and, grown by @p paddingPx on every side and snapped outward to
 /// whole pixels, still miss a canvas of @p canvasSize: the content has no pixels on the canvas.
 bool PaddedBoundsMissCanvas(const Box2d& bounds, double paddingPx, const Vector2d& canvasSize);
+/// True when @p unclippedBounds are non-finite or, grown by @ref kLayerEdgePaddingPx on every
+/// side, extend past `[0, viewport.size]` on either axis.
+bool PaddedLayerBoundsCrossCanvas(const Box2d& unclippedBounds, const RenderViewport& viewport);
 /// The layer's CPU bitmap when it holds publishable pixels, without reading a texture back; null
 /// for a texture payload, a placeholder, or no payload.
 const RendererBitmap* PublicLayerBitmap(const CompositorLayer& layer);

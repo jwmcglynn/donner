@@ -2314,9 +2314,51 @@ TEST_F(CompositorControllerTest, EditorPromotedLayerAlsoUsesIntrinsicSize) {
 
 TEST_F(CompositorControllerTest, IntrinsicSizeLayerFastPathTranslationStillWorks) {
   // The fast-path delta math is independent of bitmap size. Verify
-  // that a translation applied to a mandatory-filter parent group
+  // that a translation applied to an in-bounds mandatory-filter parent group
   // produces the expected `canvasFromBitmap` translation on top of
   // the layer's stable canvasOffset.
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <filter id="f"><feGaussianBlur stdDeviation="1"/></filter>
+    </defs>
+    <g id="target" filter="url(#f)">
+      <rect x="20" y="20" width="20" height="20" fill="red"/>
+    </g>
+  )svg",
+                                      Vector2i(200, 100));
+
+  configureMockForCaching();
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(RenderViewport{Vector2d(200, 100)});
+
+  auto target = document.querySelector("#target");
+  ASSERT_TRUE(target.has_value());
+
+  // Rasterize-time: canvasFromBitmap is identity, canvasOffset is the
+  // bitmap's intrinsic position.
+  const auto* layerBefore = compositor.findLayerForTest(target->unsafeEntityHandle().entity());
+  ASSERT_NE(layerBefore, nullptr);
+  const Vector2d offsetAtRasterize = layerBefore->canvasOffset();
+  EXPECT_GT(offsetAtRasterize.x, 0.0);
+  EXPECT_GT(offsetAtRasterize.y, 0.0);
+
+  // Translate the group by (5, 10) in DOM space.
+  target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(5.0, 10.0));
+  compositor.renderFrame(RenderViewport{Vector2d(200, 100)});
+
+  const auto* layerAfter = compositor.findLayerForTest(target->unsafeEntityHandle().entity());
+  ASSERT_NE(layerAfter, nullptr);
+  EXPECT_EQ(layerAfter->canvasOffset(), offsetAtRasterize)
+      << "canvasOffset stays put - only canvasFromBitmap encodes the drag delta.";
+  const Transform2d xform = layerAfter->canvasFromBitmap();
+  EXPECT_TRUE(xform.isTranslation());
+  EXPECT_NEAR(xform.translation().x, 5.0, 1e-10);
+  EXPECT_NEAR(xform.translation().y, 10.0, 1e-10);
+}
+
+TEST_F(CompositorControllerTest, CanvasClippedMandatoryFilterLayerRerasterizesOnTranslation) {
+  // A mandatory filter layer whose default -10% filter region starts clipped against the canvas
+  // edge (at (0, 0)) must re-rasterize when translated inward rather than sliding the clipped tile.
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="f"><feGaussianBlur stdDeviation="1"/></filter>
@@ -2334,24 +2376,17 @@ TEST_F(CompositorControllerTest, IntrinsicSizeLayerFastPathTranslationStillWorks
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  // Rasterize-time: canvasFromBitmap is identity, canvasOffset is the
-  // bitmap's intrinsic position.
   const auto* layerBefore = compositor.findLayerForTest(target->unsafeEntityHandle().entity());
   ASSERT_NE(layerBefore, nullptr);
-  const Vector2d offsetAtRasterize = layerBefore->canvasOffset();
+  EXPECT_EQ(layerBefore->canvasOffset(), Vector2d(0.0, 0.0));
 
-  // Translate the group by (5, 10) in DOM space.
   target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(5.0, 10.0));
   compositor.renderFrame(RenderViewport{Vector2d(200, 100)});
 
   const auto* layerAfter = compositor.findLayerForTest(target->unsafeEntityHandle().entity());
   ASSERT_NE(layerAfter, nullptr);
-  EXPECT_EQ(layerAfter->canvasOffset(), offsetAtRasterize)
-      << "canvasOffset stays put - only canvasFromBitmap encodes the drag delta.";
-  const Transform2d xform = layerAfter->canvasFromBitmap();
-  EXPECT_TRUE(xform.isTranslation());
-  EXPECT_NEAR(xform.translation().x, 5.0, 1e-10);
-  EXPECT_NEAR(xform.translation().y, 10.0, 1e-10);
+  EXPECT_EQ(layerAfter->canvasOffset(), Vector2d(1.0, 6.0));
+  EXPECT_EQ(layerAfter->canvasFromBitmap(), Transform2d());
 }
 
 TEST_F(CompositorControllerTest, MandatoryFilterLayerSurvivesCanvasResize) {

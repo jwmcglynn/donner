@@ -6478,6 +6478,8 @@ struct DrawnContentCase {
   /// stays in its owning tiles.
   CompositorController::PromoteResult::Code expectedPromotion =
       CompositorController::PromoteResult::PromotedLayer;
+  /// When true, compare every frame with zero pixel/channel allowance (`PixelmatchIdentityParams`).
+  bool exactIdentity = false;
 };
 
 void PrintTo(const DrawnContentCase& value, std::ostream* os) {
@@ -6555,8 +6557,8 @@ constexpr std::string_view kMarkerLeaf = R"svg(
   </svg>)svg";
 
 /// The path with markers of `kMarkerLeaf`, filtered: the filter region bounds the markers, so the
-/// path can be promoted with its markers in its layer. Its case does not move it: a move that
-/// carries filter output across the canvas edge differs from a fresh render (#2517).
+/// path can be promoted with its markers in its layer. Moving it carries filter output across the
+/// canvas edge, exercising canvas-clipped mandatory filter re-rasterization.
 constexpr std::string_view kFilteredMarkerLeaf = R"svg(
   <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
     <defs>
@@ -6572,6 +6574,37 @@ constexpr std::string_view kFilteredMarkerLeaf = R"svg(
     <path id="target" d="M 20 60 L 76 60" stroke="#333" stroke-width="2" fill="none"
           marker-start="url(#mk)" marker-end="url(#mk)" filter="url(#f)"/>
     <rect x="8" y="8" width="20" height="20" fill="#06c"/>
+  </svg>)svg";
+
+/// A filtered text element with an identity `feOffset`, between two plain rects.
+constexpr std::string_view kFilteredTextLeaf = R"svg(
+  <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+    <defs><filter id="f"><feOffset dx="0" dy="0"/></filter></defs>
+    <rect width="96" height="96" fill="#eee"/>
+    <text id="target" x="8" y="44" font-size="40" fill="#333" filter="url(#f)">Text</text>
+    <rect x="8" y="56" width="20" height="20" fill="#06c"/>
+  </svg>)svg";
+
+/// A filtered text element that starts partially clipped at the left canvas edge and moves onto
+/// the canvas, ensuring a canvas-clipped mandatory tile is not reused after moving inward.
+constexpr std::string_view kFilteredTextLeafEnteringCanvas = R"svg(
+  <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+    <defs><filter id="f"><feOffset dx="0" dy="0"/></filter></defs>
+    <rect width="96" height="96" fill="#eee"/>
+    <text id="target" x="-12" y="44" font-size="40" fill="#333" filter="url(#f)">Text</text>
+    <rect x="8" y="56" width="20" height="20" fill="#06c"/>
+  </svg>)svg";
+
+/// A filtered text element inside an unpromoted parent group that translates across the canvas
+/// edge, exercising mandatory descendant layer invalidation after document preparation.
+constexpr std::string_view kFilteredTextInMovedGroup = R"svg(
+  <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+    <defs><filter id="f"><feOffset dx="0" dy="0"/></filter></defs>
+    <rect width="96" height="96" fill="#eee"/>
+    <g id="target">
+      <text x="8" y="44" font-size="40" fill="#333" filter="url(#f)">Text</text>
+    </g>
+    <rect x="8" y="56" width="20" height="20" fill="#06c"/>
   </svg>)svg";
 
 /// Opaque text with no children, between two plain rects.
@@ -6667,9 +6700,7 @@ constexpr std::string_view kTextSpanPatternBeforeLayer = R"svg(
   </svg>)svg";
 
 /// A filtered text whose "xt" span paints its own pattern. The filter gives the text a layer, and
-/// the span's pattern content follows the text in paint order, so the layer must cover it. The text
-/// is not moved: a moved filtered text differs from a fresh render by a few pixels even without
-/// span paint.
+/// the span's pattern content follows the text in paint order, so the layer must cover it.
 constexpr std::string_view kFilteredTextSpanPattern = R"svg(
   <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
     <defs>
@@ -6915,7 +6946,8 @@ TEST_P(CompositorDrawnContentTest, ComposedFramesMatchFreshRender) {
     editor::tests::CompareBitmapToBitmap(
         renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
         std::string(item.name) + "_" + label,
-        editor::tests::ApprovedPixelToleranceParams(0.01f, 0, true));
+        item.exactIdentity ? editor::tests::PixelmatchIdentityParams()
+                           : editor::tests::ApprovedPixelToleranceParams(0.01f, 0, true));
   };
   for (int frame = 0; frame < 3; ++frame) {
     if (frame == 1 && item.promote != nullptr) {
@@ -6956,7 +6988,16 @@ INSTANTIATE_TEST_SUITE_P(
         DrawnContentCase{"masked_leaf_with_masked_mask_content", kMaskedLeafWithMaskedMaskContent,
                          nullptr},
         DrawnContentCase{"translucent_pattern_leaf", kTranslucentPatternLeaf, nullptr},
-        DrawnContentCase{"promoted_filtered_marker_leaf", kFilteredMarkerLeaf, "#target"},
+        DrawnContentCase{"promoted_filtered_marker_leaf", kFilteredMarkerLeaf, "#target", "#target",
+                         false, CompositorController::PromoteResult::PromotedLayer, true},
+        DrawnContentCase{"filtered_text_leaf", kFilteredTextLeaf, nullptr, "#target", false,
+                         CompositorController::PromoteResult::PromotedLayer, true},
+        DrawnContentCase{"filtered_text_leaf_entering_canvas", kFilteredTextLeafEnteringCanvas,
+                         nullptr, "#target", false,
+                         CompositorController::PromoteResult::PromotedLayer, true},
+        DrawnContentCase{"filtered_text_in_moved_group", kFilteredTextInMovedGroup, nullptr,
+                         "#target", false, CompositorController::PromoteResult::PromotedLayer,
+                         true},
         DrawnContentCase{"refused_marker_leaf", kMarkerLeaf, "#target", "#target", false,
                          CompositorController::PromoteResult::OwningTilesRequired},
         DrawnContentCase{"refused_text_leaf", kTextLeaf, "#target", "#target", false,
@@ -6964,7 +7005,8 @@ INSTANTIATE_TEST_SUITE_P(
         DrawnContentCase{"refused_image_leaf", kImageLeaf, "#target", "#target", false,
                          CompositorController::PromoteResult::OwningTilesRequired},
         DrawnContentCase{"promoted_pattern_leaf", kPatternLeaf, "#target", "#target"},
-        DrawnContentCase{"filtered_text_span_pattern", kFilteredTextSpanPattern, nullptr},
+        DrawnContentCase{"filtered_text_span_pattern", kFilteredTextSpanPattern, nullptr, "#target",
+                         false, CompositorController::PromoteResult::PromotedLayer, true},
         DrawnContentCase{"text_span_pattern_before_layer", kTextSpanPatternBeforeLayer, nullptr,
                          "#target"},
         DrawnContentCase{"pattern_before_layer", kPatternBeforeLayer, nullptr, "#target"},
