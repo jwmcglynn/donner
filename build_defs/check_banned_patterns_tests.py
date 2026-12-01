@@ -23,6 +23,11 @@ check_banned_patterns = importlib.util.module_from_spec(_CHECKER_SPEC)
 _CHECKER_SPEC.loader.exec_module(check_banned_patterns)
 
 
+def _complex_branches(count: int = 11) -> str:
+    """Return a function body with `count` decision points, one above the limit by default."""
+    return "\n".join(f"  if (value == {index}) {{ value += {index}; }}" for index in range(count))
+
+
 def _write_xml_scan_allowlist_files(root: Path) -> None:
     """Create every exempt file, and every allowlisted file with exactly its capped site count."""
     for relative_path in check_banned_patterns._XML_SCAN_EXEMPT_PATHS:
@@ -613,6 +618,213 @@ const char* text = "it's quoted";
                     ),
                 )
                 self.assertEqual([], errors)
+
+    def test_renamed_identifier_strips_matching_role_suffix_only(self):
+        cases = (
+            ("donner/a/OldWorker.cc", "donner/a/NewThread.cc", ("OldWorker", "NewThread")),
+            ("donner/a/OldWorker_tests.cc", "donner/a/NewThread_tests.cc",
+             ("OldWorker", "NewThread")),
+            ("donner/a/OldWorkerFilter_tests.cc", "donner/a/NewThreadFilter_tests.cc",
+             ("OldWorkerFilter", "NewThreadFilter")),
+            ("donner/a/AsyncRenderer.cc", "donner/a/AsyncRenderWorker.cc",
+             ("AsyncRenderer", "AsyncRenderWorker")),
+            ("donner/a/Worker.cc", "donner/a/WorkerPool.cc", ("Worker", "WorkerPool")),
+            ("donner/a/OldWorker_tests.cc", "donner/a/OldWorker_fuzzer.cc", None),
+            ("donner/a/OldWorker.cc", "donner/b/OldWorker.cc", None),
+        )
+        for old_path, new_path, expected in cases:
+            with self.subTest(old_path=old_path, new_path=new_path):
+                self.assertEqual(
+                    expected, check_banned_patterns._renamed_identifier(old_path, new_path)
+                )
+
+    def test_renamed_class_matches_baseline_only_with_its_rename(self):
+        baseline = "void OldWorker::run(int value) {\n" + _complex_branches() + "\n}\n"
+        path = self._write_source(baseline.replace("OldWorker", "NewThread"), "NewThread.cc")
+        for renamed_identifier, expected_errors in (
+            (("OldWorker", "NewThread"), 0),
+            (None, 1),
+            (("OtherWorker", "NewThread"), 1),
+        ):
+            with self.subTest(renamed_identifier=renamed_identifier):
+                errors = check_banned_patterns.check_file(
+                    path,
+                    check_method_complexity=True,
+                    method_complexity_baseline=check_banned_patterns._strip_comments_and_strings(
+                        baseline
+                    ),
+                    method_complexity_baseline_renamed_identifier=renamed_identifier,
+                )
+                self.assertEqual(expected_errors, len(errors), errors)
+
+    def test_shared_prefix_rename_preserves_other_types_and_matches_test_fixture(self):
+        baseline = (
+            "void AsyncRenderer::workerLoop(svg::Renderer& renderer, int value) {\n"
+            + _complex_branches()
+            + "\n}\n"
+        )
+        renamed = baseline.replace("AsyncRenderer::", "AsyncRenderWorker::")
+        path = self._write_source(renamed, "AsyncRenderWorker.cc")
+        errors = check_banned_patterns.check_file(
+            path,
+            check_method_complexity=True,
+            method_complexity_baseline=check_banned_patterns._strip_comments_and_strings(baseline),
+            method_complexity_baseline_renamed_identifier=check_banned_patterns._renamed_identifier(
+                "donner/editor/AsyncRenderer.cc", "donner/editor/AsyncRenderWorker.cc"
+            ),
+        )
+        self.assertEqual([], errors)
+
+        test_baseline = (
+            "void OldWorkerFilterTest::helper(int value) {\n" + _complex_branches() + "\n}\n"
+        )
+        test_path = self._write_source(
+            test_baseline.replace("OldWorkerFilterTest", "NewThreadFilterTest"),
+            "NewThreadFilter_tests.cc",
+        )
+        test_errors = check_banned_patterns.check_file(
+            test_path,
+            check_method_complexity=True,
+            method_complexity_baseline=check_banned_patterns._strip_comments_and_strings(
+                test_baseline
+            ),
+            method_complexity_baseline_renamed_identifier=check_banned_patterns._renamed_identifier(
+                "donner/a/OldWorkerFilter_tests.cc", "donner/a/NewThreadFilter_tests.cc"
+            ),
+        )
+        self.assertEqual([], test_errors)
+
+    def _check_after_rename(
+        self, current_suffix: str = "", *, rename: bool = True, grow: bool = False
+    ):
+        """Commit a complex baseline, optionally rename file and class, and run the checker."""
+        source = (
+            "namespace example {\nnamespace {\nbool Helper(int value) {\n" + _complex_branches()
+            + "\n  return true;\n}\n}  // namespace\n"
+            + "void OldWorker::run(int value) {\n" + _complex_branches()
+            + "\n}\n}  // namespace example\n"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            (repo / "donner" / "base").mkdir(parents=True)
+
+            def git(*args: str) -> None:
+                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+            git("init", "-b", "main")
+            git("config", "user.email", "lint-test@example.invalid")
+            git("config", "user.name", "Lint Test")
+            relative_path = "donner/base/OldWorker.cc"
+            (repo / relative_path).write_text(source, encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "baseline")
+            if rename:
+                git("mv", relative_path, "donner/base/NewThread.cc")
+                relative_path = "donner/base/NewThread.cc"
+                source = source.replace("OldWorker", "NewThread")
+            if grow:
+                source = source.replace(
+                    "::run(int value) {\n", "::run(int value) {\n  if (value < 0) { return; }\n"
+                )
+            (repo / relative_path).write_text(source + current_suffix, encoding="utf-8")
+            git("add", ".")
+            git("commit", "--allow-empty", "-m", "candidate")
+            return subprocess.run(
+                [sys.executable, str(_CHECKER_PATH), "--check-method-complexity",
+                 "--complexity-baseline-ref", "HEAD~1", "--", relative_path],
+                cwd=repo, check=False, capture_output=True, text=True,
+            )
+
+    def test_complexity_baseline_follows_file_and_class_rename(self):
+        completed = self._check_after_rename()
+        self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+
+    def test_complexity_baseline_rename_still_rejects_new_complex_method(self):
+        for name in ("NewThread::extra", "NewThread::run(int value, int other)", "Fresh"):
+            with self.subTest(name=name):
+                signature = name if "(" in name else name + "(int value)"
+                completed = self._check_after_rename(
+                    f"namespace example {{\nbool {signature} {{\n" + _complex_branches()
+                    + "\n  return true;\n}\n}\n"
+                )
+                self.assertNotEqual(0, completed.returncode)
+                self.assertEqual(1, completed.stdout.count("complex method"), completed.stdout)
+                self.assertIn("NewThread.cc:", completed.stdout)
+
+    def test_complexity_baseline_rename_rejects_growth(self):
+        completed = self._check_after_rename(grow=True)
+        self.assertNotEqual(0, completed.returncode)
+        self.assertEqual(1, completed.stdout.count("complex method"), completed.stdout)
+        self.assertIn("complex method (12 decision points; limit 10)", completed.stdout)
+
+    def test_complexity_baseline_without_rename_is_unchanged(self):
+        unchanged = self._check_after_rename(rename=False)
+        self.assertEqual(0, unchanged.returncode, unchanged.stdout + unchanged.stderr)
+        added = self._check_after_rename(
+            "namespace example {\nbool OldWorker::extra(int value) {\n" + _complex_branches()
+            + "\n  return true;\n}\n}\n",
+            rename=False,
+        )
+        self.assertNotEqual(0, added.returncode)
+        self.assertEqual(1, added.stdout.count("complex method"), added.stdout)
+
+    def test_complexity_baseline_rejects_invalid_or_option_like_ref(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            (repo / "donner" / "base").mkdir(parents=True)
+            source_path = repo / "donner" / "base" / "Example.cc"
+            source_path.write_text("void ok() {}\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "lint-test@example.invalid"],
+                           cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Lint Test"],
+                           cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+            for bad_ref in ("--output=/tmp/should-not-exist", "does-not-exist"):
+                with self.subTest(bad_ref=bad_ref):
+                    completed = subprocess.run(
+                        [sys.executable, str(_CHECKER_PATH), "--check-method-complexity",
+                         f"--complexity-baseline-ref={bad_ref}", "--", "donner/base/Example.cc"],
+                        cwd=repo, check=False, capture_output=True, text=True,
+                    )
+                    self.assertNotEqual(0, completed.returncode)
+                    self.assertIn("invalid --complexity-baseline-ref", completed.stderr)
+
+    def test_new_file_at_old_path_after_rename_does_not_inherit_moved_baseline(self):
+        moved_source = (
+            "namespace example {\nvoid OldWorker::run(int value) {\n" + _complex_branches()
+            + "\n}\n}  // namespace example\n"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            (repo / "donner" / "base").mkdir(parents=True)
+
+            def git(*args: str) -> None:
+                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+            git("init", "-b", "main")
+            git("config", "user.email", "lint-test@example.invalid")
+            git("config", "user.name", "Lint Test")
+            (repo / "donner/base/OldWorker.cc").write_text(moved_source, encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "baseline")
+            baseline_commit = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+            ).stdout.strip()
+            # When git reports OldWorker.cc -> NewThread.cc in `renames`, a brand-new OldWorker.cc
+            # must not inherit the moved file's baseline.
+            renames = {"donner/base/NewThread.cc": "donner/base/OldWorker.cc"}
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(repo)
+                baseline, renamed_id = check_banned_patterns._complexity_baseline(
+                    baseline_commit, Path("donner/base/OldWorker.cc"), renames
+                )
+            finally:
+                os.chdir(old_cwd)
+            self.assertIsNone(baseline)
+            self.assertIsNone(renamed_id)
 
     def test_unnamed_namespace_identity_keeps_enclosing_namespaces_distinct(self):
         branches = "\n".join(
