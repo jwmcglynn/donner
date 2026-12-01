@@ -503,10 +503,9 @@ tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::Turbulence& primiti
 tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::DisplacementMap& primitive,
                                                    const PrimitiveConversionState& state) {
   gp::DisplacementMap displacementMap;
-  displacementMap.scale = state.context.usesObjectBoundingBox
-                              ? primitive.scale * std::sqrt(state.context.boundingBoxWidth *
-                                                            state.context.boundingBoxHeight)
-                              : primitive.scale;
+  displacementMap.scale = DisplacementScaleInPixels(
+      primitive.scale, Vector2d(state.context.boundingBoxWidth, state.context.boundingBoxHeight),
+      state.context.usesObjectBoundingBox, state.context.scaleX, state.context.scaleY);
   displacementMap.xChannel =
       static_cast<tiny_skia::filter::DisplacementChannel>(primitive.xChannelSelector);
   displacementMap.yChannel =

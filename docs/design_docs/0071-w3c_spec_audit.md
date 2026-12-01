@@ -34,8 +34,8 @@ The matrix has 4,140 rows in 17 ledgers:
 | --------------------- | ----- | ---------------------------------------------------------------------- |
 | `conformant`          | 1,782 | The code was read and a named test asserts the behavior.               |
 | `conformant-untested` | 344   | The code was read and matches; no test asserts it.                     |
-| `partial`             | 537   | Implemented with named missing values, cases or sub-features.          |
-| `divergent`           | 211   | Implemented, and behaves differently from the specification.           |
+| `partial`             | 538   | Implemented with named missing values, cases or sub-features.          |
+| `divergent`           | 210   | Implemented, and behaves differently from the specification.           |
 | `missing`             | 827   | Not implemented.                                                       |
 | `not-applicable`      | 361   | Outside what a script-free XML renderer must do, with a stated reason. |
 | `spec-ambiguity`      | 45    | The text is unclear, or two normative texts conflict.                  |
@@ -258,7 +258,8 @@ review has no range and says so.
         [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md);
         `feat:compositing-1/image-content-is-isolated` in
         [color_compositing](../spec_audit/color_compositing.md).
-  - [ ] Filter arithmetic: scale the `feDisplacementMap` `scale` to device space on both renderers;
+  - [ ] Filter arithmetic: displace by the per-axis `feDisplacementMap` `scale` under transforms
+        that scale their axes differently (issue 2895);
         use the default divisor when `divisor="0"`; anchor turbulence to user space; implement
         stitching per the reference code; fix the seed truncation and the lighting edge factors (6
         to 10 days). `attr:scale@feDisplacementMap`, `val:divisor/zero-uses-default` in
@@ -552,7 +553,7 @@ Per ledger:
 | [text_layout](../spec_audit/text_layout.md)                                   | 185   | 111          | 8                     | 28        | 9           | 10        | 8                | 3                | 8        | 1                    | 5      | 41    |
 | [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md) | 199   | 129          | 16                    | 28        | 11          | 8         | 4                | 2                | 1        | 0                    | 14     | 33    |
 | [clipping_masking](../spec_audit/clipping_masking.md)                         | 192   | 78           | 2                     | 19        | 8           | 76        | 5                | 4                | 0        | 0                    | 16     | 87    |
-| [filters_core](../spec_audit/filters_core.md)                                 | 212   | 147          | 22                    | 22        | 6           | 6         | 4                | 4                | 1        | 0                    | 8      | 26    |
+| [filters_core](../spec_audit/filters_core.md)                                 | 212   | 147          | 22                    | 23        | 5           | 6         | 4                | 4                | 1        | 0                    | 8      | 26    |
 | [filters_generators_lighting](../spec_audit/filters_generators_lighting.md)   | 151   | 94           | 0                     | 18        | 22          | 7         | 2                | 6                | 2        | 0                    | 6      | 41    |
 | [animation](../spec_audit/animation.md)                                       | 145   | 99           | 8                     | 20        | 3           | 8         | 6                | 1                | 0        | 0                    | 4      | 27    |
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)   | 233   | 55           | 6                     | 70        | 9           | 24        | 68               | 1                | 0        | 0                    | 6      | 97    |
@@ -564,7 +565,7 @@ Per ledger:
 | [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 127          | 37                    | 18        | 16          | 102       | 45               | 5                | 1        | 1                    | 10     | 125   |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 112          | 29                    | 37        | 14          | 19        | 39               | 4                | 0        | 7                    | 9      | 54    |
 | [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 57           | 5                     | 33        | 35          | 20        | 10               | 2                | 0        | 9                    | 7      | 72    |
-| **Total**                                                                     | 4,140 | 1,782        | 344                   | 537       | 211         | 827       | 361              | 45               | 33       | 35                   | 196    | 1,344 |
+| **Total**                                                                     | 4,140 | 1,782        | 344                   | 538       | 210         | 827       | 361              | 45               | 33       | 35                   | 196    | 1,344 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
@@ -572,7 +573,7 @@ Per ledger:
 | Impact | Rows  | `partial` | `divergent` | `missing` |
 | ------ | ----- | --------- | ----------- | --------- |
 | high   | 35    | 17        | 12          | 6         |
-| medium | 196   | 84        | 39          | 73        |
+| medium | 196   | 85        | 38          | 73        |
 | low    | 1,344 | 436       | 160         | 748       |
 
 | Size | S     | M   | L   | XL |
@@ -926,7 +927,7 @@ resvg cases on both renderers. 65 of the 76 `missing` rows are the CSS `mask` lo
 ### Filter Effects: filter element, properties and the first primitives
 
 Ledger: [filters_core](../spec_audit/filters_core.md). 212 rows: 147 `conformant`, 22
-`conformant-untested`, 22 `partial`, 6 `divergent`, 6 `missing`, 4 `not-applicable`, 4
+`conformant-untested`, 23 `partial`, 5 `divergent`, 6 `missing`, 4 `not-applicable`, 4
 `spec-ambiguity`, 1 `legacy`.
 
 The `filter` element, filter region and subregions, input and result routing,
@@ -938,7 +939,7 @@ parse test and no render test, and are conformant by reading only: `val:mode/ove
 
 | Key                                                                                | Class              | Impact | Size | Gap                                                                                                                              |
 | ---------------------------------------------------------------------------------- | ------------------ | ------ | ---- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `attr:scale@feDisplacementMap`, `feat:filter-effects-1/operating-coordinate-space` | divergent, partial | medium | S    | The CPU renderer treats `scale` as raster pixels; the GPU renderer uses a uniform factor that is exact only for uniform scaling. |
+| `attr:scale@feDisplacementMap`, `feat:filter-effects-1/operating-coordinate-space` | partial, partial   | medium | S    | Both renderers scale `scale` by the transform's area factor, which is exact only for uniform scaling (issue 2895). |
 | `val:in/BackgroundImage`, `val:in/BackgroundAlpha`                                 | missing            | medium | L    | Unknown input names fall back to the previous result.                                                                            |
 | `feat:filter-effects-1/implementation-limits`                                      | divergent          | medium | S    | Exceeding a structural limit hides the filtered element.                                                                         |
 | `el:feConvolveMatrix`                                                              | partial            | medium | M    | `kernelUnitLength` is missing; edge modes use the raster edge.                                                                   |
@@ -1251,7 +1252,6 @@ defect in at least one of them. Rows marked "neither" match the specification on
 | Zero-length closed subpath with a round or square cap  | Draws the dot                                                                            | Draws nothing for `M 30,30 Z`                                                       | CPU                                                       | `feat:svg2/painting-stroke-zero-length-subpath` in [painting_properties](../spec_audit/painting_properties.md)                       |
 | Dash resource limits                                   | A work budget rejects the draw; no entry cap                                             | Solid stroke above 256 dash entries; emission stops after 65,536 dashes per subpath | neither (both are resource bounds)                        | `feat:svg2/painting-stroke-dash-resource-limits` in [painting_properties](../spec_audit/painting_properties.md)                      |
 | `mix-blend-mode` when the target cannot be copied from | No fallback                                                                              | Falls back to source-over silently                                                  | CPU                                                       | `feat:compositing-1/blend-fallback-on-non-copyable-target` in [color_compositing](../spec_audit/color_compositing.md)                |
-| `feDisplacementMap` `scale`                            | Raster pixels, not scaled to device space                                                | Scaled by the square root of the area factor                                        | Geode for uniform scaling; neither in general             | `attr:scale@feDisplacementMap` in [filters_core](../spec_audit/filters_core.md)                                                      |
 | `FillPaint` and `StrokePaint` filter inputs            | The fill or stroke pass replayed into a buffer clipped to the shape                      | `StrokePaint` resolves to `SourceGraphic`                                           | neither                                                   | `val:in/FillPaint`, `val:in/StrokePaint` in [filters_core](../spec_audit/filters_core.md)                                            |
 | Primitive subregion with a negative size               | The box is normalized to a positive region                                               | Clamped to empty                                                                    | not settled                                               | `feat:filter-effects-1/subregion-negative-or-zero-size` in [filters_core](../spec_audit/filters_core.md)                             |
 | Hard clip to the filter region                         | Source, every primitive result and the output are clipped                                | One composite path carries an open gap                                              | CPU                                                       | `feat:filter-effects-1/filter-region-hard-clip` in [filters_core](../spec_audit/filters_core.md)                                     |
@@ -1391,7 +1391,6 @@ reference encodes the divergent result is listed with the case name.
 | `Woff2ParserTest.RejectsNonzeroReservedFieldBeforeDecompression`                                                                                                                                           | A nonzero reserved field is rejected.                                                                                     | `feat:woff2/reserved-field` in [text_font_properties](../spec_audit/text_font_properties.md)                                                                                                                                              |
 | `CircleClipPath` tests `StrokeBoxUsesStrokeShapeInsteadOfMiterEnvelope`, `DefaultAndStrokeBoxIncludeStrokeGeometry`                                                                                        | `stroke-box` is the tight stroke shape.                                                                                   | `val:clip-path/stroke-box` in [clipping_masking](../spec_audit/clipping_masking.md)                                                                                                                                                       |
 | `RendererDriver` test `DrawRejectsNestedClipOnTextChildWithoutLeakingLayerRecords`                                                                                                                         | A `text` child of `clipPath` with its own `clip-path` is dropped.                                                         | `feat:css-masking-1/clip-path-on-clippath-child` in [clipping_masking](../spec_audit/clipping_masking.md)                                                                                                                                 |
-| `RendererTests.FilterDisplacementMap` (golden image)                                                                                                                                                       | The current CPU displacement scale.                                                                                       | `attr:scale@feDisplacementMap` in [filters_core](../spec_audit/filters_core.md)                                                                                                                                                           |
 | `FilterGraphExecutorTest.InvalidConvolveDivisorFailsClosed`; resvg `filters/feConvolveMatrix/divisor=0.svg`                                                                                                | `divisor="0"` gives transparent black.                                                                                    | `val:divisor/zero-uses-default` in [filters_core](../spec_audit/filters_core.md)                                                                                                                                                          |
 | `FilterSystemTest.FilterOverPrimitiveLimitIsRejectedWithoutTruncation`, `RendererRegressionTests.FilterPrimitiveLimitRefusesElementOverTheLimit`                                                           | A filter over the primitive limit hides the element.                                                                      | `feat:filter-effects-1/implementation-limits` in [filters_core](../spec_audit/filters_core.md)                                                                                                                                            |
 | `FilterGraphExecutorTest.AccountsForTurbulenceOctaveWork`, `FilterGraphExecutorTest.GaussianBlurExpandsDefaultPrimitiveSubregion`                                                                          | The octave budget; the expanded blur subregion.                                                                           | `val:numOctaves/large`, `feat:filter-effects-1/gaussian-blur-default-subregion` in [filters_generators_lighting](../spec_audit/filters_generators_lighting.md)                                                                            |

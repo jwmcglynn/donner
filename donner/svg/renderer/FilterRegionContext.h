@@ -94,6 +94,23 @@ inline double FilterLengthInPixels(double value, double bound, double scale, boo
   return std::abs(objectBounds ? value * bound : value) * scale;
 }
 
+/**
+ * Resolve an feDisplacementMap `scale` in device pixels. The scale is authored in the primitive
+ * coordinate system, so it follows the primitive units and the filter's device transform; a
+ * transform that scales its axes differently is approximated by its area scale.
+ *
+ * @param scale Authored scale.
+ * @param bounds Object extents, used in object-bounding-box units.
+ * @param objectBounds Whether the primitive units are object-bounding-box units.
+ * @param scaleX Device scale of the filter X axis.
+ * @param scaleY Device scale of the filter Y axis.
+ */
+inline double DisplacementScaleInPixels(double scale, Vector2d bounds, bool objectBounds,
+                                        double scaleX, double scaleY) {
+  const double userScale = objectBounds ? scale * std::sqrt(bounds.x * bounds.y) : scale;
+  return BoundedSignedFilterPixels(userScale * std::sqrt(scaleX * scaleY));
+}
+
 /// Resolve a filter offset vector in device coordinates.
 /// @param offset User offset. @param bounds Object extents. @param objectBounds Unit mode.
 /// @param transform Filter-to-device transform.
@@ -239,17 +256,13 @@ struct FilterInputMarginBuilder {
         wholePixels(Vector2d(length(morphology.radiusX, 0), length(morphology.radiusY, 1))));
   }
 
-  /// The backends disagree on how displacement scales: one applies the scale directly in raster
-  /// pixels, the other multiplies it by the transform's area scale. Bound both. Both sample
-  /// bilinearly, reading one pixel past the rounded-down displaced position.
+  /// A map channel lies in [0, 1], so a displacement reads at most half the device scale away.
+  /// Both backends sample bilinearly, reading one pixel past the rounded-down displaced position.
   void add(const components::filter_primitive::DisplacementMap& displacement) {
-    const double* m = deviceFromFilter.data;
-    const double transformScale =
-        std::max({1.0, std::sqrt(std::abs(deviceFromFilter.determinant())), std::abs(m[0]),
-                  std::abs(m[1]), std::abs(m[2]), std::abs(m[3])});
-    const double half = std::abs(displacement.scale) * 0.5 *
-                        (objectBounds ? std::sqrt(bounds.x * bounds.y) : 1.0) * transformScale;
-    const double bounded = std::ceil(BoundedSignedFilterPixels(half)) + 1.0;
+    const double half = std::abs(DisplacementScaleInPixels(displacement.scale, bounds, objectBounds,
+                                                           scale.x, scale.y)) *
+                        0.5;
+    const double bounded = std::ceil(half) + 1.0;
     margin.pixels += Vector2d(bounded, bounded);
   }
 
