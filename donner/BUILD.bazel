@@ -4,6 +4,11 @@ load("//build_defs:threading_symbol_check.bzl", "threading_symbol_check_test")
 
 ci_darwin_targets()
 
+exports_files(
+    ["threading_symbol_allowlist.json"],
+    visibility = ["//donner/svg/renderer/wasm:__pkg__"],
+)
+
 # With threading compiled out, no object of Donner's own libraries in @donner//:donner references
 # a thread, lock, once, static-guard, atomic-wait or futex symbol outside the allow list.
 threading_symbol_check_test(

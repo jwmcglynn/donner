@@ -48,19 +48,19 @@ FORBIDDEN = {
     "__cxa_guard_*": r"^_?__cxa_guard_(acquire|release|abort)$",
     "emscripten_futex_*": r"^_?emscripten_futex_(wait|wake)$",
     "std::thread": (
-        r"\bstd::(__1::)?thread\b|"
-        r"\bstd::(__1::)?__thread_(proxy|struct|specific_ptr|local_data)\b"),
-    "std::jthread": r"\bstd::(__1::)?jthread\b",
+        r"\bstd::(__[0-9]+::)?thread\b|"
+        r"\bstd::(__[0-9]+::)?__thread_(proxy|struct|specific_ptr|local_data)\b"),
+    "std::jthread": r"\bstd::(__[0-9]+::)?jthread\b",
     "std::async": (
-        r"\bstd::(__1::)?async\b|\bstd::__future_base::_(Async_state\w*|Deferred_state)\b|"
-        r"\bstd::(__1::)?__(async_assoc_state|deferred_assoc_state|async_func|"
+        r"\bstd::(__[0-9]+::)?async\b|\bstd::__future_base::_(Async_state\w*|Deferred_state)\b|"
+        r"\bstd::(__[0-9]+::)?__(async_assoc_state|deferred_assoc_state|async_func|"
         r"make_async_assoc_state|make_deferred_assoc_state)\b"),
-    "std::condition_variable": r"\bstd::(__1::)?(_V2::)?condition_variable(_any)?\b",
+    "std::condition_variable": r"\bstd::(__[0-9]+::)?(_V2::)?condition_variable(_any)?\b",
     "std::mutex": (
-        r"\bstd::(__1::)?(recursive_|timed_|recursive_timed_|shared_|shared_timed_)?mutex\b"),
-    "std::call_once": r"\bstd::(__1::)?(__call_once|call_once)\b",
+        r"\bstd::(__[0-9]+::)?(recursive_|timed_|recursive_timed_|shared_|shared_timed_)?mutex\b"),
+    "std::call_once": r"\bstd::(__[0-9]+::)?(__call_once|call_once)\b",
     "atomic wait and notify": (
-        r"\bstd::(__1::)?(__cxx_atomic_(notify|wait)|__libcpp_atomic_(monitor|wait)|"
+        r"\bstd::(__[0-9]+::)?(__cxx_atomic_(notify|wait)|__libcpp_atomic_(monitor|wait)|"
         r"__atomic_(notify|wait))|\bstd::__detail::__(platform_(wait|notify)|waiter_pool)"
     ),
 }
@@ -81,7 +81,8 @@ _MACH_O_TEMP_LABEL = re.compile(r"^ltmp\d+$")
 _OD_MEMBER = re.compile(r"^(?:.*\()?(?P<member>[^()/\s]+?)\)?:\s+file format")
 _OD_FUNCTION = re.compile(r"^(?P<addr>[0-9a-f]+) <(?P<function>.+)>:$")
 _OD_RELOCATION = re.compile(
-    r"^\s+[0-9a-f]+:\s+(?:R_|ARM64_RELOC_|X86_64_RELOC_)\w+\s+(?P<symbol>.+?)(?:[+-]0x[0-9a-f]+)?$")
+    r"^\s+[0-9a-f]+:\s+(?:R_|ARM64_RELOC_|X86_64_RELOC_)\w+\s+(?P<symbol>.+?)"
+    r"(?:[+-](?:0x[0-9a-f]+|\d+))?$")
 
 
 def forbidden_rules(symbol: str) -> set[str]:
@@ -180,30 +181,53 @@ def parse_objdump(
     return found
 
 
+def _mangled_to_demangled_from_nm(mangled_output: str, demangled_output: str) -> dict[str, str]:
+    """Pairs mangled and demangled `nm` symbol lines from the same archive."""
+    mapping: dict[str, str] = {}
+    for raw_line, demangled_line in zip(
+            mangled_output.splitlines(), demangled_output.splitlines(), strict=True):
+        raw_match = _NM_UNDEFINED.match(raw_line) or _NM_DEFINED_FUNCTION.match(raw_line)
+        dem_match = _NM_UNDEFINED.match(demangled_line) or _NM_DEFINED_FUNCTION.match(
+            demangled_line)
+        if not (raw_match and dem_match):
+            continue
+        raw_sym = raw_match.group("symbol").strip()
+        dem_sym = dem_match.group("symbol").strip()
+        if dem_sym == raw_sym:
+            continue
+        mapping[raw_sym] = dem_sym
+        if raw_sym.startswith("__Z"):
+            mapping[raw_sym[1:]] = dem_sym
+    return mapping
+
+
 def _demangle_mangled_relocations(
     functions: dict[str, dict[str, set[str]]],
-    cxxfilt: str,
+    cxxfilt: str | None,
+    nm_mapping: dict[str, str] | None = None,
 ) -> dict[str, dict[str, set[str]]]:
-    """Demangles Itanium C++ relocation targets that Apple `llvm-objdump -C` leaves mangled."""
+    """Demangles Itanium C++ relocation targets that `llvm-objdump -C` leaves mangled."""
+    mapping = dict(nm_mapping or {})
     mangled = sorted({
         symbol
         for member_funcs in functions.values()
         for symbols in member_funcs.values()
         for symbol in symbols
-        if symbol.startswith(("_Z", "__Z"))
+        if symbol.startswith(("_Z", "__Z")) and symbol not in mapping
     })
-    if not mangled:
+    if mangled and cxxfilt:
+        # Strip Mach-O's extra leading underscore so both `c++filt` and `llvm-cxxfilt` demangle `__Z`.
+        normalized = [symbol[1:] if symbol.startswith("__Z") else symbol for symbol in mangled]
+        demangled = subprocess.run(
+            [cxxfilt],
+            input="\n".join(normalized) + "\n",
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.splitlines()
+        mapping.update(zip(mangled, demangled, strict=True))
+    if not mapping:
         return functions
-    # Strip Mach-O's extra leading underscore so both `c++filt` and `llvm-cxxfilt` demangle `__Z`.
-    normalized = [symbol[1:] if symbol.startswith("__Z") else symbol for symbol in mangled]
-    demangled = subprocess.run(
-        [cxxfilt],
-        input="\n".join(normalized) + "\n",
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.splitlines()
-    mapping = dict(zip(mangled, demangled, strict=True))
     return {
         member: {
             fn: {mapping.get(sym, sym) for sym in symbols}
@@ -218,11 +242,12 @@ def references(
     archive: str,
     defined_at: dict[str, dict[int, str]] | None = None,
     cxxfilt: str | None = None,
+    nm_mapping: dict[str, str] | None = None,
 ) -> dict[str, dict[str, set[str]]]:
     """Returns member -> function -> the symbols its code relocations reference."""
     parsed = parse_objdump(_run(objdump, archive), Path(archive).name, defined_at)
-    if cxxfilt:
-        return _demangle_mangled_relocations(parsed, cxxfilt)
+    if cxxfilt or nm_mapping:
+        return _demangle_mangled_relocations(parsed, cxxfilt, nm_mapping)
     return parsed
 
 
@@ -300,6 +325,12 @@ def _allowed_by(allowlist: dict, function: str, rules: set[str]) -> str | None:
     return None
 
 
+def _nm_demangle_map(nm: list[str], archive: str, nm_output: str) -> dict[str, str]:
+    """Builds a mangled-to-demangled map for `archive` using the same `nm` binary."""
+    raw_nm = [arg for arg in nm if arg != "-C"]
+    return _mangled_to_demangled_from_nm(_run(raw_nm, archive), nm_output)
+
+
 def check(nm: list[str], objdump: list[str], allowlist: dict,
           archives: list[tuple[str, str]], cxxfilt: str | None = None) -> list[str]:
     """Returns the report lines: findings, allowed references, unused entries and a verdict."""
@@ -313,7 +344,8 @@ def check(nm: list[str], objdump: list[str], allowlist: dict,
         if not collected:
             continue
         defined_at = parse_nm_defined_addresses(nm_output, member_default)
-        functions = references(objdump, archive, defined_at, cxxfilt)
+        nm_mapping = _nm_demangle_map(nm, archive, nm_output)
+        functions = references(objdump, archive, defined_at, cxxfilt, nm_mapping)
         for member, symbols in sorted(collected.items()):
             for function, symbol, rules in object_findings(symbols, functions.get(member, {})):
                 line = f"{owner} {member}: {function} -> {symbol} ({', '.join(sorted(rules))})"

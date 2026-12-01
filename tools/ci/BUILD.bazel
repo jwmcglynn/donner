@@ -176,6 +176,7 @@ test_suite(
         "//donner/svg/renderer/wasm:hosted_geode_browser_default_audit_test",
         "//donner/svg/renderer/wasm:hosted_render_test",
         "//donner/svg/renderer/wasm:hosted_render_text_test",
+        "//donner/svg/renderer/wasm:plain_wasm_threading_disabled_test",
         "//donner/svg/renderer/wasm:renderer_resource_bootstrap_test",
     ],
 )
@@ -223,6 +224,7 @@ test_suite(
     tags = ["manual"],
     tests = [
         "//donner/svg/renderer/wasm:render_test",
+        "//donner/svg/renderer/wasm:threading_symbol_check_test",
         "//donner/svg/renderer/wasm:wasm_size_tests",
     ],
 )
