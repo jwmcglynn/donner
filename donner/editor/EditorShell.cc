@@ -9244,6 +9244,7 @@ bool EditorShell::flushInteractiveDragMutationAndRequestRender() {
   if (!app_.flushFrame()) {
     return false;
   }
+  documentAccess.reset();
 
   // Transform-only drag flushes remain represented by the promoted tile/direct-surface request.
   // Preserve the cached presentation just as the start-of-frame drag flush path does.
