@@ -1,7 +1,11 @@
 """Immutable storage, corrupted chunk and concurrent-activation negative controls."""
+import base64
 import copy
 import io
+import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -284,76 +288,96 @@ class StoreTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "composition ID"):
             store.index(api, "a" * 40)
 
-    def _make_tree_api(self, expected, *, root_tree_listing=None, subtrees=None,
-                       subtree_error=None):
-        """Build a fake GitHub API that records all git-database calls."""
-        subtrees = dict(subtrees or {})
-        tip_state = {"sha": expected}
-        calls = []
-        tree_posts = []
-        tree_gets = []
-        counter = {"blob": 0, "tree": 0}
-        commit_sha = "c" * 40
-        root_tree_sha = "1" * 40
-
-        def next_sha(prefix, kind):
-            counter[kind] += 1
-            return f"{prefix}{counter[kind]:039x}"
-
-        def get_tree(endpoint):
-            tree_gets.append(endpoint)
-            ref = endpoint.split("/git/trees/", 1)[1]
-            if ref == root_tree_sha:
-                return root_tree_listing if root_tree_listing is not None else {
-                    "sha": root_tree_sha, "truncated": False, "tree": []}
-            if subtree_error is not None:
-                raise subtree_error
-            if ref in subtrees:
-                return {"sha": subtrees[ref], "truncated": False, "tree": []}
-            raise ValueError(f"GitHub request failed: GET {endpoint}; HTTP 404 (404)")
-
-        def post_tree(data):
-            sha = next_sha("d", "tree")
-            tree_posts.append((sha, copy.deepcopy(data)))
-            return {"sha": sha}
-
-        def update_ref(data):
-            tip_state["sha"] = data["sha"]
-            return {"object": {"sha": data["sha"]}}
-
-        routes = {
-            ("POST", store.REPO + "/git/blobs"): lambda _ep, _d: {"sha": next_sha("b", "blob")},
-            ("POST", store.REPO + "/git/trees"): lambda _ep, data: post_tree(data),
-            ("POST", store.REPO + "/git/commits"): lambda _ep, _d: {"sha": commit_sha},
-            ("PATCH", store.REPO + "/git/refs/heads/" + store.BRANCH): lambda _ep, d: update_ref(d),
-            ("POST", store.REPO + "/git/refs"): lambda _ep, d: update_ref(d),
+    def _git(self, repo: Path, *args: str, input_bytes: bytes | None = None) -> str:
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "test-bot",
+            "GIT_AUTHOR_EMAIL": "test-bot@example.com",
+            "GIT_COMMITTER_NAME": "test-bot",
+            "GIT_COMMITTER_EMAIL": "test-bot@example.com",
         }
-        if expected:
-            routes[("GET", store.REPO + "/git/commits/" + expected)] = (
-                lambda _ep, _d: {"tree": {"sha": root_tree_sha}})
+        result = subprocess.run(
+            ["git", *args],
+            cwd=repo,
+            env=env,
+            input=input_bytes,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=True,
+        )
+        return result.stdout.decode("utf-8").strip()
 
-        def api_call(endpoint, method="GET", data=None, raw=False, maximum=store.MAX_CONTROL):
-            calls.append((method, endpoint, copy.deepcopy(data)))
-            handler = routes.get((method, endpoint))
-            if handler is not None:
-                return handler(endpoint, data)
-            if method == "GET" and endpoint.startswith(store.REPO + "/git/trees/"):
-                return get_tree(endpoint)
-            raise AssertionError(f"unexpected API call: {method} {endpoint}")
+    def _init_upstream_repo(self, name: str = "upstream.git") -> Path:
+        upstream = self.root / name
+        self._git(self.root, "init", "--bare", str(upstream))
+        self._git(upstream, "config", "uploadpack.allowFilter", "true")
+        return upstream
 
-        api = mock.Mock()
-        api.tip.side_effect = lambda: tip_state["sha"]
-        api.file.side_effect = ValueError("GitHub request failed: GET contents; HTTP 404 (404)")
-        api.call.side_effect = api_call
-        return api, calls, tree_gets, tree_posts, root_tree_sha, commit_sha
+    def _seed_branch(self, upstream: Path, entries: dict[str, bytes]) -> str:
+        seed = self.root / (upstream.stem + "-seed.git")
+        self._git(self.root, "init", "--bare", str(seed))
+        index_lines = []
+        for rel, content in sorted(entries.items()):
+            blob_sha = self._git(seed, "hash-object", "-w", "--stdin", input_bytes=content)
+            index_lines.append(f"100644 blob {blob_sha}\t{rel}\n")
+        self._git(seed, "update-index", "--index-info", input_bytes="".join(index_lines).encode("utf-8"))
+        tree_sha = self._git(seed, "write-tree")
+        commit_sha = self._git(seed, "commit-tree", tree_sha, "-m", "Seed snapshot")
+        self._git(seed, "push", f"file://{upstream}", f"{commit_sha}:refs/heads/{store.BRANCH}")
+        return commit_sha
 
-    def test_commit_builds_incremental_single_segment_trees_for_nested_payloads(self):
-        expected = "a" * 40
-        existing_obj = "e" * 64
+    def _make_git_backed_api(self, upstream: Path):
+        """Build a real store.GitHub pointed at a local bare repo with REST calls forbidden."""
+        api = store.GitHub(remote_url=f"file://{upstream}")
+
+        def tip():
+            result = subprocess.run(
+                ["git", "rev-parse", "--verify", f"refs/heads/{store.BRANCH}"],
+                cwd=upstream,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+            )
+            return result.stdout.strip() if result.returncode == 0 else None
+
+        def read_file(commit: str, name: str) -> bytes:
+            result = subprocess.run(
+                ["git", "cat-file", "-p", f"{commit}:{name}"],
+                cwd=upstream,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            if result.returncode != 0:
+                raise ValueError("GitHub request failed: GET contents; HTTP 404 (404)")
+            return result.stdout
+
+        def forbid_call(endpoint, method="GET", data=None, raw=False, maximum=store.MAX_CONTROL):
+            raise AssertionError(f"unexpected REST API call: {method} {endpoint}")
+
+        api.tip = mock.Mock(side_effect=tip)
+        api.require_protection = mock.Mock()
+        api.file = mock.Mock(side_effect=read_file)
+        api.call = mock.Mock(side_effect=forbid_call)
+        return api
+
+    def test_commit_pushes_blobless_git_pack_with_large_objects_tree(self):
+        upstream = self._init_upstream_repo("large-upstream.git")
+        seed = self.root / "large-seed.git"
+        self._git(self.root, "init", "--bare", str(seed))
+        chunk_sha = self._git(seed, "hash-object", "-w", "--stdin", input_bytes=b"chunk-bytes")
+        index_sha = self._git(seed, "hash-object", "-w", "--stdin", input_bytes=b'{"schema":1}')
+        lines = [f"100644 blob {index_sha}\tindex.json\n"]
+        lines.extend(f"100644 blob {chunk_sha}\tobjects/{i:064x}/0000.part\n" for i in range(5000))
+        self._git(seed, "update-index", "--index-info", input_bytes="".join(lines).encode("utf-8"))
+        root_tree = self._git(seed, "write-tree")
+        expected = self._git(seed, "commit-tree", root_tree, "-m", "Seed 5000 objects")
+        self._git(seed, "push", f"file://{upstream}", f"{expected}:refs/heads/{store.BRANCH}")
+
         new_obj = "f" * 64
         comp_id = "9" * 64
         for rel, content in (
-            (f"objects/{existing_obj}/0001.part", b"part-one"),
             (f"objects/{new_obj}/0000.part", b"part-zero"),
             (f"compositions/{comp_id}/manifest.json", b"{}"),
             ("releases/0.8.0/record.json", b"{}"),
@@ -362,121 +386,24 @@ class StoreTest(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
 
-        root_listing = {
-            "sha": "1" * 40,
-            "truncated": False,
-            "tree": [
-                {"path": "compositions", "type": "tree", "sha": "3" * 40},
-                {"path": "index.json", "type": "blob", "sha": "8" * 40},
-                {"path": "objects", "type": "tree", "sha": "2" * 40},
-            ],
-        }
-        existing_subtrees = {f"{expected}:objects/{existing_obj}": "4" * 40}
-        api, calls, tree_gets, tree_posts, root_tree_sha, commit_sha = self._make_tree_api(
-            expected, root_tree_listing=root_listing, subtrees=existing_subtrees)
+        api = self._make_git_backed_api(upstream)
+        new_index = {"schema": 1, "releases": {}, "current": comp_id, "previous": None}
+        created = store.commit(api, expected, self.payload, new_index)
 
-        result = store.commit(api, expected, self.payload, {"schema": 1})
-        self.assertEqual(result, commit_sha)
+        self.assertEqual(self._git(upstream, "rev-parse", f"refs/heads/{store.BRANCH}"), created)
+        self.assertEqual(self._git(upstream, "rev-parse", f"{created}^"), expected)
+        self.assertEqual(self._git(upstream, "cat-file", "-p", f"{created}:objects/{0:064x}/0000.part"),
+                         "chunk-bytes")
+        self.assertEqual(self._git(upstream, "cat-file", "-p", f"{created}:objects/{new_obj}/0000.part"),
+                         "part-zero")
+        self.assertEqual(self._git(upstream, "cat-file", "-p", f"{created}:compositions/{comp_id}/manifest.json"),
+                         "{}")
+        self.assertEqual(self._git(upstream, "cat-file", "-p", f"{created}:releases/0.8.0/record.json"), "{}")
+        self.assertEqual(json.loads(self._git(upstream, "cat-file", "-p", f"{created}:index.json")), new_index)
+        api.call.assert_not_called()
 
-        # Every POST /git/trees request must use only single-segment paths.
-        self.assertGreaterEqual(len(tree_posts), 7)
-        for _, post in tree_posts:
-            for entry in post["tree"]:
-                self.assertNotIn("/", entry["path"])
-
-        # Top-level releases/ did not exist yet, so its children are not queried.
-        self.assertNotIn(f"{store.REPO}/git/trees/{expected}:releases/0.8.0", tree_gets)
-
-        # Existing objects/<existing_obj> subtree preserves its base_tree; new subtrees omit it.
-        by_paths = {tuple(e["path"] for e in post["tree"]): (sha, post) for sha, post in tree_posts}
-        existing_leaf_sha, existing_leaf_post = by_paths[("0001.part",)]
-        new_leaf_sha, new_leaf_post = by_paths[("0000.part",)]
-        comp_leaf_sha, comp_leaf_post = by_paths[("manifest.json",)]
-        rel_leaf_sha, rel_leaf_post = by_paths[("record.json",)]
-        self.assertEqual(existing_leaf_post.get("base_tree"), "4" * 40)
-        self.assertNotIn("base_tree", new_leaf_post)
-        self.assertNotIn("base_tree", comp_leaf_post)
-        self.assertNotIn("base_tree", rel_leaf_post)
-
-        # Existing top-level directories update against their existing tree SHAs and wire child SHAs.
-        obj_sha, obj_post = by_paths[tuple(sorted([existing_obj, new_obj]))]
-        self.assertEqual(obj_post.get("base_tree"), "2" * 40)
-        self.assertTrue(all(e["mode"] == "040000" and e["type"] == "tree" for e in obj_post["tree"]))
-        self.assertEqual({e["path"]: e["sha"] for e in obj_post["tree"]},
-                         {existing_obj: existing_leaf_sha, new_obj: new_leaf_sha})
-
-        comp_sha, comp_post = by_paths[(comp_id,)]
-        self.assertEqual(comp_post.get("base_tree"), "3" * 40)
-        self.assertEqual(comp_post["tree"][0]["sha"], comp_leaf_sha)
-
-        rel_sha, rel_post = by_paths[("0.8.0",)]
-        self.assertNotIn("base_tree", rel_post)
-        self.assertEqual(rel_post["tree"][0]["sha"], rel_leaf_sha)
-
-        # Final root tree updates against root_tree_sha with single-segment entries wired bottom-up.
-        final_sha, final_post = tree_posts[-1]
-        self.assertEqual(final_post.get("base_tree"), root_tree_sha)
-        self.assertEqual([e["path"] for e in final_post["tree"]],
-                         ["compositions", "index.json", "objects", "releases"])
-        root_entries = {e["path"]: e["sha"] for e in final_post["tree"]}
-        self.assertEqual(root_entries["objects"], obj_sha)
-        self.assertEqual(root_entries["compositions"], comp_sha)
-        self.assertEqual(root_entries["releases"], rel_sha)
-        commit_calls = [data for method, ep, data in calls
-                        if method == "POST" and ep == store.REPO + "/git/commits"]
-        self.assertEqual(commit_calls[0]["tree"], final_sha)
-        self.assertEqual(commit_calls[0]["parents"], [expected])
-
-    def test_commit_fails_closed_on_non_404_subtree_lookup_error(self):
-        expected = "a" * 40
-        obj_path = self.payload / "objects" / ("e" * 64) / "0000.part"
-        obj_path.parent.mkdir(parents=True, exist_ok=True)
-        obj_path.write_bytes(b"chunk")
-        root_listing = {
-            "sha": "1" * 40,
-            "truncated": False,
-            "tree": [{"path": "objects", "type": "tree", "sha": "2" * 40}],
-        }
-        api, calls, _, tree_posts, _, _ = self._make_tree_api(
-            expected,
-            root_tree_listing=root_listing,
-            subtree_error=ValueError("GitHub request failed: GET trees; HTTP 500"),
-        )
-        with self.assertRaisesRegex(ValueError, "HTTP 500"):
-            store.commit(api, expected, self.payload, {"schema": 1})
-        self.assertEqual(tree_posts, [])
-        self.assertFalse(any(ep.endswith("/git/commits") and m == "POST" for m, ep, _ in calls))
-        self.assertFalse(any("/git/refs" in ep for _, ep, _ in calls))
-
-    def test_commit_fails_closed_on_truncated_root_tree_or_non_tree_collision(self):
-        expected = "a" * 40
-        obj_path = self.payload / "objects" / ("e" * 64) / "0000.part"
-        obj_path.parent.mkdir(parents=True, exist_ok=True)
-        obj_path.write_bytes(b"chunk")
-        for label, listing in (
-            ("truncated", {"sha": "1" * 40, "truncated": True, "tree": []}),
-            ("missing-tree", {"sha": "1" * 40, "truncated": False}),
-            ("blob-collision", {"sha": "1" * 40, "truncated": False,
-                                "tree": [{"path": "objects", "type": "blob", "sha": "2" * 40}]}),
-        ):
-            with self.subTest(case=label):
-                api, _, _, tree_posts, _, _ = self._make_tree_api(
-                    expected, root_tree_listing=listing)
-                with self.assertRaises(ValueError):
-                    store.commit(api, expected, self.payload, {"schema": 1})
-                self.assertEqual(tree_posts, [])
-
-    def test_index_only_activation_commit_makes_no_get_tree_calls(self):
-        expected = "a" * 40
-        api, _, tree_gets, tree_posts, root_tree_sha, commit_sha = self._make_tree_api(expected)
-        result = store.commit(api, expected, self.payload, {"schema": 1})
-        self.assertEqual(result, commit_sha)
-        self.assertEqual(tree_gets, [])
-        self.assertEqual(len(tree_posts), 1)
-        self.assertEqual(tree_posts[0][1]["base_tree"], root_tree_sha)
-        self.assertEqual([e["path"] for e in tree_posts[0][1]["tree"]], ["index.json"])
-
-    def test_bootstrap_commit_builds_nested_trees_without_base_tree_or_tree_reads(self):
+    def test_bootstrap_commit_creates_parentless_branch_and_rejects_concurrent_creation(self):
+        upstream = self._init_upstream_repo("bootstrap.git")
         for rel, content in (
             (f"objects/{'e' * 64}/0000.part", b"chunk"),
             (f"compositions/{'9' * 64}/manifest.json", b"{}"),
@@ -485,20 +412,122 @@ class StoreTest(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
 
-        api, calls, tree_gets, tree_posts, _, commit_sha = self._make_tree_api(None)
-        result = store.commit(api, None, self.payload, {"schema": 1})
-        self.assertEqual(result, commit_sha)
-        self.assertEqual(tree_gets, [])
-        self.assertFalse(any(m == "GET" and "/git/commits/" in ep for m, ep, _ in calls))
-        self.assertGreaterEqual(len(tree_posts), 5)
-        for _, post in tree_posts:
-            self.assertNotIn("base_tree", post)
-            for entry in post["tree"]:
-                self.assertNotIn("/", entry["path"])
-        commit_calls = [data for m, ep, data in calls
-                        if m == "POST" and ep == store.REPO + "/git/commits"]
-        self.assertEqual(commit_calls[0]["parents"], [])
-        self.assertTrue(any(m == "POST" and ep == store.REPO + "/git/refs" for m, ep, _ in calls))
+        api = self._make_git_backed_api(upstream)
+        created = store.commit(api, None, self.payload, {"schema": 1})
+        self.assertEqual(self._git(upstream, "rev-parse", f"refs/heads/{store.BRANCH}"), created)
+        self.assertEqual(self._git(upstream, "rev-list", "--parents", "-n", "1", created).split(), [created])
+
+        # Attempting a second bootstrap push against an already-existing branch must fail closed via CAS.
+        api.tip = mock.Mock(return_value=None)
+        with self.assertRaisesRegex(ValueError, "Git snapshot push failed"):
+            api.push_commit(None, {"index.json": b'{"schema":1}'})
+        self.assertEqual(self._git(upstream, "rev-parse", f"refs/heads/{store.BRANCH}"), created)
+
+    def test_concurrent_branch_advance_before_push_is_rejected_atomically(self):
+        upstream = self._init_upstream_repo("race.git")
+        first = self._seed_branch(upstream, {"index.json": b'{"schema":1}'})
+        # Pre-create a rival commit in upstream so we can atomically advance the ref before push.
+        rival_blob = self._git(upstream, "hash-object", "-w", "--stdin",
+                               input_bytes=b'{"schema":1,"other":true}')
+        rival_tree = self._git(upstream, "mktree",
+                               input_bytes=f"100644 blob {rival_blob}\tindex.json\n".encode("utf-8"))
+        rival_commit = self._git(upstream, "commit-tree", rival_tree, "-p", first, "-m", "Rival advance")
+        api = self._make_git_backed_api(upstream)
+
+        real_run = store.subprocess.run
+        triggered = {"done": False}
+
+        def advance_before_push(args, **kwargs):
+            if len(args) >= 2 and args[0] == "git" and args[1] == "push" and not triggered["done"]:
+                triggered["done"] = True
+                real_run(["git", "update-ref", f"refs/heads/{store.BRANCH}", rival_commit],
+                         cwd=upstream, check=True)
+            return real_run(args, **kwargs)
+
+        api.tip = mock.Mock(return_value=first)
+        with mock.patch.object(store.subprocess, "run", side_effect=advance_before_push), \
+             self.assertRaisesRegex(ValueError, "Git snapshot push failed"):
+            api.push_commit(first, {"index.json": b'{"schema":1,"mine":true}'})
+        self.assertEqual(self._git(upstream, "rev-parse", f"refs/heads/{store.BRANCH}"), rival_commit)
+
+    def test_commit_rejects_file_and_directory_collisions_in_all_directions(self):
+        # 1. Expected tree has directory `objects/`; new payload tries to write blob `objects`.
+        up_dir = self._init_upstream_repo("collide-dir.git")
+        tip_dir = self._seed_branch(up_dir, {f"objects/{'a' * 64}/0000.part": b"chunk", "index.json": b"{}"})
+        api_dir = self._make_git_backed_api(up_dir)
+        with self.assertRaisesRegex(ValueError, "conflicting file and directory paths"):
+            api_dir.push_commit(tip_dir, {"objects/extra": b"x", "objects/extra/nested": b"y", "index.json": b"{}"})
+        self.assertEqual(self._git(up_dir, "rev-parse", f"refs/heads/{store.BRANCH}"), tip_dir)
+
+        # 2. Expected tree has blob at `objects`; new payload tries to add `objects/<sha>/0000.part`.
+        up_blob = self._init_upstream_repo("collide-blob.git")
+        tip_blob = self._seed_branch(up_blob, {"objects": b"not-a-dir", "index.json": b"{}"})
+        api_blob = self._make_git_backed_api(up_blob)
+        obj_path = self.payload / "objects" / ("e" * 64) / "0000.part"
+        obj_path.parent.mkdir(parents=True, exist_ok=True)
+        obj_path.write_bytes(b"chunk")
+        with self.assertRaisesRegex(ValueError, "conflicting file and directory paths"):
+            store.commit(api_blob, tip_blob, self.payload, {"schema": 1})
+        self.assertEqual(self._git(up_blob, "rev-parse", f"refs/heads/{store.BRANCH}"), tip_blob)
+
+        # 3. Expected tree has nested file `objects/<sha>/0000.part`; new payload tries to write file `objects/<sha>`.
+        up_nested = self._init_upstream_repo("collide-nested.git")
+        tip_nested = self._seed_branch(up_nested, {f"objects/{'e' * 64}/0000.part": b"chunk", "index.json": b"{}"})
+        api_nested = self._make_git_backed_api(up_nested)
+        with self.assertRaisesRegex(ValueError, "conflicting file and directory paths"):
+            api_nested.push_commit(tip_nested, {f"objects/{'e' * 64}": b"overwrite-dir", "index.json": b"{}"})
+        self.assertEqual(self._git(up_nested, "rev-parse", f"refs/heads/{store.BRANCH}"), tip_nested)
+
+    def test_immutable_storage_entry_checks_reject_mutation_and_skip_identical_bytes(self):
+        upstream = self._init_upstream_repo("immutable.git")
+        obj_rel = f"objects/{'e' * 64}/0000.part"
+        expected = self._seed_branch(upstream, {obj_rel: b"original", "index.json": b'{"schema":1}'})
+        obj_path = self.payload / obj_rel
+        obj_path.parent.mkdir(parents=True, exist_ok=True)
+        obj_path.write_bytes(b"mutated")
+        api = self._make_git_backed_api(upstream)
+        with self.assertRaisesRegex(ValueError, "immutable storage entry would change"):
+            store.commit(api, expected, self.payload, {"schema": 1})
+        self.assertEqual(self._git(upstream, "rev-parse", f"refs/heads/{store.BRANCH}"), expected)
+
+        # Identical bytes are skipped cleanly and index.json still updates.
+        obj_path.write_bytes(b"original")
+        created = store.commit(api, expected, self.payload, {"schema": 1, "current": None})
+        self.assertEqual(self._git(upstream, "rev-parse", f"refs/heads/{store.BRANCH}"), created)
+        self.assertEqual(self._git(upstream, "cat-file", "-p", f"{created}:{obj_rel}"), "original")
+
+    def test_git_push_failure_redacts_tokens_and_basic_auth_header(self):
+        token = "ghs_ExampleSecretTokenValue123456"
+        basic = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+        api = store.GitHub()
+        api.tip = mock.Mock(return_value="a" * 40)
+        stderr = f"fatal: unable to access https://github.com/jwmcglynn/donner.git\nAuthorization: Basic {basic} {token}\n".encode()
+        real_run = store.subprocess.run
+
+        def fail_fetch(args, **kwargs):
+            if len(args) >= 2 and args[0] == "git" and args[1] == "fetch":
+                self.assertNotIn(token, " ".join(args))
+                self.assertNotIn(basic, " ".join(args))
+                self.assertEqual(kwargs["env"].get("GIT_CONFIG_COUNT"), "1")
+                self.assertEqual(kwargs["env"].get("GIT_CONFIG_KEY_0"), "http.https://github.com/.extraheader")
+                return subprocess.CompletedProcess(args, 128, stdout=b"", stderr=stderr)
+            return real_run(args, **kwargs)
+
+        with mock.patch.dict(os.environ, {"GH_TOKEN": token}, clear=False), \
+             mock.patch.object(store.subprocess, "run", side_effect=fail_fetch), \
+             self.assertRaisesRegex(ValueError, "Git snapshot fetch failed") as caught:
+            api.push_commit("a" * 40, {"index.json": b'{"schema":1}'})
+        message = str(caught.exception)
+        self.assertNotIn(token, message)
+        self.assertNotIn(basic, message)
+        self.assertNotIn("\n", message)
+        self.assertIn("[REDACTED]", message)
+
+    def test_github_rejects_untrusted_remote_urls(self):
+        with self.assertRaisesRegex(ValueError, "invalid snapshot remote URL"):
+            store.GitHub(remote_url="https://evil.example/donner.git")
+        with self.assertRaisesRegex(ValueError, "invalid snapshot remote URL"):
+            store.GitHub(remote_url="ssh://github.com/jwmcglynn/donner.git")
 
 
 if __name__ == "__main__":
