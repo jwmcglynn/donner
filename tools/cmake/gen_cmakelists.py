@@ -296,7 +296,7 @@ _MODULE_TO_FETCHCONTENT: Dict[str, Tuple[str, str, str, str]] = {
     ),
     "rules_cc": (
         "rules_cc", "https://github.com/bazelbuild/rules_cc.git",
-        "0.2.28", "4a09ba66f7b1426625be6db8e090c241981a95a6",
+        "0.2.29", "f35587948087313d43abb236e60deb3aa396a450",
     ),
     "pixelmatch-cpp17": (
         "pixelmatch-cpp17",
