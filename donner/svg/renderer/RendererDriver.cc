@@ -954,44 +954,110 @@ std::pair<Entity, const components::ComputedStyleComponent*> SpanStyleSource(
   return {styleEntity, style};
 }
 
-/// Key of a (pattern, kind of paint) pair.
-std::uint64_t SpanPatternKey(Entity pattern, bool forStroke) {
-  return (static_cast<std::uint64_t>(entt::to_integral(pattern)) << 1) |
-         static_cast<std::uint64_t>(forStroke);
+/// Origin of a span's local paint for matching against staged span pattern slots.
+components::SpanPatternSource SpanPatternSourceForPaint(const PaintServer& paint) {
+  if (paint.is<PaintServer::ContextFill>()) {
+    return components::SpanPatternSource::ContextFill;
+  }
+  if (paint.is<PaintServer::ContextStroke>()) {
+    return components::SpanPatternSource::ContextStroke;
+  }
+  return components::SpanPatternSource::OwnReference;
 }
 
 /// The span pattern slot of the pattern \p paint references among \p slots, if any.
 std::optional<std::uint64_t> SpanPatternSlot(
     const std::unordered_map<std::uint64_t, std::uint64_t>& slots,
-    const components::ResolvedPaintServer& paint, bool forStroke) {
+    const components::ResolvedPaintServer& paint, bool forStroke,
+    components::SpanPatternSource source) {
   const auto* reference = std::get_if<components::PaintResolvedReference>(&paint);
   if (reference == nullptr) {
     return std::nullopt;
   }
-  const auto found = slots.find(SpanPatternKey(reference->reference.handle.entity(), forStroke));
+  const auto found = slots.find(
+      components::SpanPatternKey(reference->reference.handle.entity(), forStroke, source));
   return found != slots.end() ? std::optional(found->second) : std::nullopt;
 }
 
-/// Points each span of \p text whose own fill or stroke references one of \p patterns at that
-/// pattern's span slot, \p slotBase plus its index. Text whose instance stages no span pattern
-/// skips the spans, unless an earlier draw left slots that have to be cleared.
-void AssignSpanPatternSlots(components::ComputedTextComponent& text,
-                            std::span<const components::SpanPatternPaint> patterns,
-                            std::uint64_t slotBase) {
-  if (patterns.empty() && !text.spanPatternSlotsAssigned) {
-    return;
-  }
+/// Builds the lookup table mapping each staged span pattern's (pattern, source, kind) key to its
+/// slot id, \p slotBase plus its index.
+std::unordered_map<std::uint64_t, std::uint64_t> BuildSpanPatternSlots(
+    std::span<const components::SpanPatternPaint> patterns, std::uint64_t slotBase) {
   std::unordered_map<std::uint64_t, std::uint64_t> slots;
+  slots.reserve(patterns.size());
   for (std::size_t index = 0; index < patterns.size(); ++index) {
-    slots.emplace(SpanPatternKey(patterns[index].reference.reference.handle.entity(),
-                                 patterns[index].forStroke),
+    slots.emplace(components::SpanPatternKey(patterns[index].reference.reference.handle.entity(),
+                                             patterns[index].forStroke, patterns[index].source),
                   slotBase | static_cast<std::uint64_t>(index));
   }
-  for (auto& span : text.spans) {
-    span.fillPatternSlot = SpanPatternSlot(slots, span.resolvedFill, /*forStroke=*/false);
-    span.strokePatternSlot = SpanPatternSlot(slots, span.resolvedStroke, /*forStroke=*/true);
+  return slots;
+}
+
+/// Clears any previously assigned span pattern slots on \p span.
+void ClearSpanPatternSlotPair(components::ComputedTextComponent::TextSpan& span) {
+  span.fillPatternSlot.reset();
+  span.strokePatternSlot.reset();
+}
+
+/// Points \p span's fill and stroke pattern slots at their staged entries in \p patternSlots.
+void AssignSpanPatternSlotPair(
+    components::ComputedTextComponent::TextSpan& span,
+    const components::ComputedStyleComponent& style, const PaintServer& fillPaint,
+    const PaintServer& strokePaint,
+    const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots) {
+  span.fillPatternSlot = !style.externalFill
+                             ? SpanPatternSlot(patternSlots, span.resolvedFill, /*forStroke=*/false,
+                                               SpanPatternSourceForPaint(fillPaint))
+                             : std::nullopt;
+  span.strokePatternSlot =
+      !style.externalStroke ? SpanPatternSlot(patternSlots, span.resolvedStroke, /*forStroke=*/true,
+                                              SpanPatternSourceForPaint(strokePaint))
+                            : std::nullopt;
+}
+
+/// Resolves one span paint property against external-host and `context-fill` / `context-stroke`.
+components::ResolvedPaintServer ResolveSpanPaintWithContext(
+    Registry& registry, const PaintServer& paint, bool externalHost, bool stroke,
+    const components::ResolvedPaintServer& contextFill,
+    const components::ResolvedPaintServer& contextStroke) {
+  if (externalHost) {
+    return ResolveExternalSpanPaint(registry, stroke);
   }
-  text.spanPatternSlotsAssigned = !patterns.empty();
+  if (paint.is<PaintServer::ContextFill>()) {
+    return contextFill;
+  }
+  if (paint.is<PaintServer::ContextStroke>()) {
+    return contextStroke;
+  }
+  return resolvePaintServer(registry, paint);
+}
+
+/// Applies computed paint, stroke, and span pattern slots from \p style onto \p span.
+template <typename ResolvePaintFn>
+void ApplySpanComputedStyle(components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
+                            const components::ComputedStyleComponent* style, const Box2d& viewBox,
+                            double strokeScale, SpanStrokeLengthCache& strokeLengths,
+                            bool updatePatternSlots,
+                            const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
+                            const ResolvePaintFn& resolveSpanPaint) {
+  if (style == nullptr || !style->properties()) {
+    if (updatePatternSlots) {
+      ClearSpanPatternSlotPair(span);
+    }
+    return;
+  }
+  const PaintServer fillPaint = style->properties()->fill.get().value();
+  const PaintServer strokePaint = style->properties()->stroke.get().value();
+  span.resolvedFill = resolveSpanPaint(fillPaint, style->externalFill, false);
+  span.resolvedStroke = resolveSpanPaint(strokePaint, style->externalStroke, true);
+  span.hasComputedPaint = true;
+  span.fillOpacity = style->properties()->fillOpacity.get().value();
+  span.strokeOpacity = style->properties()->strokeOpacity.get().value();
+  ResolveSpanStroke(*style->properties(), styleEntity, viewBox, strokeScale, strokeLengths, span);
+  span.paintOrder = style->properties()->paintOrder.get().value();
+  if (updatePatternSlots) {
+    AssignSpanPatternSlotPair(span, *style, fillPaint, strokePaint, patternSlots);
+  }
 }
 
 /// Resolves renderer-facing per-span style properties from each span's sourceEntity.
@@ -1012,8 +1078,8 @@ void AssignSpanPatternSlots(components::ComputedTextComponent& text,
 /// An owner slice that already has layout and layer ownership may skip refreshing those fields.
 ///
 /// `spanPatterns` are the span patterns the drawing instance stages from slot
-/// `spanPatternSlotBase`: each span whose own fill or stroke references one of them is pointed at
-/// its slot.
+/// `spanPatternSlotBase`: each span whose own fill or stroke references one of them (directly or
+/// via `context-fill` / `context-stroke`) is pointed at its slot.
 void resolvePerSpanStyles(Registry& registry, components::ComputedTextComponent& text,
                           EntityHandle textRootHandle,
                           const components::ResolvedPaintServer& contextFill,
@@ -1030,23 +1096,22 @@ void resolvePerSpanStyles(Registry& registry, components::ComputedTextComponent&
 
   const auto resolveSpanPaint = [&](const PaintServer& paint, bool externalHost,
                                     bool stroke) -> components::ResolvedPaintServer {
-    if (externalHost) {
-      return ResolveExternalSpanPaint(registry, stroke);
-    }
-    if (paint.is<PaintServer::ContextFill>()) {
-      return contextFill;
-    }
-    if (paint.is<PaintServer::ContextStroke>()) {
-      return contextStroke;
-    }
-    return resolvePaintServer(registry, paint);
+    return ResolveSpanPaintWithContext(registry, paint, externalHost, stroke, contextFill,
+                                       contextStroke);
   };
 
   const Box2d viewBox = SpanStyleViewBox(registry, textRootHandle, styleContext);
   SpanStrokeLengthCache strokeLengths;
+  const bool updatePatternSlots = !spanPatterns.empty() || text.spanPatternSlotsAssigned;
+  const std::unordered_map<std::uint64_t, std::uint64_t> patternSlots =
+      spanPatterns.empty() ? std::unordered_map<std::uint64_t, std::uint64_t>{}
+                           : BuildSpanPatternSlots(spanPatterns, spanPatternSlotBase);
 
   for (auto& span : text.spans) {
     if (span.sourceEntity == entt::null) {
+      if (updatePatternSlots) {
+        ClearSpanPatternSlotPair(span);
+      }
       continue;
     }
 
@@ -1058,26 +1123,15 @@ void resolvePerSpanStyles(Registry& registry, components::ComputedTextComponent&
     }
 
     const FontMetrics baseFm = FontMetrics::DefaultsWithFontSize(12.0);
-
     const auto [styleEntity, style] = SpanStyleSource(registry, styleContext, span.sourceEntity);
-
-    if (style && style->properties()) {
-      span.resolvedFill =
-          resolveSpanPaint(style->properties()->fill.get().value(), style->externalFill, false);
-      span.resolvedStroke =
-          resolveSpanPaint(style->properties()->stroke.get().value(), style->externalStroke, true);
-      span.hasComputedPaint = true;
-      span.fillOpacity = style->properties()->fillOpacity.get().value();
-      span.strokeOpacity = style->properties()->strokeOpacity.get().value();
-      ResolveSpanStroke(*style->properties(), styleEntity, viewBox, strokeScale, strokeLengths,
-                        span);
-      span.paintOrder = style->properties()->paintOrder.get().value();
-    }
-
+    ApplySpanComputedStyle(span, styleEntity, style, viewBox, strokeScale, strokeLengths,
+                           updatePatternSlots, patternSlots, resolveSpanPaint);
     ResolveSpanDecorations(registry, styleEntity, span, viewBox, baseFm, strokeScale,
                            resolveSpanPaint);
   }
-  AssignSpanPatternSlots(text, spanPatterns, spanPatternSlotBase);
+  if (updatePatternSlots) {
+    text.spanPatternSlotsAssigned = !spanPatterns.empty();
+  }
 }
 
 /// Owned tile bounds and transforms for one pattern placement.

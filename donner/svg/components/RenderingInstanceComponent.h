@@ -181,14 +181,33 @@ inline bool IsProvablySamePaint(const ResolvedPaintServer& lhs, const ResolvedPa
 }
 
 /**
- * A pattern that a text span's own fill or stroke references, other than the pattern of the
- * instance's own fill or stroke. Before the instance draws its text, the driver renders the
- * pattern's tile into the span pattern slot named by its index in
- * \ref RenderingInstanceComponent::spanPatternPaints.
+ * Identifies how a text span obtained a pattern paint so direct `url(#...)` references and
+ * `context-fill` / `context-stroke` references to the same `<pattern>` element keep distinct
+ * pattern slots when their coordinate remaps differ.
+ */
+enum class SpanPatternSource : std::uint8_t {
+  OwnReference = 0,   //!< Direct `url(#...)` paint on the span.
+  ContextFill = 1,    //!< Paint inherited via `context-fill`.
+  ContextStroke = 2,  //!< Paint inherited via `context-stroke`.
+};
+
+/// Key of a (pattern, source, kind of paint) tuple for span pattern slot lookup.
+inline std::uint64_t SpanPatternKey(Entity pattern, bool forStroke, SpanPatternSource source) {
+  static_assert(sizeof(entt::id_type) == sizeof(std::uint32_t));
+  return (static_cast<std::uint64_t>(entt::to_integral(pattern)) << 3) |
+         (static_cast<std::uint64_t>(source) << 1) | static_cast<std::uint64_t>(forStroke);
+}
+
+/**
+ * A pattern that a text span's own fill or stroke references (directly or through
+ * `context-fill` / `context-stroke`), other than the pattern of the instance's own fill or
+ * stroke. Before the instance draws its text, the driver renders the pattern's tile into the
+ * span pattern slot named by its index in \ref RenderingInstanceComponent::spanPatternPaints.
  */
 struct SpanPatternPaint {
   PaintResolvedReference reference;  //!< The pattern, with the tile content it renders.
   bool forStroke = false;            //!< True for a span's stroke, false for its fill.
+  SpanPatternSource source = SpanPatternSource::OwnReference;  //!< Origin of the span's paint.
 };
 
 /// Most span patterns one instance records. A span referencing a further distinct pattern gets
@@ -309,8 +328,9 @@ struct RenderingInstanceComponent {
 
   /**
    * The distinct patterns that the text spans this instance paints reference from their own fill
-   * or stroke, other than the instance's own fill or stroke pattern. Empty for an instance that
-   * does not paint text, and for text whose spans paint only the text element's own paint.
+   * or stroke (directly or via `context-fill` / `context-stroke`), other than the instance's own
+   * fill or stroke pattern. Empty for an instance that does not paint text, and for text whose
+   * spans paint only the text element's own paint.
    */
   std::vector<SpanPatternPaint> spanPatternPaints;
 
