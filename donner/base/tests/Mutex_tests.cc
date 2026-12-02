@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <mutex>
 #include <string_view>
@@ -26,9 +27,43 @@ TEST(MutexTest, BuildMatchesTheTestVariant) {
   EXPECT_EQ(std::string_view(expected), kThreadingEnabled ? "1" : "0");
 }
 
-TEST(MutexTest, IsTheStandardMutexOnlyWhenThreaded) {
-  EXPECT_EQ((std::is_same_v<Mutex, std::mutex>), kThreadingEnabled);
+TEST(MutexTest, OnceFlagMatchesStandardOnlyWhenThreaded) {
   EXPECT_EQ((std::is_same_v<OnceFlag, std::once_flag>), kThreadingEnabled);
+}
+
+class GuardedCounter {
+public:
+  void increment() DONNER_EXCLUDES(mutex_) {
+    const LockGuard lock(mutex_);
+    incrementLocked();
+  }
+
+  bool tryIncrement() DONNER_EXCLUDES(mutex_) {
+    if (!mutex_.try_lock()) {
+      return false;
+    }
+    incrementLocked();
+    mutex_.unlock();
+    return true;
+  }
+
+  [[nodiscard]] int value() const DONNER_EXCLUDES(mutex_) {
+    const LockGuard lock(mutex_);
+    return value_;
+  }
+
+private:
+  void incrementLocked() DONNER_REQUIRES(mutex_) { ++value_; }
+
+  mutable Mutex mutex_;
+  int value_ DONNER_GUARDED_BY(mutex_) = 0;
+};
+
+TEST(MutexTest, ThreadSafetyAnnotatedCounterAndLockGuard) {
+  GuardedCounter counter;
+  counter.increment();
+  EXPECT_TRUE(counter.tryIncrement());
+  EXPECT_EQ(counter.value(), 2);
 }
 
 #if !DONNER_THREADING_ENABLED
@@ -48,8 +83,11 @@ TEST(MutexTest, WorksWithTheStandardGuards) {
     lock.unlock();
     EXPECT_FALSE(lock.owns_lock());
   }
-  ASSERT_TRUE(mutex.try_lock());
-  mutex.unlock();
+  if (mutex.try_lock()) {
+    mutex.unlock();
+  } else {
+    FAIL() << "Expected uncontended try_lock() to succeed";
+  }
 
   std::lock_guard lock(StaticMutex());
 }
@@ -76,16 +114,86 @@ TEST(MutexTest, CallOnceFlagsAreIndependent) {
 
 #if !DONNER_THREADING_ENABLED
 // Compiled out, the lock holds nothing: locking it again while held still succeeds.
-TEST(MutexTest, CompiledOutLockHoldsNothing) {
-  Mutex mutex;
+void ExerciseCompiledOutReentrantLock(Mutex& mutex) DONNER_NO_THREAD_SAFETY_ANALYSIS {
   mutex.lock();
   EXPECT_TRUE(mutex.try_lock());
   mutex.unlock();
   mutex.unlock();
 }
+
+TEST(MutexTest, CompiledOutLockHoldsNothing) {
+  Mutex mutex;
+  ExerciseCompiledOutReentrantLock(mutex);
+}
 #endif
 
 #if DONNER_THREADING_ENABLED
+TEST(MutexTest, ConditionVariableWakesWaiters) {
+  Mutex mutex;
+  ConditionVariable cv;
+  bool ready = false;
+  int woken = 0;
+
+  {
+    std::unique_lock<Mutex> lock(mutex);
+    EXPECT_FALSE(cv.wait_for(lock, std::chrono::milliseconds(1), [&] { return ready; }));
+  }
+
+  std::thread worker([&] {
+    std::unique_lock<Mutex> lock(mutex);
+    cv.wait(lock, [&] { return ready; });
+    ++woken;
+  });
+
+  {
+    const LockGuard lock(mutex);
+    ready = true;
+  }
+  cv.notify_one();
+  worker.join();
+
+  const LockGuard lock(mutex);
+  EXPECT_EQ(woken, 1);
+}
+
+TEST(MutexTest, ConditionVariableWaitUntilAndNotifyAll) {
+  Mutex mutex;
+  ConditionVariable cv;
+  bool release = false;
+  int woken = 0;
+
+  {
+    std::unique_lock<Mutex> lock(mutex);
+    const auto pastDeadline = std::chrono::steady_clock::now() - std::chrono::milliseconds(1);
+    EXPECT_FALSE(cv.wait_until(lock, pastDeadline, [&] { return release; }));
+    EXPECT_EQ(cv.wait_until(lock, pastDeadline), std::cv_status::timeout);
+  }
+
+  std::vector<std::thread> waiters;
+  waiters.reserve(2);
+  for (int i = 0; i < 2; ++i) {
+    waiters.emplace_back([&] {
+      std::unique_lock<Mutex> lock(mutex);
+      while (!release) {
+        cv.wait(lock);
+      }
+      ++woken;
+    });
+  }
+
+  {
+    const LockGuard lock(mutex);
+    release = true;
+  }
+  cv.notify_all();
+  for (std::thread& waiter : waiters) {
+    waiter.join();
+  }
+
+  const LockGuard lock(mutex);
+  EXPECT_EQ(woken, 2);
+}
+
 // Threaded, the lock excludes and the flag runs its callable once across threads. Run under
 // ThreadSanitizer, an unprotected counter here is reported as a race.
 TEST(MutexTest, ExcludesAcrossThreads) {

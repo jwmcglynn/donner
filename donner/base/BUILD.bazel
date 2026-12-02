@@ -51,7 +51,10 @@ donner_cc_library(
 # compiled out, ones that do nothing.
 donner_cc_library(
     name = "mutex",
-    hdrs = ["Mutex.h"],
+    hdrs = [
+        "Mutex.h",
+        "ThreadSafetyAnnotations.h",
+    ],
     visibility = ["//visibility:public"],
     deps = [":threading_config"],
 )

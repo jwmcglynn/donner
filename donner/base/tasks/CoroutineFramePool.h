@@ -45,10 +45,10 @@ private:
   void release(Allocation* allocation) noexcept;
 
   Mutex mutex_;
-  Allocation* free_ = nullptr;
+  Allocation* free_ DONNER_GUARDED_BY(mutex_) = nullptr;
   const std::size_t maxRetainedBytes_;
-  std::size_t retainedBytes_ = 0;
-  std::size_t liveAllocations_ = 0;
+  std::size_t retainedBytes_ DONNER_GUARDED_BY(mutex_) = 0;
+  std::size_t liveAllocations_ DONNER_GUARDED_BY(mutex_) = 0;
   std::atomic<std::size_t> livePromises_{0};
 };
 

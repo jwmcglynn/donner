@@ -91,6 +91,10 @@ build --features=-layering_check
 build --copt=-fno-exceptions
 build --copt=-fno-rtti
 
+# Enable Clang Thread Safety Analysis for Donner-owned mutexes, locks, and guarded state.
+build --per_file_copt=^(donner|tools|examples|benchmarks)/.*@-Wthread-safety
+build --per_file_copt=^(donner|tools|examples|benchmarks)/.*@-Werror=thread-safety
+
 # Keep CI warning output focused on Donner-owned code. These filters are scoped
 # to vendored/external sources and the warning classes they currently emit under
 # the repo's clang configuration.

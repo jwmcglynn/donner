@@ -16,18 +16,12 @@
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Mutex.h"
+#include "donner/base/ThreadSafetyAnnotations.h"
 #include "donner/base/ThreadingConfig.h"
 #include "donner/base/Utils.h"
 
 #if DONNER_THREADING_ENABLED
-#include <condition_variable>
 #include <thread>
-#endif
-
-#if defined(__clang__)
-#define DONNER_NO_THREAD_SAFETY_ANALYSIS __attribute__((no_thread_safety_analysis))
-#else
-#define DONNER_NO_THREAD_SAFETY_ANALYSIS
 #endif
 
 namespace donner::xml::components {
@@ -50,10 +44,10 @@ class DocumentMutationBatch;
 class DocumentWriteAccess;
 
 /// Lightweight reader/writer gate for document access.
-class DocumentAccessLock {
+class DONNER_CAPABILITY("mutex") DocumentAccessLock {
 public:
   /// Acquire shared read access.
-  void lockRead() {
+  void lockRead() DONNER_ACQUIRE_SHARED() DONNER_NO_THREAD_SAFETY_ANALYSIS {
     while (true) {
       waitForWriterToLeave();
       activeReaders_.fetch_add(1, std::memory_order_acquire);
@@ -66,7 +60,7 @@ public:
   }
 
   /// Attempt to acquire shared read access without waiting for a writer.
-  bool tryLockRead() {
+  bool tryLockRead() DONNER_TRY_ACQUIRE_SHARED(true) DONNER_NO_THREAD_SAFETY_ANALYSIS {
     if (writerPendingOrActive_.load(std::memory_order_acquire)) {
       return false;
     }
@@ -81,7 +75,7 @@ public:
   }
 
   /// Release shared read access.
-  void unlockRead() {
+  void unlockRead() DONNER_RELEASE_SHARED() DONNER_NO_THREAD_SAFETY_ANALYSIS {
     const std::uint32_t previous = activeReaders_.fetch_sub(1, std::memory_order_release);
     assert(previous > 0 && "DocumentAccessLock read underflow");
     if (previous == 1 && writerPendingOrActive_.load(std::memory_order_acquire)) {
@@ -90,7 +84,7 @@ public:
   }
 
   /// Acquire exclusive write access.
-  void lockWrite() DONNER_NO_THREAD_SAFETY_ANALYSIS {
+  void lockWrite() DONNER_ACQUIRE() DONNER_NO_THREAD_SAFETY_ANALYSIS {
     writerMutex_.lock();
     writerPendingOrActive_.store(true, std::memory_order_release);
 #if DONNER_THREADING_ENABLED
@@ -106,7 +100,7 @@ public:
   }
 
   /// Try to acquire exclusive write access without waiting.
-  [[nodiscard]] bool tryLockWrite() DONNER_NO_THREAD_SAFETY_ANALYSIS {
+  [[nodiscard]] bool tryLockWrite() DONNER_TRY_ACQUIRE(true) DONNER_NO_THREAD_SAFETY_ANALYSIS {
     if (!writerMutex_.try_lock()) {
       return false;
     }
@@ -146,7 +140,8 @@ public:
   }
 
   /// Atomically convert the calling thread's write lock to a read lock.
-  void downgradeWriteToRead() DONNER_NO_THREAD_SAFETY_ANALYSIS {
+  void downgradeWriteToRead() DONNER_RELEASE()
+      DONNER_ACQUIRE_SHARED() DONNER_NO_THREAD_SAFETY_ANALYSIS {
     [[maybe_unused]] const std::uint32_t previous =
         activeReaders_.fetch_add(1, std::memory_order_acq_rel);
     assert(previous == 0 && "DocumentAccessLock write downgrade with active readers");
@@ -156,7 +151,7 @@ public:
   }
 
   /// Release exclusive write access.
-  void unlockWrite() DONNER_NO_THREAD_SAFETY_ANALYSIS {
+  void unlockWrite() DONNER_RELEASE() DONNER_NO_THREAD_SAFETY_ANALYSIS {
     writerPendingOrActive_.store(false, std::memory_order_release);
     notifyWaiters();
     writerMutex_.unlock();
@@ -165,7 +160,7 @@ public:
 private:
   void notifyWaiters() {
 #if DONNER_THREADING_ENABLED
-    std::lock_guard<donner::Mutex> lock(waitMutex_);
+    donner::LockGuard lock(waitMutex_);
     waitCondition_.notify_all();
 #endif
   }
@@ -189,7 +184,7 @@ private:
   donner::Mutex writerMutex_;
 #if DONNER_THREADING_ENABLED
   donner::Mutex waitMutex_;
-  std::condition_variable waitCondition_;
+  donner::ConditionVariable waitCondition_;
 #endif
 };
 
@@ -354,6 +349,11 @@ public:
     sourceStoreHolder_ = std::move(sourceStoreHolder);
   }
 
+  /// Return the reader/writer lock guarding this document for Thread Safety Analysis annotations.
+  const DocumentAccessLock& accessLock() const noexcept DONNER_RETURN_CAPABILITY(accessMutex_) {
+    return accessMutex_;
+  }
+
   /// Acquire read access to the document.
   DocumentReadAccess read();
 
@@ -361,14 +361,14 @@ public:
   DocumentWriteAccess write();
 
   /// Try to acquire write access without waiting.
-  std::optional<DocumentWriteAccess> tryWrite();
+  std::optional<DocumentWriteAccess> tryWrite() DONNER_NO_THREAD_SAFETY_ANALYSIS;
 
   /// Current document mutation revision.
   std::uint64_t revision() const { return revision_.load(std::memory_order_relaxed); }
 
   /// Latest mutation-log sequence number.
   std::uint64_t mutationSequence() const {
-    std::lock_guard<donner::Mutex> lock(mutationLogMutex_);
+    donner::LockGuard lock(mutationLogMutex_);
     return latestMutationSequence_;
   }
 
@@ -382,7 +382,7 @@ public:
    */
   DocumentMutationLogSnapshot mutationRecordsSince(std::uint64_t afterSequence) const {
     DocumentMutationLogSnapshot result;
-    std::lock_guard<donner::Mutex> lock(mutationLogMutex_);
+    donner::LockGuard lock(mutationLogMutex_);
     result.latestSequence = latestMutationSequence_;
     if (!mutationLog_.empty()) {
       const std::uint64_t oldestSequence = mutationLog_.front().sequence;
@@ -536,7 +536,7 @@ private:
   }
 
   void recordMutation(std::uint64_t revision) {
-    std::lock_guard<donner::Mutex> lock(mutationLogMutex_);
+    donner::LockGuard lock(mutationLogMutex_);
     const std::uint64_t sequence = ++latestMutationSequence_;
     mutationLog_.push_back(DocumentMutationRecord{sequence, revision});
     if (mutationLog_.size() > kMaxMutationLogRecords) {
@@ -682,8 +682,8 @@ private:
   std::atomic<std::uint32_t> activeDetachedCollectionDeferrals_ = 0;
   std::atomic<std::uint64_t> detachedCollectionEpoch_ = 0;
   mutable donner::Mutex mutationLogMutex_;
-  std::deque<DocumentMutationRecord> mutationLog_;
-  std::uint64_t latestMutationSequence_ = 0;
+  std::deque<DocumentMutationRecord> mutationLog_ DONNER_GUARDED_BY(mutationLogMutex_);
+  std::uint64_t latestMutationSequence_ DONNER_GUARDED_BY(mutationLogMutex_) = 0;
   DetachedNodeState detachedNodeState_;
   ThreadingMode threadingMode_ = ThreadingMode::SingleThreaded;
 #if DONNER_THREADING_ENABLED
@@ -802,7 +802,8 @@ public:
    * Only an outer guard that directly owns the document's write lock can be downgraded. Failure
    * leaves this guard unchanged, including while a nested read or reentrant write guard is active.
    */
-  [[nodiscard]] std::optional<DocumentReadAccess> tryDowngrade() &&;
+  [[nodiscard]] std::optional<DocumentReadAccess> tryDowngrade() &&
+      DONNER_NO_THREAD_SAFETY_ANALYSIS;
 
 private:
   friend class DocumentReadAccess;
@@ -1187,5 +1188,3 @@ inline std::optional<DocumentWriteAccess> DocumentState::tryWrite() {
 }
 
 }  // namespace donner::svg
-
-#undef DONNER_NO_THREAD_SAFETY_ANALYSIS

@@ -56,7 +56,6 @@
 #include "donner/base/Vector2.h"
 
 #if DONNER_THREADING_ENABLED
-#include <condition_variable>
 #include <thread>
 #endif
 #include "donner/editor/CapturedPresentation.h"
@@ -1381,7 +1380,7 @@ private:
 #endif
 #if DONNER_THREADING_ENABLED
   std::thread thread_;
-  std::condition_variable cv_;
+  donner::ConditionVariable cv_;
 #endif
   std::atomic<bool> workerExited_{true};
   mutable donner::Mutex mutex_;
