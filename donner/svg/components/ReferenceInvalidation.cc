@@ -18,13 +18,17 @@
 #include "donner/svg/components/filter/FilterEffect.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
+#include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/MaskComponent.h"
+#include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextPathComponent.h"
+#include "donner/svg/components/text/TextRootComponent.h"
 #include "donner/svg/graph/Reference.h"
 
 namespace donner::svg::components {
@@ -100,8 +104,9 @@ bool OnlyAncestorTransform(uint16_t flags) {
   return (flags & DirtyFlagsComponent::WorldTransform) != 0 && (flags & ~kInheritedTransform) == 0;
 }
 
-/// Whether a `<use>` lies inside a `<clipPath>` or `<mask>`, so a clip or mask may draw a copy.
-bool ClipOrMaskHoldsUse(Registry& registry) {
+/// Whether a `<use>` lies inside a `<clipPath>`, `<mask>`, or `<pattern>`, so referenced content
+/// may draw a copy.
+bool ReferencedContentHoldsUse(Registry& registry) {
   bool found = false;
   const auto searchContent = [&](Entity resource) {
     donner::components::ForAllChildrenRecursivePruned(
@@ -122,14 +127,21 @@ bool ClipOrMaskHoldsUse(Registry& registry) {
       return true;
     }
   }
+  for (const Entity pattern : registry.view<const PatternComponent>()) {
+    searchContent(pattern);
+    if (found) {
+      return true;
+    }
+  }
   return false;
 }
 
 /**
- * The `<use>` copies a clip path or mask can draw: for each element, the `<use>` elements that copy
- * it, or nothing when no `<use>` lies inside a `<clipPath>` or `<mask>`. Kept in the registry
- * context and reused until the document is rebuilt as a whole. Every edit that can change it (a
- * tree mutation, an `id` change, an in-document `href` retarget) takes that rebuild.
+ * The `<use>` copies a clip path, mask or pattern can draw: for each element, the `<use>` elements
+ * that copy it, or nothing when no `<use>` lies inside a `<clipPath>`, `<mask>`, or `<pattern>`.
+ * Kept in the registry context and reused until the document is rebuilt as a whole. Every edit that
+ * can change it (a tree mutation, an `id` change, an in-document `href` retarget) takes that
+ * rebuild.
  */
 struct UseCopyRelation {
   /// \ref RenderTreeState::Counters::fullRebuilds when built. Not a sufficient key alone: a scoped
@@ -141,7 +153,7 @@ struct UseCopyRelation {
 /// Build \ref UseCopyRelation::copies for the current document.
 std::unordered_map<Entity, std::vector<Entity>> UseCopies(Registry& registry) {
   std::unordered_map<Entity, std::vector<Entity>> copies;
-  if (!ClipOrMaskHoldsUse(registry)) {
+  if (!ReferencedContentHoldsUse(registry)) {
     return copies;
   }
   for (const auto& [entity, shadowTree] : registry.view<const ShadowTreeComponent>().each()) {
@@ -241,6 +253,9 @@ public:
     drain();
   }
 
+  /// Whether \p entity or any of its descendants changed in the current closure.
+  bool contains(Entity entity) const { return changed_.contains(entity); }
+
   /// Whether a reference that draws \p entity with its ancestors' transforms sees a change: the
   /// element, an element inside it, or one of its ancestors changed.
   bool drawnWithAncestorsChanged(Entity entity) const {
@@ -251,10 +266,38 @@ public:
   void markHost(Entity host) {
     registry_.get_or_emplace<DirtyFlagsComponent>(host).mark(kReferencedContentFlags);
     pending_.push_back(host);
+    if (const auto* shadow = registry_.try_get<ShadowEntityComponent>(host)) {
+      if (registry_.valid(shadow->lightEntity)) {
+        // Offscreen shadow roots are detached from their defining resource in the light tree, so
+        // seed the light entity too to reach enclosing patterns, masks, or clip paths.
+        pending_.push_back(shadow->lightEntity);
+      }
+      markShadowHostOwner(host);
+    }
     drain();
   }
 
 private:
+  /// Walks out of nested shadow trees (both attached `<use>` trees and detached offscreen trees
+  /// such as `<marker>`, `<pattern>`, or `<mask>`) to mark the owning host instance.
+  void markShadowHostOwner(Entity current) {
+    while (current != entt::null && registry_.all_of<ShadowEntityComponent>(current)) {
+      const Entity parent = ParentOf(registry_, current);
+      if (parent != entt::null) {
+        current = parent;
+        continue;
+      }
+      const auto* root = registry_.try_get<ShadowTreeRootComponent>(current);
+      if (root == nullptr || !registry_.valid(root->sourceEntity)) {
+        return;
+      }
+      current = root->sourceEntity;
+    }
+    if (current != entt::null && registry_.all_of<RenderingInstanceComponent>(current)) {
+      registry_.get_or_emplace<DirtyFlagsComponent>(current).mark(kReferencedContentFlags);
+      pending_.push_back(current);
+    }
+  }
   /// Add each pending element with its ancestors, then everything that draws them.
   void drain() {
     while (!pending_.empty()) {
@@ -438,12 +481,14 @@ std::vector<Entity> FilterHosts(Registry& registry, const std::unordered_set<Ent
  * so this repeats until no new filter is reached; each round reaches at least one new filter,
  * which bounds it. The `href` inheritors are only looked up once some filter is reached.
  */
-void InvalidateFeImageHosts(Registry& registry, ChangedContent& changes) {
-  const std::vector<FeImageReference> references = FeImageReferences(registry);
-  std::optional<std::unordered_map<Entity, std::vector<Entity>>> inheritors;
-  std::unordered_set<Entity> visited;
+bool InvalidateFeImageHosts(
+    Registry& registry, ChangedContent& changes, const std::vector<FeImageReference>& references,
+    std::optional<std::unordered_map<Entity, std::vector<Entity>>>& inheritors,
+    std::unordered_set<Entity>& visited) {
+  bool progressed = false;
   for (std::vector<Entity> reached = FiltersDrawingChanges(references, changes, visited);
        !reached.empty(); reached = FiltersDrawingChanges(references, changes, visited)) {
+    progressed = true;
     if (!inheritors.has_value()) {
       inheritors = FilterInheritors(registry);
     }
@@ -453,6 +498,7 @@ void InvalidateFeImageHosts(Registry& registry, ChangedContent& changes) {
       changes.markHost(host);
     }
   }
+  return progressed;
 }
 
 /// The entities marked with \ref DirtyFlagsComponent::ContentFrame.
@@ -544,6 +590,180 @@ void DropUndrawnContentFrameMarks(Registry& registry) {
   registry.remove<DirtyFlagsComponent>(clean.begin(), clean.end());
 }
 
+/// For each `<pattern>`, `<linearGradient>`, and `<radialGradient>`, the paint servers that
+/// inherit from it through `href`.
+std::unordered_map<Entity, std::vector<Entity>> PaintServerInheritors(Registry& registry) {
+  std::unordered_map<Entity, std::vector<Entity>> inheritors;
+  const auto recordHref = [&](Entity entity, const std::optional<Reference>& href) {
+    if (!href.has_value()) {
+      return;
+    }
+    if (const std::optional<ResolvedReference> resolved = href->resolve(registry)) {
+      inheritors[resolved->handle.entity()].push_back(entity);
+    }
+  };
+  for (const auto& [entity, pattern] : registry.view<const PatternComponent>().each()) {
+    recordHref(entity, pattern.href);
+  }
+  for (const auto& [entity, gradient] : registry.view<const GradientComponent>().each()) {
+    recordHref(entity, gradient.href);
+  }
+  return inheritors;
+}
+
+/// Paint servers in \p registry whose own attributes or content changed in \p changes and have not
+/// yet been visited in \p visited.
+std::vector<Entity> ChangedPaintServers(Registry& registry, const ChangedContent& changes,
+                                        std::unordered_set<Entity>& visited) {
+  std::vector<Entity> reached;
+  const auto collect = [&](Entity entity) {
+    if (changes.contains(entity) && visited.insert(entity).second) {
+      reached.push_back(entity);
+    }
+  };
+  for (const Entity entity : registry.view<const PatternComponent>()) {
+    collect(entity);
+  }
+  for (const Entity entity : registry.view<const GradientComponent>()) {
+    collect(entity);
+  }
+  return reached;
+}
+
+bool ResolvedPaintUsesAny(const ResolvedPaintServer& paint,
+                          const std::unordered_set<Entity>& paintServers) {
+  const auto* reference = std::get_if<PaintResolvedReference>(&paint);
+  return reference != nullptr && paintServers.contains(reference->reference.handle.entity());
+}
+
+bool PaintServerPropertyUsesAny(Registry& registry, const std::optional<PaintServer>& paint,
+                                const std::unordered_set<Entity>& paintServers) {
+  if (!paint.has_value() || !paint->is<PaintServer::ElementReference>()) {
+    return false;
+  }
+  const auto resolved = paint->get<PaintServer::ElementReference>().reference.resolve(registry);
+  return resolved.has_value() && paintServers.contains(resolved->handle.entity());
+}
+
+bool TextSpansUseAnyPaintServer(Registry& registry, Entity root,
+                                const std::unordered_set<Entity>& paintServers) {
+  bool found = false;
+  donner::components::ForAllChildrenRecursivePruned(
+      EntityHandle(registry, root), [&](EntityHandle descendant) {
+        if (descendant.entity() == root) {
+          return true;
+        }
+        const auto* style = descendant.try_get<ComputedStyleComponent>();
+        if (style != nullptr && style->properties()) {
+          if (PaintServerPropertyUsesAny(registry, style->properties()->fill.get(), paintServers) ||
+              PaintServerPropertyUsesAny(registry, style->properties()->stroke.get(),
+                                         paintServers)) {
+            found = true;
+            return false;
+          }
+        }
+        return true;
+      });
+  return found;
+}
+
+bool InstanceUsesAnyPaintServer(Registry& registry, Entity entity,
+                                const RenderingInstanceComponent& instance,
+                                const std::unordered_set<Entity>& paintServers) {
+  if (ResolvedPaintUsesAny(instance.resolvedFill, paintServers) ||
+      ResolvedPaintUsesAny(instance.resolvedStroke, paintServers) ||
+      ResolvedPaintUsesAny(instance.spanContextFill, paintServers) ||
+      ResolvedPaintUsesAny(instance.spanContextStroke, paintServers)) {
+    return true;
+  }
+  for (const SpanPatternPaint& span : instance.spanPatternPaints) {
+    if (paintServers.contains(span.reference.reference.handle.entity())) {
+      return true;
+    }
+  }
+  const Entity dataEntity = instance.dataHandle(registry).entity();
+  if (instance.textSpanRoot != entt::null || registry.all_of<TextRootComponent>(entity) ||
+      registry.all_of<ComputedTextComponent>(dataEntity)) {
+    const Entity walkRoot = registry.all_of<ShadowEntityComponent>(entity) ? entity : dataEntity;
+    return TextSpansUseAnyPaintServer(registry, walkRoot, paintServers);
+  }
+  return false;
+}
+
+std::vector<Entity> PaintServerHosts(Registry& registry,
+                                     const std::unordered_set<Entity>& paintServers) {
+  std::vector<Entity> hosts;
+  for (const auto& [entity, instance] : registry.view<const RenderingInstanceComponent>().each()) {
+    if (InstanceUsesAnyPaintServer(registry, entity, instance, paintServers)) {
+      hosts.push_back(entity);
+    }
+  }
+  return hosts;
+}
+
+/**
+ * An element painting with a `<pattern>`, `<linearGradient>`, or `<radialGradient>` whose content,
+ * stops, or `href` base changed redraws its referenced paint. A redrawn host can itself sit inside
+ * another paint server, clip path, mask, or `feImage`, so this repeats until no new paint server is
+ * reached.
+ */
+bool InvalidatePaintServerHosts(
+    Registry& registry, ChangedContent& changes,
+    std::optional<std::unordered_map<Entity, std::vector<Entity>>>& inheritors,
+    std::unordered_set<Entity>& visited) {
+  bool progressed = false;
+  for (std::vector<Entity> reached = ChangedPaintServers(registry, changes, visited);
+       !reached.empty(); reached = ChangedPaintServers(registry, changes, visited)) {
+    progressed = true;
+    if (!inheritors.has_value()) {
+      inheritors = PaintServerInheritors(registry);
+    }
+    AddInheritingFilters(*inheritors, visited, reached);
+    const std::unordered_set<Entity> paintServers(reached.begin(), reached.end());
+    for (const Entity host : PaintServerHosts(registry, paintServers)) {
+      changes.markHost(host);
+    }
+  }
+  return progressed;
+}
+
+/// Propagates referenced paint-server and `feImage` host invalidations to a fixed point.
+void InvalidateReferencedResourcesLoop(Registry& registry, bool hasClipOrMask, bool hasFeImage,
+                                       bool hasPaintServers) {
+  ChangedContent changes(registry, hasClipOrMask || hasPaintServers, hasFeImage);
+  const std::vector<FeImageReference> feImageReferences =
+      hasFeImage ? FeImageReferences(registry) : std::vector<FeImageReference>{};
+  std::optional<std::unordered_map<Entity, std::vector<Entity>>> filterInheritors;
+  std::unordered_set<Entity> visitedFilters;
+  std::optional<std::unordered_map<Entity, std::vector<Entity>>> paintInheritors;
+  std::unordered_set<Entity> visitedPaintServers;
+  for (bool progressed = true; progressed;) {
+    progressed = false;
+    if (hasPaintServers) {
+      progressed =
+          InvalidatePaintServerHosts(registry, changes, paintInheritors, visitedPaintServers) ||
+          progressed;
+    }
+    if (hasFeImage) {
+      progressed = InvalidateFeImageHosts(registry, changes, feImageReferences, filterInheritors,
+                                          visitedFilters) ||
+                   progressed;
+    }
+  }
+}
+
+/// Invalidates hosts of `<clipPath>`, `<mask>`, `<feImage>`, and paint-server references.
+void InvalidateReferencedResources(Registry& registry) {
+  const bool hasFeImage = !registry.view<const FEImageComponent>().empty();
+  const bool hasClipOrMask = !registry.view<const ClipPathComponent>().empty() ||
+                             !registry.view<const MaskComponent>().empty();
+  const bool hasPaintServers = !registry.view<const PatternComponent>().empty() ||
+                               !registry.view<const GradientComponent>().empty();
+  if (hasFeImage || hasClipOrMask || hasPaintServers) {
+    InvalidateReferencedResourcesLoop(registry, hasClipOrMask, hasFeImage, hasPaintServers);
+  }
+}
+
 }  // namespace
 
 void InvalidateReferenceDependents(Registry& registry) {
@@ -559,13 +779,7 @@ void InvalidateReferenceDependents(Registry& registry) {
   if (!contentFrames.empty()) {
     SpreadContentFrameMarks(registry, contentFrames);
   }
-  const bool hasFeImage = !registry.view<const FEImageComponent>().empty();
-  const bool hasClipOrMask = !registry.view<const ClipPathComponent>().empty() ||
-                             !registry.view<const MaskComponent>().empty();
-  if (hasFeImage || hasClipOrMask) {
-    ChangedContent changes(registry, hasClipOrMask, hasFeImage);
-    InvalidateFeImageHosts(registry, changes);
-  }
+  InvalidateReferencedResources(registry);
   if (!contentFrames.empty()) {
     DropUndrawnContentFrameMarks(registry);
   }

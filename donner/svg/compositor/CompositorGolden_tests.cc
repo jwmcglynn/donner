@@ -1368,6 +1368,214 @@ TEST_F(CompositorGoldenTest, TextPathTargetChangeReLaysOutTheText) {
   }
 }
 
+TEST_F(CompositorGoldenTest, PaintServerContentAndStopEditsRedrawReferencingElements) {
+  struct PaintEditCase {
+    const char* name;
+    const char* document;
+    const char* promoteSelector;
+    const char* editSelector;
+    const char* editAttribute;
+    const char* editValue;
+  };
+  const std::array<PaintEditCase, 12> cases = {{
+      {"promoted_rect_pattern_content",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <rect width="200" height="100" fill="white"/>
+           <defs><pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse">
+             <rect id="cell" width="5" height="10" fill="green"/></pattern></defs>
+           <rect id="target" x="10" y="10" width="80" height="80" fill="url(#p)"/>
+         </svg>)svg",
+       "#target", "#cell", "fill", "red"},
+      {"promoted_group_pattern_content",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <rect width="200" height="100" fill="white"/>
+           <defs><pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse">
+             <rect id="cell" width="5" height="10" fill="green"/></pattern></defs>
+           <g id="target"><rect x="10" y="10" width="80" height="80" fill="url(#p)"/></g>
+         </svg>)svg",
+       "#target", "#cell", "fill", "red"},
+      {"promoted_opacity_text_pattern_content",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <rect width="200" height="100" fill="white"/>
+           <defs><pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse">
+             <rect id="cell" width="5" height="10" fill="green"/></pattern></defs>
+           <text id="target" x="10" y="75" font-size="60" opacity="0.6" fill="url(#p)">Hi</text>
+         </svg>)svg",
+       nullptr, "#cell", "fill", "red"},
+      {"static_segment_text_pattern_content",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <rect width="200" height="100" fill="white"/>
+           <rect id="other" x="170" y="5" width="20" height="10" fill="blue"/>
+           <defs><pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse">
+             <rect id="cell" width="5" height="10" fill="green"/></pattern></defs>
+           <text id="target" x="10" y="75" font-size="60" fill="url(#p)">Hi</text>
+         </svg>)svg",
+       "#other", "#cell", "fill", "red"},
+      {"tspan_pattern_content",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <rect width="200" height="100" fill="white"/>
+           <rect id="other" x="170" y="5" width="20" height="10" fill="blue"/>
+           <defs><pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse">
+             <rect id="cell" width="5" height="10" fill="green"/></pattern></defs>
+           <text id="target" x="10" y="75" font-size="60" fill="black">H<tspan fill="url(#p)">i</tspan></text>
+         </svg>)svg",
+       "#other", "#cell", "fill", "red"},
+      {"promoted_rect_linear_gradient_stop",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <rect width="200" height="100" fill="white"/>
+           <defs><linearGradient id="g">
+             <stop id="s1" offset="0%" stop-color="green"/>
+             <stop offset="100%" stop-color="blue"/>
+           </linearGradient></defs>
+           <rect id="target" x="10" y="10" width="80" height="80" fill="url(#g)"/>
+         </svg>)svg",
+       "#target", "#s1", "stop-color", "red"},
+      {"href_inherited_pattern",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <rect width="200" height="100" fill="white"/>
+           <defs>
+             <pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse">
+               <rect id="cell" width="5" height="10" fill="green"/>
+             </pattern>
+             <pattern id="p2" href="#p"/>
+           </defs>
+           <rect id="target" x="10" y="10" width="80" height="80" fill="url(#p2)"/>
+         </svg>)svg",
+       "#target", "#cell", "fill", "red"},
+      {"href_inherited_linear_gradient_stop",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <rect width="200" height="100" fill="white"/>
+           <defs>
+             <linearGradient id="g">
+               <stop id="s1" offset="0%" stop-color="green"/>
+               <stop offset="100%" stop-color="blue"/>
+             </linearGradient>
+             <linearGradient id="g2" href="#g"/>
+           </defs>
+           <rect id="target" x="10" y="10" width="80" height="80" fill="url(#g2)"/>
+         </svg>)svg",
+       "#target", "#s1", "stop-color", "red"},
+      {"promoted_path_stroke_gradient_stop",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <rect width="200" height="100" fill="white"/>
+           <defs><linearGradient id="g">
+             <stop id="s1" offset="0%" stop-color="green"/>
+             <stop offset="100%" stop-color="blue"/>
+           </linearGradient></defs>
+           <path id="target" d="M 10 20 L 180 80" fill="none" stroke="url(#g)" stroke-width="12"/>
+         </svg>)svg",
+       "#target", "#s1", "stop-color", "red"},
+      {"promoted_opacity_path_marker_pattern_content",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <rect width="200" height="100" fill="white"/>
+           <defs>
+             <pattern id="p" width="8" height="8" patternUnits="userSpaceOnUse">
+               <rect id="cell" width="8" height="8" fill="green"/>
+             </pattern>
+             <marker id="mk" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="24"
+                     refX="12" refY="12" overflow="visible">
+               <rect width="24" height="24" fill="url(#p)"/>
+             </marker>
+           </defs>
+           <path id="target" d="M 40 50 L 140 50" opacity="0.6" fill="none" stroke="black"
+                 stroke-width="4" marker-start="url(#mk)"/>
+         </svg>)svg",
+       nullptr, "#cell", "fill", "red"},
+      {"static_segment_path_marker_pattern_content",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <rect width="200" height="100" fill="white"/>
+           <rect id="other" x="170" y="5" width="20" height="10" fill="blue"/>
+           <defs>
+             <pattern id="p" width="8" height="8" patternUnits="userSpaceOnUse">
+               <rect id="cell" width="8" height="8" fill="green"/>
+             </pattern>
+             <marker id="mk" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="24"
+                     refX="12" refY="12" overflow="visible">
+               <rect width="24" height="24" fill="url(#p)"/>
+             </marker>
+           </defs>
+           <path id="target" d="M 40 50 L 140 50" fill="none" stroke="black" stroke-width="4"
+                 marker-start="url(#mk)"/>
+         </svg>)svg",
+       "#other", "#cell", "fill", "red"},
+      {"pattern_containing_use_content",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <rect width="200" height="100" fill="white"/>
+           <defs>
+             <rect id="cell" width="5" height="10" fill="green"/>
+             <pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse">
+               <use href="#cell"/>
+             </pattern>
+           </defs>
+           <rect id="target" x="10" y="10" width="80" height="80" fill="url(#p)"/>
+         </svg>)svg",
+       "#target", "#cell", "fill", "red"},
+  }};
+
+  for (const PaintEditCase& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = parseDocument(testCase.document);
+    CompositorController compositor(document, renderer_);
+    Entity promotedEntity = entt::null;
+    if (testCase.promoteSelector != nullptr) {
+      auto promoted = document.querySelector(testCase.promoteSelector);
+      ASSERT_THAT(promoted, testing::Optional(testing::_));
+      promotedEntity = promoted->unsafeEntityHandle().entity();
+      ASSERT_EQ(compositor.promoteEntity(promotedEntity),
+                CompositorController::PromoteResult::PromotedLayer);
+    }
+    compositor.renderFrame(viewport_);
+    if (promotedEntity != entt::null) {
+      EXPECT_TRUE(compositor.isPromoted(promotedEntity));
+    } else {
+      auto target = document.querySelector("#target");
+      ASSERT_THAT(target, testing::Optional(testing::_));
+      EXPECT_NE(compositor.findLayerForTest(target->unsafeEntityHandle().entity()), nullptr);
+    }
+    ASSERT_THAT(compositor.layerCount(), testing::Ge(1u));
+    const RendererBitmap before = renderer_.takeSnapshot();
+
+    auto edited = document.querySelector(testCase.editSelector);
+    ASSERT_THAT(edited, testing::Optional(testing::_));
+    edited->setAttribute(xml::XMLQualifiedNameRef(testCase.editAttribute), testCase.editValue);
+    const auto* state = document.unsafeRegistry().ctx().find<components::RenderTreeState>();
+    ASSERT_THAT(state, testing::NotNull());
+    EXPECT_FALSE(state->needsFullRebuild);
+
+    compositor.renderFrame(viewport_);
+    const RendererBitmap composited = renderer_.takeSnapshot();
+    RendererDriver driver(renderer_);
+    driver.draw(document);
+    const RendererBitmap reference = renderer_.takeSnapshot();
+
+    int changed = -1;
+    {
+      testing::TestPartResultArray ignored;
+      testing::ScopedFakeTestPartResultReporter capture(
+          testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
+      editor::tests::CompareBitmapToBitmap(before, reference,
+                                           std::string("paint_edit_premise_") + testCase.name,
+                                           editor::tests::PixelmatchIdentityParams(), &changed);
+    }
+    ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change the rendered output";
+    editor::tests::CompareBitmapToBitmap(composited, reference,
+                                         std::string("paint_edit_") + testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // The composite-pixels test above proves the compositor renders the hidden
 // state correctly, but the editor's GL texture cache only re-uploads a tile when
 // its generation changes (and reuses the cached texture for a metadata-only /
