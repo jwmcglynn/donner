@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/svg/core/FontVariant.h"
 #include "donner/svg/resources/FontManager.h"
@@ -272,6 +273,9 @@ TEST(TextBackendFullBitmap, RejectsInvalidDecodeRequestsBeforeLoadingGlyph) {
 }
 
 TEST(TextBackendFullBitmap, ConcurrentFaceCreationAndDestructionIsRaceFree) {
+#if !DONNER_THREADING_ENABLED
+  GTEST_SKIP() << "Concurrent FreeType test requires threading support";
+#else
   constexpr int kThreadCount = 4;
   constexpr int kIterations = 12;
   std::latch start(kThreadCount);
@@ -288,15 +292,16 @@ TEST(TextBackendFullBitmap, ConcurrentFaceCreationAndDestructionIsRaceFree) {
         TextBackendFull backend(fontManager, registry);
         const TextBackend::ShapedRun shaped =
             backend.shapeRun(font, 16.0f, "Hello", 0, 5, false, FontVariant::Normal, false);
-        ASSERT_FALSE(shaped.glyphs.empty());
+        ASSERT_THAT(shaped.glyphs, testing::Not(testing::IsEmpty()));
         const Path outline = backend.glyphOutline(font, shaped.glyphs.front().glyphIndex, 1.0f);
-        EXPECT_FALSE(outline.empty());
+        EXPECT_THAT(outline.commands(), testing::Not(testing::IsEmpty()));
       }
     });
   }
   for (std::thread& worker : workers) {
     worker.join();
   }
+#endif
 }
 
 }  // namespace
