@@ -34,8 +34,9 @@ bool isUtfSequence(char c) {
 /// UTF-8 sequence holding it, or \p lastIndex itself when no preceding lead claims it (a stray
 /// continuation byte is a glyph of its own, as TextBuffer::glyphByteLength walks it forward).
 int GlyphStartBefore(const Line& line, int lastIndex) {
+  const int minStart = std::max(0, lastIndex - 3);
   int start = lastIndex;
-  while (start > 0 && isUtfSequence(line[start].character)) {
+  while (start > minStart && isUtfSequence(line[start].character)) {
     --start;
   }
   return start + TextBuffer::glyphByteLength(line, start) > lastIndex ? start : lastIndex;
