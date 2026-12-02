@@ -898,16 +898,35 @@ TurbulenceParams makeTurbulenceParams(
   params.deviceOriginX = static_cast<int32_t>(deviceOrigin.x);
   params.deviceOriginY = static_cast<int32_t>(deviceOrigin.y);
 
+  static constexpr double kMaximumTransformCoefficient = 1.0e6;
+  const auto boundedCoefficient = [](double value) -> float {
+    if (!std::isfinite(value)) {
+      return 0.0f;
+    }
+    return static_cast<float>(
+        std::clamp(value, -kMaximumTransformCoefficient, kMaximumTransformCoefficient));
+  };
+
   const double determinant = deviceFromFilter.determinant();
-  if (NearZero(determinant, 1e-12)) {
+  if (!std::isfinite(determinant) || NearZero(determinant, 1e-12)) {
     params.filterFromDeviceA = 1.0f;
     params.filterFromDeviceD = 1.0f;
   } else {
     const Transform2d filterFromDevice = deviceFromFilter.inverse();
-    params.filterFromDeviceA = static_cast<float>(filterFromDevice.data[0]);
-    params.filterFromDeviceB = static_cast<float>(filterFromDevice.data[2]);
-    params.filterFromDeviceC = static_cast<float>(filterFromDevice.data[1]);
-    params.filterFromDeviceD = static_cast<float>(filterFromDevice.data[3]);
+    const bool allFinite =
+        std::all_of(std::begin(filterFromDevice.data), std::end(filterFromDevice.data),
+                    [](double value) { return std::isfinite(value); });
+    if (!allFinite) {
+      params.filterFromDeviceA = 1.0f;
+      params.filterFromDeviceD = 1.0f;
+    } else {
+      params.filterFromDeviceA = boundedCoefficient(filterFromDevice.data[0]);
+      params.filterFromDeviceB = boundedCoefficient(filterFromDevice.data[2]);
+      params.filterFromDeviceC = boundedCoefficient(filterFromDevice.data[1]);
+      params.filterFromDeviceD = boundedCoefficient(filterFromDevice.data[3]);
+      params.filterFromDeviceE = boundedCoefficient(filterFromDevice.data[4]);
+      params.filterFromDeviceF = boundedCoefficient(filterFromDevice.data[5]);
+    }
   }
   return params;
 }

@@ -488,15 +488,22 @@ tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::Turbulence& primiti
   const double b = state.context.deviceFromFilter.data[1];
   const double c = state.context.deviceFromFilter.data[2];
   const double d = state.context.deviceFromFilter.data[3];
-  double determinant = a * d - b * c;
-  if (std::abs(determinant) < 1e-10) {
-    determinant = 1.0;
+  const double rawDeterminant = a * d - b * c;
+  if (std::abs(rawDeterminant) < 1e-10) {
+    turbulence.params.filterFromDeviceA = d;
+    turbulence.params.filterFromDeviceB = -c;
+    turbulence.params.filterFromDeviceC = -b;
+    turbulence.params.filterFromDeviceD = a;
+    turbulence.params.filterFromDeviceE = 0.0;
+    turbulence.params.filterFromDeviceF = 0.0;
+  } else {
+    turbulence.params.filterFromDeviceA = state.context.pixelToUser[0];
+    turbulence.params.filterFromDeviceB = state.context.pixelToUser[1];
+    turbulence.params.filterFromDeviceC = state.context.pixelToUser[3];
+    turbulence.params.filterFromDeviceD = state.context.pixelToUser[4];
+    turbulence.params.filterFromDeviceE = state.context.pixelToUser[2];
+    turbulence.params.filterFromDeviceF = state.context.pixelToUser[5];
   }
-  const double inverseDeterminant = 1.0 / determinant;
-  turbulence.params.filterFromDeviceA = d * inverseDeterminant;
-  turbulence.params.filterFromDeviceB = -c * inverseDeterminant;
-  turbulence.params.filterFromDeviceC = -b * inverseDeterminant;
-  turbulence.params.filterFromDeviceD = a * inverseDeterminant;
   return turbulence;
 }
 

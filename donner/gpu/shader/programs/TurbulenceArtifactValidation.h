@@ -53,6 +53,12 @@ consteval bool ValidateTurbulenceArtifact() {
   static_assert(shader.matchesMember(
       "params", "filterFromDeviceD", offsetof(TurbulenceParams, filterFromDeviceD),
       sizeof(TurbulenceParams::filterFromDeviceD), ShaderScalarType::F32));
+  static_assert(shader.matchesMember(
+      "params", "filterFromDeviceE", offsetof(TurbulenceParams, filterFromDeviceE),
+      sizeof(TurbulenceParams::filterFromDeviceE), ShaderScalarType::F32));
+  static_assert(shader.matchesMember(
+      "params", "filterFromDeviceF", offsetof(TurbulenceParams, filterFromDeviceF),
+      sizeof(TurbulenceParams::filterFromDeviceF), ShaderScalarType::F32));
   static_assert(
       shader.matchesMember("params", "deviceOriginX", offsetof(TurbulenceParams, deviceOriginX),
                            sizeof(TurbulenceParams::deviceOriginX), ShaderScalarType::I32));

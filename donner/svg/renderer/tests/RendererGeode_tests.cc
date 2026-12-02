@@ -14860,5 +14860,101 @@ TEST_F(RendererGeodeTest, DeviceLostWhilePreparingAnFeImageReadsNothingBack) {
       "feimage_after_device_loss", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererGeodeTest, FeTurbulencePreservesUserSpaceCoordinatesUnderTranslation) {
+  const auto renderGeode = [&](std::string_view source) -> RendererBitmap {
+    std::optional<SVGDocument> document;
+    ParseDocumentWithoutWarnings(source, document);
+    EXPECT_THAT(document, testing::Ne(std::nullopt));
+    if (!document) {
+      return {};
+    }
+    document->setCanvasSize(96, 96);
+    RendererGeode renderer(sharedDevice());
+    renderer.draw(*document);
+    return renderer.takeSnapshot();
+  };
+
+  const auto renderCpu = [&](std::string_view source) -> RendererBitmap {
+    std::optional<SVGDocument> document;
+    ParseDocumentWithoutWarnings(source, document);
+    EXPECT_THAT(document, testing::Ne(std::nullopt));
+    if (!document) {
+      return {};
+    }
+    document->setCanvasSize(96, 96);
+    RendererTinySkia renderer;
+    renderer.draw(*document);
+    return renderer.takeSnapshot();
+  };
+
+  constexpr std::string_view kBaseSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+      <defs>
+        <filter id="t" filterUnits="userSpaceOnUse" x="-64" y="-64" width="256" height="256">
+          <feTurbulence type="fractalNoise" baseFrequency="0.07 0.09" numOctaves="3" seed="5"/>
+        </filter>
+      </defs>
+      <rect x="-64" y="-64" width="256" height="256" filter="url(#t)"/>
+    </svg>
+  )svg";
+
+  constexpr std::string_view kTranslatedGroupSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+      <defs>
+        <filter id="t" filterUnits="userSpaceOnUse" x="-64" y="-64" width="256" height="256">
+          <feTurbulence type="fractalNoise" baseFrequency="0.07 0.09" numOctaves="3" seed="5"/>
+        </filter>
+      </defs>
+      <g transform="translate(24, 18)">
+        <rect x="-64" y="-64" width="256" height="256" filter="url(#t)"/>
+      </g>
+    </svg>
+  )svg";
+
+  constexpr std::string_view kOffsetViewBoxSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="24 18 96 96">
+      <defs>
+        <filter id="t" filterUnits="userSpaceOnUse" x="-64" y="-64" width="256" height="256">
+          <feTurbulence type="fractalNoise" baseFrequency="0.07 0.09" numOctaves="3" seed="5"/>
+        </filter>
+      </defs>
+      <rect x="-64" y="-64" width="256" height="256" filter="url(#t)"/>
+    </svg>
+  )svg";
+
+  const RendererBitmap baseGeode = renderGeode(kBaseSvg);
+  const RendererBitmap translatedGeode = renderGeode(kTranslatedGroupSvg);
+  const RendererBitmap viewBoxGeode = renderGeode(kOffsetViewBoxSvg);
+  ASSERT_FALSE(baseGeode.empty());
+  ASSERT_FALSE(translatedGeode.empty());
+  ASSERT_FALSE(viewBoxGeode.empty());
+
+  // Translating the element by (+24, +18) shifts user-space (0..72, 0..78) to device (24..96,
+  // 18..96); the noise must travel with the element.
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(translatedGeode, Vector2i(24, 18), Vector2i(72, 78)),
+      editor::tests::CropBitmap(baseGeode, Vector2i(0, 0), Vector2i(72, 78)),
+      "geode_turbulence_group_translation_overlap", editor::tests::PixelmatchIdentityParams());
+
+  // Shifting viewBox origin to (24, 18) maps user-space (24..96, 18..96) to device (0..72, 0..78).
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(viewBoxGeode, Vector2i(0, 0), Vector2i(72, 78)),
+      editor::tests::CropBitmap(baseGeode, Vector2i(24, 18), Vector2i(72, 78)),
+      "geode_turbulence_viewbox_origin_overlap", editor::tests::PixelmatchIdentityParams());
+
+  // Geode and TinySkia must agree on both translated and offset-viewBox turbulence.
+  const RendererBitmap translatedCpu = renderCpu(kTranslatedGroupSvg);
+  const RendererBitmap viewBoxCpu = renderCpu(kOffsetViewBoxSvg);
+  ASSERT_FALSE(translatedCpu.empty());
+  ASSERT_FALSE(viewBoxCpu.empty());
+
+  editor::tests::CompareBitmapToBitmap(translatedGeode, translatedCpu,
+                                       "geode_vs_cpu_turbulence_group_translation",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(viewBoxGeode, viewBoxCpu,
+                                       "geode_vs_cpu_turbulence_viewbox_origin",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

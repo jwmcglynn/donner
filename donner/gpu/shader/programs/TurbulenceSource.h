@@ -17,6 +17,8 @@ inline constexpr wgsl::SourceText kTurbulenceSource{R"wgsl(struct TurbulencePara
   filterFromDeviceB: f32,
   filterFromDeviceC: f32,
   filterFromDeviceD: f32,
+  filterFromDeviceE: f32,
+  filterFromDeviceF: f32,
   deviceOriginX: i32,
   deviceOriginY: i32,
 }
@@ -41,12 +43,12 @@ fn lerp_f(t: f32, a: f32, b: f32) -> f32 {
 
 fn noise2(channel: i32, x: f32, y: f32, stitchWidth: i32, stitchHeight: i32, wrapX: i32, wrapY: i32, stitchTiles: u32) -> f32 {
   let tx = (x + 4096f);
-  var bx0: i32 = i32(tx);
+  var bx0: i32 = i32(floor(tx));
   var bx1: i32 = (bx0 + 1i);
   let rx0 = (tx - f32(bx0));
   let rx1 = (rx0 - 1f);
   let ty = (y + 4096f);
-  var by0: i32 = i32(ty);
+  var by0: i32 = i32(floor(ty));
   var by1: i32 = (by0 + 1i);
   let ry0 = (ty - f32(by0));
   let ry1 = (ry0 - 1f);
@@ -95,8 +97,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let coord = vec2<i32>(gid.xy);
   let px = f32((coord.x + params.deviceOriginX));
   let py = f32((coord.y + params.deviceOriginY));
-  let ux = ((params.filterFromDeviceA * px) + (params.filterFromDeviceB * py));
-  let uy = ((params.filterFromDeviceC * px) + (params.filterFromDeviceD * py));
+  let ux = (((params.filterFromDeviceA * px) + (params.filterFromDeviceB * py)) + params.filterFromDeviceE);
+  let uy = (((params.filterFromDeviceC * px) + (params.filterFromDeviceD * py)) + params.filterFromDeviceF);
   var pixel: vec4<f32> = vec4<f32>(0f);
   var frequencyX: f32 = params.baseFreqX;
   var frequencyY: f32 = params.baseFreqY;
