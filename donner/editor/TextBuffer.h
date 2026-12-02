@@ -3,8 +3,11 @@
 
 #include <algorithm>
 #include <cassert>
+#include <span>
 #include <string>
 #include <string_view>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "donner/base/RcString.h"
@@ -192,6 +195,7 @@ public:
     if (lines_.empty()) {
       lines_.emplace_back();  // Always keep at least one line
     }
+    invalidateLineOffsets(/*clearBorrowed=*/true);
   }
 
   /**
@@ -216,11 +220,11 @@ public:
 
   /// Byte count of the joined text without constructing a copy of it.
   std::size_t byteLength() const {
-    std::size_t result = lines_.empty() ? 0u : lines_.size() - 1u;
-    for (const Line& line : lines_) {
-      result += line.size();
+    if (lines_.empty()) {
+      return 0u;
     }
-    return result;
+    ensureLineOffsets();
+    return lineByteOffsets_.back() + lines_.back().size();
   }
 
   /**
@@ -281,10 +285,36 @@ public:
    *
    * @param line The line number to get.
    */
-  const Line& getLineGlyphs(int line) const {
+  const Line& getLineGlyphs(int line) const UTILS_LIFETIME_BOUND {
     UTILS_RELEASE_ASSERT(line >= 0 && line < static_cast<int>(lines_.size()));
 
     return lines_[line];
+  }
+
+  /**
+   * Get a fixed-length mutable view of the glyphs on \p line for in-place attribute updates
+   * (such as syntax-highlighting color or comment flags) that cannot change line byte length.
+   *
+   * @param line The line number to get.
+   */
+  std::span<Glyph> getLineGlyphsSpanMutable(int line) UTILS_LIFETIME_BOUND {
+    UTILS_RELEASE_ASSERT(line >= 0 && line < static_cast<int>(lines_.size()));
+
+    return lines_[line];
+  }
+
+  /**
+   * Mutate \p line in place through \p fn without retaining a borrow on the line reference.
+   * Invalidates the cached line byte offsets after \p fn completes.
+   *
+   * @param line The line number to mutate.
+   * @param fn Callable invoked with `Line&` for \p line.
+   */
+  template <typename Fn>
+  void mutateLine(int line, Fn&& fn) {
+    UTILS_RELEASE_ASSERT(line >= 0 && line < static_cast<int>(lines_.size()));
+    std::forward<Fn>(fn)(lines_[line]);
+    invalidateLineOffsets();
   }
 
   /**
@@ -292,8 +322,9 @@ public:
    *
    * @param line The line number to get.
    */
-  Line& getLineGlyphsMutable(int line) {
+  Line& getLineGlyphsMutable(int line) UTILS_LIFETIME_BOUND {
     UTILS_RELEASE_ASSERT(line >= 0 && line < static_cast<int>(lines_.size()));
+    trackBorrowedLine(line);
 
     return lines_[line];
   }
@@ -308,6 +339,7 @@ public:
    */
   int insertTextAt(Coordinates& /* inout */ where, std::string_view text, bool indent = false) {
     UTILS_RELEASE_ASSERT(!lines_.empty());
+    invalidateLineOffsets();
 
     // Calculate initial indentation
     int autoIndentStart =
@@ -457,13 +489,15 @@ public:
       // Remove everything between
       removeLine(start.line + 1, actualEnd.line + 1);
     }
+    invalidateLineOffsets();
   }
 
   /**
    * Insert an empty line at index, or optionally split at a column in an
    * existing line. Returns a reference to the newly inserted line.
    */
-  Line& insertLine(int index, int column = 0) {
+  Line& insertLine(int index, int column = 0) UTILS_LIFETIME_BOUND {
+    invalidateLineOffsets(/*clearBorrowed=*/true);
     if (index < 0) {
       index = 0;
     }
@@ -480,11 +514,13 @@ public:
       newLine.insert(newLine.end(), oldLine.begin() + column, oldLine.end());
       oldLine.erase(oldLine.begin() + column, oldLine.end());
       lines_.insert(lines_.begin() + index + 1, std::move(newLine));
+      trackBorrowedLine(index + 1);
       return lines_[index + 1];
     } else {
       // Insert a fresh blank line
       Line blankLine;
       lines_.insert(lines_.begin() + index, blankLine);
+      trackBorrowedLine(index);
       return lines_[index];
     }
   }
@@ -497,9 +533,11 @@ public:
       return;
     }
     lines_.erase(lines_.begin() + index);
+    std::erase_if(borrowedMutableLines_, [index](int idx) { return idx >= index; });
     if (lines_.empty()) {
       lines_.emplace_back();
     }
+    invalidateLineOffsets();
   }
 
   /**
@@ -516,9 +554,11 @@ public:
       return;
     }
     lines_.erase(lines_.begin() + start, lines_.begin() + end);
+    std::erase_if(borrowedMutableLines_, [start](int idx) { return idx >= start; });
     if (lines_.empty()) {
       lines_.emplace_back();
     }
+    invalidateLineOffsets();
   }
 
   /**
@@ -555,7 +595,7 @@ public:
    * @param line Line buffer.
    * @param index Byte index within \p line.
    */
-  static int glyphByteLength(const Line& line, int index) {
+  static int glyphByteLength(std::span<const Glyph> line, int index) {
     if (index < 0 || index >= static_cast<int>(line.size())) {
       return 1;
     }
@@ -676,16 +716,13 @@ public:
       return 0;
     }
 
+    ensureLineOffsets();
     if (coords.line >= static_cast<int>(lines_.size())) {
-      return estimatedSize() == 0 ? 0 : estimatedSize() - 1;
+      return lineByteOffsets_.back() + lines_.back().size();
     }
 
     const int lineNumber = std::max(0, coords.line);
-    std::size_t offset = 0;
-    for (int line = 0; line < lineNumber; ++line) {
-      offset += lines_[line].size() + 1;
-    }
-
+    const std::size_t offset = lineByteOffsets_[lineNumber];
     const int charIndex = getCharacterIndex(Coordinates(lineNumber, std::max(0, coords.column)));
     return offset +
            std::min<std::size_t>(static_cast<std::size_t>(charIndex), lines_[lineNumber].size());
@@ -705,24 +742,15 @@ public:
       return Coordinates(0, 0);
     }
 
-    std::size_t remaining = offset;
-    for (int line = 0; line < static_cast<int>(lines_.size()); ++line) {
-      const std::size_t lineBytes = lines_[line].size();
-      if (remaining <= lineBytes) {
-        return Coordinates(line, getCharacterColumn(line, static_cast<int>(remaining)));
-      }
-
-      remaining -= lineBytes;
-      if (line + 1 >= static_cast<int>(lines_.size())) {
-        return Coordinates(line, getLineMaxColumn(line));
-      }
-
-      // Consume the '\n' separator between this line and the next.
-      --remaining;
+    ensureLineOffsets();
+    const auto it = std::upper_bound(lineByteOffsets_.begin(), lineByteOffsets_.end(), offset);
+    const int line =
+        it == lineByteOffsets_.begin() ? 0 : static_cast<int>((it - lineByteOffsets_.begin()) - 1);
+    const std::size_t remaining = offset - lineByteOffsets_[line];
+    if (remaining <= lines_[line].size()) {
+      return Coordinates(line, getCharacterColumn(line, static_cast<int>(remaining)));
     }
-
-    const int lastLine = static_cast<int>(lines_.size()) - 1;
-    return Coordinates(lastLine, getLineMaxColumn(lastLine));
+    return Coordinates(line, getLineMaxColumn(line));
   }
 
   /**
@@ -734,12 +762,69 @@ private:
   /// Text split into lines.
   Lines lines_;
 
+  /// Cached starting byte offset of each line in the joined buffer text.
+  mutable std::vector<std::size_t> lineByteOffsets_;
+
+  /// Cached total byte length of the joined buffer text matching \ref lineByteOffsets_.
+  mutable std::size_t cachedTotalBytes_ = 0;
+
+  /// True when \ref lineByteOffsets_ must be recomputed before use.
+  mutable bool lineByteOffsetsDirty_ = true;
+
+  /// Line indices whose mutable references were handed out since the last line-table reset.
+  mutable std::unordered_set<int> borrowedMutableLines_;
+
   /// Number of spaces per tab character.
   int tabSize_ = 2;
 
   /// Whether or not tabs are converted to spaces on insert.
   // TODO: Make this settable from the public API.
   bool expandTabsToSpaces_ = true;
+
+  void invalidateLineOffsets(bool clearBorrowed = false) {
+    lineByteOffsetsDirty_ = true;
+    if (clearBorrowed) {
+      borrowedMutableLines_.clear();
+    }
+  }
+
+  void trackBorrowedLine(int line) {
+    lineByteOffsetsDirty_ = true;
+    borrowedMutableLines_.insert(line);
+  }
+
+  bool borrowedLinesMatchCache() const {
+    for (const int idx : borrowedMutableLines_) {
+      if (idx < 0 || static_cast<std::size_t>(idx) >= lines_.size()) {
+        return false;
+      }
+      const std::size_t cachedLen = static_cast<std::size_t>(idx) + 1 < lines_.size()
+                                        ? (lineByteOffsets_[idx + 1] - lineByteOffsets_[idx] - 1)
+                                        : (cachedTotalBytes_ - lineByteOffsets_[idx]);
+      if (lines_[idx].size() != cachedLen) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void ensureLineOffsets() const {
+    if (!lineByteOffsetsDirty_ && borrowedLinesMatchCache()) {
+      return;
+    }
+    const std::size_t lineCount = lines_.size();
+    std::erase_if(borrowedMutableLines_, [lineCount](int idx) {
+      return idx < 0 || static_cast<std::size_t>(idx) >= lineCount;
+    });
+    lineByteOffsets_.resize(lineCount);
+    std::size_t offset = 0;
+    for (std::size_t i = 0; i < lineCount; ++i) {
+      lineByteOffsets_[i] = offset;
+      offset += lines_[i].size() + 1;
+    }
+    cachedTotalBytes_ = lineCount == 0 ? 0 : offset - 1;
+    lineByteOffsetsDirty_ = false;
+  }
 
   /**
    * Helper: turn a string_view into a Line of Glyphs.
@@ -754,6 +839,7 @@ private:
   }
 
   Line& insertLineAfterSplit(int index, int charIndex) {
+    invalidateLineOffsets();
     if (index < 0) {
       index = 0;
     }
@@ -808,6 +894,7 @@ private:
    * given coordinate, shifting glyphs to the right.
    */
   void insertSubstr(Coordinates& where, std::string_view text, bool /*indent*/) {
+    invalidateLineOffsets();
     auto& line = lines_[where.line];
     // Bound the column
     where.column = std::min(where.column, (int)line.size());
@@ -822,6 +909,7 @@ private:
    * Insert a newline at the given coordinate (splits the line).
    */
   void newLine(Coordinates& where) {
+    invalidateLineOffsets();
     auto& oldLine = lines_[where.line];
     // Everything after 'where.column' goes to the new line
     Line newLine;

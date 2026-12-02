@@ -2228,8 +2228,7 @@ TextEditor::ReferenceAttributeValueScan TextEditor::scanReferenceAttributeValue(
   // All three scans share one bounded budget; exhaustion leaves no retained anchor.
   ReferenceAttributeScanBudget budget;
   ReferenceAttributeValueScan result;
-  if (lineIndex < 0 || lineIndex >= text_.getTotalLines() ||
-      static_cast<std::size_t>(lineIndex) > ReferenceAttributeScanBudget::kMaximumPrecedingLines) {
+  if (lineIndex < 0 || lineIndex >= text_.getTotalLines()) {
     return result;
   }
   const int quoteIndex = referenceAttributeBoundaryIndex(lineIndex, tokenStartIndex, budget);

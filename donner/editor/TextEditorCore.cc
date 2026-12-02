@@ -1076,7 +1076,7 @@ void TextEditorCore::handleNewLine(UndoState& state, const Coordinates& coord, b
   // across `insertLine()` was a use-after-realloc that crashed on Enter with smartIndent. The
   // line at `coord.line` is the (now-truncated) head of the split, which is what the auto-indent
   // copy reads.
-  Line& line = text_.getLineGlyphsMutable(coord.line);
+  const Line& line = text_.getLineGlyphs(coord.line);
 
   // Auto indentation
   size_t whitespaceSize = 0;
@@ -1103,19 +1103,19 @@ void TextEditorCore::handleRegularCharacter(UndoState& state, const Coordinates&
   int charIndex = text_.getCharacterIndex(coord);
   std::string added;
 
-  Line& line = text_.getLineGlyphsMutable(coord.line);
-
   // Special handling for tab character if typed alone
   if (character == '\t') {
-    if (insertSpaces_) {
-      // Insert `tabSize_` spaces
-      line.insert(line.begin() + charIndex, tabSize_, Glyph(' ', ColorIndex::Default));
-      added.append(tabSize_, ' ');
-    } else {
-      // Insert a single '\t' character
-      line.insert(line.begin() + charIndex, Glyph('\t', ColorIndex::Default));
-      added.push_back('\t');
-    }
+    text_.mutateLine(coord.line, [&](Line& line) {
+      if (insertSpaces_) {
+        // Insert `tabSize_` spaces
+        line.insert(line.begin() + charIndex, tabSize_, Glyph(' ', ColorIndex::Default));
+        added.append(tabSize_, ' ');
+      } else {
+        // Insert a single '\t' character
+        line.insert(line.begin() + charIndex, Glyph('\t', ColorIndex::Default));
+        added.push_back('\t');
+      }
+    });
 
     // Move cursor right by tab size if spaces, else by 1
     state_.cursorPosition.column += insertSpaces_ ? tabSize_ : 1;
@@ -1132,10 +1132,12 @@ void TextEditorCore::handleRegularCharacter(UndoState& state, const Coordinates&
   std::string_view chars(buf);
 
   // Insert the character(s) at the current cursor position
-  for (char ch : chars) {
-    line.insert(line.begin() + charIndex++, Glyph(ch, ColorIndex::Default));
-    added.push_back(ch);
-  }
+  text_.mutateLine(coord.line, [&](Line& line) {
+    for (char ch : chars) {
+      line.insert(line.begin() + charIndex++, Glyph(ch, ColorIndex::Default));
+      added.push_back(ch);
+    }
+  });
 
   // Update cursor position
   const int advance = static_cast<int>(chars.size());
@@ -1265,27 +1267,28 @@ void TextEditorCore::handleMultiLineTab(UndoState& state, bool shift) {
 
   bool modified = false;
   for (int i = start.line; i <= end.line; i++) {
-    Line& line = text_.getLineGlyphsMutable(i);
-    if (shift) {
-      if (!line.empty()) {
-        if (line.front().character == '\t') {
-          line.erase(line.begin());
-          modified = true;
-        } else {
-          for (int j = 0; j < tabSize_ && !line.empty() && line.front().character == ' '; j++) {
+    text_.mutateLine(i, [&](Line& line) {
+      if (shift) {
+        if (!line.empty()) {
+          if (line.front().character == '\t') {
             line.erase(line.begin());
             modified = true;
+          } else {
+            for (int j = 0; j < tabSize_ && !line.empty() && line.front().character == ' '; j++) {
+              line.erase(line.begin());
+              modified = true;
+            }
           }
         }
-      }
-    } else {
-      if (insertSpaces_) {
-        line.insert(line.begin(), tabSize_, Glyph(' ', ColorIndex::Background));
       } else {
-        line.insert(line.begin(), Glyph('\t', ColorIndex::Background));
+        if (insertSpaces_) {
+          line.insert(line.begin(), tabSize_, Glyph(' ', ColorIndex::Background));
+        } else {
+          line.insert(line.begin(), Glyph('\t', ColorIndex::Background));
+        }
+        modified = true;
       }
-      modified = true;
-    }
+    });
   }
 
   if (modified) {
@@ -1568,19 +1571,18 @@ void TextEditorCore::handleEndOfLineDelete(Coordinates pos, UndoRecord& undo) {
     return;
   }
 
-  Line& line = text_.getLineGlyphsMutable(pos.line);
   undo.removed = "\n";
   undo.removedStart = undo.removedEnd = getActualCursorCoordinates();
   advance(undo.removedEnd);
 
   // Merge lines
   const Line& nextLine = text_.getLineGlyphs(pos.line + 1);
-  line.insert(line.end(), nextLine.begin(), nextLine.end());
+  text_.mutateLine(pos.line,
+                   [&](Line& line) { line.insert(line.end(), nextLine.begin(), nextLine.end()); });
   removeLine(pos.line + 1);
 }
 
 void TextEditorCore::handleMidLineDelete(Coordinates pos, UndoRecord& undo) {
-  Line& line = text_.getLineGlyphsMutable(pos.line);
   auto charIndex = text_.getCharacterIndex(pos);
 
   undo.removedStart = undo.removedEnd = getActualCursorCoordinates();
@@ -1589,10 +1591,12 @@ void TextEditorCore::handleMidLineDelete(Coordinates pos, UndoRecord& undo) {
 
   removeFolds(undo.removedStart, undo.removedEnd);
 
-  auto charLen = TextBuffer::glyphByteLength(line, charIndex);
-  while (charLen-- > 0 && charIndex < static_cast<int>(line.size())) {
-    line.erase(line.begin() + charIndex);
-  }
+  text_.mutateLine(pos.line, [&](Line& line) {
+    auto charLen = TextBuffer::glyphByteLength(line, charIndex);
+    while (charLen-- > 0 && charIndex < static_cast<int>(line.size())) {
+      line.erase(line.begin() + charIndex);
+    }
+  });
 }
 
 void TextEditorCore::delete_() {
@@ -1641,11 +1645,12 @@ void TextEditorCore::handleStartOfLineDelete(const Coordinates& pos, UndoRecord&
   advance(undo.removedEnd);
 
   const Line& line = text_.getLineGlyphs(pos.line);
-  Line& prevLine = text_.getLineGlyphsMutable(pos.line - 1);
   const int prevSize = text_.getLineMaxColumn(pos.line - 1);
 
   // Merge lines
-  prevLine.insert(prevLine.end(), line.begin(), line.end());
+  text_.mutateLine(pos.line - 1, [&](Line& prevLine) {
+    prevLine.insert(prevLine.end(), line.begin(), line.end());
+  });
 
   // Update error markers
   ErrorMarkers updatedMarkers;
@@ -1662,7 +1667,7 @@ void TextEditorCore::handleStartOfLineDelete(const Coordinates& pos, UndoRecord&
 void TextEditorCore::handleMidLineBackspace(const Coordinates& pos, UndoRecord& undo) {
   // Before removing chars, detect if we're at an indentation boundary.
   if (pos.column > 0 && pos.column <= tabSize_) {
-    Line& line = text_.getLineGlyphsMutable(pos.line);
+    const Line& line = text_.getLineGlyphs(pos.line);
     int charIndex = text_.getCharacterIndex(pos);
     if (insertSpaces_) {
       int startIndex = charIndex - 1;
@@ -1678,7 +1683,10 @@ void TextEditorCore::handleMidLineBackspace(const Coordinates& pos, UndoRecord& 
         undo.removedStart = Coordinates(pos.line, pos.column - tabSize_);
         undo.removedEnd = Coordinates(pos.line, pos.column);
         undo.removed = getText(undo.removedStart, undo.removedEnd);
-        line.erase(line.begin() + (charIndex - tabSize_), line.begin() + charIndex);
+        text_.mutateLine(pos.line, [&](Line& mutableLine) {
+          mutableLine.erase(mutableLine.begin() + (charIndex - tabSize_),
+                            mutableLine.begin() + charIndex);
+        });
         setCursorPosition(Coordinates(pos.line, pos.column - tabSize_));
         return;
       }
@@ -1688,14 +1696,16 @@ void TextEditorCore::handleMidLineBackspace(const Coordinates& pos, UndoRecord& 
         undo.removedStart = Coordinates(pos.line, pos.column - 1);
         undo.removedEnd = Coordinates(pos.line, pos.column);
         undo.removed = "\t";
-        line.erase(line.begin() + prevIndex);
+        text_.mutateLine(pos.line, [&](Line& mutableLine) {
+          mutableLine.erase(mutableLine.begin() + prevIndex);
+        });
         setCursorPosition(Coordinates(pos.line, pos.column - 1));
         return;
       }
     }
   }
 
-  Line& line = text_.getLineGlyphsMutable(pos.line);
+  const Line& line = text_.getLineGlyphs(pos.line);
 
   // Find the character cluster to remove
   const int charIndex = GlyphStartBefore(line, text_.getCharacterIndex(pos) - 1);
@@ -1714,7 +1724,9 @@ void TextEditorCore::handleMidLineBackspace(const Coordinates& pos, UndoRecord& 
   undo.removed = getText(undo.removedStart, undo.removedEnd);
 
   // Remove the character cluster
-  line.erase(line.begin() + charIndex, line.begin() + endIndex);
+  text_.mutateLine(pos.line, [&](Line& mutableLine) {
+    mutableLine.erase(mutableLine.begin() + charIndex, mutableLine.begin() + endIndex);
+  });
 
   // Move cursor back by exactly remSize columns
   setCursorPosition(Coordinates(pos.line, pos.column - remSize));
@@ -1982,7 +1994,7 @@ void TextEditorCore::colorizeLanguageRange(int fromLine, int toLine) {
   std::string buffer;
 
   for (int i = fromLine; i < toLine; ++i) {
-    Line& line = text_.getLineGlyphsMutable(i);
+    const std::span<Glyph> line = text_.getLineGlyphsSpanMutable(i);
 
     // Build buffer from line
     buffer.resize(line.size());
@@ -2026,8 +2038,8 @@ namespace {
 
 // Membership travels with glyphs through insertions and deletions. A markup edit may turn
 // later, untouched lines back into XML (or into CSS) without editing a byte on those lines.
-bool UpdateCssMembership(Line& line, std::size_t start, std::span<const CssSourceRegion> regions,
-                         std::size_t& regionIndex) {
+bool UpdateCssMembership(std::span<Glyph> line, std::size_t start,
+                         std::span<const CssSourceRegion> regions, std::size_t& regionIndex) {
   bool changed = false;
   for (auto& glyph : line) {
     while (regionIndex < regions.size() && regions[regionIndex].endOffset <= start) {
@@ -2052,7 +2064,7 @@ void PaintCssSpan(TextBuffer& text, const std::vector<std::size_t>& lineStarts,
   const auto afterStart = std::upper_bound(lineStarts.begin(), lineStarts.end(), span.startOffset);
   const auto first = static_cast<std::size_t>(afterStart - lineStarts.begin() - 1);
   for (std::size_t i = first; i < lineStarts.size() && lineStarts[i] < span.endOffset; ++i) {
-    Line& line = text.getLineGlyphsMutable(static_cast<int>(i));
+    const std::span<Glyph> line = text.getLineGlyphsSpanMutable(static_cast<int>(i));
     const std::size_t begin = std::max(span.startOffset, lineStarts[i]) - lineStarts[i];
     const std::size_t end = std::min(line.size(), span.endOffset - lineStarts[i]);
     for (std::size_t column = begin; column < end; ++column) {
@@ -2072,7 +2084,7 @@ public:
   explicit MarkupColorCursor(TextBuffer& buffer) : buffer_(buffer) {}
   void paint(CssColorSpan span, int& first, int& last) {
     while (line_ < buffer_.getTotalLines() && start_ < span.endOffset) {
-      Line& glyphs = buffer_.getLineGlyphsMutable(line_);
+      const std::span<Glyph> glyphs = buffer_.getLineGlyphsSpanMutable(line_);
       const auto end = start_ + glyphs.size();
       const auto color = static_cast<std::uint8_t>(span.color);
       for (auto i = std::max(start_, span.startOffset); i < std::min(end, span.endOffset); ++i) {
@@ -2108,7 +2120,7 @@ void TextEditorCore::prepareSvgCssColors(int& fromLine, int& toLine) {
   std::size_t start = 0;
   std::size_t regionIndex = 0;
   for (int i = 0; i < text_.getTotalLines(); ++i) {
-    Line& line = text_.getLineGlyphsMutable(i);
+    const std::span<Glyph> line = text_.getLineGlyphsSpanMutable(i);
     lineStarts.push_back(start);
     if (UpdateCssMembership(line, start, regions, regionIndex)) {
       fromLine = std::min(fromLine, i);
@@ -2172,7 +2184,7 @@ void TextEditorCore::colorizeInternal() {
     std::string lineText;
 
     for (size_t currentLine = 0; currentLine < endLine;) {
-      Line& line = text_.getLineGlyphsMutable(currentLine);
+      const std::span<Glyph> line = text_.getLineGlyphsSpanMutable(static_cast<int>(currentLine));
       if (line.empty()) {
         currentLine++;
         continue;

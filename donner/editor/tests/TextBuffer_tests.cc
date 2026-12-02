@@ -3,7 +3,14 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <ostream>
+
 namespace donner::editor {
+
+void PrintTo(const Coordinates& coords, std::ostream* os) {
+  *os << "Coordinates(" << coords.line << ", " << coords.column << ")";
+}
+
 namespace {
 
 MATCHER_P2(GlyphIs, expectedCharacter, expectedColorIndex, "") {
@@ -396,6 +403,98 @@ TEST(TextBufferTests, TruncatedUtf8LeadsOnlyConsumeActualContinuationBytes) {
   EXPECT_THAT(buffer.getLineCharacterCount(4), testing::Eq(2));
   EXPECT_THAT(buffer.getLineMaxColumn(4), testing::Eq(2));
   EXPECT_THAT(buffer.getCharacterIndex(Coordinates(4, 2)), testing::Eq(2));
+}
+
+TEST(TextBufferTests, LineByteOffsetCacheStaysConsistentAcrossAllMutators) {
+  TextBuffer buffer;
+  buffer.setText("alpha\nbeta\ngamma");
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(2, 3)), testing::Eq(14u));
+  EXPECT_THAT(buffer.getCoordinatesAtByteOffset(14u), testing::Eq(Coordinates(2, 3)));
+
+  // Direct mutation through getLineGlyphsMutable must invalidate cached offsets, including when
+  // the caller retains the reference across an offset query and mutates it afterwards.
+  Line& firstLine = buffer.getLineGlyphsMutable(0);
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(1, 0)), testing::Eq(6u));
+  firstLine.emplace_back('!', ColorIndex::Default);
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(2, 3)), testing::Eq(15u));
+  EXPECT_THAT(buffer.getCoordinatesAtByteOffset(15u), testing::Eq(Coordinates(2, 3)));
+
+  // insertLine and mutating the returned reference after a query must invalidate cached offsets.
+  Line& inserted = buffer.insertLine(1);
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(2, 0)), testing::Eq(8u));
+  inserted.emplace_back('x', ColorIndex::Default);
+  inserted.emplace_back('y', ColorIndex::Default);
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(3, 3)), testing::Eq(18u));
+  EXPECT_THAT(buffer.getCoordinatesAtByteOffset(18u), testing::Eq(Coordinates(3, 3)));
+
+  // Single-line insertTextAt and deleteRange must invalidate cached offsets.
+  Coordinates singleInsert(0, 1);
+  buffer.insertTextAt(singleInsert, "ZZ");
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(3, 0)), testing::Eq(buffer.getText().find("gamma")));
+  EXPECT_THAT(buffer.getCoordinatesAtByteOffset(buffer.getText().find("gamma")),
+              testing::Eq(Coordinates(3, 0)));
+
+  buffer.deleteRange(Coordinates(0, 1), Coordinates(0, 3));
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(3, 0)), testing::Eq(buffer.getText().find("gamma")));
+  EXPECT_THAT(buffer.getCoordinatesAtByteOffset(buffer.getText().find("gamma")),
+              testing::Eq(Coordinates(3, 0)));
+
+  // insertLine with a non-zero split column must invalidate cached offsets.
+  buffer.insertLine(1, 1);
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(4, 0)), testing::Eq(buffer.getText().find("gamma")));
+  EXPECT_THAT(buffer.getCoordinatesAtByteOffset(buffer.getText().find("gamma")),
+              testing::Eq(Coordinates(4, 0)));
+
+  // Multi-line insertTextAt, deleteRange, removeLine(int), removeLine(int, int), and post-warm
+  // setText must all keep cached offsets exact.
+  Coordinates where(3, 2);
+  buffer.insertTextAt(where, "12\n34");
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(5, 0)), testing::Eq(buffer.getText().find("gamma")));
+  EXPECT_THAT(buffer.getCoordinatesAtByteOffset(buffer.getText().find("gamma")),
+              testing::Eq(Coordinates(5, 0)));
+
+  buffer.deleteRange(Coordinates(1, 0), Coordinates(2, 0));
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(4, 0)), testing::Eq(buffer.getText().find("gamma")));
+  EXPECT_THAT(buffer.getCoordinatesAtByteOffset(buffer.getText().find("gamma")),
+              testing::Eq(Coordinates(4, 0)));
+
+  buffer.removeLine(0);
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(3, 0)), testing::Eq(buffer.getText().find("gamma")));
+  EXPECT_THAT(buffer.getCoordinatesAtByteOffset(buffer.getText().find("gamma")),
+              testing::Eq(Coordinates(3, 0)));
+
+  buffer.removeLine(0, 2);
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(1, 0)), testing::Eq(buffer.getText().find("gamma")));
+  EXPECT_THAT(buffer.getCoordinatesAtByteOffset(buffer.getText().find("gamma")),
+              testing::Eq(Coordinates(1, 0)));
+
+  // Mutating through mutateLine invalidates cached offsets without retaining a borrow.
+  buffer.mutateLine(0, [](Line& line) { line.emplace_back('?', ColorIndex::Default); });
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(1, 0)), testing::Eq(buffer.getText().find("gamma")));
+
+  // Borrowing the last line and then removing it must prune the stale borrow index cleanly.
+  Line& lastLine = buffer.getLineGlyphsMutable(buffer.getTotalLines() - 1);
+  lastLine.emplace_back('!', ColorIndex::Default);
+  buffer.removeLine(buffer.getTotalLines() - 1);
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(0, 2)), testing::Eq(2u));
+  EXPECT_THAT(buffer.getCoordinatesAtByteOffset(2u), testing::Eq(Coordinates(0, 2)));
+
+  buffer.setText("one\ntwo");
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(1, 2)), testing::Eq(6u));
+  EXPECT_THAT(buffer.getCoordinatesAtByteOffset(6u), testing::Eq(Coordinates(1, 2)));
 }
 
 }  // namespace donner::editor

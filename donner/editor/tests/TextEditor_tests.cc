@@ -886,9 +886,6 @@ protected:
   [[nodiscard]] static constexpr std::size_t ReferenceAttributeScanLimit() {
     return TextEditor::ReferenceAttributeScanBudget::kMaximumExamined;
   }
-  [[nodiscard]] static constexpr std::size_t ReferenceAttributeLineLimit() {
-    return TextEditor::ReferenceAttributeScanBudget::kMaximumPrecedingLines;
-  }
 
   int ChipGlyphCount(ImVec2 min, ImVec2 max, ImWchar character) const {
     const ImFontGlyph* glyph = ImGui::GetFont()->FindGlyph(character);
@@ -4017,25 +4014,18 @@ TEST_F(TextEditorTests, ReferenceRopeAttributeRangesAvoidLongVisualColumnPrefixe
   EXPECT_THAT(totalExamined, testing::Le(values.size() * ReferenceAttributeScanLimit()));
 }
 
-TEST_F(TextEditorTests, ReferenceRopeAttributeRangesBoundPrecedingLineWork) {
+TEST_F(TextEditorTests, ReferenceRopeAttributeRangesWorkBeyondLine4096) {
   const std::string line = "<rect fill=\"url(#paint)\"/>";
   const int tokenStart = static_cast<int>(line.find("#paint"));
-  const std::size_t limit = ReferenceAttributeLineLimit();
-  for (const std::size_t precedingLines : {limit, limit + 1}) {
+  for (const std::size_t precedingLines : {std::size_t{4096}, std::size_t{5000}}) {
     SCOPED_TRACE(precedingLines);
     editor.setText(std::string(precedingLines, '\n') + line);
     const auto scan =
         ReferenceAttributeScan(static_cast<int>(precedingLines), tokenStart, tokenStart + 6);
-    if (precedingLines == limit) {
-      EXPECT_THAT(scan.range.start, testing::Eq(precedingLines + line.find("url(#paint)")));
-      EXPECT_THAT(scan.range.end,
-                  testing::Eq(precedingLines + line.find('"', line.find("url(#paint)"))));
-      EXPECT_THAT(scan.examined, testing::Gt(0u));
-    } else {
-      EXPECT_THAT(scan.range.start, testing::Eq(0u));
-      EXPECT_THAT(scan.range.end, testing::Eq(0u));
-      EXPECT_THAT(scan.examined, testing::Eq(0u));
-    }
+    EXPECT_THAT(scan.range.start, testing::Eq(precedingLines + line.find("url(#paint)")));
+    EXPECT_THAT(scan.range.end,
+                testing::Eq(precedingLines + line.find('"', line.find("url(#paint)"))));
+    EXPECT_THAT(scan.examined, testing::Gt(0u));
   }
 }
 
