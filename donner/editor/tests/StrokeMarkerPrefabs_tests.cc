@@ -102,7 +102,11 @@ TEST(StrokeMarkerPrefabs, NewDefinitionRendersOnTheFirstFlushedFrame) {
   ASSERT_TRUE(target.has_value());
   const auto markerReference = target->getComputedStyle().markerEnd.get();
   ASSERT_TRUE(markerReference.has_value());
-  EXPECT_TRUE(markerReference->resolve(*target->unsafeEntityHandle().registry()).has_value());
+  const bool resolves = target->withReadAccess(
+      [&markerReference](svg::DocumentReadAccess& access, EntityHandle handle) {
+        return handle && markerReference->resolve(access.registry()).has_value();
+      });
+  EXPECT_TRUE(resolves);
   svg::Renderer renderer;
   renderer.draw(app.document().document());
   const svg::RendererBitmap bitmap = renderer.takeSnapshot();
@@ -135,8 +139,8 @@ TEST(StrokeMarkerPrefabs, DynamicDefinitionKeepsSelectedCompositorTilesComplete)
   svg::compositor::CompositorController compositor(app.document().document(), renderer, config);
   const svg::RenderViewport viewport{Vector2i(200, 80)};
   compositor.renderFrame(viewport);
-  ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity(),
-                                       svg::compositor::InteractionHint::Selection));
+  ASSERT_TRUE(
+      compositor.promoteEntity(target->entity(), svg::compositor::InteractionHint::Selection));
   compositor.renderFrame(viewport);
   ASSERT_TRUE(compositor.hasCompleteTileSetForPresentation());
   ASSERT_TRUE(ApplyStrokeMarkerPrefab(app, "marker-end", StrokeMarkerPrefab::FilledArrow));
@@ -254,6 +258,26 @@ TEST(StrokeMarkerPrefabs, RejectsUnsupportedPropertyWithoutQueuingMutation) {
   EXPECT_FALSE(ApplyStrokeMarkerPrefab(app, "fill", StrokeMarkerPrefab::Diamond));
   EXPECT_FALSE(app.document().hasPendingMutations());
   EXPECT_EQ(StrokeMarkerPrefabForReference(app.document().document(), "none"), std::nullopt);
+}
+
+TEST(StrokeMarkerPrefabs, ConcurrentDomLookupAndDetachedElementAreSafe) {
+  EditorApp app;
+  SelectLine(app, kLineSvg);
+  app.document().document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  ASSERT_TRUE(ApplyStrokeMarkerPrefab(app, "marker-end", StrokeMarkerPrefab::FilledArrow));
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_EQ(
+      StrokeMarkerPrefabForReference(app.document().document(), "url(#donner-marker-filled-arrow)"),
+      StrokeMarkerPrefab::FilledArrow);
+  const auto marker = app.document().document().querySelector("#donner-marker-filled-arrow");
+  ASSERT_TRUE(marker.has_value());
+  EXPECT_EQ(StrokeMarkerPrefabForElement(*marker), StrokeMarkerPrefab::FilledArrow);
+
+  // Removing the marker detaches its tree identity; querying it must fail closed cleanly.
+  svg::SVGElement detached = *marker;
+  detached.remove();
+  EXPECT_EQ(StrokeMarkerPrefabForElement(detached), std::nullopt);
 }
 
 }  // namespace

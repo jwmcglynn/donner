@@ -558,7 +558,7 @@ std::optional<RenderResult::CompositedPreview> RenderBlurredGlowCompositedPrevie
     return std::nullopt;
   }
 
-  return RenderCompositedPreview(device, document, glow->unsafeEntityHandle().entity());
+  return RenderCompositedPreview(device, document, glow->entity());
 }
 
 void DrawCompositedTiles(const GlTextureCache& textures, const ImVec2& origin, double zoom) {
@@ -2405,7 +2405,7 @@ TEST(EditorWindowTest, WgpuPresentsFilledPromotedLayerAfterStyleMutation) {
   std::optional<svg::SVGElement> target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
   app.setSelection(*target);
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   svg::Renderer renderer(svg::RendererOptions{.geodeDevice = window.geodeDevice()});
   if (!renderer.requiresTextureSnapshotPresentation()) {
@@ -2518,7 +2518,7 @@ TEST(EditorWindowTest, WgpuPresentsFilledPenCreatedPromotedLayerAfterStyleMutati
   ASSERT_TRUE(penTool.commitOpenPath(app));
   ASSERT_TRUE(app.flushFrame());
   ASSERT_EQ(app.selectedElements().size(), 1u);
-  const Entity targetEntity = app.selectedElements().front().unsafeEntityHandle().entity();
+  const Entity targetEntity = app.selectedElements().front().entity();
 
   const std::optional<RenderResult> before = RenderSelectedPromotedPreview(
       renderWorker, renderer, app, targetEntity, /*version=*/2, /*forceLayerRasterization=*/false);
@@ -2624,7 +2624,7 @@ TEST(EditorWindowTest, WgpuPresentsFilledSplashPenLayerAfterStyleMutation) {
   ASSERT_TRUE(app.flushFrame());
   ASSERT_FALSE(penTool.isDrafting());
   ASSERT_EQ(app.selectedElements().size(), 1u);
-  const Entity targetEntity = app.selectedElements().front().unsafeEntityHandle().entity();
+  const Entity targetEntity = app.selectedElements().front().entity();
 
   const std::optional<RenderResult> before = RenderSelectedPromotedPreview(
       renderWorker, renderer, app, targetEntity, /*version=*/2, /*forceLayerRasterization=*/false);
@@ -2727,7 +2727,7 @@ TEST(EditorWindowTest, WgpuPenFillReplayViewportPublishesFilledLayerTile) {
   penTool.onMouseDown(app, Vector2d(392.0, 228.5), MouseModifiers{.pixelsPerDocUnit = 1.0});
   ASSERT_TRUE(app.flushFrame());
   ASSERT_EQ(app.selectedElements().size(), 1u);
-  const Entity targetEntity = app.selectedElements().front().unsafeEntityHandle().entity();
+  const Entity targetEntity = app.selectedElements().front().entity();
 
   const EditorRasterViewport replayRasterViewport =
       PenFillReplayViewport().selectedPrewarmRasterViewport();
@@ -2854,7 +2854,7 @@ TEST(EditorWindowTest, WgpuPenFillLiveSourceSyncPublishesFilledLayerTile) {
   settle();
   ASSERT_FALSE(penTool.isDrafting());
   ASSERT_EQ(app.selectedElements().size(), 1u);
-  const Entity targetEntity = app.selectedElements().front().unsafeEntityHandle().entity();
+  const Entity targetEntity = app.selectedElements().front().entity();
 
   const std::optional<RenderResult> before = RenderSelectedPromotedPreview(
       renderWorker, renderer, app, targetEntity, /*version=*/2, /*forceLayerRasterization=*/false);
@@ -3654,8 +3654,8 @@ TEST(EditorWindowTest, WgpuPresentsZoomedDonnerSplashFilteredLayerWithoutDarkeni
 
   std::optional<svg::SVGElement> target = document->querySelector("#Big_lightning_glow");
   ASSERT_TRUE(target.has_value());
-  std::optional<RenderResult::CompositedPreview> preview = RenderCompositedPreview(
-      window.geodeDevice(), *document, target->unsafeEntityHandle().entity());
+  std::optional<RenderResult::CompositedPreview> preview =
+      RenderCompositedPreview(window.geodeDevice(), *document, target->entity());
   ASSERT_TRUE(preview.has_value());
   ASSERT_GE(preview->tiles.size(), 2u) << "Expected splash background plus selected filter layer";
 

@@ -1187,9 +1187,9 @@ TEST_F(SelectToolTest, MultiSelectDragUsesGroupedCompositedPreview) {
 
   const auto preview = tool.activeDragPreview();
   ASSERT_TRUE(preview.has_value());
-  EXPECT_EQ(preview->entity, elementById("#r1").unsafeEntityHandle().entity());
+  EXPECT_EQ(preview->entity, elementById("#r1").entity());
   ASSERT_EQ(preview->extraEntities.size(), 1u);
-  EXPECT_EQ(preview->extraEntities.front(), elementById("#r2").unsafeEntityHandle().entity());
+  EXPECT_EQ(preview->extraEntities.front(), elementById("#r2").entity());
   EXPECT_EQ(preview->translation, Vector2d(30.0, 30.0));
 
   // The DOM write still lands; the preview exists so presentation can stay responsive while async
@@ -1208,7 +1208,7 @@ TEST_F(SelectToolTest, SingleSelectDragWithCompositingUsesPreview) {
 
   auto preview = tool.activeDragPreview();
   ASSERT_TRUE(preview.has_value()) << "single-element drag with compositing on emits a preview";
-  EXPECT_EQ(preview->entity, elementById("#r1").unsafeEntityHandle().entity());
+  EXPECT_EQ(preview->entity, elementById("#r1").entity());
 
   tool.onMouseUp(app, Vector2d(45.0, 45.0));
 }
@@ -1734,7 +1734,7 @@ TEST_F(SelectToolTest, ResizeGestureExposesAffinePreview) {
 
   const auto preview = tool.activeDragPreview();
   ASSERT_TRUE(preview.has_value());
-  EXPECT_EQ(preview->entity, elementById("#target").unsafeEntityHandle().entity());
+  EXPECT_EQ(preview->entity, elementById("#target").entity());
   EXPECT_FALSE(preview->documentFromCachedDocument.isTranslation())
       << "resize preview must carry an affine scale, not just a drag offset";
   const auto resizeGesture = tool.activeGesturePreview();

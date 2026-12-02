@@ -482,7 +482,7 @@ void AddReferenceResourceElementContribution(
   AddContribution(std::move(contribution),
                   ContributionKey{
                       .kind = StyleContributionKind::ReferenceResourceElement,
-                      .elementEntity = element.unsafeEntityHandle().entity(),
+                      .elementEntity = element.entity(),
                       .propertyName = tagName,
                   },
                   annotations, contributionIndexByKey);
@@ -557,7 +557,7 @@ void AddElementLocalContributions(const svg::SVGElement& element, std::string_vi
     AddContribution(std::move(contribution),
                     ContributionKey{
                         .kind = StyleContributionKind::PresentationAttribute,
-                        .elementEntity = element.unsafeEntityHandle().entity(),
+                        .elementEntity = element.entity(),
                         .propertyName = propertyName,
                     },
                     annotations, contributionIndexByKey);
@@ -586,7 +586,7 @@ void AddElementLocalContributions(const svg::SVGElement& element, std::string_vi
     AddContribution(std::move(contribution),
                     ContributionKey{
                         .kind = StyleContributionKind::InlineStyleDeclaration,
-                        .elementEntity = element.unsafeEntityHandle().entity(),
+                        .elementEntity = element.entity(),
                         .declarationIndex = declarationIndex,
                         .propertyName = std::string(declaration.name),
                     },
@@ -666,7 +666,7 @@ void AddLocalCascadeEntries(const svg::SVGElement& element,
     std::optional<RcString> attrValue = xmlNode->getAttribute(attrName);
     auto contributionIter = contributionIndexByKey.find(ContributionKey{
         .kind = StyleContributionKind::PresentationAttribute,
-        .elementEntity = element.unsafeEntityHandle().entity(),
+        .elementEntity = element.entity(),
         .propertyName = propertyName,
     });
     if (!attrValue.has_value() || contributionIter == contributionIndexByKey.end()) {
@@ -692,7 +692,7 @@ void AddLocalCascadeEntries(const svg::SVGElement& element,
     const css::Declaration& declaration = declarations[declarationIndex];
     auto contributionIter = contributionIndexByKey.find(ContributionKey{
         .kind = StyleContributionKind::InlineStyleDeclaration,
-        .elementEntity = element.unsafeEntityHandle().entity(),
+        .elementEntity = element.entity(),
         .declarationIndex = declarationIndex,
         .propertyName = std::string(declaration.name),
     });

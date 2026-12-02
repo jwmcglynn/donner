@@ -1706,7 +1706,7 @@ std::optional<TextTool::EditingChrome> TextTool::editingChrome(EditorApp& editor
                            .geometryRevision = editor.document().nonTransformRevision(),
                            .fontResourceRevision = editor.document().fontResourceRevision()};
   chrome.canvasSize = editor.document().document().canvasSize();
-  chrome.subject = sessionText_->unsafeEntityHandle().entity();
+  chrome.subject = sessionText_->entity();
   return chrome;
 }
 

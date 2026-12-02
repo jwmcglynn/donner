@@ -2443,7 +2443,7 @@ std::optional<std::string> AttributeOf(EditorApp& app, std::string_view id,
 Entity EntityOf(EditorApp& app, std::string_view id) {
   const std::optional<svg::SVGElement> element =
       app.document().document().querySelector("#" + std::string(id));
-  return element.has_value() ? element->unsafeEntityHandle().entity() : Entity(entt::null);
+  return element.has_value() ? element->entity() : Entity(entt::null);
 }
 
 // Hiding a layer is its own undo step: Cmd+Z restores visibility and nothing else, and the

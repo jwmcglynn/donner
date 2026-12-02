@@ -442,11 +442,11 @@ svg::SVGElement resolvePasteParent(const svg::SVGDocument& document, PastePlacem
   if (placement != PastePlacement::EndOfRootOffset || !selectedGroup.has_value()) {
     return root;
   }
-  if (selectedGroup->unsafeEntityHandle().registry() != &document.unsafeRegistry()) {
+  if (!selectedGroup->belongsToRegistry(&document.unsafeRegistry())) {
     return root;
   }
-  const xml::XMLQualifiedName tag = selectedGroup->tagName();
-  if (tag.name != "g" && tag.name != "svg") {
+  const std::optional<xml::XMLQualifiedName> tag = selectedGroup->tryTagName();
+  if (!tag.has_value() || (tag->name != "g" && tag->name != "svg")) {
     return root;
   }
   for (std::optional<svg::SVGElement> current = *selectedGroup; current.has_value();

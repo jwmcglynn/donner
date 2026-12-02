@@ -64,7 +64,7 @@ Entity SelectedGraphicsEntity(EditorApp& app) {
     return entt::null;
   }
 
-  return app.selectedElement()->unsafeEntityHandle().entity();
+  return app.selectedElement()->entity();
 }
 
 using ::donner::Entity;
@@ -269,7 +269,7 @@ ReplayResults ReplayRepro(const std::filesystem::path& reproPath,
         Entity postSelect = entt::null;
         if (app.selectedElement().has_value() && IsGraphicsElement(*app.selectedElement())) {
           const svg::SVGElement sel = *app.selectedElement();
-          postSelect = sel.unsafeEntityHandle().entity();
+          postSelect = sel.entity();
           sel.withReadAccess(
               [&sel, &selId, &filterAncestorId](svg::DocumentReadAccess&, EntityHandle) {
                 selId = std::string(sel.id());

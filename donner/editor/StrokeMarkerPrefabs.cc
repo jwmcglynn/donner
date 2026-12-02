@@ -94,25 +94,42 @@ bool MatchesPrefabDefinition(const svg::SVGElement& marker, const MarkerSpec& sp
   return MatchesPrefabShape(*shape, spec);
 }
 
+std::optional<svg::ResolvedReference> ResolveElementReference(const svg::SVGElement& element,
+                                                              std::string_view id) {
+  const svg::Reference reference(RcString("#" + std::string(id)));
+  return element.withReadAccess(
+      [&reference](svg::DocumentReadAccess& access,
+                   EntityHandle handle) -> std::optional<svg::ResolvedReference> {
+        if (!handle) {
+          return std::nullopt;
+        }
+        return reference.resolve(access.registry());
+      });
+}
+
+bool MatchesExistingPrefab(const svg::SVGElement& element, const MarkerSpec& spec,
+                           std::string_view name) {
+  const std::optional<xml::XMLQualifiedName> tag = element.tryTagName();
+  const std::optional<RcString> preset = element.getAttribute("data-donner-prefab-marker");
+  if (!tag.has_value() || std::string_view(tag->name) != "marker" || !preset.has_value() ||
+      std::string_view(*preset) != spec.key || !IsGeneratedPrefabId(name, spec.key) ||
+      !MatchesPrefabDefinition(element, spec)) {
+    return false;
+  }
+  const std::optional<svg::ResolvedReference> resolved = ResolveElementReference(element, name);
+  return resolved.has_value() && resolved->handle.entity() == element.entity();
+}
+
 std::optional<std::string> ExistingPrefabId(svg::SVGDocument& document, const MarkerSpec& spec) {
   std::deque<svg::SVGElement> pending{document.svgElement()};
   std::size_t visited = 0;
   while (!pending.empty() && visited++ < 4096u) {
     const svg::SVGElement element = pending.front();
     pending.pop_front();
-    const RcString tag = element.tagName().name;
-    const std::optional<RcString> preset = element.getAttribute("data-donner-prefab-marker");
     const RcString id = element.id();
     const std::string_view name = id;
-    if (std::string_view(tag) == "marker" && preset.has_value() &&
-        std::string_view(*preset) == spec.key && IsGeneratedPrefabId(name, spec.key) &&
-        MatchesPrefabDefinition(element, spec)) {
-      const svg::Reference reference(RcString("#" + std::string(name)));
-      const std::optional<svg::ResolvedReference> resolved = reference.resolve(document.registry());
-      if (resolved.has_value() &&
-          resolved->handle.entity() == element.unsafeEntityHandle().entity()) {
-        return std::string(name);
-      }
+    if (MatchesExistingPrefab(element, spec, name)) {
+      return std::string(name);
     }
     for (auto child = element.firstChild(); child.has_value(); child = child->nextSibling()) {
       if (pending.size() + visited >= 4096u) {
@@ -149,8 +166,14 @@ std::optional<svg::SVGElement> RootDefs(const svg::SVGElement& root) {
 
 std::optional<svg::SVGElement> MarkerWithId(const svg::SVGElement& root, std::string_view id) {
   const svg::Reference reference(RcString("#" + std::string(id)));
-  const std::optional<svg::ResolvedReference> resolved =
-      reference.resolve(*root.unsafeEntityHandle().registry());
+  const std::optional<svg::ResolvedReference> resolved = root.withReadAccess(
+      [&reference](svg::DocumentReadAccess& access,
+                   EntityHandle handle) -> std::optional<svg::ResolvedReference> {
+        if (!handle) {
+          return std::nullopt;
+        }
+        return reference.resolve(access.registry());
+      });
   if (!resolved.has_value()) {
     return std::nullopt;
   }
@@ -162,7 +185,7 @@ std::optional<svg::SVGElement> MarkerWithId(const svg::SVGElement& root, std::st
     const RcString tag = element.tagName().name;
     const RcString elementId = element.id();
     if (std::string_view(tag) == "marker" && std::string_view(elementId) == id &&
-        element.unsafeEntityHandle().entity() == resolved->handle.entity()) {
+        element.entity() == resolved->handle.entity()) {
       return element;
     }
     for (auto child = element.firstChild(); child.has_value(); child = child->nextSibling()) {
@@ -260,31 +283,43 @@ std::optional<StrokeMarkerPrefab> StrokeMarkerPrefabForReference(svg::SVGDocumen
   return StrokeMarkerPrefabForElement(*marker);
 }
 
-std::optional<StrokeMarkerPrefab> StrokeMarkerPrefabForElement(const svg::SVGElement& marker) {
-  const RcString tag = marker.tagName().name;
-  const RcString id = marker.id();
-  if (std::string_view(tag) != "marker") {
-    return std::nullopt;
-  }
-  const std::optional<RcString> key = marker.getAttribute("data-donner-prefab-marker");
-  if (!key.has_value()) {
-    return std::nullopt;
-  }
+std::optional<StrokeMarkerPrefab> MatchStrokeMarkerPrefabLocked(const svg::SVGElement& marker,
+                                                                Registry& registry,
+                                                                std::string_view key,
+                                                                std::string_view id) {
   for (const StrokeMarkerPrefabOption& option : kStrokeMarkerPrefabOptions) {
     const std::optional<MarkerSpec> spec = SpecFor(option.prefab);
-    if (!spec.has_value() || std::string_view(*key) != spec->key ||
-        !IsGeneratedPrefabId(std::string_view(id), spec->key) ||
+    if (!spec.has_value() || key != spec->key || !IsGeneratedPrefabId(id, spec->key) ||
         !MatchesPrefabDefinition(marker, *spec)) {
       continue;
     }
-    const svg::Reference link(RcString("#" + std::string(std::string_view(id))));
-    const std::optional<svg::ResolvedReference> resolved =
-        link.resolve(*marker.unsafeEntityHandle().registry());
-    if (resolved.has_value() && resolved->handle.entity() == marker.unsafeEntityHandle().entity()) {
+    const svg::Reference link(RcString("#" + std::string(id)));
+    const std::optional<svg::ResolvedReference> resolved = link.resolve(registry);
+    if (resolved.has_value() && resolved->handle.entity() == marker.entity()) {
       return option.prefab;
     }
   }
   return std::nullopt;
+}
+
+std::optional<StrokeMarkerPrefab> StrokeMarkerPrefabForElement(const svg::SVGElement& marker) {
+  return marker.withReadAccess([&marker](svg::DocumentReadAccess& access,
+                                         EntityHandle handle) -> std::optional<StrokeMarkerPrefab> {
+    if (!handle) {
+      return std::nullopt;
+    }
+    const std::optional<xml::XMLQualifiedName> tag = marker.tryTagName();
+    if (!tag.has_value() || std::string_view(tag->name) != "marker") {
+      return std::nullopt;
+    }
+    const std::optional<RcString> key = marker.getAttribute("data-donner-prefab-marker");
+    if (!key.has_value()) {
+      return std::nullopt;
+    }
+    const RcString id = marker.id();
+    return MatchStrokeMarkerPrefabLocked(marker, access.registry(), std::string_view(*key),
+                                         std::string_view(id));
+  });
 }
 
 }  // namespace donner::editor
