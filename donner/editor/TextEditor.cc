@@ -1002,7 +1002,7 @@ void TextEditor::rebuildVisualLines(const ImVec2& contentSize) {
     const Line& line = text_.getLineGlyphs(lineNo);
     const std::string lineText = LineToString(line);
     std::vector<SoftWrapSegment> segments =
-        wordWrapEnabled_ ? ComputeSoftWrapSegments(lineText, maxColumns, tabSize_)
+        wordWrapEnabled_ ? ComputeSoftWrapSegments(lineText, maxColumns, text_.tabSize())
                          : std::vector<SoftWrapSegment>{SoftWrapSegment{
                                .startColumn = 0,
                                .endColumn = text_.getLineMaxColumn(lineNo),

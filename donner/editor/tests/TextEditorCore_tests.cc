@@ -2950,6 +2950,28 @@ TEST_F(TextEditorCoreTests, MalformedUtf8ForwardAndBackwardGlyphBoundariesAgree)
   editor_.delete_();
   EXPECT_THAT(editor_.getText(), testing::Eq("ac"));
   EXPECT_THAT(editor_.getCursorPosition(), testing::Eq(Coordinates(0, 0)));
+
+  // Backspace right after truncated UTF-8 prefixes and stray continuation bytes removes only the
+  // malformed sequence, never eating preceding ASCII bytes or leaving unowned continuation bytes.
+  editor_.setText(std::string("a\xE2"));
+  editor_.setCursorPosition(Coordinates(0, 2));
+  editor_.backspace();
+  EXPECT_THAT(editor_.getText(), testing::Eq("a"));
+  EXPECT_THAT(editor_.getCursorPosition(), testing::Eq(Coordinates(0, 1)));
+  editor_.undo();
+  EXPECT_THAT(editor_.getText(), testing::Eq(std::string("a\xE2")));
+
+  editor_.setText(std::string("a\xE2\x80"));
+  editor_.setCursorPosition(Coordinates(0, 2));
+  editor_.backspace();
+  EXPECT_THAT(editor_.getText(), testing::Eq("a"));
+  EXPECT_THAT(editor_.getCursorPosition(), testing::Eq(Coordinates(0, 1)));
+
+  editor_.setText(std::string("\x80\x80"));
+  editor_.setCursorPosition(Coordinates(0, 2));
+  editor_.backspace();
+  EXPECT_THAT(editor_.getText(), testing::Eq(std::string("\x80")));
+  EXPECT_THAT(editor_.getCursorPosition(), testing::Eq(Coordinates(0, 1)));
 }
 
 }  // namespace donner::editor

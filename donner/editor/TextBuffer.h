@@ -211,6 +211,9 @@ public:
     return result;
   }
 
+  /// Tab stop width in columns used by TextBuffer column/index conversions.
+  int tabSize() const { return tabSize_; }
+
   /// Byte count of the joined text without constructing a copy of it.
   std::size_t byteLength() const {
     std::size_t result = lines_.empty() ? 0u : lines_.size() - 1u;

@@ -1,8 +1,10 @@
 #include "donner/editor/SoftWrap.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <vector>
 
 namespace donner::editor {
 namespace {
@@ -38,13 +40,16 @@ std::size_t Utf8GlyphByteLength(std::string_view line, std::size_t index) {
   return len;
 }
 
-int LeadingWhitespaceColumns(std::string_view line) {
+int AdvanceColumn(int column, char ch, int effectiveTabSize) {
+  return ch == '\t' ? (column / effectiveTabSize + 1) * effectiveTabSize : column + 1;
+}
+
+int LeadingWhitespaceColumns(std::string_view line, int tabSize) {
+  const int effectiveTabSize = std::max(1, tabSize);
   int result = 0;
   for (char ch : line) {
-    if (ch == ' ') {
-      ++result;
-    } else if (ch == '\t') {
-      result += 2;
+    if (ch == ' ' || ch == '\t') {
+      result = AdvanceColumn(result, ch, effectiveTabSize);
     } else {
       break;
     }
@@ -132,8 +137,9 @@ std::size_t SkipLeadingSpaces(const std::vector<GlyphSpan>& spans, std::size_t i
 
 }  // namespace
 
-int ComputeXmlContinuationIndent(std::string_view line) {
-  const int leading = LeadingWhitespaceColumns(line);
+int ComputeXmlContinuationIndent(std::string_view line, int tabSize) {
+  const int effectiveTabSize = std::max(1, tabSize);
+  const int leading = LeadingWhitespaceColumns(line, effectiveTabSize);
   std::size_t index = SkipSpaces(line, 0);
   if (index >= line.size() || line[index] != '<') {
     return leading;
@@ -150,8 +156,10 @@ int ComputeXmlContinuationIndent(std::string_view line) {
     index += Utf8GlyphByteLength(line, index);
     ++column;
   }
-  const std::size_t afterSpaces = SkipSpaces(line, index);
-  column += static_cast<int>(afterSpaces - index);
+  while (index < line.size() && IsSpace(line[index])) {
+    column = AdvanceColumn(column, line[index], effectiveTabSize);
+    ++index;
+  }
 
   return column > tagStartColumn ? column : leading;
 }
@@ -165,7 +173,7 @@ std::vector<SoftWrapSegment> ComputeSoftWrapSegments(std::string_view line, int 
   const std::vector<GlyphSpan> spans = BuildGlyphSpans(line, tabSize);
   maxColumns = std::max(maxColumns, 12);
   const int continuationIndent =
-      std::min(ComputeXmlContinuationIndent(line), std::max(0, maxColumns - 8));
+      std::min(ComputeXmlContinuationIndent(line, tabSize), std::max(0, maxColumns - 8));
 
   std::vector<SoftWrapSegment> result;
   std::size_t startGlyph = 0;

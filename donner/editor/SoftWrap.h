@@ -21,9 +21,10 @@ struct SoftWrapSegment {
  * Compute the visual continuation indent for XML-like source lines.
  *
  * @param line Logical line text.
+ * @param tabSize Tab stop width in columns.
  * @return Column used for wrapped continuations.
  */
-[[nodiscard]] int ComputeXmlContinuationIndent(std::string_view line);
+[[nodiscard]] int ComputeXmlContinuationIndent(std::string_view line, int tabSize = 2);
 
 /**
  * Compute soft-wrap rows for a single logical line.
