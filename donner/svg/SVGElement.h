@@ -325,6 +325,24 @@ public:
   bool isKnownType() const;
 
   /**
+   * Returns the underlying ECS entity identifier without accessing the document registry.
+   *
+   * Unlike \ref entityHandle() and \ref unsafeEntityHandle(), this reads only the stored entity ID
+   * and never touches the registry's entity or component tables. It is safe to call from another
+   * thread while the document registry is being prepared or rendered.
+   */
+  Entity entity() const { return handle_.entity(); }
+
+  /**
+   * Returns true if this element belongs to @p registry without accessing any registry tables.
+   *
+   * @param registry Registry pointer to compare against this element's owning document.
+   */
+  bool belongsToRegistry(const Registry* registry) const {
+    return handle_.unsafeRegistry() == registry;
+  }
+
+  /**
    * Get the underlying \ref donner::EntityHandle.
    *
    * This is an unsafe advanced escape hatch. In

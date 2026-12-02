@@ -19,6 +19,7 @@
 #include <hb-ot.h>
 #include <hb.h>
 
+#include "donner/base/Mutex.h"
 #include "donner/base/Utf8.h"
 #include "donner/svg/text/BitmapGlyphUtils.h"
 
@@ -35,6 +36,13 @@ int16_t ReadInt16Be(std::span<const uint8_t> data, size_t offset) {
 int ReadUnitsPerEm(const FontManager& manager, FontHandle font) {
   const auto head = manager.sfntTable(font, "head");
   return head && head->size() >= 20 ? static_cast<uint16_t>(ReadInt16Be(*head, 18)) : 0;
+}
+
+/// Process-global mutex serializing FT_Library face creation/destruction and MM_Var operations.
+/// FreeType's FT_Library is not thread-safe for concurrent FT_New_Memory_Face / FT_Done_Face calls.
+Mutex& FreeTypeLibraryMutex() {
+  static Mutex* const mutex = new Mutex();
+  return *mutex;
 }
 
 /// Lazily-initialized FreeType library (process-global, never destroyed).
@@ -281,6 +289,7 @@ struct TextBackendFull::HbFontEntry {
       hb_font_destroy(font);
     }
     if (ftFace) {
+      std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
       FT_Done_Face(ftFace);
     }
 
@@ -303,6 +312,7 @@ struct TextBackendFull::HbFontEntry {
       hb_font_destroy(font);
     }
     if (ftFace) {
+      std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
       FT_Done_Face(ftFace);
     }
   }
@@ -361,6 +371,7 @@ AppliedVariationAxes SetRequestedVariationAxes(FT_Library library, FT_Face face,
   if (!FT_HAS_MULTIPLE_MASTERS(face)) {
     return {};
   }
+  std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
   FT_MM_Var* variation = nullptr;
   if (FT_Get_MM_Var(face, &variation) != 0 || variation == nullptr) {
     return {};
@@ -444,8 +455,12 @@ hb_font_t* TextBackendFull::getOrCreateHbFont(FontHandle handle) const {
 
   // FT_New_Memory_Face does NOT copy the data - it keeps a pointer. The font data is owned by
   // FontManager (via shared_ptr), so it outlives the FT_Face.
-  FT_Error err = FT_New_Memory_Face(getFtLibrary(), data.data(), static_cast<FT_Long>(data.size()),
-                                    0, &entry.ftFace);
+  FT_Error err = 0;
+  {
+    std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
+    err = FT_New_Memory_Face(getFtLibrary(), data.data(), static_cast<FT_Long>(data.size()), 0,
+                             &entry.ftFace);
+  }
   if (err != 0) {
     return nullptr;
   }

@@ -758,7 +758,7 @@ bool IsDisplayNone(const svg::SVGElement& element) {
 }
 
 bool SubtreeContainsEntity(const svg::SVGElement& element, Entity entity) {
-  if (element.unsafeEntityHandle().entity() == entity) {
+  if (element.entity() == entity) {
     return true;
   }
 
@@ -1399,7 +1399,7 @@ void RenderCoordinator::promoteSelectionBoundsIfReady() {
 std::vector<Entity> RenderCoordinator::selectedPresentationEntities(const EditorApp& app) const {
   std::vector<Entity> selected;
   for (const auto& element : app.selectedElements()) {
-    selected.push_back(element.unsafeEntityHandle().entity());
+    selected.push_back(element.entity());
   }
   return selected;
 }
@@ -1512,11 +1512,10 @@ FramePresentationInput RenderCoordinator::makeFrameInput(
       .includeChrome = includeChrome,
   };
   for (const auto& hovered : sourceHoverElements_) {
-    input.decorations.sourceHover.push_back(hovered.unsafeEntityHandle().entity());
+    input.decorations.sourceHover.push_back(hovered.entity());
   }
   if (lockedRejectionFlash_.has_value()) {
-    input.decorations.lockedFlashEntity =
-        lockedRejectionFlash_->element.unsafeEntityHandle().entity();
+    input.decorations.lockedFlashEntity = lockedRejectionFlash_->element.entity();
     input.decorations.lockedFlashIntensity = lockedRejectionFlash_->intensity;
   }
   return input;
@@ -1527,7 +1526,7 @@ void RenderCoordinator::refreshLivePathCapture(EditorApp& app, FramePresentation
     livePathCapture_.reset();
   } else if (const auto access = app.document().document().tryWriteAccess(); access.has_value()) {
     const std::array selected{*penLivePreviewElement_};
-    const std::array independent{penLivePreviewElement_->unsafeEntityHandle().entity()};
+    const std::array independent{penLivePreviewElement_->entity()};
     if (livePathCapture_ == nullptr || livePathCapture_->selection() != input.selection ||
         livePathCapture_->identity().documentRevision !=
             app.document().document().handle()->revision()) {
@@ -2482,7 +2481,7 @@ Entity RenderCoordinator::selectedCompositedEntity(EditorApp& app) const {
     return entt::null;
   }
 
-  return selected->unsafeEntityHandle().entity();
+  return selected->entity();
 }
 
 bool RenderCoordinator::activeDragNeedsRenderedPresentation(
@@ -2526,7 +2525,7 @@ std::vector<Entity> RenderCoordinator::selectedCompositedExtraEntities(EditorApp
       continue;
     }
 
-    const Entity entity = selected.unsafeEntityHandle().entity();
+    const Entity entity = selected.entity();
     if (entity == primaryEntity || std::ranges::find(extras, entity) != extras.end()) {
       continue;
     }
@@ -2548,7 +2547,7 @@ Entity RenderCoordinator::suppressedCompositedLayerEntity(EditorApp& app) {
   }
 
   if (!IsDisplayNone(*selected)) {
-    const Entity selectedEntity = selected->unsafeEntityHandle().entity();
+    const Entity selectedEntity = selected->entity();
     if (selectedEntity == displayNoneSuppressedSelectionEntity_ ||
         selectedEntity == displayNoneSuppressedLayerEntity_) {
       displayNoneSuppressedSelectionEntity_ = entt::null;
@@ -2580,7 +2579,7 @@ Entity RenderCoordinator::suppressedLayerWithoutSelection(EditorApp& app) {
 }
 
 Entity RenderCoordinator::suppressedLayerForHiddenSelection(const svg::SVGElement& selected) {
-  const Entity selectedEntity = selected.unsafeEntityHandle().entity();
+  const Entity selectedEntity = selected.entity();
   const CompositedPresentation::DiagnosticsSnapshot diagnostics =
       compositedPresentation_.diagnostics();
   if (diagnostics.hasCachedTextures && diagnostics.cachedEntity != entt::null) {
@@ -2606,8 +2605,7 @@ bool RenderCoordinator::selectedElementIsDisplayNone(EditorApp& app) const {
   const auto documentAccess = app.document().document().tryReadAccess();
   if (!documentAccess.has_value()) {
     return displayNoneSuppressedSelectionEntity_ != entt::null &&
-           app.selectedElement()->unsafeEntityHandle().entity() ==
-               displayNoneSuppressedSelectionEntity_;
+           app.selectedElement()->entity() == displayNoneSuppressedSelectionEntity_;
   }
   const std::optional<svg::SVGElement> selected = SelectedGraphicsElement(app);
   return selected.has_value() && IsDisplayNone(*selected);

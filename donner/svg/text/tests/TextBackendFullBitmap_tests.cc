@@ -6,8 +6,10 @@
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <latch>
 #include <limits>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
@@ -267,6 +269,31 @@ TEST(TextBackendFullBitmap, RejectsInvalidDecodeRequestsBeforeLoadingGlyph) {
   EXPECT_EQ(backend.bitmapGlyph(font, 1, 0.0f), std::nullopt);
   EXPECT_EQ(backend.bitmapGlyph(font, 1, std::numeric_limits<float>::infinity()), std::nullopt);
   EXPECT_EQ(backend.bitmapGlyph(font, 1, std::numeric_limits<float>::quiet_NaN()), std::nullopt);
+}
+
+TEST(TextBackendFullBitmap, ConcurrentFaceCreationAndDestructionIsRaceFree) {
+  constexpr int kThreadCount = 4;
+  constexpr int kIterations = 12;
+  std::latch start(kThreadCount);
+  std::vector<std::thread> workers;
+  workers.reserve(kThreadCount);
+  for (int t = 0; t < kThreadCount; ++t) {
+    workers.emplace_back([&]() {
+      start.arrive_and_wait();
+      for (int i = 0; i < kIterations; ++i) {
+        Registry registry;
+        FontManager fontManager(registry);
+        const FontHandle font = fontManager.fallbackFont();
+        ASSERT_TRUE(static_cast<bool>(font));
+        TextBackendFull backend(fontManager, registry);
+        const FontVMetrics metrics = backend.fontVMetrics(font);
+        EXPECT_GT(metrics.ascent, 0);
+      }
+    });
+  }
+  for (std::thread& worker : workers) {
+    worker.join();
+  }
 }
 
 }  // namespace

@@ -1073,5 +1073,42 @@ TEST(SVGDocumentConcurrencyTests, ReleaseOfDetachedHandleInsideReadAccessDoesNot
   SUCCEED();  // reaching this line means release() did not self-deadlock
 }
 
+TEST(SVGDocumentConcurrencyTests, ElementEntityIdDoesNotTouchRegistryDuringConcurrentPoolCreation) {
+  struct TagA {};
+  struct TagB {};
+  struct TagC {};
+  struct TagD {};
+
+  SVGDocument document;
+  SVGRectElement rect = SVGRectElement::Create(document);
+  document.svgElement().appendChild(rect);
+  const Entity expectedEntity = rect.unsafeEntityHandle().entity();
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+
+  std::atomic<bool> start = false;
+  std::atomic<bool> writerDone = false;
+  std::thread writer([&]() {
+    while (!start.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    DocumentWriteAccess access = document.writeAccess();
+    (void)access;
+    Registry& registry = document.registry();
+    registry.emplace<TagA>(expectedEntity);
+    registry.emplace<TagB>(expectedEntity);
+    registry.emplace<TagC>(expectedEntity);
+    registry.emplace<TagD>(expectedEntity);
+    writerDone.store(true, std::memory_order_release);
+  });
+
+  start.store(true, std::memory_order_release);
+  int iterations = 0;
+  while (!writerDone.load(std::memory_order_acquire) || iterations < 64) {
+    EXPECT_EQ(rect.entity(), expectedEntity);
+    ++iterations;
+  }
+  writer.join();
+}
+
 }  // namespace
 }  // namespace donner::svg

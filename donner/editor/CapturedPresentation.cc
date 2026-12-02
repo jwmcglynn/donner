@@ -136,7 +136,7 @@ std::optional<svg::SVGElement> CapturedPresentation::findAttachedElement(svg::SV
 }
 
 void CapturedPresentation::capturePose(const svg::SVGElement& element) {
-  const Entity entity = element.unsafeEntityHandle().entity();
+  const Entity entity = element.entity();
   if (element.isa<svg::SVGGraphicsElement>()) {
     trackedPoses_[entity] = PresentationPose{
         .entity = entity,
@@ -158,7 +158,7 @@ std::optional<PresentationPose> CapturedPresentation::pose(Entity entity) const 
 Entity CapturedPresentation::adornmentOwner(const svg::SVGElement& element) const {
   for (std::optional<svg::SVGElement> ancestor = element; ancestor.has_value();
        ancestor = ancestor->parentElement()) {
-    const Entity entity = ancestor->unsafeEntityHandle().entity();
+    const Entity entity = ancestor->entity();
     if (independentlyMovable_.contains(entity)) {
       return entity;
     }
@@ -171,14 +171,14 @@ void CapturedPresentation::captureAdornments(
     const std::optional<LockedRejectionFlashInput>& lockedFlash) {
   for (const auto& element : sourceHover) {
     const std::array hovered{element};
-    adornments_.push_back(Adornment{.subject = element.unsafeEntityHandle().entity(),
+    adornments_.push_back(Adornment{.subject = element.entity(),
                                     .owner = adornmentOwner(element),
                                     .chrome = OverlayRenderer::captureChromeSnapshot(
                                         {}, std::nullopt, Transform2d(), std::nullopt, hovered)});
   }
   if (lockedFlash.has_value()) {
     adornments_.push_back(
-        Adornment{.subject = lockedFlash->element.unsafeEntityHandle().entity(),
+        Adornment{.subject = lockedFlash->element.entity(),
                   .owner = adornmentOwner(lockedFlash->element),
                   .lockedFlash = true,
                   .chrome = OverlayRenderer::captureChromeSnapshot(
@@ -214,8 +214,7 @@ bool CapturedPresentation::captureSelected(svg::SVGDocument& document,
   for (const auto& element : selection) {
     for (auto parent = element.parentElement(); parent.has_value();
          parent = parent->parentElement()) {
-      if (std::ranges::find(selection_, parent->unsafeEntityHandle().entity()) !=
-          selection_.end()) {
+      if (std::ranges::find(selection_, parent->entity()) != selection_.end()) {
         affinePreviewAllowed_ = false;
       }
     }
@@ -243,14 +242,14 @@ void CapturedPresentation::captureValidatedAdornments(
     const std::optional<LockedRejectionFlashInput>& lockedFlash) {
   std::vector<svg::SVGElement> validHover;
   for (const auto& hovered : sourceHover) {
-    const auto handle = hovered.unsafeEntityHandle();
-    if (handle.registry() == &document.unsafeRegistry() && handle.valid()) {
+    if (hovered.belongsToRegistry(&document.unsafeRegistry()) &&
+        hovered.unsafeEntityHandle().valid()) {
       validHover.push_back(hovered);
     }
   }
   auto validFlash = lockedFlash;
   if (validFlash.has_value() &&
-      (validFlash->element.unsafeEntityHandle().registry() != &document.unsafeRegistry() ||
+      (!validFlash->element.belongsToRegistry(&document.unsafeRegistry()) ||
        !validFlash->element.unsafeEntityHandle().valid())) {
     validFlash.reset();
   }

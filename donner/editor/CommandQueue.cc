@@ -21,8 +21,8 @@ bool IsStructuralReplace(EditorCommand::Kind kind) {
 using AttributeSlotKey = std::tuple<Entity, std::string, std::string>;
 
 AttributeSlotKey AttributeSlotKeyFor(const EditorCommand& command) {
-  return AttributeSlotKey(command.element->unsafeEntityHandle().entity(),
-                          command.attributeNamespacePrefix, command.attributeName);
+  return AttributeSlotKey(command.element->entity(), command.attributeNamespacePrefix,
+                          command.attributeName);
 }
 
 void StopAttributeCoalescingAtRemoval(const EditorCommand& command,
@@ -108,7 +108,7 @@ CommandQueue::FlushResult CommandQueue::flush() {
     StopAttributeCoalescingAtRemoval(cmd, setAttributeSlot);
 
     if (cmd.kind == EditorCommand::Kind::SetTransform && cmd.element.has_value()) {
-      const Entity key = cmd.element->unsafeEntityHandle().entity();
+      const Entity key = cmd.element->entity();
       auto [it, inserted] = setTransformSlot.try_emplace(key, result.effectiveCommands.size());
       if (inserted) {
         result.effectiveCommands.push_back(std::move(cmd));

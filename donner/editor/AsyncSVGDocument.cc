@@ -429,7 +429,7 @@ void AsyncSVGDocument::recordAppliedCommand(const EditorCommand& cmd) {
     lastFlushResult_.removedElements = true;
   }
   if (InvalidatesExistingCompositedPixels(cmd)) {
-    lastFlushResult_.cacheInvalidatedElements.push_back(cmd.element->unsafeEntityHandle().entity());
+    lastFlushResult_.cacheInvalidatedElements.push_back(cmd.element->entity());
   }
 }
 
@@ -512,7 +512,7 @@ void AsyncSVGDocument::remapCommandTargets(EditorCommand* command,
       return;
     }
 
-    const Entity oldEntity = (*element)->unsafeEntityHandle().entity();
+    const Entity oldEntity = (*element)->entity();
     auto it = remap.find(oldEntity);
     if (it == remap.end() || it->second == entt::null || !registry.valid(it->second)) {
       return;

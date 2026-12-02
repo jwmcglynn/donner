@@ -770,7 +770,7 @@ std::optional<SelectionChromeSnapshot::LivePathPreview> CaptureLivePathPreview(
     }
 
     SelectionChromeSnapshot::LivePathPreview preview;
-    preview.entity = element.unsafeEntityHandle().entity();
+    preview.entity = element.entity();
     preview.pathDoc = TransformPath(TransformPathToDocument(*spline, geometry.elementFromWorld()),
                                     representedDocumentFromLiveDocument);
     preview.fillRule = style.fillRule.get().value_or(FillRule::NonZero);

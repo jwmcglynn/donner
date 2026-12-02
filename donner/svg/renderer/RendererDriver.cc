@@ -1430,13 +1430,13 @@ double lengthToPixels(const Lengthd& length, const Box2d& viewBox, const FontMet
 /// `RenderingInstanceComponent::feImageFragment` marks.
 std::vector<Entity> collectOffscreenFeImageShadowEntities(Registry& registry) {
   std::vector<Entity> result;
-  for (auto view = registry.view<const components::RenderingInstanceComponent>();
+  for (auto view = std::as_const(registry).view<const components::RenderingInstanceComponent>();
        const Entity entity : view) {
     if (view.get<const components::RenderingInstanceComponent>(entity).feImageFragment) {
       result.push_back(entity);
     }
   }
-  for (auto view = registry.view<const components::ComputedShadowTreeComponent>();
+  for (auto view = std::as_const(registry).view<const components::ComputedShadowTreeComponent>();
        auto hostEntity : view) {
     const auto& shadow = view.get<const components::ComputedShadowTreeComponent>(hostEntity);
     for (const auto& branch : shadow.branches) {
@@ -6121,13 +6121,13 @@ std::span<const std::pair<int, Entity>> RendererDriver::externalUsesInSubtree(
 const std::vector<std::pair<int, Entity>>& RendererDriver::externalUseInstances(
     Registry& registry) {
   const auto [entry, inserted] = externalUseInstances_.try_emplace(&registry);
-  const auto externalUses = registry.view<const components::ExternalUseComponent>();
+  const auto externalUses = std::as_const(registry).view<const components::ExternalUseComponent>();
   if (!inserted || externalUses.begin() == externalUses.end()) {
     return entry->second;
   }
   // Offscreen feImage shadows number their own draw orders and are not drawn in the main tree.
   const std::vector<Entity> feImageShadowEntities = collectOffscreenFeImageShadowEntities(registry);
-  for (auto view = registry.view<const components::RenderingInstanceComponent>();
+  for (auto view = std::as_const(registry).view<const components::RenderingInstanceComponent>();
        const Entity entity : view) {
     const auto& instance = view.get<const components::RenderingInstanceComponent>(entity);
     if (instance.dataHandle(registry).all_of<components::ExternalUseComponent>() &&
@@ -6161,7 +6161,7 @@ void RendererDriver::resetFrameEffectState() {
 void RendererDriver::applyExternalUseClipBounds(
     ResolvedClip& clip, Registry& registry,
     const components::RenderingInstanceComponent& instance) {
-  const auto externalUses = registry.view<const components::ExternalUseComponent>();
+  const auto externalUses = std::as_const(registry).view<const components::ExternalUseComponent>();
   if (!instance.clipPath || instance.clipPath->units != ClipPathUnits::ObjectBoundingBox ||
       externalUses.begin() == externalUses.end()) {
     return;
