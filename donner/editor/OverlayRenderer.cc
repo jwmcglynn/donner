@@ -683,6 +683,16 @@ std::optional<Box2d> AppendChromeItems(
         }
       }
 
+      for (const auto& image : CollectRenderableImages(element)) {
+        const std::optional<Box2d> frameBoundsDoc = ImageWorldFrameBounds(image);
+        if (!frameBoundsDoc.has_value()) {
+          continue;
+        }
+        const Box2d representedFrameBoundsDoc =
+            options.representedDocumentFromLiveDocument.transformBox(*frameBoundsDoc);
+        AddBoxToOptional(&mergedBounds, representedFrameBoundsDoc);
+      }
+
       if (mergedBounds.has_value() && BoxIntersectsCullRect(*mergedBounds, cullRectDoc)) {
         AddBoxToOptional(&combinedBounds, *mergedBounds);
         if (options.includePerElementAabbs) {

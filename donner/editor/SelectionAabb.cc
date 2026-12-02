@@ -16,6 +16,7 @@
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGeometryElement.h"
+#include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/core/NonScalingStroke.h"
 #include "donner/svg/core/Stroke.h"
@@ -186,13 +187,36 @@ void CollectRenderableTextRootsImpl(const svg::SVGElement& root,
     // Text content (tspans) contributes chrome through its root - stop here.
     return;
   }
-  if (root.isa<svg::SVGGeometryElement>()) {
+  if (root.isa<svg::SVGGeometryElement>() || root.isa<svg::SVGImageElement>()) {
     return;
   }
   for (auto child = SafeFirstChild(root); child.has_value();) {
     svg::SVGElement current = *child;
     child = SafeNextSibling(current);
     CollectRenderableTextRootsImpl(current, out);
+  }
+}
+
+void CollectRenderableImagesImpl(const svg::SVGElement& root,
+                                 std::vector<svg::SVGImageElement>& out) {
+  if (!HasLiveSvgTreeComponents(root)) {
+    return;
+  }
+
+  if (IsNonRenderedContainer(root.type())) {
+    return;
+  }
+  if (root.isa<svg::SVGImageElement>()) {
+    out.push_back(root.cast<svg::SVGImageElement>());
+    return;
+  }
+  if (root.isa<svg::SVGGeometryElement>() || root.isa<svg::SVGTextElement>()) {
+    return;
+  }
+  for (auto child = SafeFirstChild(root); child.has_value();) {
+    svg::SVGElement current = *child;
+    child = SafeNextSibling(current);
+    CollectRenderableImagesImpl(current, out);
   }
 }
 
@@ -253,40 +277,56 @@ void MergeRenderableWorldBounds(const svg::SVGElement& root, std::optional<Box2d
       merged = *frameDoc;
     }
   }
+
+  std::vector<svg::SVGImageElement> images;
+  CollectRenderableImagesImpl(root, images);
+  for (const auto& image : images) {
+    const std::optional<Box2d> frameDoc = ImageWorldFrameBounds(image);
+    if (!frameDoc.has_value()) {
+      continue;
+    }
+    if (merged.has_value()) {
+      merged->addBox(*frameDoc);
+    } else {
+      merged = *frameDoc;
+    }
+  }
+}
+
+bool AppendRenderableLeafBounds(const svg::SVGElement& element, bool collect,
+                                std::vector<Box2d>& out) {
+  std::optional<Box2d> bounds;
+  if (element.isa<svg::SVGGeometryElement>()) {
+    if (collect) {
+      bounds = GeometryWorldFrameBounds(element.cast<svg::SVGGeometryElement>());
+    }
+  } else if (element.isa<svg::SVGTextElement>()) {
+    if (collect) {
+      bounds = TextWorldFrameBounds(element.cast<svg::SVGTextElement>());
+    }
+  } else if (element.isa<svg::SVGImageElement>()) {
+    if (collect) {
+      bounds = ImageWorldFrameBounds(element.cast<svg::SVGImageElement>());
+    }
+  } else {
+    return false;
+  }
+  if (bounds.has_value()) {
+    out.push_back(*bounds);
+  }
+  return true;
 }
 
 void CollectLaterRenderableBoundsImpl(const svg::SVGElement& root, const svg::SVGElement& selected,
                                       bool& afterSelected, std::vector<Box2d>& out) {
-  if (!HasLiveSvgTreeComponents(root)) {
+  if (!HasLiveSvgTreeComponents(root) || IsNonRenderedContainer(root.type())) {
     return;
   }
-
-  if (IsNonRenderedContainer(root.type())) {
-    return;
-  }
-
   if (root == selected) {
     afterSelected = true;
     return;
   }
-
-  if (root.isa<svg::SVGGeometryElement>()) {
-    if (afterSelected) {
-      const auto wb = GeometryWorldFrameBounds(root.cast<svg::SVGGeometryElement>());
-      if (wb.has_value()) {
-        out.push_back(*wb);
-      }
-    }
-    return;
-  }
-
-  if (root.isa<svg::SVGTextElement>()) {
-    if (afterSelected) {
-      const std::optional<Box2d> frameDoc = TextWorldFrameBounds(root.cast<svg::SVGTextElement>());
-      if (frameDoc.has_value()) {
-        out.push_back(*frameDoc);
-      }
-    }
+  if (AppendRenderableLeafBounds(root, afterSelected, out)) {
     return;
   }
 
@@ -313,6 +353,27 @@ std::vector<svg::SVGTextElement> CollectRenderableTextRoots(const svg::SVGElemen
     CollectRenderableTextRootsImpl(root, out);
   });
   return out;
+}
+
+std::vector<svg::SVGImageElement> CollectRenderableImages(const svg::SVGElement& root) {
+  std::vector<svg::SVGImageElement> out;
+  root.withReadAccess([&out, &root](svg::DocumentReadAccess&, EntityHandle) {
+    CollectRenderableImagesImpl(root, out);
+  });
+  return out;
+}
+
+std::optional<Box2d> ImageLocalFrameBounds(const svg::SVGImageElement& image) {
+  const Transform2d worldFromImage = image.elementFromWorld();
+  const double det = worldFromImage.determinant();
+  if (!std::isfinite(det) || det == 0.0) {
+    return std::nullopt;
+  }
+  return image.computedBounds();
+}
+
+std::optional<Box2d> ImageWorldFrameBounds(const svg::SVGImageElement& image) {
+  return image.worldBounds();
 }
 
 std::optional<Box2d> GeometryWorldFrameBounds(const svg::SVGGeometryElement& geometry) {
@@ -476,11 +537,16 @@ struct GeometryFrame {
   Path strokeLocal;
   Transform2d documentFromGeometry;
 };
+struct ImageFrame {
+  Box2d frameLocal;
+  Transform2d documentFromImage;
+};
 struct Leaf {
   Box2d bounds;
   std::optional<HostStroke> hostStroke;
   std::optional<TextStroke> textStroke;
   std::optional<GeometryFrame> geometryFrame;
+  std::optional<ImageFrame> imageFrame;
 };
 
 std::optional<Leaf> CaptureGeometryResizeLeaf(const svg::SVGGeometryElement& geometry,
@@ -598,7 +664,26 @@ Box2d ResizeLeafBounds(const Leaf& leaf, const Transform2d& documentFromStartDoc
     }
     return bounds;
   }
+  if (leaf.imageFrame.has_value()) {
+    const ImageFrame& frame = *leaf.imageFrame;
+    return (frame.documentFromImage * documentFromStartDocument).transformBox(frame.frameLocal);
+  }
   return documentFromStartDocument.transformBox(leaf.bounds);
+}
+
+std::optional<Leaf> CaptureImageResizeLeaf(const svg::SVGImageElement& image,
+                                           bool includeOrdinaryBounds) {
+  const auto bounds = ImageWorldFrameBounds(image);
+  if (!bounds.has_value()) {
+    return std::nullopt;
+  }
+  Leaf leaf{*bounds, std::nullopt, std::nullopt, std::nullopt, std::nullopt};
+  if (includeOrdinaryBounds) {
+    if (const auto local = ImageLocalFrameBounds(image); local.has_value()) {
+      leaf.imageFrame = ImageFrame{*local, image.elementFromWorld()};
+    }
+  }
+  return leaf;
 }
 
 }  // namespace
@@ -615,6 +700,11 @@ std::function<std::optional<Box2d>(const Transform2d&)> CaptureSelectionBoundsAf
     }
     for (const auto& text : CollectRenderableTextRoots(root)) {
       if (auto leaf = CaptureTextResizeLeaf(text, includeOrdinaryBounds); leaf.has_value()) {
+        leaves.push_back(std::move(*leaf));
+      }
+    }
+    for (const auto& image : CollectRenderableImages(root)) {
+      if (auto leaf = CaptureImageResizeLeaf(image, includeOrdinaryBounds); leaf.has_value()) {
         leaves.push_back(std::move(*leaf));
       }
     }

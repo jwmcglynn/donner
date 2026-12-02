@@ -22,7 +22,7 @@ bool HasFixedAncestor(const svg::SVGElement& element) {
 }
 
 bool PathBoundsCoverFrame(const svg::SVGElement& element) {
-  if (!CollectRenderableTextRoots(element).empty()) {
+  if (!CollectRenderableTextRoots(element).empty() || !CollectRenderableImages(element).empty()) {
     return false;
   }
   const auto geometry = CollectRenderableGeometry(element);
@@ -48,25 +48,38 @@ bool HasUnboundedPaintEffect(const svg::SVGElement& element) {
          style.markerMid.get().has_value() || style.markerEnd.get().has_value();
 }
 
-bool HasUnmodelledPaint(const svg::SVGElement& element) {
-  if (HasUnboundedPaintEffect(element)) {
-    return true;
-  }
-  if (element.isa<svg::SVGGeometryElement>()) {
-    return false;
-  }
-  switch (element.type()) {
+bool IsNonPaintedElement(svg::ElementType type) {
+  switch (type) {
     case svg::ElementType::Defs:
     case svg::ElementType::Style:
     case svg::ElementType::Metadata:
     case svg::ElementType::Title:
-    case svg::ElementType::Desc: return false;
+    case svg::ElementType::Desc: return true;
+    default: return false;
+  }
+}
+
+bool IsModelledContainer(svg::ElementType type) {
+  switch (type) {
     case svg::ElementType::G:
     case svg::ElementType::A:
     case svg::ElementType::Text:
     case svg::ElementType::TSpan:
-    case svg::ElementType::TextPath: break;
-    default: return true;
+    case svg::ElementType::TextPath: return true;
+    default: return false;
+  }
+}
+
+bool HasUnmodelledPaint(const svg::SVGElement& element) {
+  if (HasUnboundedPaintEffect(element)) {
+    return true;
+  }
+  if (element.isa<svg::SVGGeometryElement>() || element.isa<svg::SVGImageElement>() ||
+      IsNonPaintedElement(element.type())) {
+    return false;
+  }
+  if (!IsModelledContainer(element.type())) {
+    return true;
   }
   for (auto child = element.firstChild(); child.has_value(); child = child->nextSibling()) {
     if (HasUnmodelledPaint(*child)) {
@@ -93,6 +106,12 @@ std::vector<Box2d> PaintBounds(const svg::SVGElement& element, bool& bounded) {
         coverage.addBox(*frame);
       }
       boxes.push_back(coverage);
+    }
+  }
+  for (const auto& image : CollectRenderableImages(element)) {
+    bounded &= !HasUnboundedPaintEffect(image);
+    if (const auto box = ImageWorldFrameBounds(image)) {
+      boxes.push_back(*box);
     }
   }
   return boxes;

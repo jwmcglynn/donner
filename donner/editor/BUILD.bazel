@@ -1451,6 +1451,7 @@ donner_cc_library(
         ":command_queue",
         ":lock_state",
         ":requires_text_true_and_text_full_true",
+        ":selection_aabb",
         ":undo_timeline",
         "//donner/base",
         "//donner/base/parser",

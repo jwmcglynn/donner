@@ -619,5 +619,42 @@ TEST(SelectionAabbTest, SnapshotOccludingBoundsAllowConcurrentDom) {
   EXPECT_THAT(bounds, testing::ElementsAre(BoxFromXYWHIs(70.0, 80.0, 10.0, 20.0)));
 }
 
+TEST(SelectionAabbTest, ImageElementContributesSelectionAndPostTransformWorldBounds) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 96">
+      <defs>
+        <filter id="blur"><feGaussianBlur stdDeviation="4"/></filter>
+      </defs>
+      <image id="img" x="20" y="24" width="48" height="48" filter="url(#blur)"
+             href="data:image/gif;base64,R0lGODlhAQABAIABAP8AAP///yH5BAEAAAEALAAAAAABAAEAAAICTAEAOw=="/>
+      <g id="grp">
+        <image id="nested" x="10" y="15" width="30" height="20"
+               href="data:image/gif;base64,R0lGODlhAQABAIABAP8AAP///yH5BAEAAAEALAAAAAABAAEAAAICTAEAOw=="/>
+      </g>
+    </svg>
+  )svg";
+
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  auto img = app.document().document().querySelector("#img");
+  auto grp = app.document().document().querySelector("#grp");
+  ASSERT_TRUE(img.has_value());
+  ASSERT_TRUE(grp.has_value());
+
+  const std::vector<svg::SVGElement> imgSelection = {*img};
+  EXPECT_THAT(SnapshotSelectionWorldBounds(imgSelection),
+              testing::ElementsAre(BoxFromXYWHIs(20.0, 24.0, 48.0, 48.0)));
+
+  const std::vector<svg::SVGElement> grpSelection = {*grp};
+  EXPECT_THAT(SnapshotSelectionWorldBounds(grpSelection),
+              testing::ElementsAre(BoxFromXYWHIs(10.0, 15.0, 30.0, 20.0)));
+
+  // Translating an <image> invalidates ComputedSizedElementComponent; selection bounds must still
+  // recompute lazily without waiting for a render pass.
+  img->cast<svg::SVGGraphicsElement>().setTransform(Transform2d::Translate(12.0, -4.0));
+  EXPECT_THAT(SnapshotSelectionWorldBounds(imgSelection),
+              testing::ElementsAre(BoxFromXYWHIs(32.0, 20.0, 48.0, 48.0)));
+}
+
 }  // namespace
 }  // namespace donner::editor

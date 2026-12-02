@@ -22,12 +22,14 @@
 #include "donner/css/parser/details/Tokenizer.h"
 #include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/LockState.h"
+#include "donner/editor/SelectionAabb.h"
 #include "donner/editor/TextPatch.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGAnimationQuery.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGStyleQuery.h"
@@ -298,13 +300,47 @@ bool TextIntersectsRect(const svg::SVGTextElement& text, const Box2d& documentRe
   return BoxesIntersect(inkDoc, documentRect);
 }
 
+bool ImageIntersectsRect(const svg::SVGImageElement& image, const Box2d& documentRect) {
+  const std::optional<Box2d> localBounds = ImageLocalFrameBounds(image);
+  if (!localBounds.has_value() || localBounds->isEmpty()) {
+    return false;
+  }
+  const Transform2d documentFromImage = image.elementFromWorld();
+  if (!BoxesIntersect(documentFromImage.transformBox(*localBounds), documentRect)) {
+    return false;
+  }
+  return FilledPathIntersectsRect(RectPath(*localBounds), FillRule::NonZero, documentFromImage,
+                                  documentRect);
+}
+
+bool IsNonRenderedContainer(svg::ElementType type) {
+  switch (type) {
+    case svg::ElementType::Defs:
+    case svg::ElementType::ClipPath:
+    case svg::ElementType::Mask:
+    case svg::ElementType::Filter:
+    case svg::ElementType::Pattern:
+    case svg::ElementType::LinearGradient:
+    case svg::ElementType::RadialGradient:
+    case svg::ElementType::Symbol:
+    case svg::ElementType::Marker:
+    case svg::ElementType::Style: return true;
+    default: return false;
+  }
+}
+
 /// Depth-first walk of the SVG tree rooted at `node`, invoking
-/// `visit(element)` on every selectable leaf: geometry elements and `<text>`
-/// roots (tspans select through their text root). Shared by `hitTestRect`
-/// and `selectableElements` so marquee selection and "Select All" agree.
+/// `visit(element)` on every selectable leaf: geometry elements, `<text>`
+/// roots (tspans select through their text root), and `<image>` elements.
+/// Shared by `hitTestRect` and `selectableElements` so marquee selection
+/// and "Select All" agree.
 template <typename Visitor>
 void ForEachSelectableElement(const svg::SVGElement& node, Visitor& visit) {
-  if (node.isa<svg::SVGGeometryElement>() || node.isa<svg::SVGTextElement>()) {
+  if (IsNonRenderedContainer(node.type())) {
+    return;
+  }
+  if (node.isa<svg::SVGGeometryElement>() || node.isa<svg::SVGTextElement>() ||
+      node.isa<svg::SVGImageElement>()) {
     visit(node.cast<svg::SVGGraphicsElement>());
   }
   for (auto child = node.firstChild(); child.has_value(); child = child->nextSibling()) {
@@ -2411,6 +2447,10 @@ std::vector<svg::SVGGraphicsElement> EditorApp::hitTestRect(const Box2d& documen
         }
       } else if (element.isa<svg::SVGTextElement>()) {
         if (TextIntersectsRect(element.cast<svg::SVGTextElement>(), documentRect)) {
+          hits.push_back(element);
+        }
+      } else if (element.isa<svg::SVGImageElement>()) {
+        if (ImageIntersectsRect(element.cast<svg::SVGImageElement>(), documentRect)) {
           hits.push_back(element);
         }
       }

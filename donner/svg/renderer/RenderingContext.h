@@ -57,7 +57,7 @@ public:
   /// Evaluated pointer-event geometry shared by live queries and immutable frame captures.
   struct HitGeometry {
     Box2d documentBounds;  ///< Shape bounds in document space, inflated by the stroke width.
-    std::optional<Box2d> textBounds;  ///< Text ink bounds in entity space; set for text roots.
+    std::optional<Box2d> textBounds;  ///< Entity-space hit box for text roots and image instances.
     Transform2d entityFromDocumentTransform;  ///< Maps document-space points to entity space.
     FillRule fillRule = FillRule::NonZero;    ///< Computed fill rule for the fill test.
     double strokeWidth = 0.0;  ///< Computed stroke width, or zero when the stroke is unpainted.

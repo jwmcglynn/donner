@@ -2026,6 +2026,58 @@ std::optional<Box2d> TextHitBounds(Registry& registry, Entity entity) {
 #endif
   return std::nullopt;
 }
+
+bool HasLoadedImageContent(EntityHandle dataHandle) {
+  if (const auto* loadedRaster = dataHandle.try_get<LoadedImageComponent>();
+      loadedRaster != nullptr && loadedRaster->image.has_value()) {
+    return true;
+  }
+  const auto* loadedSvg = dataHandle.try_get<LoadedSVGImageComponent>();
+  return loadedSvg != nullptr && loadedSvg->subDocument != nullptr;
+}
+
+Box2d SizedElementHitBox(Registry& registry, Entity entity, EntityHandle dataHandle) {
+  const EntityHandle child(registry, entity);
+  if (const auto* sized = child.try_get<ComputedShadowSizedElementComponent>()) {
+    return sized->bounds;
+  }
+  if (const auto* sized = child.try_get<ComputedSizedElementComponent>()) {
+    return sized->bounds;
+  }
+  if (const auto* sized = dataHandle.try_get<ComputedSizedElementComponent>()) {
+    return sized->bounds;
+  }
+  return Box2d();
+}
+
+std::optional<Box2d> ImageHitBounds(Registry& registry, const RenderingInstanceComponent& instance,
+                                    Entity entity, PointerEvents pointerEvents, HitTestMode mode) {
+  const EntityHandle dataHandle = instance.dataHandle(registry);
+  const auto* type = dataHandle.try_get<ElementTypeComponent>();
+  if (type == nullptr || type->type() != ElementType::Image) {
+    return std::nullopt;
+  }
+  const bool allowUnloaded =
+      mode == HitTestMode::EditorSelection || pointerEvents == PointerEvents::BoundingBox;
+  if (!allowUnloaded && !HasLoadedImageContent(dataHandle)) {
+    return Box2d();
+  }
+  return SizedElementHitBox(registry, entity, dataHandle);
+}
+
+std::optional<Box2d> LocalHitBounds(Registry& registry, const RenderingInstanceComponent& instance,
+                                    Entity entity, PointerEvents pointerEvents, HitTestMode mode) {
+  if (const auto textBounds = TextHitBounds(registry, entity)) {
+    return textBounds;
+  }
+  return ImageHitBounds(registry, instance, entity, pointerEvents, mode);
+}
+
+bool IsHitTestableInstance(const Registry& registry, const RenderingInstanceComponent* instance,
+                           Entity entity) {
+  return instance != nullptr && !instance->feImageFragment &&
+         RenderingContext::EventTargetEntity(registry, entity) != entt::null;
+}
 }  // namespace
 
 Entity RenderingContext::EventTargetEntity(const Registry& registry, Entity entity) {
@@ -2042,7 +2094,7 @@ bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, 
                                           HitTestMode mode) {
   path = nullptr;
   const auto* instance = registry_.try_get<RenderingInstanceComponent>(entity);
-  if (instance == nullptr || EventTargetEntity(registry_, entity) == entt::null) {
+  if (!IsHitTestableInstance(registry_, instance, entity)) {
     return false;
   }
   ParseWarningSink sink = ParseWarningSink::Disabled();
@@ -2057,7 +2109,7 @@ bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, 
   ConfigureHitPaint(style, config, geometry);
   geometry.entityFromDocumentTransform =
       LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry_, entity)).inverse();
-  geometry.textBounds = TextHitBounds(registry_, entity);
+  geometry.textBounds = LocalHitBounds(registry_, *instance, entity, pointerEvents, mode);
   if (geometry.textBounds) {
     return !geometry.textBounds->isEmpty();
   }
