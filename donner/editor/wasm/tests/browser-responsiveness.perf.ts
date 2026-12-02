@@ -3,14 +3,17 @@ import { completedResultHandoff } from "./completed-result-handoff.mjs";
 import { packageHashes } from "./package-identity.mjs";
 import { sumPipelineCompilesPending } from "./pipeline-compile-readiness.mjs";
 import { dispatchCanvasPointer } from "./canvas-pointer";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, test, type Worker } from "@playwright/test";
 import fs from "node:fs";
 import {
   endApplicationTeardown,
   startApplicationHeartbeat,
 } from "./browser-application-heartbeat.mjs";
 import { checkDocumentGpuResidency } from "./browser-gpu-residency";
-import { readGpuOwnerDispatchStats } from "./browser-runtime-diagnostics";
+import {
+  boundBrowserDiagnostic,
+  readGpuOwnerDispatchStats,
+} from "./browser-runtime-diagnostics";
 import { resourceQueuesAreQuiescent } from "./browser-resource-quiescence.mjs";
 import {
   contentMotionFraction,
@@ -1598,12 +1601,27 @@ test("ordinary document GPU residency", async ({ page }, info) => {
   }
 });
 
+async function findPerfGpuOwnerWorker(page: Page): Promise<Worker | null> {
+  return boundBrowserDiagnostic(
+    Promise.any(page.workers().map(async (worker) => {
+      const owned = await worker.evaluate(() =>
+        Boolean((globalThis as typeof globalThis & { __donnerGpuOwner?: boolean }).__donnerGpuOwner)
+      );
+      if (!owned) throw new Error("not the GPU owner");
+      return worker;
+    })),
+    2000,
+  );
+}
+
 // The bridge's GPU queue timeline, on the page clock, and its object statistics, from whichever
 // worker owns the browser device.
 async function readGpuTimelineOnPageClock(page: Page) {
   const timeOrigin = await page.evaluate(() => performance.timeOrigin);
-  for (const worker of page.workers()) {
-    const read = await worker.evaluate(() => {
+  const owner = await findPerfGpuOwnerWorker(page);
+  if (owner === null) return null;
+  const read = await boundBrowserDiagnostic(
+    owner.evaluate(() => {
       const state = globalThis as unknown as Record<string, unknown>;
       const timeline = state.__donnerReadGpuTimeline;
       const statistics = state.__donnerReadGpuObjectStats;
@@ -1613,28 +1631,28 @@ async function readGpuTimelineOnPageClock(page: Page) {
           statistics: (statistics as () => unknown)(),
         }
         : null;
-    }).catch(() => null);
-    if (read === null || read.entries.length === 0) continue;
-    const { entries, statistics } = read;
-    const toPage = (epochMs: unknown) =>
-      Number(epochMs) > 0 ? Math.round((Number(epochMs) - timeOrigin) * 10) / 10 : 0;
-    const timeline = entries.map((fields) => {
-      switch (fields[0]) {
-        case "s":
-          return [...fields.slice(0, 5), toPage(fields[5]), toPage(fields[6])];
-        case "m":
-          return [...fields.slice(0, 3), toPage(fields[3]), toPage(fields[4])];
-        case "p":
-          return fields.length >= 5
-            ? [fields[0], fields[1], toPage(fields[2]), toPage(fields[3]), fields[4]]
-            : [fields[0], fields[1], toPage(fields[2])];
-        default:
-          return [fields[0], fields[1], toPage(fields[2]), ...fields.slice(3)];
-      }
-    });
-    return { timeline, statistics };
-  }
-  return null;
+    }),
+    2000,
+  );
+  if (read === null || read.entries.length === 0) return null;
+  const { entries, statistics } = read;
+  const toPage = (epochMs: unknown) =>
+    Number(epochMs) > 0 ? Math.round((Number(epochMs) - timeOrigin) * 10) / 10 : 0;
+  const timeline = entries.map((fields) => {
+    switch (fields[0]) {
+      case "s":
+        return [...fields.slice(0, 5), toPage(fields[5]), toPage(fields[6])];
+      case "m":
+        return [...fields.slice(0, 3), toPage(fields[3]), toPage(fields[4])];
+      case "p":
+        return fields.length >= 5
+          ? [fields[0], fields[1], toPage(fields[2]), toPage(fields[3]), fields[4]]
+          : [fields[0], fields[1], toPage(fields[2])];
+      default:
+        return [fields[0], fields[1], toPage(fields[2]), ...fields.slice(3)];
+    }
+  });
+  return { timeline, statistics };
 }
 
 // Clicks a sample the moment the editor has presented its first frame, while boot work such as the
@@ -1730,16 +1748,19 @@ test.describe("nominal completed-result handoff", () => {
       // A cold shader cache holds later GPU work behind asynchronous pipeline compiles, so the
       // measured click starts once the GPU owner reports none in flight.
       await expect.poll(async () => {
-        const statistics = await Promise.all(page.workers().map((worker) =>
-          worker.evaluate(() => {
-            const scope = globalThis as typeof globalThis & {
-              __donnerGpuOwner?: boolean;
-              __donnerReadGpuObjectStats?: () => Record<string, unknown>;
-            };
-            return scope.__donnerGpuOwner ? scope.__donnerReadGpuObjectStats?.() ?? null : null;
-          }).catch(() => null)
-        ));
-        const { pending, reporting } = sumPipelineCompilesPending(statistics);
+        const owner = await findPerfGpuOwnerWorker(page);
+        const ownerStats = owner === null
+          ? null
+          : await boundBrowserDiagnostic(
+            owner.evaluate(() => {
+              const scope = globalThis as typeof globalThis & {
+                __donnerReadGpuObjectStats?: () => Record<string, unknown>;
+              };
+              return scope.__donnerReadGpuObjectStats?.() ?? null;
+            }),
+            2000,
+          );
+        const { pending, reporting } = sumPipelineCompilesPending([ownerStats]);
         return reporting > 0 && pending === 0;
       }, {
         timeout: kStallGuardMs,

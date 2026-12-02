@@ -1392,7 +1392,9 @@ donner_cc_library(
         ],
         "//conditions:default": [],
     }) + select({
-        "@platforms//os:emscripten": [],
+        "@platforms//os:emscripten": [
+            "//donner/editor/wasm:editor_task_scheduler",
+        ],
         "//conditions:default": [
             ":font_preview_cache",
             "//donner/editor/repro:repro_recorder",

@@ -276,7 +276,10 @@ class RenderCoordinator {
 public:
   /// Construct rendering and presentation coordination for the selected backend.
   /// @param geodeDevice Shared Geode device, or null for a non-Geode renderer.
-  explicit RenderCoordinator(std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice = nullptr);
+  /// @param scheduler Optional non-owning task scheduler. When non-null, must outlive this
+  ///   coordinator (or remain alive until \ref RenderWorker::shutdown returns).
+  explicit RenderCoordinator(std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice = nullptr,
+                             tasks::TaskScheduler* scheduler = nullptr);
 
   /// Expose the background render worker.
   [[nodiscard]] RenderWorker& renderWorker() { return renderWorker_.worker; }
@@ -689,8 +692,8 @@ private:
   Entity suppressedLayerForHiddenSelection(const svg::SVGElement& selected);
 
   struct RenderWorkerBundle {
-    explicit RenderWorkerBundle(
-        std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice = nullptr);
+    explicit RenderWorkerBundle(std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice = nullptr,
+                                tasks::TaskScheduler* scheduler = nullptr);
 
     // Members are destroyed in reverse declaration order. The async worker
     // joins before the renderer it references is destroyed.

@@ -670,7 +670,7 @@ RenderThreadMode ResolveRenderThreadMode(const RenderWorkerOptions& options) {
 
 RenderWorker::RenderWorker(RenderWorkerOptions options)
     : mode_(ResolveRenderThreadMode(options))
-#if DONNER_THREADING_ENABLED && !defined(__EMSCRIPTEN__)
+#if DONNER_THREADING_ENABLED
       ,
       scheduler_(options.scheduler)
 #endif
@@ -2555,14 +2555,29 @@ void RenderWorker::runForegroundIteration(RenderRequest& request, svg::Renderer&
 }
 
 #if DONNER_THREADING_ENABLED
-void RenderWorker::workerLoop() {
+namespace {
+
+tasks::AdoptedThread AdoptSchedulerSlot(tasks::TaskScheduler* scheduler) {
+  return scheduler != nullptr ? scheduler->adopt() : tasks::AdoptedThread{};
+}
+
 #if defined(__EMSCRIPTEN__)
-  svg::Renderer workerRenderer = CreateSerialRenderer();
-  const RasterTaskYieldScope rasterTaskYield;
-#else
-  const tasks::AdoptedThread adoptedSlot =
-      scheduler_ != nullptr ? scheduler_->adopt() : tasks::AdoptedThread{};
+svg::Renderer CreateEmscriptenWorkerRenderer(tasks::TaskScheduler* scheduler) {
+  if (scheduler != nullptr) {
+    return svg::Renderer(svg::RendererOptions{.scheduler = scheduler});
+  }
+  return CreateSerialRenderer();
+}
+#endif
+
+}  // namespace
+
+void RenderWorker::workerLoop() {
+  const tasks::AdoptedThread adoptedSlot = AdoptSchedulerSlot(scheduler_);
   (void)adoptedSlot;
+#if defined(__EMSCRIPTEN__)
+  svg::Renderer workerRenderer = CreateEmscriptenWorkerRenderer(scheduler_);
+  const RasterTaskYieldScope rasterTaskYield;
 #endif
   struct ScopedThumbnailRendererCleanup {
     std::unique_ptr<svg::RendererInterface>& renderer;

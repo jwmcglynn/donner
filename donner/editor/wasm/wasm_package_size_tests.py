@@ -142,6 +142,34 @@ def _task_scheduler_functions(names: list[str]) -> list[str]:
     ]
 
 
+def _check_required_task_scheduler_functions(
+    test: unittest.TestCase,
+    names: list[str],
+    map_name: str,
+    prefix: str,
+) -> None:
+    test.assertTrue(
+        any(_READABLE_DONNER_FUNCTION.search(name) for name in names),
+        f"no readable Donner function name in {map_name}",
+    )
+    linked = _task_scheduler_functions(names)
+    print(f"{prefix}-task-scheduler-functions map={map_name} "
+          f"functions={len(names)} linked={len(linked)}")
+    default_entries = [entry for entry in linked if entry.startswith("default scheduler:")]
+    test.assertEqual(
+        default_entries, [],
+        "an explicit-scheduler module must not link DefaultTaskScheduler()",
+    )
+    test.assertTrue(
+        any(entry.startswith("worker entry:") for entry in linked),
+        f"expected TaskScheduler worker entry in {map_name}",
+    )
+    test.assertTrue(
+        any(entry.startswith("scheduled style pass:") for entry in linked),
+        f"expected TryParallelStylePass in {map_name}",
+    )
+
+
 def _wasm_section_vector_count(path: Path, expected_section_id: int) -> int:
     data = path.read_bytes()
     if data[:8] != b"\x00asm\x01\x00\x00\x00":
@@ -256,6 +284,24 @@ class PackageSizeAccountingTest(unittest.TestCase):
         self.assertFalse(_READABLE_DONNER_FUNCTION.search("donner::svg::Renderer::draw\\28int\\29"))
         self.assertFalse(_READABLE_DONNER_FUNCTION.search("$func123"))
 
+    def test_required_task_scheduler_check_accepts_explicit_and_rejects_default(self) -> None:
+        base = [
+            "donner::svg::Renderer::draw(donner::svg::SVGDocument&)",
+            "donner::tasks::TaskScheduler::WorkerEntry(void*)",
+            "donner::svg::components::TryParallelStylePass(int)",
+        ]
+        _check_required_task_scheduler_functions(self, base, "explicit.symbols", "editor")
+        with self.assertRaises(AssertionError):
+            _check_required_task_scheduler_functions(
+                self, base + ["donner::tasks::DefaultTaskScheduler()"], "default.symbols", "editor"
+            )
+        with self.assertRaises(AssertionError):
+            _check_required_task_scheduler_functions(self, base[:2], "no-style.symbols", "editor")
+        with self.assertRaises(AssertionError):
+            _check_required_task_scheduler_functions(
+                self, [base[0], base[2]], "no-worker.symbols", "editor"
+            )
+
 
 def _runtime_wasm_limit(
     runtime_prefix: str,
@@ -297,6 +343,7 @@ class WasmPackageSizeTest(unittest.TestCase):
     forbidden_js_tokens: list[str]
     wasm_symbol_maps: list[Path]
     forbid_task_scheduler: bool
+    require_task_scheduler: bool
 
     def test_total_package_fits_raw_size_budget(self) -> None:
         if self.package_dir is None or self.max_total_raw_bytes is None:
@@ -357,6 +404,16 @@ class WasmPackageSizeTest(unittest.TestCase):
                     "renderers are serial; construct the renderer from constant options at the "
                     "call site (see donner/svg/renderer/Renderer.h)",
                 )
+
+    def test_wasm_links_explicit_task_scheduler_without_default(self) -> None:
+        """An artifact contract for modules that create their own TaskScheduler."""
+        if not self.require_task_scheduler:
+            self.skipTest("this module does not require a linked task scheduler")
+        self.assertTrue(self.wasm_symbol_maps, "--require-task-scheduler reads --wasm-symbol-map")
+        for symbol_map in self.wasm_symbol_maps:
+            with self.subTest(symbol_map=symbol_map.name):
+                names = _wasm_symbol_map_names(symbol_map)
+                _check_required_task_scheduler_functions(self, names, symbol_map.name, self.prefix)
 
     @_for_each_runtime
     def test_shipped_payload_fits_compressed_budgets(self, wasm_path, js_path, prefix) -> None:
@@ -471,7 +528,10 @@ if __name__ == "__main__":
     parser.add_argument("--forbidden-js-token", action="append", default=[])
     parser.add_argument("--wasm-symbol-map", action="append", default=[], type=Path)
     parser.add_argument("--forbid-task-scheduler", action="store_true")
+    parser.add_argument("--require-task-scheduler", action="store_true")
     args, unittest_args = parser.parse_known_args()
+    if args.forbid_task_scheduler and args.require_task_scheduler:
+        parser.error("pass at most one of --forbid-task-scheduler and --require-task-scheduler")
     if args.package_dir is None and (args.wasm_file is None or args.js_file is None):
         parser.error("pass --package-dir, or both --wasm-file and --js-file")
     WasmPackageSizeTest.payload_budget_mode = args.payload_budget_mode
@@ -506,4 +566,5 @@ if __name__ == "__main__":
     WasmPackageSizeTest.forbidden_js_tokens = args.forbidden_js_token
     WasmPackageSizeTest.wasm_symbol_maps = args.wasm_symbol_map
     WasmPackageSizeTest.forbid_task_scheduler = args.forbid_task_scheduler
+    WasmPackageSizeTest.require_task_scheduler = args.require_task_scheduler
     unittest.main(argv=[__file__, *unittest_args])

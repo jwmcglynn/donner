@@ -30,6 +30,9 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #include <emscripten/threading.h>
+#include <malloc.h>
+
+#include "donner/editor/wasm/EditorTaskScheduler.h"
 #endif
 
 #include "GLFW/glfw3.h"
@@ -1669,10 +1672,17 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
       toolbarIconTextures_(UiGeodeDevice(window)),
       layerThumbnailRenderer_(CreateSerialRenderer(UiGeodeDevice(window))),
       fontCatalog_(),
-#ifdef DONNER_EDITOR_WHOLE_APP_WORKER
+#ifdef __EMSCRIPTEN__
+      taskScheduler_(wasm::EditorWasmTaskSchedulerOptions()),
+#endif
+#if defined(DONNER_EDITOR_WHOLE_APP_WORKER) && defined(__EMSCRIPTEN__)
       // C++ renderer state stays on its worker; browser GPU primitives dispatch to the app owner.
       // Retained tiles remain GPU resident and share resource identities through that owner.
+      renderCoordinator_(nullptr, &taskScheduler_),
+#elif defined(DONNER_EDITOR_WHOLE_APP_WORKER)
       renderCoordinator_(nullptr),
+#elif defined(__EMSCRIPTEN__)
+      renderCoordinator_(window.geodeDevice(), &taskScheduler_),
 #else
       renderCoordinator_(window.geodeDevice()),
 #endif
@@ -1805,6 +1815,21 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
     });
   }, workerStartedBeforeUiSetup, workerStartedBeforeExplicitStart,
      renderCoordinator_.renderWorker().workerStartedForTesting());
+  const struct mallinfo heapAtStartup = mallinfo();
+  const auto nonNegativeBytes = [](int value) -> double {
+    return value > 0 ? static_cast<double>(static_cast<std::size_t>(value)) : 0.0;
+  };
+  MAIN_THREAD_ASYNC_EM_ASM({
+    window['__donnerTaskSchedulerStartup'] = ({
+      'requestedWorkers': $0,
+      'workerCount': $1,
+      'mallocLiveBytes': $2,
+      'mallocArenaBytes': $3,
+    });
+  }, static_cast<int>(wasm::kEditorWasmSchedulerWorkers),
+     static_cast<int>(taskScheduler_.workerCount()),
+     nonNegativeBytes(heapAtStartup.uordblks),
+     nonNegativeBytes(heapAtStartup.arena) + nonNegativeBytes(heapAtStartup.hblkhd));
   // clang-format on
 #endif
   // Background work runs one family at a time only when the foreground renderer is idle.

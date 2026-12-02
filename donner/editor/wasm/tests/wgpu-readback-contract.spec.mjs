@@ -1546,7 +1546,7 @@ test("renderer thread startup waits for cursor setup and wake wiring", () => {
   assert.match(startMode[2], /return RenderWorkerStartMode::Immediate;/);
   assert.match(
     renderCoordinatorSource,
-    /RenderWorkerBundle::RenderWorkerBundle\([\s\S]*?worker\(RenderWorkerOptions\{\.startMode = EditorRenderWorkerStartMode\(\)\}\)/,
+    /RenderWorkerBundle::RenderWorkerBundle\([\s\S]*?worker\(RenderWorkerOptions\{\.startMode = EditorRenderWorkerStartMode\(\)(?:,\s*\.scheduler = scheduler)?\}\)/,
     "the actual worker bundle must use the platform startup mode",
   );
 
@@ -1921,4 +1921,25 @@ test("a worker result publishes its interaction promotion from the slots after t
     ["requested", "result", "result", "retainedBitmapBytes", "memoryBudgetBytes"],
     "the native side appends the promotion in the order the publisher reads it",
   );
+});
+
+test("browser GPU bridge entry points reject calls from TaskScheduler workers in debug builds", () => {
+  assert.match(
+    gpuOwnerSource,
+    /void RunOnBrowserGpuOwner\([\s\S]*?assert\(!tasks::TaskScheduler::IsCurrentThreadWorker\(\)/,
+    "RunOnBrowserGpuOwner must assert it is not called from a scheduler worker",
+  );
+  for (const [label, pattern] of [
+    ["RunAfterDeferredCalls", /bool RunAfterDeferredCalls\([\s\S]*?assert\(!tasks::TaskScheduler::IsCurrentThreadWorker\(\)/],
+    ["FlushBrowserDeferredCallsOnThisThread", /void FlushBrowserDeferredCallsOnThisThread\(\)\s*\{\s*assert\(!tasks::TaskScheduler::IsCurrentThreadWorker\(\)/],
+    ["deferCall", /BridgeStatus EmscriptenBrowserBridge::deferCall\([\s\S]*?assert\(!tasks::TaskScheduler::IsCurrentThreadWorker\(\)/],
+    ["flushDeferredCalls", /void EmscriptenBrowserBridge::flushDeferredCalls\(\)\s*\{\s*assert\(!tasks::TaskScheduler::IsCurrentThreadWorker\(\)/],
+    ["yieldToBrowser", /void EmscriptenBrowserBridge::yieldToBrowser\(double seconds\)\s*\{\s*assert\(!tasks::TaskScheduler::IsCurrentThreadWorker\(\)/],
+  ]) {
+    assert.match(
+      browserBridgeSource,
+      pattern,
+      `${label} must assert it is not called from a scheduler worker`,
+    );
+  }
 });

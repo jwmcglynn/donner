@@ -62,6 +62,7 @@ donner_cc_library(
         ":browser_device",
         "//donner/base",
         "//donner/base:fatal_abort",
+        "//donner/base/tasks:task_scheduler",
         "//donner/gpu",
     ],
 )
