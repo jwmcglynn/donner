@@ -130,7 +130,7 @@ Entity SelectedGraphicsEntity(EditorApp& app) {
     return entt::null;
   }
 
-  return app.selectedElement()->unsafeEntityHandle().entity();
+  return app.selectedElement()->entity();
 }
 
 bool HasPresentationPayload(const RenderResult::CompositedTile& tile) {
@@ -443,7 +443,7 @@ TEST_P(RenderWorkerModeTest, GeometryOverlayForcesFlatFrameThenRepromotesSelecti
   document.setCanvasSize(64, 64);
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::Renderer renderer;
   renderer.setDebugGeometryOverlay(true);
@@ -759,10 +759,10 @@ TEST_P(RenderWorkerModeTest, FilterOnlyRestrictsMandatoryHintsButKeepsSelectionL
   document.setCanvasSize(64, 64);
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
   auto filtered = document.querySelector("#filtered");
   ASSERT_TRUE(filtered.has_value());
-  const Entity filteredEntity = filtered->unsafeEntityHandle().entity();
+  const Entity filteredEntity = filtered->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker(workerOptions());
@@ -828,7 +828,7 @@ TEST(RenderWorkerE2ETest, FilterOnlyPublishesSplashBlurGroupsAsSeparateLayers) {
   for (std::size_t i = 0; i < filterSelectors.size(); ++i) {
     auto element = document.querySelector(filterSelectors[i]);
     ASSERT_TRUE(element.has_value()) << filterSelectors[i];
-    filterEntities[i] = element->unsafeEntityHandle().entity();
+    filterEntities[i] = element->entity();
   }
 
   svg::Renderer renderer;
@@ -860,7 +860,7 @@ TEST_P(RenderWorkerModeTest, FilterOnlyPublishesNewFilterLayerOnFirstFilteredFra
   document.setCanvasSize(64, 64);
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker(workerOptions());
@@ -900,7 +900,7 @@ TEST_P(RenderWorkerModeTest, FilterOnlyColdSelectionDoesNotSplitInlineOpacityAnc
   document.setCanvasSize(64, 64);
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker(workerOptions());
@@ -948,7 +948,7 @@ TEST_P(RenderWorkerModeTest, FilterOnlyDropsSelectionLayerWhenAncestorBecomesInl
   auto target = document.querySelector("#target");
   ASSERT_TRUE(group.has_value());
   ASSERT_TRUE(target.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker(workerOptions());
@@ -999,8 +999,8 @@ TEST_P(RenderWorkerModeTest, FilterOnlyDropsSelectedParentWhenChildBecomesFilter
   auto child = document.querySelector("#child");
   ASSERT_TRUE(target.has_value());
   ASSERT_TRUE(child.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
-  const Entity childEntity = child->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
+  const Entity childEntity = child->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker(workerOptions());
@@ -1043,7 +1043,7 @@ TEST_P(RenderWorkerModeTest, OnDropsSelectionLayerWhenAncestorBecomesCompositing
   auto target = document.querySelector("#target");
   ASSERT_TRUE(group.has_value());
   ASSERT_TRUE(target.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker(workerOptions());
@@ -1377,7 +1377,7 @@ TEST_P(RenderWorkerModeTest, FirstDocumentResultWarmsLayerTilesBeforePublishing)
   EXPECT_FALSE(ContainsFullCanvasTile(*result));
   auto filtered = document.querySelector("#filtered");
   ASSERT_TRUE(filtered.has_value());
-  EXPECT_NE(FindLayerTile(*result, filtered->unsafeEntityHandle().entity()), nullptr);
+  EXPECT_NE(FindLayerTile(*result, filtered->entity()), nullptr);
 }
 
 TEST_P(RenderWorkerModeTest, MultiSelectActiveDragMarksEverySelectedLayerAsDragTarget) {
@@ -1391,8 +1391,8 @@ TEST_P(RenderWorkerModeTest, MultiSelectActiveDragMarksEverySelectedLayerAsDragT
   const auto r2 = document.querySelector("#r2");
   ASSERT_TRUE(r1.has_value());
   ASSERT_TRUE(r2.has_value());
-  const Entity r1Entity = r1->unsafeEntityHandle().entity();
-  const Entity r2Entity = r2->unsafeEntityHandle().entity();
+  const Entity r1Entity = r1->entity();
+  const Entity r2Entity = r2->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker(workerOptions());
@@ -1445,7 +1445,7 @@ TEST_P(RenderWorkerModeTest, SelectedZoomOnlyComposesRequestedSnapshots) {
   )svg");
   auto selected = document.querySelector("#selected");
   ASSERT_THAT(selected, testing::Optional(testing::_));
-  const Entity entity = selected->unsafeEntityHandle().entity();
+  const Entity entity = selected->entity();
 
   ViewportState viewport;
   viewport.paneSize = Vector2d(64.0, 64.0);
@@ -1529,8 +1529,8 @@ TEST_P(RenderWorkerModeTest, NestedMultiSelectionNeverPublishesOverlappingLayers
   auto child = document.querySelector("#child");
   ASSERT_TRUE(parent.has_value());
   ASSERT_TRUE(child.has_value());
-  const Entity parentEntity = parent->unsafeEntityHandle().entity();
-  const Entity childEntity = child->unsafeEntityHandle().entity();
+  const Entity parentEntity = parent->entity();
+  const Entity childEntity = child->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker(workerOptions());
@@ -1561,8 +1561,8 @@ TEST_P(RenderWorkerModeTest, NestedMultiSelectionNeverPublishesOverlappingLayers
   auto reversedChild = reversedDocument.querySelector("#child");
   ASSERT_TRUE(reversedParent.has_value());
   ASSERT_TRUE(reversedChild.has_value());
-  const Entity reversedParentEntity = reversedParent->unsafeEntityHandle().entity();
-  const Entity reversedChildEntity = reversedChild->unsafeEntityHandle().entity();
+  const Entity reversedParentEntity = reversedParent->entity();
+  const Entity reversedChildEntity = reversedChild->entity();
   svg::Renderer reversedRenderer;
   RenderWorker reversedRenderWorker;
   RenderRequest reversedRequest(reversedRenderer, reversedDocument);
@@ -1625,7 +1625,7 @@ std::vector<RenderResult> RenderSelectionSequence(std::string_view svgSource, co
     ADD_FAILURE() << "missing " << selector;
     return {};
   }
-  *selectedEntity = selected->unsafeEntityHandle().entity();
+  *selectedEntity = selected->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -1730,8 +1730,8 @@ TEST_P(RenderWorkerModeTest, PendingParentDemotionDoesNotClaimMovableChildCovera
   auto child = document.querySelector("#child");
   ASSERT_TRUE(parent.has_value());
   ASSERT_TRUE(child.has_value());
-  const Entity parentEntity = parent->unsafeEntityHandle().entity();
-  const Entity childEntity = child->unsafeEntityHandle().entity();
+  const Entity parentEntity = parent->entity();
+  const Entity childEntity = child->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker(workerOptions());
@@ -1777,8 +1777,8 @@ TEST(RenderWorkerE2ETest, UnbundledDonnerDDragMarksEveryComponentAsDragTarget) {
   ASSERT_EQ(app.selectedElements().size(), 2u);
 
   const std::vector<svg::SVGElement> unbundled = app.selectedElements();
-  const Entity firstEntity = unbundled[0].unsafeEntityHandle().entity();
-  const Entity secondEntity = unbundled[1].unsafeEntityHandle().entity();
+  const Entity firstEntity = unbundled[0].entity();
+  const Entity secondEntity = unbundled[1].entity();
 
   SelectTool selectTool;
   selectTool.onMouseDown(app, Vector2d(320.0, 400.0), MouseModifiers{});
@@ -1932,7 +1932,7 @@ TEST_P(RenderWorkerModeTest, SimpleIdleSelectionPublishesThreeImmediateLayers) {
 
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker(workerOptions());
@@ -1990,7 +1990,7 @@ TEST(RenderWorkerE2ETest, SplashDonnerSelectionExposesEligibleStaticSpansForLaye
                                           rasterViewport.semanticCanvasSizePx.y);
   auto target = app.document().document().querySelector("#Donner_D");
   ASSERT_TRUE(target.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -2054,7 +2054,7 @@ TEST(RenderWorkerE2ETest, SplashDonnerNDragPublishesImmediateLayerForLayerPanel)
                                           rasterViewport.semanticCanvasSizePx.y);
   auto target = app.document().document().querySelector("#Donner_N_1");
   ASSERT_TRUE(target.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -2425,8 +2425,8 @@ TEST_P(RenderWorkerModeTest, PendingDemotePreviousDragTargetKeepsDragTranslation
   auto elemB = document.querySelector("#b");
   ASSERT_TRUE(elemA.has_value());
   ASSERT_TRUE(elemB.has_value());
-  const Entity entityA = elemA->unsafeEntityHandle().entity();
-  const Entity entityB = elemB->unsafeEntityHandle().entity();
+  const Entity entityA = elemA->entity();
+  const Entity entityB = elemB->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker(workerOptions());
@@ -2529,7 +2529,7 @@ TEST_P(RenderWorkerModeTest, DisplayNoneSelectionDropsStaleCompositedLayerImmedi
 
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker(workerOptions());
@@ -2603,8 +2603,8 @@ TEST_P(RenderWorkerModeTest,
   auto next = document.querySelector("#next");
   ASSERT_TRUE(hiddenSoon.has_value());
   ASSERT_TRUE(next.has_value());
-  const Entity hiddenSoonEntity = hiddenSoon->unsafeEntityHandle().entity();
-  const Entity nextEntity = next->unsafeEntityHandle().entity();
+  const Entity hiddenSoonEntity = hiddenSoon->entity();
+  const Entity nextEntity = next->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker(workerOptions());
@@ -2762,17 +2762,15 @@ TEST(RenderWorkerTest, RequestRenderDuringBusySignalsCancellationAndPicksUpNewRe
   {
     RenderRequest request(renderer, document);
     request.version = 1;
-    request.selectedEntity = elemA->unsafeEntityHandle().entity();
-    request.dragPreview =
-        RenderRequest::DragPreview{.entity = elemA->unsafeEntityHandle().entity()};
+    request.selectedEntity = elemA->entity();
+    request.dragPreview = RenderRequest::DragPreview{.entity = elemA->entity()};
     renderWorker.requestRender(request);
   }
   {
     RenderRequest request(renderer, document);
     request.version = 2;
-    request.selectedEntity = elemB->unsafeEntityHandle().entity();
-    request.dragPreview =
-        RenderRequest::DragPreview{.entity = elemB->unsafeEntityHandle().entity()};
+    request.selectedEntity = elemB->entity();
+    request.dragPreview = RenderRequest::DragPreview{.entity = elemB->entity()};
     renderWorker.requestRender(request);
   }
 
@@ -2788,7 +2786,7 @@ TEST(RenderWorkerTest, RequestRenderDuringBusySignalsCancellationAndPicksUpNewRe
   // committed.
   EXPECT_EQ(result->version, 2u);
   ASSERT_TRUE(result->compositedPreview.has_value());
-  EXPECT_EQ(result->compositedPreview->entity, elemB->unsafeEntityHandle().entity());
+  EXPECT_EQ(result->compositedPreview->entity, elemB->entity());
 
   // On a micro-document like this two-rect scene the first render
   // may complete before the second `requestRender` lands. The
@@ -2826,7 +2824,7 @@ TEST(RenderWorkerTest, CancelInFlightDropsResultAndReturnsWorkerToIdle) {
   RenderRequest request(renderer, document);
   request.version = 1;
   request.documentGeneration = 1;
-  request.selectedEntity = target->unsafeEntityHandle().entity();
+  request.selectedEntity = target->entity();
   renderWorker.requestRender(request);
   EXPECT_TRUE(renderWorker.isBusy());
 
@@ -2887,7 +2885,7 @@ TEST(RenderWorkerTest, CancelInFlightFollowedByRequestRenderRunsCleanly) {
   RenderRequest request(renderer, document);
   request.version = 1;
   request.documentGeneration = 1;
-  request.selectedEntity = target->unsafeEntityHandle().entity();
+  request.selectedEntity = target->entity();
 
   renderWorker.requestRender(request);
   renderWorker.cancelInFlight();
@@ -2927,7 +2925,7 @@ TEST_P(RenderWorkerModeTest, DragPreviewRequestReturnsCompositedPreviewLayers) {
   // Apply a transform to the DOM to simulate the drag having moved the target.
   AsGraphicsElement(*target).setTransform(Transform2d::Translate(Vector2d(8.0, 4.0)));
   request.dragPreview = RenderRequest::DragPreview{
-      .entity = target->unsafeEntityHandle().entity(),
+      .entity = target->entity(),
   };
 
   renderWorker.requestRender(request);
@@ -2943,7 +2941,7 @@ TEST_P(RenderWorkerModeTest, DragPreviewRequestReturnsCompositedPreviewLayers) {
   EXPECT_TRUE(result->bitmap.empty())
       << "Compositor tiles already carry the presented pixels; a redundant full-canvas CPU "
          "snapshot would copy the entire TinySkia framebuffer on every drag frame";
-  EXPECT_EQ(result->compositedPreview->entity, target->unsafeEntityHandle().entity());
+  EXPECT_EQ(result->compositedPreview->entity, target->entity());
   // M2C: promoted presentation payload now lives inside the `tiles` paint-order
   // list. Assert at least one Layer-kind tile carries non-empty
   // content for the dragged entity.
@@ -2974,7 +2972,7 @@ TEST_P(RenderWorkerModeTest, PreviewRequestWithoutDomTransformReturnsCompositedP
   RenderRequest request(renderer, document);
   request.version = 1;
   request.dragPreview = RenderRequest::DragPreview{
-      .entity = target->unsafeEntityHandle().entity(),
+      .entity = target->entity(),
   };
 
   renderWorker.requestRender(request);
@@ -3008,7 +3006,7 @@ TEST_P(RenderWorkerModeTest, CompositorResetOnDocumentVersionChange) {
     RenderRequest request(renderer, document);
     request.version = 1;
     request.dragPreview = RenderRequest::DragPreview{
-        .entity = target->unsafeEntityHandle().entity(),
+        .entity = target->entity(),
     };
 
     renderWorker.requestRender(request);
@@ -3026,7 +3024,7 @@ TEST_P(RenderWorkerModeTest, CompositorResetOnDocumentVersionChange) {
     RenderRequest request(renderer, document);
     request.version = 2;
     request.dragPreview = RenderRequest::DragPreview{
-        .entity = target->unsafeEntityHandle().entity(),
+        .entity = target->entity(),
     };
 
     renderWorker.requestRender(request);
@@ -3063,7 +3061,7 @@ TEST_P(RenderWorkerModeTest, SelectedEntityWithoutDragPreviewProducesCompositedP
 
   RenderRequest request(renderer, document);
   request.version = 1;
-  request.selectedEntity = target->unsafeEntityHandle().entity();
+  request.selectedEntity = target->entity();
   // No dragPreview - editor is holding a selection pre-warmed but not
   // dragging yet.
 
@@ -3085,7 +3083,7 @@ TEST_P(RenderWorkerModeTest, SelectedEntityWithoutDragPreviewProducesCompositedP
   EXPECT_EQ(result->compositedPreview->tiles[0].kind,
             RenderResult::CompositedTile::Kind::Immediate);
   EXPECT_EQ(result->compositedPreview->tiles[1].kind, RenderResult::CompositedTile::Kind::Layer);
-  EXPECT_EQ(result->compositedPreview->tiles[1].layerEntity, target->unsafeEntityHandle().entity());
+  EXPECT_EQ(result->compositedPreview->tiles[1].layerEntity, target->entity());
   EXPECT_EQ(result->compositedPreview->tiles[2].kind,
             RenderResult::CompositedTile::Kind::Immediate);
   EXPECT_TRUE(std::ranges::any_of(result->compositedPreview->tiles, HasPresentationPayload));
@@ -3235,7 +3233,7 @@ TEST(RenderWorkerTest, RenderWithoutAnAllocatableSurfacePublishesNothingToPresen
   document.setCanvasSize(64, 64);
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -3279,7 +3277,7 @@ TEST(RenderWorkerTest, ZoomWhoseTilesCannotReRasterizeNeverPublishesTheOldScaleP
   document.setCanvasSize(64, 64);
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -3324,7 +3322,7 @@ TEST(RenderWorkerTest, PartialBudgetZoomKeepsPreviousCompletePresentation) {
   document.setCanvasSize(64, 64);
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -3444,7 +3442,7 @@ TEST(RenderWorkerTest, ComposedFrameOfDirectlyDrawnSlotsIsPresented) {
     RenderRequest request(renderer, document);
     request.version = version;
     request.documentGeneration = 1;
-    request.selectedEntity = target->unsafeEntityHandle().entity();
+    request.selectedEntity = target->entity();
     renderWorker.requestRender(request);
     return WaitForRenderResult(renderWorker);
   };
@@ -3466,7 +3464,7 @@ TEST(RenderWorkerTest, UnboundedStaticBudgetFallbackNeverPublishesLayerAlone) {
   document.setCanvasSize(64, 64);
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -3512,7 +3510,7 @@ TEST(RenderWorkerTest, DragFrameWithoutTilesNeverPresentsTheEarlierFrame) {
   document.setCanvasSize(64, 64);
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -3565,9 +3563,9 @@ TEST(RenderWorkerTest, CompositedTilesCarryRasterCanvasSizeForCacheIdentity) {
 
   RenderRequest request(renderer, document);
   request.version = 1;
-  request.selectedEntity = target->unsafeEntityHandle().entity();
+  request.selectedEntity = target->entity();
   request.dragPreview = RenderRequest::DragPreview{
-      .entity = target->unsafeEntityHandle().entity(),
+      .entity = target->entity(),
       .interactionKind = svg::compositor::InteractionHint::Selection,
   };
   renderWorker.requestRender(request);
@@ -3620,9 +3618,9 @@ TEST(RenderWorkerTest, CompositingContextDescendantsStillProduceLayeredPreview) 
 
     RenderRequest request(renderer, document);
     request.version = 1;
-    request.selectedEntity = target->unsafeEntityHandle().entity();
+    request.selectedEntity = target->entity();
     request.dragPreview = RenderRequest::DragPreview{
-        .entity = target->unsafeEntityHandle().entity(),
+        .entity = target->entity(),
         .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
         .translation = Vector2d(3.0, 2.0),
     };
@@ -3643,8 +3641,7 @@ TEST(RenderWorkerTest, CompositingContextDescendantsStillProduceLayeredPreview) 
         << "A refused interaction split must not advertise a movable cached entity\n"
         << svgBody;
     ASSERT_TRUE(result->compositedPreview->representedDragPreview.has_value()) << svgBody;
-    EXPECT_EQ(result->compositedPreview->representedDragPreview->entity,
-              target->unsafeEntityHandle().entity())
+    EXPECT_EQ(result->compositedPreview->representedDragPreview->entity, target->entity())
         << svgBody;
     EXPECT_EQ(result->compositedPreview->representedDragPreview->translation, Vector2d(3.0, 2.0))
         << svgBody;
@@ -3681,9 +3678,9 @@ TEST(RenderWorkerTest, CompositorStaysAliveAcrossDragRelease) {
   {
     RenderRequest request(renderer, document);
     request.version = 1;
-    request.selectedEntity = target->unsafeEntityHandle().entity();
+    request.selectedEntity = target->entity();
     request.dragPreview = RenderRequest::DragPreview{
-        .entity = target->unsafeEntityHandle().entity(),
+        .entity = target->entity(),
     };
     renderWorker.requestRender(request);
   }
@@ -3721,14 +3718,14 @@ TEST(RenderWorkerTest, CompositorStaysAliveAcrossDragRelease) {
   {
     RenderRequest request(renderer, document);
     request.version = 1;
-    request.selectedEntity = target->unsafeEntityHandle().entity();
+    request.selectedEntity = target->entity();
     renderWorker.requestRender(request);
   }
   auto held = waitForResult();
   ASSERT_TRUE(held.has_value());
   ASSERT_TRUE(held->compositedPreview.has_value());
   EXPECT_FALSE(ContainsFullCanvasTile(*held));
-  EXPECT_NE(FindLayerTile(*held, target->unsafeEntityHandle().entity()), nullptr)
+  EXPECT_NE(FindLayerTile(*held, target->entity()), nullptr)
       << "Idle selection must keep its promoted layer between drag gestures";
 
   // Drag frame 2: same entity, same DOM transform (4, 0). If the compositor
@@ -3738,9 +3735,9 @@ TEST(RenderWorkerTest, CompositorStaysAliveAcrossDragRelease) {
   {
     RenderRequest request(renderer, document);
     request.version = 1;
-    request.selectedEntity = target->unsafeEntityHandle().entity();
+    request.selectedEntity = target->entity();
     request.dragPreview = RenderRequest::DragPreview{
-        .entity = target->unsafeEntityHandle().entity(),
+        .entity = target->entity(),
     };
     renderWorker.requestRender(request);
   }
@@ -3765,7 +3762,7 @@ TEST(RenderWorkerTest, ActiveDragCanvasResizePublishesFreshFinalOnly) {
 
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -3857,7 +3854,7 @@ TEST(RenderWorkerTest, SplashShapeDragFramesDoNotCrash) {
 
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -3952,7 +3949,7 @@ TEST(RenderWorkerTest, ActiveDragStartDoesNotAdvanceUnchangedTileGenerations) {
 
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -4080,7 +4077,7 @@ TEST(RenderWorkerTest, SelectionResendsOnlyChangedTilePayloads) {
   document.setCanvasSize(80, 40);
   auto target = document.querySelector("#target");
   ASSERT_THAT(target, ::testing::Optional(::testing::_));
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
   RenderWorker renderWorker;
   const auto renderSelection = [&](std::uint64_t version) {
     RenderRequest request(renderer, document);
@@ -4137,7 +4134,7 @@ TEST(RenderWorkerTest, SteadyActiveDragTargetReusesPublishedTextureMetadataOnly)
 
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -4211,7 +4208,7 @@ TEST(RenderWorkerTest, CancelledDoneResultDoesNotAuthorizeMetadataOnlyFollowUp) 
 
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -4281,7 +4278,7 @@ TEST(RenderWorkerTest, SelectedPathStyleChangePublishesFreshPromotedLayerPixels)
   auto target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
   app.setSelection(*target);
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -4399,8 +4396,8 @@ TEST(RenderWorkerTest, SelectedSplashStylesheetSourceEditMatchesFreshCompositorP
   const auto cachedStyleProbe = app.document().document().querySelector("#Cached_Style_Probe");
   ASSERT_THAT(cachedStyleProbe, ::testing::Optional(::testing::_));
   app.setSelection(*selected);
-  const Entity entity = selected->unsafeEntityHandle().entity();
-  ASSERT_NE(cachedStyleProbe->unsafeEntityHandle().entity(), entity);
+  const Entity entity = selected->entity();
+  ASSERT_NE(cachedStyleProbe->entity(), entity);
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -4463,7 +4460,7 @@ TEST(RenderWorkerTest, SelectedSplashStylesheetSourceEditMatchesFreshCompositorP
   referenceDocument.setCanvasSize(892, 512);
   const auto referenceSelected = referenceDocument.querySelector("#Donner_D");
   ASSERT_TRUE(referenceSelected.has_value());
-  const Entity referenceEntity = referenceSelected->unsafeEntityHandle().entity();
+  const Entity referenceEntity = referenceSelected->entity();
   svg::compositor::CompositorConfig config;
   config.deferFirstFrameWarmup = false;
   svg::compositor::CompositorController fresh(referenceDocument, freshRenderer, config);
@@ -4495,8 +4492,8 @@ TEST(RenderWorkerE2ETest, DragOThenSelectEDoesNotAdvanceExistingLayerGenerations
   auto ePolygon = app.document().document().querySelector("#Donner polygon.cls-85");
   ASSERT_TRUE(oPath.has_value());
   ASSERT_TRUE(ePolygon.has_value());
-  const Entity oEntity = oPath->unsafeEntityHandle().entity();
-  const Entity eEntity = ePolygon->unsafeEntityHandle().entity();
+  const Entity oEntity = oPath->entity();
+  const Entity eEntity = ePolygon->entity();
 
   SelectTool selectTool;
   svg::Renderer renderer;
@@ -4602,7 +4599,7 @@ TEST(RenderWorkerE2ETest, DragOThenSelectEDoesNotAdvanceExistingLayerGenerations
   const Vector2d oDrag(354.0, 394.0);
   selectTool.onMouseDown(app, oStart, MouseModifiers{});
   ASSERT_TRUE(app.selectedElement().has_value());
-  ASSERT_EQ(app.selectedElement()->unsafeEntityHandle().entity(), oEntity);
+  ASSERT_EQ(app.selectedElement()->entity(), oEntity);
   ASSERT_TRUE(selectTool.activeDragPreview().has_value());
   ASSERT_TRUE(postRequest().has_value());
 
@@ -4629,12 +4626,12 @@ TEST(RenderWorkerE2ETest, DragOThenSelectEDoesNotAdvanceExistingLayerGenerations
   const Vector2d eClick(568.0, 315.0);
   selectTool.onMouseDown(app, eClick, MouseModifiers{});
   ASSERT_TRUE(app.selectedElement().has_value());
-  ASSERT_EQ(app.selectedElement()->unsafeEntityHandle().entity(), eEntity);
+  ASSERT_EQ(app.selectedElement()->entity(), eEntity);
   ASSERT_TRUE(selectTool.activeDragPreview().has_value());
 
   auto ePolygonAfterWriteback = app.document().document().querySelector("#Donner polygon.cls-85");
   ASSERT_TRUE(ePolygonAfterWriteback.has_value());
-  const Entity eEntityAfterWriteback = ePolygonAfterWriteback->unsafeEntityHandle().entity();
+  const Entity eEntityAfterWriteback = ePolygonAfterWriteback->entity();
   ASSERT_EQ(eEntityAfterWriteback, eEntity);
   ASSERT_TRUE(postRequest().has_value());
 
@@ -4668,7 +4665,7 @@ TEST(RenderWorkerE2ETest, BackgroundStickerDragPresentsLiveDeltaFromStaleCache) 
     backgroundPath = app.document().document().querySelector("#Background_sticker path");
   }
   ASSERT_TRUE(backgroundPath.has_value());
-  const Entity backgroundEntity = backgroundPath->unsafeEntityHandle().entity();
+  const Entity backgroundEntity = backgroundPath->entity();
   app.setSelection(*backgroundPath);
 
   SelectTool selectTool;
@@ -4757,7 +4754,7 @@ TEST(RenderWorkerE2ETest, AffineScaleDragTileTracksLiveTransformInLockstep) {
   app.document().document().setCanvasSize(64, 64);
   auto target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
   app.setSelection(*target);
 
   SelectTool selectTool;
@@ -4852,7 +4849,7 @@ TEST(RenderWorkerE2ETest, SchedulerAffineScaleCaptureRerasterizesDragTargetTile)
 
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   EditorRasterViewport rasterViewport;
   rasterViewport.documentRect = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
@@ -4965,7 +4962,7 @@ TEST(RenderWorkerTest, DragFrameVersionBumpDoesNotResetCompositor) {
 
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -5119,7 +5116,7 @@ TEST(RenderWorkerTest, MaskedChildHeldDragResultsReportTheirCompositorCounters) 
   // The masked crown face the browser drag test selects. It stays inside its masked owner tile.
   const std::optional<svg::SVGElement> target = document.querySelector("#central-crown-face-3");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   RenderWorker renderWorker;
   std::uint64_t version = 0;
@@ -5199,7 +5196,7 @@ TEST(RenderWorkerTest, TwoRenderIterationReportsBothRenders) {
   const auto other = document.querySelector("#other");
   ASSERT_TRUE(target.has_value());
   ASSERT_TRUE(other.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -5632,7 +5629,7 @@ TEST(RenderWorkerE2ETest, ClickThenDragOnSplashShapeMeetsLatencyBudget) {
   // Drag a letter from the Donner group - the user's reported flow.
   auto target = asyncDoc.document().querySelector("#Donner path");
   ASSERT_TRUE(target.has_value()) << "splash lacks #Donner path - has file structure changed?";
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   svg::Renderer renderer;
   const auto stats = RunEditorFlowDragHarness(asyncDoc, renderer, targetEntity, *target, 20);
@@ -5713,7 +5710,7 @@ TEST(RenderWorkerE2ETest, EndToEndDragHarnessOnSplashShape) {
 
   auto target = asyncDoc.document().querySelector("#letter_2");
   ASSERT_TRUE(target.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   svg::Renderer renderer;
   const auto stats = RunEditorFlowDragHarness(asyncDoc, renderer, targetEntity, *target, 10);
@@ -5752,7 +5749,7 @@ TEST(RenderWorkerE2ETest, EndToEndDragHarnessOnRealSplash) {
 
   auto target = asyncDoc.document().querySelector("#Donner path");
   ASSERT_TRUE(target.has_value()) << "splash lacks #Donner path";
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   svg::Renderer renderer;
   const auto stats = RunEditorFlowDragHarness(asyncDoc, renderer, targetEntity, *target, 10);
@@ -5804,7 +5801,7 @@ TEST(RenderWorkerE2ETest, FaithfulFrameDragOnRealSplashBreaksDownPerFrameCost) {
 
   auto target = asyncDoc.document().querySelector("#Donner path");
   ASSERT_TRUE(target.has_value()) << "splash lacks #Donner path";
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   svg::Renderer renderer;
   const auto stats =
@@ -5880,7 +5877,7 @@ TEST(RenderWorkerE2ETest, FaithfulFrameDragOnRealSplashBlueCenterBurstBreaksDown
 
   auto target = asyncDoc.document().querySelector("#Blue_center_burst ellipse");
   ASSERT_TRUE(target.has_value()) << "splash lacks #Blue_center_burst ellipse";
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   svg::Renderer renderer;
   const auto stats =
@@ -5951,7 +5948,7 @@ TEST(RenderWorkerE2ETest, RawSelectedZoomRenderOnRealSplashBreaksDownPerFrameCos
 
   auto target = asyncDoc.document().querySelector("#Donner_N_1");
   ASSERT_TRUE(target.has_value()) << "splash lacks #Donner_N_1";
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -6094,7 +6091,7 @@ TEST(RenderWorkerE2ETest, MultiShapeClickDragHiDpiRepro) {
   auto donnerPath = asyncDoc.document().querySelector("#Donner path");
   ASSERT_TRUE(donnerPath.has_value())
       << "splash lacks #Donner path - did the fixture structure change?";
-  const Entity donnerEntity = donnerPath->unsafeEntityHandle().entity();
+  const Entity donnerEntity = donnerPath->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -6167,7 +6164,7 @@ TEST(RenderWorkerE2ETest, MultiShapeClickDragHiDpiRepro) {
     alternatePath = asyncDoc.document().querySelector("svg > path");
   }
   ASSERT_TRUE(alternatePath.has_value()) << "no alternate path to click on";
-  const Entity alternateEntity = alternatePath->unsafeEntityHandle().entity();
+  const Entity alternateEntity = alternatePath->entity();
   AsGraphicsElement(*alternatePath).setTransform(Transform2d::Translate(Vector2d(4.0, 0.0)));
   runPhase("click-O (second promote)", alternateEntity, alternateEntity, 7);
 
@@ -6264,7 +6261,7 @@ TEST(RenderWorkerE2ETest, PresentationStaysNonTransparentAcrossDragTargetSwap) {
 
   auto donnerPath = asyncDoc.document().querySelector("#Donner path");
   ASSERT_TRUE(donnerPath.has_value());
-  const Entity donnerEntity = donnerPath->unsafeEntityHandle().entity();
+  const Entity donnerEntity = donnerPath->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -6374,7 +6371,7 @@ TEST(RenderWorkerE2ETest, PresentationStaysNonTransparentAcrossDragTargetSwap) {
     alternate = asyncDoc.document().querySelector("svg > path");
   }
   ASSERT_TRUE(alternate.has_value());
-  const Entity alternateEntity = alternate->unsafeEntityHandle().entity();
+  const Entity alternateEntity = alternate->entity();
   AsGraphicsElement(*alternate).setTransform(Transform2d::Translate(Vector2d(4.0, 0.0)));
   post(7, alternateEntity, alternateEntity);
   checkResult("click-O (drag-target swap)");
@@ -6403,7 +6400,7 @@ TEST(RenderWorkerE2ETest, DragEndWritebackTakesStructuralRemapPath) {
 
   auto target = asyncDoc.document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -6473,7 +6470,7 @@ TEST(RenderWorkerE2ETest, DragEndWritebackTakesStructuralRemapPath) {
   postReplaceRequest.version = 100;
   postReplaceRequest.documentGeneration = asyncDoc.documentGeneration();
   postReplaceRequest.structuralRemap = asyncDoc.consumePendingStructuralRemap();
-  postReplaceRequest.selectedEntity = targetAfterReplace->unsafeEntityHandle().entity();
+  postReplaceRequest.selectedEntity = targetAfterReplace->entity();
   ASSERT_FALSE(postReplaceRequest.structuralRemap.empty())
       << "structural remap should be populated after preserve-undo ReplaceDocumentCommand";
   renderWorker.requestRender(postReplaceRequest);
@@ -6539,9 +6536,9 @@ TEST(RenderWorkerE2ETest, StructuralRemapSurvivesSupersededWritebackRequest) {
   RenderRequest initialRequest(renderer, asyncDoc.document());
   initialRequest.version = 1;
   initialRequest.documentGeneration = asyncDoc.documentGeneration();
-  initialRequest.selectedEntity = target->unsafeEntityHandle().entity();
+  initialRequest.selectedEntity = target->entity();
   initialRequest.dragPreview = RenderRequest::DragPreview{
-      .entity = target->unsafeEntityHandle().entity(),
+      .entity = target->entity(),
       .interactionKind = svg::compositor::InteractionHint::Selection,
   };
   renderWorker.requestRender(initialRequest);
@@ -6568,9 +6565,9 @@ TEST(RenderWorkerE2ETest, StructuralRemapSurvivesSupersededWritebackRequest) {
   RenderRequest followupRequest(renderer, asyncDoc.document());
   followupRequest.version = 3;
   followupRequest.documentGeneration = asyncDoc.documentGeneration();
-  followupRequest.selectedEntity = targetAfterWriteback->unsafeEntityHandle().entity();
+  followupRequest.selectedEntity = targetAfterWriteback->entity();
   followupRequest.dragPreview = RenderRequest::DragPreview{
-      .entity = targetAfterWriteback->unsafeEntityHandle().entity(),
+      .entity = targetAfterWriteback->entity(),
       .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
   };
   ASSERT_TRUE(followupRequest.structuralRemap.empty());
@@ -6639,9 +6636,9 @@ TEST(RenderWorkerE2ETest, StructuralWritebackDoesNotResizeCanvasAndRerasterFilte
     return std::nullopt;
   };
 
-  postRequest(1, target->unsafeEntityHandle().entity());
+  postRequest(1, target->entity());
   ASSERT_TRUE(waitForResult().has_value());
-  const auto glowGenerationBefore = layerGeneration(glow->unsafeEntityHandle().entity());
+  const auto glowGenerationBefore = layerGeneration(glow->entity());
   ASSERT_TRUE(glowGenerationBefore.has_value()) << "#glow should be a mandatory filter layer";
 
   asyncDoc.applyMutation(
@@ -6660,12 +6657,11 @@ TEST(RenderWorkerE2ETest, StructuralWritebackDoesNotResizeCanvasAndRerasterFilte
   ASSERT_TRUE(targetAfterWriteback.has_value());
   ASSERT_TRUE(glowAfterWriteback.has_value());
 
-  postRequest(2, targetAfterWriteback->unsafeEntityHandle().entity());
+  postRequest(2, targetAfterWriteback->entity());
   ASSERT_TRUE(waitForResult().has_value());
 
   EXPECT_EQ(renderWorker.compositorResetCountForTesting(), 0u);
-  const auto glowGenerationAfter =
-      layerGeneration(glowAfterWriteback->unsafeEntityHandle().entity());
+  const auto glowGenerationAfter = layerGeneration(glowAfterWriteback->entity());
   ASSERT_TRUE(glowGenerationAfter.has_value());
   EXPECT_EQ(*glowGenerationAfter, *glowGenerationBefore)
       << "Unchanged mandatory filter layer rerasterized across structural writeback; "
@@ -6708,7 +6704,7 @@ TEST(RenderWorkerE2ETest, SourcePaneStructurallyEquivalentReparseAvoidsReset) {
 
   auto target = asyncDoc.document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -6750,7 +6746,7 @@ TEST(RenderWorkerE2ETest, SourcePaneStructurallyEquivalentReparseAvoidsReset) {
   postEditRequest.version = 100;
   postEditRequest.documentGeneration = asyncDoc.documentGeneration();
   postEditRequest.structuralRemap = asyncDoc.consumePendingStructuralRemap();
-  postEditRequest.selectedEntity = targetAfterEdit->unsafeEntityHandle().entity();
+  postEditRequest.selectedEntity = targetAfterEdit->entity();
   renderWorker.requestRender(postEditRequest);
   ASSERT_TRUE(waitForResult().has_value());
 
@@ -6814,7 +6810,7 @@ TEST(RenderCoordinatorTest, DisplayNoneSelectionSuppressesPromotedTilePresentati
 
   target->setStyle("display:none");
 
-  EXPECT_EQ(coordinator.suppressedCompositedLayerEntity(app), target->unsafeEntityHandle().entity())
+  EXPECT_EQ(coordinator.suppressedCompositedLayerEntity(app), target->entity())
       << "The live DOM has hidden the selected element, so stale promoted-layer pixels should not "
          "be drawn even while selection chrome remains visible.";
 }
@@ -6956,8 +6952,7 @@ TEST(RenderCoordinatorTest, StableSelectedFullDocumentPrewarmStaysIdle) {
 
   coordinator.maybeRequestRender(app, selectTool, viewport, &textures);
   ASSERT_TRUE(waitForCoordinator());
-  ASSERT_TRUE(coordinator.compositedPresentation().hasCachedTexturesForEntity(
-      target->unsafeEntityHandle().entity()));
+  ASSERT_TRUE(coordinator.compositedPresentation().hasCachedTexturesForEntity(target->entity()));
   // Let the raster-settle window elapse on the fake clock, whatever the first render cost, and let
   // the one render a settled viewport is owed finish. The idle frames below then run against a
   // settled, stable viewport.
@@ -7066,7 +7061,7 @@ TEST(RenderCoordinatorTest, CameraChangesPreserveResolvedSvgLayout) {
     ASSERT_TRUE(textures.presentationResources());
     const auto original = textures.presentationResources()->capture();
     ASSERT_TRUE(original);
-    const Entity entity = target->unsafeEntityHandle().entity();
+    const Entity entity = target->entity();
     const auto originalPose = original->pose(entity);
     ASSERT_TRUE(originalPose);
     const auto originalPaint = original->paintBounds(entity);
@@ -7227,8 +7222,7 @@ TEST(RenderCoordinatorTest,
   coordinator.maybeRequestRender(app, selectTool, viewport);
   ASSERT_TRUE(waitForCoordinator());
   ASSERT_TRUE(coordinator.compositedPresentation().diagnostics().hasCachedTextures);
-  ASSERT_NE(coordinator.compositedPresentation().diagnostics().cachedEntity,
-            target->unsafeEntityHandle().entity());
+  ASSERT_NE(coordinator.compositedPresentation().diagnostics().cachedEntity, target->entity());
   const std::uint64_t displayedVersion = coordinator.displayedDocVersion();
   ASSERT_EQ(displayedVersion, app.document().currentFrameVersion());
 
@@ -7684,7 +7678,7 @@ TEST(RenderCoordinatorTest, TranslationReleaseAdoptsOverviewInfillOverSettledVis
   const auto releasedVersion = app.document().currentFrameVersion();
   coordinator.compositedPresentation().beginSettling(
       SelectTool::ActiveDragPreview{
-          .entity = target->unsafeEntityHandle().entity(),
+          .entity = target->entity(),
           .translation = releaseDelta,
           .documentFromCachedDocument = Transform2d::Translate(releaseDelta),
           .dragGeneration = 1,
@@ -7750,8 +7744,7 @@ TEST(RenderCoordinatorTest, UnsupportedTextSelectionDoesNotRepeatIdlePrewarm) {
   ASSERT_TRUE(app.setStylePropertyOnSelection("fill", "#00ff00"));
   ASSERT_TRUE(app.flushFrame());
   coordinator.invalidatePresentationAfterDocumentFlush(app, app.document().lastFlushResult());
-  ASSERT_EQ(coordinator.pendingSelectedLayerRasterizationEntityForDiagnostics(),
-            text->unsafeEntityHandle().entity());
+  ASSERT_EQ(coordinator.pendingSelectedLayerRasterizationEntityForDiagnostics(), text->entity());
   ASSERT_TRUE(coordinator.maybeRequestRender(app, selectTool, viewport, &textures));
   ASSERT_TRUE(DrainCoordinator(coordinator, app, viewport, textures));
   EXPECT_TRUE(coordinator.pendingSelectedLayerRasterizationEntityForDiagnostics() == entt::null)
@@ -7846,7 +7839,7 @@ TEST(RenderCoordinatorTest, DisplayNoneSelectionSuppressesPreReparseCachedLayer)
 
   auto target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity oldTargetEntity = target->unsafeEntityHandle().entity();
+  const Entity oldTargetEntity = target->entity();
   app.setSelection(*target);
 
   RenderCoordinator coordinator;
@@ -7863,7 +7856,7 @@ TEST(RenderCoordinatorTest, DisplayNoneSelectionSuppressesPreReparseCachedLayer)
   ASSERT_TRUE(app.flushFrame());
 
   ASSERT_TRUE(app.selectedElement().has_value());
-  const Entity newTargetEntity = app.selectedElement()->unsafeEntityHandle().entity();
+  const Entity newTargetEntity = app.selectedElement()->entity();
   ASSERT_NE(oldTargetEntity, newTargetEntity)
       << "This regression covers source-reparse selection remap, where the stale texture still "
          "belongs to the pre-reparse entity.";
@@ -7886,7 +7879,7 @@ TEST(RenderCoordinatorTest, DeletedSelectionSuppressesStaleCachedLayer) {
 
   auto target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
   app.setSelection(*target);
 
   RenderCoordinator coordinator;
@@ -7917,7 +7910,7 @@ TEST(RenderCoordinatorTest, StyleMutationOnSelectedElementRetainsPresentationUnt
 
   auto target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
   app.setSelection(*target);
 
   RenderCoordinator coordinator;
@@ -8003,7 +7996,7 @@ TEST(RenderCoordinatorTest, DisplayNoneSelectionKeepsPreReparseSuppressionAfterC
 
   auto target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity oldTargetEntity = target->unsafeEntityHandle().entity();
+  const Entity oldTargetEntity = target->entity();
   app.setSelection(*target);
 
   RenderCoordinator coordinator;
@@ -8041,7 +8034,7 @@ TEST(RenderCoordinatorTest, DisplayNoneSuppressionSurvivesSelectingDifferentVisi
   auto next = app.document().document().querySelector("#next");
   ASSERT_TRUE(hiddenSoon.has_value());
   ASSERT_TRUE(next.has_value());
-  const Entity hiddenSoonEntity = hiddenSoon->unsafeEntityHandle().entity();
+  const Entity hiddenSoonEntity = hiddenSoon->entity();
   app.setSelection(*hiddenSoon);
 
   RenderCoordinator coordinator;
@@ -8070,7 +8063,7 @@ TEST(RenderCoordinatorTest, DisplayNoneSuppressionClearsWhenSameElementBecomesVi
 
   auto target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
   app.setSelection(*target);
 
   RenderCoordinator coordinator;
@@ -8267,7 +8260,7 @@ TEST_P(RenderWorkerModeTest, PersistentSelectionCaptureCertifiesTheActualPromote
   document.setCanvasSize(100, 100);
   const auto selected = document.querySelector("#r");
   ASSERT_THAT(selected, testing::Ne(std::nullopt));
-  const Entity entity = selected->unsafeEntityHandle().entity();
+  const Entity entity = selected->entity();
   svg::Renderer renderer;
   RenderWorker worker(workerOptions());
   RenderRequest request(renderer, document);
@@ -8293,7 +8286,7 @@ TEST_P(RenderWorkerModeTest, OverviewCapturePreservesPromotedSelectionTopology) 
   document.setCanvasSize(100, 100);
   const auto selected = document.querySelector("#r");
   ASSERT_THAT(selected, testing::Ne(std::nullopt));
-  const Entity entity = selected->unsafeEntityHandle().entity();
+  const Entity entity = selected->entity();
   svg::Renderer renderer;
   RenderWorker worker(workerOptions());
   RenderRequest request(renderer, document);
@@ -8349,7 +8342,7 @@ TEST(RenderWorkerSchedulerTest, DedicatedModeRendersWithActiveTaskSchedulerWorke
     document.setCanvasSize(64, 36);
     auto target = document.querySelector("#target");
     ASSERT_THAT(target, ::testing::Optional(::testing::_));
-    const Entity targetEntity = target->unsafeEntityHandle().entity();
+    const Entity targetEntity = target->entity();
 
     svg::RendererOptions rendererOptions;
     if (activeScheduler != nullptr) {
@@ -8473,7 +8466,7 @@ ViewportState WallclockViewport() {
 void AcceptWallclockCapturedScene(RenderCoordinator& coordinator, EditorApp& app) {
   std::vector<Entity> independent;
   for (const auto& element : app.selectedElements()) {
-    independent.push_back(element.unsafeEntityHandle().entity());
+    independent.push_back(element.entity());
   }
   const auto capture = CapturedPresentation::Capture(
       app.document().document(),

@@ -75,9 +75,8 @@ TEST(BrowserOwnerRoundTripTest, MaskedChildHeldDragFrameMatchesTheRecordedBaseli
   config.deferFirstFrameWarmup = false;
   CompositorController compositor(document, renderer, config);
   compositor.renderFrame(viewport, Transform2d());
-  ASSERT_EQ(
-      compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag),
-      CompositorController::PromoteResult::OwningTilesRequired)
+  ASSERT_EQ(compositor.promoteEntity(target->entity(), InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::OwningTilesRequired)
       << "the crown face stays inside its masked owner";
   // The drag start, which finds nothing dirty.
   compositor.renderFrame(viewport, Transform2d());

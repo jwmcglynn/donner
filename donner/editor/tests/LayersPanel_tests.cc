@@ -745,7 +745,7 @@ TEST(LayersPanelTest, RefreshSnapshotSkipsLiveThumbnailRenderWhileCanvasInvalida
   const int index = RowIndex(panel, "background");
   ASSERT_GE(index, 0);
   const svg::SVGElement target = panel.rows()[static_cast<std::size_t>(index)].element;
-  const Entity targetEntity = target.unsafeEntityHandle().entity();
+  const Entity targetEntity = target.entity();
   ASSERT_GT(CountRenderingInstancesForDataEntity(app.document().document(), targetEntity), 0);
 
   panel.handleEyeClick(app, static_cast<std::size_t>(index));

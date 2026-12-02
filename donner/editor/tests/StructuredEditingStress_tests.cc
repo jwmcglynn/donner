@@ -51,7 +51,7 @@ Entity SelectedGraphicsEntity(EditorApp& app) {
     return entt::null;
   }
 
-  return app.selectedElement()->unsafeEntityHandle().entity();
+  return app.selectedElement()->entity();
 }
 
 std::string ElementId(const svg::SVGElement& element) {

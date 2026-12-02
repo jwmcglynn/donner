@@ -1540,22 +1540,21 @@ TEST_F(SidebarPresenterImGuiTest, ScrollRevealExpandsOnlyTheTargetAncestors) {
   TreeViewState state{.scrollTarget = *target, .pendingScroll = true};
   RenderLastTreeRowFrame(presenter, nullptr, state, "##nested_tree_reveal_contract");
   const svg::SVGElement root = app.document().document().svgElement();
-  EXPECT_THAT(presenter.isTreeNodeExpandedForTesting(
-                  static_cast<std::uint32_t>(root.unsafeEntityHandle().entity())),
+  EXPECT_THAT(presenter.isTreeNodeExpandedForTesting(static_cast<std::uint32_t>(root.entity())),
               testing::IsTrue());
   for (const auto selector : {"#outer", "#inner"}) {
     SCOPED_TRACE(selector);
     const auto element = app.document().document().querySelector(selector);
     ASSERT_THAT(element, testing::Optional(testing::_));
-    EXPECT_THAT(presenter.isTreeNodeExpandedForTesting(
-                    static_cast<std::uint32_t>(element->unsafeEntityHandle().entity())),
-                testing::IsTrue());
+    EXPECT_THAT(
+        presenter.isTreeNodeExpandedForTesting(static_cast<std::uint32_t>(element->entity())),
+        testing::IsTrue());
   }
   const auto unrelated = app.document().document().querySelector("#unrelated");
   ASSERT_THAT(unrelated, testing::Optional(testing::_));
-  EXPECT_THAT(presenter.isTreeNodeExpandedForTesting(
-                  static_cast<std::uint32_t>(unrelated->unsafeEntityHandle().entity())),
-              testing::IsFalse());
+  EXPECT_THAT(
+      presenter.isTreeNodeExpandedForTesting(static_cast<std::uint32_t>(unrelated->entity())),
+      testing::IsFalse());
   EXPECT_THAT(state.selectionChangedInTree, testing::IsFalse());
   EXPECT_THAT(app.selectedElements(), ElementsAre(*target));
 }
@@ -2494,7 +2493,7 @@ TEST_F(SidebarPresenterImGuiTest, TreeDisclosureStateRoundTripsForInspectorTree)
   presenter.refreshSnapshot(app);
 
   const svg::SVGElement root = app.document().document().svgElement();
-  const std::uint32_t rootId = static_cast<std::uint32_t>(root.unsafeEntityHandle().entity());
+  const std::uint32_t rootId = static_cast<std::uint32_t>(root.entity());
 
   // The disclosure state that the shared chevron drives round-trips: collapsed
   // by default (matching the former imgui default-closed node), expands on
@@ -4427,7 +4426,7 @@ TEST_F(SidebarPresenterImGuiTest, TreeChevronTextureUsesValidUvsAndDisclosureDoe
   SidebarPresenter presenter;
   presenter.refreshSnapshot(app);
   const auto root = app.document().document().svgElement();
-  const auto rootId = static_cast<std::uint32_t>(root.unsafeEntityHandle().entity());
+  const auto rootId = static_cast<std::uint32_t>(root.entity());
   constexpr ImTextureID kTexture = static_cast<ImTextureID>(0x4567);
   std::vector<std::uint64_t> keys;
   const SidebarPresenter::IconTextureProvider provider = [&](std::uint64_t key,

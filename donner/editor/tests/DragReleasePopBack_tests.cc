@@ -97,7 +97,7 @@ TEST(DragReleasePopBackTest, CompositorProducesCorrectOutputAtEveryPhase) {
 
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::compositor::CompositorController compositor(document, renderer);
   ASSERT_TRUE(compositor.promoteEntity(entity));
@@ -375,7 +375,7 @@ TEST(DragReleasePopBackTest, CpuSnapshotShowsCorrectImageAfterSettling) {
 
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::compositor::CompositorController compositor(document, renderer);
 
@@ -441,7 +441,7 @@ TEST(DragReleasePopBackTest, ResetAndRePromoteProducesSplitLayers) {
 
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::compositor::CompositorController compositor(document, renderer);
   ASSERT_TRUE(compositor.promoteEntity(entity));
@@ -483,7 +483,7 @@ TEST(DragReleasePopBackTest, EndToEndFrameSequence) {
 
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const Entity entity = target->unsafeEntityHandle().entity();
+  const Entity entity = target->entity();
 
   svg::compositor::CompositorController compositor(document, renderer);
   ASSERT_TRUE(compositor.promoteEntity(entity));

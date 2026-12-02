@@ -54,7 +54,7 @@ Entity SelectedGraphicsEntity(EditorApp& app) {
     return entt::null;
   }
 
-  return app.selectedElement()->unsafeEntityHandle().entity();
+  return app.selectedElement()->entity();
 }
 
 constexpr std::size_t kTargetMouseUpCount = 2;

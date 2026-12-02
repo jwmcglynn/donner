@@ -1265,8 +1265,7 @@ void SidebarPresenter::renderTreeNode(EditorApp* liveApp, const TreeNodeSnapshot
                                       TreeViewState& state,
                                       const IconTextureProvider& iconTextureProvider) const {
   const bool hasChildren = !node.children.empty();
-  const std::uint32_t entityId =
-      static_cast<std::uint32_t>(node.element->unsafeEntityHandle().entity());
+  const std::uint32_t entityId = static_cast<std::uint32_t>(node.element->entity());
 
   // Auto-expand ancestors of a pending scroll target so the selection is
   // revealed, matching the former SetNextItemOpen behavior.

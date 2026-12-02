@@ -61,7 +61,7 @@ namespace {
 using nlohmann::json;
 
 json ElementJson(const svg::SVGElement& element) {
-  const Entity entity = element.unsafeEntityHandle().entity();
+  const Entity entity = element.entity();
   return element.withReadAccess([&element, entity](svg::DocumentReadAccess&, EntityHandle) {
     return json{
         {"entity", EntityToJsonValue(entity)},

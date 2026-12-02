@@ -30,7 +30,7 @@ PresentationIdentity Identity(EditorApp& app, std::uint64_t captureId) {
 std::shared_ptr<const CapturedPresentation> Capture(EditorApp& app, std::uint64_t id) {
   std::vector<Entity> independent;
   for (const auto& element : app.selectedElements()) {
-    independent.push_back(element.unsafeEntityHandle().entity());
+    independent.push_back(element.entity());
   }
   return CapturedPresentation::Capture(app.document().document(), Identity(app, id),
                                        app.selectedElements(), {}, independent);
@@ -60,7 +60,7 @@ FramePresentationInput Input(EditorApp& app, SelectTool& tool, std::uint64_t fra
   input.documentIdentity = Identity(app, 0);
   input.desired = tool.activeDragPreview();
   for (const auto& element : app.selectedElements()) {
-    input.selection.push_back(element.unsafeEntityHandle().entity());
+    input.selection.push_back(element.entity());
   }
   return input;
 }
@@ -432,7 +432,7 @@ TEST(FramePresentationTest, SolidPenReplacementCarriesMatchingPaintAndChrome) {
   auto path = *app.document().document().querySelector("#path");
   app.setSelection(path);
   SelectTool tool;
-  const Entity entity = path.unsafeEntityHandle().entity();
+  const Entity entity = path.entity();
   const std::array independent{entity};
   const auto capture = CapturedPresentation::Capture(app.document().document(), Identity(app, 1),
                                                      app.selectedElements(), {}, independent,
@@ -479,7 +479,7 @@ TEST(FramePresentationTest, CssOwnedPenGeometryKeepsComputedPresentationUntilSty
   ASSERT_THAT(path, Ne(std::nullopt));
   app.setSelection(*path);
   SelectTool tool;
-  const Entity entity = path->unsafeEntityHandle().entity();
+  const Entity entity = path->entity();
   const std::array independent{entity};
   const auto capture = CapturedPresentation::Capture(app.document().document(), Identity(app, 1),
                                                      app.selectedElements(), {}, independent,
@@ -534,7 +534,7 @@ TEST(FramePresentationTest, LatestPenGeometryUsesOwningPaintAndFullCapturedTrans
   const auto path = *app.document().document().querySelector("#path");
   app.setSelection(path);
   SelectTool tool;
-  const Entity entity = path.unsafeEntityHandle().entity();
+  const Entity entity = path.entity();
   const std::array independent{entity};
   const auto capture = CapturedPresentation::Capture(app.document().document(), Identity(app, 1),
                                                      app.selectedElements(), {}, independent,

@@ -51,7 +51,7 @@ void RunFilterGroupSubtreeDragPerfScenario(FilterGroupSubtreeDragPerfResult* res
 
   auto targetElement = document.querySelector("#Big_lightning_glow");
   ASSERT_TRUE(targetElement.has_value());
-  const Entity targetEntity = targetElement->unsafeEntityHandle().entity();
+  const Entity targetEntity = targetElement->entity();
 
   svg::Renderer renderer;
   RenderWorker renderWorker;

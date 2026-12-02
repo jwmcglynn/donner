@@ -755,8 +755,17 @@ TEST(ShapeClipboardCommands, PasteSucceedsUnderConcurrentDomThreadingMode) {
       copySelectionToPayload(document, Select(document, {"a"}));
   ASSERT_TRUE(payload.has_value());
 
+  svg::SVGDocument otherDocument = Parse(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <g id="foreign"/>
+    </svg>
+  )");
+  const std::optional<svg::SVGElement> foreignGroup = otherDocument.querySelector("#foreign");
+  ASSERT_TRUE(foreignGroup.has_value());
+
   document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
-  PasteShapesResult result = pasteShapes(document, *payload, PastePlacement::EndOfRootOffset);
+  PasteShapesResult result =
+      pasteShapes(document, *payload, PastePlacement::EndOfRootOffset, foreignGroup);
   ASSERT_TRUE(result.ok) << result.error;
   EXPECT_THAT(result.pastedElementIds, ElementsAre("a_pasted"));
   EXPECT_TRUE(document.querySelector("#a_pasted").has_value());

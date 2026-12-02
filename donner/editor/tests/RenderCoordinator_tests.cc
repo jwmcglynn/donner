@@ -672,7 +672,7 @@ TEST(RenderCoordinatorTest, SelectedCompositedEntityDiagnosticsSkipsDisplayNoneA
   const svg::SVGElement visible2 = QuerySelector(app, "#visible2");
   const svg::SVGElement hidden = QuerySelector(app, "#hidden");
   const svg::SVGElement defs = QuerySelector(app, "#defs");
-  const Entity visible1Entity = visible1.unsafeEntityHandle().entity();
+  const Entity visible1Entity = visible1.entity();
 
   app.setSelection(hidden);
   EXPECT_EQ(coordinator.selectedCompositedEntityForDiagnostics(app), kNullEntity);
@@ -735,7 +735,7 @@ TEST(RenderCoordinatorTest, SuppressedLayerEntityFallsBackToSelfWhenNoCachedText
   RenderCoordinator coordinator;
 
   const svg::SVGElement hidden = QuerySelector(app, "#hidden");
-  const Entity hiddenEntity = hidden.unsafeEntityHandle().entity();
+  const Entity hiddenEntity = hidden.entity();
   app.setSelection(hidden);
 
   // With no composited cache, the live selected display:none entity is its own
@@ -753,11 +753,11 @@ TEST(RenderCoordinatorTest, SuppressedLayerEntityPrefersCachedPromotedLayer) {
   RenderCoordinator coordinator;
 
   const svg::SVGElement hidden = QuerySelector(app, "#hidden");
-  const Entity hiddenEntity = hidden.unsafeEntityHandle().entity();
+  const Entity hiddenEntity = hidden.entity();
 
   // Seed a cached promoted layer for some prior entity (use the visible rect's
   // entity as a stand-in for a previously-promoted layer).
-  const Entity cachedEntity = QuerySelector(app, "#visible").unsafeEntityHandle().entity();
+  const Entity cachedEntity = QuerySelector(app, "#visible").entity();
   coordinator.compositedPresentation().noteCachedTextures(cachedEntity, /*version=*/1,
                                                           Vector2i(100, 100));
   ASSERT_TRUE(coordinator.compositedPresentation().diagnostics().hasCachedTextures);
@@ -775,7 +775,7 @@ TEST(RenderCoordinatorTest, SuppressedLayerEntityClearsWhenSelectionBecomesVisib
   RenderCoordinator coordinator;
 
   const svg::SVGElement hidden = QuerySelector(app, "#hidden");
-  const Entity hiddenEntity = hidden.unsafeEntityHandle().entity();
+  const Entity hiddenEntity = hidden.entity();
   app.setSelection(hidden);
   ASSERT_EQ(coordinator.suppressedCompositedLayerEntity(app), hiddenEntity);
 
@@ -787,7 +787,7 @@ TEST(RenderCoordinatorTest, SuppressedLayerEntityClearsWhenSelectionBecomesVisib
   // contract here is simply that a visible selection is never *itself*
   // suppressed.
   EXPECT_NE(coordinator.suppressedCompositedLayerEntity(app),
-            QuerySelector(app, "#visible").unsafeEntityHandle().entity());
+            QuerySelector(app, "#visible").entity());
 }
 
 // ---------------------------------------------------------------------------
@@ -857,8 +857,8 @@ TEST(RenderCoordinatorTest, ResetForLoadedDocumentClearsCachesAndOverlayState) {
   // Populate selection-bounds cache and composited cache.
   app.setSelection(QuerySelector(app, "#r1"));
   coordinator.refreshSelectionBoundsCache(app);
-  coordinator.compositedPresentation().noteCachedTextures(
-      QuerySelector(app, "#r1").unsafeEntityHandle().entity(), /*version=*/1, Vector2i(100, 100));
+  coordinator.compositedPresentation().noteCachedTextures(QuerySelector(app, "#r1").entity(),
+                                                          /*version=*/1, Vector2i(100, 100));
   coordinator.setSourceHoverElements({QuerySelector(app, "#r2")});
 
   ASSERT_FALSE(coordinator.selectionBoundsCache().lastSelection.empty());
@@ -886,7 +886,7 @@ std::shared_ptr<const CapturedPresentation> AcceptCapturedScene(
     std::uint64_t captureId = 1) {
   std::vector<Entity> independent;
   for (const auto& element : app.selectedElements()) {
-    independent.push_back(element.unsafeEntityHandle().entity());
+    independent.push_back(element.entity());
   }
   const auto capture = CapturedPresentation::Capture(
       app.document().document(),
@@ -1333,8 +1333,7 @@ TEST(RenderCoordinatorTest, GeodeCrownClipGuideRendersOnFirstAndSecondHeldMove) 
     EXPECT_EQ(app.document().nonTransformRevision(), clipRevision);
     prepared.draw(app.document().document());
     boundsPreview.documentFromStartDocument = movement;
-    const auto preview =
-        DragPreview(crown.unsafeEntityHandle().entity(), 17, Vector2d(x, 0.0), movement);
+    const auto preview = DragPreview(crown.entity(), 17, Vector2d(x, 0.0), movement);
     AcceptCapturedScene(coordinator, app);
     ASSERT_TRUE(BuildFrame(coordinator, app, tool, viewport, textures));
     ASSERT_TRUE(coordinator.immediateOverlaySnapshot().has_value());
@@ -1445,9 +1444,7 @@ TEST(RenderCoordinatorTest, TranslationReleaseRendersVisiblePixelsBeforeRefreshi
   const auto version = app.document().currentFrameVersion();
   const Transform2d documentFromCachedDocument = Transform2d::Translate(releaseDelta);
   coordinator.compositedPresentation().beginSettling(
-      DragPreview(target.unsafeEntityHandle().entity(), 1, releaseDelta,
-                  documentFromCachedDocument),
-      version);
+      DragPreview(target.entity(), 1, releaseDelta, documentFromCachedDocument), version);
 
   ASSERT_THAT(coordinator.maybeRequestRender(app, tool, viewport, &textures), testing::IsTrue());
   const auto posted = RenderCoordinatorTestAccess::lastPostedAttempt(coordinator);
@@ -1518,7 +1515,7 @@ TEST(RenderCoordinatorTest, ReleaseKeepsOverviewPriorityWhenVisibleCoverageIsSta
       ASSERT_THAT(app.loadFromString(kTwoRectSvg), testing::IsTrue());
       app.setSelection(QuerySelector(app, "#r1"));
     }
-    const auto entity = app.selectedElement()->unsafeEntityHandle().entity();
+    const auto entity = app.selectedElement()->entity();
     const auto documentFromCachedDocument = Transform2d::Translate(19.0, 19.0);
     coordinator.compositedPresentation().beginSettling(
         DragPreview(entity, 1, documentFromCachedDocument.translation(),
@@ -1724,7 +1721,7 @@ TEST(RenderCoordinatorTest, HiDpiRasterRefreshKeepsTheSelectedLayerPromoted) {
   app.document().document().setCanvasSize(100, 100);
   const svg::SVGElement target = QuerySelector(app, "#r1");
   app.setSelection(target);
-  const Entity selectedEntity = target.unsafeEntityHandle().entity();
+  const Entity selectedEntity = target.entity();
   RenderCoordinator coordinator;
   GlTextureCache textures;
   SelectTool selectTool;
@@ -1816,7 +1813,7 @@ TEST(RenderCoordinatorTest, HeldDragWithoutPromotedTileRendersChangedDocumentVer
   app.document().document().setCanvasSize(100, 100);
   const svg::SVGElement target = QuerySelector(app, "#r1");
   app.setSelection(target);
-  const Entity selectedEntity = target.unsafeEntityHandle().entity();
+  const Entity selectedEntity = target.entity();
   const std::uint64_t representedVersion = app.document().currentFrameVersion();
   const EditorRasterViewport rasterViewport = viewport.rasterViewport();
   RenderCoordinatorTestAccess::noteRenderCompleted(coordinator, representedVersion, rasterViewport);
@@ -2027,7 +2024,7 @@ TEST(RenderCoordinatorTest, FailedSelectedOverdrawRetriesVisibleRasterAfterRetry
   RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator);
   const std::uint64_t generation = app.document().documentGeneration();
   const std::uint64_t version = app.document().currentFrameVersion();
-  const Entity selectedEntity = target->unsafeEntityHandle().entity();
+  const Entity selectedEntity = target->entity();
   for (std::size_t attempt = 0; attempt <= NothingToPresentRetry::kRetryDelays.size(); ++attempt) {
     RenderCoordinatorTestAccess::noteSelectedPrewarmFailure(coordinator, generation, version,
                                                             selectedEntity, viewport);
@@ -2045,7 +2042,7 @@ TEST(RenderCoordinatorTest, FailedSelectedOverdrawRetriesVisibleRasterAfterRetry
       coordinator, generation, selectedEntity, visibleRaster));
 
   EXPECT_FALSE(RenderCoordinatorTestAccess::selectedPrewarmFallbackApplies(
-      coordinator, generation, peer->unsafeEntityHandle().entity(), visibleRaster));
+      coordinator, generation, peer->entity(), visibleRaster));
   EXPECT_FALSE(RenderCoordinatorTestAccess::selectedPrewarmRecoveryPending(coordinator));
 
   RenderCoordinatorTestAccess::noteSelectedPrewarmFailure(coordinator, generation, version,
@@ -2328,7 +2325,7 @@ TEST(RenderCoordinatorTest, UnpairedBoundedResultCannotReplaceCompleteCommittedS
   result.rasterViewport.viewportBounded = true;
   result.compositedPreview = RenderResult::CompositedPreview{};
   result.compositedPreview->representedDragPreview =
-      RenderRequest::DragPreview{.entity = QuerySelector(app, "#r1").unsafeEntityHandle().entity(),
+      RenderRequest::DragPreview{.entity = QuerySelector(app, "#r1").entity(),
                                  .interactionKind = svg::compositor::InteractionHint::ActiveDrag};
   EXPECT_FALSE(RenderCoordinatorTestAccess::canPresentWithOverview(
       coordinator, result, result.rasterViewport, result.viewport, app, textures));

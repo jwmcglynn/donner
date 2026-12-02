@@ -5683,7 +5683,7 @@ TEST(EditorShellTest, PartlyOffscreenSplashShineEllipseFirstHeldMoveMatchesSettl
   // covered separately by the compositor test for #Background_shine.
   const auto shine = app.document().document().querySelector("#Background_shine ellipse");
   ASSERT_THAT(shine, testing::Optional(testing::_));
-  const Entity shineEntity = shine->unsafeEntityHandle().entity();
+  const Entity shineEntity = shine->entity();
   const std::optional<Box2d> originalWorldBounds =
       shine->cast<svg::SVGGeometryElement>().worldBounds();
   ASSERT_TRUE(originalWorldBounds.has_value());
@@ -5793,14 +5793,14 @@ TEST(EditorShellTest, PartlyOffscreenSplashShineEllipseFirstHeldMoveMatchesSettl
   });
   (void)captureFrame();
   ASSERT_THAT(app.selectedElement(), testing::Optional(testing::_));
-  ASSERT_EQ(app.selectedElement()->unsafeEntityHandle().entity(), shineEntity);
+  ASSERT_EQ(app.selectedElement()->entity(), shineEntity);
   shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
       .documentPoint = Vector2d(300.0, 380.0),
       .leftMouseDown = true,
   });
   (void)captureFrame();
   ASSERT_THAT(app.selectedElement(), testing::Optional(testing::_));
-  ASSERT_EQ(app.selectedElement()->unsafeEntityHandle().entity(), shineEntity);
+  ASSERT_EQ(app.selectedElement()->entity(), shineEntity);
   const LayerInspectorStatusReadback firstStatus = shell.layerInspectorStatusForReadback();
   ASSERT_THAT(firstStatus.activeDragPreview, testing::Optional(testing::_));
   EXPECT_NEAR(firstStatus.activeDragPreview->translation.y, 300.0, 1e-6);
@@ -5909,7 +5909,7 @@ TEST(EditorShellTest, ColdSplashShineDragGetsFullTileBeforeMouseUp) {
   EditorApp& app = EditorShellTestAccess::App(shell);
   const auto shine = app.document().document().querySelector("#Background_shine ellipse");
   ASSERT_TRUE(shine.has_value());
-  const Entity shineEntity = shine->unsafeEntityHandle().entity();
+  const Entity shineEntity = shine->entity();
   const auto captureContent = [&] {
     return CaptureShellFrame(window, shell, /*contentOnly=*/true);
   };
@@ -5979,7 +5979,7 @@ TEST(EditorShellTest, ColdSplashShineDragGetsFullTileBeforeMouseUp) {
   });
   (void)captureContent();
   ASSERT_TRUE(app.selectedElement().has_value());
-  ASSERT_EQ(app.selectedElement()->unsafeEntityHandle().entity(), shineEntity);
+  ASSERT_EQ(app.selectedElement()->entity(), shineEntity);
   shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
       .documentPoint = Vector2d(300.0, 380.0),
       .leftMouseDown = true,
@@ -6229,7 +6229,7 @@ void RunGeodeColdDirectRetinaDrag(std::string_view id, bool selectFromLayers,
 
   const auto target = app.document().document().querySelector("#" + std::string(id));
   ASSERT_TRUE(target.has_value());
-  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  const Entity targetEntity = target->entity();
   const auto bounds = target->cast<svg::SVGGeometryElement>().worldBounds();
   ASSERT_TRUE(bounds.has_value());
   std::optional<Vector2d> hitPoint;
