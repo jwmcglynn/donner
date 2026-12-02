@@ -453,14 +453,18 @@ TEST_F(TextSystemTest, TextPathTransformOriginCenterResolvesAgainstNonzeroViewBo
   )svg");
 
   Registry& registry = document.registry();
-  const auto textEntity = document.querySelector("#t")->unsafeEntityHandle().entity();
+  const auto textEntity = document.querySelector("#t")->entity();
   const auto* computed = registry.try_get<ComputedTextComponent>(textEntity);
   ASSERT_NE(computed, nullptr);
   ASSERT_THAT(computed->spans, SizeIs(2));
   ASSERT_TRUE(computed->spans[1].pathSpline.has_value());
 
+  // CSS Transforms 1 `transform-box: view-box` anchors the reference box at user-space (0, 0)
+  // with the 200x100 viewBox size, so `transform-origin: center` resolves to (100, 50) rather
+  // than offsetting by the viewBox min-x/min-y (10, 20). Rotating (100, 70)-(120, 70) by +90 deg
+  // around (100, 50) maps it to (80, 50)-(80, 70).
   EXPECT_THAT(computed->spans[1].pathSpline->points(),
-              testing::ElementsAre(Vector2Near(110.0, 60.0), Vector2Near(110.0, 80.0)));
+              testing::ElementsAre(Vector2Near(80.0, 50.0), Vector2Near(80.0, 70.0)));
 }
 
 TEST_F(TextSystemTest, TextPathUsesSplineOverrideWhenComputedPathMissing) {

@@ -252,6 +252,19 @@ bool PlacesContentInUserSpace(EntityHandle entity) {
   return entity.all_of<ImageComponent>() || IsElementType(entity, ElementType::ForeignObject);
 }
 
+/// Whether \p handle uses a CSS layout box as its transform reference box (the outermost `<svg>`).
+bool UsesCssLayoutBoxForTransform(EntityHandle handle) {
+  const Entity rootEntity = handle.registry()->ctx().get<SVGDocumentContext>().rootEntity;
+  return handle.entity() == rootEntity && handle.all_of<SizedElementComponent>() &&
+         !PlacesContentInUserSpace(handle);
+}
+
+/// Returns the entity whose viewport establishes the `view-box` reference box for \p handle.
+EntityHandle NearestViewportEntity(EntityHandle handle) {
+  const Entity parent = handle.get<donner::components::TreeComponent>().parent();
+  return parent != entt::null ? EntityHandle(*handle.registry(), parent) : handle;
+}
+
 /// Resolve omitted dimensions without treating an SVG viewBox as its viewport size.
 Vector2d DefaultSizedElementExtent(EntityHandle entity, const SizedElementProperties& properties,
                                    const Box2d& inheritedViewBox) {
@@ -891,17 +904,17 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
     computedTransform.rawCssTransform = *raw;
     const TransformOrigin originValue = style.properties()->transformOrigin.get().value();
 
-    // The transform-origin is relative to the element's bounding box.
+    // The transform-origin is relative to the element's reference box.
     Box2d bounds;
-    if (handle.all_of<SizedElementComponent>() && !PlacesContentInUserSpace(handle)) {
-      // For sized elements, we need to compute the size first to get the bounding box. The bounds
-      // of an element are defined in the parent's coordinate system, which is what we need.
+    if (UsesCssLayoutBoxForTransform(handle)) {
+      // The outermost <svg> has a CSS layout box; compute its bounds.
       const ComputedSizedElementComponent& sizedElement =
           createComputedSizedElementComponentWithStyle(handle, style, fontMetrics, warningSink);
       bounds = sizedElement.bounds;
     } else {
-      // For other elements, transform-origin is relative to the viewBox.
-      bounds = getViewBox(handle);
+      // For non-root SVG elements (including <use> and nested <svg>), the view-box reference box
+      // sits at user-space (0, 0) with the size of the nearest SVG viewport.
+      bounds = Box2d::WithSize(getViewBox(NearestViewportEntity(handle)).size());
     }
 
     // Percentages are resolved against the size of the bounding box.

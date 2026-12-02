@@ -14961,13 +14961,17 @@ TEST_F(RendererGeodeTest, ViewBoxOriginAndUseTransformReferenceBoxMatchFoldedGeo
     std::optional<SVGDocument> geodeDoc;
     ParseDocumentWithoutWarnings(source, geodeDoc);
     EXPECT_THAT(geodeDoc, testing::Ne(std::nullopt));
+    std::optional<SVGDocument> cpuDoc;
+    ParseDocumentWithoutWarnings(source, cpuDoc);
+    EXPECT_THAT(cpuDoc, testing::Ne(std::nullopt));
+    if (!geodeDoc || !cpuDoc) {
+      return std::pair<RendererBitmap, RendererBitmap>{};
+    }
+
     geodeDoc->setCanvasSize(canvasSize.x, canvasSize.y);
     RendererGeode geodeRenderer(sharedDevice());
     geodeRenderer.draw(*geodeDoc);
 
-    std::optional<SVGDocument> cpuDoc;
-    ParseDocumentWithoutWarnings(source, cpuDoc);
-    EXPECT_THAT(cpuDoc, testing::Ne(std::nullopt));
     cpuDoc->setCanvasSize(canvasSize.x, canvasSize.y);
     RendererTinySkia cpuRenderer;
     cpuRenderer.draw(*cpuDoc);
@@ -15003,6 +15007,10 @@ TEST_F(RendererGeodeTest, ViewBoxOriginAndUseTransformReferenceBoxMatchFoldedGeo
 
     const auto [scaledGeode, scaledCpu] = renderBoth(scaledSvg, Vector2i(240, 135));
     const auto [foldedGeode, foldedCpu] = renderBoth(foldedSvg, Vector2i(240, 135));
+    ASSERT_FALSE(scaledGeode.empty());
+    ASSERT_FALSE(scaledCpu.empty());
+    ASSERT_FALSE(foldedGeode.empty());
+    ASSERT_FALSE(foldedCpu.empty());
     editor::tests::CompareBitmapToBitmap(scaledGeode, foldedGeode,
                                          std::string("geode_viewbox_scale_") + item.name,
                                          editor::tests::PixelmatchIdentityParams());
@@ -15027,6 +15035,10 @@ TEST_F(RendererGeodeTest, ViewBoxOriginAndUseTransformReferenceBoxMatchFoldedGeo
     )svg";
     const auto [actualGeode, actualCpu] = renderBoth(kRotateOriginSvg, Vector2i(200, 200));
     const auto [expectedGeode, expectedCpu] = renderBoth(kRotateExpectedSvg, Vector2i(200, 200));
+    ASSERT_FALSE(actualGeode.empty());
+    ASSERT_FALSE(actualCpu.empty());
+    ASSERT_FALSE(expectedGeode.empty());
+    ASSERT_FALSE(expectedCpu.empty());
     editor::tests::CompareBitmapToBitmap(actualGeode, expectedGeode, "geode_viewbox_rotate_origin",
                                          editor::tests::PixelmatchIdentityParams());
     editor::tests::CompareBitmapToBitmap(actualCpu, expectedCpu, "cpu_viewbox_rotate_origin",
@@ -15049,6 +15061,10 @@ TEST_F(RendererGeodeTest, ViewBoxOriginAndUseTransformReferenceBoxMatchFoldedGeo
     )svg";
     const auto [actualGeode, actualCpu] = renderBoth(kUseScaledSvg, Vector2i(300, 200));
     const auto [expectedGeode, expectedCpu] = renderBoth(kUseExpectedSvg, Vector2i(300, 200));
+    ASSERT_FALSE(actualGeode.empty());
+    ASSERT_FALSE(actualCpu.empty());
+    ASSERT_FALSE(expectedGeode.empty());
+    ASSERT_FALSE(expectedCpu.empty());
     editor::tests::CompareBitmapToBitmap(actualGeode, expectedGeode, "geode_use_xy_scale",
                                          editor::tests::PixelmatchIdentityParams());
     editor::tests::CompareBitmapToBitmap(actualCpu, expectedCpu, "cpu_use_xy_scale",

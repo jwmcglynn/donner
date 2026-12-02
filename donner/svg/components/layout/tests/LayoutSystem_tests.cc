@@ -1414,6 +1414,27 @@ TEST_F(LayoutSystemTest, ViewBoxReferenceBoxOriginAndUseTransformOrder) {
     EXPECT_THAT(layoutSystem.getEntityFromParentTransform(nested->entityHandle()),
                 TransformEq(Transform2d::Rotate(MathConstants<double>::kHalfPi)));
   }
+
+  // 4. Outermost `<svg>` keeps its CSS layout box for `transform-origin`, while non-root CSS
+  // percentage transforms resolve against the nearest viewport size.
+  {
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="50 60 200 100"
+           style="transform-origin: 50% 50%; transform: rotate(90deg)">
+        <rect id="pct" x="0" y="0" width="20" height="20" style="transform: translate(50%, 25%)"/>
+      </svg>
+    )svg");
+
+    EXPECT_THAT(layoutSystem.getEntityFromParentTransform(document.svgElement().entityHandle()),
+                TransformEq(Transform2d::Translate({-100.0, -50.0}) *
+                            Transform2d::Rotate(MathConstants<double>::kHalfPi) *
+                            Transform2d::Translate({100.0, 50.0})));
+
+    auto pct = document.querySelector("#pct");
+    ASSERT_THAT(pct, testing::Optional(testing::_));
+    EXPECT_THAT(layoutSystem.getEntityFromParentTransform(pct->entityHandle()),
+                TransformEq(Transform2d::Translate({100.0, 25.0})));
+  }
 }
 
 }  // namespace donner::svg::components
