@@ -34,6 +34,7 @@
 #include "donner/base/Utils.h"
 #include "donner/gpu/BufferMappingTable.h"
 #include "donner/gpu/DeviceLost.h"
+#include "donner/gpu/ExclusiveUseCheck.h"
 #include "donner/gpu/GpuLimits.h"
 #include "donner/gpu/vulkan/VulkanBufferAllocator.h"
 #include "donner/gpu/vulkan/VulkanLoader.h"
@@ -44,84 +45,6 @@
 namespace donner::gpu::vulkan {
 
 namespace {
-#if !defined(NDEBUG) || defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define DONNER_VULKAN_CHECK_EXCLUSIVE_USE 1
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#define DONNER_VULKAN_CHECK_EXCLUSIVE_USE 1
-#endif
-#endif
-
-/**
- * Enforces the runtime device's thread affinity: a \ref VulkanDevice may move between threads, but
- * only one thread may be inside it at a time. Its tables (slot records, in-flight submissions,
- * pending writes) are unsynchronized, so two threads inside one device corrupt them, and the damage
- * surfaces much later and far from the cause, typically as a heap-corruption abort in the
- * allocator. Each backend entry point holds a \ref Scope for its duration; a second thread that
- * reaches one while another thread is inside aborts there and names it. The base device's own
- * bookkeeping runs before the backend hook and is not covered, so the check reports the overlap at
- * the first backend entry rather than preventing every access. Reentry on the owning thread (an
- * entry point that reaches another through the base device) is allowed.
- *
- * Checked in debug and sanitizer builds only. It costs two atomic operations per entry point and
- * catches only overlapping use, never an orderly handoff between threads.
- */
-class ExclusiveUseCheck {
-public:
-  /// Leaves the device when destroyed. Returned by \ref enter.
-  class [[nodiscard]] Scope {
-  public:
-    /// Holds no claim.
-    Scope() = default;
-    ~Scope() {
-#ifdef DONNER_VULKAN_CHECK_EXCLUSIVE_USE
-      if (check_ != nullptr && --check_->depth_ == 0) {
-        check_->owner_.store(std::thread::id(), std::memory_order_release);
-      }
-#endif
-    }
-
-    Scope(const Scope&) = delete;
-    Scope& operator=(const Scope&) = delete;
-    Scope(Scope&&) = delete;
-    Scope& operator=(Scope&&) = delete;
-
-  private:
-    friend class ExclusiveUseCheck;
-#ifdef DONNER_VULKAN_CHECK_EXCLUSIVE_USE
-    explicit Scope(ExclusiveUseCheck* check) : check_(check) {}
-
-    ExclusiveUseCheck* check_ = nullptr;  //!< Claimed check, or null when unchecked.
-#endif
-  };
-
-  /// Enters the device on the calling thread, aborting if another thread is inside it.
-  /// @param entryPoint Name of the entry point, reported on a violation.
-  Scope enter([[maybe_unused]] const char* entryPoint) {
-#ifdef DONNER_VULKAN_CHECK_EXCLUSIVE_USE
-    const std::thread::id self = std::this_thread::get_id();
-    std::thread::id expected;
-    if (!owner_.compare_exchange_strong(expected, self, std::memory_order_acquire) &&
-        expected != self) {
-      std::fprintf(stderr,
-                   "VulkanDevice::%s entered from a second thread while another thread is inside "
-                   "the device. A runtime device is used from one thread at a time.\n",
-                   entryPoint);
-      std::abort();
-    }
-    ++depth_;
-    return Scope(this);
-#else
-    return Scope();
-#endif
-  }
-
-private:
-#ifdef DONNER_VULKAN_CHECK_EXCLUSIVE_USE
-  std::atomic<std::thread::id> owner_;  //!< Thread inside the device, or the empty id.
-  int depth_ = 0;                       //!< Nested entries by \ref owner_; read only by it.
-#endif
-};
 
 /// Vulkan API version this backend targets (see the class comment: 1.1 core only).
 constexpr uint32_t kTargetApiVersion = VK_API_VERSION_1_1;
@@ -1451,9 +1374,10 @@ struct VulkanImageAllocation {
   VkDeviceMemory memory;
 };
 
-/// Holds the device's \ref ExclusiveUseCheck for the rest of the enclosing entry point.
-#define DONNER_VULKAN_DEVICE_ENTRY() \
-  const ExclusiveUseCheck::Scope exclusiveUseScope = impl_->exclusiveUse.enter(__func__)
+/// Holds the device's \ref details::ExclusiveUseCheck for the rest of the enclosing entry point.
+#define DONNER_VULKAN_DEVICE_ENTRY()                          \
+  const details::ExclusiveUseCheck::Scope exclusiveUseScope = \
+      enterExclusiveUse("VulkanDevice", __func__)
 
 /// Vulkan state of a VulkanDevice: instance/device/queue handles plus per-resource slot tables
 /// mirroring the validated slot indices handed to the `on*` hooks.
@@ -1773,9 +1697,7 @@ struct VulkanDevice::Impl {
   }
 
   std::vector<InFlightSubmission> inFlight;  //!< Pending submissions, ascending serial.
-  /// Catches two threads inside this device at once; see \ref ExclusiveUseCheck.
-  ExclusiveUseCheck exclusiveUse;
-  uint64_t completedSerialValue = 0;  //!< Highest fence-confirmed completed serial.
+  uint64_t completedSerialValue = 0;         //!< Highest fence-confirmed completed serial.
 
   /// Latched first failure (fence wait/poll errors, validation ERROR messages). Held by
   /// unique_ptr so the messenger callback's userData pointer stays stable.
@@ -3184,6 +3106,7 @@ VulkanDevice::~VulkanDevice() {
 }
 
 VulkanDevice::BufferWriteStats VulkanDevice::bufferWriteStatsForTest() const {
+  DONNER_VULKAN_DEVICE_ENTRY();
   size_t retiredBuffers = 0;
   for (const Impl::InFlightSubmission& submission : impl_->inFlight) {
     retiredBuffers += submission.retiredBuffers.size();
@@ -3198,18 +3121,22 @@ VulkanDevice::BufferWriteStats VulkanDevice::bufferWriteStatsForTest() const {
 }
 
 void VulkanDevice::setBufferWriteByteBudgetForTest(uint64_t byteBudget) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   impl_->bufferWriteByteBudget = std::min(byteBudget, kMaxBufferByteSize);
 }
 
 void VulkanDevice::failNextSubmissionForTest(bool deviceLost) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   impl_->nextSubmissionFailure = deviceLost ? VK_ERROR_DEVICE_LOST : VK_ERROR_OUT_OF_HOST_MEMORY;
 }
 
 void VulkanDevice::setFenceWaitStepHookForTest(std::function<void()> hook) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   impl_->fenceWaitStepHookForTest = std::move(hook);
 }
 
 void VulkanDevice::setBeforeQueueSubmitHookForTest(std::function<void()> hook) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   impl_->beforeQueueSubmitHookForTest = std::move(hook);
 }
 
@@ -3303,6 +3230,7 @@ std::optional<std::chrono::steady_clock::time_point> VulkanDevice::onLastProgres
 }
 
 Status VulkanDevice::pauseSubmissionsForTest() {
+  DONNER_VULKAN_DEVICE_ENTRY();
   Impl& impl = *impl_;
   Impl::CommandBufferGate& gate = impl.commandBufferGate;
   if (gate.paused) {
@@ -3343,6 +3271,7 @@ void VulkanDevice::releasePausedCommandBuffersForTest(uint64_t count) {
 }
 
 void VulkanDevice::resumeSubmissionsForTest() {
+  // Callable from a helper thread while the owner thread waits on paused work.
   Impl::CommandBufferGate& gate = impl_->commandBufferGate;
   gate.paused = false;
   impl_->releaseGateThrough(gate.turns);
@@ -3398,6 +3327,7 @@ Result<std::vector<uint8_t>> VulkanDevice::readBackBuffer(const Buffer& buffer) 
 
 Result<VulkanDevice::TrackedTextureLayout> VulkanDevice::trackedTextureLayoutForTest(
     const Texture& texture) const {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (Status status = validateTextureHandleForBackend(texture); status.hasError()) {
     return std::move(status).error();
   }
@@ -3419,6 +3349,7 @@ Result<VulkanDevice::TrackedTextureLayout> VulkanDevice::trackedTextureLayoutFor
 }
 
 Result<bool> VulkanDevice::hasNativeViewForTest(const TextureView& view) const {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (Status status = validateTextureViewHandleForBackend(view); status.hasError()) {
     return std::move(status).error();
   }
@@ -3432,6 +3363,7 @@ Result<bool> VulkanDevice::hasNativeViewForTest(const TextureView& view) const {
 }
 
 void VulkanDevice::setImageBarrierRecordingForTest(bool enabled) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (enabled) {
     impl_->recordedBarriers.emplace();
   } else {
@@ -3441,35 +3373,37 @@ void VulkanDevice::setImageBarrierRecordingForTest(bool enabled) {
 
 std::vector<VulkanDevice::RecordedImageBarrierForTest> VulkanDevice::recordedImageBarriersForTest()
     const {
+  DONNER_VULKAN_DEVICE_ENTRY();
   return impl_->recordedBarriers.value_or(std::vector<RecordedImageBarrierForTest>{});
 }
 
 void VulkanDevice::failNextTextureUploadForTest(UploadFailureModeForTest mode) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   impl_->uploadFailureMode = mode;
 }
 
 size_t VulkanDevice::pendingTextureUploadCountForTest() const {
+  DONNER_VULKAN_DEVICE_ENTRY();
   return impl_->pendingUploads.size();
 }
 
 void VulkanDevice::deferTextureUploadPollingForTest(bool defer) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   impl_->deferUploadPolling = defer;
 }
 
 bool VulkanDevice::supportsFullIndexRange(IndexFormat format) const {
+  DONNER_VULKAN_DEVICE_ENTRY();
   return format != IndexFormat::Uint32 || impl_->fullDrawIndexUint32;
 }
 
 void VulkanDevice::disableFullUint32IndexRangeForTest() {
+  DONNER_VULKAN_DEVICE_ENTRY();
   impl_->fullDrawIndexUint32 = false;
 }
 
 bool VulkanDevice::ChecksExclusiveUseForTest() {
-#ifdef DONNER_VULKAN_CHECK_EXCLUSIVE_USE
-  return true;
-#else
-  return false;
-#endif
+  return Device::ChecksExclusiveUseForTest();
 }
 
 std::string VulkanDevice::lastErrorForTest() const {
@@ -5417,12 +5351,14 @@ bool VulkanDevice::supportsPresentation() const {
 }
 
 void VulkanDevice::forceNextAcquireOutOfDateForTest(uint32_t surfaceSlotIndex) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (VulkanSwapchain* surface = impl_->surfaceAt(surfaceSlotIndex); surface != nullptr) {
     surface->forceNextAcquireOutOfDateForTest();
   }
 }
 
 void VulkanDevice::forceMinimumImageCountOnceForTest(uint32_t surfaceSlotIndex) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   if (VulkanSwapchain* surface = impl_->surfaceAt(surfaceSlotIndex); surface != nullptr) {
     surface->forceMinimumImageCountOnceForTest();
   }
@@ -5430,6 +5366,7 @@ void VulkanDevice::forceMinimumImageCountOnceForTest(uint32_t surfaceSlotIndex) 
 
 VulkanDevice::SurfaceAcquisitionForTest VulkanDevice::surfaceAcquisitionForTest(
     uint32_t surfaceSlotIndex) const {
+  DONNER_VULKAN_DEVICE_ENTRY();
   const VulkanSwapchain* surface = impl_->surfaceAt(surfaceSlotIndex);
   if (surface == nullptr) {
     return SurfaceAcquisitionForTest{};
@@ -5444,10 +5381,12 @@ void* VulkanDevice::nativeInstance() const {
 }
 
 void VulkanDevice::forceSurfaceRetirementUnprovenForTest() {
+  DONNER_VULKAN_DEVICE_ENTRY();
   impl_->executionUncertain = true;
 }
 
 void VulkanDevice::setBeforeExternalSurfaceQueryHookForTest(std::function<void()> hook) {
+  DONNER_VULKAN_DEVICE_ENTRY();
   impl_->beforeExternalSurfaceQueryForTest = std::move(hook);
 }
 

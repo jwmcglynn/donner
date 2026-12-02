@@ -543,6 +543,10 @@ Result<uint64_t> ValidateTexelCopyInternal(const TexelCopyBufferLayout& layout,
   return *endByte;
 }
 
+/// Holds the device's \ref details::ExclusiveUseCheck for the rest of the enclosing entry point.
+#define DONNER_GPU_DEVICE_ENTRY() \
+  const details::ExclusiveUseCheck::Scope exclusiveUseScope = enterExclusiveUse("Device", __func__)
+
 uint64_t Device::NextDeviceId() {
   static std::atomic<uint64_t> counter{1};
   return counter.fetch_add(1, std::memory_order_relaxed);
@@ -663,6 +667,7 @@ void Device::retireResource(ResourceKind kind, uint32_t slotIndex, uint64_t last
 }
 
 void Device::poll() {
+  DONNER_GPU_DEVICE_ENTRY();
   if (!pendingDestroys_.empty() && !isLost()) {
     onPollBackend();
   }
@@ -680,6 +685,7 @@ void Device::poll() {
 }
 
 void Device::pollCompletionOnce() {
+  DONNER_GPU_DEVICE_ENTRY();
   if (!isLost()) {
     onPollBackend();
   }
@@ -688,6 +694,7 @@ void Device::pollCompletionOnce() {
 template <typename Record, typename Tag>
 Status Device::destroyResource(details::SlotTable<Record>& table, Handle<Tag>&& handle,
                                ResourceKind kind) {
+  DONNER_GPU_DEVICE_ENTRY();
   // Take ownership so the caller's handle is null afterwards. On any early return the local's
   // RAII release runs: a stale no-op after a successful retire below, an actual release on the
   // owning device when the handle belongs to a different device.
@@ -716,6 +723,7 @@ Status Device::destroyResource(details::SlotTable<Record>& table, Handle<Tag>&& 
 template <typename Record>
 void Device::releaseFromRaii(details::SlotTable<Record>& table, uint32_t slotIndex,
                              uint32_t generation, ResourceKind kind) {
+  DONNER_GPU_DEVICE_ENTRY();
   Record* record = table.findMutable(slotIndex, generation);
   if (record == nullptr) {
     return;  // Already destroyed explicitly (or consumed); RAII release is a no-op.
@@ -760,6 +768,7 @@ DONNER_GPU_DEFINE_RAII_RELEASE(ComputePipelineTag, computePipelines_, ComputePip
 /// handle to it.
 template <>
 void ReleaseHandleFromRaii<SurfaceTag>(Device& device, uint32_t slotIndex, uint32_t generation) {
+  const ExclusiveUseCheck::Scope exclusiveUseScope = device.enterExclusiveUse("Device", __func__);
   const Device::SurfaceRecord* record = device.surfaces_.find(slotIndex, generation);
   if (record == nullptr) {
     return;  // Already destroyed (consumed); nothing to release.
@@ -780,6 +789,7 @@ void ReleaseHandleFromRaii<SurfaceTag>(Device& device, uint32_t slotIndex, uint3
 template <>
 void ReleaseHandleFromRaii<BufferMappingTag>(Device& device, uint32_t slotIndex,
                                              uint32_t generation) {
+  const ExclusiveUseCheck::Scope exclusiveUseScope = device.enterExclusiveUse("Device", __func__);
   if (device.bufferMappings_.find(slotIndex, generation) == nullptr) {
     return;  // Already released (consumed); nothing to unmap.
   }
@@ -792,6 +802,7 @@ void ReleaseHandleFromRaii<BufferMappingTag>(Device& device, uint32_t slotIndex,
 template <>
 void ReleaseHandleFromRaii<CommandBufferTag>(Device& device, uint32_t slotIndex,
                                              uint32_t generation) {
+  const ExclusiveUseCheck::Scope exclusiveUseScope = device.enterExclusiveUse("Device", __func__);
   if (device.commandBuffers_.find(slotIndex, generation) == nullptr) {
     return;  // Already submitted (consumed); nothing to release.
   }
@@ -801,6 +812,7 @@ void ReleaseHandleFromRaii<CommandBufferTag>(Device& device, uint32_t slotIndex,
 }  // namespace details
 
 Result<Buffer> Device::createBuffer(const BufferDescriptor& descriptor) {
+  DONNER_GPU_DEVICE_ENTRY();
   if (Status status = ValidateBufferDescriptor(descriptor); status.hasError()) {
     return std::move(status).error();
   }
@@ -817,6 +829,7 @@ Result<Buffer> Device::createBuffer(const BufferDescriptor& descriptor) {
 }
 
 Result<Texture> Device::createTexture(const TextureDescriptor& descriptor) {
+  DONNER_GPU_DEVICE_ENTRY();
   if (Status status = ValidateTextureDescriptor(descriptor); status.hasError()) {
     return std::move(status).error();
   }
@@ -838,6 +851,7 @@ Result<Texture> Device::createTexture(const TextureDescriptor& descriptor) {
 }
 
 Result<TextureDescriptor> Device::textureDescriptor(const Texture& texture) const {
+  DONNER_GPU_DEVICE_ENTRY();
   Result<const TextureRecord*> record = resolve(textures_, texture, TextureTag::kName);
   if (record.hasError()) {
     return std::move(record).error();
@@ -861,6 +875,7 @@ Result<const Device::TextureRecord*> Device::resolveViewedTexture(
 
 Result<TextureView> Device::createTextureView(const Texture& texture,
                                               const TextureViewDescriptor& descriptor) {
+  DONNER_GPU_DEVICE_ENTRY();
   auto textureRecord = resolve(textures_, texture, TextureTag::kName);
   if (textureRecord.hasError()) {
     return std::move(textureRecord).error();
@@ -878,6 +893,7 @@ Result<TextureView> Device::createTextureView(const Texture& texture,
 
 Result<std::optional<TextureViewRef>> Device::borrowDefaultSampledTextureView(
     const Texture& texture, const TextureViewDescriptor& descriptor) {
+  DONNER_GPU_DEVICE_ENTRY();
   if (isLost()) {
     return Err(GpuErrorType::DeviceLost, "cannot borrow a view from a lost device");
   }
@@ -917,6 +933,7 @@ Result<Device::TextureRecord*> Device::lookupLiveOwnedTexture(uint32_t slot, uin
 
 Result<TextureViewRef> Device::createDefaultSampledTextureView(
     const Texture& texture, const TextureViewDescriptor& descriptor) {
+  DONNER_GPU_DEVICE_ENTRY();
   const uint32_t slot = texture.slotIndex();
   const uint32_t generation = texture.generation();
   auto view = createTextureView(texture, descriptor);
@@ -943,6 +960,7 @@ Result<TextureViewRef> Device::createDefaultSampledTextureView(
 }
 
 Result<Sampler> Device::createSampler(const SamplerDescriptor& descriptor) {
+  DONNER_GPU_DEVICE_ENTRY();
   if (Status status = ValidateSamplerDescriptor(descriptor); status.hasError()) {
     return std::move(status).error();
   }
@@ -956,6 +974,7 @@ Result<Sampler> Device::createSampler(const SamplerDescriptor& descriptor) {
 }
 
 Result<BindGroupLayout> Device::createBindGroupLayout(const BindGroupLayoutDescriptor& descriptor) {
+  DONNER_GPU_DEVICE_ENTRY();
   if (Status status = ValidateBindGroupLayoutDescriptor(descriptor); status.hasError()) {
     return std::move(status).error();
   }
@@ -1205,6 +1224,7 @@ Status Device::validateNoTextureAliasing(
 }
 
 Result<BindGroup> Device::createBindGroup(const BindGroupDescriptor& descriptor) {
+  DONNER_GPU_DEVICE_ENTRY();
   auto layoutRecord = resolve(bindGroupLayouts_, descriptor.layout, BindGroupLayoutTag::kName);
   if (layoutRecord.hasError()) {
     return std::move(layoutRecord).error();
@@ -1248,6 +1268,7 @@ Result<BindGroup> Device::createBindGroup(const BindGroupDescriptor& descriptor)
 }
 
 Result<PipelineLayout> Device::createPipelineLayout(const PipelineLayoutDescriptor& descriptor) {
+  DONNER_GPU_DEVICE_ENTRY();
   if (descriptor.bindGroupLayouts.size() > kMaxBindGroups) {
     return Err(GpuErrorType::LimitExceeded,
                std::format("PipelineLayoutDescriptor has {} bind group layouts, exceeding "
@@ -1275,6 +1296,7 @@ Result<PipelineLayout> Device::createPipelineLayout(const PipelineLayoutDescript
 }
 
 Result<ShaderModule> Device::createShaderModule(const ShaderModuleDescriptor& descriptor) {
+  DONNER_GPU_DEVICE_ENTRY();
   if (Status status = CheckEnum(descriptor.sourceKind, "ShaderModuleDescriptor.sourceKind");
       status.hasError()) {
     return std::move(status).error();
@@ -1365,6 +1387,7 @@ Status Device::appendPipelineBufferRequirements(
 }
 
 Result<RenderPipeline> Device::createRenderPipeline(const RenderPipelineDescriptor& descriptor) {
+  DONNER_GPU_DEVICE_ENTRY();
   auto layoutRecord = resolve(pipelineLayouts_, descriptor.layout, PipelineLayoutTag::kName);
   if (layoutRecord.hasError()) {
     return std::move(layoutRecord).error();
@@ -1403,6 +1426,7 @@ Result<RenderPipeline> Device::createRenderPipeline(const RenderPipelineDescript
 }
 
 Result<ComputePipeline> Device::createComputePipeline(const ComputePipelineDescriptor& descriptor) {
+  DONNER_GPU_DEVICE_ENTRY();
   auto layoutRecord = resolve(pipelineLayouts_, descriptor.layout, PipelineLayoutTag::kName);
   if (layoutRecord.hasError()) {
     return std::move(layoutRecord).error();
@@ -1494,6 +1518,7 @@ bool Device::onOwnsTextureBacking(uint32_t /*slotIndex*/) const {
 }
 
 Status Device::destroyBufferBacking(Buffer&& buffer) {
+  DONNER_GPU_DEVICE_ENTRY();
   // Validated before the slot is touched, so a stale or foreign handle cannot free whatever
   // occupies that slot now. The handle still goes through destroyBuffer either way, which is what
   // keeps this operation on the same destroy contract as the rest of the family: the handle is
@@ -1508,6 +1533,7 @@ Status Device::destroyBufferBacking(Buffer&& buffer) {
 }
 
 Status Device::destroyTextureBacking(Texture&& texture) {
+  DONNER_GPU_DEVICE_ENTRY();
   // Consume the owner's handle before backend hooks can pump work.
   Texture owned = std::move(texture);
   // Ownership decides whether the allocation is ours to free at all: a registration of host
@@ -1549,6 +1575,7 @@ bool Device::namesAcquiredSurfaceFrame(const Texture& texture) const {
 }
 
 bool Device::ownsTextureBacking(const Texture& texture) const {
+  DONNER_GPU_DEVICE_ENTRY();
   if (validateTextureHandleForBackend(texture).hasError()) {
     return false;
   }
@@ -1583,6 +1610,7 @@ bool Device::onWaitForSerial(uint64_t serial, double timeoutSeconds) {
 }
 
 bool Device::waitForSerial(uint64_t serial, double timeoutSeconds) {
+  DONNER_GPU_DEVICE_ENTRY();
   // Clamped at both ends before any backend converts it: the low end so a negative budget is a
   // question rather than an endless wait, the high end so a caller that means "indefinitely" and
   // writes a very large number does not overflow the clock duration every backend converts into.
@@ -1594,6 +1622,7 @@ bool Device::waitForSerial(uint64_t serial, double timeoutSeconds) {
 
 SerialWaitResult Device::waitForSerialUnlessStalled(uint64_t serial,
                                                     std::chrono::milliseconds stallBound) {
+  DONNER_GPU_DEVICE_ENTRY();
   // Clamped for the same reasons as waitForSerial's budget.
   const auto maxBound = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::duration<double>(kMaxWaitSeconds));
@@ -1602,6 +1631,7 @@ SerialWaitResult Device::waitForSerialUnlessStalled(uint64_t serial,
 }
 
 std::optional<std::chrono::steady_clock::time_point> Device::lastProgress() {
+  DONNER_GPU_DEVICE_ENTRY();
   return onLastProgress();
 }
 
@@ -1705,6 +1735,7 @@ void Device::onUnmapBuffer(uint32_t /*mappingSlotIndex*/) {}
 
 Result<BufferMapping> Device::mapBufferAsync(const Buffer& buffer, MapMode mode,
                                              uint64_t offsetBytes, uint64_t byteCount) {
+  DONNER_GPU_DEVICE_ENTRY();
   auto record = resolve(buffers_, buffer, BufferTag::kName);
   if (record.hasError()) {
     return std::move(record).error();
@@ -1770,6 +1801,7 @@ void Device::noteMappingOutcome(const BufferMapping& mapping, MapWaitOutcome out
 }
 
 Result<MapSliceReport> Device::pollMapping(const BufferMapping& mapping) {
+  DONNER_GPU_DEVICE_ENTRY();
   auto record = resolve(bufferMappings_, mapping, BufferMappingTag::kName);
   if (record.hasError()) {
     return std::move(record).error();
@@ -1788,6 +1820,7 @@ Result<MapWaitReport> Device::waitForMapping(const BufferMapping& mapping,
                                              const MapWaitParams& params,
                                              const std::function<bool()>& shouldCancel,
                                              const MapWaitTestHooks& testHooks) {
+  DONNER_GPU_DEVICE_ENTRY();
   if (Status status = ValidateMapWaitParams(params); status.hasError()) {
     return std::move(status).error();
   }
@@ -1840,6 +1873,7 @@ Result<MapWaitReport> Device::waitForMapping(const BufferMapping& mapping,
 }
 
 Result<std::span<const uint8_t>> Device::mappedBytes(const BufferMapping& mapping) const {
+  DONNER_GPU_DEVICE_ENTRY();
   auto record = resolve(bufferMappings_, mapping, BufferMappingTag::kName);
   if (record.hasError()) {
     return std::move(record).error();
@@ -1857,6 +1891,7 @@ Result<std::span<const uint8_t>> Device::mappedBytes(const BufferMapping& mappin
 }
 
 Status Device::unmapBuffer(BufferMapping&& mapping) {
+  DONNER_GPU_DEVICE_ENTRY();
   const BufferMapping consumed = std::move(mapping);
   auto record = resolve(bufferMappings_, consumed, BufferMappingTag::kName);
   if (record.hasError()) {
@@ -2007,6 +2042,7 @@ uint64_t Device::lastTextureUseSerial(uint32_t textureSlotIndex) const {
 }
 
 Result<Surface> Device::createSurface(const SurfaceDescriptor& descriptor) {
+  DONNER_GPU_DEVICE_ENTRY();
   if (Status status = ValidateNativeSurfaceHandle(descriptor.native); status.hasError()) {
     return std::move(status).error();
   }
@@ -2021,6 +2057,7 @@ Result<Surface> Device::createSurface(const SurfaceDescriptor& descriptor) {
 }
 
 Result<SurfaceCapabilities> Device::surfaceCapabilities(const Surface& surface) const {
+  DONNER_GPU_DEVICE_ENTRY();
   auto record = resolve(surfaces_, surface, SurfaceTag::kName);
   if (record.hasError()) {
     return std::move(record).error();
@@ -2029,6 +2066,7 @@ Result<SurfaceCapabilities> Device::surfaceCapabilities(const Surface& surface) 
 }
 
 Status Device::configureSurface(const Surface& surface, const SurfaceConfiguration& configuration) {
+  DONNER_GPU_DEVICE_ENTRY();
   if (Status status = ValidateSurfaceConfiguration(configuration); status.hasError()) {
     return status;
   }
@@ -2056,6 +2094,7 @@ Status Device::configureSurface(const Surface& surface, const SurfaceConfigurati
 }
 
 Result<SurfaceTexture> Device::acquireCurrentTexture(const Surface& surface) {
+  DONNER_GPU_DEVICE_ENTRY();
   auto record = resolve(surfaces_, surface, SurfaceTag::kName);
   if (record.hasError()) {
     return std::move(record).error();
@@ -2103,6 +2142,7 @@ Result<SurfaceTexture> Device::acquireCurrentTexture(const Surface& surface) {
 }
 
 Result<SurfaceStatus> Device::presentSurface(const Surface& surface) {
+  DONNER_GPU_DEVICE_ENTRY();
   auto record = resolve(surfaces_, surface, SurfaceTag::kName);
   if (record.hasError()) {
     return std::move(record).error();
@@ -2119,6 +2159,7 @@ Result<SurfaceStatus> Device::presentSurface(const Surface& surface) {
 }
 
 Status Device::abandonCurrentTexture(const Surface& surface) {
+  DONNER_GPU_DEVICE_ENTRY();
   auto record = resolve(surfaces_, surface, SurfaceTag::kName);
   if (record.hasError()) {
     return std::move(record).error();
@@ -2132,6 +2173,7 @@ Status Device::abandonCurrentTexture(const Surface& surface) {
 }
 
 Status Device::destroySurface(Surface&& surface) {
+  DONNER_GPU_DEVICE_ENTRY();
   const Surface consumed = std::move(surface);
   auto record = resolve(surfaces_, consumed, SurfaceTag::kName);
   if (record.hasError()) {
@@ -2172,11 +2214,13 @@ Device::SurfaceRecord* Device::mutableSurfaceRecord(const Surface& surface) {
 }
 
 Result<std::unique_ptr<CommandEncoder>> Device::createCommandEncoder() {
+  DONNER_GPU_DEVICE_ENTRY();
   return std::unique_ptr<CommandEncoder>(new CommandEncoder(*this));
 }
 
 Status Device::writeBuffer(const Buffer& buffer, uint64_t offsetBytes,
                            std::span<const uint8_t> data) {
+  DONNER_GPU_DEVICE_ENTRY();
   auto record = resolve(buffers_, buffer, BufferTag::kName);
   if (record.hasError()) {
     return std::move(record).error();
@@ -2213,6 +2257,7 @@ Status Device::writeBuffer(const Buffer& buffer, uint64_t offsetBytes,
 Status Device::writeTexture(const Texture& texture, std::span<const uint8_t> data,
                             const TexelCopyBufferLayout& dataLayout, const Extent2d& writeSize,
                             const Origin2d& destinationOrigin) {
+  DONNER_GPU_DEVICE_ENTRY();
   auto record = resolve(textures_, texture, TextureTag::kName);
   if (record.hasError()) {
     return std::move(record).error();
@@ -2262,6 +2307,7 @@ Status Device::writeTexture(const Texture& texture, std::span<const uint8_t> dat
 }
 
 Status Device::installObserver(DeviceObserver& observer) {
+  DONNER_GPU_DEVICE_ENTRY();
   if (observer_ != nullptr && observer_ != &observer) {
     return GpuError{GpuErrorType::InvalidState,
                     "installObserver: this device already reports to another observer; its owner "
@@ -2272,6 +2318,7 @@ Status Device::installObserver(DeviceObserver& observer) {
 }
 
 void Device::removeObserver(const DeviceObserver& observer) {
+  DONNER_GPU_DEVICE_ENTRY();
   if (observer_ == &observer) {
     observer_ = nullptr;
   }
@@ -2332,6 +2379,7 @@ Result<uint64_t> Device::submit(CommandBuffer commandBuffer) {
 }
 
 Result<uint64_t> Device::submit(std::span<CommandBuffer> commandBuffers) {
+  DONNER_GPU_DEVICE_ENTRY();
   poll();
 
   if (commandBuffers.empty()) {
@@ -2689,6 +2737,7 @@ Status Device::validateTextureViewHandleForBackend(const TextureView& textureVie
 }
 
 CommandBuffer Device::registerCommandBuffer(std::vector<Command>&& commands) {
+  DONNER_GPU_DEVICE_ENTRY();
   return allocateHandle<CommandBufferTag>(commandBuffers_,
                                           CommandBufferRecord{std::move(commands)});
 }
@@ -2811,6 +2860,7 @@ Result<std::shared_ptr<details::TextureShare>> Device::createTextureShare(
 }
 
 Result<TextureExport> Device::exportTexture(const Texture& texture) {
+  DONNER_GPU_DEVICE_ENTRY();
   auto record = resolve(textures_, texture, TextureTag::kName);
   if (record.hasError()) {
     return std::move(record).error();
@@ -2899,6 +2949,7 @@ Status Device::checkRegistrationSource(const details::TextureShare& share) const
 }
 
 Result<Texture> Device::registerTexture(const TextureExport& source) {
+  DONNER_GPU_DEVICE_ENTRY();
   if (!source.isValid()) {
     return Err(GpuErrorType::InvalidHandle, "registerTexture: the export names no texture");
   }
@@ -2957,6 +3008,7 @@ bool Device::ordersOnDevice(const details::TextureShare& share) const {
 }
 
 bool Device::waitForTextureSource(const Texture& registration, double timeoutSeconds) {
+  DONNER_GPU_DEVICE_ENTRY();
   if (validateTextureHandleForBackend(registration).hasError()) {
     return false;
   }
@@ -2984,6 +3036,7 @@ bool Device::waitForTextureSource(const Texture& registration, double timeoutSec
 
 SerialWaitResult Device::waitForTextureSourceUnlessStalled(const Texture& registration,
                                                            std::chrono::milliseconds stallBound) {
+  DONNER_GPU_DEVICE_ENTRY();
   const std::chrono::steady_clock::time_point waitStart = std::chrono::steady_clock::now();
   const auto ended = [&waitStart](SerialWaitEnd end) {
     return SerialWaitResult{end, std::chrono::duration_cast<std::chrono::milliseconds>(

@@ -8,11 +8,14 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "donner/gpu/CommandEncoder.h"
+#include "donner/gpu/DeviceObserver.h"
 #include "donner/gpu/tests/GpuTestUtils.h"
 
 using testing::Eq;
@@ -445,6 +448,149 @@ TEST(RecordingDeviceTests, SerializationContainsNoPointers) {
   RecordRepresentativeStream(device);
 
   EXPECT_THAT(device.serialize(), Not(HasSubstr("0x")));
+}
+
+TEST(RecordingDeviceTests, DeviceUsedFromAnotherThreadInTurnIsAllowed) {
+  RecordingDevice device;
+  const Buffer first =
+      GetResultOrFail(device.createBuffer(BufferDescriptor{"first", 16, BufferUsage::CopyDst}));
+  EXPECT_THAT(first.isValid(), testing::IsTrue());
+
+  std::thread([&device] {
+    const Buffer second =
+        GetResultOrFail(device.createBuffer(BufferDescriptor{"second", 16, BufferUsage::CopyDst}));
+    EXPECT_THAT(second.isValid(), testing::IsTrue());
+    device.poll();
+  }).join();
+
+  device.poll();
+}
+
+class NoOpDeviceObserver : public DeviceObserver {
+public:
+  void onBufferCreated() override {}
+  void onTextureCreated() override {}
+  void onTextureReleased() override {}
+  void onBindGroupCreated() override {}
+  void onBufferWritten(uint64_t /*byteCount*/) override {}
+  void onTextureWritten(uint64_t /*byteCount*/) override {}
+  void onSubmitted(uint64_t /*commandBufferCount*/, uint64_t /*drawCount*/) override {}
+};
+
+TEST(RecordingDeviceTests, SameThreadReentryInsideExclusiveUseIsAllowed) {
+  class ReentrantObserver : public NoOpDeviceObserver {
+  public:
+    ReentrantObserver(Device& device, Buffer handleToDrop)
+        : device_(device), handleToDrop_(std::move(handleToDrop)) {}
+    void onBufferCreated() override {
+      ++calls;
+      device_.poll();
+      handleToDrop_ = Buffer{};
+    }
+    int calls = 0;
+
+  private:
+    Device& device_;
+    Buffer handleToDrop_;
+  };
+
+  RecordingDevice device;
+  Buffer dropInsideCallback =
+      GetResultOrFail(device.createBuffer(BufferDescriptor{"drop", 16, BufferUsage::CopyDst}));
+  ReentrantObserver observer(device, std::move(dropInsideCallback));
+  ASSERT_THAT(device.installObserver(observer), IsOk());
+  const Buffer buffer =
+      GetResultOrFail(device.createBuffer(BufferDescriptor{"reentrant", 16, BufferUsage::CopyDst}));
+  EXPECT_THAT(buffer.isValid(), testing::IsTrue());
+  EXPECT_EQ(observer.calls, 1);
+  device.removeObserver(observer);
+
+  // An orderly handoff to another thread after reentry proves nesting depth returned to zero.
+  std::thread([&device] { device.poll(); }).join();
+}
+
+TEST(RecordingDeviceTests, SecondThreadInsideTheDeviceAbortsAtItsEntryPoint) {
+  if (!Device::ChecksExclusiveUseForTest()) {
+    GTEST_SKIP() << "the exclusive-use check is compiled into debug and sanitizer builds only";
+  }
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+
+  class SecondThreadObserver : public NoOpDeviceObserver {
+  public:
+    explicit SecondThreadObserver(Device& device) : device_(device) {}
+    void onBufferCreated() override {
+      std::thread([this] { device_.poll(); }).join();
+    }
+
+  private:
+    Device& device_;
+  };
+
+  EXPECT_DEATH(
+      {
+        RecordingDevice device;
+        SecondThreadObserver observer(device);
+        ASSERT_THAT(device.installObserver(observer), IsOk());
+        (void)device.createBuffer(BufferDescriptor{"trigger", 16, BufferUsage::CopyDst});
+      },
+      "Device::poll entered from a second thread");
+}
+
+TEST(RecordingDeviceTests, SecondThreadRaiiHandleReleaseAbortsAtItsEntryPoint) {
+  if (!Device::ChecksExclusiveUseForTest()) {
+    GTEST_SKIP() << "the exclusive-use check is compiled into debug and sanitizer builds only";
+  }
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+
+  class SecondThreadDropObserver : public NoOpDeviceObserver {
+  public:
+    explicit SecondThreadDropObserver(Buffer handle) : handle_(std::move(handle)) {}
+    void onBufferCreated() override {
+      std::thread([this] { handle_ = Buffer{}; }).join();
+    }
+
+  private:
+    Buffer handle_;
+  };
+
+  EXPECT_DEATH(
+      {
+        RecordingDevice device;
+        Buffer handle = GetResultOrFail(
+            device.createBuffer(BufferDescriptor{"victim", 16, BufferUsage::CopyDst}));
+        SecondThreadDropObserver observer(std::move(handle));
+        ASSERT_THAT(device.installObserver(observer), IsOk());
+        (void)device.createBuffer(BufferDescriptor{"trigger", 16, BufferUsage::CopyDst});
+      },
+      "Device::releaseFromRaii entered from a second thread");
+}
+
+TEST(RecordingDeviceTests, SecondThreadCommandEncoderRecordingAbortsAtItsEntryPoint) {
+  if (!Device::ChecksExclusiveUseForTest()) {
+    GTEST_SKIP() << "the exclusive-use check is compiled into debug and sanitizer builds only";
+  }
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+
+  class SecondThreadEncoderObserver : public NoOpDeviceObserver {
+  public:
+    explicit SecondThreadEncoderObserver(CommandEncoder& encoder) : encoder_(encoder) {}
+    void onBufferCreated() override {
+      std::thread([this] { (void)encoder_.recordedCommandCount(); }).join();
+    }
+
+  private:
+    CommandEncoder& encoder_;
+  };
+
+  EXPECT_DEATH(
+      {
+        RecordingDevice device;
+        std::unique_ptr<CommandEncoder> encoder = GetResultOrFail(device.createCommandEncoder());
+        SecondThreadEncoderObserver observer(*encoder);
+        ASSERT_THAT(device.installObserver(observer), IsOk());
+        (void)device.createBuffer(BufferDescriptor{"trigger", 16, BufferUsage::CopyDst});
+      },
+      "CommandEncoder::recordedCommandCount entered from a second thread");
 }
 
 }  // namespace

@@ -67,6 +67,9 @@ std::optional<GpuError> ValidateVertexBufferRange(std::string_view operation,
 
 }  // namespace
 
+#define DONNER_GPU_ENCODER_ENTRY() \
+  const auto exclusiveUseScope = device_->enterExclusiveUse("CommandEncoder", __func__)
+
 Status RenderPassEncoder::setPipeline(const RenderPipeline& pipeline) {
   return encoder_->passSetPipeline(pipeline);
 }
@@ -251,6 +254,7 @@ Result<CommandEncoder::ResolvedBindGroup> CommandEncoder::validateBoundBindGroup
 }
 
 Result<RenderPassEncoder*> CommandEncoder::beginRenderPass(const RenderPassDescriptor& descriptor) {
+  DONNER_GPU_ENCODER_ENTRY();
   if (std::optional<GpuError> error = checkRecordable(PassKind::None)) {
     return fail(std::move(*error)).error();
   }
@@ -355,6 +359,7 @@ Result<RenderPassEncoder*> CommandEncoder::beginRenderPass(const RenderPassDescr
 }
 
 Status CommandEncoder::passSetPipeline(const RenderPipeline& pipeline) {
+  DONNER_GPU_ENCODER_ENTRY();
   if (std::optional<GpuError> error = checkRecordable(PassKind::Render)) {
     return fail(std::move(*error));
   }
@@ -397,6 +402,7 @@ Status CommandEncoder::passSetPipeline(const RenderPipeline& pipeline) {
 }
 
 Status CommandEncoder::passSetBindGroup(uint32_t index, const BindGroup& bindGroup) {
+  DONNER_GPU_ENCODER_ENTRY();
   if (std::optional<GpuError> error = checkRecordable(PassKind::None)) {
     return fail(std::move(*error));
   }
@@ -484,6 +490,7 @@ Status CommandEncoder::revalidateBindGroupEntry(const BindGroupEntry& entry,
 
 Status CommandEncoder::passSetVertexBuffer(uint32_t slot, const Buffer& buffer,
                                            uint64_t offsetBytes) {
+  DONNER_GPU_ENCODER_ENTRY();
   if (std::optional<GpuError> error = checkRecordable(PassKind::Render)) {
     return fail(std::move(*error));
   }
@@ -517,6 +524,7 @@ Status CommandEncoder::passSetVertexBuffer(uint32_t slot, const Buffer& buffer,
 
 Status CommandEncoder::passSetIndexBuffer(const Buffer& buffer, IndexFormat format,
                                           uint64_t offsetBytes) {
+  DONNER_GPU_ENCODER_ENTRY();
   if (std::optional<GpuError> error = checkRecordable(PassKind::Render)) {
     return fail(std::move(*error));
   }
@@ -560,6 +568,7 @@ Status CommandEncoder::passSetIndexBuffer(const Buffer& buffer, IndexFormat form
 }
 
 Status CommandEncoder::passSetScissorRect(uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
+  DONNER_GPU_ENCODER_ENTRY();
   if (std::optional<GpuError> error = checkRecordable(PassKind::Render)) {
     return fail(std::move(*error));
   }
@@ -578,6 +587,7 @@ Status CommandEncoder::passSetScissorRect(uint32_t x, uint32_t y, uint32_t width
 
 Status CommandEncoder::passSetViewport(float x, float y, float width, float height, float minDepth,
                                        float maxDepth) {
+  DONNER_GPU_ENCODER_ENTRY();
   if (std::optional<GpuError> error = checkRecordable(PassKind::Render)) {
     return fail(std::move(*error));
   }
@@ -598,6 +608,7 @@ Status CommandEncoder::passSetViewport(float x, float y, float width, float heig
 
 Status CommandEncoder::passDraw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
                                 uint32_t firstInstance) {
+  DONNER_GPU_ENCODER_ENTRY();
   if (std::optional<GpuError> error = checkRecordable(PassKind::Render)) {
     return fail(std::move(*error));
   }
@@ -620,6 +631,7 @@ Status CommandEncoder::passDraw(uint32_t vertexCount, uint32_t instanceCount, ui
 Status CommandEncoder::passDrawIndexed(uint32_t indexCount, uint32_t instanceCount,
                                        uint32_t firstIndex, int32_t baseVertex,
                                        uint32_t firstInstance) {
+  DONNER_GPU_ENCODER_ENTRY();
   if (std::optional<GpuError> error = checkRecordable(PassKind::Render)) {
     return fail(std::move(*error));
   }
@@ -690,6 +702,7 @@ Status CommandEncoder::validateVertexSlots(std::string_view operation, uint64_t 
 }
 
 Status CommandEncoder::passEnd() {
+  DONNER_GPU_ENCODER_ENTRY();
   if (std::optional<GpuError> error = checkRecordable(PassKind::Render)) {
     return fail(std::move(*error));
   }
@@ -704,6 +717,7 @@ Status CommandEncoder::copyTextureToBuffer(const TexelCopyTextureInfo& source,
                                            const Buffer& destination,
                                            const TexelCopyBufferLayout& destinationLayout,
                                            const Extent2d& copySize) {
+  DONNER_GPU_ENCODER_ENTRY();
   if (std::optional<GpuError> error = checkRecordable(PassKind::None)) {
     return fail(std::move(*error));
   }
@@ -832,6 +846,7 @@ Status CommandEncoder::validateCopyExtent(const Extent2d& copySize, const Origin
 Status CommandEncoder::copyTextureToTexture(const Texture& source, const Texture& destination,
                                             const Extent2d& copySize, const Origin2d& sourceOrigin,
                                             const Origin2d& destinationOrigin) {
+  DONNER_GPU_ENCODER_ENTRY();
   if (std::optional<GpuError> error = checkRecordable(PassKind::None)) {
     return fail(std::move(*error));
   }
@@ -868,6 +883,7 @@ Status CommandEncoder::copyTextureToTexture(const Texture& source, const Texture
 
 Result<ComputePassEncoder*> CommandEncoder::beginComputePass(
     const ComputePassDescriptor& descriptor) {
+  DONNER_GPU_ENCODER_ENTRY();
   if (std::optional<GpuError> error = checkRecordable(PassKind::None)) {
     return fail(std::move(*error)).error();
   }
@@ -883,6 +899,7 @@ Result<ComputePassEncoder*> CommandEncoder::beginComputePass(
 }
 
 Status CommandEncoder::computePassSetPipeline(const ComputePipeline& pipeline) {
+  DONNER_GPU_ENCODER_ENTRY();
   if (std::optional<GpuError> error = checkRecordable(PassKind::Compute)) {
     return fail(std::move(*error));
   }
@@ -901,6 +918,7 @@ Status CommandEncoder::computePassSetPipeline(const ComputePipeline& pipeline) {
 
 Status CommandEncoder::computePassDispatch(uint32_t workgroupCountX, uint32_t workgroupCountY,
                                            uint32_t workgroupCountZ) {
+  DONNER_GPU_ENCODER_ENTRY();
   if (std::optional<GpuError> error = checkRecordable(PassKind::Compute)) {
     return fail(std::move(*error));
   }
@@ -934,6 +952,7 @@ Status CommandEncoder::computePassDispatch(uint32_t workgroupCountX, uint32_t wo
 }
 
 Status CommandEncoder::computePassEnd() {
+  DONNER_GPU_ENCODER_ENTRY();
   if (std::optional<GpuError> error = checkRecordable(PassKind::Compute)) {
     return fail(std::move(*error));
   }
@@ -945,6 +964,7 @@ Status CommandEncoder::computePassEnd() {
 }
 
 Result<CommandBuffer> CommandEncoder::finish() {
+  DONNER_GPU_ENCODER_ENTRY();
   if (firstError_) {
     return *firstError_;
   }
