@@ -192,6 +192,7 @@ public:
     if (lines_.empty()) {
       lines_.emplace_back();  // Always keep at least one line
     }
+    invalidateLineOffsets();
   }
 
   /**
@@ -216,11 +217,11 @@ public:
 
   /// Byte count of the joined text without constructing a copy of it.
   std::size_t byteLength() const {
-    std::size_t result = lines_.empty() ? 0u : lines_.size() - 1u;
-    for (const Line& line : lines_) {
-      result += line.size();
+    if (lines_.empty()) {
+      return 0u;
     }
-    return result;
+    ensureLineOffsets();
+    return lineByteOffsets_.back() + lines_.back().size();
   }
 
   /**
@@ -294,6 +295,7 @@ public:
    */
   Line& getLineGlyphsMutable(int line) {
     UTILS_RELEASE_ASSERT(line >= 0 && line < static_cast<int>(lines_.size()));
+    invalidateLineOffsets();
 
     return lines_[line];
   }
@@ -308,6 +310,7 @@ public:
    */
   int insertTextAt(Coordinates& /* inout */ where, std::string_view text, bool indent = false) {
     UTILS_RELEASE_ASSERT(!lines_.empty());
+    invalidateLineOffsets();
 
     // Calculate initial indentation
     int autoIndentStart =
@@ -457,6 +460,7 @@ public:
       // Remove everything between
       removeLine(start.line + 1, actualEnd.line + 1);
     }
+    invalidateLineOffsets();
   }
 
   /**
@@ -464,6 +468,7 @@ public:
    * existing line. Returns a reference to the newly inserted line.
    */
   Line& insertLine(int index, int column = 0) {
+    invalidateLineOffsets();
     if (index < 0) {
       index = 0;
     }
@@ -500,6 +505,7 @@ public:
     if (lines_.empty()) {
       lines_.emplace_back();
     }
+    invalidateLineOffsets();
   }
 
   /**
@@ -519,6 +525,7 @@ public:
     if (lines_.empty()) {
       lines_.emplace_back();
     }
+    invalidateLineOffsets();
   }
 
   /**
@@ -676,16 +683,13 @@ public:
       return 0;
     }
 
+    ensureLineOffsets();
     if (coords.line >= static_cast<int>(lines_.size())) {
-      return estimatedSize() == 0 ? 0 : estimatedSize() - 1;
+      return lineByteOffsets_.back() + lines_.back().size();
     }
 
     const int lineNumber = std::max(0, coords.line);
-    std::size_t offset = 0;
-    for (int line = 0; line < lineNumber; ++line) {
-      offset += lines_[line].size() + 1;
-    }
-
+    const std::size_t offset = lineByteOffsets_[lineNumber];
     const int charIndex = getCharacterIndex(Coordinates(lineNumber, std::max(0, coords.column)));
     return offset +
            std::min<std::size_t>(static_cast<std::size_t>(charIndex), lines_[lineNumber].size());
@@ -705,24 +709,15 @@ public:
       return Coordinates(0, 0);
     }
 
-    std::size_t remaining = offset;
-    for (int line = 0; line < static_cast<int>(lines_.size()); ++line) {
-      const std::size_t lineBytes = lines_[line].size();
-      if (remaining <= lineBytes) {
-        return Coordinates(line, getCharacterColumn(line, static_cast<int>(remaining)));
-      }
-
-      remaining -= lineBytes;
-      if (line + 1 >= static_cast<int>(lines_.size())) {
-        return Coordinates(line, getLineMaxColumn(line));
-      }
-
-      // Consume the '\n' separator between this line and the next.
-      --remaining;
+    ensureLineOffsets();
+    const auto it = std::upper_bound(lineByteOffsets_.begin(), lineByteOffsets_.end(), offset);
+    const int line =
+        it == lineByteOffsets_.begin() ? 0 : static_cast<int>((it - lineByteOffsets_.begin()) - 1);
+    const std::size_t remaining = offset - lineByteOffsets_[line];
+    if (remaining <= lines_[line].size()) {
+      return Coordinates(line, getCharacterColumn(line, static_cast<int>(remaining)));
     }
-
-    const int lastLine = static_cast<int>(lines_.size()) - 1;
-    return Coordinates(lastLine, getLineMaxColumn(lastLine));
+    return Coordinates(line, getLineMaxColumn(line));
   }
 
   /**
@@ -734,12 +729,33 @@ private:
   /// Text split into lines.
   Lines lines_;
 
+  /// Cached starting byte offset of each line in the joined buffer text.
+  mutable std::vector<std::size_t> lineByteOffsets_;
+
+  /// True when \ref lineByteOffsets_ must be recomputed before use.
+  mutable bool lineByteOffsetsDirty_ = true;
+
   /// Number of spaces per tab character.
   int tabSize_ = 2;
 
   /// Whether or not tabs are converted to spaces on insert.
   // TODO: Make this settable from the public API.
   bool expandTabsToSpaces_ = true;
+
+  void invalidateLineOffsets() { lineByteOffsetsDirty_ = true; }
+
+  void ensureLineOffsets() const {
+    if (!lineByteOffsetsDirty_) {
+      return;
+    }
+    lineByteOffsets_.resize(lines_.size());
+    std::size_t offset = 0;
+    for (std::size_t i = 0; i < lines_.size(); ++i) {
+      lineByteOffsets_[i] = offset;
+      offset += lines_[i].size() + 1;
+    }
+    lineByteOffsetsDirty_ = false;
+  }
 
   /**
    * Helper: turn a string_view into a Line of Glyphs.
@@ -754,6 +770,7 @@ private:
   }
 
   Line& insertLineAfterSplit(int index, int charIndex) {
+    invalidateLineOffsets();
     if (index < 0) {
       index = 0;
     }
@@ -808,6 +825,7 @@ private:
    * given coordinate, shifting glyphs to the right.
    */
   void insertSubstr(Coordinates& where, std::string_view text, bool /*indent*/) {
+    invalidateLineOffsets();
     auto& line = lines_[where.line];
     // Bound the column
     where.column = std::min(where.column, (int)line.size());
@@ -822,6 +840,7 @@ private:
    * Insert a newline at the given coordinate (splits the line).
    */
   void newLine(Coordinates& where) {
+    invalidateLineOffsets();
     auto& oldLine = lines_[where.line];
     // Everything after 'where.column' goes to the new line
     Line newLine;

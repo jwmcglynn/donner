@@ -424,20 +424,17 @@ TEST(TextBufferTests, LineByteOffsetCacheStaysConsistentAcrossAllMutators) {
   Coordinates where(2, 2);
   buffer.insertTextAt(where, "12\n34");
   EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
-  EXPECT_THAT(buffer.getByteOffset(Coordinates(4, 0)),
-              testing::Eq(buffer.getText().find("gamma")));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(4, 0)), testing::Eq(buffer.getText().find("gamma")));
   EXPECT_THAT(buffer.getCoordinatesAtByteOffset(buffer.getText().find("gamma")),
               testing::Eq(Coordinates(4, 0)));
 
   buffer.deleteRange(Coordinates(1, 0), Coordinates(2, 0));
   EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
-  EXPECT_THAT(buffer.getByteOffset(Coordinates(3, 0)),
-              testing::Eq(buffer.getText().find("gamma")));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(3, 0)), testing::Eq(buffer.getText().find("gamma")));
 
   buffer.removeLine(0);
   EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
-  EXPECT_THAT(buffer.getByteOffset(Coordinates(2, 0)),
-              testing::Eq(buffer.getText().find("gamma")));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(2, 0)), testing::Eq(buffer.getText().find("gamma")));
 }
 
 }  // namespace donner::editor
