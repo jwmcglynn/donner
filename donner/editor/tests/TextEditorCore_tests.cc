@@ -2902,4 +2902,54 @@ stroke: var(--glow); stroke-width: calc(12px - 10px); }</style>
   }
 }
 
+TEST_F(TextEditorCoreTests, MalformedUtf8ForwardAndBackwardGlyphBoundariesAgree) {
+  for (const std::string& input : {
+           std::string("\xC3"
+                       "ab"),
+           std::string("\xE2"
+                       "abc"),
+           std::string("\xE2\x80"
+                       "ab"),
+           std::string("\xF0\x9F\x98"
+                       "ab"),
+           std::string("a\xE2"),
+           std::string("a\xE2\x80"),
+       }) {
+    SCOPED_TRACE(input);
+    editor_.setText(input);
+    const int maxCol = editor_.buffer().getLineMaxColumn(0);
+    std::vector<int> forwardCols;
+    editor_.setCursorPosition(Coordinates(0, 0));
+    forwardCols.push_back(editor_.getCursorPosition().column);
+    for (int step = 0; step < maxCol; ++step) {
+      editor_.moveRight();
+      forwardCols.push_back(editor_.getCursorPosition().column);
+    }
+
+    std::vector<int> backwardCols;
+    backwardCols.push_back(editor_.getCursorPosition().column);
+    for (int step = 0; step < maxCol; ++step) {
+      editor_.moveLeft();
+      backwardCols.push_back(editor_.getCursorPosition().column);
+    }
+    std::reverse(backwardCols.begin(), backwardCols.end());
+    EXPECT_THAT(backwardCols, testing::ElementsAreArray(forwardCols));
+  }
+
+  // Backspace and delete on `\xE2abc` keep exact column counts and leave ASCII bytes intact.
+  editor_.setText(
+      std::string("\xE2"
+                  "abc"));
+  editor_.setCursorPosition(Coordinates(0, 3));  // Before 'c'.
+  editor_.backspace();
+  EXPECT_THAT(editor_.getText(), testing::Eq(std::string("\xE2"
+                                                         "ac")));
+  EXPECT_THAT(editor_.getCursorPosition(), testing::Eq(Coordinates(0, 2)));
+
+  editor_.setCursorPosition(Coordinates(0, 0));
+  editor_.delete_();
+  EXPECT_THAT(editor_.getText(), testing::Eq("ac"));
+  EXPECT_THAT(editor_.getCursorPosition(), testing::Eq(Coordinates(0, 0)));
+}
+
 }  // namespace donner::editor

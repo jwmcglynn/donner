@@ -360,4 +360,42 @@ TEST(TextBuffer, GetCoordinatesAtByteOffsetResolvesMultilineBoundaries) {
   EXPECT_EQ(buffer.getCoordinatesAtByteOffset(999), Coordinates(2, 2));
 }
 
+TEST(TextBufferTests, TruncatedUtf8LeadsOnlyConsumeActualContinuationBytes) {
+  TextBuffer buffer;
+  buffer.setText(
+      std::string("\xC3"
+                  "a\n"
+                  "\xE2"
+                  "abc\n"
+                  "\xE2\x80"
+                  "ab\n"
+                  "\xF0\x9F\x98"
+                  "z\n"
+                  "a\xE2"));
+
+  EXPECT_THAT(buffer.getLineCharacterCount(0), testing::Eq(2));
+  EXPECT_THAT(buffer.getLineMaxColumn(0), testing::Eq(2));
+  EXPECT_THAT(buffer.getCharacterIndex(Coordinates(0, 1)), testing::Eq(1));
+  EXPECT_THAT(buffer.getCharacterColumn(0, 1), testing::Eq(1));
+
+  EXPECT_THAT(buffer.getLineCharacterCount(1), testing::Eq(4));
+  EXPECT_THAT(buffer.getLineMaxColumn(1), testing::Eq(4));
+  EXPECT_THAT(buffer.getCharacterIndex(Coordinates(1, 1)), testing::Eq(1));
+  EXPECT_THAT(buffer.getCharacterIndex(Coordinates(1, 3)), testing::Eq(3));
+
+  EXPECT_THAT(buffer.getLineCharacterCount(2), testing::Eq(3));
+  EXPECT_THAT(buffer.getLineMaxColumn(2), testing::Eq(3));
+  EXPECT_THAT(buffer.getCharacterIndex(Coordinates(2, 1)), testing::Eq(2));
+  EXPECT_THAT(buffer.getCharacterColumn(2, 2), testing::Eq(1));
+
+  EXPECT_THAT(buffer.getLineCharacterCount(3), testing::Eq(2));
+  EXPECT_THAT(buffer.getLineMaxColumn(3), testing::Eq(2));
+  EXPECT_THAT(buffer.getCharacterIndex(Coordinates(3, 1)), testing::Eq(3));
+  EXPECT_THAT(buffer.getCharacterColumn(3, 3), testing::Eq(1));
+
+  EXPECT_THAT(buffer.getLineCharacterCount(4), testing::Eq(2));
+  EXPECT_THAT(buffer.getLineMaxColumn(4), testing::Eq(2));
+  EXPECT_THAT(buffer.getCharacterIndex(Coordinates(4, 2)), testing::Eq(2));
+}
+
 }  // namespace donner::editor
