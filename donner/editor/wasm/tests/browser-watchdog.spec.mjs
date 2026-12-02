@@ -183,7 +183,13 @@ test("Linux measurement preserves elapsed and snapshot-size bounds", () => {
   fs.writeFileSync(path.join(procRoot, String(pid), "status"), "VmRSS: 7 kB\n");
   let clocks = 0;
   assert.throws(
-    () => processRows({ platform: "linux", procRoot, now: () => ++clocks === 1 ? 0 : 1001 }),
+    () =>
+      processRows({
+        platform: "linux",
+        procRoot,
+        measurementBudgetMs: 1000,
+        now: () => ++clocks === 1 ? 0 : 1001,
+      }),
     /measurement deadline/,
   );
   assert.throws(
@@ -336,7 +342,7 @@ test("process measurement failure does not prevent termination", async () => {
   const result = await superviseCase(process.execPath, ["-e", "while(true){}"], {
     outputDir: directory(),
     intervalMs: 20,
-    heartbeatLimitMs: 200,
+    unmeasuredLimitMs: 200,
     sampleProcesses: () => {
       throw new Error("simulated ps failure");
     },
@@ -1142,4 +1148,105 @@ test("the driver preload still fails when no process listing succeeds", async ()
   const result = await runUnderDriverPreload(kSpawnAndStop, "all");
   assert.notEqual(result.code, 0);
   assert.match(result.output, /simulated ps timeout/);
+});
+
+test("process listing uses a stall-guard deadline rather than a one-second budget", () => {
+  const calls = [];
+  const rows = processRows({
+    platform: "darwin",
+    execFile: (file, args, options) => {
+      calls.push({ file, args, options });
+      return "42 1 42 128 Mon Dec  1 00:00:00 2026 /usr/bin/node\n";
+    },
+  });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].pid, 42);
+  assert.equal(calls.length, 1);
+  assert.ok(
+    calls[0].options.timeout >= 10000,
+    `expected stall-guard ps timeout >= 10000 ms, got ${calls[0].options.timeout}`,
+  );
+
+  const procRoot = directory();
+  const pid = 123456;
+  fs.mkdirSync(path.join(procRoot, String(pid)));
+  const fields = ["S", "10", "42", ...Array(16).fill("0"), "901", "0", "0"];
+  fs.writeFileSync(path.join(procRoot, String(pid), "stat"), `${pid} (worker) ${fields.join(" ")}`);
+  fs.writeFileSync(path.join(procRoot, String(pid), "status"), "VmRSS: 7 kB\n");
+  let clocks = 0;
+  // A 2.5 s listing under heavy host load must succeed within the default stall-guard budget.
+  const slowLinuxRows = processRows({
+    platform: "linux",
+    procRoot,
+    now: () => ++clocks === 1 ? 0 : 2500,
+  });
+  assert.equal(slowLinuxRows.length, 1);
+  assert.equal(slowLinuxRows[0].pid, pid);
+});
+
+test("repeated process-listing failures still enforce the application heartbeat", async () => {
+  const outputDir = directory();
+  const heartbeatFile = path.join(outputDir, "heartbeat");
+  const script = `const fs=require('node:fs'); const atMs=Date.now()-6000;
+    setInterval(()=>fs.writeFileSync(process.env.DONNER_WATCHDOG_HEARTBEAT,
+      JSON.stringify({phase:'active',sessionId:'stale',atMs})),20);`;
+  const result = await superviseCase(process.execPath, ["-e", script], {
+    outputDir,
+    heartbeatFile,
+    intervalMs: 20,
+    sampleProcesses: () => {
+      throw new Error("simulated ps timeout");
+    },
+  });
+  assert.equal(result.reason, "test heartbeat stopped");
+  assert.notEqual(
+    result.measurementFailures.length,
+    0,
+    `expected recorded measurement failures, got ${JSON.stringify(result)}`,
+  );
+  assert.deepEqual(result.cleanup, { groupGone: true, survivors: [] });
+});
+
+test("unmeasured process tree survives a ten-second stall and fails past thirty seconds", async () => {
+  let surviveClockMs = 1000000;
+  let surviveCalls = 0;
+  const survived = await superviseCase(
+    process.execPath,
+    ["-e", "setTimeout(() => process.exit(0), 250)"],
+    {
+      outputDir: directory(),
+      intervalMs: 20,
+      heartbeatLimitMs: 5000,
+      now: () => surviveClockMs,
+      sampleProcesses: () => {
+        if (++surviveCalls === 1) {
+          surviveClockMs += 10500;
+          throw new Error("simulated 10.5s ps stall");
+        }
+        surviveClockMs += 100;
+        return processRows();
+      },
+    },
+  );
+  assert.equal(survived.reason, null);
+  assert.equal(survived.exit.code, 0);
+  assert.equal(survived.measurementFailures.length, 1);
+  assert.equal(survived.measurementFailures[0].atMs, 10500);
+  assert.ok(survived.samples.length > 0, "sampling must resume after a ten-second stall");
+
+  let failClockMs = 2000000;
+  const failed = await superviseCase(process.execPath, ["-e", "while(true){}"], {
+    outputDir: directory(),
+    intervalMs: 20,
+    heartbeatLimitMs: 5000,
+    now: () => failClockMs,
+    sampleProcesses: () => {
+      failClockMs += 15500;
+      throw new Error("simulated persistent ps stall");
+    },
+  });
+  assert.match(failed.reason, /measurement failed: simulated persistent ps stall/);
+  assert.equal(failed.measurementFailures.length, 2);
+  assert.equal(failed.measurementFailures[1].atMs, 31000);
+  assert.deepEqual(failed.cleanup, { groupGone: true, survivors: [] });
 });

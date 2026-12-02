@@ -2,10 +2,20 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
-function darwinProcessRows() {
-  const output = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,rss=,lstart=,comm="], {
+/**
+ * Stall-guard deadline for a single process-table listing. A loaded CI host can take several
+ * seconds to run `/bin/ps` or scan `/proc`; this caps a genuinely hung listing without aborting
+ * healthy runs under load.
+ */
+exports.kListingDeadlineMs = 10_000;
+
+function darwinProcessRows({
+  measurementBudgetMs = exports.kListingDeadlineMs,
+  execFile = execFileSync,
+} = {}) {
+  const output = execFile("/bin/ps", ["-axo", "pid=,ppid=,pgid=,rss=,lstart=,comm="], {
     encoding: "utf8",
-    timeout: 1000,
+    timeout: measurementBudgetMs,
     maxBuffer: 4 * 1024 * 1024,
   });
   return output.trim().split("\n").map((line) => {
@@ -28,11 +38,12 @@ exports.processRows = function processRows({
   platform = process.platform,
   procRoot = "/proc",
   now = () => performance.now(),
-  measurementBudgetMs = 1000,
+  measurementBudgetMs = exports.kListingDeadlineMs,
   maxSnapshotBytes = 4 * 1024 * 1024,
   maxEntries = 65536,
+  execFile = execFileSync,
 } = {}) {
-  if (platform !== "linux") return darwinProcessRows();
+  if (platform !== "linux") return darwinProcessRows({ measurementBudgetMs, execFile });
   const started = now();
   let entries = 0;
   let bytes = 0;
