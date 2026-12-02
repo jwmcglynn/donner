@@ -699,9 +699,10 @@ bool MatchesComposedTranslation(const Transform2d& newCanvasFromBitmap,
   if (!newCanvasFromBitmap.isTranslation()) {
     return false;
   }
-  const Transform2d composeDelta = newCanvasFromBitmap.inverse() * composedCanvasFromBitmap;
-  return composeDelta.isTranslation() &&
-         WithoutComposeTranslationResidue(composeDelta).isIdentity();
+  const Transform2d composedCanvasFromNewCanvas =
+      newCanvasFromBitmap.inverse() * composedCanvasFromBitmap;
+  return composedCanvasFromNewCanvas.isTranslation() &&
+         WithoutComposeTranslationResidue(composedCanvasFromNewCanvas).isIdentity();
 }
 
 }  // namespace
