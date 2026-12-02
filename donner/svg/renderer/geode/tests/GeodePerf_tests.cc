@@ -2,17 +2,18 @@
 /// Geode perf-counter assertions.
 ///
 /// These tests are the durable regression signal for the renderer's
-/// performance work. They assert `GeodeCounters` ceilings - steady-state
+/// performance work. They assert exact `GeodeCounters` values - steady-state
 /// buffer / bindgroup / texture / submit / path-encode counts - on
 /// representative SVG fixtures.
 ///
-/// Counter ceilings are deterministic; wall-clock budgets are not. That's
+/// Counter values are deterministic; wall-clock budgets are not. That's
 /// why these tests (not the benchmark harness) are the CI gate.
 ///
-/// Ceilings track CURRENT observed behaviour with a little slack, so the
-/// tests pass today. Each optimization that lands tightens the ceiling(s)
-/// it targets; the trailing comment beside each assertion records the
-/// steady-state target it drives toward.
+/// Counter assertions pin exact measured values rather than loose ceilings, so
+/// both a regression and an unrecorded improvement fail the suite until the
+/// expected count is updated. Cold first-frame baselines run on a fresh logical
+/// context over the shared physical GPU root so their counts do not depend on
+/// test order or sharding.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -59,11 +60,9 @@ constexpr std::string_view kSimpleShapesSvg = R"SVG(
 
 /// Inline fixture: a single defined shape referenced by eight `<use>`
 /// instances at distinct positions. The whole document resolves to
-/// eight draws of the same source entity - exactly the shape
-/// `<use>` instancing targets. Today these draw as
-/// eight separate GPU calls; `sameSourceDrawPairs` should report
-/// seven (= 8 − 1) adjacent-same-source pairs, which is the draw-call
-/// savings an instancing pass would unlock.
+/// eight draws of the same source entity, which the batcher collapses
+/// into one instanced GPU draw; `sameSourceDrawPairs` still reports
+/// seven (= 8 - 1) adjacent-same-source pairs detected before batching.
 constexpr std::string_view kUseHeavySvg = R"SVG(
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
      viewBox="0 0 400 100">
@@ -182,6 +181,17 @@ protected:
     }();
     return device;
   }
+
+  /// Fresh logical context over the shared physical GPU root, so cold first-frame baselines start
+  /// from empty per-context pools regardless of test order or sharding.
+  static std::shared_ptr<geode::GeodeDevice> freshContextOnSharedRoot() {
+    const std::shared_ptr<geode::GeodeDevice> root = sharedDevice();
+    if (!root) {
+      return nullptr;
+    }
+    return std::shared_ptr<geode::GeodeDevice>(geode::GeodeDevice::CreateOverPhysicalDeviceOwner(
+        root->physicalDeviceOwner(), root->textureFormat()));
+  }
 };
 
 // ---------------------------------------------------------------------------
@@ -189,14 +199,14 @@ protected:
 // ---------------------------------------------------------------------------
 
 TEST_F(GeodePerfTest, SimpleShapes_BaselineCeilings) {
-  auto device = sharedDevice();
-  ASSERT_TRUE(device) << "GeodeDevice::CreateHeadless failed";
+  auto device = freshContextOnSharedRoot();
+  ASSERT_TRUE(device) << "GeodeDevice::CreateOverPhysicalDeviceOwner failed";
 
   geode::GeodeCounters c = renderAndGetCounters(kSimpleShapesSvg, device);
 
-  // Emit observed values for the next run's ceiling review. Prefer
-  // RecordProperty over printf so the numbers survive in the test log
-  // without polluting stdout on success.
+  // Emit observed values for diagnostic review. Prefer RecordProperty over
+  // printf so the numbers survive in the test log without polluting stdout on
+  // success.
   RecordProperty("bufferCreates", std::to_string(c.bufferCreates));
   RecordProperty("bindgroupCreates", std::to_string(c.bindgroupCreates));
   RecordProperty("textureCreates", std::to_string(c.textureCreates));
@@ -209,39 +219,30 @@ TEST_F(GeodePerfTest, SimpleShapes_BaselineCeilings) {
   RecordProperty("textureWriteBytes", std::to_string(c.textureWriteBytes));
   printCounters(::testing::UnitTest::GetInstance()->current_test_info()->name(), c);
 
-  // Observed 2026-04-19 on macOS/Metal, M4 Pro:
-  //   baseline:           bufferCreates=13
-  //   ssbo+vb arenas:     bufferCreates=7
-  //   pooled uniforms:    bufferCreates=5 (4 arenas + 1 readback,
-  //                       arenas lazily grown - some frames only
-  //                       touch 3 arenas)
-  //   device dummies + texture pool: target fresh on first frame;
-  //                       repeat-render is 0, see `*_ZeroTextures` below).
-  //   draw instrumentation: drawCalls=3 (one per solid fill),
-  //                       pipelineSwitches=1 (solid pipeline only).
-  EXPECT_LE(c.pathEncodes, 5u);  // Target = 0 on unchanged-geometry frames.
-  // Analytic dual-ray fill: each draw now binds 4 extra read-only SSBO
-  // arenas (vBands/vCurves/hBandGrid/vBandGrid) on top of bands/curves/vertex/
-  // uniform, so first-frame arena growth costs a few more buffer creates.
-  EXPECT_LE(c.bufferCreates, 12u);
-  EXPECT_LE(c.textureCreates, 3u);  // Target on frame 1; 0 on repeat.
-  EXPECT_LE(c.submits, 3u);         // Target = 1.
+  // Cold first-frame exact counts on a fresh logical context: 3 paths encoded,
+  // 2 textures (render target + snapshot staging), 2 submits (frame + snapshot
+  // readback), and 1 pipeline bind (solid pipeline).
+  EXPECT_EQ(c.pathEncodes, 3u);
+  EXPECT_EQ(c.textureCreates, 2u);
+  EXPECT_EQ(c.submits, 2u);
   if (RendererGeode::sceneBatchingEnabledForTesting()) {
     // Three unclipped solid fills of distinct entities in painter order form
     // one ordered cross-entity batch, so the whole fixture is a single
     // instanced draw. Each instance's record carries its own color and fill
     // rule, so the fixture's differing paints (red / blue / green) do not
-    // split the batch. One group for the batch, one for the readback.
-    EXPECT_LE(c.drawCalls, 1u);
-    EXPECT_LE(c.bindgroupCreates, 2u);
+    // split the batch. Four buffers: resident slab chunk, record slab chunk,
+    // batch uniform, and snapshot readback. Two bind groups: batch + readback.
+    EXPECT_EQ(c.bufferCreates, 4u);
+    EXPECT_EQ(c.drawCalls, 1u);
+    EXPECT_EQ(c.bindgroupCreates, 2u);
   } else {
     // Without ordered batching each fill is its own resident draw, reusing
-    // its slot's cached group; the creates are the three slots' groups plus
-    // the readback's.
-    EXPECT_LE(c.drawCalls, 3u);
-    EXPECT_LE(c.bindgroupCreates, 4u);
+    // its slot's cached group; no record slab or batch uniform is created.
+    EXPECT_EQ(c.bufferCreates, 2u);
+    EXPECT_EQ(c.drawCalls, 3u);
+    EXPECT_EQ(c.bindgroupCreates, 4u);
   }
-  EXPECT_LE(c.pipelineSwitches, 2u);  // Solid pipeline bound once.
+  EXPECT_EQ(c.pipelineSwitches, 1u);  // Solid pipeline bound once.
 }
 
 // ---------------------------------------------------------------------------
@@ -249,8 +250,8 @@ TEST_F(GeodePerfTest, SimpleShapes_BaselineCeilings) {
 // ---------------------------------------------------------------------------
 
 TEST_F(GeodePerfTest, Moderate_BaselineCeilings) {
-  auto device = sharedDevice();
-  ASSERT_TRUE(device) << "GeodeDevice::CreateHeadless failed";
+  auto device = freshContextOnSharedRoot();
+  ASSERT_TRUE(device) << "GeodeDevice::CreateOverPhysicalDeviceOwner failed";
 
   geode::GeodeCounters c = renderAndGetCounters(kModerateSvg, device);
 
@@ -266,26 +267,17 @@ TEST_F(GeodePerfTest, Moderate_BaselineCeilings) {
   RecordProperty("textureWriteBytes", std::to_string(c.textureWriteBytes));
   printCounters(::testing::UnitTest::GetInstance()->current_test_info()->name(), c);
 
-  // Observed 2026-04-19:
-  //   baseline:       bufferCreates=10 submits=4 textureCreates=10
-  //   ssbo+vb arenas: bufferCreates=10 submits=4 textureCreates=10
-  //                   (three encoders from push/pop each allocate
-  //                   their own arenas - 3×3 + 1 readback.)
-  //   shared encoder: bufferCreates=10 submits=2 textureCreates=10
-  //                   (push/pop no longer forces a queue submit)
-  //   device dummies + texture pool: target + layer on frame 1, 0 on repeat.
-  //   draw instrumentation: drawCalls=2 (solid fill + gradient fill),
-  //                   pipelineSwitches=~3 (solid for layer, image
-  //                   blit on layer composite, gradient for rect).
-  EXPECT_LE(c.pathEncodes, 4u);  // Target = 0.
-  // Analytic dual-ray: fill + gradient each grow 4 extra SSBO arenas
-  // (vBands/vCurves/hBandGrid/vBandGrid) on first use.
-  EXPECT_LE(c.bufferCreates, 20u);
-  EXPECT_LE(c.bindgroupCreates, 6u);  // Target <= #pipelines.
-  EXPECT_LE(c.textureCreates, 6u);    // Target + layer on first render; 0 on repeat.
-  EXPECT_LE(c.submits, 3u);           // Target = 2 steady-state (frame + readback).
-  EXPECT_LE(c.drawCalls, 6u);         // 2 fills + blit composites.
-  EXPECT_LE(c.pipelineSwitches, 6u);  // Solid / gradient / image pipelines + mask if any.
+  // Cold first-frame exact counts on a fresh logical context: 2 paths (opacity
+  // layer solid fill + linear-gradient rounded rect), 3 draws (solid fill,
+  // isolated-layer composite blit, gradient fill), 3 textures (main target,
+  // isolated layer, snapshot staging), 2 submits (frame + snapshot readback).
+  EXPECT_EQ(c.pathEncodes, 2u);
+  EXPECT_EQ(c.bufferCreates, 5u);
+  EXPECT_EQ(c.bindgroupCreates, 4u);
+  EXPECT_EQ(c.textureCreates, 3u);
+  EXPECT_EQ(c.submits, 2u);
+  EXPECT_EQ(c.drawCalls, 3u);
+  EXPECT_EQ(c.pipelineSwitches, 3u);
 }
 
 /// One rect with a huge-radius feMorphology (erode). The morphology filter
@@ -317,8 +309,8 @@ constexpr std::string_view kChunkedMorphologySvg = R"SVG(
 // ---------------------------------------------------------------------------
 
 TEST_F(GeodePerfTest, MultiImageBlit_PoolsCompositeUniforms) {
-  auto device = sharedDevice();
-  ASSERT_TRUE(device) << "GeodeDevice::CreateHeadless failed";
+  auto device = freshContextOnSharedRoot();
+  ASSERT_TRUE(device) << "GeodeDevice::CreateOverPhysicalDeviceOwner failed";
 
   // Three `drawImage` blits in one frame. Each blit previously created its
   // own 160-byte uniform buffer; pooled blits should bump-allocate from the
@@ -349,7 +341,7 @@ TEST_F(GeodePerfTest, MultiImageBlit_PoolsCompositeUniforms) {
   RecordProperty("bufferCreates", std::to_string(c.bufferCreates));
   printCounters(::testing::UnitTest::GetInstance()->current_test_info()->name(), c);
 
-  EXPECT_LE(c.bufferCreates, 1u)
+  EXPECT_EQ(c.bufferCreates, 1u)
       << "Three image blits should pool their uniform uploads into the encoder scratch arena "
          "(one create for the arena's first growth) instead of creating one uniform buffer per "
          "blit.";
@@ -507,8 +499,7 @@ TEST_F(GeodePerfTest, MorphologyHugeRadiusIsBoundedBeforeEncoding) {
   // Untrusted radii are admitted at the shared filter pixel-radius ceiling before command
   // encoding. The bounded morphology therefore stays below the 64-pass chunk threshold and uses
   // only the frame and readback submissions instead of scaling work with the raw radius.
-  EXPECT_GE(c.submits, 1u);
-  EXPECT_LE(c.submits, 3u);
+  EXPECT_EQ(c.submits, 2u);
 }
 
 /// Inline fixtures: the same document with one and with three `feFlood` primitives, so the
@@ -852,9 +843,8 @@ TEST_F(GeodePerfTest, MultipleBoundedMorphologyNodesStillChunkCommandBuffers) {
   // be split; the split costs command buffers, not submissions. The submission ceiling below
   // holds only while the frame stays under the most buffers one submission carries, which this
   // fixture does by a wide margin.
-  EXPECT_GE(counters.commandBuffers, 3u);
-  EXPECT_LE(counters.commandBuffers, 16u);
-  EXPECT_LE(counters.submits, 2u)
+  EXPECT_EQ(counters.commandBuffers, 4u);
+  EXPECT_EQ(counters.submits, 2u)
       << "the frame's command buffers belong to one submission, plus the snapshot readback's own";
 }
 
@@ -869,7 +859,7 @@ TEST_F(GeodePerfTest, GaussianBlur_UsesSingleFrameSubmission) {
   RecordProperty("textureCreates", std::to_string(c.textureCreates));
   printCounters(::testing::UnitTest::GetInstance()->current_test_info()->name(), c);
 
-  EXPECT_LE(c.submits, 2u)
+  EXPECT_EQ(c.submits, 2u)
       << "The filter layer, all Gaussian passes, composite, and readback should require only the "
          "shared frame submission plus the snapshot submission.";
 }
@@ -879,8 +869,8 @@ TEST_F(GeodePerfTest, GaussianBlur_UsesSingleFrameSubmission) {
 // ---------------------------------------------------------------------------
 
 TEST_F(GeodePerfTest, Lion_BaselineCeilings) {
-  auto device = sharedDevice();
-  ASSERT_TRUE(device) << "GeodeDevice::CreateHeadless failed";
+  auto device = freshContextOnSharedRoot();
+  ASSERT_TRUE(device) << "GeodeDevice::CreateOverPhysicalDeviceOwner failed";
 
   const donner::tests::RequiredRunfile svgFile =
       donner::tests::ReadRequiredRunfile("donner/svg/renderer/testdata/lion.svg");
@@ -901,52 +891,38 @@ TEST_F(GeodePerfTest, Lion_BaselineCeilings) {
   RecordProperty("textureWriteBytes", std::to_string(c.textureWriteBytes));
   printCounters(::testing::UnitTest::GetInstance()->current_test_info()->name(), c);
 
-  // Observed 2026-04-19:
-  //   baseline:           bufferCreates=529 (132 paths × 4 + 1 readback)
-  //   ssbo+vb arenas:     bufferCreates=137 (3 arenas + 132 uniforms
-  //                       + dummies + readback; 74% drop)
-  //   pooled uniforms:    bufferCreates=6 (4 arenas + 2 dummies +
-  //                       readback; 98.9% total drop from baseline)
-  //   bindgroupCreates=132 (one per draw; a shared bind group
-  //                       collapses this to ~1).
-  //   device dummies + texture pool: target on frame 1; 0 on repeat.
-  //   draw instrumentation: drawCalls=132 (one per path),
-  //                       pipelineSwitches=1 (solid pipeline only -
-  //                       all of Lion is solid-fill).
-  EXPECT_LE(c.pathEncodes, 200u);  // Target = 0.
-  // GPU residence packs every cached solid fill into shared slab chunks
-  // rather than a buffer per path, so frame 1 creates a handful of slab
-  // chunks, the record slab, the arenas and the readback buffer - a count
-  // set by the slab chunk size, not by the 132 paths. Steady-state frames
-  // then re-upload zero geometry (`Lion_NoDirtyPath_ZeroEncodes`).
-  EXPECT_LE(c.bufferCreates, 8u);
-  EXPECT_LE(c.textureCreates, 3u);  // Target on first render; 0 on repeat.
-  EXPECT_LE(c.submits, 3u);         // Target = 1.
+  // Cold first-frame exact counts on a fresh logical context: GPU residence
+  // packs all 132 solid fills into shared slab chunks rather than a buffer per
+  // path, so frame 1 allocates a fixed small set of slab/readback buffers
+  // independent of the 132 paths. Steady-state frames then re-upload zero
+  // geometry (`Lion_NoDirtyPath_ZeroEncodes`).
+  EXPECT_EQ(c.pathEncodes, 132u);
+  EXPECT_EQ(c.textureCreates, 2u);
+  EXPECT_EQ(c.submits, 2u);
   if (RendererGeode::sceneBatchingEnabledForTesting()) {
     // All 132 paths are unclipped solid fills in painter order sharing one
-    // slab chunk, so they merge into a single instanced draw. Lion has no
-    // `<use>`, so this is entirely the cross-entity path, not same-entity
-    // instancing. That also collapsed the bind groups from one per draw
-    // (133) to the batch's own plus the readback's.
-    EXPECT_LE(c.drawCalls, 1u);
-    EXPECT_LE(c.bindgroupCreates, 2u);
+    // slab chunk, so they merge into a single instanced draw. Four buffers:
+    // resident slab chunk, record slab chunk, batch uniform, and snapshot
+    // readback. Two bind groups: the batch's own plus the readback's.
+    EXPECT_EQ(c.bufferCreates, 4u);
+    EXPECT_EQ(c.drawCalls, 1u);
+    EXPECT_EQ(c.bindgroupCreates, 2u);
   } else {
     // Without ordered batching every path draws alone from its own resident
-    // slot, each with its own cached bind group.
-    EXPECT_LE(c.drawCalls, 132u);
-    EXPECT_LE(c.bindgroupCreates, 133u);
+    // slot, each with its own cached bind group, and no record slab or batch
+    // uniform is created.
+    EXPECT_EQ(c.bufferCreates, 2u);
+    EXPECT_EQ(c.drawCalls, 132u);
+    EXPECT_EQ(c.bindgroupCreates, 133u);
   }
-  EXPECT_LE(c.pipelineSwitches, 2u);     // All-solid fixture: tracker binds solid once.
+  EXPECT_EQ(c.pipelineSwitches, 1u);     // All-solid fixture: tracker binds solid once.
   EXPECT_EQ(c.sameSourceDrawPairs, 0u);  // No `<use>` in Lion - every draw has a unique source.
 }
 
 // ---------------------------------------------------------------------------
-// Fixture: eight `<use>` instances of one source `<rect>`. Motivates
-// `<use>` instancing: today these render as eight
-// separate GPU draws; the future batcher collapses them into one
-// instanced draw. The detection counter `sameSourceDrawPairs` reports
-// seven adjacent-same-source pairs = the draw-call savings an
-// instancing pass would unlock.
+// Fixture: eight `<use>` instances of one source `<rect>`. The batcher
+// collapses all eight into one instanced GPU draw while `sameSourceDrawPairs`
+// still reports seven adjacent-same-source pairs detected before batching.
 // ---------------------------------------------------------------------------
 
 TEST_F(GeodePerfTest, UseHeavy_BaselineCeilings) {
@@ -971,7 +947,7 @@ TEST_F(GeodePerfTest, UseHeavy_BaselineCeilings) {
   // The `<use>` instances share one source `<rect>` entity, so
   // its encoded path is cached once and reused for all eight draws
   // on frame 1 (first draw encodes, next seven hit the cache).
-  EXPECT_LE(c.pathEncodes, 2u);
+  EXPECT_EQ(c.pathEncodes, 1u);
   // The batcher collapses all eight consecutive
   // same-source `<use>` draws into a single instanced GPU call.
   EXPECT_EQ(c.drawCalls, 1u);
@@ -1027,7 +1003,7 @@ TEST_F(GeodePerfTest, CountersResetBetweenFrames) {
   // here we just confirm the reset path preserves the invariant across
   // counters and that render targets get reused.
   EXPECT_EQ(secondCounters.pathEncodes, 0u);
-  EXPECT_LE(secondCounters.pathEncodes, firstCounters.pathEncodes);
+  EXPECT_LT(secondCounters.pathEncodes, firstCounters.pathEncodes);
   EXPECT_LT(secondCounters.textureCreates, firstCounters.textureCreates)
       << "Second frame should create STRICTLY FEWER textures than the first "
       << "because render targets are reused at the same size.";
@@ -1078,19 +1054,18 @@ TEST_F(GeodePerfTest, SimpleShapes_NoDirtyPath_ZeroEncodes) {
   // cache. countPathEncode() is only called on cache miss.
   EXPECT_EQ(c.pathEncodes, 0u) << "Cache miss on an unchanged second render: one or more paths "
                                   "re-encoded despite zero geometry changes.";
-  // `GeodeBufferPool`: steady-state arena buffers are recycled across
-  // frames. The remaining create is the takeSnapshot readback buffer.
-  EXPECT_LE(c.bufferCreates, 2u) << "Arena buffer churn on an unchanged second render: the "
+  // `GeodeBufferPool`: steady-state arena buffers and snapshot readback
+  // buffers are recycled across frames, so frame 2 allocates zero buffers.
+  EXPECT_EQ(c.bufferCreates, 0u) << "Arena buffer churn on an unchanged second render: the "
                                     "cross-frame GeodeBufferPool should serve all arena growth.";
   // GPU residence steady-state: the three solid fills are
   // GPU-resident from frame 1, so frame 2 writes zero geometry AND zero
   // uniform bytes (same viewport => byte-identical uniforms) and reuses
-  // its cached bind groups. The pre-residence baseline was bufferWriteBytes=4128,
-  // bindgroupCreates=3.
-  EXPECT_LE(c.bufferWriteBytes, 512u)
+  // its cached bind groups. The remaining bind group is the snapshot readback.
+  EXPECT_EQ(c.bufferWriteBytes, 0u)
       << "Steady-state buffer writes on an unchanged second render: resident geometry "
          "should not re-upload.";
-  EXPECT_LE(c.bindgroupCreates, 1u)
+  EXPECT_EQ(c.bindgroupCreates, 1u)
       << "Steady-state bind-group creates: cached resident groups plus the readback.";
 }
 
@@ -1106,17 +1081,15 @@ TEST_F(GeodePerfTest, Moderate_NoDirtyPath_ZeroEncodes) {
   // `fillPathLinearGradient` (rounded-rect path).
   EXPECT_EQ(c.pathEncodes, 0u) << "Cache miss on unchanged second render: fill or gradient path "
                                   "re-encoded despite zero geometry changes.";
-  // `GeodeBufferPool`: readback + one per-blit uniform buffer remain
-  // (layer composite blits create a fresh uniform buffer per call).
-  EXPECT_LE(c.bufferCreates, 4u) << "Arena buffer churn on an unchanged second render.";
-  // GPU residence: the opacity-layer solid path is resident, so
-  // the steady-state residual is only the gradient rect (arena path) plus
-  // the isolated-layer composite blit's per-frame uniform. The pre-residence
-  // baseline was bufferWriteBytes=5372, bindgroupCreates=3.
-  EXPECT_LE(c.bufferWriteBytes, 3200u)
-      << "Steady-state buffer writes: only the gradient + layer-blit uniforms should remain.";
-  EXPECT_LE(c.bindgroupCreates, 3u) << "Steady-state bind-group creates: the resident solid fill "
-                                       "should reuse its cached bind group.";
+  // `GeodeBufferPool` + resident geometry + cached composite blit: steady-state
+  // frame 2 creates zero buffers, writes zero bytes, and only builds the
+  // snapshot readback bind group.
+  EXPECT_EQ(c.bufferCreates, 0u) << "Arena buffer churn on an unchanged second render.";
+  EXPECT_EQ(c.bufferWriteBytes, 0u)
+      << "Steady-state buffer writes: resident geometry and cached composite blits should write "
+         "zero bytes.";
+  EXPECT_EQ(c.bindgroupCreates, 1u) << "Steady-state bind-group creates: only the snapshot "
+                                       "readback bind group should be created.";
 }
 
 TEST_F(GeodePerfTest, Lion_NoDirtyPath_ZeroEncodes) {
@@ -1137,23 +1110,20 @@ TEST_F(GeodePerfTest, Lion_NoDirtyPath_ZeroEncodes) {
   // is the whole point of the cache.
   EXPECT_EQ(c.pathEncodes, 0u) << "Cache miss on unchanged second render of lion.svg: "
                                   "re-encoded paths despite zero geometry changes.";
-  // `GeodeBufferPool`: pre-pool this was 12 creates/frame (arena
-  // re-growth in the per-frame encoder); pooled steady state is the
-  // readback buffer only.
-  EXPECT_LE(c.bufferCreates, 3u) << "Arena buffer churn on an unchanged second render of lion.svg.";
+  // `GeodeBufferPool`: pooled steady state allocates zero buffers on frame 2.
+  EXPECT_EQ(c.bufferCreates, 0u) << "Arena buffer churn on an unchanged second render of lion.svg.";
   // GPU residence - the headline steady-state win. All 132 solid
   // fills are GPU-resident from frame 1, so an unchanged second render
-  // re-uploads zero geometry bytes and creates zero bind groups. The
-  // pre-residence baseline was bufferWriteBytes=172776 across 1056 writes, and
-  // bindgroupCreates=132 (one per draw). The 132 draws now merge into one
-  // ordered cross-entity batch that binds the cached resident buffers.
-  EXPECT_LE(c.bufferWriteBytes, 4096u)
+  // re-uploads zero geometry bytes and creates only the snapshot readback
+  // bind group. The pre-residence baseline was bufferWriteBytes=172776 across
+  // 1056 writes, and bindgroupCreates=132 (one per draw).
+  EXPECT_EQ(c.bufferWriteBytes, 0u)
       << "Steady-state geometry re-upload on an unchanged second render of lion.svg: resident "
          "buffers should serve every draw.";
   // Resident draws reuse their cached bind groups on an unchanged frame, and
   // a scene batch reuses the group cached under its arena / slab identities,
-  // so nothing here may create a group per draw or per batch.
-  EXPECT_LE(c.bindgroupCreates, 1u)
+  // so only the snapshot readback creates a bind group.
+  EXPECT_EQ(c.bindgroupCreates, 1u)
       << "Steady-state bind-group creates: cached resident groups should serve every draw.";
 }
 
@@ -1175,34 +1145,23 @@ TEST_F(GeodePerfTest, GhostscriptTiger_NoDirtyPath_ZeroEncodes) {
   EXPECT_EQ(c.pathEncodes, 0u)
       << "Cache miss on unchanged second render of Ghostscript_Tiger.svg: "
          "fill- or stroke-slot cache missed despite zero geometry changes.";
-  // `GeodeBufferPool`: pre-pool this was 20 creates/frame. Observed
-  // pooled steady state is 4 (readback + residual arena churn); assert
-  // with a little margin.
-  EXPECT_LE(c.bufferCreates, 8u)
+  // `GeodeBufferPool`: pooled steady state allocates zero buffers on frame 2.
+  EXPECT_EQ(c.bufferCreates, 0u)
       << "Arena buffer churn on an unchanged second render of Ghostscript_Tiger.svg.";
-  // GPU residence - THE headline acceptance target. The pre-residence
-  // measured profile was ~1.44 MB re-uploaded
-  // per steady-state frame across 2,432 writeBuffer calls, plus 304 bind
-  // group creates (one per draw). With persistent per-entity residence an
-  // unchanged second render re-uploads zero geometry bytes and creates
-  // zero bind groups - a >99% reduction, far past the 90% acceptance
-  // floor (which would be <= 147388 bytes). Both fill AND stroke slots
-  // are exercised (Tiger has strokes). The 304 draws merge down to 153:
-  // Tiger's strokes are not batch-eligible, so each one ends a run of fills.
-  EXPECT_LE(c.bufferWriteBytes, 8192u)
-      << "Steady-state geometry re-upload on an unchanged second render of Ghostscript_Tiger.svg. "
-         "The pre-residency baseline was 1,473,888 bytes; residency should drive this to ~0.";
-  EXPECT_LE(c.bindgroupCreates, 2u)
-      << "Steady-state bind-group creates no longer proportional to draw calls (was 304).";
+  // GPU residence - THE headline acceptance target. Both fill AND stroke slots
+  // are resident from frame 1, so an unchanged second render re-uploads zero
+  // bytes and creates only the snapshot readback bind group.
+  EXPECT_EQ(c.bufferWriteBytes, 0u)
+      << "Steady-state geometry re-upload on an unchanged second render of Ghostscript_Tiger.svg.";
+  EXPECT_EQ(c.bindgroupCreates, 1u)
+      << "Steady-state bind-group creates: only the snapshot readback bind group should be "
+         "created.";
   // Batching is not free here: the batched and solo solid fills are separate
   // pipeline objects, so every stroke that interrupts a run of fills costs a
-  // switch back and forth. Tiger went from 1 switch (one solid pipeline for
-  // all 304 draws) to 11 as the draws collapsed to 153. That is a good trade
-  // at this ratio, but it scales with how often non-eligible draws interleave,
-  // so bound it rather than letting it track the draw count again.
-  EXPECT_LE(c.pipelineSwitches, 12u)
-      << "Pipeline alternation between the batched and solo solid fill pipelines grew: a batch "
-         "that keeps getting interrupted gives back the draw-call win.";
+  // switch back and forth. Pin the exact observed switch count so alternation
+  // cannot silently grow or shrink without updating the expectation.
+  EXPECT_EQ(c.pipelineSwitches, 8u)
+      << "Pipeline alternation between the batched and solo solid fill pipelines changed.";
 }
 
 // ---------------------------------------------------------------------------
@@ -1284,8 +1243,9 @@ TEST_F(GeodePerfTest, GradientStroke_NoDirtyPath_ZeroWrites) {
   EXPECT_EQ(c.pathEncodes, 0u) << "Stroke outline must come from the stroke-outline cache.";
   EXPECT_EQ(c.bufferWriteBytes, 0u)
       << "Resident gradient strokes must re-upload zero geometry on an unchanged frame.";
-  EXPECT_LE(c.bindgroupCreates, 1u)
-      << "The cached gradient-stroke bind group must be reused on an unchanged frame.";
+  EXPECT_EQ(c.bindgroupCreates, 1u)
+      << "The cached gradient-stroke bind group must be reused on an unchanged frame, leaving "
+         "only the snapshot readback bind group.";
 }
 
 /// Five isolated-layer composites over a background: three sibling opacity groups with distinct
@@ -1827,8 +1787,8 @@ TEST_F(GeodePerfTest, ManyStopGradient_SolidOrPatternPaintReleasesTheRamp) {
 /// even when the fill leaves the batch, and converts none once the budget has refused a draw.
 /// Forty rects share one 400-stop gradient: unbounded, the frame converts all 16,000 stops; under
 /// a cap of 3,000 it converts the seven draws that fit, 2,800 stops, and nothing after the
-/// eighth is refused. Finding the draws' stop ramp hashes each charged stop at most once and
-/// compares it at most six times, the bound on stop lookup work per frame.
+/// eighth is refused. Finding the draws' stop ramp hashes each charged stop once and compares the
+/// ramp once per subsequent draw after the first insertion.
 TEST_F(GeodePerfTest, ManyStopGradient_StopConversionsStayWithinTheFrameBudget) {
   auto device = sharedDevice();
   ASSERT_TRUE(device) << "GeodeDevice::CreateHeadless failed";
@@ -1856,8 +1816,9 @@ TEST_F(GeodePerfTest, ManyStopGradient_StopConversionsStayWithinTheFrameBudget) 
     EXPECT_EQ(stats.drawBudgetRejected, cap < 16000u);
     const std::uint64_t chargedBytes =
         stats.gradientStops * sizeof(geode::LinearGradientParams::Stop);
-    EXPECT_LE(c.gradientStopBytesHashed, chargedBytes);
-    EXPECT_LE(c.gradientStopBytesCompared, 6u * chargedBytes);
+    const std::uint64_t singleRampBytes = 400u * sizeof(geode::LinearGradientParams::Stop);
+    EXPECT_EQ(c.gradientStopBytesHashed, chargedBytes);
+    EXPECT_EQ(c.gradientStopBytesCompared, chargedBytes - singleRampBytes);
   }
 }
 
@@ -1921,9 +1882,9 @@ TEST_F(GeodePerfTest, GhostscriptTiger_NoDirtyPath_ZeroTextures) {
 // pins the contract: a fresh renderer may allocate a handful of bucket-
 // sized resources (the target goes into the per-instance pool,
 // plus a readback buffer for `takeSnapshot`), but every *pipeline*
-// lives on the device. Doubling the renderer count therefore roughly
-// doubles textures/buffers, not pipelines - and the per-renderer
-// overhead stays comfortably under the ceiling we assert below.
+// lives on the device. Doubling the renderer count therefore scales
+// textures/buffers linearly, not pipelines - and the per-renderer
+// overhead matches the exact counts asserted below.
 // ---------------------------------------------------------------------------
 TEST_F(GeodePerfTest, SharedDevice_RendererConstructionDoesNotLeakPipelines) {
   auto device = sharedDevice();
@@ -1949,23 +1910,17 @@ TEST_F(GeodePerfTest, SharedDevice_RendererConstructionDoesNotLeakPipelines) {
   const uint64_t deltaBuf = device->lifetimeBufferCreates() - baselineBuf;
 
   // `renderAndGetCounters` constructs one renderer, renders one frame,
-  // and takes a snapshot. Per iteration that legitimately creates:
-  //   - one render target
-  //   - a readback buffer inside `takeSnapshot`
-  //   - ~4 arena buffers for the vertex/band/curve/uniform data of
-  //     the three solid fills in `kSimpleShapesSvg`
-  // Budget liberally: 4 textures and 8 buffers per iteration absorbs
-  // a little slack. Anything larger than that means
-  // something new is being allocated per-renderer - most likely a
-  // pipeline, which is exactly what this test guards against.
-  EXPECT_LE(deltaTex, 4u * kRendererCount) << "Per-renderer texture growth exceeds expected "
-                                              "(target + slack). Did pipeline construction "
-                                              "move back onto `RendererGeode::Impl`?";
-  // 0041 analytic dual-ray fill adds 4 read-only SSBO arenas per encoder
-  // (vBands/vCurves/hBandGrid/vBandGrid), so per-renderer first-frame arena
-  // growth is a few buffers higher than the pre-analytic 3-arena layout.
-  EXPECT_LE(deltaBuf, 11u * kRendererCount) << "Per-renderer buffer growth exceeds expected "
-                                               "(arenas + readback + slack). See issue #575.";
+  // and takes a snapshot. After warmup, the shared device pools serve the
+  // snapshot staging texture and readback buffer, and `kSimpleShapesSvg` stays
+  // on the resident/scene-batch path (zero transient arena allocations), so
+  // each fresh renderer allocates exactly one render target texture and three
+  // buffers (`GeodeResidentSlab` chunk, `GeodeRecordSlab` chunk, and batch
+  // uniform).
+  EXPECT_EQ(deltaTex, 1u * kRendererCount) << "Per-renderer texture growth changed from the "
+                                              "expected one render target per renderer.";
+  EXPECT_EQ(deltaBuf, 3u * kRendererCount)
+      << "Per-renderer buffer growth changed from the expected resident slab, record slab, and "
+         "batch uniform buffers per renderer.";
 }
 
 TEST_F(GeodePerfTest, TextureSnapshotStressReleasesTargets) {
