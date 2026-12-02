@@ -107,14 +107,17 @@ def _git_env(remote_url: str) -> tuple[dict[str, str], list[str]]:
         "GIT_COMMITTER_EMAIL": "41898282+github-actions[bot]@users.noreply.github.com",
     })
     extra_secrets: list[str] = []
+    config_entries: list[tuple[str, str]] = [("pack.window", "0")]
     if remote_url.startswith("https://"):
         token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
         site.require(bool(token), "GitHub token required for snapshot push")
         basic = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
-        env["GIT_CONFIG_COUNT"] = "1"
-        env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
-        env["GIT_CONFIG_VALUE_0"] = f"Authorization: Basic {basic}"
+        config_entries.append(("http.https://github.com/.extraheader", f"Authorization: Basic {basic}"))
         extra_secrets = [token, basic]
+    env["GIT_CONFIG_COUNT"] = str(len(config_entries))
+    for index, (key, value) in enumerate(config_entries):
+        env[f"GIT_CONFIG_KEY_{index}"] = key
+        env[f"GIT_CONFIG_VALUE_{index}"] = value
     return env, extra_secrets
 
 
@@ -246,6 +249,8 @@ class GitHub:
             repo = Path(temp) / "snapshot.git"
             _run_git(["init", "--bare", str(repo)], cwd=Path(temp), env=env,
                      extra_secrets=extra_secrets, label="init")
+            _run_git(["config", "pack.window", "0"], cwd=repo, env=env,
+                     extra_secrets=extra_secrets, label="config")
             if expected is not None:
                 _run_git(["fetch", "--no-tags", "--depth=1", "--filter=blob:none", "--",
                           self.remote_url, expected],

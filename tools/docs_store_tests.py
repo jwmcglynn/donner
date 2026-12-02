@@ -508,8 +508,10 @@ class StoreTest(unittest.TestCase):
             if len(args) >= 2 and args[0] == "git" and args[1] == "fetch":
                 self.assertNotIn(token, " ".join(args))
                 self.assertNotIn(basic, " ".join(args))
-                self.assertEqual(kwargs["env"].get("GIT_CONFIG_COUNT"), "1")
-                self.assertEqual(kwargs["env"].get("GIT_CONFIG_KEY_0"), "http.https://github.com/.extraheader")
+                self.assertEqual(kwargs["env"].get("GIT_CONFIG_COUNT"), "2")
+                self.assertEqual(kwargs["env"].get("GIT_CONFIG_KEY_0"), "pack.window")
+                self.assertEqual(kwargs["env"].get("GIT_CONFIG_VALUE_0"), "0")
+                self.assertEqual(kwargs["env"].get("GIT_CONFIG_KEY_1"), "http.https://github.com/.extraheader")
                 return subprocess.CompletedProcess(args, 128, stdout=b"", stderr=stderr)
             return real_run(args, **kwargs)
 
