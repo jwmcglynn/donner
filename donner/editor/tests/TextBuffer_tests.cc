@@ -398,4 +398,46 @@ TEST(TextBufferTests, TruncatedUtf8LeadsOnlyConsumeActualContinuationBytes) {
   EXPECT_THAT(buffer.getCharacterIndex(Coordinates(4, 2)), testing::Eq(2));
 }
 
+TEST(TextBufferTests, LineByteOffsetCacheStaysConsistentAcrossAllMutators) {
+  TextBuffer buffer;
+  buffer.setText("alpha\nbeta\ngamma");
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(2, 3)), testing::Eq(14u));
+  EXPECT_THAT(buffer.getCoordinatesAtByteOffset(14u), testing::Eq(Coordinates(2, 3)));
+
+  // Direct mutation through getLineGlyphsMutable must invalidate cached offsets.
+  Line& firstLine = buffer.getLineGlyphsMutable(0);
+  firstLine.emplace_back('!', ColorIndex::Default);
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(2, 3)), testing::Eq(15u));
+  EXPECT_THAT(buffer.getCoordinatesAtByteOffset(15u), testing::Eq(Coordinates(2, 3)));
+
+  // insertLine and mutating the returned reference must invalidate cached offsets.
+  Line& inserted = buffer.insertLine(1);
+  inserted.emplace_back('x', ColorIndex::Default);
+  inserted.emplace_back('y', ColorIndex::Default);
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(3, 3)), testing::Eq(18u));
+  EXPECT_THAT(buffer.getCoordinatesAtByteOffset(18u), testing::Eq(Coordinates(3, 3)));
+
+  // insertTextAt, deleteRange, and removeLine must keep offsets exact.
+  Coordinates where(2, 2);
+  buffer.insertTextAt(where, "12\n34");
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(4, 0)),
+              testing::Eq(buffer.getText().find("gamma")));
+  EXPECT_THAT(buffer.getCoordinatesAtByteOffset(buffer.getText().find("gamma")),
+              testing::Eq(Coordinates(4, 0)));
+
+  buffer.deleteRange(Coordinates(1, 0), Coordinates(2, 0));
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(3, 0)),
+              testing::Eq(buffer.getText().find("gamma")));
+
+  buffer.removeLine(0);
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(2, 0)),
+              testing::Eq(buffer.getText().find("gamma")));
+}
+
 }  // namespace donner::editor
