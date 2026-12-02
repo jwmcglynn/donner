@@ -21,6 +21,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGLinearGradientElement.h"
 #include "donner/svg/SVGMarkerElement.h"
@@ -564,6 +565,9 @@ std::vector<EditCase> EditCases() {
       text("text-path-href",
            "<text " + glyphs + "><textPath id='p' href='#a'>Text on</textPath></text>", "href",
            "#b", "<text " + glyphs + "><textPath href='#b'>Text on</textPath></text>"),
+      text("text-path-remove-href",
+           "<text " + glyphs + "><textPath id='p' href='#a'>Text on</textPath></text>", "href",
+           nullptr, "<text " + glyphs + "><textPath>Text on</textPath></text>"),
       text("text-path-start-offset",
            "<text " + glyphs + "><textPath id='p' href='#a'>Text on</textPath></text>",
            "startOffset", "6",
@@ -714,6 +718,85 @@ TEST_P(TypedAttributeEditScopeTest, TextPathSpacingEditUpdatesTheTypedState) {
   textPath.setAttribute(AttributeName("spacing"), "auto");
   textPath.removeAttribute(AttributeName("spacing"));
   EXPECT_THAT(spacing(), Eq(components::TextPathSpacing::Exact));
+}
+
+TEST(TypedAttributeEditProgrammaticTest, ProgrammaticDocumentAppliesTypedAttributeEdits) {
+  auto renderDoc = [](SVGDocument& doc) {
+    doc.setCanvasSize(kCanvasSize, kCanvasSize);
+    std::unique_ptr<RendererInterface> renderer = CreateRendererInstance(ActiveRendererBackend());
+    renderer->draw(doc);
+    return renderer->takeSnapshot();
+  };
+
+  // Polyline `points` set and removed on a document built without SVGParser.
+  {
+    SVGDocument document;
+    document.svgElement().setAttribute(AttributeName("width"), "16");
+    document.svgElement().setAttribute(AttributeName("height"), "16");
+    SVGPolylineElement polyline = SVGPolylineElement::Create(document);
+    polyline.setAttribute(AttributeName("fill"), "none");
+    polyline.setAttribute(AttributeName("stroke"), "red");
+    polyline.setAttribute(AttributeName("stroke-width"), "2");
+    document.svgElement().appendChild(polyline);
+
+    EXPECT_THAT(document.setElementAttribute(polyline, AttributeName("points"), "2,2 14,2 14,14")
+                    .diagnostic,
+                Eq(std::nullopt));
+    auto expectedSet =
+        Parse("<polyline fill='none' stroke='red' stroke-width='2' points='2,2 14,2 14,14'/>",
+              Source::NoStore);
+    ASSERT_THAT(expectedSet, Optional(testing::_));
+    editor::tests::CompareBitmapToBitmap(renderDoc(document), renderDoc(*expectedSet),
+                                         "programmatic_polyline_set",
+                                         editor::tests::PixelmatchIdentityParams());
+
+    EXPECT_THAT(document.removeElementAttribute(polyline, AttributeName("points")).diagnostic,
+                Eq(std::nullopt));
+    auto expectedRemoved =
+        Parse("<polyline fill='none' stroke='red' stroke-width='2'/>", Source::NoStore);
+    ASSERT_THAT(expectedRemoved, Optional(testing::_));
+    editor::tests::CompareBitmapToBitmap(renderDoc(document), renderDoc(*expectedRemoved),
+                                         "programmatic_polyline_remove",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // Marker `refX` / `markerWidth` / `markerHeight` set on a document built without SVGParser.
+  {
+    SVGDocument document;
+    document.svgElement().setAttribute(AttributeName("width"), "16");
+    document.svgElement().setAttribute(AttributeName("height"), "16");
+    SVGDefsElement defs = SVGDefsElement::Create(document);
+    SVGMarkerElement marker = SVGMarkerElement::Create(document);
+    marker.setId("m");
+    marker.setAttribute(AttributeName("markerUnits"), "userSpaceOnUse");
+    marker.setAttribute(AttributeName("markerWidth"), "6");
+    marker.setAttribute(AttributeName("markerHeight"), "6");
+    marker.setAttribute(AttributeName("refX"), "3");
+    marker.setAttribute(AttributeName("refY"), "3");
+    SVGRectElement dot = SVGRectElement::Create(document);
+    dot.setAttribute(AttributeName("width"), "6");
+    dot.setAttribute(AttributeName("height"), "6");
+    dot.setAttribute(AttributeName("fill"), "blue");
+    marker.appendChild(dot);
+    defs.appendChild(marker);
+    document.svgElement().appendChild(defs);
+
+    SVGPathElement path = SVGPathElement::Create(document);
+    path.setAttribute(AttributeName("d"), "M 4 8 L 12 8");
+    path.setAttribute(AttributeName("stroke"), "black");
+    path.setAttribute(AttributeName("marker-start"), "url(#m)");
+    document.svgElement().appendChild(path);
+
+    auto expected = Parse(
+        "<defs><marker id='m' markerUnits='userSpaceOnUse' markerWidth='6' markerHeight='6' "
+        "refX='3' refY='3'><rect width='6' height='6' fill='blue'/></marker></defs>"
+        "<path d='M 4 8 L 12 8' stroke='black' marker-start='url(#m)'/>",
+        Source::NoStore);
+    ASSERT_THAT(expected, Optional(testing::_));
+    editor::tests::CompareBitmapToBitmap(renderDoc(document), renderDoc(*expected),
+                                         "programmatic_marker_set",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(Sources, TypedAttributeEditScopeTest,
