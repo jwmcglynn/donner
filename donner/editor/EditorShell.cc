@@ -1852,6 +1852,55 @@ std::optional<float> EditorShell::nextViewportRenderWakeSeconds() {
   return std::min(*captureWake, *settleWake);
 }
 
+namespace {
+
+constexpr float kKeyRepeatWakePaddingSeconds = 0.001f;
+
+bool IsPureModifierKey(ImGuiKey key) {
+  return key >= ImGuiKey_LeftCtrl && key <= ImGuiKey_RightSuper;
+}
+
+std::optional<float> KeyRepeatWakeForDuration(float downDuration, float repeatDelay,
+                                              float repeatRate) {
+  if (downDuration < repeatDelay) {
+    return (repeatDelay - downDuration) + kKeyRepeatWakePaddingSeconds;
+  }
+  if (!(repeatRate > 0.0f)) {
+    return std::nullopt;
+  }
+  const float elapsedSinceDelay = downDuration - repeatDelay;
+  const float remainder = std::fmod(elapsedSinceDelay, repeatRate);
+  return (repeatRate - remainder) + kKeyRepeatWakePaddingSeconds;
+}
+
+}  // namespace
+
+std::optional<float> EditorShell::nextKeyRepeatWakeSeconds() const {
+  if (ImGui::GetCurrentContext() == nullptr) {
+    return std::nullopt;
+  }
+  const ImGuiIO& io = ImGui::GetIO();
+  if (!(io.KeyRepeatDelay > 0.0f)) {
+    return std::nullopt;
+  }
+  std::optional<float> earliestWake;
+  for (int rawKey = ImGuiKey_Tab; rawKey <= ImGuiKey_KeypadEqual; ++rawKey) {
+    const auto key = static_cast<ImGuiKey>(rawKey);
+    if (IsPureModifierKey(key)) {
+      continue;
+    }
+    const ImGuiKeyData& keyData = io.KeysData[rawKey - ImGuiKey_KeysData_OFFSET];
+    if (!keyData.Down || keyData.DownDuration < 0.0f) {
+      continue;
+    }
+    if (const std::optional<float> wake =
+            KeyRepeatWakeForDuration(keyData.DownDuration, io.KeyRepeatDelay, io.KeyRepeatRate)) {
+      earliestWake = earliestWake.has_value() ? std::min(*earliestWake, *wake) : *wake;
+    }
+  }
+  return earliestWake;
+}
+
 std::optional<float> EditorShell::nextIdleWakeSeconds() {
   std::optional<float> result;
   const auto includeWake = [&result](std::optional<float> wakeSeconds) {
@@ -1895,6 +1944,7 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
     includeWake(textTool_.nextCaretBlinkWakeSeconds());
     includeWake(textTool_.nextPointFrameFadeWakeSeconds());
   }
+  includeWake(nextKeyRepeatWakeSeconds());
   return result;
 }
 
@@ -9869,6 +9919,7 @@ void EditorShell::snapshotReproFrame() {
       .viewBoxW = vp.documentViewBox.size().x,
       .viewBoxH = vp.documentViewBox.size().y,
   };
+  frameContext.wallClockDeltaSeconds = window_.lastWallClockDeltaSeconds();
   reproRecorder_->snapshotFrame(frameContext);
 }
 #endif
@@ -10421,7 +10472,7 @@ void EditorShell::runFrame() {
 #ifndef __EMSCRIPTEN__
   snapshotReproFrame();
 #endif
-  const float frameDeltaMs = ImGui::GetIO().DeltaTime * 1000.0f;
+  const float frameDeltaMs = window_.lastWallClockDeltaSeconds() * 1000.0f;
   interactionController_.noteFrameDelta(frameDeltaMs);
 
   // Fading chrome is frame intent; it does not need another DOM geometry capture.

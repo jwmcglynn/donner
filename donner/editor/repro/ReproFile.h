@@ -291,9 +291,14 @@ struct ReproFrame {
   std::uint64_t index = 0;
   /// Seconds since the recording started.
   double timestampSeconds = 0.0;
-  /// ImGui delta-time value that the frame advanced by, in
-  /// milliseconds. Replayer uses this to set `ImGuiIO::DeltaTime`.
+  /// ImGui wall-clock delta-time value that the frame advanced by, in
+  /// milliseconds. Replayer uses this to set `ImGuiIO::DeltaTime` before
+  /// `ImGui::NewFrame()`.
   double deltaMs = 0.0;
+  /// Optional post-`ImGui::NewFrame()` clamped delta in milliseconds used for
+  /// typematic key repeat when a previous-frame stall was clamped; defaults to
+  /// `deltaMs` when absent.
+  std::optional<double> repeatDeltaMs;
   /// Current mouse position in logical window coordinates.
   double mouseX = 0.0;
   /// Current vertical mouse position in logical window coordinates.

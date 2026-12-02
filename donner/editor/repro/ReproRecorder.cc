@@ -1,6 +1,7 @@
 #include "donner/editor/repro/ReproRecorder.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
@@ -185,6 +186,21 @@ ReproRecorder::ReproRecorder(ReproRecorderOptions options) : options_(std::move(
   prevWindowHeight_ = options_.windowHeight;
 }
 
+namespace {
+
+void PopulateFrameTimingDeltas(const FrameContext& context, double postClampDeltaSeconds,
+                               ReproFrame& frame) {
+  const double wallClockDeltaSeconds =
+      context.wallClockDeltaSeconds.value_or(postClampDeltaSeconds);
+  frame.deltaMs = wallClockDeltaSeconds * 1000.0;
+  if (context.wallClockDeltaSeconds.has_value() &&
+      std::abs(wallClockDeltaSeconds - postClampDeltaSeconds) > 1e-6) {
+    frame.repeatDeltaMs = postClampDeltaSeconds * 1000.0;
+  }
+}
+
+}  // namespace
+
 void ReproRecorder::snapshotFrame(const FrameContext& context) {
   ImGuiIO& io = ImGui::GetIO();
   if (!started_) {
@@ -202,7 +218,7 @@ void ReproRecorder::snapshotFrame(const FrameContext& context) {
   ReproFrame frame;
   frame.index = file_.frames.size();
   frame.timestampSeconds = elapsed;
-  frame.deltaMs = io.DeltaTime * 1000.0;
+  PopulateFrameTimingDeltas(context, static_cast<double>(io.DeltaTime), frame);
   frame.mouseX = io.MousePos.x;
   frame.mouseY = io.MousePos.y;
   frame.mouseButtonMask = CurrentMouseButtonMask();

@@ -348,6 +348,9 @@ public:
   /// Registers worker-completion wakes for deferred viewport work before the host parks.
   [[nodiscard]] std::optional<float> nextIdleWakeSeconds();
 
+  /// Return the delay until the next ImGui key-repeat tick for any currently held non-modifier key.
+  [[nodiscard]] std::optional<float> nextKeyRepeatWakeSeconds() const;
+
   /// Current render-pane viewport. Exposed for replay/readback harnesses
   /// that need to crop the presented framebuffer to the canvas region.
   [[nodiscard]] const ViewportState& viewportForReadback() const {

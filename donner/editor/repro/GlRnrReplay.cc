@@ -114,9 +114,17 @@ struct ReproSvgInput {
   return false;
 }
 
+[[nodiscard]] std::optional<double> RepeatDeltaSecondsFromFrame(const ReproFrame& frame) {
+  if (frame.repeatDeltaMs.has_value() && *frame.repeatDeltaMs > 0.0) {
+    return *frame.repeatDeltaMs / 1000.0;
+  }
+  return std::nullopt;
+}
+
 [[nodiscard]] EditorWindowInputOverride InputFromFrame(const ReproFrame& frame) {
   EditorWindowInputOverride input;
   input.deltaSeconds = frame.deltaMs > 0.0 ? frame.deltaMs / 1000.0 : 1.0 / 60.0;
+  input.repeatDeltaSeconds = RepeatDeltaSecondsFromFrame(frame);
   input.mousePosition = Vector2d(frame.mouseX, frame.mouseY);
   for (int i = 0; i < static_cast<int>(input.mouseDown.size()); ++i) {
     input.mouseDown[i] = (frame.mouseButtonMask & (1 << i)) != 0;
