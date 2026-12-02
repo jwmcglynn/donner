@@ -797,6 +797,68 @@ TEST(TypedAttributeEditProgrammaticTest, ProgrammaticDocumentAppliesTypedAttribu
                                          "programmatic_marker_set",
                                          editor::tests::PixelmatchIdentityParams());
   }
+
+  // Geometry `pathLength` and `<symbol>` `width` set on a document built without SVGParser.
+  {
+    SVGDocument document;
+    document.svgElement().setAttribute(AttributeName("width"), "16");
+    document.svgElement().setAttribute(AttributeName("height"), "16");
+
+    SVGPathElement path = SVGPathElement::Create(document);
+    path.setAttribute(AttributeName("d"), "M 2 8 H 14");
+    path.setAttribute(AttributeName("stroke"), "black");
+    path.setAttribute(AttributeName("stroke-width"), "3");
+    path.setAttribute(AttributeName("stroke-dasharray"), "2 2");
+    path.setAttribute(AttributeName("fill"), "none");
+    EXPECT_THAT(document.setElementAttribute(path, AttributeName("pathLength"), "4").diagnostic,
+                Eq(std::nullopt));
+    document.svgElement().appendChild(path);
+
+    auto expected = Parse(
+        "<path d='M 2 8 H 14' stroke='black' stroke-width='3' stroke-dasharray='2 2' "
+        "fill='none' pathLength='4'/>",
+        Source::NoStore);
+    ASSERT_THAT(expected, Optional(testing::_));
+    editor::tests::CompareBitmapToBitmap(renderDoc(document), renderDoc(*expected),
+                                         "programmatic_path_length_set",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  {
+    SVGDocument document;
+    document.svgElement().setAttribute(AttributeName("width"), "16");
+    document.svgElement().setAttribute(AttributeName("height"), "16");
+
+    SVGDefsElement defs = SVGDefsElement::Create(document);
+    SVGSymbolElement symbol = SVGSymbolElement::Create(document);
+    symbol.setId("sym");
+    symbol.setAttribute(AttributeName("viewBox"), "0 0 10 10");
+    EXPECT_THAT(document.setElementAttribute(symbol, AttributeName("width"), "8").diagnostic,
+                Eq(std::nullopt));
+    EXPECT_THAT(document.setElementAttribute(symbol, AttributeName("height"), "8").diagnostic,
+                Eq(std::nullopt));
+    SVGRectElement box = SVGRectElement::Create(document);
+    box.setAttribute(AttributeName("width"), "10");
+    box.setAttribute(AttributeName("height"), "10");
+    box.setAttribute(AttributeName("fill"), "green");
+    symbol.appendChild(box);
+    defs.appendChild(symbol);
+    document.svgElement().appendChild(defs);
+
+    SVGUseElement use = SVGUseElement::Create(document);
+    use.setAttribute(AttributeName("href"), "#sym");
+    document.svgElement().appendChild(use);
+
+    auto expected = Parse(
+        "<defs><symbol id='sym' viewBox='0 0 10 10' width='8' height='8'>"
+        "<rect width='10' height='10' fill='green'/></symbol></defs>"
+        "<use href='#sym'/>",
+        Source::NoStore);
+    ASSERT_THAT(expected, Optional(testing::_));
+    editor::tests::CompareBitmapToBitmap(renderDoc(document), renderDoc(*expected),
+                                         "programmatic_symbol_size_set",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(Sources, TypedAttributeEditScopeTest,

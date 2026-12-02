@@ -591,6 +591,7 @@ def _target_value_map() -> Dict[str, Dict[str, Set[str]]]:
         "local_defines": {},
         "includes": {},
         "tags": {},
+        "alwayslink": {},
     }
 
 
@@ -709,6 +710,8 @@ def _record_cpp_attrs(target: CMakeTarget, info: ConfiguredTargetInfo, config_na
                        config_name)
     for attr in ("defines", "local_defines", "includes", "tags"):
         _record_values(target, attr, _list_attr(info.attrs, attr), config_name)
+    if info.attrs.get("alwayslink") in (True, 1):
+        _record_values(target, "alwayslink", ["1"], config_name)
 
 
 def _merge_configured_target(targets: Dict[str, CMakeTarget], info: ConfiguredTargetInfo,
@@ -990,13 +993,24 @@ def _values_for_target(
 # CMake generation helpers
 #
 
-def write_library(f, name: str, srcs: List[str], hdrs: List[str]) -> None:
-    """Emit a CMake library target (PUBLIC or INTERFACE) to file *f*."""
+def write_library(
+    f,
+    name: str,
+    srcs: List[str],
+    hdrs: List[str],
+    alwayslink: bool = False,
+) -> None:
+    """Emit a CMake library target (PUBLIC, OBJECT+alwayslink, or INTERFACE) to file *f*."""
     if srcs:  # Concrete library
-        f.write(f"add_library({name}\n")
+        if alwayslink:
+            f.write(f"add_library({name} OBJECT\n")
+        else:
+            f.write(f"add_library({name}\n")
         for path in srcs + hdrs:
             f.write(f"  {path}\n")
         f.write(")\n")
+        if alwayslink:
+            f.write(f"target_sources({name} INTERFACE $<TARGET_OBJECTS:{name}>)\n")
         f.write(f"target_include_directories({name} PUBLIC ${{PROJECT_SOURCE_DIR}})\n")
         f.write(
             f"set_target_properties({name} PROPERTIES CXX_STANDARD 20 "
@@ -1524,6 +1538,7 @@ class _TargetEmission:
     scope: str
     option_scope: str
     include_scope: str
+    alwayslink: bool = False
 
 
 def _apply_native_speed_policy(target: CMakeTarget, copts, conditional_copts, has_sources):
@@ -1577,6 +1592,7 @@ def _prepare_emission(target: CMakeTarget, pkg: str) -> _TargetEmission:
         scope=_scope_for_target(target.kind, has_concrete_sources),
         option_scope=_compile_option_scope(target.kind, has_concrete_sources),
         include_scope=_include_scope(target.kind, has_concrete_sources),
+        alwayslink=bool(target.values.get("alwayslink")) and has_concrete_sources,
     )
 
 
@@ -1642,10 +1658,17 @@ def _emit_library_target(f, e: _TargetEmission) -> None:
     if not e.srcs and e.extracted_cond_srcs:
         # Create concrete library with just headers; sources
         # will be added via target_sources() below.
-        f.write(f"add_library({e.cmake_name}\n")
+        if e.alwayslink:
+            f.write(f"add_library({e.cmake_name} OBJECT\n")
+        else:
+            f.write(f"add_library({e.cmake_name}\n")
         for path in e.hdrs:
             f.write(f"  {path}\n")
         f.write(")\n")
+        if e.alwayslink:
+            f.write(
+                f"target_sources({e.cmake_name} INTERFACE $<TARGET_OBJECTS:{e.cmake_name}>)\n"
+            )
         f.write(f"target_include_directories({e.cmake_name} PUBLIC ${{PROJECT_SOURCE_DIR}})\n")
         f.write(
             f"set_target_properties({e.cmake_name} PROPERTIES CXX_STANDARD 20 "
@@ -1653,7 +1676,7 @@ def _emit_library_target(f, e: _TargetEmission) -> None:
         )
         f.write(f"target_compile_options({e.cmake_name} PRIVATE -fno-exceptions)\n")
     else:
-        write_library(f, e.cmake_name, e.srcs, e.hdrs)
+        write_library(f, e.cmake_name, e.srcs, e.hdrs, alwayslink=e.alwayslink)
     if e.copts:
         f.write(
             f"target_compile_options({e.cmake_name} {e.option_scope} {' '.join(e.copts)})\n"

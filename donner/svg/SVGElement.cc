@@ -1028,6 +1028,17 @@ bool RemoveTypedPresentationAttribute(EntityHandle handle, const xml::XMLQualifi
   return RemoveLineCoordinateAttribute(handle, name) || RemoveConvolveOrderAttribute(handle, name);
 }
 
+void RemoveConditionalAttribute(const ElementAnchor& handle, DocumentWriteAccess& access,
+                                const xml::XMLQualifiedNameRef& name) {
+  if (auto* conditional = handle.try_get<components::ConditionalProcessingComponent>(access)) {
+    (void)components::RemoveConditionalProcessingAttribute(*conditional, name);
+    if (!components::HasConditionalProcessingAttributes(*conditional)) {
+      handle.remove<components::ConditionalProcessingComponent>(access);
+    }
+  }
+  markConditionalProcessingChanged(handle);
+}
+
 }  // namespace
 
 std::optional<ParseDiagnostic> SVGElement::setAttributeFromXMLMutation(
@@ -1106,36 +1117,40 @@ void SVGElement::removeAttribute(const xml::XMLQualifiedNameRef& name) {
   (void)document.removeElementAttribute(*this, name);
 }
 
-void SVGElement::removeAttributeFromXMLMutation(const xml::XMLQualifiedNameRef& name) {
-  removeAttributeWithRouter(name, RouteStyleEdit);
+void SVGElement::removeAttributeFromXMLMutation(const xml::XMLQualifiedNameRef& name,
+                                                bool* consumedByCore) {
+  removeAttributeWithRouter(name, consumedByCore, RouteStyleEdit);
 }
 
 void SVGElement::removeAttributeWithRouter(const xml::XMLQualifiedNameRef& name,
-                                           StyleEditRouter route) {
+                                           bool* consumedByCore, StyleEditRouter route) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
+  bool resetByCore = false;
   // TODO: Namespace support for these attributes
   // First check some special cases which will never be presentation attributes.
   if (name == xml::XMLQualifiedNameRef("id")) {
     setId("");
+    resetByCore = true;
   } else if (name == xml::XMLQualifiedNameRef("class")) {
     setClassNameWithRouter("", route);
+    resetByCore = true;
   } else if (name == xml::XMLQualifiedNameRef("style")) {
     setStyleWithRouter("", route);
+    resetByCore = true;
   } else if (components::IsConditionalProcessingAttribute(name)) {
-    if (auto* conditional = handle_.try_get<components::ConditionalProcessingComponent>(access)) {
-      (void)components::RemoveConditionalProcessingAttribute(*conditional, name);
-      if (!components::HasConditionalProcessingAttributes(*conditional)) {
-        handle_.remove<components::ConditionalProcessingComponent>(access);
-      }
-    }
-    markConditionalProcessingChanged(handle_);
+    RemoveConditionalAttribute(handle_, access, name);
+    resetByCore = true;
   } else if (RemoveTypedPresentationAttribute(handle_, name)) {
+    resetByCore = true;
   } else if (!name.namespacePrefix.empty()) {
     markNeedsFullStyleRecompute(handle_);
-  } else if (!RemovePresentationDeclaration(handle_, access, type(), name.name, route)) {
+  } else if (RemovePresentationDeclaration(handle_, access, type(), name.name, route)) {
+    resetByCore = true;
+  } else {
     // Element-specific attributes reset their typed state and require a full restyle.
-    std::ignore = trySetPresentationAttributeWithRouter(name.name, "initial", route);
+    auto tryResetResult = trySetPresentationAttributeWithRouter(name.name, "initial", route);
+    resetByCore = WasPresentationAttributeSet(tryResetResult);
     markNeedsFullStyleRecompute(handle_);
   }
 
@@ -1144,6 +1159,10 @@ void SVGElement::removeAttributeWithRouter(const xml::XMLQualifiedNameRef& name,
       *handle_.registry(), name);
   if (IsUseHrefAttribute(handle_, name)) {
     RetargetUseFromAttributes(handle_);
+    resetByCore = true;
+  }
+  if (consumedByCore != nullptr) {
+    *consumedByCore = resetByCore;
   }
 }
 

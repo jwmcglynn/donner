@@ -1156,5 +1156,46 @@ class InstallSurfaceInEmittedCMakeTest(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
+class AlwayslinkEmissionTest(unittest.TestCase):
+    def test_alwayslink_library_emits_object_and_interface_target_objects(self):
+        target = g.CMakeTarget(
+            label="//pkg:reg",
+            package="pkg",
+            name="reg",
+            kind="cc_library",
+            configs={"default"},
+            values=g._target_value_map(),
+        )
+        info = g.ConfiguredTargetInfo(
+            label="//pkg:reg",
+            package="pkg",
+            name="reg",
+            kind="cc_library",
+            attrs={
+                "srcs": ["//pkg:reg.cc"],
+                "hdrs": ["//pkg:reg.h"],
+                "alwayslink": True,
+            },
+            compatible=True,
+        )
+        g._record_cpp_attrs(target, info, "default")
+        buf = io.StringIO()
+        g._emit_package_target(buf, "pkg", target, {"donner_pkg_reg": target})
+        emitted = buf.getvalue()
+        self.assertIn("add_library(donner_pkg_reg OBJECT\n", emitted)
+        self.assertIn(
+            "target_sources(donner_pkg_reg INTERFACE $<TARGET_OBJECTS:donner_pkg_reg>)\n",
+            emitted,
+        )
+
+    def test_non_alwayslink_library_is_not_object(self):
+        buf = io.StringIO()
+        g.write_library(buf, "pkg_normal", ["a.cc"], ["a.h"], alwayslink=False)
+        emitted = buf.getvalue()
+        self.assertIn("add_library(pkg_normal\n", emitted)
+        self.assertNotIn("OBJECT", emitted)
+        self.assertNotIn("TARGET_OBJECTS", emitted)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -870,8 +870,11 @@ protected:
    * Remove an attribute from an XML mutation without writing back to XML source.
    *
    * @param name Name of the attribute to remove.
+   * @param consumedByCore Optional out-flag set to true when core attribute/presentation handling
+   *   already reset the attribute's typed state.
    */
-  void removeAttributeFromXMLMutation(const xml::XMLQualifiedNameRef& name);
+  void removeAttributeFromXMLMutation(const xml::XMLQualifiedNameRef& name,
+                                      bool* consumedByCore = nullptr);
 
 private:
   // The parser shares the attribute writers but has no previous render to invalidate.
@@ -884,7 +887,8 @@ private:
   std::optional<ParseDiagnostic> setAttributeWithRouter(const xml::XMLQualifiedNameRef& name,
                                                         std::string_view value, bool* consumed,
                                                         StyleEditRouter route);
-  void removeAttributeWithRouter(const xml::XMLQualifiedNameRef& name, StyleEditRouter route);
+  void removeAttributeWithRouter(const xml::XMLQualifiedNameRef& name, bool* consumedByCore,
+                                 StyleEditRouter route);
 
 protected:
   /**

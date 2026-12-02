@@ -1215,7 +1215,8 @@ std::span<const std::string_view> TypedAttributeNamesForElement(ElementType type
   static constexpr std::string_view kPattern[] = {
       "patternUnits", "patternContentUnits", "viewBox", "preserveAspectRatio", "x", "y", "width",
       "height"};
-  static constexpr std::string_view kPoly[] = {"points"};
+  static constexpr std::string_view kGeometry[] = {"pathLength"};
+  static constexpr std::string_view kPoly[] = {"points", "pathLength"};
   static constexpr std::string_view kSvg[] = {"viewBox", "preserveAspectRatio"};
   static constexpr std::string_view kStop[] = {"offset"};
   static constexpr std::string_view kStyle[] = {"type"};
@@ -1223,7 +1224,8 @@ std::span<const std::string_view> TypedAttributeNamesForElement(ElementType type
                                                  "markerUnits",  "markerWidth",
                                                  "markerHeight", "refX",
                                                  "refY",         "orient"};
-  static constexpr std::string_view kSymbol[] = {"viewBox", "preserveAspectRatio", "refX", "refY"};
+  static constexpr std::string_view kSymbol[] = {
+      "viewBox", "preserveAspectRatio", "refX", "refY", "x", "y", "width", "height"};
   static constexpr std::string_view kTextPositioning[] = {
       "x", "y", "dx", "dy", "rotate", "textLength", "lengthAdjust"};
   static constexpr std::string_view kTextPath[] = {
@@ -1267,6 +1269,11 @@ std::span<const std::string_view> TypedAttributeNamesForElement(ElementType type
       {ElementType::LinearGradient, kLinearGradient},
       {ElementType::RadialGradient, kRadialGradient},
       {ElementType::Pattern, kPattern},
+      {ElementType::Path, kGeometry},
+      {ElementType::Circle, kGeometry},
+      {ElementType::Rect, kGeometry},
+      {ElementType::Ellipse, kGeometry},
+      {ElementType::Line, kGeometry},
       {ElementType::Polygon, kPoly},
       {ElementType::Polyline, kPoly},
       {ElementType::SVG, kSvg},
@@ -1293,7 +1300,6 @@ bool ElementAcceptsTypedHref(ElementType type) {
       ElementType::LinearGradient,
       ElementType::RadialGradient,
       ElementType::Pattern,
-      ElementType::Use,
       ElementType::A,
       ElementType::TextPath,
   };
@@ -1319,19 +1325,29 @@ bool IsElementSpecificTypedAttribute(ElementType type, const xml::XMLQualifiedNa
  * @param source Current document source.
  * @param element The edited element.
  * @param name The attribute that was set or removed.
+ * @param consumedByCore True when core attribute/presentation handling already applied or reset
+ *   the attribute's typed state.
  * @return The attribute's parse error or warning, or a warning when the build does not link the
  *   SVG parser and so cannot interpret the element-specific attribute.
  */
 std::optional<ParseDiagnostic> ReapplyTypedAttribute(std::string_view source,
                                                      const SVGElement& element,
-                                                     const xml::XMLQualifiedNameRef& name) {
+                                                     const xml::XMLQualifiedNameRef& name,
+                                                     bool consumedByCore) {
   if (!HasTypedStateToReapply(element, name)) {
     return std::nullopt;
   }
   const bool filterFamily = IsFilterElementFamily(element.type());
   Registry& registry = *element.entityHandle().registry();
+  if (consumedByCore && !filterFamily) {
+    return std::nullopt;
+  }
   const auto& reapply = registry.ctx().get<components::SVGDocumentContext>().reapplyTypedAttribute;
   if (!reapply) {
+    if (consumedByCore) {
+      DropComputedFilterGraph(registry, element);
+      return std::nullopt;
+    }
     if (!IsElementSpecificTypedAttribute(element.type(), name)) {
       return std::nullopt;
     }
@@ -1978,8 +1994,9 @@ xml::ApplySourceEditResult SVGDocument::setElementAttribute(const SVGElement& el
   if (std::optional<ParseDiagnostic> diagnostic = mutableElement.setAttributeFromXMLMutation(
           name, value, &consumedAsPresentationAttribute)) {
     result.diagnostic = std::move(diagnostic);
-  } else if (!consumedAsPresentationAttribute) {
-    result.diagnostic = ReapplyTypedAttribute(source(), mutableElement, name);
+  } else {
+    result.diagnostic =
+        ReapplyTypedAttribute(source(), mutableElement, name, consumedAsPresentationAttribute);
   }
   return result;
 }
@@ -2000,9 +2017,10 @@ xml::ApplySourceEditResult SVGDocument::removeElementAttribute(
   }
 
   SVGElement mutableElement(element.handle_);
-  mutableElement.removeAttributeFromXMLMutation(name);
+  bool consumedByCore = false;
+  mutableElement.removeAttributeFromXMLMutation(name, &consumedByCore);
   xml::ApplySourceEditResult result;
-  result.diagnostic = ReapplyTypedAttribute(source(), mutableElement, name);
+  result.diagnostic = ReapplyTypedAttribute(source(), mutableElement, name, consumedByCore);
   return result;
 }
 
@@ -2311,8 +2329,9 @@ std::optional<ParseDiagnostic> SVGDocument::applyAttributeXMLMutation(
     bool consumedAsPresentationAttribute = false;
     std::optional<ParseDiagnostic> diagnostic = element.setAttributeFromXMLMutation(
         mutation.attributeName, *mutation.value, &consumedAsPresentationAttribute);
-    if (!diagnostic.has_value() && !consumedAsPresentationAttribute) {
-      diagnostic = ReapplyTypedAttribute(source(), element, mutation.attributeName);
+    if (!diagnostic.has_value()) {
+      diagnostic = ReapplyTypedAttribute(source(), element, mutation.attributeName,
+                                         consumedAsPresentationAttribute);
     }
     if (diagnostic.has_value()) {
       diagnostic->range = MutationRange(source(), mutation);
@@ -2325,9 +2344,10 @@ std::optional<ParseDiagnostic> SVGDocument::applyAttributeXMLMutation(
     diagnostic->range = MutationRange(source(), mutation);
     return diagnostic;
   }
-  element.removeAttributeFromXMLMutation(mutation.attributeName);
+  bool consumedByCore = false;
+  element.removeAttributeFromXMLMutation(mutation.attributeName, &consumedByCore);
   std::optional<ParseDiagnostic> diagnostic =
-      ReapplyTypedAttribute(source(), element, mutation.attributeName);
+      ReapplyTypedAttribute(source(), element, mutation.attributeName, consumedByCore);
   if (diagnostic.has_value()) {
     diagnostic->range = MutationRange(source(), mutation);
   }
