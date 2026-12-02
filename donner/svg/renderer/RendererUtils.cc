@@ -28,6 +28,7 @@ void RendererUtils::prepareDocumentForRendering(SVGDocument& document, bool verb
   context.instantiateRenderTree(verbose, warningSink, scheduler);
   // The caller draws the prepared tree, which reads every bound frame.
   context.consumeContentFrameMarks();
+  context.consumePendingRenderInvalidation();
   components::ReMarkUncaughtAnimatedImages(registry);
 }
 

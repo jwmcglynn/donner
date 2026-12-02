@@ -102,6 +102,13 @@ public:
   void consumeContentFrameMarks();
 
   /**
+   * Mark prepared render-tree changes as consumed by a drawing preparation. Called by
+   * \ref RendererUtils::prepareDocumentForRendering so query preparations (such as hit testing)
+   * keep \ref SVGDocument::hasPendingRenderInvalidation true until a draw consumes the edit.
+   */
+  void consumePendingRenderInvalidation();
+
+  /**
    * Create all computed components needed for text/layout/style queries without instantiating
    * render instances.
    *

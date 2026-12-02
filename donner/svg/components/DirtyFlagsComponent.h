@@ -125,6 +125,11 @@ struct RenderTreeState {
   /// for example after the context paint an external `<use>` supplies changes.
   bool needsInstanceRebuild = false;
 
+  /// True when an already-built render tree absorbed dirty flags or rebuild flags during a
+  /// non-drawing query preparation (such as hit testing) and no drawing preparation has consumed
+  /// the prepared state yet.
+  bool hasUnrenderedChanges = false;
+
   /**
    * When false, every dirty frame takes the full rebuild path (shadow-tree teardown and whole
    * document recomputation) even if its dirty set qualifies for a retained update. Lets tests

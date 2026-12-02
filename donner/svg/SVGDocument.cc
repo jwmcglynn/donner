@@ -1405,7 +1405,8 @@ bool SVGDocument::hasPendingRenderInvalidation() const {
   if (dirtyView.begin() != dirtyView.end()) {
     return true;
   }
-  return state->needsFullRebuild || state->needsFullStyleRecompute || state->needsInstanceRebuild;
+  return state->hasUnrenderedChanges || state->needsFullRebuild || state->needsFullStyleRecompute ||
+         state->needsInstanceRebuild;
 }
 
 std::size_t SVGDocument::elementCount() const {

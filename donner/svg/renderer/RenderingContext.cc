@@ -1893,6 +1893,10 @@ void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& war
     return;
   }
 
+  if (renderState.hasBeenBuilt) {
+    renderState.hasUnrenderedChanges = true;
+  }
+
   ensureComputedComponents(warningSink, scheduler);
   ++renderState.counters.instanceRebuilds;
   instantiateRenderTreeWithPrecomputedTree(verbose);
@@ -1907,6 +1911,12 @@ void RenderingContext::consumeContentFrameMarks() {
   std::ignore = StripContentFrameMarks(registry_);
 }
 
+void RenderingContext::consumePendingRenderInvalidation() {
+  if (auto* renderState = registry_.ctx().find<RenderTreeState>()) {
+    renderState->hasUnrenderedChanges = false;
+  }
+}
+
 void RenderingContext::ensureComputedComponents(ParseWarningSink& warningSink,
                                                 StylePassScheduler scheduler) {
   InvalidateReferenceDependents(registry_);
@@ -1915,6 +1925,10 @@ void RenderingContext::ensureComputedComponents(ParseWarningSink& warningSink,
 
   if (!renderState.needsFullStyleRecompute && !renderState.needsFullRebuild && !hasDirtyEntities) {
     return;
+  }
+
+  if (renderState.hasBeenBuilt) {
+    renderState.hasUnrenderedChanges = true;
   }
 
   if (!tryRetainedUpdate(warningSink, scheduler)) {
