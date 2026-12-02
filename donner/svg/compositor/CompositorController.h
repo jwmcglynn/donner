@@ -1685,6 +1685,22 @@ private:
                                           const Transform2d& surfaceFromCanvas,
                                           const Transform2d& bitmapEntityFromEntity) const;
 
+  /// Returns true when @p entity's dirty flags represent only a settled transform writeback whose
+  /// current translation already matches its cached unfiltered layer's active compose offset.
+  bool isAlreadyComposedSettledLayerTransform(Registry& registry, Entity entity, uint16_t flags,
+                                              const RenderViewport& viewport,
+                                              const Transform2d& surfaceFromCanvas) const;
+
+  /// Drops entities from the frame's dirty set when their settled transform writeback is already
+  /// represented by an unfiltered, non-clipped cached layer at the same translation.
+  void pruneAlreadyComposedSettledTransforms(Registry& registry, const RenderViewport& viewport,
+                                             const Transform2d& surfaceFromCanvas,
+                                             bool needsFullRebuild,
+                                             std::vector<Entity>& dirtyEntitySnapshot,
+                                             std::vector<Entity>& transformDirtyEntities,
+                                             bool& hadUnrenderedChanges,
+                                             bool& unrenderedNonPositionDirty);
+
   /// Returns true when a filtered non-interaction layer translated by @p translation after
   /// document preparation stays wholly inside `[0, viewport.size]` (with padding) at both stamp
   /// and current positions.

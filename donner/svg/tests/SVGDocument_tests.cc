@@ -3463,11 +3463,13 @@ TEST(SVGDocument, HitTestPreservesPendingRenderInvalidationUntilDraw) {
     EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
     EXPECT_THAT(document.preflightFontResourcesForElement(*shape).status,
                 Eq(FontResourcePreflight::Status::NeedsRender));
-    std::ignore = controller.findAllIntersecting(point);
+    EXPECT_THAT(controller.findAllIntersecting(point), testing::Not(testing::IsEmpty()));
     EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
-    std::ignore = controller.cursorAt(point);
+    EXPECT_THAT(controller.cursorAt(point), Optional(testing::_));
     EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
-    std::ignore = controller.captureHitTest();
+    const auto snapshot = controller.captureHitTest();
+    ASSERT_THAT(snapshot, testing::NotNull());
+    EXPECT_THAT(snapshot->findIntersecting(point), Optional(ElementIdEq(expectedId)));
     EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
 
     const auto& state = document.registry().ctx().get<components::RenderTreeState>();
@@ -3547,6 +3549,32 @@ TEST(SVGDocument, DirectEnsureComputedComponentsRebuildsInstancesOnNextDraw) {
   EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
   EXPECT_THAT(document.registry().view<components::RenderingInstanceComponent>().empty(),
               testing::IsFalse());
+}
+
+TEST(SVGDocument, SettledTransformReplacedWithCssVariableInvalidatesHitTestAndDraw) {
+  auto document = ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32" style="--shift: translate(24px, 0px)">
+        <rect id="shape" x="4" y="4" width="12" height="12" transform="translate(8, 0)" fill="red"/>
+      </svg>)svg");
+  Renderer renderer;
+  renderer.draw(document);
+  ASSERT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
+
+  auto shape = document.querySelector("#shape");
+  ASSERT_THAT(shape, Optional(ElementIdEq("shape")));
+
+  DonnerController controller(document);
+  EXPECT_THAT(controller.findIntersecting(Vector2d(16, 10)), Optional(ElementIdEq("shape")));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(32, 10)), Eq(std::nullopt));
+
+  shape->setAttribute("transform", "var(--shift)");
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
+  EXPECT_THAT(controller.findIntersecting(Vector2d(16, 10)), Eq(std::nullopt));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(32, 10)), Optional(ElementIdEq("shape")));
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
+
+  renderer.draw(document);
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
 }
 
 }  // namespace donner::svg

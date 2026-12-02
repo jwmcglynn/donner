@@ -1883,6 +1883,10 @@ void RecordUnrenderedChangesBeforePrepare(Registry& registry, RenderTreeState& r
       renderState.needsInstanceRebuild) {
     renderState.unrenderedNeedsFullRebuild = true;
   }
+  if (renderState.unrenderedNeedsFullRebuild) {
+    renderState.unrenderedDirtyFlags.clear();
+    return;
+  }
   const auto dirtyView = registry.view<DirtyFlagsComponent>();
   for (const Entity entity : dirtyView) {
     const uint16_t flags = dirtyView.get<DirtyFlagsComponent>(entity).flags;

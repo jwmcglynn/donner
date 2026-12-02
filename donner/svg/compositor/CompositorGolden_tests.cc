@@ -7101,12 +7101,13 @@ TEST(CompositorDrawnContentTest, HitTestAfterEditWithPromotedAndMandatoryLayersR
   ASSERT_THAT(target, testing::Optional(testing::_));
   ASSERT_THAT(glow, testing::Optional(testing::_));
   ASSERT_THAT(glowRect, testing::Optional(testing::_));
-  ASSERT_THAT(compositor.promoteEntity(target->unsafeEntityHandle().entity(),
-                                       InteractionHint::Selection),
-              testing::Eq(CompositorController::PromoteResult::PromotedLayer));
+  ASSERT_THAT(
+      compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::Selection),
+      testing::Eq(CompositorController::PromoteResult::PromotedLayer));
   compositor.renderFrame(viewport);
   compositor.renderFrame(viewport);
-  ASSERT_THAT(compositor.findLayerForTest(target->unsafeEntityHandle().entity()), testing::NotNull());
+  ASSERT_THAT(compositor.findLayerForTest(target->unsafeEntityHandle().entity()),
+              testing::NotNull());
   ASSERT_THAT(compositor.findLayerForTest(glow->unsafeEntityHandle().entity()), testing::NotNull());
   ASSERT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
 
@@ -7148,6 +7149,113 @@ TEST(CompositorDrawnContentTest, HitTestAfterEditWithPromotedAndMandatoryLayersR
   ASSERT_THAT(hitBg, testing::Optional(testing::_));
   EXPECT_THAT(hitBg->id(), testing::Eq("bg"));
   verifyComposeMatchesFresh("compositor_hide_promoted_after_hit_test");
+}
+
+TEST(CompositorGoldenTestStandalone, TranslatedDragWritebackAcrossHitTestPreservesLayerGeneration) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64">
+        <rect id="bg" width="96" height="64" fill="#fff"/>
+        <rect id="target" x="10" y="10" width="20" height="20" fill="#c33"/>
+        <rect id="other" x="64" y="10" width="20" height="20" fill="#36c"/>
+      </svg>)svg",
+      warnings);
+  ASSERT_THAT(parsed.hasError(), testing::IsFalse());
+  SVGDocument document = std::move(parsed.result());
+
+  const RenderViewport viewport{Vector2d(96, 64)};
+  svg::Renderer renderer;
+  CompositorController compositor(document, renderer);
+  compositor.renderFrame(viewport);
+
+  auto target = document.querySelector("#target");
+  auto other = document.querySelector("#other");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  ASSERT_THAT(other, testing::Optional(testing::_));
+  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  ASSERT_THAT(compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag),
+              testing::Eq(CompositorController::PromoteResult::PromotedLayer));
+  compositor.renderFrame(viewport);
+
+  target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(16, 8)));
+  compositor.renderFrame(viewport);
+  const CompositorLayer* layerBefore = compositor.findLayerForTest(targetEntity);
+  ASSERT_THAT(layerBefore, testing::NotNull());
+  const uint64_t generationBefore = layerBefore->generation();
+
+  // Simulate source-store writeback after drag end followed by a hit test before the next frame.
+  target->setAttribute("transform", "translate(16 8)");
+  DonnerController hitTester(document);
+  const auto hitAfterWriteback = hitTester.findIntersecting(Vector2d(34, 26));
+  ASSERT_THAT(hitAfterWriteback, testing::Optional(testing::_));
+  EXPECT_THAT(hitAfterWriteback->id(), testing::Eq("target"));
+
+  ASSERT_THAT(
+      compositor.promoteEntity(other->unsafeEntityHandle().entity(), InteractionHint::Selection),
+      testing::Eq(CompositorController::PromoteResult::PromotedLayer));
+  compositor.renderFrame(viewport);
+
+  const CompositorLayer* layerAfter = compositor.findLayerForTest(targetEntity);
+  ASSERT_THAT(layerAfter, testing::NotNull());
+  EXPECT_THAT(layerAfter->generation(), testing::Eq(generationBefore));
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
+
+  svg::Renderer referenceRenderer;
+  RendererDriver(referenceRenderer).draw(document, viewport, Transform2d());
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
+                                       "translated_drag_writeback_preserves_generation",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(CompositorGoldenTestStandalone, AffineDragWritebackAcrossHitTestRerasterizesCrisp) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64">
+        <rect id="bg" width="96" height="64" fill="#fff"/>
+        <rect id="target" x="8" y="8" width="16" height="16" fill="#c33"/>
+      </svg>)svg",
+      warnings);
+  ASSERT_THAT(parsed.hasError(), testing::IsFalse());
+  SVGDocument document = std::move(parsed.result());
+
+  const RenderViewport viewport{Vector2d(96, 64)};
+  svg::Renderer renderer;
+  CompositorController compositor(document, renderer);
+  compositor.renderFrame(viewport);
+
+  auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  ASSERT_THAT(compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag),
+              testing::Eq(CompositorController::PromoteResult::PromotedLayer));
+  compositor.renderFrame(viewport);
+
+  // Fast-path affine drag stretches the cached bitmap until the settled XML writeback lands.
+  target->cast<SVGGraphicsElement>().setTransform(Transform2d::Scale(Vector2d(2.0, 2.0)) *
+                                                  Transform2d::Translate(Vector2d(10, 4)));
+  compositor.renderFrame(viewport);
+  const CompositorLayer* layerBefore = compositor.findLayerForTest(targetEntity);
+  ASSERT_THAT(layerBefore, testing::NotNull());
+  const uint64_t generationBefore = layerBefore->generation();
+
+  target->setAttribute("transform", "translate(10 4) scale(2)");
+  DonnerController hitTester(document);
+  const auto hitAfterWriteback = hitTester.findIntersecting(Vector2d(34, 28));
+  ASSERT_THAT(hitAfterWriteback, testing::Optional(testing::_));
+  EXPECT_THAT(hitAfterWriteback->id(), testing::Eq("target"));
+
+  compositor.renderFrame(viewport);
+
+  const CompositorLayer* layerAfter = compositor.findLayerForTest(targetEntity);
+  ASSERT_THAT(layerAfter, testing::NotNull());
+  EXPECT_THAT(layerAfter->generation(), testing::Gt(generationBefore));
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
+
+  svg::Renderer referenceRenderer;
+  RendererDriver(referenceRenderer).draw(document, viewport, Transform2d());
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
+                                       "affine_drag_writeback_rerasterizes_crisp",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace donner::svg::compositor
