@@ -98,6 +98,7 @@ def _git_env(remote_url: str) -> tuple[dict[str, str], list[str]]:
         if key in os.environ}
     env.update({
         "GIT_TERMINAL_PROMPT": "0",
+        "GIT_NO_LAZY_FETCH": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_AUTHOR_NAME": "github-actions[bot]",
@@ -273,8 +274,8 @@ class GitHub:
                      extra_secrets=extra_secrets, label="update-index",
                      input_bytes="".join(index_lines).encode("utf-8"))
             tree_sha = _require_sha(
-                _run_git(["write-tree"], cwd=repo, env=env, extra_secrets=extra_secrets,
-                         label="write-tree").decode("utf-8").strip(),
+                _run_git(["write-tree", "--missing-ok"], cwd=repo, env=env,
+                         extra_secrets=extra_secrets, label="write-tree").decode("utf-8").strip(),
                 "invalid created snapshot tree")
             commit_args = ["commit-tree", tree_sha, *(["-p", expected] if expected else []),
                            "-m", "Retain verified documentation composition"]
@@ -284,7 +285,7 @@ class GitHub:
                 "invalid created snapshot commit")
             site.require(self.tip() == expected, "snapshot branch advanced before activation")
             lease = f"--force-with-lease=refs/heads/{BRANCH}:{expected or ''}"
-            _run_git(["push", "--porcelain", lease, "--", self.remote_url,
+            _run_git(["push", "--no-thin", "--porcelain", lease, "--", self.remote_url,
                       f"{commit_sha}:refs/heads/{BRANCH}"],
                      cwd=repo, env=env, extra_secrets=extra_secrets, label="push")
             return commit_sha
