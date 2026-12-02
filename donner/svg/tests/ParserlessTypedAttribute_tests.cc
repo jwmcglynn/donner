@@ -76,7 +76,7 @@ TEST(ParserlessTypedAttributeTest, ReportsWarningForNonFilterAndFilterElementSpe
 
   SVGFEGaussianBlurElement blur = SVGFEGaussianBlurElement::Create(document);
   filter.appendChild(blur);
-  ExpectTypedAttributeWarning(document, blur, xml::XMLQualifiedNameRef("stdDeviation"), "2");
+  ExpectTypedAttributeWarning(document, blur, xml::XMLQualifiedNameRef("edgeMode"), "duplicate");
 }
 
 TEST(ParserlessTypedAttributeTest, GenericAndPresentationAttributesDoNotWarn) {

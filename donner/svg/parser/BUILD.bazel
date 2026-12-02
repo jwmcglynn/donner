@@ -12,11 +12,24 @@ donner_cc_library(
         ":attribute_parser",
         ":parser_details",
         ":parser_header",
+        ":typed_attribute_reapplier_registration",
         "//donner/base/encoding:decompress",
         "//donner/base/xml",
         "//donner/svg:svg_core",
     ],
     # Its compile closure reaches the SheenBidi headers only in the text tiers.
+    variant_neutral = False,
+)
+
+donner_cc_library(
+    name = "typed_attribute_reapplier_registration",
+    srcs = ["TypedAttributeReapplierRegistration.cc"],
+    deps = [
+        ":attribute_parser",
+        ":parser_details",
+        "//donner/svg/components:svg_document_context",
+    ],
+    alwayslink = True,
     variant_neutral = False,
 )
 
