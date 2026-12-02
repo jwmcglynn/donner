@@ -661,152 +661,98 @@ void AsyncSVGDocument::applyPasteShapes(const EditorCommand& command) {
   lastFlushResult_.pastedElements = std::move(pasteResult.pastedElements);
 }
 
+void AsyncSVGDocument::applyReplaceDocument(const EditorCommand& command) {
+  ParseWarningSink sink;
+  auto result = svg::parser::SVGParser::ParseSVG(command.bytes, sink, EditorParseOptions());
+  if (result.hasError()) {
+    publishParseDiagnostics(CopyWarnings(sink), std::move(result.error()));
+    return;
+  }
+  (void)setDocumentMaybeStructural(std::move(result).result());
+  captureSourceRecoveryPolicy();
+  publishParseDiagnostics(CopyWarnings(sink), std::nullopt);
+}
+
+void AsyncSVGDocument::applyElementMutation(const EditorCommand& command) {
+  if (!command.element.has_value()) {
+    return;
+  }
+  svg::SVGElement element = *command.element;
+  if (command.kind == EditorCommand::Kind::SetTransform) {
+    svg::SVGGraphicsElement graphics =
+        command.element->withReadAccess([&command](svg::DocumentReadAccess&, EntityHandle) {
+          return command.element->cast<svg::SVGGraphicsElement>();
+        });
+    graphics.setTransform(command.transform);
+    return;
+  }
+  xml::ApplySourceEditResult result;
+  if (command.kind == EditorCommand::Kind::SetAttribute) {
+    result = document_->setElementAttribute(
+        element,
+        xml::XMLQualifiedNameRef(std::string_view(command.attributeNamespacePrefix),
+                                 std::string_view(command.attributeName)),
+        command.attributeValue);
+  } else if (command.kind == EditorCommand::Kind::RemoveAttribute) {
+    result =
+        document_->removeElementAttribute(element, xml::XMLQualifiedNameRef(command.attributeName));
+  } else if (command.kind == EditorCommand::Kind::InsertElement &&
+             command.parentElement.has_value()) {
+    result = document_->insertElement(*command.parentElement, element, command.referenceElement);
+  } else if (command.kind == EditorCommand::Kind::DeleteElement) {
+    result = document_->removeElement(element);
+  }
+  lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
+                                       result.sourceDeltas.begin(), result.sourceDeltas.end());
+  if (command.kind == EditorCommand::Kind::InsertElement && result.diagnostic.has_value()) {
+    publishParseDiagnostics({}, std::move(result.diagnostic));
+  }
+}
+
+void AsyncSVGDocument::applySetTextContent(const EditorCommand& command) {
+  if (!command.element.has_value()) {
+    return;
+  }
+  svg::SVGElement textElement = *command.element;
+  if (!command.textSpanEdits.empty()) {
+    xml::ApplySourceEditResult spanResult =
+        document_->replaceElementTextSpans(textElement, command.textSpanEdits);
+    if (spanResult.applied || !spanResult.sourceDeltas.empty()) {
+      lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
+                                           spanResult.sourceDeltas.begin(),
+                                           spanResult.sourceDeltas.end());
+      if (spanResult.diagnostic.has_value() && !lastParseError_.has_value()) {
+        publishParseDiagnostics({}, std::move(spanResult.diagnostic));
+      }
+      return;
+    }
+  }
+  xml::ApplySourceEditResult result =
+      document_->setElementTextContent(textElement, command.textContent);
+  lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
+                                       result.sourceDeltas.begin(), result.sourceDeltas.end());
+  if (result.diagnostic.has_value() && !lastParseError_.has_value()) {
+    publishParseDiagnostics({}, std::move(result.diagnostic));
+  }
+  if (textElement.isa<svg::SVGTextContentElement>()) {
+    textElement.cast<svg::SVGTextContentElement>().setTextContent(command.textContent);
+  } else if (textElement.isa<svg::SVGStyleElement>()) {
+    textElement.cast<svg::SVGStyleElement>().setTextContent(command.textContent);
+  }
+}
+
 void AsyncSVGDocument::applyOne(const EditorCommand& command) {
   switch (command.kind) {
-    case EditorCommand::Kind::SetTransform: {
-      if (!command.element.has_value()) {
-        return;
-      }
-      // The element handle was captured by a public API (hitTest, tree
-      // traversal, or querySelector) so we just cast to the graphics-
-      // element interface and call the public transform setter - no
-      // direct ECS access.
-      svg::SVGGraphicsElement graphics =
-          command.element->withReadAccess([&command](svg::DocumentReadAccess&, EntityHandle) {
-            return command.element->cast<svg::SVGGraphicsElement>();
-          });
-      graphics.setTransform(command.transform);
-      break;
-    }
-
-    case EditorCommand::Kind::ReplaceDocument: {
-      // ReplaceDocument bypasses applyOne's mid-flush context: it always
-      // produces a fresh document via the parser, so we re-enter the
-      // setDocument path which clears the queue (already drained) and bumps
-      // the version (which `flushFrame` will bump again, harmlessly).
-      //
-      // Every replacement may preserve entity identity when its parsed tree is structurally
-      // equivalent. `preserveUndoOnReparse` controls undo metadata, not compositor invalidation.
-      ParseWarningSink sink;
-      auto result = svg::parser::SVGParser::ParseSVG(command.bytes, sink, EditorParseOptions());
-      if (result.hasError()) {
-        publishParseDiagnostics(CopyWarnings(sink), std::move(result.error()));
-        return;
-      }
-      (void)setDocumentMaybeStructural(std::move(result).result());
-      captureSourceRecoveryPolicy();
-      publishParseDiagnostics(CopyWarnings(sink), std::nullopt);
-      break;
-    }
-
-    case EditorCommand::Kind::SetAttribute: {
-      if (!command.element.has_value()) {
-        return;
-      }
-      // Apply the attribute change via the public SVGElement::setAttribute
-      // API - the same path the parser uses. This triggers presentation-
-      // attribute parsing, style cascade, and dirty-flag marking through
-      // the same code path as initial parse. A structured-editing
-      // fast path could eventually replace this with a targeted
-      // AttributeParser::ParseAndSetAttribute call, but today the
-      // public setAttribute is correct and sufficient.
-      svg::SVGElement element = *command.element;
-      xml::ApplySourceEditResult result = document_->setElementAttribute(
-          element,
-          xml::XMLQualifiedNameRef(std::string_view(command.attributeNamespacePrefix),
-                                   std::string_view(command.attributeName)),
-          command.attributeValue);
-      lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
-                                           result.sourceDeltas.begin(), result.sourceDeltas.end());
-      break;
-    }
-
-    case EditorCommand::Kind::RemoveAttribute: {
-      if (!command.element.has_value()) {
-        return;
-      }
-      // DOM-level attribute removal via the same structured-editing path as
-      // SetAttribute, so the source reflection drops the attribute too.
-      svg::SVGElement element = *command.element;
-      xml::ApplySourceEditResult result = document_->removeElementAttribute(
-          element, xml::XMLQualifiedNameRef(command.attributeName));
-      lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
-                                           result.sourceDeltas.begin(), result.sourceDeltas.end());
-      break;
-    }
-
-    case EditorCommand::Kind::InsertElement: {
-      if (!command.parentElement.has_value() || !command.element.has_value()) {
-        return;
-      }
-      xml::ApplySourceEditResult result = document_->insertElement(
-          *command.parentElement, *command.element, command.referenceElement);
-      lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
-                                           result.sourceDeltas.begin(), result.sourceDeltas.end());
-      if (result.diagnostic.has_value()) {
-        publishParseDiagnostics({}, std::move(result.diagnostic));
-      }
-      break;
-    }
-
-    case EditorCommand::Kind::ReplaceElements: {
-      applyReplacementBatch(command);
-      break;
-    }
-
-    case EditorCommand::Kind::DeleteElement: {
-      if (!command.element.has_value()) {
-        return;
-      }
-      // Detach via the public `SVGElement::remove()` method. The ECS
-      // entity stays in the registry (orphaned, not garbage-collected)
-      // so any in-flight references - stale selection, undo snapshots -
-      // remain valid but invisible to the renderer because the tree
-      // walk stops at the detach point. We copy to a local because
-      // `remove()` is non-const and `command` is `const&`.
-      svg::SVGElement element = *command.element;
-      xml::ApplySourceEditResult result = document_->removeElement(element);
-      lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
-                                           result.sourceDeltas.begin(), result.sourceDeltas.end());
-      break;
-    }
-
-    case EditorCommand::Kind::PasteShapes: {
-      applyPasteShapes(command);
-      break;
-    }
-
-    case EditorCommand::Kind::InsertText: {
-      applyInsertText(command);
-      break;
-    }
-
-    case EditorCommand::Kind::SetTextContent: {
-      if (!command.element.has_value()) {
-        return;
-      }
-      svg::SVGElement textElement = *command.element;
-      // Text-content edits are structural DOM edits: replace the element's
-      // XML text node through the structured-editing path so source deltas
-      // are emitted (the source pane mirrors them and a save persists them),
-      // then update the component-level mirror so the renderer and inspector
-      // reflect the new content immediately. `<style>` text lives in the
-      // element's Data child nodes / parsed stylesheet rather than a
-      // TextComponent, so it takes the SVGStyleElement path.
-      xml::ApplySourceEditResult result =
-          document_->setElementTextContent(textElement, command.textContent);
-      lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
-                                           result.sourceDeltas.begin(), result.sourceDeltas.end());
-      if (result.diagnostic.has_value() && !lastParseError_.has_value()) {
-        publishParseDiagnostics({}, std::move(result.diagnostic));
-      }
-      if (textElement.isa<svg::SVGTextContentElement>()) {
-        textElement.cast<svg::SVGTextContentElement>().setTextContent(command.textContent);
-      } else if (textElement.isa<svg::SVGStyleElement>()) {
-        textElement.cast<svg::SVGStyleElement>().setTextContent(command.textContent);
-      }
-      break;
-    }
+    case EditorCommand::Kind::SetTransform:
+    case EditorCommand::Kind::SetAttribute:
+    case EditorCommand::Kind::RemoveAttribute:
+    case EditorCommand::Kind::InsertElement:
+    case EditorCommand::Kind::DeleteElement: applyElementMutation(command); break;
+    case EditorCommand::Kind::ReplaceDocument: applyReplaceDocument(command); break;
+    case EditorCommand::Kind::ReplaceElements: applyReplacementBatch(command); break;
+    case EditorCommand::Kind::PasteShapes: applyPasteShapes(command); break;
+    case EditorCommand::Kind::InsertText: applyInsertText(command); break;
+    case EditorCommand::Kind::SetTextContent: applySetTextContent(command); break;
   }
 }
 

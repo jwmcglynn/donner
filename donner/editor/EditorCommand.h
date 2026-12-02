@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "donner/base/Transform.h"
+#include "donner/base/xml/XMLDocument.h"
 #include "donner/editor/ShapeClipboardPayload.h"
 #include "donner/svg/SVGElement.h"
 
@@ -159,10 +160,19 @@ struct EditorCommand {
   /// SetAttribute payload: the new attribute value.
   std::string attributeValue;
 
+  /// One source-preserving byte-span edit relative to an element's text/CDATA child (or element
+  /// body range when `childIndex` is unset). Applied through
+  /// `SVGDocument::replaceElementTextSpans`.
+  using TextSpanEdit = xml::XMLTextSpanEdit;
+
   /// InsertText / SetTextContent payload: the text content to apply. Stored
   /// by value because the source string (default content or inspector
   /// buffer) may go out of scope before the queue flushes.
   std::string textContent;
+
+  /// Optional targeted source-span edits for SetTextContent (e.g. `<style>` id renames that
+  /// preserve CDATA wrappers, combinators, and surrounding bytes).
+  std::vector<TextSpanEdit> textSpanEdits;
 
   /// Builds a SetTransform command.
   static EditorCommand SetTransformCommand(svg::SVGElement element, const Transform2d& transform) {
@@ -277,6 +287,15 @@ struct EditorCommand {
     cmd.kind = Kind::SetTextContent;
     cmd.element = std::move(element);
     cmd.textContent = std::move(content);
+    return cmd;
+  }
+
+  /// Builds a SetTextContent command with targeted source-span edits that preserve untouched
+  /// XML bytes (such as CDATA sections and `>` combinators inside `<style>`).
+  static EditorCommand SetTextContentWithSpansCommand(svg::SVGElement element, std::string content,
+                                                      std::vector<TextSpanEdit> spanEdits) {
+    EditorCommand cmd = SetTextContentCommand(std::move(element), std::move(content));
+    cmd.textSpanEdits = std::move(spanEdits);
     return cmd;
   }
 };

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -16,6 +18,8 @@
 #include "donner/base/StringUtils.h"
 #include "donner/base/parser/NumberParser.h"
 #include "donner/base/xml/XMLEscape.h"
+#include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLTokenizer.h"
 #include "donner/css/CSS.h"
 #include "donner/css/Declaration.h"
 #include "donner/css/Serialize.h"
@@ -35,6 +39,7 @@
 #include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/core/Stroke.h"
+#include "donner/svg/parser/ClockValueParser.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
@@ -773,66 +778,325 @@ bool IsHrefAttribute(const xml::XMLQualifiedNameRef& name) {
   return name.name.str() == "href";
 }
 
-/// Whether the block of the at-rule named @p name holds rules (conditional group rules and
-/// keyframes) rather than declarations (for example `@font-face` or `@page`).
-bool AtRuleHoldsRules(const RcString& name) {
-  constexpr std::array<std::string_view, 10> kRuleHoldingAtRules = {
-      "media",         "supports", "layer",          "container", "document",
-      "-moz-document", "scope",    "starting-style", "keyframes", "-webkit-keyframes"};
-  return std::ranges::any_of(kRuleHoldingAtRules,
-                             [&](std::string_view rule) { return name.equalsLowercase(rule); });
-}
-
 /// What a piece of CSS text is: a whole stylesheet (a `<style>` element's text) or a value or
 /// declaration list (an attribute value, including an inline `style`).
 enum class CssTextKind : std::uint8_t { Stylesheet, DeclarationList };
 
+/// Whether @p value contains ASCII whitespace (disallowed in SVG/HTML `id` values).
+bool ContainsAsciiWhitespace(std::string_view value) {
+  return value.find_first_of(" \t\n\r\f") != std::string_view::npos;
+}
+
+/// Whether @p name is a whitespace-separated IDREF list attribute.
+bool IsIdRefListAttribute(const xml::XMLQualifiedNameRef& name) {
+  if (!name.namespacePrefix.empty()) {
+    return false;
+  }
+  constexpr std::array<std::string_view, 8> kIdRefListAttrs = {
+      "aria-labelledby", "aria-describedby",      "aria-controls",     "aria-owns",
+      "aria-flowto",     "aria-activedescendant", "aria-errormessage", "aria-details",
+  };
+  return std::ranges::any_of(kIdRefListAttrs,
+                             [&](std::string_view attr) { return name.name.str() == attr; });
+}
+
+/// Whether @p name is a SMIL timing list attribute (`begin` or `end`).
+bool IsSmilTimingAttribute(const xml::XMLQualifiedNameRef& name) {
+  return name.namespacePrefix.empty() && (name.name.str() == "begin" || name.name.str() == "end");
+}
+
+/// Bounds total replacement records and bytes collected while scanning an SVG document for ID
+/// references during a rename, so adversarial multi-MiB attributes or stylesheets cannot exhaust
+/// editor memory.
+struct RenameReferenceBudget {
+  static constexpr std::size_t kMaxReplacements = 16384u;
+  static constexpr std::size_t kMaxReplacementBytes = 16u * 1024u * 1024u;
+
+  std::size_t replacements = 0;
+  std::size_t replacementBytes = 0;
+  bool exceeded = false;
+
+  bool tryChargeReplacement(std::size_t textBytes) {
+    if (exceeded || replacements >= kMaxReplacements ||
+        textBytes > kMaxReplacementBytes - replacementBytes) {
+      exceeded = true;
+      return false;
+    }
+    ++replacements;
+    replacementBytes += textBytes;
+    return true;
+  }
+
+  bool tryChargeBytes(std::size_t bytes) {
+    if (exceeded || bytes > kMaxReplacementBytes - replacementBytes) {
+      exceeded = true;
+      return false;
+    }
+    replacementBytes += bytes;
+    return true;
+  }
+
+  bool tryChargeSpanAndReplacement(std::size_t unchangedBytes, std::size_t replacementTextBytes) {
+    return tryChargeReplacement(replacementTextBytes) && tryChargeBytes(unchangedBytes);
+  }
+};
+
+/// Rewrites `#oldId` in an `href` value while preserving surrounding ASCII whitespace.
+std::optional<std::string> RewriteHrefValue(std::string_view value, std::string_view oldId,
+                                            std::string_view newId,
+                                            RenameReferenceBudget* budget = nullptr) {
+  const std::size_t start = value.find_first_not_of(" \t\n\r\f");
+  if (start == std::string_view::npos) {
+    return std::nullopt;
+  }
+  const std::size_t end = value.find_last_not_of(" \t\n\r\f") + 1u;
+  const std::string_view trimmed = value.substr(start, end - start);
+  if (trimmed.size() != oldId.size() + 1u || trimmed.front() != '#' || trimmed.substr(1) != oldId) {
+    return std::nullopt;
+  }
+  const std::size_t outBytes = start + 1u + newId.size() + (value.size() - end);
+  if (budget != nullptr && !budget->tryChargeSpanAndReplacement(outBytes, 0)) {
+    return std::nullopt;
+  }
+  std::string out(value.substr(0, start));
+  out.push_back('#');
+  out.append(newId);
+  out.append(value.substr(end));
+  return out;
+}
+
+/// Rewrites whitespace-separated bare id tokens (e.g. `aria-labelledby="a b"`).
+std::optional<std::string> RewriteIdRefList(std::string_view value, std::string_view oldId,
+                                            std::string_view newId,
+                                            RenameReferenceBudget* budget = nullptr) {
+  std::string out;
+  std::size_t pos = 0;
+  std::size_t copiedUpTo = 0;
+  bool changed = false;
+  while (pos < value.size()) {
+    const std::size_t tokenStart = value.find_first_not_of(" \t\n\r\f", pos);
+    if (tokenStart == std::string_view::npos) {
+      break;
+    }
+    const std::size_t nextWs = value.find_first_of(" \t\n\r\f", tokenStart);
+    const std::size_t tokenEnd = nextWs == std::string_view::npos ? value.size() : nextWs;
+    if (value.substr(tokenStart, tokenEnd - tokenStart) == oldId) {
+      const std::size_t unchangedBytes = tokenStart - copiedUpTo;
+      if (budget != nullptr && !budget->tryChargeSpanAndReplacement(unchangedBytes, newId.size())) {
+        return std::nullopt;
+      }
+      out.append(value.substr(copiedUpTo, unchangedBytes));
+      out.append(newId);
+      copiedUpTo = tokenEnd;
+      changed = true;
+    }
+    pos = tokenEnd;
+  }
+  if (!changed) {
+    return std::nullopt;
+  }
+  if (budget != nullptr && !budget->tryChargeBytes(value.size() - copiedUpTo)) {
+    return std::nullopt;
+  }
+  out.append(value.substr(copiedUpTo));
+  return out;
+}
+
+bool IsValidSmilRepeatSuffix(std::string_view suffix) {
+  if (!suffix.starts_with("repeat(") || !suffix.ends_with(')')) {
+    return false;
+  }
+  const std::string_view number = suffix.substr(7u, suffix.size() - 8u);
+  unsigned int count = 0;
+  const auto [end, ec] = std::from_chars(number.data(), number.data() + number.size(), count);
+  return ec == std::errc{} && end == number.data() + number.size() && count > 0u;
+}
+
+bool IsValidSmilTimingSuffix(std::string_view suffix) {
+  if (suffix.empty()) {
+    return false;
+  }
+  if (suffix == "begin" || suffix == "end") {
+    return true;
+  }
+  if (suffix.starts_with("repeat(")) {
+    return IsValidSmilRepeatSuffix(suffix);
+  }
+  return suffix.find_first_of(" \t\r\n()+") == std::string_view::npos;
+}
+
+std::size_t SmilTimeOffsetSign(std::string_view item) {
+  std::size_t sign = item.find_last_of("+-");
+  while (sign != std::string_view::npos && sign > 1u &&
+         (item[sign - 1u] == 'e' || item[sign - 1u] == 'E') && item[sign - 2u] >= '0' &&
+         item[sign - 2u] <= '9') {
+    sign = item.find_last_of("+-", sign - 1u);
+  }
+  return sign;
+}
+
+std::string_view StripTrailingSmilOffset(std::string_view item) {
+  const std::size_t sign = SmilTimeOffsetSign(item);
+  if (sign == std::string_view::npos || sign == 0u) {
+    return item;
+  }
+  const auto parsedOffset = svg::parser::ClockValueParser::Parse(item.substr(sign));
+  if (!parsedOffset.hasResult() || !std::isfinite(parsedOffset.result().seconds())) {
+    return item;
+  }
+  std::size_t prefixEnd = sign;
+  while (prefixEnd > 0u &&
+         std::string_view(" \t\r\n").find(item[prefixEnd - 1u]) != std::string_view::npos) {
+    --prefixEnd;
+  }
+  return item.substr(0, prefixEnd);
+}
+
+std::optional<std::pair<std::size_t, std::size_t>> MatchSmilTimingItemSourceId(
+    std::string_view item, std::string_view oldId) {
+  const std::size_t trimStart = item.find_first_not_of(" \t\r\n\f");
+  if (trimStart == std::string_view::npos) {
+    return std::nullopt;
+  }
+  const std::size_t trimEnd = item.find_last_not_of(" \t\r\n\f") + 1u;
+  const std::string_view trimmed = item.substr(trimStart, trimEnd - trimStart);
+  if (svg::parser::ClockValueParser::Parse(trimmed).hasResult()) {
+    return std::nullopt;
+  }
+  const std::string_view core = StripTrailingSmilOffset(trimmed);
+  const std::size_t dot = core.rfind('.');
+  if (dot == std::string_view::npos || core.substr(0, dot) != oldId) {
+    return std::nullopt;
+  }
+  if (!IsValidSmilTimingSuffix(core.substr(dot + 1u))) {
+    return std::nullopt;
+  }
+  return std::make_pair(trimStart, trimStart + dot);
+}
+
+/// Rewrites `<id>.<event|begin|end|repeat(N)>` references in a semicolon-separated SMIL timing
+/// list.
+std::optional<std::string> RewriteSmilTimingList(std::string_view value, std::string_view oldId,
+                                                 std::string_view newId,
+                                                 RenameReferenceBudget* budget = nullptr) {
+  std::string out;
+  std::size_t pos = 0;
+  std::size_t copiedUpTo = 0;
+  bool changed = false;
+  while (pos <= value.size()) {
+    const std::size_t semi = value.find(';', pos);
+    const std::size_t itemEnd = semi == std::string_view::npos ? value.size() : semi;
+    if (const auto match = MatchSmilTimingItemSourceId(value.substr(pos, itemEnd - pos), oldId)) {
+      const std::size_t unchangedBytes = pos + match->first - copiedUpTo;
+      if (budget != nullptr && !budget->tryChargeSpanAndReplacement(unchangedBytes, newId.size())) {
+        return std::nullopt;
+      }
+      out.append(value.substr(copiedUpTo, unchangedBytes));
+      out.append(newId);
+      copiedUpTo = pos + match->second;
+      changed = true;
+    }
+    if (semi == std::string_view::npos) {
+      break;
+    }
+    pos = semi + 1u;
+  }
+  if (!changed) {
+    return std::nullopt;
+  }
+  if (budget != nullptr && !budget->tryChargeBytes(value.size() - copiedUpTo)) {
+    return std::nullopt;
+  }
+  out.append(value.substr(copiedUpTo));
+  return out;
+}
+
 /// Rewrites references to an element id in CSS text, locating them with the CSS tokenizer: id
-/// selectors (hash tokens in stylesheet selector position, including inside conditional group
-/// rules like `@media`), `url(#id)` url tokens, and `url("#id")` functions with one string
-/// argument. The tokenizer decides case-insensitive `url`, escapes, strings, comments and bad urls;
-/// hash tokens in declarations are colors and are left alone. Only the located token spans are
-/// replaced, so the rest of the text is preserved byte for byte.
+/// selectors (hash tokens in stylesheet selector position, including nested rules, `@scope`,
+/// `@supports selector(...)`, and after `<!--`), attribute selectors (`[id="a"]`, `[href="#a"]`),
+/// `url(#id)` url tokens, and `url("#id")` functions with one string argument. Only the located
+/// token spans are replaced, so the rest of the text is preserved byte for byte.
 class CssIdReferenceRewriter {
 public:
+  /// One byte-span replacement in the input CSS text.
+  struct Replacement {
+    std::size_t start = 0;
+    std::size_t end = 0;
+    std::string text;
+  };
+
   /// @param text CSS text to rewrite.
   /// @param oldId Id whose references are repointed.
   /// @param newId Replacement id.
   /// @param kind Whether @p text is a stylesheet or a value / declaration list.
+  /// @param budget Optional shared budget; defaults to an internal per-rewriter budget.
   CssIdReferenceRewriter(std::string_view text, std::string_view oldId, std::string_view newId,
-                         CssTextKind kind)
-      : text_(text), oldUrl_("#" + std::string(oldId)), oldId_(oldId), newId_(newId), kind_(kind) {}
+                         CssTextKind kind, RenameReferenceBudget* budget = nullptr)
+      : text_(text),
+        oldUrl_("#" + std::string(oldId)),
+        oldId_(oldId),
+        newId_(newId),
+        kind_(kind),
+        budget_(budget != nullptr ? budget : &localBudget_) {}
 
-  /// Returns the rewritten text if any reference was found, otherwise `std::nullopt`.
+  /// Returns the rewritten text if any reference was found within budget, otherwise `std::nullopt`.
   std::optional<std::string> run() {
     css::parser::details::Tokenizer tokenizer(text_);
-    for (css::Token token = tokenizer.next(); !token.is<css::Token::EofToken>();
-         token = tokenizer.next()) {
+    for (css::Token token = tokenizer.next();
+         !budget_->exceeded && !token.is<css::Token::EofToken>(); token = tokenizer.next()) {
       urlValueRange_ = tokenizer.urlValueRange();
       visit(token, token.offset().offset.value_or(text_.size()), tokenizer.endOffset());
     }
-    if (!changed_) {
+    if (budget_->exceeded) {
+      replacements_.clear();
+      pendingSelectorReplacements_.clear();
+      pendingValueReplacements_.clear();
       return std::nullopt;
     }
-    out_.append(text_.substr(copiedUpTo_));
-    return std::move(out_);
+    commitPending(pendingValueReplacements_);
+    pendingSelectorReplacements_.clear();
+    if (replacements_.empty()) {
+      return std::nullopt;
+    }
+    std::stable_sort(replacements_.begin(), replacements_.end(),
+                     [](const Replacement& a, const Replacement& b) { return a.start < b.start; });
+    std::string out;
+    std::size_t copiedUpTo = 0;
+    for (const Replacement& rep : replacements_) {
+      const std::size_t unchangedBytes = rep.start - copiedUpTo;
+      if (!budget_->tryChargeBytes(unchangedBytes)) {
+        return std::nullopt;
+      }
+      out.append(text_.substr(copiedUpTo, unchangedBytes));
+      out.append(rep.text);
+      copiedUpTo = rep.end;
+    }
+    if (!budget_->tryChargeBytes(text_.size() - copiedUpTo)) {
+      return std::nullopt;
+    }
+    out.append(text_.substr(copiedUpTo));
+    return out;
   }
+
+  /// Byte-span replacements recorded by `run()`, sorted by ascending start offset.
+  [[nodiscard]] const std::vector<Replacement>& replacements() const { return replacements_; }
+
+  /// True when the replacement budget was exceeded while scanning.
+  [[nodiscard]] bool budgetExceeded() const { return budget_->exceeded; }
 
 private:
-  /// Whether hash tokens in the current prelude are selectors: a qualified rule's prelude or
-  /// `@scope (...)`.
   bool preludeHoldsSelectors() const {
-    return !preludeIsAtRule_ || preludeAtRuleName_.equalsLowercase("scope");
+    return !preludeIsAtRule_ || preludeAtRuleName_.equalsLowercase("scope") ||
+           supportsSelectorDepth_ > 0;
   }
 
-  /// Whether the scan is in selector/prelude position rather than inside declarations.
-  bool inSelectorPosition() const {
-    return kind_ == CssTextKind::Stylesheet &&
-           (blockHoldsRules_.empty() || blockHoldsRules_.back());
+  bool canHoldSelectors() const {
+    return kind_ == CssTextKind::Stylesheet && !inCustomProperty_ && preludeHoldsSelectors();
   }
 
   void visit(const css::Token& token, std::size_t start, std::size_t end) {
-    if (token.is<css::Token::Whitespace>()) {
+    if (token.is<css::Token::Whitespace>() || token.is<css::Token::CDO>() ||
+        token.is<css::Token::CDC>()) {
       return;
     }
     if (continuesUrlFunction(token, start, end)) {
@@ -844,22 +1108,153 @@ private:
       return;
     }
     notePreludeStart(token);
+    updateSupportsSelectorDepth(token);
+    if (visitAttributeSelector(token, start, end)) {
+      return;
+    }
     visitReferenceCandidate(token, start, end);
   }
 
-  void visitReferenceCandidate(const css::Token& token, std::size_t start, std::size_t end) {
-    if (inSelectorPosition()) {
-      // A hash in an at-rule prelude (`@supports (fill: #abc)`) is a value, not a selector,
-      // except in `@scope`, whose prelude is a selector list.
-      if (preludeHoldsSelectors() && token.is<css::Token::Hash>() &&
-          token.get<css::Token::Hash>().name == oldId_) {
-        replace(start + 1, end, css::SerializeIdentifier(newId_));
+  void updateSupportsSelectorDepth(const css::Token& token) {
+    if (supportsSelectorDepth_ > 0) {
+      if (token.is<css::Token::Function>() || token.is<css::Token::Parenthesis>()) {
+        ++supportsSelectorDepth_;
+      } else if (token.is<css::Token::CloseParenthesis>()) {
+        --supportsSelectorDepth_;
       }
       return;
     }
+    if (preludeIsAtRule_ && preludeAtRuleName_.equalsLowercase("supports") &&
+        token.is<css::Token::Function>() &&
+        token.get<css::Token::Function>().name.equalsLowercase("selector")) {
+      supportsSelectorDepth_ = 1;
+    }
+  }
+
+  bool visitAttributeSelector(const css::Token& token, std::size_t start, std::size_t end) {
+    if (token.is<css::Token::SquareBracket>()) {
+      attrState_ = canHoldSelectors() ? AttrSelectorState::ExpectAttr : AttrSelectorState::None;
+      attrTarget_ = AttrTarget::None;
+      attrNamespacePrefix_ = RcString("");
+      lastAttrIdent_ = RcString("");
+      return attrState_ != AttrSelectorState::None;
+    }
+    if (attrState_ == AttrSelectorState::None) {
+      return false;
+    }
+    if (token.is<css::Token::CloseSquareBracket>()) {
+      attrState_ = AttrSelectorState::None;
+      attrTarget_ = AttrTarget::None;
+      attrNamespacePrefix_ = RcString("");
+      lastAttrIdent_ = RcString("");
+      return true;
+    }
+    advanceAttributeSelector(token, start, end);
+    return true;
+  }
+
+  void advanceAttributeSelector(const css::Token& token, std::size_t start, std::size_t end) {
+    if (attrState_ == AttrSelectorState::ExpectAttr) {
+      handleAttrSelectorName(token);
+    } else if (attrState_ == AttrSelectorState::ExpectEquals) {
+      handleAttrSelectorEquals(token);
+    } else if (attrState_ == AttrSelectorState::ExpectValue) {
+      handleAttrSelectorValue(token, start, end);
+    }
+  }
+
+  void classifyAttrTarget(const RcString& name) {
+    const bool unprefixedOrAny = attrNamespacePrefix_.empty() || attrNamespacePrefix_ == "*";
+    if (name == "id" && unprefixedOrAny) {
+      attrTarget_ = AttrTarget::Id;
+    } else if (name == "href" && (unprefixedOrAny || attrNamespacePrefix_ == "xlink")) {
+      attrTarget_ = AttrTarget::Href;
+    } else {
+      attrTarget_ = AttrTarget::None;
+    }
+  }
+
+  void handleAttrSelectorName(const css::Token& token) {
+    if (token.is<css::Token::Delim>()) {
+      const char delim = token.get<css::Token::Delim>().value;
+      if (delim == '*') {
+        attrNamespacePrefix_ = RcString("*");
+        return;
+      }
+      if (delim == '|') {
+        return;
+      }
+    }
+    if (token.is<css::Token::Colon>()) {
+      attrNamespacePrefix_ = RcString("");
+      return;
+    }
+    if (!token.is<css::Token::Ident>()) {
+      attrState_ = AttrSelectorState::SkipToClose;
+      return;
+    }
+    const RcString& name = token.get<css::Token::Ident>().value;
+    lastAttrIdent_ = name;
+    classifyAttrTarget(name);
+    attrState_ = AttrSelectorState::ExpectEquals;
+  }
+
+  void handleAttrSelectorEquals(const css::Token& token) {
+    if (token.is<css::Token::Colon>() ||
+        (token.is<css::Token::Delim>() && token.get<css::Token::Delim>().value == '|')) {
+      attrNamespacePrefix_ = lastAttrIdent_;
+      attrState_ = AttrSelectorState::ExpectAttr;
+      attrTarget_ = AttrTarget::None;
+      return;
+    }
+    if (attrTarget_ != AttrTarget::None && token.is<css::Token::Delim>() &&
+        token.get<css::Token::Delim>().value == '=') {
+      attrState_ = AttrSelectorState::ExpectValue;
+    } else {
+      attrState_ = AttrSelectorState::SkipToClose;
+    }
+  }
+
+  void recordReplacement(std::vector<Replacement>& bucket, std::size_t start, std::size_t end,
+                         std::string replacementText) {
+    if (!budget_->tryChargeReplacement(sizeof(Replacement) + replacementText.size())) {
+      return;
+    }
+    bucket.push_back(Replacement{start, end, std::move(replacementText)});
+  }
+
+  void handleAttrSelectorValue(const css::Token& token, std::size_t start, std::size_t end) {
+    attrState_ = AttrSelectorState::SkipToClose;
+    if (token.is<css::Token::String>()) {
+      const char quote = text_[start];
+      if (end < start + 2u || text_[end - 1u] != quote) {
+        return;
+      }
+      const std::string_view val(token.get<css::Token::String>().value);
+      if (attrTarget_ == AttrTarget::Id && val == oldId_) {
+        recordReplacement(pendingSelectorReplacements_, start + 1u, end - 1u,
+                          css::SerializeStringContents(newId_, quote));
+      } else if (attrTarget_ == AttrTarget::Href) {
+        if (std::optional<std::string> rewritten = RewriteHrefValue(val, oldId_, newId_)) {
+          recordReplacement(pendingSelectorReplacements_, start + 1u, end - 1u,
+                            css::SerializeStringContents(*rewritten, quote));
+        }
+      }
+    } else if (attrTarget_ == AttrTarget::Id && token.is<css::Token::Ident>() &&
+               token.get<css::Token::Ident>().value == oldId_) {
+      recordReplacement(pendingSelectorReplacements_, start, end, css::SerializeIdentifier(newId_));
+    }
+  }
+
+  void visitReferenceCandidate(const css::Token& token, std::size_t start, std::size_t end) {
+    if (canHoldSelectors() && token.is<css::Token::Hash>() &&
+        token.get<css::Token::Hash>().name == oldId_) {
+      recordReplacement(pendingSelectorReplacements_, start + 1u, end,
+                        css::SerializeIdentifier(newId_));
+    }
     if (token.is<css::Token::Url>() && token.get<css::Token::Url>().value == oldUrl_) {
-      replace(urlValueRange_.first, urlValueRange_.second,
-              css::SerializeUrlTokenValue("#" + std::string(newId_)));
+      recordReplacement(pendingValueReplacements_, urlValueRange_.first, urlValueRange_.second,
+                        css::SerializeUrlTokenValue("#" + std::string(newId_)));
     } else if (token.is<css::Token::Function>() &&
                token.get<css::Token::Function>().name.equalsLowercase("url")) {
       urlFunction_ = UrlFunctionState::ExpectString;
@@ -877,10 +1272,9 @@ private:
       return true;
     }
     if (state == UrlFunctionState::ExpectClose && token.is<css::Token::CloseParenthesis>()) {
-      // The string token spans its opening and closing quote; only the contents change.
       const char quote = text_[urlString_.first];
-      replace(urlString_.first + 1, urlString_.second - 1,
-              css::SerializeStringContents("#" + std::string(newId_), quote));
+      recordReplacement(pendingValueReplacements_, urlString_.first + 1u, urlString_.second - 1u,
+                        css::SerializeStringContents("#" + std::string(newId_), quote));
       return true;
     }
     return false;
@@ -888,14 +1282,27 @@ private:
 
   void visitBlockPunctuation(const css::Token& token) {
     if (token.is<css::Token::CurlyBracket>()) {
-      // Conditional group rules and @keyframes hold rules; every other block holds declarations.
-      blockHoldsRules_.push_back(inSelectorPosition() && preludeIsAtRule_ &&
-                                 AtRuleHoldsRules(preludeAtRuleName_));
-    } else if (token.is<css::Token::CloseCurlyBracket>() && !blockHoldsRules_.empty()) {
-      blockHoldsRules_.pop_back();
+      if (inCustomProperty_) {
+        ++customPropertyBraceDepth_;
+        return;
+      }
+      commitPending(pendingSelectorReplacements_);
+      commitPending(pendingValueReplacements_);
+    } else if (token.is<css::Token::CloseCurlyBracket>()) {
+      if (customPropertyBraceDepth_ > 0) {
+        --customPropertyBraceDepth_;
+        return;
+      }
+      pendingSelectorReplacements_.clear();
+      commitPending(pendingValueReplacements_);
+    } else {
+      if (customPropertyBraceDepth_ > 0) {
+        return;
+      }
+      pendingSelectorReplacements_.clear();
+      commitPending(pendingValueReplacements_);
     }
-    preludeIsAtRule_ = false;
-    preludeSeenToken_ = false;
+    resetStatementState();
   }
 
   void notePreludeStart(const css::Token& token) {
@@ -903,59 +1310,271 @@ private:
       preludeSeenToken_ = true;
       preludeIsAtRule_ = token.is<css::Token::AtKeyword>();
       preludeAtRuleName_ = preludeIsAtRule_ ? token.get<css::Token::AtKeyword>().value : RcString();
+      firstTokenWasCustomPropName_ = token.is<css::Token::Ident>() &&
+                                     token.get<css::Token::Ident>().value.str().starts_with("--");
+      return;
+    }
+    if (firstTokenWasCustomPropName_) {
+      firstTokenWasCustomPropName_ = false;
+      inCustomProperty_ = token.is<css::Token::Colon>();
     }
   }
 
-  /// Copies the text up to @p start, then @p replacement in place of `[start, end)`.
-  void replace(std::size_t start, std::size_t end, const std::string& replacement) {
-    out_.append(text_.substr(copiedUpTo_, start - copiedUpTo_));
-    out_.append(replacement);
-    copiedUpTo_ = end;
-    changed_ = true;
+  void resetStatementState() {
+    preludeIsAtRule_ = false;
+    preludeAtRuleName_ = RcString();
+    preludeSeenToken_ = false;
+    firstTokenWasCustomPropName_ = false;
+    inCustomProperty_ = false;
+    supportsSelectorDepth_ = 0;
+    attrState_ = AttrSelectorState::None;
+    attrTarget_ = AttrTarget::None;
+    attrNamespacePrefix_ = RcString("");
+    lastAttrIdent_ = RcString("");
   }
 
-  /// Progress through a `url(` function token looking for a single `"#oldId"` string argument.
+  void commitPending(std::vector<Replacement>& pending) {
+    for (Replacement& rep : pending) {
+      replacements_.push_back(std::move(rep));
+    }
+    pending.clear();
+  }
+
   enum class UrlFunctionState : std::uint8_t { None, ExpectString, ExpectClose };
+  enum class AttrSelectorState : std::uint8_t {
+    None,
+    ExpectAttr,
+    ExpectEquals,
+    ExpectValue,
+    SkipToClose,
+  };
+  enum class AttrTarget : std::uint8_t { None, Id, Href };
 
   std::string_view text_;
   std::string oldUrl_;
   std::string_view oldId_;
   std::string_view newId_;
   CssTextKind kind_;
-  std::string out_;
-  std::size_t copiedUpTo_ = 0;
-  bool changed_ = false;
+  RenameReferenceBudget localBudget_;
+  RenameReferenceBudget* budget_;
+  std::vector<Replacement> replacements_;
+  std::vector<Replacement> pendingSelectorReplacements_;
+  std::vector<Replacement> pendingValueReplacements_;
   UrlFunctionState urlFunction_ = UrlFunctionState::None;
   std::pair<std::size_t, std::size_t> urlString_;
-  /// Value range of the url token being visited, from the tokenizer.
   std::pair<std::size_t, std::size_t> urlValueRange_;
-  /// Open blocks: `true` = holds nested rules (an at-rule body such as `@media { ... }`), so hash
-  /// tokens inside it are back in selector position; `false` = a declaration block.
-  std::vector<bool> blockHoldsRules_;
   bool preludeIsAtRule_ = false;
   RcString preludeAtRuleName_;
   bool preludeSeenToken_ = false;
+  bool firstTokenWasCustomPropName_ = false;
+  bool inCustomProperty_ = false;
+  int customPropertyBraceDepth_ = 0;
+  int supportsSelectorDepth_ = 0;
+  AttrSelectorState attrState_ = AttrSelectorState::None;
+  AttrTarget attrTarget_ = AttrTarget::None;
+  RcString attrNamespacePrefix_;
+  RcString lastAttrIdent_;
 };
 
-/// Repoints references to @p oldId in the value of attribute @p name. The value is read as CSS, so
-/// strings and comments are not references; an `href` value of exactly `#oldId` also counts.
-/// Returns the rewritten value if anything changed, otherwise `std::nullopt`.
+/// Repoints references to @p oldId in the value of attribute @p name: `href` (with optional
+/// surrounding whitespace), whitespace-separated ARIA IDREF lists, SMIL timing lists (`begin`,
+/// `end`), and CSS `url(#id)` references. Returns the rewritten value if anything changed.
 std::optional<std::string> RewriteIdReferenceInAttribute(const xml::XMLQualifiedNameRef& name,
                                                          std::string_view value,
                                                          std::string_view oldId,
-                                                         std::string_view newId) {
-  if (IsHrefAttribute(name) && value.size() == oldId.size() + 1u && value.front() == '#' &&
-      value.substr(1) == oldId) {
-    return "#" + std::string(newId);
+                                                         std::string_view newId,
+                                                         RenameReferenceBudget* budget = nullptr) {
+  if (IsHrefAttribute(name)) {
+    return RewriteHrefValue(value, oldId, newId, budget);
   }
-  return CssIdReferenceRewriter(value, oldId, newId, CssTextKind::DeclarationList).run();
+  if (IsIdRefListAttribute(name)) {
+    return RewriteIdRefList(value, oldId, newId, budget);
+  }
+  if (IsSmilTimingAttribute(name)) {
+    return RewriteSmilTimingList(value, oldId, newId, budget);
+  }
+  return CssIdReferenceRewriter(value, oldId, newId, CssTextKind::DeclarationList, budget).run();
+}
+
+bool ContainsCDataCloseSequence(std::string_view text) {
+  for (std::size_t i = 0; i + 2u < text.size(); ++i) {
+    if (text[i] == ']' && text[i + 1u] == ']' && text[i + 2u] == '>') {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::vector<std::pair<std::size_t, std::size_t>> CollectCDataRanges(std::string_view rawBody) {
+  std::vector<std::pair<std::size_t, std::size_t>> ranges;
+  xml::Tokenize(rawBody, [&](const xml::XMLToken& token) {
+    if (token.type == xml::XMLTokenType::CData && token.range.start.offset.has_value() &&
+        token.range.end.offset.has_value()) {
+      ranges.emplace_back(*token.range.start.offset, *token.range.end.offset);
+    }
+  });
+  return ranges;
+}
+
+bool IsInsideCDataRange(std::span<const std::pair<std::size_t, std::size_t>> cdataRanges,
+                        std::size_t start, std::size_t end) {
+  for (const auto& [cdataStart, cdataEnd] : cdataRanges) {
+    if (start >= cdataStart && end <= cdataEnd) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::optional<EditorCommand::TextSpanEdit> MapStyleReplacement(
+    const xml::XMLDecodedTextSourceMap& sourceMap, std::size_t bodyStart, std::size_t bodyLen,
+    std::span<const std::pair<std::size_t, std::size_t>> cdataRanges,
+    const CssIdReferenceRewriter::Replacement& rep) {
+  const std::optional<SourceRange> mapped =
+      sourceMap.mapRange(SourceRange{FileOffset::Offset(rep.start), FileOffset::Offset(rep.end)});
+  if (!mapped.has_value() || !mapped->start.offset.has_value() || !mapped->end.offset.has_value()) {
+    return std::nullopt;
+  }
+  const std::size_t rawStart = *mapped->start.offset;
+  const std::size_t rawEnd = *mapped->end.offset;
+  if (rawStart < bodyStart || rawEnd < rawStart || rawEnd - bodyStart > bodyLen) {
+    return std::nullopt;
+  }
+  const std::size_t relStart = rawStart - bodyStart;
+  const std::size_t relEnd = rawEnd - bodyStart;
+  if (IsInsideCDataRange(cdataRanges, relStart, relEnd)) {
+    if (ContainsCDataCloseSequence(rep.text)) {
+      return std::nullopt;
+    }
+    return EditorCommand::TextSpanEdit{
+        .childIndex = std::nullopt,
+        .startOffset = relStart,
+        .endOffset = relEnd,
+        .replacement = rep.text,
+    };
+  }
+  const std::optional<RcString> escaped = xml::EscapeTextContent(rep.text);
+  if (!escaped.has_value()) {
+    return std::nullopt;
+  }
+  return EditorCommand::TextSpanEdit{
+      .childIndex = std::nullopt,
+      .startOffset = relStart,
+      .endOffset = relEnd,
+      .replacement = std::string(escaped->str()),
+  };
+}
+
+bool IsPartialValueLocation(const std::optional<SourceRange>& valueLoc, std::size_t bodyLen) {
+  if (!valueLoc.has_value() || !valueLoc->start.offset.has_value() ||
+      !valueLoc->end.offset.has_value()) {
+    return false;
+  }
+  const std::size_t valStart = *valueLoc->start.offset;
+  const std::size_t valEnd = *valueLoc->end.offset;
+  return valEnd >= valStart && (valEnd - valStart) < bodyLen;
+}
+
+std::optional<EditorCommand::TextSpanEdit> CoalesceStyleBodyEdits(
+    std::string_view rawBody, const std::optional<SourceRange>& valueLoc,
+    std::span<const EditorCommand::TextSpanEdit> bodyEdits) {
+  if (bodyEdits.empty()) {
+    return std::nullopt;
+  }
+  std::size_t firstStart = bodyEdits.front().startOffset;
+  std::size_t lastEnd = bodyEdits.back().endOffset;
+  // When `<style>` has multiple chunks (e.g. Data + CDATA or comment-split PCDATA), `valueLocation`
+  // covers only one Data chunk. Expanding to the full body routes `applySourceEdit` through
+  // `ElementSubtree` so every untouched chunk survives in both XML source and
+  // `StylesheetComponent`.
+  if (IsPartialValueLocation(valueLoc, rawBody.size())) {
+    firstStart = 0;
+    lastEnd = rawBody.size();
+  }
+  std::string merged;
+  std::size_t cursor = firstStart;
+  for (const EditorCommand::TextSpanEdit& edit : bodyEdits) {
+    if (edit.startOffset < cursor || edit.endOffset > rawBody.size()) {
+      return std::nullopt;
+    }
+    merged.append(rawBody.substr(cursor, edit.startOffset - cursor));
+    merged.append(edit.replacement);
+    cursor = edit.endOffset;
+  }
+  if (cursor < lastEnd) {
+    merged.append(rawBody.substr(cursor, lastEnd - cursor));
+  }
+  return EditorCommand::TextSpanEdit{
+      .childIndex = std::nullopt,
+      .startOffset = firstStart,
+      .endOffset = lastEnd,
+      .replacement = std::move(merged),
+  };
+}
+
+struct StyleRawBody {
+  std::size_t start = 0;
+  std::string_view raw;
+};
+
+std::optional<StyleRawBody> ResolveStyleRawBody(const svg::SVGDocument& doc,
+                                                const xml::XMLNode& styleNode) {
+  const std::optional<SourceRange> opening = styleNode.getOpeningTagLocation();
+  const std::optional<SourceRange> closing = styleNode.getClosingTagLocation();
+  if (!opening.has_value() || !closing.has_value() || !opening->end.offset.has_value() ||
+      !closing->start.offset.has_value()) {
+    return std::nullopt;
+  }
+  const std::size_t start = *opening->end.offset;
+  const std::size_t end = *closing->start.offset;
+  const std::string_view source = doc.source();
+  if (end < start || end > source.size()) {
+    return std::nullopt;
+  }
+  return StyleRawBody{.start = start, .raw = source.substr(start, end - start)};
+}
+
+std::optional<std::vector<EditorCommand::TextSpanEdit>> BuildStyleSpanEdits(
+    const svg::SVGDocument& doc, const svg::SVGStyleElement& style,
+    std::string_view decodedStyleText,
+    const std::vector<CssIdReferenceRewriter::Replacement>& replacements) {
+  if (!doc.hasSourceStore() || replacements.empty()) {
+    return std::nullopt;
+  }
+  const std::optional<xml::XMLNode> styleNode = xml::XMLNode::TryCast(style.entityHandle());
+  if (!styleNode.has_value()) {
+    return std::nullopt;
+  }
+  const std::optional<StyleRawBody> body = ResolveStyleRawBody(doc, *styleNode);
+  const std::optional<xml::XMLDecodedTextSourceMap> sourceMap =
+      styleNode->decodedTextSourceMap(decodedStyleText);
+  if (!body.has_value() || !sourceMap.has_value()) {
+    return std::nullopt;
+  }
+  const auto cdataRanges = CollectCDataRanges(body->raw);
+  std::vector<EditorCommand::TextSpanEdit> bodyEdits;
+  bodyEdits.reserve(replacements.size());
+  for (const CssIdReferenceRewriter::Replacement& rep : replacements) {
+    auto edit = MapStyleReplacement(*sourceMap, body->start, body->raw.size(), cdataRanges, rep);
+    if (!edit.has_value()) {
+      return std::nullopt;
+    }
+    bodyEdits.push_back(std::move(*edit));
+  }
+  std::optional<EditorCommand::TextSpanEdit> merged =
+      CoalesceStyleBodyEdits(body->raw, styleNode->getValueLocation(), bodyEdits);
+  if (!merged.has_value()) {
+    return std::nullopt;
+  }
+  return std::vector<EditorCommand::TextSpanEdit>{std::move(*merged)};
 }
 
 /// Whether the value of attribute @p name references @p id. Rewriting the id to itself reports the
 /// reference without changing the value.
 bool AttributeReferencesId(const xml::XMLQualifiedNameRef& name, std::string_view value,
                            std::string_view id) {
-  return RewriteIdReferenceInAttribute(name, value, id, id).has_value();
+  RenameReferenceBudget budget;
+  return RewriteIdReferenceInAttribute(name, value, id, id, &budget).has_value() || budget.exceeded;
 }
 
 /// Depth-first list of every element in the document tree rooted at @p root.
@@ -1782,89 +2401,119 @@ bool EditorApp::applyElementMove(svg::SVGElement element, svg::SVGElement parent
   return true;
 }
 
-bool EditorApp::renameSelectedElement(std::string_view newId) {
-  if (selection_.size() != 1u) {
+namespace {
+
+struct PendingRenameAttr {
+  svg::SVGElement element;
+  std::string namespacePrefix;
+  std::string name;
+  std::string value;
+};
+
+struct PendingRenameStyle {
+  svg::SVGStyleElement element;
+  std::string text;
+  std::vector<EditorCommand::TextSpanEdit> spanEdits;
+};
+
+bool CanRenameElementToId(svg::SVGDocument& doc, const svg::SVGElement& element,
+                          std::string_view oldId, const std::string& newIdStr) {
+  if (newIdStr.empty() || newIdStr == oldId || ContainsAsciiWhitespace(newIdStr)) {
     return false;
   }
-  svg::SVGElement element = selection_.front();
-  if (IsLocked(element)) {
-    return false;
-  }
-  const std::string oldId(element.id().str());
-  const std::string newIdStr(newId);
-  if (newIdStr.empty() || newIdStr == oldId) {
-    return false;
-  }
-  // Refuse an id the XML writer cannot store (C0 controls, invalid UTF-8) before any reference
-  // is rewritten, so a rename is never partial.
   if (!xml::EscapeAttributeValue(newIdStr).has_value()) {
     return false;
   }
+  const std::optional<svg::SVGElement> existing =
+      doc.querySelector("#" + css::SerializeIdentifier(newIdStr));
+  return !existing.has_value() || *existing == element;
+}
 
-  svg::SVGDocument& doc = document_.document();
-  // Reject a collision with a DIFFERENT element (renaming to your own id is the
-  // no-op above; an empty oldId means nothing references it yet, which is fine).
-  if (const std::optional<svg::SVGElement> existing =
-          doc.querySelector("#" + css::SerializeIdentifier(newIdStr));
-      existing.has_value() && *existing != element) {
+bool CollectCandidateAttrRenameUpdates(const svg::SVGElement& candidate, std::string_view oldId,
+                                       std::string_view newId, RenameReferenceBudget& budget,
+                                       std::vector<PendingRenameAttr>& referenceUpdates) {
+  for (const xml::XMLQualifiedNameRef& attrName : candidate.attributes()) {
+    const std::optional<RcString> attrValue = candidate.getAttribute(attrName);
+    if (!attrValue.has_value()) {
+      continue;
+    }
+    std::optional<std::string> rewritten =
+        RewriteIdReferenceInAttribute(attrName, attrValue->str(), oldId, newId, &budget);
+    if (budget.exceeded) {
+      return false;
+    }
+    if (rewritten.has_value()) {
+      referenceUpdates.push_back(PendingRenameAttr{
+          .element = candidate,
+          .namespacePrefix = std::string(attrName.namespacePrefix.str()),
+          .name = std::string(attrName.name.str()),
+          .value = std::move(*rewritten),
+      });
+    }
+  }
+  return true;
+}
+
+bool CollectCandidateRenameUpdates(const svg::SVGDocument& doc, const svg::SVGElement& candidate,
+                                   std::string_view oldId, std::string_view newId,
+                                   RenameReferenceBudget& budget,
+                                   std::vector<PendingRenameAttr>& referenceUpdates,
+                                   std::vector<PendingRenameStyle>& styleUpdates) {
+  if (!CollectCandidateAttrRenameUpdates(candidate, oldId, newId, budget, referenceUpdates)) {
     return false;
   }
+  if (!candidate.isa<svg::SVGStyleElement>()) {
+    return true;
+  }
+  svg::SVGStyleElement style = candidate.cast<svg::SVGStyleElement>();
+  const RcString styleText = style.textContent();
+  CssIdReferenceRewriter rewriter(std::string_view(styleText), oldId, newId,
+                                  CssTextKind::Stylesheet, &budget);
+  std::optional<std::string> rewritten = rewriter.run();
+  if (budget.exceeded) {
+    return false;
+  }
+  if (rewritten.has_value()) {
+    std::vector<EditorCommand::TextSpanEdit> spanEdits;
+    if (auto built =
+            BuildStyleSpanEdits(doc, style, std::string_view(styleText), rewriter.replacements())) {
+      spanEdits = std::move(*built);
+    }
+    styleUpdates.push_back(PendingRenameStyle{
+        .element = style,
+        .text = std::move(*rewritten),
+        .spanEdits = std::move(spanEdits),
+    });
+  }
+  return true;
+}
 
-  // Collect every reference that must be repointed, DOM-level: walk all elements
-  // and every attribute value, rewriting `url(#oldId)` / `href="#oldId"`. Only
-  // meaningful when the element already had an id for things to reference.
-  struct PendingAttr {
-    svg::SVGElement element;
-    std::string namespacePrefix;
-    std::string name;
-    std::string value;
-  };
-  struct PendingStyle {
-    svg::SVGStyleElement element;
-    std::string text;
-  };
-  std::vector<PendingAttr> referenceUpdates;
-  std::vector<PendingStyle> styleUpdates;
+}  // namespace
+
+bool EditorApp::renameSelectedElement(std::string_view newId) {
+  if (selection_.size() != 1u || IsLocked(selection_.front())) {
+    return false;
+  }
+  svg::SVGElement element = selection_.front();
+  const std::string oldId(element.id().str());
+  const std::string newIdStr(newId);
+  svg::SVGDocument& doc = document_.document();
+  if (!CanRenameElementToId(doc, element, oldId, newIdStr)) {
+    return false;
+  }
+  std::vector<PendingRenameAttr> referenceUpdates;
+  std::vector<PendingRenameStyle> styleUpdates;
   if (!oldId.empty()) {
+    RenameReferenceBudget budget;
     std::vector<svg::SVGElement> all;
     CollectElements(doc.svgElement(), all);
     for (const svg::SVGElement& candidate : all) {
-      for (const xml::XMLQualifiedNameRef& attrName : candidate.attributes()) {
-        const std::optional<RcString> attrValue = candidate.getAttribute(attrName);
-        if (!attrValue.has_value()) {
-          continue;
-        }
-        if (std::optional<std::string> rewritten =
-                RewriteIdReferenceInAttribute(attrName, attrValue->str(), oldId, newIdStr);
-            rewritten.has_value()) {
-          referenceUpdates.push_back(PendingAttr{
-              .element = candidate,
-              .namespacePrefix = std::string(attrName.namespacePrefix.str()),
-              .name = std::string(attrName.name.str()),
-              .value = std::move(*rewritten),
-          });
-        }
-      }
-
-      // Repoint `#oldId` CSS id selectors inside any `<style>` element's text
-      // content (DOM-level: read the live stylesheet text, rewrite the selector
-      // tokens, and write it back via a SetTextContent command).
-      if (candidate.isa<svg::SVGStyleElement>()) {
-        svg::SVGStyleElement style = candidate.cast<svg::SVGStyleElement>();
-        if (std::optional<std::string> rewritten =
-                CssIdReferenceRewriter(style.textContent().str(), oldId, newIdStr,
-                                       CssTextKind::Stylesheet)
-                    .run();
-            rewritten.has_value()) {
-          styleUpdates.push_back(PendingStyle{
-              .element = style,
-              .text = std::move(*rewritten),
-          });
-        }
+      if (!CollectCandidateRenameUpdates(doc, candidate, oldId, newIdStr, budget, referenceUpdates,
+                                         styleUpdates)) {
+        return false;
       }
     }
   }
-
   if (doc.hasSourceStore()) {
     UndoSnapshot before = captureDocumentSourceSnapshot(element, doc.source());
     before.selectionTargets = CaptureSelectionTargets(selection_);
@@ -1873,15 +2522,19 @@ bool EditorApp::renameSelectedElement(std::string_view newId) {
         .before = std::move(before),
     };
   }
-
   applyMutation(EditorCommand::SetAttributeCommand(element, "id", newIdStr));
-  for (PendingAttr& update : referenceUpdates) {
+  for (PendingRenameAttr& update : referenceUpdates) {
     applyMutation(EditorCommand::SetPrefixedAttributeCommand(
         update.element, std::move(update.namespacePrefix), std::move(update.name),
         std::move(update.value)));
   }
-  for (PendingStyle& update : styleUpdates) {
-    applyMutation(EditorCommand::SetTextContentCommand(update.element, std::move(update.text)));
+  for (PendingRenameStyle& update : styleUpdates) {
+    if (!update.spanEdits.empty()) {
+      applyMutation(EditorCommand::SetTextContentWithSpansCommand(
+          update.element, std::move(update.text), std::move(update.spanEdits)));
+    } else {
+      applyMutation(EditorCommand::SetTextContentCommand(update.element, std::move(update.text)));
+    }
   }
   return true;
 }

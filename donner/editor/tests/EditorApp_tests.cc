@@ -3504,11 +3504,11 @@ TEST(EditorAppRenameTest, RenameEscapesNewIdThatNeedsCssEscaping) {
       ::testing::Optional(std::string(
           R"css(#a\.b { fill: red } .a { fill: url(#a.b) } .b { fill: url("#a.b") } .c { fill: url('#a.b') })css")));
 
-  const RenameResult digit = RenameAndRead(kEscapingDoc, "grad", "1a b");
+  const RenameResult digit = RenameAndRead(kEscapingDoc, "grad", "1a:b");
   EXPECT_THAT(
       digit.style,
       ::testing::Optional(std::string(
-          R"css(#\31 a\ b { fill: red } .a { fill: url(#1a\20 b) } .b { fill: url("#1a b") } .c { fill: url('#1a b') })css")));
+          R"css(#\31 a\:b { fill: red } .a { fill: url(#1a:b) } .b { fill: url("#1a:b") } .c { fill: url('#1a:b') })css")));
 
   const RenameResult quoted = RenameAndRead(kEscapingDoc, "grad", R"(x)y"z\w)");
   EXPECT_THAT(
@@ -3596,7 +3596,363 @@ TEST(EditorAppRenameTest, RenameCollisionCheckUsesTheIdNotASelector) {
   ASSERT_TRUE(app.loadFromString(std::string(kCollisionDoc)));
   SelectById(app, "r");
   EXPECT_FALSE(app.renameSelectedElement("1a")) << "an element already has the id 1a";
-  EXPECT_TRUE(app.renameSelectedElement("a b")) << "no element has the id `a b`";
+  EXPECT_TRUE(app.renameSelectedElement("ab")) << "no element has the id `ab`";
+}
+
+TEST(EditorAppRenameTest, RenameRejectsIdsContainingAsciiWhitespace) {
+  constexpr std::string_view kDoc =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+         <style>#a { fill: red }</style>
+         <rect id="a" width="10" height="10"/>
+         <use id="u" href="#a"/>
+       </svg>)svg";
+  for (const std::string_view badId : {"a b", " a", "a ", "a\tb", "a\nb"}) {
+    SCOPED_TRACE(badId);
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(std::string(kDoc)));
+    const std::string before(app.document().document().source());
+    SelectById(app, "a");
+    EXPECT_FALSE(app.renameSelectedElement(badId));
+    (void)app.flushFrame();
+    EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(before));
+    EXPECT_FALSE(app.canUndo());
+  }
+}
+
+TEST(EditorAppRenameTest, RenamePreservesCdataWrapperAndChildCombinatorsInStyle) {
+  constexpr std::string_view kBefore =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\n"
+      "  <style><![CDATA[\n"
+      "    #a > .child { fill: red; }\n"
+      "  ]]></style>\n"
+      "  <g id=\"a\"><rect class=\"child\" width=\"10\" height=\"10\"/></g>\n"
+      "</svg>";
+  constexpr std::string_view kExpected =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\n"
+      "  <style><![CDATA[\n"
+      "    #b > .child { fill: red; }\n"
+      "  ]]></style>\n"
+      "  <g id=\"b\"><rect class=\"child\" width=\"10\" height=\"10\"/></g>\n"
+      "</svg>";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(std::string(kBefore)));
+  SelectById(app, "a");
+  ASSERT_TRUE(app.renameSelectedElement("b"));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+  ASSERT_TRUE(app.canUndo());
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kBefore));
+  ASSERT_TRUE(app.canRedo());
+  app.redo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+}
+
+TEST(EditorAppRenameTest, RenamePreservesUnescapedChildCombinatorInPlainStyle) {
+  constexpr std::string_view kBefore =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\n"
+      "  <style>#a > .child { fill: red; }</style>\n"
+      "  <g id=\"a\"><rect class=\"child\" width=\"10\" height=\"10\"/></g>\n"
+      "</svg>";
+  constexpr std::string_view kExpected =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\n"
+      "  <style>#b > .child { fill: red; }</style>\n"
+      "  <g id=\"b\"><rect class=\"child\" width=\"10\" height=\"10\"/></g>\n"
+      "</svg>";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(std::string(kBefore)));
+  SelectById(app, "a");
+  ASSERT_TRUE(app.renameSelectedElement("b"));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+  ASSERT_TRUE(app.canUndo());
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kBefore));
+  ASSERT_TRUE(app.canRedo());
+  app.redo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+}
+
+TEST(EditorAppRenameTest, RenameRewritesSmilTimingIdrefListsAndWhitespaceHref) {
+  constexpr std::string_view kBefore =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" "
+      "width=\"100\" height=\"100\">\n"
+      "  <rect id=\"a\" width=\"10\" height=\"10\"/>\n"
+      "  <rect id=\"other\" width=\"10\" height=\"10\" aria-labelledby=\"title a desc\" "
+      "aria-describedby=\"a\"/>\n"
+      "  <use href=\" #a \" xlink:href=\"  #a\"/>\n"
+      "  <animate attributeName=\"x\" begin=\"a.click; other.begin+1s; a.end - 500ms\" "
+      "end=\"a.end; a.repeat(2)+0.5s\" dur=\"2s\"/>\n"
+      "</svg>";
+  constexpr std::string_view kExpected =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" "
+      "width=\"100\" height=\"100\">\n"
+      "  <rect id=\"renamed\" width=\"10\" height=\"10\"/>\n"
+      "  <rect id=\"other\" width=\"10\" height=\"10\" aria-labelledby=\"title renamed desc\" "
+      "aria-describedby=\"renamed\"/>\n"
+      "  <use href=\" #renamed \" xlink:href=\"  #renamed\"/>\n"
+      "  <animate attributeName=\"x\" begin=\"renamed.click; other.begin+1s; renamed.end - 500ms\" "
+      "end=\"renamed.end; renamed.repeat(2)+0.5s\" dur=\"2s\"/>\n"
+      "</svg>";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(std::string(kBefore)));
+  SelectById(app, "a");
+  ASSERT_TRUE(app.renameSelectedElement("renamed"));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+  ASSERT_TRUE(app.canUndo());
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kBefore));
+  ASSERT_TRUE(app.canRedo());
+  app.redo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+}
+
+TEST(EditorAppRenameTest, RenameRewritesCssNestingScopeDeclsSupportsSelectorAttrAndCdo) {
+  constexpr std::string_view kBefore =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\n"
+      "  <style><![CDATA[\n"
+      "    <!-- @media all { #a { fill: red; } }\n"
+      "    @supports selector(#a) and (fill: #a) { .ok { opacity: 1; } }\n"
+      "    @scope (#a) { fill: url(#a); .inner { stroke: blue; } }\n"
+      "    .card { & #a { fill: green; } #a & { fill: #a; } }\n"
+      "    [href=\"#a\"], [id=\"a\"], [xlink|href=' #a '] { opacity: 0.5; }\n"
+      "  ]]></style>\n"
+      "  <linearGradient id=\"a\"/>\n"
+      "</svg>";
+  constexpr std::string_view kExpected =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\n"
+      "  <style><![CDATA[\n"
+      "    <!-- @media all { #z { fill: red; } }\n"
+      "    @supports selector(#z) and (fill: #a) { .ok { opacity: 1; } }\n"
+      "    @scope (#z) { fill: url(#z); .inner { stroke: blue; } }\n"
+      "    .card { & #z { fill: green; } #z & { fill: #a; } }\n"
+      "    [href=\"#z\"], [id=\"z\"], [xlink|href=' #z '] { opacity: 0.5; }\n"
+      "  ]]></style>\n"
+      "  <linearGradient id=\"z\"/>\n"
+      "</svg>";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(std::string(kBefore)));
+  SelectById(app, "a");
+  ASSERT_TRUE(app.renameSelectedElement("z"));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+  ASSERT_TRUE(app.canUndo());
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kBefore));
+  ASSERT_TRUE(app.canRedo());
+  app.redo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+}
+
+TEST(EditorAppRenameTest, RenamePreservesPaddedCDataMultiCDataCommentSplitAndCrLfStyle) {
+  constexpr std::string_view kBefore =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\r\n"
+      "  <style>\r\n"
+      "    <![CDATA[#a > .c { fill: url(#a); }]]>\r\n"
+      "      </style>\r\n"
+      "  <style>#a {} <![CDATA[.x { fill: red; }]]></style>\r\n"
+      "  <style><![CDATA[#a { opacity: 1; }]]><![CDATA[#a > .b { fill: red; }]]></style>\r\n"
+      "  <style>/*1*/#other{}<!-- keep -->#a &gt; .c { fill: red; }\r\n"
+      "    #a { opacity: 0.5; }</style>\r\n"
+      "  <rect id=\"a\" class=\"x\" width=\"10\" height=\"10\"/>\r\n"
+      "</svg>";
+  constexpr std::string_view kExpected =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\r\n"
+      "  <style>\r\n"
+      "    <![CDATA[#renamed > .c { fill: url(#renamed); }]]>\r\n"
+      "      </style>\r\n"
+      "  <style>#renamed {} <![CDATA[.x { fill: red; }]]></style>\r\n"
+      "  <style><![CDATA[#renamed { opacity: 1; }]]><![CDATA[#renamed > .b { fill: red; "
+      "}]]></style>\r\n"
+      "  <style>/*1*/#other{}<!-- keep -->#renamed &gt; .c { fill: red; }\r\n"
+      "    #renamed { opacity: 0.5; }</style>\r\n"
+      "  <rect id=\"renamed\" class=\"x\" width=\"10\" height=\"10\"/>\r\n"
+      "</svg>";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(std::string(kBefore)));
+  SelectById(app, "a");
+  ASSERT_TRUE(app.renameSelectedElement("renamed"));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+  const auto firstStyle = app.document().document().querySelector("style");
+  ASSERT_TRUE(firstStyle.has_value());
+  EXPECT_THAT(std::string(firstStyle->cast<svg::SVGStyleElement>().textContent().str()),
+              ::testing::HasSubstr("#renamed > .c { fill: url(#renamed); }"));
+  const auto secondStyle = app.document().document().querySelector("style:nth-of-type(2)");
+  ASSERT_TRUE(secondStyle.has_value());
+  EXPECT_THAT(std::string(secondStyle->cast<svg::SVGStyleElement>().textContent().str()),
+              ::testing::AllOf(::testing::HasSubstr("#renamed {}"),
+                               ::testing::HasSubstr(".x { fill: red; }")));
+  ASSERT_TRUE(app.canUndo());
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kBefore));
+  ASSERT_TRUE(app.canRedo());
+  app.redo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+}
+
+TEST(EditorAppRenameTest, RenameHandlesHyphenatedSmilIdsScientificOffsetsAndDigitClockValues) {
+  constexpr std::string_view kHyphenSvg =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\n"
+      "  <rect id=\"rect-1\" width=\"10\" height=\"10\"/>\n"
+      "  <animate id=\"anim\" begin=\"rect-1.click; rect-1.end+1e-2s; 1.5s\" "
+      "end=\"rect-1.repeat(2)-250ms\"/>\n"
+      "</svg>";
+  EditorApp hyphenApp;
+  ASSERT_TRUE(hyphenApp.loadFromString(std::string(kHyphenSvg)));
+  SelectById(hyphenApp, "rect-1");
+  ASSERT_TRUE(hyphenApp.renameSelectedElement("box-9"));
+  ASSERT_TRUE(hyphenApp.flushFrame());
+  const auto anim = hyphenApp.document().document().querySelector("#anim");
+  ASSERT_TRUE(anim.has_value());
+  EXPECT_THAT(anim->getAttribute("begin"),
+              ::testing::Optional(::testing::Eq("box-9.click; box-9.end+1e-2s; 1.5s")));
+  EXPECT_THAT(anim->getAttribute("end"),
+              ::testing::Optional(::testing::Eq("box-9.repeat(2)-250ms")));
+
+  constexpr std::string_view kDigitSvg =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\n"
+      "  <rect id=\"1\" width=\"10\" height=\"10\"/>\n"
+      "  <animate id=\"anim\" begin=\"1.5s; 1.click\" end=\"-1.5s; 1.end+0.5s\"/>\n"
+      "</svg>";
+  EditorApp digitApp;
+  ASSERT_TRUE(digitApp.loadFromString(std::string(kDigitSvg)));
+  SelectById(digitApp, "1");
+  ASSERT_TRUE(digitApp.renameSelectedElement("one"));
+  ASSERT_TRUE(digitApp.flushFrame());
+  const auto digitAnim = digitApp.document().document().querySelector("#anim");
+  ASSERT_TRUE(digitAnim.has_value());
+  EXPECT_THAT(digitAnim->getAttribute("begin"),
+              ::testing::Optional(::testing::Eq("1.5s; one.click")));
+  EXPECT_THAT(digitAnim->getAttribute("end"),
+              ::testing::Optional(::testing::Eq("-1.5s; one.end+0.5s")));
+}
+
+TEST(EditorAppRenameTest, RenamePreservesNamespacedCssIdAttributeSelectors) {
+  constexpr std::string_view kBefore =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" xmlns:foo="urn:example:foo" width="100" height="100">
+        <style>
+          @namespace foo "urn:example:foo";
+          @namespace xlink "http://www.w3.org/1999/xlink";
+          [foo|id="a"] { fill: green; }
+          [foo|href="#a"] { stroke-dasharray: 4; }
+          [id="a"] { fill: red; }
+          [|id="a"] { stroke: blue; }
+          [*|id="a"] { opacity: 0.5; }
+          [xlink|href="#a"] { stroke-width: 2; }
+        </style>
+        <rect id="a" foo:id="a" width="10" height="10"/>
+      </svg>)svg";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(std::string(kBefore)));
+  SelectById(app, "a");
+  ASSERT_TRUE(app.renameSelectedElement("b"));
+  ASSERT_TRUE(app.flushFrame());
+
+  const auto style = app.document().document().querySelector("style");
+  ASSERT_TRUE(style.has_value());
+  const std::string css(style->cast<svg::SVGStyleElement>().textContent().str());
+  EXPECT_THAT(css, ::testing::HasSubstr(R"([foo|id="a"])"));
+  EXPECT_THAT(css, ::testing::HasSubstr(R"([foo|href="#a"])"));
+  EXPECT_THAT(css, ::testing::HasSubstr(R"([id="b"])"));
+  EXPECT_THAT(css, ::testing::HasSubstr(R"([|id="b"])"));
+  EXPECT_THAT(css, ::testing::HasSubstr(R"([*|id="b"])"));
+  EXPECT_THAT(css, ::testing::HasSubstr(R"([xlink|href="#b"])"));
+  EXPECT_THAT(std::string(app.document().document().source()),
+              ::testing::HasSubstr(R"(foo:id="a")"));
+}
+
+TEST(EditorAppRenameTest,
+     RenameRejectsStylesheetExceedingReplacementBudgetWithoutMutatingDocument) {
+  std::string svg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><style>)svg";
+  svg.reserve(80000u);
+  for (int i = 0; i < 17000; ++i) {
+    if (i > 0) {
+      svg.push_back(',');
+    }
+    svg.append("#a");
+  }
+  svg.append(R"svg({fill:red}</style><rect id="a" width="10" height="10"/></svg>)svg");
+
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(svg));
+  const std::string sourceBefore(app.document().document().source());
+  SelectById(app, "a");
+
+  EXPECT_FALSE(app.renameSelectedElement("renamed"));
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_FALSE(app.canUndo());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(sourceBefore));
+  EXPECT_TRUE(app.document().document().querySelector("#a").has_value());
+}
+
+TEST(EditorAppRenameTest,
+     RenameRejectsIdRefListAndSmilTimingExceedingBudgetWithoutMutatingDocument) {
+  const std::string longNewId(1024u, 'b');
+
+  // 1. Oversized ARIA IDREF list: 20,000 references to `a` with a 1,024-byte replacement id.
+  {
+    std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <rect id="a" width="10" height="10"/>
+      <rect id="consumer" aria-labelledby=")svg";
+    svg.reserve(50000u);
+    for (int i = 0; i < 20000; ++i) {
+      if (i > 0) {
+        svg.push_back(' ');
+      }
+      svg.push_back('a');
+    }
+    svg.append(R"svg(" width="10" height="10"/></svg>)svg");
+
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(svg));
+    const std::string sourceBefore(app.document().document().source());
+    SelectById(app, "a");
+
+    EXPECT_THAT(app.renameSelectedElement(longNewId), ::testing::IsFalse());
+    EXPECT_THAT(app.flushFrame(), ::testing::IsFalse());
+    EXPECT_THAT(app.canUndo(), ::testing::IsFalse());
+    EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(sourceBefore));
+    EXPECT_THAT(app.document().document().querySelector("#a"), ::testing::Optional(::testing::_));
+  }
+
+  // 2. Oversized SMIL timing list: 20,000 `a.begin` entries with a 1,024-byte replacement id.
+  {
+    std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <rect id="a" width="10" height="10"/>
+      <animate id="anim" begin=")svg";
+    svg.reserve(180000u);
+    for (int i = 0; i < 20000; ++i) {
+      if (i > 0) {
+        svg.push_back(';');
+      }
+      svg.append("a.begin");
+    }
+    svg.append(R"svg("/></svg>)svg");
+
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(svg));
+    const std::string sourceBefore(app.document().document().source());
+    SelectById(app, "a");
+
+    EXPECT_THAT(app.renameSelectedElement(longNewId), ::testing::IsFalse());
+    EXPECT_THAT(app.flushFrame(), ::testing::IsFalse());
+    EXPECT_THAT(app.canUndo(), ::testing::IsFalse());
+    EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(sourceBefore));
+    EXPECT_THAT(app.document().document().querySelector("#a"), ::testing::Optional(::testing::_));
+  }
 }
 
 TEST(EditorAppRenameTest, RenameUndoRestoresUrlAndStyleTextBytes) {
