@@ -1125,3 +1125,37 @@ test("the driver preload still fails when no process listing succeeds", async ()
   assert.notEqual(result.code, 0);
   assert.match(result.output, /simulated ps timeout/);
 });
+
+test("process listing uses a stall-guard deadline rather than a one-second budget", () => {
+  const calls = [];
+  const rows = processRows({
+    platform: "darwin",
+    execFile: (file, args, options) => {
+      calls.push({ file, args, options });
+      return "42 1 42 128 Mon Dec  1 00:00:00 2026 /usr/bin/node\n";
+    },
+  });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].pid, 42);
+  assert.equal(calls.length, 1);
+  assert.ok(
+    calls[0].options.timeout >= 10000,
+    `expected stall-guard ps timeout >= 10000 ms, got ${calls[0].options.timeout}`,
+  );
+
+  const procRoot = directory();
+  const pid = 123456;
+  fs.mkdirSync(path.join(procRoot, String(pid)));
+  const fields = ["S", "10", "42", ...Array(16).fill("0"), "901", "0", "0"];
+  fs.writeFileSync(path.join(procRoot, String(pid), "stat"), `${pid} (worker) ${fields.join(" ")}`);
+  fs.writeFileSync(path.join(procRoot, String(pid), "status"), "VmRSS: 7 kB\n");
+  let clocks = 0;
+  // A 2.5 s listing under heavy host load must succeed within the default stall-guard budget.
+  const slowLinuxRows = processRows({
+    platform: "linux",
+    procRoot,
+    now: () => ++clocks === 1 ? 0 : 2500,
+  });
+  assert.equal(slowLinuxRows.length, 1);
+  assert.equal(slowLinuxRows[0].pid, pid);
+});
