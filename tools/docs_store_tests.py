@@ -529,6 +529,49 @@ class StoreTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid snapshot remote URL"):
             store.GitHub(remote_url="ssh://github.com/jwmcglynn/donner.git")
 
+    def test_push_commit_writes_tree_and_pushes_without_lazy_fetching_unchanged_blobs(self):
+        env, _ = store._git_env("file:///tmp/example.git")
+        self.assertEqual(env.get("GIT_NO_LAZY_FETCH"), "1")
+
+        upstream = self._init_upstream_repo("no-lazy-fetch.git")
+        digest_a = "a" * 64
+        digest_b = "b" * 64
+        expected = self._seed_branch(upstream, {
+            "index.json": b'{"schema":1}',
+            f"objects/{digest_a}/0000.part": b"unchanged-part-zero",
+            f"objects/{digest_a}/0001.part": b"unchanged-part-one",
+        })
+        api = self._make_git_backed_api(upstream)
+        real_run = store.subprocess.run
+
+        def enforce_no_lazy_fetch(args, **kwargs):
+            child_env = dict(os.environ if kwargs.get("env") is None else kwargs["env"])
+            if len(args) >= 2 and args[0] == "git" and args[1] != "fetch":
+                child_env["GIT_NO_LAZY_FETCH"] = "1"
+            kwargs["env"] = child_env
+            return real_run(args, **kwargs)
+
+        with mock.patch.object(store.subprocess, "run", side_effect=enforce_no_lazy_fetch):
+            created = api.push_commit(expected, {
+                "index.json": b'{"schema":1,"current":null}',
+                f"objects/{digest_a}/0002.part": b"new-sibling-part",
+                f"objects/{digest_b}/0000.part": b"new-object-part",
+            })
+
+        self.assertEqual(self._git(upstream, "rev-parse", f"refs/heads/{store.BRANCH}"), created)
+        self.assertEqual(
+            self._git(upstream, "cat-file", "-p", f"{created}:objects/{digest_a}/0000.part"),
+            "unchanged-part-zero",
+        )
+        self.assertEqual(
+            self._git(upstream, "cat-file", "-p", f"{created}:objects/{digest_a}/0002.part"),
+            "new-sibling-part",
+        )
+        self.assertEqual(
+            self._git(upstream, "cat-file", "-p", f"{created}:objects/{digest_b}/0000.part"),
+            "new-object-part",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
