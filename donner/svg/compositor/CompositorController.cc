@@ -368,7 +368,8 @@ void CompositorController::prepareColdFilterOnlyPromotion(Registry& registry) {
     return;
   }
   ParseWarningSink warningSink;
-  RendererUtils::prepareDocumentForRendering(document(), /*verbose=*/false, warningSink);
+  RendererUtils::prepareDocumentForRendering(document(), /*verbose=*/false, warningSink,
+                                             renderer_.get().preparationScheduler());
   documentPrepared_ = true;
   if (registry.ctx().contains<components::RenderTreeState>()) {
     registry.ctx().get<components::RenderTreeState>().needsFullRebuild = false;
@@ -1446,7 +1447,8 @@ bool CompositorController::remapAfterStructuralReplace(
   // the doc fixes that, plus sets `documentPrepared_=true` so the
   // post-remap `renderFrame` skips redundant prepare work.
   ParseWarningSink warningSink;
-  RendererUtils::prepareDocumentForRendering(document(), /*verbose=*/false, warningSink);
+  RendererUtils::prepareDocumentForRendering(document(), /*verbose=*/false, warningSink,
+                                             renderer_.get().preparationScheduler());
   documentPrepared_ = true;
   if (registry.ctx().contains<components::RenderTreeState>()) {
     registry.ctx().get<components::RenderTreeState>().needsFullRebuild = false;
@@ -2419,7 +2421,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
     ParseWarningSink warningSink;
     {
       ZoneScopedN("Compositor::prepareDocumentForRendering");
-      RendererUtils::prepareDocumentForRendering(document(), /*verbose=*/false, warningSink);
+      RendererUtils::prepareDocumentForRendering(document(), /*verbose=*/false, warningSink,
+                                                 renderer_.get().preparationScheduler());
     }
     documentPrepared_ = true;
     refreshLayerMetadata();

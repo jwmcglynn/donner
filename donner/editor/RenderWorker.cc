@@ -668,7 +668,13 @@ RenderThreadMode ResolveRenderThreadMode(const RenderWorkerOptions& options) {
 }
 }  // namespace
 
-RenderWorker::RenderWorker(RenderWorkerOptions options) : mode_(ResolveRenderThreadMode(options)) {
+RenderWorker::RenderWorker(RenderWorkerOptions options)
+    : mode_(ResolveRenderThreadMode(options))
+#if DONNER_THREADING_ENABLED && !defined(__EMSCRIPTEN__)
+      ,
+      scheduler_(options.scheduler)
+#endif
+{
   if (mode_ == RenderThreadMode::Dedicated &&
       options.startMode == RenderWorkerStartMode::Immediate) {
     start();
@@ -2553,6 +2559,10 @@ void RenderWorker::workerLoop() {
 #if defined(__EMSCRIPTEN__)
   svg::Renderer workerRenderer = CreateSerialRenderer();
   const RasterTaskYieldScope rasterTaskYield;
+#else
+  const tasks::AdoptedThread adoptedSlot =
+      scheduler_ != nullptr ? scheduler_->adopt() : tasks::AdoptedThread{};
+  (void)adoptedSlot;
 #endif
   struct ScopedThumbnailRendererCleanup {
     std::unique_ptr<svg::RendererInterface>& renderer;

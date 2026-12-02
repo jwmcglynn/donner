@@ -527,7 +527,7 @@ def _declare_sanitizer_variants(sanitizers, test_names = None, shard_count = Non
     """Adds sanitizer variants of eligible tests in the package.
 
     The native CI package finalizer calls it for the packages of SANITIZER_VARIANT_PACKAGES, after
-    every rule of the package is declared. Each eligible `cc_test` gets a
+    every rule of the package is declared. Each eligible `cc_test` or transitioned test gets a
     `ci_{sanitizer}_{name}` target that builds and runs with that sanitizer's options. The
     variants are Linux only and take the source test's size, timeout, flakiness, shard count and
     tags. The native CI invocation selects them beside the plain tests. Manual tests and fuzzer
@@ -540,7 +540,9 @@ def _declare_sanitizer_variants(sanitizers, test_names = None, shard_count = Non
       shard_count: Optional shard count for these variants. None retains the source count.
     """
     for rule in native.existing_rules().values():
-        if rule["kind"] != "cc_test" or (test_names != None and rule["name"] not in test_names):
+        if rule["kind"] not in ("cc_test", "_donner_multi_transitioned_test") or (
+            test_names != None and rule["name"] not in test_names
+        ):
             continue
         tags = rule["tags"]
         if "manual" in tags or "fuzz_target" in tags:

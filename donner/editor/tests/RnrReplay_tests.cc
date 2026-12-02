@@ -7,6 +7,8 @@
 /// post-second-mouse-up checkpoint, and pin the landed bitmap against
 /// a committed PNG.
 
+#include <gmock/gmock.h>
+
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -19,6 +21,7 @@
 #include <thread>
 #include <vector>
 
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
 #include "donner/base/tests/TestTempDir.h"
@@ -298,6 +301,13 @@ bool DrainWritebackAndReparse(EditorApp& app, SelectTool& selectTool, std::strin
 
 class RnrReplayTest : public ::testing::Test {
 protected:
+  void SetUp() override {
+    if (const char* expected = std::getenv("DONNER_EXPECT_THREADING_ENABLED")) {
+      ASSERT_THAT(std::string_view(expected), ::testing::Eq(DONNER_THREADING_ENABLED ? "1" : "0"));
+    }
+  }
+
+  std::optional<RenderThreadMode> renderThreadMode_;
   bool stopAfterAllFrames_ = false;
   // When true, the per-frame loop drains SelectTool's completed drag
   // writeback after the input events are processed and dispatches a
@@ -358,7 +368,7 @@ protected:
 
     SelectTool selectTool;
 
-    RenderWorker renderWorker;
+    RenderWorker renderWorker({.mode = renderThreadMode_});
     svg::Renderer renderer;
     out->usesTexturePresentation = renderer.requiresTextureSnapshotPresentation();
 
@@ -775,6 +785,30 @@ TEST_F(RnrReplayTest, FilterPostDragJumpReplayMatchesGroundTruth) {
                                "filter_post_drag_jump_replay_vs_ground_truth",
                                tests::ApprovedPixelToleranceParams(0.03f, 2000));
 }
+
+#if DONNER_THREADING_ENABLED
+TEST_F(RnrReplayTest, DedicatedAndInlineReplaysProduceBitIdenticalPixels) {
+  if (std::getenv("BISECTION_FRAME") != nullptr) {
+    GTEST_SKIP() << "Skipped when BISECTION_FRAME is active.";
+  }
+
+  ReplaySnapshot dedicated;
+  renderThreadMode_ = RenderThreadMode::Dedicated;
+  ReplayRecording(kReplayPath, &dedicated);
+
+  ReplaySnapshot inlineSnapshot;
+  renderThreadMode_ = RenderThreadMode::Inline;
+  ReplayRecording(kReplayPath, &inlineSnapshot);
+
+  ASSERT_THAT(dedicated.stoppedForBisection, ::testing::IsFalse());
+  ASSERT_THAT(inlineSnapshot.stoppedForBisection, ::testing::IsFalse());
+  ASSERT_THAT(dedicated.bitmap.empty(), ::testing::IsFalse());
+  ASSERT_THAT(inlineSnapshot.bitmap.empty(), ::testing::IsFalse());
+  tests::CompareBitmapToBitmap(inlineSnapshot.bitmap, dedicated.bitmap,
+                               "filter_elm_disappear_3_inline_vs_dedicated",
+                               tests::PixelmatchIdentityParams());
+}
+#endif
 
 }  // namespace
 }  // namespace donner::editor

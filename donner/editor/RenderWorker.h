@@ -708,7 +708,9 @@ struct RenderWorkerOptions {
   /// disabled by configuration on \ref scheduler (except in threaded browser builds, which always
   /// run `Dedicated`), and `Dedicated` otherwise.
   std::optional<RenderThreadMode> mode = std::nullopt;
-  /// Optional scheduler used to check configured threading state. Non-owning; may be null.
+  /// Optional scheduler used to check configured threading state and to adopt a slot on the
+  /// dedicated worker thread. Non-owning; may be null. When non-null, must outlive this
+  /// \ref RenderWorker (or remain alive until \ref RenderWorker::shutdown returns).
   tasks::TaskScheduler* scheduler = nullptr;
 };
 
@@ -1374,6 +1376,9 @@ private:
   void finishSampleThumbnailRendererCreation();
 
   RenderThreadMode mode_ = RenderThreadMode::Dedicated;
+#if DONNER_THREADING_ENABLED && !defined(__EMSCRIPTEN__)
+  tasks::TaskScheduler* scheduler_ = nullptr;
+#endif
 #if DONNER_THREADING_ENABLED
   std::thread thread_;
   std::condition_variable cv_;

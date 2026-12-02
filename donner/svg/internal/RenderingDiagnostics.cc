@@ -129,6 +129,7 @@ RenderingFrameWork CaptureRenderingFrameWork(const SVGDocument& document) {
   RenderingFrameWork work;
   if (const auto* style = context.find<components::StyleCascadeMetrics>()) {
     work.styleCascade = style->counters;
+    work.scheduledPasses = style->scheduledPasses;
     work.styleTime = style->styleTime;
   }
   if (const auto* render = context.find<components::RenderTreeState>()) {
