@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import http.client
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,10 @@ from tools.ci import github_rate_limit
 
 WORKFLOW = ".github/workflows/deploy_docs.yaml"
 SITE_URL = "https://jwmcglynn.github.io/donner/"
+# GitHub Pages CDN caches responses with Cache-Control: max-age=600; wait past one full TTL
+# window so back-to-back main publications do not time out behind a warm edge cache.
+LIVE_PROPAGATION_SECONDS = 660
+LIVE_PROPAGATION_ATTEMPTS = 132
 
 
 def _gh(argv: list[str], stream=None, **kwargs) -> subprocess.CompletedProcess:
@@ -507,19 +512,19 @@ def _live_identity(expected: dict, *, deadline: float | None = None) -> bool:
 
 def _wait_for_live(expected: dict, wait=None) -> None:
     pause = wait or time.sleep
-    deadline = time.monotonic() + 120
-    for attempt in range(24):
+    deadline = time.monotonic() + LIVE_PROPAGATION_SECONDS
+    for attempt in range(LIVE_PROPAGATION_ATTEMPTS):
         if time.monotonic() >= deadline:
             break
         try:
             if _live_identity(expected, deadline=deadline) and time.monotonic() < deadline:
                 return
-        except (ValueError, OSError, urllib.error.URLError):
+        except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException):
             pass
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        if attempt < 23:
+        if attempt < LIVE_PROPAGATION_ATTEMPTS - 1:
             pause(min(5, remaining))
     raise ValueError("public site did not converge within the bounded propagation window")
 
@@ -644,7 +649,7 @@ def _retain_and_deploy(record, plan, previous_id, work, api, *, candidate_id):
         result["deployment_id"] = deploy(candidate_id, os.environ["GITHUB_SHA"], api,
                                          receipt=work / "candidate-deployment.json")
         _wait_for_live({"kind": "composition", "marker": site.read_json(work / "site/docs-site.json")})
-    except (ValueError, OSError, urllib.error.URLError, subprocess.SubprocessError) as error:
+    except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException, subprocess.SubprocessError) as error:
         _failed_publication(record, plan, previous_id, work, api, error, tip, new_index, result)
     else:
         activation = work / "activation"
@@ -790,7 +795,7 @@ def rollback(work: Path, candidate_id: int, previous_id: int, api=None) -> dict:
         result["deployment_id"] = deploy(candidate_id, os.environ["GITHUB_SHA"], api,
                                          receipt=work / "candidate-deployment.json")
         _wait_for_live({"kind": "composition", "marker": site.read_json(work / "site/docs-site.json")})
-    except (ValueError, OSError, urllib.error.URLError, subprocess.SubprocessError) as error:
+    except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException, subprocess.SubprocessError) as error:
         result.update(_recover(record, plan["prior_identity"], previous_id, api, str(error),
                                plan["snapshot"], _deployment_id(work)))
     else:
@@ -846,7 +851,7 @@ def _recover(record, prior_identity, previous_id, api, error, expected_tip=None,
         deployment_id = deploy(previous_id, os.environ["GITHUB_SHA"], api)
         _wait_for_live(recovery_identity or prior_identity)
         return {"status": "restored", "error": error, "recovery_deployment_id": deployment_id}
-    except (ValueError, OSError, urllib.error.URLError, subprocess.SubprocessError) as failure:
+    except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException, subprocess.SubprocessError) as failure:
         return {"status": "recovery-required", "error": error, "recovery_error": str(failure)}
 
 

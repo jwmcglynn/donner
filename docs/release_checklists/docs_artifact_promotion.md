@@ -221,10 +221,10 @@ successful publication. Automatic restoration is limited to an unambiguous deplo
 
 Live verification checks the composition marker, version manifest, root and per-version indexes,
 source markers and selector assets. After Pages reports success, promotion, rollback and recovery
-allow a two-minute propagation window with a shared monotonic deadline, bounded reads and
-remaining-budget socket timeouts. The 45-minute manual deployment job leaves preparation and
-recovery allowance around both ten-minute Pages waits; it does not guarantee arbitrary slow
-transfers finish. Socket timeouts are cooperative and do not bound platform DNS resolution. Successful activation records the new current/prior pair in
+allow an eleven-minute propagation window (past GitHub Pages' 600-second CDN cache TTL) with a
+shared monotonic deadline, bounded reads and remaining-budget socket timeouts. The 60-minute
+deployment jobs leave preparation and recovery allowance around both ten-minute Pages waits and
+eleven-minute propagation waits; they do not guarantee arbitrary slow transfers finish. Socket timeouts are cooperative and do not bound platform DNS resolution. Successful activation records the new current/prior pair in
 `docs-snapshots`. `docs-promotion-evidence-ATTEMPT` retains the preflight, result and candidate
 deployment receipts, including the requested artifact ID and execution commit.
 

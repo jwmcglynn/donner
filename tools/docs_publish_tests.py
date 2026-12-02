@@ -656,17 +656,36 @@ class DocsPublishTest(unittest.TestCase):
         self.assertEqual(pause.call_count, 2)
 
     def test_health_wait_stops_at_the_bounded_propagation_limit(self):
-        pause = mock.Mock()
-        with mock.patch.object(publish, "_live_identity", return_value=False) as check, \
+        self.assertGreater(publish.LIVE_PROPAGATION_SECONDS, 600)
+        clock = [0.0]
+        def advance(seconds):
+            clock[0] += seconds
+        pause = mock.Mock(side_effect=advance)
+        with mock.patch.object(publish.time, "monotonic", side_effect=lambda: clock[0]), \
+             mock.patch.object(publish, "_live_identity", return_value=False) as check, \
              self.assertRaisesRegex(ValueError, "public site did not converge"):
             publish._wait_for_live(self.prior, wait=pause)
-        self.assertEqual(check.call_count, 24)
-        self.assertEqual(pause.call_count, 23)
+        self.assertEqual(check.call_count, publish.LIVE_PROPAGATION_ATTEMPTS)
+        self.assertEqual(pause.call_count, publish.LIVE_PROPAGATION_ATTEMPTS - 1)
+        self.assertGreater(clock[0], 600)
+
+    def test_health_wait_converges_after_cdn_ttl_expires(self):
+        clock = [0.0]
+        def advance(seconds):
+            clock[0] += seconds
+        pause = mock.Mock(side_effect=advance)
+        with mock.patch.object(publish.time, "monotonic", side_effect=lambda: clock[0]), \
+             mock.patch.object(publish, "_live_identity",
+                               side_effect=lambda *args, **kwargs: clock[0] >= 605) as check:
+            publish._wait_for_live(self.prior, wait=pause)
+        self.assertGreaterEqual(clock[0], 605)
+        self.assertEqual(check.call_count, 122)
+        self.assertEqual(pause.call_count, 121)
 
     def test_slow_health_check_exhausts_elapsed_budget_without_more_attempts(self):
         clock = [0.0]
         def slow_check(expected, **kwargs):
-            clock[0] += 121
+            clock[0] += publish.LIVE_PROPAGATION_SECONDS + 1
             return False
         with mock.patch.object(publish.time, "monotonic", side_effect=lambda: clock[0]), \
              mock.patch.object(publish, "_live_identity", side_effect=slow_check) as check, \
