@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -827,12 +828,16 @@ bool TextEditorCore::isOnWordBoundary(const Coordinates& at) const {
     return true;
   }
 
-  if (colorizerEnabled_) {
-    return line[charIndex].colorIndex != line[charIndex - 1].colorIndex;
+  const int prevGlyphStart = GlyphStartBefore(line, charIndex - 1);
+  if (ClassifyGlyph(line, charIndex) != ClassifyGlyph(line, prevGlyphStart)) {
+    return true;
   }
 
-  return StringUtils::IsAsciiWhitespace(line[charIndex].character) !=
-         StringUtils::IsAsciiWhitespace(line[charIndex - 1].character);
+  if (colorizerEnabled_) {
+    return line[charIndex].colorIndex != line[prevGlyphStart].colorIndex;
+  }
+
+  return false;
 }
 
 RcString TextEditorCore::getWordUnderCursor() const {

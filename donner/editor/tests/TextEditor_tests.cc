@@ -1901,7 +1901,8 @@ TEST_F(TextEditorTests, PrivateShellForwardersDelegateToCore) {
   EXPECT_EQ(FindWordStartDirect(Coordinates(0, 8)), Coordinates(0, 6));
   EXPECT_EQ(FindWordEndDirect(Coordinates(0, 6)), Coordinates(0, 10));
   EXPECT_EQ(FindNextWordDirect(Coordinates(0, 0)), Coordinates(0, 6));
-  EXPECT_FALSE(IsOnWordBoundaryDirect(Coordinates(0, 5)));
+  EXPECT_TRUE(IsOnWordBoundaryDirect(Coordinates(0, 5)));
+  EXPECT_FALSE(IsOnWordBoundaryDirect(Coordinates(0, 2)));
 
   Coordinates insertAt(0, 5);
   EXPECT_EQ(InsertTextAtDirect(insertAt, " inserted"), 0);
