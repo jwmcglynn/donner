@@ -1445,11 +1445,6 @@ test.describe("UI presentation diagnosis", () => {
   test(
     "held drag advances UI submissions while composited pixels are sampled",
     async ({ page, browser, browserName }, info) => {
-      // The composited pixel probe cannot fail at device scale 2 (#2849); Firefox's bounds can.
-      test.skip(
-        browserName === "chromium" && projectDeviceScale(info) !== 1,
-        "the composited pixel probe cannot detect a stalled drag at device scale 2 (#2849)",
-      );
       // Firefox observes the drag through the editor's presented-frame statistics rather than by
       // reading the canvas back every frame, which stalled it on the hosted runner (#1668).
       const pixelProbe = browserName !== "firefox";
@@ -1543,20 +1538,28 @@ test.describe("UI presentation diagnosis", () => {
                   buttons,
                 }),
               );
+            const kDragDurationMs = 960;
+            const kMaxDragSteps = 60;
             const dispatchTimes: number[] = [];
             const dispatchPoints: { x: number; y: number }[] = [];
             let point = start;
             dispatch("mousedown", point, 1);
+            const dragStartMs = performance.now();
             try {
-              for (let i = 1; i <= 60; ++i) {
+              for (let i = 1; i <= kMaxDragSteps; ++i) {
                 await new Promise((resolve) => setTimeout(resolve, 16));
+                const now = performance.now();
+                const progress = Math.min(1, (now - dragStartMs) / kDragDurationMs);
                 point = {
-                  x: Math.round(start.x - 120 * i / 60),
-                  y: Math.round(start.y - 72 * i / 60),
+                  x: Math.round(start.x - 120 * progress),
+                  y: Math.round(start.y - 72 * progress),
                 };
-                dispatchTimes.push(performance.now());
+                dispatchTimes.push(now);
                 dispatchPoints.push(point);
                 dispatch("mousemove", point, 1);
+                if (progress >= 1) {
+                  break;
+                }
               }
             } finally {
               dispatch("mouseup", point, 0);
@@ -1613,15 +1616,18 @@ test.describe("UI presentation diagnosis", () => {
             report.memory = { unavailable: "watchdog resource sample unavailable" };
           }
         }
+        const minDragSamples = process.env.CI ? 12 : 16;
+        expect(stream?.dispatchTimes.length ?? 0, "drag input events dispatched within wall-clock budget")
+          .toBeGreaterThanOrEqual(minDragSamples);
         if (pixelProbe) {
-          expect(usableSamples).toBeGreaterThanOrEqual(process.env.CI ? 12 : 16);
+          expect(usableSamples).toBeGreaterThanOrEqual(minDragSamples);
           expect(drawFraction).toBeGreaterThan(0.8);
           const motion = report.motion as ReturnType<typeof contentMotionFraction>;
           expect(motion.fraction).toBeGreaterThanOrEqual(0.15);
         } else {
           expect(presented, "the held drag must finish its input stream").toBeDefined();
           expect(presented!.activeSamples, "frames sampled during the drag")
-            .toBeGreaterThanOrEqual(process.env.CI ? 12 : 16);
+            .toBeGreaterThanOrEqual(minDragSamples);
           expect(
             presentedDragFailures(presented!, kHeldDragPresentationBounds),
             "presented frames must keep completing and follow the dragged pointer",
