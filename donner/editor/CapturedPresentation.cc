@@ -74,8 +74,7 @@ bool HasUnmodelledPaint(const svg::SVGElement& element) {
   if (HasUnboundedPaintEffect(element)) {
     return true;
   }
-  if (element.isa<svg::SVGGeometryElement>() || element.isa<svg::SVGImageElement>() ||
-      IsNonPaintedElement(element.type())) {
+  if (element.isa<svg::SVGGeometryElement>() || IsNonPaintedElement(element.type())) {
     return false;
   }
   if (!IsModelledContainer(element.type())) {
