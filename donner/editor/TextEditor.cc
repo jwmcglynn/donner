@@ -294,7 +294,7 @@ std::pair<int, int> calculateColumnPosition(const Line& line, float localX, floa
       columnIndex++;
     } else {
       char buf[7];
-      auto d = TextBuffer::glyphByteLength(line[columnIndex].character);
+      auto d = TextBuffer::glyphByteLength(line, columnIndex);
       int i = 0;
       while (i < 6 && d-- > 0 && columnIndex < static_cast<int>(line.size())) {
         buf[i++] = line[columnIndex++].character;
@@ -1001,12 +1001,12 @@ void TextEditor::rebuildVisualLines(const ImVec2& contentSize) {
 
     const Line& line = text_.getLineGlyphs(lineNo);
     const std::string lineText = LineToString(line);
-    std::vector<SoftWrapSegment> segments = wordWrapEnabled_
-                                                ? ComputeSoftWrapSegments(lineText, maxColumns)
-                                                : std::vector<SoftWrapSegment>{SoftWrapSegment{
-                                                      .startColumn = 0,
-                                                      .endColumn = text_.getLineMaxColumn(lineNo),
-                                                  }};
+    std::vector<SoftWrapSegment> segments =
+        wordWrapEnabled_ ? ComputeSoftWrapSegments(lineText, maxColumns, text_.tabSize())
+                         : std::vector<SoftWrapSegment>{SoftWrapSegment{
+                               .startColumn = 0,
+                               .endColumn = text_.getLineMaxColumn(lineNo),
+                           }};
     for (const SoftWrapSegment& segment : segments) {
       visualLines_.push_back(VisualLine{
           .lineNo = lineNo,
@@ -3264,7 +3264,7 @@ void TextEditor::renderText(const Line& line, const ImVec2& pos, ImDrawList* dra
     } else {
       // Regular character
       char buf[7];
-      auto d = TextBuffer::glyphByteLength(glyph.character);
+      auto d = TextBuffer::glyphByteLength(line, static_cast<int>(i));
       int charCount = 0;
       while (charCount < d && i < line.size()) {
         buf[charCount++] = line[i++].character;
@@ -3347,7 +3347,7 @@ void TextEditor::renderText(const VisualLine& visualLine, const Line& line, cons
       ++glyphIndex;
     } else {
       char buf[7];
-      const int sequenceLength = TextBuffer::glyphByteLength(glyph.character);
+      const int sequenceLength = TextBuffer::glyphByteLength(line, glyphIndex);
       int charCount = 0;
       while (charCount < sequenceLength && glyphIndex < endIndex &&
              glyphIndex < static_cast<int>(line.size())) {
@@ -4716,7 +4716,7 @@ float TextEditor::getTextDistanceToLineStart(const Coordinates& pos) const {
       ++i;
     } else {
       std::array<char, 7> tempBuffer;
-      auto seqLen = TextBuffer::glyphByteLength(line[i].character);
+      auto seqLen = TextBuffer::glyphByteLength(line, static_cast<int>(i));
       int bufPos = 0;
 
       while (bufPos < 6 && seqLen-- > 0 && i < line.size()) {

@@ -64,5 +64,50 @@ TEST(SoftWrapTest, SegmentsBreakOnTabsAndForceLongUnbrokenRuns) {
   EXPECT_TRUE(unbroken[1].continuation);
 }
 
+TEST(SoftWrapTest, SegmentsUseVisualColumnsForMultibyteUtf8Lines) {
+  // Twelve two-byte characters occupy 24 bytes but only 12 visual columns, so they fit on one row.
+  std::string twelveAccented;
+  for (int i = 0; i < 12; ++i) {
+    twelveAccented += "\xC3\xA9";
+  }
+  const std::vector<SoftWrapSegment> singleRow = ComputeSoftWrapSegments(twelveAccented, 12);
+  ASSERT_THAT(singleRow.size(), testing::Eq(1u));
+  EXPECT_THAT(singleRow[0].startColumn, testing::Eq(0));
+  EXPECT_THAT(singleRow[0].endColumn, testing::Eq(12));
+
+  // Sixteen two-byte characters wrap at column 12 rather than byte 12.
+  std::string sixteenAccented = twelveAccented;
+  for (int i = 0; i < 4; ++i) {
+    sixteenAccented += "\xC3\xA9";
+  }
+  const std::vector<SoftWrapSegment> wrapped = ComputeSoftWrapSegments(sixteenAccented, 12);
+  ASSERT_THAT(wrapped.size(), testing::Eq(2u));
+  EXPECT_THAT(wrapped[0].startColumn, testing::Eq(0));
+  EXPECT_THAT(wrapped[0].endColumn, testing::Eq(12));
+  EXPECT_THAT(wrapped[1].startColumn, testing::Eq(12));
+  EXPECT_THAT(wrapped[1].endColumn, testing::Eq(16));
+
+  // Tab expansion respects the caller's tabSize for both segment columns and continuation indents.
+  const std::vector<SoftWrapSegment> tabTwo =
+      ComputeSoftWrapSegments("alpha\tbeta gamma", 12, /*tabSize=*/2);
+  ASSERT_THAT(tabTwo.size(), testing::Eq(2u));
+  EXPECT_THAT(tabTwo[0].startColumn, testing::Eq(0));
+  EXPECT_THAT(tabTwo[0].endColumn, testing::Eq(10));
+  EXPECT_THAT(tabTwo[1].startColumn, testing::Eq(11));
+  EXPECT_THAT(tabTwo[1].endColumn, testing::Eq(16));
+  EXPECT_THAT(ComputeXmlContinuationIndent("\t<rect\tx=\"1\"/>", /*tabSize=*/4), testing::Eq(12));
+
+  // Truncated and stray UTF-8 bytes advance safely by single columns without swallowing ASCII.
+  const std::vector<SoftWrapSegment> malformed = ComputeSoftWrapSegments(
+      "\xE2\x80"
+      "abcdefghijklm",
+      12);
+  ASSERT_THAT(malformed.size(), testing::Eq(2u));
+  EXPECT_THAT(malformed[0].startColumn, testing::Eq(0));
+  EXPECT_THAT(malformed[0].endColumn, testing::Eq(12));
+  EXPECT_THAT(malformed[1].startColumn, testing::Eq(12));
+  EXPECT_THAT(malformed[1].endColumn, testing::Eq(14));
+}
+
 }  // namespace
 }  // namespace donner::editor

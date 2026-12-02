@@ -211,6 +211,9 @@ public:
     return result;
   }
 
+  /// Tab stop width in columns used by TextBuffer column/index conversions.
+  int tabSize() const { return tabSize_; }
+
   /// Byte count of the joined text without constructing a copy of it.
   std::size_t byteLength() const {
     std::size_t result = lines_.empty() ? 0u : lines_.size() - 1u;
@@ -374,7 +377,7 @@ public:
         char currentChar = text[i];
         bool isTab = (currentChar == '\t');
         auto& line = lines_[where.line];
-        int charLen = glyphByteLength(currentChar);
+        int charLen = glyphByteLength(text, static_cast<int>(i));
 
         if (charIndex > (int)line.size()) {
           charIndex = (int)line.size();
@@ -528,27 +531,68 @@ public:
 
     const auto& lineContent = lines_[line];
     int col = 0;
-    for (unsigned i = 0; i < lineContent.size();) {
+    for (int i = 0; i < static_cast<int>(lineContent.size());) {
       char c = lineContent[i].character;
       if (c == '\t') {
         col = (col / tabSize_) * tabSize_ + tabSize_;
       } else {
         col++;
       }
-      i += glyphByteLength(c);
+      i += glyphByteLength(lineContent, i);
     }
 
     return col;
   }
 
+  /// Returns true when \p c is a UTF-8 continuation byte (`10xxxxxx`).
+  static bool isUtf8Continuation(char c) { return (static_cast<unsigned char>(c) & 0xC0) == 0x80; }
+
   /**
-   * Byte length of the glyph that starts with \p c: its UTF-8 sequence length, or 1 for a byte
-   * that cannot start a sequence (a stray continuation byte or 0xF8-0xFF), so every walk over
-   * glyph bytes advances.
+   * Byte length of the glyph starting at \p index in \p line: counts the lead byte plus only the
+   * actual UTF-8 continuation bytes immediately following it (up to the nominal sequence length),
+   * or 1 for ASCII, stray continuation bytes, or invalid lead bytes.
    *
-   * @param c First byte of the glyph.
+   * @param line Line buffer.
+   * @param index Byte index within \p line.
    */
-  static int glyphByteLength(char c) { return std::max(1, Utf8::SequenceLength(c)); }
+  static int glyphByteLength(const Line& line, int index) {
+    if (index < 0 || index >= static_cast<int>(line.size())) {
+      return 1;
+    }
+    const int nominal = Utf8::SequenceLength(line[index].character);
+    if (nominal <= 1) {
+      return 1;
+    }
+    int length = 1;
+    const int limit = std::min(static_cast<int>(line.size()), index + nominal);
+    while (index + length < limit && isUtf8Continuation(line[index + length].character)) {
+      ++length;
+    }
+    return length;
+  }
+
+  /**
+   * Byte length of the glyph starting at \p index in \p text, counting only actual continuation
+   * bytes present up to the nominal UTF-8 sequence length.
+   *
+   * @param text UTF-8 byte sequence.
+   * @param index Byte index within \p text.
+   */
+  static int glyphByteLength(std::string_view text, int index) {
+    if (index < 0 || index >= static_cast<int>(text.size())) {
+      return 1;
+    }
+    const int nominal = Utf8::SequenceLength(text[index]);
+    if (nominal <= 1) {
+      return 1;
+    }
+    int length = 1;
+    const int limit = std::min(static_cast<int>(text.size()), index + nominal);
+    while (index + length < limit && isUtf8Continuation(text[index + length])) {
+      ++length;
+    }
+    return length;
+  }
 
   /**
    * Query how many characters (glyphs) are on a given line.
@@ -560,8 +604,8 @@ public:
 
     const auto& lineContent = lines_[line];
     int count = 0;
-    for (unsigned i = 0; i < lineContent.size(); count++) {
-      i += glyphByteLength(lineContent[i].character);
+    for (int i = 0; i < static_cast<int>(lineContent.size()); count++) {
+      i += glyphByteLength(lineContent, i);
     }
 
     return count;
@@ -584,7 +628,7 @@ public:
       } else {
         ++col;
       }
-      index += glyphByteLength(line[index].character);
+      index += glyphByteLength(line, index);
     }
 
     // A truncated UTF-8 sequence at the end of the line must not step past the last glyph.
@@ -610,7 +654,7 @@ public:
     const int limit = std::min(index, static_cast<int>(content.size()));
     while (cursor.nextByte < limit) {
       const char c = content[cursor.nextByte].character;
-      cursor.nextByte += glyphByteLength(c);
+      cursor.nextByte += glyphByteLength(content, cursor.nextByte);
       cursor.column = c == '\t' ? (cursor.column / tabSize_ + 1) * tabSize_ : cursor.column + 1;
     }
     return cursor.column;

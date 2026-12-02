@@ -21,18 +21,20 @@ struct SoftWrapSegment {
  * Compute the visual continuation indent for XML-like source lines.
  *
  * @param line Logical line text.
+ * @param tabSize Tab stop width in columns.
  * @return Column used for wrapped continuations.
  */
-[[nodiscard]] int ComputeXmlContinuationIndent(std::string_view line);
+[[nodiscard]] int ComputeXmlContinuationIndent(std::string_view line, int tabSize = 2);
 
 /**
  * Compute soft-wrap rows for a single logical line.
  *
  * @param line Logical line text.
  * @param maxColumns Maximum visual columns available for each row.
+ * @param tabSize Tab stop width in columns (1 treats tabs as single columns).
  * @return One or more visual rows. Empty input still returns one empty row.
  */
 [[nodiscard]] std::vector<SoftWrapSegment> ComputeSoftWrapSegments(std::string_view line,
-                                                                   int maxColumns);
+                                                                   int maxColumns, int tabSize = 1);
 
 }  // namespace donner::editor
