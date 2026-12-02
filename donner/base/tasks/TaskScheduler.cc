@@ -352,6 +352,10 @@ TaskScheduler::Worker* TaskScheduler::currentWorker() const {
   return tCurrentScheduler == this ? static_cast<Worker*>(tCurrentWorker) : nullptr;
 }
 
+bool TaskScheduler::IsCurrentThreadWorker() noexcept {
+  return tCurrentScheduler != nullptr;
+}
+
 bool TaskScheduler::canJoinWithoutRunningUnrelatedTasks() const {
   return seeded_ ? seeded_->owner == std::this_thread::get_id() : currentWorker() == nullptr;
 }

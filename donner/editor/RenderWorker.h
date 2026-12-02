@@ -1376,7 +1376,7 @@ private:
   void finishSampleThumbnailRendererCreation();
 
   RenderThreadMode mode_ = RenderThreadMode::Dedicated;
-#if DONNER_THREADING_ENABLED && !defined(__EMSCRIPTEN__)
+#if DONNER_THREADING_ENABLED
   tasks::TaskScheduler* scheduler_ = nullptr;
 #endif
 #if DONNER_THREADING_ENABLED

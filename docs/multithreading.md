@@ -56,10 +56,14 @@ unless its `svg::RendererOptions` name another scheduler or set
 `.threading = svg::RendererThreading::Serial`, which uses no scheduler and does not create the
 default one. `svg::RendererTinySkia` constructed directly prepares serially unless handed a
 scheduler through `svg::RendererOptions`, and `svg::RendererGeode` constructed directly prepares
-serially. A renderer stays synchronous and is used from one thread at a time. The editor's
-renderers prepare serially, and `//donner/editor/wasm:wasm_geode_package_size_tests` fails if the
-editor's WebAssembly module links a task scheduler or the scheduled style pass;
-`//donner/svg/renderer/wasm:wasm_size_tests` holds the standalone renderer module to the same rule.
+serially. A renderer stays synchronous and is used from one thread at a time. In the threaded
+WebAssembly editor build, `EditorShell` creates an explicit `tasks::TaskScheduler` on the
+application pthread from `editor::wasm::EditorWasmTaskSchedulerOptions()` and wires it into
+`RenderCoordinator` and `RenderWorker`; `//donner/editor/wasm:wasm_geode_package_size_tests`
+enforces `--require-task-scheduler`, verifying that the explicit scheduler and scheduled style
+pass are linked without pulling in `DefaultTaskScheduler()`. Native editor renderers prepare
+serially unless handed a scheduler, and `//donner/svg/renderer/wasm:wasm_size_tests` enforces
+`--forbid-task-scheduler` on the standalone renderer WebAssembly module.
 `donner-cli` hands its tiny-skia renderer the default scheduler;
 `--threads <n>` sets that scheduler's worker count, and `--threads 0` renders serially.
 

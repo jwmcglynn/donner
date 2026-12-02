@@ -3,6 +3,7 @@
 /// with threading compiled out, where every configuration runs inline on the caller and the
 /// results are the same.
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -287,6 +288,39 @@ TEST_P(SchedulerApiTest, AsyncStopRequestIsRecordedAndInlineSpawnsRun) {
   EXPECT_LE(ran.load(), 8);
   if (GetParam().expectedWidth() == 0) {
     EXPECT_EQ(ran.load(), 8) << "inline spawns are never skipped";
+  }
+}
+
+TEST_P(SchedulerApiTest, IsCurrentThreadWorkerReflectsWorkerThreadsOnly) {
+  TaskScheduler scheduler(GetParam().options());
+  EXPECT_THAT(TaskScheduler::IsCurrentThreadWorker(), ::testing::IsFalse());
+  {
+    const AdoptedThread adopted = scheduler.adopt();
+    (void)adopted;
+    EXPECT_THAT(TaskScheduler::IsCurrentThreadWorker(), ::testing::IsFalse());
+  }
+  std::atomic<int> sawWorker{0};
+  std::atomic<int> sawNonWorker{0};
+  {
+    TaskScope scope(scheduler);
+    for (int i = 0; i < 16; ++i) {
+      scope.spawn([&] {
+        if (TaskScheduler::IsCurrentThreadWorker()) {
+          sawWorker.fetch_add(1, std::memory_order_relaxed);
+        } else {
+          sawNonWorker.fetch_add(1, std::memory_order_relaxed);
+        }
+      });
+    }
+  }
+  EXPECT_THAT(sawWorker.load() + sawNonWorker.load(), ::testing::Eq(16));
+  if (scheduler.workerCount() > 0) {
+    EXPECT_THAT(sawWorker.load(), ::testing::Eq(16))
+        << "external creator spawns must execute on worker threads";
+    EXPECT_THAT(sawNonWorker.load(), ::testing::Eq(0));
+  } else {
+    EXPECT_THAT(sawWorker.load(), ::testing::Eq(0));
+    EXPECT_THAT(sawNonWorker.load(), ::testing::Eq(16));
   }
 }
 

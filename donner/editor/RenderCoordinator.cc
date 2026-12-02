@@ -445,9 +445,13 @@ bool IsGraphicsElement(const svg::SVGElement& element) {
 constexpr double kDragTranslationRecaptureScreenPx = 128.0;
 constexpr bool kSelectionOnlyPrewarmMayTriggerRender = true;
 
-svg::Renderer CreateRenderer(std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice) {
+svg::Renderer CreateRenderer(std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice,
+                             tasks::TaskScheduler* scheduler) {
   if (geodeDevice != nullptr) {
-    return CreateSerialRenderer(std::move(geodeDevice));
+    return scheduler != nullptr
+               ? svg::Renderer(svg::RendererOptions{.geodeDevice = std::move(geodeDevice),
+                                                    .scheduler = scheduler})
+               : CreateSerialRenderer(std::move(geodeDevice));
   }
 #ifdef __EMSCRIPTEN__
   // Browser builds never render through this instance. WebGPU handles are
@@ -460,7 +464,8 @@ svg::Renderer CreateRenderer(std::shared_ptr<::donner::geode::GeodeDevice> geode
   // stays valid without owning a device.
   return CreateSerialRenderer(std::shared_ptr<::donner::geode::GeodeDevice>());
 #else
-  return CreateSerialRenderer();
+  return scheduler != nullptr ? svg::Renderer(svg::RendererOptions{.scheduler = scheduler})
+                              : CreateSerialRenderer();
 #endif
 }
 
@@ -962,12 +967,14 @@ std::optional<SelectTool::ActiveGesturePreview> OverlayGesturePreviewForPresenta
 }
 
 RenderCoordinator::RenderWorkerBundle::RenderWorkerBundle(
-    std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice)
-    : renderer(CreateRenderer(std::move(geodeDevice))),
-      worker(RenderWorkerOptions{.startMode = EditorRenderWorkerStartMode()}) {}
+    std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice, tasks::TaskScheduler* scheduler)
+    : renderer(CreateRenderer(std::move(geodeDevice), scheduler)),
+      worker(RenderWorkerOptions{.startMode = EditorRenderWorkerStartMode(),
+                                 .scheduler = scheduler}) {}
 
-RenderCoordinator::RenderCoordinator(std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice)
-    : renderWorker_(std::move(geodeDevice)) {}
+RenderCoordinator::RenderCoordinator(std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice,
+                                     tasks::TaskScheduler* scheduler)
+    : renderWorker_(std::move(geodeDevice), scheduler) {}
 
 bool NothingToPresentRetry::noteFailure(const RenderAttemptIdentity& attempt,
                                         Clock::time_point now) {

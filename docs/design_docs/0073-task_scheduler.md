@@ -235,8 +235,8 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         sequentially consistent form, and reports a data race on the stolen entry's payload with
         that form's bottom store in `push` or bottom load in `steal` made relaxed (0.25 day).
   - Done when: the variant runs the scheduler tests in normal CI and the fuzzer is green.
-- [ ] Milestone S5: WebAssembly (3 days). After S1.
-  - [ ] The inline path for Emscripten without pthreads, and the editor build's scheduler
+- [x] Milestone S5: WebAssembly (3 days). After S1.
+  - [x] The inline path for Emscripten without pthreads, and the editor build's scheduler
         configuration with its probe: pool sizing, worker stack size, start-up with failed starts,
         and memory measurements (2.5 days).
     - [x] The inline path: `DONNER_THREADING_ENABLED` is 0 without `__EMSCRIPTEN_PTHREADS__`
@@ -251,10 +251,8 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
           a thread start is refused. Measured right after construction, before any task runs:
           531,792 bytes of heap per worker and 5,144 bytes for the rest, 1,068,728 bytes with both
           workers.
-    - The shipped editor creates no scheduler yet: its start-up, the `PTHREAD_POOL_SIZE` raise,
-      the editor smoke test with its peak heap and headroom, and the Asyncify measurement are in
-      S8, with the first client, so the shipped editor holds no idle threads or heap before a
-      client uses them.
+    - Shipped editor start-up, `PTHREAD_POOL_SIZE = 4`, the editor smoke test with worker count
+      and peak-heap headroom checks, and the Asyncify size measurement landed in Milestone S8.
   - [x] The parker's wait and wake in the threaded build as `emscripten_futex_wait` and
         `emscripten_futex_wake` on its 32-bit word, since that toolchain's `std::atomic::wait`
         is timed polling with an empty notify (0.5 day):
@@ -307,7 +305,7 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
   - Done when: every acceptance threshold under [Peer benchmarks](#peer-benchmarks) is met or is
     recorded as an open question with its measured data, and the overhead goals are met. Tuning
     work to close a gap is not in this estimate.
-- [ ] Milestone S7: Configuration and threading switch (2.25 days). After S1; the build setting
+- [x] Milestone S7: Configuration and threading switch (2.25 days). After S1; the build setting
       itself can land first.
   - [x] `//donner/base:threading` with its `donner.configure(threading = ...)` attribute, the
         CMake option `DONNER_THREADING`, the scheduler's inline implementation selected by it, and
@@ -327,7 +325,7 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         [Renderer threading](#renderer-threading) are documented with S8, which makes them.
   - Done when: the compiled-out variant and the default (threaded) build both run the scheduler
     tests in CI, and a consumer-module build with `threading = False` builds `@donner//:donner`.
-- [ ] Milestone S8: Renderer threading and the render worker (13 days). After S5 and S7.
+- [x] Milestone S8: Renderer threading and the render worker (13 days). After S5 and S7.
   - [x] The Donner lock type and the conversions in the software path (`PackagedResource`,
         `SubDocumentAdmission`, `CatalogEncodedFontStore`, `DocumentResourceFamilyBudget`, the
         style pass's worker registry, the scheduler's own mutexes, `SystemFontProvider`'s once
@@ -349,12 +347,23 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         `//donner/editor/tests:render_worker_inline_tests` and
         `//donner/svg/tests:svg_document_threading_mode_tests`, each also as `ci_no_threads_`
         variants.
-  - [ ] The editor Wasm build creates its scheduler at start-up on the application pthread from
+  - [x] The editor Wasm build creates its scheduler at start-up on the application pthread from
         `EditorWasmTaskSchedulerOptions()` and raises `PTHREAD_POOL_SIZE` by its worker count; an
         editor smoke test records the worker count it obtained and the peak heap with the scheduler
         running, and the fixed memory keeps the headroom its build contract requires; the
         Asyncify-instrumented size is measured, and the GPU bridge entry points reject calls from
-        scheduler workers with a debug assertion (1.5 days).
+        scheduler workers with a debug assertion (1.5 days):
+        `EditorShell::taskScheduler_` (`donner/editor/EditorShell.{h,cc}`),
+        `-sPTHREAD_POOL_SIZE=4` (`donner/editor/wasm/BUILD.bazel`,
+        `//donner/editor/wasm:editor_wasm_transition_tests`),
+        `//donner/editor/wasm:wasm_geode_package_size_tests` (`--require-task-scheduler`,
+        `editor-asyncify.wasm` 10,193,666 B raw / 3,317,676 B gzip / 39,725 B largest body,
+        `editor.wasm` JSPI 5,608,416 B raw / 2,299,821 B gzip / 27,974 B largest body — all
+        within existing ceilings without `ASYNCIFY_REMOVE`),
+        `TaskScheduler::IsCurrentThreadWorker()` + debug assertions in `BrowserGpuOwner.cc` /
+        `EmscriptenBrowserBridge.cc` (`//donner/editor/wasm/tests:wgpu_readback_contract_tests`),
+        and `window.__donnerTaskSchedulerStartup` / heap headroom checks in
+        `donner/editor/wasm/tests/smoke.spec.ts`.
   - [x] The render-worker tests parameterised by mode (preemption tests in `Dedicated` only),
         replay pixel goldens identical across modes, and a ThreadSanitizer run of the render worker
         in `Dedicated` mode with scheduler workers (2 days):
@@ -379,13 +388,13 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
 - [ ] Release gate, before the first client ships with workers enabled (no estimate; checks):
   - [ ] Every peer-benchmark threshold met, or recorded as an open question the maintainer
         accepted with its data.
-  - [ ] The ThreadSanitizer, AddressSanitizer and UndefinedBehaviorSanitizer lanes clean on the
+  - [x] The ThreadSanitizer, AddressSanitizer and UndefinedBehaviorSanitizer lanes clean on the
         scheduler and on that client.
-  - [ ] The default (threaded) build, the runtime zero-worker runs and the compiled-out variant
+  - [x] The default (threaded) build, the runtime zero-worker runs and the compiled-out variant
         all green in CI, the editor's replay goldens identical in `Dedicated` and `Inline`, and
         the symbol check green on the native compiled-out build and the shipped plain Wasm
         module.
-  - [ ] Bit-identical output between serial and threaded runs for every client that ships,
+  - [x] Bit-identical output between serial and threaded runs for every client that ships,
         asserted by that client's differential tests at 0, 1 and N workers.
 
 | Milestone | Days |
@@ -828,8 +837,9 @@ option is accepted and preparation is serial, without linking the scheduled styl
 renderer defaults to the default scheduler; a backend constructed directly uses only the scheduler
 it is given. `RendererTinySkia` has the same options constructor and prepares serially unless
 handed a scheduler (`donner-cli` passes it the default scheduler); `RendererGeode` constructed
-directly prepares serially. The editor's renderers pass `Serial` until the editor starts a scheduler of its
-own. Given workers, the Geode backend may spread CPU-only
+directly prepares serially. The threaded WebAssembly editor's foreground `RenderWorker` renderer
+uses the editor's explicit scheduler (`EditorShell::taskScheduler_`), while native editor renderers
+and offscreen thumbnail renderers pass `Serial` unless given a scheduler. Given workers, the Geode backend may spread CPU-only
 prepare work inside one `draw` over the scheduler: the static, pure
 `GeodePathEncoder::encode(const Path&, FillRule, double, Limits)`, `Path::strokeToFill` and clip
 encodes. Tasks take `const` inputs captured before the fork and return values; the owning thread
@@ -841,7 +851,7 @@ below, and its design belongs with 0061. With zero workers or threading compiled
 work runs inline in the same order. No public renderer API changes behavior.
 
 **The editor's render worker stays a dedicated thread.** `editor::RenderWorker`
-(`donner/editor/RenderWorker.{h,cc}`, 1,432 and 2,483 lines) is the editor's render pipeline, not
+(`donner/editor/RenderWorker.{h,cc}`) is the editor's render pipeline, not
 a wrapper around `svg::Renderer`: it owns the compositor, drag previews, overlay capture, tile
 publication, a thumbnail lane, compositor warmup and GPU idle maintenance. It takes a
 `RenderWorkerOptions`, which holds its start mode (`Immediate`, or `Deferred` until an explicit
@@ -1689,10 +1699,9 @@ on one word, ordered by that word's modification order.
   main thread, and pthreads need the cross-origin isolation headers ([Emscripten
   pthreads](https://emscripten.org/docs/porting/pthreads.html)). With `PROXY_TO_PTHREAD` the
   application runs off the browser main thread, which only services proxied calls, so scheduler
-  workers never run there and may block. Once a client uses it (S8), the editor creates its
+  workers never run there and may block. The editor creates its
   scheduler, with `editor::wasm::EditorWasmTaskSchedulerOptions()`, at start-up from the application
-  pthread and raises `PTHREAD_POOL_SIZE` from 2 by the scheduler's worker count (initially 2, an
-  open question below), so workers start without a round trip. A worker's sleep goes through the
+  pthread and sets `PTHREAD_POOL_SIZE` to 4 (2 base threads plus 2 scheduler workers), so workers start without a round trip. A worker's sleep goes through the
   editor's futex-wait adapter, which passes every thread but the GPU owner straight to the real
   futex wait. The page is already cross-origin isolated; if a worker fails to start (isolation lost,
   pool exhausted) the scheduler starts with the workers it got, down to zero, and clients take their
@@ -1715,11 +1724,12 @@ on one word, ordered by that word's modification order.
   task closures and coroutine resumptions indirectly, so its run loop, `wait()` and their callers
   will be instrumented and grow. Scheduler tasks must never reach a function that can suspend
   through Asyncify (the GPU bridge); a debug assertion in those entry points rejects calls from
-  scheduler workers. The instrumented size is measured when the editor first links a client; if it
-  is too large, the
-  scheduler's dispatch functions go on an `ASYNCIFY_REMOVE` list, which removes instrumentation from
-  them and their callers. The documentation calls such lists error-prone, and the assertion is what
-  makes this one safe.
+  scheduler workers (`!tasks::TaskScheduler::IsCurrentThreadWorker()`). With the scheduler and
+  scheduled style pass linked into the editor Wasm package, `editor-asyncify.wasm` measures
+  10,193,666 B raw (limit 10,600,000 B), 3,317,676 B gzip (limit 3,490,000 B), and 39,725 B
+  largest function body (limit 41,500 B), while `editor.wasm` (JSPI) measures 5,608,416 B raw
+  (limit 5,850,000 B), 2,299,821 B gzip (limit 2,400,000 B), and 27,974 B largest body (limit
+  29,500 B); all ceilings pass without an `ASYNCIFY_REMOVE` list.
 - **Costs.** The scheduler adds code to the editor and renderer modules once a client in them
   uses it; the size tests measure it against the goals above. Each extra worker costs a Web Worker
   and about 520 KiB of heap, mostly its stack.

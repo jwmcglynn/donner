@@ -23,6 +23,9 @@
 
 #include "donner/base/VectorMap.h"
 #include "donner/base/VectorSet.h"
+#ifdef __EMSCRIPTEN__
+#include "donner/base/tasks/TaskScheduler.h"
+#endif
 #include "donner/editor/BrowserFileDialog.h"
 #include "donner/editor/CanvasScrollbars.h"
 #include "donner/editor/ClipboardInterface.h"
@@ -1078,6 +1081,11 @@ private:
   /// Bundled + system font catalog. It is declared before the render coordinator so it outlives
   /// every worker-side FontManager and offscreen renderer during reverse-order destruction.
   svg::FontCatalog fontCatalog_;
+#ifdef __EMSCRIPTEN__
+  /// Editor task scheduler created on the application pthread. Declared before `renderCoordinator_`
+  /// so the render worker joins and releases its adopted slot before the scheduler shuts down.
+  tasks::TaskScheduler taskScheduler_;
+#endif
   RenderCoordinator renderCoordinator_;
   RotateCursorSet rotateCursorSet_;
   DocumentSyncController documentSyncController_;

@@ -296,6 +296,10 @@ public:
   /// Compare against the current frame on this thread only.
   [[nodiscard]] static std::optional<StackBounds> TryCurrentThreadUsableStack();
 
+  /// True when the calling thread is a worker thread owned by any live \ref TaskScheduler.
+  /// Adopted threads and ordinary external threads return false.
+  [[nodiscard]] static bool IsCurrentThreadWorker() noexcept;
+
   /// True when the options asked for zero workers.
   [[nodiscard]] bool threadingDisabledByConfiguration() const { return options_.workerCount == 0; }
 
@@ -842,6 +846,9 @@ public:
   [[nodiscard]] static std::optional<StackBounds> TryCurrentThreadUsableStack() {
     return std::nullopt;
   }
+
+  /// Always false: threading is compiled out and no worker threads exist.
+  [[nodiscard]] static bool IsCurrentThreadWorker() noexcept { return false; }
 
   /// Always true: threading is compiled out.
   [[nodiscard]] bool threadingDisabledByConfiguration() const { return true; }

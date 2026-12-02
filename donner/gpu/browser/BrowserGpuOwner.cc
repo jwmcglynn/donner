@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cerrno>
 #include <climits>
 #include <cstddef>
@@ -12,6 +13,7 @@
 #include <limits>
 
 #include "donner/base/FatalAbort.h"
+#include "donner/base/tasks/TaskScheduler.h"
 #include "donner/gpu/browser/BrowserGpuTaskQueue.h"
 #ifdef __EMSCRIPTEN_PTHREADS__
 #include <emscripten/proxying.h>
@@ -439,6 +441,8 @@ void RecordBrowserBufferWriteSize([[maybe_unused]] std::size_t bytes) {
 
 void RunOnBrowserGpuOwner(void (*operation)(void*), void* context,
                           [[maybe_unused]] BrowserGpuOperationKind kind) {
+  assert(!tasks::TaskScheduler::IsCurrentThreadWorker() &&
+         "Browser GPU bridge must not be called from a TaskScheduler worker");
 #ifdef __EMSCRIPTEN_PTHREADS__
   if (gStopped.load(std::memory_order_acquire)) {
     FatalAbort("gpu-owner.dispatch-after-stop", {{"kind", static_cast<std::int64_t>(kind)},

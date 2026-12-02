@@ -228,6 +228,18 @@ declare global {
       beforeExplicitStart: boolean;
       afterExplicitStart: boolean;
     };
+    __donnerTaskSchedulerStartup?: {
+      requestedWorkers: number;
+      workerCount: number;
+      mallocLiveBytes: number;
+      mallocArenaBytes: number;
+    };
+    __donnerMemoryStats?: {
+      wasmHeapBytes?: number;
+      mallocLiveBytes?: number;
+      mallocFreeBytes?: number;
+      mallocArenaBytes?: number;
+    };
     __donnerSampleThumbnailStats?: {
       carouselFrame: number;
       firstRequestFrame: number;
@@ -1925,25 +1937,29 @@ type HeldAnimationFrameState = {
 
 // Counters of the hold installed above, or null when no GPU owner carries one.
 async function readHeldAnimationFrames(page: Page): Promise<HeldAnimationFrameState | null> {
-  for (const worker of page.workers()) {
-    const state = await worker.evaluate(() => {
+  const owner = await findGpuOwnerWorker(page);
+  if (!owner) return null;
+  return await boundBrowserDiagnostic(
+    owner.evaluate(() => {
       const hold = (globalThis as unknown as {
         __donnerHeldRaf?: { state: () => HeldAnimationFrameState };
       }).__donnerHeldRaf;
       return hold ? hold.state() : null;
-    }).catch(() => null);
-    if (state) return state;
-  }
-  return null;
+    }),
+    2000,
+  );
 }
 
 async function releaseWorkerAnimationFrames(page: Page) {
-  for (const worker of page.workers()) {
-    await worker.evaluate(() => {
+  const owner = await findGpuOwnerWorker(page);
+  if (!owner) return;
+  await boundBrowserDiagnostic(
+    owner.evaluate(() => {
       (globalThis as unknown as { __donnerHeldRaf?: { release: () => void } }).__donnerHeldRaf
         ?.release();
-    }).catch(() => null);
-  }
+    }),
+    2000,
+  );
 }
 
 // The test-only barrier between a finished document render and its result
@@ -2004,17 +2020,14 @@ async function readCarouselGpuTimeline(page: Page) {
       phases: state.__donnerRasterWorkPhases ?? null,
     };
   }));
-  let gpu: unknown[] | null = null;
-  for (const worker of page.workers()) {
-    const entries = await withDeadline(worker.evaluate(() => {
+  const owner = await findGpuOwnerWorker(page);
+  const entries = owner === null
+    ? null
+    : await withDeadline(owner.evaluate(() => {
       const read = (globalThis as unknown as Record<string, unknown>).__donnerReadGpuTimeline;
       return typeof read === "function" ? (read as () => unknown[])() : null;
     }));
-    if (entries !== null && entries.length > 0) {
-      gpu = entries;
-      break;
-    }
-  }
+  const gpu = entries !== null && entries.length > 0 ? entries : null;
   if (pageState === null) return null;
   const toPage = (epochMs: number) =>
     epochMs > 0 ? Math.round((epochMs - pageState.timeOrigin) * 10) / 10 : 0;
@@ -5589,6 +5602,46 @@ test(
       beforeExplicitStart: false,
       afterExplicitStart: true,
     });
+    const schedulerStartup = await page.evaluate(() => ({
+      startup: window.__donnerTaskSchedulerStartup ?? null,
+      memory: window.__donnerMemoryStats ?? null,
+      crossOriginIsolated: window.crossOriginIsolated,
+    }));
+    expect(schedulerStartup.startup).not.toBeNull();
+    expect(schedulerStartup.startup!.requestedWorkers).toBe(2);
+    if (schedulerStartup.crossOriginIsolated) {
+      expect(schedulerStartup.startup!.workerCount).toBe(2);
+    } else {
+      expect(schedulerStartup.startup!.workerCount).toBeGreaterThanOrEqual(0);
+    }
+    const fixedLinearMemoryBytes = 402653184;
+    const peakLiveBytes = Math.max(
+      schedulerStartup.startup!.mallocLiveBytes,
+      schedulerStartup.memory?.mallocLiveBytes ?? 0,
+    );
+    const peakArenaBytes = Math.max(
+      schedulerStartup.startup!.mallocArenaBytes,
+      schedulerStartup.memory?.mallocArenaBytes ?? 0,
+    );
+    await testInfo.attach("task-scheduler-startup.json", {
+      body: Buffer.from(
+        JSON.stringify(
+          {
+            ...schedulerStartup.startup,
+            crossOriginIsolated: schedulerStartup.crossOriginIsolated,
+            peakLiveBytes,
+            peakArenaBytes,
+            fixedLinearMemoryBytes,
+            headroomBytes: fixedLinearMemoryBytes - peakArenaBytes,
+          },
+          null,
+          2,
+        ),
+      ),
+      contentType: "application/json",
+    });
+    // Retain at least 128 MiB of fixed-memory headroom at boot with the scheduler running.
+    expect(peakArenaBytes).toBeLessThan(fixedLinearMemoryBytes - 128 * 1024 * 1024);
   },
 );
 
@@ -5790,7 +5843,9 @@ test("browser paste callback applies on the GLFW context owner", async ({ page }
     };
   };
   await page.evaluate(installObserver);
-  for (const worker of page.workers()) await worker.evaluate(installObserver);
+  await Promise.all(
+    page.workers().map((worker) => boundBrowserDiagnostic(worker.evaluate(installObserver), 500)),
+  );
   await page.evaluate(() => {
     const clipboardData = new DataTransfer();
     clipboardData.setData("text/plain", "clipboard owner regression \u03bb");
@@ -5803,7 +5858,9 @@ test("browser paste callback applies on the GLFW context owner", async ({ page }
   await expect.poll(async () => {
     const observations = await Promise.all([
       page.evaluate(readCallbacks),
-      ...page.workers().map((worker) => worker.evaluate(readCallbacks)),
+      ...page.workers().map((worker) =>
+        boundBrowserDiagnostic(worker.evaluate(readCallbacks), 500).then((entries) => entries ?? [])
+      ),
     ]);
     return observations.flat().filter((entry) => entry.kind === 2);
   }, { message: "paste must update clipboard state on the application pthread" })

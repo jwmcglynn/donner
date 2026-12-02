@@ -9,6 +9,7 @@
 
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cinttypes>
 #include <cstddef>
 #include <cstdio>
@@ -26,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/tasks/TaskScheduler.h"
 #include "donner/gpu/browser/BrowserBindGroupConstruction.h"
 #include "donner/gpu/browser/BrowserDeferredCalls.h"
 #include "donner/gpu/browser/BrowserGpuOwner.h"
@@ -253,6 +255,8 @@ void PrintDeferredReport(const BrowserDeferredCalls::Report& report) {
 template <typename Function>
 bool RunAfterDeferredCalls(Function&& operation, BrowserGpuOperationKind kind,
                            const BrowserDeferredOrigin* carrying = nullptr) {
+  assert(!tasks::TaskScheduler::IsCurrentThreadWorker() &&
+         "Browser GPU bridge must not be called from a TaskScheduler worker");
   const BrowserDeferredCalls::Report report =
       tDeferredCalls.run(operation, static_cast<uint32_t>(kind), carrying);
   PrintDeferredReport(report);
@@ -262,6 +266,8 @@ bool RunAfterDeferredCalls(Function&& operation, BrowserGpuOperationKind kind,
 }  // namespace
 
 void FlushBrowserDeferredCallsOnThisThread() {
+  assert(!tasks::TaskScheduler::IsCurrentThreadWorker() &&
+         "Browser GPU bridge must not be called from a TaskScheduler worker");
   PrintDeferredReport(tDeferredCalls.flush());
 }
 
@@ -277,11 +283,15 @@ BridgeStatus EmscriptenBrowserBridge::deferCall(
     BrowserDeferredOperation operation, BrowserObjectId objectId,
     const BrowserDeferredCalls::HeldCall& now,
     const BrowserDeferredCalls::HeldCallFactory& makeHeld, std::size_t payloadBytes) {
+  assert(!tasks::TaskScheduler::IsCurrentThreadWorker() &&
+         "Browser GPU bridge must not be called from a TaskScheduler worker");
   return tDeferredCalls.defer(deferredOriginHandle(), operation, objectId, now, makeHeld,
                               payloadBytes);
 }
 
 void EmscriptenBrowserBridge::flushDeferredCalls() {
+  assert(!tasks::TaskScheduler::IsCurrentThreadWorker() &&
+         "Browser GPU bridge must not be called from a TaskScheduler worker");
   FlushBrowserDeferredCallsOnThisThread();
 }
 
@@ -1103,6 +1113,8 @@ BridgeStatus EmscriptenBrowserBridge::requestMappingProgress(BrowserObjectId map
 }
 
 void EmscriptenBrowserBridge::yieldToBrowser(double seconds) {
+  assert(!tasks::TaskScheduler::IsCurrentThreadWorker() &&
+         "Browser GPU bridge yieldToBrowser must not be called from a TaskScheduler worker");
   // emscripten_sleep unwinds and rewinds this thread through Asyncify, which is what lets the
   // browser run the promise callbacks that settle a mapping. A negative or absent budget still
   // yields once, because the point is to hand the loop back at all, not to wait a particular

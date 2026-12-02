@@ -37,8 +37,9 @@ text_full=True
           ``maximum_memory`` override is the fixed linear-memory invariant.
           Growth is fatal on all three engines, not slow, so a build that can
           grow is a build that can trap an unrelated thread.
-        - ``pthread_pool_size=2`` pre-warms the app pthread and
-          ``RenderWorker``'s raster ``std::thread``.
+        - ``pthread_pool_size=4`` pre-warms the app pthread,
+          ``RenderWorker``'s raster ``std::thread``, and the two
+          ``TaskScheduler`` workers.
         """
         actual = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
         expected = """\
@@ -53,7 +54,7 @@ memory_growth=0
 initial_memory=402653184
 maximum_memory_flags=0
 memory_is_fixed=True
-pthread_pool_size=2
+pthread_pool_size=4
 """
         self.assertEqual(actual, expected)
 

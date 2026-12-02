@@ -12,8 +12,9 @@ class GeodeDevice;
 namespace donner::editor {
 
 /**
- * Creates one of the editor's renderers. The editor starts no task scheduler, so its renderers
- * prepare serially (`svg::RendererThreading::Serial`) and never create the default scheduler.
+ * Creates a serial editor renderer (`svg::RendererThreading::Serial`) that never creates the
+ * default task scheduler. Used for native editor renderers when no scheduler is passed and for
+ * offscreen/thumbnail renderers.
  * The options are built here, once, rather than at each call site, which keeps their code out of
  * the callers.
  *
