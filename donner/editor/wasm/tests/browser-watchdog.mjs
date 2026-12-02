@@ -42,11 +42,11 @@ export async function supervise(executable, args, options = {}) {
   const memoryLimit = options.memoryLimit ?? 4 * 1024 * 1024 * 1024;
   const deadlineMs = options.deadlineMs ?? 900000;
   const heartbeatLimitMs = options.heartbeatLimitMs ?? APPLICATION_HEARTBEAT_LIMIT_MS;
-  const unmeasuredLimitMs = options.unmeasuredLimitMs
-    ?? (options.heartbeatLimitMs ?? kListingDeadlineMs * kListingAttempts);
+  const unmeasuredLimitMs = options.unmeasuredLimitMs ?? (kListingDeadlineMs * kListingAttempts);
   const teardownLimitMs = options.teardownLimitMs ?? 30000;
   const sampleProcesses = options.sampleProcesses ?? processRows;
   const intervalMs = options.intervalMs ?? 1000;
+  const now = options.now ?? Date.now;
   const anchor = spawn(process.execPath, [
     fileURLToPath(new URL("./browser-watchdog-anchor.mjs", import.meta.url)),
   ], {
@@ -54,7 +54,7 @@ export async function supervise(executable, args, options = {}) {
     stdio: ["ignore", "inherit", "inherit", "ipc"],
     env: { ...process.env, ...(heartbeatFile ? { DONNER_WATCHDOG_HEARTBEAT: heartbeatFile } : {}) },
   });
-  const startedAt = Date.now();
+  const startedAt = now();
   const owned = new Map();
   const samples = [];
   const measurementFailures = [];
@@ -154,14 +154,14 @@ export async function supervise(executable, args, options = {}) {
       rows = sampleProcesses();
     } catch (error) {
       // A loaded host can make one process listing slow or fail. Keep the run going until the
-      // tree has gone unmeasured for longer than the heartbeat limit.
-      const atMs = Date.now() - startedAt;
+      // tree has gone unmeasured for longer than the unmeasured-tree limit.
+      const atMs = now() - startedAt;
       measurementFailures.push({ atMs, error: error.message.slice(0, 200) });
       if (measurementFailures.length > 16) measurementFailures.shift();
       if (atMs - lastMeasuredAtMs > unmeasuredLimitMs) throw error;
       return null;
     }
-    lastMeasuredAtMs = Date.now() - startedAt;
+    lastMeasuredAtMs = now() - startedAt;
     const root = rows.find((row) => row.pid === anchor.pid);
     if (rootIdentity && root?.start !== rootIdentity) {
       throw new Error("watchdog anchor identity changed");
@@ -172,7 +172,7 @@ export async function supervise(executable, args, options = {}) {
     const rssBytes = rows.filter((row) => owned.get(row.pid) === row.start)
       .reduce((total, row) => total + row.rssBytes, 0);
     peakRssBytes = Math.max(peakRssBytes, rssBytes);
-    const atMs = Date.now() - startedAt;
+    const atMs = now() - startedAt;
     const row = {
       atMs,
       rssBytes,
@@ -189,7 +189,7 @@ export async function supervise(executable, args, options = {}) {
   };
   const readApplicationHeartbeat = (row) => {
     if (heartbeatFile && fs.existsSync(heartbeatFile)) {
-      row.heartbeatAgeMs = Date.now() - fs.statSync(heartbeatFile).mtimeMs;
+      row.heartbeatAgeMs = now() - fs.statSync(heartbeatFile).mtimeMs;
       const heartbeat = fs.readFileSync(heartbeatFile, "utf8");
       if (heartbeat.length < 16384) {
         try {
@@ -201,7 +201,7 @@ export async function supervise(executable, args, options = {}) {
   const validateApplicationHeartbeat = (row) => {
     if (row.application?.phase === "active") {
       const responseAtMs = row.application.atMs;
-      const nowMs = Date.now();
+      const nowMs = now();
       if (!Number.isSafeInteger(responseAtMs) || responseAtMs <= 0 || responseAtMs > nowMs) {
         throw new Error("invalid application heartbeat timestamp");
       }
@@ -225,7 +225,7 @@ export async function supervise(executable, args, options = {}) {
     }
     if (row.application?.phase === "teardown") {
       heartbeatSessionId ??= row.application.sessionId;
-      teardownDeadline ??= Date.now() + teardownLimitMs;
+      teardownDeadline ??= now() + teardownLimitMs;
     }
   };
   const heartbeatExpired = (row) =>
@@ -234,7 +234,7 @@ export async function supervise(executable, args, options = {}) {
   const sampleLimitFailure = (row) => {
     if (row.rssBytes > memoryLimit) return "memory limit exceeded";
     if (row.atMs > deadlineMs) return "test deadline exceeded";
-    if (teardownDeadline && Date.now() > teardownDeadline) {
+    if (teardownDeadline && now() > teardownDeadline) {
       return "browser teardown deadline exceeded";
     }
     if (heartbeatExpired(row)) return "test heartbeat stopped";
@@ -257,18 +257,15 @@ export async function supervise(executable, args, options = {}) {
   const sample = () => {
     try {
       const row = sampleProcessTree();
+      const target = row ?? { atMs: now() - startedAt, rssBytes: 0 };
+      readApplicationHeartbeat(target);
+      validateApplicationHeartbeat(target);
+      trackHeartbeatSession(target);
       if (row === null) {
-        const probe = { atMs: Date.now() - startedAt, rssBytes: 0 };
-        readApplicationHeartbeat(probe);
-        validateApplicationHeartbeat(probe);
-        trackHeartbeatSession(probe);
-        const failure = sampleLimitFailure(probe);
+        const failure = sampleLimitFailure(target);
         if (failure) stop(failure);
         return;
       }
-      readApplicationHeartbeat(row);
-      validateApplicationHeartbeat(row);
-      trackHeartbeatSession(row);
       reportSample(row);
     } catch (error) {
       stop(`watchdog measurement failed: ${error.message}`);

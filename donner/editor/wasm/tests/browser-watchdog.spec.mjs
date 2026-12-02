@@ -342,7 +342,7 @@ test("process measurement failure does not prevent termination", async () => {
   const result = await superviseCase(process.execPath, ["-e", "while(true){}"], {
     outputDir: directory(),
     intervalMs: 20,
-    heartbeatLimitMs: 200,
+    unmeasuredLimitMs: 200,
     sampleProcesses: () => {
       throw new Error("simulated ps failure");
     },
@@ -1181,6 +1181,54 @@ test("repeated process-listing failures still enforce the application heartbeat"
     },
   });
   assert.equal(result.reason, "test heartbeat stopped");
-  assert.ok(result.measurementFailures.length > 0);
+  assert.notEqual(
+    result.measurementFailures.length,
+    0,
+    `expected recorded measurement failures, got ${JSON.stringify(result)}`,
+  );
   assert.deepEqual(result.cleanup, { groupGone: true, survivors: [] });
+});
+
+test("unmeasured process tree survives a ten-second stall and fails past thirty seconds", async () => {
+  let surviveClockMs = 1000000;
+  let surviveCalls = 0;
+  const survived = await superviseCase(
+    process.execPath,
+    ["-e", "setTimeout(() => process.exit(0), 250)"],
+    {
+      outputDir: directory(),
+      intervalMs: 20,
+      heartbeatLimitMs: 5000,
+      now: () => surviveClockMs,
+      sampleProcesses: () => {
+        if (++surviveCalls === 1) {
+          surviveClockMs += 10500;
+          throw new Error("simulated 10.5s ps stall");
+        }
+        surviveClockMs += 100;
+        return processRows();
+      },
+    },
+  );
+  assert.equal(survived.reason, null);
+  assert.equal(survived.exit.code, 0);
+  assert.equal(survived.measurementFailures.length, 1);
+  assert.equal(survived.measurementFailures[0].atMs, 10500);
+  assert.ok(survived.samples.length > 0, "sampling must resume after a ten-second stall");
+
+  let failClockMs = 2000000;
+  const failed = await superviseCase(process.execPath, ["-e", "while(true){}"], {
+    outputDir: directory(),
+    intervalMs: 20,
+    heartbeatLimitMs: 5000,
+    now: () => failClockMs,
+    sampleProcesses: () => {
+      failClockMs += 15500;
+      throw new Error("simulated persistent ps stall");
+    },
+  });
+  assert.match(failed.reason, /measurement failed: simulated persistent ps stall/);
+  assert.equal(failed.measurementFailures.length, 2);
+  assert.equal(failed.measurementFailures[1].atMs, 31000);
+  assert.deepEqual(failed.cleanup, { groupGone: true, survivors: [] });
 });
