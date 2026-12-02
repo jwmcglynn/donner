@@ -280,8 +280,9 @@ public:
 
   /**
    * Return true when the document carries render invalidation that the renderer has not yet
-   * consumed: per-entity dirty flags, a queued full render-tree rebuild / style recompute, or a
-   * queued rebuild of the rendering instances alone.
+   * consumed: per-entity dirty flags, a queued full render-tree rebuild / style recompute, a
+   * queued rebuild of the rendering instances alone, or changes already prepared by a non-drawing
+   * query (such as hit testing) that no draw has consumed yet.
    * Always false before the render tree has been built for the first time.
    *
    * UI surfaces that prepare the document for auxiliary rendering (for example the editor's

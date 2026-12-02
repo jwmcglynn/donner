@@ -2,6 +2,7 @@
 /// @file
 
 #include <cstdint>
+#include <unordered_map>
 
 #include "donner/base/EcsRegistry_fwd.h"
 
@@ -124,6 +125,19 @@ struct RenderTreeState {
   /// True if only the rendering instances must be rebuilt from the current computed components,
   /// for example after the context paint an external `<use>` supplies changes.
   bool needsInstanceRebuild = false;
+
+  /// True when an already-built render tree absorbed dirty flags or rebuild flags during a
+  /// non-drawing query preparation (such as hit testing) and no drawing preparation has consumed
+  /// the prepared state yet.
+  bool hasUnrenderedChanges = false;
+
+  /// True when a non-drawing preparation absorbed a full render-tree rebuild or style recompute,
+  /// so cached compositor layers and segments must be fully invalidated on the next draw.
+  bool unrenderedNeedsFullRebuild = false;
+
+  /// Entities and accumulated dirty flags absorbed by a non-drawing preparation before a drawing
+  /// preparation or compositor frame consumed them.
+  std::unordered_map<Entity, uint16_t> unrenderedDirtyFlags;
 
   /**
    * When false, every dirty frame takes the full rebuild path (shadow-tree teardown and whole
