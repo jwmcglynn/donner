@@ -63,6 +63,50 @@ bool RasterOutgrows(const CompositorLayer::AdmissionRaster& raster,
          raster.contentScale > admitted.contentScale * (1.0 + kScaleTolerance);
 }
 
+struct UnrenderedChangeSummary {
+  bool hadUnrenderedChanges = false;
+  bool needsFullRebuild = false;
+  bool nonPositionDirty = false;
+};
+
+UnrenderedChangeSummary CollectUnrenderedChanges(Registry& registry,
+                                                 std::vector<Entity>& dirtyEntitySnapshot,
+                                                 std::vector<Entity>& transformDirtyEntities) {
+  UnrenderedChangeSummary summary;
+  const auto* renderState = registry.ctx().find<components::RenderTreeState>();
+  if (renderState == nullptr || !renderState->hasUnrenderedChanges) {
+    return summary;
+  }
+  summary.hadUnrenderedChanges = true;
+  summary.needsFullRebuild =
+      renderState->unrenderedNeedsFullRebuild || renderState->unrenderedDirtyFlags.empty();
+  constexpr uint16_t kPositionFlags = components::DirtyFlagsComponent::Layout |
+                                      components::DirtyFlagsComponent::Transform |
+                                      components::DirtyFlagsComponent::WorldTransform |
+                                      components::DirtyFlagsComponent::RenderInstance;
+  for (const auto& [entity, flags] : renderState->unrenderedDirtyFlags) {
+    if (!registry.valid(entity) ||
+        !registry.all_of<components::RenderingInstanceComponent>(entity)) {
+      summary.needsFullRebuild = true;
+      continue;
+    }
+    if (std::find(dirtyEntitySnapshot.begin(), dirtyEntitySnapshot.end(), entity) ==
+        dirtyEntitySnapshot.end()) {
+      dirtyEntitySnapshot.push_back(entity);
+    }
+    if ((flags & (components::DirtyFlagsComponent::Transform |
+                  components::DirtyFlagsComponent::WorldTransform)) != 0 &&
+        std::find(transformDirtyEntities.begin(), transformDirtyEntities.end(), entity) ==
+            transformDirtyEntities.end()) {
+      transformDirtyEntities.push_back(entity);
+    }
+    if ((flags & ~kPositionFlags) != 0) {
+      summary.nonPositionDirty = true;
+    }
+  }
+  return summary;
+}
+
 /// Whether any entity still carries a `Style` dirty flag from a write the next prepare has not
 /// consumed yet.
 bool HasPendingStyleWrite(const Registry& registry) {
@@ -351,7 +395,8 @@ std::optional<CompositorController::PromoteResult> CompositorController::validat
   }
   const auto* state = registry.ctx().find<components::RenderTreeState>();
   // Structural and selector edits can invalidate cached subtree ranges and style handles.
-  if (state && state->hasBeenBuilt && (state->needsFullRebuild || state->needsFullStyleRecompute)) {
+  if (state && state->hasBeenBuilt &&
+      (state->needsFullRebuild || state->needsFullStyleRecompute || state->needsInstanceRebuild)) {
     return refusePromotion(entity, PromoteRefusalReason::None);
   }
   // A retained attribute write (for example `opacity`) restyles only the written subtree at the
@@ -2079,19 +2124,24 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
       }
     }
   }
+  const UnrenderedChangeSummary unrendered =
+      CollectUnrenderedChanges(registry, dirtyEntitySnapshot, transformDirtyEntities);
   const bool anyEntityDirty = !dirtyEntitySnapshot.empty();
-  const bool needsFullRebuild = registry.ctx().contains<components::RenderTreeState>() &&
-                                registry.ctx().get<components::RenderTreeState>().needsFullRebuild;
+  const bool needsFullRebuild =
+      unrendered.needsFullRebuild ||
+      (registry.ctx().contains<components::RenderTreeState>() &&
+       registry.ctx().get<components::RenderTreeState>().needsFullRebuild);
   // Consumed unconditionally, before this frame can return early, so an `id` edit is never left
   // pending.
   const bool idsChanged = consumeIdEdits(registry);
   // Read before the prepare below clears the dirty flags.
   const bool interactionBoundsMayChange =
+      unrendered.nonPositionDirty ||
       interactionBoundsMayHaveChanged(registry, dirtyEntitySnapshot, idsChanged, needsFullRebuild);
   // `documentDirty` gets flipped to false further down if the fast-path
   // handles the dirty set surgically, so that the subsequent prepare /
   // detector / rasterize steps take the "nothing changed" branch.
-  bool documentDirty = anyEntityDirty || needsFullRebuild;
+  bool documentDirty = anyEntityDirty || needsFullRebuild || unrendered.hadUnrenderedChanges;
 
   // Fast path: the drag-release `SetTransformCommand` mutation flips the
   // dragged entity's `DirtyFlagsComponent` with only position-related bits
@@ -2110,7 +2160,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // in place by `LayoutSystem::setTransform`) and mark the layer dirty.
   // Everything else - filter layer bitmaps, bg/fg split, style cascade -
   // stays untouched across the mutation.
-  if (dirtyEntitySnapshot.empty() && !needsFullRebuild) {
+  if (dirtyEntitySnapshot.empty() && !needsFullRebuild && !unrendered.hadUnrenderedChanges) {
     ++fastPathCounters_.noDirtyFrames;
   }
   bool fastPathTakenThisFrame = false;
@@ -2118,7 +2168,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // A lone translated shape inside one retained owner that cannot be split into pieces (for example
   // a crystal face inside a clipped group under the owner's mask) patches the owner instead.
   std::optional<DirtyEntityInvalidation> patchedChild;
-  if (documentPrepared_ && !needsFullRebuild && !dirtyEntitySnapshot.empty() && hintsScanned_) {
+  if (documentPrepared_ && !needsFullRebuild && !unrendered.hadUnrenderedChanges &&
+      !dirtyEntitySnapshot.empty() && hintsScanned_) {
     constexpr uint16_t kTransformOnlyMask = components::DirtyFlagsComponent::Layout |
                                             components::DirtyFlagsComponent::Transform |
                                             components::DirtyFlagsComponent::WorldTransform |

@@ -30,6 +30,7 @@
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
+#include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/animation/AnimationReference.h"
@@ -48,6 +49,7 @@
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/RenderingContext.h"
 
 using testing::Eq;
 using testing::Optional;
@@ -3436,7 +3438,7 @@ TEST(SVGDocument, HitTestOnNeverDrawnDocumentLeavesPendingRenderInvalidationFals
   EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
 
   DonnerController controller(document);
-  EXPECT_THAT(controller.findIntersecting(Vector2d(10, 10)), Optional(testing::_));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(10, 10)), Optional(ElementIdEq("shape")));
   EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
 }
 
@@ -3449,12 +3451,18 @@ TEST(SVGDocument, HitTestPreservesPendingRenderInvalidationUntilDraw) {
   renderer.draw(document);
   ASSERT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
 
+  auto shape = document.querySelector("#shape");
+  ASSERT_THAT(shape, Optional(ElementIdEq("shape")));
+
   DonnerController controller(document);
-  auto verifyEditPreservedAcrossHitTests = [&](const char* label, const Vector2d& point) {
+  auto verifyEditPreservedAcrossHitTests = [&](const char* label, const Vector2d& point,
+                                               std::string_view expectedId) {
     SCOPED_TRACE(label);
     ASSERT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
-    std::ignore = controller.findIntersecting(point);
+    EXPECT_THAT(controller.findIntersecting(point), Optional(ElementIdEq(expectedId)));
     EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
+    EXPECT_THAT(document.preflightFontResourcesForElement(*shape).status,
+                Eq(FontResourcePreflight::Status::NeedsRender));
     std::ignore = controller.findAllIntersecting(point);
     EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
     std::ignore = controller.cursorAt(point);
@@ -3467,7 +3475,7 @@ TEST(SVGDocument, HitTestPreservesPendingRenderInvalidationUntilDraw) {
     const uint64_t retainedBefore = state.counters.retainedUpdates;
     const uint64_t instancesBefore = state.counters.instanceRebuilds;
     for (int i = 0; i < 3; ++i) {
-      std::ignore = controller.findIntersecting(point);
+      EXPECT_THAT(controller.findIntersecting(point), Optional(ElementIdEq(expectedId)));
       EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
     }
     EXPECT_THAT(state.counters.fullRebuilds, Eq(fullBefore));
@@ -3476,24 +3484,69 @@ TEST(SVGDocument, HitTestPreservesPendingRenderInvalidationUntilDraw) {
 
     renderer.draw(document);
     EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
+    EXPECT_THAT(document.preflightFontResourcesForElement(*shape).status,
+                testing::Ne(FontResourcePreflight::Status::NeedsRender));
   };
 
-  auto shape = document.querySelector("#shape");
-  ASSERT_THAT(shape, Optional(testing::_));
   shape->setAttribute("fill", "blue");
-  verifyEditPreservedAcrossHitTests("fill-edit", Vector2d(10, 10));
+  verifyEditPreservedAcrossHitTests("fill-edit", Vector2d(10, 10), "shape");
 
   shape->setAttribute("x", "8");
-  verifyEditPreservedAcrossHitTests("geometry-edit", Vector2d(14, 10));
+  verifyEditPreservedAcrossHitTests("geometry-edit", Vector2d(14, 10), "shape");
 
   SVGRectElement added = SVGRectElement::Create(document);
+  added.setId("added");
   added.setX(Lengthd(2));
   added.setY(Lengthd(2));
   added.setWidth(Lengthd(6));
   added.setHeight(Lengthd(6));
   added.setStyle("fill: green");
   document.svgElement().appendChild(added);
-  verifyEditPreservedAcrossHitTests("structural-edit", Vector2d(4, 4));
+  verifyEditPreservedAcrossHitTests("structural-edit", Vector2d(4, 4), "added");
+}
+
+TEST(SVGDocument, DirectEnsureComputedComponentsRebuildsInstancesOnNextDraw) {
+  auto document = ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+        <rect id="shape" x="0" y="0" width="16" height="16" fill="red"/>
+      </svg>)svg");
+
+  {
+    ParseWarningSink warnings;
+    components::RenderingContext context(document.registry());
+    context.ensureComputedComponents(warnings);
+  }
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
+
+  Renderer renderer;
+  renderer.draw(document);
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
+  EXPECT_THAT(document.registry().view<components::RenderingInstanceComponent>().empty(),
+              testing::IsFalse());
+
+  SVGRectElement added = SVGRectElement::Create(document);
+  added.setId("overlay");
+  added.setX(Lengthd(0));
+  added.setY(Lengthd(0));
+  added.setWidth(Lengthd(16));
+  added.setHeight(Lengthd(16));
+  added.setStyle("fill: blue");
+  document.svgElement().appendChild(added);
+  ASSERT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
+
+  {
+    ParseWarningSink warnings;
+    components::RenderingContext context(document.registry());
+    context.ensureComputedComponents(warnings);
+  }
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
+  EXPECT_THAT(document.registry().view<components::RenderingInstanceComponent>().empty(),
+              testing::IsTrue());
+
+  renderer.draw(document);
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
+  EXPECT_THAT(document.registry().view<components::RenderingInstanceComponent>().empty(),
+              testing::IsFalse());
 }
 
 }  // namespace donner::svg

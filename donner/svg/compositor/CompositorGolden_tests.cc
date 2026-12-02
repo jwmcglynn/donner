@@ -7053,7 +7053,9 @@ TEST(CompositorDrawnContentTest, HitTestAfterEditPreservesPendingRenderInvalidat
   ASSERT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
 
   DonnerController hitTester(document);
-  EXPECT_THAT(hitTester.findIntersecting(Vector2d(24, 24)), testing::Optional(testing::_));
+  const auto hit = hitTester.findIntersecting(Vector2d(24, 24));
+  ASSERT_THAT(hit, testing::Optional(testing::_));
+  EXPECT_THAT(hit->id(), testing::Eq("target"));
   EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
 
   compositor.renderFrame(viewport);
@@ -7064,6 +7066,88 @@ TEST(CompositorDrawnContentTest, HitTestAfterEditPreservesPendingRenderInvalidat
   editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
                                        "compositor_hit_test_after_edit",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(CompositorDrawnContentTest, HitTestAfterEditWithPromotedAndMandatoryLayersRedrawsStaleCache) {
+  const std::string initialSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="96" height="64" viewBox="0 0 96 64">
+      <defs>
+        <filter id="shift"><feOffset dx="2" dy="2"/></filter>
+      </defs>
+      <rect id="bg" width="96" height="64" fill="#eee"/>
+      <g id="parent">
+        <rect id="staticChild" x="4" y="48" width="24" height="12" fill="#84a"/>
+      </g>
+      <rect id="target" x="8" y="12" width="32" height="32" fill="#c33"/>
+      <g id="glow" filter="url(#shift)">
+        <rect id="glowRect" x="52" y="12" width="28" height="28" fill="#2a4"/>
+      </g>
+    </svg>
+  )svg";
+
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(initialSvg, warnings);
+  ASSERT_THAT(parsed.hasError(), testing::IsFalse());
+  SVGDocument document = std::move(parsed.result());
+
+  const RenderViewport viewport{Vector2d(96, 64)};
+  svg::Renderer renderer;
+  CompositorController compositor(document, renderer);
+  compositor.renderFrame(viewport);
+
+  auto target = document.querySelector("#target");
+  auto glow = document.querySelector("#glow");
+  auto glowRect = document.querySelector("#glowRect");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  ASSERT_THAT(glow, testing::Optional(testing::_));
+  ASSERT_THAT(glowRect, testing::Optional(testing::_));
+  ASSERT_THAT(compositor.promoteEntity(target->unsafeEntityHandle().entity(),
+                                       InteractionHint::Selection),
+              testing::Eq(CompositorController::PromoteResult::PromotedLayer));
+  compositor.renderFrame(viewport);
+  compositor.renderFrame(viewport);
+  ASSERT_THAT(compositor.findLayerForTest(target->unsafeEntityHandle().entity()), testing::NotNull());
+  ASSERT_THAT(compositor.findLayerForTest(glow->unsafeEntityHandle().entity()), testing::NotNull());
+  ASSERT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
+
+  DonnerController hitTester(document);
+  auto verifyComposeMatchesFresh = [&](const char* label) {
+    SCOPED_TRACE(label);
+    EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
+    compositor.renderFrame(viewport);
+    EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
+
+    svg::Renderer referenceRenderer;
+    RendererDriver(referenceRenderer).draw(document, viewport, Transform2d());
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
+                                         label, editor::tests::PixelmatchIdentityParams());
+  };
+
+  target->setAttribute("fill", "#26c");
+  const auto hitTarget = hitTester.findIntersecting(Vector2d(20, 24));
+  ASSERT_THAT(hitTarget, testing::Optional(testing::_));
+  EXPECT_THAT(hitTarget->id(), testing::Eq("target"));
+  verifyComposeMatchesFresh("compositor_promoted_fill_after_hit_test");
+
+  glowRect->setAttribute("fill", "#d82");
+  const auto hitGlow = hitTester.findIntersecting(Vector2d(64, 24));
+  ASSERT_THAT(hitGlow, testing::Optional(testing::_));
+  EXPECT_THAT(hitGlow->id(), testing::Eq("glowRect"));
+  verifyComposeMatchesFresh("compositor_mandatory_filter_after_hit_test");
+
+  auto parent = document.querySelector("#parent");
+  ASSERT_THAT(parent, testing::Optional(testing::_));
+  parent->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(20, 0)));
+  const auto hitMovedStatic = hitTester.findIntersecting(Vector2d(32, 54));
+  ASSERT_THAT(hitMovedStatic, testing::Optional(testing::_));
+  EXPECT_THAT(hitMovedStatic->id(), testing::Eq("staticChild"));
+  verifyComposeMatchesFresh("compositor_parent_transform_after_hit_test");
+
+  target->setAttribute("display", "none");
+  const auto hitBg = hitTester.findIntersecting(Vector2d(20, 24));
+  ASSERT_THAT(hitBg, testing::Optional(testing::_));
+  EXPECT_THAT(hitBg->id(), testing::Eq("bg"));
+  verifyComposeMatchesFresh("compositor_hide_promoted_after_hit_test");
 }
 
 }  // namespace donner::svg::compositor

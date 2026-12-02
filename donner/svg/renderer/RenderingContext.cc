@@ -1875,6 +1875,25 @@ void RenderingContext::clearInitialContextPaint() {
   getRenderTreeState(registry_).needsInstanceRebuild = true;
 }
 
+namespace {
+
+void RecordUnrenderedChangesBeforePrepare(Registry& registry, RenderTreeState& renderState) {
+  renderState.hasUnrenderedChanges = true;
+  if (renderState.needsFullRebuild || renderState.needsFullStyleRecompute ||
+      renderState.needsInstanceRebuild) {
+    renderState.unrenderedNeedsFullRebuild = true;
+  }
+  const auto dirtyView = registry.view<DirtyFlagsComponent>();
+  for (const Entity entity : dirtyView) {
+    const uint16_t flags = dirtyView.get<DirtyFlagsComponent>(entity).flags;
+    if (flags != DirtyFlagsComponent::Flags::None) {
+      renderState.unrenderedDirtyFlags[entity] |= flags;
+    }
+  }
+}
+
+}  // namespace
+
 void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& warningSink,
                                              StylePassScheduler scheduler) {
   if (!registry_.ctx().contains<ExternalUseStyleContext>()) {
@@ -1894,7 +1913,7 @@ void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& war
   }
 
   if (renderState.hasBeenBuilt) {
-    renderState.hasUnrenderedChanges = true;
+    RecordUnrenderedChangesBeforePrepare(registry_, renderState);
   }
 
   ensureComputedComponents(warningSink, scheduler);
@@ -1914,6 +1933,8 @@ void RenderingContext::consumeContentFrameMarks() {
 void RenderingContext::consumePendingRenderInvalidation() {
   if (auto* renderState = registry_.ctx().find<RenderTreeState>()) {
     renderState->hasUnrenderedChanges = false;
+    renderState->unrenderedNeedsFullRebuild = false;
+    renderState->unrenderedDirtyFlags.clear();
   }
 }
 
@@ -1928,7 +1949,7 @@ void RenderingContext::ensureComputedComponents(ParseWarningSink& warningSink,
   }
 
   if (renderState.hasBeenBuilt) {
-    renderState.hasUnrenderedChanges = true;
+    RecordUnrenderedChangesBeforePrepare(registry_, renderState);
   }
 
   if (!tryRetainedUpdate(warningSink, scheduler)) {
@@ -1940,7 +1961,7 @@ void RenderingContext::ensureComputedComponents(ParseWarningSink& warningSink,
     registry_.clear<DirtyFlagsComponent>();
     renderState.needsFullRebuild = false;
     renderState.needsFullStyleRecompute = false;
-    renderState.hasBeenBuilt = true;
+    renderState.needsInstanceRebuild = true;
   }
   renderState.computeEditedFrameStyles = nullptr;
 }

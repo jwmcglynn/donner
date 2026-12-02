@@ -1698,7 +1698,8 @@ FontResourcePreflight SVGDocument::preflightFontResourcesForElement(const SVGEle
   }
   if (const auto* state = registry.ctx().find<components::RenderTreeState>();
       state && state->hasBeenBuilt &&
-      (state->needsFullRebuild || state->needsFullStyleRecompute || state->needsInstanceRebuild ||
+      (state->hasUnrenderedChanges || state->needsFullRebuild || state->needsFullStyleRecompute ||
+       state->needsInstanceRebuild ||
        !registry.view<const components::DirtyFlagsComponent>().empty())) {
     return {.status = Status::NeedsRender};
   }
