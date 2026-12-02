@@ -14,6 +14,7 @@
 
 #include "donner/base/FatalAbort.h"
 #include "donner/base/tasks/TaskScheduler.h"
+#include "donner/gpu/browser/BrowserGpuOwnerInlineBudget.h"
 #include "donner/gpu/browser/BrowserGpuTaskQueue.h"
 #ifdef __EMSCRIPTEN_PTHREADS__
 #include <emscripten/proxying.h>
@@ -86,29 +87,14 @@ thread_local bool gProcessingOwnerWait = false;
 thread_local uint32_t gRequestedByThisThread = 0;
 // The queue outlives SDK notification messages, including those pending at owner shutdown.
 em_proxying_queue* gNotificationQueue = nullptr;
-BrowserGpuTaskQueue gReady;
-bool gProcessingBatch = false;
-bool gPulseScheduled = false;
-bool gPulseDeferredByCanvasFrame = false;
-bool gCanvasFrameActive = false;
+BrowserGpuOwnerInlineBudget gDispatch;
 double gCanvasFrameStartedMs = 0.0;
-constexpr std::size_t kMaximumInlineCalls = 32;
-constexpr double kMaximumInlineMs = 2.0;
-std::size_t gInlineCalls = 0;
-double gInlineMs = 0.0;
 
 // clang-format off
 EM_JS(void, ScheduleGpuPulse, (), {
   globalThis['__donnerGpuPulsePort'].postMessage(0);
 });
 // clang-format on
-
-void SchedulePulse() {
-  if (!gPulseScheduled && !gCanvasFrameActive) {
-    gPulseScheduled = true;
-    ScheduleGpuPulse();
-  }
-}
 
 void RecordMaximum(std::size_t index, double value) {
   const auto bounded = static_cast<uint32_t>(
@@ -147,42 +133,21 @@ std::size_t OperationCounter(BrowserGpuOperationKind kind) {
   FatalAbort("gpu-owner.operation-kind", {{"kind", static_cast<std::int64_t>(kind)}});
 }
 
-std::size_t ExecuteReadyBatch(bool beforeFrame = false) {
-  const double started = emscripten_get_now();
-  const std::size_t count = beforeFrame ? gReady.executeBatchWhile([started](std::size_t admitted) {
-    return admitted < kMaximumInlineCalls && emscripten_get_now() - started < kMaximumInlineMs;
-  })
-                                        : gReady.executeBatch();
-  if (count) {
+void RecordBatchStats(const BrowserGpuOwnerInlineBudget::BatchResult& batch) {
+  if (batch.count) {
     gOwnerWaitStats[kBatches].fetch_add(1, std::memory_order_relaxed);
-    RecordMaximum(kMaximumBatchSize, static_cast<double>(count));
-    const double elapsedUs = (emscripten_get_now() - started) * 1000.0;
+    RecordMaximum(kMaximumBatchSize, static_cast<double>(batch.count));
+    const double elapsedUs = batch.elapsedMs * 1000.0;
     RecordMaximum(kMaximumBatchUs, elapsedUs);
     AddSaturatingCounter(kTotalBatchUs, elapsedUs);
   }
-  if (!gReady.empty()) {
-    SchedulePulse();
-  }
-  return count;
 }
 
-void TryInlineDispatch(bool wasEmpty) {
-  if (!wasEmpty || gProcessingBatch || gCanvasFrameActive || gInlineCalls >= kMaximumInlineCalls ||
-      gInlineMs >= kMaximumInlineMs) {
-    return;
-  }
-  gProcessingBatch = true;
-  const double started = emscripten_get_now();
-  // The FIFO held only this request; reentrant requests stay in the next detached batch.
-  const std::size_t count = ExecuteReadyBatch();
-  const double elapsedMs = emscripten_get_now() - started;
-  gInlineCalls += count;
-  gInlineMs += elapsedMs;
-  gOwnerWaitStats[kInlineDispatches].fetch_add(count, std::memory_order_relaxed);
-  AddSaturatingCounter(kTotalInlineUs, elapsedMs * 1000.0);
-  RecordMaximum(kMaximumInlineCallbackUs, elapsedMs * 1000.0);
-  RecordMaximum(kMaximumInlineEpochCalls, static_cast<double>(gInlineCalls));
-  gProcessingBatch = false;
+std::size_t ExecuteReadyBatch(bool beforeFrame = false) {
+  const BrowserGpuOwnerInlineBudget::BatchResult batch =
+      gDispatch.executeReadyBatch(beforeFrame, &emscripten_get_now, &ScheduleGpuPulse);
+  RecordBatchStats(batch);
+  return batch.count;
 }
 
 struct OwnerRequest {
@@ -273,16 +238,21 @@ void Invoke(void* context) {
 void EnqueueRequest(void* context) {
   auto& request = *static_cast<OwnerRequest*>(context);
   request.receivedMs = emscripten_get_now();
-  if (gCanvasFrameActive) {
+  if (gDispatch.canvasFrameActive()) {
     gOwnerWaitStats[kReceivedDuringCanvasFrame].fetch_add(1, std::memory_order_relaxed);
   }
   request.task.callback = &Invoke;
   request.task.context = &request;
-  const bool wasEmpty = gReady.empty();
-  gReady.enqueue(request.task);
-  // Keep this future pulse even if inline work empties the FIFO: only it renews the budget.
-  SchedulePulse();
-  TryInlineDispatch(wasEmpty);
+  const BrowserGpuOwnerInlineBudget::EnqueueResult result =
+      gDispatch.enqueue(request.task, &emscripten_get_now, &ScheduleGpuPulse);
+  if (result.ranInline) {
+    RecordBatchStats(BrowserGpuOwnerInlineBudget::BatchResult{.count = result.count,
+                                                              .elapsedMs = result.elapsedMs});
+    gOwnerWaitStats[kInlineDispatches].fetch_add(result.count, std::memory_order_relaxed);
+    AddSaturatingCounter(kTotalInlineUs, result.elapsedMs * 1000.0);
+    RecordMaximum(kMaximumInlineCallbackUs, result.elapsedMs * 1000.0);
+    RecordMaximum(kMaximumInlineEpochCalls, static_cast<double>(result.epochCalls));
+  }
 }
 #endif
 }  // namespace
@@ -292,23 +262,15 @@ extern "C" EMSCRIPTEN_KEEPALIVE void donner_browser_gpu_pulse() {
   if (!IsBrowserGpuOwnerThread()) {
     return;
   }
-  gPulseScheduled = false;
-  if (gCanvasFrameActive) {
-    gPulseDeferredByCanvasFrame = true;
+  const BrowserGpuOwnerInlineBudget::PulseResult result =
+      gDispatch.pulse(&emscripten_get_now, &ScheduleGpuPulse);
+  if (!result.executed) {
     return;
   }
-  if (gProcessingBatch) {
-    SchedulePulse();
-    return;
-  }
-  gPulseDeferredByCanvasFrame = false;
-  gInlineCalls = 0;
-  gInlineMs = 0.0;
   gOwnerWaitStats[kPulses].fetch_add(1, std::memory_order_relaxed);
-  gProcessingBatch = true;
-  const std::size_t count = ExecuteReadyBatch();
-  gOwnerWaitStats[kPulseDispatches].fetch_add(count, std::memory_order_relaxed);
-  gProcessingBatch = false;
+  RecordBatchStats(BrowserGpuOwnerInlineBudget::BatchResult{.count = result.count,
+                                                            .elapsedMs = result.elapsedMs});
+  gOwnerWaitStats[kPulseDispatches].fetch_add(result.count, std::memory_order_relaxed);
 #endif
 }
 
@@ -480,10 +442,10 @@ bool IsBrowserGpuOwnerThread() {
 
 void ProcessBrowserGpuOwnerWait() {
 #ifdef __EMSCRIPTEN_PTHREADS__
-  if (gProcessingBatch || !IsBrowserGpuOwnerThread()) {
+  if (gDispatch.processingBatch() || !IsBrowserGpuOwnerThread()) {
     return;
   }
-  gProcessingBatch = true;
+  gDispatch.setProcessingBatch(true);
   gProcessingOwnerWait = true;
   gOwnerWaitStats[kPumpCount].fetch_add(1, std::memory_order_relaxed);
   const double started = emscripten_get_now();
@@ -491,13 +453,13 @@ void ProcessBrowserGpuOwnerWait() {
   ExecuteReadyBatch();
   RecordMaximum(kMaximumPumpUs, (emscripten_get_now() - started) * 1000.0);
   gProcessingOwnerWait = false;
-  gProcessingBatch = false;
+  gDispatch.setProcessingBatch(false);
 #endif
 }
 
 void ProcessBrowserGpuOwnerBeforeFrame() {
 #ifdef __EMSCRIPTEN_PTHREADS__
-  if (!IsBrowserGpuOwnerThread() || gProcessingBatch || gCanvasFrameActive ||
+  if (!IsBrowserGpuOwnerThread() || gDispatch.processingBatch() || gDispatch.canvasFrameActive() ||
       gOwnerWaitStats[kRequested].load(std::memory_order_relaxed) ==
           gOwnerWaitStats[kFinished].load(std::memory_order_relaxed)) {
     return;
@@ -505,17 +467,17 @@ void ProcessBrowserGpuOwnerBeforeFrame() {
   // Pull already-posted SDK notifications into the FIFO before entering the canvas scope.
   // Receiving does not dispatch inline while this guard is set, so waiting producers cannot
   // issue another request until the detached, bounded callback prefix starts.
-  gProcessingBatch = true;
+  gDispatch.setProcessingBatch(true);
   emscripten_proxy_execute_queue(gNotificationQueue);
   const std::size_t count = ExecuteReadyBatch(/*beforeFrame=*/true);
   gOwnerWaitStats[kPreFrameDispatches].fetch_add(count, std::memory_order_relaxed);
-  gProcessingBatch = false;
+  gDispatch.setProcessingBatch(false);
 #endif
 }
 
 bool IsBrowserGpuOwnerDispatchActive() {
 #ifdef __EMSCRIPTEN_PTHREADS__
-  return IsBrowserGpuOwnerThread() && gProcessingBatch;
+  return IsBrowserGpuOwnerThread() && gDispatch.processingBatch();
 #else
   return false;
 #endif
@@ -527,12 +489,11 @@ void SetBrowserGpuOwnerCanvasFrameActive([[maybe_unused]] bool active) {
     FatalAbort("gpu-owner.canvas-frame-off-owner",
                {{"stopped", gStopped.load()}, {"active", active}});
   }
-  if (gCanvasFrameActive == active || (active && gProcessingBatch)) {
+  if (gDispatch.canvasFrameActive() == active || (active && gDispatch.processingBatch())) {
     FatalAbort("gpu-owner.canvas-frame", {{"active", active},
-                                          {"wasActive", gCanvasFrameActive},
-                                          {"processingBatch", gProcessingBatch}});
+                                          {"wasActive", gDispatch.canvasFrameActive()},
+                                          {"processingBatch", gDispatch.processingBatch()}});
   }
-  gCanvasFrameActive = active;
   const double nowMs = emscripten_get_now();
   if (active) {
     gCanvasFrameStartedMs = nowMs;
@@ -540,13 +501,7 @@ void SetBrowserGpuOwnerCanvasFrameActive([[maybe_unused]] bool active) {
     AddPhase(kCanvasFrameActiveUs, gCanvasFrameStartedMs, nowMs);
     gOwnerWaitStats[kCanvasFrames].fetch_add(1, std::memory_order_relaxed);
   }
-  const bool deferredPulse = !active && gPulseDeferredByCanvasFrame;
-  if (!active) {
-    gPulseDeferredByCanvasFrame = false;
-  }
-  if (!active && (!gReady.empty() || deferredPulse)) {
-    SchedulePulse();
-  }
+  gDispatch.setCanvasFrameActive(active, &ScheduleGpuPulse);
 #endif
 }
 
@@ -555,18 +510,17 @@ void StopBrowserGpuOwner() {
   if (!IsBrowserGpuOwnerThread()) {
     FatalAbort("gpu-owner.stop-off-owner", {{"stopped", gStopped.load()}});
   }
-  if (gProcessingBatch || gCanvasFrameActive || !gReady.empty() ||
+  if (gDispatch.processingBatch() || gDispatch.canvasFrameActive() || !gDispatch.empty() ||
       gOwnerWaitStats[kRequested].load() != gOwnerWaitStats[kFinished].load()) {
-    FatalAbort("gpu-owner.stop", {{"processingBatch", gProcessingBatch},
-                                  {"canvasFrameActive", gCanvasFrameActive},
-                                  {"readyEmpty", gReady.empty()},
+    FatalAbort("gpu-owner.stop", {{"processingBatch", gDispatch.processingBatch()},
+                                  {"canvasFrameActive", gDispatch.canvasFrameActive()},
+                                  {"readyEmpty", gDispatch.empty()},
                                   {"requested", gOwnerWaitStats[kRequested].load()},
                                   {"finished", gOwnerWaitStats[kFinished].load()}});
   }
   // All clients have joined and released resources before the pulse ports close.
   EM_ASM({ globalThis['__donnerCloseGpuPulse'](); });
-  gPulseScheduled = false;
-  gPulseDeferredByCanvasFrame = false;
+  gDispatch.resetPulseState();
   gStopped.store(true, std::memory_order_release);
 #endif
 }
