@@ -554,19 +554,15 @@ TEST(FilterAttributeEditInvalidation, RejectedTypedValueReportsAWarning) {
               testing::Property(&RcString::str, testing::HasSubstr("Failed to parse number"))))));
 }
 
-// A document assembled without the SVG parser has no way to interpret a filter element's own
-// attributes, so an edit reports that the value was only stored instead of silently ignoring it.
-TEST(FilterAttributeEditInvalidation, DocumentWithoutParserReportsUninterpretedEdit) {
+// A programmatic document still interprets filter attributes when the SVG parser library is linked,
+// because the parser registers its default typed-attribute reapplier on startup.
+TEST(FilterAttributeEditInvalidation, ProgrammaticDocumentAppliesTypedEditWhenParserIsLinked) {
   SVGDocument document;
   SVGFEOffsetElement offset = SVGFEOffsetElement::Create(document);
   const xml::ApplySourceEditResult result =
       document.setElementAttribute(offset, xml::XMLQualifiedNameRef("dx"), "3");
-  EXPECT_THAT(result.diagnostic,
-              testing::Optional(testing::Field(
-                  &ParseDiagnostic::reason,
-                  testing::Property(&RcString::str,
-                                    testing::HasSubstr("filter attributes are interpreted only "
-                                                       "in documents built by the SVG parser")))));
+  EXPECT_EQ(result.diagnostic, std::nullopt);
+  EXPECT_DOUBLE_EQ(offset.dx(), 3.0);
 }
 
 }  // namespace

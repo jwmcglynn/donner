@@ -274,14 +274,13 @@ donner_cc_library(
     ]
 ]
 
+# Internal split so //donner/svg/parser can compile against element types without a cycle.
+# Linking SVGDocument without //donner/svg/parser is unsupported; consumers must depend on
+# //donner/svg.
 donner_cc_library(
     name = "svg_core",
     visibility = [
-        "//:__pkg__",
         "//donner/svg/parser:__pkg__",
-        "//donner/svg/properties/tests:__pkg__",
-        "//donner/svg/renderer:__subpackages__",
-        "//donner/svg/tests:__pkg__",
     ],
     deps = [
         ":svg_element_impl",
@@ -320,4 +319,13 @@ donner_cc_library(
         "//donner/svg/parser",
         "//donner/svg/properties:property_parsing",
     ],
+)
+
+configured_dependency_audit_test(
+    name = "svg_reapplier_registration_audit_test",
+    size = "small",
+    required = [
+        "//donner/svg/parser:typed_attribute_reapplier_registration",
+    ],
+    target = ":svg",
 )

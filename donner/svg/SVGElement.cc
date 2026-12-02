@@ -1028,6 +1028,17 @@ bool RemoveTypedPresentationAttribute(EntityHandle handle, const xml::XMLQualifi
   return RemoveLineCoordinateAttribute(handle, name) || RemoveConvolveOrderAttribute(handle, name);
 }
 
+void RemoveConditionalAttribute(const ElementAnchor& handle, DocumentWriteAccess& access,
+                                const xml::XMLQualifiedNameRef& name) {
+  if (auto* conditional = handle.try_get<components::ConditionalProcessingComponent>(access)) {
+    (void)components::RemoveConditionalProcessingAttribute(*conditional, name);
+    if (!components::HasConditionalProcessingAttributes(*conditional)) {
+      handle.remove<components::ConditionalProcessingComponent>(access);
+    }
+  }
+  markConditionalProcessingChanged(handle);
+}
+
 }  // namespace
 
 std::optional<ParseDiagnostic> SVGElement::setAttributeFromXMLMutation(
@@ -1123,13 +1134,7 @@ void SVGElement::removeAttributeWithRouter(const xml::XMLQualifiedNameRef& name,
   } else if (name == xml::XMLQualifiedNameRef("style")) {
     setStyleWithRouter("", route);
   } else if (components::IsConditionalProcessingAttribute(name)) {
-    if (auto* conditional = handle_.try_get<components::ConditionalProcessingComponent>(access)) {
-      (void)components::RemoveConditionalProcessingAttribute(*conditional, name);
-      if (!components::HasConditionalProcessingAttributes(*conditional)) {
-        handle_.remove<components::ConditionalProcessingComponent>(access);
-      }
-    }
-    markConditionalProcessingChanged(handle_);
+    RemoveConditionalAttribute(handle_, access, name);
   } else if (RemoveTypedPresentationAttribute(handle_, name)) {
   } else if (!name.namespacePrefix.empty()) {
     markNeedsFullStyleRecompute(handle_);

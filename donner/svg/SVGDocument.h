@@ -372,7 +372,8 @@ public:
    *
    * Source-backed documents mutate through the underlying XML document, then project emitted XML
    * mutations back into SVG semantics. Programmatic documents without source text still mutate the
-   * SVG element and return an unapplied result.
+   * SVG element, re-apply element-specific typed attributes, and return an unapplied source-edit
+   * result.
    *
    * @param element Element whose attribute should be set.
    * @param name Attribute name to set.
@@ -384,6 +385,9 @@ public:
 
   /**
    * Remove an element attribute and return any XML-owned source edit result.
+   *
+   * Element-specific typed state is reset on programmatic documents as well as source-backed
+   * documents.
    *
    * @param element Element whose attribute should be removed.
    * @param name Attribute name to remove.
