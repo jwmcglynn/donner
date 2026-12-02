@@ -2987,6 +2987,25 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "optical_pill_button_tests",
+    srcs = ["OpticalPillButton_tests.cc"],
+    data = ["//donner/svg/renderer/testdata:regressions/optical_pill_button.svg"],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        ":renderer_test_backend",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "path_clip_path_tests",
     srcs = ["PathClipPath_tests.cc"],
     opens_gpu_device = True,

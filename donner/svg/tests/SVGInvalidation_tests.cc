@@ -14,6 +14,7 @@
 #include "donner/svg/SVGUnknownElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/PathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -24,6 +25,7 @@ namespace donner::svg {
 
 namespace {
 
+using components::ComputedPathComponent;
 using components::DirtyFlagsComponent;
 using components::RenderTreeState;
 
@@ -832,6 +834,78 @@ TEST_F(SVGInvalidationTests, SourceEditStyleTextNodeUpdatesStylesheet) {
       testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 0xFF, 0xFF))))));
 }
 
+TEST_F(SVGInvalidationTests, SourceEditStyleTextNodeInvalidatesTextLengthBoundsAndCanvasSize) {
+  const std::string input = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        svg {
+          --inset: 8px;
+          font-size: 16px;
+          line-height: 20px;
+          width: calc(100px + var(--inset) * 2);
+          height: calc(var(--inset) * 2 + 1lh);
+        }
+        #pill {
+          width: calc(100px + var(--inset) * 2);
+          height: calc(var(--inset) * 2 + 1lh);
+        }
+      </style>
+      <rect id="pill" x="0" y="0" />
+      <text id="label" x="10" y="20">Hello</text>
+    </svg>
+  )svg";
+  const std::size_t insetOffset = input.find("--inset: 8px");
+  ASSERT_NE(insetOffset, std::string::npos);
+
+  auto doc = parseSVG(input);
+  auto pill = doc.querySelector("#pill");
+  auto label = doc.querySelector("#label");
+  ASSERT_TRUE(pill.has_value());
+  ASSERT_TRUE(label.has_value());
+
+  EXPECT_EQ(doc.canvasSize(), Vector2i(116, 36));
+  const auto beforeBounds = pill->cast<SVGGeometryElement>().worldBounds();
+  ASSERT_TRUE(beforeBounds.has_value());
+  EXPECT_NEAR(beforeBounds->width(), 116.0, 1e-3);
+  EXPECT_NEAR(beforeBounds->height(), 36.0, 1e-3);
+
+  const double beforeLen = label->cast<SVGTextElement>().getComputedTextLength();
+  EXPECT_GT(beforeLen, 0.0);
+  simulateRenderComplete(doc);
+
+  // Mutate --inset from 8px to 12px and font-size from 16px to 32px in <style>.
+  xml::ApplySourceEditResult editInset = doc.applySourceEdit(xml::XMLEditIntent{
+      .range = {FileOffset::Offset(insetOffset), FileOffset::Offset(insetOffset + 12)},
+      .replacement = "--inset: 12px",
+      .sourceVersion = doc.sourceVersion(),
+  });
+  expectNoDiagnostic(editInset);
+  EXPECT_TRUE(editInset.applied);
+
+  const std::size_t fsOffset = doc.source().find("font-size: 16px");
+  ASSERT_NE(fsOffset, std::string::npos);
+  xml::ApplySourceEditResult editFont = doc.applySourceEdit(xml::XMLEditIntent{
+      .range = {FileOffset::Offset(fsOffset), FileOffset::Offset(fsOffset + 15)},
+      .replacement = "font-size: 32px",
+      .sourceVersion = doc.sourceVersion(),
+  });
+  expectNoDiagnostic(editFont);
+  EXPECT_TRUE(editFont.applied);
+
+  // Pre-render queries must immediately observe updated geometry and text length, while keeping
+  // pending render invalidation active until rendered.
+  EXPECT_TRUE(doc.hasPendingRenderInvalidation());
+  EXPECT_EQ(doc.canvasSize(), Vector2i(124, 44));
+  const auto afterBounds = pill->cast<SVGGeometryElement>().worldBounds();
+  ASSERT_TRUE(afterBounds.has_value());
+  EXPECT_NEAR(afterBounds->width(), 124.0, 1e-3);
+  EXPECT_NEAR(afterBounds->height(), 44.0, 1e-3);
+
+  const double afterLen = label->cast<SVGTextElement>().getComputedTextLength();
+  EXPECT_GT(afterLen, beforeLen * 1.5);
+  EXPECT_TRUE(doc.hasPendingRenderInvalidation());
+}
+
 // ---------------------------------------------------------------------------
 // appendChild
 // ---------------------------------------------------------------------------
@@ -1486,6 +1560,91 @@ TEST_F(SVGInvalidationTests, InheritedPresentationAttributePropagatesDirtyToDesc
   EXPECT_TRUE(hasDirtyFlags(*child, DirtyFlagsComponent::Style));
   EXPECT_TRUE(hasDirtyFlags(*child, DirtyFlagsComponent::Paint));
   EXPECT_TRUE(hasDirtyFlags(*child, DirtyFlagsComponent::RenderInstance));
+}
+
+TEST_F(SVGInvalidationTests, GenericAttributeMutationInvalidatesCanvasSizeAndWorldBounds) {
+  auto doc = parseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" data-mode="wide">
+      <style>
+        svg { --w: 120px; width: var(--w); height: 40px; }
+        svg[data-mode="narrow"] { --w: 60px; }
+        #box { width: var(--w); height: 40px; }
+      </style>
+      <rect id="box" x="0" y="0" />
+    </svg>
+  )");
+
+  EXPECT_EQ(doc.canvasSize(), Vector2i(120, 40));
+  auto box = doc.querySelector("#box");
+  ASSERT_TRUE(box.has_value());
+  ASSERT_TRUE(box->cast<SVGGeometryElement>().worldBounds().has_value());
+  EXPECT_NEAR(box->cast<SVGGeometryElement>().worldBounds()->width(), 120.0, 1e-3);
+
+  doc.svgElement().setAttribute("data-mode", "narrow");
+
+  EXPECT_EQ(doc.canvasSize(), Vector2i(60, 40));
+  ASSERT_TRUE(box->cast<SVGGeometryElement>().worldBounds().has_value());
+  EXPECT_NEAR(box->cast<SVGGeometryElement>().worldBounds()->width(), 60.0, 1e-3);
+}
+
+TEST_F(SVGInvalidationTests, FullStyleInvalidationPreservesUnchangedComputedPaths) {
+  auto doc = parseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" data-mode="wide">
+      <style>
+        svg { --w: 120px; }
+        svg[data-mode="narrow"] { --w: 60px; }
+        #box { width: var(--w); height: 40px; }
+      </style>
+      <rect id="box" x="0" y="0" />
+      <rect id="unchanged" x="10" y="50" width="30" height="20" />
+    </svg>
+  )");
+
+  auto box = doc.querySelector("#box");
+  auto unchanged = doc.querySelector("#unchanged");
+  ASSERT_TRUE(box.has_value());
+  ASSERT_TRUE(unchanged.has_value());
+
+  // Populate initial computed paths on both shapes.
+  ASSERT_TRUE(box->cast<SVGGeometryElement>().worldBounds().has_value());
+  ASSERT_TRUE(unchanged->cast<SVGGeometryElement>().worldBounds().has_value());
+  EXPECT_NEAR(box->cast<SVGGeometryElement>().worldBounds()->width(), 120.0, 1e-3);
+  EXPECT_NEAR(unchanged->cast<SVGGeometryElement>().worldBounds()->width(), 30.0, 1e-3);
+  simulateRenderComplete(doc);
+
+  struct PathSignalTracker {
+    Entity unchangedEntity;
+    int destroyCount = 0;
+    int unchangedUpdateCount = 0;
+    void onDestroy(Registry&, Entity) { ++destroyCount; }
+    void onUpdate(Registry&, Entity entity) {
+      if (entity == unchangedEntity) {
+        ++unchangedUpdateCount;
+      }
+    }
+  };
+  PathSignalTracker tracker{unchanged->entityHandle().entity()};
+  doc.registry().on_destroy<ComputedPathComponent>().connect<&PathSignalTracker::onDestroy>(
+      tracker);
+  doc.registry().on_update<ComputedPathComponent>().connect<&PathSignalTracker::onUpdate>(tracker);
+
+  // Trigger full style invalidation via a generic attribute edit.
+  doc.svgElement().setAttribute("data-mode", "narrow");
+  EXPECT_EQ(tracker.destroyCount, 0);
+
+  // Recomputing geometry must update #box while preserving #unchanged's cached
+  // ComputedPathComponent.
+  ASSERT_TRUE(box->cast<SVGGeometryElement>().worldBounds().has_value());
+  ASSERT_TRUE(unchanged->cast<SVGGeometryElement>().worldBounds().has_value());
+  EXPECT_NEAR(box->cast<SVGGeometryElement>().worldBounds()->width(), 60.0, 1e-3);
+  EXPECT_NEAR(unchanged->cast<SVGGeometryElement>().worldBounds()->width(), 30.0, 1e-3);
+  EXPECT_EQ(tracker.destroyCount, 0);
+  EXPECT_EQ(tracker.unchangedUpdateCount, 0);
+
+  doc.registry().on_destroy<ComputedPathComponent>().disconnect<&PathSignalTracker::onDestroy>(
+      tracker);
+  doc.registry().on_update<ComputedPathComponent>().disconnect<&PathSignalTracker::onUpdate>(
+      tracker);
 }
 
 }  // namespace

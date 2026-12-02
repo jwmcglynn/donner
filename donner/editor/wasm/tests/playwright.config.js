@@ -39,6 +39,8 @@ module.exports = defineConfig({
     "jspi-capability.spec.ts",
     // This spec serves the standalone renderer package, not the production editor package.
     "standalone-geode-browser-renderer.spec.ts",
+    // This spec compares Donner's native optical pill oracle against Chromium directly.
+    "optical-pill-browser-reference.spec.ts",
   ],
   timeout: 30000,
   // Web-first assertions wait for a state; bound them by the shared stall guard, not a latency.

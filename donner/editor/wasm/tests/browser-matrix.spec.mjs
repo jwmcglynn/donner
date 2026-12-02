@@ -516,6 +516,7 @@ test("Bazel owns hermetic browser regression and manual performance lanes", () =
       "canvas_snapshot_browser_test",
       "docs_selector_browser_tests",
       "font_reference_probe",
+      "optical_pill_browser_reference_test",
       "standalone_geode_browser_renderer_test",
     ],
     "every playwright_test lane must be named and checked; update this contract when one is added",
@@ -614,6 +615,21 @@ test("Bazel owns hermetic browser regression and manual performance lanes", () =
           "\"//donner/editor/tests:testdata/browser/standalone_geode_browser_renderer.png\"",
         ),
         "standalone renderer must carry its committed golden",
+      );
+      continue;
+    }
+    if (laneName === "optical_pill_browser_reference_test") {
+      assert.ok(
+        lane.includes("--config=$(rootpath :playwright.optical-pill-reference.config.js)"),
+        "optical pill reference lane must use its own Playwright config",
+      );
+      assert.ok(
+        lane.includes("\"//donner/editor/tests:optical_pill_browser_oracle_helper\""),
+        "optical pill reference lane must carry the native Donner oracle helper",
+      );
+      assert.ok(
+        lane.includes("\"//donner/svg/renderer/testdata:regressions/optical_pill_button.svg\""),
+        "optical pill reference lane must carry the self-contained pill fixture",
       );
       continue;
     }

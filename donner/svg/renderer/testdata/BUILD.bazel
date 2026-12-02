@@ -1,4 +1,10 @@
 load("//build_defs:rules.bzl", "ci_darwin_targets")
+
+exports_files(
+    ["regressions/optical_pill_button.svg"],
+    visibility = ["//donner:__subpackages__"],
+)
+
 filegroup(
     name = "testdata",
     srcs = glob([

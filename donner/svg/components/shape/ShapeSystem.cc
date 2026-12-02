@@ -13,6 +13,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/GeometryPreparationResourceBudget.h"
@@ -1089,7 +1090,9 @@ ComputedPathComponent* ShapeSystem::createComputedPathIfShape(EntityHandle handl
     return geometry.try_get<ComputedPathComponent>();
   }
   ComputedPathComponent* computedPath = handle.try_get<ComputedPathComponent>();
-  if (computedPath) {
+  const auto* renderState = handle.registry()->ctx().find<RenderTreeState>();
+  const bool needsRestyle = renderState && renderState->needsFullStyleRecompute;
+  if (computedPath && !needsRestyle) {
     return computedPath;
   }
 

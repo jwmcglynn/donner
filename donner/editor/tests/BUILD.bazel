@@ -2017,3 +2017,31 @@ donner_multi_transitioned_test(
     text = "true",
     text_full = "true",
 )
+
+donner_cc_test(
+    name = "optical_pill_editor_round_trip_tests",
+    srcs = ["OpticalPillEditorRoundTrip_tests.cc"],
+    data = ["//donner/svg/renderer/testdata:regressions/optical_pill_button.svg"],
+    deps = [
+        ":bitmap_golden_compare",
+        "//donner/editor:document_save",
+        "//donner/editor:editor_app",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_binary(
+    name = "optical_pill_browser_oracle_helper",
+    testonly = True,
+    srcs = ["OpticalPillBrowserOracleHelper.cc"],
+    visibility = ["//donner/editor/wasm/tests:__pkg__"],
+    deps = [
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/renderer:renderer_image_io",
+    ],
+)

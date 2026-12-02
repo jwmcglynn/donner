@@ -1,0 +1,220 @@
+import { expect, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { compareStandaloneGeodeBitmaps } from "./standalone-geode-bitmap-compare";
+
+interface DonnerMetrics {
+  canvasWidth: number;
+  canvasHeight: number;
+  pillWidth: number;
+  pillHeight: number;
+  iconVisible: boolean;
+  iconX: number;
+  iconY: number;
+  iconWidth: number;
+  iconHeight: number;
+  arrowX: number;
+  arrowY: number;
+  arrowWidth: number;
+  arrowHeight: number;
+  labelX: number;
+  labelY: number;
+  labelWidth: number;
+  labelHeight: number;
+  labelAdvance: number;
+}
+
+interface PillVariantCase {
+  name: string;
+  inset?: string;
+  icon?: string;
+  label?: string;
+}
+
+const CASES: PillVariantCase[] = [
+  { name: "leading_inset8" },
+  { name: "leading_inset12", inset: "12px" },
+  { name: "trailing_inset8", icon: "trailing" },
+  { name: "none_inset8", icon: "none" },
+  { name: "edited_saved_roundtrip", inset: "12px", icon: "trailing", label: "Save changes" },
+];
+
+function requireEnv(name: string): string {
+  const value = process.env[name];
+  if (!value) {
+    throw new Error(`${name} must be supplied by the Bazel test target`);
+  }
+  return resolve(value);
+}
+
+test("Donner optical pill layout, text metrics, and shape rendering match Chromium across variants", async ({
+  page,
+}) => {
+  const helper = requireEnv("DONNER_OPTICAL_PILL_ORACLE");
+  const fixtureSvg = requireEnv("DONNER_OPTICAL_PILL_SVG");
+  const comparator = requireEnv("DONNER_BROWSER_GOLDEN_COMPARE");
+  const outputRoot = resolve(
+    process.env.TEST_UNDECLARED_OUTPUTS_DIR || process.env.TEST_TMPDIR || "/tmp",
+  );
+  mkdirSync(outputRoot, { recursive: true });
+
+  for (const variant of CASES) {
+    const svgOut = join(outputRoot, `${variant.name}.svg`);
+    const donnerPng = join(outputRoot, `${variant.name}_donner.png`);
+    const browserPng = join(outputRoot, `${variant.name}_chromium.png`);
+    const jsonOut = join(outputRoot, `${variant.name}_donner.json`);
+    const reportOut = join(outputRoot, `${variant.name}_compare.json`);
+
+    const args = [
+      "--svg",
+      fixtureSvg,
+      "--png-out",
+      donnerPng,
+      "--json-out",
+      jsonOut,
+      "--svg-out",
+      svgOut,
+    ];
+    if (variant.inset) args.push("--inset", variant.inset);
+    if (variant.icon) args.push("--icon", variant.icon);
+    if (variant.label) args.push("--label", variant.label);
+
+    execFileSync(helper, args, { stdio: "inherit" });
+    const donner: DonnerMetrics = JSON.parse(readFileSync(jsonOut, "utf8"));
+    const svgSource = readFileSync(svgOut, "utf8");
+
+    await page.setContent(
+      `<!doctype html><html><head><style>html,body{margin:0;padding:0;background:transparent;}svg{display:block;}</style></head><body>${svgSource}</body></html>`,
+      { waitUntil: "load" },
+    );
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
+
+    const browser = await page.evaluate(() => {
+      const svg = document.querySelector("svg") as SVGSVGElement;
+      const pill = document.querySelector("#pill") as SVGRectElement;
+      const icon = document.querySelector("#icon") as SVGGElement;
+      const iconDisc = document.querySelector("#icon-disc") as SVGCircleElement;
+      const iconArrow = document.querySelector("#icon path") as SVGPathElement;
+      const label = document.querySelector("#label") as SVGTextElement;
+
+      const svgRect = svg.getBoundingClientRect();
+      const pillRect = pill.getBoundingClientRect();
+      const iconStyle = getComputedStyle(icon);
+      const iconVisible = iconStyle.display !== "none";
+      const iconRect = iconDisc.getBoundingClientRect();
+      const arrowRect = iconArrow.getBoundingClientRect();
+      const labelRect = label.getBoundingClientRect();
+      return {
+        svgWidth: svgRect.width,
+        svgHeight: svgRect.height,
+        pillWidth: pillRect.width,
+        pillHeight: pillRect.height,
+        iconVisible,
+        iconX: iconRect.x - svgRect.x,
+        iconY: iconRect.y - svgRect.y,
+        iconWidth: iconRect.width,
+        iconHeight: iconRect.height,
+        arrowX: arrowRect.x - svgRect.x,
+        arrowY: arrowRect.y - svgRect.y,
+        arrowWidth: arrowRect.width,
+        arrowHeight: arrowRect.height,
+        labelX: labelRect.x - svgRect.x,
+        labelY: labelRect.y - svgRect.y,
+        labelWidth: labelRect.width,
+        labelHeight: labelRect.height,
+        labelAdvance: label.getComputedTextLength(),
+      };
+    });
+
+    expect(Math.abs(donner.pillWidth - browser.pillWidth), `${variant.name} pillWidth`).toBeLessThan(
+      0.75,
+    );
+    expect(
+      Math.abs(donner.pillHeight - browser.pillHeight),
+      `${variant.name} pillHeight`,
+    ).toBeLessThan(0.25);
+    expect(
+      Math.abs(donner.canvasWidth - Math.round(browser.svgWidth)),
+      `${variant.name} canvasW`,
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(donner.canvasHeight - Math.round(browser.svgHeight)),
+      `${variant.name} canvasH`,
+    ).toBeLessThanOrEqual(1);
+    expect(donner.iconVisible, `${variant.name} iconVisible`).toBe(browser.iconVisible);
+    if (donner.iconVisible) {
+      expect(Math.abs(donner.iconX - browser.iconX), `${variant.name} iconX`).toBeLessThan(0.75);
+      expect(Math.abs(donner.iconY - browser.iconY), `${variant.name} iconY`).toBeLessThan(0.25);
+      expect(Math.abs(donner.iconWidth - browser.iconWidth), `${variant.name} iconW`).toBeLessThan(
+        0.25,
+      );
+      expect(
+        Math.abs(donner.iconHeight - browser.iconHeight),
+        `${variant.name} iconH`,
+      ).toBeLessThan(0.25);
+      expect(Math.abs(donner.arrowX - browser.arrowX), `${variant.name} arrowX`).toBeLessThan(0.75);
+      expect(Math.abs(donner.arrowY - browser.arrowY), `${variant.name} arrowY`).toBeLessThan(0.25);
+      expect(
+        Math.abs(donner.arrowWidth - browser.arrowWidth),
+        `${variant.name} arrowW`,
+      ).toBeLessThan(0.25);
+      expect(
+        Math.abs(donner.arrowHeight - browser.arrowHeight),
+        `${variant.name} arrowH`,
+      ).toBeLessThan(0.25);
+    }
+    expect(
+      Math.abs(donner.labelX - browser.labelX),
+      `${variant.name} labelX`,
+    ).toBeLessThan(1.5);
+    expect(
+      Math.abs(donner.labelY - browser.labelY),
+      `${variant.name} labelY`,
+    ).toBeLessThan(1.5);
+    expect(
+      Math.abs(donner.labelWidth - browser.labelWidth),
+      `${variant.name} labelWidth`,
+    ).toBeLessThan(1.5);
+    expect(
+      Math.abs(donner.labelHeight - browser.labelHeight),
+      `${variant.name} labelHeight`,
+    ).toBeLessThan(2.5);
+    expect(
+      Math.abs(donner.labelAdvance - browser.labelAdvance),
+      `${variant.name} labelAdvance`,
+    ).toBeLessThan(1.0);
+
+    // Cross-engine glyph rasterization differs on 16px Roboto-Regular (HarfBuzz 26.6 fixed-point
+    // advances vs CoreText/Skia float advances and scanline vs analytic AA on curved stems).
+    // Label glyph rasterization is covered by Donner's own pixelmatch tests
+    // (OpticalPillButton_tests.cc and OpticalPillEditorRoundTrip_tests.cc); hide #label here so
+    // shape rendering (pill + disc + triangle) is gated with zero non-AA mismatched pixels via
+    // the canonical pixelmatch comparator.
+    await page.evaluate(() => {
+      const label = document.querySelector("#label") as SVGTextElement | null;
+      if (label) {
+        label.style.visibility = "hidden";
+      }
+    });
+    await page.screenshot({
+      path: browserPng,
+      omitBackground: true,
+      clip: { x: 0, y: 0, width: donner.canvasWidth, height: donner.canvasHeight },
+    });
+
+    const comparison = compareStandaloneGeodeBitmaps(
+      `${variant.name} Donner vs Chromium shape rendering`,
+      comparator,
+      reportOut,
+      {
+        DONNER_BROWSER_COMPARE_MODE: "cross_engine_reference",
+        DONNER_ACTUAL_PNG: donnerPng,
+        DONNER_EXPECTED_PNG: browserPng,
+      },
+    );
+    expect(comparison.matched, `[${variant.name}] ${comparison.detail}`).toBe(true);
+  }
+});

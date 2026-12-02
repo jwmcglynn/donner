@@ -7,6 +7,8 @@
 ///   `DONNER_GOLDEN_PNG`, with a reviewed tolerance.
 /// - `presented_canvas`: a 2D canvas readback against `DONNER_EXPECTED_PNG`, the renderer RGBA
 ///   that the page presented on that canvas, at identity.
+/// - `cross_engine_reference`: a Donner PNG against an independent Chromium reference render in
+///   `DONNER_EXPECTED_PNG`, with a reviewed cross-engine rasterization tolerance.
 
 #include <gtest/gtest.h>
 
@@ -38,7 +40,8 @@ std::optional<svg::RendererBitmap> ReadPng(const char* path) {
 TEST(StandaloneGeodeBrowserPngCompare, CanvasMatchesGolden) {
   const char* modeVariable = std::getenv("DONNER_BROWSER_COMPARE_MODE");
   const std::string_view mode = modeVariable != nullptr ? modeVariable : "";
-  if (modeVariable != nullptr && mode != "overlay" && mode != "presented_canvas") {
+  if (modeVariable != nullptr && mode != "overlay" && mode != "presented_canvas" &&
+      mode != "cross_engine_reference") {
     FAIL() << "unknown browser bitmap comparison mode: " << mode;
   }
 
@@ -47,12 +50,20 @@ TEST(StandaloneGeodeBrowserPngCompare, CanvasMatchesGolden) {
   const std::optional<svg::RendererBitmap> actual = ReadPng(actualPath);
   ASSERT_TRUE(actual.has_value()) << "could not decode captured canvas PNG: " << actualPath;
 
-  if (mode == "presented_canvas") {
+  if (mode == "presented_canvas" || mode == "cross_engine_reference") {
     const char* expectedPath = std::getenv("DONNER_EXPECTED_PNG");
     ASSERT_NE(expectedPath, nullptr)
         << "DONNER_EXPECTED_PNG must name the renderer output the canvas presents";
     const std::optional<svg::RendererBitmap> expected = ReadPng(expectedPath);
     ASSERT_TRUE(expected.has_value()) << "could not decode renderer output PNG: " << expectedPath;
+    if (mode == "cross_engine_reference") {
+      // Geometry-only cross-engine comparison between Donner (TinySkia) and headless Chromium
+      // (Skia): enforce zero non-AA mismatched pixels while allowing pixelmatch's standard
+      // anti-aliasing detector (`includeAntiAliasing=false`) on 1px curved/diagonal edges.
+      CompareBitmapToBitmap(*actual, *expected, "cross_engine_reference",
+                            ApprovedPixelToleranceParams(0.02f, 0, /*includeAntiAliasing=*/false));
+      return;
+    }
     // The 2D canvas stores premultiplied alpha and getImageData() divides it out again. The
     // pinned Chromium's readback reproduces the presented RGBA exactly, so this comparison is
     // identity. A browser that rounds those conversions differently fails here: Chromium 151

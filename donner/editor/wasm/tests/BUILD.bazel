@@ -1038,6 +1038,46 @@ playwright_bin.playwright_test(
     ],
 )
 
+playwright_bin.playwright_test(
+    name = "optical_pill_browser_reference_test",
+    size = "medium",
+    timeout = "moderate",
+    args = [
+        "test",
+        "$(rootpath :optical-pill-browser-reference.spec.ts)",
+        "--config=$(rootpath :playwright.optical-pill-reference.config.js)",
+    ],
+    copy_data_to_bin = False,
+    data = [
+        "browser-bitmap-comparator.ts",
+        "browser-launch-probe.js",
+        "chromium-launch-env.cjs",
+        "optical-pill-browser-reference.spec.ts",
+        "playwright.optical-pill-reference.config.js",
+        "standalone-geode-bitmap-compare.ts",
+        "test-timing.cjs",
+        ":node_modules/@playwright/test",
+        ":node_modules/pngjs",
+        "//donner/editor/tests:optical_pill_browser_oracle_helper",
+        "//donner/editor/tests:standalone_geode_browser_png_compare",
+        "//donner/svg/renderer/testdata:regressions/optical_pill_button.svg",
+        "@playwright//:chromium",
+    ],
+    env = {
+        "CI": "1",
+        "DONNER_BROWSER_GOLDEN_COMPARE": "$(rootpath //donner/editor/tests:standalone_geode_browser_png_compare)",
+        "DONNER_OPTICAL_PILL_ORACLE": "$(rootpath //donner/editor/tests:optical_pill_browser_oracle_helper)",
+        "DONNER_OPTICAL_PILL_SVG": "$(rootpath //donner/svg/renderer/testdata:regressions/optical_pill_button.svg)",
+        "NODE_OPTIONS": "",
+        "PLAYWRIGHT_BROWSERS_PATH": "$(rootpath @playwright//:chromium)/../",
+    },
+    tags = ["launches-browser"],
+    target_compatible_with = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:macos",
+    ],
+)
+
 js_test(
     name = "wgpu_readback_contract_tests",
     size = "small",
