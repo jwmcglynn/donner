@@ -66,6 +66,7 @@
 #include "donner/svg/components/style/StyleElementView.h"
 #include "donner/svg/components/style/StylePassScheduler.h"
 #include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 
 #if defined(__clang__) && defined(__APPLE__) && defined(__OPTIMIZE__)
 #if !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer) && \
@@ -463,6 +464,14 @@ void InheritExternalProperty(Property<T, cascade>& property, const Property<T, c
     return;
   }
   property.value = parent.get();
+  if constexpr (std::is_same_v<T, LineHeight>) {
+    if (property.value.has_value() &&
+        (property.value->isLength() ||
+         (property.value->isNumber() && !property.value->number.isConstant())) &&
+        property.value->ancestorHops < std::numeric_limits<uint16_t>::max()) {
+      ++property.value->ancestorHops;
+    }
+  }
   property.state = PropertyState::Set;
   property.specificity = css::Specificity().toUserAgentSpecificity();
 }
@@ -2598,6 +2607,8 @@ bool HasBoundedStagedValue(const std::optional<T>& value) {
         value->value);
   } else if constexpr (std::is_same_v<T, Lengthd>) {
     return !value->hasMathExpr();
+  } else if constexpr (std::is_same_v<T, LineHeight>) {
+    return !value->hasMathExpr();
   } else if constexpr (std::is_same_v<T, TransformOrigin>) {
     return !value->x.hasMathExpr() && !value->y.hasMathExpr();
   } else if constexpr (std::is_same_v<T, TextDecorationThickness>) {
@@ -2663,6 +2674,9 @@ const ComputedStyleComponent& StyleSystem::computeStyle(EntityHandle handle,
                                                         ParseWarningSink& warningSink) {
   if (auto* existing = handle.try_get<ComputedStyleComponent>(); existing && existing->style) {
     return *existing;
+  }
+  if (!handle.registry()->ctx().contains<FontMetricFontSizeState>()) {
+    handle.registry()->ctx().emplace<FontMetricFontSizeState>();
   }
   return SerialCascade(*handle.registry(), warningSink, nullptr, false).compute(handle.entity());
 }
@@ -2952,25 +2966,251 @@ void StyleSystem::inheritComputedParent(const Registry& registry, Entity entity,
       ExternalPaintOrigin(strokeState, occurrence != nullptr, parentStyle, true, allowPaint);
 }
 
+namespace {
+
+double ResolvedRootFontSizePx(const Registry& registry, const SVGDocumentContext* document,
+                              Entity entity) {
+  if (!document || !registry.valid(document->rootEntity) || document->rootEntity == entity) {
+    return 12.0;
+  }
+  const auto* root = registry.try_get<ComputedStyleComponent>(document->rootEntity);
+  return (root && root->properties()) ? root->properties()->fontSize.get().value().value : 12.0;
+}
+
+bool IsVerticalWritingMode(const PropertyRegistry* properties) {
+  if (!properties) {
+    return false;
+  }
+  const WritingMode wm = properties->writingMode.get().value();
+  return wm == WritingMode::VerticalRl || wm == WritingMode::VerticalLr;
+}
+
+Entity WalkStyleAncestorHops(const Registry& registry, Entity start, uint16_t hops) {
+  Entity current = start;
+  for (uint16_t hop = 0; hop < hops; ++hop) {
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
+    if (!tree || tree->parent() == entt::null || !registry.valid(tree->parent())) {
+      break;
+    }
+    current = tree->parent();
+  }
+  return current;
+}
+
+std::optional<double> ComputeLineHeightPxForProperties(const PropertyRegistry* properties,
+                                                       const Box2d& viewportBox,
+                                                       double rootFontSizePx,
+                                                       std::optional<double> parentLineHeightPx,
+                                                       std::optional<double> rootLineHeightPx,
+                                                       bool rootVertical) {
+  if (!properties) {
+    return std::nullopt;
+  }
+  const double fontSizePx = properties->fontSize.get().value().value;
+  const LineHeight lh = properties->lineHeight.get().value();
+  if (lh.isNormal()) {
+    return 1.2 * fontSizePx;
+  }
+  FontMetrics metrics = FontMetrics::DefaultsWithFontSize(fontSizePx);
+  metrics.rootFontSize = rootFontSizePx;
+  metrics.lhPx = parentLineHeightPx;
+  metrics.rootLhPx = rootLineHeightPx;
+  metrics.rootVerticalWritingMode = rootVertical;
+  if (lh.isLength()) {
+    const double px = lh.length.toPixels(viewportBox, metrics, Lengthd::Extent::Y);
+    return (std::isfinite(px) && px >= 0.0) ? std::optional<double>(px) : std::nullopt;
+  }
+  const double mult = lh.number.evaluate(viewportBox, metrics, LengthExtent::Y);
+  return (std::isfinite(mult) && mult >= 0.0) ? std::optional<double>(mult * fontSizePx)
+                                              : std::nullopt;
+}
+
+std::optional<double> ComputeEntityLineHeightPx(const Registry& registry, Entity target,
+                                                const Box2d& viewportBox, double rootFontSizePx,
+                                                std::optional<double> rootLineHeightPx,
+                                                bool rootVertical, int depth = 0);
+
+std::optional<double> ResolveInheritedEntityLineHeightPx(
+    const Registry& registry, Entity target, const PropertyRegistry& props, const LineHeight& lh,
+    const Box2d& viewportBox, double rootFontSizePx, std::optional<double> rootLineHeightPx,
+    bool rootVertical, int depth) {
+  const Entity declarer = WalkStyleAncestorHops(registry, target, lh.ancestorHops);
+  if (declarer == target) {
+    return std::nullopt;
+  }
+  if (lh.isLength()) {
+    return ComputeEntityLineHeightPx(registry, declarer, viewportBox, rootFontSizePx,
+                                     rootLineHeightPx, rootVertical, depth + 1);
+  }
+  if (!lh.isNumber() || lh.number.isConstant()) {
+    return std::nullopt;
+  }
+  const auto* decStyle = registry.try_get<ComputedStyleComponent>(declarer);
+  const PropertyRegistry* decProps = decStyle ? decStyle->properties() : nullptr;
+  if (!decProps) {
+    return std::nullopt;
+  }
+  const double decFs = decProps->fontSize.get().value().value;
+  const auto decLh = ComputeEntityLineHeightPx(registry, declarer, viewportBox, rootFontSizePx,
+                                               rootLineHeightPx, rootVertical, depth + 1);
+  if (!decLh.has_value() || decFs <= 0.0) {
+    return std::nullopt;
+  }
+  return (*decLh / decFs) * props.fontSize.get().value().value;
+}
+
+bool LineHeightNeedsParentContext(const LineHeight& lh) {
+  if (lh.isLength()) {
+    return lh.length.unit == Lengthd::Unit::Lh || lh.length.hasMathExpr();
+  }
+  return lh.isNumber() && !lh.number.isConstant();
+}
+
+std::optional<double> ComputeEntityLineHeightPx(const Registry& registry, Entity target,
+                                                const Box2d& viewportBox, double rootFontSizePx,
+                                                std::optional<double> rootLineHeightPx,
+                                                bool rootVertical, int depth) {
+  if (depth > 256 || target == entt::null || !registry.valid(target)) {
+    return std::nullopt;
+  }
+  const auto* style = registry.try_get<ComputedStyleComponent>(target);
+  const PropertyRegistry* props = style ? style->properties() : nullptr;
+  if (!props) {
+    return std::nullopt;
+  }
+  const LineHeight lh = props->lineHeight.get().value();
+  if (lh.ancestorHops > 0) {
+    if (const auto inherited = ResolveInheritedEntityLineHeightPx(
+            registry, target, *props, lh, viewportBox, rootFontSizePx, rootLineHeightPx,
+            rootVertical, depth)) {
+      return inherited;
+    }
+  }
+  std::optional<double> parentLh;
+  if (LineHeightNeedsParentContext(lh)) {
+    if (const auto* tree = registry.try_get<donner::components::TreeComponent>(target)) {
+      parentLh = ComputeEntityLineHeightPx(registry, tree->parent(), viewportBox, rootFontSizePx,
+                                           rootLineHeightPx, rootVertical, depth + 1);
+    }
+  }
+  return ComputeLineHeightPxForProperties(props, viewportBox, rootFontSizePx, parentLh,
+                                          rootLineHeightPx, rootVertical);
+}
+
+struct RootFontEvalContext {
+  Box2d viewportBox;
+  double rootFontSizePx = 12.0;
+  bool isRootElement = false;
+  bool rootVertical = false;
+  std::optional<double> rootLineHeightPx;
+};
+
+RootFontEvalContext BuildRootFontEvalContext(const Registry& registry,
+                                             const SVGDocumentContext* document, Entity entity,
+                                             const PropertyRegistry& properties) {
+  RootFontEvalContext ctx;
+  if (document && document->canvasSize) {
+    ctx.viewportBox =
+        Box2d(Vector2d::Zero(), Vector2d(static_cast<double>(document->canvasSize->x),
+                                         static_cast<double>(document->canvasSize->y)));
+  }
+  ctx.rootFontSizePx = ResolvedRootFontSizePx(registry, document, entity);
+  ctx.isRootElement = (document != nullptr && document->rootEntity == entity);
+  ctx.rootVertical = ctx.isRootElement && IsVerticalWritingMode(&properties);
+  if (document && document->rootEntity != entt::null && !ctx.isRootElement) {
+    if (const auto* rootStyle = registry.try_get<ComputedStyleComponent>(document->rootEntity)) {
+      ctx.rootVertical = IsVerticalWritingMode(rootStyle->properties());
+      ctx.rootLineHeightPx =
+          ComputeEntityLineHeightPx(registry, document->rootEntity, ctx.viewportBox,
+                                    ctx.rootFontSizePx, std::nullopt, ctx.rootVertical);
+    }
+  }
+  return ctx;
+}
+
+std::optional<FontMetrics> TryResolveFontMetricParentContext(const Registry& registry,
+                                                             const SVGDocumentContext* document,
+                                                             Entity entity, Entity parent,
+                                                             const PropertyRegistry& properties,
+                                                             const RootFontEvalContext& rootCtx) {
+  if (!properties.fontSize.get().value().usesFontMetricUnit()) {
+    return std::nullopt;
+  }
+  if (const auto* fsState = registry.ctx().find<FontMetricFontSizeState>()) {
+    fsState->present.store(true, std::memory_order_relaxed);
+  }
+  const auto* provider = registry.ctx().find<FontMetricsProvider>();
+  if (!provider || !provider->resolveReadOnly) {
+    return std::nullopt;
+  }
+  const Entity metricTarget =
+      (parent != entt::null) ? parent : (document ? document->rootEntity : entity);
+  FontMetrics resolved = provider->resolveReadOnly(registry, metricTarget, rootCtx.viewportBox);
+  if (rootCtx.isRootElement) {
+    resolved.fontSize = 12.0;
+    resolved.lhPx = std::nullopt;
+  }
+  return resolved;
+}
+
+}  // namespace
+
 void StyleSystem::resolveComputedParentFonts(const Registry& registry, Entity entity, Entity parent,
                                              PropertyRegistry& properties) {
+  const auto* document = registry.ctx().find<SVGDocumentContext>();
+  const RootFontEvalContext rootCtx =
+      BuildRootFontEvalContext(registry, document, entity, properties);
+  const std::optional<FontMetrics> resolvedParentMetrics =
+      TryResolveFontMetricParentContext(registry, document, entity, parent, properties, rootCtx);
+  const FontMetrics* resolvedPtr = resolvedParentMetrics ? &*resolvedParentMetrics : nullptr;
   if (const auto* occurrence = ExternalRootContext(registry, entity)) {
     const PropertyRegistry& host = *occurrence->parent.properties();
-    properties.resolveFontSize(host.fontSize.get().value().value);
+    const auto hostLineHeightPx = ComputeLineHeightPxForProperties(
+        &host, rootCtx.viewportBox, rootCtx.rootFontSizePx, std::nullopt, rootCtx.rootLineHeightPx,
+        rootCtx.rootVertical);
+    properties.resolveFontSize(host.fontSize.get().value().value, rootCtx.rootFontSizePx,
+                               rootCtx.viewportBox, /*isRootElement=*/false, hostLineHeightPx,
+                               rootCtx.rootLineHeightPx, rootCtx.rootVertical, resolvedPtr);
     properties.resolveFontWeight(host.fontWeight.get().value());
     properties.resolveFontStretch(host.fontStretch.get().value());
-  } else {
-    resolveRelativeFontProperties(registry, parent, properties);
+    return;
   }
+  double parentFontSizePx = 12.0;
+  int parentFontWeight = 400;
+  int parentFontStretch = static_cast<int>(FontStretch::Normal);
+  std::optional<double> parentLineHeightPx;
+  if (parent != entt::null) {
+    if (const PropertyRegistry* parentProperties =
+            registry.get<ComputedStyleComponent>(parent).properties()) {
+      parentFontSizePx = parentProperties->fontSize.get().value().value;
+      parentFontWeight = parentProperties->fontWeight.get().value();
+      parentFontStretch = parentProperties->fontStretch.get().value();
+      parentLineHeightPx =
+          ComputeEntityLineHeightPx(registry, parent, rootCtx.viewportBox, rootCtx.rootFontSizePx,
+                                    rootCtx.rootLineHeightPx, rootCtx.rootVertical);
+    }
+  }
+  properties.resolveFontSize(parentFontSizePx, rootCtx.rootFontSizePx, rootCtx.viewportBox,
+                             rootCtx.isRootElement, parentLineHeightPx, rootCtx.rootLineHeightPx,
+                             rootCtx.rootVertical, resolvedPtr);
+  properties.resolveFontWeight(parentFontWeight);
+  properties.resolveFontStretch(parentFontStretch);
 }
 
 void StyleSystem::inheritExternalParent(PropertyRegistry& properties,
                                         const PropertyRegistry& parent) {
+  const bool inheritsTextIndent = properties.textIndent.state == PropertyState::Inherit ||
+                                  InheritsExternalPaint(properties.textIndent.state);
   auto destination = properties.allPropertiesMutable();
   const auto inherited = parent.allProperties();
   [&]<std::size_t... index>(std::index_sequence<index...>) {
     (InheritExternalProperty(std::get<index>(destination), std::get<index>(inherited)), ...);
   }(std::make_index_sequence<PropertyRegistry::numProperties()>{});
+  properties.textIndentAncestorHops =
+      inheritsTextIndent ? (parent.textIndentAncestorHops < std::numeric_limits<uint16_t>::max()
+                                ? static_cast<uint16_t>(parent.textIndentAncestorHops + 1)
+                                : std::numeric_limits<uint16_t>::max())
+                         : 0;
 }
 
 void StyleSystem::inheritProperties(const Registry& registry, Entity parent,
@@ -4128,6 +4368,9 @@ void StyleSystem::synchronizeDocumentFontFaces(Registry& registry) {
 
 void StyleSystem::computeAllStyles(Registry& registry, ParseWarningSink& warningSink,
                                    FullRestyle fullRestyle, StylePassScheduler scheduler) {
+  if (!registry.ctx().contains<FontMetricFontSizeState>()) {
+    registry.ctx().emplace<FontMetricFontSizeState>();
+  }
   StyleCascadeMetrics& metrics = GetStyleCascadeMetrics(registry);
   const StyleTimeScope timeScope(metrics);
   auto& styleBudget = GetStyleResourceBudget(registry);
@@ -4200,6 +4443,9 @@ void StyleSystem::computeMissingStyles(Registry& registry, ParseWarningSink& war
 }
 
 void StyleSystem::discardComputedStyles(Registry& registry) {
+  if (const auto* fsState = registry.ctx().find<FontMetricFontSizeState>()) {
+    fsState->present.store(false, std::memory_order_relaxed);
+  }
   MatchedPropertiesCache::discardComputedStyles(registry);
 }
 

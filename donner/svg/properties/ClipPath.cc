@@ -41,9 +41,13 @@ std::optional<RadialClipPath::Box> ReferenceBox(const Component& component) {
   return std::nullopt;
 }
 
-std::optional<Lengthd> FiniteLength(const Component& component, bool allowUserUnits) {
-  auto length = parser::ParseLengthPercentage(component, allowUserUnits);
-  if (length.hasError() || !std::isfinite(length.result().value)) {
+std::optional<Lengthd> FiniteLength(const Component& component, bool allowUserUnits,
+                                    bool nonNegative = false) {
+  const double minClamp = nonNegative ? 0.0 : -std::numeric_limits<double>::infinity();
+  auto length =
+      parser::ParseLengthPercentage(component, allowUserUnits, /*allowPercentage=*/true, minClamp);
+  if (length.hasError() ||
+      (!length.result().hasMathExpr() && !std::isfinite(length.result().value))) {
     return std::nullopt;
   }
   return length.result();
@@ -167,8 +171,8 @@ bool ParseRadius(const Component& radius, RadialClipPath::Radius& type, Lengthd&
   } else if (IsIdent(radius, "farthest-side")) {
     type = RadialClipPath::Radius::FarthestSide;
   } else {
-    const auto length = FiniteLength(radius, allowUserUnits);
-    if (!length || length->value < 0) {
+    const auto length = FiniteLength(radius, allowUserUnits, /*nonNegative=*/true);
+    if (!length || (!length->hasMathExpr() && length->value < 0)) {
       return false;
     }
     type = RadialClipPath::Radius::Length;
@@ -331,8 +335,9 @@ ParseResult<ClipPath> ParsePolygonFunction(const css::Function& function, Radial
   return InvalidShape();
 }
 
-std::optional<Lengthd> FiniteInsetLength(const Component& component, bool allowUserUnits) {
-  const auto length = FiniteLength(component, allowUserUnits);
+std::optional<Lengthd> FiniteInsetLength(const Component& component, bool allowUserUnits,
+                                         bool nonNegative) {
+  const auto length = FiniteLength(component, allowUserUnits, nonNegative);
   if (!length || length->usesViewportUnit()) {
     return std::nullopt;
   }
@@ -349,8 +354,8 @@ bool ParseInsetLengths(std::span<const Component* const> args, std::array<Length
     return false;
   }
   for (std::size_t i = 0; i < args.size(); ++i) {
-    const auto length = FiniteInsetLength(*args[i], allowUserUnits);
-    if (!length || (nonNegative && length->value < 0)) {
+    const auto length = FiniteInsetLength(*args[i], allowUserUnits, nonNegative);
+    if (!length || (nonNegative && !length->hasMathExpr() && length->value < 0)) {
       return false;
     }
     values[i] = *length;

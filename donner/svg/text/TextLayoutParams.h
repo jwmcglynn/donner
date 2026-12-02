@@ -58,6 +58,10 @@ struct TextLayoutParams {
   /// Whether the `<text>` element's own `unicode-bidi` is `plaintext`: each paragraph takes its
   /// base direction from its first strong character instead of `direction`.
   bool bidiPlaintext = false;
+  /// Resolved CSS `line-height` in pixels when explicitly specified (not `normal`).
+  /// When set (including `0.0`), inline-size wrapping uses this exact line advance instead of
+  /// falling back to the font's normal line-height metrics.
+  std::optional<double> lineHeightPx;
 };
 
 }  // namespace donner::svg

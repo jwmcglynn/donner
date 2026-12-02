@@ -106,6 +106,12 @@ struct Length {
   /// deferred math expression).
   bool isAbsoluteSize() const { return !hasMathExpr() && IsAbsoluteLengthUnit(unit); }
 
+  /// Returns true if resolving this length requires font-table metrics (`ex`, `cap`, `ch`, `ic`,
+  /// `lh`, `r*`, or a deferred CSS math expression referencing one).
+  bool usesFontMetricUnit() const {
+    return IsFontMetricLengthUnit(unit) || (hasMathExpr() && mathExpr->usesFontMetricUnit());
+  }
+
   /**
    * Convert the length to pixels, following the CSS Values and Units Level 4 rules.
    *

@@ -637,4 +637,27 @@ TEST(TransformParserCss, RejectsTransformsThatOverflow) {
   EXPECT_THAT(parseAsCss("scale(1e200) scale(1e-200)"), NoParseError());
 }
 
+TEST(TransformParserCss, MathFunctionsAndDeferredScale) {
+  // Constant math functions fold eagerly.
+  EXPECT_THAT(parseAsCss("translate(calc(10px + 5px), max(4px, 8px))"),
+              ParseResultIs(TransformIs(1, 0, 0, 1, 15, 8)));
+  EXPECT_THAT(parseAsCss("scale(50%, calc(1 + 1))"),
+              ParseResultIs(TransformIs(0.5, 0, 0, 2, 0, 0)));
+  EXPECT_THAT(parseAsCss("rotate(calc(45deg * 2))"), ParseResultIs(TransformIs(0, 1, -1, 0, 0, 0)));
+
+  // Deferred font-metric scale: scale(calc(1lh / 24px)) evaluates against FontMetrics.lhPx.
+  const auto components =
+      css::parser::ValueParser::Parse("translate(1lh, 0.5lh) scale(calc(1lh / 24px))");
+  auto parsed = CssTransformParser::Parse(components);
+  ASSERT_THAT(parsed, NoParseError());
+
+  FontMetrics fm;
+  fm.fontSize = 16.0;
+  fm.lhPx = 20.0;
+  const Transform2d resolved = parsed.result().compute(Box2d::FromXYWH(0, 0, 100, 100), fm);
+  // Column-matrix product: T(20, 10) * S(20/24). Donner operator* is left-first: S * T.
+  const double s = 20.0 / 24.0;
+  EXPECT_THAT(resolved, TransformIs(s, 0, 0, s, 20.0, 10.0));
+}
+
 }  // namespace donner::svg::parser

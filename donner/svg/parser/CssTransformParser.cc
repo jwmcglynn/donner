@@ -1,6 +1,9 @@
 #include "donner/svg/parser/CssTransformParser.h"
 
+#include <array>
+
 #include "donner/base/FileOffset.h"
+#include "donner/css/parser/CssMathParser.h"
 #include "donner/svg/parser/AngleParser.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
 
@@ -10,23 +13,6 @@ namespace {
 
 [[gnu::noinline]] ParseDiagnostic TransformErrorAt(std::string_view reason, FileOffset offset) {
   return ParseDiagnostic::Error(RcString(reason), offset);
-}
-
-/**
- * Create a Transform from the CSS "skew" function parameters, alpha and theta. Note that skew is
- * deprecated in favor of skewX/skewY.
- *
- * @param thetaAlpha Angle in radians.
- * @param thetaBeta Angle in radians.
- */
-static Transform2d Skew(double thetaAlpha, double thetaBeta) {
-  const double shearX = std::tan(thetaAlpha);
-  const double shearY = std::tan(thetaBeta);
-
-  Transform2d result;
-  result.data[2] = shearX;
-  result.data[1] = shearY;
-  return result;
 }
 
 class ComponentValueParser {
@@ -66,11 +52,19 @@ public:
     }
   }
 
-  ParseResult<double> readNumber() {
+  ParseResult<CssMathScalar> readNumber() {
     if (!components_.empty()) {
+      if (css::parser::IsMathFunction(components_.front())) {
+        auto parsed = css::parser::ParseMathNumber(components_.front());
+        if (parsed.hasError()) {
+          return std::move(parsed.error());
+        }
+        components_ = components_.subspan(1);
+        return std::move(parsed.result());
+      }
       if (const auto* number = components_.front().tryGetToken<css::Token::Number>()) {
         components_ = components_.subspan(1);
-        return number->value;
+        return CssMathScalar(number->value);
       } else {
         return TransformErrorAt("Expected a number", components_.front().sourceOffset());
       }
@@ -79,7 +73,34 @@ public:
     return TransformErrorAt("Not enough parameters", FileOffset::EndOfString());
   }
 
-  std::optional<ParseDiagnostic> readNumbers(std::span<double> resultStorage) {
+  ParseResult<CssMathScalar> readScaleFactor() {
+    if (!components_.empty()) {
+      if (css::parser::IsMathFunction(components_.front())) {
+        auto parsed = css::parser::ParseMathNumberOrPercentage(components_.front(),
+                                                               /*scalePercentZeroToOne=*/true);
+        if (parsed.hasError()) {
+          return std::move(parsed.error());
+        }
+        CssMathScalar result = std::move(parsed.result());
+        result.isPercentage = false;
+        components_ = components_.subspan(1);
+        return result;
+      }
+      if (const auto* number = components_.front().tryGetToken<css::Token::Number>()) {
+        components_ = components_.subspan(1);
+        return CssMathScalar(number->value);
+      }
+      if (const auto* pct = components_.front().tryGetToken<css::Token::Percentage>()) {
+        components_ = components_.subspan(1);
+        return CssMathScalar(pct->value / 100.0);
+      }
+      return TransformErrorAt("Expected a number", components_.front().sourceOffset());
+    }
+
+    return TransformErrorAt("Not enough parameters", FileOffset::EndOfString());
+  }
+
+  std::optional<ParseDiagnostic> readNumbers(std::span<CssMathScalar> resultStorage) {
     for (size_t i = 0; i < resultStorage.size(); ++i) {
       if (i != 0) {
         skipWhitespace();
@@ -95,7 +116,7 @@ public:
         return std::move(maybeNumber.error());
       }
 
-      resultStorage[i] = maybeNumber.result();
+      resultStorage[i] = std::move(maybeNumber.result());
     }
 
     return std::nullopt;
@@ -115,15 +136,15 @@ public:
     return TransformErrorAt("Not enough parameters", FileOffset::EndOfString());
   }
 
-  ParseResult<double> readAngle(AngleParseOptions options) {
+  ParseResult<CssMathScalar> readAngle(AngleParseOptions options) {
     if (!components_.empty()) {
-      auto result = ParseAngle(components_.front(), options);
+      auto result = ParseAngleOrDeferred(components_.front(), options);
       if (result.hasError()) {
         return std::move(result.error());
       }
 
       components_ = components_.subspan(1);
-      return result.result();
+      return std::move(result.result());
     }
 
     return TransformErrorAt("Not enough parameters", FileOffset::EndOfString());
@@ -193,26 +214,26 @@ public:
       } else if (name.equalsLowercase("scale")) {
         return parseScale(subparser);
       } else if (name.equalsLowercase("scalex")) {
-        auto result = parseSingleNumber(subparser);
+        auto result = parseSingleScaleFactor(subparser);
         if (result.hasError()) {
           return std::move(result.error());
         }
 
-        transform_.appendTransform(Transform2d::Scale(Vector2d(result.result(), 1.0)));
+        transform_.appendScale(std::move(result.result()), CssMathScalar(1.0));
       } else if (name.equalsLowercase("scaley")) {
-        auto result = parseSingleNumber(subparser);
+        auto result = parseSingleScaleFactor(subparser);
         if (result.hasError()) {
           return std::move(result.error());
         }
 
-        transform_.appendTransform(Transform2d::Scale(Vector2d(1.0, result.result())));
+        transform_.appendScale(CssMathScalar(1.0), std::move(result.result()));
       } else if (name.equalsLowercase("rotate")) {
         auto result = parseSingleAngle(subparser, AngleParseOptions::AllowBareZero);
         if (result.hasError()) {
           return std::move(result.error());
         }
 
-        transform_.appendTransform(Transform2d::Rotate(result.result()));
+        transform_.appendRotate(std::move(result.result()));
       } else if (name.equalsLowercase("skew")) {
         return parseSkew(subparser);
       } else if (name.equalsLowercase("skewx")) {
@@ -221,14 +242,14 @@ public:
           return std::move(result.error());
         }
 
-        transform_.appendTransform(Transform2d::SkewX(result.result()));
+        transform_.appendSkew(std::move(result.result()), CssMathScalar(0.0));
       } else if (name.equalsLowercase("skewy")) {
         auto result = parseSingleAngle(subparser, AngleParseOptions::AllowBareZero);
         if (result.hasError()) {
           return std::move(result.error());
         }
 
-        transform_.appendTransform(Transform2d::SkewY(result.result()));
+        transform_.appendSkew(CssMathScalar(0.0), std::move(result.result()));
       } else {
         ParseDiagnostic err;
         err.reason = "Unexpected function '" + name + "'";
@@ -243,8 +264,8 @@ public:
     return std::nullopt;
   }
 
-  ParseResult<double> parseSingleNumber(ComponentValueParser& subparser) {
-    auto maybeNumber = subparser.readNumber();
+  ParseResult<CssMathScalar> parseSingleScaleFactor(ComponentValueParser& subparser) {
+    auto maybeNumber = subparser.readScaleFactor();
     if (maybeNumber.hasError()) {
       return std::move(maybeNumber.error());
     }
@@ -271,8 +292,8 @@ public:
     return maybeLength;
   }
 
-  ParseResult<double> parseSingleAngle(ComponentValueParser& subparser,
-                                       AngleParseOptions options = AngleParseOptions::None) {
+  ParseResult<CssMathScalar> parseSingleAngle(ComponentValueParser& subparser,
+                                              AngleParseOptions options = AngleParseOptions::None) {
     auto maybeAngle = subparser.readAngle(options);
     if (maybeAngle.hasError()) {
       return std::move(maybeAngle.error());
@@ -287,8 +308,8 @@ public:
   }
 
   std::optional<ParseDiagnostic> parseMatrix(ComponentValueParser& subparser) {
-    Transform2d t(Transform2d::uninitialized);
-    if (auto error = subparser.readNumbers(t.data)) {
+    std::array<CssMathScalar, 6> entries;
+    if (auto error = subparser.readNumbers(entries)) {
       return std::move(error.value());
     }
 
@@ -298,7 +319,7 @@ public:
                               subparser.sourceOffset());
     }
 
-    transform_.appendTransform(t);
+    transform_.appendMatrix(std::move(entries));
     return std::nullopt;
   }
 
@@ -340,8 +361,8 @@ public:
   }
 
   std::optional<ParseDiagnostic> parseScale(ComponentValueParser& subparser) {
-    // Accept either 1 or 2 numbers.
-    auto maybeSx = subparser.readNumber();
+    // Accept either 1 or 2 numbers/percentages.
+    auto maybeSx = subparser.readScaleFactor();
     if (maybeSx.hasError()) {
       return std::move(maybeSx.error());
     }
@@ -350,7 +371,8 @@ public:
 
     if (subparser.isEOF()) {
       // Only one parameter provided, use Sx for both x and y.
-      transform_.appendTransform(Transform2d::Scale(Vector2d(maybeSx.result(), maybeSx.result())));
+      const CssMathScalar sx = maybeSx.result();
+      transform_.appendScale(sx, sx);
     } else {
       if (subparser.tryConsumeToken<css::Token::Comma>()) {
         subparser.skipWhitespace();
@@ -358,12 +380,12 @@ public:
         return TransformErrorAt("Expected a comma", subparser.sourceOffset());
       }
 
-      auto maybeSy = subparser.readNumber();
+      auto maybeSy = subparser.readScaleFactor();
       if (maybeSy.hasError()) {
         return std::move(maybeSy.error());
       }
 
-      transform_.appendTransform(Transform2d::Scale(Vector2d(maybeSx.result(), maybeSy.result())));
+      transform_.appendScale(std::move(maybeSx.result()), std::move(maybeSy.result()));
     }
 
     subparser.skipWhitespace();
@@ -387,7 +409,7 @@ public:
 
     if (subparser.isEOF()) {
       // Only one parameter provided, use zero for theta.
-      transform_.appendTransform(Skew(maybeAlpha.result(), 0.0));
+      transform_.appendSkew(std::move(maybeAlpha.result()), CssMathScalar(0.0));
     } else {
       if (subparser.tryConsumeToken<css::Token::Comma>()) {
         subparser.skipWhitespace();
@@ -400,7 +422,7 @@ public:
         return std::move(maybeTheta.error());
       }
 
-      transform_.appendTransform(Skew(maybeAlpha.result(), maybeTheta.result()));
+      transform_.appendSkew(std::move(maybeAlpha.result()), std::move(maybeTheta.result()));
     }
 
     subparser.skipWhitespace();

@@ -28,7 +28,9 @@
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
 #include "donner/svg/core/TransformOrigin.h"
 #include "donner/svg/parser/CssTransformParser.h"
@@ -190,22 +192,71 @@ void ApplyUnparsedProperties(SizedElementProperties& properties,
 }
 
 template <typename T, PropertyCascade kCascade>
-bool IsAbsolute(const Property<T, kCascade>& property) {
-  // Guard on the *resolved value*, not isSpecified(): a property specified as
-  // inherit/initial/unset is isSpecified()==true but resolves to no value, so
-  // pairing isSpecified() with a value access would abort (e.g. a root
-  // <svg width="inherit">). A property is a definite absolute size only when it
-  // resolves to an absolute Length.
+bool IsDefiniteRootSize(const Property<T, kCascade>& property) {
   const std::optional<T> value = property.get();
-  return value.has_value() && value->isAbsoluteSize();
+  return value.has_value() && !value->usesPercentage();
 }
 
 template <typename T, PropertyCascade kCascade>
-double GetDefiniteSize(const Property<T, kCascade>& property) {
-  assert(IsAbsolute(property) && "Property must be absolute to get definite size");
+double GetDefiniteRootSize(const Property<T, kCascade>& property, const Box2d& viewportBox,
+                           const FontMetrics& fontMetrics, Lengthd::Extent extent) {
+  assert(IsDefiniteRootSize(property) && "Property must be definite to get definite size");
+  return property.get().value().toPixels(viewportBox, fontMetrics, extent);
+}
 
-  // Since we know the size is absolute, we don't need to specify a real viewBox or FontMetrics.
-  return property.get().value().toPixels(Box2d::CreateEmpty(Vector2d()), FontMetrics());
+Vector2d ResolveSingleDefiniteRootSize(const SizedElementProperties& properties, bool definiteWidth,
+                                       const Box2d& canvasMaxBounds,
+                                       const FontMetrics& rootFontMetrics,
+                                       std::optional<float> maybeAspectRatio,
+                                       const PreserveAspectRatio& preserveAspectRatio) {
+  if (maybeAspectRatio && preserveAspectRatio != PreserveAspectRatio::None()) {
+    if (!definiteWidth) {
+      const double height = GetDefiniteRootSize(properties.height, canvasMaxBounds, rootFontMetrics,
+                                                Lengthd::Extent::Y);
+      return Vector2d(height * maybeAspectRatio.value(), height);
+    }
+    const double width =
+        GetDefiniteRootSize(properties.width, canvasMaxBounds, rootFontMetrics, Lengthd::Extent::X);
+    return Vector2d(width, width / maybeAspectRatio.value());
+  }
+  if (!definiteWidth) {
+    return Vector2d(canvasMaxBounds.size().x,
+                    GetDefiniteRootSize(properties.height, canvasMaxBounds, rootFontMetrics,
+                                        Lengthd::Extent::Y));
+  }
+  return Vector2d(
+      GetDefiniteRootSize(properties.width, canvasMaxBounds, rootFontMetrics, Lengthd::Extent::X),
+      canvasMaxBounds.size().y);
+}
+
+void ApplyUnparsedRootSizeProperties(const PropertyRegistry& props,
+                                     SizedElementProperties& effective) {
+  for (const auto& [name, property] : props.unparsedProperties) {
+    if (name != "width" && name != "height") {
+      continue;
+    }
+    if (const SizedElementPresentationAttributeParseFn* parseFn =
+            kProperties.find(static_cast<std::string_view>(name))) {
+      std::ignore = (*parseFn)(effective, parser::PropertyParseFnParams::Create(
+                                              property, parser::PropertyParseBehavior::Default));
+    }
+  }
+}
+
+SizedElementProperties EffectiveRootSizeProperties(Registry& registry, EntityHandle root,
+                                                   bool allowMutation = true) {
+  SizedElementProperties effective = root.get<SizedElementComponent>().properties;
+  const ComputedStyleComponent* computedStyle = root.try_get<ComputedStyleComponent>();
+  if (allowMutation && (!computedStyle || !computedStyle->properties())) {
+    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+    computedStyle = &StyleSystem().computeStyle(root, disabledSink);
+  }
+  if (computedStyle && computedStyle->properties()) {
+    ApplyUnparsedRootSizeProperties(*computedStyle->properties(), effective);
+  } else if (const auto* styleComp = root.try_get<StyleComponent>()) {
+    ApplyUnparsedRootSizeProperties(styleComp->properties(), effective);
+  }
+  return effective;
 }
 
 Box2d GetViewBoxInternal(Registry& registry, Entity rootEntity, std::optional<Box2d> parentViewBox,
@@ -225,7 +276,10 @@ Box2d GetViewBoxInternal(Registry& registry, Entity rootEntity, std::optional<Bo
 
         const ComputedSizedElementComponent& computedSizedElement =
             LayoutSystem().createComputedSizedElementComponentWithStyle(
-                handle, computedStyle, FontMetrics(), disabledSink);
+                handle, computedStyle,
+                LayoutSystem::resolveFontMetrics(registry, currentEntity,
+                                                 parentViewBox.value_or(Box2d())),
+                disabledSink);
         return computedSizedElement.bounds;
       }
     }
@@ -346,17 +400,141 @@ ParseResult<bool> ParseSizedElementPresentationAttribute(
   return false;
 }
 
-std::optional<float> LayoutSystem::intrinsicAspectRatio(EntityHandle entity) const {
-  const SizedElementProperties& properties = entity.get<SizedElementComponent>().properties;
+namespace {
+
+const PropertyRegistry* TryComputedProperties(const Registry& registry, Entity entity) {
+  if (entity == entt::null || !registry.valid(entity)) {
+    return nullptr;
+  }
+  const auto* style = registry.try_get<ComputedStyleComponent>(entity);
+  return (style && style->properties()) ? &*style->properties() : nullptr;
+}
+
+FontMetrics DeclaringMetricsForAncestorHops(const Registry& registry, Entity entity, uint16_t hops,
+                                            const FontMetrics& baseMetrics) {
+  FontMetrics evalMetrics = baseMetrics;
+  if (hops == 0) {
+    return evalMetrics;
+  }
+  Entity declaring = entity;
+  for (uint16_t hop = 0; hop < hops; ++hop) {
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(declaring);
+    if (!tree || tree->parent() == entt::null || !registry.valid(tree->parent())) {
+      break;
+    }
+    declaring = tree->parent();
+  }
+  if (const auto* declaringProps = TryComputedProperties(registry, declaring)) {
+    const double declaringFs = declaringProps->fontSize.get().value().value;
+    if (std::isfinite(declaringFs) && declaringFs >= 0.0) {
+      evalMetrics.fontSize = declaringFs;
+      evalMetrics.lhPx = 1.2 * declaringFs;
+      const auto* docCtx = registry.ctx().find<SVGDocumentContext>();
+      if (docCtx && declaring == docCtx->rootEntity) {
+        evalMetrics.rootLhPx = 1.2 * declaringFs;
+      }
+    }
+  }
+  return evalMetrics;
+}
+
+void ApplyStyleFontAndLineHeight(const Registry& registry, Entity entity,
+                                 const PropertyRegistry& props, const Box2d& viewBox,
+                                 FontMetrics& metrics, double& outFontSize,
+                                 std::optional<double>& outLhPx) {
+  const double fs = props.fontSize.get().value().value;
+  if (!std::isfinite(fs) || fs < 0.0) {
+    return;
+  }
+  outFontSize = fs;
+  outLhPx = 1.2 * fs;
+  const LineHeight lh = props.lineHeight.get().value();
+  if (lh.isNumber()) {
+    const FontMetrics evalMetrics =
+        DeclaringMetricsForAncestorHops(registry, entity, lh.ancestorHops, metrics);
+    outLhPx = lh.number.evaluate(viewBox, evalMetrics) * fs;
+  } else if (lh.isLength()) {
+    const FontMetrics evalMetrics =
+        DeclaringMetricsForAncestorHops(registry, entity, lh.ancestorHops, metrics);
+    outLhPx = lh.length.toPixels(viewBox, evalMetrics, Lengthd::Extent::Y);
+  }
+}
+
+std::optional<Vector2d> ResolveFallbackViewportSize(const SVGDocumentContext* docCtx,
+                                                    const Box2d& viewBox) {
+  if (docCtx && docCtx->canvasSize) {
+    return Vector2d(static_cast<double>(docCtx->canvasSize->x),
+                    static_cast<double>(docCtx->canvasSize->y));
+  }
+  if (!viewBox.isEmpty()) {
+    return viewBox.size();
+  }
+  return std::nullopt;
+}
+
+void ApplyRootFallbackFontMetrics(const Registry& registry, const SVGDocumentContext* docCtx,
+                                  const Box2d& viewBox, FontMetrics& metrics) {
+  if (!docCtx) {
+    return;
+  }
+  if (const auto* rootProps = TryComputedProperties(registry, docCtx->rootEntity)) {
+    ApplyStyleFontAndLineHeight(registry, docCtx->rootEntity, *rootProps, viewBox, metrics,
+                                metrics.rootFontSize, metrics.rootLhPx);
+    const WritingMode rootWm = rootProps->writingMode.get().value();
+    metrics.rootVerticalWritingMode =
+        (rootWm == WritingMode::VerticalRl || rootWm == WritingMode::VerticalLr);
+  }
+}
+
+}  // namespace
+
+FontMetrics LayoutSystem::resolveFontMetrics(Registry& registry, Entity entity,
+                                             const Box2d& viewBox, bool needsFontTableMetrics) {
+  if (needsFontTableMetrics) {
+    if (const auto* provider = registry.ctx().find<FontMetricsProvider>();
+        provider && provider->resolve) {
+      return provider->resolve(registry, entity, viewBox);
+    }
+  }
+  FontMetrics metrics;
+  const auto* docCtx = registry.ctx().find<SVGDocumentContext>();
+  metrics.viewportSize = ResolveFallbackViewportSize(docCtx, viewBox);
+  ApplyRootFallbackFontMetrics(registry, docCtx, viewBox, metrics);
+  if (docCtx && entity == docCtx->rootEntity) {
+    metrics.fontSize = metrics.rootFontSize;
+    metrics.lhPx = metrics.rootLhPx;
+  } else if (const auto* props = TryComputedProperties(registry, entity)) {
+    ApplyStyleFontAndLineHeight(registry, entity, *props, viewBox, metrics, metrics.fontSize,
+                                metrics.lhPx);
+  }
+  return metrics;
+}
+
+std::optional<float> LayoutSystem::intrinsicAspectRatio(EntityHandle entity,
+                                                        bool allowMutation) const {
+  Registry& registry = *entity.registry();
+  const SizedElementProperties properties =
+      (registry.ctx().get<SVGDocumentContext>().rootEntity == entity.entity())
+          ? EffectiveRootSizeProperties(registry, entity, allowMutation)
+          : entity.get<SizedElementComponent>().properties;
 
   // Calculate the intrinsic aspect ratio per
   // https://svgwg.org/svg2-draft/coords.html#SizingSVGInCSS.
 
-  // > 1. If the width and height sizing properties on the 'svg' element are both absolute values:
-  if (IsAbsolute(properties.width) && IsAbsolute(properties.height)) {
-    // > 1. return width / height
-    // Since we know the size is absolute, we don't need to specify a real viewBox or FontMetrics.
-    return GetDefiniteSize(properties.width) / GetDefiniteSize(properties.height);
+  // > 1. If the width and height sizing properties on the 'svg' element are both definite values:
+  if (IsDefiniteRootSize(properties.width) && IsDefiniteRootSize(properties.height)) {
+    const auto& ctx = registry.ctx().get<SVGDocumentContext>();
+    const Box2d canvasMaxBounds = Box2d::WithSize(
+        ctx.canvasSize.has_value() ? *ctx.canvasSize : Vector2i(kDefaultWidth, kDefaultHeight));
+    const FontMetrics fontMetrics =
+        resolveFontMetrics(registry, entity.entity(), canvasMaxBounds, allowMutation);
+    const double width =
+        GetDefiniteRootSize(properties.width, canvasMaxBounds, fontMetrics, Lengthd::Extent::X);
+    const double height =
+        GetDefiniteRootSize(properties.height, canvasMaxBounds, fontMetrics, Lengthd::Extent::Y);
+    if (height > 0.0 && std::isfinite(width / height)) {
+      return static_cast<float>(width / height);
+    }
   }
 
   // TODO(svg views): Do not handle "2. If an SVG View is active", this feature is not supported.
@@ -425,9 +603,36 @@ bool LayoutSystem::overridesViewBox(EntityHandle entity) const {
   return false;
 }
 
+static bool IsCleanRenderTreeForCachedCanvasSize(const Registry& registry) {
+  const auto* state = registry.ctx().find<RenderTreeState>();
+  if (!state || !state->hasBeenBuilt || state->hasUnrenderedChanges || state->needsFullRebuild ||
+      state->needsFullStyleRecompute) {
+    return false;
+  }
+  const auto dirtyView = registry.view<const DirtyFlagsComponent>();
+  return dirtyView.begin() == dirtyView.end();
+}
+
+static std::optional<Vector2i> TryCachedReadOnlyCanvasSize(const Registry& registry,
+                                                           bool allowMutation) {
+  if (allowMutation || !IsCleanRenderTreeForCachedCanvasSize(registry)) {
+    return std::nullopt;
+  }
+  const auto& ctx = registry.ctx().get<SVGDocumentContext>();
+  const auto* computed = registry.try_get<ComputedSizedElementComponent>(ctx.rootEntity);
+  if (!computed || computed->bounds.width() <= 0.0 || computed->bounds.height() <= 0.0) {
+    return std::nullopt;
+  }
+  return RoundSize(computed->bounds.size());
+}
+
 Vector2i LayoutSystem::calculateCanvasScaledDocumentSize(Registry& registry,
-                                                         InvalidSizeBehavior behavior) const {
-  const Vector2d documentSize = calculateRawDocumentSize(registry);
+                                                         InvalidSizeBehavior behavior,
+                                                         bool allowMutation) const {
+  if (const auto cachedSize = TryCachedReadOnlyCanvasSize(registry, allowMutation)) {
+    return *cachedSize;
+  }
+  const Vector2d documentSize = calculateRawDocumentSize(registry, allowMutation);
   const auto& ctx = registry.ctx().get<SVGDocumentContext>();
 
   std::optional<Vector2i> maybeCanvasSize = ctx.canvasSize;
@@ -463,8 +668,10 @@ Transform2d LayoutSystem::getRawEntityFromParentTransform(EntityHandle entity) {
   const ComputedStyleComponent& style =
       components::StyleSystem().computeStyle(entity, disabledSink);
 
+  const FontMetrics fontMetrics =
+      resolveFontMetrics(*entity.registry(), entity.entity(), getViewBox(entity));
   const ComputedLocalTransformComponent& computedTransform =
-      createComputedLocalTransformComponentWithStyle(entity, style, FontMetrics(), disabledSink);
+      createComputedLocalTransformComponentWithStyle(entity, style, fontMetrics, disabledSink);
 
   return computedTransform.parentFromEntity;
 }
@@ -474,8 +681,10 @@ Transform2d LayoutSystem::getEntityFromParentTransform(EntityHandle entity) {
   const ComputedStyleComponent& style =
       components::StyleSystem().computeStyle(entity, disabledSink);
 
+  const FontMetrics fontMetrics =
+      resolveFontMetrics(*entity.registry(), entity.entity(), getViewBox(entity));
   const ComputedLocalTransformComponent& computedTransform =
-      createComputedLocalTransformComponentWithStyle(entity, style, FontMetrics(), disabledSink);
+      createComputedLocalTransformComponentWithStyle(entity, style, fontMetrics, disabledSink);
 
   // Apply the transform-origin pivot: translate the origin to (0,0), apply the element transform,
   // then translate back. Donner's `operator*` is left-first (`A * B` applies A, then B), so the
@@ -493,8 +702,9 @@ Transform2d LayoutSystem::getCanvasFromDocumentTransform(Registry& registry) {
     const ComputedStyleComponent& computedStyle =
         StyleSystem().computeStyle(rootEntity, disabledSink);
 
+    const FontMetrics fontMetrics = resolveFontMetrics(registry, rootEntity.entity(), Box2d());
     const ComputedSizedElementComponent& computedSizedElement =
-        createComputedSizedElementComponentWithStyle(rootEntity, computedStyle, FontMetrics(),
+        createComputedSizedElementComponentWithStyle(rootEntity, computedStyle, fontMetrics,
                                                      disabledSink);
     return elementContentFromViewBoxTransform(rootEntity, computedSizedElement);
   } else {
@@ -530,8 +740,8 @@ Transform2d LayoutSystem::getEntityContentFromEntityTransform(EntityHandle entit
       // refX/refY resolve against the symbol's viewBox; percentages (and the
       // left/center/right / top/center/bottom keywords, which the parser maps to percentages)
       // use the viewBox width/height as the basis.
-      // TODO: Plumb FontMetrics so font-relative refX/refY units resolve correctly.
-      const FontMetrics fontMetrics;
+      const FontMetrics fontMetrics =
+          resolveFontMetrics(*entity.registry(), entity.entity(), viewBox);
       const double refXPixels =
           symbolComponent->refX.toPixels(viewBox, fontMetrics, Lengthd::Extent::X);
       const double refYPixels =
@@ -558,15 +768,19 @@ Transform2d LayoutSystem::getEntityContentFromEntityTransform(EntityHandle entit
       }
       const ComputedStyleComponent& computedStyle =
           StyleSystem().computeStyle(entity, disabledSink);
+      const FontMetrics fontMetrics =
+          resolveFontMetrics(*entity.registry(), entity.entity(), Box2d());
       return Transform2d::Translate(createComputedSizedElementComponentWithStyle(
-                                        entity, computedStyle, FontMetrics(), disabledSink)
+                                        entity, computedStyle, fontMetrics, disabledSink)
                                         .bounds.topLeft);
     }
 
     const ComputedStyleComponent& computedStyle = StyleSystem().computeStyle(entity, disabledSink);
+    const FontMetrics fontMetrics =
+        resolveFontMetrics(*entity.registry(), entity.entity(), Box2d());
 
     const ComputedSizedElementComponent& computedSizedElement =
-        createComputedSizedElementComponentWithStyle(entity, computedStyle, FontMetrics(),
+        createComputedSizedElementComponentWithStyle(entity, computedStyle, fontMetrics,
                                                      disabledSink);
     const Transform2d viewBoxTransform =
         elementContentFromViewBoxTransform(entity, computedSizedElement);
@@ -768,6 +982,37 @@ Transform2d LayoutSystem::elementContentFromViewBoxTransform(
   }
 }
 
+namespace {
+
+bool SizedElementUsesFontMetrics(const SizedElementComponent& component,
+                                 const ComputedStyleComponent& style) {
+  if (style.properties() && !style.properties()->unparsedProperties.empty()) {
+    return true;
+  }
+  const auto& props = component.properties;
+  return (props.x.get().has_value() && props.x.get()->usesFontMetricUnit()) ||
+         (props.y.get().has_value() && props.y.get()->usesFontMetricUnit()) ||
+         (props.width.get().has_value() && props.width.get()->usesFontMetricUnit()) ||
+         (props.height.get().has_value() && props.height.get()->usesFontMetricUnit());
+}
+
+bool TransformUsesFontMetrics(const TransformComponent& transform,
+                              const ComputedStyleComponent& style) {
+  if (transform.transform.isSpecified()) {
+    return true;
+  }
+  if (!style.properties()) {
+    return false;
+  }
+  if (style.properties()->unparsedProperties.contains(RcString("transform"))) {
+    return true;
+  }
+  const TransformOrigin origin = style.properties()->transformOrigin.get().value();
+  return origin.x.usesFontMetricUnit() || origin.y.usesFontMetricUnit();
+}
+
+}  // namespace
+
 void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
                                                     ParseWarningSink& warningSink) {
   registry.clear<ComputedAbsoluteTransformComponent>();
@@ -775,15 +1020,19 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
   for (auto view = registry.view<SizedElementComponent, ComputedStyleComponent>();
        auto entity : view) {
     auto [component, style] = view.get(entity);
-    createComputedSizedElementComponentWithStyle(EntityHandle(registry, entity), style,
-                                                 FontMetrics(), warningSink);
+    const EntityHandle handle(registry, entity);
+    const FontMetrics fontMetrics = resolveFontMetrics(
+        registry, entity, Box2d(), SizedElementUsesFontMetrics(component, style));
+    createComputedSizedElementComponentWithStyle(handle, style, fontMetrics, warningSink);
   }
 
   for (auto view = registry.view<TransformComponent, ComputedStyleComponent>();
        auto entity : view) {
     auto [transform, style] = view.get(entity);
-    createComputedLocalTransformComponentWithStyle(EntityHandle(registry, entity), style,
-                                                   FontMetrics(), warningSink);
+    const EntityHandle handle(registry, entity);
+    const FontMetrics fontMetrics =
+        resolveFontMetrics(registry, entity, Box2d(), TransformUsesFontMetrics(transform, style));
+    createComputedLocalTransformComponentWithStyle(handle, style, fontMetrics, warningSink);
   }
 
   // Now traverse the tree from the root down and compute values that inherit from the parent.
@@ -817,11 +1066,12 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
 
 void LayoutSystem::recomputeInvalidatedLayout(EntityHandle entity, ParseWarningSink& warningSink) {
   const auto& style = entity.get<ComputedStyleComponent>();
+  const FontMetrics fontMetrics = resolveFontMetrics(*entity.registry(), entity.entity(), Box2d());
   if (entity.all_of<SizedElementComponent>()) {
-    createComputedSizedElementComponentWithStyle(entity, style, FontMetrics(), warningSink);
+    createComputedSizedElementComponentWithStyle(entity, style, fontMetrics, warningSink);
   }
   if (entity.all_of<TransformComponent>()) {
-    createComputedLocalTransformComponentWithStyle(entity, style, FontMetrics(), warningSink);
+    createComputedLocalTransformComponentWithStyle(entity, style, fontMetrics, warningSink);
   }
   invalidateAbsoluteTransforms(entity);
   std::ignore = getViewBox(entity);
@@ -982,17 +1232,20 @@ Box2d LayoutSystem::calculateSizedElementBounds(EntityHandle entity,
   return Box2d(origin, origin + size);
 }
 
-Vector2d LayoutSystem::calculateRawDocumentSize(Registry& registry) const {
+Vector2d LayoutSystem::calculateRawDocumentSize(Registry& registry, bool allowMutation) const {
   const auto& ctx = registry.ctx().get<SVGDocumentContext>();
   const EntityHandle root(registry, ctx.rootEntity);
-  const SizedElementProperties& properties = root.get<SizedElementComponent>().properties;
+  const SizedElementProperties properties =
+      EffectiveRootSizeProperties(registry, root, allowMutation);
 
   const std::optional<Vector2i> maybeCanvasSize = ctx.canvasSize;
   const Box2d canvasMaxBounds = Box2d::WithSize(
       maybeCanvasSize.has_value() ? *maybeCanvasSize : Vector2i(kDefaultWidth, kDefaultHeight));
+  const FontMetrics rootFontMetrics =
+      resolveFontMetrics(registry, ctx.rootEntity, canvasMaxBounds, allowMutation);
 
-  const bool definiteWidth = IsAbsolute(properties.width);
-  const bool definiteHeight = IsAbsolute(properties.height);
+  const bool definiteWidth = IsDefiniteRootSize(properties.width);
+  const bool definiteHeight = IsDefiniteRootSize(properties.height);
 
   // Determine the document size based on the CSS Default Sizing Algorithm:
   // https://www.w3.org/TR/css-images-3/#default-sizing-algorithm
@@ -1000,7 +1253,10 @@ Vector2d LayoutSystem::calculateRawDocumentSize(Registry& registry) const {
   // > If the specified size is a definite width and height, the concrete object size is given that
   // > width and height.
   if (definiteWidth && definiteHeight) {
-    return Vector2d(GetDefiniteSize(properties.width), GetDefiniteSize(properties.height));
+    return Vector2d(
+        GetDefiniteRootSize(properties.width, canvasMaxBounds, rootFontMetrics, Lengthd::Extent::X),
+        GetDefiniteRootSize(properties.height, canvasMaxBounds, rootFontMetrics,
+                            Lengthd::Extent::Y));
   }
 
   const PreserveAspectRatio preserveAspectRatio = GetPreserveAspectRatio(root);
@@ -1008,33 +1264,9 @@ Vector2d LayoutSystem::calculateRawDocumentSize(Registry& registry) const {
   // > If the specified size is only a width or height (but not both) then the concrete object size
   // > is given that specified width or height.
   if (definiteWidth || definiteHeight) {
-    // > The other dimension is calculated as follows:
-
-    // > 1. If the object has a natural aspect ratio, the missing dimension of the concrete object
-    // > size is calculated using that aspect ratio and the present dimension.
-    if (const auto maybeAspectRatio = intrinsicAspectRatio(root);
-        maybeAspectRatio && preserveAspectRatio != PreserveAspectRatio::None()) {
-      if (!definiteWidth) {
-        const double height = GetDefiniteSize(properties.height);
-        return Vector2d(height * maybeAspectRatio.value(), height);
-      } else {
-        const double width = GetDefiniteSize(properties.width);
-        return Vector2d(width, width / maybeAspectRatio.value());
-      }
-    }
-
-    // TODO(jwmcglynn): What are the objects "natural dimensions" for "2. Otherwise, if the missing
-    // dimension is present in the object's natural dimensions"
-
-    // > 3. Otherwise, the missing dimension of the concrete object size is taken from the default
-    // > object size.
-    // TODO(jwmcglynn): PreserveAspectRatio
-
-    if (!definiteWidth) {
-      return Vector2d(canvasMaxBounds.size().x, GetDefiniteSize(properties.height));
-    } else {
-      return Vector2d(GetDefiniteSize(properties.width), canvasMaxBounds.size().y);
-    }
+    return ResolveSingleDefiniteRootSize(properties, definiteWidth, canvasMaxBounds,
+                                         rootFontMetrics, intrinsicAspectRatio(root, allowMutation),
+                                         preserveAspectRatio);
   }
 
   // > If the specified size has no constraints:
@@ -1072,12 +1304,11 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
                                                      EntityHandle useEntity, Entity symbolEntity,
                                                      ShadowBranchType branchType,
                                                      ParseWarningSink& warningSink) {
-  // TODO: Plumb FontMetrics
-  FontMetrics fontMetrics;
-
   if (branchType != ShadowBranchType::Main) {
     return false;
   }
+
+  const FontMetrics fontMetrics = resolveFontMetrics(registry, shadowEntity, Box2d());
 
   // Must be sized elements
   const auto* parentSizedElement = useEntity.try_get<SizedElementComponent>();

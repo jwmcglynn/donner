@@ -187,7 +187,22 @@ bool ResolvedPaintContributesBounds(const components::ResolvedPaintServer& paint
          reference->fallback->resolve(currentColor, static_cast<float>(opacity)).a > 0u;
 }
 
-bool RenderingInstanceContributesBounds(const components::RenderingInstanceComponent& instance,
+double ResolveInstanceStrokeWidth(Registry& registry,
+                                  const components::RenderingInstanceComponent& instance,
+                                  const Lengthd& strokeWidth) {
+  if (!strokeWidth.hasMathExpr() &&
+      (strokeWidth.unit == Lengthd::Unit::None || strokeWidth.unit == Lengthd::Unit::Px)) {
+    return strokeWidth.value;
+  }
+  components::LayoutSystem layoutSystem;
+  const Box2d viewBox = layoutSystem.getViewBox(instance.dataHandle(registry));
+  const FontMetrics fontMetrics = components::LayoutSystem::resolveFontMetrics(
+      registry, instance.styleHandle(registry).entity(), viewBox, strokeWidth.usesFontMetricUnit());
+  return strokeWidth.toPixels(viewBox, fontMetrics, Lengthd::Extent::Mixed);
+}
+
+bool RenderingInstanceContributesBounds(Registry& registry,
+                                        const components::RenderingInstanceComponent& instance,
                                         const components::ComputedStyleComponent& style) {
   if (!style.properties()) {
     return true;
@@ -204,7 +219,7 @@ bool RenderingInstanceContributesBounds(const components::RenderingInstanceCompo
   const bool fillContributes = ResolvedPaintContributesBounds(
       instance.resolvedFill, currentColor, opacity * props.fillOpacity.get().value());
   const bool strokeContributes =
-      props.strokeWidth.get().value().value > 0.0 &&
+      ResolveInstanceStrokeWidth(registry, instance, props.strokeWidth.get().value()) > 0.0 &&
       ResolvedPaintContributesBounds(instance.resolvedStroke, currentColor,
                                      opacity * props.strokeOpacity.get().value());
   return fillContributes || strokeContributes;
@@ -321,14 +336,15 @@ bool AccumulateShapeInstanceBounds(Registry& registry,
                                    const components::ComputedPathComponent& path,
                                    std::optional<Box2d>& worldBounds) {
   const auto& style = instance.styleHandle(registry).get<components::ComputedStyleComponent>();
-  if (!RenderingInstanceContributesBounds(instance, style)) {
+  if (!RenderingInstanceContributesBounds(registry, instance, style)) {
     return true;
   }
 
   Box2d local = path.spline.bounds();
   if (style.properties()) {
     const auto& props = *style.properties();
-    const double strokeWidth = props.strokeWidth.get().value().value;
+    const double strokeWidth =
+        ResolveInstanceStrokeWidth(registry, instance, props.strokeWidth.get().value());
     if (ResolvedPaintContributesBounds(
             instance.resolvedStroke,
             props.color.get().value().resolve(css::RGBA::RGB(0, 0, 0), /*opacity=*/1.0f),

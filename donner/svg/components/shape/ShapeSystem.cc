@@ -61,19 +61,63 @@ private:
   std::shared_ptr<DocumentResourceFamilyBudget> family_;
 };
 
-/// Create a FontMetrics with viewport size and font-size context, so that CSS units
-/// (em/ex/ch/rem/vw/vh/vmin/vmax) resolve correctly.
+bool LengthPropUsesFontMetrics(const std::optional<Lengthd>& value) {
+  return value.has_value() && value->usesFontMetricUnit();
+}
+
+template <typename ShapeType>
+bool ShapeUsesFontMetricUnit(const ShapeType&, const ComputedStyleComponent& style) {
+  return style.properties() && !style.properties()->unparsedProperties.empty();
+}
+
+bool ShapeUsesFontMetricUnit(const RectComponent& rect, const ComputedStyleComponent& style) {
+  if (style.properties() && !style.properties()->unparsedProperties.empty()) {
+    return true;
+  }
+  const auto& p = rect.properties;
+  return LengthPropUsesFontMetrics(p.x.get()) || LengthPropUsesFontMetrics(p.y.get()) ||
+         LengthPropUsesFontMetrics(p.width.get()) || LengthPropUsesFontMetrics(p.height.get()) ||
+         LengthPropUsesFontMetrics(p.rx.get()) || LengthPropUsesFontMetrics(p.ry.get());
+}
+
+bool ShapeUsesFontMetricUnit(const CircleComponent& circle, const ComputedStyleComponent& style) {
+  if (style.properties() && !style.properties()->unparsedProperties.empty()) {
+    return true;
+  }
+  const auto& p = circle.properties;
+  return LengthPropUsesFontMetrics(p.cx.get()) || LengthPropUsesFontMetrics(p.cy.get()) ||
+         LengthPropUsesFontMetrics(p.r.get());
+}
+
+bool ShapeUsesFontMetricUnit(const EllipseComponent& ellipse, const ComputedStyleComponent& style) {
+  if (style.properties() && !style.properties()->unparsedProperties.empty()) {
+    return true;
+  }
+  const auto& p = ellipse.properties;
+  return LengthPropUsesFontMetrics(p.cx.get()) || LengthPropUsesFontMetrics(p.cy.get()) ||
+         LengthPropUsesFontMetrics(p.rx.get()) || LengthPropUsesFontMetrics(p.ry.get());
+}
+
+bool ShapeUsesFontMetricUnit(const LineComponent& line, const ComputedStyleComponent& style) {
+  if (style.properties() && !style.properties()->unparsedProperties.empty()) {
+    return true;
+  }
+  return line.x1.usesFontMetricUnit() || line.y1.usesFontMetricUnit() ||
+         line.x2.usesFontMetricUnit() || line.y2.usesFontMetricUnit();
+}
+
+/// Create a FontMetrics with viewport size and full CSS Values 4 font-metric context
+/// (em/ex/cap/ch/ic/lh/rem/r*/vw/vh/vi/vb/vmin/vmax/sv*/lv*/dv*).
 FontMetrics fontMetricsForElement(Registry& registry, const ComputedStyleComponent& style,
-                                  Entity entity) {
-  FontMetrics metrics;
+                                  Entity entity, bool needsFontTableMetrics = true) {
+  FontMetrics metrics =
+      LayoutSystem::resolveFontMetrics(registry, entity, Box2d(), needsFontTableMetrics);
 
   if (auto* ctx = registry.ctx().find<SVGDocumentContext>()) {
-    // Viewport size for vw/vh/vmin/vmax.
     if (ctx->canvasSize) {
       metrics.viewportSize = Vector2d(static_cast<double>(ctx->canvasSize->x),
                                       static_cast<double>(ctx->canvasSize->y));
     }
-
     // Root font-size for rem units.
     if (ctx->rootEntity != entt::null) {
       if (const auto* rootStyle = registry.try_get<ComputedStyleComponent>(ctx->rootEntity)) {
@@ -96,11 +140,14 @@ FontMetrics fontMetricsForElement(Registry& registry, const ComputedStyleCompone
   }
 
 #ifdef DONNER_TEXT_ENABLED
-  if (auto* textEngine = registry.ctx().find<TextEngine>()) {
-    if (style.properties()) {
-      if (const auto chUnit =
-              textEngine->measureChUnitInEm(style.properties()->fontFamily.get().value(), entity)) {
-        metrics.chUnitInEm = *chUnit;
+  if (needsFontTableMetrics) {
+    if (auto* textEngine = registry.ctx().find<TextEngine>()) {
+      if (style.properties()) {
+        // Preserve font-metric dependency tracking for ch/cap/ex/ic/lh invalidation on font load.
+        if (const auto chUnit = textEngine->measureChUnitInEm(
+                style.properties()->fontFamily.get().value(), entity)) {
+          metrics.chUnitInEm = *chUnit;
+        }
       }
     }
   }
@@ -865,7 +912,9 @@ private:
           child.all_of<ComputedInstanceGeometryComponent>() ? child.entity() : shadow->lightEntity;
       return child.registry()->try_get<ComputedPathComponent>(owner);
     }
-    return shapes_.createComputedPathIfShape(child, FontMetrics(), warningSink_);
+    return shapes_.createComputedPathIfShape(
+        child, LayoutSystem::resolveFontMetrics(*child.registry(), child.entity(), Box2d()),
+        warningSink_);
   }
 
   void accumulatePath(EntityHandle child, const Transform2d& worldFromChild) {
@@ -914,8 +963,10 @@ private:
     } else if (light.all_of<SizedElementComponent, donner::components::TreeComponent>()) {
       const ComputedStyleComponent& style = StyleSystem().computeStyle(light, warningSink_);
       const ComputedSizedElementComponent& computed =
-          LayoutSystem().createComputedSizedElementComponentWithStyle(light, style, FontMetrics(),
-                                                                      warningSink_);
+          LayoutSystem().createComputedSizedElementComponentWithStyle(
+              light, style,
+              LayoutSystem::resolveFontMetrics(*light.registry(), light.entity(), Box2d()),
+              warningSink_);
       addBox(computed.bounds, targetFromChild);
     }
   }
@@ -1078,7 +1129,9 @@ void ShapeSystem::instantiateAllComputedPaths(Registry& registry, ParseWarningSi
   ForEachShape<AllShapes>([&]<typename ShapeType>() {
     for (auto view = registry.view<ShapeType, ComputedStyleComponent>(); auto entity : view) {
       auto [shape, style] = view.get(entity);
-      const FontMetrics metrics = fontMetricsForElement(registry, style, entity);
+      const bool needsFontTableMetrics = ShapeUsesFontMetricUnit(shape, style);
+      const FontMetrics metrics =
+          fontMetricsForElement(registry, style, entity, needsFontTableMetrics);
       createComputedShapeWithStyle(EntityHandle(registry, entity), shape, style, metrics,
                                    warningSink);
     }
@@ -1276,8 +1329,9 @@ std::optional<Box2d> ShapeSystem::getShapeWorldBounds(EntityHandle handle) {
 bool ShapeSystem::pathFillIntersects(EntityHandle handle, const Vector2d& point,
                                      FillRule fillRule) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  if (ComputedPathComponent* computedPath =
-          createComputedPathIfShape(handle, FontMetrics(), disabledSink)) {
+  if (ComputedPathComponent* computedPath = createComputedPathIfShape(
+          handle, LayoutSystem::resolveFontMetrics(*handle.registry(), handle.entity(), Box2d()),
+          disabledSink)) {
     return computedPath->spline.isInside(point, fillRule);
   }
 
@@ -1287,8 +1341,9 @@ bool ShapeSystem::pathFillIntersects(EntityHandle handle, const Vector2d& point,
 bool ShapeSystem::pathStrokeIntersects(EntityHandle handle, const Vector2d& point,
                                        double strokeWidth) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  if (ComputedPathComponent* computedPath =
-          createComputedPathIfShape(handle, FontMetrics(), disabledSink)) {
+  if (ComputedPathComponent* computedPath = createComputedPathIfShape(
+          handle, LayoutSystem::resolveFontMetrics(*handle.registry(), handle.entity(), Box2d()),
+          disabledSink)) {
     return computedPath->spline.isOnPath(point, strokeWidth);
   }
 

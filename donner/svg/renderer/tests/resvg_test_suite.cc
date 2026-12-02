@@ -1110,35 +1110,45 @@ INSTANTIATE_TEST_SUITE_P(ShapesPolyline, ImageComparisonTestFixture,
 
 INSTANTIATE_TEST_SUITE_P(
     ShapesRect, ImageComparisonTestFixture,
-    Combine(ValuesIn(getTestsInCategory(
-                "shapes/rect",
-                {
-                    {"ic-values.svg",
-                     Params::WithGoldenOverride(
-                         "donner/svg/renderer/testdata/golden/donner-rect-ic-values.png",
-                         kDefaultThreshold,
-                         "Reference disagreement: vendored resvg 0.50.0 PNG is empty because resvg "
-                         "does not implement the CSS Values 4 ic unit")},
-                    {"lh-values.svg",
-                     Params::WithGoldenOverride(
-                         "donner/svg/renderer/testdata/golden/donner-rect-lh-values.png",
-                         kDefaultThreshold,
-                         "Reference disagreement: vendored resvg 0.50.0 PNG is empty because resvg "
-                         "does not implement the CSS Values 4 lh unit")},
-                    {"rlh-values.svg",
-                     Params::WithGoldenOverride(
-                         "donner/svg/renderer/testdata/golden/donner-rect-rlh-values.png",
-                         kDefaultThreshold,
-                         "Reference disagreement: vendored resvg 0.50.0 PNG is empty because resvg "
-                         "does not implement the CSS Values 4 rlh unit")},
-                    {"vi-and-vb-values.svg",
-                     Params::WithGoldenOverride(
-                         "donner/svg/renderer/testdata/golden/donner-rect-vi-and-vb-values.png",
-                         kDefaultThreshold,
-                         "Reference disagreement: vendored resvg 0.50.0 PNG is empty because resvg "
-                         "does not implement the CSS Values 4 vi/vb units")},
-                })),
-            ValuesIn(ActiveComparisonModes())),
+    Combine(
+        ValuesIn(getTestsInCategory(
+            "shapes/rect",
+            {
+                {"ex-values.svg",
+                 Params::WithGoldenOverride(
+                     "donner/svg/renderer/testdata/golden/donner-rect-ex-values.png",
+                     kDefaultThreshold,
+                     "Reference disagreement: resvg uses the 0.5em fallback instead of Noto Sans "
+                     "OS/2 sxHeight (536/1000)")
+                     .requireFeature(RendererBackendFeature::Text, "font metrics")},
+                {"ic-values.svg",
+                 Params::WithGoldenOverride(
+                     "donner/svg/renderer/testdata/golden/donner-rect-ic-values.png",
+                     kDefaultThreshold,
+                     "Reference disagreement: vendored resvg 0.50.0 PNG is empty because resvg "
+                     "does not implement the CSS Values 4 ic unit")},
+                {"lh-values.svg",
+                 Params::WithGoldenOverride(
+                     "donner/svg/renderer/testdata/golden/donner-rect-lh-values.png",
+                     kDefaultThreshold,
+                     "Reference disagreement: vendored resvg 0.50.0 PNG is empty because resvg "
+                     "does not implement the CSS Values 4 lh unit")
+                     .requireFeature(RendererBackendFeature::Text, "font metrics")},
+                {"rlh-values.svg",
+                 Params::WithGoldenOverride(
+                     "donner/svg/renderer/testdata/golden/donner-rect-rlh-values.png",
+                     kDefaultThreshold,
+                     "Reference disagreement: vendored resvg 0.50.0 PNG is empty because resvg "
+                     "does not implement the CSS Values 4 rlh unit")
+                     .requireFeature(RendererBackendFeature::Text, "font metrics")},
+                {"vi-and-vb-values.svg",
+                 Params::WithGoldenOverride(
+                     "donner/svg/renderer/testdata/golden/donner-rect-vi-and-vb-values.png",
+                     kDefaultThreshold,
+                     "Reference disagreement: vendored resvg 0.50.0 PNG is empty because resvg "
+                     "does not implement the CSS Values 4 vi/vb units")},
+            })),
+        ValuesIn(ActiveComparisonModes())),
     TestNameFromFilename);
 
 INSTANTIATE_TEST_SUITE_P(StructureA, ImageComparisonTestFixture,
@@ -1587,84 +1597,91 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(
     TextText, ImageComparisonTestFixture,
-    Combine(ValuesIn(getTestsInCategory(
-                "text/text",
-                {
-                    {"dx-and-dy-instead-of-x-and-y.svg", QuarterPixelEdgeReference()},
-                    {"dx-and-dy-with-less-values-than-characters.svg", QuarterPixelEdgeReference()},
-                    {"dx-and-dy-with-more-values-than-characters.svg", QuarterPixelEdgeReference()},
-                    {"dx-and-dy-with-multiple-values.svg", QuarterPixelEdgeReference()},
-                    {"em-and-ex-coordinates.svg", QuarterPixelEdgeReference()},
-                    {"escaped-text-1.svg", QuarterPixelEdgeReference()},
-                    {"escaped-text-2.svg", QuarterPixelEdgeReference()},
-                    {"escaped-text-3.svg", QuarterPixelEdgeReference()},
-                    {"escaped-text-4.svg", QuarterPixelEdgeReference()},
-                    {"mm-coordinates.svg", QuarterPixelEdgeReference()},
-                    {"nested.svg", QuarterPixelEdgeReference()},
-                    {"no-coordinates.svg", QuarterPixelEdgeReference()},
-                    {"percent-value-on-dx-and-dy.svg", QuarterPixelEdgeReference()},
-                    {"percent-value-on-x-and-y.svg", QuarterPixelEdgeReference()},
-                    {"rotate-with-an-invalid-angle.svg", QuarterPixelEdgeReference()},
-                    {"rotate-with-less-values-than-characters.svg", QuarterPixelEdgeReference()},
-                    {"rotate-with-more-values-than-characters.svg", QuarterPixelEdgeReference()},
-                    {"rotate-with-multiple-values-underline-and-pattern.svg",
-                     QuarterPixelEdgeReference()},
-                    {"rotate-with-multiple-values.svg", QuarterPixelEdgeReference()},
-                    {"rotate.svg", QuarterPixelEdgeReference()},
-                    {"simple-case.svg", QuarterPixelEdgeReference()},
-                    {"transform.svg", QuarterPixelEdgeReference()},
-                    {"x-and-y-with-dx-and-dy-lists.svg", QuarterPixelEdgeReference()},
-                    {"x-and-y-with-dx-and-dy.svg", QuarterPixelEdgeReference()},
-                    {"x-and-y-with-less-values-than-characters.svg", QuarterPixelEdgeReference()},
-                    {"x-and-y-with-more-values-than-characters.svg", QuarterPixelEdgeReference()},
-                    {"x-and-y-with-multiple-values-and-tspan.svg", QuarterPixelEdgeReference()},
-                    {"x-and-y-with-multiple-values.svg", QuarterPixelEdgeReference()},
-                    {"xml-space.svg", QuarterPixelEdgeReference()},
-                    {"bidi-reordering.svg",
-                     Params().withGeodeQuarterPixelEdgeCoverage().onlyTextFull().withReason(
-                         "Arabic shaping")},
-                    {"complex-grapheme-split-by-tspan.svg",
-                     UbMarker("styling part of a grapheme cluster is open (svgwg#634)")},
-                    {"complex-graphemes-and-coordinates-list.svg",
-                     Params::WithGoldenOverride("donner/svg/renderer/testdata/golden/"
-                                                "resvg-complex-graphemes-and-coordinates-list.png")
-                         .onlyTextFull()
-                         .withReason("The composed Cyrillic cluster uses its first absolute y")},
-                    {"complex-graphemes.svg",
-                     Params().withGeodeQuarterPixelEdgeCoverage().onlyTextFull().withReason(
-                         "Combining mark needs HarfBuzz")},
-                    {"compound-emojis-and-coordinates-list.svg",
-                     GeodeCrosshairOnlyGoldenGate(
-                         EmojiGuideGolden("donner/svg/renderer/testdata/golden/"
-                                          "donner-compound-emojis-and-coordinates-list.png"))},
-                    {"compound-emojis.svg",
-                     GeodeCrosshairOnlyGoldenGate(EmojiGuideGolden(
-                         "donner/svg/renderer/testdata/golden/donner-compound-emojis.png"))},
-                    {"emojis.svg",
-                     EmojiGuideGolden("donner/svg/renderer/testdata/golden/donner-emojis.png")
-                         .withGeodeQuarterPixelEdgeCoverage()},
-                    {"fill-rule=evenodd.svg",
-                     Params().withGeodeQuarterPixelEdgeCoverage().onlyTextFull().withReason(
-                         "Arabic text shaping requires text-full")},
-                    {"rotate-on-Arabic.svg",
-                     Params().onlyTextFull().withReason("Arabic text shaping requires text-full")},
-                    {"rotate-with-multiple-values-and-complex-text.svg",
-                     Params().withGeodeQuarterPixelEdgeCoverage().onlyTextFull().withReason(
-                         "Complex diacritics require text-full")},
-                    {"x-and-y-with-multiple-values-and-arabic-text.svg",
-                     Params().onlyTextFull().withReason("Arabic text shaping")},
-                    {"zalgo.svg",
-                     Params().onlyTextFull().withReason("Stacked combining marks need HarfBuzz")},
-                    // Only the full tier applies the Amiri font's GSUB fi ligature. The SVGs
-                    // swap the order of the Amiri and Noto Sans runs to test both boundaries.
-                    {"ligatures-handling-in-mixed-fonts-1.svg",
-                     Params().onlyTextFull().withReason(
-                         "Mixed-font ligature shaping requires HarfBuzz")},
-                    {"ligatures-handling-in-mixed-fonts-2.svg",
-                     Params().onlyTextFull().withReason(
-                         "Mixed-font ligature shaping requires HarfBuzz")},
-                })),
-            ValuesIn(ActiveComparisonModes())),
+    Combine(
+        ValuesIn(getTestsInCategory(
+            "text/text",
+            {
+                {"dx-and-dy-instead-of-x-and-y.svg", QuarterPixelEdgeReference()},
+                {"dx-and-dy-with-less-values-than-characters.svg", QuarterPixelEdgeReference()},
+                {"dx-and-dy-with-more-values-than-characters.svg", QuarterPixelEdgeReference()},
+                {"dx-and-dy-with-multiple-values.svg", QuarterPixelEdgeReference()},
+                {"em-and-ex-coordinates.svg",
+                 Params::WithGoldenOverride(
+                     "donner/svg/renderer/testdata/golden/donner-text-em-and-ex-coordinates.png",
+                     kDefaultThreshold,
+                     "Reference disagreement: resvg uses the 0.5em fallback instead of Noto "
+                     "Sans OS/2 sxHeight (536/1000)")
+                     .withGeodeQuarterPixelEdgeCoverage()},
+                {"escaped-text-1.svg", QuarterPixelEdgeReference()},
+                {"escaped-text-2.svg", QuarterPixelEdgeReference()},
+                {"escaped-text-3.svg", QuarterPixelEdgeReference()},
+                {"escaped-text-4.svg", QuarterPixelEdgeReference()},
+                {"mm-coordinates.svg", QuarterPixelEdgeReference()},
+                {"nested.svg", QuarterPixelEdgeReference()},
+                {"no-coordinates.svg", QuarterPixelEdgeReference()},
+                {"percent-value-on-dx-and-dy.svg", QuarterPixelEdgeReference()},
+                {"percent-value-on-x-and-y.svg", QuarterPixelEdgeReference()},
+                {"rotate-with-an-invalid-angle.svg", QuarterPixelEdgeReference()},
+                {"rotate-with-less-values-than-characters.svg", QuarterPixelEdgeReference()},
+                {"rotate-with-more-values-than-characters.svg", QuarterPixelEdgeReference()},
+                {"rotate-with-multiple-values-underline-and-pattern.svg",
+                 QuarterPixelEdgeReference()},
+                {"rotate-with-multiple-values.svg", QuarterPixelEdgeReference()},
+                {"rotate.svg", QuarterPixelEdgeReference()},
+                {"simple-case.svg", QuarterPixelEdgeReference()},
+                {"transform.svg", QuarterPixelEdgeReference()},
+                {"x-and-y-with-dx-and-dy-lists.svg", QuarterPixelEdgeReference()},
+                {"x-and-y-with-dx-and-dy.svg", QuarterPixelEdgeReference()},
+                {"x-and-y-with-less-values-than-characters.svg", QuarterPixelEdgeReference()},
+                {"x-and-y-with-more-values-than-characters.svg", QuarterPixelEdgeReference()},
+                {"x-and-y-with-multiple-values-and-tspan.svg", QuarterPixelEdgeReference()},
+                {"x-and-y-with-multiple-values.svg", QuarterPixelEdgeReference()},
+                {"xml-space.svg", QuarterPixelEdgeReference()},
+                {"bidi-reordering.svg",
+                 Params().withGeodeQuarterPixelEdgeCoverage().onlyTextFull().withReason(
+                     "Arabic shaping")},
+                {"complex-grapheme-split-by-tspan.svg",
+                 UbMarker("styling part of a grapheme cluster is open (svgwg#634)")},
+                {"complex-graphemes-and-coordinates-list.svg",
+                 Params::WithGoldenOverride("donner/svg/renderer/testdata/golden/"
+                                            "resvg-complex-graphemes-and-coordinates-list.png")
+                     .onlyTextFull()
+                     .withReason("The composed Cyrillic cluster uses its first absolute y")},
+                {"complex-graphemes.svg",
+                 Params().withGeodeQuarterPixelEdgeCoverage().onlyTextFull().withReason(
+                     "Combining mark needs HarfBuzz")},
+                {"compound-emojis-and-coordinates-list.svg",
+                 GeodeCrosshairOnlyGoldenGate(
+                     EmojiGuideGolden("donner/svg/renderer/testdata/golden/"
+                                      "donner-compound-emojis-and-coordinates-list.png"))},
+                {"compound-emojis.svg",
+                 GeodeCrosshairOnlyGoldenGate(EmojiGuideGolden(
+                     "donner/svg/renderer/testdata/golden/donner-compound-emojis.png"))},
+                {"emojis.svg",
+                 EmojiGuideGolden("donner/svg/renderer/testdata/golden/donner-emojis.png")
+                     .withGeodeQuarterPixelEdgeCoverage()},
+                {"fill-rule=evenodd.svg",
+                 Params().withGeodeQuarterPixelEdgeCoverage().onlyTextFull().withReason(
+                     "Arabic text shaping requires text-full")},
+                {"rotate-on-Arabic.svg",
+                 Params().onlyTextFull().withReason("Arabic text shaping requires text-full")},
+                {"rotate-with-multiple-values-and-complex-text.svg",
+                 Params().withGeodeQuarterPixelEdgeCoverage().onlyTextFull().withReason(
+                     "Complex diacritics require text-full")},
+                {"x-and-y-with-multiple-values-and-arabic-text.svg",
+                 Params().onlyTextFull().withReason("Arabic text shaping")},
+                {"zalgo.svg",
+                 Params().onlyTextFull().withReason("Stacked combining marks need HarfBuzz")},
+                // Only the full tier applies the Amiri font's GSUB fi ligature. The SVGs
+                // swap the order of the Amiri and Noto Sans runs to test both boundaries.
+                {"ligatures-handling-in-mixed-fonts-1.svg",
+                 Params().onlyTextFull().withReason(
+                     "Mixed-font ligature shaping requires HarfBuzz")},
+                {"ligatures-handling-in-mixed-fonts-2.svg",
+                 Params().onlyTextFull().withReason(
+                     "Mixed-font ligature shaping requires HarfBuzz")},
+            })),
+        ValuesIn(ActiveComparisonModes())),
     TestNameFromFilename);
 
 INSTANTIATE_TEST_SUITE_P(

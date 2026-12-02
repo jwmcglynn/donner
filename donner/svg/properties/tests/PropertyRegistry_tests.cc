@@ -2400,15 +2400,23 @@ TEST(PropertyRegistry, RoundedInsetComputesLengthsButRetainsPercentages) {
   RecordProperty("PropertyRegistryBytes", sizeof(PropertyRegistry));
 }
 
-TEST(PropertyRegistry, RoundedInsetRejectsMalformedOrContextualRadiusAtomically) {
-  for (const auto radius : {"", "-1px", "1px -1%", "1px / -1px", "1px /", "/ 1px",
-                            "1px / 2px / 3px", "1px 2px 3px 4px 5px", "1e999px", "1ex", "1ch",
-                            "1vw", "1vh", "1vmin", "1vmax", "calc(1px)"}) {
+TEST(PropertyRegistry, RoundedInsetRejectsMalformedRadiusAtomically) {
+  for (const auto radius :
+       {"", "-1px", "1px -1%", "1px / -1px", "1px /", "/ 1px", "1px / 2px / 3px",
+        "1px 2px 3px 4px 5px", "1e999px", "1unknown", "calc()", "calc(1px + 2deg)"}) {
     SCOPED_TRACE(radius);
     PropertyRegistry registry;
     registry.parseStyle("clip-path:url(#clip);clip-path:inset(0 round " + std::string(radius) +
                         ")");
     EXPECT_THAT(registry.clipPath.get(), Optional(ClipPath(Reference("#clip"))));
+  }
+  for (const auto radius : {"1ex", "1ch", "1vw", "1vh", "1vmin", "1vmax", "calc(1px + 2px)"}) {
+    SCOPED_TRACE(radius);
+    PropertyRegistry registry;
+    registry.parseStyle("clip-path:inset(0 round " + std::string(radius) + ")");
+    EXPECT_THAT(registry.clipPath.get(),
+                Optional(testing::Field(&ClipPath::value,
+                                        testing::VariantWith<InsetClipPath>(testing::_))));
   }
 }
 
@@ -2466,15 +2474,14 @@ TEST(PropertyRegistry, InsetAcceptsNegativePercentagesAndPresentationUnits) {
   EXPECT_EQ(testing::PrintToString(*clip), "inset(-10% 2px -10% 2px) view-box");
 }
 
-TEST(PropertyRegistry, InsetRejectsUnsupportedContextualUnitsWithoutReplacingClip) {
-  for (const auto unit : {"ex", "ch", "vw", "vh", "vmin", "vmax"}) {
+TEST(PropertyRegistry, InsetAcceptsContextualUnitsAndMath) {
+  for (const auto unit : {"ex", "ch", "cap", "ic", "lh", "vw", "vh", "vmin", "vmax"}) {
     SCOPED_TRACE(unit);
     PropertyRegistry registry;
     registry.parseStyle("clip-path:url(#clip);clip-path:inset(1px 1" + std::string(unit) + ")");
-    EXPECT_THAT(
-        registry.clipPath.get(),
-        Optional(testing::Field(&ClipPath::value, testing::VariantWith<Reference>(
-                                                      testing::Field(&Reference::href, "#clip")))));
+    EXPECT_THAT(registry.clipPath.get(),
+                Optional(testing::Field(&ClipPath::value,
+                                        testing::VariantWith<InsetClipPath>(testing::_))));
   }
 }
 
@@ -2504,8 +2511,8 @@ TEST(PropertyRegistry, InsetAbsoluteLengthsComputeAndOverflowRemainsClipped) {
 TEST(PropertyRegistry, InvalidInsetKeepsEarlierDeclaration) {
   for (const std::string_view value :
        {"inset()", "inset(1px 2px 3px 4px 5px)", "inset(1px, 2px)", "inset(2)", "inset(auto)",
-        "inset(1e999px)", "inset(1px round)", "inset(round 2px)", "inset(calc(2px))",
-        "inset(1px) fill-box view-box", "inset(1px) garbage"}) {
+        "inset(1e999px)", "inset(1px round)", "inset(round 2px)", "inset(calc())",
+        "inset(calc(2px + 3deg))", "inset(1px) fill-box view-box", "inset(1px) garbage"}) {
     SCOPED_TRACE(value);
     PropertyRegistry registry;
     registry.parseStyle("clip-path:url(#clip);clip-path:" + std::string(value));
@@ -2551,7 +2558,7 @@ TEST(PropertyRegistry, InvalidPolygonKeepsEarlierDeclaration) {
   for (const std::string_view value :
        {"polygon()", "polygon(evenodd)", "polygon(evenodd 0 0)", "polygon(0)", "polygon(0 0,)",
         "polygon(0 0 0 0)", "polygon(0 0,,0 0)", "polygon(2 3, 4 5)",
-        "polygon(0 0) fill-box view-box", "polygon(1e999px 0)", "polygon(0 0, 0 calc(2px))",
+        "polygon(0 0) fill-box view-box", "polygon(1e999px 0)", "polygon(0 0, 0 calc(2px + 1deg))",
         "polygon(round 1px, 0 0, 1px 0, 0 1px)"}) {
     SCOPED_TRACE(value);
     PropertyRegistry registry;
@@ -3537,7 +3544,7 @@ TEST(PropertyRegistry, DecorationThicknessGrammarAndShorthandReset) {
   EXPECT_EQ(properties.textDecorationThickness.get()->kind,
             TextDecorationThickness::Kind::FromFont);
   for (const auto value :
-       {"1e999px", "thin", "1px 2px", "2", "1ex", "1ch", "1vw", "1vh", "1vmin", "1vmax"}) {
+       {"1e999px", "thin", "1px 2px", "2", "1unknown", "calc()", "calc(1px + 2deg)"}) {
     properties.parseStyle("text-decoration-thickness:" + std::string(value));
     EXPECT_EQ(properties.textDecorationThickness.get()->kind,
               TextDecorationThickness::Kind::FromFont);
@@ -3866,14 +3873,21 @@ TEST(PropertyRegistry, TextIndentSupportedScalarGrammarAndPresentationBoundary) 
   }
 }
 
-TEST(PropertyRegistry, TextIndentRejectsUnsupportedUnitsFlagsAndNonfiniteValues) {
-  for (const char* text : {"10", "1ex", "1ch", "1rem", "1vw", "1vh", "1vmin", "1vmax",
-                           "10px hanging", "10px each-line", "calc(1px + 2%)", "auto", "1e999px"}) {
+TEST(PropertyRegistry, TextIndentRejectsUnsupportedFlagsAndNonfiniteValues) {
+  for (const char* text : {"10", "1unknown", "10px hanging", "10px each-line", "calc()",
+                           "calc(1px + 2deg)", "auto", "1e999px"}) {
     SCOPED_TRACE(text);
     PropertyRegistry properties;
     properties.parseStyle("text-indent:7px");
     properties.parseStyle(std::string("text-indent:") + text);
     EXPECT_THAT(properties.textIndent.get(), Optional(LengthValueIs(7, Lengthd::Unit::Px)));
+  }
+  for (const char* text :
+       {"1ex", "1ch", "1rem", "1vw", "1vh", "1vmin", "1vmax", "calc(1px + 2%)"}) {
+    SCOPED_TRACE(text);
+    PropertyRegistry properties;
+    properties.parseStyle(std::string("text-indent:") + text);
+    EXPECT_TRUE(properties.textIndent.isSpecified());
   }
 }
 
@@ -3987,6 +4001,132 @@ TEST(PropertyRegistry, ParsesDirectionAndUnicodeBidi) {
     PropertyRegistry invalid;
     invalid.parseStyle("unicode-bidi: override");
     EXPECT_THAT(invalid.unicodeBidi.get(), Optional(UnicodeBidi::Normal));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("line-height: normal");
+    EXPECT_THAT(registry.lineHeight.get(), Optional(LineHeight::Normal()));
+
+    registry.parseStyle("line-height: 1.5");
+    EXPECT_THAT(registry.lineHeight.get(), Optional(LineHeight::Number(1.5)));
+
+    // Per SVG 2 §6.5, `line-height` is a CSS-only property and not an XML presentation attribute.
+    PropertyRegistry pres;
+    auto presResult = pres.parsePresentationAttribute("line-height", "1.25");
+    ASSERT_THAT(presResult, NoParseError());
+    EXPECT_FALSE(presResult.result());
+    EXPECT_THAT(pres.lineHeight.get(), Optional(LineHeight::Normal()));
+
+    // Length & percentage & math expressions.
+    registry.parseStyle("font-size: 16px; line-height: 125%");
+    registry.resolveFontSize(16.0, 16.0);
+    EXPECT_THAT(registry.lineHeight.get(),
+                Optional(LineHeight::Length(Lengthd(20, Lengthd::Unit::Px))));
+
+    registry.parseStyle("font-size: 16px; line-height: calc(1em + 4px)");
+    registry.resolveFontSize(16.0, 16.0);
+    EXPECT_THAT(registry.lineHeight.get(),
+                Optional(LineHeight::Length(Lengthd(20, Lengthd::Unit::Px))));
+
+    // Root `rem` in line-height and text-indent resolves against the root's own resolved font-size.
+    PropertyRegistry rootReg;
+    rootReg.parseStyle("font-size: 24px; line-height: 1rem; text-indent: 2rem");
+    rootReg.resolveFontSize(/*parentFontSizePx=*/12.0, /*rootFontSizePx=*/12.0, Box2d(),
+                            /*isRootElement=*/true);
+    EXPECT_THAT(rootReg.fontSize.get(), Optional(Lengthd(24, Lengthd::Unit::Px)));
+    EXPECT_THAT(rootReg.lineHeight.get(),
+                Optional(LineHeight::Length(Lengthd(24, Lengthd::Unit::Px))));
+    EXPECT_THAT(rootReg.textIndent.get(), Optional(Lengthd(48, Lengthd::Unit::Px)));
+
+    // Inherited length line-height and text-indent track ancestorHops while equal local
+    // declarations stay at 0.
+    PropertyRegistry parentReg;
+    parentReg.parseStyle("font-size: 10px; line-height: 2ex; text-indent: 2ex");
+    parentReg.resolveFontSize(12.0, 12.0);
+    EXPECT_THAT(
+        parentReg.lineHeight.get(),
+        Optional(testing::AllOf(testing::Eq(LineHeight::Length(Lengthd(2, Lengthd::Unit::Ex))),
+                                testing::Field(&LineHeight::ancestorHops, 0u))));
+    EXPECT_EQ(parentReg.textIndentAncestorHops, 0u);
+
+    PropertyRegistry inheritedChild = PropertyRegistry().inheritFrom(parentReg);
+    inheritedChild.parseStyle("font-size: 30px");
+    inheritedChild.resolveFontSize(10.0, 12.0);
+    EXPECT_THAT(
+        inheritedChild.lineHeight.get(),
+        Optional(testing::AllOf(testing::Eq(LineHeight::Length(Lengthd(2, Lengthd::Unit::Ex))),
+                                testing::Field(&LineHeight::ancestorHops, 1u))));
+    EXPECT_EQ(inheritedChild.textIndentAncestorHops, 1u);
+
+    PropertyRegistry localChild;
+    localChild.parseStyle("font-size: 30px; line-height: 2ex; text-indent: 2ex");
+    localChild.inherit(parentReg);
+    localChild.resolveFontSize(10.0, 12.0);
+    EXPECT_THAT(
+        localChild.lineHeight.get(),
+        Optional(testing::AllOf(testing::Eq(LineHeight::Length(Lengthd(2, Lengthd::Unit::Ex))),
+                                testing::Field(&LineHeight::ancestorHops, 0u))));
+    EXPECT_EQ(localChild.textIndentAncestorHops, 0u);
+
+    // Zero line-height is valid and preserved.
+    registry.parseStyle("line-height: 0");
+    EXPECT_THAT(registry.lineHeight.get(), Optional(LineHeight::Number(0.0)));
+
+    // Font shorthand sets / resets line-height.
+    registry.parseStyle("font: 16px/20px sans-serif");
+    EXPECT_THAT(registry.lineHeight.get(),
+                Optional(LineHeight::Length(Lengthd(20, Lengthd::Unit::Px))));
+
+    registry.parseStyle("font: 16px sans-serif");
+    EXPECT_THAT(registry.lineHeight.get(), Optional(LineHeight::Normal()));
+
+    // `font-size` with `lh` / `rlh` resolves against parent and root line-heights.
+    PropertyRegistry lhFont;
+    lhFont.parseStyle("font-size: calc(1lh + 1px)");
+    lhFont.resolveFontSize(/*parentFontSizePx=*/10.0, /*rootFontSizePx=*/12.0, Box2d(),
+                           /*isRootElement=*/false, /*parentLineHeightPx=*/30.0,
+                           /*rootLineHeightPx=*/24.0);
+    EXPECT_THAT(lhFont.fontSize.get(), Optional(Lengthd(31, Lengthd::Unit::Px)));
+
+    PropertyRegistry rlhFont;
+    rlhFont.parseStyle("font-size: 1rlh");
+    rlhFont.resolveFontSize(/*parentFontSizePx=*/10.0, /*rootFontSizePx=*/12.0, Box2d(),
+                            /*isRootElement=*/false, /*parentLineHeightPx=*/30.0,
+                            /*rootLineHeightPx=*/24.0);
+    EXPECT_THAT(rlhFont.fontSize.get(), Optional(Lengthd(24, Lengthd::Unit::Px)));
+  }
+
+  {
+    // Math functions in opacity, stroke-miterlimit, font-weight, filter.
+    PropertyRegistry registry;
+    registry.parseStyle(
+        "opacity: calc(25% * 2); stroke-miterlimit: calc(2 + 3); font-weight: calc(300 + 400); "
+        "filter: blur(calc(2px + 3px)) hue-rotate(calc(45deg * 2)) brightness(calc(50% * 3))");
+    EXPECT_THAT(registry.opacity.get(), Optional(testing::DoubleNear(0.5, 1e-6)));
+    EXPECT_THAT(registry.strokeMiterlimit.get(), Optional(testing::DoubleNear(5.0, 1e-6)));
+    EXPECT_THAT(registry.fontWeight.get(), Optional(700));
+    EXPECT_THAT(registry.filter.get(),
+                Optional(testing::ElementsAre(
+                    FilterEffect(FilterEffect::Blur(Lengthd(5, Lengthd::Unit::Px),
+                                                    Lengthd(5, Lengthd::Unit::Px))),
+                    FilterEffect(FilterEffect::HueRotate(90.0)),
+                    FilterEffect(FilterEffect::Brightness(1.5)))));
+  }
+
+  {
+    // Declaring-element rem and % binding in font-size, line-height, and text-indent math.
+    PropertyRegistry registry;
+    registry.parseStyle(
+        "font-size: calc(1rem + 50%); line-height: calc(1rem + 50%); "
+        "text-indent: calc(2rem + 4px)");
+    // parentFontSize = 20px, rootFontSize = 10px ->
+    // font-size = 10 + 10 = 20px; line-height = 10 + 10 = 20px; text-indent = 20 + 4 = 24px.
+    registry.resolveFontSize(/*parentFontSizePx=*/20.0, /*rootFontSizePx=*/10.0);
+    EXPECT_THAT(registry.fontSize.get(), Optional(LengthValueIs(20.0, Lengthd::Unit::Px)));
+    ASSERT_TRUE(registry.lineHeight.get().has_value());
+    EXPECT_TRUE(registry.lineHeight.get()->isLength());
+    EXPECT_THAT(registry.lineHeight.get()->length, LengthValueIs(20.0, Lengthd::Unit::Px));
+    EXPECT_THAT(registry.textIndent.get(), Optional(LengthValueIs(24.0, Lengthd::Unit::Px)));
   }
 }
 

@@ -49,6 +49,7 @@
 #include "donner/svg/components/shape/LineComponent.h"
 #include "donner/svg/components/shape/PathComponent.h"
 #include "donner/svg/components/shape/RectComponent.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/graph/Reference.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/resources/FontManager.h"
@@ -2138,11 +2139,26 @@ bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* 
 }
 
 namespace {
-void ConfigureHitPaint(const ComputedStyleComponent& style, const HitTestConfig& config,
-                       RenderingContext::HitGeometry& geometry) {
+double ResolveHitStrokeWidth(Registry& registry, Entity entity, const Lengthd& strokeWidth) {
+  if (!strokeWidth.hasMathExpr() &&
+      (strokeWidth.unit == Lengthd::Unit::None || strokeWidth.unit == Lengthd::Unit::Px)) {
+    return strokeWidth.value;
+  }
+  LayoutSystem layoutSystem;
+  const Box2d viewBox = layoutSystem.getViewBox(EntityHandle(registry, entity));
+  const FontMetrics fontMetrics =
+      LayoutSystem::resolveFontMetrics(registry, entity, viewBox, strokeWidth.usesFontMetricUnit());
+  return strokeWidth.toPixels(viewBox, fontMetrics, Lengthd::Extent::Mixed);
+}
+
+void ConfigureHitPaint(Registry& registry, Entity entity, const ComputedStyleComponent& style,
+                       const HitTestConfig& config, RenderingContext::HitGeometry& geometry) {
   const bool fillPainted = style.properties()->fill.get().value() != PaintServer::None();
   const bool strokePainted = style.properties()->stroke.get().value() != PaintServer::None();
-  geometry.strokeWidth = strokePainted ? style.properties()->strokeWidth.get().value().value : 0.0;
+  geometry.strokeWidth =
+      strokePainted
+          ? ResolveHitStrokeWidth(registry, entity, style.properties()->strokeWidth.get().value())
+          : 0.0;
   geometry.testFill = config.testFill && (!config.requirePaintedFill || fillPainted);
   geometry.testStroke = config.testStroke && (!config.requirePaintedStroke || strokePainted);
   geometry.fillRule = style.properties()->fillRule.get().value();
@@ -2236,7 +2252,7 @@ bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, 
   if (pointerEvents == PointerEvents::None || (config.requireVisible && !instance->visible)) {
     return false;
   }
-  ConfigureHitPaint(style, config, geometry);
+  ConfigureHitPaint(registry_, entity, style, config, geometry);
   geometry.entityFromDocumentTransform =
       LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry_, entity)).inverse();
   geometry.textBounds = LocalHitBounds(registry_, *instance, entity, pointerEvents, mode);
@@ -2577,6 +2593,21 @@ void AdvanceNewlyLoadedAnimatedImages(Registry& registry) {
 
 }  // namespace
 
+#ifdef DONNER_TEXT_ENABLED
+namespace {
+
+void RecomputeStylesIfFontMetricFontSizesPresent(Registry& registry, ParseWarningSink& warningSink,
+                                                 StylePassScheduler scheduler) {
+  const auto* fsState = registry.ctx().find<FontMetricFontSizeState>();
+  if (fsState && fsState->present.load(std::memory_order_relaxed)) {
+    StyleSystem::discardComputedStyles(registry);
+    std::ignore = ComputeFrameStyles(registry, warningSink, scheduler, nullptr);
+  }
+}
+
+}  // namespace
+#endif
+
 bool RenderingContext::createComputedComponents(RenderTreeState& renderState,
                                                 ParseWarningSink& warningSink,
                                                 StylePassScheduler scheduler) {
@@ -2629,8 +2660,10 @@ bool RenderingContext::createComputedComponents(RenderTreeState& renderState,
         fontManager.addFontFace(face);
       }
     }
-    registry_.ctx().emplace<TextEngine>(fontManager, registry_);
+    auto& textEngine = registry_.ctx().emplace<TextEngine>(fontManager, registry_);
+    TextEngine::installFontMetricsProvider(registry_, textEngine);
     ReportMissingFallbackFontOnce(registry_, fontManager, warningSink);
+    RecomputeStylesIfFontMetricFontSizesPresent(registry_, warningSink, scheduler);
   }
 #endif
 

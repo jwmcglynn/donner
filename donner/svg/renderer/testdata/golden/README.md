@@ -1545,6 +1545,7 @@ is not quantized, a horizontal one is. Geode counts are on Metal.
 | `donner-coordinates-list.png` | Donner software renderer | 0.55 / 0.005 of 608 | 392 / 0 | `f036660ed5d2f21cbbedbbba1f04c8aa94f31cc33958a3dd63e5cf13bb52f5bb` |
 | `donner-hanging-on-vertical.png` | Donner software renderer | 0.66 / 0.003 of 1,186 | 415 / 12 | `7adf76966bf9ae515051db400b4f29bd5f61952c8c37acd2b2ff2db4715e398d` |
 | `donner-emojis.png` | Donner software renderer | 0.69 / 0.003 of 340 | 134 / 13 | `dd0f1fe2b2c53a07e40c49b029e44d783dce9b2f2f54c87d33622711f7f4ffd6` |
+| `donner-text-em-and-ex-coordinates.png` | Donner software renderer | TinySkia 4-subscanline horizontal crosshair | 302 / 0 | `0afa9c4a34bd92adde5aaaaa6c08e26dd7d3f243e71c4399b3cf75241274b094` |
 
 Two custom goldens are not quantized: `donner-named-value.png`, whose row's Geode comparison is
 gated and whose frame is an exact 8x8 area average (0.10 / 0.039 of 1,088), and
@@ -1751,13 +1752,22 @@ Vulkan.
 
 PNG SHA-256: `f17ad41f5cc42d04fcb7583492efe0c6a54daf7412ecc03e3410964a824011ec`.
 
-## CSS Values 4 font-metric and logical-viewport unit references
+## Donner renderings of CSS Values 4 relative-unit rows
 
-`donner-rect-ic-values.png`, `donner-rect-lh-values.png`, `donner-rect-rlh-values.png`, and
-`donner-rect-vi-and-vb-values.png` are Donner TinySkia renderings of `shapes/rect/ic-values.svg`,
-`shapes/rect/lh-values.svg`, `shapes/rect/rlh-values.svg`, and `shapes/rect/vi-and-vb-values.svg`.
-The vendored resvg 0.50.0 PNGs are empty because resvg does not implement CSS Values 4 `ic`,
-`lh`, `rlh`, `vi`, or `vb` length units.
+Six rows in `shapes/rect` and `text/text` compare against Donner TinySkia renderings using the
+corpus `NotoSans-Regular.ttf` face because the vendored resvg 0.50.0 references disagree with
+CSS Values and Units Level 4:
+
+- `shapes/rect/ex-values.svg` (`donner-rect-ex-values.png`) and
+  `text/text/em-and-ex-coordinates.svg` (`donner-text-em-and-ex-coordinates.png`): resvg used the
+  `1ex = 0.5em` fallback instead of reading `Noto Sans`'s `OS/2` `sxHeight` (`536 / 1000 = 0.536em`).
+- `shapes/rect/ic-values.svg` (`donner-rect-ic-values.png`), `shapes/rect/lh-values.svg`
+  (`donner-rect-lh-values.png`), `shapes/rect/rlh-values.svg` (`donner-rect-rlh-values.png`), and
+  `shapes/rect/vi-and-vb-values.svg` (`donner-rect-vi-and-vb-values.png`): the vendored resvg 0.50.0
+  PNGs are empty because resvg did not implement the CSS Values 4 `ic`, `lh`, `rlh`, `vi`, and `vb`
+  units. For `lh-values.svg` and `rlh-values.svg`, SVG 2 §6.5 also excludes `line-height` from XML
+  presentation attributes, so the `<rect line-height="50">` attribute is ignored while CSS
+  `line-height` applies.
 
 ## Registered golden digests
 
@@ -1807,11 +1817,13 @@ PNGs") and `resvg-complex-transform.png`, which an independent model reproduces 
 | `donner-one-invalid-url-in-list.png` | `383d16d1523001752ac353ce8875e1b900a1efa3561eb95fab9fb1d7a0ad598a` | Donner renderings of disputed rows |
 | `donner-pattern-recursive-on-child.png` | `52f05db1cdf008bd95245a6c635bf7101858f885d200f45193905332721c2d65` | Donner renderings of recursive pattern references |
 | `donner-pattern-self-recursive.png` | `0095bce42a5f9fde3bd33886679e07ba7d247a8265087e82fc8aed9175d7bb17` | Donner renderings of recursive pattern references |
-| `donner-rect-ic-values.png` | `a28139d52c1e460abb2321f4e63f6c4e9bb41396cea4d9353564db52b3ac5748` | CSS Values 4 font-metric and logical-viewport unit references |
-| `donner-rect-lh-values.png` | `4c5aa2b8f90ab9c25fd00b888cbfa905277c7772f0f02345582ee09ba0b66918` | CSS Values 4 font-metric and logical-viewport unit references |
-| `donner-rect-rlh-values.png` | `4c5aa2b8f90ab9c25fd00b888cbfa905277c7772f0f02345582ee09ba0b66918` | CSS Values 4 font-metric and logical-viewport unit references |
-| `donner-rect-vi-and-vb-values.png` | `bdb07f957ce46cb0c29272e42c3f7ed10adb33a8f0d6ae33e169b1dfce42c93b` | CSS Values 4 font-metric and logical-viewport unit references |
+| `donner-rect-ex-values.png` | `9a4fb04e46e8a160cd4bddd6a9a0eb342be26ca5f49b630b53a780f5359f2520` | Donner renderings of CSS Values 4 relative-unit rows |
+| `donner-rect-ic-values.png` | `a28139d52c1e460abb2321f4e63f6c4e9bb41396cea4d9353564db52b3ac5748` | Donner renderings of CSS Values 4 relative-unit rows |
+| `donner-rect-lh-values.png` | `fccf3ce6960f55a4dac75c75027f4c2a3f3ba1c4d7ea889aba0f7b4690e8ec8c` | Donner renderings of CSS Values 4 relative-unit rows |
+| `donner-rect-rlh-values.png` | `fccf3ce6960f55a4dac75c75027f4c2a3f3ba1c4d7ea889aba0f7b4690e8ec8c` | Donner renderings of CSS Values 4 relative-unit rows |
+| `donner-rect-vi-and-vb-values.png` | `bdb07f957ce46cb0c29272e42c3f7ed10adb33a8f0d6ae33e169b1dfce42c93b` | Donner renderings of CSS Values 4 relative-unit rows |
 | `donner-tb-and-punctuation.png` | `808ecdad9093a3ae53788d51c85da384f842eee74ba6bf439c80e035e4caf6b7` | Donner-rendered references |
+| `donner-text-em-and-ex-coordinates.png` | `0afa9c4a34bd92adde5aaaaa6c08e26dd7d3f243e71c4399b3cf75241274b094` | Donner renderings of CSS Values 4 relative-unit rows |
 | `donner-textPath-closed-path.png` | `5f3626753b794115604b30ade45817c59ff9764e3407163ed82699f42f9166ce` | textPath/closed-path references |
 | `donner-textPath-method=stretch.png` | `ba6c92599b34f0327da5a06536fa4b2f36d8487b83cab4138caa6be03f0e7626` | Donner-rendered textPath/method=stretch reference |
 | `donner-textPath-mixed-children-1.png` | `2ea922a8be96b59e9ed1950eae3bfcda2368710c80a8a6d4a24eb5db6d92a054` | Donner-rendered textPath continuation references |

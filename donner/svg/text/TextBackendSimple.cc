@@ -580,6 +580,35 @@ const stbtt_fontinfo* TextBackendSimple::getFontInfo(FontHandle font) const {
   return cached.valid ? &cached.fontInfo : nullptr;
 }
 
+namespace {
+
+int MeasureStbGlyphTop(const stbtt_fontinfo* info, int codepoint) {
+  const int glyph = stbtt_FindGlyphIndex(info, codepoint);
+  int top = 0;
+  if (glyph != 0 && stbtt_GetGlyphBox(info, glyph, nullptr, nullptr, nullptr, &top)) {
+    return std::max(top, 0);
+  }
+  return 0;
+}
+
+void PopulateSimpleOs2Heights(const FontManager& fontManager, FontHandle font,
+                              FontVMetrics& metrics) {
+  const auto os2 = fontManager.sfntTable(font, "OS/2");
+  if (!os2 || os2->size() < 88) {
+    return;
+  }
+  const uint16_t version = static_cast<uint16_t>(ReadInt16Be(*os2, 0));
+  if (version < 2) {
+    return;
+  }
+  metrics.xHeight = ReadInt16Be(*os2, 86);
+  if (os2->size() >= 90) {
+    metrics.capHeight = ReadInt16Be(*os2, 88);
+  }
+}
+
+}  // namespace
+
 FontVMetrics TextBackendSimple::fontVMetrics(FontHandle font) const {
   const stbtt_fontinfo* info = getFontInfo(font);
   if (!info) {
@@ -588,20 +617,15 @@ FontVMetrics TextBackendSimple::fontVMetrics(FontHandle font) const {
   FontVMetrics metrics;
   stbtt_GetFontVMetrics(info, &metrics.ascent, &metrics.descent, &metrics.lineGap);
   metrics.unitsPerEm = ReadUnitsPerEm(fontManager_, font);
-
-  // x-height from the OS/2 table (`sxHeight`, offset 86), present in version >= 2.
-  if (const auto os2 = fontManager_.sfntTable(font, "OS/2"); os2 && os2->size() >= 88) {
-    const uint16_t version = static_cast<uint16_t>(ReadInt16Be(*os2, 0));
-    if (version >= 2) {
-      metrics.xHeight = ReadInt16Be(*os2, 86);
-    }
-  }
+  PopulateSimpleOs2Heights(fontManager_, font, metrics);
   if (metrics.xHeight <= 0) {
-    const int glyph = stbtt_FindGlyphIndex(info, 'x');
-    int top = 0;
-    if (glyph != 0 && stbtt_GetGlyphBox(info, glyph, nullptr, nullptr, nullptr, &top)) {
-      metrics.xHeight = std::max(top, 0);
-    }
+    metrics.xHeight = MeasureStbGlyphTop(info, 'x');
+  }
+  if (metrics.capHeight <= 0) {
+    metrics.capHeight = MeasureStbGlyphTop(info, 'O');
+  }
+  if (metrics.capHeight <= 0 && metrics.ascent > 0) {
+    metrics.capHeight = metrics.ascent;
   }
   return metrics;
 }

@@ -748,10 +748,19 @@ std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
     if (origin.thickness.kind == TextDecorationThickness::Kind::Length) {
       const double usedSize =
           origin.font ? origin.font->usedSizePx : props.fontSize.get().value().value;
-      const double value = origin.thickness.value.unit == Lengthd::Unit::Percent
-                               ? origin.thickness.value.value * usedSize / 100.0
-                               : origin.thickness.value.toPixels(
-                                     viewBox, FontMetrics::DefaultsWithFontSize(usedSize));
+      FontMetrics decMetrics =
+          components::LayoutSystem::resolveFontMetrics(registry, provider, viewBox);
+      decMetrics.fontSize = usedSize;
+      double value = 0.0;
+      if (origin.thickness.value.hasMathExpr()) {
+        const CssMathExprPtr bound = origin.thickness.value.mathExpr->bindDeclaringLengths(
+            usedSize, decMetrics.rootFontSize, usedSize);
+        value = bound->evaluate(viewBox, decMetrics, LengthExtent::Mixed);
+      } else if (origin.thickness.value.unit == Lengthd::Unit::Percent) {
+        value = origin.thickness.value.value * usedSize / 100.0;
+      } else {
+        value = origin.thickness.value.toPixels(viewBox, decMetrics);
+      }
       origin.thickness.value = Lengthd(value, Lengthd::Unit::Px);
     }
     return origin;
@@ -1176,9 +1185,12 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
     // Pivot order matches shapes (LayoutSystem::getEntityFromParentTransform, #609):
     // `Translate(-origin)·M·Translate(origin)` (left-first `operator*`). The reversed order
     // offsets the pattern tile away from its `transform-origin` pivot (#621).
-    patternTransform = Transform2d::Translate(-origin) *
-                       maybeTransformComponent->rawCssTransform.compute(viewBox, FontMetrics()) *
-                       Transform2d::Translate(origin);
+    const FontMetrics patternFontMetrics =
+        components::LayoutSystem::resolveFontMetrics(*target.registry(), target.entity(), viewBox);
+    patternTransform =
+        Transform2d::Translate(-origin) *
+        maybeTransformComponent->rawCssTransform.compute(viewBox, patternFontMetrics) *
+        Transform2d::Translate(origin);
   }
 
   // Context paints are positioned in the context element's user space, then remapped into the
@@ -2485,6 +2497,30 @@ double TextStrokeLengthScale(const components::RenderingInstanceComponent& insta
                               instance.worldFromEntityTransform);
 }
 
+double ResolveTextIndentPx(Registry& registry, Entity entity, const PropertyRegistry& properties,
+                           double inlineSizePx, const Box2d& viewBox,
+                           const FontMetrics& elementMetrics) {
+  const Lengthd indent = properties.textIndent.get().value();
+  const Box2d percentBox = Box2d::FromXYWH(0, 0, inlineSizePx, inlineSizePx);
+  if (properties.textIndentAncestorHops == 0 || !indent.usesFontMetricUnit()) {
+    return indent.toPixels(percentBox, elementMetrics, Lengthd::Extent::X);
+  }
+  Entity declaring = entity;
+  for (uint16_t hop = 0; hop < properties.textIndentAncestorHops; ++hop) {
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(declaring);
+    if (!tree || tree->parent() == entt::null || !registry.valid(tree->parent())) {
+      break;
+    }
+    declaring = tree->parent();
+  }
+  FontMetrics declaringMetrics =
+      components::LayoutSystem::resolveFontMetrics(registry, declaring, viewBox, true);
+  if (!declaringMetrics.viewportSize.has_value()) {
+    declaringMetrics.viewportSize = elementMetrics.viewportSize;
+  }
+  return indent.toPixels(percentBox, declaringMetrics, Lengthd::Extent::X);
+}
+
 TextParams toTextParams(Registry& registry, const components::RenderingInstanceComponent& instance,
                         const components::ComputedStyleComponent& style,
                         const components::TextComponent* textComp, EntityHandle textRootHandle) {
@@ -2509,12 +2545,10 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
   params.fontFamilies = properties.fontFamily.get().value();
   params.fontSize = properties.fontSize.get().value();
   params.viewBox = components::LayoutSystem().getViewBox(textRootHandle);
-  // Resolve font size so that em/ex units in text positioning attributes resolve correctly.
-  {
-    const FontMetrics baseFontMetrics = FontMetrics::DefaultsWithFontSize(12.0);
-    const double fontSizePx =
-        params.fontSize.toPixels(params.viewBox, baseFontMetrics, Lengthd::Extent::Mixed);
-    params.fontMetrics = FontMetrics::DefaultsWithFontSize(fontSizePx);
+  params.fontMetrics = components::LayoutSystem::resolveFontMetrics(
+      registry, instance.styleHandle(registry).entity(), params.viewBox);
+  if (!properties.lineHeight.get().value().isNormal()) {
+    params.lineHeightPx = params.fontMetrics.lhPx;
   }
   params.textAnchor = properties.textAnchor.get().value();
   params.direction = properties.direction.get().value();
@@ -2538,9 +2572,9 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
     params.lengthAdjust = textComp->lengthAdjust;
   }
 
-  params.textIndentPx = properties.textIndent.get().value().toPixels(
-      Box2d::FromXYWH(0, 0, params.inlineSizePx, params.inlineSizePx), params.fontMetrics,
-      Lengthd::Extent::X);
+  params.textIndentPx =
+      ResolveTextIndentPx(registry, instance.styleHandle(registry).entity(), properties,
+                          params.inlineSizePx, params.viewBox, params.fontMetrics);
 
   // Pass @font-face declarations so renderers can resolve custom fonts.
   if (auto* resourceManager = registry.ctx().find<components::ResourceManagerContext>()) {
@@ -4248,10 +4282,8 @@ void RendererDriver::prepareFilterGraphs(Registry& registry, std::span<const Ent
 
     const Box2d filterViewBox =
         components::LayoutSystem().getViewBox(instance->dataHandle(registry));
-    const FontMetrics filterBaseFontMetrics = FontMetrics::DefaultsWithFontSize(16.0);
-    const double filterFontSizePx =
-        style.properties()->fontSize.get().value().toPixels(filterViewBox, filterBaseFontMetrics);
-    const FontMetrics filterFontMetrics = FontMetrics::DefaultsWithFontSize(filterFontSizePx);
+    const FontMetrics filterFontMetrics = components::LayoutSystem::resolveFontMetrics(
+        registry, instance->styleHandle(registry).entity(), filterViewBox);
 
     const std::optional<Box2d> elementBounds = filterObjectBounds(registry, entity, *instance);
     std::optional<std::vector<components::FilterGraph>> stages = resolveFilterStages(
@@ -5541,7 +5573,7 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
 
   double markerScale = 1.0;
   if (markerComponent->markerUnits == MarkerUnits::StrokeWidth) {
-    const double strokeWidth = style.properties()->strokeWidth.get().value().value;
+    const double strokeWidth = ResolvedStrokeWidth(registry, instance, *style.properties());
     markerScale = strokeWidth;
   }
 

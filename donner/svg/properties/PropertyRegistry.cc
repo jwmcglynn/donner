@@ -19,6 +19,7 @@
 #include "donner/base/SmallVector.h"
 #include "donner/base/Utils.h"
 #include "donner/css/parser/ColorParser.h"
+#include "donner/css/parser/CssMathParser.h"
 #include "donner/css/parser/DeclarationListParser.h"
 #include "donner/css/parser/ValueParser.h"
 #include "donner/svg/components/filter/FilterEffect.h"
@@ -103,7 +104,15 @@ bool SkipWhitespace(std::span<const css::ComponentValue>& components) {
 ParseResult<double> ParseNumber(std::span<const css::ComponentValue> components) {
   if (components.size() == 1) {
     const css::ComponentValue& component = components.front();
-    if (const auto* number = component.tryGetToken<css::Token::Number>()) {
+    if (css::parser::IsMathFunction(component)) {
+      auto parsed = css::parser::ParseMathNumber(component);
+      if (parsed.hasError()) {
+        return std::move(parsed.error());
+      }
+      if (parsed.result().isConstant()) {
+        return parsed.result().constantValue;
+      }
+    } else if (const auto* number = component.tryGetToken<css::Token::Number>()) {
       return number->value;
     }
   }
@@ -389,7 +398,8 @@ ParseResult<TextDecorationThickness> ParseDecorationThickness(
     }
   }
   const auto length = parser::ParseLengthPercentage(values.front(), allowUserUnits);
-  if (length.hasError() || !std::isfinite(length.result().value)) {
+  if (length.hasError() ||
+      (!length.result().hasMathExpr() && !std::isfinite(length.result().value))) {
     return InvalidDecoration();
   }
   if (!IsSupportedDecorationLength(length.result())) {
@@ -810,15 +820,14 @@ ParseResult<Lengthd> ParseInlineSize(std::span<const css::ComponentValue> compon
   return result;
 }
 
-/// Parse the supported scalar text-indent grammar without accepting unsupported relative units.
+/// Parse text-indent `<length-percentage>` (including CSS Values 4 units and math expressions).
 ParseResult<Lengthd> ParseTextIndent(std::span<const css::ComponentValue> components) {
   auto result = parser::ParseLengthPercentage(components, false);
   if (result.hasError()) {
     return result;
   }
   const auto& length = result.result();
-  const bool supportedUnit = length.unit <= Lengthd::Unit::Em;
-  if (!supportedUnit || !std::isfinite(length.value)) {
+  if (!length.hasMathExpr() && !std::isfinite(length.value)) {
     ParseDiagnostic error;
     error.reason = "Unsupported text-indent length";
     return error;
@@ -1107,6 +1116,9 @@ std::optional<ParseDiagnostic> SkipDasharraySeparator(
 }
 
 ParseResult<Lengthd> ParseDasharrayValue(const css::ComponentValue& component) {
+  if (css::parser::IsMathFunction(component)) {
+    return parser::ParseLengthPercentage(component, /*allowUserUnits=*/true);
+  }
   if (const auto* dimension = component.tryGetToken<css::Token::Dimension>()) {
     if (!dimension->suffixUnit) {
       ParseDiagnostic err;
@@ -1523,7 +1535,15 @@ ParseResult<double> ParseNumberPercentage(std::span<const css::ComponentValue> v
   }
 
   const auto& arg = remaining.front();
-  if (const auto* number = arg.tryGetToken<css::Token::Number>()) {
+  if (css::parser::IsMathFunction(arg)) {
+    auto parsed = css::parser::ParseMathNumberOrPercentage(arg, /*scalePercentZeroToOne=*/true);
+    if (parsed.hasError()) {
+      return std::move(parsed.error());
+    }
+    if (parsed.result().isConstant()) {
+      return parsed.result().constantValue;
+    }
+  } else if (const auto* number = arg.tryGetToken<css::Token::Number>()) {
     return number->value;
   } else if (const auto* percentage = arg.tryGetToken<css::Token::Percentage>()) {
     return percentage->value / 100.0;
@@ -1564,7 +1584,13 @@ ParseResult<FilterEffect> ParseHueRotate(const css::Function& function) {
     return FilterEffect(FilterEffect::HueRotate{0.0});
   }
   const auto& arg = remaining.front();
-  if (const auto* dimension = arg.tryGetToken<css::Token::Dimension>()) {
+  if (css::parser::IsMathFunction(arg)) {
+    auto parsed = css::parser::ParseMathAngleRadians(arg);
+    if (!parsed.hasError() && parsed.result().isConstant()) {
+      return FilterEffect(FilterEffect::HueRotate{parsed.result().constantValue *
+                                                  MathConstants<double>::kRadToDeg});
+    }
+  } else if (const auto* dimension = arg.tryGetToken<css::Token::Dimension>()) {
     if (auto degrees = ParseAngleDegrees(*dimension)) {
       return FilterEffect(FilterEffect::HueRotate{*degrees});
     }
@@ -1586,12 +1612,22 @@ ParseResult<FilterEffect> ParseHueRotate(const css::Function& function) {
 }
 
 /// Consume one drop-shadow length, permitting nonzero unitless values only in SVG attributes.
-std::optional<Lengthd> ParseDropShadowLength(std::span<const css::ComponentValue>& remaining,
-                                             bool allowUserUnits) {
+std::optional<Lengthd> ParseDropShadowLength(
+    std::span<const css::ComponentValue>& remaining, bool allowUserUnits,
+    double minClamp = -std::numeric_limits<double>::infinity()) {
   if (remaining.empty()) {
     return std::nullopt;
   }
   const auto& arg = remaining.front();
+  if (css::parser::IsMathFunction(arg)) {
+    auto parsed =
+        parser::ParseLengthPercentage(arg, allowUserUnits, /*allowPercentage=*/false, minClamp);
+    if (!parsed.hasError()) {
+      remaining = remaining.subspan(1);
+      return parsed.result();
+    }
+    return std::nullopt;
+  }
   if (const auto* dimension = arg.tryGetToken<css::Token::Dimension>()) {
     if (dimension->suffixUnit && *dimension->suffixUnit != Lengthd::Unit::Percent) {
       remaining = remaining.subspan(1);
@@ -1605,204 +1641,165 @@ std::optional<Lengthd> ParseDropShadowLength(std::span<const css::ComponentValue
   return std::nullopt;
 }
 
+ParseResult<FilterEffect> ParseBlurFilterArg(const css::ComponentValue& arg, bool allowUserUnits) {
+  if (css::parser::IsMathFunction(arg)) {
+    auto parsed = parser::ParseLengthPercentage(arg, allowUserUnits, /*allowPercentage=*/false,
+                                                /*minClamp=*/0.0);
+    if (parsed.hasError()) {
+      return std::move(parsed.error());
+    }
+    return FilterEffect(FilterEffect::Blur{parsed.result(), parsed.result()});
+  }
+  if (const auto* dimension = arg.tryGetToken<css::Token::Dimension>()) {
+    if (!dimension->suffixUnit || dimension->suffixUnit == Lengthd::Unit::Percent) {
+      return ParseDiagnostic::Error("Invalid unit on blur length", arg.sourceOffset());
+    }
+    if (dimension->value < 0.0) {
+      return ParseDiagnostic::Error("Negative value not allowed for blur()", arg.sourceOffset());
+    }
+    const Lengthd stdDeviation(dimension->value, dimension->suffixUnit.value());
+    return FilterEffect(FilterEffect::Blur{stdDeviation, stdDeviation});
+  }
+  if (const auto* number = arg.tryGetToken<css::Token::Number>()) {
+    if (number->value < 0.0) {
+      return ParseDiagnostic::Error("Negative value not allowed for blur()", arg.sourceOffset());
+    }
+    if (number->value == 0.0) {
+      return FilterEffect(
+          FilterEffect::Blur{Lengthd(0.0, Lengthd::Unit::Px), Lengthd(0.0, Lengthd::Unit::Px)});
+    }
+    if (allowUserUnits) {
+      const Lengthd stdDeviation(number->value, Lengthd::Unit::None);
+      return FilterEffect(FilterEffect::Blur{stdDeviation, stdDeviation});
+    }
+  }
+  return ParseDiagnostic::Error("Invalid blur value", arg.sourceOffset());
+}
+
+ParseResult<FilterEffect> ParseBlurFilter(const css::Function& function, bool allowUserUnits) {
+  std::span<const css::ComponentValue> remaining = function.values;
+  SkipWhitespace(remaining);
+  if (remaining.empty()) {
+    return FilterEffect(
+        FilterEffect::Blur{Lengthd(0.0, Lengthd::Unit::Px), Lengthd(0.0, Lengthd::Unit::Px)});
+  }
+  const auto& arg = remaining.front();
+  remaining = remaining.subspan(1);
+  SkipWhitespace(remaining);
+  if (!remaining.empty()) {
+    return ParseDiagnostic::Error("Unexpected extra values in blur()",
+                                  remaining.front().sourceOffset());
+  }
+  return ParseBlurFilterArg(arg, allowUserUnits);
+}
+
+template <typename EffectT>
+ParseResult<FilterEffect> ParseAmountFilterEffect(const css::Function& function,
+                                                  std::string_view name, bool clampToUnit) {
+  auto result = ParseFilterAmount(function, name);
+  if (result.hasError()) {
+    return std::move(result.error());
+  }
+  const double amount = clampToUnit ? std::clamp(result.result(), 0.0, 1.0) : result.result();
+  return FilterEffect(EffectT{amount});
+}
+
+bool TryConsumeDropShadowColor(std::span<const css::ComponentValue>& remaining, css::Color& color) {
+  if (remaining.empty()) {
+    return false;
+  }
+  auto colorResult = css::parser::ColorParser::Parse(remaining.subspan(0, 1));
+  if (colorResult.hasError()) {
+    return false;
+  }
+  color = colorResult.result();
+  remaining = remaining.subspan(1);
+  SkipWhitespace(remaining);
+  return true;
+}
+
+ParseResult<FilterEffect> ParseDropShadowFilter(const css::Function& function,
+                                                bool allowUserUnits) {
+  std::span<const css::ComponentValue> remaining = function.values;
+  SkipWhitespace(remaining);
+
+  css::Color color{css::Color::CurrentColor{}};
+  const bool foundColor = TryConsumeDropShadowColor(remaining, color);
+
+  auto offsetX = ParseDropShadowLength(remaining, allowUserUnits);
+  if (!offsetX) {
+    return ParseDiagnostic::Error(
+        "Expected offset-x for drop-shadow",
+        !remaining.empty() ? remaining.front().sourceOffset() : FileOffset::Offset(0));
+  }
+  SkipWhitespace(remaining);
+
+  auto offsetY = ParseDropShadowLength(remaining, allowUserUnits);
+  if (!offsetY) {
+    return ParseDiagnostic::Error(
+        "Expected offset-y for drop-shadow",
+        !remaining.empty() ? remaining.front().sourceOffset() : FileOffset::Offset(0));
+  }
+  SkipWhitespace(remaining);
+
+  Lengthd stdDeviation(0.0, Lengthd::Unit::Px);
+  if (auto blur = ParseDropShadowLength(remaining, allowUserUnits, /*minClamp=*/0.0)) {
+    stdDeviation = *blur;
+    SkipWhitespace(remaining);
+  }
+  if (!stdDeviation.hasMathExpr() && stdDeviation.value < 0.0) {
+    return ParseDiagnostic::Error("Negative standard deviation is not allowed for drop-shadow()",
+                                  function.sourceOffset);
+  }
+  if (!foundColor) {
+    std::ignore = TryConsumeDropShadowColor(remaining, color);
+  }
+  if (!remaining.empty()) {
+    return ParseDiagnostic::Error("Unexpected extra values in drop-shadow()",
+                                  remaining.front().sourceOffset());
+  }
+  return FilterEffect(FilterEffect::DropShadow{*offsetX, *offsetY, stdDeviation, color});
+}
+
+std::optional<ParseResult<FilterEffect>> TryParseAmountFilterFunction(
+    const css::Function& function) {
+  if (function.name.equalsLowercase("brightness")) {
+    return ParseAmountFilterEffect<FilterEffect::Brightness>(function, "brightness", false);
+  }
+  if (function.name.equalsLowercase("contrast")) {
+    return ParseAmountFilterEffect<FilterEffect::Contrast>(function, "contrast", false);
+  }
+  if (function.name.equalsLowercase("grayscale")) {
+    return ParseAmountFilterEffect<FilterEffect::Grayscale>(function, "grayscale", true);
+  }
+  if (function.name.equalsLowercase("invert")) {
+    return ParseAmountFilterEffect<FilterEffect::Invert>(function, "invert", true);
+  }
+  if (function.name.equalsLowercase("opacity")) {
+    return ParseAmountFilterEffect<FilterEffect::FilterOpacity>(function, "opacity", true);
+  }
+  if (function.name.equalsLowercase("saturate")) {
+    return ParseAmountFilterEffect<FilterEffect::Saturate>(function, "saturate", false);
+  }
+  if (function.name.equalsLowercase("sepia")) {
+    return ParseAmountFilterEffect<FilterEffect::Sepia>(function, "sepia", true);
+  }
+  return std::nullopt;
+}
+
 /// Parse a single CSS filter function and return the corresponding FilterEffect.
 ParseResult<FilterEffect> ParseFilterFunction(const css::Function& function, bool allowUserUnits) {
   if (function.name.equalsLowercase("blur")) {
-    if (function.values.empty()) {
-      return FilterEffect(
-          FilterEffect::Blur{Lengthd(0.0, Lengthd::Unit::Px), Lengthd(0.0, Lengthd::Unit::Px)});
-    }
-    std::span<const css::ComponentValue> remaining = function.values;
-    SkipWhitespace(remaining);
-    if (remaining.empty()) {
-      return FilterEffect(
-          FilterEffect::Blur{Lengthd(0.0, Lengthd::Unit::Px), Lengthd(0.0, Lengthd::Unit::Px)});
-    }
-    const auto& arg = remaining.front();
-    remaining = remaining.subspan(1);
-    SkipWhitespace(remaining);
-    if (!remaining.empty()) {
-      ParseDiagnostic err;
-      err.reason = "Unexpected extra values in blur()";
-      err.range.start = remaining.front().sourceOffset();
-      return err;
-    }
-    if (const auto* dimension = arg.tryGetToken<css::Token::Dimension>()) {
-      if (!dimension->suffixUnit || dimension->suffixUnit == Lengthd::Unit::Percent) {
-        ParseDiagnostic err;
-        err.reason = "Invalid unit on blur length";
-        err.range.start = arg.sourceOffset();
-        return err;
-      }
-      if (dimension->value < 0.0) {
-        ParseDiagnostic err;
-        err.reason = "Negative value not allowed for blur()";
-        err.range.start = arg.sourceOffset();
-        return err;
-      }
-      const Lengthd stdDeviation(dimension->value, dimension->suffixUnit.value());
-      return FilterEffect(FilterEffect::Blur{stdDeviation, stdDeviation});
-    }
-    if (const auto* number = arg.tryGetToken<css::Token::Number>()) {
-      if (number->value < 0.0) {
-        ParseDiagnostic err;
-        err.reason = "Negative value not allowed for blur()";
-        err.range.start = arg.sourceOffset();
-        return err;
-      }
-      // CSS declarations accept a bare zero as 0px.
-      if (number->value == 0.0) {
-        return FilterEffect(
-            FilterEffect::Blur{Lengthd(0.0, Lengthd::Unit::Px), Lengthd(0.0, Lengthd::Unit::Px)});
-      }
-      if (allowUserUnits) {
-        const Lengthd stdDeviation(number->value, Lengthd::Unit::None);
-        return FilterEffect(FilterEffect::Blur{stdDeviation, stdDeviation});
-      }
-    }
-    ParseDiagnostic err;
-    err.reason = "Invalid blur value";
-    err.range.start = arg.sourceOffset();
-    return err;
+    return ParseBlurFilter(function, allowUserUnits);
   }
-
   if (function.name.equalsLowercase("hue-rotate")) {
     return ParseHueRotate(function);
   }
-
-  if (function.name.equalsLowercase("brightness")) {
-    auto result = ParseFilterAmount(function, "brightness");
-    if (result.hasError()) {
-      return std::move(result.error());
-    }
-    return FilterEffect(FilterEffect::Brightness{result.result()});
+  if (auto amountFilter = TryParseAmountFilterFunction(function)) {
+    return std::move(*amountFilter);
   }
-
-  if (function.name.equalsLowercase("contrast")) {
-    auto result = ParseFilterAmount(function, "contrast");
-    if (result.hasError()) {
-      return std::move(result.error());
-    }
-    return FilterEffect(FilterEffect::Contrast{result.result()});
-  }
-
-  if (function.name.equalsLowercase("grayscale")) {
-    auto result = ParseFilterAmount(function, "grayscale");
-    if (result.hasError()) {
-      return std::move(result.error());
-    }
-    return FilterEffect(FilterEffect::Grayscale{std::clamp(result.result(), 0.0, 1.0)});
-  }
-
-  if (function.name.equalsLowercase("invert")) {
-    auto result = ParseFilterAmount(function, "invert");
-    if (result.hasError()) {
-      return std::move(result.error());
-    }
-    return FilterEffect(FilterEffect::Invert{std::clamp(result.result(), 0.0, 1.0)});
-  }
-
-  if (function.name.equalsLowercase("opacity")) {
-    auto result = ParseFilterAmount(function, "opacity");
-    if (result.hasError()) {
-      return std::move(result.error());
-    }
-    return FilterEffect(FilterEffect::FilterOpacity{std::clamp(result.result(), 0.0, 1.0)});
-  }
-
-  if (function.name.equalsLowercase("saturate")) {
-    auto result = ParseFilterAmount(function, "saturate");
-    if (result.hasError()) {
-      return std::move(result.error());
-    }
-    return FilterEffect(FilterEffect::Saturate{result.result()});
-  }
-
-  if (function.name.equalsLowercase("sepia")) {
-    auto result = ParseFilterAmount(function, "sepia");
-    if (result.hasError()) {
-      return std::move(result.error());
-    }
-    return FilterEffect(FilterEffect::Sepia{std::clamp(result.result(), 0.0, 1.0)});
-  }
-
   if (function.name.equalsLowercase("drop-shadow")) {
-    // Syntax: drop-shadow(<color>? <offset-x> <offset-y> <blur-radius>? <color>?)
-    std::span<const css::ComponentValue> remaining = function.values;
-    SkipWhitespace(remaining);
-
-    css::Color color{css::Color::CurrentColor{}};
-    bool foundColor = false;
-
-    // Try to parse leading color (named color, hex, or color function).
-    // ColorParser::Parse requires exactly one ComponentValue, so pass only the first token.
-    if (!remaining.empty()) {
-      std::span<const css::ComponentValue> singleToken = remaining.subspan(0, 1);
-      auto colorResult = css::parser::ColorParser::Parse(singleToken);
-      if (!colorResult.hasError()) {
-        color = colorResult.result();
-        foundColor = true;
-        remaining = remaining.subspan(1);
-        SkipWhitespace(remaining);
-      }
-    }
-
-    // Parse offset-x (required).
-    auto offsetX = ParseDropShadowLength(remaining, allowUserUnits);
-    if (!offsetX) {
-      ParseDiagnostic err;
-      err.reason = "Expected offset-x for drop-shadow";
-      if (!remaining.empty()) {
-        err.range.start = remaining.front().sourceOffset();
-      }
-      return err;
-    }
-    SkipWhitespace(remaining);
-
-    // Parse offset-y (required).
-    auto offsetY = ParseDropShadowLength(remaining, allowUserUnits);
-    if (!offsetY) {
-      ParseDiagnostic err;
-      err.reason = "Expected offset-y for drop-shadow";
-      if (!remaining.empty()) {
-        err.range.start = remaining.front().sourceOffset();
-      }
-      return err;
-    }
-    SkipWhitespace(remaining);
-
-    // Parse optional blur-radius.
-    Lengthd stdDeviation(0.0, Lengthd::Unit::Px);
-    if (auto blur = ParseDropShadowLength(remaining, allowUserUnits)) {
-      stdDeviation = *blur;
-      SkipWhitespace(remaining);
-    }
-
-    if (stdDeviation.value < 0.0) {
-      return ParseDiagnostic::Error("Negative standard deviation is not allowed for drop-shadow()",
-                                    function.sourceOffset);
-    }
-
-    // Try to parse trailing color if not found yet.
-    if (!foundColor && !remaining.empty()) {
-      std::span<const css::ComponentValue> singleToken = remaining.subspan(0, 1);
-      auto colorResult = css::parser::ColorParser::Parse(singleToken);
-      if (!colorResult.hasError()) {
-        color = colorResult.result();
-        remaining = remaining.subspan(1);
-        SkipWhitespace(remaining);
-      }
-    }
-
-    // Reject if there are extra tokens (per spec, invalid functions are ignored).
-    if (!remaining.empty()) {
-      ParseDiagnostic err;
-      err.reason = "Unexpected extra values in drop-shadow()";
-      err.range.start = remaining.front().sourceOffset();
-      return err;
-    }
-
-    return FilterEffect(FilterEffect::DropShadow{*offsetX, *offsetY, stdDeviation, color});
+    return ParseDropShadowFilter(function, allowUserUnits);
   }
 
   ParseDiagnostic err;
@@ -2081,13 +2078,70 @@ ParseResult<Lengthd> ParseFontSizeValue(std::span<const css::ComponentValue> com
   if (const auto keyword = ParseKeyword(components, kFontSizeKeywords)) {
     return Lengthd(keyword->value, keyword->unit);
   }
-  auto result = parser::ParseLengthPercentage(components, allowUserUnits);
-  if (!result.hasError() && (!std::isfinite(result.result().value) || result.result().value < 0)) {
+  auto result = parser::ParseLengthPercentage(components, allowUserUnits, /*allowPercentage=*/true,
+                                              /*minClamp=*/0.0);
+  if (!result.hasError() && !result.result().hasMathExpr() &&
+      (!std::isfinite(result.result().value) || result.result().value < 0)) {
     ParseDiagnostic error;
     error.reason = "Invalid font size";
     return error;
   }
   return result;
+}
+
+constexpr std::pair<std::string_view, LineHeight::Kind> kLineHeightKeywords[] = {
+    {"normal", LineHeight::Kind::Normal},
+};
+
+ParseResult<LineHeight> ParseLineHeightMath(const css::ComponentValue& component) {
+  auto asLength = css::parser::ParseMathLength(component, /*allowPercentage=*/true,
+                                               /*allowNumber=*/false, /*minClamp=*/0.0);
+  if (!asLength.hasError()) {
+    return LineHeight::Length(std::move(asLength.result()));
+  }
+  auto asNumber = css::parser::ParseMathNumber(component, /*minClamp=*/0.0);
+  if (!asNumber.hasError()) {
+    return LineHeight::Number(std::move(asNumber.result()));
+  }
+  return std::move(asLength.error());
+}
+
+ParseResult<LineHeight> ParseLineHeightComponent(const css::ComponentValue& component) {
+  if (const auto* ident = component.tryGetToken<css::Token::Ident>()) {
+    if (ident->value.equalsLowercase("normal")) {
+      return LineHeight::Normal();
+    }
+    return ParseDiagnostic::Error("Invalid line-height keyword", component.sourceOffset());
+  }
+  if (css::parser::IsMathFunction(component)) {
+    return ParseLineHeightMath(component);
+  }
+  if (const auto* number = component.tryGetToken<css::Token::Number>()) {
+    if (std::isfinite(number->value) && number->value >= 0.0) {
+      return LineHeight::Number(number->value);
+    }
+    return ParseDiagnostic::Error("Negative line-height not allowed", component.sourceOffset());
+  }
+  // Never allow bare user units in line-height: bare numbers are always multipliers above.
+  auto length = parser::ParseLengthPercentage(component, /*allowUserUnits=*/false,
+                                              /*allowPercentage=*/true, /*minClamp=*/0.0);
+  if (!length.hasError() &&
+      (length.result().hasMathExpr() ||
+       (std::isfinite(length.result().value) && length.result().value >= 0.0))) {
+    return LineHeight::Length(std::move(length.result()));
+  }
+  return ParseDiagnostic::Error("Invalid line-height value", component.sourceOffset());
+}
+
+ParseResult<LineHeight> ParseLineHeight(std::span<const css::ComponentValue> components) {
+  if (components.size() != 1) {
+    ParseDiagnostic err;
+    err.reason = "Invalid line-height value";
+    err.range.start =
+        !components.empty() ? components.front().sourceOffset() : FileOffset::Offset(0);
+    return err;
+  }
+  return ParseLineHeightComponent(components.front());
 }
 
 // Relative weights use sentinels that the cascade resolves against the inherited value.
@@ -2103,7 +2157,13 @@ ParseResult<int> ParseFontWeight(std::span<const css::ComponentValue> components
     return *keyword;
   }
   if (components.size() == 1) {
-    if (const auto* num = components.front().tryGetToken<css::Token::Number>()) {
+    if (css::parser::IsMathFunction(components.front())) {
+      auto parsed = css::parser::ParseMathNumber(components.front(), /*minClamp=*/1.0,
+                                                 /*maxClamp=*/1000.0);
+      if (!parsed.hasError() && parsed.result().isConstant()) {
+        return static_cast<int>(std::round(parsed.result().constantValue));
+      }
+    } else if (const auto* num = components.front().tryGetToken<css::Token::Number>()) {
       if (num->value >= 1 && num->value <= 1000) {
         return static_cast<int>(num->value);
       }
@@ -2264,6 +2324,7 @@ template <typename Fn>
 void ForEachFontProperty(PropertyRegistry& registry, Fn&& fn) {
   fn(registry.fontFamily);
   fn(registry.fontSize);
+  fn(registry.lineHeight);
   fn(registry.fontWeight);
   fn(registry.fontStyle);
   fn(registry.fontStretch);
@@ -2279,20 +2340,9 @@ struct FontShorthandValues {
   int weight = 400;
   int stretch = static_cast<int>(FontStretch::Normal);
   Lengthd size;
+  LineHeight lineHeight = LineHeight::Normal();
   SmallVector<RcString, 1> families;
 };
-
-/// Validates the optional line-height; SVG text placement does not currently consume it.
-bool IsFontLineHeight(const css::ComponentValue& component, bool allowUserUnits) {
-  if (const auto* ident = component.tryGetToken<css::Token::Ident>()) {
-    return ident->value.equalsLowercase("normal");
-  }
-  if (const auto* number = component.tryGetToken<css::Token::Number>()) {
-    return std::isfinite(number->value) && number->value >= 0;
-  }
-  const auto length = parser::ParseLengthPercentage(component, allowUserUnits);
-  return !length.hasError() && std::isfinite(length.result().value) && length.result().value >= 0;
-}
 
 /// Parses the mandatory size/family suffix, sharing the longhand value parsers.
 ParseResult<FontShorthandValues> ParseFontShorthandSuffix(
@@ -2307,13 +2357,19 @@ ParseResult<FontShorthandValues> ParseFontShorthandSuffix(
   }
   components = components.subspan(1);
   SkipWhitespace(components);
+  LineHeight lineHeight = LineHeight::Normal();
   if (!components.empty() && components.front().isToken<css::Token::Delim>() &&
       components.front().get<css::Token>().get<css::Token::Delim>().value == '/') {
     components = components.subspan(1);
     SkipWhitespace(components);
-    if (components.empty() || !IsFontLineHeight(components.front(), allowUserUnits)) {
+    if (components.empty()) {
       return FontParseError(components, "Invalid line-height in font shorthand");
     }
+    auto parsedLineHeight = ParseLineHeightComponent(components.front());
+    if (parsedLineHeight.hasError()) {
+      return FontParseError(components, "Invalid line-height in font shorthand");
+    }
+    lineHeight = std::move(parsedLineHeight.result());
     components = components.subspan(1);
     SkipWhitespace(components);
   }
@@ -2323,6 +2379,7 @@ ParseResult<FontShorthandValues> ParseFontShorthandSuffix(
   }
   FontShorthandValues result = prefix;
   result.size = size.result();
+  result.lineHeight = std::move(lineHeight);
   result.families = std::move(families.result());
   return result;
 }
@@ -2418,6 +2475,7 @@ std::optional<ParseDiagnostic> ParseFontShorthand(PropertyRegistry& registry,
     parsed.fontWeight.set(values.weight, params.specificity);
     parsed.fontStretch.set(values.stretch, params.specificity);
     parsed.fontSize.set(values.size, params.specificity);
+    parsed.lineHeight.set(std::move(values.lineHeight), params.specificity);
     parsed.fontFamily.set(std::move(values.families), params.specificity);
   }
   const auto apply = [&](auto& destination, const auto& source) {
@@ -2430,6 +2488,7 @@ std::optional<ParseDiagnostic> ParseFontShorthand(PropertyRegistry& registry,
   apply(registry.fontWeight, parsed.fontWeight);
   apply(registry.fontStretch, parsed.fontStretch);
   apply(registry.fontSize, parsed.fontSize);
+  apply(registry.lineHeight, parsed.lineHeight);
   apply(registry.fontFamily, parsed.fontFamily);
   apply(registry.fontKerning, parsed.fontKerning);
   apply(registry.fontSizeAdjust, parsed.fontSizeAdjust);
@@ -2619,6 +2678,15 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                        },
                        &registry.fontSize);
                  }},  //
+                {"line-height",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseLineHeight(params.components());
+                       },
+                       &registry.lineHeight);
+                 }},  //
                 {"font-weight",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
                    return Parse(
@@ -2715,9 +2783,16 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                                ident && ident->value.equalsLowercase("none")) {
                              return std::optional<double>();
                            }
-                           if (const auto* number =
-                                   components.front().tryGetToken<css::Token::Number>();
-                               number && std::isfinite(number->value) && number->value >= 0.0) {
+                           if (css::parser::IsMathFunction(components.front())) {
+                             auto parsed =
+                                 css::parser::ParseMathNumber(components.front(), /*minClamp=*/0.0);
+                             if (!parsed.hasError() && parsed.result().isConstant()) {
+                               return std::optional<double>(parsed.result().constantValue);
+                             }
+                           } else if (const auto* number =
+                                          components.front().tryGetToken<css::Token::Number>();
+                                      number && std::isfinite(number->value) &&
+                                      number->value >= 0.0) {
                              return std::optional<double>(number->value);
                            }
                          }
@@ -3218,9 +3293,29 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                 {"marker", ApplyMarkerShorthand},  //
             }));
 
+bool NeedsDeferredLayoutResolution(const Lengthd& length) {
+  if (length.hasMathExpr()) {
+    return length.usesPercentage() || length.usesViewportUnit() ||
+           length.mathExpr->usesFontMetricUnit();
+  }
+  return length.unit == Lengthd::Unit::Percent || IsViewportLengthUnit(length.unit) ||
+         IsFontMetricLengthUnit(length.unit);
+}
+
 bool ResolveInsetLengthArray(std::array<Lengthd, 4>& values, const FontMetrics& metrics) {
   for (Lengthd& length : values) {
-    if (length.unit != Lengthd::Unit::Percent) {
+    if (length.hasMathExpr()) {
+      if (NeedsDeferredLayoutResolution(length)) {
+        length = Lengthd::FromMathExpr(
+            length.mathExpr->bindDeclaringLengths(metrics.fontSize, metrics.rootFontSize));
+        continue;
+      }
+      const double pixels = length.toPixels(Box2d(), metrics);
+      if (!std::isfinite(pixels)) {
+        return false;
+      }
+      length = Lengthd(pixels, Lengthd::Unit::Px);
+    } else if (!NeedsDeferredLayoutResolution(length)) {
       const double pixels = length.toPixels(Box2d(), metrics);
       if (!std::isfinite(pixels)) {
         return false;
@@ -3368,6 +3463,7 @@ std::span<const std::string_view> PropertyRegistry::keywordValues(std::string_vi
           {"font-weight", KeywordNames<kFontWeightKeywords>},
           {"image-rendering", KeywordNames<kImageRenderingKeywords>},
           {"isolation", KeywordNames<kIsolationKeywords>},
+          {"line-height", KeywordNames<kLineHeightKeywords>},
           {"mask-type", KeywordNames<kMaskTypeKeywords>},
           {"mix-blend-mode", KeywordNames<kMixBlendModeKeywords>},
           {"overflow", KeywordNames<kOverflowKeywords>},
@@ -3420,13 +3516,39 @@ size_t PropertyRegistry::numPropertiesSet() const {
   return result;
 }
 
+namespace {
+
+template <typename PropType>
+bool InheritsSpecifiedProperty(const PropType& self, const PropType& parent) {
+  return parent.isSpecified() &&
+         (self.state == PropertyState::NotSet || self.state == PropertyState::Inherit ||
+          self.state == PropertyState::ExplicitUnset ||
+          self.shouldPreserveLegacyInheritance(parent));
+}
+
+uint16_t IncrementAncestorHops(uint16_t parentHops) {
+  return parentHops < std::numeric_limits<uint16_t>::max() ? static_cast<uint16_t>(parentHops + 1)
+                                                           : std::numeric_limits<uint16_t>::max();
+}
+
+}  // namespace
+
 void PropertyRegistry::inherit(const PropertyRegistry& parent, PropertyInheritOptions options) {
+  const bool inheritsLineHeight = InheritsSpecifiedProperty(lineHeight, parent.lineHeight);
+  const bool inheritsTextIndent = InheritsSpecifiedProperty(textIndent, parent.textIndent);
   // Unparsed properties are not inherited and stay as they are.
   auto selfProperties = allPropertiesMutable();
   const auto parentProperties = parent.allProperties();
   forEachProperty<0, numProperties()>([&selfProperties, &parentProperties, options](auto i) {
     std::get<i.value>(selfProperties).inherit(std::get<i.value>(parentProperties), options);
   });
+  if (inheritsLineHeight && lineHeight.value.has_value() &&
+      (lineHeight.value->isLength() ||
+       (lineHeight.value->isNumber() && !lineHeight.value->number.isConstant()))) {
+    lineHeight.value->ancestorHops = IncrementAncestorHops(lineHeight.value->ancestorHops);
+  }
+  textIndentAncestorHops =
+      inheritsTextIndent ? IncrementAncestorHops(parent.textIndentAncestorHops) : 0;
   // Inline resource-color origins only select a value before inheritance; the result has none.
   inlineResourceColors_.fill(std::nullopt);
 }
@@ -3448,31 +3570,115 @@ std::size_t PendingDeclarationBytes(const std::map<RcString, parser::UnparsedPro
   return bytes;
 }
 
-}  // namespace
-
-std::size_t PropertyRegistry::complexPropertyBytes() const {
-  std::size_t result = 0;
-  if (const StrokeDasharray* dasharray = strokeDasharray.getStoredValue()) {
-    SaturatingAddArrayBytes(result, dasharray->capacity(), sizeof(Lengthd));
+void AddLengthMathBytes(std::size_t& result, const Lengthd& len) {
+  if (len.mathExpr) {
+    SaturatingAdd(result, len.mathExpr->allocatedBytes());
   }
-  if (const SmallVector<RcString, 1>* families = fontFamily.getStoredValue()) {
+}
+
+template <typename PropT>
+void InspectPropertyMathBytes(std::size_t& result, const PropT& p) {
+  const auto* stored = p.getStoredValue();
+  if (!stored) {
+    return;
+  }
+  using ValueType = std::decay_t<decltype(*stored)>;
+  if constexpr (std::is_same_v<ValueType, Lengthd>) {
+    AddLengthMathBytes(result, *stored);
+  } else if constexpr (std::is_same_v<ValueType, LineHeight>) {
+    if (stored->number.expr) {
+      SaturatingAdd(result, stored->number.expr->allocatedBytes());
+    }
+    AddLengthMathBytes(result, stored->length);
+  } else if constexpr (std::is_same_v<ValueType, TransformOrigin>) {
+    AddLengthMathBytes(result, stored->x);
+    AddLengthMathBytes(result, stored->y);
+  } else if constexpr (std::is_same_v<ValueType, TextDecorationThickness>) {
+    AddLengthMathBytes(result, stored->value);
+  }
+}
+
+void AddInsetClipPathBytes(std::size_t& result, const InsetClipPath& inset) {
+  for (const Lengthd& len : inset.offsets) {
+    AddLengthMathBytes(result, len);
+  }
+  for (const Lengthd& len : inset.radiiX) {
+    AddLengthMathBytes(result, len);
+  }
+  for (const Lengthd& len : inset.radiiY) {
+    AddLengthMathBytes(result, len);
+  }
+}
+
+void AddClipPathBytes(std::size_t& result, const ClipPath* clip) {
+  if (!clip) {
+    return;
+  }
+  if (const auto* inset = std::get_if<InsetClipPath>(&clip->value)) {
+    AddInsetClipPathBytes(result, *inset);
+  } else if (const auto* circle = std::get_if<CircleClipPath>(&clip->value)) {
+    AddLengthMathBytes(result, circle->radius);
+    AddLengthMathBytes(result, circle->x.offset);
+    AddLengthMathBytes(result, circle->y.offset);
+  } else if (const auto* ellipse = std::get_if<EllipseClipPath>(&clip->value)) {
+    AddLengthMathBytes(result, ellipse->radiusX);
+    AddLengthMathBytes(result, ellipse->radiusY);
+    AddLengthMathBytes(result, ellipse->x.offset);
+    AddLengthMathBytes(result, ellipse->y.offset);
+  } else if (const auto* polygon = std::get_if<PolygonClipPath>(&clip->value)) {
+    SaturatingAddArrayBytes(result, polygon->vertices.capacity(), sizeof(PolygonClipPath::Vertex));
+    for (const auto& v : polygon->vertices) {
+      AddLengthMathBytes(result, v.x);
+      AddLengthMathBytes(result, v.y);
+    }
+  } else if (const auto* path = std::get_if<PathClipPath>(&clip->value)) {
+    SaturatingAdd(result,
+                  path->data.retainedBytes().value_or(std::numeric_limits<std::size_t>::max()));
+  }
+}
+
+void AddFilterEffectsBytes(std::size_t& result, const std::vector<FilterEffect>* effects) {
+  if (!effects) {
+    return;
+  }
+  SaturatingAddArrayBytes(result, effects->capacity(), sizeof(FilterEffect));
+  for (const FilterEffect& effect : *effects) {
+    if (const auto* blur = std::get_if<FilterEffect::Blur>(&effect.value)) {
+      AddLengthMathBytes(result, blur->stdDeviationX);
+      AddLengthMathBytes(result, blur->stdDeviationY);
+    } else if (const auto* shadow = std::get_if<FilterEffect::DropShadow>(&effect.value)) {
+      AddLengthMathBytes(result, shadow->offsetX);
+      AddLengthMathBytes(result, shadow->offsetY);
+      AddLengthMathBytes(result, shadow->stdDeviation);
+    }
+  }
+}
+
+void AddDasharrayAndFontBytes(std::size_t& result, const StrokeDasharray* dasharray,
+                              const SmallVector<RcString, 1>* families) {
+  if (dasharray) {
+    SaturatingAddArrayBytes(result, dasharray->capacity(), sizeof(Lengthd));
+    for (const Lengthd& dash : *dasharray) {
+      AddLengthMathBytes(result, dash);
+    }
+  }
+  if (families) {
     SaturatingAddArrayBytes(result, families->capacity(), sizeof(RcString));
     for (const RcString& family : *families) {
       SaturatingAdd(result, family.size());
     }
   }
-  if (const std::vector<FilterEffect>* effects = filter.getStoredValue()) {
-    SaturatingAddArrayBytes(result, effects->capacity(), sizeof(FilterEffect));
-  }
-  if (const ClipPath* clip = clipPath.getStoredValue()) {
-    if (const auto* polygon = std::get_if<PolygonClipPath>(&clip->value)) {
-      SaturatingAddArrayBytes(result, polygon->vertices.capacity(),
-                              sizeof(PolygonClipPath::Vertex));
-    } else if (const auto* path = std::get_if<PathClipPath>(&clip->value)) {
-      SaturatingAdd(result,
-                    path->data.retainedBytes().value_or(std::numeric_limits<std::size_t>::max()));
-    }
-  }
+}
+
+}  // namespace
+
+std::size_t PropertyRegistry::complexPropertyBytes() const {
+  std::size_t result = 0;
+  std::apply([&](const auto&... prop) { (InspectPropertyMathBytes(result, prop), ...); },
+             allProperties());
+  AddDasharrayAndFontBytes(result, strokeDasharray.getStoredValue(), fontFamily.getStoredValue());
+  AddFilterEffectsBytes(result, filter.getStoredValue());
+  AddClipPathBytes(result, clipPath.getStoredValue());
   bool hasSharedDeclarations = false;
   for (const auto& entry : unparsedProperties) {
     const parser::UnparsedProperty& property = entry.second;
@@ -4336,55 +4542,176 @@ void PropertyRegistry::resolveInsetClipLengths(double rootFontSizePx) {
   clipPath.substitute(ClipPath(std::move(computed)));
 }
 
-void PropertyRegistry::resolveFontSize(double parentFontSizePx) {
-  const Lengthd fs = fontSize.get().value();
-  FontMetrics parentMetrics = FontMetrics::DefaultsWithFontSize(parentFontSizePx);
-  parentMetrics.rootFontSize = 12.0;
-  double resolvedPx;
-  switch (fs.unit) {
-    case Lengthd::Unit::Percent:
-      // font-size: N% means N% of parent's computed font-size (NOT the viewBox).
-      resolvedPx = fs.value / 100.0 * parentFontSizePx;
-      break;
-    case Lengthd::Unit::Em: resolvedPx = fs.value * parentFontSizePx; break;
-    case Lengthd::Unit::Ex:
-      // TODO(jwm): Measure the actual font's x-height instead of using the 0.5 fallback.
-      resolvedPx = fs.value * 0.5 * parentFontSizePx;
-      break;
-    case Lengthd::Unit::Rem:
-      // TODO(jwm): Thread the root element's computed font-size.
-      resolvedPx = fs.value * 12.0;
-      break;
-    default:
-      // Absolute and newly accepted font-relative units resolve against parent/root metrics.
-      resolvedPx = fs.toPixels(Box2d(), parentMetrics, Lengthd::Extent::Mixed);
-      break;
+namespace {
+
+double ComputeResolvedFontSizePx(const Lengthd& fs, double parentFontSizePx, double rootFontSizePx,
+                                 const Box2d& viewportBox, std::optional<double> parentLineHeightPx,
+                                 std::optional<double> rootLineHeightPx,
+                                 bool rootVerticalWritingMode,
+                                 const FontMetrics* resolvedParentMetrics) {
+  FontMetrics parentMetrics = resolvedParentMetrics
+                                  ? *resolvedParentMetrics
+                                  : FontMetrics::DefaultsWithFontSize(parentFontSizePx);
+  parentMetrics.fontSize = parentFontSizePx;
+  parentMetrics.rootFontSize = rootFontSizePx;
+  if (!resolvedParentMetrics) {
+    parentMetrics.lhPx = parentLineHeightPx;
+    parentMetrics.rootLhPx = rootLineHeightPx;
+    parentMetrics.rootVerticalWritingMode = rootVerticalWritingMode;
   }
+
+  double resolvedPx = 0.0;
+  if (fs.hasMathExpr()) {
+    const CssMathExprPtr bound =
+        fs.mathExpr->bindDeclaringLengths(parentFontSizePx, rootFontSizePx, parentFontSizePx);
+    resolvedPx = std::max(0.0, bound->evaluate(viewportBox, parentMetrics, LengthExtent::Mixed));
+  } else if (fs.unit == Lengthd::Unit::Percent) {
+    resolvedPx = fs.value / 100.0 * parentFontSizePx;
+  } else if (fs.unit == Lengthd::Unit::Em) {
+    resolvedPx = fs.value * parentFontSizePx;
+  } else if (fs.unit == Lengthd::Unit::Rem) {
+    resolvedPx = fs.value * rootFontSizePx;
+  } else {
+    resolvedPx = fs.toPixels(viewportBox, parentMetrics, Lengthd::Extent::Mixed);
+  }
+  return (std::isfinite(resolvedPx) && resolvedPx >= 0.0) ? resolvedPx : 0.0;
+}
+
+LineHeight ResolveLineHeightForFontSize(const Lengthd& lhLen, double resolvedPx,
+                                        double rootFontSizePx) {
+  if (lhLen.hasMathExpr()) {
+    const CssMathExprPtr bound =
+        lhLen.mathExpr->bindDeclaringLengths(resolvedPx, rootFontSizePx, resolvedPx);
+    if (bound->isConstant()) {
+      return LineHeight::Length(
+          Lengthd(std::max(0.0, bound->evaluate(Box2d(), FontMetrics())), Lengthd::Unit::Px));
+    }
+    return LineHeight::Length(Lengthd::FromMathExpr(bound));
+  }
+  if (lhLen.unit == Lengthd::Unit::Percent) {
+    return LineHeight::Length(Lengthd(lhLen.value / 100.0 * resolvedPx, Lengthd::Unit::Px));
+  }
+  if (lhLen.unit == Lengthd::Unit::Em) {
+    return LineHeight::Length(Lengthd(lhLen.value * resolvedPx, Lengthd::Unit::Px));
+  }
+  if (lhLen.unit == Lengthd::Unit::Rem) {
+    return LineHeight::Length(Lengthd(lhLen.value * rootFontSizePx, Lengthd::Unit::Px));
+  }
+  if (IsAbsoluteLengthUnit(lhLen.unit)) {
+    return LineHeight::Length(
+        Lengthd(lhLen.toPixels(Box2d(), FontMetrics(), Lengthd::Extent::Mixed), Lengthd::Unit::Px));
+  }
+  return LineHeight::Length(lhLen);
+}
+
+LineHeight ResolveLineHeightNumberForFontSize(const CssMathScalar& num, double resolvedPx,
+                                              double rootFontSizePx) {
+  if (num.isConstant()) {
+    return LineHeight::Number(num.constantValue);
+  }
+  const CssMathExprPtr bound =
+      num.expr->bindDeclaringLengths(resolvedPx, rootFontSizePx, resolvedPx);
+  if (!bound->usesPercentage() && !bound->usesViewportUnit() && !bound->usesFontMetricUnit()) {
+    FontMetrics metrics = FontMetrics::DefaultsWithFontSize(resolvedPx);
+    metrics.rootFontSize = rootFontSizePx;
+    return LineHeight::Number(bound->evaluate(Box2d(), metrics));
+  }
+  return LineHeight::Number(CssMathScalar::FromExpr(bound));
+}
+
+void ResolveStoredLineHeightForFontSize(Property<LineHeight, PropertyCascade::Inherit>& lineHeight,
+                                        double resolvedPx, double effectiveRootFontSizePx) {
+  const LineHeight* storedLh = lineHeight.getStoredValue();
+  if (!storedLh || storedLh->ancestorHops != 0) {
+    return;
+  }
+  if (storedLh->isLength()) {
+    lineHeight.value =
+        ResolveLineHeightForFontSize(storedLh->length, resolvedPx, effectiveRootFontSizePx);
+  } else if (storedLh->isNumber() && !storedLh->number.isConstant()) {
+    lineHeight.value =
+        ResolveLineHeightNumberForFontSize(storedLh->number, resolvedPx, effectiveRootFontSizePx);
+  }
+}
+
+Lengthd ResolveTextIndentForFontSize(const Lengthd& indent, double resolvedPx,
+                                     double rootFontSizePx) {
+  if (indent.hasMathExpr()) {
+    const CssMathExprPtr bound =
+        indent.mathExpr->bindDeclaringLengths(resolvedPx, rootFontSizePx, std::nullopt);
+    if (!bound->usesPercentage() && !bound->usesViewportUnit() && !bound->usesFontMetricUnit()) {
+      FontMetrics metrics = FontMetrics::DefaultsWithFontSize(resolvedPx);
+      metrics.rootFontSize = rootFontSizePx;
+      return Lengthd(bound->evaluate(Box2d(), metrics), Lengthd::Unit::Px);
+    }
+    return Lengthd::FromMathExpr(bound);
+  }
+  if (indent.unit == Lengthd::Unit::Em) {
+    return Lengthd(indent.value * resolvedPx, Lengthd::Unit::Px);
+  }
+  if (indent.unit == Lengthd::Unit::Rem) {
+    return Lengthd(indent.value * rootFontSizePx, Lengthd::Unit::Px);
+  }
+  if (!NeedsDeferredLayoutResolution(indent) && indent.unit != Lengthd::Unit::Px) {
+    return Lengthd(indent.toPixels(Box2d(), FontMetrics(), Lengthd::Extent::Mixed),
+                   Lengthd::Unit::Px);
+  }
+  return indent;
+}
+
+}  // namespace
+
+void PropertyRegistry::resolveFontSize(double parentFontSizePx, double rootFontSizePx,
+                                       const Box2d& viewportBox, bool isRootElement,
+                                       std::optional<double> parentLineHeightPx,
+                                       std::optional<double> rootLineHeightPx,
+                                       bool rootVerticalWritingMode,
+                                       const FontMetrics* resolvedParentMetrics) {
+  const double resolvedPx = ComputeResolvedFontSizePx(
+      fontSize.get().value(), parentFontSizePx, rootFontSizePx, viewportBox, parentLineHeightPx,
+      rootLineHeightPx, rootVerticalWritingMode, resolvedParentMetrics);
   fontSize.value = Lengthd(resolvedPx, Lengthd::Unit::Px);
+  const double effectiveRootFontSizePx = isRootElement ? resolvedPx : rootFontSizePx;
+
+  // Resolve declaring `em`/`%`/`rem` on `line-height` against this element's computed font-size so
+  // descendants inherit the computed length (while unitless numbers inherit as multipliers).
+  // Inherited length line-heights (`ancestorHops > 0`) were already resolved on their declaring
+  // ancestor and keep both their bound length and inheritance provenance.
+  if (lineHeight.state == PropertyState::Inherit ||
+      lineHeight.state == PropertyState::ExplicitUnset) {
+    lineHeight.set(lineHeight.get().value(), lineHeight.specificity);
+  }
+  ResolveStoredLineHeightForFontSize(lineHeight, resolvedPx, effectiveRootFontSizePx);
+
   const Lengthd indent = textIndent.get().value();
   if (textIndent.state == PropertyState::Inherit ||
       textIndent.state == PropertyState::ExplicitUnset) {
     // Missing ancestor values still compute to the initial value before descendants inherit.
     textIndent.set(indent, textIndent.specificity);
   }
-  if (indent.unit == Lengthd::Unit::Em) {
-    textIndent.value = Lengthd(indent.value * resolvedPx, Lengthd::Unit::Px);
-  } else if (indent.unit != Lengthd::Unit::Percent && indent.unit != Lengthd::Unit::Px) {
-    FontMetrics elementMetrics = FontMetrics::DefaultsWithFontSize(resolvedPx);
-    elementMetrics.rootFontSize = 12.0;
-    textIndent.value = Lengthd(indent.toPixels(Box2d(), elementMetrics, Lengthd::Extent::Mixed),
-                               Lengthd::Unit::Px);
+  if (textIndentAncestorHops == 0) {
+    textIndent.value = ResolveTextIndentForFontSize(indent, resolvedPx, effectiveRootFontSizePx);
   }
 }
 
 void PropertyRegistry::resolveTextDecorationThickness(double rootFontSizePx) {
   const auto* stored = textDecorationThickness.getStoredValue();
-  if (!stored || stored->kind != TextDecorationThickness::Kind::Length ||
-      stored->value.unit == Lengthd::Unit::Percent) {
+  if (!stored || stored->kind != TextDecorationThickness::Kind::Length) {
     return;
   }
   FontMetrics metrics = FontMetrics::DefaultsWithFontSize(fontSize.get().value().value);
   metrics.rootFontSize = rootFontSizePx;
+  if (stored->value.hasMathExpr()) {
+    if (NeedsDeferredLayoutResolution(stored->value)) {
+      TextDecorationThickness resolved = *stored;
+      resolved.value = Lengthd::FromMathExpr(stored->value.mathExpr->bindDeclaringLengths(
+          metrics.fontSize, metrics.rootFontSize, std::nullopt));
+      textDecorationThickness.substitute(std::move(resolved));
+      return;
+    }
+  } else if (NeedsDeferredLayoutResolution(stored->value)) {
+    return;
+  }
   const double pixels = stored->value.toPixels(Box2d(), metrics);
   TextDecorationThickness resolved = *stored;
   resolved.value = Lengthd(pixels, Lengthd::Unit::Px);

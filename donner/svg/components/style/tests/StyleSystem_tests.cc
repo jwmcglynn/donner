@@ -1341,10 +1341,10 @@ TEST_F(StyleSystemTest, DecorationThicknessRetainsInheritedPercentage) {
               LengthIs(testing::DoubleEq(20), Lengthd::Unit::Percent));
 }
 
-TEST_F(StyleSystemTest, DecorationRemUsesComputedRootSizeAndRejectsViewportUnits) {
+TEST_F(StyleSystemTest, DecorationRemUsesComputedRootSizeAndRejectsInvalidSyntax) {
   auto document = ParseAndComputeStyles(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" font-size="30"><text font-size="20"
-      style="text-decoration-thickness:1rem;text-decoration-thickness:1vw">
+      style="text-decoration-thickness:1rem;text-decoration-thickness:calc(1px + 2deg)">
       <tspan id="child" font-size="40" style="text-decoration-thickness:inherit">X</tspan>
     </text></svg>)svg");
   const auto child = document.querySelector("#child")->entityHandle();
@@ -1356,12 +1356,12 @@ TEST_F(StyleSystemTest, DecorationRemUsesComputedRootSizeAndRejectsViewportUnits
               LengthIs(testing::DoubleEq(30), Lengthd::Unit::Px));
 }
 
-TEST_F(StyleSystemTest, RejectedDecorationUnitsPreserveNestedInheritance) {
-  for (const auto unit : {"ex", "ch", "vw", "vh", "vmin", "vmax"}) {
+TEST_F(StyleSystemTest, RejectedDecorationValuesPreserveNestedInheritance) {
+  for (const auto value : {"1unknown", "calc()", "calc(1px + 2deg)"}) {
     auto document = ParseAndComputeStyles(
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'>"
-        "<g style='text-decoration-thickness:5px;text-decoration-thickness:1" +
-        std::string(unit) +
+        "<g style='text-decoration-thickness:5px;text-decoration-thickness:" +
+        std::string(value) +
         "'><svg viewBox='0 0 10 10' style='text-decoration-thickness:inherit'>"
         "<text id='child' font-size='40' style='text-decoration-thickness:inherit'>X</text>"
         "</svg></g></svg>");

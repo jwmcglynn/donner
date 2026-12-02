@@ -1079,6 +1079,8 @@ struct TextParams {
   /// Whether the `<text>` element's own `unicode-bidi` is `plaintext`, which detects each
   /// paragraph's base direction from its first strong character.
   bool bidiPlaintext = false;
+  /// Resolved CSS `line-height` in pixels when explicitly specified (not `normal`).
+  std::optional<double> lineHeightPx;
 };
 
 /**

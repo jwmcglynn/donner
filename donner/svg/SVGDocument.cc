@@ -43,15 +43,20 @@
 #include "donner/svg/components/animation/SetAnimationComponent.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
+#include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
+#include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/resources/GifPlayback.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/SelectorContent.h"
+#include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/RenderingContext.h"
 #include "donner/svg/text/TextEngine.h"
@@ -382,6 +387,12 @@ components::RenderTreeState& GetRenderTreeState(EntityHandle handle) {
 void MarkStylesheetChanged(EntityHandle handle) {
   Registry& registry = *handle.registry();
   components::StyleSystem::discardComputedStyles(registry);
+  registry.clear<components::ComputedTextGeometryComponent>();
+  registry.clear<components::ComputedPathComponent>();
+  registry.clear<components::ComputedSizedElementComponent>();
+  registry.clear<components::ComputedLocalTransformComponent>();
+  registry.clear<components::ComputedViewBoxComponent>();
+  registry.clear<components::ComputedAbsoluteTransformComponent>();
 
   components::RenderTreeState& renderState = GetRenderTreeState(handle);
   renderState.needsFullRebuild = true;
@@ -1394,10 +1405,74 @@ void SVGDocument::useAutomaticCanvasSize() {
   registry.ctx().get<components::SVGDocumentContext>().canvasSize = std::nullopt;
 }
 
+namespace {
+
+bool OptionalLengthUsesFontMetric(const std::optional<Lengthd>& length) {
+  return length.has_value() && length->usesFontMetricUnit();
+}
+
+bool OptionalLengthNeedsRootStyle(const std::optional<Lengthd>& length) {
+  if (!length.has_value()) {
+    return false;
+  }
+  return length->usesFontMetricUnit() || length->unit == Lengthd::Unit::Em ||
+         length->unit == Lengthd::Unit::Rem || length->hasMathExpr();
+}
+
+bool RootSvgNeedsFontMetrics(const Registry& registry) {
+  const auto& ctx = registry.ctx().get<components::SVGDocumentContext>();
+  if (ctx.canvasSize.has_value()) {
+    return false;
+  }
+  const Entity root = ctx.rootEntity;
+  if (const auto* style = registry.try_get<components::StyleComponent>(root)) {
+    const auto& unparsed = style->properties().unparsedProperties;
+    if (unparsed.contains(RcString("width")) || unparsed.contains(RcString("height"))) {
+      return true;
+    }
+  }
+  const auto* sized = registry.try_get<components::SizedElementComponent>(root);
+  if (sized && (OptionalLengthUsesFontMetric(sized->properties.width.get()) ||
+                OptionalLengthUsesFontMetric(sized->properties.height.get()))) {
+    return true;
+  }
+  return !registry.view<const components::StylesheetComponent>().empty();
+}
+
+bool RootSvgNeedsStyleComputation(const Registry& registry) {
+  const auto& ctx = registry.ctx().get<components::SVGDocumentContext>();
+  if (ctx.canvasSize.has_value() ||
+      registry.all_of<components::ComputedStyleComponent>(ctx.rootEntity)) {
+    return false;
+  }
+  if (registry.all_of<components::StyleComponent>(ctx.rootEntity) ||
+      !registry.view<const components::StylesheetComponent>().empty()) {
+    return true;
+  }
+  const auto* sized = registry.try_get<components::SizedElementComponent>(ctx.rootEntity);
+  return sized && (OptionalLengthNeedsRootStyle(sized->properties.width.get()) ||
+                   OptionalLengthNeedsRootStyle(sized->properties.height.get()));
+}
+
+}  // namespace
+
 Vector2i SVGDocument::canvasSize() const {
-  DocumentReadAccess access = documentState_->read();
+  DocumentReadAccess readAccess = documentState_->read();
+  const bool needsFontMetrics = RootSvgNeedsFontMetrics(readAccess.registry());
+  const bool needsStyle = RootSvgNeedsStyleComputation(readAccess.registry());
+  if (needsFontMetrics || needsStyle) {
+    if (auto writeAccess = readAccess.tryUpgrade()) {
+      if (needsFontMetrics && !writeAccess->registry().ctx().contains<FontMetricsProvider>()) {
+        TextEngine::ensureDocumentFontsPrepared(writeAccess->registry());
+      }
+      return components::LayoutSystem().calculateCanvasScaledDocumentSize(
+          writeAccess->registry(), components::LayoutSystem::InvalidSizeBehavior::ReturnDefault,
+          /*allowMutation=*/true);
+    }
+  }
   return components::LayoutSystem().calculateCanvasScaledDocumentSize(
-      access.registry(), components::LayoutSystem::InvalidSizeBehavior::ReturnDefault);
+      readAccess.registry(), components::LayoutSystem::InvalidSizeBehavior::ReturnDefault,
+      /*allowMutation=*/false);
 }
 
 std::optional<Vector2i> SVGDocument::canvasSizeOverride() const {

@@ -1,3 +1,4 @@
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -1123,6 +1124,38 @@ TEST(SVGDocumentConcurrencyTests, ElementBelongsToRegistryMatchesOwningDocumentO
   EXPECT_TRUE(rect2.belongsToRegistry(&doc2.unsafeRegistry()));
   EXPECT_FALSE(rect2.belongsToRegistry(&doc1.unsafeRegistry()));
   EXPECT_FALSE(rect2.belongsToRegistry(nullptr));
+}
+
+TEST(SVGDocumentConcurrencyTests, CanvasSizeSucceedsUnderContendedReadAccess) {
+  SVGDocument document;
+  document.svgElement().setWidth(Lengthd(10, Lengthd::Unit::Ex));
+  document.svgElement().setHeight(Lengthd(5, Lengthd::Unit::Ex));
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+
+  DocumentReadAccess outerRead = document.readAccess();
+  std::atomic<bool> competingReaderReady = false;
+  std::atomic<bool> releaseCompetingReader = false;
+  std::thread competingReader([document, &competingReaderReady, &releaseCompetingReader]() mutable {
+    DocumentReadAccess competingRead = document.readAccess();
+    (void)competingRead;
+    competingReaderReady.store(true, std::memory_order_release);
+    while (!releaseCompetingReader.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+  });
+
+  while (!competingReaderReady.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+
+  // Must not abort by attempting an implicit read->write upgrade under contention.
+  const Vector2i size = document.canvasSize();
+  EXPECT_THAT(size, testing::AllOf(testing::Field(&Vector2i::x, testing::Gt(0)),
+                                   testing::Field(&Vector2i::y, testing::Gt(0))));
+  EXPECT_FALSE(document.handle()->currentThreadHasWriteAccess());
+
+  releaseCompetingReader.store(true, std::memory_order_release);
+  competingReader.join();
 }
 
 }  // namespace

@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -74,6 +75,15 @@ public:
   /// Prepare text dependencies for the text root containing \p handle.
   void prepareForElement(EntityHandle handle, ParseWarningSink& warningSink);
 
+  /// Synchronize document `@font-face` declarations, load font resources, and ensure `FontManager`
+  /// and `TextEngine` (with `FontMetricsProvider`) are installed on \p registry.
+  static void ensureDocumentFontsPrepared(Registry& registry);
+
+  /// Install a \ref FontMetricsProvider backed by \p engine onto \p registry's context.
+  /// Must be called after `registry.ctx().emplace<TextEngine>(...)` returns so `registry.ctx()`
+  /// is never re-entered during `emplace`.
+  static void installFontMetricsProvider(Registry& registry, TextEngine& engine);
+
   /// Adopt pending face resolutions under serialized document access and invalidate only the
   /// text roots whose cached runs used a changed face. A family selection change (default family,
   /// generic mapping or font provider) invalidates every result prepared before it, including
@@ -124,6 +134,13 @@ public:
   /// Resolve a style owner's face and adjusted used size for declaring-element font metrics.
   ResolvedTextFont resolveUsedFont(EntityHandle styleOwner, const Box2d& viewBox,
                                    const FontMetrics& fontMetrics) const;
+
+  /// Compute full CSS Values 4 `FontMetrics` for \p entity, including font-table-derived units
+  /// (`ex`, `cap`, `ch`, `ic`, `lh` and their root `r*` variants).
+  /// When \p recordDependencies is true, records \ref components::FontMetricDependenciesComponent
+  /// on \p entity so font refreshes invalidate cached shapes, transforms, and sizing.
+  FontMetrics resolveEntityFontMetrics(Entity entity, const Box2d& viewBox,
+                                       bool recordDependencies = true) const;
 
   /// Return vertical font metrics for \p font.
   FontVMetrics fontVMetrics(FontHandle font) const;
@@ -258,6 +275,19 @@ public:
   /// Return the character index at the given point for the text subtree rooted at \p handle.
   long getCharNumAtPosition(EntityHandle handle, const Vector2d& point) const;
 
+  /// Cached per-face relative unit ratios (`ex`, `cap`, `ch`, `ic`, normal `lh`).
+  struct CachedFaceUnits {
+    double exInEm = 0.5;        ///< `1ex / 1em`.
+    double capInEm = 0.7;       ///< `1cap / 1em`.
+    double chInEm = 0.5;        ///< `1ch / 1em`.
+    double icInEm = 1.0;        ///< `1ic / 1em`.
+    double normalLhInEm = 1.2;  ///< Normal line-height / `1em`.
+  };
+
+  /// Look up or populate cached face unit ratios for a resolved font at a quantized size.
+  CachedFaceUnits cachedFaceUnits(FontHandle font, float shapeSize, double fontSizePx,
+                                  bool vertical) const;
+
 private:
   std::vector<TextRun> layoutWithResourceStatus(const components::ComputedTextComponent& text,
                                                 const TextLayoutParams& params,
@@ -265,6 +295,7 @@ private:
   FontManager& fontManager_;
   Registry& registry_;
   std::unique_ptr<TextBackend> backend_;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   size_t registeredFontFaceCount_ = 0;
   uint64_t observedFontResourceRevision_ = 0;
   uint64_t observedHostFontKey_ = 0;
@@ -275,6 +306,8 @@ private:
   std::optional<std::size_t> bidiRunCandidateLimit_;
   bool bidiNestedOwnersPreserved_ = false;
   mutable std::size_t objectBoundingBoxSpanVisits_ = 0;
+  mutable std::mutex faceUnitsCacheMutex_;
+  mutable std::unordered_map<uint64_t, CachedFaceUnits> faceUnitsCache_;
 };
 
 }  // namespace donner::svg

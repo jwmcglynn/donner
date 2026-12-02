@@ -30,6 +30,7 @@
 #include "donner/svg/components/FontMetricDependenciesComponent.h"
 #include "donner/svg/components/FontPaintDependenciesComponent.h"
 #include "donner/svg/components/GeometryPreparationResourceBudget.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationBaseValue.h"
@@ -40,6 +41,7 @@
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
@@ -47,6 +49,7 @@
 #include "donner/svg/components/text/TextRootComponent.h"
 #include "donner/svg/components/text/TextSystem.h"
 #include "donner/svg/core/DominantBaseline.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/text/BidiParagraph.h"
 #include "donner/svg/text/GraphemeBreak.h"
 #include "donner/svg/text/TextBackendSimple.h"
@@ -381,6 +384,30 @@ bool isDescendantOf(Registry& registry, Entity entity, Entity ancestor) {
   return false;
 }
 
+double ResolveTextIndentPx(Registry& registry, Entity entity, const PropertyRegistry& properties,
+                           double inlineSizePx, const Box2d& viewBox,
+                           const FontMetrics& elementMetrics) {
+  const Lengthd indent = properties.textIndent.get().value();
+  const Box2d percentBox = Box2d::FromXYWH(0, 0, inlineSizePx, inlineSizePx);
+  if (properties.textIndentAncestorHops == 0 || !indent.usesFontMetricUnit()) {
+    return indent.toPixels(percentBox, elementMetrics, Lengthd::Extent::X);
+  }
+  Entity declaring = entity;
+  for (uint16_t hop = 0; hop < properties.textIndentAncestorHops; ++hop) {
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(declaring);
+    if (!tree || tree->parent() == entt::null || !registry.valid(tree->parent())) {
+      break;
+    }
+    declaring = tree->parent();
+  }
+  FontMetrics declaringMetrics =
+      components::LayoutSystem::resolveFontMetrics(registry, declaring, viewBox, true);
+  if (!declaringMetrics.viewportSize.has_value()) {
+    declaringMetrics.viewportSize = elementMetrics.viewportSize;
+  }
+  return indent.toPixels(percentBox, declaringMetrics, Lengthd::Extent::X);
+}
+
 TextLayoutParams buildTextLayoutParams(Registry& registry, EntityHandle handle,
                                        const components::ComputedStyleComponent& style,
                                        const components::TextComponent& textComp) {
@@ -394,7 +421,16 @@ TextLayoutParams buildTextLayoutParams(Registry& registry, EntityHandle handle,
   const FontMetrics baseFontMetrics = FontMetrics::DefaultsWithFontSize(12.0);
   const double fontSizePx =
       params.fontSize.toPixels(params.viewBox, baseFontMetrics, Lengthd::Extent::Mixed);
-  params.fontMetrics = FontMetrics::DefaultsWithFontSize(fontSizePx);
+  if (const auto* provider = registry.ctx().find<FontMetricsProvider>();
+      provider && provider->resolve) {
+    params.fontMetrics = provider->resolve(registry, handle.entity(), params.viewBox);
+  } else {
+    params.fontMetrics = FontMetrics::DefaultsWithFontSize(fontSizePx);
+  }
+  const LineHeight lh = properties.lineHeight.get().value();
+  if (!lh.isNormal()) {
+    params.lineHeightPx = params.fontMetrics.lhPx;
+  }
 
   params.textAnchor = properties.textAnchor.get().value();
   params.direction = properties.direction.get().value();
@@ -415,9 +451,9 @@ TextLayoutParams buildTextLayoutParams(Registry& registry, EntityHandle handle,
   // the root element's computed style here.
   const Lengthd inlineSize = properties.inlineSize.get().value();
   params.inlineSizePx = inlineSize.toPixels(params.viewBox, params.fontMetrics, Lengthd::Extent::X);
-  params.textIndentPx = properties.textIndent.get().value().toPixels(
-      Box2d::FromXYWH(0, 0, params.inlineSizePx, params.inlineSizePx), params.fontMetrics,
-      Lengthd::Extent::X);
+  params.textIndentPx =
+      ResolveTextIndentPx(registry, handle.entity(), properties, params.inlineSizePx,
+                          params.viewBox, params.fontMetrics);
   return params;
 }
 
@@ -460,8 +496,12 @@ std::string SerializeTextPositionLengths(std::span<const Lengthd> values) {
     if (index != 0) {
       output += ' ';
     }
-    AppendGeneral6(output, values[index].value);
-    output += donner::LengthUnitSuffix(values[index].unit);
+    if (values[index].hasMathExpr()) {
+      output += values[index].toRcString().str();
+    } else {
+      AppendGeneral6(output, values[index].value);
+      output += donner::LengthUnitSuffix(values[index].unit);
+    }
   }
   return output;
 }
@@ -3854,6 +3894,14 @@ std::vector<Entity> StaleFontMetricShapes(Registry& registry, const FontResoluti
              entt::exclude<components::FontMetricDependenciesComponent>)) {
       shapes.push_back(entity);
     }
+    for (const Entity entity : registry.view<components::ComputedLocalTransformComponent>(
+             entt::exclude<components::FontMetricDependenciesComponent>)) {
+      shapes.push_back(entity);
+    }
+    for (const Entity entity : registry.view<components::ComputedSizedElementComponent>(
+             entt::exclude<components::FontMetricDependenciesComponent>)) {
+      shapes.push_back(entity);
+    }
   }
   return shapes;
 }
@@ -3873,7 +3921,23 @@ TextEngine::TextEngine(FontManager& fontManager, Registry& registry,
                        std::unique_ptr<TextBackend> backend)
     : fontManager_(fontManager), registry_(registry), backend_(std::move(backend)) {}
 
-TextEngine::~TextEngine() = default;
+TextEngine::~TextEngine() {
+  *alive_ = false;
+}
+
+void TextEngine::installFontMetricsProvider(Registry& registry, TextEngine& engine) {
+  registry.ctx().insert_or_assign<FontMetricsProvider>(FontMetricsProvider{
+      [&engine, alive = engine.alive_](Registry&, Entity entity, const Box2d& viewBox) {
+        return *alive
+                   ? engine.resolveEntityFontMetrics(entity, viewBox, /*recordDependencies=*/true)
+                   : FontMetrics();
+      },
+      [&engine, alive = engine.alive_](const Registry&, Entity entity, const Box2d& viewBox) {
+        return *alive
+                   ? engine.resolveEntityFontMetrics(entity, viewBox, /*recordDependencies=*/false)
+                   : FontMetrics();
+      }});
+}
 
 bool TextEngine::needsFontResourceRefresh() const {
   return fontManager_.fontResourceRevision() != observedFontResourceRevision_ ||
@@ -3881,6 +3945,10 @@ bool TextEngine::needsFontResourceRefresh() const {
 }
 
 std::vector<Entity> TextEngine::refreshFontResources() {
+  {
+    std::lock_guard<std::mutex> lock(faceUnitsCacheMutex_);
+    faceUnitsCache_.clear();
+  }
   fontManager_.refreshPendingFonts();
   const auto resolved = fontManager_.faceDependencies();
   const FontResolutionState state{.revision = fontManager_.fontResourceRevision(),
@@ -3896,8 +3964,11 @@ std::vector<Entity> TextEngine::refreshFontResources() {
   for (const Entity shape : StaleFontMetricShapes(
            registry_, state, state.familySelectionRevision > observedFontResourceRevision_)) {
     registry_.remove<components::ComputedPathComponent>(shape);
+    registry_.remove<components::ComputedLocalTransformComponent>(shape);
+    registry_.remove<components::ComputedSizedElementComponent>(shape);
     registry_.get_or_emplace<components::DirtyFlagsComponent>(shape).mark(
-        components::DirtyFlagsComponent::Shape | components::DirtyFlagsComponent::LayoutCascade |
+        components::DirtyFlagsComponent::Shape | components::DirtyFlagsComponent::Transform |
+        components::DirtyFlagsComponent::LayoutCascade |
         components::DirtyFlagsComponent::RenderInstance);
     changedRoots.push_back(shape);
   }
@@ -3911,9 +3982,50 @@ std::vector<Entity> TextEngine::refreshFontResources() {
       components::DirtyFlagsComponent::TextGeometry | components::DirtyFlagsComponent::Filter |
           components::DirtyFlagsComponent::RenderInstance,
       changedRoots);
+  if (state.revision != observedFontResourceRevision_) {
+    if (const auto* fsState = registry_.ctx().find<FontMetricFontSizeState>();
+        fsState && fsState->present.load(std::memory_order_relaxed)) {
+      if (auto* renderState = registry_.ctx().find<components::RenderTreeState>()) {
+        renderState->needsFullStyleRecompute = true;
+      }
+    }
+  }
   observedFontResourceRevision_ = state.revision;
   observedHostFontKey_ = state.hostFontKey;
   return changedRoots;
+}
+
+void TextEngine::ensureDocumentFontsPrepared(Registry& registry) {
+  auto* resourceManager = registry.ctx().find<components::ResourceManagerContext>();
+  if (!resourceManager) {
+    return;
+  }
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  components::StyleSystem::synchronizeDocumentFontFaces(registry);
+  resourceManager->loadResources(disabledSink);
+
+  auto& fontManager = registry.ctx().contains<FontManager>()
+                          ? registry.ctx().get<FontManager>()
+                          : registry.ctx().emplace<FontManager>(registry);
+  auto& engine = registry.ctx().contains<TextEngine>()
+                     ? registry.ctx().get<TextEngine>()
+                     : registry.ctx().emplace<TextEngine>(fontManager, registry);
+  installFontMetricsProvider(registry, engine);
+  if (const auto& order = resourceManager->layeredFontFaceOrder()) {
+    fontManager.synchronizeLayeredResourceFaces(resourceManager->fontFaces(), *order);
+  } else {
+    for (const auto& face : resourceManager->fontFaces()) {
+      fontManager.addFontFace(face);
+    }
+  }
+  if (engine.needsFontResourceRefresh()) {
+    std::ignore = engine.refreshFontResources();
+  }
+  if (const auto* fsState = registry.ctx().find<FontMetricFontSizeState>();
+      fsState && fsState->present.load(std::memory_order_relaxed)) {
+    components::StyleSystem::discardComputedStyles(registry);
+    components::StyleSystem().computeAllStyles(registry, disabledSink);
+  }
 }
 
 void TextEngine::prepareForElement(EntityHandle handle, ParseWarningSink& outWarnings) {
@@ -3935,7 +4047,10 @@ void TextEngine::prepareForElement(EntityHandle handle, ParseWarningSink& outWar
                           ? registry_.ctx().get<FontManager>()
                           : registry_.ctx().emplace<FontManager>(registry_);
   if (!registry_.ctx().contains<TextEngine>()) {
-    registry_.ctx().emplace<TextEngine>(fontManager, registry_);
+    auto& created = registry_.ctx().emplace<TextEngine>(fontManager, registry_);
+    installFontMetricsProvider(registry_, created);
+  } else {
+    installFontMetricsProvider(registry_, *this);
   }
   if (const auto& order = resourceManager->layeredFontFaceOrder()) {
     if (fontManager.synchronizeLayeredResourceFaces(resourceManager->fontFaces(), *order)) {
@@ -6680,6 +6795,349 @@ ResolvedTextFont TextEngine::resolveUsedFont(EntityHandle styleOwner, const Box2
 
 namespace {
 
+struct ResolvedFaceUnits {
+  double exInEm = 0.5;
+  double capInEm = 0.7;
+  double chInEm = 0.5;
+  double icInEm = 1.0;
+  double normalLhInEm = 1.2;
+};
+
+double MeasureSingleGlyphAdvanceInEm(TextBackend& backend, FontHandle font, float shapeSize,
+                                     std::string_view utf8, double fontSizePx, bool vertical,
+                                     double fallback) {
+  const auto run =
+      backend.shapeRun(font, shapeSize, utf8, 0, utf8.size(), vertical, FontVariant::Normal, false);
+  if (run.glyphs.size() != 1 || run.glyphs[0].glyphIndex == 0) {
+    return fallback;
+  }
+  const double adv = vertical ? run.glyphs[0].yAdvance : run.glyphs[0].xAdvance;
+  return adv > 0.0 ? adv / fontSizePx : fallback;
+}
+
+ResolvedFaceUnits MeasureFaceUnits(TextBackend&, const TextEngine& engine, Registry& registry,
+                                   Entity target, const Box2d& viewBox, double fontSizePx,
+                                   bool vertical) {
+  ResolvedFaceUnits units;
+  if (target == entt::null || !registry.valid(target) || !(fontSizePx > 0.0)) {
+    return units;
+  }
+  const ResolvedTextFont resolved = engine.resolveUsedFont(
+      EntityHandle(registry, target), viewBox, FontMetrics::DefaultsWithFontSize(fontSizePx));
+  if (!resolved.font) {
+    return units;
+  }
+  const float shapeSize =
+      resolved.usedSizePx > 0.0f ? resolved.usedSizePx : static_cast<float>(fontSizePx);
+  const TextEngine::CachedFaceUnits cached =
+      engine.cachedFaceUnits(resolved.font, shapeSize, fontSizePx, vertical);
+  units.exInEm = cached.exInEm;
+  units.capInEm = cached.capInEm;
+  units.chInEm = cached.chInEm;
+  units.icInEm = cached.icInEm;
+  units.normalLhInEm = cached.normalLhInEm;
+  return units;
+}
+
+const PropertyRegistry* TryEntityStyleProperties(const Registry& registry, Entity target) {
+  if (target == entt::null || !registry.valid(target)) {
+    return nullptr;
+  }
+  const auto* style = registry.try_get<components::ComputedStyleComponent>(target);
+  return (style && style->properties()) ? &*style->properties() : nullptr;
+}
+
+bool IsEntityVerticalWritingMode(const Registry& registry, Entity target) {
+  const auto* props = TryEntityStyleProperties(registry, target);
+  if (!props) {
+    return false;
+  }
+  const WritingMode wm = props->writingMode.get().value();
+  return wm == WritingMode::VerticalRl || wm == WritingMode::VerticalLr;
+}
+
+double GetEntityFontSizePx(const Registry& registry, Entity target) {
+  const auto* props = TryEntityStyleProperties(registry, target);
+  if (!props) {
+    return 12.0;
+  }
+  const double px = props->fontSize.get().value().value;
+  return (std::isfinite(px) && px >= 0.0) ? px : 12.0;
+}
+
+FontMetrics BuildLineHeightEvalMetrics(double fs, double rootFontSizePx,
+                                       const ResolvedFaceUnits& face,
+                                       const ResolvedFaceUnits& rootUnits, bool rootVertical,
+                                       double lhPx, double rootLhPx,
+                                       std::optional<Vector2d> viewportSize) {
+  FontMetrics evalMetrics;
+  evalMetrics.fontSize = fs;
+  evalMetrics.rootFontSize = rootFontSizePx;
+  evalMetrics.exUnitInEm = face.exInEm;
+  evalMetrics.capUnitInEm = face.capInEm;
+  evalMetrics.chUnitInEm = face.chInEm;
+  evalMetrics.icUnitInEm = face.icInEm;
+  evalMetrics.rootExUnitInEm = rootUnits.exInEm;
+  evalMetrics.rootCapUnitInEm = rootUnits.capInEm;
+  evalMetrics.rootChUnitInEm = rootUnits.chInEm;
+  evalMetrics.rootIcUnitInEm = rootUnits.icInEm;
+  evalMetrics.rootVerticalWritingMode = rootVertical;
+  evalMetrics.lhPx = lhPx;
+  evalMetrics.rootLhPx = rootLhPx;
+  evalMetrics.viewportSize = viewportSize;
+  return evalMetrics;
+}
+
+struct LineHeightResolveContext {
+  TextBackend& backend;
+  const TextEngine& engine;
+  Registry& registry;
+  Entity rootEntity;
+  const Box2d& viewBox;
+  std::optional<Vector2d> viewportSize;
+  double rootFontSizePx;
+  const ResolvedFaceUnits& rootUnits;
+  bool rootVertical;
+  double rootLhPx;
+  bool hasResolvedRootLh = false;
+};
+
+double ResolveEntityLineHeightPx(const LineHeightResolveContext& ctx, Entity target, int depth);
+
+double ResolveParentOrNormalLhPx(const LineHeightResolveContext& ctx, Entity parent,
+                                 bool needsParent, double normalPx, int depth) {
+  if (needsParent && parent != entt::null && ctx.registry.valid(parent)) {
+    return ResolveEntityLineHeightPx(ctx, parent, depth + 1);
+  }
+  return normalPx;
+}
+
+Entity WalkAncestorHops(const Registry& registry, Entity start, uint16_t hops) {
+  Entity current = start;
+  for (uint16_t hop = 0; hop < hops; ++hop) {
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
+    if (!tree || tree->parent() == entt::null || !registry.valid(tree->parent())) {
+      break;
+    }
+    current = tree->parent();
+  }
+  return current;
+}
+
+double ResolveLengthLineHeightPx(const LineHeightResolveContext& ctx, const LineHeight& lh,
+                                 Entity target, Entity parent, double fs,
+                                 const ResolvedFaceUnits& face, int depth) {
+  if (lh.ancestorHops > 0) {
+    const Entity declarer = WalkAncestorHops(ctx.registry, target, lh.ancestorHops);
+    if (declarer != target && ctx.registry.valid(declarer)) {
+      return ResolveEntityLineHeightPx(ctx, declarer, depth + 1);
+    }
+  }
+  const bool needsParentLh = lh.length.unit == Lengthd::Unit::Lh ||
+                             (lh.length.hasMathExpr() && lh.length.mathExpr->usesFontMetricUnit());
+  const double normalPx = face.normalLhInEm * fs;
+  const double parentLh = ResolveParentOrNormalLhPx(ctx, parent, needsParentLh, normalPx, depth);
+  const FontMetrics evalMetrics =
+      BuildLineHeightEvalMetrics(fs, ctx.rootFontSizePx, face, ctx.rootUnits, ctx.rootVertical,
+                                 parentLh, ctx.rootLhPx, ctx.viewportSize);
+  const double px = lh.length.toPixels(ctx.viewBox, evalMetrics, Lengthd::Extent::Y);
+  return std::isfinite(px) && px >= 0.0 ? px : normalPx;
+}
+
+double ResolveNumberLineHeightMultiplier(const LineHeightResolveContext& ctx, const LineHeight& lh,
+                                         Entity target, Entity parent, double fs,
+                                         const ResolvedFaceUnits& face, int depth) {
+  if (lh.number.isConstant()) {
+    return lh.number.constantValue;
+  }
+  Entity evalTarget = target;
+  Entity evalParent = parent;
+  double evalFs = fs;
+  ResolvedFaceUnits evalFace = face;
+  if (lh.ancestorHops > 0) {
+    evalTarget = WalkAncestorHops(ctx.registry, target, lh.ancestorHops);
+    const auto* tree = ctx.registry.try_get<donner::components::TreeComponent>(evalTarget);
+    evalParent = tree ? tree->parent() : entt::null;
+    evalFs = GetEntityFontSizePx(ctx.registry, evalTarget);
+    evalFace =
+        (evalTarget == ctx.rootEntity)
+            ? ctx.rootUnits
+            : MeasureFaceUnits(ctx.backend, ctx.engine, ctx.registry, evalTarget, ctx.viewBox,
+                               evalFs, IsEntityVerticalWritingMode(ctx.registry, evalTarget));
+  }
+  const double evalNormalPx = evalFace.normalLhInEm * evalFs;
+  const double parentLh = ResolveParentOrNormalLhPx(ctx, evalParent, true, evalNormalPx, depth);
+  const FontMetrics evalMetrics =
+      BuildLineHeightEvalMetrics(evalFs, ctx.rootFontSizePx, evalFace, ctx.rootUnits,
+                                 ctx.rootVertical, parentLh, ctx.rootLhPx, ctx.viewportSize);
+  return lh.number.evaluate(ctx.viewBox, evalMetrics, LengthExtent::Y);
+}
+
+double ResolveEntityLineHeightPx(const LineHeightResolveContext& ctx, Entity target, int depth) {
+  if (target == ctx.rootEntity && ctx.hasResolvedRootLh) {
+    return ctx.rootLhPx;
+  }
+  const double fs = GetEntityFontSizePx(ctx.registry, target);
+  const ResolvedFaceUnits face =
+      (target == ctx.rootEntity)
+          ? ctx.rootUnits
+          : MeasureFaceUnits(ctx.backend, ctx.engine, ctx.registry, target, ctx.viewBox, fs,
+                             IsEntityVerticalWritingMode(ctx.registry, target));
+  const double normalPx = face.normalLhInEm * fs;
+  const auto* props = (depth <= 256) ? TryEntityStyleProperties(ctx.registry, target) : nullptr;
+  if (!props || props->lineHeight.get().value().isNormal()) {
+    return normalPx;
+  }
+  const LineHeight lh = props->lineHeight.get().value();
+  const auto* tree = ctx.registry.try_get<donner::components::TreeComponent>(target);
+  const Entity parent = tree ? tree->parent() : entt::null;
+
+  if (lh.isLength()) {
+    return ResolveLengthLineHeightPx(ctx, lh, target, parent, fs, face, depth);
+  }
+
+  const double multiplier =
+      ResolveNumberLineHeightMultiplier(ctx, lh, target, parent, fs, face, depth);
+  return std::isfinite(multiplier) && multiplier >= 0.0 ? multiplier * fs : normalPx;
+}
+
+TextEngine::CachedFaceUnits ScaleCachedFaceUnitsForFontSize(TextEngine::CachedFaceUnits units,
+                                                            float shapeSize, double fontSizePx) {
+  if (shapeSize > 0.0f && std::isfinite(fontSizePx) && fontSizePx > 0.0) {
+    const double ratio = static_cast<double>(shapeSize) / fontSizePx;
+    units.chInEm *= ratio;
+    units.icInEm *= ratio;
+  }
+  return units;
+}
+
+}  // namespace
+
+TextEngine::CachedFaceUnits TextEngine::cachedFaceUnits(FontHandle font, float shapeSize,
+                                                        double fontSizePx, bool vertical) const {
+  const double scaled = std::round(static_cast<double>(shapeSize) * 16.0);
+  const uint32_t quantizedSize = (std::isfinite(scaled) && scaled > 0.0)
+                                     ? static_cast<uint32_t>(std::min(scaled, 2147483647.0))
+                                     : 0u;
+  const uint64_t key = (static_cast<uint64_t>(entt::to_integral(font.entity())) << 32) |
+                       (static_cast<uint64_t>(quantizedSize) << 1) | (vertical ? 1ULL : 0ULL);
+  {
+    std::lock_guard<std::mutex> lock(faceUnitsCacheMutex_);
+    if (const auto it = faceUnitsCache_.find(key); it != faceUnitsCache_.end()) {
+      return ScaleCachedFaceUnitsForFontSize(it->second, shapeSize, fontSizePx);
+    }
+  }
+
+  CachedFaceUnits units;
+  const FontVMetrics vMetrics = backend_->fontVMetrics(font);
+  if (vMetrics.unitsPerEm > 0) {
+    const double upem = static_cast<double>(vMetrics.unitsPerEm);
+    units.exInEm = vMetrics.xHeight > 0 ? static_cast<double>(vMetrics.xHeight) / upem : 0.5;
+    units.capInEm = vMetrics.capHeight > 0 ? static_cast<double>(vMetrics.capHeight) / upem : 0.7;
+    const double lineSpan =
+        static_cast<double>(vMetrics.ascent - vMetrics.descent + vMetrics.lineGap);
+    units.normalLhInEm = lineSpan > 0.0 ? lineSpan / upem : 1.2;
+  }
+  if (shapeSize > 0.0f) {
+    const double shapeSizePx = static_cast<double>(shapeSize);
+    units.chInEm = MeasureSingleGlyphAdvanceInEm(*backend_, font, shapeSize, "0", shapeSizePx,
+                                                 vertical, units.chInEm);
+    static constexpr std::string_view kWaterIdeograph = "\xE6\xB0\xB4";
+    units.icInEm = MeasureSingleGlyphAdvanceInEm(*backend_, font, shapeSize, kWaterIdeograph,
+                                                 shapeSizePx, vertical, units.icInEm);
+  }
+  {
+    std::lock_guard<std::mutex> lock(faceUnitsCacheMutex_);
+    faceUnitsCache_.emplace(key, units);
+  }
+  return ScaleCachedFaceUnitsForFontSize(units, shapeSize, fontSizePx);
+}
+
+static void RecordEntityFontMetricDependencies(Registry& registry, FontManager& fontManager,
+                                               Entity entity,
+                                               std::vector<FontFaceDependency>&& dependencies) {
+  if (entity == entt::null || !registry.valid(entity) || dependencies.empty()) {
+    return;
+  }
+  registry.emplace_or_replace<components::FontMetricDependenciesComponent>(
+      entity, std::move(dependencies), fontManager.fontResourceRevision(),
+      fontManager.hostFontKey());
+}
+
+static std::optional<Vector2d> ResolveViewportSizeForFontMetrics(
+    const components::SVGDocumentContext* docCtx, const Box2d& viewBox) {
+  if (docCtx && docCtx->canvasSize) {
+    return Vector2d(static_cast<double>(docCtx->canvasSize->x),
+                    static_cast<double>(docCtx->canvasSize->y));
+  }
+  if (!viewBox.isEmpty()) {
+    return viewBox.size();
+  }
+  return std::nullopt;
+}
+
+FontMetrics TextEngine::resolveEntityFontMetrics(Entity entity, const Box2d& viewBox,
+                                                 bool recordDependencies) const {
+  const auto resolveMetrics = [&]() -> FontMetrics {
+    const auto* docCtx = registry_.ctx().find<components::SVGDocumentContext>();
+    const Entity rootEntity =
+        (docCtx && registry_.valid(docCtx->rootEntity)) ? docCtx->rootEntity : entity;
+    const std::optional<Vector2d> viewportSize = ResolveViewportSizeForFontMetrics(docCtx, viewBox);
+
+    const double rootFontSizePx = GetEntityFontSizePx(registry_, rootEntity);
+    const bool rootVertical = IsEntityVerticalWritingMode(registry_, rootEntity);
+    const ResolvedFaceUnits rootUnits = MeasureFaceUnits(*backend_, *this, registry_, rootEntity,
+                                                         viewBox, rootFontSizePx, rootVertical);
+    LineHeightResolveContext lhCtx{*backend_,      *this,
+                                   registry_,      rootEntity,
+                                   viewBox,        viewportSize,
+                                   rootFontSizePx, rootUnits,
+                                   rootVertical,   rootUnits.normalLhInEm * rootFontSizePx};
+    const double rootLhPx = ResolveEntityLineHeightPx(lhCtx, rootEntity, 0);
+    lhCtx.rootLhPx = rootLhPx;
+    lhCtx.hasResolvedRootLh = true;
+
+    const bool isRoot = (entity == rootEntity);
+    const double entityFontSizePx =
+        isRoot ? rootFontSizePx : GetEntityFontSizePx(registry_, entity);
+    const ResolvedFaceUnits entityUnits =
+        isRoot ? rootUnits
+               : MeasureFaceUnits(*backend_, *this, registry_, entity, viewBox, entityFontSizePx,
+                                  IsEntityVerticalWritingMode(registry_, entity));
+    const double entityLhPx = isRoot ? rootLhPx : ResolveEntityLineHeightPx(lhCtx, entity, 0);
+
+    FontMetrics result;
+    result.fontSize = entityFontSizePx;
+    result.rootFontSize = rootFontSizePx;
+    result.exUnitInEm = entityUnits.exInEm;
+    result.capUnitInEm = entityUnits.capInEm;
+    result.chUnitInEm = entityUnits.chInEm;
+    result.icUnitInEm = entityUnits.icInEm;
+    result.lhPx = entityLhPx;
+    result.rootExUnitInEm = rootUnits.exInEm;
+    result.rootCapUnitInEm = rootUnits.capInEm;
+    result.rootChUnitInEm = rootUnits.chInEm;
+    result.rootIcUnitInEm = rootUnits.icInEm;
+    result.rootLhPx = rootLhPx;
+    result.rootVerticalWritingMode = rootVertical;
+    result.viewportSize = viewportSize;
+    return result;
+  };
+
+  if (recordDependencies && entity != entt::null && registry_.valid(entity)) {
+    std::vector<FontFaceDependency> dependencies;
+    const FontMetrics result = [&]() {
+      const auto capture = fontManager_.captureDependencies(dependencies);
+      return resolveMetrics();
+    }();
+    RecordEntityFontMetricDependencies(registry_, fontManager_, entity, std::move(dependencies));
+    return result;
+  }
+  return resolveMetrics();
+}
+
+namespace {
+
 bool HasInitialTextPosition(const SmallVector<std::optional<Lengthd>, 1>& positions) {
   return !positions.empty() && positions.front().has_value();
 }
@@ -7997,12 +8455,17 @@ private:
         })) {
       return;
     }
-    const FontVMetrics metrics = backend_.fontVMetrics(baseFont_);
-    const float pixelHeightScale = backend_.scaleForPixelHeight(baseFont_, baseFontSizePx_);
-    double lineHeight = static_cast<double>(metrics.ascent - metrics.descent + metrics.lineGap) *
-                        static_cast<double>(pixelHeightScale);
-    if (!(lineHeight > 0.0)) {
-      lineHeight = static_cast<double>(baseFontSizePx_) * 1.2;
+    double lineHeight = 0.0;
+    if (params_.lineHeightPx.has_value()) {
+      lineHeight = std::max(0.0, *params_.lineHeightPx);
+    } else {
+      const FontVMetrics metrics = backend_.fontVMetrics(baseFont_);
+      const float pixelHeightScale = backend_.scaleForPixelHeight(baseFont_, baseFontSizePx_);
+      lineHeight = static_cast<double>(metrics.ascent - metrics.descent + metrics.lineGap) *
+                   static_cast<double>(pixelHeightScale);
+      if (!(lineHeight > 0.0)) {
+        lineHeight = static_cast<double>(baseFontSizePx_) * 1.2;
+      }
     }
     const auto before = flatGlyphExtents();
     wrapped_ =

@@ -1,28 +1,80 @@
 #include "donner/svg/parser/AngleParser.h"
 
+#include "donner/base/MathUtils.h"
+#include "donner/css/parser/CssMathParser.h"
+
 namespace donner::svg::parser {
 
-ParseResult<double> ParseAngle(const css::ComponentValue& component, AngleParseOptions options) {
+namespace {
+
+CssMathScalar ScaleDegreesToRadians(CssMathScalar result) {
+  if (result.isConstant()) {
+    result.constantValue *= MathConstants<double>::kDegToRad;
+    return result;
+  }
+  std::vector<CssMathExpr::Instruction> instructions(result.expr->instructions().begin(),
+                                                     result.expr->instructions().end());
+  CssMathExpr::Instruction factor;
+  factor.op = CssMathOp::PushNumber;
+  factor.literal = MathConstants<double>::kDegToRad;
+  instructions.push_back(factor);
+  CssMathExpr::Instruction mul;
+  mul.op = CssMathOp::Mul;
+  instructions.push_back(mul);
+  result.expr = CssMathExpr::Create(std::move(instructions));
+  return result;
+}
+
+ParseResult<CssMathScalar> ParseMathAngleOrNumber(const css::ComponentValue& component,
+                                                  AngleParseOptions options) {
+  auto angle = css::parser::ParseMathAngleRadians(component);
+  if (!angle.hasError() || options != AngleParseOptions::AllowNumbersInDegrees) {
+    return angle;
+  }
+  auto num = css::parser::ParseMathNumber(component);
+  if (!num.hasError()) {
+    return ScaleDegreesToRadians(std::move(num.result()));
+  }
+  return angle;
+}
+
+ParseResult<CssMathScalar> ParseAngleDimension(const css::Token::Dimension& dimension,
+                                               FileOffset offset) {
+  if (dimension.suffixString.equalsLowercase("deg")) {
+    return CssMathScalar(dimension.value * MathConstants<double>::kDegToRad);
+  }
+  if (dimension.suffixString.equalsLowercase("grad")) {
+    return CssMathScalar(dimension.value * MathConstants<double>::kPi / 200.0);
+  }
+  if (dimension.suffixString.equalsLowercase("rad")) {
+    return CssMathScalar(dimension.value);
+  }
+  if (dimension.suffixString.equalsLowercase("turn")) {
+    return CssMathScalar(dimension.value * MathConstants<double>::kPi * 2.0);
+  }
+  ParseDiagnostic err;
+  err.reason = "Unsupported angle unit '" + dimension.suffixString + "'";
+  err.range = {offset, offset};
+  return err;
+}
+
+}  // namespace
+
+ParseResult<CssMathScalar> ParseAngleOrDeferred(const css::ComponentValue& component,
+                                                AngleParseOptions options) {
+  if (css::parser::IsMathFunction(component)) {
+    return ParseMathAngleOrNumber(component, options);
+  }
+
   if (const auto* dimension = component.tryGetToken<css::Token::Dimension>()) {
-    if (dimension->suffixString.equalsLowercase("deg")) {
-      return dimension->value * MathConstants<double>::kDegToRad;
-    } else if (dimension->suffixString.equalsLowercase("grad")) {
-      return dimension->value * MathConstants<double>::kPi / 200.0;
-    } else if (dimension->suffixString.equalsLowercase("rad")) {
-      return dimension->value;
-    } else if (dimension->suffixString.equalsLowercase("turn")) {
-      return dimension->value * MathConstants<double>::kPi * 2.0;
-    } else {
-      ParseDiagnostic err;
-      err.reason = "Unsupported angle unit '" + dimension->suffixString + "'";
-      err.range = {component.sourceOffset(), component.sourceOffset()};
-      return err;
-    }
-  } else if (const auto* number = component.tryGetToken<css::Token::Number>()) {
+    return ParseAngleDimension(*dimension, component.sourceOffset());
+  }
+  if (const auto* number = component.tryGetToken<css::Token::Number>()) {
     if (options == AngleParseOptions::AllowNumbersInDegrees) {
-      return number->value * MathConstants<double>::kDegToRad;
-    } else if (options == AngleParseOptions::AllowBareZero && number->valueString == "0") {
-      return 0.0;
+      return CssMathScalar(number->value * MathConstants<double>::kDegToRad);
+    }
+    if (options == AngleParseOptions::AllowBareZero && number->valueString == "0") {
+      return CssMathScalar(0.0);
     }
   }
 
@@ -30,6 +82,20 @@ ParseResult<double> ParseAngle(const css::ComponentValue& component, AngleParseO
   err.reason = "Invalid angle";
   err.range = {component.sourceOffset(), component.sourceOffset()};
   return err;
+}
+
+ParseResult<double> ParseAngle(const css::ComponentValue& component, AngleParseOptions options) {
+  auto parsed = ParseAngleOrDeferred(component, options);
+  if (parsed.hasError()) {
+    return parsed.error();
+  }
+  if (!parsed.result().isConstant()) {
+    ParseDiagnostic err;
+    err.reason = "Context-dependent math expression not supported in constant angle";
+    err.range = {component.sourceOffset(), component.sourceOffset()};
+    return err;
+  }
+  return parsed.result().constantValue;
 }
 
 }  // namespace donner::svg::parser
