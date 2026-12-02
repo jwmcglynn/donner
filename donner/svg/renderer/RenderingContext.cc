@@ -681,43 +681,48 @@ public:
            (filterEffects != nullptr && !filterEffects->empty());
   }
 
-  /// The pattern element \p paint references, or null when it is not a pattern reference.
-  static Entity ReferencedPattern(const ResolvedPaintServer& paint) {
-    const auto* reference = std::get_if<PaintResolvedReference>(&paint);
-    return reference != nullptr && reference->reference.handle.all_of<ComputedPatternComponent>()
-               ? reference->reference.handle.entity()
-               : entt::null;
+  /// True when two optional context remaps describe the exact same coordinate mapping.
+  static bool SameContextRemap(const std::optional<PaintContextRemap>& lhs,
+                               const std::optional<PaintContextRemap>& rhs) {
+    if (!lhs.has_value() || !rhs.has_value()) {
+      return !lhs.has_value() && !rhs.has_value();
+    }
+    return lhs->resolveAtDrawTime == rhs->resolveAtDrawTime &&
+           lhs->seededFromStroke == rhs->seededFromStroke &&
+           lhs->contextBounds == rhs->contextBounds &&
+           lhs->entityFromContextTransform == rhs->entityFromContextTransform;
   }
 
-  /// The paint server reference \p entity's own fill or stroke makes, if any.
-  std::optional<PaintServer::ElementReference> spanPaintReference(Entity entity,
-                                                                  bool forStroke) const {
-    const auto* style = registry_.try_get<ComputedStyleComponent>(entity);
-    if (style == nullptr || !style->properties()) {
-      return std::nullopt;
+  /// True when \p ownPaint and \p candidate stage the exact same pattern tile on this instance.
+  static bool SameResolvedPattern(const ResolvedPaintServer& ownPaint,
+                                  const PaintResolvedReference& candidate) {
+    const auto* ownRef = std::get_if<PaintResolvedReference>(&ownPaint);
+    if (ownRef == nullptr ||
+        ownRef->reference.handle.entity() != candidate.reference.handle.entity() ||
+        ownRef->subtreeInfo.has_value() != candidate.subtreeInfo.has_value()) {
+      return false;
     }
-    const std::optional<PaintServer> paint =
-        StyleSystem::localPaintForInstantiation(*style, forStroke);
-    if (!paint.has_value() || !paint->is<PaintServer::ElementReference>()) {
-      return std::nullopt;
-    }
-    return paint->get<PaintServer::ElementReference>();
+    return SameContextRemap(ownRef->contextRemap, candidate.contextRemap);
   }
 
-  /// Key of a (pattern, kind of paint) pair.
-  static std::uint64_t SpanPatternKey(Entity pattern, bool forStroke) {
-    return (static_cast<std::uint64_t>(entt::to_integral(pattern)) << 1) |
-           static_cast<std::uint64_t>(forStroke);
+  /// True when \p ownPaint stages \p pattern directly (without a context remap).
+  static bool OwnDirectPatternMatches(const ResolvedPaintServer& ownPaint, Entity pattern) {
+    const auto* ownRef = std::get_if<PaintResolvedReference>(&ownPaint);
+    return ownRef != nullptr && !ownRef->contextRemap.has_value() &&
+           ownRef->reference.handle.entity() == pattern &&
+           ownRef->reference.handle.all_of<ComputedPatternComponent>();
   }
 
   /// One walk over the text content a text-painting instance draws.
   struct TextSpanWalk {
-    bool claimsEffectSpans = false;        ///< Give outermost effect spans their own instances.
-    bool collectsPatterns = false;         ///< Record the patterns of the spans' own paint.
-    Entity ownFillPattern = entt::null;    ///< Pattern of the instance's own fill.
-    Entity ownStrokePattern = entt::null;  ///< Pattern of the instance's own stroke.
+    bool claimsEffectSpans = false;  ///< Give outermost effect spans their own instances.
+    bool collectsPatterns = false;   ///< Record the patterns of the spans' own paint.
+    ResolvedPaintServer ownFill = PaintServer::None();
+    ResolvedPaintServer ownStroke = PaintServer::None();
+    ResolvedPaintServer spanContextFill = PaintServer::None();
+    ResolvedPaintServer spanContextStroke = PaintServer::None();
     std::vector<SpanPatternPaint> patterns;
-    /// Sorted (pattern, kind) keys already in \ref patterns, so the walk stays bounded.
+    /// Sorted (pattern, source, kind) keys already in \ref patterns, so the walk stays bounded.
     std::vector<std::uint64_t> recorded;
     std::vector<Entity> effectSpans;
   };
@@ -731,34 +736,92 @@ public:
     return true;
   }
 
-  /// Records the pattern that \p entity's own fill or stroke references in \p walk, and
-  /// instantiates its tile content, unless the instance's own paint or an earlier span of the walk
-  /// already paints that pattern for the same kind of paint.
-  void collectSpanPattern(Entity entity, bool forStroke, TextSpanWalk& walk) {
-    const std::optional<PaintServer::ElementReference> paint =
-        spanPaintReference(entity, forStroke);
-    if (!paint.has_value()) {
-      return;
+  /// Instantiates a span pattern's offscreen subtree from \p styleEntity first (for occurrence-only
+  /// `<use>` styles), falling back to \p dataEntity when distinct (for marker shadow subtrees).
+  std::optional<SubtreeInfo> instantiateSpanPatternSubtree(Entity styleEntity, Entity dataEntity,
+                                                           ShadowBranchType branch) {
+    if (auto subtree = instantiateOffscreenSubtree(EntityHandle(registry_, styleEntity), branch)) {
+      return subtree;
     }
-    const auto resolved = paint->reference.resolve(registry_);
+    if (styleEntity != dataEntity) {
+      return instantiateOffscreenSubtree(EntityHandle(registry_, dataEntity), branch);
+    }
+    return std::nullopt;
+  }
+
+  /// Records a direct `url(#...)` pattern reference on a text span.
+  void collectDirectSpanPattern(Entity styleEntity, Entity dataEntity, bool forStroke,
+                                const PaintServer::ElementReference& elementRef,
+                                TextSpanWalk& walk) {
+    const auto resolved = elementRef.reference.resolve(registry_);
     if (!resolved || !IsValidPaintServer(resolved->handle) ||
         !resolved->handle.all_of<ComputedPatternComponent>()) {
       return;
     }
+    const ResolvedPaintServer& ownPaint = forStroke ? walk.ownStroke : walk.ownFill;
     const Entity pattern = resolved->handle.entity();
-    if (pattern == (forStroke ? walk.ownStrokePattern : walk.ownFillPattern) ||
+    if (OwnDirectPatternMatches(ownPaint, pattern) ||
         walk.patterns.size() >= kMaxSpanPatternPaints ||
-        !InsertRecordedKey(walk.recorded, SpanPatternKey(pattern, forStroke))) {
+        !InsertRecordedKey(walk.recorded,
+                           SpanPatternKey(pattern, forStroke, SpanPatternSource::OwnReference))) {
       return;
     }
+    const ShadowBranchType branch =
+        forStroke ? ShadowBranchType::OffscreenStroke : ShadowBranchType::OffscreenFill;
     walk.patterns.push_back(SpanPatternPaint{
-        PaintResolvedReference{
-            *resolved, paint->fallback,
-            instantiateOffscreenSubtree(
-                EntityHandle(registry_, entity),
-                forStroke ? ShadowBranchType::OffscreenStroke : ShadowBranchType::OffscreenFill),
-            std::nullopt},
-        forStroke});
+        PaintResolvedReference{*resolved, elementRef.fallback,
+                               instantiateSpanPatternSubtree(styleEntity, dataEntity, branch),
+                               std::nullopt},
+        forStroke, SpanPatternSource::OwnReference});
+  }
+
+  /// Records a `context-fill` or `context-stroke` pattern reference on a text span.
+  void collectContextSpanPattern(bool forStroke, SpanPatternSource source,
+                                 const ResolvedPaintServer& contextPaint, TextSpanWalk& walk) {
+    const auto* contextRef = std::get_if<PaintResolvedReference>(&contextPaint);
+    if (contextRef == nullptr || contextRef->reference.handle.registry() != &registry_ ||
+        !contextRef->reference.handle.all_of<ComputedPatternComponent>()) {
+      return;
+    }
+    const ResolvedPaintServer& ownPaint = forStroke ? walk.ownStroke : walk.ownFill;
+    const Entity pattern = contextRef->reference.handle.entity();
+    if (SameResolvedPattern(ownPaint, *contextRef) ||
+        walk.patterns.size() >= kMaxSpanPatternPaints ||
+        !InsertRecordedKey(walk.recorded, SpanPatternKey(pattern, forStroke, source))) {
+      return;
+    }
+    walk.patterns.push_back(SpanPatternPaint{*contextRef, forStroke, source});
+  }
+
+  /// Records the pattern that \p styleEntity's own fill or stroke references (directly or via
+  /// `context-fill` / `context-stroke`) in \p walk, and instantiates its tile content if needed,
+  /// unless the instance's own paint or an earlier span of the walk already stages that exact
+  /// pattern for the same kind of paint.
+  void collectSpanPattern(Entity styleEntity, Entity dataEntity, bool forStroke,
+                          TextSpanWalk& walk) {
+    const auto* style = registry_.try_get<ComputedStyleComponent>(styleEntity);
+    if (style == nullptr || !style->properties()) {
+      return;
+    }
+    const std::optional<PaintServer> paint =
+        StyleSystem::localPaintForInstantiation(*style, forStroke);
+    if (!paint.has_value()) {
+      return;
+    }
+    if (paint->is<PaintServer::ElementReference>()) {
+      collectDirectSpanPattern(styleEntity, dataEntity, forStroke,
+                               paint->get<PaintServer::ElementReference>(), walk);
+      return;
+    }
+    if (paint->is<PaintServer::ContextFill>()) {
+      collectContextSpanPattern(forStroke, SpanPatternSource::ContextFill, walk.spanContextFill,
+                                walk);
+      return;
+    }
+    if (paint->is<PaintServer::ContextStroke>()) {
+      collectContextSpanPattern(forStroke, SpanPatternSource::ContextStroke, walk.spanContextStroke,
+                                walk);
+    }
   }
 
   /// Visit the text content below \p parent for \p walk. Content that the text system hides, by
@@ -772,11 +835,21 @@ public:
         walk.effectSpans.push_back(cur);
         continue;
       }
+      const auto* shadow = registry_.try_get<ShadowEntityComponent>(cur);
+      const Entity dataCur = shadow != nullptr ? shadow->lightEntity : cur;
+      bool hiddenByOccurrenceStyle = false;
+      if (cur != dataCur) {
+        if (const auto* style = registry_.try_get<ComputedStyleComponent>(cur);
+            style != nullptr && style->properties()) {
+          hiddenByOccurrenceStyle = style->properties()->display.get().value() == Display::None;
+        }
+      }
       const bool hidden =
-          IsTextHidden(EntityHandle(registry_, cur), parentHidden, conditionalContext());
+          hiddenByOccurrenceStyle ||
+          IsTextHidden(EntityHandle(registry_, dataCur), parentHidden, conditionalContext());
       if (walk.collectsPatterns && !hidden) {
-        collectSpanPattern(cur, /*forStroke=*/false, walk);
-        collectSpanPattern(cur, /*forStroke=*/true, walk);
+        collectSpanPattern(cur, dataCur, /*forStroke=*/false, walk);
+        collectSpanPattern(cur, dataCur, /*forStroke=*/true, walk);
       }
       walkTextSpans(cur, walk, hidden);
     }
@@ -814,9 +887,13 @@ public:
       return;
     }
     walk.collectsPatterns = instance->visible;
-    walk.ownFillPattern = ReferencedPattern(instance->resolvedFill);
-    walk.ownStrokePattern = ReferencedPattern(instance->resolvedStroke);
-    walkTextSpans(dataHandle.entity(), walk);
+    walk.ownFill = instance->resolvedFill;
+    walk.ownStroke = instance->resolvedStroke;
+    walk.spanContextFill = instance->spanContextFill;
+    walk.spanContextStroke = instance->spanContextStroke;
+    const Entity walkRoot =
+        registry_.all_of<ShadowEntityComponent>(treeEntity) ? treeEntity : dataHandle.entity();
+    walkTextSpans(walkRoot, walk);
 
     if (!walk.patterns.empty()) {
       registry_.get<RenderingInstanceComponent>(treeEntity).spanPatternPaints =
@@ -1275,12 +1352,26 @@ public:
    * @param worldFromEntity The consuming entity's world transform, in the same tree-world as
    *   \ref ContextPaintServers::worldFromContextTransform.
    */
+  /// Rejects a pattern reference belonging to another document's registry (external `<use>`),
+  /// matching \ref resolveExternalHostPaint.
+  ResolvedPaintServer rejectCrossRegistryPattern(const PaintResolvedReference& ref) {
+    StyleSystem::rejectExternalHostResource(registry_);
+    if (ref.fallback) {
+      return PaintServer::Solid(*ref.fallback);
+    }
+    return PaintServer::None();
+  }
+
   ResolvedPaintServer resolveContextPaint(const ResolvedPaintServer& storedPaint,
                                           bool seededFromStroke,
                                           const Transform2d& worldFromEntity) {
     const auto* ref = std::get_if<PaintResolvedReference>(&storedPaint);
     if (!ref) {
       return storedPaint;
+    }
+    if (ref->reference.handle.registry() != &registry_ &&
+        ref->reference.handle.all_of<ComputedPatternComponent>()) {
+      return rejectCrossRegistryPattern(*ref);
     }
 
     PaintResolvedReference augmented = *ref;
