@@ -26,6 +26,8 @@ SVGDocumentContext::SVGDocumentContext(InternalCtorTag, SVGDocumentHandle docume
 
 void SVGDocumentContext::SetDefaultTypedAttributeReapplier(
     DefaultTypedAttributeReapplierFn reapplier) {
+  UTILS_RELEASE_ASSERT_MSG(reapplier != nullptr,
+                           "Default typed-attribute reapplier must not be null");
   DefaultTypedAttributeReapplierSlot().store(reapplier, std::memory_order_release);
 }
 

@@ -156,16 +156,17 @@ public:
                                                                   const xml::XMLQualifiedNameRef&);
 
   /**
-   * Register the process-wide default \ref reapplyTypedAttribute callback used for documents
-   * constructed without \ref parser::SVGParser.
+   * Register the process-wide default \ref reapplyTypedAttribute callback installed by
+   * `//donner/svg/parser` at startup for documents constructed programmatically without
+   * \ref parser::SVGParser.
    *
-   * @param reapplier Callback function pointer, or nullptr to clear.
+   * @param reapplier Non-null callback function pointer.
    */
   static void SetDefaultTypedAttributeReapplier(DefaultTypedAttributeReapplierFn reapplier);
 
   /**
-   * Return the registered process-wide default \ref reapplyTypedAttribute callback, or nullptr when
-   * no parser library is linked.
+   * Return the registered process-wide default \ref reapplyTypedAttribute callback installed by
+   * `//donner/svg/parser` at startup.
    */
   static DefaultTypedAttributeReapplierFn DefaultTypedAttributeReapplier();
 
@@ -174,8 +175,9 @@ public:
    * polyline's `points` or a filter primitive's `dx`, after a mutation set or removed it, the way
    * the parser that built this document does: a removed or invalid value takes its initial value
    * exactly as a fresh parse gives. Every other attribute's state, including values set through the
-   * typed setters, is untouched. Initialized from \ref DefaultTypedAttributeReapplier when the
-   * parser library is linked; unset in builds without the parser.
+   * typed setters, is untouched. Initialized from \ref DefaultTypedAttributeReapplier for
+   * programmatic documents and overridden with the parse's \ref parser::SVGParser::Options for
+   * parsed documents.
    *
    * Takes the current document source, the element and the edited attribute's name, and returns
    * whether that attribute is one of the element's type-specific attributes and, if its new value

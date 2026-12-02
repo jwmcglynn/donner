@@ -1123,6 +1123,22 @@ void DropComputedFilterGraph(Registry& registry, const SVGElement& element) {
   components::RenderingContext(registry).invalidateRenderTree();
 }
 
+/// Invokes the document's typed-attribute reapplier, falling back to the process-wide default
+/// registered by `//donner/svg/parser` if the document was constructed before static registration
+/// completed. Returns `std::nullopt` if no reapplier is registered.
+std::optional<components::TypedAttributeEdit> InvokeTypedAttributeReapplier(
+    const components::SVGDocumentContext& context, std::string_view source,
+    const SVGElement& element, const xml::XMLQualifiedNameRef& name) {
+  if (context.reapplyTypedAttribute) {
+    return context.reapplyTypedAttribute(source, element, name);
+  }
+  if (const auto defaultReapply =
+          components::SVGDocumentContext::DefaultTypedAttributeReapplier()) {
+    return defaultReapply(source, element, name);
+  }
+  return std::nullopt;
+}
+
 /**
  * Re-derives the typed state of an element's attribute after it was set or removed, with the same
  * per-element-type attribute parser that built the document, so that the element's type-specific
@@ -1144,17 +1160,26 @@ std::optional<ParseDiagnostic> ReapplyTypedAttribute(std::string_view source,
   }
   const bool filterFamily = IsFilterElementFamily(element.type());
   Registry& registry = *element.entityHandle().registry();
-  const auto& reapply = registry.ctx().get<components::SVGDocumentContext>().reapplyTypedAttribute;
-  UTILS_RELEASE_ASSERT_MSG(static_cast<bool>(reapply),
-                           "SVG parser typed-attribute reapplier must be registered");
-  components::TypedAttributeEdit edit = reapply(source, element, name);
-  if (!edit.typed) {
+  const auto& documentContext = registry.ctx().get<components::SVGDocumentContext>();
+  std::optional<components::TypedAttributeEdit> edit =
+      InvokeTypedAttributeReapplier(documentContext, source, element, name);
+  if (!edit.has_value()) {
+    if (!filterFamily) {
+      return std::nullopt;
+    }
+    return ParseDiagnostic::Warning(
+        RcString("Attribute '" + name.toString() +
+                 "' was stored but not applied: typed attribute reapplication requires the SVG "
+                 "parser"),
+        FileOffset::Offset(0));
+  }
+  if (!edit->typed) {
     return std::nullopt;
   }
   if (filterFamily) {
     DropComputedFilterGraph(registry, element);
   }
-  return std::move(edit.diagnostic);
+  return std::move(edit->diagnostic);
 }
 
 bool IsAttachedAnimation(EntityHandle handle) {
