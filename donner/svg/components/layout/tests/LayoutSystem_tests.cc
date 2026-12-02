@@ -1355,4 +1355,65 @@ TEST_F(LayoutSystemTest, InstantiateAllComputedComponentsInvalidatesCachedAbsolu
               TransformEq(Transform2d()));
 }
 
+TEST_F(LayoutSystemTest, ViewBoxReferenceBoxOriginAndUseTransformOrder) {
+  // 1. Nonzero viewBox origin: view-box reference box sits at user-space (0, 0), so scale(2) and
+  // rotate(90deg) pivot about (0, 0) rather than (100, 100).
+  {
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="100 100 200 200">
+        <rect id="scaled" x="120" y="130" width="20" height="20" transform="scale(2)"/>
+        <rect id="rotated" x="150" y="150" width="50" height="50"
+              style="transform-origin: 50% 50%; transform: rotate(90deg)"/>
+      </svg>
+    )svg");
+
+    auto scaled = document.querySelector("#scaled");
+    auto rotated = document.querySelector("#rotated");
+    ASSERT_THAT(scaled, testing::Optional(testing::_));
+    ASSERT_THAT(rotated, testing::Optional(testing::_));
+
+    EXPECT_THAT(layoutSystem.getEntityFromParentTransform(scaled->entityHandle()),
+                TransformEq(Transform2d::Scale({2.0, 2.0})));
+    // 50% 50% of viewBox size (200, 200) from user-space origin (0, 0) is (100, 100).
+    EXPECT_THAT(layoutSystem.getEntityFromParentTransform(rotated->entityHandle()),
+                TransformEq(Transform2d::Translate({-100.0, -100.0}) *
+                            Transform2d::Rotate(MathConstants<double>::kHalfPi) *
+                            Transform2d::Translate({100.0, 100.0})));
+  }
+
+  // 2. `<use x="100" y="50" transform="scale(2)">` appends translate(100, 50) after scale(2),
+  // matching `transform="scale(2) translate(100, 50)"` (p -> 2p + (200, 100)).
+  {
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+        <defs><rect id="r" x="0" y="0" width="20" height="20"/></defs>
+        <use id="u" href="#r" x="100" y="50" transform="scale(2)"/>
+      </svg>
+    )svg");
+
+    auto useEl = document.querySelector("#u");
+    ASSERT_THAT(useEl, testing::Optional(testing::_));
+    EXPECT_THAT(layoutSystem.getEntityFromParentTransform(useEl->entityHandle()),
+                TransformEq(Transform2d::Scale({2.0, 2.0})));
+    EXPECT_THAT(
+        layoutSystem.getEntityContentFromParentTransform(useEl->entityHandle()),
+        TransformEq(Transform2d::Translate({100.0, 50.0}) * Transform2d::Scale({2.0, 2.0})));
+  }
+
+  // 3. Nested `<svg x="20" y="20" width="50" height="50" transform="rotate(90)">` uses the parent
+  // viewport at (0, 0), so initial transform-origin pivots about (0, 0), not (20, 20).
+  {
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+        <svg id="nested" x="20" y="20" width="50" height="50" transform="rotate(90)"/>
+      </svg>
+    )svg");
+
+    auto nested = document.querySelector("#nested");
+    ASSERT_THAT(nested, testing::Optional(testing::_));
+    EXPECT_THAT(layoutSystem.getEntityFromParentTransform(nested->entityHandle()),
+                TransformEq(Transform2d::Rotate(MathConstants<double>::kHalfPi)));
+  }
+}
+
 }  // namespace donner::svg::components
