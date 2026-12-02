@@ -2508,6 +2508,177 @@ TEST(EditorControlSessionTest, PointerGestureDragReportsSourceWithItsWriteback) 
       << afterGesture.dump(2);
 }
 
+TEST(EditorControlSessionTest, GroupedUndoDrainsAllTransformWritebacksAndPreservesSourceSyntax) {
+  constexpr std::string_view kScene = R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 200">
+  <rect id="r1" x="0" y="0" width="20" height="20" transform="translate(10, 20)" fill="red"/>
+  <rect id="r2" x="0" y="0" width="20" height="20" transform="translate(30, 40)" fill="green"/>
+  <rect id="r3" x="60" y="60" width="20" height="20" fill="blue"/>
+</svg>)svg";
+
+  EditorControlSession session;
+  const ToolCallResult load =
+      session.handleToolCall("load_svg", json{{"svg_source", std::string(kScene)},
+                                              {"canvas_width", 300},
+                                              {"canvas_height", 200},
+                                              {"render_after_load", false}});
+  ASSERT_FALSE(load.isError) << load.body.dump(2);
+
+  // Select all three elements, then drag them together in one grouped gesture.
+  EditorApp& app = EditorControlSessionTestAccess::app(session);
+  auto r1 = app.document().document().querySelector("#r1");
+  auto r2 = app.document().document().querySelector("#r2");
+  auto r3 = app.document().document().querySelector("#r3");
+  ASSERT_THAT(r1, ::testing::Optional(::testing::_));
+  ASSERT_THAT(r2, ::testing::Optional(::testing::_));
+  ASSERT_THAT(r3, ::testing::Optional(::testing::_));
+  app.setSelection({*r1, *r2, *r3});
+
+  // Start inside r1's world bounds [10..30, 20..40] and drag by (+15, +5).
+  const ToolCallResult drag = session.handleToolCall(
+      "pointer_gesture",
+      json{{"start_x", 20.0}, {"start_y", 30.0}, {"end_x", 35.0}, {"end_y", 35.0}});
+  ASSERT_FALSE(drag.isError) << drag.body.dump(2);
+
+  const json afterDrag = ReadSourceText(&session);
+  EXPECT_THAT(ElementStartTag(afterDrag.value("text", ""), "r1"),
+              ::testing::HasSubstr(R"svg(transform="translate(25, 25)")svg"))
+      << afterDrag.dump(2);
+  EXPECT_THAT(ElementStartTag(afterDrag.value("text", ""), "r2"),
+              ::testing::HasSubstr(R"svg(transform="translate(45, 45)")svg"))
+      << afterDrag.dump(2);
+  EXPECT_THAT(ElementStartTag(afterDrag.value("text", ""), "r3"),
+              ::testing::HasSubstr(R"svg(transform="translate(15, 5)")svg"))
+      << afterDrag.dump(2);
+
+  // One grouped undo queues three transform writebacks; the single history call must drain all
+  // three and restore each element's original authored transform syntax.
+  const ToolCallResult undo =
+      session.handleToolCall("history", json{{"action", "undo"}, {"render_after", false}});
+  ASSERT_FALSE(undo.isError) << undo.body.dump(2);
+  EXPECT_TRUE(undo.body.value("applied", false)) << undo.body.dump(2);
+  EXPECT_THAT(app.consumeTransformWritebacks(), ::testing::IsEmpty());
+
+  const json afterUndo = ReadSourceText(&session);
+  EXPECT_EQ(afterUndo["source"], undo.body["source"]);
+  EXPECT_THAT(ElementStartTag(afterUndo.value("text", ""), "r1"),
+              ::testing::HasSubstr(R"svg(transform="translate(10, 20)")svg"))
+      << afterUndo.dump(2);
+  EXPECT_THAT(ElementStartTag(afterUndo.value("text", ""), "r2"),
+              ::testing::HasSubstr(R"svg(transform="translate(30, 40)")svg"))
+      << afterUndo.dump(2);
+  EXPECT_THAT(ElementStartTag(afterUndo.value("text", ""), "r3"),
+              ::testing::Not(::testing::HasSubstr("transform=")))
+      << afterUndo.dump(2);
+
+  // One grouped redo must likewise drain all three writebacks in a single tool call.
+  const ToolCallResult redo =
+      session.handleToolCall("history", json{{"action", "redo"}, {"render_after", false}});
+  ASSERT_FALSE(redo.isError) << redo.body.dump(2);
+  EXPECT_TRUE(redo.body.value("applied", false)) << redo.body.dump(2);
+  EXPECT_THAT(app.consumeTransformWritebacks(), ::testing::IsEmpty());
+
+  const json afterRedo = ReadSourceText(&session);
+  EXPECT_EQ(afterRedo["source"], redo.body["source"]);
+  EXPECT_THAT(ElementStartTag(afterRedo.value("text", ""), "r1"),
+              ::testing::HasSubstr(R"svg(transform="translate(25, 25)")svg"))
+      << afterRedo.dump(2);
+  EXPECT_THAT(ElementStartTag(afterRedo.value("text", ""), "r2"),
+              ::testing::HasSubstr(R"svg(transform="translate(45, 45)")svg"))
+      << afterRedo.dump(2);
+  EXPECT_THAT(ElementStartTag(afterRedo.value("text", ""), "r3"),
+              ::testing::HasSubstr(R"svg(transform="translate(15, 5)")svg"))
+      << afterRedo.dump(2);
+}
+
+TEST(EditorControlSessionTest, ShellFrameLoopReplayPreservesStyleEditAcrossDragWriteback) {
+  const std::filesystem::path rnrPath = TestTempDir() / "shell_loop_style_and_drag.rnr";
+  repro::ReproFile replay;
+  replay.metadata.svgPath = "style_and_drag.svg";
+  replay.metadata.svgSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <rect id="bg" x="0" y="0" width="200" height="200" fill="#eeeeee"/>
+  <rect id="target" x="20" y="20" width="60" height="60" fill="#ff0000"/>
+</svg>)svg";
+  replay.metadata.windowWidth = 200;
+  replay.metadata.windowHeight = 200;
+  replay.metadata.displayScale = 1.0;
+
+  auto makeFrame = [](std::uint64_t index, double docX, double docY, int buttons) {
+    repro::ReproFrame frame;
+    frame.index = index;
+    frame.timestampSeconds = static_cast<double>(index) / 60.0;
+    frame.deltaMs = 1000.0 / 60.0;
+    frame.mouseDocX = docX;
+    frame.mouseDocY = docY;
+    frame.mouseButtonMask = buttons;
+    return frame;
+  };
+
+  // Click to select #target, apply a semantic style edit, then drag #target and settle at 60 Hz
+  // so the background render worker finishes cleanly between phases under sanitizers.
+  for (std::uint64_t i = 0; i <= 26; ++i) {
+    double docX = 50.0;
+    double docY = 50.0;
+    int buttons = 0;
+    if (i == 6) {
+      buttons = 1;
+    } else if (i >= 18 && i <= 21) {
+      buttons = 1;
+      if (i >= 20) {
+        docX = 80.0;
+        docY = 65.0;
+      }
+    } else if (i >= 22) {
+      docX = 80.0;
+      docY = 65.0;
+    }
+
+    repro::ReproFrame frame = makeFrame(i, docX, docY, buttons);
+    if (i == 6 || i == 18) {
+      frame.events.push_back({.kind = repro::ReproEvent::Kind::MouseDown, .mouseButton = 0});
+    } else if (i == 7 || i == 22) {
+      frame.events.push_back({.kind = repro::ReproEvent::Kind::MouseUp, .mouseButton = 0});
+    } else if (i == 12) {
+      frame.actions.push_back({.kind = repro::ReproAction::Kind::SetStyleProperty,
+                               .propertyName = "fill",
+                               .propertyValue = "#00ff00"});
+    }
+    replay.frames.push_back(std::move(frame));
+  }
+  ASSERT_TRUE(repro::WriteReproFile(rnrPath, replay));
+
+  EditorControlSession session;
+  const ToolCallResult result =
+      session.handleToolCall("replay_rnr", json{{"rnr_path", rnrPath.string()},
+                                                {"simulate_editor_shell_frame_loop", true},
+                                                {"include_frame_results", false}});
+  ASSERT_FALSE(result.isError) << result.body.dump(2);
+  ASSERT_TRUE(result.body.at("final_selection").is_object()) << result.body.dump(2);
+  EXPECT_EQ(result.body.at("final_selection").value("id", ""), "target") << result.body.dump(2);
+
+  // replay_rnr must have already waited for the worker and drained all writebacks before returning.
+  EditorApp& app = EditorControlSessionTestAccess::app(session);
+  EXPECT_THAT(app.consumeTransformWritebacks(), ::testing::IsEmpty());
+
+  const json afterReplay = ReadSourceText(&session);
+  const std::string targetTag = ElementStartTag(afterReplay.value("text", ""), "target");
+  EXPECT_THAT(targetTag, ::testing::HasSubstr("#00ff00")) << afterReplay.dump(2);
+  EXPECT_THAT(targetTag, ::testing::HasSubstr(R"svg(transform="translate(30, 15)")svg"))
+      << afterReplay.dump(2);
+
+  // Undoing the drag writeback must remove transform while preserving the earlier style edit.
+  const ToolCallResult undo =
+      session.handleToolCall("history", json{{"action", "undo"}, {"render_after", false}});
+  ASSERT_FALSE(undo.isError) << undo.body.dump(2);
+  EXPECT_TRUE(undo.body.value("applied", false)) << undo.body.dump(2);
+  const json afterUndo = ReadSourceText(&session);
+  const std::string targetTagAfterUndo = ElementStartTag(afterUndo.value("text", ""), "target");
+  EXPECT_THAT(targetTagAfterUndo, ::testing::HasSubstr("#00ff00")) << afterUndo.dump(2);
+  EXPECT_THAT(targetTagAfterUndo, ::testing::Not(::testing::HasSubstr("transform=")))
+      << afterUndo.dump(2);
+}
+
 // Content hashes are plain hex digits whatever the global C++ locale is; a grouping locale would
 // otherwise put separators between them.
 TEST(EditorControlSessionInternalTest, ContentHashesIgnoreTheGlobalLocale) {
