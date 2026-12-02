@@ -221,6 +221,29 @@ class EditorWasmLaneTest(unittest.TestCase):
                                 timeout=test_timing.STALL_GUARD_SECONDS)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("invalid WebAssembly header", result.stderr)
+        (package / "editor.wasm").write_bytes(
+            b"\x00asm\x01\x00\x00\x00\x0a\x04\x01\x02\x00\x0b\x0b\x03\x01\x01\x00"
+            b"/private/var/tmp/_bazel_user/execroot/_main/foo.cc")
+        leaked = subprocess.run([*command, "--payload-budget-mode=report"],
+                                capture_output=True, text=True, check=False,
+                                timeout=test_timing.STALL_GUARD_SECONDS)
+        self.assertEqual(leaked.returncode, 1, leaked.stdout + leaked.stderr)
+        self.assertIn("leaked host or Bazel checkout path markers", leaked.stderr)
+        (package / "editor.wasm").write_bytes(
+            b"\x00asm\x01\x00\x00\x00\x0a\x04\x01\x02\x00\x0b\x0b\x03\x01\x01\x00")
+        for marker in (
+            "/Volumes/work/foo.cc",
+            "/var/folders/ab/tmp/foo.cc",
+            "/" + "Users/dev/foo.cc",
+            "/" + "home/dev/foo.cc",
+        ):
+            with self.subTest(js_marker=marker):
+                (package / "editor.js").write_text("requiredBridge " + marker)
+                js_leaked = subprocess.run([*command, "--payload-budget-mode=report"],
+                                           capture_output=True, text=True, check=False,
+                                           timeout=test_timing.STALL_GUARD_SECONDS)
+                self.assertEqual(js_leaked.returncode, 1, js_leaked.stdout + js_leaked.stderr)
+                self.assertIn("leaked host or Bazel checkout path markers", js_leaked.stderr)
 
     def test_jspi_and_asyncify_ceilings_are_enforced_independently(self):
         resolver = runfiles.Create()

@@ -2025,7 +2025,10 @@ exports_files(
         "art/Info.plist",
         "write_build_info.sh",
     ],
-    visibility = ["//tools:__pkg__"],
+    visibility = [
+        "//build_defs:__pkg__",
+        "//tools:__pkg__",
+    ],
 )
 
 packaged_resource_bundle(
