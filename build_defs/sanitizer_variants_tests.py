@@ -204,6 +204,29 @@ class SanitizerVariantsTest(unittest.TestCase):
         self.assertNotIn("shard_count", tests[0])
         self.assertEqual(tests[0]["tags"], ["sanitizer_tsan", "ci-linux-only"])
 
+    def test_editor_render_worker_transitioned_test_uses_thread_sanitizer(self):
+        editor = self.packages["donner/editor/tests"]
+        rules = {
+            "render_worker_tests": {
+                "name": "render_worker_tests",
+                "kind": "_donner_multi_transitioned_test",
+                "tags": [],
+                "shard_count": 4,
+            },
+            "other_editor_test": {
+                "name": "other_editor_test",
+                "kind": "_donner_multi_transitioned_test",
+                "tags": [],
+            },
+        }
+        tests = _declared_tests(
+            self.variants, rules, editor.sanitizers, editor.test_names, editor.shard_count
+        )
+        self.assertEqual([test["name"] for test in tests], ["ci_tsan_render_worker_tests"])
+        self.assertEqual(tests[0]["dep"], ":render_worker_tests")
+        self.assertEqual(tests[0]["shard_count"], 8)
+        self.assertEqual(tests[0]["tags"], ["sanitizer_tsan", "ci-linux-only"])
+
     def test_routing_tags_are_rejected_with_the_source_label(self):
         for tag in ("ci-linux-hardware-gpu-source", "perf", "local-gpu-isolated", "fuzz_soak"):
             with self.subTest(tag=tag):

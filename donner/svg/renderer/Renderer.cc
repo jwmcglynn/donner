@@ -405,7 +405,8 @@ RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, 
   ScopedRenderInvalidationRestore restoreInvalidation(registry);
 
   ParseWarningSink warnings;
-  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings,
+                                             offscreenRenderer.preparationScheduler());
 
   std::vector<Entity> subtreeEntities;
   CollectSubtreeEntities(element, subtreeEntities);

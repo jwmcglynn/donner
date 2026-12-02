@@ -67,6 +67,11 @@ SANITIZER_VARIANT_PACKAGES = {
         test_names = ("css_cascade_renderer_options_tests",),
         shard_count = None,
     ),
+    "donner/editor/tests": struct(
+        sanitizers = ("tsan",),
+        test_names = ("render_worker_tests",),
+        shard_count = 8,
+    ),
     "donner/svg/renderer/tests": struct(
         sanitizers = ("tsan",),
         test_names = ("renderer_options_tests",),

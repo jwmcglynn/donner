@@ -355,9 +355,12 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         running, and the fixed memory keeps the headroom its build contract requires; the
         Asyncify-instrumented size is measured, and the GPU bridge entry points reject calls from
         scheduler workers with a debug assertion (1.5 days).
-  - [ ] The render-worker tests parameterised by mode (preemption tests in `Dedicated` only),
+  - [x] The render-worker tests parameterised by mode (preemption tests in `Dedicated` only),
         replay pixel goldens identical across modes, and a ThreadSanitizer run of the render worker
-        in `Dedicated` mode with scheduler workers (2 days).
+        in `Dedicated` mode with scheduler workers (2 days):
+        `//donner/editor/tests:render_worker_tests`, `ci_no_threads_render_worker_tests`,
+        `ci_tsan_render_worker_tests`, `//donner/editor/tests:rnr_replay_tests`, and
+        `ci_no_threads_rnr_replay_tests`.
   - [x] The native symbol check of [Renderer threading](#renderer-threading) over Donner's own
         object files, `//donner:threading_symbol_check_test`, and
         `//donner:threading_symbol_allowlist_test` holding the allow list empty (0.5 day).
@@ -885,7 +888,7 @@ Questions. No API in `donner/svg/renderer` is asynchronous by contract.
 | Scheduler | workers; mutexes on the default scheduler and the coroutine frame pool | inline implementation; the mutexes are the Donner lock type |
 | `RenderWorker` `std::thread` | render worker | `RenderWorker` in `Inline`; no thread compiled |
 | `EditorShell` `std::async` | detached style-source annotation parse | runs inline at the request point |
-| `DocumentState` | `ConcurrentDom` reader and writer gate (two mutexes and a condition variable); the mutation-log mutex | the mutexes are the Donner lock type; the condition variable is removed; selecting `ConcurrentDom` fails a release assertion. Converted with `Inline` mode: until then the editor's render thread selects `ConcurrentDom`, so the document keeps the standard mutexes in both builds |
+| `DocumentState` | `ConcurrentDom` reader and writer gate (two mutexes and a condition variable); the mutation-log mutex | the mutexes are the Donner lock type; the condition variable is removed; selecting `ConcurrentDom` fails a release assertion |
 | `SystemFontProvider` | `std::call_once` (`pthread_once` on libstdc++) | `donner::CallOnce`, a plain flag |
 | `PackagedResource`, `SubDocumentAdmission`, `CatalogEncodedFontStore` | mutexes on process-wide state | the Donner lock type, a no-op |
 | `DocumentResourceFamilyBudget`, the style pass's worker registry in `StyleSystem` | mutexes on per-document and per-pass state | the Donner lock type, a no-op |
@@ -938,14 +941,9 @@ function that uses it. A thread-creating template instance, such as a `std::asyn
 even when the object references no undefined thread symbol of its own. Thread creation
 (`pthread_create`, `std::thread`, `std::jthread`, `std::async`) is never allowed: the check rejects
 an allow list that names one of those rules and reports every such reference. The allow list,
-`donner/threading_symbol_allowlist.json`, has one entry: the lock functions of `DocumentState.h`
-(the reader and writer gate of `DocumentAccessLock`, the `DocumentWriteAccess` guard that an
-optimized library inlines the gate into, and `DocumentState`'s mutation recording), named one by
-one, may reference the standard mutex and condition variable, because those locks are converted with
-`Inline` mode, which removes the entry. A standard mutex in any other function, including one in an
-object that includes `DocumentState.h`, is still reported.
-`//donner:threading_symbol_allowlist_test` fails if the list gains another entry or that entry names
-any other function or rule. The editor is not in the check: even built with tiny-skia it needs the
+`donner/threading_symbol_allowlist.json`, is empty: `DocumentState`'s locks were converted with
+`Inline` mode, and `//donner:threading_symbol_allowlist_test` fails if the list gains any entry.
+The editor is not in the check: even built with tiny-skia it needs the
 full text tier and links GLFW, both of which keep threads, and two of its own UI mutexes (listed
 above) stay. With threading off it is checked by its tests, the render worker running `Inline`.
 Milestone S8 lands this with the scheduler's first release. Geode (native and browser) always
@@ -2206,15 +2204,16 @@ clients that size work from documents.
   the same nodes and loop subranges in the same order. The checked-in corpus replays on every pull request, and the Fuzz
   workflow soaks it under AddressSanitizer.
 - **ThreadSanitizer variant** reachable from `//...` through a configuration transition, covering
-  the scheduler tests, the deque tests on the sequentially consistent form, and the parallel tests
-  of both landed clients. The native CI package finalizer (`build_defs/rules.bzl`) reads
+  the scheduler tests, the deque tests on the sequentially consistent form, and the parallel and
+  render-worker tests of the landed clients. The native CI package finalizer (`build_defs/rules.bzl`) reads
   `SANITIZER_VARIANT_PACKAGES` in `build_defs/sanitizer_variants.bzl`. Every eligible test in
   `//donner/base/tasks` receives `ci_tsan_` and `ci_asan_` variants. The style package opts in
-  only `//donner/svg/components/style:ci_tsan_style_parallel_tests`, and the benchmarks package
-  only `//donner/benchmarks:ci_tsan_css_cascade_renderer_options_tests`. The variants use the
+  only `//donner/svg/components/style:ci_tsan_style_parallel_tests`, the benchmarks package
+  only `//donner/benchmarks:ci_tsan_css_cascade_renderer_options_tests`, and the editor tests
+  package only `//donner/editor/tests:ci_tsan_render_worker_tests`. The variants use the
   matching sanitizer flags through a configuration transition and enter the native CI invocation
   through ordinary Linux affected-target selection. `//build_defs:sanitizer_variants_tests` checks
-  the configuration flags against `.bazelrc` and verifies both clients' selection policies.
+  the configuration flags against `.bazelrc` and verifies each client's selection policy.
 - **Both modes.** The default build runs threaded. The compiled-out variant
   ([Configuration](#configuration)) runs the scheduler tests, the renderer's tests and every
   client's tests with threading compiled out; the symbol check over Donner's object files of
@@ -2246,7 +2245,7 @@ clients that size work from documents.
   - No thread symbol in Donner's own objects when compiled out:
     `//donner:threading_symbol_check_test`, which compiles threading out through its own
     transition, in the native CI invocation, with `//donner:threading_symbol_allowlist_test`
-    holding its allow list to the one `DocumentState` entry, and
+    holding its allow list empty, and
     `//donner/svg/renderer/wasm:threading_symbol_check_test` in the Wasm CI job.
   - The plain Wasm module's transition is reviewed: `build_defs/check_variant_transitions.py`.
   - Identical output in `Dedicated` and `Inline`: the render-worker tests

@@ -6,6 +6,7 @@ donner_cc_library(
     hdrs = ["RenderingDiagnostics.h"],
     visibility = [
         "//donner/benchmarks:__pkg__",
+        "//donner/editor/tests:__pkg__",
         "//donner/svg/tests:__pkg__",
         "//tools/mcp-servers/editor-control:__pkg__",
     ],

@@ -6,17 +6,21 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <future>
 #include <iostream>
 #include <memory>
 #include <span>
 #include <sstream>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
 
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/Transform.h"
+#include "donner/base/tasks/TaskScheduler.h"
 #include "donner/base/tests/RunfileGate.h"
 #include "donner/editor/AsyncSVGDocument.h"
 #include "donner/editor/AttributeWriteback.h"
@@ -38,6 +42,7 @@
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/compositor/CompositorController.h"
+#include "donner/svg/internal/RenderingDiagnostics.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/tests/MockRendererInterface.h"
@@ -77,6 +82,21 @@ using tests::PollUntil;
 using tests::WaitForIdle;
 using tests::WaitForNoRenderInFlight;
 using tests::WaitUntil;
+
+class RenderWorkerModeTest : public ::testing::TestWithParam<RenderThreadMode> {
+protected:
+  void SetUp() override {
+    if (const char* expected = std::getenv("DONNER_EXPECT_THREADING_ENABLED")) {
+      ASSERT_THAT(std::string_view(expected), ::testing::Eq(DONNER_THREADING_ENABLED ? "1" : "0"));
+    }
+  }
+
+  RenderWorkerOptions workerOptions() const { return RenderWorkerOptions{.mode = GetParam()}; }
+};
+
+std::string RenderThreadModeName(const ::testing::TestParamInfo<RenderThreadMode>& info) {
+  return info.param == RenderThreadMode::Dedicated ? "Dedicated" : "Inline";
+}
 
 bool IsGraphicsElement(const svg::SVGElement& element) {
   return element.withReadAccess([&element](svg::DocumentReadAccess&, EntityHandle) {
@@ -413,7 +433,7 @@ TEST(RenderWorkerPresentationPolicyTest, MissingTilesCaptureNothingWhenFullCanva
   }
 }
 
-TEST(RenderWorkerTest, GeometryOverlayForcesFlatFrameThenRepromotesSelectionWhenDisabled) {
+TEST_P(RenderWorkerModeTest, GeometryOverlayForcesFlatFrameThenRepromotesSelectionWhenDisabled) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <rect id="target" x="8" y="8" width="24" height="20" fill="red"/>
@@ -429,7 +449,7 @@ TEST(RenderWorkerTest, GeometryOverlayForcesFlatFrameThenRepromotesSelectionWhen
   renderer.setDebugGeometryOverlay(true);
   const bool geometryOverlaySupported = renderer.debugGeometryOverlay();
   renderer.setDebugGeometryOverlay(false);
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   const auto renderSelected = [&](std::uint64_t version) {
     RenderRequest request(renderer, document);
     request.version = version;
@@ -493,6 +513,7 @@ TEST(RenderWorkerTest, GeometryOverlayForcesFlatFrameThenRepromotesSelectionWhen
   EXPECT_EQ(renderWorker.compositorResetCountForTesting(), resetCountAfterEnable + 1u);
 }
 
+#if DONNER_THREADING_ENABLED
 TEST(RenderWorkerTest, StagedDocumentEntersConcurrentModeBeforeWorkerHandoff) {
   svg::Renderer renderer;
   RenderWorker renderWorker;
@@ -526,6 +547,8 @@ TEST(RenderWorkerTest, StagedDocumentEntersConcurrentModeBeforeWorkerHandoff) {
   ASSERT_TRUE(result.has_value());
   EXPECT_EQ(result->version, 2u);
 }
+
+#endif  // DONNER_THREADING_ENABLED
 
 /// The worker's GPU-wait failure record is read by an edge-triggered
 /// publisher, so its generation is the whole contract: device loss is sticky
@@ -601,7 +624,7 @@ const RenderResult::CompositedTile* FindLayerTile(const RenderResult& result, En
 
 }  // namespace
 
-TEST(RenderWorkerTest, CompositedRenderingModesProduceIdenticalPixels) {
+TEST_P(RenderWorkerModeTest, CompositedRenderingModesProduceIdenticalPixels) {
   // One entity per isolation signal class: a filter (stays composited in
   // FilterOnly), an opacity group (inline in FilterOnly), and a plain rect.
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
@@ -626,7 +649,7 @@ TEST(RenderWorkerTest, CompositedRenderingModesProduceIdenticalPixels) {
   document.setCanvasSize(64, 64);
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   std::uint64_t version = 0;
   const auto renderAndCapture = [&]() -> std::optional<RenderResult> {
     RenderRequest request(renderer, document);
@@ -687,7 +710,7 @@ TEST(RenderWorkerTest, CompositedRenderingModesProduceIdenticalPixels) {
 
 // The editor presents every frame from the compositor. An image there is placed in, and clipped
 // to, its viewport as a direct render places it.
-TEST(RenderWorkerTest, PresentedFramePlacesAnImageAsADirectRender) {
+TEST_P(RenderWorkerModeTest, PresentedFramePlacesAnImageAsADirectRender) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <rect width="64" height="64" fill="#eee"/>
@@ -698,7 +721,7 @@ TEST(RenderWorkerTest, PresentedFramePlacesAnImageAsADirectRender) {
   document.setCanvasSize(64, 64);
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   RenderRequest request(renderer, document);
   request.version = 1;
   request.documentGeneration = 1;
@@ -718,7 +741,7 @@ TEST(RenderWorkerTest, PresentedFramePlacesAnImageAsADirectRender) {
                                tests::PixelmatchIdentityParams());
 }
 
-TEST(RenderWorkerTest, FilterOnlyRestrictsMandatoryHintsButKeepsSelectionLayer) {
+TEST_P(RenderWorkerModeTest, FilterOnlyRestrictsMandatoryHintsButKeepsSelectionLayer) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <defs>
@@ -742,7 +765,7 @@ TEST(RenderWorkerTest, FilterOnlyRestrictsMandatoryHintsButKeepsSelectionLayer) 
   const Entity filteredEntity = filtered->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   std::uint64_t version = 0;
   const auto renderSelected = [&]() {
     RenderRequest request(renderer, document);
@@ -827,7 +850,7 @@ TEST(RenderWorkerE2ETest, FilterOnlyPublishesSplashBlurGroupsAsSeparateLayers) {
   }
 }
 
-TEST(RenderWorkerTest, FilterOnlyPublishesNewFilterLayerOnFirstFilteredFrame) {
+TEST_P(RenderWorkerModeTest, FilterOnlyPublishesNewFilterLayerOnFirstFilteredFrame) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <defs><filter id="blur"><feGaussianBlur stdDeviation="2"/></filter></defs>
@@ -840,7 +863,7 @@ TEST(RenderWorkerTest, FilterOnlyPublishesNewFilterLayerOnFirstFilteredFrame) {
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   renderWorker.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
   const auto render = [&](std::uint64_t version) {
     RenderRequest request(renderer, document);
@@ -864,7 +887,7 @@ TEST(RenderWorkerTest, FilterOnlyPublishesNewFilterLayerOnFirstFilteredFrame) {
          "and publish the new filter layer";
 }
 
-TEST(RenderWorkerTest, FilterOnlyColdSelectionDoesNotSplitInlineOpacityAncestor) {
+TEST_P(RenderWorkerModeTest, FilterOnlyColdSelectionDoesNotSplitInlineOpacityAncestor) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <g opacity="0.5">
@@ -880,7 +903,7 @@ TEST(RenderWorkerTest, FilterOnlyColdSelectionDoesNotSplitInlineOpacityAncestor)
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   const auto renderAndCapture = [&](std::uint64_t version) {
     RenderRequest request(renderer, document);
     request.version = version;
@@ -910,7 +933,7 @@ TEST(RenderWorkerTest, FilterOnlyColdSelectionDoesNotSplitInlineOpacityAncestor)
       << "Refusing the unsafe selection split must preserve the inline opacity group's pixels";
 }
 
-TEST(RenderWorkerTest, FilterOnlyDropsSelectionLayerWhenAncestorBecomesInlineOpacityGroup) {
+TEST_P(RenderWorkerModeTest, FilterOnlyDropsSelectionLayerWhenAncestorBecomesInlineOpacityGroup) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <g id="group">
@@ -928,7 +951,7 @@ TEST(RenderWorkerTest, FilterOnlyDropsSelectionLayerWhenAncestorBecomesInlineOpa
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   renderWorker.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
   const auto renderSelected = [&](std::uint64_t version) {
     RenderRequest request(renderer, document);
@@ -961,7 +984,7 @@ TEST(RenderWorkerTest, FilterOnlyDropsSelectionLayerWhenAncestorBecomesInlineOpa
   EXPECT_EQ(renderWorker.workerCompositorEntity(), targetEntity);
 }
 
-TEST(RenderWorkerTest, FilterOnlyDropsSelectedParentWhenChildBecomesFilterLayer) {
+TEST_P(RenderWorkerModeTest, FilterOnlyDropsSelectedParentWhenChildBecomesFilterLayer) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <defs><filter id="blur"><feGaussianBlur stdDeviation="2"/></filter></defs>
@@ -980,7 +1003,7 @@ TEST(RenderWorkerTest, FilterOnlyDropsSelectedParentWhenChildBecomesFilterLayer)
   const Entity childEntity = child->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   renderWorker.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
   const auto renderSelected = [&](std::uint64_t version) {
     RenderRequest request(renderer, document);
@@ -1006,7 +1029,7 @@ TEST(RenderWorkerTest, FilterOnlyDropsSelectedParentWhenChildBecomesFilterLayer)
   EXPECT_TRUE(renderWorker.workerCompositorEntity() == entt::null);
 }
 
-TEST(RenderWorkerTest, OnDropsSelectionLayerWhenAncestorBecomesCompositingGroup) {
+TEST_P(RenderWorkerModeTest, OnDropsSelectionLayerWhenAncestorBecomesCompositingGroup) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <g id="group">
@@ -1023,7 +1046,7 @@ TEST(RenderWorkerTest, OnDropsSelectionLayerWhenAncestorBecomesCompositingGroup)
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   const auto renderSelected = [&](std::uint64_t version) {
     RenderRequest request(renderer, document);
     request.version = version;
@@ -1046,6 +1069,7 @@ TEST(RenderWorkerTest, OnDropsSelectionLayerWhenAncestorBecomesCompositingGroup)
   EXPECT_TRUE(renderWorker.workerCompositorEntity() == entt::null);
 }
 
+#if DONNER_THREADING_ENABLED
 TEST(RenderWorkerTest, DeferredStartQueuesWorkAndStartsExactlyOnce) {
   svg::SVGDocument document = svg::instantiateSubtree(
       R"svg(<rect id="rect" x="1" y="1" width="8" height="8" fill="blue" />)svg");
@@ -1323,7 +1347,9 @@ TEST(RenderWorkerTest, BusyWithIdleWakeWakesOnceWhenTheGateOpens) {
   EXPECT_TRUE(renderWorker.pollResult().has_value());
 }
 
-TEST(RenderWorkerTest, FirstDocumentResultWarmsLayerTilesBeforePublishing) {
+#endif  // DONNER_THREADING_ENABLED
+
+TEST_P(RenderWorkerModeTest, FirstDocumentResultWarmsLayerTilesBeforePublishing) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <defs>
       <filter id="f"><feGaussianBlur stdDeviation="2"/></filter>
@@ -1334,7 +1360,7 @@ TEST(RenderWorkerTest, FirstDocumentResultWarmsLayerTilesBeforePublishing) {
   )svg");
   document.setCanvasSize(16, 16);
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
 
   RenderRequest request(renderer, document);
   request.version = 1;
@@ -1354,7 +1380,7 @@ TEST(RenderWorkerTest, FirstDocumentResultWarmsLayerTilesBeforePublishing) {
   EXPECT_NE(FindLayerTile(*result, filtered->unsafeEntityHandle().entity()), nullptr);
 }
 
-TEST(RenderWorkerTest, MultiSelectActiveDragMarksEverySelectedLayerAsDragTarget) {
+TEST_P(RenderWorkerModeTest, MultiSelectActiveDragMarksEverySelectedLayerAsDragTarget) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="r1" x="10" y="10" width="20" height="20" fill="red" />
     <rect id="r2" x="50" y="10" width="20" height="20" fill="blue" />
@@ -1369,7 +1395,7 @@ TEST(RenderWorkerTest, MultiSelectActiveDragMarksEverySelectedLayerAsDragTarget)
   const Entity r2Entity = r2->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
 
   RenderRequest request(renderer, document);
   request.version = 1;
@@ -1410,7 +1436,7 @@ TEST(RenderWorkerTest, MultiSelectActiveDragMarksEverySelectedLayerAsDragTarget)
   EXPECT_NE(dragTileFor(r2Entity), result->compositedPreview->tiles.end());
 }
 
-TEST(RenderWorkerTest, SelectedZoomOnlyComposesRequestedSnapshots) {
+TEST_P(RenderWorkerModeTest, SelectedZoomOnlyComposesRequestedSnapshots) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <rect width="64" height="64" fill="white"/>
@@ -1430,7 +1456,7 @@ TEST(RenderWorkerTest, SelectedZoomOnlyComposesRequestedSnapshots) {
   viewport.panScreenPoint = Vector2d(32.0, 32.0);
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   std::uint64_t version = 0;
   const auto renderAtZoom = [&](double zoom, bool capture) {
     viewport.zoomAround(zoom, viewport.paneCenter());
@@ -1488,7 +1514,7 @@ TEST(RenderWorkerTest, SelectedZoomOnlyComposesRequestedSnapshots) {
       << "a prior snapshot request must not make tile-only frames compose again";
 }
 
-TEST(RenderWorkerTest, NestedMultiSelectionNeverPublishesOverlappingLayers) {
+TEST_P(RenderWorkerModeTest, NestedMultiSelectionNeverPublishesOverlappingLayers) {
   constexpr std::string_view kNestedSelectionSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <rect x="0" y="0" width="64" height="64" fill="white"/>
@@ -1507,7 +1533,7 @@ TEST(RenderWorkerTest, NestedMultiSelectionNeverPublishesOverlappingLayers) {
   const Entity childEntity = child->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   RenderRequest request(renderer, document);
   request.version = 1;
   request.documentGeneration = 1;
@@ -1691,7 +1717,7 @@ TEST(RenderWorkerTest, PublishesRefusedInteractionPromotionReason) {
             Field("memoryBudgetBytes", &InteractionPromotionOutcome::memoryBudgetBytes, budget)));
 }
 
-TEST(RenderWorkerTest, PendingParentDemotionDoesNotClaimMovableChildCoverage) {
+TEST_P(RenderWorkerModeTest, PendingParentDemotionDoesNotClaimMovableChildCoverage) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <g id="parent">
@@ -1708,7 +1734,7 @@ TEST(RenderWorkerTest, PendingParentDemotionDoesNotClaimMovableChildCoverage) {
   const Entity childEntity = child->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   const auto renderSelected = [&](std::uint64_t version, Entity selectedEntity) {
     RenderRequest request(renderer, document);
     request.version = version;
@@ -1797,7 +1823,7 @@ TEST(RenderWorkerE2ETest, UnbundledDonnerDDragMarksEveryComponentAsDragTarget) {
   EXPECT_NE(dragTileFor(secondEntity), result->compositedPreview->tiles.end());
 }
 
-TEST(RenderWorkerTest, OffModeFullCanvasCarriesBoundedRasterViewportGeometry) {
+TEST_P(RenderWorkerModeTest, OffModeFullCanvasCarriesBoundedRasterViewportGeometry) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect x="150" y="250" width="20" height="20" fill="red" />
   )svg");
@@ -1805,7 +1831,7 @@ TEST(RenderWorkerTest, OffModeFullCanvasCarriesBoundedRasterViewportGeometry) {
   document.setCanvasSize(8192, 8192);
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
 
   RenderRequest request(renderer, document);
@@ -1831,7 +1857,7 @@ TEST(RenderWorkerTest, OffModeFullCanvasCarriesBoundedRasterViewportGeometry) {
   EXPECT_EQ(tile.bitmapDimsDoc, Vector2d(100.0, 80.0));
 }
 
-TEST(RenderWorkerTest, FreshOffModeFullCanvasFramesHaveDistinctTextureIdentity) {
+TEST_P(RenderWorkerModeTest, FreshOffModeFullCanvasFramesHaveDistinctTextureIdentity) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">
       <rect x="0" y="0" width="100" height="100" fill="red"/>
@@ -1841,7 +1867,7 @@ TEST(RenderWorkerTest, FreshOffModeFullCanvasFramesHaveDistinctTextureIdentity) 
   document.setCanvasSize(200, 100);
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   renderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
   RenderRequest request(renderer, document);
   request.version = 7;
@@ -1896,7 +1922,7 @@ TEST(RenderWorkerTest, FreshOffModeFullCanvasFramesHaveDistinctTextureIdentity) 
               Rgba(::testing::Lt(80), ::testing::Lt(80), Gt(200), Gt(200)));
 }
 
-TEST(RenderWorkerTest, SimpleIdleSelectionPublishesThreeImmediateLayers) {
+TEST_P(RenderWorkerModeTest, SimpleIdleSelectionPublishesThreeImmediateLayers) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="under" x="2" y="2" width="8" height="8" fill="blue" />
     <rect id="target" x="24" y="2" width="8" height="8" fill="red" />
@@ -1909,7 +1935,7 @@ TEST(RenderWorkerTest, SimpleIdleSelectionPublishesThreeImmediateLayers) {
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
     // 30s budget - generous for a loaded self-hosted CI runner (see
@@ -2076,6 +2102,7 @@ constexpr bool kRenderWorkerWallclockTestsEnabled =
     false;
 #endif
 
+#if DONNER_THREADING_ENABLED
 TEST(RenderWorkerTest, IdleMaintenanceWakeRunsOnWorkerWithoutAFrame) {
   std::atomic<int> polls{0};
   RenderWorker renderer;
@@ -2147,12 +2174,14 @@ TEST(RenderWorkerTest, WakeCallbackFiresOnDoneTransitionBeforePollResult) {
   EXPECT_EQ(wakeCount.load(std::memory_order_acquire), 1);
 }
 
-TEST(RenderWorkerTest, HiddenCompositorDiagnosticsSkipInspectorSnapshots) {
+#endif  // DONNER_THREADING_ENABLED
+
+TEST_P(RenderWorkerModeTest, HiddenCompositorDiagnosticsSkipInspectorSnapshots) {
   svg::SVGDocument document =
       svg::instantiateSubtree(R"svg(<rect x="8" y="8" width="24" height="24" fill="blue"/>)svg");
   document.setCanvasSize(64, 64);
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   renderWorker.setCompositorDiagnosticsEnabled(false);
 
   RenderRequest request(renderer, document);
@@ -2174,6 +2203,7 @@ TEST(RenderWorkerTest, HiddenCompositorDiagnosticsSkipInspectorSnapshots) {
   EXPECT_THAT(renderWorker.compositorCompositeTiles(), testing::IsEmpty());
 }
 
+#if DONNER_THREADING_ENABLED
 TEST(RenderWorkerTest, RenderInFlightForTestingExcludesStagedDoneResult) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect x="0" y="0" width="16" height="16" fill="red" />
@@ -2346,17 +2376,19 @@ TEST(RenderWorkerTest, WakeCallbackFiresWhenCancellationReturnsWorkerToIdle) {
   EXPECT_GE(wakeCount.load(std::memory_order_acquire), 1);
 }
 
+#endif  // DONNER_THREADING_ENABLED
+
 // `setWakeCallback` is optional - callers that don't set it must still
 // see the result via plain polling, with no regression in the legacy
 // pollResult-driven path.
-TEST(RenderWorkerTest, PollResultStillWorksWithoutWakeCallback) {
+TEST_P(RenderWorkerModeTest, PollResultStillWorksWithoutWakeCallback) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect x="0" y="0" width="16" height="16" fill="red" />
   )svg");
   document.setCanvasSize(32, 32);
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   // No setWakeCallback - the editor's old pollResult-on-each-frame
   // path must continue to work.
 
@@ -2382,7 +2414,7 @@ TEST(RenderWorkerTest, PollResultStillWorksWithoutWakeCallback) {
 // hysteresis window, then pop forward again when the demote actually
 // fired and the segment re-rasterized. Fix: extract the translation
 // for every layer tile, not just the active drag target.
-TEST(RenderWorkerTest, PendingDemotePreviousDragTargetKeepsDragTranslationInTile) {
+TEST_P(RenderWorkerModeTest, PendingDemotePreviousDragTargetKeepsDragTranslationInTile) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="a" x="0" y="0" width="16" height="16" fill="red" />
     <rect id="b" x="40" y="0" width="16" height="16" fill="blue" />
@@ -2397,7 +2429,7 @@ TEST(RenderWorkerTest, PendingDemotePreviousDragTargetKeepsDragTranslationInTile
   const Entity entityB = elemB->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
     return WaitForRenderResult(renderWorker);
@@ -2481,7 +2513,7 @@ TEST(RenderWorkerTest, PendingDemotePreviousDragTargetKeepsDragTranslationInTile
                               "result so the editor can keep blitting it while the demote ages.";
 }
 
-TEST(RenderWorkerTest, DisplayNoneSelectionDropsStaleCompositedLayerImmediately) {
+TEST_P(RenderWorkerModeTest, DisplayNoneSelectionDropsStaleCompositedLayerImmediately) {
   svg::SVGDocument document =
       svg::instantiateSubtree(R"svg(
     <defs>
@@ -2500,7 +2532,7 @@ TEST(RenderWorkerTest, DisplayNoneSelectionDropsStaleCompositedLayerImmediately)
   const Entity targetEntity = target->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
     return WaitForRenderResult(renderWorker);
@@ -2557,7 +2589,8 @@ TEST(RenderWorkerTest, DisplayNoneSelectionDropsStaleCompositedLayerImmediately)
   }
 }
 
-TEST(RenderWorkerTest, DisplayNoneSelectionDoesNotLeaveStaleBackgroundPixelsWhenDragSwitches) {
+TEST_P(RenderWorkerModeTest,
+       DisplayNoneSelectionDoesNotLeaveStaleBackgroundPixelsWhenDragSwitches) {
   svg::SVGDocument document =
       svg::instantiateSubtree(R"svg(
     <rect id="under" x="0" y="0" width="96" height="32" fill="white" />
@@ -2574,7 +2607,7 @@ TEST(RenderWorkerTest, DisplayNoneSelectionDoesNotLeaveStaleBackgroundPixelsWhen
   const Entity nextEntity = next->unsafeEntityHandle().entity();
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
 
   const auto waitForResult = [&]() -> std::optional<RenderResult> {
     // 30s budget - generous for a loaded self-hosted CI runner (see
@@ -2705,6 +2738,7 @@ TEST(RenderWorkerTest, DisplayNoneSelectionDoesNotLeaveStaleBackgroundPixelsWhen
 //   * discard the partial in-flight result instead of committing it;
 //   * bump `cancelledRenderCount()` so the test (and the editor) can
 //     observe preemption happening.
+#if DONNER_THREADING_ENABLED
 TEST(RenderWorkerTest, RequestRenderDuringBusySignalsCancellationAndPicksUpNewRequest) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="a" x="0" y="0" width="16" height="16" fill="red" />
@@ -2808,14 +2842,16 @@ TEST(RenderWorkerTest, CancelInFlightDropsResultAndReturnsWorkerToIdle) {
          "`pollResult` - otherwise the caller picks up stale pre-cancel state";
 }
 
-TEST(RenderWorkerTest, CompositorBindsToRetainedDocumentBeforeDeferredWarmup) {
+#endif  // DONNER_THREADING_ENABLED
+
+TEST_P(RenderWorkerModeTest, CompositorBindsToRetainedDocumentBeforeDeferredWarmup) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="target" x="0" y="0" width="64" height="64" fill="red"/>
   )svg");
   document.setCanvasSize(64, 64);
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   {
     RenderRequest request(renderer, document);
     request.version = 1;
@@ -2831,6 +2867,7 @@ TEST(RenderWorkerTest, CompositorBindsToRetainedDocumentBeforeDeferredWarmup) {
   ASSERT_TRUE(renderWorker.pollResult().has_value());
 }
 
+#if DONNER_THREADING_ENABLED
 // Same contract, but assert that a follow-up `requestRender` after the
 // cancel runs through cleanly. The cancel must not leave the
 // RenderWorker in a state where the next request stalls or is treated
@@ -2869,7 +2906,9 @@ TEST(RenderWorkerTest, CancelInFlightFollowedByRequestRenderRunsCleanly) {
   EXPECT_EQ(result->version, 2u);
 }
 
-TEST(RenderWorkerTest, DragPreviewRequestReturnsCompositedPreviewLayers) {
+#endif  // DONNER_THREADING_ENABLED
+
+TEST_P(RenderWorkerModeTest, DragPreviewRequestReturnsCompositedPreviewLayers) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="under" x="0" y="0" width="16" height="16" fill="blue" />
     <rect id="target" x="20" y="0" width="16" height="16" fill="red" />
@@ -2881,7 +2920,7 @@ TEST(RenderWorkerTest, DragPreviewRequestReturnsCompositedPreviewLayers) {
   ASSERT_TRUE(target.has_value());
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
 
   RenderRequest request(renderer, document);
   request.version = 1;
@@ -2918,7 +2957,7 @@ TEST(RenderWorkerTest, DragPreviewRequestReturnsCompositedPreviewLayers) {
   EXPECT_TRUE(sawLayerTile);
 }
 
-TEST(RenderWorkerTest, PreviewRequestWithoutDomTransformReturnsCompositedPreviewLayers) {
+TEST_P(RenderWorkerModeTest, PreviewRequestWithoutDomTransformReturnsCompositedPreviewLayers) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="under" x="0" y="0" width="16" height="16" fill="blue" />
     <rect id="target" x="20" y="0" width="16" height="16" fill="red" />
@@ -2930,7 +2969,7 @@ TEST(RenderWorkerTest, PreviewRequestWithoutDomTransformReturnsCompositedPreview
   ASSERT_TRUE(target.has_value());
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
 
   RenderRequest request(renderer, document);
   request.version = 1;
@@ -2950,7 +2989,7 @@ TEST(RenderWorkerTest, PreviewRequestWithoutDomTransformReturnsCompositedPreview
   EXPECT_TRUE(result->compositedPreview->valid());
 }
 
-TEST(RenderWorkerTest, CompositorResetOnDocumentVersionChange) {
+TEST_P(RenderWorkerModeTest, CompositorResetOnDocumentVersionChange) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="under" x="0" y="0" width="16" height="16" fill="blue" />
     <rect id="target" x="20" y="0" width="16" height="16" fill="red" />
@@ -2962,7 +3001,7 @@ TEST(RenderWorkerTest, CompositorResetOnDocumentVersionChange) {
   ASSERT_TRUE(target.has_value());
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
 
   // First render at version 1.
   {
@@ -3008,7 +3047,7 @@ TEST(RenderWorkerTest, CompositorResetOnDocumentVersionChange) {
 // A request with `selectedEntity` set and no `dragPreview` must publish the same
 // paint-order layer topology used during a drag. Idle presentation must not
 // collapse back to a monolithic full-canvas render.
-TEST(RenderWorkerTest, SelectedEntityWithoutDragPreviewProducesCompositedPreview) {
+TEST_P(RenderWorkerModeTest, SelectedEntityWithoutDragPreviewProducesCompositedPreview) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="under" x="0" y="0" width="16" height="16" fill="blue" />
     <rect id="target" x="20" y="0" width="16" height="16" fill="red" />
@@ -3020,7 +3059,7 @@ TEST(RenderWorkerTest, SelectedEntityWithoutDragPreviewProducesCompositedPreview
   ASSERT_TRUE(target.has_value());
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
 
   RenderRequest request(renderer, document);
   request.version = 1;
@@ -3052,14 +3091,14 @@ TEST(RenderWorkerTest, SelectedEntityWithoutDragPreviewProducesCompositedPreview
   EXPECT_TRUE(std::ranges::any_of(result->compositedPreview->tiles, HasPresentationPayload));
 }
 
-TEST(RenderWorkerTest, ColdRenderWithoutSelectionProducesCompositorSegment) {
+TEST_P(RenderWorkerModeTest, ColdRenderWithoutSelectionProducesCompositorSegment) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect x="0" y="0" width="64" height="64" fill="red" />
   )svg");
   document.setCanvasSize(64, 64);
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
 
   RenderRequest request(renderer, document);
   request.version = 1;
@@ -3093,13 +3132,13 @@ TEST(RenderWorkerTest, ColdRenderWithoutSelectionProducesCompositorSegment) {
   EXPECT_TRUE(result->compositedPreview->entity == entt::null);
 }
 
-TEST(RenderWorkerTest, EmptyDocumentProducesTransparentCompositorSegment) {
+TEST_P(RenderWorkerModeTest, EmptyDocumentProducesTransparentCompositorSegment) {
   svg::SVGDocument document = svg::instantiateSubtree(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" display="none"/>)svg");
   document.setCanvasSize(64, 64);
 
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   RenderRequest request(renderer, document);
   request.version = 1;
   request.documentGeneration = 1;
@@ -4161,6 +4200,7 @@ TEST(RenderWorkerTest, SteadyActiveDragTargetReusesPublishedTextureMetadataOnly)
   }
 }
 
+#if DONNER_THREADING_ENABLED
 TEST(RenderWorkerTest, CancelledDoneResultDoesNotAuthorizeMetadataOnlyFollowUp) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <rect id="before" x="0" y="0" width="12" height="12" fill="blue"/>
@@ -4225,6 +4265,8 @@ TEST(RenderWorkerTest, CancelledDoneResultDoesNotAuthorizeMetadataOnlyFollowUp) 
     EXPECT_EQ(std::get<3>(published->second), tile.rasterCanvasSize);
   }
 }
+
+#endif  // DONNER_THREADING_ENABLED
 
 TEST(RenderWorkerTest, SelectedPathStyleChangePublishesFreshPromotedLayerPixels) {
   EditorApp app;
@@ -6719,6 +6761,7 @@ TEST(RenderWorkerE2ETest, SourcePaneStructurallyEquivalentReparseAvoidsReset) {
 // RenderCoordinator teardown must join the async worker before destroying the
 // renderer referenced by that worker's compositor. This posts a render and
 // destroys the coordinator before it settles, matching editor-close timing.
+#if DONNER_THREADING_ENABLED
 TEST(RenderCoordinatorTest, TearingDownWithInFlightRenderDoesNotCrashOnExit) {
   svg::SVGDocument document = svg::instantiateSubtree(R"svg(
     <defs>
@@ -6751,6 +6794,8 @@ TEST(RenderCoordinatorTest, TearingDownWithInFlightRenderDoesNotCrashOnExit) {
   // Reaching the end of this test without a crash is the assertion.
   coordinator.reset();
 }
+
+#endif  // DONNER_THREADING_ENABLED
 
 TEST(RenderCoordinatorTest, DisplayNoneSelectionSuppressesPromotedTilePresentation) {
   EditorApp app;
@@ -6846,6 +6891,7 @@ TEST(RenderCoordinatorTest, NothingToPresentKeepsThePresentedFrameUntilARenderPr
       << "once the renderer produces tiles again, the owed version presents";
 }
 
+#if DONNER_THREADING_ENABLED
 TEST(RenderCoordinatorTest, DeferredRenderDemandWakesAfterSpeculativeWarmup) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(
@@ -6870,6 +6916,8 @@ TEST(RenderCoordinatorTest, DeferredRenderDemandWakesAfterSpeculativeWarmup) {
   EXPECT_EQ(wakes.load(), 1)
       << "A render deferred behind speculative warmup needs a retry even without a zoom deadline.";
 }
+
+#endif  // DONNER_THREADING_ENABLED
 
 TEST(RenderCoordinatorTest, StableSelectedFullDocumentPrewarmStaysIdle) {
   EditorApp app;
@@ -8039,7 +8087,7 @@ TEST(RenderCoordinatorTest, DisplayNoneSuppressionClearsWhenSameElementBecomesVi
          "cached layer to render again.";
 }
 
-TEST(RenderWorkerTest, MutationAfterTraversalCannotRelabelCapturedPixelsOrChrome) {
+TEST_P(RenderWorkerModeTest, MutationAfterTraversalCannotRelabelCapturedPixelsOrChrome) {
   auto document = svg::instantiateSubtree(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
       <rect id="target" x="10" y="10" width="20" height="20" fill="red"/>
@@ -8048,7 +8096,7 @@ TEST(RenderWorkerTest, MutationAfterTraversalCannotRelabelCapturedPixelsOrChrome
   auto target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
   svg::Renderer renderer;
-  RenderWorker renderWorker;
+  RenderWorker renderWorker(workerOptions());
   RenderRequest request(renderer, document);
   request.version = 7;
   request.documentGeneration = 1;
@@ -8213,8 +8261,7 @@ TEST(RenderWorkerTest, FullCanvasTextureCaptureSuccessReportsNoFallback) {
   EXPECT_THAT(texture, ::testing::NotNull());
 }
 
-}  // namespace
-TEST(RenderWorkerTest, PersistentSelectionCaptureCertifiesTheActualPromotedLayer) {
+TEST_P(RenderWorkerModeTest, PersistentSelectionCaptureCertifiesTheActualPromotedLayer) {
   auto document = svg::instantiateSubtree(
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect id="r" x="10" y="10" width="20" height="20" fill="red"/></svg>)");
   document.setCanvasSize(100, 100);
@@ -8222,7 +8269,7 @@ TEST(RenderWorkerTest, PersistentSelectionCaptureCertifiesTheActualPromotedLayer
   ASSERT_THAT(selected, testing::Ne(std::nullopt));
   const Entity entity = selected->unsafeEntityHandle().entity();
   svg::Renderer renderer;
-  RenderWorker worker;
+  RenderWorker worker(workerOptions());
   RenderRequest request(renderer, document);
   request.version = 1;
   request.documentGeneration = 1;
@@ -8240,7 +8287,7 @@ TEST(RenderWorkerTest, PersistentSelectionCaptureCertifiesTheActualPromotedLayer
       << "certification follows rendered layer ownership, not the presence of a drag request";
 }
 
-TEST(RenderWorkerTest, OverviewCapturePreservesPromotedSelectionTopology) {
+TEST_P(RenderWorkerModeTest, OverviewCapturePreservesPromotedSelectionTopology) {
   auto document = svg::instantiateSubtree(
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect id="r" x="10" y="10" width="20" height="20" fill="red"/></svg>)");
   document.setCanvasSize(100, 100);
@@ -8248,7 +8295,7 @@ TEST(RenderWorkerTest, OverviewCapturePreservesPromotedSelectionTopology) {
   ASSERT_THAT(selected, testing::Ne(std::nullopt));
   const Entity entity = selected->unsafeEntityHandle().entity();
   svg::Renderer renderer;
-  RenderWorker worker;
+  RenderWorker worker(workerOptions());
   RenderRequest request(renderer, document);
   request.version = 1;
   request.documentGeneration = 1;
@@ -8268,6 +8315,96 @@ TEST(RenderWorkerTest, OverviewCapturePreservesPromotedSelectionTopology) {
   EXPECT_TRUE(result->capturedPresentation->canProject(entity));
 }
 
+#if DONNER_THREADING_ENABLED
+INSTANTIATE_TEST_SUITE_P(Modes, RenderWorkerModeTest,
+                         ::testing::Values(RenderThreadMode::Dedicated, RenderThreadMode::Inline),
+                         RenderThreadModeName);
+#else
+INSTANTIATE_TEST_SUITE_P(Modes, RenderWorkerModeTest, ::testing::Values(RenderThreadMode::Inline),
+                         RenderThreadModeName);
+#endif
+
+#if DONNER_THREADING_ENABLED
+TEST(RenderWorkerSchedulerTest, DedicatedModeRendersWithActiveTaskSchedulerWorkers) {
+  std::string wideScene =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='36' viewBox='0 0 64 36'>"
+      "<style>.a{fill:#c03}.b{fill:#3c0;stroke:#222}rect.c{fill:#03c}</style>";
+  static constexpr const char* kClasses[] = {"a", "b", "c"};
+  for (int i = 0; i < 1088; ++i) {
+    wideScene += "<rect class='" + std::string(kClasses[i % 3]) + "' x='" + std::to_string(i % 64) +
+                 "' y='" + std::to_string(i / 64 * 2) + "' width='1' height='2'/>";
+  }
+  wideScene += "<rect id='target' class='a' x='8' y='4' width='16' height='12'/></svg>";
+
+  tasks::TaskScheduler scheduler({.workerCount = 2});
+
+  struct RunOutcome {
+    svg::RendererBitmap bitmap;
+    std::uint64_t scheduledPasses = 0;
+  };
+
+  auto renderScene = [&](RenderThreadMode mode, tasks::TaskScheduler* activeScheduler,
+                         RunOutcome& outcome) {
+    svg::SVGDocument document = svg::instantiateSubtree(wideScene);
+    document.setCanvasSize(64, 36);
+    auto target = document.querySelector("#target");
+    ASSERT_THAT(target, ::testing::Optional(::testing::_));
+    const Entity targetEntity = target->unsafeEntityHandle().entity();
+
+    svg::RendererOptions rendererOptions;
+    if (activeScheduler != nullptr) {
+      rendererOptions.scheduler = activeScheduler;
+    } else {
+      rendererOptions.threading = svg::RendererThreading::Serial;
+    }
+    svg::Renderer renderer(rendererOptions);
+    RenderWorker worker({.mode = mode, .scheduler = activeScheduler});
+
+    RenderRequest firstRequest(renderer, document);
+    firstRequest.version = 1;
+    firstRequest.documentGeneration = 1;
+    firstRequest.selectedEntity = targetEntity;
+    firstRequest.captureCpuSnapshot = true;
+    worker.requestRender(firstRequest);
+    const std::optional<RenderResult> firstResult = WaitForRenderResult(worker);
+    ASSERT_THAT(firstResult, ::testing::Optional(::testing::_));
+
+    target->setAttribute("x", "24");
+    target->setStyle("fill: #70c1b3");
+
+    RenderRequest secondRequest(renderer, document);
+    secondRequest.version = 2;
+    secondRequest.documentGeneration = 1;
+    secondRequest.selectedEntity = targetEntity;
+    secondRequest.captureCpuSnapshot = true;
+    worker.requestRender(secondRequest);
+    const std::optional<RenderResult> secondResult = WaitForRenderResult(worker);
+    ASSERT_THAT(secondResult, ::testing::Optional(::testing::_));
+
+    worker.shutdown();
+    outcome.bitmap = FullCanvasPixels(*secondResult);
+    outcome.scheduledPasses = svg::internal::CaptureRenderingFrameWork(document).scheduledPasses;
+  };
+
+  RunOutcome dedicated;
+  ASSERT_NO_FATAL_FAILURE(renderScene(RenderThreadMode::Dedicated, &scheduler, dedicated));
+  RunOutcome inlineOutcome;
+  ASSERT_NO_FATAL_FAILURE(renderScene(RenderThreadMode::Inline, nullptr, inlineOutcome));
+
+  EXPECT_THAT(dedicated.scheduledPasses, ::testing::Gt(0u))
+      << "Dedicated render with an active TaskScheduler must execute a scheduled style pass";
+  EXPECT_THAT(inlineOutcome.scheduledPasses, ::testing::Eq(0u))
+      << "Serial inline reference render must not schedule tasks";
+  ASSERT_THAT(dedicated.bitmap.empty(), ::testing::IsFalse());
+  tests::CompareBitmapToBitmap(dedicated.bitmap, inlineOutcome.bitmap,
+                               "dedicated_with_scheduler_matches_inline",
+                               tests::PixelmatchIdentityParams());
+}
+#endif  // DONNER_THREADING_ENABLED
+
+}  // namespace
+
+#if DONNER_THREADING_ENABLED
 // ---------------------------------------------------------------------------
 // Wall-clock budgets for work the correctness suites check only by ordering. The
 // render coordinator and sample thumbnail suites assert that these paths do not wait
@@ -8493,5 +8630,6 @@ TEST(SampleThumbnailWallclockTest, ShutdownCancelsActiveThumbnailWithinBudget) {
 }
 
 }  // namespace
+#endif  // DONNER_THREADING_ENABLED
 
 }  // namespace donner::editor

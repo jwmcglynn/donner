@@ -64,6 +64,7 @@ RenderingDiagnostics CaptureRenderingDiagnostics(const SVGDocument& document,
 /// Cumulative style and render-tree work. Reading these counters does not scan the document.
 struct RenderingFrameWork {
   components::StyleCascadeCounters styleCascade;
+  std::uint64_t scheduledPasses = 0;
   std::chrono::nanoseconds styleTime{0};
   std::uint64_t fullRebuilds = 0;
   std::uint64_t retainedUpdates = 0;
