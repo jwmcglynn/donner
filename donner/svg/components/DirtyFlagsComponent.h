@@ -41,9 +41,9 @@ struct DirtyFlagsComponent {
     /// together with \ref Style.
     Compositing = 1 << 10,
     /// Content this element draws from another element through a reference (an `feImage`
-    /// fragment, or the content of its clip path or mask) changed. None of this element's own
-    /// computed inputs changed, so its computed components are kept and only its drawing is
-    /// redone.
+    /// fragment, a paint server's `<pattern>` content or gradient stops, or the content of its
+    /// clip path or mask) changed. None of this element's own computed inputs changed, so its
+    /// computed components are kept and only its drawing is redone.
     ReferencedContent = 1 << 11,
 
     /// Old style order is recorded and the live renderer can verify the narrowed style.

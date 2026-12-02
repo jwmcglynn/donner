@@ -20,8 +20,13 @@ namespace donner::svg::components {
  *   when it holds the element, or a `<use>` that copies the element or an ancestor of it, directly
  *   or through a chain of `<use>` copies. A clip path or mask also draws what it clips or masks its
  *   own content by, through `clip-path` and `mask`.
+ * - An element (including `<text>` / `<tspan>` spans and `<marker>` / `<use>` shadow instances)
+ *   painting its fill or stroke with a `<pattern>`, `<linearGradient>`, or `<radialGradient>` whose
+ *   content, stops, or `href`-inherited paint server changed is marked \ref
+ *   DirtyFlagsComponent::ReferencedContent.
  *
- * A marked element is itself a change for the `feImage`, `<use>`, clip path and mask references.
+ * A marked element is itself a change for the `feImage`, `<use>`, clip path, mask, and paint-server
+ * references.
  *
  * A change is a \ref DirtyFlagsComponent left by a DOM edit. A text path is relaid out for a
  * change that can move its path: a shape, layout or transform write on the path, or any restyle
@@ -31,13 +36,13 @@ namespace donner::svg::components {
  * the referencing elements are marked, so a renderer that redraws by dirty element (such as the
  * compositor) redraws just them. The walk reaches each element once, so its cost stays linear in
  * the elements and references it reaches, and reference cycles end it. The map from elements to
- * the `<use>` copies a clip path or mask can draw is built only once the walk reaches an element
- * with an `id`, and is kept across frames until the document is rebuilt as a whole. Call this
- * before the dirty set is read, each frame; it does nothing when nothing is dirty. It also moves
- * \ref DirtyFlagsComponent::ContentFrame marks onto what draws the marked elements: the `<use>`
- * copies in paint order keep the mark, an element that draws one through mask, clip path, pattern,
- * marker or `feImage` content is marked as redrawing referenced content, and a mark on an entity
- * without a render instance is dropped.
+ * the `<use>` copies a clip path, mask or pattern can draw is built only once the walk reaches an
+ * element with an `id`, and is kept across frames until the document is rebuilt as a whole. Call
+ * this before the dirty set is read, each frame; it does nothing when nothing is dirty. It also
+ * moves \ref DirtyFlagsComponent::ContentFrame marks onto what draws the marked elements: the
+ * `<use>` copies in paint order keep the mark, an element that draws one through mask, clip path,
+ * pattern, marker or `feImage` content is marked as redrawing referenced content, and a mark on an
+ * entity without a render instance is dropped.
  *
  * @param registry Document registry.
  */
