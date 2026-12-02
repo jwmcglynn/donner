@@ -7711,16 +7711,30 @@ void EditorShell::renderAnimationModePanel() {
         ImVec2(static_cast<float>(viewport.paneOrigin.x + viewport.paneSize.x) - 204.0f,
                static_cast<float>(palette.bottomRight.y) + 12.0f));
     ImGui::SetNextWindowSize(ImVec2(200.0f, 40.0f));
+  } else {
+    ImGui::SetNextWindowSize(ImVec2(200.0f, 40.0f), ImGuiCond_FirstUseEver);
   }
   const ImGuiWindowFlags flags =
       ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
       (compact ? ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings : 0);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 4.0f));
-  ImGui::Begin(compact ? "##animation_mode_panel" : kAnimationModeWindowName, nullptr, flags);
+  const bool visible =
+      ImGui::Begin(compact ? "##animation_mode_panel" : kAnimationModeWindowName, nullptr, flags);
   ImGui::PopStyleVar();
+  if (!visible) {
+    animationPreviewControlRect_ = {};
+    ImGui::End();
+    return;
+  }
   const ImVec2 cursor = ImGui::GetCursorScreenPos();
-  const float width = std::min(184.0f, ImGui::GetContentRegionAvail().x);
-  const float x = cursor.x + (ImGui::GetContentRegionAvail().x - width) * 0.5f;
+  const float availWidth = std::max(0.0f, ImGui::GetContentRegionAvail().x);
+  const float width = std::min(184.0f, availWidth);
+  if (width < 2.0f) {
+    animationPreviewControlRect_ = {};
+    ImGui::End();
+    return;
+  }
+  const float x = cursor.x + (availWidth - width) * 0.5f;
   const float y = ImGui::GetWindowPos().y + (ImGui::GetWindowSize().y - 32.0f) * 0.5f;
   animationPreviewControlRect_ = Box2d::FromXYWH(x, y, width, 32.0f);
   renderAnimationPreviewControl();
@@ -7740,6 +7754,9 @@ ImU32 AnimationModeSegmentBackground(const EditorTheme& theme, bool selected, bo
 }  // namespace
 
 void EditorShell::renderAnimationModeSegment(bool preview, const ImVec2& position, float width) {
+  if (width <= 0.0f) {
+    return;
+  }
   const EditorTheme& theme = EditorTheme::Active();
   const char* label = preview ? "Preview" : "Edit";
   ImGui::SetCursorScreenPos(position);
@@ -7768,6 +7785,9 @@ void EditorShell::renderAnimationPreviewControl() {
   const Box2d rect = animationPreviewControlScreenRect();
   const EditorTheme& theme = EditorTheme::Active();
   const float segmentWidth = static_cast<float>(rect.width()) * 0.5f;
+  if (segmentWidth <= 0.0f || rect.height() <= 0.0) {
+    return;
+  }
   ImGui::PushID("animation_mode");
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
   renderAnimationModeSegment(

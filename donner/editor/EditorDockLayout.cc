@@ -104,6 +104,18 @@ bool BelongsToDockspace(const ImGuiDockNode* node, ImGuiID dockspaceId) {
   return node->ID == dockspaceId;
 }
 
+float ResolveDockNodeWidth(const ImGuiDockNode* node) {
+  for (const ImGuiDockNode* current = node; current != nullptr; current = current->ParentNode) {
+    if (current->Size.x > 0.0f) {
+      return current->Size.x;
+    }
+    if (current->SizeRef.x > 0.0f) {
+      return current->SizeRef.x;
+    }
+  }
+  return 0.0f;
+}
+
 }  // namespace
 
 void EnsureAnimationModeDock(ImGuiID dockspaceId, float height) {
@@ -115,15 +127,23 @@ void EnsureAnimationModeDock(ImGuiID dockspaceId, float height) {
     }
     return;
   }
-  const ImGuiDockNode* layers = DockNodeForWindow(kLayersWindowName);
-  if (!BelongsToDockspace(layers, dockspaceId) || layers->Size.y <= 0.0f) {
+  ImGuiDockNode* layers = DockNodeForWindow(kLayersWindowName);
+  if (!BelongsToDockspace(layers, dockspaceId)) {
     return;
+  }
+  // Persisted .ini nodes carry SizeRef until DockSpace() runs its first layout pass.
+  const ImVec2 layersSize(ResolveDockNodeWidth(layers),
+                          layers->Size.y > 0.0f ? layers->Size.y : layers->SizeRef.y);
+  if (layersSize.x <= 0.0f || layersSize.y <= 0.0f) {
+    return;
+  }
+  if (layers->Size.x <= 0.0f || layers->Size.y <= 0.0f) {
+    ImGui::DockBuilderSetNodeSize(layers->ID, layersSize);
   }
   ImGuiID headerId = 0;
   ImGuiID layersId = 0;
   ImGui::DockBuilderSplitNode(layers->ID, ImGuiDir_Up,
-                              std::clamp(height / layers->Size.y, 0.05f, 0.6f), &headerId,
-                              &layersId);
+                              std::clamp(height / layersSize.y, 0.05f, 0.6f), &headerId, &layersId);
   ImGui::DockBuilderDockWindow(kAnimationModeWindowName, headerId);
   ImGui::DockBuilderDockWindow(kLayersWindowName, layersId);
   if (ImGuiDockNode* header = ImGui::DockBuilderGetNode(headerId)) {

@@ -148,7 +148,6 @@ constexpr int kMaximumWidthRoundStrokeSubdivisionSteps = 4096;
 /// half-turn cap or reversal join needs up to a radius of about 5.4e7, and that a full-turn dot
 /// needs up to a radius of about 1.4e7.
 constexpr int kMaximumRoundStrokeSubdivisionSteps = 16384;
-constexpr std::size_t kMaximumStrokeOutputPoints = Path::kMaximumStrokeOutputPoints;
 
 /// Returns the number of equal chords that keep an arc of @p radius sweeping @p sweep radians
 /// within @p flattenTolerance of the true arc, as a real number to be rounded up.

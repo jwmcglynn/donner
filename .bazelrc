@@ -99,6 +99,7 @@ build --per_file_copt=external/glfw[+]/.*@-Wno-enum-enum-conversion
 build --per_file_copt=external/freetype[+]/.*@-Wno-macro-redefined
 build --per_file_copt=external/brotli[+]/.*@-Wno-macro-redefined
 build --per_file_copt=external/imgui[+]/.*@-Wno-missing-braces
+build --per_file_copt=external/sheenbidi[+]/.*@-Wno-unused-function
 
 # Enforce UTILS_LIFETIME_BOUND / [[clang::lifetimebound]] on Donner-owned code.
 build --per_file_copt=^(donner|tools|examples|benchmarks)/.*@-Werror=dangling
