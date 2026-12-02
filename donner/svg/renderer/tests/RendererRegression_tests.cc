@@ -3967,6 +3967,209 @@ TEST_F(RendererRegressionTests, TextSpanContextPaintTakesTheContextElementPaint)
   }
 }
 
+TEST_F(RendererRegressionTests, TextSpanContextPatternPaintTakesTheContextElementPattern) {
+  constexpr std::string_view kText =
+      R"svg(x="20" y="120" font-family="Noto Sans" font-size="60" )svg";
+  constexpr std::string_view kContextPatterns =
+      R"svg(<pattern id="p" patternUnits="userSpaceOnUse" width="6" height="6">)svg"
+      R"svg(<rect width="6" height="3" fill="green"/>)svg"
+      R"svg(<rect y="3" width="6" height="3" fill="orange"/></pattern>)svg"
+      R"svg(<pattern id="other" patternUnits="userSpaceOnUse" width="6" height="6">)svg"
+      R"svg(<rect width="3" height="6" fill="blue"/>)svg"
+      R"svg(<rect x="3" width="3" height="6" fill="red"/></pattern>)svg"
+      R"svg(<pattern id="shifted" href="#p" patternTransform="translate(-30 -20)"/>)svg"
+      R"svg(<pattern id="shifted_x" href="#other" patternTransform="translate(-3 0)"/>)svg"
+      R"svg(<pattern id="hidden_pat" display="none" patternUnits="userSpaceOnUse" width="6" height="6">)svg"
+      R"svg(<rect width="6" height="6" fill="purple"/></pattern>)svg"
+      R"svg(<pattern id="zero" patternUnits="userSpaceOnUse" width="0" height="6">)svg"
+      R"svg(<rect width="6" height="6" fill="purple"/></pattern>)svg"
+      R"svg(<pattern id="empty" patternUnits="userSpaceOnUse" width="6" height="6"/>)svg";
+
+  struct SpanContextPatternCase {
+    std::string_view label;
+    std::string_view context;
+    std::string_view textAttributes;
+    std::string_view spanAttributes;
+    std::string_view textPaint;
+    std::string_view spanPaint;
+    std::string_view contextFill;
+    std::string_view contextStroke;
+    std::string_view markerOrigin = "0 0";
+    std::string_view textTransform = "";
+    bool strokeSpanAsChunk = false;
+  };
+
+  const std::array<SpanContextPatternCase, 10> cases = {{
+      {"use_span_context_fill_pattern", "use", R"svg(fill="black" stroke="none")svg",
+       R"svg(fill="context-fill")svg", R"svg(fill="black")svg", R"svg(fill="url(#p)")svg",
+       R"svg(url(#p))svg", "blue"},
+      {"use_span_context_stroke_pattern", "use", R"svg(fill="black" stroke="none")svg",
+       R"svg(fill="none" stroke="context-stroke" stroke-width="2")svg", R"svg(fill="black")svg",
+       R"svg(fill="none" stroke="url(#p)" stroke-width="2")svg", "green", R"svg(url(#p))svg", "0 0",
+       "", /*strokeSpanAsChunk=*/true},
+      {"use_span_context_fill_pattern_over_text_pattern", "use",
+       R"svg(fill="url(#other)" stroke="none")svg", R"svg(fill="context-fill")svg",
+       R"svg(fill="url(#other)")svg", R"svg(fill="url(#p)")svg", R"svg(url(#p))svg", "blue"},
+      {"marker_span_context_fill_pattern", "marker", R"svg(fill="black")svg",
+       R"svg(fill="context-fill")svg", R"svg(fill="black")svg", R"svg(fill="url(#shifted)")svg",
+       R"svg(url(#p))svg", R"svg(url(#other))svg", "30 20"},
+      {"marker_span_context_stroke_pattern", "marker", R"svg(fill="black")svg",
+       R"svg(fill="none" stroke="context-stroke" stroke-width="2")svg", R"svg(fill="black")svg",
+       R"svg(fill="none" stroke="url(#shifted)" stroke-width="2")svg", "green", R"svg(url(#p))svg",
+       "30 20", "", /*strokeSpanAsChunk=*/true},
+      {"use_span_context_fill_same_pattern_different_space", "use",
+       R"svg(transform="translate(3 0)" fill="url(#other)" stroke="none")svg",
+       R"svg(fill="context-fill")svg", R"svg(fill="url(#other)")svg",
+       R"svg(fill="url(#shifted_x)")svg", R"svg(url(#other))svg", "blue", "0 0", "translate(3 0)"},
+      {"use_span_context_fill_hidden_pattern_fallback_over_text_pattern", "use",
+       R"svg(fill="url(#other)" stroke="none")svg", R"svg(fill="context-fill")svg",
+       R"svg(fill="url(#other)")svg", R"svg(fill="green")svg", R"svg(url(#hidden_pat) green)svg",
+       "blue"},
+      {"use_span_context_fill_hidden_pattern_none_over_text_pattern", "use",
+       R"svg(fill="url(#other)" stroke="none")svg", R"svg(fill="context-fill")svg",
+       R"svg(fill="url(#other)")svg", R"svg(fill="none")svg", R"svg(url(#hidden_pat))svg", "blue"},
+      {"use_span_context_fill_zero_pattern_fallback_over_text_pattern", "use",
+       R"svg(fill="url(#other)" stroke="none")svg", R"svg(fill="context-fill")svg",
+       R"svg(fill="url(#other)")svg", R"svg(fill="green")svg", R"svg(url(#zero) green)svg", "blue"},
+      {"use_span_context_fill_empty_pattern_transparent_over_text_pattern", "use",
+       R"svg(fill="url(#other)" stroke="none")svg", R"svg(fill="context-fill")svg",
+       R"svg(fill="url(#other)")svg", R"svg(fill="url(#empty) green")svg",
+       R"svg(url(#empty) green)svg", "blue"},
+  }};
+
+  for (const SpanContextPatternCase& testCase : cases) {
+    SCOPED_TRACE(testCase.label);
+    const std::string text = "<text id=\"text\" " + std::string(kText) +
+                             std::string(testCase.textAttributes) + ">Te<tspan " +
+                             std::string(testCase.spanAttributes) + ">xt</tspan></text>";
+    std::string body;
+    if (testCase.context == "use") {
+      body = "<defs>" + std::string(kContextPatterns) + text +
+             R"svg(</defs><use href="#text" fill=")svg" + std::string(testCase.contextFill) +
+             R"svg(" stroke=")svg" + std::string(testCase.contextStroke) + R"svg("/>)svg";
+    } else {
+      body = "<defs>" + std::string(kContextPatterns) +
+             R"svg(<marker id="m" markerUnits="userSpaceOnUse" markerWidth="200")svg"
+             R"svg( markerHeight="200" overflow="visible">)svg" +
+             text + R"svg(</marker></defs><path d="M )svg" + std::string(testCase.markerOrigin) +
+             R"svg( l 0 1" fill=")svg" + std::string(testCase.contextFill) + R"svg(" stroke=")svg" +
+             std::string(testCase.contextStroke) +
+             R"svg(" stroke-opacity="0" marker-start="url(#m)"/>)svg";
+    }
+    SVGDocument textDocument =
+        instantiateSubtree(body, parser::SVGParser::Options(), Vector2i(200, 200));
+    RegisterFontsFromDirectoryForTesting(textDocument, ResvgResourceRoot() / "fonts");
+    const RendererBitmap actual = RenderDocumentWithBackend(textDocument, ActiveRendererBackend());
+
+    SVGDocument layoutDocument =
+        instantiateSubtree(text, parser::SVGParser::Options(), Vector2i(200, 200));
+    RegisterFontsFromDirectoryForTesting(layoutDocument, ResvgResourceRoot() / "fonts");
+    (void)RenderDocumentWithBackend(layoutDocument, ActiveRendererBackend());
+    const std::vector<Path> outlines = GlyphOutlines(layoutDocument, "#text");
+    ASSERT_THAT(outlines, testing::SizeIs(4));
+    const std::span<const Path> all(outlines);
+    const std::string groupTransform = testCase.context == "marker"
+                                           ? "translate(" + std::string(testCase.markerOrigin) + ")"
+                                           : std::string(testCase.textTransform);
+    std::string paths = "<defs>" + std::string(kContextPatterns) + "</defs><g";
+    if (!groupTransform.empty()) {
+      paths += " transform=\"" + groupTransform + "\"";
+    }
+    paths += ">";
+    for (std::size_t i = 0; i < 2; ++i) {
+      paths += "<path " + std::string(testCase.textPaint) + " d=\"" +
+               JoinedPathData(all.subspan(i, 1)) + "\"/>";
+    }
+    if (testCase.strokeSpanAsChunk) {
+      paths += "<path " + std::string(testCase.spanPaint) + " d=\"" +
+               JoinedPathData(all.subspan(2)) + "\"/>";
+    } else {
+      for (std::size_t i = 2; i < all.size(); ++i) {
+        paths += "<path " + std::string(testCase.spanPaint) + " d=\"" +
+                 JoinedPathData(all.subspan(i, 1)) + "\"/>";
+      }
+    }
+    paths += "</g>";
+    SVGDocument pathDocument =
+        instantiateSubtree(paths, parser::SVGParser::Options(), Vector2i(200, 200));
+    const RendererBitmap expected =
+        RenderDocumentWithBackend(pathDocument, ActiveRendererBackend());
+    AssertVisibleFixture(expected, "span_context_pattern_visible");
+    editor::tests::CompareBitmapToBitmap(actual, expected,
+                                         "span_context_pattern_" + std::string(testCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, ExternalUseSpanContextPatternUsesFallbackWithoutCrossRegistryRead) {
+  class SingleExternalSvgLoader final : public ResourceLoaderInterface {
+  public:
+    explicit SingleExternalSvgLoader(std::string_view svg) : bytes_(svg.begin(), svg.end()) {}
+
+    std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+        std::string_view url) override {
+      if (url != "external.svg") {
+        return ResourceLoaderError::NotFound;
+      }
+      return bytes_;
+    }
+
+  private:
+    std::vector<uint8_t> bytes_;
+  };
+
+  constexpr std::string_view kExternalSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">)svg"
+      R"svg(<text id="text" x="20" y="120" font-family="Noto Sans" font-size="60" fill="black">)svg"
+      R"svg(Te<tspan fill="context-fill">xt</tspan></text></svg>)svg";
+
+  constexpr std::string_view kHostPattern =
+      R"svg(<defs><pattern id="hostPat" patternUnits="userSpaceOnUse" width="6" height="6">)svg"
+      R"svg(<rect width="6" height="6" fill="orange"/></pattern></defs>)svg";
+
+  struct ExternalCase {
+    std::string_view label;
+    std::string_view hostFill;
+    std::string_view expectedSpanFill;
+  };
+  const std::array<ExternalCase, 2> cases = {{
+      {"with_fallback", R"svg(url(#hostPat) green)svg", "green"},
+      {"without_fallback", R"svg(url(#hostPat))svg", "none"},
+  }};
+
+  for (const ExternalCase& testCase : cases) {
+    SCOPED_TRACE(testCase.label);
+    const std::string hostSvg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">)svg" +
+        std::string(kHostPattern) + R"svg(<use href="external.svg#text" fill=")svg" +
+        std::string(testCase.hostFill) + R"svg("/></svg>)svg";
+    SVGDocument::Settings settings;
+    settings.resourceLoader = std::make_unique<SingleExternalSvgLoader>(kExternalSvg);
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(hostSvg, warnings, parser::SVGParser::Options(),
+                                              std::move(settings));
+    ASSERT_FALSE(parsed.hasError()) << parsed.error();
+    SVGDocument document = std::move(parsed.result());
+    document.setCanvasSize(200, 200);
+    RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+    const RendererBitmap actual = RenderDocumentWithBackend(document, ActiveRendererBackend());
+
+    const std::string expectedBody =
+        R"svg(<text x="20" y="120" font-family="Noto Sans" font-size="60" fill="black">)svg"
+        R"svg(Te<tspan fill=")svg" +
+        std::string(testCase.expectedSpanFill) + R"svg(">xt</tspan></text>)svg";
+    SVGDocument expectedDocument =
+        instantiateSubtree(expectedBody, parser::SVGParser::Options(), Vector2i(200, 200));
+    RegisterFontsFromDirectoryForTesting(expectedDocument, ResvgResourceRoot() / "fonts");
+    const RendererBitmap expected =
+        RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+    AssertVisibleFixture(expected, "external_use_span_context_pattern_visible");
+    editor::tests::CompareBitmapToBitmap(
+        actual, expected, "external_use_span_context_pattern_" + std::string(testCase.label),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST_F(RendererRegressionTests, TextSpanPaintsItsOwnPattern) {
   // A tspan whose own fill or stroke references a pattern paints that pattern, inside text painted
   // with a solid, a gradient or a pattern.
