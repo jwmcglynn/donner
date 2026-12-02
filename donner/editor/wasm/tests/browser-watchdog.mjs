@@ -3,7 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { APPLICATION_HEARTBEAT_LIMIT_MS } from "./browser-heartbeat.cjs";
-import { kListingAttempts, listWithRetries, processRows } from "./browser-process-snapshot.cjs";
+import {
+  kListingAttempts,
+  kListingDeadlineMs,
+  listWithRetries,
+  processRows,
+} from "./browser-process-snapshot.cjs";
 export { processRows };
 
 export function descendants(rows, rootPid) {
@@ -37,6 +42,8 @@ export async function supervise(executable, args, options = {}) {
   const memoryLimit = options.memoryLimit ?? 4 * 1024 * 1024 * 1024;
   const deadlineMs = options.deadlineMs ?? 900000;
   const heartbeatLimitMs = options.heartbeatLimitMs ?? APPLICATION_HEARTBEAT_LIMIT_MS;
+  const unmeasuredLimitMs = options.unmeasuredLimitMs
+    ?? (options.heartbeatLimitMs ?? kListingDeadlineMs * kListingAttempts);
   const teardownLimitMs = options.teardownLimitMs ?? 30000;
   const sampleProcesses = options.sampleProcesses ?? processRows;
   const intervalMs = options.intervalMs ?? 1000;
@@ -151,7 +158,7 @@ export async function supervise(executable, args, options = {}) {
       const atMs = Date.now() - startedAt;
       measurementFailures.push({ atMs, error: error.message.slice(0, 200) });
       if (measurementFailures.length > 16) measurementFailures.shift();
-      if (atMs - lastMeasuredAtMs > heartbeatLimitMs) throw error;
+      if (atMs - lastMeasuredAtMs > unmeasuredLimitMs) throw error;
       return null;
     }
     lastMeasuredAtMs = Date.now() - startedAt;
@@ -250,7 +257,15 @@ export async function supervise(executable, args, options = {}) {
   const sample = () => {
     try {
       const row = sampleProcessTree();
-      if (row === null) return;
+      if (row === null) {
+        const probe = { atMs: Date.now() - startedAt, rssBytes: 0 };
+        readApplicationHeartbeat(probe);
+        validateApplicationHeartbeat(probe);
+        trackHeartbeatSession(probe);
+        const failure = sampleLimitFailure(probe);
+        if (failure) stop(failure);
+        return;
+      }
       readApplicationHeartbeat(row);
       validateApplicationHeartbeat(row);
       trackHeartbeatSession(row);

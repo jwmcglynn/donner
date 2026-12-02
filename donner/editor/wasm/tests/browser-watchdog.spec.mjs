@@ -183,7 +183,13 @@ test("Linux measurement preserves elapsed and snapshot-size bounds", () => {
   fs.writeFileSync(path.join(procRoot, String(pid), "status"), "VmRSS: 7 kB\n");
   let clocks = 0;
   assert.throws(
-    () => processRows({ platform: "linux", procRoot, now: () => ++clocks === 1 ? 0 : 1001 }),
+    () =>
+      processRows({
+        platform: "linux",
+        procRoot,
+        measurementBudgetMs: 1000,
+        now: () => ++clocks === 1 ? 0 : 1001,
+      }),
     /measurement deadline/,
   );
   assert.throws(
@@ -1158,4 +1164,23 @@ test("process listing uses a stall-guard deadline rather than a one-second budge
   });
   assert.equal(slowLinuxRows.length, 1);
   assert.equal(slowLinuxRows[0].pid, pid);
+});
+
+test("repeated process-listing failures still enforce the application heartbeat", async () => {
+  const outputDir = directory();
+  const heartbeatFile = path.join(outputDir, "heartbeat");
+  const script = `const fs=require('node:fs'); const atMs=Date.now()-6000;
+    setInterval(()=>fs.writeFileSync(process.env.DONNER_WATCHDOG_HEARTBEAT,
+      JSON.stringify({phase:'active',sessionId:'stale',atMs})),20);`;
+  const result = await superviseCase(process.execPath, ["-e", script], {
+    outputDir,
+    heartbeatFile,
+    intervalMs: 20,
+    sampleProcesses: () => {
+      throw new Error("simulated ps timeout");
+    },
+  });
+  assert.equal(result.reason, "test heartbeat stopped");
+  assert.ok(result.measurementFailures.length > 0);
+  assert.deepEqual(result.cleanup, { groupGone: true, survivors: [] });
 });
