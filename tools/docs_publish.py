@@ -532,6 +532,17 @@ def preflight(reference: str, expected: str, prior: str | None, work: Path, api=
     _preflight_record(record, prior, work, api, bootstrap)
 
 
+def _write_preflight_plan(work: Path, plan: dict) -> None:
+    data = site.canonical(plan)
+    site.require(len(data) <= store.MAX_CONTROL, "preflight plan is oversized")
+    with (work / "preflight.json").open("xb") as stream:
+        stream.write(data)
+
+
+def _read_preflight_plan(work: Path) -> dict:
+    return site.read_json(work / "preflight.json", maximum=store.MAX_CONTROL)
+
+
 def _preflight_record(record, prior, work, api, bootstrap=None):
     current = store.index(api, record["base_snapshot_commit"])
     site.require("pending" not in current, "unfinished automatic publication must be reconciled first")
@@ -541,7 +552,7 @@ def _preflight_record(record, prior, work, api, bootstrap=None):
     if bootstrap is None:
         site.require(prior is not None, "bootstrap needs an explicitly approved recovery seed")
         _, prior_identity = _previous(api, record["base_snapshot_commit"], prior, work)
-        recovery_identity = prior_identity
+        recovery_identity = None
     else:
         recovery_identity = _bootstrap_recovery(api, record["base_snapshot_commit"], current,
                                                 bootstrap, work / "bootstrap")
@@ -551,9 +562,11 @@ def _preflight_record(record, prior, work, api, bootstrap=None):
         prior_identity = {"kind": "legacy", "index_sha256": bootstrap["observed_index_sha256"]}
     site.require(_live_identity(prior_identity), "live site differs from the approved prior")
     plan = {"record": record, "current": current, "prior": prior,
-            "prior_identity": prior_identity, "recovery_identity": recovery_identity,
+            "prior_identity": prior_identity,
             "previous_archive_sha256": bcr_source.digest(work / "previous-pages/artifact.tar")}
-    (work / "preflight.json").write_bytes(site.canonical(plan))
+    if recovery_identity is not None and recovery_identity != prior_identity:
+        plan["recovery_identity"] = recovery_identity
+    _write_preflight_plan(work, plan)
 
 
 def _verified_previous(artifact_id: int, plan: dict, work: Path) -> None:
@@ -572,7 +585,7 @@ def _verified_previous(artifact_id: int, plan: dict, work: Path) -> None:
 
 def promote(work: Path, previous_id: int, api=None) -> dict:
     api = api or store.GitHub()
-    plan = site.read_json(work / "preflight.json")
+    plan = _read_preflight_plan(work)
     record = plan["record"]
     site.require(store.index(api, plan.get("snapshot", record["base_snapshot_commit"])) == plan["current"],
                  "snapshot index changed after preflight")
@@ -760,12 +773,12 @@ def rollback_preflight(target: str, snapshot: str, prior: str, work: Path, api=N
     plan = {"record": record, "current": current, "snapshot": snapshot, "prior": prior,
             "prior_identity": prior_identity, "rollback": True,
             "previous_archive_sha256": bcr_source.digest(work / "previous-pages/artifact.tar")}
-    (work / "preflight.json").write_bytes(site.canonical(plan))
+    _write_preflight_plan(work, plan)
 
 
 def rollback(work: Path, candidate_id: int, previous_id: int, api=None) -> dict:
     api = api or store.GitHub()
-    plan = site.read_json(work / "preflight.json")
+    plan = _read_preflight_plan(work)
     site.require(plan.get("rollback") is True and store.index(api, plan["snapshot"]) == plan["current"],
                  "rollback selection changed")
     record = plan["record"]
@@ -1063,9 +1076,9 @@ def preflight_auto(expected: str, work: Path, api=None) -> None:
         return
     site.require(_live_identity(prior_identity), "current durable composition is not the live site")
     plan = {"record": record, "current": current, "snapshot": snapshot, "prior": prior,
-            "prior_identity": prior_identity, "recovery_identity": prior_identity, "automatic": True,
+            "prior_identity": prior_identity, "automatic": True,
             "previous_archive_sha256": bcr_source.digest(work / "previous-pages/artifact.tar")}
-    (work / "preflight.json").write_bytes(site.canonical(plan))
+    _write_preflight_plan(work, plan)
     _automatic_ready(True, "Verified the signed candidate against the current publication snapshot.")
 
 
