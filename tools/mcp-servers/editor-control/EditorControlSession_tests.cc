@@ -2508,6 +2508,89 @@ TEST(EditorControlSessionTest, PointerGestureDragReportsSourceWithItsWriteback) 
       << afterGesture.dump(2);
 }
 
+TEST(EditorControlSessionTest, GroupedUndoDrainsAllTransformWritebacksAndPreservesSourceSyntax) {
+  constexpr std::string_view kScene = R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 200">
+  <rect id="r1" x="0" y="0" width="20" height="20" transform="translate(10, 20)" fill="red"/>
+  <rect id="r2" x="0" y="0" width="20" height="20" transform="translate(30, 40)" fill="green"/>
+  <rect id="r3" x="60" y="60" width="20" height="20" fill="blue"/>
+</svg>)svg";
+
+  EditorControlSession session;
+  const ToolCallResult load =
+      session.handleToolCall("load_svg", json{{"svg_source", std::string(kScene)},
+                                              {"canvas_width", 300},
+                                              {"canvas_height", 200},
+                                              {"render_after_load", false}});
+  ASSERT_FALSE(load.isError) << load.body.dump(2);
+
+  // Select all three elements, then drag them together in one grouped gesture.
+  EditorApp& app = EditorControlSessionTestAccess::app(session);
+  auto r1 = app.document().document().querySelector("#r1");
+  auto r2 = app.document().document().querySelector("#r2");
+  auto r3 = app.document().document().querySelector("#r3");
+  ASSERT_THAT(r1, ::testing::Optional(::testing::_));
+  ASSERT_THAT(r2, ::testing::Optional(::testing::_));
+  ASSERT_THAT(r3, ::testing::Optional(::testing::_));
+  app.setSelection({*r1, *r2, *r3});
+
+  // Start inside r1's world bounds [10..30, 20..40] and drag by (+15, +5).
+  const ToolCallResult drag = session.handleToolCall(
+      "pointer_gesture",
+      json{{"start_x", 20.0}, {"start_y", 30.0}, {"end_x", 35.0}, {"end_y", 35.0}});
+  ASSERT_FALSE(drag.isError) << drag.body.dump(2);
+
+  const json afterDrag = ReadSourceText(&session);
+  EXPECT_THAT(ElementStartTag(afterDrag.value("text", ""), "r1"),
+              ::testing::HasSubstr(R"svg(transform="translate(25, 25)")svg"))
+      << afterDrag.dump(2);
+  EXPECT_THAT(ElementStartTag(afterDrag.value("text", ""), "r2"),
+              ::testing::HasSubstr(R"svg(transform="translate(45, 45)")svg"))
+      << afterDrag.dump(2);
+  EXPECT_THAT(ElementStartTag(afterDrag.value("text", ""), "r3"),
+              ::testing::HasSubstr(R"svg(transform="translate(15, 5)")svg"))
+      << afterDrag.dump(2);
+
+  // One grouped undo queues three transform writebacks; the single history call must drain all
+  // three and restore each element's original authored transform syntax.
+  const ToolCallResult undo =
+      session.handleToolCall("history", json{{"action", "undo"}, {"render_after", false}});
+  ASSERT_FALSE(undo.isError) << undo.body.dump(2);
+  EXPECT_TRUE(undo.body.value("applied", false)) << undo.body.dump(2);
+  EXPECT_THAT(app.consumeTransformWritebacks(), ::testing::IsEmpty());
+
+  const json afterUndo = ReadSourceText(&session);
+  EXPECT_EQ(afterUndo["source"], undo.body["source"]);
+  EXPECT_THAT(ElementStartTag(afterUndo.value("text", ""), "r1"),
+              ::testing::HasSubstr(R"svg(transform="translate(10, 20)")svg"))
+      << afterUndo.dump(2);
+  EXPECT_THAT(ElementStartTag(afterUndo.value("text", ""), "r2"),
+              ::testing::HasSubstr(R"svg(transform="translate(30, 40)")svg"))
+      << afterUndo.dump(2);
+  EXPECT_THAT(ElementStartTag(afterUndo.value("text", ""), "r3"),
+              ::testing::Not(::testing::HasSubstr("transform=")))
+      << afterUndo.dump(2);
+
+  // One grouped redo must likewise drain all three writebacks in a single tool call.
+  const ToolCallResult redo =
+      session.handleToolCall("history", json{{"action", "redo"}, {"render_after", false}});
+  ASSERT_FALSE(redo.isError) << redo.body.dump(2);
+  EXPECT_TRUE(redo.body.value("applied", false)) << redo.body.dump(2);
+  EXPECT_THAT(app.consumeTransformWritebacks(), ::testing::IsEmpty());
+
+  const json afterRedo = ReadSourceText(&session);
+  EXPECT_EQ(afterRedo["source"], redo.body["source"]);
+  EXPECT_THAT(ElementStartTag(afterRedo.value("text", ""), "r1"),
+              ::testing::HasSubstr(R"svg(transform="translate(25, 25)")svg"))
+      << afterRedo.dump(2);
+  EXPECT_THAT(ElementStartTag(afterRedo.value("text", ""), "r2"),
+              ::testing::HasSubstr(R"svg(transform="translate(45, 45)")svg"))
+      << afterRedo.dump(2);
+  EXPECT_THAT(ElementStartTag(afterRedo.value("text", ""), "r3"),
+              ::testing::HasSubstr(R"svg(transform="translate(15, 5)")svg"))
+      << afterRedo.dump(2);
+}
+
 // Content hashes are plain hex digits whatever the global C++ locale is; a grouping locale would
 // otherwise put separators between them.
 TEST(EditorControlSessionInternalTest, ContentHashesIgnoreTheGlobalLocale) {
