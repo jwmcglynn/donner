@@ -27,11 +27,11 @@ void CallOnce(OnceFlag& flag, Callable&& callable) {
 
 /**
  * With threading compiled out, a lock that does nothing. That is correct only while no Donner
- * code starts a thread, which is what compiling threading out promises: the scheduler runs work
- * inline, and the editor libraries that start threads of their own are incompatible with the
- * compiled-out build. It satisfies the standard Lockable requirements, so `std::lock_guard` and
- * `std::unique_lock` work on it, and it is constant-initialized and trivially destructible, so a
- * function-local static one needs no guard and registers no destructor.
+ * code starts a thread, which is what compiling threading out promises: the scheduler and render
+ * worker run work inline, while Geode always builds with threads. It satisfies the standard
+ * Lockable requirements, so `std::lock_guard` and `std::unique_lock` work on it, and it is
+ * constant-initialized and trivially destructible, so a function-local static one needs no guard
+ * and registers no destructor.
  */
 class Mutex {
 public:

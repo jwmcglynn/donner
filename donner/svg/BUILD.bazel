@@ -13,6 +13,8 @@ donner_cc_library(
     ],
     deps = [
         "//donner/base",
+        "//donner/base:mutex",
+        "//donner/base:threading_config",
     ],
 )
 
@@ -183,6 +185,8 @@ donner_cc_library(
         ":element_type",
         ":svg_document_handle",
         "//donner/base",
+        "//donner/base:mutex",
+        "//donner/base:threading_config",
         "//donner/base/parser",
         "//donner/base/xml",
         "//donner/base/xml/components",
@@ -298,6 +302,8 @@ donner_cc_library(
     ],
     deps = [
         "//donner/base",
+        "//donner/base:mutex",
+        "//donner/base:threading_config",
     ],
 )
 

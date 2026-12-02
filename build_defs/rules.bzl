@@ -604,12 +604,16 @@ def _declare_threading_disabled_variants(test_names):
     compatibility, and gets a Darwin variant of its own.
 
     Args:
-      test_names: The source tests, which must be `cc_test` rules of this package.
+      test_names: The source tests, which must be `cc_test` or transitioned test rules of this
+        package.
     """
     for name in test_names:
         rule = native.existing_rule(name)
-        if rule == None or rule["kind"] != "cc_test":
-            fail("//%s:%s is not a cc_test of this package" % (native.package_name(), name))
+        if rule == None or rule["kind"] not in ("cc_test", "_donner_multi_transitioned_test"):
+            fail("//%s:%s is not a cc_test or transitioned test of this package" % (
+                native.package_name(),
+                name,
+            ))
         timing = {key: rule[key] for key in ("size", "timeout", "flaky") if key in rule}
         if rule.get("shard_count", -1) >= 0:
             timing["shard_count"] = rule["shard_count"]

@@ -13,8 +13,10 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <future>
 #include <iostream>
+#if DONNER_THREADING_ENABLED
+#include <future>
+#endif
 #include <optional>
 #include <span>
 #include <sstream>
@@ -2681,6 +2683,9 @@ void EditorShell::resetPresentationForLoadedDocument(std::string_view canonicalS
   resetPreviewPointer();
   cancelEyedropper(true);
   cancelSampleThumbnailGeneration();
+#if !DONNER_THREADING_ENABLED
+  pendingStyleSourceAnnotations_.reset();
+#endif
   foregroundPresentationObligation_.reset();
 #ifdef DONNER_EDITOR_WGPU
   window_.clearLastFullyPresentedDocumentFrame();
@@ -5949,7 +5954,8 @@ void EditorShell::renderRenderPanePresentation(
     const Box2d& toolPaletteRect, const SelectionTransformHandleIntent& hoverTransformIntent,
     bool rotateCursorLocked, bool penToolActive, bool textToolActive) {
   if ((!showSamplePicker_ || samplePresentationPending_) &&
-      !renderCoordinator_.renderWorker().isBusy() && app_.hasDocument() && viewportInitialized_) {
+      !renderCoordinator_.renderWorker().isBusyOrHasUnpolledResult() && app_.hasDocument() &&
+      viewportInitialized_) {
     requestRenderAtEndOfFrame_ = true;
   }
 
@@ -9244,6 +9250,7 @@ bool EditorShell::flushInteractiveDragMutationAndRequestRender() {
   if (!app_.flushFrame()) {
     return false;
   }
+  documentAccess.reset();
 
   // Transform-only drag flushes remain represented by the promoted tile/direct-surface request.
   // Preserve the cached presentation just as the start-of-frame drag flush path does.
@@ -9562,6 +9569,49 @@ void EditorShell::clearSourceStyleDecorations(bool pending) {
   }
 }
 
+bool EditorShell::ensureStyleSourceAnnotationsReady(const std::string& documentSource,
+                                                    std::uint64_t documentGeneration,
+                                                    std::uint64_t sourceVersion) {
+#if DONNER_THREADING_ENABLED
+  if (!styleSourceAnnotationsFuture_.valid()) {
+    styleSourceAnnotationPendingDocumentGeneration_ = documentGeneration;
+    styleSourceAnnotationPendingSourceVersion_ = sourceVersion;
+    styleSourceAnnotationsFuture_ =
+        std::async(std::launch::async, [source = documentSource]() mutable {
+          return ComputeDetachedStyleSourceAnnotations(std::move(source));
+        });
+    window_.wakeEventLoop();
+    return false;
+  }
+  if (styleSourceAnnotationsFuture_.wait_for(std::chrono::seconds(0)) !=
+      std::future_status::ready) {
+    window_.wakeEventLoop();
+    return false;
+  }
+  return true;
+#else
+  if (!pendingStyleSourceAnnotations_.has_value() ||
+      styleSourceAnnotationPendingDocumentGeneration_ != documentGeneration ||
+      styleSourceAnnotationPendingSourceVersion_ != sourceVersion) {
+    styleSourceAnnotationPendingDocumentGeneration_ = documentGeneration;
+    styleSourceAnnotationPendingSourceVersion_ = sourceVersion;
+    pendingStyleSourceAnnotations_ = ComputeDetachedStyleSourceAnnotations(documentSource);
+  }
+  return true;
+#endif
+}
+
+DetachedStyleSourceAnnotations EditorShell::takeReadyStyleSourceAnnotations() {
+#if DONNER_THREADING_ENABLED
+  return styleSourceAnnotationsFuture_.get();
+#else
+  UTILS_RELEASE_ASSERT(pendingStyleSourceAnnotations_.has_value());
+  DetachedStyleSourceAnnotations detached = std::move(*pendingStyleSourceAnnotations_);
+  pendingStyleSourceAnnotations_.reset();
+  return detached;
+#endif
+}
+
 void EditorShell::updateSourceStyleDecorations() {
   if (!app_.hasDocument() || textEditor_.isTextChanged() || app_.document().hasPendingMutations()) {
     clearSourceStyleDecorations(true);
@@ -9586,23 +9636,9 @@ void EditorShell::updateSourceStyleDecorations() {
   // the editor while its replacement annotations are being computed.
   clearSourceStyleDecorations(true);
 
-  if (!styleSourceAnnotationsFuture_.valid()) {
-    styleSourceAnnotationPendingDocumentGeneration_ = documentGeneration;
-    styleSourceAnnotationPendingSourceVersion_ = sourceVersion;
-    styleSourceAnnotationsFuture_ =
-        std::async(std::launch::async, [source = documentSource]() mutable {
-          return ComputeDetachedStyleSourceAnnotations(std::move(source));
-        });
-    window_.wakeEventLoop();
+  if (!ensureStyleSourceAnnotationsReady(documentSource, documentGeneration, sourceVersion)) {
     return;
   }
-
-  if (styleSourceAnnotationsFuture_.wait_for(std::chrono::seconds(0)) !=
-      std::future_status::ready) {
-    window_.wakeEventLoop();
-    return;
-  }
-
   adoptReadySourceStyleAnnotations();
 }
 
@@ -9618,7 +9654,7 @@ void EditorShell::adoptReadySourceStyleAnnotations() {
 
   const std::uint64_t documentGeneration = app_.document().documentGeneration();
   const std::uint64_t sourceVersion = app_.document().document().sourceVersion();
-  DetachedStyleSourceAnnotations detached = styleSourceAnnotationsFuture_.get();
+  DetachedStyleSourceAnnotations detached = takeReadyStyleSourceAnnotations();
   if (styleSourceAnnotationPendingDocumentGeneration_ != documentGeneration ||
       styleSourceAnnotationPendingSourceVersion_ != sourceVersion) {
     clearSourceStyleDecorations(true);
@@ -9908,7 +9944,7 @@ void EditorShell::queueIdleRenderRefreshIfNeeded() {
          renderCoordinator_.needsOverviewInfillForViewport(
              app_, interactionController_.viewport().rasterViewport(),
              selectTool_.activeDragPreview().has_value(), &textures_)))) &&
-      !renderCoordinator_.renderWorker().isBusy()) {
+      !renderCoordinator_.renderWorker().isBusyOrHasUnpolledResult()) {
     requestRenderAtEndOfFrame_ = true;
   }
 }
@@ -9928,7 +9964,7 @@ void EditorShell::applyDeferredRenderRequest() {
   }
   switch (internal::DeferredRenderActionForState(
       app_.hasDocument(), penDragFlushedThisFrame_,
-      renderCoordinator_.renderWorker().isBusyWithIdleWake())) {
+      renderCoordinator_.renderWorker().isBusyOrHasUnpolledResultWithIdleWake())) {
     case internal::DeferredRenderAction::ClearRequest: requestRenderAtEndOfFrame_ = false; break;
     case internal::DeferredRenderAction::WakeForPenDrag:
       // An actively-moving pen drag flushed new path geometry this frame. The
@@ -10396,6 +10432,7 @@ void EditorShell::runFrame() {
   advanceAnimationPreview(animationNow, frameKind);
   applyDeferredRenderRequest();
   advanceVisiblePreviews();
+  renderCoordinator_.renderWorker().runIdleWork(std::chrono::milliseconds(4));
   penDragFlushedThisFrame_ = false;
   markPhase(mainFrameCost.endRenderRequestMs);
   recordFrameTelemetry(mainFrameCost, directPresentationCost);

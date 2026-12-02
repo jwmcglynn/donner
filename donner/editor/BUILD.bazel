@@ -646,14 +646,6 @@ donner_cc_library(
     ],
 )
 
-# The render worker's thread and the editor shell's background parse start threads of their own,
-# so these libraries need the threaded build until the render worker can run inline: with
-# threading compiled out, Donner's locks do nothing.
-_REQUIRES_THREADING = select({
-    "//donner/base:threading_disabled": ["@platforms//:incompatible"],
-    "//conditions:default": [],
-})
-
 donner_cc_library(
     name = "render_worker",
     srcs = ["RenderWorker.cc"],
@@ -668,6 +660,9 @@ donner_cc_library(
         "//donner/base",
         "//donner/base:fatal_abort",
         "//donner/base:memory_attribution",
+        "//donner/base:mutex",
+        "//donner/base:threading_config",
+        "//donner/base/tasks:task_scheduler",
         "//donner/svg",
         "//donner/svg/compositor",
         "//donner/svg/parser",
@@ -678,7 +673,6 @@ donner_cc_library(
         "@platforms//os:emscripten": ["//donner/gpu/browser:emscripten_browser_bridge"],
         "//conditions:default": [":text_to_outlines"],
     }),
-    target_compatible_with = _REQUIRES_THREADING,
 )
 
 donner_cc_library(
@@ -1417,8 +1411,9 @@ donner_cc_library(
             ":native_window_chrome_macos",
         ],
         "//conditions:default": [],
-    }),
-    target_compatible_with = _REQUIRES_THREADING,
+    }) + [
+        "//donner/base:threading_config",
+    ],
 )
 
 donner_cc_library(

@@ -895,8 +895,8 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
     };
 
     const auto maybeRequestGuiRender = [&]() {
-      if (renderWorker_.isBusy() || !app_.hasDocument() || viewport.paneSize.x <= 0.0 ||
-          viewport.paneSize.y <= 0.0) {
+      if (renderWorker_.isBusyOrHasUnpolledResult() || !app_.hasDocument() ||
+          viewport.paneSize.x <= 0.0 || viewport.paneSize.y <= 0.0) {
         return false;
       }
 

@@ -4,8 +4,11 @@
 #include <cassert>
 #include <chrono>
 #include <limits>
-#include <thread>
 #include <utility>
+
+#if DONNER_THREADING_ENABLED
+#include <thread>
+#endif
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
@@ -18,6 +21,7 @@
 #include "donner/base/FatalAbort.h"
 #include "donner/base/MemoryAttribution.h"
 #include "donner/base/Utils.h"
+#include "donner/base/tasks/TaskScheduler.h"
 #include "donner/editor/OverlayRenderer.h"
 #include "donner/editor/SerialRenderer.h"
 #ifndef __EMSCRIPTEN__
@@ -254,6 +258,7 @@ bool SameEntityList(const std::vector<Entity>& lhs, const std::vector<Entity>& r
 
 bool WaitForSampleThumbnailDelay(const svg::compositor::CancellationToken& cancellation,
                                  std::chrono::milliseconds delay) {
+#if DONNER_THREADING_ENABLED
   const auto deadline = std::chrono::steady_clock::now() + delay;
   while (!cancellation.isCancelled()) {
     const auto now = std::chrono::steady_clock::now();
@@ -264,6 +269,10 @@ bool WaitForSampleThumbnailDelay(const svg::compositor::CancellationToken& cance
     std::this_thread::sleep_for(std::min(remaining, std::chrono::milliseconds(1)));
   }
   return false;
+#else
+  (void)delay;
+  return !cancellation.isCancelled();
+#endif
 }
 
 SampleThumbnailRenderResult RenderSampleThumbnail(
@@ -636,14 +645,42 @@ PresentationSnapshotPlan ChoosePresentationSnapshotPlan(bool hasCompositedPrevie
   };
 }
 
-RenderWorker::RenderWorker(RenderWorkerOptions options) {
-  if (options.startMode == RenderWorkerStartMode::Immediate) {
+namespace {
+RenderThreadMode ResolveRenderThreadMode(const RenderWorkerOptions& options) {
+#if !DONNER_THREADING_ENABLED
+  UTILS_RELEASE_ASSERT_MSG(!options.mode.has_value() || *options.mode == RenderThreadMode::Inline,
+                           "Dedicated RenderWorker requires threading enabled");
+  return RenderThreadMode::Inline;
+#elif defined(__EMSCRIPTEN_PTHREADS__)
+  UTILS_RELEASE_ASSERT_MSG(
+      !options.mode.has_value() || *options.mode == RenderThreadMode::Dedicated,
+      "Editor Wasm RenderWorker does not support Inline mode");
+  return RenderThreadMode::Dedicated;
+#else
+  if (options.mode.has_value()) {
+    return *options.mode;
+  }
+  if (options.scheduler != nullptr && options.scheduler->threadingDisabledByConfiguration()) {
+    return RenderThreadMode::Inline;
+  }
+  return RenderThreadMode::Dedicated;
+#endif
+}
+}  // namespace
+
+RenderWorker::RenderWorker(RenderWorkerOptions options) : mode_(ResolveRenderThreadMode(options)) {
+  if (mode_ == RenderThreadMode::Dedicated &&
+      options.startMode == RenderWorkerStartMode::Immediate) {
     start();
   }
 }
 
 void RenderWorker::start() {
-  std::lock_guard<std::mutex> lock(mutex_);
+  if (mode_ == RenderThreadMode::Inline) {
+    return;
+  }
+#if DONNER_THREADING_ENABLED
+  std::lock_guard<donner::Mutex> lock(mutex_);
   if (std::holds_alternative<ShutdownState>(workerState_)) {
     return;
   }
@@ -661,6 +698,7 @@ void RenderWorker::start() {
 #endif
     workerExited_.store(true, std::memory_order_release);
   });
+#endif
 }
 
 RenderWorker::~RenderWorker() {
@@ -670,7 +708,7 @@ RenderWorker::~RenderWorker() {
 void RenderWorker::shutdown() {
   bool initiatedShutdown = false;
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     // Detach first so no later worker completion can copy a callback into its local wake slot. A
     // callback copied before this lock is still safe: the join below waits for it to return while
     // the owner and its window remain alive.
@@ -688,8 +726,9 @@ void RenderWorker::shutdown() {
     initiatedShutdown = true;
   }
   if (initiatedShutdown) {
-    cv_.notify_all();
+    notifyAll();
   }
+#if DONNER_THREADING_ENABLED
   if (thread_.joinable()) {
 #ifdef __EMSCRIPTEN__
     // clang-format off
@@ -706,6 +745,11 @@ void RenderWorker::shutdown() {
 #endif
     thread_.join();
   }
+#endif
+  if (mode_ == RenderThreadMode::Inline) {
+    sampleThumbnailRenderer_.reset();
+    sampleThumbnailRendererRoot_ = nullptr;
+  }
 }
 
 void RenderWorker::setIdleMaintenance(std::function<void()> poll, std::function<bool()> hasWork) {
@@ -721,7 +765,7 @@ void RenderWorker::requestIdleMaintenance() {
   // A retirement may happen while the renderer mutex is held (for example while replacing a
   // staged document). Do not take that mutex from the mailbox callback.
   idleWakeRequested_.store(true, std::memory_order_release);
-  cv_.notify_one();
+  notifyOne();
 }
 
 void RenderWorker::noteGpuWaitOutcome(const svg::RendererReadbackStats& readbackStats) {
@@ -729,7 +773,7 @@ void RenderWorker::noteGpuWaitOutcome(const svg::RendererReadbackStats& readback
     return;
   }
 
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<donner::Mutex> lock(mutex_);
   if (gpuWaitFailure_.deviceLost &&
       gpuWaitFailure_.timedOutWaitSite == readbackStats.timedOutWaitSite &&
       gpuWaitFailure_.timedOutWaitMs == readbackStats.timedOutWaitMs) {
@@ -790,12 +834,18 @@ bool RenderWorker::workerStateRenderInFlight(const WorkerState& state) {
 }
 
 bool RenderWorker::isBusy() const {
-  std::lock_guard<std::mutex> lock(mutex_);
+  if (mode_ == RenderThreadMode::Inline) {
+    return false;
+  }
+  std::lock_guard<donner::Mutex> lock(mutex_);
   return workerStateBusy(workerState_) || pendingCompositorWarmup_ || compositorWarmupActive_;
 }
 
 bool RenderWorker::isBusyWithIdleWake() {
-  std::lock_guard<std::mutex> lock(mutex_);
+  if (mode_ == RenderThreadMode::Inline) {
+    return false;
+  }
+  std::lock_guard<donner::Mutex> lock(mutex_);
   const bool warmupBusy = pendingCompositorWarmup_ || compositorWarmupActive_;
   if (warmupBusy) {
     // Warmup completion wakes only registered callers; render states wake on their own.
@@ -804,32 +854,62 @@ bool RenderWorker::isBusyWithIdleWake() {
   return warmupBusy || workerStateBusy(workerState_);
 }
 
+bool RenderWorker::hasUnpolledResult() const {
+  std::lock_guard<donner::Mutex> lock(mutex_);
+  return std::holds_alternative<DoneState>(workerState_);
+}
+
+bool RenderWorker::isBusyOrHasUnpolledResult() const {
+  if (mode_ == RenderThreadMode::Inline) {
+    return hasUnpolledResult();
+  }
+  return isBusy();
+}
+
+bool RenderWorker::isBusyOrHasUnpolledResultWithIdleWake() {
+  if (mode_ == RenderThreadMode::Inline) {
+    return hasUnpolledResult();
+  }
+  return isBusyWithIdleWake();
+}
+
 bool RenderWorker::isFontResourceAdoptionSafe() const {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<donner::Mutex> lock(mutex_);
   return !workerStateBusy(workerState_) && !pendingCompositorWarmup_ && !compositorWarmupActive_ &&
          !pendingSampleThumbnail_ && !sampleThumbnailActive_ && !sampleThumbnailResult_ &&
          !sampleThumbnailRendererCreationActive_;
 }
 
 bool RenderWorker::hasRenderInFlightForTesting() const {
-  std::lock_guard<std::mutex> lock(mutex_);
+  if (mode_ == RenderThreadMode::Inline) {
+    return false;
+  }
+  std::lock_guard<donner::Mutex> lock(mutex_);
   return workerStateRenderInFlight(workerState_) || pendingCompositorWarmup_ ||
          compositorWarmupActive_;
 }
 
 bool RenderWorker::hasPendingRenderForTesting() const {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<donner::Mutex> lock(mutex_);
   const auto* rendering = std::get_if<RenderingState>(&workerState_);
   return rendering != nullptr && rendering->pendingRequest.has_value();
 }
 
 bool RenderWorker::waitUntilNoRenderInFlightForTesting(
     std::chrono::steady_clock::time_point deadline) {
-  std::unique_lock<std::mutex> lock(mutex_);
+  if (mode_ == RenderThreadMode::Inline) {
+    return true;
+  }
+#if DONNER_THREADING_ENABLED
+  std::unique_lock<donner::Mutex> lock(mutex_);
   return cv_.wait_until(lock, deadline, [this] {
     return !workerStateRenderInFlight(workerState_) && !pendingCompositorWarmup_ &&
            !compositorWarmupActive_;
   });
+#else
+  (void)deadline;
+  return true;
+#endif
 }
 
 void RenderWorker::setReplayRenderDelayForTesting(std::chrono::milliseconds delay) {
@@ -838,6 +918,10 @@ void RenderWorker::setReplayRenderDelayForTesting(std::chrono::milliseconds dela
 }
 
 bool RenderWorker::runReplayRenderDelay() {
+  if (mode_ == RenderThreadMode::Inline) {
+    return true;
+  }
+#if DONNER_THREADING_ENABLED
   const std::chrono::milliseconds replayDelay(
       replayRenderDelayMsForTesting_.load(std::memory_order_acquire));
   if (replayDelay.count() <= 0) {
@@ -856,25 +940,28 @@ bool RenderWorker::runReplayRenderDelay() {
     std::this_thread::sleep_for(std::min(remaining, std::chrono::milliseconds(1)));
   }
   return !cancelRender_.isCancelled();
+#else
+  return true;
+#endif
 }
 
 void RenderWorker::setReplayDocumentAccessBlockedForTesting(bool blocked) {
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     replayDocumentAccessBlockedForTesting_.store(blocked, std::memory_order_release);
   }
-  cv_.notify_all();
+  notifyAll();
 }
 
 void RenderWorker::setReplayResultHoldFramesForTesting(int frameCount) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<donner::Mutex> lock(mutex_);
   replayResultHoldFramesForTesting_ = std::max(frameCount, 0);
 }
 
 void RenderWorker::releaseReplayResultHoldForTesting() {
   std::function<void()> wake;
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     replayResultHoldFramesForTesting_ = 0;
     if (auto* done = std::get_if<DoneState>(&workerState_)) {
       done->presentationHoldPollsRemaining = 0;
@@ -911,10 +998,14 @@ RenderWorker::CompletionBarrier RenderWorker::completionBarrierForTesting() {
 }
 
 void RenderWorker::waitAtCompletionBarrierForTesting() {
+  if (mode_ == RenderThreadMode::Inline) {
+    return;
+  }
+#if DONNER_THREADING_ENABLED
   if (g_completionBarrierForTesting.load(std::memory_order_relaxed) != CompletionBarrier::Armed) {
     return;
   }
-  std::unique_lock<std::mutex> lock(mutex_);
+  std::unique_lock<donner::Mutex> lock(mutex_);
   // Only a render that will publish a result waits. A cancelled, superseded or shut-down render
   // publishes nothing, so holding it would only delay the work that replaces it.
   const auto publishesResult = [this] {
@@ -933,6 +1024,7 @@ void RenderWorker::waitAtCompletionBarrierForTesting() {
   // A render that stopped publishing leaves the barrier armed for the render that replaces it.
   CompletionBarrier holding = CompletionBarrier::Holding;
   g_completionBarrierForTesting.compare_exchange_strong(holding, CompletionBarrier::Armed);
+#endif
 }
 
 #ifdef __EMSCRIPTEN__
@@ -948,39 +1040,61 @@ extern "C" EMSCRIPTEN_KEEPALIVE std::uint32_t donner_render_completion_barrier_f
 }
 #endif
 
-void RenderWorker::requestRender(const RenderRequest& request) {
-  bool signalCancel = false;
+RenderRequest RenderWorker::stageRenderRequestLocked(const RenderRequest& request) {
+  RenderRequest stagedRequest = request;
+  stagedRequest.queuedAt = std::chrono::steady_clock::now();
+  UTILS_RELEASE_ASSERT(nextCaptureId_ != std::numeric_limits<std::uint64_t>::max());
+  stagedRequest.captureId = nextCaptureId_++;
+  if (!request.structuralRemap.empty()) {
+    retainedStructuralRemaps_[request.documentGeneration] = request.structuralRemap;
+  } else if (const auto it = retainedStructuralRemaps_.find(request.documentGeneration);
+             it != retainedStructuralRemaps_.end()) {
+    stagedRequest.structuralRemap = it->second;
+  }
+  return stagedRequest;
+}
+
+void RenderWorker::requestRenderInline(const RenderRequest& request) {
+  std::optional<RenderRequest> inlineRequest;
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     if (std::holds_alternative<ShutdownState>(workerState_)) {
       return;
     }
-    RenderRequest stagedRequest = request;
-    stagedRequest.queuedAt = std::chrono::steady_clock::now();
-    UTILS_RELEASE_ASSERT(nextCaptureId_ != std::numeric_limits<std::uint64_t>::max());
-    stagedRequest.captureId = nextCaptureId_++;
+    RenderRequest stagedRequest = stageRenderRequestLocked(request);
+    pendingCompositorWarmup_ = false;
+    cancelRender_.reset();
+    workerState_ = RenderingState{};
+    inlineRequest.emplace(std::move(stagedRequest));
+  }
+  RenderResult::WorkerTimingBreakdown workerTiming;
+  runForegroundIteration(*inlineRequest, inlineRequest->lease.renderer(), workerTiming);
+}
+
+void RenderWorker::requestRender(const RenderRequest& request) {
+  if (mode_ == RenderThreadMode::Inline) {
+    requestRenderInline(request);
+    return;
+  }
+
+  bool signalCancel = false;
+  {
+    std::lock_guard<donner::Mutex> lock(mutex_);
+    if (std::holds_alternative<ShutdownState>(workerState_)) {
+      return;
+    }
+    RenderRequest stagedRequest = stageRenderRequestLocked(request);
     svg::SVGDocument& stagedDocument = stagedRequest.lease.document();
     if (stagedDocument.threadingMode() != svg::ThreadingMode::ConcurrentDom) {
       stagedDocument.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
     }
-    if (!request.structuralRemap.empty()) {
-      retainedStructuralRemaps_[request.documentGeneration] = request.structuralRemap;
-    } else {
-      const auto retainedIt = retainedStructuralRemaps_.find(request.documentGeneration);
-      if (retainedIt != retainedStructuralRemaps_.end()) {
-        stagedRequest.structuralRemap = retainedIt->second;
-      }
-    }
 
-    // Foreground interaction always outranks speculative cache work. The compositor's normal
-    // render path will finish any still-missing payloads against the newest DOM and viewport.
     pendingCompositorWarmup_ = false;
     if (compositorWarmupActive_) {
       cancelCompositorWarmup_.cancel();
     }
 
     if (auto* rendering = std::get_if<RenderingState>(&workerState_)) {
-      // The newest request wins.
       rendering->pendingRequest.emplace(std::move(stagedRequest));
       signalCancel = true;
     } else {
@@ -990,16 +1104,9 @@ void RenderWorker::requestRender(const RenderRequest& request) {
       workerState_ = std::move(nextRendering);
     }
     if (signalCancel) {
-      // Tell the in-flight render to bail. Set this while the mutex still
-      // exposes the superseding state so the worker cannot start the
-      // replacement request and then receive a stale cancel.
       cancelRender_.cancel();
     }
     if (sampleThumbnailActive_) {
-      // Main-document presentation always preempts background preview work. The thumbnail
-      // traversal polls its independent token between rendered entities. Worker-local offscreen
-      // renderer construction cannot poll, so let that one first-use operation return before
-      // applying the cancellation signal.
       if (sampleThumbnailRendererCreationActive_) {
         cancelSampleThumbnailAfterRendererCreation_ = true;
         if (!foregroundHandoffCountedForRendererCreation_) {
@@ -1011,14 +1118,17 @@ void RenderWorker::requestRender(const RenderRequest& request) {
       }
     }
   }
-  cv_.notify_one();
+  notifyOne();
 }
 
 void RenderWorker::cancelInFlight() {
+  if (mode_ == RenderThreadMode::Inline) {
+    return;
+  }
   bool signalCancel = false;
   std::function<void()> wakeAfterSettledCancellation;
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     pendingCompositorWarmup_ = false;
     if (compositorWarmupActive_) {
       // Cancellation-token sampling is not an acknowledgment. The worker may have completed its
@@ -1055,15 +1165,96 @@ void RenderWorker::cancelInFlight() {
   if (signalCancel) {
     // Notify in case the worker was still in `cv_.wait` when we
     // landed - its updated predicate also wakes on `Cancelling`.
-    cv_.notify_one();
+    notifyOne();
   }
   if (wakeAfterSettledCancellation) {
     wakeAfterSettledCancellation();
   }
 }
 
+void RenderWorker::runIdlePollSlice() {
+  std::function<void()> idlePoll;
+  std::function<bool()> idleHasWork;
+  {
+    std::lock_guard<donner::Mutex> lock(mutex_);
+    if (std::holds_alternative<ShutdownState>(workerState_)) {
+      return;
+    }
+    idlePoll = idlePoll_;
+    idleHasWork = idleHasWork_;
+    idleWakeRequested_.store(false, std::memory_order_release);
+  }
+  if (idlePoll && (!idleHasWork || idleHasWork())) {
+    idlePoll();
+  }
+}
+
+void RenderWorker::runIdleWarmupSlice() {
+  bool runWarmup = false;
+  {
+    std::lock_guard<donner::Mutex> lock(mutex_);
+    if (std::holds_alternative<IdleState>(workerState_) && pendingCompositorWarmup_) {
+      pendingCompositorWarmup_ = false;
+      cancelCompositorWarmup_.reset();
+      warmupPausedByBudget_ = false;
+      compositorWarmupActive_ = true;
+      runWarmup = true;
+    }
+  }
+  if (runWarmup) {
+    runCompositorWarmupIteration();
+  }
+}
+
+void RenderWorker::runIdleThumbnailSlice() {
+  std::optional<SampleThumbnailRenderRequest> sampleThumbnailStorage;
+  bool delayCreation = false;
+  {
+    std::lock_guard<donner::Mutex> lock(mutex_);
+    if (std::holds_alternative<IdleState>(workerState_) && pendingSampleThumbnail_.has_value() &&
+        !cancelSampleThumbnail_.isCancelled()) {
+      sampleThumbnailStorage.emplace(std::move(*pendingSampleThumbnail_));
+      pendingSampleThumbnail_.reset();
+      cancelSampleThumbnail_.reset();
+      sampleThumbnailActive_ = true;
+      discardActiveSampleThumbnailResult_ = false;
+      cancelSampleThumbnailAfterRendererCreation_ = false;
+      foregroundHandoffCountedForRendererCreation_ = false;
+      delayCreation = prepareSampleThumbnailRendererForRequest(
+          sampleThumbnailRenderer_, sampleThumbnailRendererRoot_,
+          sampleThumbnailStorage->nativeRenderer);
+      ++sampleThumbnailCounters_.started;
+    }
+  }
+  if (sampleThumbnailStorage.has_value()) {
+    runSampleThumbnailIteration(std::move(*sampleThumbnailStorage), nullptr, delayCreation);
+  }
+}
+
+void RenderWorker::runIdleWork(std::chrono::milliseconds budget) {
+  if (mode_ != RenderThreadMode::Inline || budget <= std::chrono::milliseconds::zero()) {
+    return;
+  }
+  const auto deadline = std::chrono::steady_clock::now() + budget;
+  inlineIdleDeadline_ = deadline;
+  struct ScopedDeadlineClear {
+    std::optional<std::chrono::steady_clock::time_point>& slot;
+    ~ScopedDeadlineClear() { slot.reset(); }
+  } deadlineGuard{inlineIdleDeadline_};
+
+  runIdlePollSlice();
+  if (std::chrono::steady_clock::now() >= deadline) {
+    return;
+  }
+  runIdleWarmupSlice();
+  if (std::chrono::steady_clock::now() >= deadline) {
+    return;
+  }
+  runIdleThumbnailSlice();
+}
+
 std::optional<RenderResult> RenderWorker::pollResult() {
-  std::unique_lock<std::mutex> lock(mutex_);
+  std::unique_lock<donner::Mutex> lock(mutex_);
   if (auto* done = std::get_if<DoneState>(&workerState_)) {
     if (done->presentationHoldPollsRemaining > 0) {
       --done->presentationHoldPollsRemaining;
@@ -1100,9 +1291,9 @@ std::optional<RenderResult> RenderWorker::pollResult() {
     const bool scheduleLowPriorityWork =
         pendingCompositorWarmup_ || pendingSampleThumbnail_.has_value();
     lock.unlock();
-    cv_.notify_all();
+    notifyAll();
     if (scheduleLowPriorityWork) {
-      cv_.notify_one();
+      notifyOne();
     }
     return result;
   }
@@ -1110,7 +1301,7 @@ std::optional<RenderResult> RenderWorker::pollResult() {
 }
 
 void RenderWorker::discardUnpresentedResult(const RenderResult& result) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<donner::Mutex> lock(mutex_);
   UTILS_RELEASE_ASSERT(!workerStateRenderInFlight(workerState_));
   if (result.overviewInfillOnly || !result.compositedPreview.has_value()) {
     return;
@@ -1123,7 +1314,7 @@ void RenderWorker::discardUnpresentedResult(const RenderResult& result) {
 }
 
 void RenderWorker::noteOverviewPresentedAsActive(const RenderResult& result) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<donner::Mutex> lock(mutex_);
   UTILS_RELEASE_ASSERT(!workerStateRenderInFlight(workerState_));
   UTILS_RELEASE_ASSERT(result.overviewInfillOnly && result.compositedPreview.has_value() &&
                        result.compositedPreview->valid());
@@ -1132,7 +1323,7 @@ void RenderWorker::noteOverviewPresentedAsActive(const RenderResult& result) {
 
 bool RenderWorker::requestSampleThumbnail(SampleThumbnailRenderRequest request) {
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     if (std::holds_alternative<ShutdownState>(workerState_) ||
         pendingSampleThumbnail_.has_value() || sampleThumbnailActive_ ||
         sampleThumbnailResult_.has_value()) {
@@ -1141,12 +1332,12 @@ bool RenderWorker::requestSampleThumbnail(SampleThumbnailRenderRequest request) 
     pendingSampleThumbnail_.emplace(std::move(request));
     ++sampleThumbnailCounters_.requested;
   }
-  cv_.notify_one();
+  notifyOne();
   return true;
 }
 
 std::optional<SampleThumbnailRenderResult> RenderWorker::pollSampleThumbnailResult() {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<donner::Mutex> lock(mutex_);
   if (!sampleThumbnailResult_.has_value()) {
     return std::nullopt;
   }
@@ -1156,7 +1347,7 @@ std::optional<SampleThumbnailRenderResult> RenderWorker::pollSampleThumbnailResu
 }
 
 void RenderWorker::cancelSampleThumbnailWork() {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<donner::Mutex> lock(mutex_);
   if (pendingSampleThumbnail_.has_value()) {
     pendingSampleThumbnail_.reset();
     ++sampleThumbnailCounters_.completed;
@@ -1174,7 +1365,7 @@ void RenderWorker::cancelSampleThumbnailWork() {
 }
 
 SampleThumbnailRenderStats RenderWorker::sampleThumbnailRenderStats() const {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<donner::Mutex> lock(mutex_);
   SampleThumbnailRenderStats stats = sampleThumbnailCounters_;
   stats.pending = pendingSampleThumbnail_.has_value();
   stats.active = sampleThumbnailActive_;
@@ -1188,7 +1379,7 @@ void RenderWorker::setSampleThumbnailRenderDelayForTesting(std::chrono::millisec
 }
 
 void RenderWorker::setWakeCallback(std::function<void()> callback) {
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<donner::Mutex> lock(mutex_);
   if (std::holds_alternative<ShutdownState>(workerState_)) {
     return;
   }
@@ -1245,7 +1436,9 @@ void RenderWorker::delaySampleThumbnailRendererCreationForTesting(bool shouldDel
       constructionStart);
   // clang-format on
 #endif
+#if DONNER_THREADING_ENABLED
   std::this_thread::sleep_for(delay);
+#endif
 #ifdef __EMSCRIPTEN__
   // clang-format off: the MAIN_THREAD_ASYNC_EM_ASM body here is JavaScript, not C++.
   MAIN_THREAD_ASYNC_EM_ASM(
@@ -1257,7 +1450,7 @@ void RenderWorker::delaySampleThumbnailRendererCreationForTesting(bool shouldDel
 void RenderWorker::finishSampleThumbnailRendererCreation() {
   bool cancelAfterRendererCreation = false;
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<donner::Mutex> lock(mutex_);
     if (sampleThumbnailRendererCreationActive_) {
       sampleThumbnailRendererCreationActive_ = false;
       sampleThumbnailCounters_.firstAttemptCompleted = true;
@@ -1271,6 +1464,7 @@ void RenderWorker::finishSampleThumbnailRendererCreation() {
   }
 }
 
+#if DONNER_THREADING_ENABLED
 namespace {
 bool NeedsTimedIdleWake(bool hasOwnerPoll) {
 #ifdef __EMSCRIPTEN__
@@ -1282,7 +1476,7 @@ bool NeedsTimedIdleWake(bool hasOwnerPoll) {
 }
 }  // namespace
 
-bool RenderWorker::waitForRenderOrIdleMaintenance(std::unique_lock<std::mutex>& lock,
+bool RenderWorker::waitForRenderOrIdleMaintenance(std::unique_lock<donner::Mutex>& lock,
                                                   RenderResult::WorkerTimingBreakdown& timing) {
   const auto elapsedMs = [](std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
@@ -1335,26 +1529,27 @@ bool RenderWorker::waitForRenderOrIdleMaintenance(std::unique_lock<std::mutex>& 
   return ready();
 }
 
-bool RenderWorker::finishCancelledBeforeRender(std::unique_lock<std::mutex>& lock) {
+bool RenderWorker::finishCancelledBeforeRender(std::unique_lock<donner::Mutex>& lock) {
   if (!std::holds_alternative<CancellingState>(workerState_)) {
     return false;
   }
   std::function<void()> wake = wakeCallback_;
   workerState_ = IdleState{};
   lock.unlock();
-  cv_.notify_all();
+  notifyAll();
   if (wake) {
     wake();
   }
   return true;
 }
 
-void RenderWorker::waitForReplayDocumentAccess(std::unique_lock<std::mutex>& lock) {
+void RenderWorker::waitForReplayDocumentAccess(std::unique_lock<donner::Mutex>& lock) {
   cv_.wait(lock, [this] {
     return !replayDocumentAccessBlockedForTesting_.load(std::memory_order_acquire) ||
            !std::holds_alternative<RenderingState>(workerState_);
   });
 }
+#endif
 
 namespace {
 enum class RasterWorkPhase {
@@ -1387,19 +1582,989 @@ void PublishRasterWorkPhase(RasterWorkPhase phase) {
 }
 }  // namespace
 
+namespace {
+
+double ElapsedMsSince(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+      .count();
+}
+
+double QueueWaitMs(std::chrono::steady_clock::time_point queuedAt,
+                   std::chrono::steady_clock::time_point dequeuedAt) {
+  if (queuedAt.time_since_epoch().count() == 0) {
+    return 0.0;
+  }
+  return std::chrono::duration<double, std::milli>(dequeuedAt - queuedAt).count();
+}
+
+svg::compositor::InteractionHint DesiredInteractionKind(const RenderRequest& request) {
+  return request.dragPreview.has_value() ? request.dragPreview->interactionKind
+                                         : svg::compositor::InteractionHint::Selection;
+}
+
+bool IsActiveDragRequest(const RenderRequest& request) {
+  return request.dragPreview.has_value() &&
+         request.dragPreview->interactionKind == svg::compositor::InteractionHint::ActiveDrag;
+}
+
+std::string OutputTileId(const svg::compositor::CompositorTile& tile) {
+  return std::to_string(tile.tileId);
+}
+
+RenderResult::CompositedTile::Kind OutputTileKind(const svg::compositor::CompositorTile& tile) {
+  using OutKind = RenderResult::CompositedTile::Kind;
+  if (tile.layerEntity != entt::null) {
+    return OutKind::Layer;
+  }
+  return tile.immediate ? OutKind::Immediate : OutKind::Segment;
+}
+
+svg::compositor::CompositorTileBitmapPayload SelectTileBitmapPayload(
+    bool canReuseNonDragTextures, bool metadataReuseRequest, bool activeDragTileNeedsPayload,
+    bool hasImmediateTile) {
+  using svg::compositor::CompositorTileBitmapPayload;
+  if (!canReuseNonDragTextures) {
+    return CompositorTileBitmapPayload::All;
+  }
+  if (metadataReuseRequest && activeDragTileNeedsPayload) {
+    return CompositorTileBitmapPayload::DragTargetOnly;
+  }
+  if (metadataReuseRequest) {
+    return CompositorTileBitmapPayload::MetadataOnly;
+  }
+  if (hasImmediateTile) {
+    return CompositorTileBitmapPayload::ImmediateOnly;
+  }
+  return activeDragTileNeedsPayload ? CompositorTileBitmapPayload::DragTargetOnly
+                                    : CompositorTileBitmapPayload::MetadataOnly;
+}
+
+void RecordIterationMemoryAttribution(
+    const svg::compositor::CompositorController* compositor,
+    const std::optional<RenderResult::CompositedPreview>& compositedPreview,
+    const svg::RendererBitmap& bitmap,
+    const std::shared_ptr<const svg::RendererTextureSnapshot>& fullCanvasTexture) {
+  const auto breakdown = compositor != nullptr
+                             ? compositor->bitmapMemoryBreakdown()
+                             : svg::compositor::CompositorController::BitmapMemoryBreakdown{};
+  SetRetainedBytes(MemoryCategory::CompositorSegmentBitmaps, breakdown.segmentBitmapBytes);
+  SetRetainedBytes(MemoryCategory::CompositorSegmentTextures, breakdown.segmentTextureBytes);
+  SetRetainedBytes(MemoryCategory::CompositorLayerBitmaps, breakdown.layerBitmapBytes);
+  SetRetainedBytes(MemoryCategory::CompositorLayerTextures, breakdown.layerTextureBytes);
+  SetEntryCount(MemoryCategory::CompositorSegmentBitmaps, breakdown.segmentCount);
+  SetEntryCount(MemoryCategory::CompositorLayerBitmaps, breakdown.layerCount);
+
+  std::uint64_t previewTileBytes = 0;
+  std::uint64_t previewTileCount = 0;
+  if (compositedPreview.has_value()) {
+    for (const RenderResult::CompositedTile& tile : compositedPreview->tiles) {
+      previewTileBytes += tile.bitmap.pixels.size();
+      if (tile.textureSnapshot != nullptr) {
+        const Vector2i dims = tile.textureSnapshot->dimensions();
+        previewTileBytes +=
+            static_cast<std::uint64_t>(dims.x) * static_cast<std::uint64_t>(dims.y) * 4u;
+      }
+      ++previewTileCount;
+    }
+  }
+  SetRetainedBytes(MemoryCategory::RenderResultTiles, previewTileBytes);
+  SetEntryCount(MemoryCategory::RenderResultTiles, previewTileCount);
+  AddTransientBytes(MemoryCategory::RenderResultTiles, previewTileBytes);
+
+  std::uint64_t snapshotBytes = bitmap.pixels.size();
+  if (fullCanvasTexture != nullptr) {
+    const Vector2i dims = fullCanvasTexture->dimensions();
+    snapshotBytes += static_cast<std::uint64_t>(dims.x) * static_cast<std::uint64_t>(dims.y) * 4u;
+  }
+  SetRetainedBytes(MemoryCategory::WorkerFrameSnapshot, snapshotBytes);
+  AddTransientBytes(MemoryCategory::WorkerFrameSnapshot, snapshotBytes);
+}
+
+void UpdateSampleThumbnailOutcomeCounters(SampleThumbnailRenderStats& counters,
+                                          SampleThumbnailRenderOutcome outcome) {
+  if (outcome == SampleThumbnailRenderOutcome::Rendered) {
+    ++counters.rendered;
+  } else if (outcome == SampleThumbnailRenderOutcome::Cancelled) {
+    ++counters.cancelled;
+  }
+}
+
+}  // namespace
+
+void RenderWorker::runCompositorWarmupIteration() {
+  // Re-check cancellation before the first renderer dereference.
+  if (compositor_ != nullptr && compositorDocument_.has_value() &&
+      !cancelCompositorWarmup_.isCancelled()) {
+    svg::SVGDocument& warmupDocument = *compositorDocument_;
+    std::optional<svg::DocumentWriteAccess> documentAccess;
+    PublishRasterWorkPhase(RasterWorkPhase::WarmupAccess);
+    documentAccess.emplace(warmupDocument.writeAccess());
+    PublishRasterWorkPhase(RasterWorkPhase::Warmup);
+    (void)compositor_->warmPendingFirstFrameCaches(cancelCompositorWarmup_);
+  }
+
+  std::function<void()> wake;
+  {
+    std::lock_guard<donner::Mutex> lock(mutex_);
+    compositorWarmupActive_ = false;
+    const bool stopped = std::holds_alternative<ShutdownState>(workerState_);
+    if (!stopped && warmupPausedByBudget_ && compositor_ != nullptr &&
+        compositor_->hasPendingFirstFrameWarmup()) {
+      pendingCompositorWarmup_ = true;
+    }
+    warmupPausedByBudget_ = false;
+    const bool releaseWakePending = std::exchange(compositorWarmupReleaseWakePending_, false);
+    if (releaseWakePending && !stopped) {
+      wake = wakeCallback_;
+    }
+  }
+  notifyAll();
+  if (wake) {
+    wake();
+  }
+}
+
+#if defined(__EMSCRIPTEN__)
+std::unique_ptr<svg::RendererInterface> RenderWorker::createEmscriptenSampleThumbnailRenderer(
+    svg::RendererInterface& effectiveRoot, svg::RendererInterface* workerRoot,
+    bool delaySampleThumbnailRendererCreation) {
+  if (workerRoot != nullptr) {
+    workerRoot->setOffscreenCreationHookForTesting([this, delaySampleThumbnailRendererCreation] {
+      int constructionStart = 0;
+      {
+        std::lock_guard<donner::Mutex> lock(mutex_);
+        constructionStart =
+            static_cast<int>(++sampleThumbnailCounters_.offscreenRendererConstructionStarts);
+        sampleThumbnailCounters_.offscreenRendererConstructionBlocked =
+            delaySampleThumbnailRendererCreation;
+      }
+      delaySampleThumbnailRendererCreationForTesting(delaySampleThumbnailRendererCreation,
+                                                     constructionStart);
+      {
+        std::lock_guard<donner::Mutex> lock(mutex_);
+        sampleThumbnailCounters_.offscreenRendererConstructionBlocked = false;
+      }
+    });
+  }
+  std::unique_ptr<svg::RendererInterface> created = effectiveRoot.createOffscreenInstance();
+  if (workerRoot != nullptr) {
+    workerRoot->setOffscreenCreationHookForTesting({});
+  }
+  return created;
+}
+#endif
+
+svg::RendererInterface* RenderWorker::acquireSampleThumbnailOffscreenRenderer(
+    const SampleThumbnailRenderRequest& request, svg::RendererInterface* workerRoot,
+    bool delaySampleThumbnailRendererCreation) {
+#if defined(__EMSCRIPTEN__)
+  svg::RendererInterface* effectiveRoot =
+      workerRoot != nullptr ? workerRoot : request.nativeRenderer;
+  if (effectiveRoot == nullptr) {
+    return nullptr;
+  }
+  if (sampleThumbnailRenderer_ == nullptr || sampleThumbnailRendererRoot_ != effectiveRoot) {
+    sampleThumbnailRenderer_ = createEmscriptenSampleThumbnailRenderer(
+        *effectiveRoot, workerRoot, delaySampleThumbnailRendererCreation);
+    sampleThumbnailRendererRoot_ = effectiveRoot;
+    if (sampleThumbnailRenderer_ != nullptr) {
+      std::lock_guard<donner::Mutex> lock(mutex_);
+      ++sampleThumbnailCounters_.offscreenRendererCreations;
+    }
+  }
+  return sampleThumbnailRenderer_.get();
+#else
+  (void)workerRoot;
+  (void)delaySampleThumbnailRendererCreation;
+  svg::RendererInterface* requestedRoot = request.nativeRenderer;
+  if (requestedRoot == nullptr) {
+    return nullptr;
+  }
+  if (sampleThumbnailRenderer_ == nullptr || sampleThumbnailRendererRoot_ != requestedRoot) {
+    sampleThumbnailRenderer_ = requestedRoot->createOffscreenInstance();
+    sampleThumbnailRendererRoot_ = requestedRoot;
+    if (sampleThumbnailRenderer_ != nullptr) {
+      std::lock_guard<donner::Mutex> lock(mutex_);
+      ++sampleThumbnailCounters_.offscreenRendererCreations;
+    }
+  }
+  return sampleThumbnailRenderer_.get();
+#endif
+}
+
+void RenderWorker::publishSampleThumbnailResult(
+    SampleThumbnailRenderResult result, const svg::RendererReadbackStats& previewReadbackStats) {
+  std::function<void()> wake;
+  bool notifyStateChange = false;
+  {
+    std::lock_guard<donner::Mutex> lock(mutex_);
+    sampleThumbnailActive_ = false;
+    sampleThumbnailCounters_.readbackCount += previewReadbackStats.count;
+    if (!std::holds_alternative<ShutdownState>(workerState_)) {
+      ++sampleThumbnailCounters_.completed;
+      if (discardActiveSampleThumbnailResult_) {
+        ++sampleThumbnailCounters_.cancelled;
+      } else {
+        UpdateSampleThumbnailOutcomeCounters(sampleThumbnailCounters_, result.outcome);
+        sampleThumbnailResult_.emplace(std::move(result));
+      }
+      discardActiveSampleThumbnailResult_ = false;
+      wake = wakeCallback_;
+      notifyStateChange = true;
+    }
+  }
+  if (notifyStateChange) {
+    notifyAll();
+  }
+  if (wake) {
+    wake();
+  }
+}
+
+void RenderWorker::runSampleThumbnailIteration(SampleThumbnailRenderRequest request,
+                                               svg::RendererInterface* workerRoot,
+                                               bool delaySampleThumbnailRendererCreation) {
+  PublishRasterWorkPhase(RasterWorkPhase::Thumbnail);
+  svg::RendererInterface* offscreenRenderer = acquireSampleThumbnailOffscreenRenderer(
+      request, workerRoot, delaySampleThumbnailRendererCreation);
+  finishSampleThumbnailRendererCreation();
+
+  SampleThumbnailRenderResult result;
+  svg::RendererReadbackStats previewReadbackStats;
+  if (offscreenRenderer == nullptr) {
+    result.kind = request.kind;
+    result.key = request.key;
+    result.taskGeneration = request.taskGeneration;
+    result.fontWakeRevision = request.fontWakeRevision;
+    result.outcome = SampleThumbnailRenderOutcome::RendererUnavailable;
+  } else {
+    const std::chrono::milliseconds delay(
+        sampleThumbnailRenderDelayMsForTesting_.load(std::memory_order_acquire));
+    const ScopedFrameResourceScope resourceScope(*sampleThumbnailRendererRoot_);
+    (void)offscreenRenderer->consumeReadbackStats();
+    result = RenderSampleThumbnail(std::move(request), *offscreenRenderer, cancelSampleThumbnail_,
+                                   delay);
+    previewReadbackStats = offscreenRenderer->consumeReadbackStats();
+  }
+  publishSampleThumbnailResult(std::move(result), previewReadbackStats);
+}
+
+void RenderWorker::resetCompositorForOffMode() {
+  compositor_.reset();
+  compositorDocument_.reset();
+  compositorRenderer_ = nullptr;
+  compositorEntity_ = entt::null;
+  compositorEntities_.clear();
+  compositorInteractionKind_ = svg::compositor::InteractionHint::Selection;
+  publishedCompositedTiles_.clear();
+  std::lock_guard<donner::Mutex> lock(mutex_);
+  retainedStructuralRemaps_.clear();
+}
+
+void RenderWorker::reconstructCompositorForRequest(const RenderRequest& request,
+                                                   svg::SVGDocument& requestDocument,
+                                                   svg::Renderer& requestRenderer,
+                                                   CompositedRenderingMode renderMode) {
+  svg::compositor::CompositorConfig compositorConfig;
+  if (renderMode == CompositedRenderingMode::FilterOnly) {
+    compositorConfig.mandatoryHintScope = svg::compositor::MandatoryHintScope::FilterOnly;
+    compositorConfig.autoPromoteAnimations = false;
+    compositorConfig.complexityBucketing = false;
+  }
+  compositorConfig.deferFirstFrameWarmup = false;
+  if (mode_ == RenderThreadMode::Inline) {
+    compositorConfig.yieldBetweenTiles = [this] {
+      if (compositorWarmupActive_ && inlineIdleDeadline_.has_value() &&
+          std::chrono::steady_clock::now() >= *inlineIdleDeadline_) {
+        warmupPausedByBudget_ = true;
+        cancelCompositorWarmup_.cancel();
+      }
+    };
+  }
+  compositor_.reset();
+  compositorDocument_.emplace(requestDocument);
+  compositor_ = std::make_unique<svg::compositor::CompositorController>(
+      *compositorDocument_, requestRenderer, compositorConfig);
+  compositorRenderer_ = &requestRenderer;
+  compositorEntity_ = entt::null;
+  compositorEntities_.clear();
+  compositorInteractionKind_ = svg::compositor::InteractionHint::Selection;
+  compositorDocumentGeneration_ = request.documentGeneration;
+  publishedCompositedTiles_.clear();
+  compositorReconstructCount_.fetch_add(1, std::memory_order_release);
+  std::lock_guard<donner::Mutex> lock(mutex_);
+  retainedStructuralRemaps_.erase(request.documentGeneration);
+}
+
+void RenderWorker::handleDocumentSwapForRequest(const RenderRequest& request,
+                                                svg::SVGDocument& requestDocument) {
+  assert(compositorDocument_.has_value());
+  *compositorDocument_ = requestDocument;
+  bool remapped = !request.structuralRemap.empty() &&
+                  compositor_->remapAfterStructuralReplace(request.structuralRemap);
+  if (remapped && compositorEntity_ != entt::null) {
+    const auto it = request.structuralRemap.find(compositorEntity_);
+    if (it != request.structuralRemap.end()) {
+      compositorEntity_ = it->second;
+      std::vector<Entity> remappedEntities;
+      remappedEntities.reserve(compositorEntities_.size());
+      for (Entity entity : compositorEntities_) {
+        if (const auto entityIt = request.structuralRemap.find(entity);
+            entityIt != request.structuralRemap.end()) {
+          AppendUniqueEntity(&remappedEntities, entityIt->second);
+        }
+      }
+      compositorEntities_ = std::move(remappedEntities);
+    } else {
+      compositorEntity_ = entt::null;
+      remapped = false;
+    }
+  }
+  if (!remapped) {
+    compositor_->resetAllLayers(/*documentReplaced=*/true);
+    compositorEntity_ = entt::null;
+    compositorEntities_.clear();
+    compositorInteractionKind_ = svg::compositor::InteractionHint::Selection;
+    compositorResetCount_.fetch_add(1, std::memory_order_release);
+  }
+  publishedCompositedTiles_.clear();
+  compositorDocumentGeneration_ = request.documentGeneration;
+  std::lock_guard<donner::Mutex> lock(mutex_);
+  retainedStructuralRemaps_.erase(request.documentGeneration);
+}
+
+void RenderWorker::syncCompositorForRequest(const RenderRequest& request,
+                                            svg::SVGDocument& requestDocument,
+                                            svg::Renderer& requestRenderer) {
+  const CompositedRenderingMode renderMode =
+      compositedRenderingMode_.load(std::memory_order_acquire);
+  const bool renderModeChanged = renderMode != appliedCompositedRenderingMode_;
+  appliedCompositedRenderingMode_ = renderMode;
+  if (renderMode == CompositedRenderingMode::Off && compositor_ != nullptr) {
+    resetCompositorForOffMode();
+  }
+  if (renderMode != CompositedRenderingMode::Off &&
+      (!compositor_ || compositorRenderer_ != &requestRenderer || renderModeChanged)) {
+    reconstructCompositorForRequest(request, requestDocument, requestRenderer, renderMode);
+    return;
+  }
+  const bool documentSwapDetected =
+      compositor_ != nullptr &&
+      (request.documentGeneration != compositorDocumentGeneration_ ||
+       (compositorDocument_.has_value() &&
+        compositorDocument_->handle().get() != requestDocument.handle().get()));
+  if (documentSwapDetected) {
+    handleDocumentSwapForRequest(request, requestDocument);
+  }
+}
+
+bool RenderWorker::applyGeometryDebugOverlayForRequest(svg::Renderer& requestRenderer) {
+  const bool geometryDebugOverlayRequested = geometryDebugOverlay_.load(std::memory_order_acquire);
+  requestRenderer.setDebugGeometryOverlay(geometryDebugOverlayRequested);
+  const bool geometryDebugOverlay = requestRenderer.debugGeometryOverlay();
+  if (geometryDebugOverlay != appliedGeometryDebugOverlay_) {
+    appliedGeometryDebugOverlay_ = geometryDebugOverlay;
+    if (compositor_ != nullptr) {
+      compositor_->resetAllLayers();
+      compositorResetCount_.fetch_add(1, std::memory_order_release);
+    }
+    compositorEntity_ = entt::null;
+    compositorEntities_.clear();
+    compositorInteractionKind_ = svg::compositor::InteractionHint::Selection;
+    publishedCompositedTiles_.clear();
+  }
+  return geometryDebugOverlay;
+}
+
+void RenderWorker::demoteRemovedEntities(const std::vector<Entity>& desiredEntities) {
+  for (Entity oldEntity : compositorEntities_) {
+    if (!ContainsEntity(desiredEntities, oldEntity)) {
+      compositor_->demoteEntity(oldEntity);
+    }
+  }
+  compositorEntities_.clear();
+  compositorEntity_ = entt::null;
+  compositorInteractionKind_ = svg::compositor::InteractionHint::Selection;
+}
+
+void RenderWorker::promoteDesiredEntities(const std::vector<Entity>& desiredEntities,
+                                          svg::compositor::InteractionHint desiredKind,
+                                          InteractionPromotionOutcome& interactionPromotion) {
+  for (Entity entity : desiredEntities) {
+    interactionPromotion = InteractionPromotionOutcome{
+        .requested = true,
+        .entity = entity,
+        .retainedBitmapBytes = compositor_->totalBitmapMemory(),
+        .memoryBudgetBytes = compositor_->retainedMemoryBudgetBytes(),
+    };
+    const auto promoteResult = compositor_->promoteEntity(entity, desiredKind);
+    interactionPromotion.result = promoteResult.code;
+    if (promoteResult.promotedLayer()) {
+      AppendUniqueEntity(&compositorEntities_, entity);
+      if (compositorEntity_ == entt::null) {
+        compositorEntity_ = entity;
+      }
+      compositorInteractionKind_ = desiredKind;
+    }
+  }
+  if (compositorEntities_.empty()) {
+    compositorEntity_ = entt::null;
+  }
+}
+
+void RenderWorker::syncPromotionsForRequest(const RenderRequest& request,
+                                            const std::vector<Entity>& desiredEntities,
+                                            svg::compositor::InteractionHint desiredKind,
+                                            InteractionPromotionOutcome& interactionPromotion) {
+  if (compositor_ == nullptr) {
+    return;
+  }
+  const bool entityChanged = !SameEntityList(compositorEntities_, desiredEntities);
+  const bool kindUpgrade =
+      !desiredEntities.empty() &&
+      compositorInteractionKind_ == svg::compositor::InteractionHint::Selection &&
+      desiredKind == svg::compositor::InteractionHint::ActiveDrag;
+  if (entityChanged) {
+    demoteRemovedEntities(desiredEntities);
+  }
+  if (entityChanged || kindUpgrade) {
+    promoteDesiredEntities(desiredEntities, desiredKind, interactionPromotion);
+  }
+  if (request.dragPreview.has_value() && request.dragPreview->forceLayerRasterization) {
+    for (Entity entity : DragPreviewEntities(*request.dragPreview)) {
+      compositor_->markPromotedLayerDirty(entity);
+    }
+  }
+  const bool desiredPromotionIncomplete =
+      !desiredEntities.empty() &&
+      !compositor_->interactionLayersCover(compositorEntities_, desiredEntities);
+  compositor_->setTightBoundedSegmentsEnabled(
+      tightBoundedSegments_.load(std::memory_order_acquire));
+  compositor_->setSkipMainComposeDuringSplit(CanSkipPreviewMainCompose(
+      request.dragPreview.has_value(), !desiredPromotionIncomplete, !desiredEntities.empty(),
+      request.captureCpuSnapshot, request.overviewInfillOnly));
+}
+
+bool RenderWorker::executeRenderPass(
+    const svg::RenderViewport& viewport, const Transform2d& surfaceFromCanvas,
+    svg::Renderer& requestRenderer, svg::SVGDocument& requestDocument,
+    const std::vector<Entity>& desiredEntities, svg::compositor::InteractionHint desiredKind,
+    InteractionPromotionOutcome& interactionPromotion, int& compositorRenderCount,
+    std::optional<svg::compositor::CompositorController::RenderFrameStats>& earlierRenderStats) {
+  const ScopedHeapDelta renderFrameHeapDelta(MemoryStage::WorkerRenderFrame);
+  if (compositor_ == nullptr) {
+    svg::RendererDriver directDriver(requestRenderer);
+    return directDriver.drawInterruptibly(requestDocument, viewport, surfaceFromCanvas,
+                                          [this]() { return cancelRender_.isCancelled(); });
+  }
+
+  const auto syncWorkerPromotions = [this]() {
+    std::erase_if(compositorEntities_,
+                  [this](Entity entity) { return !compositor_->isPromoted(entity); });
+    compositorEntity_ = compositorEntities_.empty() ? entt::null : compositorEntities_.front();
+    if (compositorEntity_ == entt::null) {
+      compositorInteractionKind_ = svg::compositor::InteractionHint::Selection;
+    }
+  };
+  bool renderCompleted = compositor_->renderFrame(viewport, cancelRender_, surfaceFromCanvas);
+  ++compositorRenderCount;
+  if (!renderCompleted) {
+    return false;
+  }
+
+  syncWorkerPromotions();
+  bool promotionAddedAfterPrepare = false;
+  for (Entity entity : desiredEntities) {
+    if (compositor_->isPromoted(entity)) {
+      continue;
+    }
+    interactionPromotion = InteractionPromotionOutcome{
+        .requested = true,
+        .entity = entity,
+        .retainedBitmapBytes = compositor_->totalBitmapMemory(),
+        .memoryBudgetBytes = compositor_->retainedMemoryBudgetBytes(),
+    };
+    const auto promoteResult = compositor_->promoteEntity(entity, desiredKind);
+    interactionPromotion.result = promoteResult.code;
+    if (promoteResult.promotedLayer()) {
+      AppendUniqueEntity(&compositorEntities_, entity);
+      promotionAddedAfterPrepare = true;
+    }
+  }
+  if (promotionAddedAfterPrepare) {
+    compositorEntity_ = compositorEntities_.front();
+    compositorInteractionKind_ = desiredKind;
+    earlierRenderStats = compositor_->lastRenderFrameStats();
+    ++compositorRenderCount;
+    renderCompleted = compositor_->renderFrame(viewport, cancelRender_, surfaceFromCanvas);
+    if (renderCompleted) {
+      syncWorkerPromotions();
+    }
+  }
+  return renderCompleted;
+}
+
+bool RenderWorker::publishedTextureMatches(const std::string& tileId,
+                                           RenderResult::CompositedTile::Kind kind,
+                                           std::uint64_t generation, const Vector2i& bitmapDims,
+                                           const Vector2i& outputCanvasSize) const {
+  const auto it = publishedCompositedTiles_.find(tileId);
+  return it != publishedCompositedTiles_.end() && it->second.kind == kind &&
+         it->second.generation == generation && it->second.bitmapDims == bitmapDims &&
+         it->second.rasterCanvasSize == outputCanvasSize;
+}
+
+namespace {
+struct TileReuseScanState {
+  bool canReuseNonDragTextures = false;
+  std::size_t activeDragTilesAvailable = 0u;
+  bool activeDragTileNeedsPayload = false;
+  bool hasImmediateTile = false;
+};
+
+bool InspectTileForPayloadReuse(const svg::compositor::CompositorTile& ct, bool matches,
+                                bool metadataReuseRequest, bool activeDragRequest,
+                                bool currentActiveDragLayer, TileReuseScanState& state) {
+  if (currentActiveDragLayer) {
+    ++state.activeDragTilesAvailable;
+  }
+  if (OutputTileKind(ct) == RenderResult::CompositedTile::Kind::Immediate) {
+    state.hasImmediateTile = true;
+    if (metadataReuseRequest && !matches) {
+      state.canReuseNonDragTextures = false;
+      return false;
+    }
+    return true;
+  }
+  if (currentActiveDragLayer) {
+    state.activeDragTileNeedsPayload = !matches;
+    return true;
+  }
+  if (!(ct.isDragTarget && activeDragRequest) && !matches) {
+    state.canReuseNonDragTextures = false;
+    return false;
+  }
+  return true;
+}
+}  // namespace
+
+svg::compositor::CompositorTileBitmapPayload RenderWorker::chooseCompositedPreviewPayload(
+    const std::vector<svg::compositor::CompositorTile>& compositorTiles,
+    const std::vector<Entity>& dragPreviewEntities, const Vector2i& outputCanvasSize,
+    bool activeDragRequest) const {
+  const bool metadataReuseRequest =
+      activeDragRequest ||
+      compositorInteractionKind_ == svg::compositor::InteractionHint::ActiveDrag;
+  TileReuseScanState state{.canReuseNonDragTextures = !publishedCompositedTiles_.empty()};
+  for (const auto& ct : compositorTiles) {
+    if (ct.bitmapDims.x <= 0 || ct.bitmapDims.y <= 0) {
+      continue;
+    }
+    const bool matches = publishedTextureMatches(OutputTileId(ct), OutputTileKind(ct),
+                                                 ct.generation, ct.bitmapDims, outputCanvasSize);
+    const bool currentActiveDragLayer =
+        activeDragRequest && ContainsEntity(dragPreviewEntities, ct.layerEntity);
+    if (!InspectTileForPayloadReuse(ct, matches, metadataReuseRequest, activeDragRequest,
+                                    currentActiveDragLayer, state)) {
+      break;
+    }
+  }
+  if (activeDragRequest && state.activeDragTilesAvailable < dragPreviewEntities.size()) {
+    state.canReuseNonDragTextures = false;
+  }
+  return SelectTileBitmapPayload(state.canReuseNonDragTextures, metadataReuseRequest,
+                                 state.activeDragTileNeedsPayload, state.hasImmediateTile);
+}
+
+std::optional<RenderResult::CompositedTile> RenderWorker::buildCompositedPreviewTile(
+    svg::compositor::CompositorTile& ct, const EditorRasterViewport& rasterViewport,
+    const Transform2d& documentFromOutput, const Box2d& documentViewBox,
+    const Vector2i& outputCanvasSize, svg::Renderer& requestRenderer, bool& cancelled) {
+  if (ct.bitmapDims.x <= 0 || ct.bitmapDims.y <= 0) {
+    return std::nullopt;
+  }
+  const std::string tileId = OutputTileId(ct);
+  const auto kind = OutputTileKind(ct);
+  const bool hasPayload = !ct.bitmap.empty() || ct.textureSnapshot != nullptr;
+  const bool metadataOnly =
+      publishedTextureMatches(tileId, kind, ct.generation, ct.bitmapDims, outputCanvasSize);
+  if (!metadataOnly && !hasPayload) {
+    return std::nullopt;
+  }
+  RenderResult::CompositedTile tile;
+  tile.kind = kind;
+  tile.id = tileId;
+  tile.layerEntity = ct.layerEntity;
+  tile.generation = ct.generation;
+  tile.bitmapDimsPx = ct.bitmapDims;
+  tile.rasterCanvasSize = outputCanvasSize;
+  tile.canvasOffsetDoc =
+      documentFromOutput.transformPosition(ct.canvasOffsetPx) - documentViewBox.topLeft;
+  tile.bitmapDimsDoc = documentFromOutput.transformVector(
+      Vector2d(static_cast<double>(ct.bitmapDims.x), static_cast<double>(ct.bitmapDims.y)));
+  if (ct.layerEntity != entt::null) {
+    tile.documentFromCachedDocument =
+        rasterViewport.outputFromDocument * ct.canvasFromBitmap * documentFromOutput;
+    tile.dragTranslationDoc = tile.documentFromCachedDocument.translation();
+  }
+  tile.isDragTarget = ct.isDragTarget;
+  if (!metadataOnly) {
+    tile.bitmap = std::move(ct.bitmap);
+    tile.textureSnapshot = std::move(ct.textureSnapshot);
+    if (!CanPresentTilePayload(requestRenderer.requiresTextureSnapshotPresentation(), tile.bitmap,
+                               tile.textureSnapshot,
+                               [this]() { return cancelRender_.isCancelled(); })) {
+      cancelled = true;
+      return std::nullopt;
+    }
+  }
+  return tile;
+}
+
+std::optional<RenderResult::CompositedPreview> RenderWorker::buildCompositedPreviewForRequest(
+    const RenderRequest& request, const EditorRasterViewport& rasterViewport,
+    const Box2d& documentViewBox, const Vector2i& outputCanvasSize, bool activeDragRequest,
+    bool desiredPromotionCoverageComplete, svg::Renderer& requestRenderer) {
+  if (!CanPublishCompositorTiles(compositor_.get()) ||
+      !compositor_->hasCompleteTileSetForPresentation()) {
+    return std::nullopt;
+  }
+  const std::vector<Entity> dragPreviewEntities = request.dragPreview.has_value()
+                                                      ? DragPreviewEntities(*request.dragPreview)
+                                                      : std::vector<Entity>();
+  using svg::compositor::CompositorTileBitmapPayload;
+  auto compositorTiles =
+      compositor_->snapshotTilesForUpload(CompositorTileBitmapPayload::MetadataOnly);
+  const CompositorTileBitmapPayload payload = chooseCompositedPreviewPayload(
+      compositorTiles, dragPreviewEntities, outputCanvasSize, activeDragRequest);
+  if (payload != CompositorTileBitmapPayload::MetadataOnly) {
+    compositorTiles = compositor_->snapshotTilesForUpload(payload);
+  }
+  const Transform2d documentFromOutput = rasterViewport.outputFromDocument.inverse();
+  std::vector<RenderResult::CompositedTile> previewTiles;
+  previewTiles.reserve(compositorTiles.size());
+  for (auto& ct : compositorTiles) {
+    bool cancelled = false;
+    std::optional<RenderResult::CompositedTile> tile =
+        buildCompositedPreviewTile(ct, rasterViewport, documentFromOutput, documentViewBox,
+                                   outputCanvasSize, requestRenderer, cancelled);
+    if (cancelled) {
+      return std::nullopt;
+    }
+    if (tile.has_value()) {
+      previewTiles.push_back(std::move(*tile));
+    }
+  }
+  if (previewTiles.empty()) {
+    return std::nullopt;
+  }
+  return RenderResult::CompositedPreview{
+      .tiles = std::move(previewTiles),
+      .entity = desiredPromotionCoverageComplete ? compositorEntity_ : entt::null,
+      .interactionKind = request.dragPreview.has_value()
+                             ? request.dragPreview->interactionKind
+                             : svg::compositor::InteractionHint::Selection,
+      .representedDragPreview = request.dragPreview,
+  };
+}
+
+void RenderWorker::finalizePresentationOutput(
+    const RenderRequest& request, const EditorRasterViewport& rasterViewport,
+    const Box2d& documentViewBox, bool geometryDebugOverlay, svg::Renderer& requestRenderer,
+    const svg::RendererReadbackStats& compositorReadbackStats,
+    const svg::RendererReadbackStats& handoffReadbackStats,
+    std::optional<RenderResult::CompositedPreview>& compositedPreview, svg::RendererBitmap& bitmap,
+    RenderResult::WorkerTimingBreakdown& workerTiming) {
+  (void)request.selection;
+  std::shared_ptr<const svg::RendererTextureSnapshot> fullCanvasTexture;
+  const bool fullCanvasPresentationAllowed =
+      FullCanvasPresentationAllowed(compositor_.get(), compositedPreview.has_value(),
+                                    request.overviewInfillOnly, geometryDebugOverlay);
+  const PresentationSnapshotPlan snapshotPlan = ChoosePresentationSnapshotPlan(
+      compositedPreview.has_value(), fullCanvasPresentationAllowed,
+      requestRenderer.requiresTextureSnapshotPresentation(), request.captureCpuSnapshot);
+  {
+    const auto finalSnapshotStart = std::chrono::steady_clock::now();
+    const ScopedHeapDelta finalSnapshotHeapDelta(MemoryStage::WorkerFinalSnapshot);
+    CaptureFrameSnapshotsForResult(requestRenderer, snapshotPlan, bitmap, fullCanvasTexture,
+                                   workerTiming, [this]() { return cancelRender_.isCancelled(); });
+    workerTiming.finalSnapshotMs = ElapsedMsSince(finalSnapshotStart);
+  }
+  const svg::RendererReadbackStats finalReadbackStats = requestRenderer.consumeReadbackStats();
+  ApplyReadbackTimingStats(workerTiming, compositorReadbackStats, handoffReadbackStats,
+                           finalReadbackStats);
+  noteGpuWaitOutcome(finalReadbackStats);
+
+  const bool hasFullCanvasPresentation = requestRenderer.requiresTextureSnapshotPresentation()
+                                             ? fullCanvasTexture != nullptr
+                                             : !bitmap.empty();
+  if (!compositedPreview.has_value() && hasFullCanvasPresentation) {
+    UTILS_RELEASE_ASSERT_MSG(
+        fullCanvasPresentationAllowed,
+        "A non-Off editor render produced no compositor tiles. Refusing monolithic full-canvas "
+        "presentation.");
+    const Entity previewEntity = compositor_ != nullptr ? compositorEntity_ : entt::null;
+    const svg::compositor::InteractionHint interactionKind =
+        request.dragPreview.has_value() ? request.dragPreview->interactionKind
+                                        : svg::compositor::InteractionHint::Selection;
+    UTILS_RELEASE_ASSERT_MSG(
+        fullCanvasPayloadGeneration_ != std::numeric_limits<std::uint64_t>::max(),
+        "Full-canvas payload generation exhausted; refusing to alias a fresh raster payload.");
+    compositedPreview = BuildFullCanvasCompositedPreview(
+        documentViewBox, bitmap, std::move(fullCanvasTexture), ++fullCanvasPayloadGeneration_,
+        previewEntity, interactionKind, rasterViewport, request.dragPreview);
+    if (geometryDebugOverlay) {
+      compositedPreview->tiles.front().kind = RenderResult::CompositedTile::Kind::Immediate;
+      compositedPreview->tiles.front().id = "geometry-debug-flat";
+    }
+  }
+  workerTiming.nothingToPresent = !compositedPreview.has_value();
+  RecordIterationMemoryAttribution(compositor_.get(), compositedPreview, bitmap, fullCanvasTexture);
+}
+
+void RenderWorker::publishCompletedRender(
+    const RenderRequest& request, const EditorRasterViewport& rasterViewport,
+    const Vector2i& outputCanvasSize, bool activeDragRequest,
+    std::chrono::steady_clock::time_point workerStart,
+    std::shared_ptr<const CapturedPresentation> capturedPresentation,
+    std::vector<svg::FontFaceDependency> fontDependencies, svg::RendererBitmap bitmap,
+    std::optional<RenderResult::CompositedPreview> compositedPreview,
+    const svg::compositor::CompositorController::FastPathCounters& fastPathCountersBeforeRender,
+    int compositorRenderCount,
+    const std::optional<svg::compositor::CompositorController::RenderFrameStats>&
+        earlierRenderStats,
+    const InteractionPromotionOutcome& interactionPromotion,
+    RenderResult::WorkerTimingBreakdown& workerTiming) {
+  std::function<void()> wake;
+  bool notifyStateChange = false;
+  {
+    std::lock_guard<donner::Mutex> lock(mutex_);
+    if (auto* rendering = std::get_if<RenderingState>(&workerState_)) {
+      if (!rendering->pendingRequest.has_value()) {
+        DoneState done;
+        done.result.capturedPresentation = std::move(capturedPresentation);
+        done.result.bitmap = std::move(bitmap);
+        done.result.compositedPreview = std::move(compositedPreview);
+        done.result.rasterViewport = rasterViewport;
+        done.result.viewport = request.viewport;
+        done.result.overviewInfillOnly = request.overviewInfillOnly;
+        done.result.presentationCoverageRepair = request.presentationCoverageRepair;
+        done.result.presentationRepairReason = request.presentationRepairReason;
+        done.result.version = request.version;
+        done.result.cpuSnapshotRequestId = request.cpuSnapshotRequestId;
+        done.result.documentGeneration = request.documentGeneration;
+        done.result.fontResourceRevision = request.fontResourceRevision;
+        done.result.fontDependencies = std::move(fontDependencies);
+        done.presentationHoldPollsRemaining = replayResultHoldFramesForTesting_;
+        lastFastPathCounters_ = FastPathCountersOf(compositor_);
+        done.result.compositorFastPathDelta =
+            FastPathCountersDelta(fastPathCountersBeforeRender, lastFastPathCounters_);
+        lastCompositorRenderFrameStats_ =
+            compositor_ != nullptr ? compositor_->lastRenderFrameStats()
+                                   : svg::compositor::CompositorController::RenderFrameStats{};
+        done.result.compositorRenderCount = compositorRenderCount;
+        done.result.compositorFrameStats =
+            CombineIterationRenderFrameStats(earlierRenderStats, lastCompositorRenderFrameStats_);
+        done.result.interactionPromotion = interactionPromotion;
+        if (compositorDiagnosticsEnabled_.load(std::memory_order_acquire)) {
+          const auto diagnosticsStart = std::chrono::steady_clock::now();
+          if (compositor_ != nullptr) {
+            const auto thumbnailMode =
+                activeDragRequest
+                    ? svg::compositor::CompositorController::SnapshotThumbnails::Omit
+                    : svg::compositor::CompositorController::SnapshotThumbnails::Include;
+            lastLayerInspectorRows_ = compositor_->snapshotLayerInspectorRows(thumbnailMode);
+            lastSegmentInspectorRows_ = compositor_->snapshotSegmentInspectorRows();
+            lastCompositeTiles_ = compositor_->snapshotCompositeTiles(thumbnailMode);
+            lastStateSnapshot_ = compositor_->snapshotState();
+          } else {
+            lastLayerInspectorRows_.clear();
+            lastSegmentInspectorRows_.clear();
+            lastCompositeTiles_.clear();
+            lastStateSnapshot_ = {};
+          }
+          workerTiming.diagnosticsMs = ElapsedMsSince(diagnosticsStart);
+        }
+        lastWorkerCompositorEntity_ = compositorEntity_;
+        lastDocumentCanvasSize_ = outputCanvasSize;
+        const auto workerEnd = std::chrono::steady_clock::now();
+        done.result.workerMs =
+            std::chrono::duration<double, std::milli>(workerEnd - workerStart).count();
+        done.result.workerTiming = workerTiming;
+        done.result.workerCompletedAt = workerEnd;
+        workerState_ = std::move(done);
+        wake = wakeCallback_;
+        notifyStateChange = true;
+      }
+    } else if (std::holds_alternative<CancellingState>(workerState_)) {
+      workerState_ = IdleState{};
+      wake = wakeCallback_;
+      notifyStateChange = true;
+    }
+  }
+  if (notifyStateChange) {
+    notifyAll();
+  }
+  if (wake) {
+    wake();
+  }
+}
+
+void RenderWorker::finishCancelledForegroundIteration(svg::Renderer& requestRenderer) {
+  noteGpuWaitOutcome(requestRenderer.consumeReadbackStats());
+  cancelledRenderCount_.fetch_add(1, std::memory_order_release);
+  std::function<void()> wake;
+  bool notifyStateChange = false;
+  {
+    std::lock_guard<donner::Mutex> lock(mutex_);
+    if (std::holds_alternative<CancellingState>(workerState_)) {
+      workerState_ = IdleState{};
+      wake = wakeCallback_;
+      notifyStateChange = true;
+    }
+  }
+  if (notifyStateChange) {
+    notifyAll();
+  }
+  if (wake) {
+    wake();
+  }
+}
+
+void RenderWorker::runForegroundIteration(RenderRequest& request, svg::Renderer& requestRenderer,
+                                          RenderResult::WorkerTimingBreakdown& workerTiming) {
+  PublishRasterWorkPhase(RasterWorkPhase::RenderSetup);
+  const auto workerDequeuedAt = std::chrono::steady_clock::now();
+  workerTiming.queueWaitMs = QueueWaitMs(request.queuedAt, workerDequeuedAt);
+  (void)requestRenderer.consumeReadbackStats();
+  svg::SVGDocument& requestDocument = request.lease.document();
+
+  ZoneScopedN("RenderWorker::workerIteration");
+  const ScopedHeapDelta workerIterationHeapDelta(MemoryStage::WorkerOther);
+  const auto workerStart = std::chrono::steady_clock::now();
+#ifdef __EMSCRIPTEN__
+  const gpu::browser::BrowserGpuOwnerDispatchTotals gpuOwnerDispatchesAtStart =
+      gpu::browser::ReadBrowserGpuOwnerDispatchTotals();
+#endif
+  workerTiming.dequeueToStartMs =
+      std::chrono::duration<double, std::milli>(workerStart - workerDequeuedAt).count();
+
+  std::optional<svg::DocumentWriteAccess> documentAccess;
+  PublishRasterWorkPhase(RasterWorkPhase::DocumentAccess);
+  documentAccess.emplace(requestDocument.writeAccess());
+  PublishRasterWorkPhase(RasterWorkPhase::Rendering);
+#ifdef __EMSCRIPTEN__
+  TraceRasterDocumentTime(requestDocument.currentTime());
+#endif
+  const auto documentLockAcquiredAt = std::chrono::steady_clock::now();
+  const auto releaseDocumentAccess = [&]() {
+    workerTiming.documentWriteLockMs = ElapsedMsSince(documentLockAcquiredAt);
+    documentAccess.reset();
+  };
+  const EditorRasterViewport rasterViewport =
+      EffectiveRasterViewportForRequest(requestDocument, request.rasterViewport);
+
+  syncCompositorForRequest(request, requestDocument, requestRenderer);
+  const bool geometryDebugOverlay = applyGeometryDebugOverlayForRequest(requestRenderer);
+
+  InteractionPromotionOutcome interactionPromotion;
+  const std::vector<Entity> desiredEntities = (geometryDebugOverlay || compositor_ == nullptr)
+                                                  ? std::vector<Entity>()
+                                                  : DesiredCompositorEntities(request);
+  const svg::compositor::InteractionHint desiredKind = DesiredInteractionKind(request);
+  syncPromotionsForRequest(request, desiredEntities, desiredKind, interactionPromotion);
+
+  const Vector2i semanticCanvasSize = requestDocument.canvasSize();
+  const Box2d documentViewBox = requestDocument.svgElement().viewBox().value_or(Box2d::FromXYWH(
+      0, 0, static_cast<double>(semanticCanvasSize.x), static_cast<double>(semanticCanvasSize.y)));
+  const Vector2i outputCanvasSize = rasterViewport.outputSizePx;
+  const svg::RenderViewport viewport{
+      .size = Vector2d(outputCanvasSize.x, outputCanvasSize.y),
+      .devicePixelRatio = 1.0,
+  };
+  const Transform2d surfaceFromCanvas =
+      requestDocument.canvasFromDocumentTransform().inverse() * rasterViewport.outputFromDocument;
+  const bool activeDragRequest = IsActiveDragRequest(request);
+  workerTiming.setupMs = ElapsedMsSince(workerStart);
+
+  const svg::compositor::CompositorController::FastPathCounters fastPathCountersBeforeRender =
+      FastPathCountersOf(compositor_);
+  int compositorRenderCount = 0;
+  std::optional<svg::compositor::CompositorController::RenderFrameStats> earlierRenderStats;
+  bool renderCompleted = runReplayRenderDelay();
+  if (renderCompleted) {
+    ZoneScopedN("Compositor::renderFrame");
+    const auto renderFrameStart = std::chrono::steady_clock::now();
+    renderCompleted = executeRenderPass(
+        viewport, surfaceFromCanvas, requestRenderer, requestDocument, desiredEntities, desiredKind,
+        interactionPromotion, compositorRenderCount, earlierRenderStats);
+    workerTiming.renderFrameMs = ElapsedMsSince(renderFrameStart);
+  }
+  if (!renderCompleted || cancelRender_.isCancelled()) {
+    releaseDocumentAccess();
+    finishCancelledForegroundIteration(requestRenderer);
+    return;
+  }
+  const bool desiredPromotionCoverageComplete =
+      compositor_ != nullptr && !desiredEntities.empty() &&
+      compositor_->interactionLayersCover(compositorEntities_, desiredEntities);
+
+  const auto captured = CapturePresentationForRequest(request, requestDocument, compositorEntities_,
+                                                      desiredPromotionCoverageComplete);
+  releaseDocumentAccess();
+  NotifyDocumentCapturedForTesting(request);
+
+  PublishRasterWorkPhase(RasterWorkPhase::Publishing);
+  const svg::RendererReadbackStats compositorReadbackStats = requestRenderer.consumeReadbackStats();
+  noteGpuWaitOutcome(compositorReadbackStats);
+
+  std::optional<RenderResult::CompositedPreview> compositedPreview;
+  {
+    const auto buildPreviewStart = std::chrono::steady_clock::now();
+    const ScopedHeapDelta buildPreviewHeapDelta(MemoryStage::WorkerBuildPreview);
+    compositedPreview = buildCompositedPreviewForRequest(
+        request, rasterViewport, documentViewBox, outputCanvasSize, activeDragRequest,
+        desiredPromotionCoverageComplete, requestRenderer);
+    if (withholdCompositorTilesForTesting_.load(std::memory_order_acquire)) {
+      compositedPreview.reset();
+    }
+    workerTiming.buildPreviewMs = ElapsedMsSince(buildPreviewStart);
+  }
+  const svg::RendererReadbackStats handoffReadbackStats = requestRenderer.consumeReadbackStats();
+  noteGpuWaitOutcome(handoffReadbackStats);
+
+  svg::RendererBitmap bitmap;
+  finalizePresentationOutput(request, rasterViewport, documentViewBox, geometryDebugOverlay,
+                             requestRenderer, compositorReadbackStats, handoffReadbackStats,
+                             compositedPreview, bitmap, workerTiming);
+  waitAtCompletionBarrierForTesting();
+#ifdef __EMSCRIPTEN__
+  ApplyGpuOwnerDispatchDelta(workerTiming, gpuOwnerDispatchesAtStart,
+                             gpu::browser::ReadBrowserGpuOwnerDispatchTotals());
+#endif
+  publishCompletedRender(
+      request, rasterViewport, outputCanvasSize, activeDragRequest, workerStart, captured.geometry,
+      captured.fonts, std::move(bitmap), std::move(compositedPreview), fastPathCountersBeforeRender,
+      compositorRenderCount, earlierRenderStats, interactionPromotion, workerTiming);
+}
+
+#if DONNER_THREADING_ENABLED
 void RenderWorker::workerLoop() {
 #if defined(__EMSCRIPTEN__)
-  // C++ renderer state belongs to this worker; browser GPU primitives run on the app owner.
   svg::Renderer workerRenderer = CreateSerialRenderer();
   const RasterTaskYieldScope rasterTaskYield;
 #endif
-  std::unique_ptr<svg::RendererInterface> sampleThumbnailRenderer;
-  svg::RendererInterface* sampleThumbnailRendererRoot = nullptr;
+  struct ScopedThumbnailRendererCleanup {
+    std::unique_ptr<svg::RendererInterface>& renderer;
+    svg::RendererInterface*& root;
+    ~ScopedThumbnailRendererCleanup() {
+      renderer.reset();
+      root = nullptr;
+    }
+  } thumbnailRendererCleanup{sampleThumbnailRenderer_, sampleThumbnailRendererRoot_};
 
   while (true) {
 #ifdef __EMSCRIPTEN__
-    // The worker may park below. Calls it deferred to the GPU owner, such as releases and writes
-    // after a frame's last submission, go now rather than with whatever round trip comes next.
     gpu::browser::FlushBrowserDeferredCallsOnThisThread();
 #endif
     PublishRasterWorkPhase(RasterWorkPhase::IdleMaintenance);
@@ -1407,18 +2572,14 @@ void RenderWorker::workerLoop() {
     std::optional<RenderRequest> requestStorage;
     std::optional<SampleThumbnailRenderRequest> sampleThumbnailStorage;
     bool runCompositorWarmup = false;
-    [[maybe_unused]] bool delaySampleThumbnailRendererCreation = false;
+    bool delaySampleThumbnailRendererCreation = false;
     {
-      std::unique_lock<std::mutex> lock(mutex_, std::defer_lock);
+      std::unique_lock<donner::Mutex> lock(mutex_, std::defer_lock);
       if (!waitForRenderOrIdleMaintenance(lock, workerTiming)) {
-        continue;  // A mailbox wake or completion timer needs maintenance, not a render.
+        continue;
       }
       waitForReplayDocumentAccess(lock);
       if (std::holds_alternative<ShutdownState>(workerState_)) {
-#ifdef __EMSCRIPTEN__
-        // `workerRenderer` is destroyed here in Emscripten builds, i.e. on
-        // the worker thread, mirroring its construction.
-#endif
         return;
       }
       if (finishCancelledBeforeRender(lock)) {
@@ -1429,9 +2590,6 @@ void RenderWorker::workerLoop() {
                "Rendering worker state requires a pending request while waiting");
         requestStorage.emplace(std::move(*rendering->pendingRequest));
         rendering->pendingRequest.reset();
-        // A cancel from an earlier iteration is stale. Reset it here, under the lock that
-        // `cancelInFlight` and `shutdown` take, so a cancel aimed at this render can never land
-        // before the reset and be lost.
         cancelRender_.reset();
       } else {
         assert(std::holds_alternative<IdleState>(workerState_));
@@ -1451,10 +2609,10 @@ void RenderWorker::workerLoop() {
           foregroundHandoffCountedForRendererCreation_ = false;
 #if defined(__EMSCRIPTEN__)
           delaySampleThumbnailRendererCreation = prepareSampleThumbnailRendererForRequest(
-              sampleThumbnailRenderer, sampleThumbnailRendererRoot, &workerRenderer);
+              sampleThumbnailRenderer_, sampleThumbnailRendererRoot_, &workerRenderer);
 #else
           delaySampleThumbnailRendererCreation = prepareSampleThumbnailRendererForRequest(
-              sampleThumbnailRenderer, sampleThumbnailRendererRoot,
+              sampleThumbnailRenderer_, sampleThumbnailRendererRoot_,
               sampleThumbnailStorage->nativeRenderer);
 #endif
           ++sampleThumbnailCounters_.started;
@@ -1463,1022 +2621,28 @@ void RenderWorker::workerLoop() {
     }
 
     if (runCompositorWarmup) {
-      // Re-check the cancel signal after dequeue: a document swap or
-      // cancelInFlight between the dequeue above and this call tears down the
-      // lease renderer the compositor is bound to, and the warmup's first
-      // renderer dereference happens before any in-pass cancellation poll.
-      if (compositor_ != nullptr && compositorDocument_.has_value() &&
-          !cancelCompositorWarmup_.isCancelled()) {
-        svg::SVGDocument& warmupDocument = *compositorDocument_;
-        std::optional<svg::DocumentWriteAccess> documentAccess;
-        PublishRasterWorkPhase(RasterWorkPhase::WarmupAccess);
-        documentAccess.emplace(warmupDocument.writeAccess());
-        PublishRasterWorkPhase(RasterWorkPhase::Warmup);
-        (void)compositor_->warmPendingFirstFrameCaches(cancelCompositorWarmup_);
-      }
-
-      std::function<void()> wake;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        compositorWarmupActive_ = false;
-        const bool releaseWakePending = std::exchange(compositorWarmupReleaseWakePending_, false);
-        if (releaseWakePending && !std::holds_alternative<ShutdownState>(workerState_)) {
-          // Speculative work changes no visible state, including when a foreground render
-          // preempts it. Wake only a caller that explicitly registered against the document
-          // guard's release; the foreground render supplies its own completion wake.
-          wake = wakeCallback_;
-        }
-      }
-      cv_.notify_all();
-      if (wake) {
-        wake();
-      }
+      runCompositorWarmupIteration();
       continue;
     }
-
     if (sampleThumbnailStorage.has_value()) {
-      PublishRasterWorkPhase(RasterWorkPhase::Thumbnail);
-      svg::RendererInterface* offscreenRenderer = nullptr;
 #if defined(__EMSCRIPTEN__)
-      if (sampleThumbnailRenderer == nullptr || sampleThumbnailRendererRoot != &workerRenderer) {
-        workerRenderer.setOffscreenCreationHookForTesting([this,
-                                                           delaySampleThumbnailRendererCreation] {
-          int constructionStart = 0;
-          {
-            std::lock_guard<std::mutex> lock(mutex_);
-            constructionStart =
-                static_cast<int>(++sampleThumbnailCounters_.offscreenRendererConstructionStarts);
-            sampleThumbnailCounters_.offscreenRendererConstructionBlocked =
-                delaySampleThumbnailRendererCreation;
-          }
-          delaySampleThumbnailRendererCreationForTesting(delaySampleThumbnailRendererCreation,
-                                                         constructionStart);
-          {
-            std::lock_guard<std::mutex> lock(mutex_);
-            sampleThumbnailCounters_.offscreenRendererConstructionBlocked = false;
-          }
-        });
-        sampleThumbnailRenderer = workerRenderer.createOffscreenInstance();
-        workerRenderer.setOffscreenCreationHookForTesting({});
-        sampleThumbnailRendererRoot = &workerRenderer;
-        if (sampleThumbnailRenderer != nullptr) {
-          std::lock_guard<std::mutex> lock(mutex_);
-          ++sampleThumbnailCounters_.offscreenRendererCreations;
-        }
-      }
-      offscreenRenderer = sampleThumbnailRenderer.get();
+      runSampleThumbnailIteration(std::move(*sampleThumbnailStorage), &workerRenderer,
+                                  delaySampleThumbnailRendererCreation);
 #else
-      svg::RendererInterface* requestedRoot = sampleThumbnailStorage->nativeRenderer;
-      if (requestedRoot != nullptr &&
-          (sampleThumbnailRenderer == nullptr || sampleThumbnailRendererRoot != requestedRoot)) {
-        sampleThumbnailRenderer = requestedRoot->createOffscreenInstance();
-        sampleThumbnailRendererRoot = requestedRoot;
-        if (sampleThumbnailRenderer != nullptr) {
-          std::lock_guard<std::mutex> lock(mutex_);
-          ++sampleThumbnailCounters_.offscreenRendererCreations;
-        }
-      }
-      offscreenRenderer = requestedRoot != nullptr ? sampleThumbnailRenderer.get() : nullptr;
+      runSampleThumbnailIteration(std::move(*sampleThumbnailStorage), nullptr,
+                                  delaySampleThumbnailRendererCreation);
 #endif
-
-      finishSampleThumbnailRendererCreation();
-
-      SampleThumbnailRenderResult result;
-      svg::RendererReadbackStats previewReadbackStats;
-      if (offscreenRenderer == nullptr) {
-        result.kind = sampleThumbnailStorage->kind;
-        result.key = sampleThumbnailStorage->key;
-        result.taskGeneration = sampleThumbnailStorage->taskGeneration;
-        result.fontWakeRevision = sampleThumbnailStorage->fontWakeRevision;
-        result.outcome = SampleThumbnailRenderOutcome::RendererUnavailable;
-      } else {
-        const std::chrono::milliseconds delay(
-            sampleThumbnailRenderDelayMsForTesting_.load(std::memory_order_acquire));
-        const ScopedFrameResourceScope resourceScope(*sampleThumbnailRendererRoot);
-        (void)offscreenRenderer->consumeReadbackStats();
-        result = RenderSampleThumbnail(std::move(*sampleThumbnailStorage), *offscreenRenderer,
-                                       cancelSampleThumbnail_, delay);
-        previewReadbackStats = offscreenRenderer->consumeReadbackStats();
-      }
-
-      std::function<void()> wake;
-      bool notifyStateChange = false;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        sampleThumbnailActive_ = false;
-        sampleThumbnailCounters_.readbackCount += previewReadbackStats.count;
-        if (!std::holds_alternative<ShutdownState>(workerState_)) {
-          ++sampleThumbnailCounters_.completed;
-          if (discardActiveSampleThumbnailResult_) {
-            ++sampleThumbnailCounters_.cancelled;
-          } else {
-            if (result.outcome == SampleThumbnailRenderOutcome::Rendered) {
-              ++sampleThumbnailCounters_.rendered;
-            } else if (result.outcome == SampleThumbnailRenderOutcome::Cancelled) {
-              ++sampleThumbnailCounters_.cancelled;
-            }
-            sampleThumbnailResult_.emplace(std::move(result));
-          }
-          discardActiveSampleThumbnailResult_ = false;
-          wake = wakeCallback_;
-          notifyStateChange = true;
-        }
-      }
-      if (notifyStateChange) {
-        cv_.notify_all();
-      }
-      if (wake) {
-        wake();
-      }
       continue;
     }
 
-    PublishRasterWorkPhase(RasterWorkPhase::RenderSetup);
     assert(requestStorage.has_value());
-    RenderRequest& request = *requestStorage;
-    const auto workerDequeuedAt = std::chrono::steady_clock::now();
-    const double queueWaitMs =
-        request.queuedAt.time_since_epoch().count() == 0
-            ? 0.0
-            : std::chrono::duration<double, std::milli>(workerDequeuedAt - request.queuedAt)
-                  .count();
 #if defined(__EMSCRIPTEN__)
-    svg::Renderer& requestRenderer = workerRenderer;
+    runForegroundIteration(*requestStorage, workerRenderer, workerTiming);
 #else
-    // Geode editor builds intentionally use the request renderer so worker texture snapshots are
-    // created on the same WGPU device as ImGui presentation.
-    svg::Renderer& requestRenderer = request.lease.renderer();
+    runForegroundIteration(*requestStorage, requestStorage->lease.renderer(), workerTiming);
 #endif
-    // Readback counters live on the backend device shared by the root renderer
-    // and compositor offscreens. Start each worker iteration from a clean epoch.
-    (void)requestRenderer.consumeReadbackStats();
-    svg::SVGDocument& requestDocument = request.lease.document();
-
-    // Execute the render outside the lock so the UI thread can poll
-    // `isBusy()` / `pollResult()` while we work.
-    ZoneScopedN("RenderWorker::workerIteration");
-    // Stage brackets for the byte attribution (see
-    // `donner/base/MemoryAttribution.h`). `WorkerOther` spans the whole
-    // iteration; the three inner stages are disjoint and are subtracted from it
-    // when the numbers are read, so a stage that retains is named exactly.
-    const ScopedHeapDelta workerIterationHeapDelta(MemoryStage::WorkerOther);
-    const auto workerStart = std::chrono::steady_clock::now();
-#ifdef __EMSCRIPTEN__
-    const gpu::browser::BrowserGpuOwnerDispatchTotals gpuOwnerDispatchesAtStart =
-        gpu::browser::ReadBrowserGpuOwnerDispatchTotals();
-#endif
-    const auto elapsedSince = [](std::chrono::steady_clock::time_point start) {
-      return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-          .count();
-    };
-    workerTiming.queueWaitMs = queueWaitMs;
-    workerTiming.dequeueToStartMs =
-        std::chrono::duration<double, std::milli>(workerStart - workerDequeuedAt).count();
-    std::optional<RenderResult::CompositedPreview> compositedPreview;
-
-    // §concurrent-dom: serialize this worker render against UI-thread DOM reads. requestRender()
-    // transitions the shared document before publishing it to this worker, so no UI read can
-    // acquire a SingleThreaded guard while the worker concurrently changes the mode. The worker
-    // holds a write guard across document-reading work and releases it via releaseDocumentAccess()
-    // before every mutex_ section below to avoid a lock-order inversion.
-    std::optional<svg::DocumentWriteAccess> documentAccess;
-    PublishRasterWorkPhase(RasterWorkPhase::DocumentAccess);
-    documentAccess.emplace(requestDocument.writeAccess());
-    PublishRasterWorkPhase(RasterWorkPhase::Rendering);
-#ifdef __EMSCRIPTEN__
-    TraceRasterDocumentTime(requestDocument.currentTime());
-#endif
-    const auto documentLockAcquiredAt = std::chrono::steady_clock::now();
-    const auto releaseDocumentAccess = [&]() {
-      workerTiming.documentWriteLockMs = elapsedSince(documentLockAcquiredAt);
-      documentAccess.reset();
-    };
-    const EditorRasterViewport rasterViewport =
-        EffectiveRasterViewportForRequest(requestDocument, request.rasterViewport);
-
-    // Compositor lifecycle is split into two independent decisions:
-    //
-    //   1. Do we need a fresh `CompositorController` instance? Only
-    //      on first construction or when the renderer pointer changes
-    //      (e.g. backend swap). The renderer is owned by the worker
-    //      and constructed at the top of `workerLoop`, so in steady
-    //      state this is just the first-frame case.
-    //
-    //   2. Did the document space swap underneath us? `setDocument`
-    //      and `setDocumentMaybeStructural` both bump
-    //      `documentGeneration` and produce a fresh `Registry` (the
-    //      `SVGDocumentHandle` pointer changes). When that happens we
-    //      try the structural-remap path FIRST - it preserves cached
-    //      filter / bucket bitmaps, `canvasFromBitmap` stamps, and
-    //      the pre-warmed bg/fg pair - and only fall back to a
-    //      destructive `resetAllLayers(documentReplaced=true)` when
-    //      no remap is available or the remap itself fails an
-    //      invariant check.
-    //
-    // The previous implementation collapsed step 1 onto a pointer-
-    // identity check that fired on every `setDocumentMaybeStructural`
-    // (since the new doc carries a new `Registry` handle), making
-    // step 2's structural-remap branch unreachable on the
-    // drag-release writeback path. The user-visible symptom was a
-    // filter-group "snap back to original position" on drag release:
-    // the freshly-reconstructed compositor blitted its zero-offset
-    // bitmap of the pre-drag layer state while the editor's cached
-    // GL textures still showed the dragged element at its rasterize-
-    // time position. Pinned by
-    // `RnrReplayTest::FilterSnapbackReproPreservesCompositorAcrossWriteback`.
-    // A third lifecycle input joins the two above: the UI-selected composited
-    // rendering mode. `Off` runs with no controller at all (every
-    // `compositor_` consumer below is null-guarded); the other modes bake
-    // their policy into `CompositorConfig` at construction, so any mode
-    // change reconstructs.
-    const CompositedRenderingMode renderMode =
-        compositedRenderingMode_.load(std::memory_order_acquire);
-    const bool renderModeChanged = renderMode != appliedCompositedRenderingMode_;
-    appliedCompositedRenderingMode_ = renderMode;
-    if (renderMode == CompositedRenderingMode::Off && compositor_ != nullptr) {
-      // Entering Off: destroy the controller and every retained cache with it.
-      // `compositorDocument_` exists only to give the controller a stable
-      // SVGDocument reference, so it is released too.
-      compositor_.reset();
-      compositorDocument_.reset();
-      compositorRenderer_ = nullptr;
-      compositorEntity_ = entt::null;
-      compositorEntities_.clear();
-      compositorInteractionKind_ = svg::compositor::InteractionHint::Selection;
-      publishedCompositedTiles_.clear();
-      // The per-generation remap history exists only to preserve compositor
-      // caches across structural replaces; with no compositor the erase sites
-      // in the swap path are unreachable, so drop the history here or a long
-      // Off session accumulates one map per structural replace. Leaving Off
-      // always reconstructs and needs no remap history.
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        retainedStructuralRemaps_.clear();
-      }
-    }
-    const bool needsFreshCompositor =
-        renderMode != CompositedRenderingMode::Off &&
-        (!compositor_ || compositorRenderer_ != &requestRenderer || renderModeChanged);
-    if (needsFreshCompositor) {
-      svg::compositor::CompositorConfig compositorConfig;
-      if (renderMode == CompositedRenderingMode::FilterOnly) {
-        // Filter-only: cached isolated layers for SVG filters (the expensive
-        // re-render case) and nothing else. Opacity groups, blend modes, and
-        // masks render inline; animation subtrees are not promoted and the
-        // document is not pre-split into bucket layers. Selection/drag layers
-        // remain active because they are structural editor presentation, not
-        // optional retained-content caching.
-        compositorConfig.mandatoryHintScope = svg::compositor::MandatoryHintScope::FilterOnly;
-        compositorConfig.autoPromoteAnimations = false;
-        compositorConfig.complexityBucketing = false;
-      }
-      // Every non-Off editor frame is presented from the compositor's paint-order tile set.
-      // Preserve the normal immediate-span policy so cheap background/selection/foreground spans
-      // remain layers without retaining needless textures, and finish the first-frame warmup before
-      // publishing so a cold frame cannot fall back to a monolithic full-canvas payload.
-      compositorConfig.deferFirstFrameWarmup = false;
-      // CompositorController stores its SVGDocument by reference. Bind that reference to the
-      // RenderWorker-owned value before constructing the controller: RenderLease is destroyed
-      // after this request, while deferred warmup and later frames intentionally outlive it.
-      compositor_.reset();
-      compositorDocument_.emplace(requestDocument);  // Cheap: refcount bump on the Registry.
-      compositor_ = std::make_unique<svg::compositor::CompositorController>(
-          *compositorDocument_, requestRenderer, compositorConfig);
-      compositorRenderer_ = &requestRenderer;
-      compositorEntity_ = entt::null;
-      compositorEntities_.clear();
-      compositorInteractionKind_ = svg::compositor::InteractionHint::Selection;
-      compositorDocumentGeneration_ = request.documentGeneration;
-      publishedCompositedTiles_.clear();
-      compositorReconstructCount_.fetch_add(1, std::memory_order_release);
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        retainedStructuralRemaps_.erase(request.documentGeneration);
-      }
-    }
-
-    const bool documentSwapDetected =
-        compositor_ != nullptr && !needsFreshCompositor &&
-        (request.documentGeneration != compositorDocumentGeneration_ ||
-         (compositorDocument_.has_value() &&
-          compositorDocument_->handle().get() != requestDocument.handle().get()));
-    if (documentSwapDetected) {
-      // Preserve the SVGDocument object's address because CompositorController references it, but
-      // update its shared Registry handle before asking the compositor to remap/reset against the
-      // replacement entity space.
-      assert(compositorDocument_.has_value());
-      *compositorDocument_ = requestDocument;
-      bool remapped = false;
-      if (!request.structuralRemap.empty()) {
-        remapped = compositor_->remapAfterStructuralReplace(request.structuralRemap);
-        if (remapped && compositorEntity_ != entt::null) {
-          const auto it = request.structuralRemap.find(compositorEntity_);
-          if (it != request.structuralRemap.end()) {
-            compositorEntity_ = it->second;
-            std::vector<Entity> remappedEntities;
-            remappedEntities.reserve(compositorEntities_.size());
-            for (Entity entity : compositorEntities_) {
-              const auto entityIt = request.structuralRemap.find(entity);
-              if (entityIt != request.structuralRemap.end()) {
-                AppendUniqueEntity(&remappedEntities, entityIt->second);
-              }
-            }
-            compositorEntities_ = std::move(remappedEntities);
-          } else {
-            // The drag/selection target didn't survive the remap - fall
-            // through to the reset branch so subsequent promote calls
-            // start clean.
-            compositorEntity_ = entt::null;
-            remapped = false;
-          }
-        }
-      }
-      if (!remapped) {
-        compositor_->resetAllLayers(/*documentReplaced=*/true);
-        compositorEntity_ = entt::null;
-        compositorEntities_.clear();
-        compositorInteractionKind_ = svg::compositor::InteractionHint::Selection;
-        compositorResetCount_.fetch_add(1, std::memory_order_release);
-      }
-      publishedCompositedTiles_.clear();
-      compositorDocumentGeneration_ = request.documentGeneration;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        retainedStructuralRemaps_.erase(request.documentGeneration);
-      }
-    }
-
-    // Geometry debug is a frame-global final pass. Retained segmented tiles can
-    // crop or cover its wireframe, so every debug frame stays flat and carries
-    // no selection prewarm/promotion state. Toggling back off resets once more,
-    // then the normal promotion path below rebuilds the selected layer.
-    const bool geometryDebugOverlayRequested =
-        geometryDebugOverlay_.load(std::memory_order_acquire);
-    requestRenderer.setDebugGeometryOverlay(geometryDebugOverlayRequested);
-    // Unsupported backends intentionally ignore the request and report false.
-    // Keep their normal retained-presentation path active instead of clearing
-    // selection prewarm for a debug pass they cannot draw.
-    const bool geometryDebugOverlay = requestRenderer.debugGeometryOverlay();
-    const bool geometryDebugOverlayChanged = geometryDebugOverlay != appliedGeometryDebugOverlay_;
-    if (geometryDebugOverlayChanged) {
-      appliedGeometryDebugOverlay_ = geometryDebugOverlay;
-      if (compositor_ != nullptr) {
-        compositor_->resetAllLayers();
-        compositorResetCount_.fetch_add(1, std::memory_order_release);
-      }
-      compositorEntity_ = entt::null;
-      compositorEntities_.clear();
-      compositorInteractionKind_ = svg::compositor::InteractionHint::Selection;
-      publishedCompositedTiles_.clear();
-    }
-
-    // Resolve what the compositor should be promoted on this render.
-    // Priority: explicit drag targets win over the persistent selection hint;
-    // otherwise we keep the selected entity promoted so the next drag
-    // arrives with everything pre-warmed. Multi-select drags intentionally
-    // promote every selected participant: the presenter applies one shared
-    // document-space transform to every drag-target tile, keeping the path
-    // overlay and cached content in lockstep while avoiding a full DOM render
-    // on each pointer frame.
-    // Selection/drag promotion is structural editor presentation in both non-Off modes. FilterOnly
-    // narrows automatic retained-content layers; it does not collapse selected content back into a
-    // root render.
-    const bool editorPromotionEnabled = compositor_ != nullptr;
-    InteractionPromotionOutcome interactionPromotion;
-    // Records each request with the retained total and the total admission threshold sampled
-    // before the compositor decides it, so a refused promotion is observable from the published
-    // result. See InteractionPromotionOutcome for which results that comparison can explain.
-    const auto promoteInteraction = [&](Entity entity, svg::compositor::InteractionHint kind) {
-      interactionPromotion = InteractionPromotionOutcome{
-          .requested = true,
-          .entity = entity,
-          .retainedBitmapBytes = compositor_->totalBitmapMemory(),
-          .memoryBudgetBytes = compositor_->retainedMemoryBudgetBytes(),
-      };
-      const svg::compositor::CompositorController::PromoteResult promoteResult =
-          compositor_->promoteEntity(entity, kind);
-      interactionPromotion.result = promoteResult.code;
-      return promoteResult;
-    };
-    const std::vector<Entity> desiredEntities = (geometryDebugOverlay || !editorPromotionEnabled)
-                                                    ? std::vector<Entity>()
-                                                    : DesiredCompositorEntities(request);
-    const Entity desiredEntity = desiredEntities.empty() ? entt::null : desiredEntities.front();
-    const svg::compositor::InteractionHint desiredKind =
-        request.dragPreview.has_value() ? request.dragPreview->interactionKind
-                                        : svg::compositor::InteractionHint::Selection;
-
-    // Re-promote when EITHER the entity changes OR the kind changes (the
-    // editor flips Selection → ActiveDrag at drag start without changing
-    // the entity). The compositor's `promoteEntity` refreshes the kind
-    // in place for an already-promoted entity instead of demoting and
-    // re-promoting, so the layer's cached bitmap survives the
-    // transition. Skipping the kind-change re-promote left the
-    // compositor treating an active drag as a Selection prewarm and
-    // tripped the descendant-segment dirty cascade every drag frame
-    // post-zoom - sustained > 1 s/frame on the splash.
-    const bool entityChanged = !SameEntityList(compositorEntities_, desiredEntities);
-    // Keep a selected entity in ActiveDrag mode after mouse-up so the
-    // layer/segment caches stay hot for release-to-drag cycles. The
-    // interaction kind changes back to Selection only when a different
-    // entity is promoted.
-    const bool kindUpgrade =
-        desiredEntity != entt::null &&
-        compositorInteractionKind_ == svg::compositor::InteractionHint::Selection &&
-        desiredKind == svg::compositor::InteractionHint::ActiveDrag;
-    if (entityChanged || kindUpgrade) {
-      if (entityChanged) {
-        for (Entity oldEntity : compositorEntities_) {
-          if (!ContainsEntity(desiredEntities, oldEntity)) {
-            compositor_->demoteEntity(oldEntity);
-          }
-        }
-        compositorEntities_.clear();
-        compositorEntity_ = entt::null;
-        compositorInteractionKind_ = svg::compositor::InteractionHint::Selection;
-      }
-
-      for (Entity entity : desiredEntities) {
-        const svg::compositor::CompositorController::PromoteResult promoteResult =
-            promoteInteraction(entity, desiredKind);
-        if (promoteResult.promotedLayer()) {
-          AppendUniqueEntity(&compositorEntities_, entity);
-          if (compositorEntity_ == entt::null) {
-            compositorEntity_ = entity;
-          }
-          compositorInteractionKind_ = desiredKind;
-        } else if (promoteResult.owningTilesRequired()) {
-          // The requested entity remains inside the paint-order tiles that own its ancestor
-          // compositing context. Only the interaction split is unavailable.
-        }
-      }
-      if (compositorEntities_.empty()) {
-        compositorEntity_ = entt::null;
-      }
-    }
-    if (editorPromotionEnabled && request.dragPreview.has_value() &&
-        request.dragPreview->forceLayerRasterization) {
-      for (Entity entity : DragPreviewEntities(*request.dragPreview)) {
-        compositor_->markPromotedLayerDirty(entity);
-      }
-    }
-    const bool desiredPromotionIncomplete =
-        !desiredEntities.empty() &&
-        !compositor_->interactionLayersCover(compositorEntities_, desiredEntities);
-
-    // The DOM is the sole source of truth for the dragged entity's
-    // position - `SelectTool` mutates the `transform` attribute every
-    // drag frame, so by the time we reach here the compositor's fast
-    // path will diff the new DOM transform against the cached bitmap's
-    // rasterize-time transform and either reuse the bitmap via a
-    // pure-translation compose offset or mark it dirty for re-rasterize.
-    // No emulation layer on top of the DOM.
-    svg::RenderViewport viewport;
-    const Vector2i semanticCanvasSize = requestDocument.canvasSize();
-    [[maybe_unused]] const Box2d documentViewBox = requestDocument.svgElement().viewBox().value_or(
-        Box2d::FromXYWH(0, 0, static_cast<double>(semanticCanvasSize.x),
-                        static_cast<double>(semanticCanvasSize.y)));
-    const Vector2i outputCanvasSize = rasterViewport.outputSizePx;
-    viewport.size = Vector2d(outputCanvasSize.x, outputCanvasSize.y);
-    viewport.devicePixelRatio = 1.0;
-    const Transform2d semanticCanvasFromDocument = requestDocument.canvasFromDocumentTransform();
-    const Transform2d surfaceFromCanvas =
-        semanticCanvasFromDocument.inverse() * rasterViewport.outputFromDocument;
-    // Push the current UI-thread setting for tight-bounded segments
-    // into the compositor. Setter is a no-op when unchanged; otherwise
-    // it marks all segments dirty so the flip takes effect this frame.
-    if (compositor_ != nullptr) {
-      compositor_->setTightBoundedSegmentsEnabled(
-          tightBoundedSegments_.load(std::memory_order_acquire));
-    }
-
-    const bool activeDragRequest =
-        request.dragPreview.has_value() &&
-        request.dragPreview->interactionKind == svg::compositor::InteractionHint::ActiveDrag;
-    if (compositor_ != nullptr) {
-      compositor_->setSkipMainComposeDuringSplit(CanSkipPreviewMainCompose(
-          request.dragPreview.has_value(), !desiredPromotionIncomplete, !desiredEntities.empty(),
-          request.captureCpuSnapshot, request.overviewInfillOnly));
-    }
-    workerTiming.setupMs = elapsedSince(workerStart);
-
-    // Build a CompositedPreview from the compositor's current tile state.
-    // Tiles whose id/generation/dimensions were already published carry
-    // metadata only; the GL cache keeps the existing texture and applies
-    // updated presentation geometry.
-    bool desiredPromotionCoverageCompleteAfterRender = false;
-    const auto buildCompositedPreview = [&]() -> std::optional<RenderResult::CompositedPreview> {
-      if (!CanPublishCompositorTiles(compositor_.get())) {
-        return std::nullopt;
-      }
-      if (!compositor_->hasCompleteTileSetForPresentation()) {
-        return std::nullopt;
-      }
-      const std::vector<Entity> dragPreviewEntities =
-          request.dragPreview.has_value() ? DragPreviewEntities(*request.dragPreview)
-                                          : std::vector<Entity>();
-      const Entity previewEntity =
-          desiredPromotionCoverageCompleteAfterRender ? compositorEntity_ : entt::null;
-      const svg::compositor::InteractionHint previewInteractionKind =
-          request.dragPreview.has_value() ? request.dragPreview->interactionKind
-                                          : svg::compositor::InteractionHint::Selection;
-      const Transform2d documentFromOutput = rasterViewport.outputFromDocument.inverse();
-      const auto outputPointToPresentedDoc = [&](const Vector2d& outputPoint) {
-        return documentFromOutput.transformPosition(outputPoint) - documentViewBox.topLeft;
-      };
-      const auto outputVectorToDoc = [&](const Vector2d& outputVector) {
-        return documentFromOutput.transformVector(outputVector);
-      };
-      const auto documentFromCachedDocument = [&](const Transform2d& outputFromCachedOutput) {
-        return rasterViewport.outputFromDocument * outputFromCachedOutput * documentFromOutput;
-      };
-      const auto publishedTextureMatches = [this](const std::string& tileId,
-                                                  RenderResult::CompositedTile::Kind kind,
-                                                  std::uint64_t generation,
-                                                  const Vector2i& bitmapDims,
-                                                  const Vector2i& rasterCanvasSize) {
-        const auto publishedIt = publishedCompositedTiles_.find(tileId);
-        return publishedIt != publishedCompositedTiles_.end() && publishedIt->second.kind == kind &&
-               publishedIt->second.generation == generation &&
-               publishedIt->second.bitmapDims.x == bitmapDims.x &&
-               publishedIt->second.bitmapDims.y == bitmapDims.y &&
-               publishedIt->second.rasterCanvasSize.x == rasterCanvasSize.x &&
-               publishedIt->second.rasterCanvasSize.y == rasterCanvasSize.y;
-      };
-      const auto outputTileId = [](const svg::compositor::CompositorTile& ct) {
-        // Immediate (direct-rendered) static segments share the same stable tile
-        // identity as composited static segments. The identity must NOT encode
-        // the generation: a steady drag frame leaves the underlying segment
-        // unchanged, so a generation-suffixed id would make every frame look
-        // like a brand-new tile and defeat texture/metadata reuse. Generation
-        // is tracked separately on the output tile.
-        return std::to_string(ct.tileId);
-      };
-      const auto outputTileKind = [](const svg::compositor::CompositorTile& ct) {
-        using OutKind = RenderResult::CompositedTile::Kind;
-        if (ct.layerEntity != entt::null) {
-          return OutKind::Layer;
-        }
-        return ct.immediate ? OutKind::Immediate : OutKind::Segment;
-      };
-
-      using svg::compositor::CompositorTileBitmapPayload;
-      auto compositorTiles =
-          compositor_->snapshotTilesForUpload(CompositorTileBitmapPayload::MetadataOnly);
-      const bool metadataReuseRequest =
-          activeDragRequest ||
-          compositorInteractionKind_ == svg::compositor::InteractionHint::ActiveDrag;
-      bool canReuseNonDragTextures = !publishedCompositedTiles_.empty();
-      std::size_t activeDragTilesAvailable = 0u;
-      bool activeDragTileNeedsPayload = false;
-      bool hasImmediateTile = false;
-      for (const auto& ct : compositorTiles) {
-        if (ct.bitmapDims.x <= 0 || ct.bitmapDims.y <= 0) {
-          continue;
-        }
-        using OutKind = RenderResult::CompositedTile::Kind;
-        const OutKind kind = outputTileKind(ct);
-        const bool currentActiveDragLayer =
-            activeDragRequest && ContainsEntity(dragPreviewEntities, ct.layerEntity);
-        const std::string tileId = outputTileId(ct);
-        if (kind == OutKind::Immediate) {
-          hasImmediateTile = true;
-          if (metadataReuseRequest && !publishedTextureMatches(tileId, kind, ct.generation,
-                                                               ct.bitmapDims, outputCanvasSize)) {
-            canReuseNonDragTextures = false;
-            break;
-          }
-          if (currentActiveDragLayer) {
-            ++activeDragTilesAvailable;
-          }
-          continue;
-        }
-        if (currentActiveDragLayer) {
-          ++activeDragTilesAvailable;
-          activeDragTileNeedsPayload = !publishedTextureMatches(tileId, kind, ct.generation,
-                                                                ct.bitmapDims, outputCanvasSize);
-          continue;
-        }
-        if (ct.isDragTarget && activeDragRequest) {
-          continue;
-        }
-        if (!publishedTextureMatches(tileId, kind, ct.generation, ct.bitmapDims,
-                                     outputCanvasSize)) {
-          canReuseNonDragTextures = false;
-          break;
-        }
-      }
-      if (activeDragRequest && activeDragTilesAvailable < dragPreviewEntities.size()) {
-        canReuseNonDragTextures = false;
-      }
-      CompositorTileBitmapPayload payload = CompositorTileBitmapPayload::All;
-      if (canReuseNonDragTextures) {
-        if (metadataReuseRequest && activeDragTileNeedsPayload) {
-          payload = CompositorTileBitmapPayload::DragTargetOnly;
-        } else if (metadataReuseRequest) {
-          payload = CompositorTileBitmapPayload::MetadataOnly;
-        } else if (hasImmediateTile) {
-          payload = CompositorTileBitmapPayload::ImmediateOnly;
-        } else if (activeDragTileNeedsPayload) {
-          payload = CompositorTileBitmapPayload::DragTargetOnly;
-        } else {
-          payload = CompositorTileBitmapPayload::MetadataOnly;
-        }
-      }
-      if (payload != CompositorTileBitmapPayload::MetadataOnly) {
-        compositorTiles = compositor_->snapshotTilesForUpload(payload);
-      }
-      std::vector<RenderResult::CompositedTile> previewTiles;
-      previewTiles.reserve(compositorTiles.size());
-      for (auto& ct : compositorTiles) {
-        if (ct.bitmapDims.x <= 0 || ct.bitmapDims.y <= 0) {
-          continue;
-        }
-        using OutKind = RenderResult::CompositedTile::Kind;
-        const std::string tileId = outputTileId(ct);
-        const OutKind kind = outputTileKind(ct);
-        const bool hasPayload = !ct.bitmap.empty() || ct.textureSnapshot != nullptr;
-        const bool metadataOnly =
-            publishedTextureMatches(tileId, kind, ct.generation, ct.bitmapDims, outputCanvasSize);
-        if (!metadataOnly && !hasPayload) {
-          continue;
-        }
-        RenderResult::CompositedTile tile;
-        tile.kind = kind;
-        tile.id = tileId;
-        tile.layerEntity = ct.layerEntity;
-        tile.generation = ct.generation;
-        tile.bitmapDimsPx = ct.bitmapDims;
-        // The compositor publishes only payloads drawn under this frame's raster, up to a
-        // translation its compose offset carries, so the request's canvas is the payload's.
-        tile.rasterCanvasSize = outputCanvasSize;
-        tile.canvasOffsetDoc = outputPointToPresentedDoc(ct.canvasOffsetPx);
-        tile.bitmapDimsDoc = outputVectorToDoc(
-            Vector2d(static_cast<double>(ct.bitmapDims.x), static_cast<double>(ct.bitmapDims.y)));
-        if (ct.layerEntity != entt::null) {
-          tile.documentFromCachedDocument = documentFromCachedDocument(ct.canvasFromBitmap);
-          tile.dragTranslationDoc = tile.documentFromCachedDocument.translation();
-        }
-        tile.isDragTarget = ct.isDragTarget;
-        if (!metadataOnly) {
-          tile.bitmap = std::move(ct.bitmap);
-          tile.textureSnapshot = std::move(ct.textureSnapshot);
-          if (!CanPresentTilePayload(requestRenderer.requiresTextureSnapshotPresentation(),
-                                     tile.bitmap, tile.textureSnapshot,
-                                     [this]() { return cancelRender_.isCancelled(); })) {
-            return std::nullopt;
-          }
-        }
-        previewTiles.push_back(std::move(tile));
-      }
-      if (previewTiles.empty()) {
-        return std::nullopt;
-      }
-      return RenderResult::CompositedPreview{
-          .tiles = std::move(previewTiles),
-          .entity = previewEntity,
-          .interactionKind = previewInteractionKind,
-          .representedDragPreview = request.dragPreview,
-      };
-    };
-
-    const svg::compositor::CompositorController::FastPathCounters fastPathCountersBeforeRender =
-        FastPathCountersOf(compositor_);
-    int compositorRenderCount = 0;
-    std::optional<svg::compositor::CompositorController::RenderFrameStats> earlierRenderStats;
-    bool renderCompleted = runReplayRenderDelay();
-    if (renderCompleted) {
-      ZoneScopedN("Compositor::renderFrame");
-      // The final worker timing below intentionally covers the whole
-      // presentation-gating iteration, including any readback or tile
-      // snapshot work after renderFrame. Keep this scoped timing in
-      // Tracy only for drilling into the compositor itself.
-      const auto renderFrameStart = std::chrono::steady_clock::now();
-      {
-        const ScopedHeapDelta renderFrameHeapDelta(MemoryStage::WorkerRenderFrame);
-        if (compositor_ != nullptr) {
-          const auto syncWorkerPromotions = [&]() {
-            std::erase_if(compositorEntities_,
-                          [this](Entity entity) { return !compositor_->isPromoted(entity); });
-            compositorEntity_ =
-                compositorEntities_.empty() ? entt::null : compositorEntities_.front();
-            if (compositorEntity_ == entt::null) {
-              compositorInteractionKind_ = svg::compositor::InteractionHint::Selection;
-            }
-          };
-          renderCompleted = compositor_->renderFrame(viewport, cancelRender_, surfaceFromCanvas);
-          ++compositorRenderCount;
-          if (renderCompleted) {
-            syncWorkerPromotions();
-            bool promotionAddedAfterPrepare = false;
-            for (Entity entity : desiredEntities) {
-              if (compositor_->isPromoted(entity)) {
-                continue;
-              }
-              const svg::compositor::CompositorController::PromoteResult promoteResult =
-                  promoteInteraction(entity, desiredKind);
-              if (promoteResult.promotedLayer()) {
-                AppendUniqueEntity(&compositorEntities_, entity);
-                promotionAddedAfterPrepare = true;
-              }
-            }
-            if (promotionAddedAfterPrepare) {
-              compositorEntity_ = compositorEntities_.front();
-              compositorInteractionKind_ = desiredKind;
-              earlierRenderStats = compositor_->lastRenderFrameStats();
-              ++compositorRenderCount;
-              renderCompleted =
-                  compositor_->renderFrame(viewport, cancelRender_, surfaceFromCanvas);
-              if (renderCompleted) {
-                syncWorkerPromotions();
-              }
-            }
-          }
-        } else {
-          // Composited rendering Off: flat full-document render with no
-          // retained state, presented through the full-canvas snapshot path
-          // below. This is the same direct path the compositor's
-          // `verifyPixelIdentity` reference render uses, so pixels match the
-          // composited modes by construction.
-          svg::RendererDriver directDriver(requestRenderer);
-          renderCompleted =
-              directDriver.drawInterruptibly(requestDocument, viewport, surfaceFromCanvas,
-                                             [this]() { return cancelRender_.isCancelled(); });
-        }
-      }
-      workerTiming.renderFrameMs = elapsedSince(renderFrameStart);
-    }
-    if (renderCompleted && compositor_ != nullptr && !desiredEntities.empty()) {
-      desiredPromotionCoverageCompleteAfterRender =
-          compositor_->interactionLayersCover(compositorEntities_, desiredEntities);
-    }
-
-    // A superseding request can arrive after the compositor's final internal cancellation point.
-    // Recheck at the presentation boundary so a stale pointer frame never enters a browser surface
-    // handoff that cannot itself be cancelled.
-    if (renderCompleted && cancelRender_.isCancelled()) {
-      renderCompleted = false;
-    }
-
-    std::shared_ptr<const CapturedPresentation> capturedPresentation;
-    std::vector<svg::FontFaceDependency> fontDependencies;
-    if (renderCompleted) {
-      const auto captured =
-          CapturePresentationForRequest(request, requestDocument, compositorEntities_,
-                                        desiredPromotionCoverageCompleteAfterRender);
-      capturedPresentation = captured.geometry;
-      fontDependencies = captured.fonts;
-      // Pixels and geometry are sealed before releasing the DOM for slow GPU export/readback.
-      releaseDocumentAccess();
-      NotifyDocumentCapturedForTesting(request);
-    }
-
-    // A cancelled render leaves compositor dirty flags ready for the next
-    // pass. Do not publish a partial result; either loop into the superseding
-    // request or park after a cancel-without-replacement.
-    if (!renderCompleted) {
-      // Release document access before taking `mutex_` to avoid a lock-order inversion.
-      releaseDocumentAccess();
-      // An abandoned iteration still observed whatever the backend device did.
-      // A bounded GPU wait that burns its deadline declares the device lost
-      // and then ends the frame with nothing to present, so this is the only
-      // place that failure can be recorded: the completed-frame stats below
-      // are never reached.
-      noteGpuWaitOutcome(requestRenderer.consumeReadbackStats());
-      cancelledRenderCount_.fetch_add(1, std::memory_order_release);
-      std::function<void()> wake;
-      bool notifyStateChange = false;
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (std::holds_alternative<CancellingState>(workerState_)) {
-          workerState_ = IdleState{};
-          wake = wakeCallback_;
-          notifyStateChange = true;
-        }
-      }
-      if (notifyStateChange) {
-        cv_.notify_all();
-      }
-      if (wake) {
-        wake();
-      }
-      continue;
-    }
-
-    PublishRasterWorkPhase(RasterWorkPhase::Publishing);
-    const svg::RendererReadbackStats compositorReadbackStats =
-        requestRenderer.consumeReadbackStats();
-    noteGpuWaitOutcome(compositorReadbackStats);
-
-    // Every non-Off editor frame publishes the compositor's paint-order tile set. Promotion
-    // refusal only disables the drag skip-compose optimization; the remaining mandatory layers
-    // and static segments are still the correct presentation topology.
-    {
-      const auto buildPreviewStart = std::chrono::steady_clock::now();
-      const ScopedHeapDelta buildPreviewHeapDelta(MemoryStage::WorkerBuildPreview);
-      compositedPreview = buildCompositedPreview();
-      if (withholdCompositorTilesForTesting_.load(std::memory_order_acquire)) {
-        compositedPreview.reset();
-      }
-      workerTiming.buildPreviewMs = elapsedSince(buildPreviewStart);
-    }
-    const svg::RendererReadbackStats handoffReadbackStats = requestRenderer.consumeReadbackStats();
-    noteGpuWaitOutcome(handoffReadbackStats);
-    // Selection chrome is no longer baked into the bitmap - main.cc
-    // draws it via the ImGui draw list every frame so clicks don't
-    // pay the SVG re-rasterize cost. The `request.selection` field
-    // is left in place for back-compat callers but ignored here.
-    (void)request.selection;
-    svg::RendererBitmap bitmap;
-    std::shared_ptr<const svg::RendererTextureSnapshot> fullCanvasTexture;
-    // A flat overview, or a composed frame standing in for directly drawn slots, remains a
-    // fallback when a complete paint-order tile set is unavailable.
-    const bool fullCanvasPresentationAllowed =
-        FullCanvasPresentationAllowed(compositor_.get(), compositedPreview.has_value(),
-                                      request.overviewInfillOnly, geometryDebugOverlay);
-    const PresentationSnapshotPlan snapshotPlan = ChoosePresentationSnapshotPlan(
-        compositedPreview.has_value(), fullCanvasPresentationAllowed,
-        requestRenderer.requiresTextureSnapshotPresentation(), request.captureCpuSnapshot);
-    {
-      const auto finalSnapshotStart = std::chrono::steady_clock::now();
-      const ScopedHeapDelta finalSnapshotHeapDelta(MemoryStage::WorkerFinalSnapshot);
-      CaptureFrameSnapshotsForResult(requestRenderer, snapshotPlan, bitmap, fullCanvasTexture,
-                                     workerTiming,
-                                     [this]() { return cancelRender_.isCancelled(); });
-      workerTiming.finalSnapshotMs = elapsedSince(finalSnapshotStart);
-    }
-    const svg::RendererReadbackStats finalReadbackStats = requestRenderer.consumeReadbackStats();
-    ApplyReadbackTimingStats(workerTiming, compositorReadbackStats, handoffReadbackStats,
-                             finalReadbackStats);
-    noteGpuWaitOutcome(finalReadbackStats);
-    const bool hasFullCanvasPresentation = requestRenderer.requiresTextureSnapshotPresentation()
-                                               ? fullCanvasTexture != nullptr
-                                               : !bitmap.empty();
-    if (!compositedPreview.has_value() && hasFullCanvasPresentation) {
-      UTILS_RELEASE_ASSERT_MSG(
-          fullCanvasPresentationAllowed,
-          "A non-Off editor render produced no compositor tiles. Refusing monolithic full-canvas "
-          "presentation.");
-      const Entity previewEntity = compositor_ != nullptr ? compositorEntity_ : entt::null;
-      const svg::compositor::InteractionHint interactionKind =
-          request.dragPreview.has_value() ? request.dragPreview->interactionKind
-                                          : svg::compositor::InteractionHint::Selection;
-      UTILS_RELEASE_ASSERT_MSG(
-          fullCanvasPayloadGeneration_ != std::numeric_limits<std::uint64_t>::max(),
-          "Full-canvas payload generation exhausted; refusing to alias a fresh raster payload.");
-      compositedPreview = BuildFullCanvasCompositedPreview(
-          documentViewBox, bitmap, std::move(fullCanvasTexture), ++fullCanvasPayloadGeneration_,
-          previewEntity, interactionKind, rasterViewport, request.dragPreview);
-      if (geometryDebugOverlay) {
-        compositedPreview->tiles.front().kind = RenderResult::CompositedTile::Kind::Immediate;
-        compositedPreview->tiles.front().id = "geometry-debug-flat";
-      }
-    }
-    // A frame the renderer produced no pixels for (a failed readback, a lost device, refused
-    // allocations) has nothing to present. Hand it back as such: the UI keeps presenting its
-    // previous frame, and the overlays stay on that frame's transform.
-    workerTiming.nothingToPresent = !compositedPreview.has_value();
-
-    // Attribute what this render iteration is holding, before the result leaves
-    // the worker. The compositor caches are a level (they persist across
-    // frames); the full-canvas snapshot is a flow (a fresh allocation every
-    // frame that presentation consumes and drops), and the two grow linear
-    // memory in different ways, so they are published as different counter
-    // kinds. See `donner/base/MemoryAttribution.h`.
-    {
-      // With composited rendering Off there is no controller; publish zeroed
-      // compositor categories so the memory panel reflects the freed caches.
-      const auto breakdown = compositor_ != nullptr
-                                 ? compositor_->bitmapMemoryBreakdown()
-                                 : svg::compositor::CompositorController::BitmapMemoryBreakdown{};
-      SetRetainedBytes(MemoryCategory::CompositorSegmentBitmaps, breakdown.segmentBitmapBytes);
-      SetRetainedBytes(MemoryCategory::CompositorSegmentTextures, breakdown.segmentTextureBytes);
-      SetRetainedBytes(MemoryCategory::CompositorLayerBitmaps, breakdown.layerBitmapBytes);
-      SetRetainedBytes(MemoryCategory::CompositorLayerTextures, breakdown.layerTextureBytes);
-      SetEntryCount(MemoryCategory::CompositorSegmentBitmaps, breakdown.segmentCount);
-      SetEntryCount(MemoryCategory::CompositorLayerBitmaps, breakdown.layerCount);
-
-      std::uint64_t previewTileBytes = 0;
-      std::uint64_t previewTileCount = 0;
-      if (compositedPreview.has_value()) {
-        for (const RenderResult::CompositedTile& tile : compositedPreview->tiles) {
-          previewTileBytes += tile.bitmap.pixels.size();
-          if (tile.textureSnapshot != nullptr) {
-            const Vector2i dims = tile.textureSnapshot->dimensions();
-            previewTileBytes +=
-                static_cast<std::uint64_t>(dims.x) * static_cast<std::uint64_t>(dims.y) * 4u;
-          }
-          ++previewTileCount;
-        }
-      }
-      SetRetainedBytes(MemoryCategory::RenderResultTiles, previewTileBytes);
-      SetEntryCount(MemoryCategory::RenderResultTiles, previewTileCount);
-      AddTransientBytes(MemoryCategory::RenderResultTiles, previewTileBytes);
-
-      std::uint64_t snapshotBytes = bitmap.pixels.size();
-      if (fullCanvasTexture != nullptr) {
-        const Vector2i dims = fullCanvasTexture->dimensions();
-        snapshotBytes +=
-            static_cast<std::uint64_t>(dims.x) * static_cast<std::uint64_t>(dims.y) * 4u;
-      }
-      SetRetainedBytes(MemoryCategory::WorkerFrameSnapshot, snapshotBytes);
-      AddTransientBytes(MemoryCategory::WorkerFrameSnapshot, snapshotBytes);
-    }
-
-    waitAtCompletionBarrierForTesting();
-    std::function<void()> wake;
-    bool notifyStateChange = false;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      // Only transition to Done if we were not shut down, cancelled, or
-      // superseded mid-render.
-      if (auto* rendering = std::get_if<RenderingState>(&workerState_)) {
-        if (rendering->pendingRequest.has_value()) {
-        } else {
-          DoneState done;
-          done.result.capturedPresentation = capturedPresentation;
-          done.result.bitmap = std::move(bitmap);
-          done.result.compositedPreview = std::move(compositedPreview);
-          done.result.rasterViewport = rasterViewport;
-          done.result.viewport = request.viewport;
-          done.result.overviewInfillOnly = request.overviewInfillOnly;
-          done.result.presentationCoverageRepair = request.presentationCoverageRepair;
-          done.result.presentationRepairReason = request.presentationRepairReason;
-          done.result.version = request.version;
-          done.result.cpuSnapshotRequestId = request.cpuSnapshotRequestId;
-          done.result.documentGeneration = request.documentGeneration;
-          done.result.fontResourceRevision = request.fontResourceRevision;
-          done.result.fontDependencies = std::move(fontDependencies);
-          done.presentationHoldPollsRemaining = replayResultHoldFramesForTesting_;
-          lastFastPathCounters_ = FastPathCountersOf(compositor_);
-          done.result.compositorFastPathDelta =
-              FastPathCountersDelta(fastPathCountersBeforeRender, lastFastPathCounters_);
-          lastCompositorRenderFrameStats_ =
-              compositor_ != nullptr ? compositor_->lastRenderFrameStats()
-                                     : svg::compositor::CompositorController::RenderFrameStats{};
-          done.result.compositorRenderCount = compositorRenderCount;
-          done.result.compositorFrameStats =
-              CombineIterationRenderFrameStats(earlierRenderStats, lastCompositorRenderFrameStats_);
-          done.result.interactionPromotion = interactionPromotion;
-          if (compositorDiagnosticsEnabled_.load(std::memory_order_acquire)) {
-            const auto diagnosticsStart = std::chrono::steady_clock::now();
-            if (compositor_ != nullptr) {
-              const auto thumbnailMode =
-                  activeDragRequest
-                      ? svg::compositor::CompositorController::SnapshotThumbnails::Omit
-                      : svg::compositor::CompositorController::SnapshotThumbnails::Include;
-              lastLayerInspectorRows_ = compositor_->snapshotLayerInspectorRows(thumbnailMode);
-              lastSegmentInspectorRows_ = compositor_->snapshotSegmentInspectorRows();
-              lastCompositeTiles_ = compositor_->snapshotCompositeTiles(thumbnailMode);
-              lastStateSnapshot_ = compositor_->snapshotState();
-            } else {
-              // Composited rendering Off: clear the inspector surfaces so the
-              // debug panel shows the compositor as absent, not stale.
-              lastLayerInspectorRows_.clear();
-              lastSegmentInspectorRows_.clear();
-              lastCompositeTiles_.clear();
-              lastStateSnapshot_ = {};
-            }
-            workerTiming.diagnosticsMs = elapsedSince(diagnosticsStart);
-          }
-          lastWorkerCompositorEntity_ = compositorEntity_;
-          lastDocumentCanvasSize_ = outputCanvasSize;
-          const auto workerEnd = std::chrono::steady_clock::now();
-          const double workerMs =
-              std::chrono::duration<double, std::milli>(workerEnd - workerStart).count();
-          done.result.workerMs = workerMs;
-#ifdef __EMSCRIPTEN__
-          ApplyGpuOwnerDispatchDelta(workerTiming, gpuOwnerDispatchesAtStart,
-                                     gpu::browser::ReadBrowserGpuOwnerDispatchTotals());
-#endif
-          done.result.workerTiming = workerTiming;
-          done.result.workerCompletedAt = workerEnd;
-          workerState_ = std::move(done);
-          // Snapshot the callback under the lock so a concurrent
-          // `setWakeCallback` swap can't tear the invocation. Fire it
-          // outside the lock to keep the hook cheap and avoid any
-          // chance of deadlock if the caller re-enters RenderWorker.
-          wake = wakeCallback_;
-          notifyStateChange = true;
-        }
-      } else if (std::holds_alternative<CancellingState>(workerState_)) {
-        // `cancelInFlight` raced with the worker's final lap -
-        // renderFrame finished naturally but the user-input event
-        // wants the result dropped. Drop it and transition to
-        // Idle so the worker's cv_.wait at the top of the loop
-        // doesn't deadlock.
-        workerState_ = IdleState{};
-        wake = wakeCallback_;
-        notifyStateChange = true;
-      }
-    }
-    if (notifyStateChange) {
-      cv_.notify_all();
-    }
-    if (wake) {
-      wake();
-    }
   }
 }
+#endif
 
 }  // namespace donner::editor

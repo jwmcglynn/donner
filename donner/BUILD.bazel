@@ -13,8 +13,7 @@ threading_symbol_check_test(
     target = "//:donner",
 )
 
-# The allow list holds one entry, DocumentState's own lock functions, until the Inline render
-# worker converts those locks.
+# The allow list must remain empty now that every software-path lock uses donner::Mutex.
 py_test(
     name = "threading_symbol_allowlist_test",
     size = "small",

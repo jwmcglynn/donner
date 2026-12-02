@@ -1201,7 +1201,7 @@ std::optional<float> RenderCoordinator::nextPixelCaptureCanvasCommitWakeSeconds(
 void RenderCoordinator::noteMissingPixelCaptureResult(const std::optional<RenderResult>& result) {
   if (!result.has_value() && documentPixelCaptureEnabled_ && requestedPixelCapture_.has_value() &&
       !documentPixelCapture_.has_value() && !captureUnavailable_ &&
-      !renderWorker_.worker.isBusy()) {
+      !renderWorker_.worker.isBusyOrHasUnpolledResult()) {
     requestedPixelCapture_.reset();
     requestPresentationRefresh();
   }
@@ -2257,7 +2257,7 @@ bool RenderCoordinator::canPostViewportRender(bool selectedViewportDeferred,
     return false;
   }
   // Speculative warmup only wakes callers that register their pending demand.
-  const bool busy = renderWorker_.worker.isBusyWithIdleWake();
+  const bool busy = renderWorker_.worker.isBusyOrHasUnpolledResultWithIdleWake();
   return !busy || supersedeInFlight;
 }
 
