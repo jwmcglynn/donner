@@ -1593,9 +1593,9 @@ TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
       </style>
       <rect width="200" height="100" fill="white"/>
       <path id="plain" d="M 10 20 L 190 20" stroke="red" stroke-width="3" fill="none"/>
-      <rect id="other" x="170" y="5" width="20" height="10" fill="green"/>
       <path id="tp" d="M 10 80 L 190 80" fill="none"/>
       <text id="label" font-size="18" fill="url(#labelGrad)"><textPath href="#tp">Follow</textPath></text>
+      <rect id="other" x="170" y="5" width="20" height="10" fill="green"/>
     </svg>
   )svg";
 
@@ -1699,7 +1699,7 @@ TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
       CompositorController compositor(document, renderer_);
       auto other = document.querySelector("#other");
       ASSERT_THAT(other, testing::Optional(testing::_));
-      const Entity otherEntity = other->unsafeEntityHandle().entity();
+      const Entity otherEntity = other->entity();
       ASSERT_EQ(compositor.promoteEntity(otherEntity),
                 CompositorController::PromoteResult::PromotedLayer);
       compositor.renderFrame(viewport_);
@@ -1715,10 +1715,21 @@ TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
 
       SVGDocument freshDocument = parseDocument(kInitialSource);
       testCase.apply(freshDocument);
+      CompositorController freshCompositor(freshDocument, renderer_);
+      auto freshOther = freshDocument.querySelector("#other");
+      ASSERT_THAT(freshOther, testing::Optional(testing::_));
+      ASSERT_EQ(freshCompositor.promoteEntity(freshOther->entity()),
+                CompositorController::PromoteResult::PromotedLayer);
+      freshCompositor.renderFrame(viewport_);
+      const RendererBitmap freshComposited = renderer_.takeSnapshot();
+
       RendererDriver freshDriver(renderer_);
       freshDriver.draw(freshDocument);
       const RendererBitmap reference = renderer_.takeSnapshot();
 
+      editor::tests::CompareBitmapToBitmap(composited, freshComposited,
+                                           std::string("style_d_compositor_fresh_") + testCase.name,
+                                           editor::tests::PixelmatchIdentityParams());
       editor::tests::CompareBitmapToBitmap(composited, reference,
                                            std::string("style_d_compositor_") + testCase.name,
                                            editor::tests::PixelmatchIdentityParams());
