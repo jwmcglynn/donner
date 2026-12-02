@@ -1202,6 +1202,17 @@ std::chrono::steady_clock::duration BoundedSteadyDuration(double seconds) {
       std::chrono::duration<double>(clamped));
 }
 
+PreviewKeyAction DrainPendingPreviewKey() {
+  // Raw mode configures VMIN=0, VTIME=0, so this nonblocking read drains any key written while
+  // the PTY was still in canonical mode before blocking in select().
+  char chunk[64];
+  const ssize_t bytesRead = read(STDIN_FILENO, chunk, sizeof(chunk));
+  if (bytesRead <= 0) {
+    return PreviewKeyAction::None;
+  }
+  return ParsePreviewKey(std::string_view(chunk, static_cast<size_t>(bytesRead)));
+}
+
 PreviewKeyAction WaitForPreviewDeadline(std::chrono::steady_clock::time_point deadline,
                                         bool ttyMode) {
   if (!ttyMode) {
@@ -1210,6 +1221,11 @@ PreviewKeyAction WaitForPreviewDeadline(std::chrono::steady_clock::time_point de
       std::this_thread::sleep_for(deadline - now);
     }
     return PreviewKeyAction::None;
+  }
+
+  if (const PreviewKeyAction pending = DrainPendingPreviewKey();
+      pending != PreviewKeyAction::None) {
+    return pending;
   }
 
   while (true) {

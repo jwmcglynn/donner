@@ -5,13 +5,16 @@
 
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <sstream>
+#include <streambuf>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -48,8 +51,7 @@ void ExpectFrameIdentical(const DecodedGif& gif, size_t frameIndex,
                                        editor::tests::PixelmatchIdentityParams());
 }
 
-int RunTool(const std::vector<std::string>& args, std::ostringstream* out,
-            std::ostringstream* err) {
+int RunTool(const std::vector<std::string>& args, std::ostream* out, std::ostream* err) {
   std::vector<std::string> storage;
   storage.emplace_back("donner-cli");
   storage.insert(storage.end(), args.begin(), args.end());
@@ -62,6 +64,48 @@ int RunTool(const std::vector<std::string>& args, std::ostringstream* out,
 
   return RunDonnerSvgTool(static_cast<int>(argv.size()), argv.data(), *out, *err);
 }
+
+class NotifyingStringBuf final : public std::streambuf {
+public:
+  bool waitForSubstring(std::string_view needle, std::chrono::milliseconds timeout) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    return cv_.wait_for(lock, timeout, [&] { return buffer_.find(needle) != std::string::npos; });
+  }
+
+  std::string str() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return buffer_;
+  }
+
+protected:
+  int_type overflow(int_type ch) override {
+    if (traits_type::eq_int_type(ch, traits_type::eof())) {
+      return traits_type::not_eof(ch);
+    }
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      buffer_.push_back(static_cast<char>(ch));
+    }
+    cv_.notify_all();
+    return ch;
+  }
+
+  std::streamsize xsputn(const char* data, std::streamsize count) override {
+    if (count > 0) {
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        buffer_.append(data, static_cast<size_t>(count));
+      }
+      cv_.notify_all();
+    }
+    return count;
+  }
+
+private:
+  mutable std::mutex mutex_;
+  std::condition_variable cv_;
+  std::string buffer_;
+};
 
 class DonnerSvgToolFileTest : public ::testing::Test {
 protected:
@@ -1119,23 +1163,49 @@ TEST_F(DonnerSvgToolFileTest, PreviewAnimatedTtyQuitsOnKeyPressAndStaticExitsImm
         </rect>
       </svg>)";
     const std::filesystem::path loopPath = WriteSvg("loop.svg", kLoopingSvg);
-    std::thread inputThread([masterFd = stdinTty.masterFd()] {
-      std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    NotifyingStringBuf outBuf;
+    std::ostream out(&outBuf);
+    std::ostringstream err;
+    bool previewStarted = false;
+    std::thread inputThread([masterFd = stdinTty.masterFd(), &outBuf, &previewStarted] {
+      previewStarted = outBuf.waitForSubstring("\x1b[?2026h", std::chrono::milliseconds(5000));
       constexpr std::string_view kQuit = "q";
       const ssize_t quitBytes = write(masterFd, kQuit.data(), kQuit.size());
       (void)quitBytes;
     });
 
-    std::ostringstream out;
-    std::ostringstream err;
     const int exitCode = RunTool({"--preview", "--fps", "20", loopPath.string()}, &out, &err);
     inputThread.join();
 
+    EXPECT_TRUE(previewStarted);
     EXPECT_EQ(exitCode, 0);
-    EXPECT_TRUE(err.str().empty());
+    EXPECT_THAT(err.str(), testing::IsEmpty());
+    const std::string output = outBuf.str();
+    EXPECT_THAT(output, testing::HasSubstr("\x1b[?25l"));
+    EXPECT_THAT(output, testing::HasSubstr("\x1b[?25h"));
+    EXPECT_THAT(output, testing::HasSubstr("\x1b[?2026h"));
+  }
+
+  // A 'q' written before raw mode is entered still quits cleanly once the preview loop starts.
+  {
+    constexpr std::string_view kLoopingSvg = R"(
+      <svg xmlns="http://www.w3.org/2000/svg" width="8" height="4">
+        <rect width="8" height="4" fill="red">
+          <animate attributeName="fill" values="red;blue;red" dur="0.4s" repeatCount="indefinite"/>
+        </rect>
+      </svg>)";
+    const std::filesystem::path loopPath = WriteSvg("loop_prequeued.svg", kLoopingSvg);
+    constexpr std::string_view kQuit = "q";
+    ASSERT_EQ(write(stdinTty.masterFd(), kQuit.data(), kQuit.size()), 1);
+
+    std::ostringstream out;
+    std::ostringstream err;
+    const int exitCode = RunTool({"--preview", "--fps", "20", loopPath.string()}, &out, &err);
+
+    EXPECT_EQ(exitCode, 0);
+    EXPECT_THAT(err.str(), testing::IsEmpty());
     EXPECT_THAT(out.str(), testing::HasSubstr("\x1b[?25l"));
     EXPECT_THAT(out.str(), testing::HasSubstr("\x1b[?25h"));
-    EXPECT_THAT(out.str(), testing::HasSubstr("\x1b[?2026h"));
   }
 }
 
