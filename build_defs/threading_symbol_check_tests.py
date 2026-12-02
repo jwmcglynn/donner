@@ -242,6 +242,46 @@ class ObjectFindingsTest(unittest.TestCase):
             cxxfilt_path.write_text("")
             self.assertEqual(check._resolve_cxxfilt(str(nm_path)), str(cxxfilt_path))
 
+    def test_wasm_libcxx_abi_v2_and_decimal_relocation_offset(self):
+        self.assertEqual(check.forbidden_rules("std::__2::mutex::lock()"), {"std::mutex"})
+        self.assertEqual(check.forbidden_rules("std::__2::thread::join()"), {"std::thread"})
+        self.assertEqual(check.forbidden_rules("std::__2::condition_variable::wait()"),
+                         {"std::condition_variable"})
+        od_out = (
+            "libsvg.a(SVGDocument.o):\tfile format wasm\n"
+            "00001c00 <donner::svg::SVGDocument::SVGDocument()>:\n"
+            "\t\t\t00001c0f:  R_WASM_FUNCTION_INDEX_LEB\t_ZNSt3__25mutex4lockEv+0\n"
+        )
+        parsed = check.parse_objdump(od_out, "SVGDocument.o")
+        self.assertEqual(
+            parsed["SVGDocument.o"]["donner::svg::SVGDocument::SVGDocument()"],
+            {"_ZNSt3__25mutex4lockEv"},
+        )
+        nm_raw = (
+            "SVGDocument.o:\n"
+            "         U _ZNSt3__25mutex4lockEv\n"
+            "         U _Z9unchangedv\n"
+            "00001c00 W _ZNSt3__210lock_guardINS_5mutexEEC2B8nn210108ERS1_\n"
+        )
+        nm_dem = (
+            "SVGDocument.o:\n"
+            "         U std::__2::mutex::lock()\n"
+            "         U _Z9unchangedv\n"
+            "00001c00 W std::__2::lock_guard<std::__2::mutex>::lock_guard[abi:nn210108](std::__2::mutex&)\n"
+        )
+        nm_map = check._mangled_to_demangled_from_nm(nm_raw, nm_dem)
+        self.assertNotIn("_Z9unchangedv", nm_map)
+        self.assertNotIn("ZNSt3__25mutex4lockEv", nm_map)
+        demangled = check._demangle_mangled_relocations(parsed, None, nm_map)
+        self.assertEqual(
+            demangled["SVGDocument.o"]["donner::svg::SVGDocument::SVGDocument()"],
+            {"std::__2::mutex::lock()"},
+        )
+        self.assertEqual(
+            nm_map["_ZNSt3__210lock_guardINS_5mutexEEC2B8nn210108ERS1_"],
+            "std::__2::lock_guard<std::__2::mutex>::lock_guard[abi:nn210108](std::__2::mutex&)",
+        )
+
     def test_load_allowlist_rejects_non_list_functions(self):
         with tempfile.TemporaryDirectory() as directory:
             allowlist_path = Path(directory) / "allowlist.json"

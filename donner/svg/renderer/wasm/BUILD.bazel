@@ -5,10 +5,18 @@ load("@emsdk//emscripten_toolchain:wasm_cc_binary.bzl", "wasm_cc_binary")
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("@rules_python//python:defs.bzl", "py_test")
 load("//build_defs:licenses.bzl", "donner_notice_file")
+load("//build_defs:threading_symbol_check.bzl", "wasm_threading_symbol_check_test")
 load("//donner/editor/wasm:web_package.bzl", "web_package")
 load("//tools/http:serve_http.bzl", "serve_http")
 load("//tools/rust_boundary:dependency_audit.bzl", "no_rust_dependency_audit_test")
 load(":geode_browser_test_transition.bzl", "geode_browser_config_probe", "geode_browser_test_package", "text_enabled_test_package")
+load(
+    ":plain_wasm_transition.bzl",
+    "plain_wasm_cc_binary",
+    "plain_wasm_threading_disabled_test",
+    "plain_wasm_threading_probe_target",
+    "plain_wasm_threading_probe_wrapper",
+)
 
 package(default_visibility = ["//visibility:public"])
 
@@ -125,8 +133,8 @@ cc_binary(
     ],
 )
 
-# Extracts .js + .wasm artefacts from the Emscripten cc_binary.
-wasm_cc_binary(
+# Extracts .js + .wasm artefacts from the Emscripten cc_binary with threading compiled out.
+plain_wasm_cc_binary(
     name = "donner_wasm",
     cc_target = ":donner_wasm_bin",
     outputs = [
@@ -138,10 +146,21 @@ wasm_cc_binary(
 )
 
 # The module's function names from the same link, read by :wasm_size_tests. Never packaged.
-wasm_cc_binary(
+plain_wasm_cc_binary(
     name = "donner_wasm_symbols",
     cc_target = ":donner_wasm_bin",
     outputs = ["donner_wasm_bin.js.symbols"],
+    target_compatible_with = _WASM_TINY_SKIA_COMPATIBLE_WITH,
+)
+
+# Verifies that the plain software Wasm module compiles Donner's own objects with no threading
+# symbols when threading is compiled out.
+wasm_threading_symbol_check_test(
+    name = "threading_symbol_check_test",
+    size = "small",
+    allowlist = "//donner:threading_symbol_allowlist.json",
+    tags = ["manual"],
+    target = ":donner_wasm_bin",
     target_compatible_with = _WASM_TINY_SKIA_COMPATIBLE_WITH,
 )
 
@@ -442,6 +461,22 @@ js_test(
     node_options = ["--test"],
 )
 
+plain_wasm_threading_probe_target(
+    name = "_plain_wasm_threading_probe_target",
+    testonly = True,
+)
+
+plain_wasm_threading_probe_wrapper(
+    name = "_plain_wasm_threading_probe_wrapper",
+    testonly = True,
+    target = ":_plain_wasm_threading_probe_target",
+)
+
+plain_wasm_threading_disabled_test(
+    name = "plain_wasm_threading_disabled_test",
+    target_under_test = ":_plain_wasm_threading_probe_wrapper",
+)
+
 wasm_ci_test(
     actual = "render_test",
     profile = "wasm-size",
@@ -449,6 +484,11 @@ wasm_ci_test(
 
 wasm_ci_test(
     actual = "render_text_test",
+    profile = "wasm-size",
+)
+
+wasm_ci_test(
+    actual = "threading_symbol_check_test",
     profile = "wasm-size",
 )
 

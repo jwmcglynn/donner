@@ -363,9 +363,12 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         `//donner:threading_symbol_allowlist_test` holding the allow list empty (0.5 day).
   - [x] Native Geode, the Geode editor and the Geode browser module marked incompatible with the
         setting (the maintainer decided on 2026-11-30 that Geode always builds with threads) (0.5 day).
-  - [ ] The plain Wasm module's target-level transition to `threading = false`, registered in
+  - [x] The plain Wasm module's target-level transition to `threading = false`, registered in
         `build_defs/check_variant_transitions.py` because it writes a `CARRIED_VARIANT_SETTINGS`
-        member, and the symbol check run on it in the Wasm CI job (0.5 day).
+        member, and the symbol check run on it in the Wasm CI job (0.5 day):
+        `donner/svg/renderer/wasm/plain_wasm_transition.bzl` (`plain_wasm_cc_binary` and
+        `plain_wasm_threading_disabled_test`) and
+        `//donner/svg/renderer/wasm:threading_symbol_check_test`.
   - Done when: the compiled-out variant renders the renderer's golden tests and the editor's
     replay goldens bit-identically to the threaded build, and the symbol check is green on both
     the native compiled-out build and the plain Wasm module, and was observed red with one

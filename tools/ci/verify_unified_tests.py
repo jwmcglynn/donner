@@ -155,7 +155,8 @@ WASM_CHECKS = {
     "//donner/editor/wasm:ci_darwin_graph_wasm_geode_package_size_tests",
     "//donner/editor/wasm:ci_darwin_graph_wasm_shipped_browser_dependency_audit_test",
 } | {"//donner/svg/renderer/wasm:graph_" + name for name in (
-    "render_test", "render_text_test", "wasm_size_tests", "geode_browser_default_audit_test",
+    "render_test", "render_text_test", "threading_symbol_check_test",
+    "wasm_size_tests", "geode_browser_default_audit_test",
 )}
 
 
