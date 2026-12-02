@@ -3978,7 +3978,8 @@ std::vector<ReplayedContent> CollectReplayedContent(Registry& registry) {
     }
     replays.push_back({replayedAt, first->drawOrder, last->drawOrder});
   };
-  for (auto&& [entity, instance] : registry.view<components::RenderingInstanceComponent>().each()) {
+  for (auto&& [entity, instance] :
+       std::as_const(registry).view<const components::RenderingInstanceComponent>().each()) {
     if (instance.mask) {
       add(instance.drawOrder, instance.mask->subtreeInfo);
     }
@@ -4060,6 +4061,17 @@ bool IsFilterSpaceCaptureCandidate(Registry& registry, const Transform2d& surfac
          SupportsFilterSpaceVectorCapture(registry, instance);
 }
 
+components::FilterGraph* FindEligibleSingleFilterCapture(
+    std::unordered_map<Entity, std::vector<components::FilterGraph>>& preparedGraphs,
+    Entity entity) {
+  const auto it = preparedGraphs.find(entity);
+  if (it == preparedGraphs.end() || it->second.size() != 1 ||
+      !it->second.front().canCaptureSourceInFilterSpace) {
+    return nullptr;
+  }
+  return &it->second.front();
+}
+
 /// Validate tentative captures in draw order. A nested filter rules out the enclosing
 /// capture before its own range starts, so only one range can remain eligible at a time.
 void RejectBlockedFilterCaptureRanges(
@@ -4069,8 +4081,11 @@ void RejectBlockedFilterCaptureRanges(
   int lastDrawOrder = 0;
   // RenderingContext sorts this entire storage, including replayed content, by draw order.
   // This pass only reads the storage. It must also see descendants outside any draw slice.
-  const auto& storage = registry.storage<components::RenderingInstanceComponent>();
-  for (const auto& instance : storage) {
+  const auto* storage = std::as_const(registry).storage<components::RenderingInstanceComponent>();
+  if (storage == nullptr) {
+    return;
+  }
+  for (const auto& instance : *storage) {
     if (active && instance.drawOrder > lastDrawOrder) {
       active = nullptr;
     }
@@ -4080,10 +4095,9 @@ void RejectBlockedFilterCaptureRanges(
       active = nullptr;
     }
     if (instance.resolvedFilter) {
-      const auto it = preparedGraphs.find(entt::to_entity(storage, instance));
-      if (it != preparedGraphs.end() && it->second.size() == 1 &&
-          it->second.front().canCaptureSourceInFilterSpace) {
-        active = &it->second.front();
+      if (auto* candidate = FindEligibleSingleFilterCapture(preparedGraphs,
+                                                            entt::to_entity(*storage, instance))) {
+        active = candidate;
         lastDrawOrder = SubtreeLastDrawOrder(registry, instance);
       }
     }
@@ -5712,9 +5726,10 @@ public:
         verbose_(verbose),
         hostLease_(
             EntityHandle(host, host.ctx().get<components::SVGDocumentContext>().rootEntity)) {
+    const auto* treeStorage = std::as_const(child).storage<donner::components::TreeComponent>();
+    const std::size_t treeSize = treeStorage != nullptr ? treeStorage->size() : 0;
     if (!style.style || child.ctx().contains<components::ExternalUseStyleContext>() ||
-        !ReserveExternalWork(*work, charge,
-                             child.storage<donner::components::TreeComponent>().size())) {
+        !ReserveExternalWork(*work, charge, treeSize)) {
       return;
     }
     if (auto overlay = hostFonts()) {
@@ -5815,8 +5830,10 @@ std::shared_ptr<const FontManager::HostFontOverlay> RendererDriver::hostFontOver
   // Text reads lent fonts, and a `<use>` may pass them on to a document it references; the check
   // is per document and constant time. Font-relative shape lengths (`ex`, `ch`) also read fonts:
   // in a document with neither text nor `<use>` they resolve against its own fonts only.
-  if (child.storage<components::TextComponent>().empty() &&
-      child.storage<components::ShadowTreeComponent>().empty()) {
+  const auto* textStorage = std::as_const(child).storage<components::TextComponent>();
+  const auto* shadowStorage = std::as_const(child).storage<components::ShadowTreeComponent>();
+  if ((textStorage == nullptr || textStorage->empty()) &&
+      (shadowStorage == nullptr || shadowStorage->empty())) {
     return nullptr;
   }
   const auto* hostFonts = host.ctx().find<FontManager>();

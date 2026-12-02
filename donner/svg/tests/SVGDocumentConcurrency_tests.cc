@@ -1110,5 +1110,20 @@ TEST(SVGDocumentConcurrencyTests, ElementEntityIdDoesNotTouchRegistryDuringConcu
   writer.join();
 }
 
+TEST(SVGDocumentConcurrencyTests, ElementBelongsToRegistryMatchesOwningDocumentOnly) {
+  SVGDocument doc1;
+  SVGDocument doc2;
+  SVGRectElement rect1 = SVGRectElement::Create(doc1);
+  SVGRectElement rect2 = SVGRectElement::Create(doc2);
+
+  EXPECT_TRUE(rect1.belongsToRegistry(&doc1.unsafeRegistry()));
+  EXPECT_FALSE(rect1.belongsToRegistry(&doc2.unsafeRegistry()));
+  EXPECT_FALSE(rect1.belongsToRegistry(nullptr));
+
+  EXPECT_TRUE(rect2.belongsToRegistry(&doc2.unsafeRegistry()));
+  EXPECT_FALSE(rect2.belongsToRegistry(&doc1.unsafeRegistry()));
+  EXPECT_FALSE(rect2.belongsToRegistry(nullptr));
+}
+
 }  // namespace
 }  // namespace donner::svg

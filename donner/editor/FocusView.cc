@@ -1817,8 +1817,7 @@ void AppendReferenceUnderCaret(const svg::SVGStylesheetRule& rule, const svg::SV
 const svg::SVGElement* SelectedRuleSubject(const svg::SVGDocument& document,
                                            const svg::SVGStyleRuleAtSourceOffset& rule,
                                            std::span<const svg::SVGElement> selection) {
-  if (selection.size() != 1 ||
-      !selection.front().belongsToRegistry(document.svgElement().entityHandle().registry()) ||
+  if (selection.size() != 1 || !selection.front().belongsToRegistry(&document.unsafeRegistry()) ||
       !IsRenderedStyleTarget(selection.front())) {
     return nullptr;
   }

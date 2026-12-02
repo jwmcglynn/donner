@@ -327,19 +327,23 @@ public:
   /**
    * Returns the underlying ECS entity identifier without accessing the document registry.
    *
-   * Unlike \ref entityHandle() and \ref unsafeEntityHandle(), this reads only the stored entity ID
-   * and never touches the registry's entity or component tables. It is safe to call from another
-   * thread while the document registry is being prepared or rendered.
+   * This is an advanced/internal ECS escape hatch. Unlike \ref entityHandle() and
+   * \ref unsafeEntityHandle(), it reads only the stored entity ID and never touches the
+   * registry's entity or component tables, so it is safe to call from another thread while the
+   * document registry is being prepared or rendered.
    */
   Entity entity() const { return handle_.entity(); }
 
   /**
    * Returns true if this element belongs to @p registry without accessing any registry tables.
    *
+   * This is an advanced/internal ECS escape hatch for checking document ownership without
+   * dereferencing the registry. Always returns false when @p registry is null.
+   *
    * @param registry Registry pointer to compare against this element's owning document.
    */
   bool belongsToRegistry(const Registry* registry) const {
-    return handle_.unsafeRegistry() == registry;
+    return registry != nullptr && handle_.unsafeRegistry() == registry;
   }
 
   /**

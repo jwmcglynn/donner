@@ -191,8 +191,11 @@ bool CapturedPresentation::captureSelected(svg::SVGDocument& document,
                                            std::span<const svg::SVGElement> selection,
                                            const std::optional<svg::SVGElement>& livePath) {
   for (const auto& element : selection) {
+    if (!element.belongsToRegistry(&document.unsafeRegistry())) {
+      return false;
+    }
     const EntityHandle handle = element.unsafeEntityHandle();
-    if (handle.registry() != &document.unsafeRegistry() || !handle.valid()) {
+    if (!handle.valid()) {
       return false;
     }
     const Entity entity = handle.entity();

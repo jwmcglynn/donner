@@ -8629,6 +8629,38 @@ TEST(SampleThumbnailWallclockTest, ShutdownCancelsActiveThumbnailWithinBudget) {
       << "Shutdown must not wait for dispensable background thumbnail work";
 }
 
+TEST(CapturedPresentationTest, CaptureRejectsForeignSelectionWithoutTouchingForeignRegistry) {
+  svg::SVGDocument doc;
+  svg::SVGDocument foreignDoc;
+  const svg::SVGElement foreignElement = foreignDoc.svgElement();
+  foreignDoc.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+
+  std::atomic<bool> writerReady = false;
+  std::atomic<bool> releaseWriter = false;
+  std::thread foreignWriter([&]() {
+    svg::DocumentWriteAccess access = foreignDoc.writeAccess();
+    (void)access;
+    writerReady.store(true, std::memory_order_release);
+    while (!releaseWriter.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+  });
+  while (!writerReady.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+
+  const std::array<svg::SVGElement, 1> foreignSelection{foreignElement};
+  const auto capture = CapturedPresentation::Capture(
+      doc,
+      PresentationIdentity{
+          .captureId = 1, .documentGeneration = 1, .version = 1, .geometryRevision = 1},
+      foreignSelection);
+  EXPECT_EQ(capture, nullptr);
+
+  releaseWriter.store(true, std::memory_order_release);
+  foreignWriter.join();
+}
+
 }  // namespace
 #endif  // DONNER_THREADING_ENABLED
 

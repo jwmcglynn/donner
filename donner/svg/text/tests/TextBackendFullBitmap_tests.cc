@@ -286,8 +286,11 @@ TEST(TextBackendFullBitmap, ConcurrentFaceCreationAndDestructionIsRaceFree) {
         const FontHandle font = fontManager.fallbackFont();
         ASSERT_TRUE(static_cast<bool>(font));
         TextBackendFull backend(fontManager, registry);
-        const FontVMetrics metrics = backend.fontVMetrics(font);
-        EXPECT_GT(metrics.ascent, 0);
+        const TextBackend::ShapedRun shaped =
+            backend.shapeRun(font, 16.0f, "Hello", 0, 5, false, FontVariant::Normal, false);
+        ASSERT_FALSE(shaped.glyphs.empty());
+        const Path outline = backend.glyphOutline(font, shaped.glyphs.front().glyphIndex, 1.0f);
+        EXPECT_FALSE(outline.empty());
       }
     });
   }

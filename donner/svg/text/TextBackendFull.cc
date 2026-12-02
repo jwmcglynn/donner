@@ -285,13 +285,7 @@ struct TextBackendFull::HbFontEntry {
       return *this;
     }
 
-    if (font) {
-      hb_font_destroy(font);
-    }
-    if (ftFace) {
-      std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
-      FT_Done_Face(ftFace);
-    }
+    reset();
 
     font = other.font;
     ftFace = other.ftFace;
@@ -302,20 +296,30 @@ struct TextBackendFull::HbFontEntry {
     return *this;
   }
 
+  void reset() noexcept {
+    if (!font && !ftFace) {
+      return;
+    }
+    // Hold FreeTypeLibraryMutex across both hb_font_destroy and FT_Done_Face because HarfBuzz's
+    // hb_ft_font_create_referenced holds a FreeType face reference whose destroy callback calls
+    // FT_Done_Face when the last reference drops.
+    std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
+    if (font) {
+      hb_font_destroy(font);
+      font = nullptr;
+    }
+    if (ftFace) {
+      FT_Done_Face(ftFace);
+      ftFace = nullptr;
+    }
+  }
+
   hb_font_t* font = nullptr;
   FT_Face ftFace = nullptr;
   bool syntheticBold = false;
   bool syntheticOblique = false;
 
-  ~HbFontEntry() {
-    if (font) {
-      hb_font_destroy(font);
-    }
-    if (ftFace) {
-      std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
-      FT_Done_Face(ftFace);
-    }
-  }
+  ~HbFontEntry() { reset(); }
 };
 
 namespace {
@@ -451,7 +455,7 @@ hb_font_t* TextBackendFull::getOrCreateHbFont(FontHandle handle) const {
     return nullptr;
   }
 
-  auto& entry = registry_.emplace<HbFontEntry>(handle.entity());
+  HbFontEntry entry;
 
   // FT_New_Memory_Face does NOT copy the data - it keeps a pointer. The font data is owned by
   // FontManager (via shared_ptr), so it outlives the FT_Face.
@@ -482,7 +486,8 @@ hb_font_t* TextBackendFull::getOrCreateHbFont(FontHandle handle) const {
   // (consistent with stb_truetype and resvg's ttf-parser). Hinting changes glyph
   // proportions, causing width/height mismatches against reference renderers.
   hb_ft_font_set_load_flags(entry.font, FreeTypeLoadFlags(fontManager_, handle));
-  return entry.font;
+  auto& cached = registry_.emplace<HbFontEntry>(handle.entity(), std::move(entry));
+  return cached.font;
 }
 
 // ---------------------------------------------------------------------------
