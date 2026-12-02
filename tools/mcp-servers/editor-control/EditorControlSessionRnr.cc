@@ -32,12 +32,9 @@
 #include "donner/base/FileUtils.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
-#include "donner/editor/AttributeWriteback.h"
-#include "donner/editor/EditorCommand.h"
 #include "donner/editor/PresentationRenderScheduler.h"
 #include "donner/editor/SelectionAabb.h"
 #include "donner/editor/SelectionTransformHandles.h"
-#include "donner/editor/TransformSyntaxPreserving.h"
 #include "donner/editor/ViewportState.h"
 #include "donner/editor/repro/GlRnrReplay.h"
 #include "donner/editor/repro/ReplayResourceBudget.h"
@@ -431,65 +428,47 @@ std::optional<std::size_t> RecordingPixelsPerFrame(const repro::ReproMetadata& m
   return physicalWidth * physicalHeight;
 }
 
-bool DrainWritebackAndReparseSource(EditorApp* app, SelectTool* selectTool, std::string* source) {
-  std::vector<EditorApp::CompletedTransformWriteback> transformWritebacks;
-  if (std::optional<SelectTool::CompletedDragWriteback> completed =
-          selectTool->consumeCompletedDragWriteback();
-      completed.has_value()) {
-    transformWritebacks.reserve(1u + completed->extras.size());
-    transformWritebacks.push_back(EditorApp::CompletedTransformWriteback{
-        .target = std::move(completed->target),
-        .transform = completed->transform,
-        .sourceTransformAttributeValue = std::move(completed->sourceTransformAttributeValue),
-    });
-    for (SelectTool::CompletedDragWriteback& extra : completed->extras) {
-      transformWritebacks.push_back(EditorApp::CompletedTransformWriteback{
-          .target = std::move(extra.target),
-          .transform = extra.transform,
-          .sourceTransformAttributeValue = std::move(extra.sourceTransformAttributeValue),
-      });
+struct ResolvedReplaySvgSource {
+  std::filesystem::path displayPath;
+  std::string contents;
+  bool usedEmbeddedSource = false;
+};
+
+bool ResolveReplaySvgSource(const std::filesystem::path& rnrPath, std::string_view svgPathOverride,
+                            const repro::ReproMetadata& metadata, ResolvedReplaySvgSource* out,
+                            std::string* error) {
+  if (!svgPathOverride.empty()) {
+    out->displayPath = std::filesystem::path(svgPathOverride);
+    std::optional<std::string> source = ReadTextFile(out->displayPath);
+    if (!source.has_value()) {
+      *error = "failed to open SVG for .rnr replay: " + out->displayPath.string();
+      return false;
     }
+    out->contents = std::move(*source);
+    out->usedEmbeddedSource = false;
+    return true;
   }
-  for (EditorApp::CompletedTransformWriteback& completed : app->consumeTransformWritebacks()) {
-    transformWritebacks.push_back(std::move(completed));
+
+  if (metadata.svgSource.has_value()) {
+    out->displayPath = !metadata.svgBasename.empty()
+                           ? std::filesystem::path(metadata.svgBasename)
+                           : std::filesystem::path(metadata.svgPath).filename();
+    if (out->displayPath.empty()) {
+      out->displayPath = "embedded.svg";
+    }
+    out->contents = *metadata.svgSource;
+    out->usedEmbeddedSource = true;
+    return true;
   }
-  if (transformWritebacks.empty()) {
+
+  std::optional<repro::ReproSvgFile> svgFile = repro::ReadReproSvgFile(rnrPath, metadata.svgPath);
+  if (!svgFile.has_value()) {
+    *error = "failed to safely open replay-relative SVG: " + metadata.svgPath;
     return false;
   }
-
-  std::vector<TextPatch> patches;
-  patches.reserve(transformWritebacks.size());
-
-  for (const EditorApp::CompletedTransformWriteback& writeback : transformWritebacks) {
-    const AttributeWritebackTarget& target = writeback.target;
-    std::optional<TextPatch> patch;
-    if (writeback.restoreSourceTransformAttributeValue) {
-      if (writeback.sourceTransformAttributeValue.has_value()) {
-        patch = buildAttributeWriteback(*source, target, "transform",
-                                        std::string_view(*writeback.sourceTransformAttributeValue));
-      } else {
-        patch = buildAttributeRemoveWriteback(*source, target, "transform");
-      }
-    } else {
-      const RcString serialized = serializeTransformForWriteback(
-          writeback.sourceTransformAttributeValue, writeback.transform);
-      if (std::string_view(serialized).empty()) {
-        patch = buildAttributeRemoveWriteback(*source, target, "transform");
-      } else {
-        patch = buildAttributeWriteback(*source, target, "transform", std::string_view(serialized));
-      }
-    }
-    if (patch.has_value()) {
-      patches.push_back(*patch);
-    }
-  }
-  if (patches.empty()) {
-    return false;
-  }
-
-  applyPatches(*source, patches);
-  app->applyMutation(EditorCommand::ReplaceDocumentCommand(*source,
-                                                           /*preserveUndoOnReparse=*/true));
+  out->displayPath = std::move(svgFile->path);
+  out->contents = std::move(svgFile->contents);
+  out->usedEmbeddedSource = false;
   return true;
 }
 
@@ -766,35 +745,13 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
     return MakeErrorResult("failed to read .rnr file: " + rnrPathString);
   }
 
-  std::filesystem::path svgDisplayPath;
-  std::string liveSource;
-  bool usedEmbeddedSvgSource = false;
-  if (!svgPathOverride.empty()) {
-    svgDisplayPath = std::filesystem::path(svgPathOverride);
-    std::optional<std::string> source = ReadTextFile(svgDisplayPath);
-    if (!source.has_value()) {
-      return MakeErrorResult("failed to open SVG for .rnr replay: " + svgDisplayPath.string());
-    }
-    liveSource = std::move(*source);
-  } else if (replay->metadata.svgSource.has_value()) {
-    svgDisplayPath = !replay->metadata.svgBasename.empty()
-                         ? std::filesystem::path(replay->metadata.svgBasename)
-                         : std::filesystem::path(replay->metadata.svgPath).filename();
-    if (svgDisplayPath.empty()) {
-      svgDisplayPath = "embedded.svg";
-    }
-    liveSource = *replay->metadata.svgSource;
-    usedEmbeddedSvgSource = true;
-  } else {
-    std::optional<repro::ReproSvgFile> svgFile =
-        repro::ReadReproSvgFile(rnrPath, replay->metadata.svgPath);
-    if (!svgFile.has_value()) {
-      return MakeErrorResult("failed to safely open replay-relative SVG: " +
-                             replay->metadata.svgPath);
-    }
-    svgDisplayPath = std::move(svgFile->path);
-    liveSource = std::move(svgFile->contents);
+  ResolvedReplaySvgSource resolvedSvg;
+  if (!ResolveReplaySvgSource(rnrPath, svgPathOverride, replay->metadata, &resolvedSvg, &error)) {
+    return MakeErrorResult(error);
   }
+  const std::filesystem::path& svgDisplayPath = resolvedSvg.displayPath;
+  const std::string& initialSource = resolvedSvg.contents;
+  const bool usedEmbeddedSvgSource = resolvedSvg.usedEmbeddedSource;
 
   LoadOptions loadOptions;
   loadOptions.canvasWidth =
@@ -804,7 +761,7 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
   loadOptions.devicePixelRatio =
       replay->metadata.displayScale > 0.0 ? replay->metadata.displayScale : 1.0;
   loadOptions.renderAfterLoad = false;
-  ToolCallResult load = loadSvgSource(liveSource, loadOptions, svgDisplayPath.string());
+  ToolCallResult load = loadSvgSource(initialSource, loadOptions, svgDisplayPath.string());
   if (load.isError || !load.body.value("ok", false)) {
     return load;
   }
@@ -927,17 +884,19 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
       (void)app_.flushFrame();
 
       const Vector2i currentCanvasSize = app_.document().document().canvasSize();
+      const EditorRasterViewport currentRasterViewport = viewport.rasterViewport();
       const std::uint64_t currentVersion = app_.document().currentFrameVersion();
       const std::optional<SelectTool::ActiveDragPreview> dragPreview =
           selectTool_->activeDragPreview();
       const Entity selectedEntity = SelectedGraphicsEntity(app_);
-      const PresentationRenderScheduleDecision schedule =
-          renderScheduler.evaluate(displayPresentation_, PresentationRenderScheduleInput{
-                                                             .selectedEntity = selectedEntity,
-                                                             .activeDragPreview = dragPreview,
-                                                             .currentVersion = currentVersion,
-                                                             .currentCanvasSize = currentCanvasSize,
-                                                         });
+      const PresentationRenderScheduleDecision schedule = renderScheduler.evaluate(
+          displayPresentation_, PresentationRenderScheduleInput{
+                                    .selectedEntity = selectedEntity,
+                                    .activeDragPreview = dragPreview,
+                                    .currentVersion = currentVersion,
+                                    .currentCanvasSize = currentCanvasSize,
+                                    .currentRasterViewport = currentRasterViewport,
+                                });
       if (!schedule.shouldRequestRender()) {
         return false;
       }
@@ -945,7 +904,11 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
       RenderRequest request(renderer_, app_.document().document());
       request.captureCpuSnapshot = true;
       request.version = currentVersion;
+      request.rasterViewport = currentRasterViewport;
       request.documentGeneration = app_.document().documentGeneration();
+      request.selectedElements = app_.selectedElements();
+      request.geometryRevision = app_.document().nonTransformRevision();
+      request.fontResourceRevision = app_.document().fontResourceRevision();
       request.structuralRemap = app_.document().consumePendingStructuralRemap();
       if (app_.selectedElement().has_value()) {
         request.selection = *app_.selectedElement();
@@ -971,7 +934,7 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
       ++processedFrameCount;
       const bool polledAtFrameStart = pollRenderResult();
       if (!renderWorker_.isBusy()) {
-        (void)DrainWritebackAndReparseSource(&app_, selectTool_.get(), &liveSource);
+        (void)drainPendingWritebacks();
         (void)app_.flushFrame();
       }
 
@@ -1107,6 +1070,12 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
         break;
       }
     }
+
+    if (!waitUntilIdle(&error)) {
+      return MakeErrorResult(error);
+    }
+    (void)drainPendingWritebacks();
+    (void)app_.flushFrame();
 
     out.body["processed_frame_count"] = processedFrameCount;
     out.body["skipped_idle_frame_count"] = skippedIdleFrameCount;
