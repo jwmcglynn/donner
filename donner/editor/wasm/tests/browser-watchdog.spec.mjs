@@ -1006,6 +1006,24 @@ test("resource quiescence cannot omit an owner whose first sample failed", () =>
   assert.equal(resourceQueuesAreQuiescent([surface, missingRenderer], 0), false);
   assert.equal(resourceQueuesAreQuiescent([surface, { gpu: null, ageMs: 0 }], 0), true);
 });
+test("resource quiescence tolerates only bounded never-sampled parked scheduler threads", () => {
+  const surface = { gpu: { pendingSubmissions: 0 }, ageMs: 0 };
+  const raster = { gpu: null, ageMs: 0 };
+  const parked = { gpu: null, unavailable: true };
+  assert.equal(resourceQueuesAreQuiescent([surface, raster, parked, parked], 0, 2), true);
+  assert.equal(resourceQueuesAreQuiescent([surface, raster, parked, parked], 0, 1), false);
+  assert.equal(resourceQueuesAreQuiescent([surface, parked, parked, parked], 0, 2), false);
+  assert.equal(
+    resourceQueuesAreQuiescent([surface, { gpu: null, unavailable: true, ageMs: 0 }, parked], 0, 2),
+    false,
+  );
+  assert.equal(
+    resourceQueuesAreQuiescent([surface, { gpu: null, ageMs: 5000 }, parked], 0, 2),
+    false,
+  );
+  assert.equal(resourceQueuesAreQuiescent([surface, raster], 0, -1), false);
+  assert.equal(resourceQueuesAreQuiescent([surface, raster], 0, 1.5), false);
+});
 test("resource quiescence requires explicit completed presentation telemetry", () => {
   const surface = { gpu: { pendingSubmissions: 0 }, ageMs: 0 };
   assert.equal(resourceQueuesAreQuiescent([surface], undefined), false);

@@ -55,6 +55,7 @@ import {
   presentedDragSummary,
 } from "./presented-frame-samples.mjs";
 import { kSplashDocumentSize, showsSplashDocument, splashDPoint } from "./splash-aim.mjs";
+import { expectSampleThumbnailsToSettle } from "./sample-thumbnail-settle";
 import {
   armCanvasGpuDelayFromEnv,
   canvasGpuDelayFromEnv,
@@ -161,6 +162,7 @@ interface Diagnostics extends Window {
     ready?: number;
     rendered?: number;
     drained?: boolean;
+    fontPreviewObligations?: number;
     publishedAtMs?: number;
   };
   __donnerLayerThumbnailStats?: {
@@ -168,6 +170,12 @@ interface Diagnostics extends Window {
     renderedCount: number;
     deferredCount: number;
     snapshotRebuildCount: number;
+  };
+  __donnerTaskSchedulerStartup?: {
+    requestedWorkers: number;
+    workerCount: number;
+    mallocLiveBytes: number;
+    mallocArenaBytes: number;
   };
   __donnerFrameTickStats?: unknown;
   __donnerMemoryStats?: unknown;
@@ -270,6 +278,7 @@ async function snapshot(page: Page, detailed = false) {
       lastDragStream: detailed ? state.__donnerLastDragStream : undefined,
       thumbnails: state.__donnerSampleThumbnailStats,
       layerThumbnails: state.__donnerLayerThumbnailStats,
+      taskScheduler: state.__donnerTaskSchedulerStartup,
       ticks: state.__donnerFrameTickStats,
       memory: detailed ? state.__donnerMemoryStats : undefined,
       draw: state.__donnerImGuiDrawStats,
@@ -938,23 +947,47 @@ async function waitForResourceIdle(page: Page) {
     const state = await snapshot(page);
     const memory = monitoredMemory();
     const known = memory.workers.filter((owner) => owner.gpu);
+    const fontPreviewObligations = state.thumbnails?.fontPreviewObligations ?? 0;
+    const layerDeferredCount = state.layerThumbnails?.deferredCount ?? 0;
+    const thumbnailsIdle = !state.thumbnails?.pending && !state.thumbnails?.active
+      && !state.thumbnails?.resultReady && fontPreviewObligations === 0;
+    const layerThumbnailsIdle = layerDeferredCount === 0;
+    const parkedSchedulerWorkers = state.taskScheduler?.workerCount ?? 0;
     const quiescent = !state.interaction?.workerBusy
-      && resourceQueuesAreQuiescent(memory.workers, state.presentation?.framesInFlight);
+      && thumbnailsIdle && layerThumbnailsIdle
+      && resourceQueuesAreQuiescent(
+        memory.workers,
+        state.presentation?.framesInFlight,
+        parkedSchedulerWorkers,
+      );
     const signature = JSON.stringify({
       renderedFrames: state.frameLoop!.renderedFrames,
       workers: known.map(({ index, gpu }) => ({ index, gpu })),
     });
+    let settled = false;
     if (!quiescent || signature !== previousSignature) {
       previousSignature = signature;
       unchangedSince = Date.now();
-      return false;
+    } else {
+      settled = Date.now() - unchangedSince >= 2000;
     }
-    return Date.now() - unchangedSince >= 2000;
+    return {
+      settled,
+      quiescent,
+      workerBusy: state.interaction?.workerBusy ?? null,
+      framesInFlight: state.presentation?.framesInFlight ?? null,
+      parkedSchedulerWorkers,
+      thumbnailsIdle,
+      layerThumbnailsIdle,
+      fontPreviewObligations,
+      layerDeferredCount,
+      renderedFrames: state.frameLoop?.renderedFrames ?? null,
+    };
   }, {
     timeout: 15000,
     intervals: [1000],
     message: "all owned resource queues and idle frames must settle before the dwell",
-  }).toBe(true);
+  }).toEqual(expect.objectContaining({ settled: true }));
 }
 function expectGpuPlateau(current: GpuCounts, baseline: GpuCounts) {
   for (
@@ -1100,7 +1133,7 @@ test(
 test(
   "parked renderer keeps resource completion and ownership observable",
   async ({ page, browser }, info) => {
-    test.setTimeout(60000);
+    test.setTimeout(120000);
     await page.goto(process.env.DONNER_WASM_BASE_URL!, { waitUntil: "domcontentloaded" });
     await expect.poll(
       () => page.evaluate(() => (window as Diagnostics).__donnerFirstFramePresented),
@@ -1117,12 +1150,24 @@ test(
     };
     const samples = [];
     try {
+      await expectSampleThumbnailsToSettle(page, {
+        message: "the sample picker thumbnails must drain before opening the splash",
+        timeout: 20000,
+      });
       await dispatchCanvasPointer(page, { x: 1280 * 0.24, y: 282 }, true);
       await expect(page.locator("canvas#canvas")).toHaveAttribute(
         "data-active-sample-id",
         "donner-splash",
       );
       await waitForSplashDisplayed(page);
+      await expect.poll(async () => {
+        const layerThumbnails = (await snapshot(page)).layerThumbnails;
+        return layerThumbnails !== undefined && layerThumbnails.rowCount > 0
+          && layerThumbnails.deferredCount === 0;
+      }, {
+        timeout: 20000,
+        message: "deferred layer thumbnails must populate and finish before checking parked idle",
+      }).toBe(true);
       await waitForResourceIdle(page);
       const baseline = monitoredMemory();
       const idleFrames = (await snapshot(page)).frameLoop!.renderedFrames;
