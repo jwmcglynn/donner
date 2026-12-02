@@ -22,15 +22,16 @@ struct TurbulenceParams {
   int tileWidth = 0;   ///< Tile width for stitching (in user-space pixels).
   int tileHeight = 0;  ///< Tile height for stitching (in user-space pixels).
 
-  // Inverse transform from pixel (device) space to filter (user) space.
-  // User-space coordinate = filterFromDevice * pixel_coordinate.
-  // This is a 2x2 matrix stored as [a, b, c, d] where:
-  //   ux = a * px + b * py
-  //   uy = c * px + d * py
+  // Inverse affine transform from pixel (device) space to filter (user) space.
+  // User-space coordinate = filterFromDevice * pixel_coordinate:
+  //   ux = a * px + b * py + e
+  //   uy = c * px + d * py + f
   double filterFromDeviceA = 1.0;  ///< [0,0] element
   double filterFromDeviceB = 0.0;  ///< [0,1] element
   double filterFromDeviceC = 0.0;  ///< [1,0] element
   double filterFromDeviceD = 1.0;  ///< [1,1] element
+  double filterFromDeviceE = 0.0;  ///< x translation
+  double filterFromDeviceF = 0.0;  ///< y translation
 };
 
 /**

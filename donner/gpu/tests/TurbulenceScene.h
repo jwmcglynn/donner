@@ -99,10 +99,10 @@ struct Scenario {
   int numOctaves;
   double seed;
   bool stitchTiles;
-  std::array<double, 4> filterFromDevice;
+  std::array<double, 6> filterFromDevice;
 };
 
-inline const std::array<Scenario, 4> kScenarios{{
+inline const std::array<Scenario, 5> kScenarios{{
     {"turbulence_seed_1_octave_1",
      tiny_skia::filter::TurbulenceType::Turbulence,
      0.125,
@@ -110,7 +110,7 @@ inline const std::array<Scenario, 4> kScenarios{{
      1,
      1,
      false,
-     {1, 0, 0, 1}},
+     {1, 0, 0, 1, 0, 0}},
     {"fractal_seed_13_octaves_3",
      tiny_skia::filter::TurbulenceType::FractalNoise,
      0.07,
@@ -118,7 +118,7 @@ inline const std::array<Scenario, 4> kScenarios{{
      3,
      13,
      false,
-     {0.75, 0.2, -0.1, 1.25}},
+     {0.75, 0.2, -0.1, 1.25, 0, 0}},
     {"turbulence_negative_seed_stitched",
      tiny_skia::filter::TurbulenceType::Turbulence,
      0.13,
@@ -126,7 +126,7 @@ inline const std::array<Scenario, 4> kScenarios{{
      4,
      -7.5,
      true,
-     {1, 0, 0, 1}},
+     {1, 0, 0, 1, 0, 0}},
     {"fractal_asymmetric_stitched",
      tiny_skia::filter::TurbulenceType::FractalNoise,
      0.03125,
@@ -134,7 +134,15 @@ inline const std::array<Scenario, 4> kScenarios{{
      2,
      42,
      true,
-     {1.25, -0.25, 0.125, 0.75}},
+     {1.25, -0.25, 0.125, 0.75, 0, 0}},
+    {"fractal_translated_origin",
+     tiny_skia::filter::TurbulenceType::FractalNoise,
+     0.07,
+     0.09,
+     3,
+     5,
+     false,
+     {1, 0, 0, 1, -24.0, -18.0}},
 }};
 
 }  // namespace turbulence_details
@@ -201,6 +209,8 @@ void CheckTurbulenceStorage(DeviceType& device, const shader::CompiledShaderView
                         static_cast<float>(scenario.filterFromDevice[1]),
                         static_cast<float>(scenario.filterFromDevice[2]),
                         static_cast<float>(scenario.filterFromDevice[3]),
+                        static_cast<float>(scenario.filterFromDevice[4]),
+                        static_cast<float>(scenario.filterFromDevice[5]),
                         0,
                         0};
     const Tables tables = BuildTables(scenario.seed);
@@ -274,6 +284,8 @@ void CheckTurbulenceStorage(DeviceType& device, const shader::CompiledShaderView
     cpuParams.filterFromDeviceB = scenario.filterFromDevice[1];
     cpuParams.filterFromDeviceC = scenario.filterFromDevice[2];
     cpuParams.filterFromDeviceD = scenario.filterFromDevice[3];
+    cpuParams.filterFromDeviceE = scenario.filterFromDevice[4];
+    cpuParams.filterFromDeviceF = scenario.filterFromDevice[5];
     tiny_skia::filter::turbulence(*expected, cpuParams);
 
     ASSERT_THAT(actual->data(),

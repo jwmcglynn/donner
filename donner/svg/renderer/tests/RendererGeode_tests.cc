@@ -14861,22 +14861,6 @@ TEST_F(RendererGeodeTest, DeviceLostWhilePreparingAnFeImageReadsNothingBack) {
 }
 
 TEST_F(RendererGeodeTest, FeTurbulencePreservesUserSpaceCoordinatesUnderTranslation) {
-  const auto cropBitmap = [](const RendererBitmap& source, int x0, int y0, int width,
-                             int height) -> RendererBitmap {
-    RendererBitmap cropped;
-    cropped.dimensions = Vector2i(width, height);
-    cropped.rowBytes = static_cast<size_t>(width) * 4u;
-    cropped.pixels.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
-    for (int y = 0; y < height; ++y) {
-      const size_t srcOffset =
-          static_cast<size_t>(y0 + y) * source.rowBytes + static_cast<size_t>(x0) * 4u;
-      const size_t dstOffset = static_cast<size_t>(y) * cropped.rowBytes;
-      std::memcpy(cropped.pixels.data() + dstOffset, source.pixels.data() + srcOffset,
-                  static_cast<size_t>(width) * 4u);
-    }
-    return cropped;
-  };
-
   const auto renderGeode = [&](std::string_view source) -> RendererBitmap {
     std::optional<SVGDocument> document;
     ParseDocumentWithoutWarnings(source, document);
@@ -14948,12 +14932,14 @@ TEST_F(RendererGeodeTest, FeTurbulencePreservesUserSpaceCoordinatesUnderTranslat
   // Translating the element by (+24, +18) shifts user-space (0..72, 0..78) to device (24..96,
   // 18..96); the noise must travel with the element.
   editor::tests::CompareBitmapToBitmap(
-      cropBitmap(translatedGeode, 24, 18, 72, 78), cropBitmap(baseGeode, 0, 0, 72, 78),
+      editor::tests::CropBitmap(translatedGeode, Vector2i(24, 18), Vector2i(72, 78)),
+      editor::tests::CropBitmap(baseGeode, Vector2i(0, 0), Vector2i(72, 78)),
       "geode_turbulence_group_translation_overlap", editor::tests::PixelmatchIdentityParams());
 
   // Shifting viewBox origin to (24, 18) maps user-space (24..96, 18..96) to device (0..72, 0..78).
   editor::tests::CompareBitmapToBitmap(
-      cropBitmap(viewBoxGeode, 0, 0, 72, 78), cropBitmap(baseGeode, 24, 18, 72, 78),
+      editor::tests::CropBitmap(viewBoxGeode, Vector2i(0, 0), Vector2i(72, 78)),
+      editor::tests::CropBitmap(baseGeode, Vector2i(24, 18), Vector2i(72, 78)),
       "geode_turbulence_viewbox_origin_overlap", editor::tests::PixelmatchIdentityParams());
 
   // Geode and TinySkia must agree on both translated and offset-viewBox turbulence.

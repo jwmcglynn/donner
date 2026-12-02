@@ -379,9 +379,11 @@ void turbulence(Pixmap& dst, const TurbulenceParams& params) {
       const double px = static_cast<double>(x);
       const double py = static_cast<double>(y);
       const double ux = boundedFinite(params.filterFromDeviceA, kMaximumTransformCoefficient) * px +
-                        boundedFinite(params.filterFromDeviceB, kMaximumTransformCoefficient) * py;
+                        boundedFinite(params.filterFromDeviceB, kMaximumTransformCoefficient) * py +
+                        boundedFinite(params.filterFromDeviceE, kMaximumTransformCoefficient);
       const double uy = boundedFinite(params.filterFromDeviceC, kMaximumTransformCoefficient) * px +
-                        boundedFinite(params.filterFromDeviceD, kMaximumTransformCoefficient) * py;
+                        boundedFinite(params.filterFromDeviceD, kMaximumTransformCoefficient) * py +
+                        boundedFinite(params.filterFromDeviceF, kMaximumTransformCoefficient);
 
       double freqX = boundedFinite(params.baseFrequencyX, kMaximumBaseFrequency);
       double freqY = boundedFinite(params.baseFrequencyY, kMaximumBaseFrequency);
@@ -498,6 +500,10 @@ void turbulence(FloatPixmap& dst, const TurbulenceParams& params) {
       static_cast<float>(boundedFinite(params.filterFromDeviceC, kMaximumTransformCoefficient));
   const float fD =
       static_cast<float>(boundedFinite(params.filterFromDeviceD, kMaximumTransformCoefficient));
+  const float fE =
+      static_cast<float>(boundedFinite(params.filterFromDeviceE, kMaximumTransformCoefficient));
+  const float fF =
+      static_cast<float>(boundedFinite(params.filterFromDeviceF, kMaximumTransformCoefficient));
   const float baseFreqXf =
       static_cast<float>(boundedFinite(params.baseFrequencyX, kMaximumBaseFrequency));
   const float baseFreqYf =
@@ -511,8 +517,8 @@ void turbulence(FloatPixmap& dst, const TurbulenceParams& params) {
       float pixel[4] = {0, 0, 0, 0};
 
       const float px = static_cast<float>(x);
-      const float ux = fA * px + fB * py;
-      const float uy = fC * px + fD * py;
+      const float ux = fA * px + fB * py + fE;
+      const float uy = fC * px + fD * py + fF;
 
       float freqX = baseFreqXf;
       float freqY = baseFreqYf;

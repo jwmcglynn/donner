@@ -4177,9 +4177,9 @@ void MarkFilterSpaceVectorCaptures(
 
 /// Mark every prepared filter layer that contains feTurbulence, or encloses a filter layer that
 /// does, directly or through replayed mask or marker content, to keep its input capture aligned
-/// with the viewport. Both backends evaluate turbulence noise from raster pixel coordinates, so an
-/// input margin on any enclosing layer, or on an outer stage of the same element, would move the
-/// noise pattern. Stages of one element nest, and a
+/// with the viewport. Both backends size feTurbulence stitchTiles periods from the capture raster
+/// extent, so an input margin on any enclosing layer, or on an outer stage of the same element,
+/// would change stitched tile dimensions. Stages of one element nest, and a
 /// descendant's draw order lies within its ancestor's subtree range.
 void MarkViewportAlignedFilterCaptures(
     Registry& registry,

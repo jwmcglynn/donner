@@ -14,10 +14,12 @@ TEST(TurbulenceProgramTests, StorageLayoutsMatchHostParameterAndTableBytes) {
   const auto& shader = tests::TurbulenceAllProjections();
   ASSERT_NE(shader.resource("params"), nullptr);
   ASSERT_NE(shader.resource("tables"), nullptr);
-  EXPECT_EQ(shader.resource("params")->minSizeBytes, 56u);
-  // A tile's origin in its raster follows the device-to-filter coefficients.
-  EXPECT_THAT(shader, HasShaderMember("params", "deviceOriginX", 48, 4, ShaderScalarType::I32));
-  EXPECT_THAT(shader, HasShaderMember("params", "deviceOriginY", 52, 4, ShaderScalarType::I32));
+  EXPECT_EQ(shader.resource("params")->minSizeBytes, 64u);
+  // Filter-from-device affine translation and tile origin follow the linear coefficients.
+  EXPECT_THAT(shader, HasShaderMember("params", "filterFromDeviceE", 48, 4, ShaderScalarType::F32));
+  EXPECT_THAT(shader, HasShaderMember("params", "filterFromDeviceF", 52, 4, ShaderScalarType::F32));
+  EXPECT_THAT(shader, HasShaderMember("params", "deviceOriginX", 56, 4, ShaderScalarType::I32));
+  EXPECT_THAT(shader, HasShaderMember("params", "deviceOriginY", 60, 4, ShaderScalarType::I32));
   EXPECT_EQ(shader.resource("tables")->minSizeBytes, 18504u);
   EXPECT_TRUE(shader.matchesMember("tables", "lattice", 0, 2056, ShaderScalarType::I32, 1, 514, 4));
   EXPECT_TRUE(
