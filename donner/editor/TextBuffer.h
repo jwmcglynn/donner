@@ -3,8 +3,11 @@
 
 #include <algorithm>
 #include <cassert>
+#include <span>
 #include <string>
 #include <string_view>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "donner/base/RcString.h"
@@ -192,7 +195,7 @@ public:
     if (lines_.empty()) {
       lines_.emplace_back();  // Always keep at least one line
     }
-    invalidateLineOffsets();
+    invalidateLineOffsets(/*clearBorrowed=*/true);
   }
 
   /**
@@ -282,10 +285,36 @@ public:
    *
    * @param line The line number to get.
    */
-  const Line& getLineGlyphs(int line) const {
+  const Line& getLineGlyphs(int line) const UTILS_LIFETIME_BOUND {
     UTILS_RELEASE_ASSERT(line >= 0 && line < static_cast<int>(lines_.size()));
 
     return lines_[line];
+  }
+
+  /**
+   * Get a fixed-length mutable view of the glyphs on \p line for in-place attribute updates
+   * (such as syntax-highlighting color or comment flags) that cannot change line byte length.
+   *
+   * @param line The line number to get.
+   */
+  std::span<Glyph> getLineGlyphsSpanMutable(int line) UTILS_LIFETIME_BOUND {
+    UTILS_RELEASE_ASSERT(line >= 0 && line < static_cast<int>(lines_.size()));
+
+    return lines_[line];
+  }
+
+  /**
+   * Mutate \p line in place through \p fn without retaining a borrow on the line reference.
+   * Invalidates the cached line byte offsets after \p fn completes.
+   *
+   * @param line The line number to mutate.
+   * @param fn Callable invoked with `Line&` for \p line.
+   */
+  template <typename Fn>
+  void mutateLine(int line, Fn&& fn) {
+    UTILS_RELEASE_ASSERT(line >= 0 && line < static_cast<int>(lines_.size()));
+    std::forward<Fn>(fn)(lines_[line]);
+    invalidateLineOffsets();
   }
 
   /**
@@ -293,9 +322,9 @@ public:
    *
    * @param line The line number to get.
    */
-  Line& getLineGlyphsMutable(int line) {
+  Line& getLineGlyphsMutable(int line) UTILS_LIFETIME_BOUND {
     UTILS_RELEASE_ASSERT(line >= 0 && line < static_cast<int>(lines_.size()));
-    invalidateLineOffsets();
+    trackBorrowedLine(line);
 
     return lines_[line];
   }
@@ -467,8 +496,8 @@ public:
    * Insert an empty line at index, or optionally split at a column in an
    * existing line. Returns a reference to the newly inserted line.
    */
-  Line& insertLine(int index, int column = 0) {
-    invalidateLineOffsets();
+  Line& insertLine(int index, int column = 0) UTILS_LIFETIME_BOUND {
+    invalidateLineOffsets(/*clearBorrowed=*/true);
     if (index < 0) {
       index = 0;
     }
@@ -485,11 +514,13 @@ public:
       newLine.insert(newLine.end(), oldLine.begin() + column, oldLine.end());
       oldLine.erase(oldLine.begin() + column, oldLine.end());
       lines_.insert(lines_.begin() + index + 1, std::move(newLine));
+      trackBorrowedLine(index + 1);
       return lines_[index + 1];
     } else {
       // Insert a fresh blank line
       Line blankLine;
       lines_.insert(lines_.begin() + index, blankLine);
+      trackBorrowedLine(index);
       return lines_[index];
     }
   }
@@ -502,6 +533,7 @@ public:
       return;
     }
     lines_.erase(lines_.begin() + index);
+    std::erase_if(borrowedMutableLines_, [index](int idx) { return idx >= index; });
     if (lines_.empty()) {
       lines_.emplace_back();
     }
@@ -522,6 +554,7 @@ public:
       return;
     }
     lines_.erase(lines_.begin() + start, lines_.begin() + end);
+    std::erase_if(borrowedMutableLines_, [start](int idx) { return idx >= start; });
     if (lines_.empty()) {
       lines_.emplace_back();
     }
@@ -562,7 +595,7 @@ public:
    * @param line Line buffer.
    * @param index Byte index within \p line.
    */
-  static int glyphByteLength(const Line& line, int index) {
+  static int glyphByteLength(std::span<const Glyph> line, int index) {
     if (index < 0 || index >= static_cast<int>(line.size())) {
       return 1;
     }
@@ -732,8 +765,14 @@ private:
   /// Cached starting byte offset of each line in the joined buffer text.
   mutable std::vector<std::size_t> lineByteOffsets_;
 
+  /// Cached total byte length of the joined buffer text matching \ref lineByteOffsets_.
+  mutable std::size_t cachedTotalBytes_ = 0;
+
   /// True when \ref lineByteOffsets_ must be recomputed before use.
   mutable bool lineByteOffsetsDirty_ = true;
+
+  /// Line indices whose mutable references were handed out since the last line-table reset.
+  mutable std::unordered_set<int> borrowedMutableLines_;
 
   /// Number of spaces per tab character.
   int tabSize_ = 2;
@@ -742,18 +781,48 @@ private:
   // TODO: Make this settable from the public API.
   bool expandTabsToSpaces_ = true;
 
-  void invalidateLineOffsets() { lineByteOffsetsDirty_ = true; }
+  void invalidateLineOffsets(bool clearBorrowed = false) {
+    lineByteOffsetsDirty_ = true;
+    if (clearBorrowed) {
+      borrowedMutableLines_.clear();
+    }
+  }
+
+  void trackBorrowedLine(int line) {
+    lineByteOffsetsDirty_ = true;
+    borrowedMutableLines_.insert(line);
+  }
+
+  bool borrowedLinesMatchCache() const {
+    for (const int idx : borrowedMutableLines_) {
+      if (idx < 0 || static_cast<std::size_t>(idx) >= lines_.size()) {
+        return false;
+      }
+      const std::size_t cachedLen = static_cast<std::size_t>(idx) + 1 < lines_.size()
+                                        ? (lineByteOffsets_[idx + 1] - lineByteOffsets_[idx] - 1)
+                                        : (cachedTotalBytes_ - lineByteOffsets_[idx]);
+      if (lines_[idx].size() != cachedLen) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   void ensureLineOffsets() const {
-    if (!lineByteOffsetsDirty_) {
+    if (!lineByteOffsetsDirty_ && borrowedLinesMatchCache()) {
       return;
     }
-    lineByteOffsets_.resize(lines_.size());
+    const std::size_t lineCount = lines_.size();
+    std::erase_if(borrowedMutableLines_, [lineCount](int idx) {
+      return idx < 0 || static_cast<std::size_t>(idx) >= lineCount;
+    });
+    lineByteOffsets_.resize(lineCount);
     std::size_t offset = 0;
-    for (std::size_t i = 0; i < lines_.size(); ++i) {
+    for (std::size_t i = 0; i < lineCount; ++i) {
       lineByteOffsets_[i] = offset;
       offset += lines_[i].size() + 1;
     }
+    cachedTotalBytes_ = lineCount == 0 ? 0 : offset - 1;
     lineByteOffsetsDirty_ = false;
   }
 

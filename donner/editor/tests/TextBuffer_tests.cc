@@ -412,15 +412,18 @@ TEST(TextBufferTests, LineByteOffsetCacheStaysConsistentAcrossAllMutators) {
   EXPECT_THAT(buffer.getByteOffset(Coordinates(2, 3)), testing::Eq(14u));
   EXPECT_THAT(buffer.getCoordinatesAtByteOffset(14u), testing::Eq(Coordinates(2, 3)));
 
-  // Direct mutation through getLineGlyphsMutable must invalidate cached offsets.
+  // Direct mutation through getLineGlyphsMutable must invalidate cached offsets, including when
+  // the caller retains the reference across an offset query and mutates it afterwards.
   Line& firstLine = buffer.getLineGlyphsMutable(0);
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(1, 0)), testing::Eq(6u));
   firstLine.emplace_back('!', ColorIndex::Default);
   EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
   EXPECT_THAT(buffer.getByteOffset(Coordinates(2, 3)), testing::Eq(15u));
   EXPECT_THAT(buffer.getCoordinatesAtByteOffset(15u), testing::Eq(Coordinates(2, 3)));
 
-  // insertLine and mutating the returned reference must invalidate cached offsets.
+  // insertLine and mutating the returned reference after a query must invalidate cached offsets.
   Line& inserted = buffer.insertLine(1);
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(2, 0)), testing::Eq(8u));
   inserted.emplace_back('x', ColorIndex::Default);
   inserted.emplace_back('y', ColorIndex::Default);
   EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
@@ -474,6 +477,19 @@ TEST(TextBufferTests, LineByteOffsetCacheStaysConsistentAcrossAllMutators) {
   EXPECT_THAT(buffer.getByteOffset(Coordinates(1, 0)), testing::Eq(buffer.getText().find("gamma")));
   EXPECT_THAT(buffer.getCoordinatesAtByteOffset(buffer.getText().find("gamma")),
               testing::Eq(Coordinates(1, 0)));
+
+  // Mutating through mutateLine invalidates cached offsets without retaining a borrow.
+  buffer.mutateLine(0, [](Line& line) { line.emplace_back('?', ColorIndex::Default); });
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(1, 0)), testing::Eq(buffer.getText().find("gamma")));
+
+  // Borrowing the last line and then removing it must prune the stale borrow index cleanly.
+  Line& lastLine = buffer.getLineGlyphsMutable(buffer.getTotalLines() - 1);
+  lastLine.emplace_back('!', ColorIndex::Default);
+  buffer.removeLine(buffer.getTotalLines() - 1);
+  EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
+  EXPECT_THAT(buffer.getByteOffset(Coordinates(0, 2)), testing::Eq(2u));
+  EXPECT_THAT(buffer.getCoordinatesAtByteOffset(2u), testing::Eq(Coordinates(0, 2)));
 
   buffer.setText("one\ntwo");
   EXPECT_THAT(buffer.byteLength(), testing::Eq(buffer.getText().size()));
