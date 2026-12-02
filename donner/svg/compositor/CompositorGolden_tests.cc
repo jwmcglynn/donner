@@ -24,6 +24,7 @@
 #include "donner/base/Vector2.h"
 #include "donner/base/tests/RunfileGate.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGPathElement.h"
@@ -7016,5 +7017,53 @@ INSTANTIATE_TEST_SUITE_P(
     [](const testing::TestParamInfo<DrawnContentCase>& info) {
       return std::string(info.param.name);
     });
+
+TEST(CompositorDrawnContentTest, HitTestAfterEditPreservesPendingRenderInvalidationUntilCompose) {
+  const std::string initialSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="#eee"/>
+      <rect id="target" x="12" y="12" width="32" height="32" fill="#c33"/>
+    </svg>
+  )svg";
+  const std::string editedSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="#eee"/>
+      <rect id="target" x="12" y="12" width="32" height="32" fill="#26c"/>
+    </svg>
+  )svg";
+
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(initialSvg, warnings);
+  ASSERT_THAT(parsed.hasError(), testing::IsFalse());
+  SVGDocument document = std::move(parsed.result());
+
+  auto parsedExpected = parser::SVGParser::ParseSVG(editedSvg, warnings);
+  ASSERT_THAT(parsedExpected.hasError(), testing::IsFalse());
+  SVGDocument expectedDocument = std::move(parsedExpected.result());
+
+  const RenderViewport viewport{Vector2d(64, 64)};
+  svg::Renderer renderer;
+  CompositorController compositor(document, renderer);
+  compositor.renderFrame(viewport);
+  ASSERT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
+
+  auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  target->setAttribute("fill", "#26c");
+  ASSERT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
+
+  DonnerController hitTester(document);
+  EXPECT_THAT(hitTester.findIntersecting(Vector2d(24, 24)), testing::Optional(testing::_));
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
+
+  compositor.renderFrame(viewport);
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
+
+  svg::Renderer referenceRenderer;
+  RendererDriver(referenceRenderer).draw(expectedDocument, viewport, Transform2d());
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
+                                       "compositor_hit_test_after_edit",
+                                       editor::tests::PixelmatchIdentityParams());
+}
 
 }  // namespace donner::svg::compositor

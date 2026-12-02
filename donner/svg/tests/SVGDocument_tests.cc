@@ -21,6 +21,7 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/svg/AllSVGElements.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGAnimationQuery.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGStyleElement.h"
@@ -3425,6 +3426,74 @@ TEST(SVGDocument, SharedGifTimelineSynchronizesMultipleImages) {
   doc.restartAnimations();
   EXPECT_DOUBLE_EQ(doc.currentTime(), 0.0);
   EXPECT_THAT(NextAnimationFrameTime(doc), testing::Optional(testing::DoubleEq(0.1)));
+}
+
+TEST(SVGDocument, HitTestOnNeverDrawnDocumentLeavesPendingRenderInvalidationFalse) {
+  auto document = ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+        <rect id="shape" x="4" y="4" width="16" height="16" fill="red"/>
+      </svg>)svg");
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
+
+  DonnerController controller(document);
+  EXPECT_THAT(controller.findIntersecting(Vector2d(10, 10)), Optional(testing::_));
+  EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
+}
+
+TEST(SVGDocument, HitTestPreservesPendingRenderInvalidationUntilDraw) {
+  auto document = ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+        <rect id="shape" x="4" y="4" width="16" height="16" fill="red"/>
+      </svg>)svg");
+  Renderer renderer;
+  renderer.draw(document);
+  ASSERT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
+
+  DonnerController controller(document);
+  auto verifyEditPreservedAcrossHitTests = [&](const char* label, const Vector2d& point) {
+    SCOPED_TRACE(label);
+    ASSERT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
+    std::ignore = controller.findIntersecting(point);
+    EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
+    std::ignore = controller.findAllIntersecting(point);
+    EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
+    std::ignore = controller.cursorAt(point);
+    EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
+    std::ignore = controller.captureHitTest();
+    EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
+
+    const auto& state = document.registry().ctx().get<components::RenderTreeState>();
+    const uint64_t fullBefore = state.counters.fullRebuilds;
+    const uint64_t retainedBefore = state.counters.retainedUpdates;
+    const uint64_t instancesBefore = state.counters.instanceRebuilds;
+    for (int i = 0; i < 3; ++i) {
+      std::ignore = controller.findIntersecting(point);
+      EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsTrue());
+    }
+    EXPECT_THAT(state.counters.fullRebuilds, Eq(fullBefore));
+    EXPECT_THAT(state.counters.retainedUpdates, Eq(retainedBefore));
+    EXPECT_THAT(state.counters.instanceRebuilds, Eq(instancesBefore));
+
+    renderer.draw(document);
+    EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
+  };
+
+  auto shape = document.querySelector("#shape");
+  ASSERT_THAT(shape, Optional(testing::_));
+  shape->setAttribute("fill", "blue");
+  verifyEditPreservedAcrossHitTests("fill-edit", Vector2d(10, 10));
+
+  shape->setAttribute("x", "8");
+  verifyEditPreservedAcrossHitTests("geometry-edit", Vector2d(14, 10));
+
+  SVGRectElement added = SVGRectElement::Create(document);
+  added.setX(Lengthd(2));
+  added.setY(Lengthd(2));
+  added.setWidth(Lengthd(6));
+  added.setHeight(Lengthd(6));
+  added.setStyle("fill: green");
+  document.svgElement().appendChild(added);
+  verifyEditPreservedAcrossHitTests("structural-edit", Vector2d(4, 4));
 }
 
 }  // namespace donner::svg
