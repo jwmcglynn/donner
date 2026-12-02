@@ -12,6 +12,7 @@
 #include <cstring>
 #include <memory>
 #include <span>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -568,6 +569,53 @@ TEST_F(MetalQueueWritesTest, UnalignedWriteTimesOutWithoutOverwritingTheBusyBuff
   ASSERT_TRUE(device_->waitForSerial(second.serial, 5.0)) << device_->lastErrorForTest();
   expectPixel(second, {0, 0, 0, 255}, "unaligned_after_completion");
   EXPECT_EQ(device_->writeStatsForTest().unalignedWriteWaits, 1u);
+}
+
+TEST_F(MetalQueueWritesTest, DeviceUsedFromAnotherThreadInTurnIsAllowed) {
+  const Buffer uniform = GetResultOrFail(device_->createBuffer(
+      BufferDescriptor{"handoff", 16, BufferUsage::Uniform | BufferUsage::CopyDst}));
+  ASSERT_THAT(writeColor(uniform, {1, 0, 0, 1}), IsOk());
+  std::thread([this] {
+    std::unique_ptr<CommandEncoder> encoder = GetResultOrFail(device_->createCommandEncoder());
+    CommandBuffer commands = GetResultOrFail(encoder->finish());
+    const uint64_t serial = GetResultOrFail(device_->submit(std::move(commands)));
+    EXPECT_THAT(device_->waitForSerial(serial, 5.0), testing::IsTrue())
+        << device_->lastErrorForTest();
+  }).join();
+  EXPECT_GE(device_->completedSerial(), 1u);
+}
+
+TEST_F(MetalQueueWritesTest, SameThreadReentryInsideExclusiveUseIsAllowed) {
+  int hookCalls = 0;
+  device_->setBeforeQueueSubmitHookForTest([this, &hookCalls] {
+    ++hookCalls;
+    (void)device_->completedSerial();
+  });
+  std::unique_ptr<CommandEncoder> encoder = GetResultOrFail(device_->createCommandEncoder());
+  CommandBuffer commands = GetResultOrFail(encoder->finish());
+  const uint64_t serial = GetResultOrFail(device_->submit(std::move(commands)));
+  EXPECT_EQ(hookCalls, 1);
+  EXPECT_THAT(device_->waitForSerial(serial, 5.0), testing::IsTrue())
+      << device_->lastErrorForTest();
+
+  // An orderly handoff to another thread after reentry proves nesting depth returned to zero.
+  std::thread([this, serial] { EXPECT_GE(device_->completedSerial(), serial); }).join();
+}
+
+TEST_F(MetalQueueWritesTest, SecondThreadInsideTheDeviceAbortsAtItsEntryPoint) {
+  if (!MetalDevice::ChecksExclusiveUseForTest()) {
+    GTEST_SKIP() << "the exclusive-use check is compiled into debug and sanitizer builds only";
+  }
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_DEATH(
+      {
+        device_->setBeforeQueueSubmitHookForTest(
+            [this] { std::thread([this] { (void)device_->completedSerial(); }).join(); });
+        std::unique_ptr<CommandEncoder> encoder = GetResultOrFail(device_->createCommandEncoder());
+        CommandBuffer commands = GetResultOrFail(encoder->finish());
+        (void)device_->submit(std::move(commands));
+      },
+      "MetalDevice::completedSerial entered from a second thread");
 }
 
 }  // namespace

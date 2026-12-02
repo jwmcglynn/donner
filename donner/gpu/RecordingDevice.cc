@@ -504,6 +504,7 @@ struct CommandSerializer {
 }  // namespace
 
 std::string RecordingDevice::serialize() const {
+  const auto exclusiveUseScope = enterExclusiveUse("RecordingDevice", __func__);
   std::string result;
   for (const std::string& line : lines_) {
     result += line;

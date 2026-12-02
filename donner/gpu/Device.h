@@ -21,6 +21,7 @@
 #include "donner/gpu/Descriptors.h"
 #include "donner/gpu/DeviceLost.h"
 #include "donner/gpu/DeviceObserver.h"
+#include "donner/gpu/ExclusiveUseCheck.h"
 #include "donner/gpu/GpuLimits.h"
 #include "donner/gpu/GpuResult.h"
 #include "donner/gpu/Handles.h"
@@ -924,10 +925,16 @@ public:
   void pollCompletionOnce();
 
   /// Whether a completed submission can still release a backend object. Owner-thread only.
-  [[nodiscard]] bool hasPendingDestroys() const { return !pendingDestroys_.empty(); }
+  [[nodiscard]] bool hasPendingDestroys() const {
+    const auto exclusiveUseScope = enterExclusiveUse("Device", __func__);
+    return !pendingDestroys_.empty();
+  }
 
   /// Serial assigned to the most recent submission (0 if none yet).
-  uint64_t lastSubmittedSerial() const { return lastSubmittedSerial_; }
+  uint64_t lastSubmittedSerial() const {
+    const auto exclusiveUseScope = enterExclusiveUse("Device", __func__);
+    return lastSubmittedSerial_;
+  }
 
   /// Test-only accessor: the number of submission-validation diagnostics this process has
   /// formatted, on any device. A valid submission formats none, so this only grows when a
@@ -1028,11 +1035,27 @@ public:
   void removeObserver(const DeviceObserver& observer);
 
   /// The installed observer, or null when there is none.
-  const DeviceObserver* observer() const { return observer_; }
+  const DeviceObserver* observer() const {
+    const auto exclusiveUseScope = enterExclusiveUse("Device", __func__);
+    return observer_;
+  }
+
+  /// Whether this build checks that one thread at a time is inside a device, aborting at the entry
+  /// point a second thread uses. True in debug and sanitizer builds. Test accessor.
+  static constexpr bool ChecksExclusiveUseForTest() noexcept {
+    return details::ExclusiveUseCheck::kEnabled;
+  }
 
 protected:
   /// Constructor for backends; assigns the process-unique device identity.
   Device();
+
+  /// Enters the device's single-thread exclusive-use scope for \p scopeName::\p entryPoint,
+  /// aborting if another thread is currently inside this device. Same-thread reentry is allowed.
+  [[nodiscard]] details::ExclusiveUseCheck::Scope enterExclusiveUse(
+      const char* scopeName, const char* entryPoint) const noexcept {
+    return exclusiveUse_.enter(scopeName, entryPoint);
+  }
 
   /// One nonblocking backend event iteration before a pending-destroy scan. Native devices
   /// report completion directly; callback-driven adapters override this hook.
@@ -2027,6 +2050,9 @@ private:
   /// that outlives this device still settles its bytes.
   std::shared_ptr<std::atomic<uint64_t>> sharedTextureTailBytes_ =
       std::make_shared<std::atomic<uint64_t>>(0);
+
+  /// Catches two threads inside this device at once; see \ref details::ExclusiveUseCheck.
+  [[no_unique_address]] mutable details::ExclusiveUseCheck exclusiveUse_;
 };
 
 template <typename Record, typename HandleLike>

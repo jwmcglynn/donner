@@ -43,6 +43,7 @@
 #include "donner/base/Utils.h"
 #include "donner/gpu/BufferMappingTable.h"
 #include "donner/gpu/DeviceLost.h"
+#include "donner/gpu/ExclusiveUseCheck.h"
 #include "donner/gpu/GpuLimits.h"
 #include "donner/gpu/metal/MetalDevice.h"
 #include "donner/gpu/metal/MetalSurface.h"
@@ -655,6 +656,9 @@ struct MetalDevice::Impl {
   std::shared_ptr<CompletionState> completionState =
       std::make_shared<CompletionState>();  //!< Shared beyond the device; see CompletionState.
 
+  /// One-shot test hook invoked after encoding and before committing a submission.
+  std::function<void()> beforeQueueSubmitHookForTest;
+
   /// One producer's work the submission being encoded waits for on the GPU.
   struct PendingSourceWait {
     std::shared_ptr<CompletionState> producer;  //!< Producer whose event is waited on.
@@ -1177,21 +1181,29 @@ std::unique_ptr<MetalDevice> MetalDevice::Create(MemoryModel memoryModel,
   }
 }
 
+/// Holds the device's \ref details::ExclusiveUseCheck for the rest of the enclosing entry point.
+#define DONNER_METAL_DEVICE_ENTRY()                           \
+  const details::ExclusiveUseCheck::Scope exclusiveUseScope = \
+      enterExclusiveUse("MetalDevice", __func__)
+
 bool MetalDevice::usesUnifiedMemoryForTest() const {
   return impl_->unifiedMemory;
 }
 
 uint64_t MetalDevice::hostWritePublishCountForTest() const {
+  DONNER_METAL_DEVICE_ENTRY();
   return impl_->hostWritePublishCount;
 }
 
 uint64_t MetalDevice::deviceWritePublishCountForTest() const {
+  DONNER_METAL_DEVICE_ENTRY();
   return impl_->deviceWritePublishCount;
 }
 
 MetalDevice::MetalDevice() : impl_(std::make_unique<Impl>()) {}
 
 MetalDevice::WriteStats MetalDevice::writeStatsForTest() const {
+  DONNER_METAL_DEVICE_ENTRY();
   return WriteStats{impl_->pendingWrites.size(),
                     impl_->completionState->inFlightStagingBytes.load(std::memory_order_acquire),
                     impl_->pendingStagingBytes,
@@ -1201,6 +1213,7 @@ MetalDevice::WriteStats MetalDevice::writeStatsForTest() const {
 }
 
 Status MetalDevice::pauseSubmissionsForTest() {
+  DONNER_METAL_DEVICE_ENTRY();
   @autoreleasepool {
     if (impl_->submissionGate != nil) {
       return GpuError{GpuErrorType::InvalidState, "a Metal submission pause is already active"};
@@ -1215,6 +1228,7 @@ Status MetalDevice::pauseSubmissionsForTest() {
 }
 
 void MetalDevice::resumeSubmissionsForTest() {
+  // Callable from a helper thread while the owner thread waits on paused work.
   @autoreleasepool {
     if (impl_->submissionGate != nil) {
       impl_->submissionGate.signaledValue = std::numeric_limits<uint64_t>::max();
@@ -1224,15 +1238,27 @@ void MetalDevice::resumeSubmissionsForTest() {
 }
 
 void MetalDevice::failNextSubmissionForTest(std::optional<size_t> commandBufferIndex) {
+  DONNER_METAL_DEVICE_ENTRY();
   impl_->failNextSubmission = true;
   impl_->failedCommandBufferIndex = commandBufferIndex;
 }
 
 void MetalDevice::holdNextCompletionForTest() {
+  DONNER_METAL_DEVICE_ENTRY();
   impl_->holdNextCompletion = true;
 }
 
+void MetalDevice::setBeforeQueueSubmitHookForTest(std::function<void()> hook) {
+  DONNER_METAL_DEVICE_ENTRY();
+  impl_->beforeQueueSubmitHookForTest = std::move(hook);
+}
+
+bool MetalDevice::ChecksExclusiveUseForTest() {
+  return Device::ChecksExclusiveUseForTest();
+}
+
 void MetalDevice::setPresentCompletionTimeoutForTest(std::chrono::milliseconds timeout) {
+  DONNER_METAL_DEVICE_ENTRY();
   impl_->presentCompletionTimeoutSeconds = timeout > std::chrono::milliseconds::zero()
                                                ? std::chrono::duration<double>(timeout).count()
                                                : kPresentCompletionTimeoutSeconds;
@@ -1248,12 +1274,14 @@ void MetalDevice::releasePausedCommandBuffersForTest(uint64_t count) {
 }
 
 void MetalDevice::setSubmissionStallTimeoutForTest(std::chrono::milliseconds timeout) {
+  DONNER_METAL_DEVICE_ENTRY();
   impl_->submissionStallTimeoutSeconds = timeout > std::chrono::milliseconds::zero()
                                              ? std::chrono::duration<double>(timeout).count()
                                              : kSubmissionStallTimeoutSeconds;
 }
 
 void MetalDevice::setSubmissionWaitCapForTest(std::chrono::milliseconds timeout) {
+  DONNER_METAL_DEVICE_ENTRY();
   impl_->submissionWaitCapSeconds = timeout > std::chrono::milliseconds::zero()
                                         ? std::chrono::duration<double>(timeout).count()
                                         : kSubmissionWaitCapSeconds;
@@ -1285,6 +1313,7 @@ void TestProgressClock::addWaker(std::function<void()> wake) {
 }
 
 Status MetalDevice::setProgressClockForTest(std::shared_ptr<TestProgressClock> clock) {
+  DONNER_METAL_DEVICE_ENTRY();
   if (clock == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "a progress clock for a test cannot be null"};
   }
@@ -1399,6 +1428,7 @@ MetalDevice::~MetalDevice() {
 }
 
 uint64_t MetalDevice::completedSerial() const {
+  DONNER_METAL_DEVICE_ENTRY();
   return impl_->completionState->completedSerial.load(std::memory_order_acquire);
 }
 
@@ -1480,6 +1510,7 @@ std::optional<std::chrono::steady_clock::time_point> MetalDevice::onLastProgress
 }
 
 Result<std::vector<uint8_t>> MetalDevice::readBackBuffer(const Buffer& buffer) {
+  DONNER_METAL_DEVICE_ENTRY();
   @autoreleasepool {
     // Full handle validation (null, device identity, AND generation) through the base class, so a
     // stale handle whose slot was reused cannot read the replacement buffer.
@@ -1500,6 +1531,7 @@ Result<std::vector<uint8_t>> MetalDevice::readBackBuffer(const Buffer& buffer) {
 
 Result<MetalDevice::NativeTextureUsage> MetalDevice::textureUsageForTest(
     const Texture& texture) const {
+  DONNER_METAL_DEVICE_ENTRY();
   @autoreleasepool {
     if (Status status = validateTextureHandleForBackend(texture); status.hasError()) {
       return std::move(status).error();
@@ -2967,6 +2999,9 @@ Status MetalDevice::onSubmit(uint64_t submissionSerial,
 
     // One serial gets one completion, published once every buffer of the submission has reported.
     impl_->attachCompletionHandler(states, submissionSerial);
+    if (std::function<void()> hook = std::exchange(impl_->beforeQueueSubmitHookForTest, nullptr)) {
+      hook();
+    }
     // Counted before the first commit, so no handler can count a buffer out before it is in.
     impl_->completionState->noteCommitted(states.size());
     for (Impl::EncodingState& state : states) {

@@ -305,6 +305,15 @@ public:
   /// \ref releaseHeldCompletionForTest. Later submissions complete normally meanwhile.
   void holdNextCompletionForTest();
 
+  /// Calls \p hook after encoding and before committing the next submission while this device's
+  /// exclusive-use scope is held. Test-only, one-shot.
+  /// @param hook Invoked on the submitting thread.
+  void setBeforeQueueSubmitHookForTest(std::function<void()> hook);
+
+  /// Whether this build checks that one thread at a time is inside a device, aborting at the entry
+  /// point a second thread uses. True in debug and sanitizer builds. Test accessor.
+  static bool ChecksExclusiveUseForTest();
+
   /// Publishes the completion \ref holdNextCompletionForTest parked, from the calling thread, or
   /// lets it publish normally when its handler has not run yet. Safe when nothing is held, and
   /// callable from any thread while the device's own thread waits.

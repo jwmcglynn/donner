@@ -55,6 +55,7 @@ donner_cc_library(
         "Commands.h",
         "Device.h",
         "DeviceObserver.h",
+        "ExclusiveUseCheck.h",
         "GpuError.h",
         "GpuResult.h",
         "TextureExport.h",
