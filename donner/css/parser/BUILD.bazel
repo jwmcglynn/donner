@@ -5,6 +5,7 @@ donner_cc_library(
     srcs = [
         "AnbMicrosyntaxParser.cc",
         "ColorParser.cc",
+        "CssMathParser.cc",
         "DeclarationListParser.cc",
         "RuleParser.cc",
         "SelectorParser.cc",
@@ -15,6 +16,7 @@ donner_cc_library(
     hdrs = [
         "AnbMicrosyntaxParser.h",
         "ColorParser.h",
+        "CssMathParser.h",
         "DeclarationListParser.h",
         "RuleParser.h",
         "SelectorParser.h",
@@ -46,6 +48,7 @@ donner_cc_test(
         "tests/AnbMicrosyntaxParser_tests.cc",
         "tests/ColorParser_tests.cc",
         "tests/ComponentValueStream_tests.cc",
+        "tests/CssMathParser_tests.cc",
         "tests/DeclarationListParser_tests.cc",
         "tests/RuleParser_tests.cc",
         "tests/SelectorParser_tests.cc",
@@ -102,6 +105,17 @@ donner_cc_fuzzer(
         "tests/ColorParser_fuzzer.cc",
     ],
     corpus = "tests/color_parser_corpus",
+    deps = [
+        ":parser",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "css_math_parser_fuzzer",
+    srcs = [
+        "tests/CssMathParser_fuzzer.cc",
+    ],
+    corpus = "tests/css_math_parser_corpus",
     deps = [
         ":parser",
     ],

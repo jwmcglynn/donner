@@ -1108,10 +1108,38 @@ INSTANTIATE_TEST_SUITE_P(ShapesPolyline, ImageComparisonTestFixture,
                                  ValuesIn(ActiveComparisonModes())),
                          TestNameFromFilename);
 
-INSTANTIATE_TEST_SUITE_P(ShapesRect, ImageComparisonTestFixture,
-                         Combine(ValuesIn(getTestsInCategory("shapes/rect")),
-                                 ValuesIn(ActiveComparisonModes())),
-                         TestNameFromFilename);
+INSTANTIATE_TEST_SUITE_P(
+    ShapesRect, ImageComparisonTestFixture,
+    Combine(ValuesIn(getTestsInCategory(
+                "shapes/rect",
+                {
+                    {"ic-values.svg",
+                     Params::WithGoldenOverride(
+                         "donner/svg/renderer/testdata/golden/donner-rect-ic-values.png",
+                         kDefaultThreshold,
+                         "Reference disagreement: vendored resvg 0.50.0 PNG is empty because resvg "
+                         "does not implement the CSS Values 4 ic unit")},
+                    {"lh-values.svg",
+                     Params::WithGoldenOverride(
+                         "donner/svg/renderer/testdata/golden/donner-rect-lh-values.png",
+                         kDefaultThreshold,
+                         "Reference disagreement: vendored resvg 0.50.0 PNG is empty because resvg "
+                         "does not implement the CSS Values 4 lh unit")},
+                    {"rlh-values.svg",
+                     Params::WithGoldenOverride(
+                         "donner/svg/renderer/testdata/golden/donner-rect-rlh-values.png",
+                         kDefaultThreshold,
+                         "Reference disagreement: vendored resvg 0.50.0 PNG is empty because resvg "
+                         "does not implement the CSS Values 4 rlh unit")},
+                    {"vi-and-vb-values.svg",
+                     Params::WithGoldenOverride(
+                         "donner/svg/renderer/testdata/golden/donner-rect-vi-and-vb-values.png",
+                         kDefaultThreshold,
+                         "Reference disagreement: vendored resvg 0.50.0 PNG is empty because resvg "
+                         "does not implement the CSS Values 4 vi/vb units")},
+                })),
+            ValuesIn(ActiveComparisonModes())),
+    TestNameFromFilename);
 
 INSTANTIATE_TEST_SUITE_P(StructureA, ImageComparisonTestFixture,
                          Combine(ValuesIn(getTestsInCategory("structure/a")),

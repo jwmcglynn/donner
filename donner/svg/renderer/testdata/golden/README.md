@@ -1751,6 +1751,14 @@ Vulkan.
 
 PNG SHA-256: `f17ad41f5cc42d04fcb7583492efe0c6a54daf7412ecc03e3410964a824011ec`.
 
+## CSS Values 4 font-metric and logical-viewport unit references
+
+`donner-rect-ic-values.png`, `donner-rect-lh-values.png`, `donner-rect-rlh-values.png`, and
+`donner-rect-vi-and-vb-values.png` are Donner TinySkia renderings of `shapes/rect/ic-values.svg`,
+`shapes/rect/lh-values.svg`, `shapes/rect/rlh-values.svg`, and `shapes/rect/vi-and-vb-values.svg`.
+The vendored resvg 0.50.0 PNGs are empty because resvg does not implement CSS Values 4 `ic`,
+`lh`, `rlh`, `vi`, or `vb` length units.
+
 ## Registered golden digests
 
 Every golden that `donner/svg/renderer/tests/resvg_test_suite.cc` compares against is listed here
@@ -1799,6 +1807,10 @@ PNGs") and `resvg-complex-transform.png`, which an independent model reproduces 
 | `donner-one-invalid-url-in-list.png` | `383d16d1523001752ac353ce8875e1b900a1efa3561eb95fab9fb1d7a0ad598a` | Donner renderings of disputed rows |
 | `donner-pattern-recursive-on-child.png` | `52f05db1cdf008bd95245a6c635bf7101858f885d200f45193905332721c2d65` | Donner renderings of recursive pattern references |
 | `donner-pattern-self-recursive.png` | `0095bce42a5f9fde3bd33886679e07ba7d247a8265087e82fc8aed9175d7bb17` | Donner renderings of recursive pattern references |
+| `donner-rect-ic-values.png` | `a28139d52c1e460abb2321f4e63f6c4e9bb41396cea4d9353564db52b3ac5748` | CSS Values 4 font-metric and logical-viewport unit references |
+| `donner-rect-lh-values.png` | `4c5aa2b8f90ab9c25fd00b888cbfa905277c7772f0f02345582ee09ba0b66918` | CSS Values 4 font-metric and logical-viewport unit references |
+| `donner-rect-rlh-values.png` | `4c5aa2b8f90ab9c25fd00b888cbfa905277c7772f0f02345582ee09ba0b66918` | CSS Values 4 font-metric and logical-viewport unit references |
+| `donner-rect-vi-and-vb-values.png` | `bdb07f957ce46cb0c29272e42c3f7ed10adb33a8f0d6ae33e169b1dfce42c93b` | CSS Values 4 font-metric and logical-viewport unit references |
 | `donner-tb-and-punctuation.png` | `808ecdad9093a3ae53788d51c85da384f842eee74ba6bf439c80e035e4caf6b7` | Donner-rendered references |
 | `donner-textPath-closed-path.png` | `5f3626753b794115604b30ade45817c59ff9764e3407163ed82699f42f9166ce` | textPath/closed-path references |
 | `donner-textPath-method=stretch.png` | `ba6c92599b34f0327da5a06536fa4b2f36d8487b83cab4138caa6be03f0e7626` | Donner-rendered textPath/method=stretch reference |

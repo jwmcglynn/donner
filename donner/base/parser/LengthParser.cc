@@ -9,44 +9,93 @@ namespace donner::parser {
 
 namespace {
 
+bool IsAsciiLetter(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+size_t ScanUnitIdentLength(std::string_view suffix) {
+  size_t identLen = 0;
+  while (identLen < suffix.size() && IsAsciiLetter(suffix[identLen])) {
+    ++identLen;
+  }
+  return identLen;
+}
+
 std::optional<Lengthd::Unit> parseUnit(std::string_view suffix, size_t* charsConsumed) {
+  if (suffix.empty()) {
+    return std::nullopt;
+  }
+
+  if (suffix[0] == '%') {
+    *charsConsumed = 1;
+    return Lengthd::Unit::Percent;
+  }
+
+  // Scan the entire contiguous ASCII letter unit identifier so longer CSS Values 4 units
+  // (e.g. `svmin`, `rcap`, `rlh`) never collide with shorter prefixes or trailing garbage.
+  const size_t identLen = ScanUnitIdentLength(suffix);
+
+  constexpr size_t kMaxLength = 5;
+  if (identLen == 0 || identLen > kMaxLength) {
+    return std::nullopt;
+  }
+
   struct SuffixMap {
     Lengthd::Unit unit;
     std::string_view suffix;
   };
 
-  // Note: suffix must be lowercase for comparison.
-
-  // This can potentially be optimized to use a binary search, however for the size of this list it
-  // would likely not be worth it. It isn't a good candidate for a frozen map because we're trying
-  // to match string prefixes.
   static constexpr const SuffixMap kSuffixMap[] = {
-      {Lengthd::Unit::Percent, "%"},  //
-      {Lengthd::Unit::Cm, "cm"},      //
-      {Lengthd::Unit::Mm, "mm"},      //
-      {Lengthd::Unit::Q, "q"},        //
-      {Lengthd::Unit::In, "in"},      //
-      {Lengthd::Unit::Pc, "pc"},      //
-      {Lengthd::Unit::Pt, "pt"},      //
-      {Lengthd::Unit::Px, "px"},      //
-      {Lengthd::Unit::Em, "em"},      //
-      {Lengthd::Unit::Ex, "ex"},      //
-      {Lengthd::Unit::Ch, "ch"},      //
-      {Lengthd::Unit::Rem, "rem"},    //
-      {Lengthd::Unit::Vw, "vw"},      //
-      {Lengthd::Unit::Vh, "vh"},      //
-      {Lengthd::Unit::Vmin, "vmin"},  //
-      {Lengthd::Unit::Vmax, "vmax"},  //
+      {Lengthd::Unit::Cm, "cm"},        //
+      {Lengthd::Unit::Mm, "mm"},        //
+      {Lengthd::Unit::Q, "q"},          //
+      {Lengthd::Unit::In, "in"},        //
+      {Lengthd::Unit::Pc, "pc"},        //
+      {Lengthd::Unit::Pt, "pt"},        //
+      {Lengthd::Unit::Px, "px"},        //
+      {Lengthd::Unit::Em, "em"},        //
+      {Lengthd::Unit::Ex, "ex"},        //
+      {Lengthd::Unit::Ch, "ch"},        //
+      {Lengthd::Unit::Rem, "rem"},      //
+      {Lengthd::Unit::Vw, "vw"},        //
+      {Lengthd::Unit::Vh, "vh"},        //
+      {Lengthd::Unit::Vmin, "vmin"},    //
+      {Lengthd::Unit::Vmax, "vmax"},    //
+      {Lengthd::Unit::Cap, "cap"},      //
+      {Lengthd::Unit::Ic, "ic"},        //
+      {Lengthd::Unit::Lh, "lh"},        //
+      {Lengthd::Unit::Rex, "rex"},      //
+      {Lengthd::Unit::Rcap, "rcap"},    //
+      {Lengthd::Unit::Rch, "rch"},      //
+      {Lengthd::Unit::Ric, "ric"},      //
+      {Lengthd::Unit::Rlh, "rlh"},      //
+      {Lengthd::Unit::Vi, "vi"},        //
+      {Lengthd::Unit::Vb, "vb"},        //
+      {Lengthd::Unit::Svw, "svw"},      //
+      {Lengthd::Unit::Svh, "svh"},      //
+      {Lengthd::Unit::Svi, "svi"},      //
+      {Lengthd::Unit::Svb, "svb"},      //
+      {Lengthd::Unit::Svmin, "svmin"},  //
+      {Lengthd::Unit::Svmax, "svmax"},  //
+      {Lengthd::Unit::Lvw, "lvw"},      //
+      {Lengthd::Unit::Lvh, "lvh"},      //
+      {Lengthd::Unit::Lvi, "lvi"},      //
+      {Lengthd::Unit::Lvb, "lvb"},      //
+      {Lengthd::Unit::Lvmin, "lvmin"},  //
+      {Lengthd::Unit::Lvmax, "lvmax"},  //
+      {Lengthd::Unit::Dvw, "dvw"},      //
+      {Lengthd::Unit::Dvh, "dvh"},      //
+      {Lengthd::Unit::Dvi, "dvi"},      //
+      {Lengthd::Unit::Dvb, "dvb"},      //
+      {Lengthd::Unit::Dvmin, "dvmin"},  //
+      {Lengthd::Unit::Dvmax, "dvmax"},  //
   };
-  const size_t kMaxLength = 4;
 
-  // Comparisons are case-insensitive, convert token to lowercase.
-  const std::string token =
-      StringUtils::ToLowerAscii(suffix.substr(0, std::min(suffix.size(), kMaxLength)));
+  const std::string token = StringUtils::ToLowerAscii(suffix.substr(0, identLen));
 
   for (const auto& unit : kSuffixMap) {
-    if (token.starts_with(unit.suffix)) {
-      *charsConsumed = unit.suffix.size();
+    if (token == unit.suffix) {
+      *charsConsumed = identLen;
       return unit.unit;
     }
   }
@@ -115,8 +164,8 @@ public:
     }
 
     if (unitRequired(number)) {
-      // Range covers up to the end of what could be a unit (up to 4 chars for longest units).
-      const size_t unitLen = std::min(remaining_.size(), size_t{4});
+      // Range covers up to the end of what could be a unit (up to 5 chars for longest units).
+      const size_t unitLen = std::min(remaining_.size(), size_t{5});
       return ParseDiagnostic::Error("Invalid unit", currentRange(0, static_cast<int>(unitLen)));
     } else {
       result.length.value = number;

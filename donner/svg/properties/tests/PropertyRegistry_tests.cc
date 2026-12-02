@@ -1328,6 +1328,20 @@ TEST(PropertyRegistry, FontSizeRelativeKeywordsAndResolution) {
     registry.resolveFontSize(99.0);
     EXPECT_THAT(registry.fontSize.get(), Optional(Lengthd(24, Lengthd::Unit::Px)));
   }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("font-size: 1ic");
+    registry.resolveFontSize(20.0);
+    EXPECT_THAT(registry.fontSize.get(), Optional(Lengthd(20, Lengthd::Unit::Px)));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("font-size: 2rex");
+    registry.resolveFontSize(30.0);
+    EXPECT_THAT(registry.fontSize.get(), Optional(Lengthd(12, Lengthd::Unit::Px)));
+  }
 }
 
 TEST(PropertyRegistry, FontWeight) {

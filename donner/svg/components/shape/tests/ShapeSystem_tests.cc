@@ -295,7 +295,7 @@ TEST_F(ShapeSystemTest, RoundedInsetRejectsInvalidOrUnrepresentableUsedRadii) {
     </svg>)");
   const auto element = document.querySelector("#r");
   ASSERT_THAT(element, testing::Optional(testing::_));
-  for (const Lengthd radius :
+  for (const Lengthd& radius :
        {Lengthd(-1), Lengthd(std::numeric_limits<double>::quiet_NaN()),
         Lengthd(std::numeric_limits<double>::infinity()), Lengthd(1e308, Lengthd::Unit::Percent)}) {
     SCOPED_TRACE(radius);

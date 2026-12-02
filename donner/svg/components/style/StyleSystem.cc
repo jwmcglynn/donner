@@ -2587,16 +2587,25 @@ namespace {
 
 template <typename T>
 bool HasBoundedStagedValue(const std::optional<T>& value) {
-  if constexpr (std::is_same_v<T, PaintServer>) {
-    return !value || std::visit(
-                         [](const auto& paint) {
-                           return std::is_trivially_copyable_v<std::decay_t<decltype(paint)>>;
-                         },
-                         value->value);
-  } else if constexpr (std::is_same_v<T, StrokeDasharray>) {
+  if (!value) {
     return true;
+  }
+  if constexpr (std::is_same_v<T, PaintServer>) {
+    return std::visit(
+        [](const auto& paint) {
+          return std::is_trivially_copyable_v<std::decay_t<decltype(paint)>>;
+        },
+        value->value);
+  } else if constexpr (std::is_same_v<T, Lengthd>) {
+    return !value->hasMathExpr();
+  } else if constexpr (std::is_same_v<T, TransformOrigin>) {
+    return !value->x.hasMathExpr() && !value->y.hasMathExpr();
+  } else if constexpr (std::is_same_v<T, TextDecorationThickness>) {
+    return !value->value.hasMathExpr();
+  } else if constexpr (std::is_same_v<T, StrokeDasharray>) {
+    return std::ranges::none_of(*value, [](const Lengthd& item) { return item.hasMathExpr(); });
   } else {
-    return !value || std::is_trivially_copyable_v<T>;
+    return std::is_trivially_copyable_v<T>;
   }
 }
 

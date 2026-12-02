@@ -1209,6 +1209,43 @@
           "shared_golden": "donner/svg/renderer/testdata/golden/donner-tb-and-punctuation.png"
         }
       }
+    },
+    {
+      "id": "css-values-4-relative-units",
+      "paths": [
+        "shapes/rect/ic-values.svg",
+        "shapes/rect/lh-values.svg",
+        "shapes/rect/rlh-values.svg",
+        "shapes/rect/vi-and-vb-values.svg"
+      ],
+      "kinds": [
+        "shared_golden"
+      ],
+      "classification": "reference-disagreement",
+      "disposition": "Evaluate CSS Values 4 ic, lh, rlh, and logical viewport (vi/vb) units per spec.",
+      "evidence": [
+        "donner/svg/renderer/testdata/golden/README.md",
+        "donner/base/tests/Length_tests.cc",
+        "https://www.w3.org/TR/css-values-4/#font-relative-lengths"
+      ],
+      "removal_criteria": "Switch to adjacent references when the vendored suite implements ic/lh/rlh/vi/vb units.",
+      "reference_provenance": "Donner TinySkia renderings; vendored resvg 0.50.0 PNGs omit unimplemented CSS Values 4 units.",
+      "max_threshold": 0.02,
+      "max_pixels": 100,
+      "references_by_fixture": {
+        "shapes/rect/ic-values.svg": {
+          "shared_golden": "donner/svg/renderer/testdata/golden/donner-rect-ic-values.png"
+        },
+        "shapes/rect/lh-values.svg": {
+          "shared_golden": "donner/svg/renderer/testdata/golden/donner-rect-lh-values.png"
+        },
+        "shapes/rect/rlh-values.svg": {
+          "shared_golden": "donner/svg/renderer/testdata/golden/donner-rect-rlh-values.png"
+        },
+        "shapes/rect/vi-and-vb-values.svg": {
+          "shared_golden": "donner/svg/renderer/testdata/golden/donner-rect-vi-and-vb-values.png"
+        }
+      }
     }
   ]
 }

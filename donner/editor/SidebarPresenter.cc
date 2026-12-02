@@ -557,22 +557,13 @@ std::string FormatGeneral6(double value) {
   return (ec == std::errc{}) ? std::string(buffer, ptr) : donner::detail::FormatNumberForSVG(value);
 }
 
-std::string_view LengthUnitSuffix(LengthUnit unit) {
-  constexpr std::array<std::string_view, 17> kUnitNames = {
-      "",   "%",  "cm", "mm",  "q",  "in", "pc",   "pt",   "px",
-      "em", "ex", "ch", "rem", "vw", "vh", "vmin", "vmax",
-  };
-  const auto index = static_cast<std::size_t>(unit);
-  return index < kUnitNames.size() ? kUnitNames[index] : "";
-}
-
 std::string FormatComputedValue(double value) {
   return FormatGeneral6(value);
 }
 
 std::string FormatComputedValue(const Lengthd& value) {
   std::string out = FormatGeneral6(value.value);
-  out += LengthUnitSuffix(value.unit);
+  out += donner::LengthUnitSuffix(value.unit);
   return out;
 }
 
