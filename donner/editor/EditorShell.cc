@@ -4446,7 +4446,7 @@ std::optional<Entity> EditorShell::toolbarPaintSelectionIdentity(
   }
 
   ++toolbarLiveSelectionIdentityReadsForTesting_;
-  return app_.selectedElements().front().unsafeEntityHandle().entity();
+  return app_.selectedElements().front().entity();
 }
 
 void EditorShell::setActivePaintTarget(PaintTarget target) {
@@ -7475,8 +7475,7 @@ void EditorShell::applyPreviewPointerInput(double nowSeconds) {
   for (const auto& event : *events) {
     const bool changed = app_.document().dispatchMouseEvent(event.type, event.target);
     requestRenderAtEndOfFrame_ |= changed;
-    TracePreviewPointer(2, static_cast<int>(event.type),
-                        entt::to_integral(event.target.unsafeEntityHandle().entity()),
+    TracePreviewPointer(2, static_cast<int>(event.type), entt::to_integral(event.target.entity()),
                         app_.document().document().currentTime(), changed);
   }
 }
@@ -8894,7 +8893,7 @@ bool FrameHasCurrentChipSelection(const FramePresentation& frame, const EditorAp
   }
   return std::ranges::equal(app.selectedElements(), frame.poses(),
                             [](const svg::SVGElement& element, const PresentationPose& pose) {
-                              return pose.entity == element.unsafeEntityHandle().entity();
+                              return pose.entity == element.entity();
                             });
 }
 

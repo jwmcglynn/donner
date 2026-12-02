@@ -353,7 +353,7 @@ SubtreeRenderSpan ResolveSubtreeRenderSpan(Registry& registry,
   SubtreeRenderSpan span;
   int firstDrawOrder = 0;
   int lastDrawOrder = 0;
-  for (auto view = registry.view<const components::RenderingInstanceComponent>();
+  for (auto view = std::as_const(registry).view<const components::RenderingInstanceComponent>();
        auto storageEntity : view) {
     const auto& instance = view.get<const components::RenderingInstanceComponent>(storageEntity);
     if (!InstanceIsInSubtree(registry, storageEntity, sortedSubtreeEntities)) {

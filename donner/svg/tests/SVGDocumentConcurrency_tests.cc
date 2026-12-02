@@ -1073,5 +1073,57 @@ TEST(SVGDocumentConcurrencyTests, ReleaseOfDetachedHandleInsideReadAccessDoesNot
   SUCCEED();  // reaching this line means release() did not self-deadlock
 }
 
+TEST(SVGDocumentConcurrencyTests, ElementEntityIdDoesNotTouchRegistryDuringConcurrentPoolCreation) {
+  struct TagA {};
+  struct TagB {};
+  struct TagC {};
+  struct TagD {};
+
+  SVGDocument document;
+  SVGRectElement rect = SVGRectElement::Create(document);
+  document.svgElement().appendChild(rect);
+  const Entity expectedEntity = rect.unsafeEntityHandle().entity();
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+
+  std::atomic<bool> start = false;
+  std::atomic<bool> writerDone = false;
+  std::thread writer([&]() {
+    while (!start.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    DocumentWriteAccess access = document.writeAccess();
+    (void)access;
+    Registry& registry = document.registry();
+    registry.emplace<TagA>(expectedEntity);
+    registry.emplace<TagB>(expectedEntity);
+    registry.emplace<TagC>(expectedEntity);
+    registry.emplace<TagD>(expectedEntity);
+    writerDone.store(true, std::memory_order_release);
+  });
+
+  start.store(true, std::memory_order_release);
+  int iterations = 0;
+  while (!writerDone.load(std::memory_order_acquire) || iterations < 64) {
+    EXPECT_EQ(rect.entity(), expectedEntity);
+    ++iterations;
+  }
+  writer.join();
+}
+
+TEST(SVGDocumentConcurrencyTests, ElementBelongsToRegistryMatchesOwningDocumentOnly) {
+  SVGDocument doc1;
+  SVGDocument doc2;
+  SVGRectElement rect1 = SVGRectElement::Create(doc1);
+  SVGRectElement rect2 = SVGRectElement::Create(doc2);
+
+  EXPECT_TRUE(rect1.belongsToRegistry(&doc1.unsafeRegistry()));
+  EXPECT_FALSE(rect1.belongsToRegistry(&doc2.unsafeRegistry()));
+  EXPECT_FALSE(rect1.belongsToRegistry(nullptr));
+
+  EXPECT_TRUE(rect2.belongsToRegistry(&doc2.unsafeRegistry()));
+  EXPECT_FALSE(rect2.belongsToRegistry(&doc1.unsafeRegistry()));
+  EXPECT_FALSE(rect2.belongsToRegistry(nullptr));
+}
+
 }  // namespace
 }  // namespace donner::svg

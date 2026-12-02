@@ -273,7 +273,7 @@ bool HasSelectedDescendant(const svg::SVGElement& element,
 }  // namespace
 
 std::uint64_t LayerTreeModel::StableIdFor(const svg::SVGElement& element) {
-  const Entity entity = element.unsafeEntityHandle().entity();
+  const Entity entity = element.entity();
   return static_cast<std::uint64_t>(static_cast<std::uint32_t>(entity));
 }
 

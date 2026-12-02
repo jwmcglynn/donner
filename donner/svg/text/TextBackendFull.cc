@@ -19,6 +19,7 @@
 #include <hb-ot.h>
 #include <hb.h>
 
+#include "donner/base/Mutex.h"
 #include "donner/base/Utf8.h"
 #include "donner/svg/text/BitmapGlyphUtils.h"
 
@@ -35,6 +36,13 @@ int16_t ReadInt16Be(std::span<const uint8_t> data, size_t offset) {
 int ReadUnitsPerEm(const FontManager& manager, FontHandle font) {
   const auto head = manager.sfntTable(font, "head");
   return head && head->size() >= 20 ? static_cast<uint16_t>(ReadInt16Be(*head, 18)) : 0;
+}
+
+/// Process-global mutex serializing FT_Library face creation/destruction and MM_Var operations.
+/// FreeType's FT_Library is not thread-safe for concurrent FT_New_Memory_Face / FT_Done_Face calls.
+Mutex& FreeTypeLibraryMutex() {
+  static Mutex* const mutex = new Mutex();
+  return *mutex;
 }
 
 /// Lazily-initialized FreeType library (process-global, never destroyed).
@@ -277,12 +285,7 @@ struct TextBackendFull::HbFontEntry {
       return *this;
     }
 
-    if (font) {
-      hb_font_destroy(font);
-    }
-    if (ftFace) {
-      FT_Done_Face(ftFace);
-    }
+    reset();
 
     font = other.font;
     ftFace = other.ftFace;
@@ -293,19 +296,30 @@ struct TextBackendFull::HbFontEntry {
     return *this;
   }
 
+  void reset() noexcept {
+    if (!font && !ftFace) {
+      return;
+    }
+    // Hold FreeTypeLibraryMutex across both hb_font_destroy and FT_Done_Face because HarfBuzz's
+    // hb_ft_font_create_referenced holds a FreeType face reference whose destroy callback calls
+    // FT_Done_Face when the last reference drops.
+    std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
+    if (font) {
+      hb_font_destroy(font);
+      font = nullptr;
+    }
+    if (ftFace) {
+      FT_Done_Face(ftFace);
+      ftFace = nullptr;
+    }
+  }
+
   hb_font_t* font = nullptr;
   FT_Face ftFace = nullptr;
   bool syntheticBold = false;
   bool syntheticOblique = false;
 
-  ~HbFontEntry() {
-    if (font) {
-      hb_font_destroy(font);
-    }
-    if (ftFace) {
-      FT_Done_Face(ftFace);
-    }
-  }
+  ~HbFontEntry() { reset(); }
 };
 
 namespace {
@@ -361,6 +375,7 @@ AppliedVariationAxes SetRequestedVariationAxes(FT_Library library, FT_Face face,
   if (!FT_HAS_MULTIPLE_MASTERS(face)) {
     return {};
   }
+  std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
   FT_MM_Var* variation = nullptr;
   if (FT_Get_MM_Var(face, &variation) != 0 || variation == nullptr) {
     return {};
@@ -440,12 +455,16 @@ hb_font_t* TextBackendFull::getOrCreateHbFont(FontHandle handle) const {
     return nullptr;
   }
 
-  auto& entry = registry_.emplace<HbFontEntry>(handle.entity());
+  HbFontEntry entry;
 
   // FT_New_Memory_Face does NOT copy the data - it keeps a pointer. The font data is owned by
   // FontManager (via shared_ptr), so it outlives the FT_Face.
-  FT_Error err = FT_New_Memory_Face(getFtLibrary(), data.data(), static_cast<FT_Long>(data.size()),
-                                    0, &entry.ftFace);
+  FT_Error err = 0;
+  {
+    std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
+    err = FT_New_Memory_Face(getFtLibrary(), data.data(), static_cast<FT_Long>(data.size()), 0,
+                             &entry.ftFace);
+  }
   if (err != 0) {
     return nullptr;
   }
@@ -467,7 +486,8 @@ hb_font_t* TextBackendFull::getOrCreateHbFont(FontHandle handle) const {
   // (consistent with stb_truetype and resvg's ttf-parser). Hinting changes glyph
   // proportions, causing width/height mismatches against reference renderers.
   hb_ft_font_set_load_flags(entry.font, FreeTypeLoadFlags(fontManager_, handle));
-  return entry.font;
+  auto& cached = registry_.emplace<HbFontEntry>(handle.entity(), std::move(entry));
+  return cached.font;
 }
 
 // ---------------------------------------------------------------------------

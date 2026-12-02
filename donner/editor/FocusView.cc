@@ -804,7 +804,7 @@ bool HasSelectedAncestor(const svg::SVGElement& element, const VectorSet<Entity>
       budget->reject();
       return true;
     }
-    if (selectedEntities.contains(ancestor->unsafeEntityHandle().entity())) {
+    if (selectedEntities.contains(ancestor->entity())) {
       return true;
     }
   }
@@ -849,7 +849,7 @@ bool AddUniqueSummaryElement(const svg::SVGElement& element, std::vector<svg::SV
   if (!HasLiveSvgTreeComponents(element)) {
     return false;
   }
-  const Entity entity = element.unsafeEntityHandle().entity();
+  const Entity entity = element.entity();
   if (!elementEntities->insert(entity)) {
     return false;
   }
@@ -876,7 +876,7 @@ void AppendReverseReferenceElementsForSelectedIds(std::string_view source,
     if (!budget->consume()) {
       return;
     }
-    const Entity entity = element.unsafeEntityHandle().entity();
+    const Entity entity = element.entity();
     if (selectedEntities.contains(entity)) {
       continue;
     }
@@ -934,7 +934,7 @@ bool AddFocusElement(const svg::SVGElement& element, FocusElementCollection* res
     return false;
   }
 
-  const Entity entity = element.unsafeEntityHandle().entity();
+  const Entity entity = element.entity();
   if (result->visitedElements.contains(entity)) {
     return false;
   }
@@ -955,7 +955,7 @@ void AddElementReferenceLink(std::size_t fromOffset, const svg::SVGElement& refe
     return;
   }
 
-  const Entity referencedEntity = referenced.unsafeEntityHandle().entity();
+  const Entity referencedEntity = referenced.entity();
   const ElementReferenceLinkKey key{
       .fromOffset = fromOffset,
       .referencedEntity = referencedEntity,
@@ -1039,10 +1039,9 @@ bool AddUniqueElement(const svg::SVGElement& element, std::vector<svg::SVGElemen
     return false;
   }
 
-  const Entity entity = element.unsafeEntityHandle().entity();
-  const auto it = std::ranges::find_if(*elements, [entity](const svg::SVGElement& existing) {
-    return existing.unsafeEntityHandle().entity() == entity;
-  });
+  const Entity entity = element.entity();
+  const auto it = std::ranges::find_if(
+      *elements, [entity](const svg::SVGElement& existing) { return existing.entity() == entity; });
   if (it != elements->end()) {
     return false;
   }
@@ -1096,7 +1095,7 @@ void MarkReverseExpandable(const svg::SVGElement& element,
     return;
   }
 
-  const Entity entity = element.unsafeEntityHandle().entity();
+  const Entity entity = element.entity();
   if (std::ranges::find(*reverseExpandableEntities, entity) == reverseExpandableEntities->end()) {
     reverseExpandableEntities->push_back(entity);
   }
@@ -1111,7 +1110,7 @@ void MarkReverseExpandableIfResource(const svg::SVGElement& element,
 
 bool CanReverseExpand(const svg::SVGElement& element,
                       const std::vector<Entity>& reverseExpandableEntities) {
-  const Entity entity = element.unsafeEntityHandle().entity();
+  const Entity entity = element.entity();
   return std::ranges::find(reverseExpandableEntities, entity) != reverseExpandableEntities.end();
 }
 
@@ -1171,8 +1170,8 @@ VariableLinkSink VariableLinksForFocus(std::string_view source, FocusElementColl
       result->traversalBudget.reject();
       return;
     }
-    const auto [it, inserted] = result->variableGroupIndices.tryEmplace(
-        element.unsafeEntityHandle().entity(), result->variableGroups.size());
+    const auto [it, inserted] =
+        result->variableGroupIndices.tryEmplace(element.entity(), result->variableGroups.size());
     if (inserted) {
       result->variableGroups.push_back({element, {}});
     }
@@ -1537,7 +1536,7 @@ FocusElementCollection CollectFocusElements(const svg::SVGDocument& document,
   for (const svg::SVGElement& element : initialElements) {
     if (AddFocusElement(element, &result)) {
       if (IsGroupElement(element)) {
-        selectedGroupEntities.push_back(element.unsafeEntityHandle().entity());
+        selectedGroupEntities.push_back(element.entity());
       }
       MarkReverseExpandableIfResource(element, &reverseExpandableEntities);
     }
@@ -1550,7 +1549,7 @@ FocusElementCollection CollectFocusElements(const svg::SVGDocument& document,
       break;
     }
     const svg::SVGElement current = result.elements[i];
-    const Entity currentEntity = current.unsafeEntityHandle().entity();
+    const Entity currentEntity = current.entity();
     const bool currentIsSelectedGroup =
         std::ranges::find(selectedGroupEntities, currentEntity) != selectedGroupEntities.end();
     const FocusLinkSourceMode linkSourceMode =
@@ -1818,9 +1817,7 @@ void AppendReferenceUnderCaret(const svg::SVGStylesheetRule& rule, const svg::SV
 const svg::SVGElement* SelectedRuleSubject(const svg::SVGDocument& document,
                                            const svg::SVGStyleRuleAtSourceOffset& rule,
                                            std::span<const svg::SVGElement> selection) {
-  if (selection.size() != 1 ||
-      selection.front().unsafeEntityHandle().registry() !=
-          document.svgElement().entityHandle().registry() ||
+  if (selection.size() != 1 || !selection.front().belongsToRegistry(&document.unsafeRegistry()) ||
       !IsRenderedStyleTarget(selection.front())) {
     return nullptr;
   }
@@ -1924,7 +1921,7 @@ FocusPartition ComputeFocusPartition(const svg::SVGDocument& document,
     }
 
     initialElements.push_back(selected);
-    selectedEntities.push_back(selected.unsafeEntityHandle().entity());
+    selectedEntities.push_back(selected.entity());
   }
 
   FocusPartition partition;
@@ -1935,8 +1932,7 @@ FocusPartition ComputeFocusPartition(const svg::SVGDocument& document,
   for (std::size_t i = 0; i < focusElements.elements.size(); ++i) {
     std::optional<ByteRange> elementRange = NodeRange(source, focusElements.elements[i]);
     const bool selectedElement =
-        std::ranges::find(selectedEntities,
-                          focusElements.elements[i].unsafeEntityHandle().entity()) !=
+        std::ranges::find(selectedEntities, focusElements.elements[i].entity()) !=
         selectedEntities.end();
     if (elementRange.has_value()) {
       AppendFocusLineRange(selectedElement ? &partition.fullColor : &partition.referenceColor,
@@ -2103,7 +2099,7 @@ ReferenceHighlightSummary ComputeReferenceHighlightSummary(
     if (!HasLiveSvgTreeComponents(selected)) {
       continue;
     }
-    const Entity entity = selected.unsafeEntityHandle().entity();
+    const Entity entity = selected.entity();
     if (!selectedEntities.insert(entity)) {
       continue;
     }

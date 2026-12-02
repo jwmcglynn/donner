@@ -1157,7 +1157,7 @@ DeletionPartition PartitionSelectionForDeletion(std::span<const svg::SVGElement>
 
 /// The entity behind \p element, for membership sets.
 Entity EntityOf(const svg::SVGElement& element) {
-  return element.unsafeEntityHandle().entity();
+  return element.entity();
 }
 
 /// Number of ancestors between \p element and the document root.
@@ -1446,7 +1446,9 @@ void EditorApp::pruneHiddenElementDisplayCache() {
   // compares unequal by document identity).
   const svg::SVGElement root = document_.document().svgElement();
   std::erase_if(hiddenElementAuthorDisplay_, [&root](const auto& entry) {
-    if (!entry.first.unsafeEntityHandle().valid()) {
+    if (entry.first.entity() == entt::null ||
+        !entry.first.withReadAccess(
+            [](svg::DocumentReadAccess&, EntityHandle handle) { return handle.valid(); })) {
       return true;  // Empty or stale handle: no document state worth retaining.
     }
 

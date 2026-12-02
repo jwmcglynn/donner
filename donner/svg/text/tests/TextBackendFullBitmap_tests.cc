@@ -6,11 +6,14 @@
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <latch>
 #include <limits>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/svg/core/FontVariant.h"
 #include "donner/svg/resources/FontManager.h"
@@ -267,6 +270,38 @@ TEST(TextBackendFullBitmap, RejectsInvalidDecodeRequestsBeforeLoadingGlyph) {
   EXPECT_EQ(backend.bitmapGlyph(font, 1, 0.0f), std::nullopt);
   EXPECT_EQ(backend.bitmapGlyph(font, 1, std::numeric_limits<float>::infinity()), std::nullopt);
   EXPECT_EQ(backend.bitmapGlyph(font, 1, std::numeric_limits<float>::quiet_NaN()), std::nullopt);
+}
+
+TEST(TextBackendFullBitmap, ConcurrentFaceCreationAndDestructionIsRaceFree) {
+#if !DONNER_THREADING_ENABLED
+  GTEST_SKIP() << "Concurrent FreeType test requires threading support";
+#else
+  constexpr int kThreadCount = 4;
+  constexpr int kIterations = 12;
+  std::latch start(kThreadCount);
+  std::vector<std::thread> workers;
+  workers.reserve(kThreadCount);
+  for (int t = 0; t < kThreadCount; ++t) {
+    workers.emplace_back([&]() {
+      start.arrive_and_wait();
+      for (int i = 0; i < kIterations; ++i) {
+        Registry registry;
+        FontManager fontManager(registry);
+        const FontHandle font = fontManager.fallbackFont();
+        ASSERT_TRUE(static_cast<bool>(font));
+        TextBackendFull backend(fontManager, registry);
+        const TextBackend::ShapedRun shaped =
+            backend.shapeRun(font, 16.0f, "Hello", 0, 5, false, FontVariant::Normal, false);
+        ASSERT_THAT(shaped.glyphs, testing::Not(testing::IsEmpty()));
+        const Path outline = backend.glyphOutline(font, shaped.glyphs.front().glyphIndex, 1.0f);
+        EXPECT_THAT(outline.commands(), testing::Not(testing::IsEmpty()));
+      }
+    });
+  }
+  for (std::thread& worker : workers) {
+    worker.join();
+  }
+#endif
 }
 
 }  // namespace

@@ -254,6 +254,7 @@ donner_cc_library(
         "TextBackendFull.h",
     ],
     implementation_deps = [
+        "//donner/base:mutex",
         "//third_party:freetype",
         "@harfbuzz",
     ],

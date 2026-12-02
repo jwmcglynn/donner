@@ -1484,13 +1484,13 @@ double lengthToPixels(const Lengthd& length, const Box2d& viewBox, const FontMet
 /// `RenderingInstanceComponent::feImageFragment` marks.
 std::vector<Entity> collectOffscreenFeImageShadowEntities(Registry& registry) {
   std::vector<Entity> result;
-  for (auto view = registry.view<const components::RenderingInstanceComponent>();
+  for (auto view = std::as_const(registry).view<const components::RenderingInstanceComponent>();
        const Entity entity : view) {
     if (view.get<const components::RenderingInstanceComponent>(entity).feImageFragment) {
       result.push_back(entity);
     }
   }
-  for (auto view = registry.view<const components::ComputedShadowTreeComponent>();
+  for (auto view = std::as_const(registry).view<const components::ComputedShadowTreeComponent>();
        auto hostEntity : view) {
     const auto& shadow = view.get<const components::ComputedShadowTreeComponent>(hostEntity);
     for (const auto& branch : shadow.branches) {
@@ -4032,7 +4032,8 @@ std::vector<ReplayedContent> CollectReplayedContent(Registry& registry) {
     }
     replays.push_back({replayedAt, first->drawOrder, last->drawOrder});
   };
-  for (auto&& [entity, instance] : registry.view<components::RenderingInstanceComponent>().each()) {
+  for (auto&& [entity, instance] :
+       std::as_const(registry).view<const components::RenderingInstanceComponent>().each()) {
     if (instance.mask) {
       add(instance.drawOrder, instance.mask->subtreeInfo);
     }
@@ -4114,6 +4115,17 @@ bool IsFilterSpaceCaptureCandidate(Registry& registry, const Transform2d& surfac
          SupportsFilterSpaceVectorCapture(registry, instance);
 }
 
+components::FilterGraph* FindEligibleSingleFilterCapture(
+    std::unordered_map<Entity, std::vector<components::FilterGraph>>& preparedGraphs,
+    Entity entity) {
+  const auto it = preparedGraphs.find(entity);
+  if (it == preparedGraphs.end() || it->second.size() != 1 ||
+      !it->second.front().canCaptureSourceInFilterSpace) {
+    return nullptr;
+  }
+  return &it->second.front();
+}
+
 /// Validate tentative captures in draw order. A nested filter rules out the enclosing
 /// capture before its own range starts, so only one range can remain eligible at a time.
 void RejectBlockedFilterCaptureRanges(
@@ -4123,8 +4135,11 @@ void RejectBlockedFilterCaptureRanges(
   int lastDrawOrder = 0;
   // RenderingContext sorts this entire storage, including replayed content, by draw order.
   // This pass only reads the storage. It must also see descendants outside any draw slice.
-  const auto& storage = registry.storage<components::RenderingInstanceComponent>();
-  for (const auto& instance : storage) {
+  const auto* storage = std::as_const(registry).storage<components::RenderingInstanceComponent>();
+  if (storage == nullptr) {
+    return;
+  }
+  for (const auto& instance : *storage) {
     if (active && instance.drawOrder > lastDrawOrder) {
       active = nullptr;
     }
@@ -4134,10 +4149,9 @@ void RejectBlockedFilterCaptureRanges(
       active = nullptr;
     }
     if (instance.resolvedFilter) {
-      const auto it = preparedGraphs.find(entt::to_entity(storage, instance));
-      if (it != preparedGraphs.end() && it->second.size() == 1 &&
-          it->second.front().canCaptureSourceInFilterSpace) {
-        active = &it->second.front();
+      if (auto* candidate = FindEligibleSingleFilterCapture(preparedGraphs,
+                                                            entt::to_entity(*storage, instance))) {
+        active = candidate;
         lastDrawOrder = SubtreeLastDrawOrder(registry, instance);
       }
     }
@@ -5766,9 +5780,10 @@ public:
         verbose_(verbose),
         hostLease_(
             EntityHandle(host, host.ctx().get<components::SVGDocumentContext>().rootEntity)) {
+    const auto* treeStorage = std::as_const(child).storage<donner::components::TreeComponent>();
+    const std::size_t treeSize = treeStorage != nullptr ? treeStorage->size() : 0;
     if (!style.style || child.ctx().contains<components::ExternalUseStyleContext>() ||
-        !ReserveExternalWork(*work, charge,
-                             child.storage<donner::components::TreeComponent>().size())) {
+        !ReserveExternalWork(*work, charge, treeSize)) {
       return;
     }
     if (auto overlay = hostFonts()) {
@@ -5869,8 +5884,10 @@ std::shared_ptr<const FontManager::HostFontOverlay> RendererDriver::hostFontOver
   // Text reads lent fonts, and a `<use>` may pass them on to a document it references; the check
   // is per document and constant time. Font-relative shape lengths (`ex`, `ch`) also read fonts:
   // in a document with neither text nor `<use>` they resolve against its own fonts only.
-  if (child.storage<components::TextComponent>().empty() &&
-      child.storage<components::ShadowTreeComponent>().empty()) {
+  const auto* textStorage = std::as_const(child).storage<components::TextComponent>();
+  const auto* shadowStorage = std::as_const(child).storage<components::ShadowTreeComponent>();
+  if ((textStorage == nullptr || textStorage->empty()) &&
+      (shadowStorage == nullptr || shadowStorage->empty())) {
     return nullptr;
   }
   const auto* hostFonts = host.ctx().find<FontManager>();
@@ -6175,13 +6192,13 @@ std::span<const std::pair<int, Entity>> RendererDriver::externalUsesInSubtree(
 const std::vector<std::pair<int, Entity>>& RendererDriver::externalUseInstances(
     Registry& registry) {
   const auto [entry, inserted] = externalUseInstances_.try_emplace(&registry);
-  const auto externalUses = registry.view<const components::ExternalUseComponent>();
+  const auto externalUses = std::as_const(registry).view<const components::ExternalUseComponent>();
   if (!inserted || externalUses.begin() == externalUses.end()) {
     return entry->second;
   }
   // Offscreen feImage shadows number their own draw orders and are not drawn in the main tree.
   const std::vector<Entity> feImageShadowEntities = collectOffscreenFeImageShadowEntities(registry);
-  for (auto view = registry.view<const components::RenderingInstanceComponent>();
+  for (auto view = std::as_const(registry).view<const components::RenderingInstanceComponent>();
        const Entity entity : view) {
     const auto& instance = view.get<const components::RenderingInstanceComponent>(entity);
     if (instance.dataHandle(registry).all_of<components::ExternalUseComponent>() &&
@@ -6215,7 +6232,7 @@ void RendererDriver::resetFrameEffectState() {
 void RendererDriver::applyExternalUseClipBounds(
     ResolvedClip& clip, Registry& registry,
     const components::RenderingInstanceComponent& instance) {
-  const auto externalUses = registry.view<const components::ExternalUseComponent>();
+  const auto externalUses = std::as_const(registry).view<const components::ExternalUseComponent>();
   if (!instance.clipPath || instance.clipPath->units != ClipPathUnits::ObjectBoundingBox ||
       externalUses.begin() == externalUses.end()) {
     return;
