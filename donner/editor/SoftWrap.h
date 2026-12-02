@@ -30,9 +30,10 @@ struct SoftWrapSegment {
  *
  * @param line Logical line text.
  * @param maxColumns Maximum visual columns available for each row.
+ * @param tabSize Tab stop width in columns (1 treats tabs as single columns).
  * @return One or more visual rows. Empty input still returns one empty row.
  */
 [[nodiscard]] std::vector<SoftWrapSegment> ComputeSoftWrapSegments(std::string_view line,
-                                                                   int maxColumns);
+                                                                   int maxColumns, int tabSize = 1);
 
 }  // namespace donner::editor

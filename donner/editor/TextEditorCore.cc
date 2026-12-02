@@ -37,7 +37,7 @@ int GlyphStartBefore(const Line& line, int lastIndex) {
   while (start > 0 && isUtfSequence(line[start].character)) {
     --start;
   }
-  return start + TextBuffer::glyphByteLength(line[start].character) > lastIndex ? start : lastIndex;
+  return start + TextBuffer::glyphByteLength(line, start) > lastIndex ? start : lastIndex;
 }
 
 /// Encode a UTF-32 character to UTF-8 in the given buffer. Mirrors ImGui's
@@ -276,7 +276,7 @@ void TextEditorCore::advance(Coordinates& coords) const {
 
   if (charIndex + 1 < static_cast<int>(line.size())) {
     // Get length of current UTF-8 sequence at position
-    int delta = TextBuffer::glyphByteLength(line[charIndex].character);
+    int delta = TextBuffer::glyphByteLength(line, charIndex);
     const int newIndex = std::min(charIndex + delta, static_cast<int>(line.size()) - 1);
     coords.column = text_.getCharacterColumn(coords.line, newIndex);
   } else {
@@ -477,7 +477,7 @@ void updateFoldColumnImpl(Coordinates& fold, const Coordinates& matchingEnd,
   while (charIndex < static_cast<int>(startLine.size()) &&
          (!skipped || (skipped && charIndex < bracketEndCharIndex))) {
     char c = startLine[charIndex].character;
-    charIndex += TextBuffer::glyphByteLength(c);
+    charIndex += TextBuffer::glyphByteLength(startLine, charIndex);
 
     if (c == '\t') {
       colOffset = (colOffset / tabSize) * tabSize + tabSize;
@@ -705,7 +705,7 @@ Coordinates TextEditorCore::findWordEnd(const Coordinates& from) const {
     if (ClassifyChar(line[currentIndex].character) != startClass) {
       break;
     }
-    currentIndex += TextBuffer::glyphByteLength(line[currentIndex].character);
+    currentIndex += TextBuffer::glyphByteLength(line, currentIndex);
   }
 
   return Coordinates(from.line, text_.getCharacterColumn(from.line, currentIndex));
@@ -1521,7 +1521,7 @@ void TextEditorCore::handleMidLineDelete(Coordinates pos, UndoRecord& undo) {
 
   removeFolds(undo.removedStart, undo.removedEnd);
 
-  auto charLen = TextBuffer::glyphByteLength(line[charIndex].character);
+  auto charLen = TextBuffer::glyphByteLength(line, charIndex);
   while (charLen-- > 0 && charIndex < static_cast<int>(line.size())) {
     line.erase(line.begin() + charIndex);
   }
@@ -1632,7 +1632,7 @@ void TextEditorCore::handleMidLineBackspace(const Coordinates& pos, UndoRecord& 
   // Find the character cluster to remove
   const int charIndex = GlyphStartBefore(line, text_.getCharacterIndex(pos) - 1);
 
-  int charLen = TextBuffer::glyphByteLength(line[charIndex].character);
+  int charLen = TextBuffer::glyphByteLength(line, charIndex);
   int endIndex = std::min(charIndex + charLen, static_cast<int>(line.size()));
 
   // Calculate column positions before and after the character
@@ -2175,7 +2175,7 @@ void TextEditorCore::colorizeInternal() {
           }
         }
 
-        currentIndex += TextBuffer::glyphByteLength(c);
+        currentIndex += TextBuffer::glyphByteLength(line, currentIndex);
       }
       currentLine++;
     }
