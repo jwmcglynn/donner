@@ -432,33 +432,56 @@ std::optional<std::size_t> RecordingPixelsPerFrame(const repro::ReproMetadata& m
 }
 
 bool DrainWritebackAndReparseSource(EditorApp* app, SelectTool* selectTool, std::string* source) {
-  std::optional<SelectTool::CompletedDragWriteback> completed =
-      selectTool->consumeCompletedDragWriteback();
-  if (!completed.has_value()) {
+  std::vector<EditorApp::CompletedTransformWriteback> transformWritebacks;
+  if (std::optional<SelectTool::CompletedDragWriteback> completed =
+          selectTool->consumeCompletedDragWriteback();
+      completed.has_value()) {
+    transformWritebacks.reserve(1u + completed->extras.size());
+    transformWritebacks.push_back(EditorApp::CompletedTransformWriteback{
+        .target = std::move(completed->target),
+        .transform = completed->transform,
+        .sourceTransformAttributeValue = std::move(completed->sourceTransformAttributeValue),
+    });
+    for (SelectTool::CompletedDragWriteback& extra : completed->extras) {
+      transformWritebacks.push_back(EditorApp::CompletedTransformWriteback{
+          .target = std::move(extra.target),
+          .transform = extra.transform,
+          .sourceTransformAttributeValue = std::move(extra.sourceTransformAttributeValue),
+      });
+    }
+  }
+  for (EditorApp::CompletedTransformWriteback& completed : app->consumeTransformWritebacks()) {
+    transformWritebacks.push_back(std::move(completed));
+  }
+  if (transformWritebacks.empty()) {
     return false;
   }
 
   std::vector<TextPatch> patches;
-  patches.reserve(1u + completed->extras.size());
+  patches.reserve(transformWritebacks.size());
 
-  const auto appendPatchForTarget = [&](const SelectTool::CompletedDragWriteback& writeback) {
+  for (const EditorApp::CompletedTransformWriteback& writeback : transformWritebacks) {
     const AttributeWritebackTarget& target = writeback.target;
-    const RcString serialized = serializeTransformForWriteback(
-        writeback.sourceTransformAttributeValue, writeback.transform);
     std::optional<TextPatch> patch;
-    if (std::string_view(serialized).empty()) {
-      patch = buildAttributeRemoveWriteback(*source, target, "transform");
+    if (writeback.restoreSourceTransformAttributeValue) {
+      if (writeback.sourceTransformAttributeValue.has_value()) {
+        patch = buildAttributeWriteback(*source, target, "transform",
+                                        std::string_view(*writeback.sourceTransformAttributeValue));
+      } else {
+        patch = buildAttributeRemoveWriteback(*source, target, "transform");
+      }
     } else {
-      patch = buildAttributeWriteback(*source, target, "transform", std::string_view(serialized));
+      const RcString serialized = serializeTransformForWriteback(
+          writeback.sourceTransformAttributeValue, writeback.transform);
+      if (std::string_view(serialized).empty()) {
+        patch = buildAttributeRemoveWriteback(*source, target, "transform");
+      } else {
+        patch = buildAttributeWriteback(*source, target, "transform", std::string_view(serialized));
+      }
     }
     if (patch.has_value()) {
       patches.push_back(*patch);
     }
-  };
-
-  appendPatchForTarget(*completed);
-  for (const SelectTool::CompletedDragWriteback& extra : completed->extras) {
-    appendPatchForTarget(extra);
   }
   if (patches.empty()) {
     return false;

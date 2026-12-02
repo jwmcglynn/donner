@@ -389,8 +389,8 @@ bool EditorControlSession::drainPendingWritebacks() {
       });
     }
   }
-  if (auto completed = app_.consumeTransformWriteback(); completed.has_value()) {
-    transformWritebacks.push_back(std::move(*completed));
+  for (auto& completed : app_.consumeTransformWritebacks()) {
+    transformWritebacks.push_back(std::move(completed));
   }
 
   bool changed = false;
