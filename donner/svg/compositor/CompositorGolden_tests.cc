@@ -29,6 +29,7 @@
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGStyleElement.h"
+#include "donner/svg/SVGTextContentElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
@@ -1574,6 +1575,154 @@ TEST_F(CompositorGoldenTest, PaintServerContentAndStopEditsRedrawReferencingElem
     editor::tests::CompareBitmapToBitmap(composited, reference,
                                          std::string("paint_edit_") + testCase.name,
                                          editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
+  constexpr std::string_view kInitialSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <defs>
+        <linearGradient id="labelGrad" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="blue"/>
+          <stop offset="100%" stop-color="navy"/>
+        </linearGradient>
+      </defs>
+      <style id="s">
+        #tp { d: "M 10 80 L 190 80"; }
+        #plain { d: "M 10 20 L 190 20"; }
+      </style>
+      <rect width="200" height="100" fill="white"/>
+      <path id="plain" d="M 10 20 L 190 20" stroke="red" stroke-width="3" fill="none"/>
+      <rect id="other" x="170" y="5" width="20" height="10" fill="green"/>
+      <path id="tp" d="M 10 80 L 190 80" fill="none"/>
+      <text id="label" font-size="18" fill="url(#labelGrad)"><textPath href="#tp">Follow</textPath></text>
+    </svg>
+  )svg";
+
+  struct StylePathEditCase {
+    const char* name;
+    void (*apply)(SVGDocument& document);
+  };
+  const std::array<StylePathEditCase, 3> cases = {{
+      {"style_text_content_edit",
+       [](SVGDocument& d) {
+         auto style = d.querySelector("#s");
+         ASSERT_THAT(style, testing::Optional(testing::_));
+         style->cast<SVGStyleElement>().setTextContent(R"(
+           #tp { d: "M 10 80 Q 100 10 190 80"; }
+           #plain { d: "M 10 40 L 190 10"; }
+         )");
+       }},
+      {"style_xml_source_edit_narrowed",
+       [](SVGDocument& d) {
+         const std::string source(d.source());
+         constexpr std::string_view kOldRules =
+             "#tp { d: \"M 10 80 L 190 80\"; }\n        #plain { d: \"M 10 20 L 190 20\"; }";
+         const std::size_t start = source.find(kOldRules);
+         ASSERT_THAT(start, testing::Ne(std::string::npos));
+         const auto edit = d.applySourceEdit(xml::XMLEditIntent{
+             .range = SourceRange{FileOffset::Offset(start),
+                                  FileOffset::Offset(start + kOldRules.size())},
+             .replacement = "#tp { d: \"M 10 80 Q 100 10 190 80\"; }\n        "
+                            "#plain { d: \"M 10 40 L 190 10\"; }",
+             .sourceVersion = d.sourceVersion(),
+         });
+         ASSERT_THAT(edit.applied, testing::IsTrue());
+         ASSERT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
+       }},
+      {"style_xml_source_edit_full_rebuild",
+       [](SVGDocument& d) {
+         const std::string source(d.source());
+         constexpr std::string_view kOldRules =
+             "#tp { d: \"M 10 80 L 190 80\"; }\n        #plain { d: \"M 10 20 L 190 20\"; }";
+         const std::size_t start = source.find(kOldRules);
+         ASSERT_THAT(start, testing::Ne(std::string::npos));
+         const auto edit = d.applySourceEdit(xml::XMLEditIntent{
+             .range = SourceRange{FileOffset::Offset(start),
+                                  FileOffset::Offset(start + kOldRules.size())},
+             .replacement = "text { letter-spacing: 0px; }\n        "
+                            "#tp { d: \"M 10 80 Q 100 10 190 80\"; }\n        "
+                            "#plain { d: \"M 10 40 L 190 10\"; }",
+             .sourceVersion = d.sourceVersion(),
+         });
+         ASSERT_THAT(edit.applied, testing::IsTrue());
+         ASSERT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
+       }},
+  }};
+
+  for (const StylePathEditCase& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    // 1. Retained plain renderer with cached text geometry warmed before the edit.
+    {
+      SVGDocument document = parseDocument(kInitialSource);
+      RendererDriver driver(renderer_);
+      driver.draw(document);
+      const RendererBitmap before = renderer_.takeSnapshot();
+      auto labelBefore = document.querySelector("#label");
+      ASSERT_THAT(labelBefore, testing::Optional(testing::_));
+      EXPECT_THAT(labelBefore->cast<SVGTextContentElement>().getComputedTextLength(),
+                  testing::Gt(0.0));
+
+      testCase.apply(document);
+      driver.draw(document);
+      const RendererBitmap updated = renderer_.takeSnapshot();
+
+      SVGDocument freshDocument = parseDocument(kInitialSource);
+      testCase.apply(freshDocument);
+      RendererDriver freshDriver(renderer_);
+      freshDriver.draw(freshDocument);
+      const RendererBitmap reference = renderer_.takeSnapshot();
+
+      auto freshLabel = freshDocument.querySelector("#label");
+      ASSERT_THAT(freshLabel, testing::Optional(testing::_));
+      EXPECT_THAT(labelBefore->cast<SVGTextContentElement>().getComputedTextLength(),
+                  testing::DoubleNear(
+                      freshLabel->cast<SVGTextContentElement>().getComputedTextLength(), 1e-3));
+
+      int changed = -1;
+      {
+        testing::TestPartResultArray ignored;
+        testing::ScopedFakeTestPartResultReporter capture(
+            testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
+        editor::tests::CompareBitmapToBitmap(before, reference,
+                                             std::string("style_d_premise_") + testCase.name,
+                                             editor::tests::PixelmatchIdentityParams(), &changed);
+      }
+      ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change the rendered output";
+      editor::tests::CompareBitmapToBitmap(updated, reference,
+                                           std::string("style_d_retained_") + testCase.name,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+    // 2. Compositor with another element promoted and cached text geometry warmed before the edit.
+    {
+      SVGDocument document = parseDocument(kInitialSource);
+      CompositorController compositor(document, renderer_);
+      auto other = document.querySelector("#other");
+      ASSERT_THAT(other, testing::Optional(testing::_));
+      const Entity otherEntity = other->unsafeEntityHandle().entity();
+      ASSERT_EQ(compositor.promoteEntity(otherEntity),
+                CompositorController::PromoteResult::PromotedLayer);
+      compositor.renderFrame(viewport_);
+      EXPECT_THAT(compositor.isPromoted(otherEntity), testing::IsTrue());
+      auto labelBefore = document.querySelector("#label");
+      ASSERT_THAT(labelBefore, testing::Optional(testing::_));
+      EXPECT_THAT(labelBefore->cast<SVGTextContentElement>().getComputedTextLength(),
+                  testing::Gt(0.0));
+
+      testCase.apply(document);
+      compositor.renderFrame(viewport_);
+      const RendererBitmap composited = renderer_.takeSnapshot();
+
+      SVGDocument freshDocument = parseDocument(kInitialSource);
+      testCase.apply(freshDocument);
+      RendererDriver freshDriver(renderer_);
+      freshDriver.draw(freshDocument);
+      const RendererBitmap reference = renderer_.takeSnapshot();
+
+      editor::tests::CompareBitmapToBitmap(composited, reference,
+                                           std::string("style_d_compositor_") + testCase.name,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
