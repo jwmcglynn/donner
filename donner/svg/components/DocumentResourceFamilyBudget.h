@@ -84,14 +84,14 @@ public:
    * @return True when the budget is not rejected and both ceilings admit the charge.
    */
   bool canReserve(Kind kind, std::size_t bytes) const {
-    const std::lock_guard lock(mutex_);
+    const LockGuard lock(mutex_);
     return canReserveUnlocked(kind, bytes);
   }
 
   /// Return the additional bytes currently admissible under both category and total limits.
   /// @param kind Resource category to inspect.
   std::size_t availableBytes(Kind kind) const {
-    const std::lock_guard lock(mutex_);
+    const LockGuard lock(mutex_);
     if (!canReserveUnlocked(kind, 0)) {
       return 0;
     }
@@ -101,7 +101,7 @@ public:
 
   /// Reserve temporary style memory without consuming logical headroom or latching a refusal.
   [[nodiscard]] bool tryReserveStylePreparation(std::size_t bytes) {
-    const std::lock_guard lock(mutex_);
+    const LockGuard lock(mutex_);
     if (stats_.rejected ||
         bytes > std::min(limits_.stylePreparationBytes, kMaximumStylePreparationBytes) -
                     preparationBytes_) {
@@ -113,7 +113,7 @@ public:
 
   /// Release the caller's exact temporary reservation.
   void releaseStylePreparation(std::size_t bytes) {
-    const std::lock_guard lock(mutex_);
+    const LockGuard lock(mutex_);
     if (bytes > preparationBytes_) {
       assert(false && "invalid preparation refund");
       return;
@@ -123,7 +123,7 @@ public:
 
   /// Bytes reserved by live provisional style contexts across this document family.
   [[nodiscard]] std::size_t stylePreparationBytes() const {
-    const std::lock_guard lock(mutex_);
+    const LockGuard lock(mutex_);
     return preparationBytes_;
   }
 
@@ -134,7 +134,7 @@ public:
    * @return True when the charge was accepted; false after a prior or current refusal.
    */
   bool reserve(Kind kind, std::size_t bytes) {
-    const std::lock_guard lock(mutex_);
+    const LockGuard lock(mutex_);
     const std::size_t index = static_cast<std::size_t>(kind);
     if (!canReserveUnlocked(kind, bytes)) {
       ++stats_.rejectedReservations;
@@ -157,7 +157,7 @@ public:
    * @return True when the charge was accepted.
    */
   [[nodiscard]] bool tryReserve(Kind kind, std::size_t bytes) {
-    const std::lock_guard lock(mutex_);
+    const LockGuard lock(mutex_);
     if (!canReserveUnlocked(kind, bytes)) {
       return false;
     }
@@ -173,7 +173,7 @@ public:
 
   /// Preflight text-path measurement work before it can allocate adaptive samples.
   bool reserveTextPathMeasurementWork(std::size_t units) {
-    const std::lock_guard lock(mutex_);
+    const LockGuard lock(mutex_);
     if (stats_.textPathMeasurementWorkRejected ||
         stats_.textPathMeasurementWorkUnits > limits_.textPathMeasurementWorkUnits ||
         units > limits_.textPathMeasurementWorkUnits - stats_.textPathMeasurementWorkUnits) {
@@ -187,7 +187,7 @@ public:
 
   /// Remaining cumulative text-path measurement work before fail-closed rejection.
   std::size_t availableTextPathMeasurementWork() const {
-    const std::lock_guard lock(mutex_);
+    const LockGuard lock(mutex_);
     if (stats_.textPathMeasurementWorkRejected ||
         stats_.textPathMeasurementWorkUnits > limits_.textPathMeasurementWorkUnits) {
       return 0;
@@ -197,14 +197,14 @@ public:
 
   /// Refuse the rest of the current epoch after an admitted measurement exhausts its allowance.
   void rejectTextPathMeasurementWork() {
-    const std::lock_guard lock(mutex_);
+    const LockGuard lock(mutex_);
     ++stats_.rejectedReservations;
     stats_.textPathMeasurementWorkRejected = true;
   }
 
   /// Begin a nestable render/preparation epoch for cumulative text-path measurement work.
   void beginTextPathMeasurementWorkEpoch() {
-    const std::lock_guard lock(mutex_);
+    const LockGuard lock(mutex_);
     if (textPathMeasurementWorkEpochDepth_++ == 0u) {
       stats_.textPathMeasurementWorkUnits = 0u;
       stats_.textPathMeasurementWorkRejected = false;
@@ -213,7 +213,7 @@ public:
 
   /// End a text-path measurement epoch begun by beginTextPathMeasurementWorkEpoch().
   void endTextPathMeasurementWorkEpoch() {
-    const std::lock_guard lock(mutex_);
+    const LockGuard lock(mutex_);
     if (textPathMeasurementWorkEpochDepth_ > 0u) {
       --textPathMeasurementWorkEpochDepth_;
     }
@@ -221,7 +221,7 @@ public:
 
   /// Refund preflight work that the measurement did not consume.
   void releaseUnusedTextPathMeasurementWork(std::size_t units) {
-    const std::lock_guard lock(mutex_);
+    const LockGuard lock(mutex_);
     stats_.textPathMeasurementWorkUnits = units > stats_.textPathMeasurementWorkUnits
                                               ? 0
                                               : stats_.textPathMeasurementWorkUnits - units;
@@ -236,7 +236,7 @@ public:
    * nothing, which would otherwise let the optimizer copy the body into each of them.
    */
   [[gnu::noinline]] void release(Kind kind, std::size_t bytes) {
-    const std::lock_guard lock(mutex_);
+    const LockGuard lock(mutex_);
     const std::size_t index = static_cast<std::size_t>(kind);
     if (index >= stats_.retainedBytes.size()) {
       return;
@@ -255,24 +255,24 @@ public:
    * @return Current bytes for a valid category, or zero for an invalid one.
    */
   std::size_t retainedBytes(Kind kind) const {
-    const std::lock_guard lock(mutex_);
+    const LockGuard lock(mutex_);
     return retainedBytesUnlocked(kind);
   }
   /// Return the aggregate retained bytes across all resource kinds.
   std::size_t totalRetainedBytes() const {
-    const std::lock_guard lock(mutex_);
+    const LockGuard lock(mutex_);
     return stats_.totalRetainedBytes;
   }
   /// Return the active per-kind and aggregate byte ceilings.
   const Limits& limits() const { return limits_; }
   /// Return the current counters and sticky refusal state.
   SecurityStats securityStats() const {
-    const std::lock_guard lock(mutex_);
+    const LockGuard lock(mutex_);
     return stats_;
   }
 
 private:
-  std::size_t preparationBytes_ = 0;
+  std::size_t preparationBytes_ DONNER_GUARDED_BY(mutex_) = 0;
   friend class SubDocumentAdmission;
   std::shared_ptr<SubDocumentAdmissionState> subDocumentAdmission_;
 
@@ -288,7 +288,7 @@ private:
     return 0;
   }
 
-  bool canReserveUnlocked(Kind kind, std::size_t bytes) const {
+  bool canReserveUnlocked(Kind kind, std::size_t bytes) const DONNER_REQUIRES(mutex_) {
     const std::size_t index = static_cast<std::size_t>(kind);
     if (stats_.rejected || index >= stats_.retainedBytes.size()) {
       return false;
@@ -300,15 +300,15 @@ private:
            bytes <= limits_.maximumTotalRetainedBytes - stats_.totalRetainedBytes;
   }
 
-  std::size_t retainedBytesUnlocked(Kind kind) const {
+  std::size_t retainedBytesUnlocked(Kind kind) const DONNER_REQUIRES(mutex_) {
     const std::size_t index = static_cast<std::size_t>(kind);
     return index < stats_.retainedBytes.size() ? stats_.retainedBytes[index] : 0;
   }
 
   Limits limits_;
   mutable Mutex mutex_;
-  SecurityStats stats_;
-  std::size_t textPathMeasurementWorkEpochDepth_ = 0;
+  SecurityStats stats_ DONNER_GUARDED_BY(mutex_);
+  std::size_t textPathMeasurementWorkEpochDepth_ DONNER_GUARDED_BY(mutex_) = 0;
 };
 
 /// Shared budget handle carried by a root document and its cached subdocuments.

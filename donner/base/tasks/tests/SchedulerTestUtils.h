@@ -128,7 +128,7 @@ public:
   }
 
   static std::size_t RetainedCoroutineFrameBytes(TaskScheduler& scheduler) {
-    std::unique_lock lock(scheduler.framePool_.mutex_);
+    LockGuard lock(scheduler.framePool_.mutex_);
     return scheduler.framePool_.retainedBytes_;
   }
 

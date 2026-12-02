@@ -54,6 +54,7 @@ void CoroutineFramePool::Allocation::free() noexcept {
 }
 
 CoroutineFramePool::~CoroutineFramePool() {
+  LockGuard lock(mutex_);
   while (free_ != nullptr) {
     Allocation* allocation = free_;
     free_ = allocation->next;
@@ -64,7 +65,7 @@ CoroutineFramePool::~CoroutineFramePool() {
 void* CoroutineFramePool::allocate(std::size_t frameBytes) {
   const std::size_t bytes = Allocation::Size(frameBytes);
   {
-    std::unique_lock lock(mutex_);
+    LockGuard lock(mutex_);
     for (Allocation** link = &free_; *link != nullptr; link = &(*link)->next) {
       Allocation* allocation = *link;
       if (allocation->frameBytes == frameBytes) {
@@ -83,7 +84,7 @@ void* CoroutineFramePool::allocate(std::size_t frameBytes) {
   // The trailer leaves the frame at the aligned base. Retention counts the requested
   // bytes, including trailer padding; the allocator's alignment overhead is separate.
   ::new (frame + Allocation::TrailerOffset(frameBytes)) Allocation{*this, frameBytes};
-  std::unique_lock lock(mutex_);
+  LockGuard lock(mutex_);
   ++liveAllocations_;
   return frame;
 }
@@ -96,7 +97,7 @@ void CoroutineFramePool::Release(void* frame, std::size_t frameBytes) noexcept {
 
 void CoroutineFramePool::release(Allocation* allocation) noexcept {
   {
-    std::unique_lock lock(mutex_);
+    LockGuard lock(mutex_);
     --liveAllocations_;
     const std::size_t bytes = Allocation::Size(allocation->frameBytes);
     if (bytes <= maxRetainedBytes_ - retainedBytes_) {
@@ -121,7 +122,7 @@ void CoroutineFramePool::untrackFrame() noexcept {
 }
 
 void CoroutineFramePool::assertNoLiveFrames() {
-  std::unique_lock lock(mutex_);
+  LockGuard lock(mutex_);
   UTILS_RELEASE_ASSERT_MSG(
       liveAllocations_ == 0 && livePromises_.load(std::memory_order_relaxed) == 0,
       "A task scheduler was destroyed with live coroutine frames");

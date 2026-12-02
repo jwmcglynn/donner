@@ -68,9 +68,9 @@
  * attribute; GCC has no equivalent, so it expands to nothing there.
  */
 
-#if defined(__clang__)
+#if defined(__clang__) && !defined(DOXYGEN_SHOULD_SKIP_THIS)
 #define UTILS_LIFETIME_BOUND [[clang::lifetimebound]]
-#elif defined(_MSC_VER)
+#elif defined(_MSC_VER) && !defined(DOXYGEN_SHOULD_SKIP_THIS)
 #define UTILS_LIFETIME_BOUND [[msvc::lifetimebound]]
 #else
 #define UTILS_LIFETIME_BOUND
