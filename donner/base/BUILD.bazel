@@ -56,7 +56,10 @@ donner_cc_library(
         "ThreadSafetyAnnotations.h",
     ],
     visibility = ["//visibility:public"],
-    deps = [":threading_config"],
+    deps = [
+        ":base",
+        ":threading_config",
+    ],
 )
 
 donner_cc_library(

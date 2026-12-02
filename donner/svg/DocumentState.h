@@ -350,7 +350,8 @@ public:
   }
 
   /// Return the reader/writer lock guarding this document for Thread Safety Analysis annotations.
-  const DocumentAccessLock& accessLock() const noexcept DONNER_RETURN_CAPABILITY(accessMutex_) {
+  const DocumentAccessLock& accessLock() const noexcept UTILS_LIFETIME_BOUND
+      DONNER_RETURN_CAPABILITY(accessMutex_) {
     return accessMutex_;
   }
 

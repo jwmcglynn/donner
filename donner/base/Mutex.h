@@ -8,6 +8,7 @@
 
 #include "donner/base/ThreadSafetyAnnotations.h"
 #include "donner/base/ThreadingConfig.h"
+#include "donner/base/Utils.h"
 
 #if DONNER_THREADING_ENABLED
 #include <cassert>
@@ -43,7 +44,7 @@ public:
   void unlock() DONNER_RELEASE() { mutex_.unlock(); }
 
   /// Access the underlying `std::mutex` for interop with standard synchronization primitives.
-  std::mutex& native() noexcept { return mutex_; }
+  std::mutex& native() noexcept UTILS_LIFETIME_BOUND { return mutex_; }
 
 private:
   friend class ConditionVariable;
