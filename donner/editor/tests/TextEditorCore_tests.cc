@@ -2974,4 +2974,85 @@ TEST_F(TextEditorCoreTests, MalformedUtf8ForwardAndBackwardGlyphBoundariesAgree)
   EXPECT_THAT(editor_.getCursorPosition(), testing::Eq(Coordinates(0, 1)));
 }
 
+TEST_F(TextEditorCoreTests, WordSelectionAndMovementStopAtUnicodeSeparatorsInEveryLocale) {
+  ForEachCtypeLocaleForTesting([this] {
+    editor_.setColorizerEnabled(false);
+
+    // Unicode Zs spaces, dashes, curly quotes, and fullwidth punctuation separate words.
+    for (const std::string_view separator : {
+             std::string_view("\xC2\xA0"),      // U+00A0 NO-BREAK SPACE
+             std::string_view("\xE3\x80\x80"),  // U+3000 IDEOGRAPHIC SPACE
+             std::string_view("\xE2\x80\x93"),  // U+2013 EN DASH
+             std::string_view("\xE2\x80\x94"),  // U+2014 EM DASH
+             std::string_view("\xE2\x80\x98"),  // U+2018 LEFT SINGLE QUOTATION MARK
+             std::string_view("\xE2\x80\x99"),  // U+2019 RIGHT SINGLE QUOTATION MARK
+             std::string_view("\xE2\x80\x9C"),  // U+201C LEFT DOUBLE QUOTATION MARK
+             std::string_view("\xE2\x80\x9D"),  // U+201D RIGHT DOUBLE QUOTATION MARK
+             std::string_view("\xEF\xBC\x81"),  // U+FF01 FULLWIDTH EXCLAMATION MARK
+             std::string_view("\xEF\xBC\x9A"),  // U+FF1A FULLWIDTH COLON
+             std::string_view("\xEF\xBC\xBB"),  // U+FF3B FULLWIDTH LEFT SQUARE BRACKET
+             std::string_view("\xEF\xBD\x9B"),  // U+FF5B FULLWIDTH LEFT CURLY BRACKET
+         }) {
+      SCOPED_TRACE(std::string(separator));
+      editor_.setText("foo" + std::string(separator) + "bar");
+      EXPECT_THAT(editor_.getWordAt(Coordinates(0, 1)), Eq("foo"));
+      EXPECT_THAT(editor_.getWordAt(Coordinates(0, 5)), Eq("bar"));
+      EXPECT_THAT(editor_.findNextWord(Coordinates(0, 0)), Eq(Coordinates(0, 4)));
+
+      editor_.setSelection(Coordinates(0, 0), Coordinates(0, 3), SelectionMode::Word);
+      EXPECT_THAT(editor_.getSelectedText(), Eq("foo"));
+      editor_.setSelection(Coordinates(0, 0), Coordinates(0, 0));
+
+      editor_.setCursorPosition(Coordinates(0, 0));
+      editor_.moveRight(1, /*select=*/false, /*wordMode=*/true);
+      EXPECT_THAT(editor_.getCursorPosition(), Eq(Coordinates(0, 3)));
+      editor_.moveRight(1, /*select=*/false, /*wordMode=*/true);
+      EXPECT_THAT(editor_.getCursorPosition(), Eq(Coordinates(0, 7)));
+      editor_.moveLeft(1, /*select=*/false, /*wordMode=*/true);
+      EXPECT_THAT(editor_.getCursorPosition(), Eq(Coordinates(0, 4)));
+      editor_.moveLeft(1, /*select=*/false, /*wordMode=*/true);
+      EXPECT_THAT(editor_.getCursorPosition(), Eq(Coordinates(0, 0)));
+    }
+
+    // SelectionMode::Word also stops at Unicode separators when SVG colorization is active.
+    editor_.setSvgLanguageDefinition();
+    editor_.setColorizerEnabled(true);
+    editor_.setText(
+        "foo\xC2\xA0"
+        "bar");
+    editor_.setSelection(Coordinates(0, 0), Coordinates(0, 3), SelectionMode::Word);
+    EXPECT_THAT(editor_.getSelectedText(), Eq("foo"));
+    editor_.setColorizerEnabled(false);
+
+    // Adjacent multi-byte Unicode separators still isolate neighboring words.
+    editor_.setText(
+        "foo\xC2\xA0\xE3\x80\x80"
+        "bar");
+    EXPECT_THAT(editor_.getWordAt(Coordinates(0, 1)), Eq("foo"));
+    EXPECT_THAT(editor_.getWordAt(Coordinates(0, 6)), Eq("bar"));
+
+    // Accented letters and CJK stay inside words.
+    editor_.setText("caf\xC3\xA9\xE4\xB8\xAD\xE6\x96\x87 next");
+    EXPECT_THAT(editor_.getWordAt(Coordinates(0, 1)), Eq("caf\xC3\xA9\xE4\xB8\xAD\xE6\x96\x87"));
+
+    // Malformed, overlong, and surrogate UTF-8 sequences stay word characters.
+    for (const std::string& malformed : {
+             std::string("a\x80"
+                         "b"),
+             std::string("a\xF8"
+                         "b"),
+             std::string("a\xE2"
+                         "b"),
+             std::string("a\xC0\xA0"
+                         "b"),
+             std::string("a\xED\xA0\x80"
+                         "b"),
+         }) {
+      SCOPED_TRACE(malformed);
+      editor_.setText(malformed);
+      EXPECT_THAT(editor_.getWordAt(Coordinates(0, 0)), Eq(malformed));
+    }
+  });
+}
+
 }  // namespace donner::editor

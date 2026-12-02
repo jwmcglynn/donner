@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -33,8 +34,9 @@ bool isUtfSequence(char c) {
 /// UTF-8 sequence holding it, or \p lastIndex itself when no preceding lead claims it (a stray
 /// continuation byte is a glyph of its own, as TextBuffer::glyphByteLength walks it forward).
 int GlyphStartBefore(const Line& line, int lastIndex) {
+  const int minStart = std::max(0, lastIndex - 3);
   int start = lastIndex;
-  while (start > 0 && isUtfSequence(line[start].character)) {
+  while (start > minStart && isUtfSequence(line[start].character)) {
     --start;
   }
   return start + TextBuffer::glyphByteLength(line, start) > lastIndex ? start : lastIndex;
@@ -616,19 +618,77 @@ enum class WordClass : std::uint8_t {
   Punctuation,
 };
 
-WordClass ClassifyChar(char c) {
-  // Every byte of a multi-byte UTF-8 character is a word byte, so a character never splits a
-  // word; classification is ASCII-only and does not depend on the process locale.
-  if (static_cast<unsigned char>(c) >= 0x80) {
-    return WordClass::Alphanum;
+struct CodepointRange {
+  char32_t first;
+  char32_t last;
+};
+
+bool InCodepointRanges(char32_t cp, std::span<const CodepointRange> ranges) {
+  return std::any_of(ranges.begin(), ranges.end(), [cp](const CodepointRange& range) {
+    return cp >= range.first && cp <= range.last;
+  });
+}
+
+/// Decodes a validated UTF-8 code point at \p glyphStart in \p line, or returns std::nullopt for
+/// malformed byte sequences (stray continuation bytes, 0xF8-0xFF, truncated sequences).
+std::optional<char32_t> DecodeValidGlyphCodepoint(const Line& line, int glyphStart) {
+  const int len = TextBuffer::glyphByteLength(line, glyphStart);
+  std::array<char, 4> bytes{};
+  for (int i = 0; i < len && i < 4; ++i) {
+    bytes[i] = line[glyphStart + i].character;
   }
-  if (StringUtils::IsAsciiWhitespace(c)) {
+  const std::string_view view(bytes.data(), static_cast<std::size_t>(len));
+  const auto [cp, consumed] = Utf8::NextCodepoint(view);
+  if (consumed != len) {
+    return std::nullopt;
+  }
+  if (cp == Utf8::kUnicodeReplacementCharacter && view != "\xEF\xBF\xBD") {
+    return std::nullopt;
+  }
+  return cp;
+}
+
+WordClass ClassifyCodepoint(char32_t cp) {
+  static constexpr CodepointRange kUnicodeSpaceRanges[] = {
+      {0x00A0, 0x00A0},  // NO-BREAK SPACE
+      {0x1680, 0x1680},  // OGHAM SPACE MARK
+      {0x2000, 0x200A},  // EN QUAD..HAIR SPACE
+      {0x202F, 0x202F},  // NARROW NO-BREAK SPACE
+      {0x205F, 0x205F},  // MEDIUM MATHEMATICAL SPACE
+      {0x3000, 0x3000},  // IDEOGRAPHIC SPACE
+  };
+  static constexpr CodepointRange kUnicodePunctuationRanges[] = {
+      {0x2013, 0x2014},  // EN DASH, EM DASH
+      {0x2018, 0x2019},  // SINGLE QUOTATION MARKS
+      {0x201C, 0x201D},  // DOUBLE QUOTATION MARKS
+      {0xFF01, 0xFF0F},  // FULLWIDTH EXCLAMATION..SOLIDUS
+      {0xFF1A, 0xFF20},  // FULLWIDTH COLON..COMMERCIAL AT
+      {0xFF3B, 0xFF40},  // FULLWIDTH LEFT SQUARE BRACKET..GRAVE ACCENT
+      {0xFF5B, 0xFF65},  // FULLWIDTH LEFT CURLY BRACKET..HALFWIDTH MIDDLE DOT
+  };
+  if (cp < 0x80) {
+    const char ascii = static_cast<char>(cp);
+    if (StringUtils::IsAsciiWhitespace(ascii)) {
+      return WordClass::Whitespace;
+    }
+    if (StringUtils::IsAsciiAlnum(ascii) || ascii == '_') {
+      return WordClass::Alphanum;
+    }
+    return WordClass::Punctuation;
+  }
+  if (InCodepointRanges(cp, kUnicodeSpaceRanges)) {
     return WordClass::Whitespace;
   }
-  if (StringUtils::IsAsciiAlnum(c) || c == '_') {
-    return WordClass::Alphanum;
+  if (InCodepointRanges(cp, kUnicodePunctuationRanges)) {
+    return WordClass::Punctuation;
   }
-  return WordClass::Punctuation;
+  return WordClass::Alphanum;
+}
+
+WordClass ClassifyGlyph(const Line& line, int glyphStart) {
+  const std::optional<char32_t> cp = DecodeValidGlyphCodepoint(line, glyphStart);
+  // Malformed bytes stay word characters so they advance without splitting as separators.
+  return cp ? ClassifyCodepoint(*cp) : WordClass::Alphanum;
 }
 
 /// True for a typed character that requests autocomplete: an ASCII letter or underscore.
@@ -641,20 +701,17 @@ bool IsAutocompleteTriggerCharacter(char32_t character) {
   return (lowered >= 'a' && lowered <= 'z') || character == '_';
 }
 
-/// True for bytes that start a word for \ref TextEditorCore::findNextWord: ASCII letters and
-/// digits, and every byte of a multi-byte UTF-8 character.
-/// @param c Byte to classify.
-bool IsNextWordByte(char c) {
-  return static_cast<unsigned char>(c) >= 0x80 || StringUtils::IsAsciiAlnum(c);
+/// True for glyphs that start a word for \ref TextEditorCore::findNextWord: ASCII letters and
+/// digits, and non-separator multi-byte glyphs.
+bool IsNextWordGlyph(const Line& line, int glyphStart) {
+  return ClassifyGlyph(line, glyphStart) == WordClass::Alphanum &&
+         line[glyphStart].character != '_';
 }
 
-/// True for bytes that keyboard word movement treats as part of a word: ASCII letters, digits and
-/// underscore, and every byte of a multi-byte UTF-8 sequence, so a word step never stops inside a
-/// character.
-/// @param c Byte to classify.
-bool IsWordMovementByte(char c) {
-  const auto byte = static_cast<unsigned char>(c);
-  return byte >= 0x80 || StringUtils::IsAsciiAlnum(c) || c == '_';
+/// True for glyphs that keyboard word movement treats as part of a word: ASCII letters, digits,
+/// underscore, and non-separator multi-byte glyphs.
+bool IsWordMovementGlyph(const Line& line, int glyphStart) {
+  return ClassifyGlyph(line, glyphStart) == WordClass::Alphanum;
 }
 
 }  // namespace
@@ -671,13 +728,15 @@ Coordinates TextEditorCore::findWordStart(const Coordinates& from) const {
     return from;
   }
 
-  // Walk backwards while the previous character is in the same
-  // class as the start character. Terminates at index 0 or at the
-  // first character of a different class.
-  const WordClass startClass = ClassifyChar(line[charIndex].character);
+  // Walk backwards while the previous glyph is in the same class as the start glyph.
+  const WordClass startClass = ClassifyGlyph(line, charIndex);
   int currentIndex = charIndex;
-  while (currentIndex > 0 && ClassifyChar(line[currentIndex - 1].character) == startClass) {
-    --currentIndex;
+  while (currentIndex > 0) {
+    const int prevStart = GlyphStartBefore(line, currentIndex - 1);
+    if (ClassifyGlyph(line, prevStart) != startClass) {
+      break;
+    }
+    currentIndex = prevStart;
   }
 
   return Coordinates(from.line, text_.getCharacterColumn(from.line, currentIndex));
@@ -695,14 +754,11 @@ Coordinates TextEditorCore::findWordEnd(const Coordinates& from) const {
     return from;
   }
 
-  // Walk forward while subsequent characters are in the same class
-  // as the start character. Stops at the first different-class
-  // character (or end of line). Multi-byte characters are stepped by
-  // their UTF-8 sequence length so we don't land mid-codepoint.
-  const WordClass startClass = ClassifyChar(line[charIndex].character);
+  // Walk forward while subsequent glyphs are in the same class as the start glyph.
+  const WordClass startClass = ClassifyGlyph(line, charIndex);
   int currentIndex = charIndex;
   while (currentIndex < static_cast<int>(line.size())) {
-    if (ClassifyChar(line[currentIndex].character) != startClass) {
+    if (ClassifyGlyph(line, currentIndex) != startClass) {
       break;
     }
     currentIndex += TextBuffer::glyphByteLength(line, currentIndex);
@@ -721,11 +777,11 @@ Coordinates TextEditorCore::findNextWord(const Coordinates& from) const {
   bool isWord = false;
   bool skip = false;
 
-  // Check initial character
+  // Check initial glyph
   if (current.line < text_.getTotalLines()) {
     const Line& line = text_.getLineGlyphs(current.line);
     if (charIndex < static_cast<int>(line.size())) {
-      isWord = IsNextWordByte(line[charIndex].character);
+      isWord = IsNextWordGlyph(line, charIndex);
       skip = isWord;
     }
   }
@@ -739,7 +795,7 @@ Coordinates TextEditorCore::findNextWord(const Coordinates& from) const {
 
     const Line& line = text_.getLineGlyphs(current.line);
     if (charIndex < static_cast<int>(line.size())) {
-      isWord = IsNextWordByte(line[charIndex].character);
+      isWord = IsNextWordGlyph(line, charIndex);
 
       if (isWord && !skip) {
         return Coordinates(current.line, text_.getCharacterColumn(current.line, charIndex));
@@ -749,7 +805,7 @@ Coordinates TextEditorCore::findNextWord(const Coordinates& from) const {
         skip = false;
       }
 
-      charIndex++;
+      charIndex += TextBuffer::glyphByteLength(line, charIndex);
     } else {
       charIndex = 0;
       ++current.line;
@@ -773,12 +829,16 @@ bool TextEditorCore::isOnWordBoundary(const Coordinates& at) const {
     return true;
   }
 
-  if (colorizerEnabled_) {
-    return line[charIndex].colorIndex != line[charIndex - 1].colorIndex;
+  const int prevGlyphStart = GlyphStartBefore(line, charIndex - 1);
+  if (ClassifyGlyph(line, charIndex) != ClassifyGlyph(line, prevGlyphStart)) {
+    return true;
   }
 
-  return StringUtils::IsAsciiWhitespace(line[charIndex].character) !=
-         StringUtils::IsAsciiWhitespace(line[charIndex - 1].character);
+  if (colorizerEnabled_) {
+    return line[charIndex].colorIndex != line[prevGlyphStart].colorIndex;
+  }
+
+  return false;
 }
 
 RcString TextEditorCore::getWordUnderCursor() const {
@@ -1444,8 +1504,12 @@ Coordinates TextEditorCore::previousWordStart(const Coordinates& from) const {
   while (true) {
     const Line& glyphs = text_.getLineGlyphs(line);
     index = std::min(index, static_cast<int>(glyphs.size()));
-    while (index > 0 && !IsWordMovementByte(glyphs[index - 1].character)) {
-      --index;
+    while (index > 0) {
+      const int prevStart = GlyphStartBefore(glyphs, index - 1);
+      if (IsWordMovementGlyph(glyphs, prevStart)) {
+        break;
+      }
+      index = prevStart;
     }
     if (index > 0 || line == 0) {
       break;
@@ -1455,8 +1519,12 @@ Coordinates TextEditorCore::previousWordStart(const Coordinates& from) const {
   }
 
   const Line& glyphs = text_.getLineGlyphs(line);
-  while (index > 0 && IsWordMovementByte(glyphs[index - 1].character)) {
-    --index;
+  while (index > 0) {
+    const int prevStart = GlyphStartBefore(glyphs, index - 1);
+    if (!IsWordMovementGlyph(glyphs, prevStart)) {
+      break;
+    }
+    index = prevStart;
   }
   return Coordinates(line, text_.getCharacterColumn(line, index));
 }
@@ -1473,8 +1541,8 @@ Coordinates TextEditorCore::nextWordEnd(const Coordinates& from) const {
   while (true) {
     const Line& glyphs = text_.getLineGlyphs(line);
     const int size = static_cast<int>(glyphs.size());
-    while (index < size && !IsWordMovementByte(glyphs[index].character)) {
-      ++index;
+    while (index < size && !IsWordMovementGlyph(glyphs, index)) {
+      index += TextBuffer::glyphByteLength(glyphs, index);
     }
     if (index < size || line == lastLine) {
       break;
@@ -1485,8 +1553,8 @@ Coordinates TextEditorCore::nextWordEnd(const Coordinates& from) const {
 
   const Line& glyphs = text_.getLineGlyphs(line);
   const int size = static_cast<int>(glyphs.size());
-  while (index < size && IsWordMovementByte(glyphs[index].character)) {
-    ++index;
+  while (index < size && IsWordMovementGlyph(glyphs, index)) {
+    index += TextBuffer::glyphByteLength(glyphs, index);
   }
   return Coordinates(line, text_.getCharacterColumn(line, index));
 }
