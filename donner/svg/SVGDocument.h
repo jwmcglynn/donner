@@ -372,10 +372,8 @@ public:
    *
    * Source-backed documents mutate through the underlying XML document, then project emitted XML
    * mutations back into SVG semantics. Programmatic documents without source text still mutate the
-   * SVG element and return an unapplied source-edit result. When the SVG parser library is linked,
-   * element-specific typed attributes are re-applied on programmatic documents as well; in
-   * parserless builds that link only `svg_core`, unrecognized element-specific attributes are
-   * stored and reported with a warning diagnostic.
+   * SVG element, re-apply element-specific typed attributes, and return an unapplied source-edit
+   * result.
    *
    * @param element Element whose attribute should be set.
    * @param name Attribute name to set.
@@ -388,10 +386,8 @@ public:
   /**
    * Remove an element attribute and return any XML-owned source edit result.
    *
-   * When the SVG parser library is linked, element-specific typed state is reset on programmatic
-   * documents as well; in parserless builds that link only `svg_core`, attributes whose typed
-   * state cannot be reset without the parser are removed from storage and reported with a warning
-   * diagnostic.
+   * Element-specific typed state is reset on programmatic documents as well as source-backed
+   * documents.
    *
    * @param element Element whose attribute should be removed.
    * @param name Attribute name to remove.

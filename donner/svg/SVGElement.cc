@@ -1117,40 +1117,30 @@ void SVGElement::removeAttribute(const xml::XMLQualifiedNameRef& name) {
   (void)document.removeElementAttribute(*this, name);
 }
 
-void SVGElement::removeAttributeFromXMLMutation(const xml::XMLQualifiedNameRef& name,
-                                                bool* consumedByCore) {
-  removeAttributeWithRouter(name, consumedByCore, RouteStyleEdit);
+void SVGElement::removeAttributeFromXMLMutation(const xml::XMLQualifiedNameRef& name) {
+  removeAttributeWithRouter(name, RouteStyleEdit);
 }
 
 void SVGElement::removeAttributeWithRouter(const xml::XMLQualifiedNameRef& name,
-                                           bool* consumedByCore, StyleEditRouter route) {
+                                           StyleEditRouter route) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
-  bool resetByCore = false;
   // TODO: Namespace support for these attributes
   // First check some special cases which will never be presentation attributes.
   if (name == xml::XMLQualifiedNameRef("id")) {
     setId("");
-    resetByCore = true;
   } else if (name == xml::XMLQualifiedNameRef("class")) {
     setClassNameWithRouter("", route);
-    resetByCore = true;
   } else if (name == xml::XMLQualifiedNameRef("style")) {
     setStyleWithRouter("", route);
-    resetByCore = true;
   } else if (components::IsConditionalProcessingAttribute(name)) {
     RemoveConditionalAttribute(handle_, access, name);
-    resetByCore = true;
   } else if (RemoveTypedPresentationAttribute(handle_, name)) {
-    resetByCore = true;
   } else if (!name.namespacePrefix.empty()) {
     markNeedsFullStyleRecompute(handle_);
-  } else if (RemovePresentationDeclaration(handle_, access, type(), name.name, route)) {
-    resetByCore = true;
-  } else {
+  } else if (!RemovePresentationDeclaration(handle_, access, type(), name.name, route)) {
     // Element-specific attributes reset their typed state and require a full restyle.
-    auto tryResetResult = trySetPresentationAttributeWithRouter(name.name, "initial", route);
-    resetByCore = WasPresentationAttributeSet(tryResetResult);
+    std::ignore = trySetPresentationAttributeWithRouter(name.name, "initial", route);
     markNeedsFullStyleRecompute(handle_);
   }
 
@@ -1159,10 +1149,6 @@ void SVGElement::removeAttributeWithRouter(const xml::XMLQualifiedNameRef& name,
       *handle_.registry(), name);
   if (IsUseHrefAttribute(handle_, name)) {
     RetargetUseFromAttributes(handle_);
-    resetByCore = true;
-  }
-  if (consumedByCore != nullptr) {
-    *consumedByCore = resetByCore;
   }
 }
 

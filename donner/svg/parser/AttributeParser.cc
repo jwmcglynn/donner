@@ -2391,7 +2391,7 @@ std::optional<ParseDiagnostic> AttributeParser::ApplyParsedAttribute(
 }
 
 void AttributeParser::RemoveParsedAttribute(SVGElement& element, const XMLQualifiedNameRef& name) {
-  element.removeAttributeWithRouter(name, nullptr, nullptr);
+  element.removeAttributeWithRouter(name, nullptr);
 }
 
 namespace {

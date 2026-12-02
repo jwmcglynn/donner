@@ -4,7 +4,6 @@
 #include <cmath>
 #include <limits>
 #include <memory>
-#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -1124,196 +1123,6 @@ void DropComputedFilterGraph(Registry& registry, const SVGElement& element) {
   components::RenderingContext(registry).invalidateRenderTree();
 }
 
-/// Whether \p name is in \p names (empty namespace only).
-bool ContainsUnprefixedName(std::span<const std::string_view> names,
-                            const xml::XMLQualifiedNameRef& name) {
-  if (!name.namespacePrefix.empty()) {
-    return false;
-  }
-  return std::find(names.begin(), names.end(), std::string_view(name.name)) != names.end();
-}
-
-/// Whether \p name is `href` or `xlink:href`.
-bool IsHrefName(const xml::XMLQualifiedNameRef& name) {
-  return name == xml::XMLQualifiedNameRef("href") ||
-         name == xml::XMLQualifiedNameRef("xlink", "href");
-}
-
-/// Element-specific typed attributes handled by the SVG parser for each element type, used only
-/// when the SVG parser is not linked so every element family reports an unapplied-edit warning.
-std::span<const std::string_view> TypedAttributeNamesForElement(ElementType type) {
-  static constexpr std::string_view kClipPath[] = {"clipPathUnits"};
-  static constexpr std::string_view kMask[] = {"maskUnits", "maskContentUnits", "x", "y", "width",
-                                               "height"};
-  static constexpr std::string_view kFilter[] = {
-      "filterUnits", "primitiveUnits", "x", "y", "width", "height", "color-interpolation-filters"};
-  static constexpr std::string_view kFilterPrimCommon[] = {"in", "in2",   "result", "x",
-                                                           "y",  "width", "height"};
-  static constexpr std::string_view kFeGaussianBlur[] = {
-      "in", "in2", "result", "x", "y", "width", "height", "edgeMode", "stdDeviation"};
-  static constexpr std::string_view kFeBlend[] = {"in", "in2",   "result", "x",
-                                                  "y",  "width", "height", "mode"};
-  static constexpr std::string_view kFeFunc[] = {"type",      "tableValues", "slope", "intercept",
-                                                 "amplitude", "exponent",    "offset"};
-  static constexpr std::string_view kFeColorMatrix[] = {"in",    "in2",    "result", "x",     "y",
-                                                        "width", "height", "type",   "values"};
-  static constexpr std::string_view kFeComposite[] = {
-      "in", "in2", "result", "x", "y", "width", "height", "operator", "k1", "k2", "k3", "k4"};
-  static constexpr std::string_view kFeDropShadow[] = {
-      "in", "in2", "result", "x", "y", "width", "height", "dx", "dy", "stdDeviation"};
-  static constexpr std::string_view kFeMorphology[] = {"in",    "in2",    "result",   "x",     "y",
-                                                       "width", "height", "operator", "radius"};
-  static constexpr std::string_view kFeDisplacement[] = {"in",
-                                                         "in2",
-                                                         "result",
-                                                         "x",
-                                                         "y",
-                                                         "width",
-                                                         "height",
-                                                         "scale",
-                                                         "xChannelSelector",
-                                                         "yChannelSelector"};
-  static constexpr std::string_view kFeImage[] = {"in", "in2",   "result", "x",
-                                                  "y",  "width", "height", "preserveAspectRatio"};
-  static constexpr std::string_view kFeDiffuseLighting[] = {
-      "in", "in2", "result", "x", "y", "width", "height", "surfaceScale", "diffuseConstant"};
-  static constexpr std::string_view kFeSpecularLighting[] = {"in",
-                                                             "in2",
-                                                             "result",
-                                                             "x",
-                                                             "y",
-                                                             "width",
-                                                             "height",
-                                                             "surfaceScale",
-                                                             "specularConstant",
-                                                             "specularExponent"};
-  static constexpr std::string_view kFeDistantLight[] = {"azimuth", "elevation"};
-  static constexpr std::string_view kFePointLight[] = {"x", "y", "z"};
-  static constexpr std::string_view kFeSpotLight[] = {"x",
-                                                      "y",
-                                                      "z",
-                                                      "pointsAtX",
-                                                      "pointsAtY",
-                                                      "pointsAtZ",
-                                                      "specularExponent",
-                                                      "limitingConeAngle"};
-  static constexpr std::string_view kFeConvolveMatrix[] = {
-      "in",      "in2",      "result",       "x",       "y",    "width",
-      "height",  "order",    "kernelMatrix", "divisor", "bias", "targetX",
-      "targetY", "edgeMode", "preserveAlpha"};
-  static constexpr std::string_view kFeTurbulence[] = {
-      "in",     "in2",           "result",     "x",    "y",           "width",
-      "height", "baseFrequency", "numOctaves", "seed", "stitchTiles", "type"};
-  static constexpr std::string_view kFeOffset[] = {"in",    "in2",    "result", "x", "y",
-                                                   "width", "height", "dx",     "dy"};
-  static constexpr std::string_view kFeMergeNode[] = {"in"};
-  static constexpr std::string_view kImage[] = {"preserveAspectRatio"};
-  static constexpr std::string_view kLinearGradient[] = {
-      "gradientUnits", "spreadMethod", "x1", "y1", "x2", "y2"};
-  static constexpr std::string_view kRadialGradient[] = {
-      "gradientUnits", "spreadMethod", "cx", "cy", "r", "fx", "fy", "fr"};
-  static constexpr std::string_view kPattern[] = {
-      "patternUnits", "patternContentUnits", "viewBox", "preserveAspectRatio", "x", "y", "width",
-      "height"};
-  static constexpr std::string_view kGeometry[] = {"pathLength"};
-  static constexpr std::string_view kPoly[] = {"points", "pathLength"};
-  static constexpr std::string_view kSvg[] = {"viewBox", "preserveAspectRatio"};
-  static constexpr std::string_view kStop[] = {"offset"};
-  static constexpr std::string_view kStyle[] = {"type"};
-  static constexpr std::string_view kMarker[] = {"viewBox",      "preserveAspectRatio",
-                                                 "markerUnits",  "markerWidth",
-                                                 "markerHeight", "refX",
-                                                 "refY",         "orient"};
-  static constexpr std::string_view kSymbol[] = {
-      "viewBox", "preserveAspectRatio", "refX", "refY", "x", "y", "width", "height"};
-  static constexpr std::string_view kTextPositioning[] = {
-      "x", "y", "dx", "dy", "rotate", "textLength", "lengthAdjust"};
-  static constexpr std::string_view kTextPath[] = {
-      "x",           "y",      "dx",      "dy",   "rotate", "textLength", "lengthAdjust",
-      "startOffset", "method", "spacing", "side", "path"};
-
-  struct TypedAttributeEntry {
-    ElementType type;
-    std::span<const std::string_view> names;
-  };
-  static constexpr TypedAttributeEntry kEntries[] = {
-      {ElementType::ClipPath, kClipPath},
-      {ElementType::Mask, kMask},
-      {ElementType::Filter, kFilter},
-      {ElementType::FeComponentTransfer, kFilterPrimCommon},
-      {ElementType::FeFlood, kFilterPrimCommon},
-      {ElementType::FeTile, kFilterPrimCommon},
-      {ElementType::FeMerge, kFilterPrimCommon},
-      {ElementType::FeGaussianBlur, kFeGaussianBlur},
-      {ElementType::FeBlend, kFeBlend},
-      {ElementType::FeFuncR, kFeFunc},
-      {ElementType::FeFuncG, kFeFunc},
-      {ElementType::FeFuncB, kFeFunc},
-      {ElementType::FeFuncA, kFeFunc},
-      {ElementType::FeColorMatrix, kFeColorMatrix},
-      {ElementType::FeComposite, kFeComposite},
-      {ElementType::FeDropShadow, kFeDropShadow},
-      {ElementType::FeMorphology, kFeMorphology},
-      {ElementType::FeDisplacementMap, kFeDisplacement},
-      {ElementType::FeImage, kFeImage},
-      {ElementType::FeDiffuseLighting, kFeDiffuseLighting},
-      {ElementType::FeSpecularLighting, kFeSpecularLighting},
-      {ElementType::FeDistantLight, kFeDistantLight},
-      {ElementType::FePointLight, kFePointLight},
-      {ElementType::FeSpotLight, kFeSpotLight},
-      {ElementType::FeConvolveMatrix, kFeConvolveMatrix},
-      {ElementType::FeTurbulence, kFeTurbulence},
-      {ElementType::FeOffset, kFeOffset},
-      {ElementType::FeMergeNode, kFeMergeNode},
-      {ElementType::Image, kImage},
-      {ElementType::LinearGradient, kLinearGradient},
-      {ElementType::RadialGradient, kRadialGradient},
-      {ElementType::Pattern, kPattern},
-      {ElementType::Path, kGeometry},
-      {ElementType::Circle, kGeometry},
-      {ElementType::Rect, kGeometry},
-      {ElementType::Ellipse, kGeometry},
-      {ElementType::Line, kGeometry},
-      {ElementType::Polygon, kPoly},
-      {ElementType::Polyline, kPoly},
-      {ElementType::SVG, kSvg},
-      {ElementType::Stop, kStop},
-      {ElementType::Style, kStyle},
-      {ElementType::Marker, kMarker},
-      {ElementType::Symbol, kSymbol},
-      {ElementType::Text, kTextPositioning},
-      {ElementType::TSpan, kTextPositioning},
-      {ElementType::A, kTextPositioning},
-      {ElementType::TextPath, kTextPath},
-  };
-  const auto it =
-      std::find_if(std::begin(kEntries), std::end(kEntries),
-                   [type](const TypedAttributeEntry& entry) { return entry.type == type; });
-  return it != std::end(kEntries) ? it->names : std::span<const std::string_view>{};
-}
-
-bool ElementAcceptsTypedHref(ElementType type) {
-  static constexpr ElementType kHrefElements[] = {
-      ElementType::Filter,
-      ElementType::FeImage,
-      ElementType::Image,
-      ElementType::LinearGradient,
-      ElementType::RadialGradient,
-      ElementType::Pattern,
-      ElementType::A,
-      ElementType::TextPath,
-  };
-  return std::find(std::begin(kHrefElements), std::end(kHrefElements), type) !=
-         std::end(kHrefElements);
-}
-
-bool IsElementSpecificTypedAttribute(ElementType type, const xml::XMLQualifiedNameRef& name) {
-  if (IsHrefName(name) && ElementAcceptsTypedHref(type)) {
-    return true;
-  }
-  return ContainsUnprefixedName(TypedAttributeNamesForElement(type), name);
-}
-
 /**
  * Re-derives the typed state of an element's attribute after it was set or removed, with the same
  * per-element-type attribute parser that built the document, so that the element's type-specific
@@ -1325,38 +1134,19 @@ bool IsElementSpecificTypedAttribute(ElementType type, const xml::XMLQualifiedNa
  * @param source Current document source.
  * @param element The edited element.
  * @param name The attribute that was set or removed.
- * @param consumedByCore True when core attribute/presentation handling already applied or reset
- *   the attribute's typed state.
- * @return The attribute's parse error or warning, or a warning when the build does not link the
- *   SVG parser and so cannot interpret the element-specific attribute.
+ * @return The attribute's parse error or warning, if any.
  */
 std::optional<ParseDiagnostic> ReapplyTypedAttribute(std::string_view source,
                                                      const SVGElement& element,
-                                                     const xml::XMLQualifiedNameRef& name,
-                                                     bool consumedByCore) {
+                                                     const xml::XMLQualifiedNameRef& name) {
   if (!HasTypedStateToReapply(element, name)) {
     return std::nullopt;
   }
   const bool filterFamily = IsFilterElementFamily(element.type());
   Registry& registry = *element.entityHandle().registry();
-  if (consumedByCore && !filterFamily) {
-    return std::nullopt;
-  }
   const auto& reapply = registry.ctx().get<components::SVGDocumentContext>().reapplyTypedAttribute;
-  if (!reapply) {
-    if (consumedByCore) {
-      DropComputedFilterGraph(registry, element);
-      return std::nullopt;
-    }
-    if (!IsElementSpecificTypedAttribute(element.type(), name)) {
-      return std::nullopt;
-    }
-    return ParseDiagnostic::Warning(
-        RcString("Attribute '" + name.toString() +
-                 "' was stored but not applied: element-specific attributes are interpreted only "
-                 "when the SVG parser is linked"),
-        FileOffset::Offset(0));
-  }
+  UTILS_RELEASE_ASSERT_MSG(static_cast<bool>(reapply),
+                           "SVG parser typed-attribute reapplier must be registered");
   components::TypedAttributeEdit edit = reapply(source, element, name);
   if (!edit.typed) {
     return std::nullopt;
@@ -1994,9 +1784,8 @@ xml::ApplySourceEditResult SVGDocument::setElementAttribute(const SVGElement& el
   if (std::optional<ParseDiagnostic> diagnostic = mutableElement.setAttributeFromXMLMutation(
           name, value, &consumedAsPresentationAttribute)) {
     result.diagnostic = std::move(diagnostic);
-  } else {
-    result.diagnostic =
-        ReapplyTypedAttribute(source(), mutableElement, name, consumedAsPresentationAttribute);
+  } else if (!consumedAsPresentationAttribute) {
+    result.diagnostic = ReapplyTypedAttribute(source(), mutableElement, name);
   }
   return result;
 }
@@ -2017,10 +1806,9 @@ xml::ApplySourceEditResult SVGDocument::removeElementAttribute(
   }
 
   SVGElement mutableElement(element.handle_);
-  bool consumedByCore = false;
-  mutableElement.removeAttributeFromXMLMutation(name, &consumedByCore);
+  mutableElement.removeAttributeFromXMLMutation(name);
   xml::ApplySourceEditResult result;
-  result.diagnostic = ReapplyTypedAttribute(source(), mutableElement, name, consumedByCore);
+  result.diagnostic = ReapplyTypedAttribute(source(), mutableElement, name);
   return result;
 }
 
@@ -2329,9 +2117,8 @@ std::optional<ParseDiagnostic> SVGDocument::applyAttributeXMLMutation(
     bool consumedAsPresentationAttribute = false;
     std::optional<ParseDiagnostic> diagnostic = element.setAttributeFromXMLMutation(
         mutation.attributeName, *mutation.value, &consumedAsPresentationAttribute);
-    if (!diagnostic.has_value()) {
-      diagnostic = ReapplyTypedAttribute(source(), element, mutation.attributeName,
-                                         consumedAsPresentationAttribute);
+    if (!diagnostic.has_value() && !consumedAsPresentationAttribute) {
+      diagnostic = ReapplyTypedAttribute(source(), element, mutation.attributeName);
     }
     if (diagnostic.has_value()) {
       diagnostic->range = MutationRange(source(), mutation);
@@ -2344,10 +2131,9 @@ std::optional<ParseDiagnostic> SVGDocument::applyAttributeXMLMutation(
     diagnostic->range = MutationRange(source(), mutation);
     return diagnostic;
   }
-  bool consumedByCore = false;
-  element.removeAttributeFromXMLMutation(mutation.attributeName, &consumedByCore);
+  element.removeAttributeFromXMLMutation(mutation.attributeName);
   std::optional<ParseDiagnostic> diagnostic =
-      ReapplyTypedAttribute(source(), element, mutation.attributeName, consumedByCore);
+      ReapplyTypedAttribute(source(), element, mutation.attributeName);
   if (diagnostic.has_value()) {
     diagnostic->range = MutationRange(source(), mutation);
   }
