@@ -11,6 +11,7 @@
 #include "donner/base/Box.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGGeometryElement.h"
+#include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGTextElement.h"
 
 namespace donner::editor {
@@ -32,6 +33,17 @@ namespace donner::editor {
 /// tspans contribute chrome through their text root.
 [[nodiscard]] std::vector<svg::SVGTextElement> CollectRenderableTextRoots(
     const svg::SVGElement& root);
+
+/// Collect every renderable `<image>` element in @p root's subtree (including @p root itself if it
+/// is one). Skips the same non-rendered containers as \ref CollectRenderableGeometry.
+[[nodiscard]] std::vector<svg::SVGImageElement> CollectRenderableImages(
+    const svg::SVGElement& root);
+
+/// Entity-local layout rectangle of @p image, or nullopt when display:none, singular, or empty.
+[[nodiscard]] std::optional<Box2d> ImageLocalFrameBounds(const svg::SVGImageElement& image);
+
+/// Document-space AABB of @p image's layout rectangle, or nullopt when display:none or empty.
+[[nodiscard]] std::optional<Box2d> ImageWorldFrameBounds(const svg::SVGImageElement& image);
 
 /// Document-space AABB of @p geometry including its rendered stroke extent.
 /// Returns the path geometry bounds when the computed stroke is `none` or has

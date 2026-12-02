@@ -527,4 +527,43 @@ TEST_F(DonnerControllerTest, PatternAndMarkerContentIsNotAHitTarget) {
   EXPECT_THAT(snapshot->findIntersecting(Vector2d(60, 60)), Eq(std::nullopt));
 }
 
+/// @test Raster `<image>` elements participate in default, editor, and snapshot hit-testing using
+/// their transformed local rectangle rather than a loose axis-aligned world box.
+TEST_F(DonnerControllerTest, FindIntersectingHitsImageInDefaultAndEditorModes) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="120" height="100">
+      <rect id="bg" width="120" height="100" fill="#141820"/>
+      <image id="img" x="20" y="24" width="48" height="48"
+             href="data:image/gif;base64,R0lGODlhAQABAIABAP8AAP///yH5BAEAAAEALAAAAAABAAEAAAICTAEAOw=="/>
+      <image id="rotated" x="70" y="40" width="40" height="20" transform="rotate(90 90 50)"
+             href="data:image/gif;base64,R0lGODlhAQABAIABAP8AAP///yH5BAEAAAEALAAAAAABAAEAAAICTAEAOw=="/>
+      <image id="broken" x="0" y="0" width="16" height="16" href="data:image/png;base64,invalid"/>
+    </svg>
+  )svg";
+  SVGDocument document = ParseSVG(kSvg);
+  DonnerController controller(document);
+  const SVGElement bg = *document.querySelector("#bg");
+  const SVGElement img = *document.querySelector("#img");
+  const SVGElement rotated = *document.querySelector("#rotated");
+  const SVGElement broken = *document.querySelector("#broken");
+
+  EXPECT_THAT(controller.findIntersecting(Vector2d(44, 48)), Optional(img));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(44, 48), HitTestMode::EditorSelection),
+              Optional(img));
+  const auto snapshot = controller.captureHitTest();
+  ASSERT_TRUE(snapshot->complete());
+  EXPECT_THAT(snapshot->findIntersecting(Vector2d(44, 48)), Optional(img));
+
+  // #rotated occupies [70..110] x [40..60] locally; rotated 90 deg around (90, 50) it covers
+  // [80..100] x [30..70].
+  EXPECT_THAT(controller.findIntersecting(Vector2d(90, 35)), Optional(rotated));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(75, 50)), Optional(bg));
+
+  // Unloaded <image> does not intercept default pointer events, but remains selectable in editor
+  // mode by its layout box.
+  EXPECT_THAT(controller.findIntersecting(Vector2d(8, 8)), Optional(bg));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(8, 8), HitTestMode::EditorSelection),
+              Optional(broken));
+}
+
 }  // namespace donner::svg

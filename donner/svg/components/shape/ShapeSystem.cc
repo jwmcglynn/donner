@@ -909,6 +909,12 @@ private:
       addBox(sized->bounds, targetFromChild);
     } else if (const auto* sized = light.try_get<ComputedSizedElementComponent>()) {
       addBox(sized->bounds, targetFromChild);
+    } else if (light.all_of<SizedElementComponent, donner::components::TreeComponent>()) {
+      const ComputedStyleComponent& style = StyleSystem().computeStyle(light, warningSink_);
+      const ComputedSizedElementComponent& computed =
+          LayoutSystem().createComputedSizedElementComponentWithStyle(light, style, FontMetrics(),
+                                                                      warningSink_);
+      addBox(computed.bounds, targetFromChild);
     }
   }
 

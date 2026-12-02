@@ -3957,5 +3957,31 @@ TEST(EditorAppTest, MoveElementBeforeRejectsLockedElementOrParent) {
   EXPECT_FALSE(app.flushFrame());
 }
 
+TEST(EditorAppTest, SelectableElementsAndHitTestRectIncludeImages) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <defs>
+        <pattern id="pat" width="10" height="10">
+          <image id="def-img" x="0" y="0" width="10" height="10"
+                 href="data:image/gif;base64,R0lGODlhAQABAIABAP8AAP///yH5BAEAAAEALAAAAAABAAEAAAICTAEAOw=="/>
+        </pattern>
+      </defs>
+      <image id="bg-img" x="0" y="0" width="200" height="200"
+             href="data:image/gif;base64,R0lGODlhAQABAIABAP8AAP///yH5BAEAAAEALAAAAAABAAEAAAICTAEAOw=="/>
+      <image id="target-img" x="70" y="70" width="20" height="20"
+             href="data:image/gif;base64,R0lGODlhAQABAIABAP8AAP///yH5BAEAAAEALAAAAAABAAEAAAICTAEAOw=="/>
+    </svg>
+  )svg";
+
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+
+  EXPECT_THAT(ElementIds(app.selectableElements()), ::testing::ElementsAre("bg-img", "target-img"));
+
+  // A small interior marquee selects #target-img without grabbing the enclosing #bg-img.
+  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(65.0, 65.0, 30.0, 30.0))),
+              ::testing::ElementsAre("target-img"));
+}
+
 }  // namespace
 }  // namespace donner::editor

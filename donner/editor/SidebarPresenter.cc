@@ -36,6 +36,7 @@
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "embed_resources/BootstrapIcons.h"
@@ -77,7 +78,8 @@ InspectorStyleDisplayValue FormatInspectorStyleValue(std::string_view serialized
 namespace {
 
 bool HasPaintedInspectorBounds(const svg::SVGElement& element) {
-  return element.isa<svg::SVGTextElement>() || element.isa<svg::SVGGElement>();
+  return element.isa<svg::SVGTextElement>() || element.isa<svg::SVGImageElement>() ||
+         element.isa<svg::SVGGElement>();
 }
 
 /// Document-space bounds behind the Inspector's Position and Size fields. Path

@@ -83,8 +83,8 @@ public:
   explicit DonnerController(SVGDocument document);
 
   /**
-   * Finds the topmost rendered element (a shape, or a `<text>` element when text support is
-   * enabled) whose rendered area contains the given point.
+   * Finds the topmost rendered element (a shape, an `<image>`, or a `<text>` element when text
+   * support is enabled) whose rendered area contains the given point.
    *
    * The point is in document coordinates: the user space of the root `<svg>` element's viewBox.
    * To hit-test a canvas pixel, map it through the inverse of

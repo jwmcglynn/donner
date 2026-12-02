@@ -1,5 +1,6 @@
 #include "donner/svg/SVGImageElement.h"
 
+#include "donner/base/ParseWarningSink.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SizedElementAttributes.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
@@ -7,6 +8,8 @@
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/components/shape/ShapeSystem.h"
+#include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
@@ -95,6 +98,32 @@ std::optional<Lengthd> SVGImageElement::width() const {
 
 std::optional<Lengthd> SVGImageElement::height() const {
   return details::GetSizedElementLength(handle_, &SizedElementProperties::height);
+}
+
+std::optional<Box2d> SVGImageElement::computedBounds() const {
+  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  restoreStandaloneState();
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  const auto& style = components::StyleSystem().computeStyle(handle_, disabledSink);
+  if (style.properties()->display.get().value() == Display::None) {
+    return std::nullopt;
+  }
+  if (const auto* sized = handle_.try_get<components::ComputedSizedElementComponent>()) {
+    return sized->bounds.isEmpty() ? std::nullopt : std::optional<Box2d>(sized->bounds);
+  }
+  const auto& computed = components::LayoutSystem().createComputedSizedElementComponentWithStyle(
+      handle_, style, FontMetrics(), disabledSink);
+  return computed.bounds.isEmpty() ? std::nullopt : std::optional<Box2d>(computed.bounds);
+}
+
+std::optional<Box2d> SVGImageElement::worldBounds() const {
+  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  restoreStandaloneState();
+  const std::optional<Box2d> bounds = components::ShapeSystem().getShapeWorldBounds(handle_);
+  if (!bounds.has_value() || bounds->isEmpty()) {
+    return std::nullopt;
+  }
+  return bounds;
 }
 
 }  // namespace donner::svg

@@ -2045,5 +2045,46 @@ TEST_F(SelectToolTest, DragPreviewNeedsNoDocumentAccessWhileAWriterAddsStorage) 
   EXPECT_EQ(mismatches, 0);
 }
 
+TEST(SelectToolImageTest, ClickSelectsAndDragsCrispAndFilteredImagesOverBackgroundRect) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="160" height="96" viewBox="0 0 160 96">
+      <defs>
+        <filter id="blur" x="-50%" y="-50%" width="200%" height="200%">
+          <feGaussianBlur stdDeviation="5"/>
+        </filter>
+      </defs>
+      <rect id="bg" width="160" height="96" fill="#141820"/>
+      <image id="crisp" x="20" y="24" width="48" height="48"
+             href="data:image/gif;base64,R0lGODlhAQABAIABAP8AAP///yH5BAEAAAEALAAAAAABAAEAAAICTAEAOw=="/>
+      <image id="blurred" x="92" y="24" width="48" height="48" filter="url(#blur)"
+             href="data:image/gif;base64,R0lGODlhAQABAIABAP8AAP///yH5BAEAAAEALAAAAAABAAEAAAICTAEAOw=="/>
+    </svg>
+  )svg";
+
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  SelectTool tool;
+
+  const auto crisp = app.document().document().querySelector("#crisp");
+  const auto blurred = app.document().document().querySelector("#blurred");
+  ASSERT_TRUE(crisp.has_value());
+  ASSERT_TRUE(blurred.has_value());
+
+  // Plain click on the crisp <image> selects it instead of falling through to #bg.
+  tool.onMouseDown(app, Vector2d(44.0, 48.0), MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(44.0, 48.0));
+  EXPECT_THAT(app.selectedElements(), testing::ElementsAre(*crisp));
+
+  // Click and drag on the filtered <image> selects and translates it.
+  tool.onMouseDown(app, Vector2d(116.0, 48.0), MouseModifiers{});
+  tool.onMouseMove(app, Vector2d(126.0, 58.0), /*buttonHeld=*/true);
+  tool.onMouseUp(app, Vector2d(126.0, 58.0));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(app.selectedElements(), testing::ElementsAre(*blurred));
+  const Vector2d translation = blurred->cast<svg::SVGGraphicsElement>().transform().translation();
+  EXPECT_NEAR(translation.x, 10.0, 1e-6);
+  EXPECT_NEAR(translation.y, 10.0, 1e-6);
+}
+
 }  // namespace
 }  // namespace donner::editor

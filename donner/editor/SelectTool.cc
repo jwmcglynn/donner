@@ -227,6 +227,28 @@ bool IsSingleNonRootSelection(EditorApp& editor, std::span<const svg::SVGElement
   return selection.size() == 1 && selection.front() != editor.document().document().svgElement();
 }
 
+bool SelectedElementContainsHit(const svg::SVGElement& selected, const svg::SVGElement& hit) {
+  if (selected == hit) {
+    return true;
+  }
+  for (const svg::SVGGeometryElement& geometry : CollectRenderableGeometry(selected)) {
+    if (geometry == hit) {
+      return true;
+    }
+  }
+  for (const svg::SVGTextElement& text : CollectRenderableTextRoots(selected)) {
+    if (text == hit) {
+      return true;
+    }
+  }
+  for (const svg::SVGImageElement& image : CollectRenderableImages(selected)) {
+    if (image == hit) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 bool SelectTool::tryStartRedragOnSelected(EditorApp& editor, const Vector2d& documentPoint,
@@ -325,17 +347,8 @@ bool SelectTool::clickHitsCurrentSelection(EditorApp& editor, const Vector2d& do
 
   const svg::SVGElement hitElement = *hit;
   for (const svg::SVGElement& selected : currentSelection) {
-    if (IsLocked(selected)) {
-      continue;
-    }
-    if (selected == hitElement) {
+    if (!IsLocked(selected) && SelectedElementContainsHit(selected, hitElement)) {
       return true;
-    }
-
-    for (const svg::SVGGeometryElement& geometry : CollectRenderableGeometry(selected)) {
-      if (geometry == hitElement) {
-        return true;
-      }
     }
   }
 

@@ -179,6 +179,18 @@ public:
    * Get the height.
    */
   std::optional<Lengthd> height() const;
+
+  /**
+   * Get the computed layout rectangle of the image in element coordinates, or \c std::nullopt if
+   * `display: none` or empty.
+   */
+  std::optional<Box2d> computedBounds() const;
+
+  /**
+   * Get the bounding box of the image in world (document) coordinates, or \c std::nullopt if
+   * `display: none` or empty.
+   */
+  std::optional<Box2d> worldBounds() const;
 };
 
 }  // namespace donner::svg
