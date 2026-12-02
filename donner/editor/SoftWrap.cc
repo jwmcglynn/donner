@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 #include <vector>
+
+#include "donner/base/xml/XMLTokenizer.h"
 
 namespace donner::editor {
 namespace {
@@ -97,19 +100,53 @@ std::size_t FindBreakBefore(const std::vector<GlyphSpan>& spans, std::size_t sta
   return endGlyph;
 }
 
-std::size_t SkipSpaces(std::string_view line, std::size_t index) {
-  while (index < line.size() && IsSpace(line[index])) {
-    ++index;
+bool IsAllLeadingSpace(std::string_view text) {
+  return std::all_of(text.begin(), text.end(), IsSpace);
+}
+
+int VisualColumnAtByteOffset(std::string_view line, std::size_t targetOffset,
+                             int effectiveTabSize) {
+  const std::size_t limit = std::min(line.size(), targetOffset);
+  int column = 0;
+  for (std::size_t index = 0; index < limit;) {
+    column = AdvanceColumn(column, line[index], effectiveTabSize);
+    index += Utf8GlyphByteLength(line, index);
   }
-  return index;
+  return column;
 }
 
-bool IsSpecialXmlPrefix(char ch) {
-  return ch == '/' || ch == '!' || ch == '?';
-}
-
-bool IsXmlTagNameStop(char ch) {
-  return IsSpace(ch) || ch == '>' || ch == '/';
+std::optional<std::size_t> FindXmlContinuationByteOffset(std::string_view line) {
+  enum class State { Initial, SawTagOpen, SawTagName, Done };
+  State state = State::Initial;
+  std::optional<std::size_t> targetOffset;
+  xml::Tokenize(line, [&](xml::XMLToken token) {
+    if (state == State::Done || !token.range.end.offset.has_value()) {
+      return;
+    }
+    if (state == State::Initial) {
+      if (token.type == xml::XMLTokenType::TextContent && IsAllLeadingSpace(token.text(line))) {
+        return;
+      }
+      state = (token.type == xml::XMLTokenType::TagOpen && token.text(line) == "<")
+                  ? State::SawTagOpen
+                  : State::Done;
+      return;
+    }
+    if (state == State::SawTagOpen) {
+      if (token.type == xml::XMLTokenType::TagName) {
+        targetOffset = token.range.end.offset.value();
+        state = State::SawTagName;
+      } else {
+        state = State::Done;
+      }
+      return;
+    }
+    if (token.type == xml::XMLTokenType::Whitespace) {
+      targetOffset = token.range.end.offset.value();
+    }
+    state = State::Done;
+  });
+  return targetOffset;
 }
 
 std::size_t FindSegmentEnd(const std::vector<GlyphSpan>& spans, std::size_t startGlyph,
@@ -140,28 +177,11 @@ std::size_t SkipLeadingSpaces(const std::vector<GlyphSpan>& spans, std::size_t i
 int ComputeXmlContinuationIndent(std::string_view line, int tabSize) {
   const int effectiveTabSize = std::max(1, tabSize);
   const int leading = LeadingWhitespaceColumns(line, effectiveTabSize);
-  std::size_t index = SkipSpaces(line, 0);
-  if (index >= line.size() || line[index] != '<') {
+  const std::optional<std::size_t> targetOffset = FindXmlContinuationByteOffset(line);
+  if (!targetOffset.has_value()) {
     return leading;
   }
-
-  ++index;
-  int column = leading + 1;
-  if (index < line.size() && IsSpecialXmlPrefix(line[index])) {
-    return leading;
-  }
-
-  const int tagStartColumn = column;
-  while (index < line.size() && !IsXmlTagNameStop(line[index])) {
-    index += Utf8GlyphByteLength(line, index);
-    ++column;
-  }
-  while (index < line.size() && IsSpace(line[index])) {
-    column = AdvanceColumn(column, line[index], effectiveTabSize);
-    ++index;
-  }
-
-  return column > tagStartColumn ? column : leading;
+  return VisualColumnAtByteOffset(line, *targetOffset, effectiveTabSize);
 }
 
 std::vector<SoftWrapSegment> ComputeSoftWrapSegments(std::string_view line, int maxColumns,

@@ -278,7 +278,9 @@ donner_cc_library(
     name = "soft_wrap",
     srcs = ["SoftWrap.cc"],
     hdrs = ["SoftWrap.h"],
-    deps = [],
+    deps = [
+        "//donner/base/xml",
+    ],
 )
 
 donner_cc_library(
