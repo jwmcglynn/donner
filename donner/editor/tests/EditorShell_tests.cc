@@ -12128,4 +12128,48 @@ TEST(EditorShellTest, InteractionIdleStatsReportPendingWorkForMutationsAndSettle
   RunIdleFramesToQuiescence(window, shell, 2);
   EXPECT_THAT(EditorShellTestAccess::HasPendingRenderWorkForIdleStats(shell), testing::IsFalse());
 }
+
+TEST(EditorShellTest, NextKeyRepeatWakeSecondsTracksHeldKeysAndIgnoresLoneModifiers) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Donner EditorShell key repeat wake test",
+      .initialWidth = 800,
+      .initialHeight = 600,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  RunShellFrame(window, shell);
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.KeyRepeatDelay = 0.275f;
+  io.KeyRepeatRate = 0.05f;
+  io.AddFocusEvent(true);
+  EXPECT_THAT(shell.nextKeyRepeatWakeSeconds(), testing::Eq(std::nullopt));
+
+  // Holding a pure modifier key alone must not schedule periodic idle wakes.
+  io.AddKeyEvent(ImGuiKey_LeftCtrl, true);
+  RunShellFrame(window, shell);
+  EXPECT_THAT(shell.nextKeyRepeatWakeSeconds(), testing::Eq(std::nullopt));
+
+  // Holding a non-modifier key schedules a wake right after KeyRepeatDelay.
+  io.AddKeyEvent(ImGuiKey_V, true);
+  RunShellFrame(window, shell);
+  const std::optional<float> initialWake = shell.nextKeyRepeatWakeSeconds();
+  EXPECT_THAT(initialWake, testing::Optional(testing::FloatNear(0.276f, 0.01f)));
+  ASSERT_TRUE(initialWake.has_value());
+  EXPECT_THAT(shell.nextIdleWakeSeconds(), testing::Optional(testing::Le(*initialWake + 1e-4f)));
+
+  // Once held past KeyRepeatDelay, the next wake tracks KeyRepeatRate.
+  io.KeysData[ImGuiKey_V - ImGuiKey_KeysData_OFFSET].DownDuration = 0.29f;
+  EXPECT_THAT(shell.nextKeyRepeatWakeSeconds(),
+              testing::Optional(testing::FloatNear(0.036f, 0.005f)));
+
+  io.AddKeyEvent(ImGuiKey_V, false);
+  io.AddKeyEvent(ImGuiKey_LeftCtrl, false);
+  RunShellFrame(window, shell);
+  EXPECT_THAT(shell.nextKeyRepeatWakeSeconds(), testing::Eq(std::nullopt));
+}
 }  // namespace donner::editor

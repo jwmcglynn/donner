@@ -4133,6 +4133,398 @@ TEST(EditorWindowTest, PartialUiFailureStillCountsSubmittedDocumentWork) {
   EXPECT_TRUE(window.hasIdleGpuWork()) << "pending partial frames retain their completion wake";
 }
 
+TEST(EditorWindowTest, StalledFrameDoesNotRepeatInputTextShortcuts) {
+  EditorWindow window(EditorWindowOptions{
+      .title = "InputText Stalled Frame Repeat Test",
+      .initialWidth = 320,
+      .initialHeight = 160,
+      .visible = false,
+      .offscreen = true,
+  });
+  ASSERT_TRUE(window.valid());
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.KeyRepeatDelay = 0.05f;
+  io.KeyRepeatRate = 0.02f;
+  io.AddFocusEvent(true);
+  // Install an in-memory clipboard so headless GLFW null-platform runs can test Ctrl+V and Ctrl+X.
+  std::string clipboardText;
+  ImGuiPlatformIO& platformIo = ImGui::GetPlatformIO();
+  const auto savedGetClipboard = platformIo.Platform_GetClipboardTextFn;
+  const auto savedSetClipboard = platformIo.Platform_SetClipboardTextFn;
+  void* savedClipboardUserData = platformIo.Platform_ClipboardUserData;
+  platformIo.Platform_ClipboardUserData = &clipboardText;
+  platformIo.Platform_GetClipboardTextFn = [](ImGuiContext*) -> const char* {
+    return static_cast<std::string*>(ImGui::GetPlatformIO().Platform_ClipboardUserData)->c_str();
+  };
+  platformIo.Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+    *static_cast<std::string*>(ImGui::GetPlatformIO().Platform_ClipboardUserData) =
+        text != nullptr ? text : "";
+  };
+  struct ClipboardRestore {
+    ImGuiPlatformIO& io;
+    decltype(savedGetClipboard) getFn;
+    decltype(savedSetClipboard) setFn;
+    void* userData;
+    ~ClipboardRestore() {
+      io.Platform_GetClipboardTextFn = getFn;
+      io.Platform_SetClipboardTextFn = setFn;
+      io.Platform_ClipboardUserData = userData;
+    }
+  } clipboardRestore{platformIo, savedGetClipboard, savedSetClipboard, savedClipboardUserData};
+
+  const ImGuiKey shortcutMod = io.ConfigMacOSXBehaviors ? ImGuiMod_Super : ImGuiMod_Ctrl;
+  const auto renderInput = [&](std::array<char, 128>& buffer, const char* id, bool focusFirst,
+                               ImGuiInputTextFlags flags = 0) -> bool {
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(320.0f, 160.0f), ImGuiCond_Always);
+    ImGui::Begin("InputTextStallTest", nullptr, ImGuiWindowFlags_NoDecoration);
+    if (focusFirst) {
+      ImGui::SetKeyboardFocusHere();
+    }
+    const bool submitted = ImGui::InputText(id, buffer.data(), buffer.size(), flags);
+    ImGui::End();
+    return submitted;
+  };
+  const auto activateInput = [&](std::array<char, 128>& buffer, const char* id,
+                                 ImGuiInputTextFlags flags = 0) {
+    // Frame 1 creates/focuses the window and requests widget focus; Frame 2 activates InputText.
+    window.beginFrame();
+    renderInput(buffer, id, /*focusFirst=*/true, flags);
+    window.endFrame();
+    window.beginFrame();
+    renderInput(buffer, id, /*focusFirst=*/false, flags);
+    const bool active = ImGui::GetIO().WantTextInput;
+    window.endFrame();
+    if (!active) {
+      window.beginFrame();
+      renderInput(buffer, id, /*focusFirst=*/true, flags);
+      window.endFrame();
+      window.beginFrame();
+      renderInput(buffer, id, /*focusFirst=*/false, flags);
+      window.endFrame();
+    }
+  };
+  const auto releaseAll = [&]() {
+    io.AddKeyEvent(ImGuiKey_V, false);
+    io.AddKeyEvent(ImGuiKey_X, false);
+    io.AddKeyEvent(ImGuiKey_Z, false);
+    io.AddKeyEvent(ImGuiKey_Y, false);
+    io.AddKeyEvent(ImGuiKey_Enter, false);
+    io.AddKeyEvent(ImGuiMod_Shift, false);
+    io.AddKeyEvent(shortcutMod, false);
+  };
+
+  // 1. Ctrl+V across a stalled frame pastes once, not twice.
+  std::array<char, 128> pasteBuffer{};
+  ImGui::SetClipboardText("XYZ");
+  activateInput(pasteBuffer, "##paste");
+
+  io.AddKeyEvent(shortcutMod, true);
+  io.AddKeyEvent(ImGuiKey_V, true);
+  window.beginFrame();
+  renderInput(pasteBuffer, "##paste", /*focusFirst=*/false);
+  std::this_thread::sleep_for(std::chrono::milliseconds(70));
+  window.endFrame();
+
+  window.beginFrame();
+  EXPECT_GE(window.lastWallClockDeltaSeconds(), 0.06f);
+  EXPECT_LT(io.DeltaTime, io.KeyRepeatDelay);
+  EXPECT_LT(io.KeysData[ImGuiKey_V - ImGuiKey_KeysData_OFFSET].DownDuration, io.KeyRepeatDelay);
+  renderInput(pasteBuffer, "##paste", /*focusFirst=*/false);
+  window.endFrame();
+  EXPECT_STREQ(pasteBuffer.data(), "XYZ");
+
+  releaseAll();
+  window.beginFrame();
+  renderInput(pasteBuffer, "##paste", /*focusFirst=*/false);
+  window.endFrame();
+
+  // 2. Enter across a stalled frame submits once, not twice.
+  std::array<char, 128> enterBuffer{};
+  std::snprintf(enterBuffer.data(), enterBuffer.size(), "hello");
+  activateInput(enterBuffer, "##enter", ImGuiInputTextFlags_EnterReturnsTrue);
+
+  io.AddKeyEvent(ImGuiKey_Enter, true);
+  window.beginFrame();
+  const bool firstEnter = renderInput(enterBuffer, "##enter", /*focusFirst=*/false,
+                                      ImGuiInputTextFlags_EnterReturnsTrue);
+  std::this_thread::sleep_for(std::chrono::milliseconds(70));
+  window.endFrame();
+
+  window.beginFrame();
+  const bool secondEnter = renderInput(enterBuffer, "##enter", /*focusFirst=*/false,
+                                       ImGuiInputTextFlags_EnterReturnsTrue);
+  window.endFrame();
+  EXPECT_TRUE(firstEnter);
+  EXPECT_FALSE(secondEnter);
+
+  releaseAll();
+  window.beginFrame();
+  renderInput(enterBuffer, "##enter", /*focusFirst=*/false);
+  window.endFrame();
+
+  // 3. Ctrl+Z (undo) and Ctrl+Y / Cmd+Shift+Z (redo) across a stalled frame run once.
+  std::array<char, 128> undoBuffer{};
+  activateInput(undoBuffer, "##undo");
+  io.AddInputCharacter('A');
+  window.beginFrame();
+  renderInput(undoBuffer, "##undo", /*focusFirst=*/false);
+  window.endFrame();
+  io.AddInputCharacter('B');
+  window.beginFrame();
+  renderInput(undoBuffer, "##undo", /*focusFirst=*/false);
+  window.endFrame();
+  ASSERT_STREQ(undoBuffer.data(), "AB");
+
+  io.AddKeyEvent(shortcutMod, true);
+  io.AddKeyEvent(ImGuiKey_Z, true);
+  window.beginFrame();
+  renderInput(undoBuffer, "##undo", /*focusFirst=*/false);
+  std::this_thread::sleep_for(std::chrono::milliseconds(70));
+  window.endFrame();
+
+  window.beginFrame();
+  renderInput(undoBuffer, "##undo", /*focusFirst=*/false);
+  window.endFrame();
+  EXPECT_STREQ(undoBuffer.data(), "A");
+
+  releaseAll();
+  window.beginFrame();
+  renderInput(undoBuffer, "##undo", /*focusFirst=*/false);
+  window.endFrame();
+
+  io.AddKeyEvent(shortcutMod, true);
+  if (io.ConfigMacOSXBehaviors) {
+    io.AddKeyEvent(ImGuiMod_Shift, true);
+    io.AddKeyEvent(ImGuiKey_Z, true);
+  } else {
+    io.AddKeyEvent(ImGuiKey_Y, true);
+  }
+  window.beginFrame();
+  renderInput(undoBuffer, "##undo", /*focusFirst=*/false);
+  std::this_thread::sleep_for(std::chrono::milliseconds(70));
+  window.endFrame();
+
+  window.beginFrame();
+  renderInput(undoBuffer, "##undo", /*focusFirst=*/false);
+  window.endFrame();
+  EXPECT_STREQ(undoBuffer.data(), "AB");
+  releaseAll();
+  window.beginFrame();
+  renderInput(undoBuffer, "##undo", /*focusFirst=*/false);
+  window.endFrame();
+
+  // 4. Ctrl+X across a stalled frame cuts once without wiping clipboard on a second repeat.
+  std::array<char, 128> cutBuffer{};
+  std::snprintf(cutBuffer.data(), cutBuffer.size(), "CUTME");
+  activateInput(cutBuffer, "##cut", ImGuiInputTextFlags_AutoSelectAll);
+
+  io.AddKeyEvent(shortcutMod, true);
+  io.AddKeyEvent(ImGuiKey_X, true);
+  window.beginFrame();
+  renderInput(cutBuffer, "##cut", /*focusFirst=*/false);
+  std::this_thread::sleep_for(std::chrono::milliseconds(70));
+  window.endFrame();
+
+  window.beginFrame();
+  renderInput(cutBuffer, "##cut", /*focusFirst=*/false);
+  window.endFrame();
+  EXPECT_STREQ(cutBuffer.data(), "");
+  EXPECT_STREQ(ImGui::GetClipboardText(), "CUTME");
+  releaseAll();
+}
+
+TEST(EditorWindowTest, BetweenFrameIdleHoldStillRepeatsInputTextKey) {
+  EditorWindow window(EditorWindowOptions{
+      .title = "InputText Idle Hold Repeat Test",
+      .initialWidth = 320,
+      .initialHeight = 160,
+      .visible = false,
+      .offscreen = true,
+  });
+  ASSERT_TRUE(window.valid());
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.KeyRepeatDelay = 0.05f;
+  io.KeyRepeatRate = 0.02f;
+  io.AddFocusEvent(true);
+  std::array<char, 128> buffer{};
+  std::snprintf(buffer.data(), buffer.size(), "abcde");
+  const auto renderInput = [&](bool focusFirst) {
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(320.0f, 160.0f), ImGuiCond_Always);
+    ImGui::Begin("InputTextIdleHoldTest", nullptr, ImGuiWindowFlags_NoDecoration);
+    if (focusFirst) {
+      ImGui::SetKeyboardFocusHere();
+    }
+    ImGui::InputText("##field", buffer.data(), buffer.size());
+    ImGui::End();
+  };
+
+  window.beginFrame();
+  renderInput(/*focusFirst=*/true);
+  window.endFrame();
+  window.beginFrame();
+  renderInput(/*focusFirst=*/false);
+  window.endFrame();
+
+  // Clear initial auto-selection by moving cursor to end, then hold Backspace across an idle wait.
+  io.AddKeyEvent(ImGuiKey_RightArrow, true);
+  window.beginFrame();
+  renderInput(/*focusFirst=*/false);
+  window.endFrame();
+  io.AddKeyEvent(ImGuiKey_RightArrow, false);
+  window.beginFrame();
+  renderInput(/*focusFirst=*/false);
+  window.endFrame();
+
+  io.AddKeyEvent(ImGuiKey_Backspace, true);
+  window.beginFrame();
+  renderInput(/*focusFirst=*/false);
+  window.endFrame();
+  ASSERT_EQ(std::string_view(buffer.data()).size(), 4u);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(70));
+  window.beginFrame();
+  renderInput(/*focusFirst=*/false);
+  window.endFrame();
+  EXPECT_LT(std::string_view(buffer.data()).size(), 4u);
+  io.AddKeyEvent(ImGuiKey_Backspace, false);
+}
+
+TEST(EditorWindowTest, StalledFrameDoesNotMisclassifyDelayedClicksAsDoubleClick) {
+  EditorWindow window(EditorWindowOptions{
+      .title = "Stalled Frame Double Click Test",
+      .initialWidth = 320,
+      .initialHeight = 160,
+      .visible = false,
+      .offscreen = true,
+  });
+  ASSERT_TRUE(window.valid());
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.MouseDoubleClickTime = 0.08f;
+  io.AddFocusEvent(true);
+  io.AddMousePosEvent(100.0f, 80.0f);
+
+  // First click, followed by an in-frame stall longer than MouseDoubleClickTime.
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  window.beginFrame();
+  EXPECT_TRUE(ImGui::IsMouseClicked(ImGuiMouseButton_Left));
+  EXPECT_FALSE(ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left));
+  std::this_thread::sleep_for(std::chrono::milliseconds(110));
+  window.endFrame();
+
+  // Release and second click on subsequent frames: real separation exceeds MouseDoubleClickTime,
+  // so it must not be classified as a double-click.
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  window.beginFrame();
+  window.endFrame();
+
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  window.beginFrame();
+  EXPECT_TRUE(ImGui::IsMouseClicked(ImGuiMouseButton_Left));
+  EXPECT_FALSE(ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left));
+  window.endFrame();
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+}
+
+TEST(EditorWindowTest, StalledFrameAfterRepeatStartedDoesNotReplayConsumedRepeatTick) {
+  EditorWindow window(EditorWindowOptions{
+      .title = "Stalled Frame Repeat Interval Continuity Test",
+      .initialWidth = 320,
+      .initialHeight = 160,
+      .visible = false,
+      .offscreen = true,
+  });
+  ASSERT_TRUE(window.valid());
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.KeyRepeatDelay = 0.275f;
+  io.KeyRepeatRate = 0.050f;
+  io.AddFocusEvent(true);
+
+  // Press key and advance to a frame where the 0.325 s repeat tick has already been consumed
+  // (DownDuration = 0.326 s), then incur a 25 ms active frame stall. With post-NewFrame clamping
+  // of both io.DeltaTime and DownDuration, the next frame covers [0.326 s, ~0.343 s] and must
+  // emit 0 repeats instead of stepping backward across 0.325 s.
+  io.AddKeyEvent(ImGuiKey_A, true);
+  window.beginFrame();
+  window.endFrame();
+
+  ImGuiKeyData& keyData = io.KeysData[ImGuiKey_A - ImGuiKey_KeysData_OFFSET];
+  keyData.DownDuration = 0.326f;
+  keyData.DownDurationPrev = 0.310f;
+
+  window.beginFrame();
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  window.endFrame();
+
+  window.beginFrame();
+  EXPECT_GE(window.lastWallClockDeltaSeconds(), 0.020f);
+  EXPECT_EQ(ImGui::GetKeyPressedAmount(ImGuiKey_A, io.KeyRepeatDelay, io.KeyRepeatRate), 0);
+  EXPECT_FALSE(ImGui::IsKeyPressed(ImGuiKey_A, /*repeat=*/true));
+  window.endFrame();
+
+  io.AddKeyEvent(ImGuiKey_A, false);
+}
+
+TEST(EditorWindowTest, ReplayInputOverridePreservesWallClockTimeAndBoundedRepeatDelta) {
+  EditorWindow window(EditorWindowOptions{
+      .title = "Replay Timing Domains Test",
+      .initialWidth = 320,
+      .initialHeight = 160,
+      .visible = false,
+      .offscreen = true,
+  });
+  ASSERT_TRUE(window.valid());
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.KeyRepeatDelay = 0.275f;
+  io.KeyRepeatRate = 0.050f;
+  io.MouseDoubleClickTime = 0.30f;
+
+  // Frame 0: initial click and press key A.
+  EditorWindowInputOverride pressFrame;
+  pressFrame.deltaSeconds = 1.0 / 60.0;
+  pressFrame.mousePosition = Vector2d(40.0, 40.0);
+  pressFrame.mouseDown[0] = true;
+  pressFrame.keyDownEvents.push_back(static_cast<int>(ImGuiKey_A));
+  window.beginFrameWithInput(pressFrame);
+  const double timeAfterFirstClick = ImGui::GetTime();
+  window.endFrame();
+
+  // Frame 1: release mouse button while keeping key A held.
+  EditorWindowInputOverride releaseFrame;
+  releaseFrame.deltaSeconds = 1.0 / 60.0;
+  releaseFrame.mousePosition = Vector2d(40.0, 40.0);
+  window.beginFrameWithInput(releaseFrame);
+  window.endFrame();
+
+  // Frame 2: replay a 600 ms wall-clock stall whose key-repeat delta was clamped to 1/60 s,
+  // paired with a second click. ImGui::GetTime() must advance by 600 ms (preventing a false
+  // double-click), while held key A must not spuriously repeat.
+  EditorWindowInputOverride stalledReplayFrame;
+  stalledReplayFrame.deltaSeconds = 0.60;
+  stalledReplayFrame.repeatDeltaSeconds = 1.0 / 60.0;
+  stalledReplayFrame.mousePosition = Vector2d(40.0, 40.0);
+  stalledReplayFrame.mouseDown[0] = true;
+  window.beginFrameWithInput(stalledReplayFrame);
+  EXPECT_NEAR(ImGui::GetTime() - timeAfterFirstClick, 0.60 + (1.0 / 60.0), 0.02);
+  EXPECT_NEAR(window.lastWallClockDeltaSeconds(), 0.60f, 1e-4f);
+  EXPECT_FALSE(ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left));
+  EXPECT_EQ(ImGui::GetKeyPressedAmount(ImGuiKey_A, io.KeyRepeatDelay, io.KeyRepeatRate), 0);
+  EXPECT_FALSE(ImGui::IsKeyPressed(ImGuiKey_A, /*repeat=*/true));
+  window.endFrame();
+
+  EditorWindowInputOverride cleanupFrame;
+  cleanupFrame.deltaSeconds = 1.0 / 60.0;
+  cleanupFrame.keyUpEvents.push_back(static_cast<int>(ImGuiKey_A));
+  window.beginFrameWithInput(cleanupFrame);
+  window.endFrame();
+}
+
 #endif
 
 }  // namespace donner::editor::gui

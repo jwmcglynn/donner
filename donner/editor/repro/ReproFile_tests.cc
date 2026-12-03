@@ -511,6 +511,62 @@ TEST(ReproFileTest, ReproRecorderSnapshotsInputEdgesAndFrameContext) {
   std::filesystem::remove(path, ec);
 }
 
+TEST(ReproFileTest, RoundTripAndRecorderPreserveWallClockAndRepeatDeltas) {
+  const std::filesystem::path path = TempFile("repeat_delta");
+  ImGuiContextGuard imgui;
+
+  ReproRecorderOptions opts;
+  opts.outputPath = path;
+  opts.svgPath = "delta.svg";
+  opts.windowWidth = 640;
+  opts.windowHeight = 480;
+  ReproRecorder recorder(opts);
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.AddMousePosEvent(0.0f, 0.0f);
+  // Frame 0: wall-clock delta matches post-NewFrame delta -> repeatDeltaMs omitted.
+  BeginImGuiFrame(ImVec2(640.0f, 480.0f));
+  io.DeltaTime = 0.016f;
+  FrameContext steadyContext;
+  steadyContext.wallClockDeltaSeconds = 0.016;
+  recorder.snapshotFrame(steadyContext);
+  ImGui::Render();
+
+  // Frame 1: previous frame stalled for 600 ms wall-clock, clamped to 16 ms for key repeat.
+  BeginImGuiFrame(ImVec2(640.0f, 480.0f));
+  io.DeltaTime = 0.016f;
+  FrameContext stalledContext;
+  stalledContext.wallClockDeltaSeconds = 0.600;
+  recorder.snapshotFrame(stalledContext);
+  ImGui::Render();
+
+  ASSERT_TRUE(recorder.flush());
+  const auto loaded = ReadReproFile(path);
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_THAT(
+      loaded->frames,
+      ElementsAre(
+          AllOf(Field("deltaMs", &ReproFrame::deltaMs, ::testing::DoubleNear(16.0, 1e-3)),
+                Field("repeatDeltaMs", &ReproFrame::repeatDeltaMs, ::testing::Eq(std::nullopt))),
+          AllOf(Field("deltaMs", &ReproFrame::deltaMs, ::testing::DoubleNear(600.0, 1e-3)),
+                Field("repeatDeltaMs", &ReproFrame::repeatDeltaMs,
+                      Optional(::testing::DoubleNear(16.0, 1e-3))))));
+
+  // Negative or oversized rdt values must be rejected during parsing.
+  EXPECT_FALSE(ParseReproFile(
+                   "{\"v\":5,\"svg\":\"a.svg\",\"wnd\":[640,480],\"scale\":1,\"exp\":0}\n"
+                   "{\"f\":0,\"t\":0,\"dt\":16,\"rdt\":-1,\"mx\":0,\"my\":0,\"btn\":0,\"mod\":0}\n")
+                   .has_value());
+  EXPECT_FALSE(
+      ParseReproFile(
+          "{\"v\":5,\"svg\":\"a.svg\",\"wnd\":[640,480],\"scale\":1,\"exp\":0}\n"
+          "{\"f\":0,\"t\":0,\"dt\":16,\"rdt\":99999,\"mx\":0,\"my\":0,\"btn\":0,\"mod\":0}\n")
+          .has_value());
+}
+
 TEST(ReproFileTest, RoundTripExpectationMetadata) {
   ReproFile file = MakeFileWithOneFrame();
   file.metadata.expect = ReproExpectation{

@@ -774,8 +774,11 @@ struct EditorWindowFonts {
 
 /// ImGui input state to inject for deterministic editor replay.
 struct EditorWindowInputOverride {
-  /// Seconds advanced by this frame.
+  /// Wall-clock seconds advanced by this frame before `ImGui::NewFrame()`.
   double deltaSeconds = 1.0 / 60.0;
+  /// Optional post-`ImGui::NewFrame()` clamped delta in seconds used for typematic key repeat when
+  /// replaying a frame after an execution stall; defaults to `deltaSeconds` when unset.
+  std::optional<double> repeatDeltaSeconds;
   /// Mouse position in logical window coordinates.
   Vector2d mousePosition = Vector2d::Zero();
   /// Mouse-button state, indexed like ImGui mouse buttons.
@@ -1017,6 +1020,9 @@ public:
 
   /// Timing for the most recent `beginFrame` call.
   [[nodiscard]] double lastBeginFrameMs() const { return lastBeginFrameMs_; }
+
+  /// Unclamped wall-clock frame delta in seconds captured before `ImGui::NewFrame()`.
+  [[nodiscard]] float lastWallClockDeltaSeconds() const { return lastWallClockDeltaSeconds_; }
 
   /// Timing for the most recent completed `endFrame` call.
   [[nodiscard]] const EditorWindowFrameTiming& lastEndFrameTiming() const {
@@ -1272,6 +1278,9 @@ private:
   UiScaleConfig uiScaleConfig_;
   EditorWindowFonts editorFonts_;
   double lastBeginFrameMs_ = 0.0;
+  float lastWallClockDeltaSeconds_ = 1.0f / 60.0f;
+  std::optional<std::chrono::steady_clock::time_point> previousFrameBeginTime_;
+  std::optional<std::chrono::steady_clock::time_point> previousFrameEndTime_;
   EditorWindowFrameTiming lastEndFrameTiming_;
   /// When > 0, the content scale an offscreen window emulates. It is forced
   /// into ImGui's `DisplayFramebufferScale` every frame because the windowless

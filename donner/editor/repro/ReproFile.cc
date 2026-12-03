@@ -349,7 +349,11 @@ void WriteViewport(std::ostream& os, const ReproViewport& viewport) {
 
 void WriteFrameLine(std::ostream& os, const ReproFrame& frame) {
   os << "{\"f\":" << frame.index << ",\"t\":" << frame.timestampSeconds
-     << ",\"dt\":" << frame.deltaMs << ",\"mx\":" << frame.mouseX << ",\"my\":" << frame.mouseY
+     << ",\"dt\":" << frame.deltaMs;
+  if (frame.repeatDeltaMs.has_value()) {
+    os << ",\"rdt\":" << *frame.repeatDeltaMs;
+  }
+  os << ",\"mx\":" << frame.mouseX << ",\"my\":" << frame.mouseY
      << ",\"btn\":" << frame.mouseButtonMask << ",\"mod\":" << frame.modifiers;
   if (frame.mouseDocX.has_value() && frame.mouseDocY.has_value()) {
     os << ",\"mdx\":" << *frame.mouseDocX << ",\"mdy\":" << *frame.mouseDocY;
@@ -1172,6 +1176,43 @@ std::optional<ReproExpectation> ParseExpectationObject(std::string_view body,
   return expect;
 }
 
+bool ParseOptionalRepeatDeltaMs(std::string_view line, ReproParseBudget& budget,
+                                std::optional<double>& out) {
+  auto rdtRest = FindKey(line, "rdt", budget);
+  if (rdtRest.empty()) {
+    return true;
+  }
+  const auto rdtValue = ReadBoundedNumber(rdtRest, budget);
+  if (!rdtValue.has_value() || *rdtValue < 0.0 || *rdtValue > kMaximumReproDeltaMilliseconds) {
+    return false;
+  }
+  out = *rdtValue;
+  return true;
+}
+
+bool ParseFrameTimingFields(std::string_view line, ReproParseBudget& budget, ReproFrame& frame) {
+  auto readDouble = [&](std::string_view key, double& out) {
+    auto rest = FindKey(line, key, budget);
+    if (rest.empty()) {
+      return false;
+    }
+    const auto value = ReadBoundedNumber(rest, budget);
+    if (!value.has_value()) {
+      return false;
+    }
+    out = *value;
+    return true;
+  };
+  if (!readDouble("t", frame.timestampSeconds) || !readDouble("dt", frame.deltaMs)) {
+    return false;
+  }
+  if (frame.timestampSeconds < 0.0 || frame.timestampSeconds > kMaximumReproDurationSeconds ||
+      frame.deltaMs < 0.0 || frame.deltaMs > kMaximumReproDeltaMilliseconds) {
+    return false;
+  }
+  return ParseOptionalRepeatDeltaMs(line, budget, frame.repeatDeltaMs);
+}
+
 std::optional<ReproFrame> ParseFrameLine(std::string_view line, ReproParseBudget& budget) {
   ReproFrame frame;
   auto readIntField = [&](std::string_view key, auto& out) {
@@ -1205,14 +1246,7 @@ std::optional<ReproFrame> ParseFrameLine(std::string_view line, ReproParseBudget
   if (frame.index < 0 || frame.index > static_cast<int>(kMaximumReproFrames)) {
     return std::nullopt;
   }
-  if (!readDoubleField("t", frame.timestampSeconds)) {
-    return std::nullopt;
-  }
-  if (!readDoubleField("dt", frame.deltaMs)) {
-    return std::nullopt;
-  }
-  if (frame.timestampSeconds < 0.0 || frame.timestampSeconds > kMaximumReproDurationSeconds ||
-      frame.deltaMs < 0.0 || frame.deltaMs > kMaximumReproDeltaMilliseconds) {
+  if (!ParseFrameTimingFields(line, budget, frame)) {
     return std::nullopt;
   }
   if (!readDoubleField("mx", frame.mouseX)) {

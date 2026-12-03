@@ -2734,6 +2734,48 @@ void EditorWindow::beginFrameWithInput(const EditorWindowInputOverride& inputOve
   beginFrameImpl(&inputOverride);
 }
 
+namespace {
+
+/// Compute how much of the previous frame's active execution duration exceeded a nominal 60 Hz
+/// frame slice, so held-key repeat timers do not absorb a single slow render stall while
+/// preserving ImGui's wall-clock `DeltaTime` and `GetTime()` for mouse click timing.
+float ComputeExcessFrameExecutionStallSeconds(
+    std::optional<std::chrono::steady_clock::time_point> previousFrameBeginTime,
+    std::optional<std::chrono::steady_clock::time_point> previousFrameEndTime) {
+  if (!previousFrameBeginTime.has_value() || !previousFrameEndTime.has_value()) {
+    return 0.0f;
+  }
+  constexpr float kMaxChargedFrameExecutionSeconds = 1.0f / 60.0f;
+  const float previousFrameExecSeconds = std::max(
+      0.0f, std::chrono::duration<float>(*previousFrameEndTime - *previousFrameBeginTime).count());
+  return std::max(0.0f, previousFrameExecSeconds - kMaxChargedFrameExecutionSeconds);
+}
+
+/// Subtract a previous-frame execution stall from `ImGuiIO::DeltaTime` and currently held keys'
+/// `DownDuration` immediately after `ImGui::NewFrame()` so `ImGui::GetTime()` and mouse
+/// double-click timing stay at wall-clock time while ImGui's typematic repeat interval
+/// `[DownDuration - io.DeltaTime, DownDuration]` stays continuous with `DownDurationPrev` and
+/// cannot replay an already-consumed repeat tick.
+void ApplyPostNewFrameStallClamp(float excessStallSeconds) {
+  if (excessStallSeconds <= 0.0f) {
+    return;
+  }
+  ImGuiIO& io = ImGui::GetIO();
+  const float boundedDelta = std::max(1e-4f, io.DeltaTime - excessStallSeconds);
+  io.DeltaTime = boundedDelta;
+  for (ImGuiKeyData& keyData : io.KeysData) {
+    if (keyData.Down && keyData.DownDuration > 0.0f && keyData.DownDurationPrev >= 0.0f) {
+      float candidate = keyData.DownDurationPrev + boundedDelta;
+      if (candidate - boundedDelta < keyData.DownDurationPrev) {
+        candidate = std::nextafter(candidate, std::numeric_limits<float>::infinity());
+      }
+      keyData.DownDuration = candidate;
+    }
+  }
+}
+
+}  // namespace
+
 void EditorWindow::beginFrameImpl(const EditorWindowInputOverride* inputOverride) {
   ZoneScopedN("EditorWindow::beginFrame");
   const auto beginFrameStart = std::chrono::steady_clock::now();
@@ -2766,10 +2808,23 @@ void EditorWindow::beginFrameImpl(const EditorWindowInputOverride* inputOverride
     io.DisplayFramebufferScale = ImVec2(static_cast<float>(frameDisplayScaleOverride_),
                                         static_cast<float>(frameDisplayScaleOverride_));
   }
+  float excessFrameStallSeconds = 0.0f;
   if (inputOverride != nullptr) {
     ApplyInputOverride(*inputOverride);
+    lastWallClockDeltaSeconds_ = ImGui::GetIO().DeltaTime;
+    if (inputOverride->repeatDeltaSeconds.has_value()) {
+      const float boundedRepeat =
+          std::max(1e-4f, static_cast<float>(*inputOverride->repeatDeltaSeconds));
+      excessFrameStallSeconds = std::max(0.0f, lastWallClockDeltaSeconds_ - boundedRepeat);
+    }
+  } else {
+    lastWallClockDeltaSeconds_ = ImGui::GetIO().DeltaTime;
+    excessFrameStallSeconds =
+        ComputeExcessFrameExecutionStallSeconds(previousFrameBeginTime_, previousFrameEndTime_);
   }
+  previousFrameBeginTime_ = beginFrameStart;
   ImGui::NewFrame();
+  ApplyPostNewFrameStallClamp(excessFrameStallSeconds);
 #ifdef __EMSCRIPTEN__
   // ImGui trickles conflicting transitions such as mouse-down and mouse-up across frames. Preserve
   // that ordering after the browser coalesces both DOM events into one animation-frame wake.
@@ -3375,11 +3430,14 @@ void EditorWindow::endFrameImpl(svg::RendererBitmap* readback) {
   struct TimingCommit {
     EditorWindowFrameTiming* destination;
     EditorWindowFrameTiming* timing;
+    std::optional<std::chrono::steady_clock::time_point>* endTimeDestination;
     std::chrono::steady_clock::time_point start;
     bool* surfaceAcquired;
     bool* surfacePresented;
 
     ~TimingCommit() {
+      const auto now = std::chrono::steady_clock::now();
+      *endTimeDestination = now;
       timing->endFrameMs = ElapsedMs(start);
       *destination = *timing;
 #if defined(__EMSCRIPTEN__) && defined(DONNER_EDITOR_WHOLE_APP_WORKER)
@@ -3393,6 +3451,7 @@ void EditorWindow::endFrameImpl(svg::RendererBitmap* readback) {
   TimingCommit timingCommit{
       .destination = &lastEndFrameTiming_,
       .timing = &timing,
+      .endTimeDestination = &previousFrameEndTime_,
       .start = endFrameStart,
       .surfaceAcquired = &surfaceAcquired,
       .surfacePresented = &surfacePresented,

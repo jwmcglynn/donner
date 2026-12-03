@@ -36,6 +36,10 @@ struct FrameContext {
   std::optional<std::pair<double, double>> mouseDoc;
   /// Optional mouse-down hit-test callback for diagnostics.
   std::function<std::optional<ReproHit>(double docX, double docY)> hitTester;
+  /// Optional unclamped wall-clock frame delta in seconds captured before `ImGui::NewFrame()`.
+  /// When set, `ReproFrame::deltaMs` records this wall-clock delta and `ReproFrame::repeatDeltaMs`
+  /// records the post-`NewFrame` clamped `ImGuiIO::DeltaTime` whenever the two differ.
+  std::optional<double> wallClockDeltaSeconds;
 };
 
 /// Options passed at construction. All fields populated from editor
