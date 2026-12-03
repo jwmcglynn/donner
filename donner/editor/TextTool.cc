@@ -50,15 +50,32 @@ unsigned char StyleFromComputed(const svg::SVGElement& element, unsigned char an
 /// Returns the element the new text should be inserted into: the selected
 /// element when it is a compatible container (a `<g>` or the root `<svg>`),
 /// otherwise the document's root `<svg>`.
-svg::SVGElement ResolveInsertParent(EditorApp& editor) {
+bool CanContainText(const svg::SVGElement& element) {
+  switch (element.tryType().value_or(svg::ElementType::Unknown)) {
+    case svg::ElementType::G:
+    case svg::ElementType::SVG:
+    case svg::ElementType::Symbol: return true;
+    default: return false;
+  }
+}
+
+std::optional<svg::SVGElement> ResolveInsertParent(EditorApp& editor) {
   const std::vector<svg::SVGElement>& selection = editor.selectedElements();
-  if (selection.size() == 1u) {
-    const svg::ElementType type = selection.front().type();
-    if (type == svg::ElementType::G || type == svg::ElementType::SVG) {
-      return selection.front();
-    }
+  if (selection.size() == 1u && CanContainText(selection.front())) {
+    return selection.front();
+  }
+  if (const auto& scope = editor.editingScope()) {
+    return CanContainText(*scope) ? scope : std::nullopt;
   }
   return editor.document().document().svgElement();
+}
+
+Transform2d TextInsertionTransform(const EditorApp& editor, const svg::SVGElement& parent) {
+  if (!editor.editingScope()) {
+    return Transform2d();
+  }
+  return parent.cast<svg::SVGGraphicsElement>().elementFromWorld() *
+         editor.focusedInstanceFromSource();
 }
 
 std::string Utf8FromCodepoints(const std::u32string& codepoints) {
@@ -512,14 +529,22 @@ void TextTool::onMouseUp(EditorApp& editor, const Vector2d& documentPoint) {
 
 void TextTool::beginEditingSession(EditorApp& editor, const Vector2d& originDoc,
                                    const std::optional<Box2d>& boxDoc) {
+  auto parent = ResolveInsertParent(editor);
+  if (!parent) {
+    state_ = State::Idle;
+    return;
+  }
   beginSessionUndo(editor);
 
+  const Transform2d docFromText = TextInsertionTransform(editor, *parent);
+  const Transform2d textFromDoc = docFromText.inverse();
+  const Vector2d originLocal = textFromDoc.transformPosition(originDoc);
+  const auto boxLocal =
+      boxDoc ? std::make_optional(textFromDoc.transformBox(*boxDoc)) : std::nullopt;
   svg::SVGDocument& document = editor.document().document();
-  svg::SVGElement parent = ResolveInsertParent(editor);
-
   svg::SVGTextElement text = svg::SVGTextElement::Create(document);
-  text.setAttribute("x", donner::detail::FormatNumberForSVG(originDoc.x));
-  text.setAttribute("y", donner::detail::FormatNumberForSVG(originDoc.y));
+  text.setAttribute("x", donner::detail::FormatNumberForSVG(originLocal.x));
+  text.setAttribute("y", donner::detail::FormatNumberForSVG(originLocal.y));
   text.setAttribute("font-family", std::string(kDefaultFontFamily));
   text.setAttribute("font-size", donner::detail::FormatNumberForSVG(kDefaultFontSize));
   // Fill goes through the style attribute - the same channel the editor's
@@ -528,23 +553,23 @@ void TextTool::beginEditingSession(EditorApp& editor, const Vector2d& originDoc,
   const std::string& activeFill = editor.activePaintStyle().fill;
   text.setAttribute("style",
                     "fill: " + (activeFill.empty() ? std::string(kDefaultFill) : activeFill));
-  if (boxDoc.has_value()) {
+  if (boxLocal.has_value()) {
     text.setAttribute("data-donner-text-box-x",
-                      donner::detail::FormatNumberForSVG(boxDoc->topLeft.x));
+                      donner::detail::FormatNumberForSVG(boxLocal->topLeft.x));
     text.setAttribute("data-donner-text-box-y",
-                      donner::detail::FormatNumberForSVG(boxDoc->topLeft.y));
+                      donner::detail::FormatNumberForSVG(boxLocal->topLeft.y));
     text.setAttribute("data-donner-text-box-width",
-                      donner::detail::FormatNumberForSVG(boxDoc->size().x));
+                      donner::detail::FormatNumberForSVG(boxLocal->size().x));
     text.setAttribute("data-donner-text-box-height",
-                      donner::detail::FormatNumberForSVG(boxDoc->size().y));
+                      donner::detail::FormatNumberForSVG(boxLocal->size().y));
   }
 
   previousSelection_ = editor.selectedElements();
   sessionText_ = text;
   createdBySession_ = true;
-  documentFromText_ = Transform2d();
-  boxText_ = boxDoc;
-  originText_ = originDoc;
+  documentFromText_ = docFromText;
+  boxText_ = boxLocal;
+  originText_ = originLocal;
   fontSize_ = kDefaultFontSize;
   content_.clear();
   characterStyles_.clear();
@@ -560,7 +585,7 @@ void TextTool::beginEditingSession(EditorApp& editor, const Vector2d& originDoc,
   pointFramePointerAnchorDoc_ = boxDoc.has_value() ? std::nullopt : std::make_optional(originDoc);
   resetCaretBlinkPhase();
 
-  editor.applyMutation(EditorCommand::InsertTextCommand(parent, text, ""));
+  editor.applyMutation(EditorCommand::InsertTextCommand(*parent, text, ""));
   editor.setSelection(text);
   editor.flushFrame();
 }
@@ -625,8 +650,8 @@ void TextTool::beginEditingSessionForExisting(EditorApp& editor, const svg::SVGT
   sessionText_ = text;
   createdBySession_ = false;
   // One write scope covers child text, attributes, transforms, and character geometry.
-  text.withWriteAccess([this, &text](svg::DocumentWriteAccess&, EntityHandle) {
-    documentFromText_ = text.elementFromWorld();
+  text.withWriteAccess([this, &text, &editor](svg::DocumentWriteAccess&, EntityHandle) {
+    documentFromText_ = text.elementFromWorld() * editor.focusedInstanceFromSource();
     loadExistingTextContentAndStyles(text);
     loadExistingTextGeometry(text);
   });
@@ -821,15 +846,21 @@ void TextTool::updateFrameGesture(EditorApp& editor, const Vector2d& documentPoi
         AngleFromCenter(rotateCenterDoc_, documentPoint) - rotateStartAngleRadians_;
     const Transform2d documentFromStartDocument =
         TransformDocumentAroundPoint(rotateCenterDoc_, Transform2d::Rotate(angleDelta));
-    editor.applyMutation(EditorCommand::SetTransformCommand(
-        *sessionText_, rotateStartTransform_ * documentFromStartDocument));
+    Transform2d textTransform = rotateStartTransform_ * documentFromStartDocument;
+    if (editor.focusedUse()) {
+      const Transform2d documentFromParent =
+          rotateStartTransform_.inverse() * frameStartDocumentFromText_;
+      textTransform = rotateStartTransform_ * documentFromParent * documentFromStartDocument *
+                      documentFromParent.inverse();
+    }
+    editor.applyMutation(EditorCommand::SetTransformCommand(*sessionText_, textTransform));
     editor.flushFrame();
     // The element transform changed under the session - refresh the local→
     // document mapping so caret math and subsequent frame hit-tests track
     // the rotated frame.
     documentFromText_ =
-        sessionText_->withWriteAccess([this](svg::DocumentWriteAccess&, EntityHandle) {
-          return sessionText_->elementFromWorld();
+        sessionText_->withWriteAccess([this, &editor](svg::DocumentWriteAccess&, EntityHandle) {
+          return sessionText_->elementFromWorld() * editor.focusedInstanceFromSource();
         });
     return;
   }

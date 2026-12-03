@@ -190,6 +190,11 @@ public:
   /// @param use The authored instance to hit-test.
   std::vector<SVGElement> hitTestUseContent(const Vector2d& point, const SVGGraphicsElement& use);
 
+  /// Find authored elements of an isolated use under a document-space marquee.
+  std::vector<SVGGraphicsElement> hitTestUseContentRect(const Box2d& rect,
+                                                        const SVGGraphicsElement& use,
+                                                        const SVGElement& scope);
+
 private:
   /// Resolve a rendered hit to the document-tree graphics element that receives its events. Hits
   /// on `<use>` content resolve to the `<use>` element, which outlives the shadow tree rebuilt with

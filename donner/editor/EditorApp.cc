@@ -3079,37 +3079,41 @@ std::vector<svg::SVGGraphicsElement> EditorApp::hitTestRect(const Box2d& documen
     return hits;
   }
 
-  // Walk the live document and collect every geometry element whose filled or stroked path
-  // intersects the marquee rect. We don't go through `DonnerController` because it's point-only;
-  // the linear walk is simple and fine for typical editor workloads.
+  auto doc = document_.document();
+  if (focusedUse_) {
+    const auto access = doc.writeAccess();
+    return svg::DonnerController(doc).hitTestUseContentRect(
+        documentRect, focusedUse_->cast<svg::SVGGraphicsElement>(), *editingScope_);
+  }
+
+  // Walk the live document and collect the authored geometry whose painted area intersects the
+  // marquee. Instances test their rendered leaves in document space.
   //
   // §concurrent-dom: the editor keeps the live document in ConcurrentDom, so this UI-thread walk
   // needs a scoped access guard or its DOM reads (isa / firstChild / nextSibling) trip the
   // `ElementAnchor` release assertion. GeometryIntersectsRect() calls worldBounds(), which lazily
   // computes shape state under *write* access, so the whole traversal takes one coarse write guard.
-  svg::SVGDocument doc = document_.document();
   doc.withWriteAccess([&](svg::DocumentWriteAccess&) {
     const svg::SVGElement root = editingScope_.value_or(doc.svgElement());
-    const Box2d sourceRect = focusedInstanceFromSource_.inverse().transformBox(documentRect);
     auto visit = [&](const svg::SVGGraphicsElement& element) {
       if (element.isa<svg::SVGGeometryElement>()) {
-        if (GeometryIntersectsRect(element.cast<svg::SVGGeometryElement>(), sourceRect)) {
+        if (GeometryIntersectsRect(element.cast<svg::SVGGeometryElement>(), documentRect)) {
           hits.push_back(element);
         }
       } else if (element.isa<svg::SVGTextElement>()) {
-        if (TextIntersectsRect(element.cast<svg::SVGTextElement>(), sourceRect)) {
+        if (TextIntersectsRect(element.cast<svg::SVGTextElement>(), documentRect)) {
           hits.push_back(element);
         }
       } else if (element.isa<svg::SVGImageElement>()) {
-        if (ImageIntersectsRect(element.cast<svg::SVGImageElement>(), sourceRect)) {
+        if (ImageIntersectsRect(element.cast<svg::SVGImageElement>(), documentRect)) {
           hits.push_back(element);
         }
       } else if (const auto use = element.tryCast<svg::SVGUseElement>();
-                 use && use->intersectsWorldRect(sourceRect)) {
+                 use && use->intersectsWorldRect(documentRect)) {
         hits.push_back(element);
       }
     };
-    ForEachScopeSelectable(root, focusedUse_.has_value(), visit);
+    ForEachSelectableElement(root, visit);
   });
   return hits;
 }

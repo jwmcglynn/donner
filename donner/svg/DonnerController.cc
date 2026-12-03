@@ -159,6 +159,40 @@ std::vector<SVGElement> DonnerController::hitTestUseContent(const Vector2d& poin
   return {};
 }
 
+namespace {
+
+bool IsWithinScope(const SVGElement& element, const SVGElement& scope) {
+  for (std::optional<SVGElement> current = element; current; current = current->parentElement()) {
+    if (*current == scope) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+std::vector<SVGGraphicsElement> DonnerController::hitTestUseContentRect(
+    const Box2d& rect, const SVGGraphicsElement& use, const SVGElement& scope) {
+  const auto access = document_.writeAccess();
+  Registry& registry = access.registry();
+  std::unordered_set<Entity> seen;
+  std::vector<SVGGraphicsElement> result;
+  for (Entity hit : components::RenderingContext(registry).findUseIntersections(
+           use.entityHandle().entity(), rect)) {
+    for (const auto& light : AttachedInstancePath(registry, hit)) {
+      if (const auto target = light.tryCast<SVGGraphicsElement>();
+          target && IsWithinScope(*target, scope)) {
+        if (seen.insert(light.entityHandle().entity()).second) {
+          result.push_back(*target);
+        }
+        break;
+      }
+    }
+  }
+  return result;
+}
+
 std::optional<DonnerController::LinkHit> DonnerController::hitTestLink(const Vector2d& point) {
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();

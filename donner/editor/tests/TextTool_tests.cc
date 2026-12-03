@@ -124,6 +124,26 @@ TEST_F(TextToolTest, DoubleClickOpensPointTextSession) {
   EXPECT_EQ(app.selectedElements().front(), inserted);
 }
 
+TEST_F(TextToolTest, PointTextInAUseScopeIsInsertedIntoItsSharedGroup) {
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="400" height="240">
+      <defs><g id="definition"><rect width="20" height="20"/></g></defs>
+      <use id="instance" href="#definition" x="100" y="35"/>
+    </svg>)svg"));
+  const auto instance = app.document().document().querySelector("#instance");
+  const auto definition = app.document().document().querySelector("#definition");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  ASSERT_THAT(definition, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterUseEdit(*instance));
+
+  doubleClickAt(Vector2d(150, 90));
+  ASSERT_TRUE(tool.isEditing());
+  const auto inserted = text();
+  EXPECT_THAT(inserted.parentElement(), testing::Optional(*definition));
+  EXPECT_THAT(attr(inserted, "x"), Eq("50"));
+  EXPECT_THAT(attr(inserted, "y"), Eq("55"));
+}
+
 TEST_F(TextToolTest, NewTextKeepsCurrentForegroundFill) {
   app.setActiveFill("#31c6b3");
 
@@ -1184,6 +1204,29 @@ TEST_F(TextToolExistingTextTest, TransformedTextClickMapsThroughElementTransform
   EXPECT_NEAR(chrome->caretTopDoc.y, emBox.topLeft.y + 40.0, 1.0);
   EXPECT_NEAR(chrome->caretBottomDoc.y, emBox.bottomRight.y + 40.0, 1.0);
   EXPECT_GT(chrome->caretTopDoc.x, 150.0);
+}
+
+TEST_F(TextToolExistingTextTest, FocusedUseMapsCaretAndFrameIntoTheInstance) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="400" height="240">
+      <defs><text id="t" x="10" y="40" font-size="20" font-family="sans-serif">Hello</text></defs>
+      <use id="instance" href="#t" x="100" y="35"/>
+    </svg>)svg";
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterUseEdit(*instance));
+
+  clickAt(pointInChar(1, /*rightHalf=*/false) + Vector2d(100, 35));
+  ASSERT_TRUE(tool.isEditing());
+  EXPECT_EQ(tool.caretIndex(), 1u);
+  const auto chrome = tool.editingChrome(app);
+  ASSERT_THAT(chrome, testing::Ne(std::nullopt));
+  EXPECT_GT(chrome->caretTopDoc.x, 110.0);
+  EXPECT_GT(chrome->caretTopDoc.y, 45.0);
+  EXPECT_GT(chrome->caretBottomDoc.y, 72.0);
+  ASSERT_THAT(chrome->frameCornersDoc, testing::Ne(std::nullopt));
+  EXPECT_GE(chrome->frameCornersDoc->front().x, 110.0);
 }
 
 TEST_F(TextToolExistingTextTest, BoxTextSoftWrapRoundTripsThroughReedit) {

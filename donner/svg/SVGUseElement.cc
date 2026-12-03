@@ -40,8 +40,9 @@ std::vector<Box2d> SVGUseElement::sharedInstanceWorldBounds() const {
 bool SVGUseElement::intersectsWorldRect(const Box2d& rect) const {
   [[maybe_unused]] const auto access = handle_.writeAccess();
   restoreStandaloneState();
-  return components::RenderingContext(*handle_.registry())
-      .useIntersectsRect(handle_.entity(), rect);
+  return !components::RenderingContext(*handle_.registry())
+              .findUseIntersections(handle_.entity(), rect, /*maximumHits=*/1)
+              .empty();
 }
 
 SVGUseElement SVGUseElement::CreateOn(EntityHandle handle) {

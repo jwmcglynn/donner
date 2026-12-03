@@ -174,8 +174,9 @@ public:
   /// Bounds of other rendered occurrences of the same use definition.
   std::vector<Box2d> sharedUseWorldBounds(Entity use);
 
-  /// Test overlap against individual leaves of an instantiated use.
-  bool useIntersectsRect(Entity use, const Box2d& rect);
+  /// Find painted leaves of an instantiated use intersecting a document-space marquee.
+  std::vector<Entity> findUseIntersections(Entity use, const Box2d& rect,
+                                           std::size_t maximumHits = 65536);
 
   /// Light DOM counterparts of the hit's shadow ancestors, in event order.
   static std::vector<Entity> ShadowEventPath(const Registry& registry, Entity hit);

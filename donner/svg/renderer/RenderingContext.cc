@@ -2180,10 +2180,12 @@ void ConfigureHitPaint(Registry& registry, Entity entity, const ComputedStyleCom
   geometry.fillRule = style.properties()->fillRule.get().value();
 }
 
-std::optional<Box2d> TextHitBounds(Registry& registry, Entity entity) {
+std::optional<Box2d> TextHitBounds([[maybe_unused]] Registry& registry,
+                                   [[maybe_unused]] EntityHandle textData) {
 #ifdef DONNER_TEXT_ENABLED
-  if (registry.any_of<TextRootComponent>(entity) && registry.ctx().contains<TextEngine>()) {
-    return registry.ctx().get<TextEngine>().computedInkBounds(EntityHandle(registry, entity));
+  // Shadow text retains its authored text-root component on the light entity.
+  if (textData.all_of<TextRootComponent>() && registry.ctx().contains<TextEngine>()) {
+    return registry.ctx().get<TextEngine>().computedInkBounds(textData);
   }
 #endif
   return std::nullopt;
@@ -2229,7 +2231,7 @@ std::optional<Box2d> ImageHitBounds(Registry& registry, const RenderingInstanceC
 
 std::optional<Box2d> LocalHitBounds(Registry& registry, const RenderingInstanceComponent& instance,
                                     Entity entity, PointerEvents pointerEvents, HitTestMode mode) {
-  if (const auto textBounds = TextHitBounds(registry, entity)) {
+  if (const auto textBounds = TextHitBounds(registry, instance.dataHandle(registry))) {
     return textBounds;
   }
   return ImageHitBounds(registry, instance, entity, pointerEvents, mode);
@@ -2370,28 +2372,29 @@ bool HitGeometryOverlapsRect(EntityHandle child, const RenderingContext::HitGeom
 
 }  // namespace
 
-bool RenderingContext::useIntersectsRect(Entity use, const Box2d& rect) {
+std::vector<Entity> RenderingContext::findUseIntersections(Entity use, const Box2d& rect,
+                                                           std::size_t maximumHits) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, sink);
   const auto* tree = registry_.try_get<ComputedShadowTreeComponent>(use);
+  std::vector<Entity> hits;
   if (!tree || !tree->mainBranch || tree->mainBranch->shadowRoot() == entt::null) {
-    return false;
+    return hits;
   }
-  bool hit = false;
   donner::components::ForAllChildrenRecursivePruned(
       EntityHandle(registry_, tree->mainBranch->shadowRoot()), [&](EntityHandle child) {
-        if (hit) {
+        if (hits.size() >= maximumHits) {
           return false;
         }
         HitGeometry geometry;
         const Path* path = nullptr;
-        if (!prepareHitGeometry(child.entity(), geometry, path, HitTestMode::EditorSelection)) {
-          return true;
+        if (prepareHitGeometry(child.entity(), geometry, path, HitTestMode::EditorSelection) &&
+            HitGeometryOverlapsRect(child, geometry, path, rect)) {
+          hits.push_back(child.entity());
         }
-        hit = HitGeometryOverlapsRect(child, geometry, path, rect);
-        return !hit;
+        return hits.size() < maximumHits;
       });
-  return hit;
+  return hits;
 }
 
 bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, const Path*& path,

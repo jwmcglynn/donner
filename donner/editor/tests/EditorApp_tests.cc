@@ -2190,6 +2190,22 @@ TEST(EditorAppTest, UseMarqueeTestsThePaintedPathInsteadOfItsBoundingBox) {
               testing::ElementsAre("stroke-instance"));
 }
 
+TEST(EditorAppTest, IsolatedUseMarqueeRetainsItsShapeUnderRotation) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <defs><g id="definition"><rect id="source" x="1" y="1" width=".3" height=".3"/></g></defs>
+      <use id="instance" href="#definition" transform="translate(30 30) rotate(45)"/>
+    </svg>)svg"));
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterUseEdit(*instance));
+
+  EXPECT_THAT(app.hitTestRect(Box2d::FromXYWH(29, 29, 2, 2)), testing::IsEmpty());
+  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(29.5, 31.2, 1, 1))),
+              testing::ElementsAre("source"));
+}
+
 TEST(EditorAppTest, HitTestRectReturnsEmptyWithoutDocument) {
   EditorApp app;
   EXPECT_TRUE(app.hitTestRect(Box2d::FromXYWH(0.0, 0.0, 100.0, 100.0)).empty());
