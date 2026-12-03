@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 from urllib.parse import quote
 
 from tools import docs_site as site
@@ -23,6 +24,8 @@ BRANCH = "docs-snapshots"
 CHUNK = 40 * 1024 * 1024
 MAX_CONTROL = 64 * 1024 * 1024
 RAW_CHUNK = 16 * 1024 * 1024
+TIP_CONFIRM_ATTEMPTS = 6
+TIP_CONFIRM_BACKOFF_SECONDS = 1.0
 
 
 def automatic_context() -> None:
@@ -436,6 +439,18 @@ def _require_sha(value: object, message: str) -> str:
     return value
 
 
+def _confirm_tip(api: GitHub, expected: str | None, created_sha: str) -> None:
+    """Confirm the REST ref tip reflects the newly pushed commit, tolerating brief read lag."""
+    for attempt in range(TIP_CONFIRM_ATTEMPTS):
+        observed = api.tip()
+        if observed == created_sha:
+            return
+        if observed != expected or attempt + 1 == TIP_CONFIRM_ATTEMPTS:
+            break
+        time.sleep(TIP_CONFIRM_BACKOFF_SECONDS * (attempt + 1))
+    site.require(False, "snapshot activation is unconfirmed")
+
+
 def commit(api: GitHub, expected: str | None, payload: Path, new_index: dict) -> str:
     site.require(api.tip() == expected, "snapshot branch advanced before write")
     api.require_protection()
@@ -458,5 +473,5 @@ def commit(api: GitHub, expected: str | None, payload: Path, new_index: dict) ->
         files[name] = data
     files["index.json"] = site.canonical(new_index)
     created_sha = _require_sha(api.push_commit(expected, files), "invalid created snapshot commit")
-    site.require(api.tip() == created_sha, "snapshot activation is unconfirmed")
+    _confirm_tip(api, expected, created_sha)
     return created_sha

@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
@@ -29,6 +30,9 @@ LIVE_PROPAGATION_SECONDS = 660
 LIVE_PROPAGATION_ATTEMPTS = 132
 SITE_READ_ATTEMPTS = 3
 SITE_READ_BACKOFF_SECONDS = 1.0
+TERMINAL_FAILED_DEPLOYMENT_STATES = frozenset({
+    "deployment_failed", "deployment_content_failed", "deployment_cancelled", "deployment_lost",
+})
 
 
 def _gh(argv: list[str], stream=None, **kwargs) -> subprocess.CompletedProcess:
@@ -971,21 +975,93 @@ def _verify_retained_auto_source(value: dict) -> None:
                  "retained automatic source is no longer on main")
 
 
+def _resolve_pending_origin(record: dict) -> tuple[dict, int]:
+    run_id = record["run_id"]
+    if os.environ.get("GITHUB_RUN_ID") == str(run_id):
+        attempt = int(os.environ["GITHUB_RUN_ATTEMPT"]) - 1
+    else:
+        attempt = github_json(f"{store.REPO}/actions/runs/{run_id}").get("run_attempt")
+    site.require(type(attempt) is int and attempt >= record["attempt"],
+                 "pending publication attempt is invalid")
+    origin = github_json(f"{store.REPO}/actions/runs/{run_id}/attempts/{attempt}")
+    site.require(origin.get("id") == run_id and origin.get("run_attempt") == attempt
+                 and origin.get("path") == WORKFLOW and origin.get("event") == "workflow_run"
+                 and origin.get("head_branch") == "main" and origin.get("head_sha") == record["workflow_commit"]
+                 and origin.get("repository", {}).get("full_name") == "jwmcglynn/donner"
+                 and origin.get("status") == "completed",
+                 "pending publication is not a completed trusted automatic run")
+    return origin, attempt
+
+
+def _fetch_pending_evidence(run_id: int, attempt: int, work: Path) -> Path:
+    artifacts = github_json(f"{store.REPO}/actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
+    name = f"docs-automatic-evidence-{attempt}"
+    selected = [value for value in artifacts
+                if value.get("name") == name and value.get("expired") is False]
+    site.require(len(selected) == 1, "pending automatic publication evidence is missing or ambiguous")
+    archive = work / (name + ".zip")
+    candidate._download_checked(selected[0]["id"], selected[0]["digest"].removeprefix("sha256:"),
+                                archive, download, "automatic publication evidence")
+    evidence = work / "evidence"
+    _extract_payload(archive, evidence)
+    return evidence
+
+
+def _verify_pending_cannot_cut_over(api, record: dict, current: dict, origin: dict,
+                                    attempt: int, work: Path) -> None:
+    conclusion = origin.get("conclusion")
+    site.require(conclusion in {"failure", "cancelled", "timed_out"},
+                 "completed automatic run cannot clear pending without a terminal failure conclusion")
+    evidence = _fetch_pending_evidence(record["run_id"], attempt, work)
+    site.require((evidence / "preflight.json").is_file(),
+                 "pending automatic publication preflight evidence is missing")
+    plan = _read_preflight_plan(evidence)
+    site.require(plan.get("automatic") is True and plan.get("record") == record
+                 and plan.get("prior") == current["current"],
+                 "pending automatic publication preflight evidence differs")
+    receipt_path = evidence / "candidate-deployment.json"
+    if receipt_path.exists():
+        receipt = site.read_json(receipt_path)
+        deployment_id = receipt.get("deployment_id")
+        site.require(isinstance(deployment_id, str)
+                     and bool(re.fullmatch(r"[A-Za-z0-9-]{1,128}", deployment_id))
+                     and not site.SHA.fullmatch(deployment_id)
+                     and receipt.get("execution_commit") == record["workflow_commit"],
+                     "pending automatic deployment receipt is invalid")
+        state = api.call(store.REPO + "/pages/deployments/" + deployment_id)["status"]
+        site.require(state in TERMINAL_FAILED_DEPLOYMENT_STATES,
+                     "pending automatic Pages deployment is not in a terminal failed state")
+    else:
+        site.require(conclusion == "failure" and not (evidence / "result.json").exists(),
+                     "pending automatic publication outcome before Pages deployment is unconfirmed")
+
+
+def _reconcile_abandoned_pending(api, snapshot: str, current: dict, pending: str, record: dict,
+                                 prior_record: dict, origin: dict, attempt: int,
+                                 work: Path) -> tuple[str, dict]:
+    _verify_pending_cannot_cut_over(api, record, current, origin, attempt, work)
+    prior_marker = site.verify_site(work / "prior/site", prior_record["manifest_sha256"])
+    _verify_live(prior_record["manifest_sha256"], prior_marker)
+    site.require(store.index(api, snapshot) == current, "pending publication changed during recovery")
+    desired = dict(current)
+    desired.pop("pending")
+    activation = work / "activation"
+    activation.mkdir()
+    tip = _activate(api, snapshot, activation, desired)
+    (work.parent / "recovery.json").write_bytes(site.canonical({"status": "cleared",
+        "abandoned_candidate": pending, "current": current["current"], "snapshot_commit": tip}))
+    return tip, desired
+
+
 def _reconcile_pending(api, snapshot: str, current: dict, work: Path) -> tuple[str, dict]:
     if "pending" not in current:
         return snapshot, current
     site.empty(work)
     pending = current["pending"]
     record, selected = _restore_composition(api, snapshot, pending, work / "candidate")
-    _restore_composition(api, snapshot, current["current"], work / "prior")
+    prior_record, _ = _restore_composition(api, snapshot, current["current"], work / "prior")
     manifest = site.read_json(work / "prior/site/_docs/versions.json")
-    origin = github_json(f"{store.REPO}/actions/runs/{record['run_id']}/attempts/{record['attempt']}")
-    site.require(origin.get("id") == record["run_id"] and origin.get("run_attempt") == record["attempt"]
-                 and origin.get("path") == WORKFLOW and origin.get("event") == "workflow_run"
-                 and origin.get("head_branch") == "main" and origin.get("head_sha") == record["workflow_commit"]
-                 and origin.get("repository", {}).get("full_name") == "jwmcglynn/donner"
-                 and origin.get("status") == "completed",
-                 "pending publication is not a completed trusted automatic run")
+    origin, attempt = _resolve_pending_origin(record)
     _automatic_scope(record, selected, current, manifest)
     source = selected["source_inputs"]["main"]
     _verify_retained_auto_source(source)
@@ -994,7 +1070,11 @@ def _reconcile_pending(api, snapshot: str, current: dict, work: Path) -> tuple[s
     for version, entry in selected["releases"].items():
         _verify_retained_release(api, snapshot, version, entry, work / "candidate")
     marker = site.verify_site(work / "candidate/site", record["manifest_sha256"])
-    _verify_live(record["manifest_sha256"], marker)
+    try:
+        _verify_live(record["manifest_sha256"], marker)
+    except ValueError:
+        return _reconcile_abandoned_pending(api, snapshot, current, pending, record,
+                                            prior_record, origin, attempt, work)
     site.require(store.index(api, snapshot) == current, "pending publication changed during recovery")
     desired = {**current, "current": pending, "previous": current["current"]}
     desired.pop("pending")
