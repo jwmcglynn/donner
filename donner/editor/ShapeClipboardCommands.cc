@@ -647,8 +647,9 @@ void RewriteRecordingSelectors(xml::XMLNode node, auto appendReplacements) {
       const auto sheet = css::parser::StylesheetParser::Parse(text, warnings);
       std::vector<CssTextReplacement> replacements;
       for (const auto& rule : sheet.rules()) {
-        for (const auto& range : rule.selectorEntrySourceRanges) {
-          appendReplacements(text, range, replacements);
+        for (std::size_t i = 0; i < rule.selectorEntrySourceRanges.size(); ++i) {
+          appendReplacements(text, rule.selectorEntrySourceRanges[i], rule.selector.entries[i],
+                             replacements);
         }
       }
       std::ranges::sort(replacements, [](const auto& a, const auto& b) {
@@ -663,10 +664,11 @@ void RewriteRecordingSelectors(xml::XMLNode node, auto appendReplacements) {
   }
 }
 void ScopeRecordingStyle(xml::XMLNode node, std::string_view scope, std::string_view rootMarker) {
-  RewriteRecordingSelectors(node, [&](std::string_view text, const SourceRange& range,
-                                      std::vector<CssTextReplacement>& replacements) {
-    AppendScopedSelectorReplacements(text, range, scope, rootMarker, replacements);
-  });
+  RewriteRecordingSelectors(
+      node, [&](std::string_view text, const SourceRange& range, const css::ComplexSelector&,
+                std::vector<CssTextReplacement>& replacements) {
+        AppendScopedSelectorReplacements(text, range, scope, rootMarker, replacements);
+      });
   for (auto child = node.firstChild(); child;) {
     auto next = child->nextSibling();
     if (child->type() == xml::XMLNode::Type::Element) {
@@ -706,6 +708,28 @@ std::string UniqueRecordingMarker(xml::XMLNode root, std::string_view base) {
   }
   return marker;
 }
+void AppendGlyphGuard(std::string_view text, const SourceRange& range,
+                      const css::ComplexSelector& selector, const std::string& guard,
+                      std::vector<CssTextReplacement>& replacements) {
+  if (selector.entries.empty() || !range.start.offset || !range.end.offset) {
+    return;
+  }
+  const auto& subject = selector.entries.back().compoundSelector;
+  if (std::ranges::any_of(subject.entries, [](const auto& part) {
+        return std::holds_alternative<css::PseudoElementSelector>(part);
+      })) {
+    return;  // A pseudo-element rule cannot style the glyph path itself.
+  }
+  const auto start = *range.start.offset;
+  const auto tokens = tokenizeCss(text.substr(start, *range.end.offset - start));
+  const auto last = std::find_if(tokens.rbegin(), tokens.rend(), [](const TokenSpan& token) {
+    return !token.token.is<css::Token::Whitespace>();
+  });
+  if (last != tokens.rend()) {
+    const auto end = start + last->end;
+    replacements.push_back({.start = end, .end = end, .bytes = guard});
+  }
+}
 }  // namespace
 
 void IsolateRecordingGlyphs(xml::XMLNode root, std::span<xml::XMLNode> glyphs,
@@ -721,11 +745,10 @@ void IsolateRecordingGlyphs(xml::XMLNode root, std::span<xml::XMLNode> glyphs,
   // match their rules, with the original selector specificity and cascade ordering.
   const std::string guard = std::format(":where(:not([{}]))", marker);
   for (auto sheet : stylesheets) {
-    RewriteRecordingSelectors(sheet, [&](std::string_view, const SourceRange& range,
+    RewriteRecordingSelectors(sheet, [&](std::string_view text, const SourceRange& range,
+                                         const css::ComplexSelector& selector,
                                          std::vector<CssTextReplacement>& replacements) {
-      if (const auto end = range.end.offset) {
-        replacements.push_back({.start = *end, .end = *end, .bytes = guard});
-      }
+      AppendGlyphGuard(text, range, selector, guard, replacements);
     });
   }
 }

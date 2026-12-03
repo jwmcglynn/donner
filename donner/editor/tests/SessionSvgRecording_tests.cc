@@ -306,12 +306,13 @@ TEST(SessionSvgRecordingTest, AuthoredPathSelectorsExcludeGeneratedGlyphs) {
     auto warnings = ParseWarningSink::Disabled();
     auto parsed = svg::parser::SVGParser::ParseSVG(
         std::format(
-            R"(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="64"><style>{} {{fill:blue!important}}</style><path id="authored" data-donner-recording-glyph="authored" d="M0 0h8v8h-8z"/><text id="label" x="12" y="48" font-size="40" fill="red">SVG</text></svg>)",
+            R"(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="64"><style>path::before {{color:green}} {} /*keep*/ {{fill:blue!important}}</style><path id="authored" data-donner-recording-glyph="authored" d="M0 0h8v8h-8z"/><text id="label" x="12" y="48" font-size="40" fill="red">SVG</text></svg>)",
             selector),
         warnings);
     auto document = std::move(parsed).result();
     const auto access = document.writeAccess();
     const auto art = SerializeSessionArtwork(document, bounds, {}, nullptr);
+    EXPECT_THAT(art, HasSubstr("path::before {color:green}"));
     SessionSvgRecording recording;
     EXPECT_TRUE(
         recording.appendFrame(Time(0), Sample(bounds, std::make_shared<const std::string>(art))));
@@ -323,7 +324,8 @@ TEST(SessionSvgRecordingTest, AuthoredPathSelectorsExcludeGeneratedGlyphs) {
   };
   const auto expected = renderCapture("#authored");
   EXPECT_THAT(svg::test::PixelAt(expected, 4, 4), svg::test::Rgba(0, 0, 255, 255));
-  tests::CompareBitmapToBitmap(renderCapture("path"), expected, "recorded_glyph_selector");
+  tests::CompareBitmapToBitmap(renderCapture("path"), expected, "recorded_glyph_selector",
+                               tests::PixelmatchIdentityParams());
 }
 
 TEST(SessionSvgRecordingTest, RootSelectorTargetsEmbeddedArtworkRoot) {

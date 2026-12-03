@@ -590,8 +590,8 @@ bool CanLinkChangedTracks(const Revision& scene, const Revision& current) {
   }
   for (std::size_t i = 0; i < current.values.size(); ++i) {
     for (const auto& [name, value] : current.values[i]) {
-      const auto& samples = scene.history[i].at(name);
-      if (samples.back().value != value) {
+      const auto found = scene.history[i].find(name);
+      if (found == scene.history[i].end() || found->second.back().value != value) {
         const auto id = scene.elements[i].getAttribute("id");
         if (!id || id->empty() || duplicates.contains(id->str())) {
           return false;
@@ -600,6 +600,21 @@ bool CanLinkChangedTracks(const Revision& scene, const Revision& current) {
     }
   }
   return true;
+}
+
+bool NeedsSeparateSelectorScene(const Revision& scene, const Revision& current) {
+  return scene.treePositionSensitive &&
+         (!scene.sameStructure(current) || !CanLinkChangedTracks(scene, current));
+}
+
+void WriteShapeTracks(Revision& scene, std::size_t start, Time first, Time duration) {
+  if (scene.treePositionSensitive) {
+    scene.targetPrefix = std::format("artwork{}-", start);
+  }
+  for (std::size_t i = 0; i < scene.elements.size(); ++i) {
+    AnimateElement(scene, i, first, duration);
+  }
+  scene.targetPrefix.clear();
 }
 
 }  // namespace
@@ -616,13 +631,7 @@ std::string AnimateSessionShapes(std::span<const SessionArtworkRevision> revisio
     if (!scene) {
       return;
     }
-    if (scene->treePositionSensitive) {
-      scene->targetPrefix = std::format("artwork{}-", start);
-    }
-    for (std::size_t i = 0; i < scene->elements.size(); ++i) {
-      AnimateElement(*scene, i, first, duration);
-    }
-    scene->targetPrefix.clear();
+    WriteShapeTracks(*scene, start, first, duration);
     out += PlaceScene(*scene, start, count, cameras, bounds, first, duration);
     start += count;
     count = 0;
@@ -634,8 +643,7 @@ std::string AnimateSessionShapes(std::span<const SessionArtworkRevision> revisio
     if (!current) {
       return {};
     }
-    if (scene && scene->treePositionSensitive &&
-        (!scene->sameStructure(*current) || !CanLinkChangedTracks(*scene, *current))) {
+    if (scene && NeedsSeparateSelectorScene(*scene, *current)) {
       flush();
     }
     if (scene && (merged || !scene->sameStructure(*current))) {
