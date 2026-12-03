@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <format>
 #include <map>
@@ -113,6 +114,9 @@ struct Revision {
   std::vector<std::vector<InlineDeclaration>> inlineDeclarations;
   std::vector<ElementHistory> history;
   bool treePositionSensitive = false;
+  // Link shape tracks from outside the captured DOM when an extra child could change a selector.
+  std::vector<Node> linkedTracks;
+  std::string targetPrefix;
 
   bool sameStructure(const Revision& other) const {
     return structure == other.structure && elements.size() == other.elements.size();
@@ -215,7 +219,14 @@ void Animate(Revision& scene, Node node, std::string_view key, const Track& trac
   if (additive) {
     animation.setAttribute("additive", "sum");
   }
-  node.appendChild(animation);
+  if (!scene.targetPrefix.empty()) {
+    const auto id = node.getAttribute("id");
+    assert(id && !id->empty());
+    animation.setAttribute("href", std::format("#{}{}", scene.targetPrefix, id->str()));
+    scene.linkedTracks.push_back(animation);
+  } else {
+    node.appendChild(animation);
+  }
 }
 
 void AnimatePose(Revision& scene, Node node, const Track& values, const std::string& times,
@@ -356,6 +367,19 @@ std::string PlaceScene(Revision& scene, std::size_t start, std::size_t count,
   auto artwork =
       InlineRecordingArtwork(scene.document, std::format("artwork{}", start), scene.root);
   auto placement = *artwork.firstChild();
+  if (scene.treePositionSensitive) {
+    // Camera tracks must not become children of the original SVG either. The viewport wrapper
+    // sizes the inner SVG in exactly the same way without changing its selector-visible children.
+    auto viewport = Node::CreateElementNode(scene.document, "svg");
+    placement.setAttribute("x", "0");
+    placement.setAttribute("y", "0");
+    placement.setAttribute("width", "100%");
+    placement.setAttribute("height", "100%");
+    // Keep the wrapper outside the recording CSS scope.
+    viewport.appendChild(artwork);
+    artwork = viewport;
+    placement = viewport;
+  }
   placement.setAttribute("preserveAspectRatio", "none");
   auto setup = [&](Node target, std::string_view name, auto evaluate) {
     CameraAttribute(scene, target, name, cameras, first, duration, evaluate);
@@ -383,6 +407,9 @@ std::string PlaceScene(Revision& scene, std::size_t start, std::size_t count,
     camera.appendChild(background);
   }
   camera.appendChild(artwork);
+  for (auto track : scene.linkedTracks) {
+    camera.appendChild(track);
+  }
   return camera.serializeToString(0, false).str();
 }
 // Reconcile drawable insertions and removals before making animation tracks. Resource
@@ -551,6 +578,30 @@ bool MergeRevision(Revision& scene, Revision& current) {
   return true;
 }
 
+// A linked SMIL track can address an existing authored ID without changing selector matching.
+// For an anonymous or duplicate-ID target, preserve the two scenes instead of inventing an ID.
+bool CanLinkChangedTracks(const Revision& scene, const Revision& current) {
+  std::set<std::string> ids;
+  std::set<std::string> duplicates;
+  for (const auto& node : scene.elements) {
+    if (auto id = node.getAttribute("id"); id && !ids.insert(id->str()).second) {
+      duplicates.insert(id->str());
+    }
+  }
+  for (std::size_t i = 0; i < current.values.size(); ++i) {
+    for (const auto& [name, value] : current.values[i]) {
+      const auto& samples = scene.history[i].at(name);
+      if (samples.back().value != value) {
+        const auto id = scene.elements[i].getAttribute("id");
+        if (!id || id->empty() || duplicates.contains(id->str())) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 std::string AnimateSessionShapes(std::span<const SessionArtworkRevision> revisions,
@@ -565,9 +616,13 @@ std::string AnimateSessionShapes(std::span<const SessionArtworkRevision> revisio
     if (!scene) {
       return;
     }
+    if (scene->treePositionSensitive) {
+      scene->targetPrefix = std::format("artwork{}-", start);
+    }
     for (std::size_t i = 0; i < scene->elements.size(); ++i) {
       AnimateElement(*scene, i, first, duration);
     }
+    scene->targetPrefix.clear();
     out += PlaceScene(*scene, start, count, cameras, bounds, first, duration);
     start += count;
     count = 0;
@@ -578,6 +633,10 @@ std::string AnimateSessionShapes(std::span<const SessionArtworkRevision> revisio
     auto current = Parse(revision);
     if (!current) {
       return {};
+    }
+    if (scene && scene->treePositionSensitive &&
+        (!scene->sameStructure(*current) || !CanLinkChangedTracks(*scene, *current))) {
+      flush();
     }
     if (scene && (merged || !scene->sameStructure(*current))) {
       if (MergeRevision(*scene, *current)) {

@@ -1715,6 +1715,7 @@ donner_cc_test(
     name = "session_svg_recording_tests",
     srcs = ["SessionSvgRecording_tests.cc"],
     deps = [
+        ":bitmap_golden_compare",
         "//donner/base",
         "//donner/editor:session_svg_recording",
         "//donner/svg/parser",

@@ -632,7 +632,7 @@ void AppendScopedSelectorReplacements(std::string_view text, const SourceRange& 
   }
 }
 
-void ScopeSelectors(xml::XMLNode node, std::string_view scope, std::string_view rootMarker) {
+void RewriteRecordingSelectors(xml::XMLNode node, auto appendReplacements) {
   if (isStyleElement(node)) {
     std::vector<xml::XMLNode> contentNodes;
     std::string text;
@@ -648,7 +648,7 @@ void ScopeSelectors(xml::XMLNode node, std::string_view scope, std::string_view 
       std::vector<CssTextReplacement> replacements;
       for (const auto& rule : sheet.rules()) {
         for (const auto& range : rule.selectorEntrySourceRanges) {
-          AppendScopedSelectorReplacements(text, range, scope, rootMarker, replacements);
+          appendReplacements(text, range, replacements);
         }
       }
       std::ranges::sort(replacements, [](const auto& a, const auto& b) {
@@ -663,7 +663,10 @@ void ScopeSelectors(xml::XMLNode node, std::string_view scope, std::string_view 
   }
 }
 void ScopeRecordingStyle(xml::XMLNode node, std::string_view scope, std::string_view rootMarker) {
-  ScopeSelectors(node, scope, rootMarker);
+  RewriteRecordingSelectors(node, [&](std::string_view text, const SourceRange& range,
+                                      std::vector<CssTextReplacement>& replacements) {
+    AppendScopedSelectorReplacements(text, range, scope, rootMarker, replacements);
+  });
   for (auto child = node.firstChild(); child;) {
     auto next = child->nextSibling();
     if (child->type() == xml::XMLNode::Type::Element) {
@@ -696,14 +699,36 @@ bool SubtreeHasAttribute(xml::XMLNode node, std::string_view name) {
   return false;
 }
 
-std::string UniqueRecordingRootMarker(xml::XMLNode root) {
-  std::string marker = "data-donner-recording-root";
+std::string UniqueRecordingMarker(xml::XMLNode root, std::string_view base) {
+  std::string marker(base);
   for (std::size_t suffix = 2; SubtreeHasAttribute(root, marker); ++suffix) {
-    marker = std::format("data-donner-recording-root-{}", suffix);
+    marker = std::format("{}-{}", base, suffix);
   }
   return marker;
 }
 }  // namespace
+
+void IsolateRecordingGlyphs(xml::XMLNode root, std::span<xml::XMLNode> glyphs,
+                            std::span<xml::XMLNode> stylesheets) {
+  if (glyphs.empty() || stylesheets.empty()) {
+    return;
+  }
+  const std::string marker = UniqueRecordingMarker(root, "data-donner-recording-glyph");
+  for (auto glyph : glyphs) {
+    glyph.setAttribute(std::string_view(marker), "");
+  }
+  // The new paths take their paint from the resolved text runs. Authored paths continue to
+  // match their rules, with the original selector specificity and cascade ordering.
+  const std::string guard = std::format(":where(:not([{}]))", marker);
+  for (auto sheet : stylesheets) {
+    RewriteRecordingSelectors(sheet, [&](std::string_view, const SourceRange& range,
+                                         std::vector<CssTextReplacement>& replacements) {
+      if (const auto end = range.end.offset) {
+        replacements.push_back({.start = *end, .end = *end, .bytes = guard});
+      }
+    });
+  }
+}
 
 xml::XMLNode CloneRecordingElement(xml::XMLDocument& doc, const xml::XMLNode& source) {
   return cloneElementWithRenames(doc, source, {});
@@ -727,7 +752,7 @@ xml::XMLNode InlineRecordingArtwork(xml::XMLDocument& doc, std::string_view id,
   copy.setAttribute("width", "1");
   copy.setAttribute("height", "1");
   copy.setAttribute("preserveAspectRatio", "none");
-  const std::string rootMarker = UniqueRecordingRootMarker(copy);
+  const std::string rootMarker = UniqueRecordingMarker(copy, "data-donner-recording-root");
   copy.setAttribute(std::string_view(rootMarker), "1");
   ScopeRecordingStyle(copy, id, rootMarker);
   auto group = xml::XMLNode::CreateElementNode(doc, "g");

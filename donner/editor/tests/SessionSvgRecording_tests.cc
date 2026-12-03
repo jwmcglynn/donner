@@ -9,6 +9,7 @@
 #include <fstream>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -264,6 +265,65 @@ TEST(SessionSvgRecordingTest, StructuralSelectorInsertionUsesSeparateScenes) {
   EXPECT_THAT(svg::test::PixelAt(draw(0.05), 20, 4), svg::test::Rgba(255, 0, 0, 255));
   EXPECT_THAT(svg::test::PixelAt(draw(0.15), 4, 4), svg::test::Rgba(255, 0, 0, 255));
   EXPECT_THAT(svg::test::PixelAt(draw(0.15), 20, 4), svg::test::Rgba(0, 0, 255, 255));
+}
+
+TEST(SessionSvgRecordingTest, TransformTracksPreserveLastChildAndAnonymousTargets) {
+  const Box2d bounds = Box2d::FromXYWH(0, 0, 32, 16);
+  for (const bool named : {true, false}) {
+    SCOPED_TRACE(named);
+    SessionSvgRecording recording;
+    for (const int x : {0, 16}) {
+      const auto art = std::make_shared<const std::string>(std::format(
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16"><style>g > rect:last-child {{fill:red}} rect {{fill:blue}}</style><g {} transform="translate({} 0)"><rect width="8" height="8"/></g></svg>)svg",
+          named ? R"(id="moving")" : "", x));
+      ASSERT_TRUE(recording.appendFrame(Time(x == 0 ? 0 : 100), Sample(bounds, art)));
+    }
+    const auto output = recording.toSvg(Time(200));
+    if (named) {
+      EXPECT_THAT(output, HasSubstr("href=\"#artwork0-moving\""));
+      EXPECT_THAT(output, Not(HasSubstr("id=\"artwork1\"")));
+    }
+    auto warnings = ParseWarningSink::Disabled();
+    auto parsed = svg::parser::SVGParser::ParseSVG(output, warnings);
+    ASSERT_FALSE(parsed.hasError());
+    auto doc = std::move(parsed).result();
+    for (const auto& [time, x] : {std::pair(0.05, 4), std::pair(0.15, 20)}) {
+      doc.setTime(time);
+      svg::Renderer renderer;
+      renderer.draw(doc);
+      EXPECT_THAT(svg::test::PixelAt(renderer.takeSnapshot(), x, 4),
+                  svg::test::Rgba(255, 0, 0, 255));
+    }
+  }
+}
+
+TEST(SessionSvgRecordingTest, AuthoredPathSelectorsExcludeGeneratedGlyphs) {
+  if (!svg::IsTextBuiltIn()) {
+    GTEST_SKIP() << "Text rendering is disabled";
+  }
+  const Box2d bounds = Box2d::FromXYWH(0, 0, 128, 64);
+  const auto renderCapture = [&](std::string_view selector) {
+    auto warnings = ParseWarningSink::Disabled();
+    auto parsed = svg::parser::SVGParser::ParseSVG(
+        std::format(
+            R"(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="64"><style>{} {{fill:blue!important}}</style><path id="authored" data-donner-recording-glyph="authored" d="M0 0h8v8h-8z"/><text id="label" x="12" y="48" font-size="40" fill="red">SVG</text></svg>)",
+            selector),
+        warnings);
+    auto document = std::move(parsed).result();
+    const auto access = document.writeAccess();
+    const auto art = SerializeSessionArtwork(document, bounds, {}, nullptr);
+    SessionSvgRecording recording;
+    EXPECT_TRUE(
+        recording.appendFrame(Time(0), Sample(bounds, std::make_shared<const std::string>(art))));
+    auto captured = svg::parser::SVGParser::ParseSVG(recording.toSvg(Time(200)), warnings);
+    EXPECT_TRUE(captured.result().querySelector("#artwork0-label path"));
+    svg::Renderer renderer;
+    renderer.draw(captured.result());
+    return renderer.takeSnapshot();
+  };
+  const auto expected = renderCapture("#authored");
+  EXPECT_THAT(svg::test::PixelAt(expected, 4, 4), svg::test::Rgba(0, 0, 255, 255));
+  tests::CompareBitmapToBitmap(renderCapture("path"), expected, "recorded_glyph_selector");
 }
 
 TEST(SessionSvgRecordingTest, RootSelectorTargetsEmbeddedArtworkRoot) {

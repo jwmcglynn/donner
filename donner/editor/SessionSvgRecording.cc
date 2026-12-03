@@ -11,6 +11,7 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
+#include "donner/editor/ShapeClipboardCommands.h"
 #include "donner/editor/TextToOutlines.h"
 #include "donner/svg/SVGGraphicsElement.h"
 
@@ -62,8 +63,13 @@ struct CaptureElement {
 };
 using Elements = std::unordered_map<Entity, CaptureElement>;
 
+struct CaptureStyles {
+  std::vector<Node> sheets;
+  std::vector<Node> glyphs;
+};
+
 void BindCaptureElement(xml::XMLDocument& doc, const svg::SVGElement& element,
-                        const ByOffset& nodes, Elements& elements) {
+                        const ByOffset& nodes, Elements& elements, CaptureStyles& styles) {
   const auto xml = Node::TryCast(element.entityHandle());
   const auto start = xml ? xml->sourceStartOffset() : std::nullopt;
   if (!start || !start->offset) {
@@ -78,17 +84,22 @@ void BindCaptureElement(xml::XMLDocument& doc, const svg::SVGElement& element,
     if (auto outlines = makeRecordingTextGroup(doc, output, element.cast<svg::SVGTextElement>())) {
       output.parentElement()->replaceChild(*outlines, output);
       output = *outlines;
+      for (auto glyph = output.firstChild(); glyph; glyph = glyph->nextSibling()) {
+        styles.glyphs.push_back(*glyph);
+      }
     }
+  } else if (output.tagName().name == "style") {
+    styles.sheets.push_back(output);
   }
   elements.emplace(element.entity(), CaptureElement{element, output, output.getAttribute("style"),
                                                     output.getAttribute("d")});
 }
 
 void BindCaptureTree(xml::XMLDocument& doc, const svg::SVGElement& element, const ByOffset& nodes,
-                     Elements& elements) {
-  BindCaptureElement(doc, element, nodes, elements);
+                     Elements& elements, CaptureStyles& styles) {
+  BindCaptureElement(doc, element, nodes, elements, styles);
   for (auto child = element.firstChild(); child; child = child->nextSibling()) {
-    BindCaptureTree(doc, *child, nodes, elements);
+    BindCaptureTree(doc, *child, nodes, elements, styles);
   }
 }
 
@@ -223,7 +234,9 @@ struct SessionArtworkCapture::State {
                                                bounds});
     ByOffset byOffset;
     IndexRecordingTree(*root, byOffset);
-    BindCaptureTree(state->copy, document.svgElement(), byOffset, state->elements);
+    CaptureStyles styles;
+    BindCaptureTree(state->copy, document.svgElement(), byOffset, state->elements, styles);
+    IsolateRecordingGlyphs(*root, styles.glyphs, styles.sheets);
     return state;
   }
 };
