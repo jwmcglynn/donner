@@ -3334,6 +3334,21 @@ void applyTextAnchor(std::vector<TextRun>& runs, std::vector<ChunkBoundary>& chu
   CompactRejectedAnchorGlyphs(runs, rejected);
 }
 
+/// Baseline-shift percentages use the declaring font. Viewport units in the same expression
+/// still use the document viewport, including when the layout call supplied it as a fallback.
+double BaselineShiftLengthPx(const Lengthd& shift, const Box2d& viewBox,
+                             const FontMetrics& metrics) {
+  if (!shift.usesPercentage()) {
+    return shift.toPixels(viewBox, metrics, Lengthd::Extent::Y);
+  }
+  FontMetrics measured = metrics;
+  if (!measured.viewportSize) {
+    measured.viewportSize = viewBox.size();
+  }
+  const Box2d fontBasis = Box2d::WithSize(Vector2d(metrics.fontSize, metrics.fontSize));
+  return shift.toPixels(fontBasis, measured, Lengthd::Extent::Y);
+}
+
 /// Compute per-span baseline-shift in pixels, including OS/2 sub/super metrics
 /// and ancestor baseline-shift accumulation.
 double computeSpanBaselineShiftPx(const TextBackend& backend,
@@ -3357,11 +3372,11 @@ double computeSpanBaselineShiftPx(const TextBackend& backend,
       }
     } else {
       spanBaselineShiftPx =
-          span.baselineShift.toPixels(params.viewBox, spanFontMetrics, Lengthd::Extent::Y);
+          BaselineShiftLengthPx(span.baselineShift, params.viewBox, spanFontMetrics);
     }
   } else {
     spanBaselineShiftPx =
-        span.baselineShift.toPixels(params.viewBox, spanFontMetrics, Lengthd::Extent::Y);
+        BaselineShiftLengthPx(span.baselineShift, params.viewBox, spanFontMetrics);
   }
 
   // Resolve ancestor baseline-shifts.
@@ -3378,8 +3393,7 @@ double computeSpanBaselineShiftPx(const TextBackend& backend,
         spanBaselineShiftPx += static_cast<double>(subSuper->superscriptYOffset) * ancestorScale;
       } else {
         const FontMetrics& ancestorFm = *ancestor.fontMetrics;
-        spanBaselineShiftPx +=
-            ancestor.shift.toPixels(params.viewBox, ancestorFm, Lengthd::Extent::Y);
+        spanBaselineShiftPx += BaselineShiftLengthPx(ancestor.shift, params.viewBox, ancestorFm);
       }
     }
   }
