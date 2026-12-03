@@ -323,6 +323,76 @@ struct TextVerticalMetrics {
   double descent = 0.0;
 };
 
+struct SelectedLineRange {
+  double minX = 0.0;
+  double maxX = 0.0;
+  double baselineY = 0.0;
+  bool initialized = false;
+};
+
+class ForwardDomLogicalCursor {
+public:
+  explicit ForwardDomLogicalCursor(const std::u32string& content) : content_(content) {}
+
+  std::size_t logicalIndex(std::size_t domIndex) {
+    while (logicalIndex_ < content_.size()) {
+      if (content_[logicalIndex_] == U'\n') {
+        ++logicalIndex_;
+        continue;
+      }
+      const std::size_t units = content_[logicalIndex_] > 0xFFFF ? 2u : 1u;
+      if (domIndex < logicalDomStart_ + units) {
+        break;
+      }
+      logicalDomStart_ += units;
+      ++logicalIndex_;
+    }
+    return logicalIndex_;
+  }
+
+private:
+  const std::u32string& content_;
+  std::size_t logicalIndex_ = 0u;
+  std::size_t logicalDomStart_ = 0u;
+};
+
+template <typename PositionFn>
+std::vector<Box2d> BuildSelectedLineExtents(const std::u32string& content,
+                                            const TextTool::SelectionRange& selection,
+                                            std::span<const std::size_t> displayLineByLogicalIndex,
+                                            std::size_t lineCount,
+                                            const TextVerticalMetrics& verticalMetrics,
+                                            std::size_t domCharCount, PositionFn&& positions) {
+  std::vector<SelectedLineRange> rangesByLine(lineCount);
+  ForwardDomLogicalCursor cursor(content);
+  for (std::size_t domIndex = 0; domIndex < domCharCount; ++domIndex) {
+    const std::size_t logicalIndex = cursor.logicalIndex(domIndex);
+    if (logicalIndex >= content.size() || logicalIndex < selection.start ||
+        logicalIndex >= selection.end || logicalIndex >= displayLineByLogicalIndex.size()) {
+      continue;
+    }
+    const auto [start, end] = positions(domIndex);
+    SelectedLineRange& range = rangesByLine[displayLineByLogicalIndex[logicalIndex]];
+    const double minX = std::min(start.x, end.x);
+    const double maxX = std::max(start.x, end.x);
+    if (range.initialized) {
+      range.minX = std::min(range.minX, minX);
+      range.maxX = std::max(range.maxX, maxX);
+    } else {
+      range = SelectedLineRange{minX, maxX, start.y, true};
+    }
+  }
+  std::vector<Box2d> extents;
+  extents.reserve(rangesByLine.size());
+  for (const SelectedLineRange& range : rangesByLine) {
+    if (range.initialized) {
+      extents.emplace_back(Vector2d(range.minX, range.baselineY - verticalMetrics.ascent),
+                           Vector2d(range.maxX, range.baselineY + verticalMetrics.descent));
+    }
+  }
+  return extents;
+}
+
 /// Resolve a stable ascender-to-descender cell from the text's em-box.
 TextVerticalMetrics ResolveTextVerticalMetrics(const svg::SVGTextElement& text,
                                                double fallbackFontSize) {
@@ -1867,50 +1937,10 @@ std::optional<TextTool::EditingChrome> TextTool::editingChrome(EditorApp& editor
         displayLineByLogicalIndex.push_back(displayLine);
       }
     }
-    struct SelectedLineRange {
-      double minX = 0.0;
-      double maxX = 0.0;
-      double baselineY = 0.0;
-      bool initialized = false;
-    };
-    const auto buildSelectedLineExtents = [&](std::size_t domCharCount, auto&& positions) {
-      std::vector<SelectedLineRange> rangesByLine(lines.size());
-      for (std::size_t domIndex = 0; domIndex < domCharCount; ++domIndex) {
-        const std::size_t logicalIndex = LogicalIndexForDomChar(content_, domIndex);
-        if (logicalIndex >= content_.size() || content_[logicalIndex] == U'\n') {
-          continue;
-        }
-        if (logicalIndex >= selection->start && logicalIndex < selection->end &&
-            domIndex < domCharCount && logicalIndex < displayLineByLogicalIndex.size()) {
-          const auto [start, end] = positions(domIndex);
-          const std::size_t displayLine = displayLineByLogicalIndex[logicalIndex];
-          SelectedLineRange& range = rangesByLine[displayLine];
-          const double minX = std::min(start.x, end.x);
-          const double maxX = std::max(start.x, end.x);
-          if (range.initialized) {
-            range.minX = std::min(range.minX, minX);
-            range.maxX = std::max(range.maxX, maxX);
-          } else {
-            range.minX = minX;
-            range.maxX = maxX;
-            range.baselineY = start.y;
-            range.initialized = true;
-          }
-        }
-      }
-      std::vector<Box2d> extents;
-      extents.reserve(rangesByLine.size());
-      for (const SelectedLineRange& range : rangesByLine) {
-        if (range.initialized) {
-          extents.emplace_back(Vector2d(range.minX, range.baselineY - verticalMetrics.ascent),
-                               Vector2d(range.maxX, range.baselineY + verticalMetrics.descent));
-        }
-      }
-      return extents;
-    };
     const std::vector<Box2d> selectedLineExtents =
-        occurrence ? buildSelectedLineExtents(
-                         occurrence->characters.size(),
+        occurrence ? BuildSelectedLineExtents(
+                         content_, *selection, displayLineByLogicalIndex, lines.size(),
+                         verticalMetrics, occurrence->characters.size(),
                          [&](std::size_t domIndex) {
                            const auto& character = occurrence->characters[domIndex];
                            return std::pair(character.startPosition, character.endPosition);
@@ -1918,10 +1948,12 @@ std::optional<TextTool::EditingChrome> TextTool::editingChrome(EditorApp& editor
                    : sessionText_->withWriteAccess([&](svg::DocumentWriteAccess&, EntityHandle) {
                        const std::size_t domCharCount =
                            static_cast<std::size_t>(std::max(0L, sessionText_->getNumberOfChars()));
-                       return buildSelectedLineExtents(domCharCount, [&](std::size_t domIndex) {
-                         return std::pair(sessionText_->getStartPositionOfChar(domIndex),
-                                          sessionText_->getEndPositionOfChar(domIndex));
-                       });
+                       return BuildSelectedLineExtents(
+                           content_, *selection, displayLineByLogicalIndex, lines.size(),
+                           verticalMetrics, domCharCount, [&](std::size_t domIndex) {
+                             return std::pair(sessionText_->getStartPositionOfChar(domIndex),
+                                              sessionText_->getEndPositionOfChar(domIndex));
+                           });
                      });
     chrome.selectionQuadsDoc.reserve(selectedLineExtents.size());
     for (const Box2d& extent : selectedLineExtents) {
