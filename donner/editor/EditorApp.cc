@@ -98,16 +98,6 @@ bool BoxesIntersect(const Box2d& a, const Box2d& b) {
          a.topLeft.y <= b.bottomRight.y && a.bottomRight.y >= b.topLeft.y;
 }
 
-Path RectPath(const Box2d& box) {
-  return PathBuilder()
-      .moveTo(box.topLeft)
-      .lineTo(Vector2d(box.bottomRight.x, box.topLeft.y))
-      .lineTo(box.bottomRight)
-      .lineTo(Vector2d(box.topLeft.x, box.bottomRight.y))
-      .closePath()
-      .build();
-}
-
 std::array<Vector2d, 4> BoxCorners(const Box2d& box) {
   return {
       box.topLeft,
@@ -135,70 +125,6 @@ LineJoin ToLineJoin(svg::StrokeLinejoin join) {
     case svg::StrokeLinejoin::Arcs: return LineJoin::Miter;
   }
   return LineJoin::Miter;
-}
-
-bool PathEndpointIntersectsRect(const Path& path, const Transform2d& documentFromPath,
-                                const Box2d& documentRect) {
-  bool intersects = false;
-  path.forEach([&](Path::Verb /*verb*/, std::span<const Vector2d> points) {
-    if (points.empty()) {
-      return;
-    }
-
-    if (documentRect.contains(documentFromPath.transformPosition(points.back()))) {
-      intersects = true;
-    }
-  });
-  return intersects;
-}
-
-int CountRectCornersInsidePath(const Path& path, FillRule fillRule,
-                               const Transform2d& documentFromPath, const Box2d& documentRect) {
-  if (std::abs(documentFromPath.determinant()) < 1e-12) {
-    return 0;
-  }
-
-  const Transform2d pathFromDocument = documentFromPath.inverse();
-  int insideCount = 0;
-  for (const Vector2d& corner : BoxCorners(documentRect)) {
-    if (path.isInside(pathFromDocument.transformPosition(corner), fillRule)) {
-      ++insideCount;
-    }
-  }
-  return insideCount;
-}
-
-bool FilledPathIntersectsRect(const Path& path, FillRule fillRule,
-                              const Transform2d& documentFromPath, const Box2d& documentRect) {
-  if (PathEndpointIntersectsRect(path, documentFromPath, documentRect)) {
-    return true;
-  }
-
-  const int insideCornerCount =
-      CountRectCornersInsidePath(path, fillRule, documentFromPath, documentRect);
-  if (insideCornerCount == 4) {
-    // The marquee is fully inside this filled shape. Do not select large containing geometry
-    // (backgrounds/glows) unless its own boundary or vertices enter the marquee.
-    return false;
-  }
-  if (insideCornerCount > 0) {
-    return true;
-  }
-
-  const std::array<PathBooleanInput, 2> inputs = {
-      PathBooleanInput{
-          .path = path,
-          .fillRule = fillRule,
-          .outputFromPath = documentFromPath,
-      },
-      PathBooleanInput{
-          .path = RectPath(documentRect),
-          .fillRule = FillRule::NonZero,
-          .outputFromPath = Transform2d(),
-      },
-  };
-  const PathBooleanResult result = ApplyPathBoolean(PathBooleanOp::Intersect, inputs);
-  return result.status == PathBooleanStatus::Ok;
 }
 
 bool IsElementOrDescendant(const svg::SVGElement& ancestor, const svg::SVGElement& element) {
@@ -315,8 +241,8 @@ bool ImageIntersectsRect(const svg::SVGImageElement& image, const Box2d& documen
   if (!BoxesIntersect(documentFromImage.transformBox(*localBounds), documentRect)) {
     return false;
   }
-  return FilledPathIntersectsRect(RectPath(*localBounds), FillRule::NonZero, documentFromImage,
-                                  documentRect);
+  return FilledPathIntersectsRect(PathBuilder().addRect(*localBounds).build(), FillRule::NonZero,
+                                  documentFromImage, documentRect);
 }
 
 bool IsNonRenderedContainer(svg::ElementType type) {

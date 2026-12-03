@@ -153,6 +153,10 @@ public:
   /// @param handle Element whose local reference box is required.
   std::optional<Box2d> getStrokeBounds(EntityHandle handle);
 
+  /// Resolve the styled stroke outline of a prepared path in world space.
+  Path strokeOutlineInWorld(EntityHandle handle, const Path& path,
+                            const Transform2d& worldFromPath);
+
   /// Resolve a circle clipping shape in element-local coordinates; invalid geometry is empty.
   /// @param handle Styled element supplying reference geometry and length metrics.
   /// @param circle Parsed circle and reference-box selection.

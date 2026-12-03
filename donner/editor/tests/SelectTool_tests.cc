@@ -381,6 +381,23 @@ TEST_F(SelectToolTest, DoubleClickUseEditsItsSharedDefinitionInPlace) {
   EXPECT_THAT(selectedElementIds(), testing::ElementsAre("first"));
 }
 
+TEST_F(SelectToolTest, UseIsolationCanDragAReferencedLeafWithoutMovingItsParent) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">
+    <defs><g id="container"><rect id="leaf" width="30" height="30"/></g></defs>
+    <use id="instance" x="20" y="20" href="#leaf"/>
+  </svg>)svg");
+
+  tool.onMouseDown(app, Vector2d(35, 35), MouseModifiers{.doubleClick = true});
+  tool.onMouseUp(app, Vector2d(35, 35));
+  ASSERT_THAT(app.editingScope(), testing::Optional(elementById("#leaf")));
+  drag(Vector2d(35, 35), Vector2d(45, 39));
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_THAT(selectedElementIds(), testing::ElementsAre("leaf"));
+  EXPECT_EQ(transformOf("#leaf"), Transform2d::Translate(10, 4));
+  EXPECT_EQ(transformOf("#container"), Transform2d());
+}
+
 TEST_F(SelectToolTest, DragTranslatesSelectedElement) {
   quickClick(Vector2d(15.0, 15.0));
   ASSERT_TRUE(selectionIs("#r1"));

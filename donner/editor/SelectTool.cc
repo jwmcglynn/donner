@@ -111,6 +111,9 @@ std::optional<Transform2d> RotateTransform(const Vector2d& center, double startA
 svg::SVGElement GroupSelectionTarget(const svg::SVGElement& hit, const svg::SVGElement& root,
                                      const std::optional<svg::SVGElement>& scope) {
   const svg::SVGElement boundary = scope.value_or(root);
+  if (hit == boundary) {
+    return hit;
+  }
   svg::SVGElement target = hit;
   for (auto parent = hit.parentElement(); parent && *parent != boundary;
        parent = parent->parentElement()) {

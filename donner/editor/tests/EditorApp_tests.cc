@@ -2167,6 +2167,29 @@ TEST(EditorAppTest, MarqueeAndSelectAllTargetUseInstances) {
   EXPECT_THAT(app.hitTestRect(Box2d::FromXYWH(55, 18, 10, 14)), testing::IsEmpty());
 }
 
+TEST(EditorAppTest, UseMarqueeTestsThePaintedPathInsteadOfItsBoundingBox) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="140">
+      <defs>
+        <path id="triangle" d="M0 0 H40 L0 40 Z"/>
+        <circle id="circle" cx="20" cy="20" r="20"/>
+        <path id="stroke" d="M0 0 H30" fill="none" stroke="black" stroke-width="10"
+              stroke-linecap="square"/>
+      </defs>
+      <use id="triangle-instance" href="#triangle" x="10" y="10"/>
+      <use id="circle-instance" href="#circle" x="80" y="10"/>
+      <use id="stroke-instance" href="#stroke" x="20" y="90"/>
+    </svg>)svg"));
+
+  EXPECT_THAT(app.hitTestRect(Box2d::FromXYWH(43, 29, 14, 8)), testing::IsEmpty());
+  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(86, 14, 8, 4))),
+              testing::ElementsAre("circle-instance"));
+  EXPECT_THAT(app.hitTestRect(Box2d::FromXYWH(97, 27, 6, 6)), testing::IsEmpty());
+  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(12, 87, 6, 6))),
+              testing::ElementsAre("stroke-instance"));
+}
+
 TEST(EditorAppTest, HitTestRectReturnsEmptyWithoutDocument) {
   EditorApp app;
   EXPECT_TRUE(app.hitTestRect(Box2d::FromXYWH(0.0, 0.0, 100.0, 100.0)).empty());

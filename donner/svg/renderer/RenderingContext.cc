@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/PathOps.h"
 #include "donner/base/RcString.h"
 #include "donner/base/Utils.h"
 #include "donner/base/parser/LengthParser.h"
@@ -2330,20 +2331,41 @@ std::vector<Box2d> RenderingContext::sharedUseWorldBounds(Entity use) {
 
 namespace {
 
-bool HitGeometryOverlapsRect(const RenderingContext::HitGeometry& geometry, const Path* path,
-                             const Box2d& rect) {
-  if (!geometry.textBounds && !geometry.boundsOnly && path == nullptr) {
+bool BoxOverlapsRect(const Box2d& bounds, const Box2d& rect) {
+  return bounds.topLeft.x <= rect.bottomRight.x && bounds.bottomRight.x >= rect.topLeft.x &&
+         bounds.topLeft.y <= rect.bottomRight.y && bounds.bottomRight.y >= rect.topLeft.y;
+}
+
+bool BoxCrossesRect(const Box2d& bounds, const Box2d& rect) {
+  return BoxOverlapsRect(bounds, rect) &&
+         !(bounds.contains(rect.topLeft) && bounds.contains(rect.bottomRight));
+}
+
+bool StrokeGeometryOverlapsRect(EntityHandle child, const Path& path,
+                                const Transform2d& documentFromLocal, const Box2d& rect) {
+  const Path outline = ShapeSystem().strokeOutlineInWorld(child, path, documentFromLocal);
+  return !outline.empty() && BoxOverlapsRect(outline.bounds(), rect) &&
+         FilledPathIntersectsRect(outline, FillRule::NonZero, Transform2d(), rect);
+}
+
+bool HitGeometryOverlapsRect(EntityHandle child, const RenderingContext::HitGeometry& geometry,
+                             const Path* path, const Box2d& rect) {
+  const Transform2d documentFromLocal = geometry.entityFromDocumentTransform.inverse();
+  if (geometry.textBounds) {
+    return BoxCrossesRect(documentFromLocal.transformBox(*geometry.textBounds), rect);
+  }
+  if (geometry.boundsOnly) {
+    return BoxCrossesRect(geometry.documentBounds, rect);
+  }
+  if (path == nullptr || !std::isfinite(documentFromLocal.determinant()) ||
+      std::abs(documentFromLocal.determinant()) < 1e-12) {
     return false;
   }
-  const Box2d bounds =
-      geometry.textBounds
-          ? geometry.entityFromDocumentTransform.inverse().transformBox(*geometry.textBounds)
-          : geometry.documentBounds;
-  const bool containsRect = bounds.contains(rect.topLeft) && bounds.contains(rect.bottomRight);
-  const bool overlaps =
-      bounds.topLeft.x <= rect.bottomRight.x && bounds.bottomRight.x >= rect.topLeft.x &&
-      bounds.topLeft.y <= rect.bottomRight.y && bounds.bottomRight.y >= rect.topLeft.y;
-  return overlaps && !containsRect;
+  if (geometry.testFill && BoxOverlapsRect(geometry.documentBounds, rect) &&
+      FilledPathIntersectsRect(*path, geometry.fillRule, documentFromLocal, rect)) {
+    return true;
+  }
+  return geometry.testStroke && StrokeGeometryOverlapsRect(child, *path, documentFromLocal, rect);
 }
 
 }  // namespace
@@ -2366,7 +2388,7 @@ bool RenderingContext::useIntersectsRect(Entity use, const Box2d& rect) {
         if (!prepareHitGeometry(child.entity(), geometry, path, HitTestMode::EditorSelection)) {
           return true;
         }
-        hit = HitGeometryOverlapsRect(geometry, path, rect);
+        hit = HitGeometryOverlapsRect(child, geometry, path, rect);
         return !hit;
       });
   return hit;
