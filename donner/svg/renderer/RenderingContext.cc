@@ -2343,6 +2343,13 @@ bool BoxCrossesRect(const Box2d& bounds, const Box2d& rect) {
          !(bounds.contains(rect.topLeft) && bounds.contains(rect.bottomRight));
 }
 
+bool LocalBoundsCrossRect(const Box2d& localBounds, const Transform2d& documentFromLocal,
+                          const Box2d& rect) {
+  return BoxOverlapsRect(documentFromLocal.transformBox(localBounds), rect) &&
+         FilledPathIntersectsRect(PathBuilder().addRect(localBounds).build(), FillRule::NonZero,
+                                  documentFromLocal, rect);
+}
+
 bool StrokeGeometryOverlapsRect(EntityHandle child, const Path& path,
                                 const Transform2d& documentFromLocal, const Box2d& rect) {
   const Path outline = ShapeSystem().strokeOutlineInWorld(child, path, documentFromLocal);
@@ -2353,14 +2360,18 @@ bool StrokeGeometryOverlapsRect(EntityHandle child, const Path& path,
 bool HitGeometryOverlapsRect(EntityHandle child, const RenderingContext::HitGeometry& geometry,
                              const Path* path, const Box2d& rect) {
   const Transform2d documentFromLocal = geometry.entityFromDocumentTransform.inverse();
+  const double determinant = documentFromLocal.determinant();
+  if (!std::isfinite(determinant) || std::abs(determinant) < 1e-12) {
+    return false;
+  }
   if (geometry.textBounds) {
-    return BoxCrossesRect(documentFromLocal.transformBox(*geometry.textBounds), rect);
+    return LocalBoundsCrossRect(*geometry.textBounds, documentFromLocal, rect);
   }
   if (geometry.boundsOnly) {
-    return BoxCrossesRect(geometry.documentBounds, rect);
+    return path ? LocalBoundsCrossRect(path->bounds(), documentFromLocal, rect)
+                : BoxCrossesRect(geometry.documentBounds, rect);
   }
-  if (path == nullptr || !std::isfinite(documentFromLocal.determinant()) ||
-      std::abs(documentFromLocal.determinant()) < 1e-12) {
+  if (!path) {
     return false;
   }
   if (geometry.testFill && BoxOverlapsRect(geometry.documentBounds, rect) &&

@@ -2206,6 +2206,28 @@ TEST(EditorAppTest, IsolatedUseMarqueeRetainsItsShapeUnderRotation) {
               testing::ElementsAre("source"));
 }
 
+TEST(EditorAppTest, UseMarqueeDoesNotHitAnEmptyCornerOfARotatedImageBounds) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <defs>
+        <image id="image" width="20" height="20"
+          href="data:image/gif;base64,R0lGODlhAQABAIABAP8AAP///yH5BAEAAAEALAAAAAABAAEAAAICTAEAOw=="/>
+      </defs>
+      <use id="instance" href="#image" transform="translate(50 50) rotate(45)"/>
+    </svg>)svg"));
+  const Box2d emptyCorner = Box2d::FromXYWH(35, 50, 4, 4);
+  const Box2d imageEdge = Box2d::FromXYWH(38, 60, 8, 8);
+  EXPECT_THAT(app.hitTestRect(emptyCorner), testing::IsEmpty());
+  EXPECT_THAT(ElementIds(app.hitTestRect(imageEdge)), testing::ElementsAre("instance"));
+
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterUseEdit(*instance));
+  EXPECT_THAT(app.hitTestRect(emptyCorner), testing::IsEmpty());
+  EXPECT_THAT(ElementIds(app.hitTestRect(imageEdge)), testing::ElementsAre("image"));
+}
+
 TEST(EditorAppTest, HitTestRectReturnsEmptyWithoutDocument) {
   EditorApp app;
   EXPECT_TRUE(app.hitTestRect(Box2d::FromXYWH(0.0, 0.0, 100.0, 100.0)).empty());
