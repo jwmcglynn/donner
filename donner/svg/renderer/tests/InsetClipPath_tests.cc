@@ -145,9 +145,13 @@ TEST(InsetClipPath, InheritedFontMetricUnitsUseDeclaringMetrics) {
         "<g style='font-size:20px;line-height:40px;clip-path:inset(" + std::string(value) +
         ") view-box'><rect width='64' height='64' fill='red' "
         "style='font-size:40px;line-height:80px;clip-path:inherit'/></g>");
-    const auto control = RenderInsetScene(
-        "<g style='font-size:20px;line-height:40px;clip-path:inset(" + std::string(value) +
-        ") view-box'><rect width='64' height='64' fill='red'/></g>");
+    // The child explicitly inherits a clip, so both group and child apply it. Keep the same
+    // clip depth in the control: clipping a fractional edge twice changes its coverage on Geode.
+    const std::string declaringStyle =
+        "font-size:20px;line-height:40px;clip-path:inset(" + std::string(value) + ") view-box";
+    const auto control = RenderInsetScene("<g style='" + declaringStyle +
+                                          "'><rect width='64' height='64' fill='red' style='" +
+                                          declaringStyle + "'/></g>");
     editor::tests::CompareBitmapToBitmap(actual, control, "inset_inherited_declaring_metrics",
                                          editor::tests::PixelmatchIdentityParams());
   }
