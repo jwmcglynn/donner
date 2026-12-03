@@ -65,6 +65,11 @@ public:
     StrokeLinejoin strokeLinejoin = StrokeLinejoin::Miter;
     double strokeMiterlimit = 4.0;
   };
+  struct OccurrenceGeometry {
+    Path pathLocal;
+    Transform2d worldFromGeometry;
+    OccurrenceComputedStyle style;
+  };
   /// The public hit target and the authored counterparts of any instantiated descendants.
   struct PointerTarget {
     SVGGraphicsElement element;
@@ -247,6 +252,10 @@ public:
   /// Document-space geometry paths painted by one rendered `<use>` occurrence.
   /// Definition-only and offscreen resource instances are excluded.
   std::vector<Path> occurrenceGeometryPaths(const SVGGraphicsElement& use);
+
+  /// Per-element geometry instantiated for one rendered `<use>` occurrence.
+  std::vector<std::vector<OccurrenceGeometry>> occurrenceGeometries(
+      const SVGGraphicsElement& use, std::span<const SVGElement> elements);
 
   /// World bounds of authored elements as instantiated inside one rendered `<use>`.
   std::vector<std::optional<Box2d>> occurrenceWorldBounds(const SVGGraphicsElement& use,

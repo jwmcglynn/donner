@@ -163,6 +163,128 @@ TEST(SelectionAabbTest, XrayOutlinePreservesOrdinaryUseSilhouette) {
   EXPECT_FALSE(outline.isInside({81.0, 41.0}));
 }
 
+TEST(SelectionAabbTest, UseSnapshotUsesOccurrenceResolvedGeometry) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="300" height="160">
+      <defs>
+        <g id="tile" transform="scale(2)">
+          <rect id="unit" width="1em" height="1em"/>
+        </g>
+      </defs>
+      <g transform="translate(10 20)">
+        <use id="small" href="#tile" font-size="10"/>
+      </g>
+      <g transform="translate(100 20) scale(2)">
+        <use id="large" href="#tile" font-size="20"/>
+      </g>
+    </svg>)svg"));
+  const auto source = app.document().document().querySelector("#unit");
+  const auto small = app.document().document().querySelector("#small");
+  const auto large = app.document().document().querySelector("#large");
+  ASSERT_THAT(source, testing::Optional(testing::_));
+  ASSERT_THAT(small, testing::Optional(testing::_));
+  ASSERT_THAT(large, testing::Optional(testing::_));
+
+  const auto snapshotForUse = [](const svg::SVGElement& element) {
+    const auto use = element.cast<svg::SVGUseElement>();
+    const auto reference = use.instanceReference();
+    EXPECT_THAT(reference, testing::Optional(testing::_));
+    if (!reference) {
+      return std::vector<Box2d>();
+    }
+    const std::array<svg::SVGElement, 1> selection{reference->source};
+    return SnapshotSelectionWorldBoundsForUse(selection, use.cast<svg::SVGGraphicsElement>(),
+                                              reference->instanceFromSource);
+  };
+
+  const auto smallBounds = snapshotForUse(*small);
+  const auto largeBounds = snapshotForUse(*large);
+  const std::array<svg::SVGElement, 1> sourceSelection{*source};
+  const auto sourceBounds = SnapshotSelectionWorldBounds(sourceSelection);
+  ASSERT_THAT(smallBounds, testing::SizeIs(1));
+  ASSERT_THAT(largeBounds, testing::SizeIs(1));
+  ASSERT_THAT(sourceBounds, testing::SizeIs(1));
+  EXPECT_THAT(smallBounds.front(), BoxFromXYWHIs(10.0, 20.0, 20.0, 20.0));
+  EXPECT_THAT(largeBounds.front(), BoxFromXYWHIs(100.0, 20.0, 80.0, 80.0));
+  EXPECT_DOUBLE_EQ(sourceBounds.front().width(), 24.0);
+  EXPECT_DOUBLE_EQ(sourceBounds.front().height(), 24.0);
+}
+
+TEST(SelectionAabbTest, UseSnapshotBindsStyleToEachRepeatedOccurrence) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <defs>
+        <rect id="unit" width="10" height="10"/>
+        <g id="cluster">
+          <use href="#unit" transform="translate(10 0)" stroke="black" stroke-width="2"/>
+          <use href="#unit" transform="translate(40 0)" stroke="black" stroke-width="10"/>
+        </g>
+      </defs>
+      <use id="instance" href="#cluster" x="20" y="20"/>
+    </svg>)svg"));
+  const auto source = app.document().document().querySelector("#unit");
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(source, testing::Optional(testing::_));
+  ASSERT_THAT(instance, testing::Optional(testing::_));
+  auto use = instance->cast<svg::SVGUseElement>();
+  const auto reference = use.instanceReference();
+  ASSERT_THAT(reference, testing::Optional(testing::_));
+
+  const std::array<svg::SVGElement, 1> selection{*source};
+  const auto bounds = SnapshotSelectionWorldBoundsForUse(
+      selection, use.cast<svg::SVGGraphicsElement>(), reference->instanceFromSource);
+  ASSERT_THAT(bounds, testing::ElementsAre(BoxFromXYWHIs(29.0, 15.0, 46.0, 20.0)));
+
+  const std::array<svg::SVGElement, 2> duplicateRequest{*source, *source};
+  svg::DonnerController controller(use.ownerDocument());
+  const auto occurrences =
+      controller.occurrenceGeometries(use.cast<svg::SVGGraphicsElement>(), duplicateRequest);
+  ASSERT_THAT(occurrences, testing::ElementsAre(testing::SizeIs(2), testing::SizeIs(2)));
+  for (const auto& duplicate : occurrences) {
+    std::vector<double> widths;
+    for (const auto& occurrence : duplicate) {
+      widths.push_back(occurrence.style.strokeWidth);
+    }
+    EXPECT_THAT(widths, testing::UnorderedElementsAre(2.0, 10.0));
+  }
+}
+
+TEST(SelectionAabbTest, UseSnapshotRetainsDirectAndNestedOccurrencesOfOneSource) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <defs>
+        <g id="mixed" stroke="black" stroke-width="2">
+          <rect id="unit" width="10" height="10"/>
+          <use href="#unit" transform="translate(40 0)" stroke-width="10"/>
+        </g>
+      </defs>
+      <use id="instance" href="#mixed" x="20" y="20"/>
+    </svg>)svg"));
+  const auto source = app.document().document().querySelector("#unit");
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(source, testing::Optional(testing::_));
+  ASSERT_THAT(instance, testing::Optional(testing::_));
+  auto use = instance->cast<svg::SVGUseElement>();
+  const auto reference = use.instanceReference();
+  ASSERT_THAT(reference, testing::Optional(testing::_));
+
+  const std::array<svg::SVGElement, 1> selection{*source};
+  EXPECT_THAT(SnapshotSelectionWorldBoundsForUse(selection, use.cast<svg::SVGGraphicsElement>(),
+                                                 reference->instanceFromSource),
+              testing::ElementsAre(BoxFromXYWHIs(19.0, 15.0, 56.0, 20.0)));
+
+  svg::DonnerController controller(use.ownerDocument());
+  const auto occurrences =
+      controller.occurrenceGeometries(use.cast<svg::SVGGraphicsElement>(), selection);
+  ASSERT_THAT(occurrences, testing::ElementsAre(testing::SizeIs(2)));
+  EXPECT_THAT((std::vector<double>{occurrences[0][0].style.strokeWidth,
+                                   occurrences[0][1].style.strokeWidth}),
+              testing::UnorderedElementsAre(2.0, 10.0));
+}
+
 TEST(SelectionAabbTest, UseSnapshotMeasuresTextWithOccurrenceFontSize) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(

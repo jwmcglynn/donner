@@ -3,8 +3,10 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
@@ -17,19 +19,107 @@ namespace donner::svg {
 
 namespace {
 
-void PopulateOccurrenceStroke(EntityHandle styleHandle,
-                              DonnerController::TextOccurrenceGeometry& result) {
-  const auto* style = styleHandle.try_get<components::ComputedStyleComponent>();
-  if (!style || !style->properties()) {
-    return;
+DonnerController::OccurrenceComputedStyle ReadOccurrenceStrokeStyle(EntityHandle styleHandle) {
+  DonnerController::OccurrenceComputedStyle result;
+  const auto* computed = styleHandle.try_get<components::ComputedStyleComponent>();
+  if (computed == nullptr || computed->properties() == nullptr) {
+    return result;
   }
-  const PropertyRegistry& properties = *style->properties();
+  const PropertyRegistry& properties = *computed->properties();
   result.strokePainted = !properties.stroke.get().value().is<PaintServer::None>();
   result.strokeWidth = components::ResolveComputedStrokeWidth(styleHandle);
   result.vectorEffect = properties.vectorEffect.get().value();
   result.strokeLinecap = properties.strokeLinecap.get().value();
   result.strokeLinejoin = properties.strokeLinejoin.get().value();
   result.strokeMiterlimit = properties.strokeMiterlimit.get().value();
+  return result;
+}
+
+void PopulateOccurrenceStroke(EntityHandle styleHandle,
+                              DonnerController::TextOccurrenceGeometry& result) {
+  const auto style = ReadOccurrenceStrokeStyle(styleHandle);
+  result.strokePainted = style.strokePainted;
+  result.strokeWidth = style.strokeWidth;
+  result.vectorEffect = style.vectorEffect;
+  result.strokeLinecap = style.strokeLinecap;
+  result.strokeLinejoin = style.strokeLinejoin;
+  result.strokeMiterlimit = style.strokeMiterlimit;
+}
+
+struct UseOccurrenceGeometry {
+  Entity dataEntity;
+  std::vector<Entity> instancePath;
+  DonnerController::OccurrenceGeometry geometry;
+};
+
+bool IsInRenderedSubtree(Registry& registry, Entity entity, Entity root) {
+  for (Entity current = entity; current != entt::null;) {
+    if (current == root) {
+      return true;
+    }
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
+    if (tree == nullptr) {
+      return false;
+    }
+    current = tree->parent();
+  }
+  return false;
+}
+
+bool HasGeometryShadowHostAncestor(Registry& registry, Entity entity, Entity shadowRoot) {
+  const auto* tree = registry.try_get<donner::components::TreeComponent>(entity);
+  for (Entity ancestor = tree ? tree->parent() : entt::null;
+       ancestor != entt::null && ancestor != shadowRoot;) {
+    if (registry.all_of<components::ComputedShadowTreeComponent>(ancestor)) {
+      const auto* path = components::ShapeSystem::geometryHandle(EntityHandle(registry, ancestor))
+                             .try_get<components::ComputedPathComponent>();
+      if (path != nullptr && !path->spline.empty()) {
+        return true;
+      }
+    }
+    const auto* ancestorTree = registry.try_get<donner::components::TreeComponent>(ancestor);
+    ancestor = ancestorTree ? ancestorTree->parent() : entt::null;
+  }
+  return false;
+}
+
+std::vector<UseOccurrenceGeometry> CollectUseOccurrenceGeometries(Registry& registry,
+                                                                  Entity shadowRoot) {
+  std::vector<UseOccurrenceGeometry> result;
+  for (const Entity entity : registry.view<const components::RenderingInstanceComponent>()) {
+    const auto& instance = registry.get<const components::RenderingInstanceComponent>(entity);
+    if (!instance.visible || instance.feImageFragment ||
+        !IsInRenderedSubtree(registry, entity, shadowRoot) ||
+        HasGeometryShadowHostAncestor(registry, entity, shadowRoot)) {
+      continue;
+    }
+    const auto* computed = components::ShapeSystem::geometryHandle(EntityHandle(registry, entity))
+                               .try_get<components::ComputedPathComponent>();
+    if (computed != nullptr && !computed->spline.empty()) {
+      result.push_back(UseOccurrenceGeometry{
+          instance.dataEntity, components::RenderingContext::ShadowEventPath(registry, entity),
+          DonnerController::OccurrenceGeometry{
+              computed->spline, instance.worldFromEntityTransform,
+              ReadOccurrenceStrokeStyle(instance.styleHandle(registry))}});
+    }
+  }
+  return result;
+}
+
+std::vector<DonnerController::OccurrenceGeometry> SelectOccurrenceGeometries(
+    std::span<const UseOccurrenceGeometry> occurrences, Entity requestedEntity) {
+  const auto matches = [requestedEntity](const UseOccurrenceGeometry& occurrence) {
+    return occurrence.dataEntity == requestedEntity ||
+           std::ranges::find(occurrence.instancePath, requestedEntity) !=
+               occurrence.instancePath.end();
+  };
+  std::vector<DonnerController::OccurrenceGeometry> result;
+  for (const auto& occurrence : occurrences) {
+    if (matches(occurrence)) {
+      result.push_back(occurrence.geometry);
+    }
+  }
+  return result;
 }
 
 }  // namespace
@@ -280,7 +370,9 @@ std::optional<DonnerController::TextOccurrenceGeometry> DonnerController::textOc
     result.lineHeight = geometry.lineHeightPx;
     result.ascent = geometry.ascentPx;
     result.descent = geometry.descentPx;
-    PopulateOccurrenceStroke(EntityHandle(registry, *occurrenceEntity), result);
+    const auto& instance =
+        registry.get<const components::RenderingInstanceComponent>(*occurrenceEntity);
+    PopulateOccurrenceStroke(instance.styleHandle(registry), result);
     result.characters.reserve(geometry.characters.size());
     for (const auto& character : geometry.characters) {
       result.characters.push_back(TextOccurrenceGeometry::Character{
@@ -316,18 +408,7 @@ DonnerController::occurrenceComputedStyles(const SVGGraphicsElement& use,
             use.entityHandle().entity()) {
       continue;
     }
-    const EntityHandle styleHandle = instance.styleHandle(registry);
-    const auto* computed = styleHandle.try_get<components::ComputedStyleComponent>();
-    if (computed != nullptr && computed->properties() != nullptr) {
-      const PropertyRegistry& properties = *computed->properties();
-      result[found->second] = OccurrenceComputedStyle{
-          .strokePainted = !properties.stroke.get().value().is<PaintServer::None>(),
-          .strokeWidth = components::ResolveComputedStrokeWidth(styleHandle),
-          .vectorEffect = properties.vectorEffect.get().value(),
-          .strokeLinecap = properties.strokeLinecap.get().value(),
-          .strokeLinejoin = properties.strokeLinejoin.get().value(),
-          .strokeMiterlimit = properties.strokeMiterlimit.get().value()};
-    }
+    result[found->second] = ReadOccurrenceStrokeStyle(instance.styleHandle(registry));
   }
   return result;
 }
@@ -336,22 +417,52 @@ std::vector<Path> DonnerController::occurrenceGeometryPaths(const SVGGraphicsEle
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();
   std::vector<Path> result;
-  if (use.entityHandle().registry() != &registry ||
-      !components::RenderingContext(registry).useReference(use.entityHandle().entity())) {
+  if (use.entityHandle().registry() != &registry) {
+    return result;
+  }
+  const auto reference =
+      components::RenderingContext(registry).useReference(use.entityHandle().entity());
+  if (!reference) {
+    return result;
+  }
+  const auto* tree =
+      registry.try_get<components::ComputedShadowTreeComponent>(use.entityHandle().entity());
+  if (tree == nullptr || !tree->mainBranch || tree->mainBranch->shadowRoot() == entt::null) {
     return result;
   }
 
-  for (const Entity entity : registry.view<const components::RenderingInstanceComponent>()) {
-    const auto& instance = registry.get<const components::RenderingInstanceComponent>(entity);
-    if (!instance.visible || instance.feImageFragment ||
-        components::RenderingContext::EventTargetEntity(registry, entity) !=
-            use.entityHandle().entity()) {
-      continue;
-    }
-    const auto* computed = components::ShapeSystem::geometryHandle(EntityHandle(registry, entity))
-                               .try_get<components::ComputedPathComponent>();
-    if (computed != nullptr && !computed->spline.empty()) {
-      result.push_back(computed->spline.transformed(instance.worldFromEntityTransform));
+  for (const auto& occurrence :
+       CollectUseOccurrenceGeometries(registry, tree->mainBranch->shadowRoot())) {
+    result.push_back(
+        occurrence.geometry.pathLocal.transformed(occurrence.geometry.worldFromGeometry));
+  }
+  return result;
+}
+
+std::vector<std::vector<DonnerController::OccurrenceGeometry>>
+DonnerController::occurrenceGeometries(const SVGGraphicsElement& use,
+                                       std::span<const SVGElement> elements) {
+  const auto access = document_.writeAccess();
+  Registry& registry = access.registry();
+  std::vector<std::vector<OccurrenceGeometry>> result(elements.size());
+  if (use.entityHandle().registry() != &registry) {
+    return result;
+  }
+  const auto reference =
+      components::RenderingContext(registry).useReference(use.entityHandle().entity());
+  if (!reference) {
+    return result;
+  }
+  const auto* tree =
+      registry.try_get<components::ComputedShadowTreeComponent>(use.entityHandle().entity());
+  if (tree == nullptr || !tree->mainBranch || tree->mainBranch->shadowRoot() == entt::null) {
+    return result;
+  }
+
+  const auto occurrences = CollectUseOccurrenceGeometries(registry, tree->mainBranch->shadowRoot());
+  for (std::size_t i = 0; i < elements.size(); ++i) {
+    if (elements[i].entityHandle().registry() == &registry) {
+      result[i] = SelectOccurrenceGeometries(occurrences, elements[i].entityHandle().entity());
     }
   }
   return result;
