@@ -787,7 +787,7 @@ _RENDER_WORKER_TEST_DEPS = [
     "//donner/svg/renderer/tests:mock_renderer_interface",
     "//donner/svg/renderer/tests:rgba_test_matchers",
     "//donner/svg/tests:parser_test_utils",
-    "@com_google_gtest//:gtest_main",
+    "@com_google_gtest//:gtest",
 ]
 
 donner_cc_test(

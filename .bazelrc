@@ -447,6 +447,9 @@ coverage --skip_incompatible_explicit_targets
 coverage:macos --test_env=LLVM_COV=/Library/Developer/CommandLineTools/usr/bin/llvm-cov
 coverage:macos --test_env=LLVM_PROFDATA=/Library/Developer/CommandLineTools/usr/bin/llvm-profdata
 
+# Tracy starts sampling threads during process initialization, racing its own allocator
+# before instrumented RenderWorker tests reach main. Coverage uses LLVM's counters.
+build:coverage --//build_defs:enable_tracy=false
 build:coverage --cxxopt=-DNDEBUG
 build:coverage --experimental_generate_llvm_lcov
 build:coverage --features=llvm_coverage_map_format
