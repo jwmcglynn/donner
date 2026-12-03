@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -689,12 +690,15 @@ void ScopeRecordingStyle(xml::XMLNode node, std::string_view scope, std::string_
   }
 }
 
-bool SubtreeHasAttribute(xml::XMLNode node, std::string_view name) {
-  if (node.getAttribute(name)) {
-    return true;
+bool SubtreeHasAttributeLocalName(xml::XMLNode node, std::string_view name) {
+  for (const auto& attribute : node.attributes()) {
+    if (attribute.name == name) {
+      return true;
+    }
   }
   for (auto child = node.firstChild(); child; child = child->nextSibling()) {
-    if (child->type() == xml::XMLNode::Type::Element && SubtreeHasAttribute(*child, name)) {
+    if (child->type() == xml::XMLNode::Type::Element &&
+        SubtreeHasAttributeLocalName(*child, name)) {
       return true;
     }
   }
@@ -703,11 +707,116 @@ bool SubtreeHasAttribute(xml::XMLNode node, std::string_view name) {
 
 std::string UniqueRecordingMarker(xml::XMLNode root, std::string_view base) {
   std::string marker(base);
-  for (std::size_t suffix = 2; SubtreeHasAttribute(root, marker); ++suffix) {
+  for (std::size_t suffix = 2; SubtreeHasAttributeLocalName(root, marker); ++suffix) {
     marker = std::format("{}-{}", base, suffix);
   }
   return marker;
 }
+
+struct RecordingSelectorMirrors {
+  std::map<std::string, std::string> byLocalName;
+};
+
+void AddRecordingSelectorMirrors(const xml::XMLNode& source, xml::XMLNode copy,
+                                 const RecordingSelectorMirrors& mirrors) {
+  for (const auto& name : source.attributes()) {
+    const auto mirror = mirrors.byLocalName.find(name.name.str());
+    if (mirror != mirrors.byLocalName.end()) {
+      copy.setAttribute(xml::XMLQualifiedName(name.namespacePrefix, RcString(mirror->second)),
+                        *source.getAttribute(name));
+    }
+  }
+  auto sourceChild = source.firstChild();
+  auto copyChild = copy.firstChild();
+  while (sourceChild && copyChild) {
+    if (sourceChild->type() == xml::XMLNode::Type::Element &&
+        copyChild->type() == xml::XMLNode::Type::Element) {
+      AddRecordingSelectorMirrors(*sourceChild, *copyChild, mirrors);
+    }
+    sourceChild = sourceChild->nextSibling();
+    copyChild = copyChild->nextSibling();
+  }
+}
+
+struct SelectorAttributeTokenRange {
+  std::size_t first;
+  std::size_t end;
+  std::string_view localName;
+};
+
+const css::Token::Ident* SelectorIdentAt(std::span<const TokenSpan> tokens, std::size_t index) {
+  return index < tokens.size() ? tokens[index].token.tryGet<css::Token::Ident>() : nullptr;
+}
+
+bool SelectorDelimAt(std::span<const TokenSpan> tokens, std::size_t index, char value) {
+  const auto* delim =
+      index < tokens.size() ? tokens[index].token.tryGet<css::Token::Delim>() : nullptr;
+  return delim && delim->value == value;
+}
+
+std::optional<SelectorAttributeTokenRange> FindSelectorAttributeTokenRange(
+    std::span<const TokenSpan> tokens, std::size_t openIndex) {
+  std::size_t first = openIndex + 1u;
+  while (first < tokens.size() && tokens[first].token.is<css::Token::Whitespace>()) {
+    ++first;
+  }
+  const auto* firstIdent = SelectorIdentAt(tokens, first);
+  const bool emptyPrefix = SelectorDelimAt(tokens, first, '|');
+  if (!firstIdent && !SelectorDelimAt(tokens, first, '*') && !emptyPrefix) {
+    return std::nullopt;
+  }
+  const std::size_t separator = first + 1u;
+  const bool prefixed =
+      SelectorDelimAt(tokens, separator, '|') && SelectorIdentAt(tokens, separator + 1u) != nullptr;
+  const std::size_t localIndex = emptyPrefix ? first + 1u : (prefixed ? separator + 1u : first);
+  const auto* local = SelectorIdentAt(tokens, localIndex);
+  if (!local) {
+    return std::nullopt;
+  }
+  const std::size_t end = localIndex + 1u;
+  return SelectorAttributeTokenRange{localIndex, end, local->value};
+}
+
+void AppendAttributeMirrorReplacements(std::string_view text, const SourceRange& range,
+                                       xml::XMLNode root, RecordingSelectorMirrors& mirrors,
+                                       std::vector<CssTextReplacement>& replacements) {
+  if (!range.start.offset || !range.end.offset) {
+    return;
+  }
+  const std::size_t start = *range.start.offset;
+  const auto tokens = tokenizeCss(text.substr(start, *range.end.offset - start));
+  for (std::size_t i = 0; i < tokens.size(); ++i) {
+    if (!tokens[i].token.is<css::Token::SquareBracket>()) {
+      continue;
+    }
+    const auto attribute = FindSelectorAttributeTokenRange(tokens, i);
+    if (!attribute) {
+      continue;
+    }
+    auto [mirror, inserted] = mirrors.byLocalName.try_emplace(std::string(attribute->localName));
+    if (inserted) {
+      mirror->second = UniqueRecordingMarker(root, "data-donner-recording-original-attribute-" +
+                                                       std::to_string(mirrors.byLocalName.size()));
+    }
+    replacements.push_back({.start = start + tokens[attribute->first].start,
+                            .end = start + tokens[attribute->end - 1u].end,
+                            .bytes = mirror->second});
+  }
+}
+
+void RewriteRecordingAttributeSelectors(xml::XMLNode node, RecordingSelectorMirrors& mirrors) {
+  RewriteRecordingSelectors(
+      node, [&](std::string_view text, const SourceRange& range, const css::ComplexSelector&,
+                std::vector<CssTextReplacement>& replacements) {
+        AppendAttributeMirrorReplacements(text, range, node, mirrors, replacements);
+      });
+  for (auto child = node.firstChild(); child; child = child->nextSibling()) {
+    if (child->type() == xml::XMLNode::Type::Element) {
+      RewriteRecordingAttributeSelectors(*child, mirrors);
+    }
+  }
+}
+
 void AppendGlyphGuard(std::string_view text, const SourceRange& range,
                       const css::ComplexSelector& selector, const std::string& guard,
                       std::vector<CssTextReplacement>& replacements) {
@@ -772,7 +881,10 @@ xml::XMLNode InlineRecordingArtwork(xml::XMLDocument& doc, std::string_view id,
   for (const auto& original : ids) {
     names.insertOrAssign(original, std::string(id) + "-" + original);
   }
+  RecordingSelectorMirrors mirrors;
   auto copy = cloneElementWithRenames(doc, root, names);
+  RewriteRecordingAttributeSelectors(copy, mirrors);
+  AddRecordingSelectorMirrors(root, copy, mirrors);
   if (!copy.getAttribute("viewBox")) {
     copy.setAttribute("viewBox", "0 0 " + copy.getAttribute("width").value_or(RcString("1")).str() +
                                      " " +

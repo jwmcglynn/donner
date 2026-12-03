@@ -250,8 +250,8 @@ TEST(SessionSvgRecordingTest, AttributeSelectorChangeUsesSeparateScenes) {
     ASSERT_TRUE(recording.appendFrame(Time(x == 0 ? 0 : 100), Sample(bounds, art)));
   }
   const std::string output = recording.toSvg(Time(200));
-  EXPECT_THAT(output, HasSubstr("<rect display=\"inline\" height=\"8\" width=\"8\" x=\"0\""));
-  EXPECT_THAT(output, HasSubstr("<rect display=\"none\" height=\"8\" width=\"8\" x=\"20\""));
+  EXPECT_THAT(output, HasSubstr("display=\"inline\" height=\"8\" width=\"8\" x=\"0\""));
+  EXPECT_THAT(output, HasSubstr("display=\"none\" height=\"8\" width=\"8\" x=\"20\""));
   EXPECT_THAT(output, Not(HasSubstr("attributeName=\"x\"")));
   auto warnings = ParseWarningSink::Disabled();
   auto parsed = svg::parser::SVGParser::ParseSVG(output, warnings);
@@ -267,6 +267,97 @@ TEST(SessionSvgRecordingTest, AttributeSelectorChangeUsesSeparateScenes) {
   EXPECT_THAT(svg::test::PixelAt(draw(0.15), 24, 4), svg::test::Rgba(0, 0, 255, 255));
 }
 
+TEST(SessionSvgRecordingTest, StylesheetOverrideKeepsPresentationAttributeEditsDiscrete) {
+  const Box2d bounds = Box2d::FromXYWH(0, 0, 16, 16);
+  SessionSvgRecording recording;
+  for (const std::string_view fill : {"blue", "green"}) {
+    const auto art = std::make_shared<const std::string>(std::format(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><style>rect {{ fill:red }}</style><rect width="16" height="16" fill="{}"/></svg>)",
+        fill));
+    ASSERT_TRUE(recording.appendFrame(Time(fill == "blue" ? 0 : 100), Sample(bounds, art)));
+  }
+  const std::string output = recording.toSvg(Time(200));
+  EXPECT_THAT(output, HasSubstr("id=\"artwork1\""));
+  EXPECT_THAT(output, Not(HasSubstr("attributeName=\"fill\"")));
+  auto warnings = ParseWarningSink::Disabled();
+  auto parsed = svg::parser::SVGParser::ParseSVG(output, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  auto doc = std::move(parsed).result();
+  for (const double time : {0.05, 0.15}) {
+    doc.setTime(time);
+    svg::Renderer renderer;
+    renderer.draw(doc);
+    EXPECT_THAT(svg::test::PixelAt(renderer.takeSnapshot(), 8, 8), svg::test::Rgba(255, 0, 0, 255));
+  }
+}
+
+TEST(SessionSvgRecordingTest, ImportantDisplayKeepsStructuralEditsDiscrete) {
+  const Box2d bounds = Box2d::FromXYWH(0, 0, 16, 16);
+  for (const std::string_view declaration : {"display:inline!important", "all:initial!important"}) {
+    SCOPED_TRACE(declaration);
+    SessionSvgRecording recording;
+    for (const bool present : {false, true}) {
+      const auto art = std::make_shared<const std::string>(std::format(
+          R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><style>rect {{ {}; fill:red }}</style>{}</svg>)",
+          declaration, present ? "<rect width=\"16\" height=\"16\"/>" : ""));
+      ASSERT_TRUE(recording.appendFrame(Time(present ? 100 : 0), Sample(bounds, art)));
+    }
+    const std::string output = recording.toSvg(Time(200));
+    EXPECT_THAT(output, HasSubstr("id=\"artwork1\""));
+    auto warnings = ParseWarningSink::Disabled();
+    auto parsed = svg::parser::SVGParser::ParseSVG(output, warnings);
+    ASSERT_FALSE(parsed.hasError());
+    auto doc = std::move(parsed).result();
+    for (const auto [time, alpha] : {std::pair(0.05, 0), std::pair(0.15, 255)}) {
+      doc.setTime(time);
+      svg::Renderer renderer;
+      renderer.draw(doc);
+      EXPECT_THAT(svg::test::PixelAt(renderer.takeSnapshot(), 8, 8),
+                  svg::test::Rgba(alpha, 0, 0, alpha));
+    }
+  }
+}
+
+TEST(SessionSvgRecordingTest, NamespacedIdAndHrefSelectorsObserveOriginalValues) {
+  const Box2d bounds = Box2d::FromXYWH(0, 0, 32, 16);
+  const auto art = std::make_shared<const std::string>(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+         viewBox="0 0 32 16">
+      <style>@namespace xlink url(http://www.w3.org/1999/xlink);
+        [id="item"][id^="it"][id$="tem"][id*="te"] { fill:red }
+        [id|="item"] { fill:blue!important }
+        [*|href="#item"] { opacity:.5 }
+        [|href="#item"] { display:inline }
+        [xlink|href="#other"][xlink|href^="#ot"][xlink|href$="her"] { visibility:visible }
+        [fill="url(#grad)"] { stroke:blue }
+      </style>
+      <defs><linearGradient id="grad"><stop stop-color="red"/></linearGradient>
+        <rect id="item" width="8" height="8" fill="url(#grad)"/>
+        <rect id="other" width="8" height="8" fill="red"/></defs>
+      <use x="0" y="0" href="#item" xlink:href="#other"/>
+      <use x="12" y="0" href="#item" xlink:href="#other"/>
+    </svg>)svg");
+  SessionSvgRecording recording;
+  ASSERT_TRUE(recording.appendFrame(Time(0), Sample(bounds, art)));
+  const std::string output = recording.toSvg(Time(100));
+  EXPECT_THAT(output, HasSubstr("data-donner-recording-original-attribute-"));
+  EXPECT_THAT(output, HasSubstr("=\"item\""));
+  EXPECT_THAT(output, HasSubstr("=\"#item\""));
+  EXPECT_THAT(output, HasSubstr("=\"#other\""));
+  EXPECT_THAT(output, HasSubstr("=\"url(#grad)\""));
+  EXPECT_THAT(output, HasSubstr("*|data-donner-recording-original-attribute-"));
+  EXPECT_THAT(output, HasSubstr("[|data-donner-recording-original-attribute-"));
+  EXPECT_THAT(output, HasSubstr("|=\"item\""));
+  auto warnings = ParseWarningSink::Disabled();
+  auto parsed = svg::parser::SVGParser::ParseSVG(output, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  svg::Renderer renderer;
+  renderer.draw(parsed.result());
+  const auto bitmap = renderer.takeSnapshot();
+  EXPECT_THAT(svg::test::PixelAt(bitmap, 4, 4), svg::test::Rgba(0, 0, 255, 128));
+  EXPECT_THAT(svg::test::PixelAt(bitmap, 16, 4), svg::test::Rgba(0, 0, 255, 128));
+}
+
 TEST(SessionSvgRecordingTest, SelectorObservableBaseAttributeSurvivesInlineOverride) {
   const Box2d bounds = Box2d::FromXYWH(0, 0, 16, 16);
   const auto art = std::make_shared<const std::string>(
@@ -274,7 +365,7 @@ TEST(SessionSvgRecordingTest, SelectorObservableBaseAttributeSurvivesInlineOverr
   SessionSvgRecording recording;
   ASSERT_TRUE(recording.appendFrame(Time(0), Sample(bounds, art)));
   const std::string output = recording.toSvg(Time(100));
-  EXPECT_THAT(output, HasSubstr("<rect height=\"8\" style=\"x:5px\" width=\"8\" x=\"0\""));
+  EXPECT_THAT(output, HasSubstr("height=\"8\" style=\"x:5px\" width=\"8\" x=\"0\""));
   EXPECT_THAT(output, HasSubstr("<rect height=\"8\" style=\"x:5px\" width=\"8\" y=\"8\"/>"));
   auto warnings = ParseWarningSink::Disabled();
   auto parsed = svg::parser::SVGParser::ParseSVG(output, warnings);

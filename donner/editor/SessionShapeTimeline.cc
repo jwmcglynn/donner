@@ -125,6 +125,7 @@ struct Revision {
   bool treePositionSensitive = false;
   std::set<std::string> selectorAttributeNames;
   bool selectorMatchesAnyAttribute = false;
+  std::set<std::string> stylesheetProperties;
   std::set<std::string> importantStylesheetProperties;
   // Link shape tracks from outside the captured DOM when an extra child could change a selector.
   std::vector<Node> linkedTracks;
@@ -147,6 +148,7 @@ void AccumulateRuleDependencies(const css::SelectorRule& rule, Revision& revisio
     revision.selectorAttributeNames.insert(name.str());
   }
   for (const auto& declaration : rule.declarations) {
+    revision.stylesheetProperties.insert(declaration.name.str());
     if (declaration.important) {
       revision.importantStylesheetProperties.insert(declaration.name.str());
     }
@@ -603,10 +605,16 @@ bool AdditionsHaveUniqueIds(const Revision& scene, const MergePlan& plan) {
   return true;
 }
 
+bool PropertyHasImportantStylesheetConflict(const Revision& scene, const Revision& current,
+                                            std::string_view name);
+
 bool StructuralEditCanShareScene(const Revision& scene, const Revision& current,
                                  const MergePlan& plan) {
-  return (plan.added.empty() && plan.hidden.empty()) ||
-         (!scene.treePositionSensitive && !current.treePositionSensitive);
+  if (plan.added.empty() && plan.hidden.empty()) {
+    return true;
+  }
+  return !scene.treePositionSensitive && !current.treePositionSensitive &&
+         !PropertyHasImportantStylesheetConflict(scene, current, "display");
 }
 
 bool MergePlanRequiresSeparateScene(const Revision& scene, const Revision& current,
@@ -683,6 +691,15 @@ bool PropertyHasImportantStylesheetConflict(const Revision& scene, const Revisio
          conflicts(current.importantStylesheetProperties);
 }
 
+bool PropertyHasStylesheetConflict(const Revision& scene, const Revision& current,
+                                   std::string_view name) {
+  const auto conflicts = [&](const std::set<std::string>& properties) {
+    return properties.contains("all") || properties.contains(std::string(name)) ||
+           ((name == "font-size" || name == "font-weight") && properties.contains("font"));
+  };
+  return conflicts(scene.stylesheetProperties) || conflicts(current.stylesheetProperties);
+}
+
 bool ChangedPropertyRequiresSeparateScene(const Revision& scene, const Revision& current,
                                           std::size_t sceneIndex, std::size_t currentIndex,
                                           std::string_view name, std::string_view value) {
@@ -698,6 +715,9 @@ bool ChangedPropertyRequiresSeparateScene(const Revision& scene, const Revision&
   }
   if (prior->second.back().value == value) {
     return false;
+  }
+  if (PropertyHasStylesheetConflict(scene, current, name)) {
+    return true;
   }
   if (name == "transform" &&
       (svg::parser::TransformParser::Parse(prior->second.back().value).hasError() ||
