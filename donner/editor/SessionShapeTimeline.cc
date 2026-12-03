@@ -65,8 +65,9 @@ struct InlineDeclaration {
 };
 
 // Promote editable inline declarations so their values can be sampled independently.
-void ExtractStyle(Node node, Attributes& values,
-                  std::vector<InlineDeclaration>& inlineDeclarations) {
+void ExtractStyle(Node node, Attributes& values, std::vector<InlineDeclaration>& inlineDeclarations,
+                  std::set<std::string>& importantProperties,
+                  const std::set<std::string>& protectedProperties, bool protectStyle) {
   const auto style = node.getAttribute("style");
   if (!style) {
     return;
@@ -74,12 +75,18 @@ void ExtractStyle(Node node, Attributes& values,
   std::vector<std::string_view> spellings;
   const auto declarations =
       css::parser::DeclarationListParser::ParseOnlyDeclarations(*style, nullptr, &spellings);
+  if (protectStyle) {
+    return;
+  }
   std::string retained;
   for (std::size_t i = 0; i < declarations.size(); ++i) {
     const std::string key = declarations[i].name.str();
     const auto spelling = spellings[i];
     inlineDeclarations.push_back({key, std::string(spelling)});
-    if (Animated(key)) {
+    if (declarations[i].important) {
+      importantProperties.insert(key);
+    }
+    if (Animated(key) && !protectedProperties.contains(key)) {
       auto value = spelling.substr(spelling.find(':') + 1);
       if (declarations[i].important) {
         value = value.substr(0, value.rfind('!'));
@@ -112,8 +119,13 @@ struct Revision {
   Time time;
   std::vector<std::optional<RcString>> inlineStyles;
   std::vector<std::vector<InlineDeclaration>> inlineDeclarations;
+  std::vector<std::set<std::string>> inlineImportantProperties;
+  std::vector<Attributes> authoredSelectorValues;
   std::vector<ElementHistory> history;
   bool treePositionSensitive = false;
+  std::set<std::string> selectorAttributeNames;
+  bool selectorMatchesAnyAttribute = false;
+  std::set<std::string> importantStylesheetProperties;
   // Link shape tracks from outside the captured DOM when an extra child could change a selector.
   std::vector<Node> linkedTracks;
   std::string targetPrefix;
@@ -127,7 +139,21 @@ struct Revision {
   }
 };
 
-bool HasTreePositionSensitiveStyle(Node node) {
+void AccumulateRuleDependencies(const css::SelectorRule& rule, Revision& revision) {
+  revision.treePositionSensitive |= rule.selector.dependsOnTreePosition();
+  std::vector<RcString> names;
+  rule.selector.collectAttributeSelectorNames(names, revision.selectorMatchesAnyAttribute);
+  for (const RcString& name : names) {
+    revision.selectorAttributeNames.insert(name.str());
+  }
+  for (const auto& declaration : rule.declarations) {
+    if (declaration.important) {
+      revision.importantStylesheetProperties.insert(declaration.name.str());
+    }
+  }
+}
+
+void AnalyzeStylesheetDependencies(Node node, Revision& revision) {
   if (node.tagName().name == "style") {
     std::string text;
     for (auto child = node.firstChild(); child; child = child->nextSibling()) {
@@ -138,32 +164,59 @@ bool HasTreePositionSensitiveStyle(Node node) {
     if (!text.empty()) {
       ParseWarningSink warnings = ParseWarningSink::Disabled();
       const auto sheet = css::parser::StylesheetParser::Parse(text, warnings);
-      if (std::ranges::any_of(sheet.rules(), [](const auto& rule) {
-            return rule.selector.dependsOnTreePosition();
-          })) {
-        return true;
+      for (const auto& rule : sheet.rules()) {
+        AccumulateRuleDependencies(rule, revision);
       }
     }
   }
   for (auto child = node.firstChild(); child; child = child->nextSibling()) {
-    if (child->type() == Node::Type::Element && HasTreePositionSensitiveStyle(*child)) {
-      return true;
+    if (child->type() == Node::Type::Element) {
+      AnalyzeStylesheetDependencies(*child, revision);
     }
   }
-  return false;
+}
+
+Attributes SelectorObservableValues(Node node, const Revision& revision) {
+  Attributes selectorValues;
+  for (const std::string& name : revision.selectorAttributeNames) {
+    if (const auto value = node.getAttribute(std::string_view(name))) {
+      selectorValues.emplace(name, value->str());
+    }
+  }
+  if (revision.selectorMatchesAnyAttribute) {
+    for (const auto& name : node.attributes()) {
+      if (const auto value = node.getAttribute(name)) {
+        selectorValues[std::string(name.name)] = value->str();
+      }
+    }
+  }
+  return selectorValues;
+}
+
+Attributes ExtractAnimatedValues(Node node, Revision& revision) {
+  Attributes values;
+  for (auto name : kAnimated) {
+    if (!revision.selectorMatchesAnyAttribute &&
+        !revision.selectorAttributeNames.contains(std::string(name))) {
+      if (auto value = node.getAttribute(name)) {
+        values.emplace(name, value->str());
+      }
+    }
+  }
+  ExtractStyle(
+      node, values, revision.inlineDeclarations.back(), revision.inlineImportantProperties.back(),
+      revision.selectorAttributeNames,
+      revision.selectorMatchesAnyAttribute || revision.selectorAttributeNames.contains("style"));
+  return values;
 }
 
 void Extract(Node node, Revision& revision) {
   revision.elements.push_back(node);
   revision.inlineStyles.push_back(node.getAttribute("style"));
   revision.inlineDeclarations.emplace_back();
-  Attributes values;
-  for (auto name : kAnimated) {
-    if (auto value = node.getAttribute(name)) {
-      values.emplace(name, value->str());
-    }
-  }
-  ExtractStyle(node, values, revision.inlineDeclarations.back());
+  revision.inlineImportantProperties.emplace_back();
+  revision.authoredSelectorValues.push_back(SelectorObservableValues(node, revision));
+  Attributes values = ExtractAnimatedValues(node, revision);
   // Attribute presence is structural: an absent value may come from CSS or an ancestor.
   // Preserve that distinction when matching elements across revisions.
   for (const auto& [name, value] : values) {
@@ -188,7 +241,7 @@ std::optional<Revision> Parse(const SessionArtworkRevision& sample) {
       continue;
     }
     Revision result{doc, *node, {}, {}, {}, sample.time};
-    result.treePositionSensitive = HasTreePositionSensitiveStyle(*node);
+    AnalyzeStylesheetDependencies(*node, result);
     Extract(*node, result);
     result.structure = node->serializeToString(0, false).str();
     return result;
@@ -514,6 +567,8 @@ void AddBranch(Revision& scene, const Revision& current, Node dest, Node src,
   scene.elements.push_back(dest);
   scene.inlineStyles.push_back(current.inlineStyles[index]);
   scene.inlineDeclarations.push_back(current.inlineDeclarations[index]);
+  scene.inlineImportantProperties.push_back(current.inlineImportantProperties[index]);
+  scene.authoredSelectorValues.push_back(current.authoredSelectorValues[index]);
   auto& history = scene.history.emplace_back();
   if (top) {
     RecordHidden(history, scene.time, scene.time);
@@ -554,6 +609,10 @@ bool StructuralEditCanShareScene(const Revision& scene, const Revision& current,
          (!scene.treePositionSensitive && !current.treePositionSensitive);
 }
 
+bool MergePlanRequiresSeparateScene(const Revision& scene, const Revision& current,
+                                    const MergePlan& plan, const IndexMap& old,
+                                    const IndexMap& incoming);
+
 bool MergeRevision(Revision& scene, Revision& current) {
   MergePlan plan;
   if (!MatchBranch(scene.root, current.root, plan) || !std::ranges::all_of(plan.hidden, Drawable)) {
@@ -564,6 +623,9 @@ bool MergeRevision(Revision& scene, Revision& current) {
     return false;
   }
   if (!StructuralEditCanShareScene(scene, current, plan)) {
+    return false;
+  }
+  if (MergePlanRequiresSeparateScene(scene, current, plan, old, incoming)) {
     return false;
   }
   for (const auto& [a, b] : plan.matched) {
@@ -611,6 +673,75 @@ bool NeedsSeparateSelectorScene(const Revision& scene, const Revision& current) 
          (!scene.sameStructure(current) || !CanLinkChangedTracks(scene, current));
 }
 
+bool PropertyHasImportantStylesheetConflict(const Revision& scene, const Revision& current,
+                                            std::string_view name) {
+  const auto conflicts = [&](const std::set<std::string>& properties) {
+    return properties.contains("all") || properties.contains(std::string(name)) ||
+           ((name == "font-size" || name == "font-weight") && properties.contains("font"));
+  };
+  return conflicts(scene.importantStylesheetProperties) ||
+         conflicts(current.importantStylesheetProperties);
+}
+
+bool ChangedPropertyRequiresSeparateScene(const Revision& scene, const Revision& current,
+                                          std::size_t sceneIndex, std::size_t currentIndex,
+                                          std::string_view name, std::string_view value) {
+  const std::string key(name);
+  const auto prior = scene.history[sceneIndex].find(key);
+  if (prior == scene.history[sceneIndex].end() || prior->second.back().value == value) {
+    return false;
+  }
+  if (name == "transform" &&
+      (svg::parser::TransformParser::Parse(prior->second.back().value).hasError() ||
+       svg::parser::TransformParser::Parse(value).hasError())) {
+    return true;
+  }
+  return (scene.inlineImportantProperties[sceneIndex].contains(key) ||
+          current.inlineImportantProperties[currentIndex].contains(key)) &&
+         PropertyHasImportantStylesheetConflict(scene, current, name);
+}
+
+bool MergePlanRequiresSeparateScene(const Revision& scene, const Revision& current,
+                                    const MergePlan& plan, const IndexMap& old,
+                                    const IndexMap& incoming) {
+  for (const auto& [a, b] : plan.matched) {
+    const std::size_t oldIndex = old.at(a.entityHandle().entity());
+    const std::size_t currentIndex = incoming.at(b.entityHandle().entity());
+    if (scene.authoredSelectorValues[oldIndex] != current.authoredSelectorValues[currentIndex]) {
+      return true;
+    }
+    for (const auto& [name, value] : current.values[currentIndex]) {
+      if (ChangedPropertyRequiresSeparateScene(scene, current, oldIndex, currentIndex, name,
+                                               value)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool ChangedValuesRequireSeparateScene(const Revision& scene, const Revision& current) {
+  if (!scene.sameStructure(current)) {
+    return false;
+  }
+  if (scene.authoredSelectorValues != current.authoredSelectorValues) {
+    return true;
+  }
+  for (std::size_t i = 0; i < current.values.size(); ++i) {
+    for (const auto& [name, value] : current.values[i]) {
+      if (ChangedPropertyRequiresSeparateScene(scene, current, i, i, name, value)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool NeedsSeparateScene(const Revision& scene, const Revision& current) {
+  return NeedsSeparateSelectorScene(scene, current) ||
+         ChangedValuesRequireSeparateScene(scene, current);
+}
+
 void WriteShapeTracks(Revision& scene, std::size_t start, Time first, Time duration) {
   if (scene.treePositionSensitive) {
     scene.targetPrefix = std::format("artwork{}-", start);
@@ -647,7 +778,7 @@ std::string AnimateSessionShapes(std::span<const SessionArtworkRevision> revisio
     if (!current) {
       return {};
     }
-    if (scene && NeedsSeparateSelectorScene(*scene, *current)) {
+    if (scene && NeedsSeparateScene(*scene, *current)) {
       flush();
     }
     if (scene && scene->needsMergePlan(*current, merged)) {

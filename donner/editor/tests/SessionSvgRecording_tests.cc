@@ -240,6 +240,128 @@ TEST(SessionSvgRecordingTest, ConstantInlinePaintKeepsPrecedenceWhileGeometryAni
   EXPECT_THAT(svg::test::PixelAt(draw(0.15), 20, 4), svg::test::Rgba(255, 0, 0, 255));
 }
 
+TEST(SessionSvgRecordingTest, AttributeSelectorChangeUsesSeparateScenes) {
+  const Box2d bounds = Box2d::FromXYWH(0, 0, 32, 16);
+  SessionSvgRecording recording;
+  for (const int x : {0, 20}) {
+    const auto art = std::make_shared<const std::string>(std::format(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16"><style>rect {{ fill:blue }} rect[x="0"] {{ fill:red }}</style><rect x="{}" width="8" height="8"/></svg>)",
+        x));
+    ASSERT_TRUE(recording.appendFrame(Time(x == 0 ? 0 : 100), Sample(bounds, art)));
+  }
+  const std::string output = recording.toSvg(Time(200));
+  EXPECT_THAT(output, HasSubstr("<rect display=\"inline\" height=\"8\" width=\"8\" x=\"0\""));
+  EXPECT_THAT(output, HasSubstr("<rect display=\"none\" height=\"8\" width=\"8\" x=\"20\""));
+  EXPECT_THAT(output, Not(HasSubstr("attributeName=\"x\"")));
+  auto warnings = ParseWarningSink::Disabled();
+  auto parsed = svg::parser::SVGParser::ParseSVG(output, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  auto doc = std::move(parsed).result();
+  const auto draw = [&](double time) {
+    doc.setTime(time);
+    svg::Renderer renderer;
+    renderer.draw(doc);
+    return renderer.takeSnapshot();
+  };
+  EXPECT_THAT(svg::test::PixelAt(draw(0.05), 4, 4), svg::test::Rgba(255, 0, 0, 255));
+  EXPECT_THAT(svg::test::PixelAt(draw(0.15), 24, 4), svg::test::Rgba(0, 0, 255, 255));
+}
+
+TEST(SessionSvgRecordingTest, SelectorObservableBaseAttributeSurvivesInlineOverride) {
+  const Box2d bounds = Box2d::FromXYWH(0, 0, 16, 16);
+  const auto art = std::make_shared<const std::string>(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><style>rect[x="0"] { fill:red!important }</style><rect x="0" width="8" height="8" style="x:5px"/><rect y="8" width="8" height="8" style="x:5px"/></svg>)");
+  SessionSvgRecording recording;
+  ASSERT_TRUE(recording.appendFrame(Time(0), Sample(bounds, art)));
+  const std::string output = recording.toSvg(Time(100));
+  EXPECT_THAT(output, HasSubstr("<rect height=\"8\" style=\"x:5px\" width=\"8\" x=\"0\""));
+  EXPECT_THAT(output, HasSubstr("<rect height=\"8\" style=\"x:5px\" width=\"8\" y=\"8\"/>"));
+  auto warnings = ParseWarningSink::Disabled();
+  auto parsed = svg::parser::SVGParser::ParseSVG(output, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  auto doc = std::move(parsed).result();
+  svg::Renderer renderer;
+  renderer.draw(doc);
+  EXPECT_THAT(svg::test::PixelAt(renderer.takeSnapshot(), 6, 4), svg::test::Rgba(255, 0, 0, 255));
+}
+
+TEST(SessionSvgRecordingTest, UnitBearingInlineTransformUsesSeparateScenes) {
+  const Box2d bounds = Box2d::FromXYWH(0, 0, 32, 16);
+  SessionSvgRecording recording;
+  for (const int x : {0, 16}) {
+    const auto art = std::make_shared<const std::string>(std::format(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16"><rect width="8" height="8" fill="red" style="transform:translate({}px, 0px)"/></svg>)svg",
+        x));
+    ASSERT_TRUE(recording.appendFrame(Time(x == 0 ? 0 : 100), Sample(bounds, art)));
+  }
+  const std::string output = recording.toSvg(Time(200));
+  EXPECT_THAT(output, HasSubstr("id=\"artwork1\""));
+  auto warnings = ParseWarningSink::Disabled();
+  auto parsed = svg::parser::SVGParser::ParseSVG(output, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  auto doc = std::move(parsed).result();
+  const auto draw = [&](double time) {
+    doc.setTime(time);
+    svg::Renderer renderer;
+    renderer.draw(doc);
+    return renderer.takeSnapshot();
+  };
+  EXPECT_THAT(svg::test::PixelAt(draw(0.05), 4, 4), svg::test::Rgba(255, 0, 0, 255));
+  EXPECT_THAT(svg::test::PixelAt(draw(0.15), 20, 4), svg::test::Rgba(255, 0, 0, 255));
+}
+
+TEST(SessionSvgRecordingTest, InsertionAndUnitTransformEditUseSeparateScenes) {
+  const Box2d bounds = Box2d::FromXYWH(0, 0, 32, 16);
+  const auto source = [](bool inserted) {
+    return std::make_shared<const std::string>(std::format(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16"><g>{}<rect id="old" width="8" height="8" fill="red" style="transform:translate({}px, 0px)"/></g></svg>)svg",
+        inserted ? R"(<rect id="new" y="8" width="8" height="8" fill="blue"/>)" : "",
+        inserted ? 16 : 0));
+  };
+  SessionSvgRecording recording;
+  ASSERT_TRUE(recording.appendFrame(Time(0), Sample(bounds, source(false))));
+  ASSERT_TRUE(recording.appendFrame(Time(100), Sample(bounds, source(true))));
+  const std::string output = recording.toSvg(Time(200));
+  EXPECT_THAT(output, HasSubstr("id=\"artwork1\""));
+  auto warnings = ParseWarningSink::Disabled();
+  auto parsed = svg::parser::SVGParser::ParseSVG(output, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  auto doc = std::move(parsed).result();
+  const auto draw = [&](double time) {
+    doc.setTime(time);
+    svg::Renderer renderer;
+    renderer.draw(doc);
+    return renderer.takeSnapshot();
+  };
+  EXPECT_THAT(svg::test::PixelAt(draw(0.05), 4, 4), svg::test::Rgba(255, 0, 0, 255));
+  EXPECT_THAT(svg::test::PixelAt(draw(0.15), 20, 4), svg::test::Rgba(255, 0, 0, 255));
+}
+
+TEST(SessionSvgRecordingTest, ImportantInlineAnimationConflictUsesSeparateScenes) {
+  const Box2d bounds = Box2d::FromXYWH(0, 0, 16, 16);
+  SessionSvgRecording recording;
+  for (const std::string_view fill : {"red", "blue"}) {
+    const auto art = std::make_shared<const std::string>(std::format(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><style>rect {{ fill:green!important }}</style><rect width="16" height="16" style="fill:{}!important"/></svg>)",
+        fill));
+    ASSERT_TRUE(recording.appendFrame(Time(fill == "red" ? 0 : 100), Sample(bounds, art)));
+  }
+  const std::string output = recording.toSvg(Time(200));
+  EXPECT_THAT(output, HasSubstr("id=\"artwork1\""));
+  auto warnings = ParseWarningSink::Disabled();
+  auto parsed = svg::parser::SVGParser::ParseSVG(output, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  auto doc = std::move(parsed).result();
+  const auto draw = [&](double time) {
+    doc.setTime(time);
+    svg::Renderer renderer;
+    renderer.draw(doc);
+    return renderer.takeSnapshot();
+  };
+  EXPECT_THAT(svg::test::PixelAt(draw(0.05), 8, 8), svg::test::Rgba(255, 0, 0, 255));
+  EXPECT_THAT(svg::test::PixelAt(draw(0.15), 8, 8), svg::test::Rgba(0, 0, 255, 255));
+}
+
 TEST(SessionSvgRecordingTest, StructuralSelectorInsertionUsesSeparateScenes) {
   const Box2d bounds = Box2d::FromXYWH(0, 0, 32, 16);
   const auto source = [](bool inserted) {
