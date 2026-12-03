@@ -1619,6 +1619,40 @@ TEST_F(SVGInvalidationTests, FreshStandaloneGeometryQueryDoesNotRequireRenderTre
   EXPECT_NEAR(rect.computedPathLength(), 100.0, 1e-3);
 }
 
+TEST_F(SVGInvalidationTests, TextQueryRefreshesViewportAfterStylesheetEdit) {
+  auto doc = parseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+    <style id="sheet">svg { width:100px }</style>
+    <text id="label" x="50%" y="20">X</text>
+  </svg>)svg");
+  auto label = doc.querySelector("#label");
+  auto sheet = doc.querySelector("#sheet");
+  ASSERT_THAT(label, testing::Optional(testing::_));
+  ASSERT_THAT(sheet, testing::Optional(testing::_));
+  auto text = label->cast<SVGTextElement>();
+  EXPECT_DOUBLE_EQ(text.getStartPositionOfChar(0).x, 50.0);
+  simulateRenderComplete(doc);
+
+  sheet->cast<SVGStyleElement>().setContents("svg { width:200px }");
+  EXPECT_DOUBLE_EQ(text.getStartPositionOfChar(0).x, 100.0);
+  EXPECT_TRUE(doc.hasPendingRenderInvalidation());
+}
+
+TEST_F(SVGInvalidationTests, ExplicitCanvasRecomputesAspectRatioAfterStylesheetEdit) {
+  auto doc = parseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
+    <style id="sheet">svg { height:100px }</style>
+  </svg>)svg");
+  doc.setCanvasSize(200, 200);
+  auto sheet = doc.querySelector("#sheet");
+  ASSERT_THAT(sheet, testing::Optional(testing::_));
+  std::ignore = doc.svgElement().getComputedStyle();
+  EXPECT_THAT(doc.canvasSize(), Vector2Eq(200, 200));
+  simulateRenderComplete(doc);
+
+  sheet->cast<SVGStyleElement>().setContents("");
+  EXPECT_THAT(doc.canvasSize(), Vector2Eq(200, 100));
+  EXPECT_TRUE(doc.hasPendingRenderInvalidation());
+}
+
 TEST_F(SVGInvalidationTests, StylesheetEditRefreshesCachedTransformsBeforeRender) {
   const std::string input = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">
