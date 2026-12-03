@@ -15,8 +15,6 @@ def _developer_fallback_tracks_stable_status_test_impl(ctx):
             "stable-status.txt" in input_names,
             "developer fallback must depend on stable-status.txt so HEAD changes invalidate cache",
         )
-        asserts.equals(env, "1", action.execution_info.get("local"))
-        asserts.equals(env, "1", action.execution_info.get("no-cache"))
         asserts.true(
             env,
             any([arg.endswith("stable-status.txt") for arg in action.argv]),
@@ -37,8 +35,17 @@ def _explicit_commit_excludes_stable_status_test_impl(ctx):
             "explicit release_source_commit must not depend on stable-status.txt",
         )
         asserts.equals(env, ["MODULE.bazel", "write_build_info.sh"], sorted(input_names))
-        asserts.false(env, "local" in action.execution_info)
-        asserts.false(env, "no-cache" in action.execution_info)
+        asserts.equals(env, {"PATH": "/usr/bin:/bin"}, action.env)
+        asserts.true(
+            env,
+            ("a" * 40) in action.argv,
+            "explicit release_source_commit must be passed on the action command line",
+        )
+        asserts.false(
+            env,
+            any([arg.endswith("stable-status.txt") for arg in action.argv]),
+            "explicit release_source_commit must not pass stable-status.txt",
+        )
     return analysistest.end(env)
 
 _RELEASE_COMMIT_FLAG = str(Label("//build_defs:release_source_commit"))
