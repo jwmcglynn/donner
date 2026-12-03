@@ -940,12 +940,8 @@ std::optional<Box2d> TextFormatBarScreenRect(const ImVec2& paneOrigin, const ImV
   return Box2d::FromXYWH(barX, barY, barWidth, barHeight);
 }
 
-std::string EditingScopeLabel(const EditorApp& app) {
-  if (!app.editingScope()) {
-    return {};
-  }
-  const auto& scope = *app.editingScope();
-  std::string name = scope.id().str();
+std::string CompactElementId(const svg::SVGElement& element) {
+  std::string name = element.id().str();
   if (name.size() > 40) {
     std::size_t limit = 40;
     while ((static_cast<unsigned char>(name[limit]) & 0xc0) == 0x80) {
@@ -954,6 +950,15 @@ std::string EditingScopeLabel(const EditorApp& app) {
     name.resize(limit);
     name += "...";
   }
+  return name;
+}
+
+std::string EditingScopeLabel(const EditorApp& app) {
+  if (!app.editingScope()) {
+    return {};
+  }
+  const auto& scope = *app.editingScope();
+  const std::string name = CompactElementId(scope);
   return std::string(app.focusedUse() ? "<  Shared definition" : "<  Group") +
          (name.empty() ? "" : "  /  " + name);
 }
@@ -7589,6 +7594,18 @@ Box2d ScreenBox(const ViewportState& viewport, const Box2d& box) {
   return Box2d(viewport.documentToScreen(box.topLeft), viewport.documentToScreen(box.bottomRight));
 }
 
+bool FrameHasCurrentChipSelection(const FramePresentation& frame, const EditorApp& app) {
+  if (!app.hasDocument() ||
+      frame.identity().documentGeneration != app.document().documentGeneration() ||
+      !frame.hasSelectionGeometry() || frame.poses().size() != app.selectedElements().size()) {
+    return false;
+  }
+  return std::ranges::equal(app.selectedElements(), frame.poses(),
+                            [](const svg::SVGElement& element, const PresentationPose& pose) {
+                              return pose.entity == element.entity();
+                            });
+}
+
 std::vector<Box2d> VisibleFocusHoles(std::span<const Box2d> boxes, const ViewportState& viewport,
                                      const Box2d& artboard) {
   std::vector<Box2d> result;
@@ -7671,6 +7688,23 @@ void EditorShell::renderUseSelectionBadge(const FramePresentation& frame) {
   draw->AddText(ToImVec(origin + Vector2d(7, 3)), theme.textPrimary, "Use instance");
 }
 
+std::optional<Box2d> EditorShell::projectFocusedGroupBounds(const FramePresentation& frame) const {
+  if (!selectTool_.isDragging() || focusChromeScope_ != app_.editingScope() || app_.focusedUse() ||
+      focusChromeBounds_.empty() ||
+      focusChromeGeometryRevision_ != frame.identity().geometryRevision ||
+      focusChromeSelection_ != app_.selectedElements() ||
+      !FrameHasCurrentChipSelection(frame, app_) || frame.selectionBounds().empty()) {
+    return std::nullopt;
+  }
+  // Project the already captured stationary geometry with the selection of this presented frame.
+  // Reading live group geometry here would both contend with the renderer and mix frame versions.
+  Box2d bounds = CombinedSelectionBounds(frame.selectionBounds());
+  if (focusChromeStationaryBounds_) {
+    bounds.addBox(*focusChromeStationaryBounds_);
+  }
+  return bounds;
+}
+
 void EditorShell::refreshEditingFocusChrome(const FramePresentation& frame) {
   const auto& scope = app_.editingScope();
   const auto& use = app_.focusedUse();
@@ -7678,6 +7712,7 @@ void EditorShell::refreshEditingFocusChrome(const FramePresentation& frame) {
   if (changed) {
     focusChromeBounds_.clear();
     focusChromeSelectionBounds_.clear();
+    focusChromeStationaryBounds_.reset();
   }
   const auto version = frame.identity().version;
   if (!changed && focusChromeVersion_ == version &&
@@ -7688,11 +7723,26 @@ void EditorShell::refreshEditingFocusChrome(const FramePresentation& frame) {
   if (!access || app_.document().currentFrameVersion() != version) {
     return;
   }
+  captureEditingFocusChrome(frame);
+}
+
+void EditorShell::captureEditingFocusChrome(const FramePresentation& frame) {
+  const auto& scope = app_.editingScope();
+  const auto& use = app_.focusedUse();
   focusChromeBounds_ = app_.editingFocusBounds();
   focusChromeScope_ = scope;
   focusChromeUse_ = use;
-  focusChromeVersion_ = version;
+  focusChromeVersion_ = frame.identity().version;
   focusChromeSelection_ = app_.selectedElements();
+  focusChromeGeometryRevision_ = frame.identity().geometryRevision;
+  focusChromeStationaryBounds_ = !use && !focusChromeSelection_.empty()
+                                     ? SnapshotStationaryScopeBounds(*scope, focusChromeSelection_)
+                                     : std::nullopt;
+  const auto& focusElement = use ? *use : *scope;
+  focusChromeLabel_ = use ? "<use>" : "<g>";
+  if (const auto id = CompactElementId(focusElement); !id.empty()) {
+    focusChromeLabel_ += " #" + id;
+  }
   focusChromeSelectionBounds_ =
       use ? SnapshotSelectionWorldBounds(focusChromeSelection_) : std::vector<Box2d>{};
   const Transform2d fromSource = app_.focusedInstanceFromSource();
@@ -7718,6 +7768,19 @@ void EditorShell::renderFocusedUseSelection(const ViewportState& viewport) {
   }
 }
 
+void EditorShell::renderFocusChip(const Box2d& screenBounds, const Box2d& artboard) {
+  // Keep the persistent focus chip just inside the outline. The live drag chip stays above it.
+  const auto textSize =
+      SelectionSizeChipTextSize(focusChromeLabel_, SelectionSizeChipFont(uiFontBold_));
+  const double height = textSize.y + 2.0 * kSelectionSizeChipPaddingY;
+  const Vector2d chipAnchor =
+      screenBounds.topLeft +
+      Vector2d(kSelectionSizeChipGapFromAabb, height + 2.0 * kSelectionSizeChipGapFromAabb);
+  if (const auto rect = selectionSizeChipScreenRect(focusChromeLabel_, chipAnchor, artboard)) {
+    drawCanvasChip(*rect, focusChromeLabel_);
+  }
+}
+
 void EditorShell::renderCanvasEditingFocus(const FramePresentation* frame) {
   if (!frame || animationPreview_) {
     return;
@@ -7730,8 +7793,13 @@ void EditorShell::renderCanvasEditingFocus(const FramePresentation* frame) {
     renderUseSelectionBadge(*frame);
     return;
   }
-  refreshEditingFocusChrome(*frame);
-  if (focusChromeBounds_.empty() || !frame->documentClipRect()) {
+  const auto projected = projectFocusedGroupBounds(*frame);
+  if (!projected) {
+    refreshEditingFocusChrome(*frame);
+  }
+  const std::span<const Box2d> bounds = projected ? std::span<const Box2d>(&*projected, 1)
+                                                  : std::span<const Box2d>(focusChromeBounds_);
+  if (bounds.empty() || !frame->documentClipRect()) {
     return;
   }
 
@@ -7740,16 +7808,17 @@ void EditorShell::renderCanvasEditingFocus(const FramePresentation* frame) {
   const auto& theme = EditorTheme::Active();
   ImDrawList* draw = ImGui::GetWindowDrawList();
   draw->PushClipRect(ToImVec(artboard.topLeft), ToImVec(artboard.bottomRight), true);
-  DrawFocusScrim(*draw, artboard, VisibleFocusHoles(focusChromeBounds_, viewport, artboard),
-                 WithAlpha(theme.surfaceCanvas, 60));
-  for (std::size_t i = 0; i < focusChromeBounds_.size(); ++i) {
-    const Box2d box = ScreenBox(viewport, focusChromeBounds_[i]).inflatedBy(3.0);
+  DrawFocusScrim(*draw, artboard, VisibleFocusHoles(bounds, viewport, artboard),
+                 theme.isolationScrim);
+  for (std::size_t i = 0; i < bounds.size(); ++i) {
+    const Box2d box = ScreenBox(viewport, bounds[i]).inflatedBy(3.0);
     const bool primary = i == 0;
     draw->AddRect(ToImVec(box.topLeft), ToImVec(box.bottomRight),
-                  primary ? theme.accentDefault : WithAlpha(theme.accentDefault, 155),
+                  primary ? theme.isolationOutline : WithAlpha(theme.isolationOutline, 155),
                   theme.radiusControl, 0, primary ? 2.0f : 1.0f);
   }
   renderFocusedUseSelection(viewport);
+  renderFocusChip(ScreenBox(viewport, bounds.front()), artboard);
   draw->PopClipRect();
 }
 
@@ -9991,22 +10060,6 @@ void EditorShell::setReferenceHighlightChipHovered(bool hovered) {
   applyReferenceHighlightPreview();
 }
 
-namespace {
-
-bool FrameHasCurrentChipSelection(const FramePresentation& frame, const EditorApp& app) {
-  if (!app.hasDocument() ||
-      frame.identity().documentGeneration != app.document().documentGeneration() ||
-      !frame.hasSelectionGeometry() || frame.poses().size() != app.selectedElements().size()) {
-    return false;
-  }
-  return std::ranges::equal(app.selectedElements(), frame.poses(),
-                            [](const svg::SVGElement& element, const PresentationPose& pose) {
-                              return pose.entity == element.entity();
-                            });
-}
-
-}  // namespace
-
 std::optional<EditorShell::SelectionChipBounds> EditorShell::selectionChipBounds(
     const std::optional<SelectTool::ActiveGesturePreview>& activeGesturePreview) const {
   const auto frame = renderCoordinator_.framePresentation();
@@ -10093,16 +10146,20 @@ void EditorShell::renderSelectionSizeChip(
     return;
   }
 
+  drawCanvasChip(*rect, label);
+}
+
+void EditorShell::drawCanvasChip(const Box2d& rect, std::string_view label) {
   ImFont* chipFont = SelectionSizeChipFont(uiFontBold_);
   ImDrawList* drawList = ImGui::GetWindowDrawList();
   drawList->AddRectFilled(
-      ImVec2(static_cast<float>(rect->topLeft.x), static_cast<float>(rect->topLeft.y)),
-      ImVec2(static_cast<float>(rect->bottomRight.x), static_cast<float>(rect->bottomRight.y)),
+      ImVec2(static_cast<float>(rect.topLeft.x), static_cast<float>(rect.topLeft.y)),
+      ImVec2(static_cast<float>(rect.bottomRight.x), static_cast<float>(rect.bottomRight.y)),
       EditorTheme::Active().surfaceOverlay, kSelectionSizeChipRadius);
   drawList->AddText(chipFont, SelectionSizeChipFontSize(),
-                    ImVec2(static_cast<float>(rect->topLeft.x) + kSelectionSizeChipPaddingX,
-                           static_cast<float>(rect->topLeft.y) + kSelectionSizeChipPaddingY),
-                    EditorTheme::Active().textPrimary, label.c_str(), label.c_str() + label.size());
+                    ImVec2(static_cast<float>(rect.topLeft.x) + kSelectionSizeChipPaddingX,
+                           static_cast<float>(rect.topLeft.y) + kSelectionSizeChipPaddingY),
+                    EditorTheme::Active().textPrimary, label.data(), label.data() + label.size());
 }
 
 std::optional<Box2d> EditorShell::referenceHighlightChipScreenRect(std::string_view label) const {

@@ -715,6 +715,10 @@ private:
   void renderEditingScopeBreadcrumb();
   void renderCanvasEditingFocus(const FramePresentation* frame);
   void renderUseSelectionBadge(const FramePresentation& frame);
+  std::optional<Box2d> projectFocusedGroupBounds(const FramePresentation& frame) const;
+  void renderFocusChip(const Box2d& screenBounds, const Box2d& artboard);
+  void drawCanvasChip(const Box2d& rect, std::string_view label);
+  void captureEditingFocusChrome(const FramePresentation& frame);
   void refreshEditingFocusChrome(const FramePresentation& frame);
   void renderFocusedUseSelection(const ViewportState& viewport);
   void activateCanvasZoomControl();
@@ -1344,6 +1348,9 @@ private:
   std::optional<svg::SVGElement> focusChromeScope_;
   std::optional<svg::SVGElement> focusChromeUse_;
   std::vector<Box2d> focusChromeBounds_;
+  std::optional<Box2d> focusChromeStationaryBounds_;
+  std::string focusChromeLabel_;
+  std::uint64_t focusChromeGeometryRevision_ = 0;
   std::vector<Box2d> focusChromeSelectionBounds_;
   std::vector<svg::SVGElement> focusChromeSelection_;
   std::uint64_t focusChromeVersion_ = 0;

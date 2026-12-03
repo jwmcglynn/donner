@@ -125,6 +125,10 @@ struct SelectionBoundsCache {
                                                   //!< bounds refresh.
 };
 
+/// Capture the bounds of the leaves within a scope that are outside the moving selection.
+std::optional<Box2d> SnapshotStationaryScopeBounds(const svg::SVGElement& scope,
+                                                   std::span<const svg::SVGElement> moving);
+
 /// Promote pending bounds when the corresponding document bitmap is visible.
 void PromoteSelectionBoundsIfReady(SelectionBoundsCache& cache, std::uint64_t displayedDocVersion);
 

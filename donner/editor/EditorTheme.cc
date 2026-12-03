@@ -62,6 +62,9 @@ EditorTheme EditorTheme::Dark(Accent accent) {
 
   // Selection is derived from the accent.
   t.selectionStroke = tints.defaultTint;
+  t.isolationOutline =
+      accent == Accent::UltraViolet ? IM_COL32(255, 186, 111, 255) : IM_COL32(178, 154, 249, 255);
+  t.isolationScrim = IM_COL32(255, 255, 255, 60);
   t.selectionFillAlpha = 0.22f;
 
   // Semantic states.

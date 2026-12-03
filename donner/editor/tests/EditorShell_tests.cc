@@ -6041,7 +6041,7 @@ TEST(EditorShellTest, SharedDefinitionFocusDimsOtherArtworkAndKeepsInstancesBrig
   ASSERT_FALSE(isolated.empty());
 
   const auto crop = [&](const svg::RendererBitmap& bitmap, double x) {
-    return CropDocumentRect(bitmap, viewport, window.displayScale(), Box2d::FromXYWH(x, 105, 9, 9));
+    return CropDocumentRect(bitmap, viewport, window.displayScale(), Box2d::FromXYWH(x, 117, 9, 9));
   };
   for (double x : {48.0, 228.0}) {
     SCOPED_TRACE(x);
@@ -6056,6 +6056,7 @@ TEST(EditorShellTest, SharedDefinitionFocusDimsOtherArtworkAndKeepsInstancesBrig
   const auto otherInFocus = crop(isolated, 138.0);
   ASSERT_FALSE(otherBefore.empty());
   ASSERT_FALSE(otherInFocus.empty());
+  EXPECT_GT(otherInFocus.pixels[2], otherBefore.pixels[2]);
   auto params = tests::PixelmatchIdentityParams();
   params.maxMismatchedPixels = std::numeric_limits<int>::max();
   int changed = 0;
@@ -6097,6 +6098,91 @@ TEST(EditorShellTest, SharedDefinitionFocusDimsOtherArtworkAndKeepsInstancesBrig
         path.string().c_str(), isolated.pixels, isolated.dimensions.x, isolated.dimensions.y,
         isolated.rowBytes / 4u);
   }
+}
+
+TEST(EditorShellTest, GroupIsolationCutoutFollowsEachPresentedDragPose) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Group isolation moving cutout",
+      .initialWidth = 960,
+      .initialHeight = 720,
+      .forceOffscreenRenderTarget = true,
+      .enableFramebufferReadback = true,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "Framebuffer readback is unavailable on this host";
+  }
+  constexpr std::string_view source = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="320" height="200">
+      <g id="focus"><rect id="moving" x="80" y="90" width="32" height="36" fill="#c57326"/>
+        <rect x="175" y="90" width="30" height="36" fill="#c57326"/></g>
+      <rect x="250" y="90" width="30" height="36" fill="#c57326"/>
+    </svg>)svg";
+  EditorShell shell(window, OptionsWithSource(source));
+  auto& app = EditorShellTestAccess::App(shell);
+  const auto group = app.document().document().querySelector("#focus");
+  const auto moving = app.document().document().querySelector("#moving");
+  ASSERT_THAT(group, testing::Ne(std::nullopt));
+  ASSERT_THAT(moving, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterGroupEdit(*group));
+  app.setSelection(*moving);
+
+  auto& coordinator = EditorShellTestAccess::Coordinator(shell);
+  const auto layerReady = [&] {
+    const auto frame = coordinator.framePresentation();
+    return frame && !frame->selectionBounds().empty() &&
+           std::ranges::any_of(frame->tiles(), [&](const auto& tile) {
+             return tile.layerEntity == moving->entity();
+           });
+  };
+  for (const tests::HangGuard guard; !layerReady() && guard.active();) {
+    RunShellFrame(window, shell);
+  }
+  ASSERT_TRUE(layerReady());
+
+  const auto viewport = shell.viewportForReadback();
+  const auto crop = [&](const svg::RendererBitmap& bitmap, double x) {
+    return CropDocumentRect(bitmap, viewport, window.displayScale(), Box2d::FromXYWH(x, 115, 5, 5));
+  };
+  const auto baseline = crop(CaptureShellFrame(window, shell), 93);
+  ASSERT_FALSE(baseline.empty());
+
+  const auto dragFrame = [&](double mouseX, bool readPixels) {
+    gui::EditorWindowInputOverride input{.mousePosition =
+                                             viewport.documentToScreen(Vector2d(mouseX, 108))};
+    input.mouseDown[0] = true;
+    ExpectPresentationSlot(window);
+    window.beginFrameWithInput(input);
+    shell.runFrame();
+    if (readPixels) {
+      return window.endFrameAndReadPixels();
+    }
+    window.endFrame();
+    return svg::RendererBitmap{};
+  };
+
+  dragFrame(96, /*readPixels=*/false);
+  for (const tests::HangGuard guard;
+       !EditorShellTestAccess::SelectToolIsDragging(shell) && guard.active();) {
+    dragFrame(96, /*readPixels=*/false);
+  }
+  ASSERT_TRUE(EditorShellTestAccess::SelectToolIsDragging(shell));
+
+  // Make the newest scene raster unavailable so only the retained layer can follow the pointer.
+  shell.renderWorkerForReplay().setWithholdCompositorTilesForTesting(true);
+  for (double translation : {-25.0, -30.0, -35.0, -40.0}) {
+    SCOPED_TRACE(translation);
+    const auto pixels = dragFrame(96 + translation, /*readPixels=*/true);
+    const auto frame = coordinator.framePresentation();
+    ASSERT_NE(frame, nullptr);
+    EXPECT_TRUE(frame->followsPointer());
+    ASSERT_THAT(frame->selectionBounds(), testing::SizeIs(1));
+    EXPECT_NEAR(frame->selectionBounds().front().topLeft.x, 80 + translation, 0.01);
+    const auto moved = crop(pixels, 93 + translation);
+    ASSERT_FALSE(moved.empty());
+    tests::CompareBitmapToBitmap(moved, baseline, "dragged_shape_inside_focus_cutout",
+                                 tests::PixelmatchIdentityParams());
+  }
+  shell.renderWorkerForReplay().setWithholdCompositorTilesForTesting(false);
 }
 
 TEST(EditorShellTest, PartlyOffscreenSplashShineEllipseFirstHeldMoveMatchesSettledPixels) {

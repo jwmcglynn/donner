@@ -313,6 +313,20 @@ bool AppendRenderableLeafBounds(const svg::SVGElement& element, bool collect,
   return true;
 }
 
+void CollectStationaryBounds(const svg::SVGElement& node, std::span<const svg::SVGElement> moving,
+                             std::vector<Box2d>& out) {
+  if (!HasLiveSvgTreeComponents(node) || IsNonRenderedContainer(node.type()) ||
+      std::ranges::find(moving, node) != moving.end()) {
+    return;
+  }
+  if (AppendRenderableLeafBounds(node, /*collect=*/true, out)) {
+    return;
+  }
+  for (auto child = SafeFirstChild(node); child; child = SafeNextSibling(*child)) {
+    CollectStationaryBounds(*child, moving, out);
+  }
+}
+
 void CollectLaterRenderableBoundsImpl(const svg::SVGElement& root, const svg::SVGElement& selected,
                                       bool& afterSelected, std::vector<Box2d>& out) {
   if (!HasLiveSvgTreeComponents(root) || IsNonRenderedContainer(root.type())) {
@@ -753,6 +767,22 @@ std::vector<Box2d> SnapshotSelectionOccludingWorldBounds(
         CollectLaterRenderableBoundsImpl(root, selected, afterSelected, laterBounds);
         return laterBounds;
       });
+}
+
+std::optional<Box2d> SnapshotStationaryScopeBounds(const svg::SVGElement& scope,
+                                                   std::span<const svg::SVGElement> moving) {
+  std::vector<Box2d> bounds;
+  scope.withWriteAccess([&](svg::DocumentWriteAccess&, EntityHandle) {
+    CollectStationaryBounds(scope, moving, bounds);
+  });
+  if (bounds.empty()) {
+    return std::nullopt;
+  }
+  Box2d combined = bounds.front();
+  for (const auto& box : std::span(bounds).subspan(1)) {
+    combined.addBox(box);
+  }
+  return combined;
 }
 
 void PromoteSelectionBoundsIfReady(SelectionBoundsCache& cache, std::uint64_t displayedDocVersion) {

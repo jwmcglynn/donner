@@ -55,6 +55,8 @@ struct EditorTheme {
 
   // --- Selection: derived from the accent ---
   ImU32 selectionStroke;     ///< = accentDefault, opaque; marquee / handle stroke.
+  ImU32 isolationOutline;    ///< Focus boundary, distinct from selected-object chrome.
+  ImU32 isolationScrim;      ///< Translucent wash outside the focused artwork.
   float selectionFillAlpha;  ///< 0.22 fill alpha (accent-at-22%, not solid fill).
 
   // --- Semantic states ---
