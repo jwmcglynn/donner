@@ -731,7 +731,7 @@ private:
   bool xraySceneMatches() const;
   void refreshXrayCandidates(const Vector2d& point, bool sameScene);
   void updateXrayHover(bool eligible, const Vector2d& point);
-  bool handleXrayPress(bool eligible);
+  bool handleXrayPress(bool eligible, const Vector2d& currentPoint, double pixelsPerDocUnit);
   void renderXrayMenu();
   [[nodiscard]] bool xrayPresentationMatches(const PresentationIdentity& identity) const;
   void drawXrayOutlines(const FramePresentation* frame) const;

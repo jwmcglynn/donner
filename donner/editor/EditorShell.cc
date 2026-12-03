@@ -746,11 +746,20 @@ constexpr double kTrackpadPanPixelsPerScrollUnit = 10.0;
 constexpr char kXrayPopup[] = "Objects under pointer##xray";
 constexpr double kXrayHoldSeconds = 0.35;
 constexpr ImU32 kXrayGreen = IM_COL32(83, 249, 147, 255);
+constexpr double kXrayDragThresholdScreenPx = 2.0;
 constexpr double kSelectMarqueeHoldDelaySeconds = 0.20;
 constexpr int kMaxSaveSyncFlushPasses = 4;
 constexpr float kSelectionSizeChipPaddingX = 6.0f;
 constexpr float kSelectionSizeChipPaddingY = 3.0f;
 constexpr float kSelectionSizeChipRadius = 5.0f;
+
+bool XrayPointerMoved(const Vector2d& start, const Vector2d& current, double pixelsPerDocUnit) {
+  if (pixelsPerDocUnit <= 0.0) {
+    return current != start;
+  }
+  const double threshold = kXrayDragThresholdScreenPx / pixelsPerDocUnit;
+  return (current - start).lengthSquared() >= threshold * threshold;
+}
 
 std::string PaintServerForDiagnostics(const svg::PaintServer& paint) {
   std::ostringstream stream;
@@ -7881,7 +7890,7 @@ void EditorShell::handleCanvasPick(bool eligible, const Vector2d& point, double 
   const bool xrayEligible = activeTool_ == ActiveTool::DirectSelect && eligible;
   const auto& pending = interactionController_.pendingClick();
   updateXrayHover(xrayEligible, pending ? pending->documentPoint : point);
-  if (!handleXrayPress(xrayEligible)) {
+  if (!handleXrayPress(xrayEligible, point, pixelsPerDocUnit)) {
     dispatchBufferedRenderPaneClick(isSelectionToolActive(), activeTool_ == ActiveTool::Pen,
                                     activeTool_ == ActiveTool::Text, pixelsPerDocUnit);
   }
@@ -7948,10 +7957,14 @@ void EditorShell::chooseXrayHit(std::size_t index, bool additive) {
   requestRenderAtEndOfFrame_ = true;
 }
 
-bool EditorShell::handleXrayPress(bool eligible) {
+bool EditorShell::handleXrayPress(bool eligible, const Vector2d& currentPoint,
+                                  double pixelsPerDocUnit) {
   const auto& pending = interactionController_.pendingClick();
   if (!eligible || !pending || pending->modifiers.doubleClick || pending->releasedDragPoint ||
-      ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
+      ImGui::IsMouseDragging(ImGuiMouseButton_Left, kXrayDragThresholdScreenPx)) {
+    return false;
+  }
+  if (XrayPointerMoved(pending->documentPoint, currentPoint, pixelsPerDocUnit)) {
     return false;
   }
   if (!xray_.point) {

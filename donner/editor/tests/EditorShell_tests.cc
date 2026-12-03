@@ -11691,8 +11691,9 @@ TEST(EditorShellTest, XrayClickPicksFrontAndHoldCanPickThroughAGroup) {
   RunFrameWithMouse(window, shell, hold, true);
   // Advance the stationary press to its scheduled wake without a wall-clock sleep.
   ImGui::GetIO().MouseDownDuration[0] = 0.36f;
-  RunFrameWithMouse(window, shell, hold, true);
-  RunFrameWithMouse(window, shell, hold, false);
+  const ImVec2 holdJitter(hold.x + 1.0f, hold.y);
+  RunFrameWithMouse(window, shell, holdJitter, true);
+  RunFrameWithMouse(window, shell, holdJitter, false);
   const auto first = CurrentPopupFirstButtonCenter();
   ASSERT_TRUE(first.has_value());
   const ImVec2 backRow(first->x, first->y + ImGui::GetTextLineHeightWithSpacing() +
