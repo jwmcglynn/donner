@@ -3037,29 +3037,36 @@ bool Device::waitForTextureSource(const Texture& registration, double timeoutSec
 SerialWaitResult Device::waitForTextureSourceUnlessStalled(const Texture& registration,
                                                            std::chrono::milliseconds stallBound) {
   DONNER_GPU_DEVICE_ENTRY();
-  const std::chrono::steady_clock::time_point waitStart = std::chrono::steady_clock::now();
-  const auto ended = [&waitStart](SerialWaitEnd end) {
+  const std::chrono::steady_clock::time_point systemWaitStart = std::chrono::steady_clock::now();
+  const auto systemEnded = [&systemWaitStart](SerialWaitEnd end) {
     return SerialWaitResult{end, std::chrono::duration_cast<std::chrono::milliseconds>(
-                                     std::chrono::steady_clock::now() - waitStart)};
+                                     std::chrono::steady_clock::now() - systemWaitStart)};
   };
   if (validateTextureHandleForBackend(registration).hasError()) {
-    return ended(SerialWaitEnd::Failed);
+    return systemEnded(SerialWaitEnd::Failed);
   }
   const TextureRegistration* entry = textureRegistrationOf(registration.slotIndex());
   if (entry == nullptr || entry->lease->share()->ordering() == SourceOrdering::SharedQueue) {
-    return ended(SerialWaitEnd::Completed);
+    return systemEnded(SerialWaitEnd::Completed);
   }
   const auto maxBound = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::duration<double>(kMaxWaitSeconds));
   const std::chrono::milliseconds bound =
       std::clamp(stallBound, std::chrono::milliseconds::zero(), maxBound);
   const SubmissionCompletion& completion = *entry->lease->share()->completion();
+  const std::chrono::steady_clock::time_point waitStart = completion.progressTime();
+  const auto ended = [&completion, &waitStart](SerialWaitEnd end) {
+    return SerialWaitResult{end, std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     completion.progressTime() - waitStart)};
+  };
   constexpr std::chrono::milliseconds kRecheckInterval{1};
   for (;;) {
     if (const std::optional<bool> settled = textureSourceState(*entry)) {
       return ended(*settled ? SerialWaitEnd::Completed : SerialWaitEnd::Failed);
     }
-    if (std::chrono::steady_clock::now() - completion.lastProgress().value_or(waitStart) >= bound) {
+    const std::chrono::steady_clock::time_point lastProgress =
+        completion.lastProgress().value_or(waitStart);
+    if (completion.progressTime() - lastProgress >= bound) {
       return ended(SerialWaitEnd::Stalled);
     }
     std::this_thread::sleep_for(kRecheckInterval);

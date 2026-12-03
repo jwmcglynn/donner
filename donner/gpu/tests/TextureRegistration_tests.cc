@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <future>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -677,6 +678,8 @@ constexpr std::chrono::milliseconds kSourceProgressInterval{50};
 /// for longer than the bound.
 TEST_F(TextureRegistrationTest, AStallBoundedSourceWaitOutlastsItsBoundWhileTheProducerProgresses) {
   constexpr int kProgressSteps = 12;  // Twice the bound.
+  const auto clock = std::make_shared<FakeProgressClock>();
+  producer_ = std::make_unique<SharingDevice>(native_, SharingOptions{.progressClock = clock});
   const Texture owned = MakeSharedTexture(*producer_);
   producer_->holdCompletion();
   ASSERT_THAT(SubmitSharedTextureRead(*producer_, owned), HasResult());
@@ -684,22 +687,52 @@ TEST_F(TextureRegistrationTest, AStallBoundedSourceWaitOutlastsItsBoundWhileTheP
   const Texture registered =
       GetResultOrFail(consumer_->registerTexture(GetResultOrFail(producer_->exportTexture(owned))));
 
-  // Stands in for the producer's queue: the main thread only waits on the consumer meanwhile.
-  PacedSteps producerQueue(kProgressSteps, kSourceProgressInterval, [this](int step) {
-    producer_->noteProgress();
-    if (step == kProgressSteps) {
-      producer_->releaseCompletion();
-    }
+  auto waiting = std::async(std::launch::async, [this, &registered] {
+    return consumer_->waitForTextureSourceUnlessStalled(registered, kSourceStallBound);
   });
-  const SerialWaitResult waited =
-      consumer_->waitForTextureSourceUnlessStalled(registered, kSourceStallBound);
-  producerQueue.join();
-  ASSERT_THAT(producerQueue, KeptPaceWithin(kSourceStallBound));
+
+  const auto waitRemainsActiveUntil = [&](const auto& observed) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!observed() &&
+           waiting.wait_for(std::chrono::milliseconds::zero()) != std::future_status::ready &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
+    return observed();
+  };
+  if (!waitRemainsActiveUntil([&] { return producer_->progressReads() >= 1; })) {
+    producer_->releaseCompletion();
+    const SerialWaitResult early = waiting.get();
+    FAIL() << "source wait did not begin observing progress: " << early;
+    return;
+  }
+
+  const auto waitUntilProgressObserved = [&](int generation) {
+    return waitRemainsActiveUntil(
+        [&] { return producer_->observedProgressGeneration() >= generation; });
+  };
+
+  // Stand in for twelve producer queue completions. Each is observed before the clock advances
+  // again, so this exercises distinct progress intervals without asking a loaded host to pace
+  // them in wall time.
+  for (int step = 1; step <= kProgressSteps; ++step) {
+    clock->advance(kSourceProgressInterval);
+    const int generation = producer_->noteProgress();
+    if (!waitUntilProgressObserved(generation)) {
+      producer_->releaseCompletion();
+      const SerialWaitResult early = waiting.get();
+      FAIL() << "source wait returned or stopped observing at progress generation " << generation
+             << ": " << early;
+      return;
+    }
+  }
+  producer_->releaseCompletion();
+  const SerialWaitResult waited = waiting.get();
 
   EXPECT_THAT(waited.end, Eq(SerialWaitEnd::Completed))
       << "the producer kept making progress, yet the wait gave up: " << waited;
   EXPECT_THAT(waited.waited.count(), Gt(kSourceStallBound.count()))
-      << "the source completed within the bound, so this case measured nothing";
+      << "a total-deadline wait would have ended before all progress intervals";
   EXPECT_THAT(consumer_->isLost(), IsFalse());
 }
 

@@ -14,6 +14,10 @@ std::optional<std::chrono::steady_clock::time_point> SubmissionCompletion::lastP
   return std::nullopt;
 }
 
+std::chrono::steady_clock::time_point SubmissionCompletion::progressTime() const {
+  return std::chrono::steady_clock::now();
+}
+
 std::ostream& operator<<(std::ostream& os, SourceOrdering value) {
   switch (value) {
     case SourceOrdering::SharedQueue: return os << "SharedQueue";
