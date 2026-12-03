@@ -364,14 +364,13 @@ ParseDiagnostic InvalidDecoration() {
   return error;
 }
 
-bool IsSupportedDecorationUnit(Lengthd::Unit unit) {
-  switch (unit) {
+bool IsSupportedDecorationLength(const Lengthd& length) {
+  if (length.usesViewportUnit()) {
+    return false;
+  }
+  switch (length.unit) {
     case Lengthd::Unit::Ex:
-    case Lengthd::Unit::Ch:
-    case Lengthd::Unit::Vw:
-    case Lengthd::Unit::Vh:
-    case Lengthd::Unit::Vmin:
-    case Lengthd::Unit::Vmax: return false;
+    case Lengthd::Unit::Ch: return false;
     default: return true;
   }
 }
@@ -393,7 +392,7 @@ ParseResult<TextDecorationThickness> ParseDecorationThickness(
   if (length.hasError() || !std::isfinite(length.result().value)) {
     return InvalidDecoration();
   }
-  if (!IsSupportedDecorationUnit(length.result().unit)) {
+  if (!IsSupportedDecorationLength(length.result())) {
     return InvalidDecoration();
   }
   return TextDecorationThickness{TextDecorationThickness::Kind::Length, length.result()};

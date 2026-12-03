@@ -820,6 +820,23 @@ TEST_F(ShapeSystemTest, RectWithPercentageUnits) {
   EXPECT_FALSE(path->spline.empty());
 }
 
+TEST_F(ShapeSystemTest, LogicalViewportUnitsUseRootWritingMode) {
+  auto document = ParseAndComputeShapes(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+         viewBox="0 0 200 100" writing-mode="vertical-rl">
+      <rect id="r" width="10vi" height="10vb"/>
+    </svg>
+  )");
+
+  auto element = document.querySelector("#r");
+  ASSERT_TRUE(element.has_value());
+  const auto* path = element->entityHandle().try_get<ComputedPathComponent>();
+  ASSERT_THAT(path, NotNull());
+  const Box2d bounds = path->spline.bounds();
+  EXPECT_DOUBLE_EQ(bounds.width(), 10.0);
+  EXPECT_DOUBLE_EQ(bounds.height(), 20.0);
+}
+
 // --- Self-intersecting path ---
 
 TEST_F(ShapeSystemTest, SelfIntersectingPath) {
