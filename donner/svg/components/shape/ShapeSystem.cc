@@ -108,8 +108,8 @@ bool ShapeUsesFontMetricUnit(const LineComponent& line, const ComputedStyleCompo
 
 /// Create a FontMetrics with viewport size and full CSS Values 4 font-metric context
 /// (em/ex/cap/ch/ic/lh/rem/r*/vw/vh/vi/vb/vmin/vmax/sv*/lv*/dv*).
-FontMetrics fontMetricsForElement(Registry& registry, const ComputedStyleComponent& style,
-                                  Entity entity, bool needsFontTableMetrics = true) {
+FontMetrics fontMetricsForElement(Registry& registry, Entity entity,
+                                  bool needsFontTableMetrics = true) {
   FontMetrics metrics =
       LayoutSystem::resolveFontMetrics(registry, entity, Box2d(), needsFontTableMetrics);
 
@@ -138,20 +138,6 @@ FontMetrics fontMetricsForElement(Registry& registry, const ComputedStyleCompone
     metrics.fontSize = style.properties()->fontSize.get().value().toPixels(Box2d(), FontMetrics(),
                                                                            Lengthd::Extent::Mixed);
   }
-
-#ifdef DONNER_TEXT_ENABLED
-  if (needsFontTableMetrics) {
-    if (auto* textEngine = registry.ctx().find<TextEngine>()) {
-      if (style.properties()) {
-        // Preserve font-metric dependency tracking for ch/cap/ex/ic/lh invalidation on font load.
-        if (const auto chUnit = textEngine->measureChUnitInEm(
-                style.properties()->fontFamily.get().value(), entity)) {
-          metrics.chUnitInEm = *chUnit;
-        }
-      }
-    }
-  }
-#endif
 
   return metrics;
 }
@@ -196,7 +182,7 @@ std::optional<StrokeStyle> StrokeStyleFor(EntityHandle handle, double widthScale
     return std::nullopt;
   }
   const auto& properties = *style->properties();
-  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), *style, handle.entity());
+  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), handle.entity());
   const double width = properties.strokeWidth.get().value().toPixels(
                            LayoutSystem().getViewBox(handle), metrics, Lengthd::Extent::Mixed) *
                        widthScale;
@@ -1130,8 +1116,7 @@ void ShapeSystem::instantiateAllComputedPaths(Registry& registry, ParseWarningSi
     for (auto view = registry.view<ShapeType, ComputedStyleComponent>(); auto entity : view) {
       auto [shape, style] = view.get(entity);
       const bool needsFontTableMetrics = ShapeUsesFontMetricUnit(shape, style);
-      const FontMetrics metrics =
-          fontMetricsForElement(registry, style, entity, needsFontTableMetrics);
+      const FontMetrics metrics = fontMetricsForElement(registry, entity, needsFontTableMetrics);
       createComputedShapeWithStyle(EntityHandle(registry, entity), shape, style, metrics,
                                    warningSink);
     }
@@ -1188,7 +1173,7 @@ Path ShapeSystem::circleClipPath(EntityHandle handle, const CircleClipPath& circ
   if (!box || !style || !style->properties()) {
     return {};
   }
-  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), *style, handle.entity());
+  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), handle.entity());
   const double offsetX = circle.x.offset.toPixels(*box, metrics, Lengthd::Extent::X);
   const double offsetY = circle.y.offset.toPixels(*box, metrics, Lengthd::Extent::Y);
   const double x = circle.x.fromFarEdge ? box->width() - offsetX : offsetX;
@@ -1215,7 +1200,7 @@ Path ShapeSystem::ellipseClipPath(EntityHandle handle, const EllipseClipPath& el
   if (!box || !style || !style->properties()) {
     return {};
   }
-  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), *style, handle.entity());
+  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), handle.entity());
   const double offsetX = ellipse.x.offset.toPixels(*box, metrics, Lengthd::Extent::X);
   const double offsetY = ellipse.y.offset.toPixels(*box, metrics, Lengthd::Extent::Y);
   const double x = ellipse.x.fromFarEdge ? box->width() - offsetX : offsetX;
@@ -1251,7 +1236,7 @@ Path ShapeSystem::polygonClipPath(EntityHandle handle, const PolygonClipPath& po
   if (!box || !style || !style->properties()) {
     return {};
   }
-  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), *style, handle.entity());
+  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), handle.entity());
   return BuildPolygonClipPath(polygon, *box, metrics);
 }
 
@@ -1265,7 +1250,7 @@ Path ShapeSystem::insetClipPath(EntityHandle handle, const InsetClipPath& inset,
   if (!box || !style || !style->properties()) {
     return {};
   }
-  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), *style, handle.entity());
+  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), handle.entity());
   const double top = box->topLeft.y + inset.offsets[0].toPixels(*box, metrics, Lengthd::Extent::Y);
   const double right =
       box->bottomRight.x - inset.offsets[1].toPixels(*box, metrics, Lengthd::Extent::X);
@@ -1621,7 +1606,7 @@ void PrepareShadowPath(EntityHandle handle, ParseWarningSink& warningSink, Outpu
   }
   prepared.prepared = true;
   handle.remove<ComputedCircleComponent, ComputedEllipseComponent, ComputedRectComponent>();
-  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), *style, handle.entity());
+  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), handle.entity());
   ForEachShape<entt::type_list<CircleComponent, EllipseComponent, LineComponent, RectComponent>>(
       [&]<typename Shape>() {
         if (const auto* component = light.try_get<Shape>()) {
@@ -1808,7 +1793,7 @@ bool ShapeSystem::recomputeStyledPaths(Registry& registry, std::span<const Entit
     const auto& style = handle.get<ComputedStyleComponent>();
     ForEachShape<AllShapes>([&]<typename Shape>() {
       if (const auto* shape = handle.try_get<Shape>()) {
-        const FontMetrics metrics = fontMetricsForElement(registry, style, entity);
+        const FontMetrics metrics = fontMetricsForElement(registry, entity);
         PrepareShapePath(handle, *shape, style, metrics, warningSink, output);
         return true;
       }

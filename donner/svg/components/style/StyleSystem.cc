@@ -3156,7 +3156,13 @@ std::optional<FontMetrics> TryResolveFontMetricParentContext(const Registry& reg
 }  // namespace
 
 void StyleSystem::resolveComputedParentFonts(const Registry& registry, Entity entity, Entity parent,
-                                             PropertyRegistry& properties) {
+                                             PropertyRegistry& properties, StagedRecords* staging) {
+  if (staging && properties.fontSize.get().value().usesFontMetricUnit()) {
+    // Font backends and dependency recording are document-owner operations. Replay this record on
+    // the serial owner instead of resolving font-table units from a speculative worker.
+    staging->declined_ = true;
+    return;
+  }
   const auto* document = registry.ctx().find<SVGDocumentContext>();
   const RootFontEvalContext rootCtx =
       BuildRootFontEvalContext(registry, document, entity, properties);
@@ -3403,7 +3409,7 @@ void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
   // always be an absolute length. Relative units (em, %, ex) resolve against the parent's computed
   // font-size, and percentages resolve against the parent font-size (not the viewBox). Local
   // text-indent em lengths compute from that result before descendants inherit them.
-  resolveComputedParentFonts(registry, entity, parent, properties);
+  resolveComputedParentFonts(registry, entity, parent, properties, pass.staging);
   const double rootFontSizePx = ComputedRootFontSize(registry, handle.entity(), properties);
   properties.resolveTextDecorationThickness(rootFontSizePx);
   properties.resolveInsetClipLengths(rootFontSizePx);

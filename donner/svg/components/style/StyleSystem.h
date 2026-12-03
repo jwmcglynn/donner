@@ -970,7 +970,7 @@ private:
                                     PropertyRegistry& properties, ComputedStyleComponent& computed,
                                     ParseWarningSink& warningSink, SerialCascade* serial);
   static void resolveComputedParentFonts(const Registry& registry, Entity entity, Entity parent,
-                                         PropertyRegistry& properties);
+                                         PropertyRegistry& properties, StagedRecords* staging);
   static void inheritProperties(const Registry& registry, Entity parent,
                                 PropertyRegistry& properties);
   static void resolveRelativeFontProperties(const Registry& registry, Entity parent,

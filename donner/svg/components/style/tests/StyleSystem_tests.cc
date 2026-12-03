@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
 #include <barrier>
 #include <chrono>
 #include <cstdint>
@@ -52,6 +53,7 @@
 #include "donner/svg/components/style/StyleAncestorFilter.h"
 #include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/style/tests/StyleSystemTest.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/parser/SVGParser.h"
 
 using testing::NotNull;
@@ -2547,6 +2549,42 @@ TEST_F(StyleSystemTest, WorkerMetadataUsesRefundableFamilyScratchOnly) {
   EXPECT_EQ(family->availableBytes(Kind::ComputedStyle), headroom);
   EXPECT_TRUE(family->tryReserveStylePreparation(limits.stylePreparationBytes));
   family->releaseStylePreparation(limits.stylePreparationBytes);
+}
+
+TEST_F(StyleSystemTest, PreparedFontMetricSizeReplaysBeforeCallingProvider) {
+  auto doc = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" font-size="10px">
+    <rect id="metric" style="font-size:1cap"/>
+  </svg>)");
+  auto& registry = doc.registry();
+  ParseWarningSink warnings;
+  std::ignore = styleSystem.computeStyle(doc.svgElement().entityHandle(), warnings);
+  const EntityHandle metric = doc.querySelector("#metric")->entityHandle();
+  std::ignore = metric.get_or_emplace<ComputedStyleComponent>();
+
+  std::atomic<int> providerCalls = 0;
+  const auto resolve = [&providerCalls](const Registry&, Entity, const Box2d&) {
+    providerCalls.fetch_add(1, std::memory_order_relaxed);
+    FontMetrics metrics = FontMetrics::DefaultsWithFontSize(10.0);
+    metrics.capUnitInEm = 0.7;
+    return metrics;
+  };
+  registry.ctx().insert_or_assign<FontMetricsProvider>(
+      FontMetricsProvider{[&resolve](Registry& registry, Entity entity, const Box2d& viewBox) {
+                            return resolve(registry, entity, viewBox);
+                          },
+                          resolve});
+
+  const std::array entities{metric.entity()};
+  StyleSystem::PreparedBatch batch(registry, entities, 1);
+  auto* worker = batch.bindWorker();
+  ASSERT_THAT(worker, NotNull());
+  EXPECT_FALSE(batch.compute(metric.entity(), *worker));
+  EXPECT_EQ(providerCalls.load(std::memory_order_relaxed), 0);
+
+  EXPECT_EQ(batch.commit(entities, warnings, true), 0u);
+  EXPECT_GT(providerCalls.load(std::memory_order_relaxed), 0);
+  EXPECT_THAT(registry.get<ComputedStyleComponent>(metric.entity()).properties()->fontSize.get(),
+              ::testing::Optional(Lengthd(7.0, Lengthd::Unit::Px)));
 }
 
 TEST_F(StyleSystemTest, WorkerWarningsCommitAcrossParentRecursionInSerialOrder) {
