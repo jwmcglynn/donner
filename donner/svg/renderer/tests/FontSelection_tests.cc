@@ -274,6 +274,27 @@ TEST(FontSelectionTest, FontSizeAdjustScalesEveryMeasuredHeightMetricForRootAndC
   EXPECT_THAT(root.lhPx, testing::Optional(testing::DoubleNear(*adjusted.lhPx, 1e-6)));
 }
 
+TEST(FontSelectionTest, AdjustedNotoMetricsKeepComputedFontSizeAsLengthBasis) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <text id="adjusted" style="font-family:Noto Sans;font-size:10px;font-size-adjust:1.072">X</text>
+    </svg>)svg",
+                                            warnings, {});
+  ASSERT_FALSE(parsed.hasError()) << parsed.error();
+  SVGDocument document = std::move(parsed.result());
+  RegisterFontsFromDirectoryForTesting(document, TestFontsDir());
+  components::StyleSystem().computeAllStyles(document.registry(), warnings);
+  TextEngine::ensureDocumentFontsPrepared(document.registry());
+  const Entity adjusted = document.querySelector("#adjusted")->entityHandle().entity();
+  const Box2d viewBox = Box2d::FromXYWH(0, 0, 200, 100);
+  const FontMetrics metrics = components::LayoutSystem::resolveFontMetrics(
+      document.registry(), adjusted, viewBox, /*needsFontTableMetrics=*/true);
+
+  EXPECT_DOUBLE_EQ(metrics.fontSize, 10.0);
+  EXPECT_NEAR(metrics.capUnitInEm * metrics.fontSize, 14.28, 1e-2);
+}
+
 class VendoredFaceLoader final : public ResourceLoaderInterface {
 public:
   std::variant<std::vector<std::uint8_t>, ResourceLoaderError> fetchExternalResource(

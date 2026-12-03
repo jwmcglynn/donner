@@ -749,11 +749,10 @@ std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
           origin.font ? origin.font->usedSizePx : props.fontSize.get().value().value;
       FontMetrics decMetrics =
           components::LayoutSystem::resolveFontMetrics(registry, provider, viewBox);
-      decMetrics.fontSize = usedSize;
       double value = 0.0;
       if (origin.thickness.value.hasMathExpr()) {
         const CssMathExprPtr bound = origin.thickness.value.mathExpr->bindDeclaringLengths(
-            usedSize, decMetrics.rootFontSize, usedSize);
+            decMetrics.fontSize, decMetrics.rootFontSize, usedSize);
         value = bound->evaluate(viewBox, decMetrics, LengthExtent::Mixed);
       } else if (origin.thickness.value.unit == Lengthd::Unit::Percent) {
         value = origin.thickness.value.value * usedSize / 100.0;

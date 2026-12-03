@@ -125,6 +125,22 @@ TEST(TextDecorationThickness, CapUnitsUseSelectedFaceMetrics) {
   }
 }
 
+TEST(TextDecorationThickness, FontSizeAdjustDoesNotRenormalizeDecorationLengths) {
+  const std::string prefix =
+      "<text x='10' y='40' font-family='Noto Sans' font-size='10' font-size-adjust='1.072' "
+      "fill='red' style='text-decoration:underline;text-decoration-thickness:";
+  for (const auto [value, expected] :
+       {std::pair{"1cap", "15.30816px"}, std::pair{"calc(1cap + 0px)", "15.30816px"},
+        std::pair{"1em", "10px"}, std::pair{"10%", "2.144px"},
+        std::pair{"calc(10% + 1px)", "3.144px"}}) {
+    SCOPED_TRACE(value);
+    const auto actual = RenderDecorationScene(prefix + value + "'>XX</text>");
+    const auto control = RenderDecorationScene(prefix + expected + "'>XX</text>");
+    editor::tests::CompareBitmapToBitmap(actual, control, "decoration_adjusted_metric_length",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST(TextDecorationThickness, FromFontUsesUnderlineMetricForLineThrough) {
   const auto actual = RenderDecorationScene(
       R"svg(<text x="10" y="40" font-size="20" fill="red" style="text-decoration:line-through;text-decoration-thickness:from-font">XX</text>)svg");
