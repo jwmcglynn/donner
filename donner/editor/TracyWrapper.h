@@ -9,7 +9,14 @@
 /// this wrapper as no-ops.
 
 #ifdef ENABLE_TRACY
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wthread-safety-analysis"
+#endif
 #include "tracy/Tracy.hpp"
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 #endif
 
 #ifndef ENABLE_TRACY
