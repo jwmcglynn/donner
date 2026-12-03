@@ -309,6 +309,8 @@ public:
   /// none.
   Property<ClipPath, PropertyCascade::None> clipPath{
       "clip-path", []() -> std::optional<ClipPath> { return std::nullopt; }};
+  /// Inheritance distance to the declaring ancestor of a deferred inset clip length.
+  uint16_t clipPathAncestorHops = 0;
 
   /// `clip-rule` property, which determines how the interior of the element is filled in the case
   /// of overlapping shapes. Defaults to \ref ClipRule::NonZero.

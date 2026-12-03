@@ -4132,9 +4132,8 @@ TEST(PropertyRegistry, ParsesDirectionAndUnicodeBidi) {
     // font-size = 10 + 10 = 20px; line-height = 10 + 10 = 20px; text-indent = 20 + 4 = 24px.
     registry.resolveFontSize(/*parentFontSizePx=*/20.0, /*rootFontSizePx=*/10.0);
     EXPECT_THAT(registry.fontSize.get(), Optional(LengthValueIs(20.0, Lengthd::Unit::Px)));
-    ASSERT_TRUE(registry.lineHeight.get().has_value());
-    EXPECT_TRUE(registry.lineHeight.get()->isLength());
-    EXPECT_THAT(registry.lineHeight.get()->length, LengthValueIs(20.0, Lengthd::Unit::Px));
+    EXPECT_THAT(registry.lineHeight.get(),
+                Optional(LineHeight::Length(Lengthd(20.0, Lengthd::Unit::Px))));
     EXPECT_THAT(registry.textIndent.get(), Optional(LengthValueIs(24.0, Lengthd::Unit::Px)));
   }
 }

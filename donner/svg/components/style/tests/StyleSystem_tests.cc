@@ -1556,6 +1556,27 @@ TEST_F(StyleSystemTest, InsetLengthsComputeBeforeInheritanceAndKeepPercentages) 
   }
 }
 
+TEST_F(StyleSystemTest, InsetDeferredMetricProvenanceTracksDeclaringAncestor) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <g id="parent" font-size="20" clip-path="inset(.2ex)">
+        <rect id="child" font-size="40" clip-path="inherit"/>
+        <rect id="local" font-size="40" clip-path="inset(.2ex)"/>
+      </g>
+    </svg>)svg");
+  const auto hops = [&](std::string_view selector) {
+    const auto element = document.querySelector(selector);
+    EXPECT_THAT(element, testing::Optional(testing::_));
+    return document.registry()
+        .get<ComputedStyleComponent>(element->entityHandle().entity())
+        .properties()
+        ->clipPathAncestorHops;
+  };
+  EXPECT_EQ(hops("#parent"), 0u);
+  EXPECT_EQ(hops("#child"), 1u);
+  EXPECT_EQ(hops("#local"), 0u);
+}
+
 TEST_F(StyleSystemTest, InsetRootOwnRemUsesAlreadyComputedRootFont) {
   auto document = ParseAndComputeStyles(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" font-size="30" clip-path="inset(.25rem)"/>)svg");

@@ -3214,6 +3214,7 @@ void StyleSystem::resolveComputedParentFonts(const Registry& registry, Entity en
 
 void StyleSystem::inheritExternalParent(PropertyRegistry& properties,
                                         const PropertyRegistry& parent) {
+  const bool inheritsClipPath = properties.clipPath.state == PropertyState::Inherit;
   const bool inheritsTextIndent = properties.textIndent.state == PropertyState::Inherit ||
                                   InheritsExternalPaint(properties.textIndent.state);
   auto destination = properties.allPropertiesMutable();
@@ -3226,6 +3227,11 @@ void StyleSystem::inheritExternalParent(PropertyRegistry& properties,
                                 ? static_cast<uint16_t>(parent.textIndentAncestorHops + 1)
                                 : std::numeric_limits<uint16_t>::max())
                          : 0;
+  properties.clipPathAncestorHops =
+      inheritsClipPath ? (parent.clipPathAncestorHops < std::numeric_limits<uint16_t>::max()
+                              ? static_cast<uint16_t>(parent.clipPathAncestorHops + 1)
+                              : std::numeric_limits<uint16_t>::max())
+                       : 0;
 }
 
 void StyleSystem::inheritProperties(const Registry& registry, Entity parent,

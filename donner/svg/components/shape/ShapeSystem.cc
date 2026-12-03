@@ -134,6 +134,18 @@ FontMetrics fontMetricsForElement(Registry& registry, Entity entity,
   return metrics;
 }
 
+FontMetrics clipPathFontMetrics(EntityHandle handle, const PropertyRegistry& properties) {
+  Entity declaring = handle.entity();
+  for (uint16_t hops = properties.clipPathAncestorHops; hops > 0; --hops) {
+    const auto* tree = handle.registry()->try_get<donner::components::TreeComponent>(declaring);
+    if (!tree || tree->parent() == entt::null) {
+      break;
+    }
+    declaring = tree->parent();
+  }
+  return fontMetricsForElement(*handle.registry(), declaring);
+}
+
 LineCap ToLineCap(StrokeLinecap cap) {
   switch (cap) {
     case StrokeLinecap::Butt: return LineCap::Butt;
@@ -1165,7 +1177,7 @@ Path ShapeSystem::circleClipPath(EntityHandle handle, const CircleClipPath& circ
   if (!box || !style || !style->properties()) {
     return {};
   }
-  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), handle.entity());
+  const FontMetrics metrics = clipPathFontMetrics(handle, *style->properties());
   const double offsetX = circle.x.offset.toPixels(*box, metrics, Lengthd::Extent::X);
   const double offsetY = circle.y.offset.toPixels(*box, metrics, Lengthd::Extent::Y);
   const double x = circle.x.fromFarEdge ? box->width() - offsetX : offsetX;
@@ -1192,7 +1204,7 @@ Path ShapeSystem::ellipseClipPath(EntityHandle handle, const EllipseClipPath& el
   if (!box || !style || !style->properties()) {
     return {};
   }
-  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), handle.entity());
+  const FontMetrics metrics = clipPathFontMetrics(handle, *style->properties());
   const double offsetX = ellipse.x.offset.toPixels(*box, metrics, Lengthd::Extent::X);
   const double offsetY = ellipse.y.offset.toPixels(*box, metrics, Lengthd::Extent::Y);
   const double x = ellipse.x.fromFarEdge ? box->width() - offsetX : offsetX;
@@ -1228,7 +1240,7 @@ Path ShapeSystem::polygonClipPath(EntityHandle handle, const PolygonClipPath& po
   if (!box || !style || !style->properties()) {
     return {};
   }
-  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), handle.entity());
+  const FontMetrics metrics = clipPathFontMetrics(handle, *style->properties());
   return BuildPolygonClipPath(polygon, *box, metrics);
 }
 
@@ -1242,7 +1254,7 @@ Path ShapeSystem::insetClipPath(EntityHandle handle, const InsetClipPath& inset,
   if (!box || !style || !style->properties()) {
     return {};
   }
-  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), handle.entity());
+  const FontMetrics metrics = clipPathFontMetrics(handle, *style->properties());
   const double top = box->topLeft.y + inset.offsets[0].toPixels(*box, metrics, Lengthd::Extent::Y);
   const double right =
       box->bottomRight.x - inset.offsets[1].toPixels(*box, metrics, Lengthd::Extent::X);

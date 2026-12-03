@@ -7070,25 +7070,14 @@ static void RecordEntityFontMetricDependencies(Registry& registry, FontManager& 
       fontManager.hostFontKey());
 }
 
-static std::optional<Vector2d> ResolveViewportSizeForFontMetrics(
-    const components::SVGDocumentContext* docCtx, const Box2d& viewBox) {
-  if (docCtx && docCtx->canvasSize) {
-    return Vector2d(static_cast<double>(docCtx->canvasSize->x),
-                    static_cast<double>(docCtx->canvasSize->y));
-  }
-  if (!viewBox.isEmpty()) {
-    return viewBox.size();
-  }
-  return std::nullopt;
-}
-
 FontMetrics TextEngine::resolveEntityFontMetrics(Entity entity, const Box2d& viewBox,
                                                  bool recordDependencies) const {
   const auto resolveMetrics = [&]() -> FontMetrics {
     const auto* docCtx = registry_.ctx().find<components::SVGDocumentContext>();
     const Entity rootEntity =
         (docCtx && registry_.valid(docCtx->rootEntity)) ? docCtx->rootEntity : entity;
-    const std::optional<Vector2d> viewportSize = ResolveViewportSizeForFontMetrics(docCtx, viewBox);
+    const std::optional<Vector2d> viewportSize =
+        components::LayoutSystem::resolveViewportSizeForFontMetrics(registry_, viewBox);
 
     const double rootFontSizePx = GetEntityFontSizePx(registry_, rootEntity);
     const bool rootVertical = IsEntityVerticalWritingMode(registry_, rootEntity);

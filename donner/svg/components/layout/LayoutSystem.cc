@@ -533,11 +533,94 @@ void ApplyStyleFontAndLineHeight(const Registry& registry, Entity entity,
   outLhPx = ResolveFallbackLineHeight(registry, entity, viewBox, metrics).value_or(1.2 * fs);
 }
 
-std::optional<Vector2d> ResolveFallbackViewportSize(const SVGDocumentContext* docCtx,
-                                                    const Box2d& viewBox) {
+SizedElementProperties ReadOnlyRootSizeProperties(EntityHandle root) {
+  SizedElementProperties result = root.get<SizedElementComponent>().properties;
+  if (const auto* computed = root.try_get<ComputedStyleComponent>();
+      computed && computed->properties()) {
+    ApplyUnparsedRootSizeProperties(*computed->properties(), result);
+  } else if (const auto* local = root.try_get<StyleComponent>()) {
+    ApplyUnparsedRootSizeProperties(local->properties(), result);
+  }
+  return result;
+}
+
+void ApplyRootSizingFontSize(const PropertyRegistry* source, bool requireSpecified,
+                             const Box2d& canvas, FontMetrics& metrics) {
+  if (!source || (requireSpecified && source->fontSize.state == PropertyState::NotSet)) {
+    return;
+  }
+  const double resolved =
+      source->fontSize.get().value().toPixels(canvas, metrics, Lengthd::Extent::Mixed);
+  if (std::isfinite(resolved) && resolved >= 0.0) {
+    metrics.fontSize = resolved;
+    metrics.rootFontSize = resolved;
+  }
+}
+
+FontMetrics ReadOnlyRootSizingFontMetrics(EntityHandle root, const Box2d& canvas) {
+  FontMetrics result;
+  const auto* computed = root.try_get<ComputedStyleComponent>();
+  const auto* local = root.try_get<StyleComponent>();
+  if (computed && computed->properties()) {
+    ApplyRootSizingFontSize(computed->properties(), /*requireSpecified=*/false, canvas, result);
+  } else {
+    ApplyRootSizingFontSize(local ? &local->properties() : nullptr,
+                            /*requireSpecified=*/true, canvas, result);
+  }
+  return result;
+}
+
+std::optional<double> RootViewBoxAspect(EntityHandle root) {
+  const auto* viewBox = root.try_get<ViewBoxComponent>();
+  return viewBox && viewBox->viewBox && viewBox->viewBox->height() > 0.0
+             ? std::make_optional(viewBox->viewBox->width() / viewBox->viewBox->height())
+             : std::nullopt;
+}
+
+std::optional<Vector2d> ResolveDefiniteRootViewport(const SizedElementProperties& properties,
+                                                    EntityHandle root, const Box2d& defaultCanvas,
+                                                    const FontMetrics& metrics) {
+  const bool widthDefinite = IsDefiniteRootSize(properties.width);
+  const bool heightDefinite = IsDefiniteRootSize(properties.height);
+  if (widthDefinite && heightDefinite) {
+    return Vector2d(
+        GetDefiniteRootSize(properties.width, defaultCanvas, metrics, Lengthd::Extent::X),
+        GetDefiniteRootSize(properties.height, defaultCanvas, metrics, Lengthd::Extent::Y));
+  }
+  if (widthDefinite) {
+    const double width =
+        GetDefiniteRootSize(properties.width, defaultCanvas, metrics, Lengthd::Extent::X);
+    const auto aspect = RootViewBoxAspect(root);
+    return Vector2d(width, aspect ? width / *aspect : defaultCanvas.height());
+  }
+  if (heightDefinite) {
+    const double height =
+        GetDefiniteRootSize(properties.height, defaultCanvas, metrics, Lengthd::Extent::Y);
+    const auto aspect = RootViewBoxAspect(root);
+    return Vector2d(aspect ? height * *aspect : defaultCanvas.width(), height);
+  }
+  return std::nullopt;
+}
+
+std::optional<Vector2d> ResolveAutomaticRootViewport(Registry& registry,
+                                                     const SVGDocumentContext* docCtx) {
+  if (!docCtx || !registry.valid(docCtx->rootEntity) ||
+      !registry.all_of<SizedElementComponent>(docCtx->rootEntity)) {
+    return std::nullopt;
+  }
+  const EntityHandle root(registry, docCtx->rootEntity);
+  const Box2d canvas = Box2d::WithSize(Vector2i(kDefaultWidth, kDefaultHeight));
+  return ResolveDefiniteRootViewport(ReadOnlyRootSizeProperties(root), root, canvas,
+                                     ReadOnlyRootSizingFontMetrics(root, canvas));
+}
+
+std::optional<Vector2d> ResolveFallbackViewportSize(Registry& registry, const Box2d& viewBox) {
+  const auto* docCtx = registry.ctx().find<SVGDocumentContext>();
   if (docCtx && docCtx->canvasSize) {
-    return Vector2d(static_cast<double>(docCtx->canvasSize->x),
-                    static_cast<double>(docCtx->canvasSize->y));
+    return Vector2d(*docCtx->canvasSize);
+  }
+  if (const auto automatic = ResolveAutomaticRootViewport(registry, docCtx)) {
+    return automatic;
   }
   if (!viewBox.isEmpty()) {
     return viewBox.size();
@@ -561,6 +644,11 @@ void ApplyRootFallbackFontMetrics(const Registry& registry, const SVGDocumentCon
 
 }  // namespace
 
+std::optional<Vector2d> LayoutSystem::resolveViewportSizeForFontMetrics(Registry& registry,
+                                                                        const Box2d& viewBox) {
+  return ResolveFallbackViewportSize(registry, viewBox);
+}
+
 FontMetrics LayoutSystem::resolveFontMetrics(Registry& registry, Entity entity,
                                              const Box2d& viewBox, bool needsFontTableMetrics) {
   if (needsFontTableMetrics) {
@@ -571,7 +659,7 @@ FontMetrics LayoutSystem::resolveFontMetrics(Registry& registry, Entity entity,
   }
   FontMetrics metrics;
   const auto* docCtx = registry.ctx().find<SVGDocumentContext>();
-  metrics.viewportSize = ResolveFallbackViewportSize(docCtx, viewBox);
+  metrics.viewportSize = resolveViewportSizeForFontMetrics(registry, viewBox);
   ApplyRootFallbackFontMetrics(registry, docCtx, viewBox, metrics);
   if (docCtx && entity == docCtx->rootEntity) {
     metrics.fontSize = metrics.rootFontSize;

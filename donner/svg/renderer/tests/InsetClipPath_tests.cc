@@ -138,6 +138,21 @@ TEST(InsetClipPath, InheritedEmUsesDeclaringFontSize) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(InsetClipPath, InheritedFontMetricUnitsUseDeclaringMetrics) {
+  for (const auto value : {".2ex", ".1lh", "calc(.2ex + 0px)"}) {
+    SCOPED_TRACE(value);
+    const auto actual = RenderInsetScene(
+        "<g style='font-size:20px;line-height:40px;clip-path:inset(" + std::string(value) +
+        ") view-box'><rect width='64' height='64' fill='red' "
+        "style='font-size:40px;line-height:80px;clip-path:inherit'/></g>");
+    const auto control = RenderInsetScene(
+        "<g style='font-size:20px;line-height:40px;clip-path:inset(" + std::string(value) +
+        ") view-box'><rect width='64' height='64' fill='red'/></g>");
+    editor::tests::CompareBitmapToBitmap(actual, control, "inset_inherited_declaring_metrics",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST(InsetClipPath, LineHeightUnitsUseActualComputedLineHeight) {
   for (const auto value : {".1lh", "calc(.1lh + 0px)"}) {
     SCOPED_TRACE(value);

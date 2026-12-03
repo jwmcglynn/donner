@@ -3534,6 +3534,7 @@ uint16_t IncrementAncestorHops(uint16_t parentHops) {
 }  // namespace
 
 void PropertyRegistry::inherit(const PropertyRegistry& parent, PropertyInheritOptions options) {
+  const bool inheritsClipPath = clipPath.state == PropertyState::Inherit;
   const bool inheritsLineHeight = InheritsSpecifiedProperty(lineHeight, parent.lineHeight);
   const bool inheritsTextIndent = InheritsSpecifiedProperty(textIndent, parent.textIndent);
   // Unparsed properties are not inherited and stay as they are.
@@ -3549,6 +3550,7 @@ void PropertyRegistry::inherit(const PropertyRegistry& parent, PropertyInheritOp
   }
   textIndentAncestorHops =
       inheritsTextIndent ? IncrementAncestorHops(parent.textIndentAncestorHops) : 0;
+  clipPathAncestorHops = inheritsClipPath ? IncrementAncestorHops(parent.clipPathAncestorHops) : 0;
   // Inline resource-color origins only select a value before inheritance; the result has none.
   inlineResourceColors_.fill(std::nullopt);
 }
@@ -4520,6 +4522,9 @@ bool PropertyRegistry::isPresentationAttributeInherited(std::string_view name) {
 }
 
 void PropertyRegistry::resolveInsetClipLengths(double rootFontSizePx) {
+  if (clipPathAncestorHops != 0) {
+    return;
+  }
   const ClipPath* stored = clipPath.getStoredValue();
   if (!stored) {
     return;

@@ -3,6 +3,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <future>
+
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
@@ -1460,14 +1462,12 @@ TEST_F(LayoutSystemTest, RootSvgCssMathWidthAndHeightSizing) {
   EXPECT_THAT(layoutSystem.calculateDocumentSize(document.registry()), Vector2Eq(136, 36));
 }
 
-TEST_F(LayoutSystemTest, LineHeightViewportUnitsUseCanvasDimensions) {
+TEST_F(LayoutSystemTest, LineHeightViewportUnitsUseAutomaticCanvasDimensions) {
   auto document = ParseSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 100 50">
       <rect id="r" width="1lh" height="10" style="line-height: 10vw"/>
     </svg>
   )svg");
-  document.setCanvasSize(200, 100);
-
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   StyleSystem().computeAllStyles(document.registry(), warnings);
   layoutSystem.instantiateAllComputedComponents(document.registry(), warnings);
@@ -1477,6 +1477,52 @@ TEST_F(LayoutSystemTest, LineHeightViewportUnitsUseCanvasDimensions) {
       document.registry(), rectEntity, Box2d::FromXYWH(0, 0, 100, 50), true);
   // 10vw against 200px canvas width is 20px (not 10px from the 100-unit viewBox).
   EXPECT_THAT(metrics.lhPx, testing::Optional(testing::DoubleNear(20.0, 1e-6)));
+}
+
+TEST_F(LayoutSystemTest, AutomaticFontViewportUsesCascadedAndAspectDerivedRootSize) {
+  for (const auto root : {
+           R"(<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150"
+                    style="width:200px;height:100px" viewBox="0 0 100 50">)",
+           R"(<svg xmlns="http://www.w3.org/2000/svg" style="width:200px" viewBox="0 0 100 50">)",
+           R"(<svg xmlns="http://www.w3.org/2000/svg" style="height:100px" viewBox="0 0 100 50">)",
+           R"(<svg xmlns="http://www.w3.org/2000/svg" style="font-size:20px;width:10em"
+                    viewBox="0 0 100 50">)",
+       }) {
+    SCOPED_TRACE(root);
+    auto document = ParseSVG(std::string(root) +
+                             R"(<rect id="r" width="1lh" height="10"
+                                      style="line-height:10vw"/></svg>)");
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    StyleSystem().computeAllStyles(document.registry(), warnings);
+    layoutSystem.instantiateAllComputedComponents(document.registry(), warnings);
+    const Entity rectEntity = document.querySelector("#r")->entityHandle().entity();
+    const FontMetrics metrics = LayoutSystem::resolveFontMetrics(
+        document.registry(), rectEntity, Box2d::FromXYWH(0, 0, 100, 50), true);
+    EXPECT_THAT(metrics.viewportSize, testing::Optional(Vector2Eq(200, 100)));
+    EXPECT_THAT(metrics.lhPx, testing::Optional(testing::DoubleNear(20.0, 1e-6)));
+  }
+}
+
+TEST_F(LayoutSystemTest, AutomaticFontViewportIsReadOnlyAndUsesLiveRootStyle) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="300" height="150"
+         style="width:200px;height:100px" viewBox="0 0 100 50"/>)svg");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  auto root = document.svgElement();
+  root.setAttribute("style", "width:240px;height:120px");
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+
+  const auto readViewport = [document]() mutable {
+    DocumentReadAccess access = document.readAccess();
+    return LayoutSystem::resolveViewportSizeForFontMetrics(access.registry(),
+                                                           Box2d::FromXYWH(0, 0, 100, 50));
+  };
+  auto first = std::async(std::launch::async, readViewport);
+  auto second = std::async(std::launch::async, readViewport);
+
+  EXPECT_THAT(first.get(), testing::Optional(Vector2Eq(240, 120)));
+  EXPECT_THAT(second.get(), testing::Optional(Vector2Eq(240, 120)));
 }
 
 TEST_F(LayoutSystemTest, InheritedContextualLineHeightNumberUsesDeclaringFont) {
