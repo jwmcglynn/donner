@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <limits>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -609,33 +610,60 @@ std::vector<svg::SVGElement> collectPastedElements(
   return elements;
 }
 
-void ScopeSelectors(xml::XMLNode node, std::string_view scope) {
-  if (isStyleElement(node)) {
-    for (auto child = node.firstChild(); child; child = child->nextSibling()) {
-      if (!isTextOrCDataNode(*child)) {
-        continue;
-      }
-      std::string text = child->value().value_or(RcString()).str();
-      ParseWarningSink warnings = ParseWarningSink::Disabled();
-      const auto sheet = css::parser::StylesheetParser::Parse(text, warnings);
-      std::vector<std::size_t> starts;
-      for (const auto& rule : sheet.rules()) {
-        for (const auto& range : rule.selectorEntrySourceRanges) {
-          if (range.start.offset) {
-            starts.push_back(*range.start.offset);
-          }
-        }
-      }
-      std::sort(starts.rbegin(), starts.rend());
-      for (const auto start : starts) {
-        text.insert(start, std::string("#") + std::string(scope) + " ");
-      }
-      child->setValue(std::string_view(text));
+void AppendScopedSelectorReplacements(std::string_view text, const SourceRange& range,
+                                      std::string_view scope, std::string_view rootMarker,
+                                      std::vector<CssTextReplacement>& replacements) {
+  if (!range.start.offset || !range.end.offset || *range.end.offset > text.size()) {
+    return;
+  }
+  const std::size_t start = *range.start.offset;
+  const std::size_t end = *range.end.offset;
+  replacements.push_back(
+      {.start = start, .end = start, .bytes = std::string("#") + std::string(scope) + " "});
+  const std::vector<TokenSpan> tokens = tokenizeCss(text.substr(start, end - start));
+  for (std::size_t i = 0; i + 1 < tokens.size(); ++i) {
+    if (tokens[i].token.is<css::Token::Colon>() && tokens[i + 1].token.is<css::Token::Ident>() &&
+        StringUtils::EqualsLowercase(tokens[i + 1].token.get<css::Token::Ident>().value,
+                                     std::string_view("root"))) {
+      replacements.push_back({.start = start + tokens[i].start,
+                              .end = start + tokens[i + 1].end,
+                              .bytes = std::format("[{}]", rootMarker)});
     }
   }
 }
-void ScopeRecordingStyle(xml::XMLNode node, std::string_view scope) {
-  ScopeSelectors(node, scope);
+
+void ScopeSelectors(xml::XMLNode node, std::string_view scope, std::string_view rootMarker) {
+  if (isStyleElement(node)) {
+    std::vector<xml::XMLNode> contentNodes;
+    std::string text;
+    for (auto child = node.firstChild(); child; child = child->nextSibling()) {
+      if (isTextOrCDataNode(*child)) {
+        contentNodes.push_back(*child);
+        text += child->value().value_or(RcString()).str();
+      }
+    }
+    if (!contentNodes.empty()) {
+      ParseWarningSink warnings = ParseWarningSink::Disabled();
+      const auto sheet = css::parser::StylesheetParser::Parse(text, warnings);
+      std::vector<CssTextReplacement> replacements;
+      for (const auto& rule : sheet.rules()) {
+        for (const auto& range : rule.selectorEntrySourceRanges) {
+          AppendScopedSelectorReplacements(text, range, scope, rootMarker, replacements);
+        }
+      }
+      std::ranges::sort(replacements, [](const auto& a, const auto& b) {
+        return std::tie(a.start, a.end) < std::tie(b.start, b.end);
+      });
+      text = applyCssTextReplacements(text, replacements);
+      contentNodes.front().setValue(std::string_view(text));
+      for (auto extra : std::span(contentNodes).subspan(1)) {
+        extra.remove();
+      }
+    }
+  }
+}
+void ScopeRecordingStyle(xml::XMLNode node, std::string_view scope, std::string_view rootMarker) {
+  ScopeSelectors(node, scope, rootMarker);
   for (auto child = node.firstChild(); child;) {
     auto next = child->nextSibling();
     if (child->type() == xml::XMLNode::Type::Element) {
@@ -643,7 +671,7 @@ void ScopeRecordingStyle(xml::XMLNode node, std::string_view scope) {
       if (tag.name == "script" || tag.name == "foreignObject") {
         child->remove();
       } else {
-        ScopeRecordingStyle(*child, scope);
+        ScopeRecordingStyle(*child, scope, rootMarker);
       }
     }
     child = next;
@@ -654,6 +682,26 @@ void ScopeRecordingStyle(xml::XMLNode node, std::string_view scope) {
       node.removeAttribute(attr);
     }
   }
+}
+
+bool SubtreeHasAttribute(xml::XMLNode node, std::string_view name) {
+  if (node.getAttribute(name)) {
+    return true;
+  }
+  for (auto child = node.firstChild(); child; child = child->nextSibling()) {
+    if (child->type() == xml::XMLNode::Type::Element && SubtreeHasAttribute(*child, name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::string UniqueRecordingRootMarker(xml::XMLNode root) {
+  std::string marker = "data-donner-recording-root";
+  for (std::size_t suffix = 2; SubtreeHasAttribute(root, marker); ++suffix) {
+    marker = std::format("data-donner-recording-root-{}", suffix);
+  }
+  return marker;
 }
 }  // namespace
 
@@ -679,7 +727,9 @@ xml::XMLNode InlineRecordingArtwork(xml::XMLDocument& doc, std::string_view id,
   copy.setAttribute("width", "1");
   copy.setAttribute("height", "1");
   copy.setAttribute("preserveAspectRatio", "none");
-  ScopeRecordingStyle(copy, id);
+  const std::string rootMarker = UniqueRecordingRootMarker(copy);
+  copy.setAttribute(std::string_view(rootMarker), "1");
+  ScopeRecordingStyle(copy, id, rootMarker);
   auto group = xml::XMLNode::CreateElementNode(doc, "g");
   group.setAttribute("id", id);
   group.appendChild(copy);

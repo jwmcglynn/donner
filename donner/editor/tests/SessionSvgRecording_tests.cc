@@ -214,6 +214,77 @@ TEST(SessionSvgRecordingTest, RemovingExplicitPaintRestoresInheritedPaint) {
   }
 }
 
+TEST(SessionSvgRecordingTest, ConstantInlinePaintKeepsPrecedenceWhileGeometryAnimates) {
+  const Box2d bounds = Box2d::FromXYWH(0, 0, 32, 16);
+  SessionSvgRecording recording;
+  for (int i = 0; i < 2; ++i) {
+    const auto art = std::make_shared<const std::string>(std::format(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16"><style>rect {{ fill:blue }}</style><rect x="{}" width="8" height="8" style=" --custom :  7 ; fill : red !important ; stroke:none"/></svg>)",
+        i * 16));
+    ASSERT_TRUE(recording.appendFrame(Time(i * 100), Sample(bounds, art)));
+  }
+  auto warnings = ParseWarningSink::Disabled();
+  const std::string output = recording.toSvg(Time(200));
+  EXPECT_THAT(output, HasSubstr("style=\" --custom :  7 ; fill : red !important ; stroke:none\""));
+  auto parsed = svg::parser::SVGParser::ParseSVG(output, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  auto doc = std::move(parsed).result();
+  const auto draw = [&](double time) {
+    doc.setTime(time);
+    svg::Renderer renderer;
+    renderer.draw(doc);
+    return renderer.takeSnapshot();
+  };
+  EXPECT_THAT(svg::test::PixelAt(draw(0.05), 4, 4), svg::test::Rgba(255, 0, 0, 255));
+  EXPECT_THAT(svg::test::PixelAt(draw(0.15), 20, 4), svg::test::Rgba(255, 0, 0, 255));
+}
+
+TEST(SessionSvgRecordingTest, StructuralSelectorInsertionUsesSeparateScenes) {
+  const Box2d bounds = Box2d::FromXYWH(0, 0, 32, 16);
+  const auto source = [](bool inserted) {
+    return std::make_shared<const std::string>(std::format(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16"><style>g > rect<![CDATA[:first-child]]> {{ fill:red }} rect {{ fill:blue }}</style><g>{}<rect id="old" x="16" width="8" height="8"/></g></svg>)",
+        inserted ? R"(<rect id="new" width="8" height="8"/>)" : ""));
+  };
+  SessionSvgRecording recording;
+  ASSERT_TRUE(recording.appendFrame(Time(0), Sample(bounds, source(false))));
+  ASSERT_TRUE(recording.appendFrame(Time(100), Sample(bounds, source(true))));
+  const std::string output = recording.toSvg(Time(200));
+  EXPECT_THAT(output, HasSubstr("id=\"artwork1\""));
+  auto warnings = ParseWarningSink::Disabled();
+  auto parsed = svg::parser::SVGParser::ParseSVG(output, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  auto doc = std::move(parsed).result();
+  const auto draw = [&](double time) {
+    doc.setTime(time);
+    svg::Renderer renderer;
+    renderer.draw(doc);
+    return renderer.takeSnapshot();
+  };
+  EXPECT_THAT(svg::test::PixelAt(draw(0.05), 20, 4), svg::test::Rgba(255, 0, 0, 255));
+  EXPECT_THAT(svg::test::PixelAt(draw(0.15), 4, 4), svg::test::Rgba(255, 0, 0, 255));
+  EXPECT_THAT(svg::test::PixelAt(draw(0.15), 20, 4), svg::test::Rgba(0, 0, 255, 255));
+}
+
+TEST(SessionSvgRecordingTest, RootSelectorTargetsEmbeddedArtworkRoot) {
+  const Box2d bounds = Box2d::FromXYWH(0, 0, 16, 16);
+  const auto art = std::make_shared<const std::string>(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" data-donner-recording-root="authored"><style><![CDATA[:root]]> { fill:red }</style><rect width="16" height="16"/></svg>)");
+  SessionSvgRecording recording;
+  ASSERT_TRUE(recording.appendFrame(Time(0), Sample(bounds, art)));
+  const std::string output = recording.toSvg(Time(100));
+  EXPECT_THAT(output, HasSubstr("data-donner-recording-root=\"authored\""));
+  EXPECT_THAT(output, HasSubstr("data-donner-recording-root-2=\"1\""));
+  auto warnings = ParseWarningSink::Disabled();
+  auto parsed = svg::parser::SVGParser::ParseSVG(output, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  auto doc = std::move(parsed).result();
+  doc.setTime(0.05);
+  svg::Renderer renderer;
+  renderer.draw(doc);
+  EXPECT_THAT(svg::test::PixelAt(renderer.takeSnapshot(), 8, 8), svg::test::Rgba(255, 0, 0, 255));
+}
+
 TEST(SessionSvgRecordingTest, LateGeometryIsEmittedOnceAcrossPriorEdits) {
   const auto bounds = Box2d::FromXYWH(0, 0, 40, 40);
   SessionSvgRecording recording;

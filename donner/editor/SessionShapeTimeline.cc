@@ -12,6 +12,7 @@
 
 #include "donner/base/xml/XMLParser.h"
 #include "donner/css/parser/DeclarationListParser.h"
+#include "donner/css/parser/StylesheetParser.h"
 #include "donner/editor/PresentationPose.h"
 #include "donner/editor/ShapeClipboardCommands.h"
 #include "donner/svg/parser/TransformParser.h"
@@ -57,8 +58,14 @@ bool Animated(std::string_view name) {
   return std::ranges::find(kAnimated, name) != std::end(kAnimated);
 }
 
+struct InlineDeclaration {
+  std::string name;
+  std::string spelling;
+};
+
 // Promote editable inline declarations so their values can be sampled independently.
-void ExtractStyle(Node node, Attributes& values) {
+void ExtractStyle(Node node, Attributes& values,
+                  std::vector<InlineDeclaration>& inlineDeclarations) {
   const auto style = node.getAttribute("style");
   if (!style) {
     return;
@@ -70,6 +77,7 @@ void ExtractStyle(Node node, Attributes& values) {
   for (std::size_t i = 0; i < declarations.size(); ++i) {
     const std::string key = declarations[i].name.str();
     const auto spelling = spellings[i];
+    inlineDeclarations.push_back({key, std::string(spelling)});
     if (Animated(key)) {
       auto value = spelling.substr(spelling.find(':') + 1);
       if (declarations[i].important) {
@@ -102,23 +110,52 @@ struct Revision {
   std::string structure;
   Time time;
   std::vector<std::optional<RcString>> inlineStyles;
+  std::vector<std::vector<InlineDeclaration>> inlineDeclarations;
   std::vector<ElementHistory> history;
+  bool treePositionSensitive = false;
 
   bool sameStructure(const Revision& other) const {
     return structure == other.structure && elements.size() == other.elements.size();
   }
 };
 
+bool HasTreePositionSensitiveStyle(Node node) {
+  if (node.tagName().name == "style") {
+    std::string text;
+    for (auto child = node.firstChild(); child; child = child->nextSibling()) {
+      if (child->type() == Node::Type::Data || child->type() == Node::Type::CData) {
+        text += child->value().value_or(RcString()).str();
+      }
+    }
+    if (!text.empty()) {
+      ParseWarningSink warnings = ParseWarningSink::Disabled();
+      const auto sheet = css::parser::StylesheetParser::Parse(text, warnings);
+      if (std::ranges::any_of(sheet.rules(), [](const auto& rule) {
+            return rule.selector.dependsOnTreePosition();
+          })) {
+        return true;
+      }
+    }
+  }
+  for (auto child = node.firstChild(); child; child = child->nextSibling()) {
+    if (child->type() == Node::Type::Element && HasTreePositionSensitiveStyle(*child)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void Extract(Node node, Revision& revision) {
   revision.elements.push_back(node);
   revision.inlineStyles.push_back(node.getAttribute("style"));
+  revision.inlineDeclarations.emplace_back();
   Attributes values;
   for (auto name : kAnimated) {
     if (auto value = node.getAttribute(name)) {
       values.emplace(name, value->str());
     }
   }
-  ExtractStyle(node, values);
+  ExtractStyle(node, values, revision.inlineDeclarations.back());
   // Attribute presence is structural: an absent value may come from CSS or an ancestor.
   // Preserve that distinction when matching elements across revisions.
   for (const auto& [name, value] : values) {
@@ -143,6 +180,7 @@ std::optional<Revision> Parse(const SessionArtworkRevision& sample) {
       continue;
     }
     Revision result{doc, *node, {}, {}, {}, sample.time};
+    result.treePositionSensitive = HasTreePositionSensitiveStyle(*node);
     Extract(*node, result);
     result.structure = node->serializeToString(0, false).str();
     return result;
@@ -243,8 +281,29 @@ void RecordHidden(ElementHistory& history, Time start, Time time) {
   RecordAttribute(history, "display", "none", time);
 }
 
+void RestoreConstantInlineStyle(const Revision& scene, std::size_t index, Node node) {
+  if (!scene.inlineStyles[index]) {
+    return;
+  }
+  std::string retained;
+  bool inlineDeclarationAnimated = false;
+  for (const auto& declaration : scene.inlineDeclarations[index]) {
+    const auto history = scene.history[index].find(declaration.name);
+    if (history == scene.history[index].end() || history->second.size() == 1) {
+      retained += declaration.spelling;
+      retained += ';';
+    } else {
+      inlineDeclarationAnimated = true;
+    }
+  }
+  if (!inlineDeclarationAnimated) {
+    node.setAttribute("style", *scene.inlineStyles[index]);
+  } else if (!retained.empty()) {
+    node.setAttribute("style", retained);
+  }
+}
+
 void AnimateElement(Revision& scene, std::size_t index, Time first, Time duration) {
-  bool animatedStyle = false;
   Node node = scene.elements[index];
   for (auto& [name, samples] : scene.history[index]) {
     node.setAttribute(std::string_view(name), samples.front().value);
@@ -260,16 +319,13 @@ void AnimateElement(Revision& scene, std::size_t index, Time first, Time duratio
               : std::format(";{:.12f}", double((sample.time - first).count()) / duration.count());
       values.push_back(std::move(sample.value));
     }
-    animatedStyle = true;
     if (name == "transform") {
       AnimatePose(scene, node, values, times, duration);
     } else {
       Animate(scene, node, name, values, times, duration);
     }
   }
-  if (!animatedStyle && scene.inlineStyles[index]) {
-    node.setAttribute("style", *scene.inlineStyles[index]);
-  }
+  RestoreConstantInlineStyle(scene, index, node);
 }
 void CameraAttribute(Revision& scene, Node node, std::string_view name,
                      std::span<const SessionCameraSample> cameras, Time first, Time duration,
@@ -426,6 +482,7 @@ void AddBranch(Revision& scene, const Revision& current, Node dest, Node src,
   const auto index = lookup.at(src.entityHandle().entity());
   scene.elements.push_back(dest);
   scene.inlineStyles.push_back(current.inlineStyles[index]);
+  scene.inlineDeclarations.push_back(current.inlineDeclarations[index]);
   auto& history = scene.history.emplace_back();
   if (top) {
     RecordHidden(history, scene.time, scene.time);
@@ -460,6 +517,12 @@ bool AdditionsHaveUniqueIds(const Revision& scene, const MergePlan& plan) {
   return true;
 }
 
+bool StructuralEditCanShareScene(const Revision& scene, const Revision& current,
+                                 const MergePlan& plan) {
+  return (plan.added.empty() && plan.hidden.empty()) ||
+         (!scene.treePositionSensitive && !current.treePositionSensitive);
+}
+
 bool MergeRevision(Revision& scene, Revision& current) {
   MergePlan plan;
   if (!MatchBranch(scene.root, current.root, plan) || !std::ranges::all_of(plan.hidden, Drawable)) {
@@ -467,6 +530,9 @@ bool MergeRevision(Revision& scene, Revision& current) {
   }
   const auto old = Indices(scene), incoming = Indices(current);
   if (!AdditionsHaveUniqueIds(scene, plan)) {
+    return false;
+  }
+  if (!StructuralEditCanShareScene(scene, current, plan)) {
     return false;
   }
   for (const auto& [a, b] : plan.matched) {
