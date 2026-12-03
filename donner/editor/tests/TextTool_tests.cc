@@ -1292,6 +1292,23 @@ TEST_F(TextToolExistingTextTest, FocusedUseCaretMapsSupplementaryTextAcrossAHard
       (afterBreak.startPosition + afterBreak.endPosition) * 0.5));
 
   EXPECT_EQ(tool.caretIndex(), 3u);
+  const auto chrome = tool.editingChrome(app);
+  ASSERT_THAT(chrome, testing::Ne(std::nullopt));
+  const Vector2d expectedStart =
+      app.focusedInstanceFromSource().transformPosition(afterBreak.startPosition);
+  EXPECT_NEAR(chrome->caretTopDoc.x, expectedStart.x, 1e-6);
+
+  tool.moveCaret(app, TextTool::CaretMove::LineEnd);
+  tool.insertNewline(app);
+  auto emptyLineChrome = tool.editingChrome(app);
+  ASSERT_THAT(emptyLineChrome, testing::Ne(std::nullopt));
+  const double expectedLineStartX =
+      app.focusedInstanceFromSource().transformPosition(Vector2d(10, 0)).x;
+  EXPECT_NEAR(emptyLineChrome->caretTopDoc.x, expectedLineStartX, 1e-6);
+  tool.insertNewline(app);
+  emptyLineChrome = tool.editingChrome(app);
+  ASSERT_THAT(emptyLineChrome, testing::Ne(std::nullopt));
+  EXPECT_NEAR(emptyLineChrome->caretTopDoc.x, expectedLineStartX, 1e-6);
 }
 
 TEST_F(TextToolExistingTextTest, BoxTextSoftWrapRoundTripsThroughReedit) {

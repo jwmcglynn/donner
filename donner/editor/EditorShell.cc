@@ -7903,9 +7903,11 @@ void EditorShell::captureEditingFocusChrome(const FramePresentation& frame) {
   if (const auto id = CompactElementId(focusElement); !id.empty()) {
     focusChromeLabel_ += " #" + id;
   }
-  focusChromeSelectionBounds_ = use ? SnapshotSelectionWorldBoundsTransformed(
-                                          focusChromeSelection_, app_.focusedInstanceFromSource())
-                                    : std::vector<Box2d>{};
+  focusChromeSelectionBounds_ =
+      use ? SnapshotSelectionWorldBoundsForUse(focusChromeSelection_,
+                                               use->cast<svg::SVGGraphicsElement>(),
+                                               app_.focusedInstanceFromSource())
+          : std::vector<Box2d>{};
   focusChromeInstanceTransforms_ = app_.editingFocusInstanceTransforms();
   focusChromeStationaryOccurrenceBounds_.clear();
   focusChromePresentedSelectionBounds_.clear();

@@ -430,14 +430,21 @@ OccurrenceCaretChrome BuildOccurrenceCaretChrome(
     std::size_t caretIndex, double fallbackX, double fallbackTop, double fallbackBottom) {
   OccurrenceCaretChrome result{fallbackX, fallbackTop, fallbackBottom, occurrence.frame};
   const std::size_t domCharsBeforeCaret = DomCharsBeforeLogicalIndex(content, caretIndex);
-  if (domCharsBeforeCaret > 0u && domCharsBeforeCaret <= occurrence.characters.size()) {
+  const bool startsLogicalLine =
+      caretIndex > 0u && caretIndex <= content.size() && content[caretIndex - 1u] == U'\n';
+  const bool hasCharacterOnLine = caretIndex < content.size() && content[caretIndex] != U'\n';
+  if (startsLogicalLine) {
+    if (hasCharacterOnLine && domCharsBeforeCaret < occurrence.characters.size()) {
+      result.x = occurrence.characters[domCharsBeforeCaret].startPosition.x;
+    }
+  } else if (domCharsBeforeCaret > 0u && domCharsBeforeCaret <= occurrence.characters.size()) {
     result.x = occurrence.characters[domCharsBeforeCaret - 1u].endPosition.x;
   } else if (!occurrence.characters.empty()) {
     result.x = occurrence.characters.front().startPosition.x;
   }
-  if (!occurrence.characters.empty()) {
+  if (!occurrence.characters.empty() && (!startsLogicalLine || hasCharacterOnLine)) {
     const auto& adjacent =
-        occurrence.characters[std::min(caretIndex, occurrence.characters.size() - 1u)];
+        occurrence.characters[std::min(domCharsBeforeCaret, occurrence.characters.size() - 1u)];
     if (adjacent.hasExtent) {
       result.top = adjacent.extent.topLeft.y;
       result.bottom = adjacent.extent.bottomRight.y;

@@ -12,6 +12,7 @@
 #include "donner/editor/SelectTool.h"
 #include "donner/svg/DocumentState.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGUseElement.h"
 
 namespace donner::editor {
 namespace {
@@ -70,6 +71,31 @@ TEST(SelectionAabbTest, TransformedSnapshotCombinesSourceAndInstanceRotationBefo
   ASSERT_THAT(bounds, testing::SizeIs(1));
   EXPECT_NEAR(bounds.front().width(), 20.0, 1e-6);
   EXPECT_NEAR(bounds.front().height(), 20.0, 1e-6);
+}
+
+TEST(SelectionAabbTest, UseSnapshotMeasuresTextWithOccurrenceFontSize) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="400" height="120">
+      <defs><text id="label" x="0" y="50">MMMM</text></defs>
+      <use id="instance" href="#label" x="20" font-size="40"/>
+    </svg>)svg"));
+  const auto label = app.document().document().querySelector("#label");
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(label, testing::Ne(std::nullopt));
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  const auto reference = instance->cast<svg::SVGUseElement>().instanceReference();
+  ASSERT_THAT(reference, testing::Ne(std::nullopt));
+  const std::array<svg::SVGElement, 1> selection{*label};
+
+  const auto occurrence = SnapshotSelectionWorldBoundsForUse(
+      selection, instance->cast<svg::SVGGraphicsElement>(), reference->instanceFromSource);
+  const auto authored = SnapshotSelectionWorldBounds(selection);
+
+  ASSERT_THAT(occurrence, testing::SizeIs(1));
+  ASSERT_THAT(authored, testing::SizeIs(1));
+  EXPECT_GT(occurrence.front().width(), authored.front().width() * 2.0);
+  EXPECT_GT(occurrence.front().height(), authored.front().height() * 2.0);
 }
 
 TEST(SelectionAabbTest, SnapshotBoundsFollowNestedUseAndSymbolViewport) {

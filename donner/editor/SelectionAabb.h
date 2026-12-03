@@ -11,6 +11,7 @@
 #include "donner/base/Box.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGGeometryElement.h"
+#include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGTextElement.h"
 
@@ -90,6 +91,11 @@ namespace donner::editor {
 /// rotations or skews before taking the final document-space envelope.
 [[nodiscard]] std::vector<Box2d> SnapshotSelectionWorldBoundsTransformed(
     std::span<const svg::SVGElement> selection, const Transform2d& documentFromSourceDocument);
+
+/// Snapshot selected leaf geometry using one `<use>` occurrence's resolved text layout.
+[[nodiscard]] std::vector<Box2d> SnapshotSelectionWorldBoundsForUse(
+    std::span<const svg::SVGElement> selection, svg::SVGGraphicsElement use,
+    const Transform2d& documentFromSourceDocument);
 
 /// Capture owning geometry for predicting a group's painted bounds under a positive,
 /// document-axis scale and translation, without mutating the document. Host-space strokes

@@ -13,6 +13,7 @@
 #include "donner/base/Transform.h"
 #include "donner/base/parser/NumberParser.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGeometryElement.h"
@@ -757,6 +758,44 @@ std::vector<Box2d> SnapshotSelectionWorldBoundsTransformed(
         CaptureSelectionBoundsAfterAxisScale(element, /*includeOrdinaryBounds=*/true);
     if (const auto bounds = evaluate(documentFromSourceDocument)) {
       result.push_back(*bounds);
+    }
+  }
+  return result;
+}
+
+std::vector<Box2d> SnapshotSelectionWorldBoundsForUse(
+    std::span<const svg::SVGElement> selection, svg::SVGGraphicsElement use,
+    const Transform2d& documentFromSourceDocument) {
+  svg::DonnerController controller(use.ownerDocument());
+  std::vector<Box2d> result;
+  result.reserve(selection.size());
+  for (const svg::SVGElement& selected : selection) {
+    std::optional<Box2d> merged;
+    const auto merge = [&](const std::optional<Box2d>& bounds) {
+      if (bounds) {
+        merged = merged ? std::make_optional(Box2d::Union(*merged, *bounds)) : bounds;
+      }
+    };
+    for (const svg::SVGGeometryElement& geometry : CollectRenderableGeometry(selected)) {
+      merge(CaptureSelectionBoundsAfterAxisScale(
+          geometry, /*includeOrdinaryBounds=*/true)(documentFromSourceDocument));
+    }
+    for (const svg::SVGTextElement& text : CollectRenderableTextRoots(selected)) {
+      if (const auto occurrence = controller.textOccurrenceGeometry(use, text);
+          occurrence && !occurrence->frame.isEmpty()) {
+        merge(
+            (text.elementFromWorld() * documentFromSourceDocument).transformBox(occurrence->frame));
+      }
+    }
+    for (const svg::SVGImageElement& image : CollectRenderableImages(selected)) {
+      merge(CaptureSelectionBoundsAfterAxisScale(
+          image, /*includeOrdinaryBounds=*/true)(documentFromSourceDocument));
+    }
+    for (const Box2d& bounds : CollectRenderableUseBounds(selected)) {
+      merge(documentFromSourceDocument.transformBox(bounds));
+    }
+    if (merged) {
+      result.push_back(*merged);
     }
   }
   return result;

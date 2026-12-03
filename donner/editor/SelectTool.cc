@@ -133,7 +133,8 @@ std::vector<Box2d> SelectionBoundsForEditor(const EditorApp& editor,
                                             std::span<const svg::SVGElement> selection) {
   const auto instanceFromSource = editor.focusedInstanceFromSource();
   if (editor.focusedUse()) {
-    return SnapshotSelectionWorldBoundsTransformed(selection, instanceFromSource);
+    return SnapshotSelectionWorldBoundsForUse(
+        selection, editor.focusedUse()->cast<svg::SVGGraphicsElement>(), instanceFromSource);
   }
   return SnapshotSelectionWorldBounds(selection);
 }
