@@ -71,14 +71,16 @@ constexpr std::string_view kStructuredStressSvg =
     <filter id="blur"><feGaussianBlur in="SourceGraphic" stdDeviation="2"/></filter>
     <clipPath id="clip"><rect x="116" y="50" width="44" height="24"/></clipPath>
   </defs>
-  <rect id="background" width="180" height="80" fill="white"/>
-  <rect id="plain" x="10" y="12" width="32" height="26" fill="red"/>
-  <rect id="filtered" x="76" y="18" width="34" height="28" fill="blue" filter="url(#blur)" transform="translate(0 0)"/>
-  <rect id="after" x="132" y="24" width="26" height="22" fill="green"/>
-  <path id="pathShape" d="M 20 56 L 42 56 L 30 72 Z" fill="black"/>
-  <rect id="styled" x="70" y="54" width="34" height="18" style="fill: teal"/>
-  <g id="clippedOpacity" clip-path="url(#clip)" opacity="0.86" transform="translate(0 0)">
-    <rect x="118" y="50" width="34" height="24" fill="purple"/>
+  <g id="artwork-layer">
+    <rect id="background" width="180" height="80" fill="white"/>
+    <rect id="plain" x="10" y="12" width="32" height="26" fill="red"/>
+    <rect id="filtered" x="76" y="18" width="34" height="28" fill="blue" filter="url(#blur)" transform="translate(0 0)"/>
+    <rect id="after" x="132" y="24" width="26" height="22" fill="green"/>
+    <path id="pathShape" d="M 20 56 L 42 56 L 30 72 Z" fill="black"/>
+    <rect id="styled" x="70" y="54" width="34" height="18" style="fill: teal"/>
+    <g id="clippedOpacity" clip-path="url(#clip)" opacity="0.86" transform="translate(0 0)">
+      <rect x="118" y="50" width="34" height="24" fill="purple"/>
+    </g>
   </g>
 </svg>)svg";
 

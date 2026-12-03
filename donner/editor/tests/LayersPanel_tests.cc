@@ -1456,8 +1456,7 @@ struct LayerThumbnailGoldenCase {
   std::string_view goldenPath;
 };
 
-constexpr std::array<LayerThumbnailGoldenCase, 10> kDonnerSplashLayerThumbnailGoldenCases = {{
-    {"<g>[0]", "donner/editor/tests/testdata/layer_thumbnails/donner_splash_root_group.png"},
+constexpr std::array<LayerThumbnailGoldenCase, 9> kDonnerSplashLayerThumbnailGoldenCases = {{
     {"Background", "donner/editor/tests/testdata/layer_thumbnails/donner_splash_background.png"},
     {"Sunburst", "donner/editor/tests/testdata/layer_thumbnails/donner_splash_sunburst.png"},
     {"Background_sticker",
@@ -1483,6 +1482,12 @@ TEST(LayersPanelTest, DonnerSplashRowThumbnailsMatchApprovedRendererGoldens) {
 
   LayersPanel panel;
   panel.refreshSnapshot(app);
+
+  ASSERT_THAT(panel.rows(), testing::SizeIs(153));
+  for (const LayerTreeRow& row : panel.rows()) {
+    EXPECT_THAT(panel.rowThumbnail(row.stableId), testing::NotNull())
+        << "Missing splash thumbnail for " << row.displayName;
+  }
 
   for (const LayerThumbnailGoldenCase& testCase : kDonnerSplashLayerThumbnailGoldenCases) {
     const std::optional<LayerTreeRow> row = FindRow(panel, testCase.displayName);

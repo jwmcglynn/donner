@@ -66,6 +66,7 @@ TEST(FilterDragReproCorrectnessTest, ReplayReSelectsAndHitsFastPathWhenEligible)
   // new mouse-down was dropped (render worker busy / first drag
   // layer never demoted).
   EXPECT_THAT(r, SelectionChangedAcrossDrags());
+  EXPECT_EQ(r.firstSelectionId, "Big_lightning_glow");
 
   // With sibling-expansion enabled, a click on a compositing group may
   // intentionally turn into a multi-element drag (halo + bright core +

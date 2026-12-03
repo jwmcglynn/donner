@@ -54,16 +54,18 @@ constexpr std::string_view kLayerStressSvg = R"svg(
     </filter>
     <clipPath id="right-clip"><rect x="178" y="12" width="50" height="82" rx="4"/></clipPath>
   </defs>
-  <rect id="bg" width="240" height="120" fill="#101622"/>
-  <rect id="drag-a" x="18" y="28" width="42" height="34" fill="#ff4f5e"/>
-  <g id="glow" filter="url(#soft-glow)">
-    <circle cx="112" cy="44" r="22" fill="#ffe45c"/>
-    <rect x="96" y="58" width="34" height="18" fill="#ffaf45"/>
-  </g>
-  <rect id="middle" x="78" y="76" width="56" height="20" fill="#2ee6a6" opacity="0.78"/>
-  <g id="right" clip-path="url(#right-clip)" opacity="0.86">
-    <rect x="178" y="20" width="50" height="64" fill="#4aa7ff"/>
-    <circle id="drag-b" cx="202" cy="52" r="17" fill="#e6d6ff"/>
+  <g id="artwork-layer">
+    <rect id="bg" width="240" height="120" fill="#101622"/>
+    <rect id="drag-a" x="18" y="28" width="42" height="34" fill="#ff4f5e"/>
+    <g id="glow" filter="url(#soft-glow)">
+      <circle cx="112" cy="44" r="22" fill="#ffe45c"/>
+      <rect x="96" y="58" width="34" height="18" fill="#ffaf45"/>
+    </g>
+    <rect id="middle" x="78" y="76" width="56" height="20" fill="#2ee6a6" opacity="0.78"/>
+    <g id="right" clip-path="url(#right-clip)" opacity="0.86">
+      <rect x="178" y="20" width="50" height="64" fill="#4aa7ff"/>
+      <circle id="drag-b" cx="202" cy="52" r="17" fill="#e6d6ff"/>
+    </g>
   </g>
 </svg>
 )svg";

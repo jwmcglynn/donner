@@ -2704,6 +2704,8 @@ test("Geode crown face paints at each held pointer position before release", asy
     x: viewport.documentX + x * viewport.documentWidth / 1536,
     y: viewport.documentY + y * viewport.documentHeight / 1024,
   });
+  // Direct Selection targets the crown face inside its artwork group.
+  await page.keyboard.press("a");
   // Native hit-testing identifies this interior point as #central-crown-face-2.
   const press = screenFromDocument(537, 498);
   const crop = { x: press.x - 50, y: press.y - 45, width: 145, height: 105 };

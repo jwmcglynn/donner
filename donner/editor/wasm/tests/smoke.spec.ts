@@ -3905,7 +3905,7 @@ test("wasm editor renders layer panel previews after loading a document", async 
   expect(fatalMessages).toEqual([]);
 });
 
-test("wasm editor drains thumbnails for expanded sublayers", async ({ page }) => {
+test("wasm editor drains thumbnails for default-expanded Splash layers", async ({ page }) => {
   const fatalMessages = await openEditor(page, { wgpuReadbackStats: kBackend === "geode" });
   const canvas = page.locator("canvas#canvas");
   const bounds = await canvas.boundingBox();
@@ -3936,26 +3936,33 @@ test("wasm editor drains thumbnails for expanded sublayers", async ({ page }) =>
   const initialRowCount = await page.evaluate(
     () => window.__donnerLayerThumbnailStats?.rowCount || 0,
   );
-
-  // The top-level Splash group is expanded by default. Its Sunburst child is the second visible
-  // sublayer and contains two nested children, which makes one thumbnail remain deferred after the
-  // first incremental pass.
-  await page.mouse.click(
-    bounds.x + bounds.width - kRightPaneWidth + 35,
-    bounds.y + 125,
-  );
+  // Sunburst is expanded initially. Collapse and reopen that same semantic row so this journey
+  // still covers incremental nested-row admission under the current default expansion policy.
+  const sunburstDisclosure = {
+    x: bounds.x + bounds.width - kRightPaneWidth + 35,
+    y: bounds.y + 125,
+  };
+  await page.mouse.click(sunburstDisclosure.x, sunburstDisclosure.y);
+  await expect
+    .poll(async () => page.evaluate(() => window.__donnerLayerThumbnailStats?.rowCount || 0), {
+      message: "expected collapsing Sunburst to remove its visible child rows",
+      timeout: 20000,
+      intervals: [16, 25, 50, 100],
+    })
+    .toBeLessThan(initialRowCount);
+  await page.mouse.click(sunburstDisclosure.x, sunburstDisclosure.y);
   await expect
     .poll(async () => {
       const stats = await page.evaluate(() => window.__donnerLayerThumbnailStats);
       return Boolean(
         stats
-          && stats.rowCount > initialRowCount
+          && stats.rowCount === initialRowCount
           && stats.deferredCount === 0
           && stats.textureSnapshotCount === stats.rowCount
           && stats.textureCount >= stats.textureSnapshotCount,
       );
     }, {
-      message: "expected every expanded Sunburst sublayer to publish a bitmap and Wasm texture",
+      message: "expected reopening Sunburst to restore every nested thumbnail texture",
       timeout: 20000,
       intervals: [16, 25, 50, 100],
     })
@@ -4027,7 +4034,7 @@ test("Firefox renders every visible Splash layer thumbnail", async ({ browserNam
     {
       name: "Blue_center_burst",
       x: bounds.width - kRightPaneWidth + 60,
-      y: 172 + animationModeDockHeight,
+      y: 232 + animationModeDockHeight,
       width: 30,
       height: 26,
     },

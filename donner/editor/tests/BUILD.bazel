@@ -763,7 +763,7 @@ donner_perf_cc_test(
     correctness_srcs = ["FilterDragReproCorrectness_tests.cc"],
     data = [
         ":filter_drag_repro.rnr",
-        "//:donner_splash.svg",
+        ":filter_drag_repro.svg",
     ],
     wallclock_srcs = ["FilterDragReproWallclock_tests.cc"],
     deps = [
