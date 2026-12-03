@@ -9,8 +9,10 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGUseElement.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/parser/SVGParser.h"
 
 namespace donner::svg::components {
@@ -1503,6 +1505,97 @@ TEST_F(LayoutSystemTest, AutomaticFontViewportUsesCascadedAndAspectDerivedRootSi
   }
 }
 
+TEST_F(LayoutSystemTest, AutomaticFontViewportUsesRootLineHeightForLhCanvasSize) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" style="line-height:40px;width:10lh;height:100px">
+      <rect id="r" width="1lh" height="10" style="line-height:10vw"/>
+    </svg>)svg");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  const Entity rectEntity = document.querySelector("#r")->entityHandle().entity();
+  const FontMetrics metrics = LayoutSystem::resolveFontMetrics(
+      document.registry(), rectEntity, Box2d(), /*needsFontTableMetrics=*/true);
+
+  EXPECT_THAT(metrics.viewportSize, testing::Optional(Vector2Eq(400, 100)));
+  EXPECT_THAT(metrics.lhPx, testing::Optional(testing::DoubleNear(40.0, 1e-6)));
+}
+
+TEST_F(LayoutSystemTest, AutomaticFontViewportUsesResolvedRootFaceUnits) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"
+         style="font-size:20px;width:10cap;height:100px">
+      <rect id="r" style="font-size:10vw"/>
+    </svg>)svg");
+  std::atomic<int> providerCalls = 0;
+  auto resolve = [&providerCalls](const Registry&, Entity, const Box2d&) {
+    providerCalls.fetch_add(1, std::memory_order_relaxed);
+    FontMetrics metrics = FontMetrics::DefaultsWithFontSize(20.0);
+    metrics.capUnitInEm = 0.65;
+    metrics.rootCapUnitInEm = 0.65;
+    return metrics;
+  };
+  document.registry().ctx().insert_or_assign<FontMetricsProvider>(
+      FontMetricsProvider{[resolve](Registry& registry, Entity entity, const Box2d& viewBox) {
+                            return resolve(registry, entity, viewBox);
+                          },
+                          resolve});
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  const auto coldViewport = StyleSystem::resolveAutomaticViewportSize(document.registry());
+  const auto* coldStyle =
+      document.registry()
+          .get<ComputedStyleComponent>(document.querySelector("#r")->entityHandle().entity())
+          .properties();
+
+  // Cold read-side style evaluation stays backend-free and uses the specified fallback ratio.
+  EXPECT_EQ(providerCalls.load(std::memory_order_relaxed), 0);
+  EXPECT_THAT(coldViewport, testing::Optional(Vector2Eq(140, 100)));
+  ASSERT_THAT(coldStyle, testing::NotNull());
+  EXPECT_THAT(coldStyle->fontSize.get(), testing::Optional(Lengthd(14, Lengthd::Unit::Px)));
+
+  // Owner-side layout publishes the font-accurate root viewport. Clean readers reuse that immutable
+  // snapshot; they never enter the provider or trust it after any dirty flag is present.
+  const Entity root = document.svgElement().entityHandle().entity();
+  document.registry().emplace_or_replace<ComputedSizedElementComponent>(
+      root, Box2d::FromXYWH(0, 0, 130, 100), Box2d());
+  auto& renderState = document.registry().ctx().emplace<RenderTreeState>();
+  renderState.hasBeenBuilt = true;
+  renderState.needsFullRebuild = false;
+  renderState.needsFullStyleRecompute = false;
+  renderState.hasUnrenderedChanges = false;
+  document.registry().clear<DirtyFlagsComponent>();
+
+  document.registry().get_or_emplace<DirtyFlagsComponent>(root).mark(DirtyFlagsComponent::Layout);
+  EXPECT_THAT(StyleSystem::resolveAutomaticViewportSize(document.registry()),
+              testing::Optional(Vector2Eq(140, 100)));
+  document.registry().clear<DirtyFlagsComponent>();
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  const auto readViewport = [document]() mutable {
+    DocumentReadAccess access = document.readAccess();
+    return StyleSystem::resolveAutomaticViewportSize(access.registry());
+  };
+  auto first = std::async(std::launch::async, readViewport);
+  auto second = std::async(std::launch::async, readViewport);
+  EXPECT_THAT(first.get(), testing::Optional(Vector2Eq(130, 100)));
+  EXPECT_THAT(second.get(), testing::Optional(Vector2Eq(130, 100)));
+  EXPECT_EQ(providerCalls.load(std::memory_order_relaxed), 0);
+}
+
+TEST_F(LayoutSystemTest, ChildViewportFontSizeUsesAutomaticCanvasDimensions) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <rect id="r" style="font-size:calc(10vw + 1px)"/>
+    </svg>)svg");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  const auto* style =
+      document.registry()
+          .get<ComputedStyleComponent>(document.querySelector("#r")->entityHandle().entity())
+          .properties();
+  ASSERT_THAT(style, testing::NotNull());
+  EXPECT_THAT(style->fontSize.get(), testing::Optional(Lengthd(21, Lengthd::Unit::Px)));
+}
+
 TEST_F(LayoutSystemTest, AutomaticFontViewportIsReadOnlyAndUsesLiveRootStyle) {
   auto document = ParseSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="300" height="150"
@@ -1515,8 +1608,7 @@ TEST_F(LayoutSystemTest, AutomaticFontViewportIsReadOnlyAndUsesLiveRootStyle) {
 
   const auto readViewport = [document]() mutable {
     DocumentReadAccess access = document.readAccess();
-    return LayoutSystem::resolveViewportSizeForFontMetrics(access.registry(),
-                                                           Box2d::FromXYWH(0, 0, 100, 50));
+    return StyleSystem::resolveAutomaticViewportSize(access.registry());
   };
   auto first = std::async(std::launch::async, readViewport);
   auto second = std::async(std::launch::async, readViewport);

@@ -32,4 +32,11 @@ struct FontMetricFontSizeState {
   mutable std::atomic<bool> present{false};
 };
 
+/// Records whether any computed `font-size` used viewport units, so an owner-side automatic
+/// viewport measurement can replay those styles before publishing the frame.
+struct ViewportFontSizeState {
+  mutable std::atomic<bool> present{false};
+  mutable std::atomic<bool> needsOwnerReplay{false};
+};
+
 }  // namespace donner::svg

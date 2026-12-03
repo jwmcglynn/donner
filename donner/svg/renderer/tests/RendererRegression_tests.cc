@@ -33,6 +33,7 @@
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
@@ -3275,6 +3276,32 @@ TEST_F(RendererRegressionTests, FontSizeAdjustMatchesExplicitUsedSize) {
   ExpectVisibleBitmap(actual, "font_size_adjust_visible");
   // Noto Sans has 1000 units per em and an OS/2 x-height of 536: 64 * 0.3 / 0.536.
   ExpectBitmapsIdentical(actual, expected, "font_size_adjust_used_size");
+}
+
+TEST_F(RendererRegressionTests, AutomaticCapViewportReplaysViewportFontSize) {
+  if (!IsTextBuiltIn()) {
+    GTEST_SKIP() << "requires a text backend for pinned face metrics";
+  }
+  SVGDocument document = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" font-family="Noto Sans" font-size="20px"
+         style="width:10cap;height:100px">
+      <rect id="child" width="10" height="10" style="font-size:10vw"/>
+    </svg>)svg");
+  RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+  const RendererBitmap rendered = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  ASSERT_THAT(rendered.empty(), testing::IsFalse());
+
+  const Entity root = document.svgElement().entityHandle().entity();
+  const double measuredWidth =
+      document.registry().get<components::ComputedSizedElementComponent>(root).bounds.width();
+  const auto* childStyle = document.registry()
+                               .get<components::ComputedStyleComponent>(
+                                   document.querySelector("#child")->entityHandle().entity())
+                               .properties();
+  ASSERT_THAT(childStyle, testing::NotNull());
+  ASSERT_THAT(childStyle->fontSize.get(), testing::Optional(testing::_));
+  EXPECT_FALSE(NearEquals(measuredWidth, 140.0));
+  EXPECT_NEAR(childStyle->fontSize.get()->value, measuredWidth * 0.1, 1e-6);
 }
 
 TEST_F(RendererRegressionTests, FontSizeAdjustDecorationMatchesExplicitDeclaringSize) {

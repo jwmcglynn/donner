@@ -590,6 +590,13 @@ public:
   /// Capacity of the calling thread's candidate list, in entries, for tests of the retention cap.
   static std::size_t CandidateListCapacityForTesting();
 
+  /// Resolve definite automatic root dimensions without mutating style or layout state.
+  static std::optional<Vector2d> resolveAutomaticViewportSize(const Registry& registry);
+
+  /// Replay viewport-dependent font sizes against an owner-measured automatic viewport.
+  static bool recomputeViewportFontSizes(Registry& registry, Vector2d viewport,
+                                         ParseWarningSink& warningSink);
+
   /**
    * Compute the style for the given entity handle, applying the CSS cascade and inheritance rules.
    *

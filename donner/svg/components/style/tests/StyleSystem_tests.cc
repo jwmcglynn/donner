@@ -2632,6 +2632,29 @@ TEST_F(StyleSystemTest, RootFontMetricSizeUsesInitialMetrics) {
               ::testing::Optional(Lengthd(30.0, Lengthd::Unit::Px)));
 }
 
+TEST_F(StyleSystemTest, ViewportFontReplayRebuildsCleanSiblingAfterPartialEdit) {
+  auto doc = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <rect id="dirty" style="font-size:10vw"/>
+      <rect id="clean" style="font-size:10vw"/>
+    </svg>)");
+  auto& registry = doc.registry();
+  ParseWarningSink warnings;
+  styleSystem.computeAllStyles(registry, warnings);
+  const Entity dirty = doc.querySelector("#dirty")->entityHandle().entity();
+  const Entity clean = doc.querySelector("#clean")->entityHandle().entity();
+  registry.ctx().emplace<RenderTreeState>().hasBeenBuilt = true;
+  registry.get_or_emplace<DirtyFlagsComponent>(dirty).mark(DirtyFlagsComponent::Style);
+
+  ASSERT_TRUE(StyleSystem::recomputeViewportFontSizes(registry, Vector2d(300, 100), warnings));
+  const auto* dirtyStyle = registry.get<ComputedStyleComponent>(dirty).properties();
+  const auto* cleanStyle = registry.get<ComputedStyleComponent>(clean).properties();
+  ASSERT_THAT(dirtyStyle, testing::NotNull());
+  ASSERT_THAT(cleanStyle, testing::NotNull());
+  EXPECT_THAT(dirtyStyle->fontSize.get(), testing::Optional(Lengthd(30, Lengthd::Unit::Px)));
+  EXPECT_THAT(cleanStyle->fontSize.get(), testing::Optional(Lengthd(30, Lengthd::Unit::Px)));
+}
+
 TEST_F(StyleSystemTest, WorkerWarningsCommitAcrossParentRecursionInSerialOrder) {
   constexpr auto source = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <style>#p {fill: no-parent-paint}

@@ -45,6 +45,8 @@
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationValueSampler.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/layout/SizedElementComponent.h"
+#include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/paint/StopComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
@@ -67,6 +69,8 @@
 #include "donner/svg/components/style/StylePassScheduler.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/core/FontMetricsProvider.h"
+#include "donner/svg/parser/LengthPercentageParser.h"
+#include "donner/svg/properties/PropertyParsing.h"
 
 #if defined(__clang__) && defined(__APPLE__) && defined(__OPTIMIZE__)
 #if !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer) && \
@@ -2686,6 +2690,9 @@ const ComputedStyleComponent& StyleSystem::computeStyle(EntityHandle handle,
   if (!handle.registry()->ctx().contains<FontMetricFontSizeState>()) {
     handle.registry()->ctx().emplace<FontMetricFontSizeState>();
   }
+  if (!handle.registry()->ctx().contains<ViewportFontSizeState>()) {
+    handle.registry()->ctx().emplace<ViewportFontSizeState>();
+  }
   return SerialCascade(*handle.registry(), warningSink, nullptr, false).compute(handle.entity());
 }
 
@@ -3105,6 +3112,125 @@ std::optional<double> ComputeEntityLineHeightPx(const Registry& registry, Entity
                                           rootLineHeightPx, rootVertical);
 }
 
+void ApplyRootSizeDeclarations(const PropertyRegistry& properties, SizedElementProperties& size) {
+  for (const auto& [name, property] : properties.unparsedProperties) {
+    Property<Lengthd>* destination = name == "width"    ? &size.width
+                                     : name == "height" ? &size.height
+                                                        : nullptr;
+    if (!destination) {
+      continue;
+    }
+    std::ignore = Parse(
+        parser::PropertyParseFnParams::Create(property, parser::PropertyParseBehavior::Default),
+        [](const parser::PropertyParseFnParams& params) {
+          return parser::ParseLengthPercentage(params.components(), params.allowUserUnits());
+        },
+        destination);
+  }
+}
+
+const PropertyRegistry* ReadOnlyRootProperties(const Registry& registry, Entity root) {
+  if (const auto* computed = registry.try_get<ComputedStyleComponent>(root);
+      computed && computed->properties()) {
+    return computed->properties();
+  }
+  if (const auto* local = registry.try_get<StyleComponent>(root)) {
+    return &local->properties();
+  }
+  return nullptr;
+}
+
+FontMetrics ReadOnlyRootSizingMetrics(const PropertyRegistry* properties,
+                                      const Box2d& defaultCanvas) {
+  FontMetrics metrics;
+  if (!properties) {
+    return metrics;
+  }
+  const Lengthd size = properties->fontSize.get().value();
+  const double fontSizePx = size.toPixels(defaultCanvas, metrics, Lengthd::Extent::Mixed);
+  if (std::isfinite(fontSizePx) && fontSizePx >= 0.0) {
+    metrics.fontSize = fontSizePx;
+    metrics.rootFontSize = fontSizePx;
+  }
+  const bool vertical = IsVerticalWritingMode(properties);
+  metrics.lhPx =
+      ComputeLineHeightPxForProperties(properties, defaultCanvas, metrics.fontSize,
+                                       1.2 * metrics.fontSize, 1.2 * metrics.fontSize, vertical);
+  metrics.rootLhPx = metrics.lhPx;
+  metrics.rootVerticalWritingMode = vertical;
+  return metrics;
+}
+
+bool IsDefiniteRootSize(const Property<Lengthd>& property) {
+  const auto value = property.get();
+  return value && !value->usesPercentage();
+}
+
+double DefiniteRootSize(const Property<Lengthd>& property, const Box2d& canvas,
+                        const FontMetrics& metrics, Lengthd::Extent extent) {
+  return property.get().value().toPixels(canvas, metrics, extent);
+}
+
+std::optional<double> ReadOnlyRootAspect(const Registry& registry, Entity root) {
+  const auto* viewBox = registry.try_get<ViewBoxComponent>(root);
+  return viewBox && viewBox->viewBox && viewBox->viewBox->height() > 0.0
+             ? std::make_optional(viewBox->viewBox->width() / viewBox->viewBox->height())
+             : std::nullopt;
+}
+
+std::optional<Vector2d> PublishedAutomaticViewportSize(const Registry& registry, Entity root) {
+  const auto* state = registry.ctx().find<RenderTreeState>();
+  if (!state || !state->hasBeenBuilt || state->hasUnrenderedChanges || state->needsFullRebuild ||
+      state->needsFullStyleRecompute || !registry.view<const DirtyFlagsComponent>().empty()) {
+    return std::nullopt;
+  }
+  const auto* computed = registry.try_get<ComputedSizedElementComponent>(root);
+  if (!computed || computed->bounds.width() <= 0.0 || computed->bounds.height() <= 0.0) {
+    return std::nullopt;
+  }
+  return computed->bounds.size();
+}
+
+std::optional<Vector2d> ResolveDefiniteViewportSize(const SizedElementProperties& size,
+                                                    const Box2d& canvas, const FontMetrics& metrics,
+                                                    std::optional<double> aspect) {
+  const bool width = IsDefiniteRootSize(size.width);
+  const bool height = IsDefiniteRootSize(size.height);
+  if (width && height) {
+    return Vector2d(DefiniteRootSize(size.width, canvas, metrics, Lengthd::Extent::X),
+                    DefiniteRootSize(size.height, canvas, metrics, Lengthd::Extent::Y));
+  }
+  if (width) {
+    const double value = DefiniteRootSize(size.width, canvas, metrics, Lengthd::Extent::X);
+    return Vector2d(value, aspect ? value / *aspect : canvas.height());
+  }
+  if (height) {
+    const double value = DefiniteRootSize(size.height, canvas, metrics, Lengthd::Extent::Y);
+    return Vector2d(aspect ? value * *aspect : canvas.width(), value);
+  }
+  return std::nullopt;
+}
+
+std::optional<Vector2d> ResolveAutomaticViewportSize(const Registry& registry,
+                                                     const SVGDocumentContext* document) {
+  if (!document || !registry.valid(document->rootEntity) ||
+      !registry.all_of<SizedElementComponent>(document->rootEntity)) {
+    return std::nullopt;
+  }
+  const Entity root = document->rootEntity;
+  if (const auto published = PublishedAutomaticViewportSize(registry, root)) {
+    return published;
+  }
+  SizedElementProperties size = registry.get<SizedElementComponent>(root).properties;
+  const PropertyRegistry* properties = ReadOnlyRootProperties(registry, root);
+  if (properties) {
+    ApplyRootSizeDeclarations(*properties, size);
+  }
+  const Box2d canvas = Box2d::WithSize(Vector2i(512, 512));
+  const FontMetrics metrics = ReadOnlyRootSizingMetrics(properties, canvas);
+  return ResolveDefiniteViewportSize(size, canvas, metrics, ReadOnlyRootAspect(registry, root));
+}
+
 struct RootFontEvalContext {
   Box2d viewportBox;
   double rootFontSizePx = 12.0;
@@ -3113,14 +3239,16 @@ struct RootFontEvalContext {
   std::optional<double> rootLineHeightPx;
 };
 
+struct OwnerMeasuredViewportContext {
+  Vector2d viewport;
+};
+
 RootFontEvalContext BuildRootFontEvalContext(const Registry& registry,
                                              const SVGDocumentContext* document, Entity entity,
                                              const PropertyRegistry& properties) {
   RootFontEvalContext ctx;
-  if (document && document->canvasSize) {
-    ctx.viewportBox =
-        Box2d(Vector2d::Zero(), Vector2d(static_cast<double>(document->canvasSize->x),
-                                         static_cast<double>(document->canvasSize->y)));
+  if (const auto viewport = StyleSystem::resolveAutomaticViewportSize(registry)) {
+    ctx.viewportBox = Box2d(Vector2d::Zero(), *viewport);
   }
   ctx.rootFontSizePx = ResolvedRootFontSizePx(registry, document, entity);
   ctx.isRootElement = (document != nullptr && document->rootEntity == entity);
@@ -3141,7 +3269,16 @@ std::optional<FontMetrics> TryResolveFontMetricParentContext(const Registry& reg
                                                              Entity entity, Entity parent,
                                                              const PropertyRegistry& properties,
                                                              const RootFontEvalContext& rootCtx) {
-  if (!properties.fontSize.get().value().usesFontMetricUnit()) {
+  const Lengthd fontSize = properties.fontSize.get().value();
+  if (fontSize.usesViewportUnit()) {
+    if (const auto* state = registry.ctx().find<ViewportFontSizeState>()) {
+      state->present.store(true, std::memory_order_relaxed);
+      if (!registry.ctx().contains<OwnerMeasuredViewportContext>()) {
+        state->needsOwnerReplay.store(true, std::memory_order_relaxed);
+      }
+    }
+  }
+  if (!fontSize.usesFontMetricUnit()) {
     return std::nullopt;
   }
   if (const auto* fsState = registry.ctx().find<FontMetricFontSizeState>()) {
@@ -3163,6 +3300,38 @@ std::optional<FontMetrics> TryResolveFontMetricParentContext(const Registry& reg
 }
 
 }  // namespace
+
+std::optional<Vector2d> StyleSystem::resolveAutomaticViewportSize(const Registry& registry) {
+  if (const auto* measured = registry.ctx().find<OwnerMeasuredViewportContext>()) {
+    return measured->viewport;
+  }
+  const auto* document = registry.ctx().find<SVGDocumentContext>();
+  if (document && document->canvasSize) {
+    return Vector2d(*document->canvasSize);
+  }
+  return ResolveAutomaticViewportSize(registry, document);
+}
+
+bool StyleSystem::recomputeViewportFontSizes(Registry& registry, Vector2d viewport,
+                                             ParseWarningSink& warningSink) {
+  const auto* state = registry.ctx().find<ViewportFontSizeState>();
+  if (!state || !state->present.load(std::memory_order_relaxed) ||
+      !state->needsOwnerReplay.load(std::memory_order_relaxed)) {
+    return false;
+  }
+  registry.ctx().emplace<OwnerMeasuredViewportContext>(OwnerMeasuredViewportContext{viewport});
+  struct ContextCleanup {
+    Registry& registry;
+    ~ContextCleanup() { registry.ctx().erase<OwnerMeasuredViewportContext>(); }
+  } cleanup{registry};
+  if (auto* renderState = registry.ctx().find<RenderTreeState>()) {
+    renderState->needsFullStyleRecompute = true;
+  }
+  discardComputedStyles(registry);
+  StyleSystem().computeAllStyles(registry, warningSink, FullRestyle::ComputeMissing);
+  state->needsOwnerReplay.store(false, std::memory_order_relaxed);
+  return true;
+}
 
 void StyleSystem::resolveComputedParentFonts(const Registry& registry, Entity entity, Entity parent,
                                              PropertyRegistry& properties, StagedRecords* staging) {
@@ -4392,6 +4561,9 @@ void StyleSystem::computeAllStyles(Registry& registry, ParseWarningSink& warning
   if (!registry.ctx().contains<FontMetricFontSizeState>()) {
     registry.ctx().emplace<FontMetricFontSizeState>();
   }
+  if (!registry.ctx().contains<ViewportFontSizeState>()) {
+    registry.ctx().emplace<ViewportFontSizeState>();
+  }
   StyleCascadeMetrics& metrics = GetStyleCascadeMetrics(registry);
   const StyleTimeScope timeScope(metrics);
   auto& styleBudget = GetStyleResourceBudget(registry);
@@ -4466,6 +4638,10 @@ void StyleSystem::computeMissingStyles(Registry& registry, ParseWarningSink& war
 void StyleSystem::discardComputedStyles(Registry& registry) {
   if (const auto* fsState = registry.ctx().find<FontMetricFontSizeState>()) {
     fsState->present.store(false, std::memory_order_relaxed);
+  }
+  if (const auto* viewportState = registry.ctx().find<ViewportFontSizeState>()) {
+    viewportState->present.store(false, std::memory_order_relaxed);
+    viewportState->needsOwnerReplay.store(false, std::memory_order_relaxed);
   }
   MatchedPropertiesCache::discardComputedStyles(registry);
 }

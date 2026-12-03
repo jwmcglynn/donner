@@ -7139,7 +7139,8 @@ FontMetrics TextEngine::resolveEntityFontMetrics(Entity entity, const Box2d& vie
     const Entity rootEntity =
         (docCtx && registry_.valid(docCtx->rootEntity)) ? docCtx->rootEntity : entity;
     const std::optional<Vector2d> viewportSize =
-        components::LayoutSystem::resolveViewportSizeForFontMetrics(registry_, viewBox);
+        !viewBox.isEmpty() ? std::make_optional(viewBox.size())
+                           : components::StyleSystem::resolveAutomaticViewportSize(registry_);
 
     const double rootFontSizePx = GetEntityFontSizePx(registry_, rootEntity);
     const bool rootVertical = IsEntityVerticalWritingMode(registry_, rootEntity);

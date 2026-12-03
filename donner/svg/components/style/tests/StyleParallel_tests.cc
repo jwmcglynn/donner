@@ -29,6 +29,7 @@
 #include "donner/svg/components/style/MatchedPropertiesCache.h"
 #include "donner/svg/components/style/ParallelStylePass.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererUtils.h"
 
@@ -989,6 +990,34 @@ TEST(StyleParallel, RootPrefixIsNotARecordWitnessForPublishedRootFont) {
   EXPECT_THAT(after.properties()->textDecorationThickness.get(),
               ::testing::Optional(::testing::Eq(laterThickness)))
       << "#later";
+}
+
+TEST(StyleParallel, FontDependentAutomaticViewportDeclinesPreparedRootWithoutProvider) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" style="font-size:20px;width:10cap;height:100px">
+           <rect id="child" style="font-size:10vw"/>
+         </svg>)",
+      warnings);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error().reason;
+  auto document = std::move(parsed).result();
+  auto& registry = document.registry();
+  std::atomic<int> providerCalls = 0;
+  const auto resolve = [&providerCalls](const Registry&, Entity, const Box2d&) {
+    providerCalls.fetch_add(1, std::memory_order_relaxed);
+    return FontMetrics();
+  };
+  registry.ctx().insert_or_assign<FontMetricsProvider>(FontMetricsProvider{
+      [&resolve](Registry& mutableRegistry, Entity entity, const Box2d& viewBox) {
+        return resolve(mutableRegistry, entity, viewBox);
+      },
+      resolve});
+
+  const Entity child = document.querySelector("#child")->entityHandle().entity();
+  const std::array entities{child};
+  StyleSystem::PreparedBatch batch(registry, entities, 1);
+  EXPECT_FALSE(batch.prepareDocumentRoot());
+  EXPECT_EQ(providerCalls.load(std::memory_order_relaxed), 0);
 }
 
 TEST(StyleParallel, ShadowReuseHonorsNegativeAncestorQueriesAndCacheControl) {
