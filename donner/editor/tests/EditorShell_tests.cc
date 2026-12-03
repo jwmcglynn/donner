@@ -2014,6 +2014,10 @@ public:
     shell.requestRenderAtEndOfFrame_ = true;
   }
 
+  static void RequestPresentationRefresh(EditorShell& shell) {
+    shell.renderCoordinator_.requestPresentationRefresh();
+  }
+
   static void RenderSidebars(EditorShell& shell) { shell.renderSidebars(); }
 
   static std::size_t VisibleLayerRowCount(const EditorShell& shell) {
@@ -3321,11 +3325,9 @@ TEST(EditorShellTest, SelectToolDragsAUseInstanceAndUndoRestoresIt) {
   RenderWorker& renderer = shell.renderWorkerForReplay();
   renderer.setReplayRenderDelayIgnoresCancellationForTesting(true);
   renderer.setReplayRenderDelayForTesting(std::chrono::milliseconds(1000));
-  for (const tests::HangGuard guard;
-       !EditorShellTestAccess::RendererBusy(shell) && guard.active();) {
-    EditorShellTestAccess::SetRequestRenderAtEndOfFrame(shell);
-    runFrameWithMouse(Vector2d(20, 20), /*mouseDown=*/false);
-  }
+  EditorShellTestAccess::RequestPresentationRefresh(shell);
+  EditorShellTestAccess::SetRequestRenderAtEndOfFrame(shell);
+  runFrameWithMouse(Vector2d(20, 20), /*mouseDown=*/false);
   ASSERT_TRUE(EditorShellTestAccess::RendererBusy(shell));
   for (const tests::HangGuard guard;
        app.document().document().tryWriteAccess().has_value() && guard.active();) {
