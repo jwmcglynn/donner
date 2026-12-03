@@ -191,6 +191,48 @@ TEST(SessionSvgRecordingTest, TimedInsertionAndRemovalShareOriginalArtwork) {
   }
 }
 
+TEST(SessionSvgRecordingTest, RemovingExplicitPaintRestoresInheritedPaint) {
+  const auto bounds = Box2d::FromXYWH(0, 0, 12, 12);
+  SessionSvgRecording recording;
+  for (int i = 0; i < 3; ++i) {
+    const auto art = std::make_shared<const std::string>(std::format(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><g fill="red"><rect width="12" height="12"{}/></g></svg>)",
+        i == 1 ? R"( fill="blue")" : ""));
+    ASSERT_TRUE(recording.appendFrame(Time(i * 100), Sample(bounds, art)));
+  }
+  auto warnings = ParseWarningSink::Disabled();
+  auto parsed = svg::parser::SVGParser::ParseSVG(recording.toSvg(Time(300)), warnings);
+  ASSERT_FALSE(parsed.hasError());
+  auto doc = std::move(parsed).result();
+  for (const double time : {0.25, 0.15, 0.05}) {
+    doc.setTime(time);
+    svg::Renderer renderer;
+    renderer.draw(doc);
+    const bool blue = time == 0.15;
+    EXPECT_THAT(svg::test::PixelAt(renderer.takeSnapshot(), 6, 6),
+                svg::test::Rgba(blue ? 0 : 255, 0, blue ? 255 : 0, 255));
+  }
+}
+
+TEST(SessionSvgRecordingTest, LateGeometryIsEmittedOnceAcrossPriorEdits) {
+  const auto bounds = Box2d::FromXYWH(0, 0, 40, 40);
+  SessionSvgRecording recording;
+  std::string path = "M0 0";
+  for (int i = 0; i < 16384; ++i) {
+    path += "L2 3";
+  }
+  for (int i = 0; i <= 128; ++i) {
+    const auto art = std::make_shared<const std::string>(std::format(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><circle cx="{}" cy="8" r="2"/>{}</svg>)",
+        i, i == 128 ? std::format(R"(<path d="{}"/>)", path) : ""));
+    ASSERT_TRUE(recording.appendFrame(Time(i * 10), Sample(bounds, art)));
+  }
+  const auto output = recording.toSvg(Time(1300));
+  EXPECT_THAT(output, Not(HasSubstr("artwork1")));
+  ASSERT_NE(output.find(path), std::string::npos);
+  EXPECT_EQ(output.find(path), output.rfind(path));
+}
+
 TEST(SessionSvgRecordingTest, RetainsAnAuthoredImage) {
   const std::string href = "data:image/png;base64,AA==";
   const std::string source =

@@ -87,10 +87,12 @@ void ExtractStyle(Node node, Attributes& values) {
   }
 }
 
-struct Key {
-  std::vector<Attributes> values;
+struct AttributeSample {
   Time time;
+  std::string value;
 };
+
+using ElementHistory = std::map<std::string, std::vector<AttributeSample>>;
 
 struct Revision {
   xml::XMLDocument document;
@@ -100,6 +102,7 @@ struct Revision {
   std::string structure;
   Time time;
   std::vector<std::optional<RcString>> inlineStyles;
+  std::vector<ElementHistory> history;
 };
 
 void Extract(Node node, Revision& revision) {
@@ -109,10 +112,14 @@ void Extract(Node node, Revision& revision) {
   for (auto name : kAnimated) {
     if (auto value = node.getAttribute(name)) {
       values.emplace(name, value->str());
-      node.removeAttribute(name);
     }
   }
   ExtractStyle(node, values);
+  // Attribute presence is structural: an absent value may come from CSS or an ancestor.
+  // Preserve that distinction when matching elements across revisions.
+  for (const auto& [name, value] : values) {
+    node.setAttribute(std::string_view(name), "");
+  }
   revision.values.push_back(std::move(values));
   for (auto child = node.firstChild(); child; child = child->nextSibling()) {
     if (child->type() == Node::Type::Element) {
@@ -137,31 +144,6 @@ std::optional<Revision> Parse(const SessionArtworkRevision& sample) {
     return result;
   }
   return std::nullopt;
-}
-
-std::string DefaultValue(std::string_view key) {
-  if (key == "font-weight") {
-    return "normal";
-  }
-  if (key == "display") {
-    return "inline";
-  }
-  if (key == "transform-origin") {
-    return "0 0";
-  }
-  if (key == "transform") {
-    return "matrix(1,0,0,1,0,0)";
-  }
-  if (key == "fill" || key == "stop-color") {
-    return "black";
-  }
-  if (key == "stroke") {
-    return "none";
-  }
-  if (key.ends_with("opacity") || key == "stroke-width") {
-    return "1";
-  }
-  return "0";
 }
 
 using Track = std::vector<std::string>;
@@ -233,43 +215,46 @@ void AnimatePose(Revision& scene, Node node, const Track& values, const std::str
   }
 }
 
-std::map<std::string, Track> ElementTracks(std::span<const Key> epochs, std::size_t index) {
-  std::map<std::string, Track> tracks;
-  for (const auto& epoch : epochs) {
-    for (const auto& [name, value] : epoch.values[index]) {
-      tracks.try_emplace(name);
-    }
-  }
-  return tracks;
-}
-void SampleValues(std::span<const Key> epochs, std::size_t index, const std::string& name,
-                  Time first, Time duration, Track& values, std::string& times) {
-  for (const auto& epoch : epochs) {
-    const auto& attrs = epoch.values[index];
-    const auto it = attrs.find(name);
-    const std::string value = it == attrs.end() ? DefaultValue(name) : it->second;
-    if (!values.empty() && values.back() == value) {
-      continue;
-    }
-    times += values.empty()
-                 ? "0"
-                 : std::format(";{:.12f}", double((epoch.time - first).count()) / duration.count());
-    values.push_back(value);
+void RecordAttribute(ElementHistory& history, const std::string& name, const std::string& value,
+                     Time time) {
+  auto& samples = history[name];
+  if (samples.empty() || samples.back().value != value) {
+    samples.push_back({time, value});
   }
 }
-void AnimateElement(Revision& scene, std::span<const Key> epochs, std::size_t index, Time first,
-                    Time duration) {
-  auto tracks = ElementTracks(epochs, index);
+
+void RecordPresent(ElementHistory& history, const Attributes& attrs, Time time) {
+  for (const auto& [name, value] : attrs) {
+    RecordAttribute(history, name, value, time);
+  }
+  if (history.contains("display") && !attrs.contains("display")) {
+    RecordAttribute(history, "display", "inline", time);
+  }
+}
+
+void RecordHidden(ElementHistory& history, Time start, Time time) {
+  if (!history.contains("display") && time != start) {
+    RecordAttribute(history, "display", "inline", start);
+  }
+  RecordAttribute(history, "display", "none", time);
+}
+
+void AnimateElement(Revision& scene, std::size_t index, Time first, Time duration) {
   bool animatedStyle = false;
   Node node = scene.elements[index];
-  for (auto& [name, values] : tracks) {
-    std::string times;
-    SampleValues(epochs, index, name, first, duration, values, times);
-    if (epochs.front().values[index].contains(name)) {
-      node.setAttribute(std::string_view(name), values.front());
-    }
-    if (values.size() < 2) {
+  for (auto& [name, samples] : scene.history[index]) {
+    node.setAttribute(std::string_view(name), samples.front().value);
+    if (samples.size() == 1) {
       continue;
+    }
+    Track values;
+    std::string times;
+    for (auto& sample : samples) {
+      times +=
+          values.empty()
+              ? "0"
+              : std::format(";{:.12f}", double((sample.time - first).count()) / duration.count());
+      values.push_back(std::move(sample.value));
     }
     animatedStyle = true;
     if (name == "transform") {
@@ -433,22 +418,19 @@ IndexMap Indices(const Revision& scene) {
 }
 
 void AddBranch(Revision& scene, const Revision& current, Node dest, Node src,
-               const IndexMap& lookup, Key& key, std::vector<Key>& earlier, bool top) {
+               const IndexMap& lookup, bool top) {
   const auto index = lookup.at(src.entityHandle().entity());
   scene.elements.push_back(dest);
   scene.inlineStyles.push_back(current.inlineStyles[index]);
-  const auto& values = current.values[index];
-  key.values.push_back(values);
-  for (auto& history : earlier) {
-    history.values.push_back(values);
-    if (top) {
-      history.values.back()["display"] = "none";
-    }
+  auto& history = scene.history.emplace_back();
+  if (top) {
+    RecordHidden(history, scene.time, scene.time);
   }
+  RecordPresent(history, current.values[index], current.time);
   auto children = Children(dest);
   std::size_t n = 0;
   for (const auto& child : Children(src)) {
-    AddBranch(scene, current, children[n++], child, lookup, key, earlier, false);
+    AddBranch(scene, current, children[n++], child, lookup, false);
   }
 }
 
@@ -474,7 +456,7 @@ bool AdditionsHaveUniqueIds(const Revision& scene, const MergePlan& plan) {
   return true;
 }
 
-bool MergeRevision(Revision& scene, Revision& current, std::vector<Key>& earlier) {
+bool MergeRevision(Revision& scene, Revision& current) {
   MergePlan plan;
   if (!MatchBranch(scene.root, current.root, plan) || !std::ranges::all_of(plan.hidden, Drawable)) {
     return false;
@@ -483,21 +465,19 @@ bool MergeRevision(Revision& scene, Revision& current, std::vector<Key>& earlier
   if (!AdditionsHaveUniqueIds(scene, plan)) {
     return false;
   }
-  Key key{earlier.back().values, current.time};
   for (const auto& [a, b] : plan.matched) {
-    key.values[old.at(a.entityHandle().entity())] =
-        current.values[incoming.at(b.entityHandle().entity())];
+    RecordPresent(scene.history[old.at(a.entityHandle().entity())],
+                  current.values[incoming.at(b.entityHandle().entity())], current.time);
   }
   for (const auto& absent : plan.hidden) {
-    key.values[old.at(absent.entityHandle().entity())]["display"] = "none";
+    RecordHidden(scene.history[old.at(absent.entityHandle().entity())], scene.time, current.time);
   }
   for (const auto& addition : plan.added) {
     Node copy = CloneRecordingElement(scene.document, addition.original);
     auto parent = addition.parent;
     parent.insertBefore(copy, addition.before);
-    AddBranch(scene, current, copy, addition.original, incoming, key, earlier, true);
+    AddBranch(scene, current, copy, addition.original, incoming, true);
   }
-  earlier.push_back(std::move(key));
   return true;
 }
 
@@ -508,7 +488,7 @@ std::string AnimateSessionShapes(std::span<const SessionArtworkRevision> revisio
                                  Time first, Time duration) {
   std::string out;
   bool merged = false;
-  std::vector<Key> epochs;
+  std::size_t count = 0;
   std::optional<Revision> scene;
   std::size_t start = 0;
   const auto flush = [&] {
@@ -516,11 +496,11 @@ std::string AnimateSessionShapes(std::span<const SessionArtworkRevision> revisio
       return;
     }
     for (std::size_t i = 0; i < scene->elements.size(); ++i) {
-      AnimateElement(*scene, epochs, i, first, duration);
+      AnimateElement(*scene, i, first, duration);
     }
-    out += PlaceScene(*scene, start, epochs.size(), cameras, bounds, first, duration);
-    start += epochs.size();
-    epochs.clear();
+    out += PlaceScene(*scene, start, count, cameras, bounds, first, duration);
+    start += count;
+    count = 0;
     scene.reset();
     merged = false;
   };
@@ -531,16 +511,26 @@ std::string AnimateSessionShapes(std::span<const SessionArtworkRevision> revisio
     }
     if (scene && (merged || scene->structure != current->structure ||
                   scene->elements.size() != current->elements.size())) {
-      if (MergeRevision(*scene, *current, epochs)) {
+      if (MergeRevision(*scene, *current)) {
+        ++count;
         merged = true;
         continue;
       }
       flush();
     }
-    epochs.push_back({std::move(current->values), current->time});
     if (!scene) {
       scene = std::move(current);
+      scene->history.resize(scene->elements.size());
+      for (std::size_t i = 0; i < scene->values.size(); ++i) {
+        RecordPresent(scene->history[i], scene->values[i], scene->time);
+      }
+      scene->values.clear();
+    } else {
+      for (std::size_t i = 0; i < current->values.size(); ++i) {
+        RecordPresent(scene->history[i], current->values[i], current->time);
+      }
     }
+    ++count;
   }
   flush();
   return out;

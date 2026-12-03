@@ -286,7 +286,7 @@ Box2d SessionSvgRecording::CaptureRegion(const ViewportState& viewport,
 }
 
 bool SessionSvgRecording::appendFrame(Time time, Sample sample) {
-  if (empty() ? !sample.artwork : time <= frames_.back().time) {
+  if (empty() ? !sample.artwork : time <= cameras_.back().time) {
     return true;
   }
   const bool newAsset = sample.artwork && sample.artwork != lastArtwork_;
