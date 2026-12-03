@@ -1313,7 +1313,7 @@ void BindOwnedPositionList(Registry& registry, SmallVector<std::optional<Lengthd
 void BindOwnedPositionLists(Registry& registry, components::ComputedTextComponent::TextSpan& span,
                             const Box2d& viewBox, const TextStyleContext* styleContext,
                             const FontMetrics& rootMetrics, SpanMetricsCache& metrics) {
-  FontMetrics localMetrics = styleContext ? rootMetrics : *span.fontMetrics;
+  FontMetrics localMetrics = styleContext || !span.fontMetrics ? rootMetrics : *span.fontMetrics;
   if (!styleContext && span.hasResolvedFontSize) {
     localMetrics.fontSize = span.fontSize.toPixels(viewBox, rootMetrics, Lengthd::Extent::Mixed);
   }
