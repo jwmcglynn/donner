@@ -973,7 +973,7 @@ class DocsPublishTest(unittest.TestCase):
         manifest = {"versions": {"0.8.0": {"identity": source}, "main": {"identity": source}}}
         origin = {"id": 456, "run_attempt": 1, "path": publish.WORKFLOW, "event": "workflow_run",
                   "head_branch": "main", "head_sha": record["workflow_commit"], "status": "completed",
-                  "repository": {"full_name": "jwmcglynn/donner"}}
+                  "conclusion": "success", "repository": {"full_name": "jwmcglynn/donner"}}
         marker = site.verify_site(work / "site")
         def restore(api, snapshot, target, output):
             path = output / "site/_docs"
@@ -1025,6 +1025,121 @@ class DocsPublishTest(unittest.TestCase):
                 if event == "workflow_dispatch":
                     import shutil
                     shutil.rmtree(self.root / "recovery")
+
+    def _abandoned_pending_mocks(self, current, record, marker, restore, evidence_files):
+        prior_record = {**record, "archive_sha256": current["current"], "manifest_sha256": "9" * 64}
+        prior_marker = {**marker, "manifest_sha256": prior_record["manifest_sha256"]}
+
+        def restore_pair(api, snapshot, target, output):
+            restored_record, selected = restore(api, snapshot, target, output)
+            return (prior_record, selected) if target == current["current"] else (restored_record, selected)
+
+        def verify_site_pair(site_dir, expected_manifest):
+            return prior_marker if expected_manifest == prior_record["manifest_sha256"] else marker
+
+        def verify_live_pair(expected_manifest, expected_marker):
+            if expected_manifest != prior_record["manifest_sha256"]:
+                raise ValueError("live composition differs")
+
+        def fetch_evidence(run_id, attempt, work):
+            evidence = work / "evidence"
+            evidence.mkdir(parents=True, exist_ok=True)
+            for name, payload in evidence_files.items():
+                (evidence / name).write_bytes(site.canonical(payload))
+            return evidence
+
+        return restore_pair, verify_site_pair, verify_live_pair, fetch_evidence
+
+    def test_pending_recovery_clears_abandoned_failed_pending_when_prior_is_still_live(self):
+        current, record, origin, marker, restore = self.pending_fixture()
+        current["previous"] = "e" * 64
+        preflight = {"automatic": True, "record": record, "prior": current["current"]}
+
+        # 1. Pre-deployment failure (preflight.json only, no candidate-deployment.json or result.json).
+        origin_pre = {**origin, "conclusion": "failure"}
+        restore_pair, verify_site_pair, verify_live_pair, fetch_evidence = self._abandoned_pending_mocks(
+            current, record, marker, restore, {"preflight.json": preflight})
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+             mock.patch.object(publish, "github_json", return_value=origin_pre), \
+             mock.patch.object(publish, "_fetch_pending_evidence", side_effect=fetch_evidence), \
+             mock.patch.object(publish, "_verify_retained_auto_source"), \
+             mock.patch.object(publish, "_verify_retained_release"), \
+             mock.patch.object(publish, "_source_order", return_value=True), \
+             mock.patch.object(publish.site, "verify_site", side_effect=verify_site_pair), \
+             mock.patch.object(publish, "_verify_live", side_effect=verify_live_pair) as live, \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish, "_activate", return_value="d" * 40) as activate:
+            snapshot, state = publish._reconcile_pending(self.api, "a" * 40, current, self.root / "abandoned-pre")
+        self.assertEqual(snapshot, "d" * 40)
+        self.assertEqual(state["current"], current["current"])
+        self.assertEqual(state["previous"], current["previous"])
+        self.assertEqual(state["releases"], current["releases"])
+        self.assertNotIn("pending", state)
+        self.assertEqual(live.call_count, 2)
+        activate.assert_called_once()
+        self.assertEqual(site.read_json(self.root / "recovery.json"), {
+            "status": "cleared",
+            "abandoned_candidate": record["archive_sha256"],
+            "current": current["current"],
+            "snapshot_commit": "d" * 40,
+        })
+
+        # 2. Terminal failed Pages deployment on rerun attempt 2.
+        origin_rerun = {**origin, "run_attempt": 2, "conclusion": "cancelled"}
+        receipt = {"deployment_id": "dep-123", "artifact_id": 11,
+                   "execution_commit": record["workflow_commit"]}
+        restore_pair, verify_site_pair, verify_live_pair, fetch_evidence = self._abandoned_pending_mocks(
+            current, record, marker, restore,
+            {"preflight.json": preflight, "candidate-deployment.json": receipt})
+        self.api.call.return_value = {"status": "deployment_failed"}
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+             mock.patch.object(publish, "github_json", return_value=origin_rerun), \
+             mock.patch.object(publish, "_fetch_pending_evidence", side_effect=fetch_evidence) as fetched, \
+             mock.patch.object(publish, "_verify_retained_auto_source"), \
+             mock.patch.object(publish, "_verify_retained_release"), \
+             mock.patch.object(publish, "_source_order", return_value=True), \
+             mock.patch.object(publish.site, "verify_site", side_effect=verify_site_pair), \
+             mock.patch.object(publish, "_verify_live", side_effect=verify_live_pair), \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish, "_activate", return_value="e" * 40):
+            snapshot, state = publish._reconcile_pending(self.api, "a" * 40, current, self.root / "abandoned-rerun")
+        self.assertEqual(snapshot, "e" * 40)
+        self.assertNotIn("pending", state)
+        self.assertEqual(fetched.call_args.args[1], 2)
+
+    def test_pending_recovery_rejects_ambiguous_or_in_flight_abandoned_pending(self):
+        current, record, origin, marker, restore = self.pending_fixture()
+        preflight = {"automatic": True, "record": record, "prior": current["current"]}
+        receipt = {"deployment_id": "dep-123", "artifact_id": 11,
+                   "execution_commit": record["workflow_commit"]}
+        cases = [
+            ("success", {"preflight.json": preflight}, None, "terminal failure conclusion"),
+            ("cancelled", {"preflight.json": preflight}, None, "before Pages deployment"),
+            ("failure", {"preflight.json": preflight, "result.json": {"status": "recovery-required"}},
+             None, "before Pages deployment"),
+            ("failure", {"preflight.json": preflight, "candidate-deployment.json": receipt},
+             "building", "terminal failed state"),
+            ("failure", {"preflight.json": preflight, "candidate-deployment.json": receipt},
+             "succeed", "terminal failed state"),
+        ]
+        for idx, (conclusion, files, deploy_state, message) in enumerate(cases):
+            with self.subTest(conclusion=conclusion, deploy_state=deploy_state):
+                origin_case = {**origin, "conclusion": conclusion}
+                restore_pair, verify_site_pair, verify_live_pair, fetch_evidence = self._abandoned_pending_mocks(
+                    current, record, marker, restore, files)
+                self.api.call.return_value = {"status": deploy_state} if deploy_state else {}
+                with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+                     mock.patch.object(publish, "github_json", return_value=origin_case), \
+                     mock.patch.object(publish, "_fetch_pending_evidence", side_effect=fetch_evidence), \
+                     mock.patch.object(publish, "_verify_retained_auto_source"), \
+                     mock.patch.object(publish, "_verify_retained_release"), \
+                     mock.patch.object(publish, "_source_order", return_value=True), \
+                     mock.patch.object(publish.site, "verify_site", side_effect=verify_site_pair), \
+                     mock.patch.object(publish, "_verify_live", side_effect=verify_live_pair), \
+                     mock.patch.object(publish, "_activate") as activate, \
+                     self.assertRaisesRegex(ValueError, message):
+                    publish._reconcile_pending(self.api, "a" * 40, current, self.root / f"reject-{idx}")
+                activate.assert_not_called()
 
     def test_lost_activation_response_is_reconciled_only_for_exact_index_child(self):
         desired = {"schema": 1, "current": "a" * 64, "previous": "b" * 64, "releases": {}}

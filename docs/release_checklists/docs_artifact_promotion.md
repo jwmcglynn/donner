@@ -42,9 +42,15 @@ release roster and the exact live candidate before finishing that index update. 
 `recovery.json` and proceeds against the recovered snapshot; it sends no recovery deployment request.
 An accepted index update whose response was lost is recognized only as the exact index-only child
 of the expected snapshot. Verified terminal `unchanged` or `restored` outcomes clear pending state.
-An unknown request outcome or a pending candidate that is not verified live still stops mutation;
-the prior site being visible alone does not prove that a delayed Pages request cannot cut over.
-Manual promotion and rollback wait for unfinished automatic publication to be reconciled.
+If a failed or cancelled automatic publisher leaves `pending` recorded while the verified prior
+composition remains live, the next serialized publisher clears `pending` only when the retained
+`docs-automatic-evidence-<attempt>` artifact from the latest completed attempt proves either a
+pre-deployment failure (verified `preflight.json` with neither `candidate-deployment.json` nor
+`result.json`) or a terminal failed Pages status on the recorded non-SHA `deployment_id`. An
+unknown request outcome, an in-flight or succeeded Pages deployment, or a pending candidate that is
+not verified live still stops mutation; the prior site being visible alone does not prove that a
+delayed Pages request cannot cut over. Manual promotion and rollback wait for unfinished automatic
+publication to be reconciled.
 
 API refusals report the method, endpoint without query parameters, HTTP status and bounded error
 details. Credential values are redacted and control characters escaped. A timeout is reported as

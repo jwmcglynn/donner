@@ -607,6 +607,44 @@ class StoreTest(unittest.TestCase):
             "new-object-part",
         )
 
+    def test_commit_retries_stale_rest_tip_after_push_and_rejects_unexpected_tip(self):
+        expected = "a" * 40
+        created = "b" * 40
+        unexpected = "c" * 40
+        payload = self.root / "tip-confirm-payload"
+        payload.mkdir()
+        state = {"schema": 1, "current": "1" * 64, "previous": None, "releases": {}}
+
+        api = mock.Mock()
+        api.tip.side_effect = [expected, expected, expected, created]
+        api.push_commit.return_value = created
+        with mock.patch.object(store.time, "sleep") as sleep:
+            self.assertEqual(store.commit(api, expected, payload, state), created)
+        self.assertEqual(sleep.call_args_list, [mock.call(1.0), mock.call(2.0)])
+
+        api_bootstrap = mock.Mock()
+        api_bootstrap.tip.side_effect = [None, None, created]
+        api_bootstrap.push_commit.return_value = created
+        with mock.patch.object(store.time, "sleep") as sleep:
+            self.assertEqual(store.commit(api_bootstrap, None, payload, state), created)
+        self.assertEqual(sleep.call_args_list, [mock.call(1.0)])
+
+        api_exhausted = mock.Mock()
+        api_exhausted.tip.side_effect = [expected] * (store.TIP_CONFIRM_ATTEMPTS + 1)
+        api_exhausted.push_commit.return_value = created
+        with mock.patch.object(store.time, "sleep") as sleep, \
+             self.assertRaisesRegex(ValueError, "snapshot activation is unconfirmed"):
+            store.commit(api_exhausted, expected, payload, state)
+        self.assertEqual(sleep.call_count, store.TIP_CONFIRM_ATTEMPTS - 1)
+
+        api_unexpected = mock.Mock()
+        api_unexpected.tip.side_effect = [expected, unexpected]
+        api_unexpected.push_commit.return_value = created
+        with mock.patch.object(store.time, "sleep") as sleep, \
+             self.assertRaisesRegex(ValueError, "snapshot activation is unconfirmed"):
+            store.commit(api_unexpected, expected, payload, state)
+        sleep.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
