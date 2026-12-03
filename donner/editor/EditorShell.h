@@ -733,7 +733,8 @@ private:
   void updateXrayHover(bool eligible, const Vector2d& point);
   bool handleXrayPress(bool eligible);
   void renderXrayMenu();
-  void drawXrayOutlines() const;
+  [[nodiscard]] bool xrayPresentationMatches(const PresentationIdentity& identity) const;
+  void drawXrayOutlines(const FramePresentation* frame) const;
   void chooseXrayHit(std::size_t index, bool additive);
   void renderSelectionFlyout(bool pressed, const ToolbarIconTextureProvider& icons);
   void renderToolPalette(const ImVec2& paneOrigin, const ImVec2& contentRegion);

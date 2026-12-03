@@ -1808,6 +1808,15 @@ public:
     return shell.xray_.candidates.size();
   }
 
+  static bool XrayMatchesIdentityOffset(const EditorShell& shell, std::uint64_t generationOffset,
+                                        std::uint64_t versionOffset) {
+    const PresentationIdentity identity{
+        .documentGeneration = shell.xray_.generation + generationOffset,
+        .version = shell.xray_.version + versionOffset,
+    };
+    return shell.xrayPresentationMatches(identity);
+  }
+
   static bool ActiveToolIsDirectSelect(const EditorShell& shell) {
     return shell.activeTool_ == EditorShell::ActiveTool::DirectSelect;
   }
@@ -11673,6 +11682,9 @@ TEST(EditorShellTest, XrayClickPicksFrontAndHoldCanPickThroughAGroup) {
   ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsDirectSelect(shell));
   WriteEditorScreenshot(CaptureFrameWithMouse(window, shell, overlap), "xray-hover.png");
   ASSERT_EQ(EditorShellTestAccess::XrayCandidateCount(shell), 2u) << overlap.x << "," << overlap.y;
+  EXPECT_TRUE(EditorShellTestAccess::XrayMatchesIdentityOffset(shell, 0, 0));
+  EXPECT_FALSE(EditorShellTestAccess::XrayMatchesIdentityOffset(shell, 0, 1));
+  EXPECT_FALSE(EditorShellTestAccess::XrayMatchesIdentityOffset(shell, 1, 0));
   ClickAt(window, shell, overlap);
   EXPECT_EQ(shell.selectedElementLabelForReadback(), "<circle> #disc");
   const ImVec2 hold = at(178, 117);

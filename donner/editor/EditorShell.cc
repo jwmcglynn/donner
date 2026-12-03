@@ -6857,7 +6857,7 @@ void EditorShell::renderRenderPanePresentation(
   const unsigned firstUiIndex = ImGui::GetWindowDrawList()->IdxBuffer.Size;
   if (!contentOnlyCaptureThisFrame_) {
     const auto focusChip = renderCanvasEditingFocus(frame.get());
-    drawXrayOutlines();
+    drawXrayOutlines(frame.get());
     renderDocumentLoadFailureNotice();
     renderSelectionSizeChip(hoverTransformIntent, chipGesturePreview, focusChip);
     renderReferenceHighlightChip();
@@ -8017,11 +8017,16 @@ void EditorShell::renderXrayMenu() {
   ImGui::EndPopup();
 }
 
-void EditorShell::drawXrayOutlines() const {
-  if (xray_.candidates.empty() || selectTool_.isDragging() || selectTool_.isMarqueeing()) {
+bool EditorShell::xrayPresentationMatches(const PresentationIdentity& identity) const {
+  return identity.documentGeneration == xray_.generation && identity.version == xray_.version;
+}
+
+void EditorShell::drawXrayOutlines(const FramePresentation* frame) const {
+  if (frame == nullptr || xray_.candidates.empty() || selectTool_.isDragging() ||
+      selectTool_.isMarqueeing() || !xrayPresentationMatches(frame->identity())) {
     return;
   }
-  const auto& viewport = interactionController_.viewport();
+  const auto& viewport = frame->viewport();
   const auto artboard = viewport.imageScreenRect();
   auto& draw = *ImGui::GetWindowDrawList();
   draw.PushClipRect(ToImVec(artboard.topLeft), ToImVec(artboard.bottomRight), true);
