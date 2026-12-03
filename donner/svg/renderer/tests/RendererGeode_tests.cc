@@ -9315,6 +9315,16 @@ TEST_F(RendererGeodeTest, CameraPanCoalescesResidentRecordUploads) {
   RendererDriver driver(renderer);
   const RenderViewport viewport{.size = Vector2d(128, 64)};
   const Transform2d pan = Transform2d::Translate(4, 1);
+  // Refuse the first changed record run. A failed upload must invalidate this frame
+  // and leave the mirrors retryable for an identical camera on the next frame.
+  renderer.beginFrame(viewport);
+  renderer.injectActiveArenaWriteFailureForTesting();
+  {
+    auto access = document.writeAccess();
+    driver.drawDocumentIntoCurrentFrame(document, viewport, pan);
+  }
+  renderer.endFrame();
+  EXPECT_TRUE(renderer.takeSnapshot().empty());
   driver.draw(document, viewport, pan);
   const auto counters = renderer.lastFrameTimings().counters;
   EXPECT_EQ(counters.pathEncodes, 0u);

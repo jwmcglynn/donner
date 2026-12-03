@@ -552,19 +552,19 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
     }
   }
 
-  void writeArenaBytes(Arena& arena, uint64_t offset, std::span<const uint8_t> bytes) {
+  bool writeFrameBytes(const gpu::Buffer& buffer, uint64_t offset, std::span<const uint8_t> bytes) {
     if (std::exchange(failNextArenaWriteForTesting, false)) {
       recordArenaWriteFailure();
     }
-    if (!arenaWriteFailed &&
-        gpuContext->gpuDevice->writeBuffer(arena.buffer, offset, bytes).hasError()) {
+    if (!arenaWriteFailed && gpuContext->gpuDevice->writeBuffer(buffer, offset, bytes).hasError()) {
       recordArenaWriteFailure();
     }
+    return !arenaWriteFailed;
   }
 
   void flushArena(Arena& arena) {
     if (!arena.pendingBytes.empty()) {
-      writeArenaBytes(arena, arena.pendingOffset, arena.pendingBytes);
+      writeFrameBytes(arena.buffer, arena.pendingOffset, arena.pendingBytes);
       arena.pendingBytes.clear();
     }
   }
@@ -573,7 +573,7 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
     constexpr std::size_t kMaximumStagedBytes = 64u * 1024u;
     if (bytes.size() >= kMaximumStagedBytes) {
       flushArena(arena);
-      writeArenaBytes(arena, offset, bytes);
+      writeFrameBytes(arena.buffer, offset, bytes);
       return;
     }
     if (!arena.pendingBytes.empty() &&
@@ -903,6 +903,10 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
   bool submitResidentFillDraw(GeodeResidentSlot& slot, const EncodedPath& encoded,
                               const FillDrawArgs& args);
 
+  bool ensureResidentGeometry(GeodeResidentSlot& slot, const EncodedPath& encoded);
+  SceneRecordState resolvedSceneState(GeodeResidentSlot& slot, const FillDrawArgs& args,
+                                      SceneRecordState* captured, bool publishPaint);
+
   /// Shared ensure path: upload geometry if stale, then write the batch
   /// uniform and the instance record if changed. Used by the solo
   /// resident draw and the cross-entity batch path.
@@ -911,7 +915,7 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
                                      const GeodeRecordSlab::Slot* recordSlotOverride,
                                      std::vector<uint8_t>* overrideRecordCache, bool bakeTransform,
                                      SceneRecordState* recordState = nullptr,
-                                     bool publishPaint = true, bool deferRecord = false,
+                                     SceneRecordMode mode = SceneRecordMode::Publish,
                                      SceneRecordWrites* writes = nullptr);
 
   /// Publish `args`' paint into `slot`: write the gradient paint block when
@@ -2661,11 +2665,7 @@ void GeoEncoder::Impl::publishSlotPaint(GeodeResidentSlot& slot, const FillDrawA
   }
 }
 
-bool GeoEncoder::Impl::ensureResidentSceneRecordImpl(
-    GeodeResidentSlot& slot, const EncodedPath& encoded, const FillDrawArgs& args,
-    const Transform2d& recordTransform, const GeodeRecordSlab::Slot* recordSlotOverride,
-    std::vector<uint8_t>* overrideRecordCache, bool bakeTransform, SceneRecordState* recordState,
-    bool publishPaint, bool deferRecord, SceneRecordWrites* writes) {
+bool GeoEncoder::Impl::ensureResidentGeometry(GeodeResidentSlot& slot, const EncodedPath& encoded) {
   // Ensure the geometry is resident and current AND owned by THIS device.
   // Component removal is the primary invalidation; the pointer + fingerprint
   // guard catches the in-place stroke-slot rebuild (which replaces the encode
@@ -2685,8 +2685,41 @@ bool GeoEncoder::Impl::ensureResidentSceneRecordImpl(
 
   // The upload can fail (no slab, a device mismatch that the caller has
   // not re-wired yet, or a chunk allocation failure).
-  if (!slot.resident || !slot.buffer.isValid()) {
+  return slot.resident && slot.buffer.isValid();
+}
+
+GeoEncoder::SceneRecordState GeoEncoder::Impl::resolvedSceneState(GeodeResidentSlot& slot,
+                                                                  const FillDrawArgs& args,
+                                                                  SceneRecordState* captured,
+                                                                  bool publishPaint) {
+  if (!publishPaint && captured) {
+    return *captured;
+  }
+  if (publishPaint) {
+    publishSlotPaint(slot, args);
+  }
+  SceneRecordState state;
+  state.paintMode = slot.paintMode;
+  state.gradientSpread = slot.gradientSpread;
+  state.gradientStopCount = slot.gradientStopCount;
+  writeClipRect(state.clipRect, state.clipRectActive);
+  if (captured) {
+    *captured = state;
+  }
+  return state;
+}
+
+bool GeoEncoder::Impl::ensureResidentSceneRecordImpl(
+    GeodeResidentSlot& slot, const EncodedPath& encoded, const FillDrawArgs& args,
+    const Transform2d& recordTransform, const GeodeRecordSlab::Slot* recordSlotOverride,
+    std::vector<uint8_t>* overrideRecordCache, bool bakeTransform, SceneRecordState* recordState,
+    SceneRecordMode mode, SceneRecordWrites* writes) {
+  if (!ensureResidentGeometry(slot, encoded)) {
     return false;
+  }
+  const auto state = resolvedSceneState(slot, args, recordState, mode != SceneRecordMode::Replay);
+  if (mode == SceneRecordMode::CaptureForBatch) {
+    return (recordSlotOverride ? *recordSlotOverride : slot.recordSlot).buffer.isValid();
   }
 
   // The parameters are always computed in record form, so the solo and the
@@ -2730,30 +2763,6 @@ bool GeoEncoder::Impl::ensureResidentSceneRecordImpl(
   // the slot's paint can belong to a later draw of the same entity and the
   // encoder's clip can have moved on, so the flush replays exactly what the
   // append captured instead of re-reading either.
-  SceneRecordState state;
-  if (publishPaint) {
-    publishSlotPaint(slot, args);
-    state.paintMode = slot.paintMode;
-    state.gradientSpread = slot.gradientSpread;
-    state.gradientStopCount = slot.gradientStopCount;
-    state.clipRectActive = record.clipRectActive;
-    for (size_t i = 0; i < std::size(state.clipRect); ++i) {
-      state.clipRect[i] = record.clipRect[i];
-    }
-    if (recordState != nullptr) {
-      *recordState = state;
-    }
-  } else if (recordState != nullptr) {
-    state = *recordState;
-  } else {
-    state.paintMode = slot.paintMode;
-    state.gradientSpread = slot.gradientSpread;
-    state.gradientStopCount = slot.gradientStopCount;
-    state.clipRectActive = record.clipRectActive;
-    for (size_t i = 0; i < std::size(state.clipRect); ++i) {
-      state.clipRect[i] = record.clipRect[i];
-    }
-  }
   record.paintMode = state.paintMode;
   // The block's own address is slot state, not append-time state: a re-upload
   // moves it and the batch's flush-time re-ensure has to bind where it is now.
@@ -2776,9 +2785,6 @@ bool GeoEncoder::Impl::ensureResidentSceneRecordImpl(
     return true;
   }
 
-  if (deferRecord) {
-    return (recordSlotOverride ? *recordSlotOverride : slot.recordSlot).buffer.isValid();
-  }
   return publishInstanceRecord(slot, record, recordSlotOverride, overrideRecordCache, writes);
 }
 
@@ -2803,14 +2809,13 @@ void GeoEncoder::Impl::publishSoloUniform(GeodeResidentSlot& slot, const FillDra
   }
 }
 
-bool GeoEncoder::SceneRecordWrites::flush(gpu::Device& device) {
+bool GeoEncoder::SceneRecordWrites::flush() {
   if (records_.empty()) {
     return true;
   }
   const auto* data = reinterpret_cast<const uint8_t*>(records_.data());
-  const bool ok =
-      !device.writeBuffer(*buffer_, offset_, {data, records_.size() * sizeof(InstanceRecord)})
-           .hasError();
+  const bool ok = encoder_.impl_->writeFrameBytes(*buffer_, offset_,
+                                                  {data, records_.size() * sizeof(InstanceRecord)});
   if (ok) {
     for (std::size_t i = 0; i < mirrors_.size(); ++i) {
       if (mirrors_[i]) {
@@ -2824,13 +2829,13 @@ bool GeoEncoder::SceneRecordWrites::flush(gpu::Device& device) {
   return ok;
 }
 
-bool GeoEncoder::SceneRecordWrites::append(gpu::Device& device, const gpu::Buffer& buffer,
-                                           uint64_t offset, const InstanceRecord& record,
+bool GeoEncoder::SceneRecordWrites::append(const gpu::Buffer& buffer, uint64_t offset,
+                                           const InstanceRecord& record,
                                            std::vector<uint8_t>* mirror) {
   constexpr std::size_t kMaximumRecords = 64 * 1024 / sizeof(InstanceRecord);
   if (buffer_ != &buffer || records_.size() == kMaximumRecords ||
       offset != offset_ + records_.size() * sizeof(InstanceRecord)) {
-    if (!flush(device)) {
+    if (!flush()) {
       return false;
     }
     buffer_ = &buffer;
@@ -2857,8 +2862,7 @@ bool GeoEncoder::Impl::publishInstanceRecord(GeodeResidentSlot& slot, const Inst
   std::vector<uint8_t>* cache =
       recordSlotOverride != nullptr ? overrideRecordCache : &slot.lastRecord;
   const auto* rBytes = reinterpret_cast<const uint8_t*>(&record);
-  if (cache != nullptr && cache->size() == sizeof(InstanceRecord) &&
-      std::memcmp(cache->data(), rBytes, sizeof(InstanceRecord)) == 0) {
+  if (cache && std::ranges::equal(*cache, std::span(rBytes, sizeof(record)))) {
     return true;
   }
 
@@ -2867,7 +2871,7 @@ bool GeoEncoder::Impl::publishInstanceRecord(GeodeResidentSlot& slot, const Inst
     cache = nullptr;
   }
   if (writes) {
-    return writes->append(*gpuContext->gpuDevice, buffer, recordSlot.offset, record, cache);
+    return writes->append(buffer, recordSlot.offset, record, cache);
   }
   if (gpuContext->gpuDevice->writeBuffer(buffer, recordSlot.offset, {rBytes, sizeof(record)})
           .hasError()) {
@@ -3016,8 +3020,9 @@ bool GeoEncoder::ensureResidentSceneRecord(GeodeResidentSlot& slot, const Encode
                                            const Transform2d& recordTransform,
                                            const GeodeRecordSlab::Slot* recordSlotOverride,
                                            std::vector<uint8_t>* overrideRecordCache,
-                                           SceneRecordState* recordState, bool publishPaint,
-                                           bool deferRecord, SceneRecordWrites* writes) {
+                                           SceneRecordState* recordState, SceneRecordMode mode,
+                                           SceneRecordWrites* writes) {
+  const bool publishPaint = mode != SceneRecordMode::Replay;
   if (publishPaint && !impl_->admitSceneInstance(encoded, paint)) {
     return false;
   }
@@ -3054,7 +3059,7 @@ bool GeoEncoder::ensureResidentSceneRecord(GeodeResidentSlot& slot, const Encode
   args.radialGradient = paint.radialGradient;
   const bool prepared = impl_->ensureResidentSceneRecordImpl(
       slot, encoded, args, recordTransform, recordSlotOverride, overrideRecordCache,
-      /*bakeTransform=*/false, recordState, publishPaint, deferRecord, writes);
+      /*bakeTransform=*/false, recordState, mode, writes);
   if (publishPaint && !prepared) {
     impl_->releaseResidentInstance(encoded);
   } else if (publishPaint && impl_->geometryAdmission != nullptr) {
