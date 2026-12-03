@@ -19,6 +19,7 @@ cc_library(
     hdrs = [
         "ComputedStyleComponent.h",
         "DoNotInheritFillOrStrokeTag.h",
+        "OwnerMeasuredViewportContext.h",
         "StyleCascadeMetrics.h",
         "StyleComponent.h",
     ],
@@ -286,8 +287,8 @@ donner_cc_test(
 donner_cc_test(
     name = "style_system_tests",
     srcs = [
-        "tests/StyleSystem_tests.cc",
         "tests/StyleSystemTest.h",
+        "tests/StyleSystem_tests.cc",
     ],
     # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.

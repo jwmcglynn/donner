@@ -29,6 +29,7 @@
 #include "donner/base/tests/Runfiles.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGFEOffsetElement.h"
+#include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/SVGTextElement.h"
@@ -3300,8 +3301,54 @@ TEST_F(RendererRegressionTests, AutomaticCapViewportReplaysViewportFontSize) {
                                .properties();
   ASSERT_THAT(childStyle, testing::NotNull());
   ASSERT_THAT(childStyle->fontSize.get(), testing::Optional(testing::_));
-  EXPECT_FALSE(NearEquals(measuredWidth, 140.0));
+  EXPECT_THAT(measuredWidth, testing::Not(testing::DoubleNear(140.0, 1e-6)));
   EXPECT_NEAR(childStyle->fontSize.get()->value, measuredWidth * 0.1, 1e-6);
+}
+
+TEST_F(RendererRegressionTests, AutomaticMeasuredCanvasDrivesGeometryAndRefreshesAfterMutation) {
+  if (!IsTextBuiltIn()) {
+    GTEST_SKIP() << "requires a text backend for pinned face metrics";
+  }
+  SVGDocument document = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" font-family="Noto Sans" font-size="20px"
+         width="100ex" height="100px">
+      <rect id="child" width="1lh" height="10" style="line-height:10vw"/>
+    </svg>)svg");
+  RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+  SVGGeometryElement child = document.querySelector("#child")->cast<SVGGeometryElement>();
+
+  std::ignore = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  const Entity root = document.svgElement().entityHandle().entity();
+  EXPECT_THAT(document.registry().get<components::ComputedSizedElementComponent>(root).bounds,
+              BoxEq(Vector2d(0, 0), Vector2d(1072, 100)));
+  const auto initial = child.computedSpline();
+  ASSERT_THAT(initial, testing::Optional(testing::_));
+  EXPECT_THAT(initial->bounds(), BoxEq(Vector2d(0, 0), Vector2d(107.2, 10)));
+
+  document.svgElement().setWidth(Lengthd(50, Lengthd::Unit::Ex));
+  std::ignore = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  EXPECT_THAT(document.registry().get<components::ComputedSizedElementComponent>(root).bounds,
+              BoxEq(Vector2d(0, 0), Vector2d(536, 100)));
+  const auto mutated = child.computedSpline();
+  ASSERT_THAT(mutated, testing::Optional(testing::_));
+  EXPECT_THAT(mutated->bounds(), BoxEq(Vector2d(0, 0), Vector2d(53.6, 10)));
+}
+
+TEST_F(RendererRegressionTests, AutomaticCanvasFallbackHonorsPreserveAspectRatioNone) {
+  SVGDocument document = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" viewBox="0 0 100 50"
+         preserveAspectRatio="none">
+      <rect id="child" width="1lh" height="10" style="line-height:10vh"/>
+    </svg>)svg");
+  SVGGeometryElement child = document.querySelector("#child")->cast<SVGGeometryElement>();
+
+  std::ignore = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  const Entity root = document.svgElement().entityHandle().entity();
+  EXPECT_THAT(document.registry().get<components::ComputedSizedElementComponent>(root).bounds,
+              BoxEq(Vector2d(0, 0), Vector2d(200, 512)));
+  const auto bounds = child.computedSpline();
+  ASSERT_THAT(bounds, testing::Optional(testing::_));
+  EXPECT_THAT(bounds->bounds(), BoxEq(Vector2d(0, 0), Vector2d(51.2, 10)));
 }
 
 TEST_F(RendererRegressionTests, FontSizeAdjustDecorationMatchesExplicitDeclaringSize) {

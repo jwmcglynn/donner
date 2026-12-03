@@ -11,6 +11,7 @@
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/style/OwnerMeasuredViewportContext.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -1479,6 +1480,27 @@ TEST_F(LayoutSystemTest, LineHeightViewportUnitsUseAutomaticCanvasDimensions) {
       document.registry(), rectEntity, Box2d::FromXYWH(0, 0, 100, 50), true);
   // 10vw against 200px canvas width is 20px (not 10px from the 100-unit viewBox).
   EXPECT_THAT(metrics.lhPx, testing::Optional(testing::DoubleNear(20.0, 1e-6)));
+}
+
+TEST_F(LayoutSystemTest, StandaloneLayoutDoesNotRetainMeasuredViewportAcrossMutation) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" viewBox="0 0 100 50"
+         preserveAspectRatio="none"/>
+  )svg");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+
+  layoutSystem.instantiateAllComputedComponents(document.registry(), warnings);
+  const Entity root = document.svgElement().entityHandle().entity();
+  EXPECT_THAT(document.registry().get<ComputedSizedElementComponent>(root).bounds,
+              BoxEq(Vector2d(0, 0), Vector2d(200, 512)));
+  EXPECT_FALSE(document.registry().ctx().contains<OwnerMeasuredViewportContext>());
+
+  document.svgElement().setWidth(Lengthd(300, Lengthd::Unit::Px));
+  layoutSystem.instantiateAllComputedComponents(document.registry(), warnings);
+  EXPECT_THAT(document.registry().get<ComputedSizedElementComponent>(root).bounds,
+              BoxEq(Vector2d(0, 0), Vector2d(300, 512)));
+  EXPECT_FALSE(document.registry().ctx().contains<OwnerMeasuredViewportContext>());
 }
 
 TEST_F(LayoutSystemTest, AutomaticFontViewportUsesCascadedAndAspectDerivedRootSize) {

@@ -64,6 +64,7 @@
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/ExternalUseStyleContext.h"
+#include "donner/svg/components/style/OwnerMeasuredViewportContext.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
@@ -2609,6 +2610,8 @@ void RecomputeStylesIfFontMetricFontSizesPresent(Registry& registry, ParseWarnin
 bool RenderingContext::createComputedComponents(RenderTreeState& renderState,
                                                 ParseWarningSink& warningSink,
                                                 StylePassScheduler scheduler) {
+  OwnerMeasuredViewportScope measuredViewportScope(registry_);
+
   RestoreAnimationPresentation(registry_);
 
   if (!registry_.ctx().contains<AnimationStyleContext>()) {

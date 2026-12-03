@@ -39,12 +39,14 @@
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
+#include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationValueSampler.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/layout/RootSizeResolution.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/paint/StopComponent.h"
@@ -58,6 +60,7 @@
 #include "donner/svg/components/style/DocumentLayerOrder.h"
 #include "donner/svg/components/style/ExternalUseStyleContext.h"
 #include "donner/svg/components/style/MatchedPropertiesCache.h"
+#include "donner/svg/components/style/OwnerMeasuredViewportContext.h"
 #include "donner/svg/components/style/PaintAnimationStyle.h"
 #include "donner/svg/components/style/RuleIndex.h"
 #include "donner/svg/components/style/ScalarAnimationStyle.h"
@@ -3161,16 +3164,6 @@ FontMetrics ReadOnlyRootSizingMetrics(const PropertyRegistry* properties,
   return metrics;
 }
 
-bool IsDefiniteRootSize(const Property<Lengthd>& property) {
-  const auto value = property.get();
-  return value && !value->usesPercentage();
-}
-
-double DefiniteRootSize(const Property<Lengthd>& property, const Box2d& canvas,
-                        const FontMetrics& metrics, Lengthd::Extent extent) {
-  return property.get().value().toPixels(canvas, metrics, extent);
-}
-
 std::optional<double> ReadOnlyRootAspect(const Registry& registry, Entity root) {
   const auto* viewBox = registry.try_get<ViewBoxComponent>(root);
   return viewBox && viewBox->viewBox && viewBox->viewBox->height() > 0.0
@@ -3191,26 +3184,6 @@ std::optional<Vector2d> PublishedAutomaticViewportSize(const Registry& registry,
   return computed->bounds.size();
 }
 
-std::optional<Vector2d> ResolveDefiniteViewportSize(const SizedElementProperties& size,
-                                                    const Box2d& canvas, const FontMetrics& metrics,
-                                                    std::optional<double> aspect) {
-  const bool width = IsDefiniteRootSize(size.width);
-  const bool height = IsDefiniteRootSize(size.height);
-  if (width && height) {
-    return Vector2d(DefiniteRootSize(size.width, canvas, metrics, Lengthd::Extent::X),
-                    DefiniteRootSize(size.height, canvas, metrics, Lengthd::Extent::Y));
-  }
-  if (width) {
-    const double value = DefiniteRootSize(size.width, canvas, metrics, Lengthd::Extent::X);
-    return Vector2d(value, aspect ? value / *aspect : canvas.height());
-  }
-  if (height) {
-    const double value = DefiniteRootSize(size.height, canvas, metrics, Lengthd::Extent::Y);
-    return Vector2d(aspect ? value * *aspect : canvas.width(), value);
-  }
-  return std::nullopt;
-}
-
 std::optional<Vector2d> ResolveAutomaticViewportSize(const Registry& registry,
                                                      const SVGDocumentContext* document) {
   if (!document || !registry.valid(document->rootEntity) ||
@@ -3228,7 +3201,10 @@ std::optional<Vector2d> ResolveAutomaticViewportSize(const Registry& registry,
   }
   const Box2d canvas = Box2d::WithSize(Vector2i(512, 512));
   const FontMetrics metrics = ReadOnlyRootSizingMetrics(properties, canvas);
-  return ResolveDefiniteViewportSize(size, canvas, metrics, ReadOnlyRootAspect(registry, root));
+  const auto* preserve = registry.try_get<PreserveAspectRatioComponent>(root);
+  return ResolveDefiniteRootSize(
+      size, canvas, metrics, ReadOnlyRootAspect(registry, root),
+      preserve ? preserve->preserveAspectRatio : PreserveAspectRatio::Default());
 }
 
 struct RootFontEvalContext {
@@ -3237,10 +3213,6 @@ struct RootFontEvalContext {
   bool isRootElement = false;
   bool rootVertical = false;
   std::optional<double> rootLineHeightPx;
-};
-
-struct OwnerMeasuredViewportContext {
-  Vector2d viewport;
 };
 
 RootFontEvalContext BuildRootFontEvalContext(const Registry& registry,
@@ -3319,11 +3291,9 @@ bool StyleSystem::recomputeViewportFontSizes(Registry& registry, Vector2d viewpo
       !state->needsOwnerReplay.load(std::memory_order_relaxed)) {
     return false;
   }
-  registry.ctx().emplace<OwnerMeasuredViewportContext>(OwnerMeasuredViewportContext{viewport});
-  struct ContextCleanup {
-    Registry& registry;
-    ~ContextCleanup() { registry.ctx().erase<OwnerMeasuredViewportContext>(); }
-  } cleanup{registry};
+  OwnerMeasuredViewportScope measuredViewportScope(registry);
+  registry.ctx().insert_or_assign<OwnerMeasuredViewportContext>(
+      OwnerMeasuredViewportContext{viewport});
   if (auto* renderState = registry.ctx().find<RenderTreeState>()) {
     renderState->needsFullStyleRecompute = true;
   }

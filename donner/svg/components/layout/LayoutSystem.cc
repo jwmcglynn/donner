@@ -19,6 +19,7 @@
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/layout/RootSizeResolution.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
@@ -29,6 +30,7 @@
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/components/style/OwnerMeasuredViewportContext.h"
 #include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/core/FontMetricsProvider.h"
@@ -190,44 +192,6 @@ void ApplyUnparsedProperties(SizedElementProperties& properties,
       }
     }
   }
-}
-
-template <typename T, PropertyCascade kCascade>
-bool IsDefiniteRootSize(const Property<T, kCascade>& property) {
-  const std::optional<T> value = property.get();
-  return value.has_value() && !value->usesPercentage();
-}
-
-template <typename T, PropertyCascade kCascade>
-double GetDefiniteRootSize(const Property<T, kCascade>& property, const Box2d& viewportBox,
-                           const FontMetrics& fontMetrics, Lengthd::Extent extent) {
-  assert(IsDefiniteRootSize(property) && "Property must be definite to get definite size");
-  return property.get().value().toPixels(viewportBox, fontMetrics, extent);
-}
-
-Vector2d ResolveSingleDefiniteRootSize(const SizedElementProperties& properties, bool definiteWidth,
-                                       const Box2d& canvasMaxBounds,
-                                       const FontMetrics& rootFontMetrics,
-                                       std::optional<float> maybeAspectRatio,
-                                       const PreserveAspectRatio& preserveAspectRatio) {
-  if (maybeAspectRatio && preserveAspectRatio != PreserveAspectRatio::None()) {
-    if (!definiteWidth) {
-      const double height = GetDefiniteRootSize(properties.height, canvasMaxBounds, rootFontMetrics,
-                                                Lengthd::Extent::Y);
-      return Vector2d(height * maybeAspectRatio.value(), height);
-    }
-    const double width =
-        GetDefiniteRootSize(properties.width, canvasMaxBounds, rootFontMetrics, Lengthd::Extent::X);
-    return Vector2d(width, width / maybeAspectRatio.value());
-  }
-  if (!definiteWidth) {
-    return Vector2d(canvasMaxBounds.size().x,
-                    GetDefiniteRootSize(properties.height, canvasMaxBounds, rootFontMetrics,
-                                        Lengthd::Extent::Y));
-  }
-  return Vector2d(
-      GetDefiniteRootSize(properties.width, canvasMaxBounds, rootFontMetrics, Lengthd::Extent::X),
-      canvasMaxBounds.size().y);
 }
 
 void ApplyUnparsedRootSizeProperties(const PropertyRegistry& props,
@@ -601,9 +565,9 @@ std::optional<float> LayoutSystem::intrinsicAspectRatio(EntityHandle entity,
     const FontMetrics fontMetrics =
         resolveFontMetrics(registry, entity.entity(), canvasMaxBounds, allowMutation);
     const double width =
-        GetDefiniteRootSize(properties.width, canvasMaxBounds, fontMetrics, Lengthd::Extent::X);
+        properties.width.get()->toPixels(canvasMaxBounds, fontMetrics, Lengthd::Extent::X);
     const double height =
-        GetDefiniteRootSize(properties.height, canvasMaxBounds, fontMetrics, Lengthd::Extent::Y);
+        properties.height.get()->toPixels(canvasMaxBounds, fontMetrics, Lengthd::Extent::Y);
     if (height > 0.0 && std::isfinite(width / height)) {
       return static_cast<float>(width / height);
     }
@@ -1087,6 +1051,7 @@ bool TransformUsesFontMetrics(const TransformComponent& transform,
 
 void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
                                                     ParseWarningSink& warningSink) {
+  OwnerMeasuredViewportScope measuredViewportScope(registry);
   registry.clear<ComputedAbsoluteTransformComponent>();
 
   const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
@@ -1098,6 +1063,8 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
                                                    SizedElementUsesFontMetrics(component, style));
     const auto& measured =
         createComputedSizedElementComponentWithStyle(root, style, metrics, warningSink);
+    registry.ctx().insert_or_assign<OwnerMeasuredViewportContext>(
+        OwnerMeasuredViewportContext{measured.bounds.size()});
     StyleSystem::recomputeViewportFontSizes(registry, measured.bounds.size(), warningSink);
   }
 
@@ -1326,29 +1293,21 @@ Vector2d LayoutSystem::calculateRawDocumentSize(Registry& registry, bool allowMu
   const FontMetrics rootFontMetrics =
       resolveFontMetrics(registry, ctx.rootEntity, canvasMaxBounds, allowMutation);
 
-  const bool definiteWidth = IsDefiniteRootSize(properties.width);
-  const bool definiteHeight = IsDefiniteRootSize(properties.height);
-
   // Determine the document size based on the CSS Default Sizing Algorithm:
   // https://www.w3.org/TR/css-images-3/#default-sizing-algorithm
 
   // > If the specified size is a definite width and height, the concrete object size is given that
   // > width and height.
-  if (definiteWidth && definiteHeight) {
-    return Vector2d(
-        GetDefiniteRootSize(properties.width, canvasMaxBounds, rootFontMetrics, Lengthd::Extent::X),
-        GetDefiniteRootSize(properties.height, canvasMaxBounds, rootFontMetrics,
-                            Lengthd::Extent::Y));
-  }
-
   const PreserveAspectRatio preserveAspectRatio = GetPreserveAspectRatio(root);
-
-  // > If the specified size is only a width or height (but not both) then the concrete object size
-  // > is given that specified width or height.
-  if (definiteWidth || definiteHeight) {
-    return ResolveSingleDefiniteRootSize(properties, definiteWidth, canvasMaxBounds,
-                                         rootFontMetrics, intrinsicAspectRatio(root, allowMutation),
-                                         preserveAspectRatio);
+  std::optional<float> aspect;
+  if (IsDefiniteRootSize(properties.width) != IsDefiniteRootSize(properties.height)) {
+    aspect = intrinsicAspectRatio(root, allowMutation);
+  }
+  if (const auto definite = ResolveDefiniteRootSize(
+          properties, canvasMaxBounds, rootFontMetrics,
+          aspect ? std::make_optional(static_cast<double>(*aspect)) : std::nullopt,
+          preserveAspectRatio)) {
+    return *definite;
   }
 
   // > If the specified size has no constraints:
