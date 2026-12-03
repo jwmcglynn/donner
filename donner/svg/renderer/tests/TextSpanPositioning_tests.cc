@@ -84,6 +84,40 @@ TEST(TextSpanPositioningTest, SizeAdjustUsesTheSelectedNotoSansFaceMetrics) {
   EXPECT_FLOAT_EQ(runs.front().usedFontSizePx, 64.0f * 0.3f / 0.536f);
 }
 
+TEST(TextSpanPositioningTest, SpanPositionLengthsUseTheirRetainedMetrics) {
+  Registry registry;
+  FontManager fontManager(registry);
+  auto backend = std::make_unique<TextBackendSimple>(fontManager, registry);
+  TextEngine engine(fontManager, registry, std::move(backend));
+  ASSERT_TRUE(static_cast<bool>(LoadNotoSans(fontManager)));
+
+  auto contextual = MakeSpan("A", true);
+  FontMetrics contextualMetrics = FontMetrics::DefaultsWithFontSize(25.0);
+  contextualMetrics.lhPx = 50.0;
+  contextual.fontMetrics = std::make_shared<const FontMetrics>(contextualMetrics);
+  contextual.dxList.push_back(Lengthd(1.0, Lengthd::Unit::Em));
+  contextual.dyList.push_back(Lengthd(1.0, Lengthd::Unit::Lh));
+
+  auto explicitPixels = MakeSpan("A", true);
+  explicitPixels.dxList.push_back(Lengthd(25.0, Lengthd::Unit::Px));
+  explicitPixels.dyList.push_back(Lengthd(50.0, Lengthd::Unit::Px));
+
+  components::ComputedTextComponent contextualText;
+  contextualText.spans.push_back(std::move(contextual));
+  components::ComputedTextComponent explicitText;
+  explicitText.spans.push_back(std::move(explicitPixels));
+  auto rootParams = MakeParams();
+  rootParams.fontMetrics = FontMetrics::DefaultsWithFontSize(64.0);
+  rootParams.fontMetrics.lhPx = 30.0;
+
+  const auto contextualRuns = engine.layout(contextualText, rootParams);
+  const auto explicitRuns = engine.layout(explicitText, rootParams);
+  ASSERT_THAT(contextualRuns, ElementsAre(testing::Field(&TextRun::glyphs, SizeIs(1))));
+  ASSERT_THAT(explicitRuns, ElementsAre(testing::Field(&TextRun::glyphs, SizeIs(1))));
+  EXPECT_DOUBLE_EQ(contextualRuns[0].glyphs[0].xPosition, explicitRuns[0].glyphs[0].xPosition);
+  EXPECT_DOUBLE_EQ(contextualRuns[0].glyphs[0].yPosition, explicitRuns[0].glyphs[0].yPosition);
+}
+
 TEST(TextSpanPositioningTest, SimpleBackendFallsBackFromUntrustedDocumentFont) {
   Registry registry;
   FontManager fontManager(registry);

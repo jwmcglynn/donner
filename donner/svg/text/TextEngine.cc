@@ -981,18 +981,60 @@ private:
   std::unordered_multimap<std::size_t, std::shared_ptr<const SmallVector<RcString, 1>>> distinct_;
 };
 
+bool LengthNeedsMeasuredFont(const Lengthd& length) {
+  return length.usesFontMetricUnit();
+}
+
+bool SpanNeedsMeasuredFont(const components::ComputedTextComponent::TextSpan& span,
+                           const PropertyRegistry& properties) {
+  const auto listNeedsMetrics = [](const auto& list) {
+    return std::ranges::any_of(list, [](const auto& value) {
+      return value.has_value() && LengthNeedsMeasuredFont(*value);
+    });
+  };
+  const LineHeight lineHeight = properties.lineHeight.get().value();
+  return LengthNeedsMeasuredFont(properties.fontSize.get().value()) ||
+         LengthNeedsMeasuredFont(properties.letterSpacing.get().value()) ||
+         LengthNeedsMeasuredFont(properties.wordSpacing.get().value()) ||
+         LengthNeedsMeasuredFont(properties.baselineShift.get().value()) ||
+         (!lineHeight.isNormal() && LengthNeedsMeasuredFont(lineHeight.length)) ||
+         (span.textLength && LengthNeedsMeasuredFont(*span.textLength)) ||
+         listNeedsMetrics(span.xList) || listNeedsMetrics(span.yList) ||
+         listNeedsMetrics(span.dxList) || listNeedsMetrics(span.dyList);
+}
+
 void ResolvePerSpanLayoutStyles(Registry& registry, components::ComputedTextComponent& text,
                                 const Box2d& viewBox, const FontMetrics& fontMetrics,
                                 const TextStyleContext* styleContext = nullptr) {
   using BSK = components::ComputedTextComponent::TextSpan::BaselineShiftKeyword;
   SpanFontFamilyLists fontFamilyLists;
+  std::unordered_map<Entity, std::shared_ptr<const FontMetrics>> cheapMetricsByStyle;
+  std::unordered_map<Entity, std::shared_ptr<const FontMetrics>> measuredMetricsByStyle;
+  const auto metricsFor = [&](Entity entity, bool needsMeasuredFont) {
+    auto& cache = needsMeasuredFont ? measuredMetricsByStyle : cheapMetricsByStyle;
+    auto [found, inserted] = cache.try_emplace(entity);
+    if (inserted) {
+      FontMetrics resolved = components::LayoutSystem::resolveFontMetrics(registry, entity, viewBox,
+                                                                          needsMeasuredFont);
+      if (!resolved.viewportSize.has_value()) {
+        resolved.viewportSize = fontMetrics.viewportSize;
+      }
+      found->second = std::make_shared<const FontMetrics>(std::move(resolved));
+    }
+    return found->second;
+  };
 
+  text.textLengthOwnerFontMetrics.clear();
   for (auto& [owner, fontSize] : text.textLengthOwnerFontSizes) {
     const Entity styleEntity = styleContext ? styleContext->styleEntityFor(owner) : owner;
     if (styleEntity != entt::null) {
       if (const auto* style = registry.try_get<components::ComputedStyleComponent>(styleEntity);
           style && style->properties()) {
         fontSize = style->properties()->fontSize.get().value();
+        const auto* component = registry.try_get<components::TextComponent>(owner);
+        const bool needsMeasuredFont =
+            component && component->textLength && LengthNeedsMeasuredFont(*component->textLength);
+        text.textLengthOwnerFontMetrics[owner] = metricsFor(styleEntity, needsMeasuredFont);
       }
     }
   }
@@ -1067,12 +1109,19 @@ void ResolvePerSpanLayoutStyles(Registry& registry, components::ComputedTextComp
     span.fontSizeAdjust.emplace(style->properties()->fontSizeAdjust.get().value());
     span.fontSize = style->properties()->fontSize.get().value();
     span.hasResolvedFontSize = true;
+    if (auto* textComp = registry.try_get<components::TextComponent>(span.sourceEntity)) {
+      if (textComp->textLength.has_value()) {
+        span.textLength = textComp->textLength;
+        span.lengthAdjust = textComp->lengthAdjust;
+      }
+    }
+    span.fontMetrics = metricsFor(styleEntity, SpanNeedsMeasuredFont(span, *style->properties()));
     span.fontFamilies = fontFamilyLists.listFor(styleEntity, *style->properties());
     span.visibility = style->properties()->visibility.get().value();
     span.letterSpacingPx = style->properties()->letterSpacing.get().value().toPixels(
-        viewBox, fontMetrics, Lengthd::Extent::X);
+        viewBox, *span.fontMetrics, Lengthd::Extent::X);
     span.wordSpacingPx = style->properties()->wordSpacing.get().value().toPixels(
-        viewBox, fontMetrics, Lengthd::Extent::X);
+        viewBox, *span.fontMetrics, Lengthd::Extent::X);
 
     span.baselineShiftKeyword = BSK::Length;
     span.ancestorBaselineShifts.clear();
@@ -1102,9 +1151,6 @@ void ResolvePerSpanLayoutStyles(Registry& registry, components::ComputedTextComp
         }
 
         const Lengthd ancestorShift = ancestorStyle->properties()->baselineShift.get().value();
-        const double ancestorFontSizePx =
-            ancestorStyle->properties()->fontSize.get().value().toPixels(viewBox, fontMetrics,
-                                                                         Lengthd::Extent::Mixed);
         BSK ancestorKeyword = BSK::Length;
         if (ancestorShift.unit == Lengthd::Unit::Em && ancestorShift.value == -0.33) {
           ancestorKeyword = BSK::Sub;
@@ -1112,14 +1158,15 @@ void ResolvePerSpanLayoutStyles(Registry& registry, components::ComputedTextComp
           ancestorKeyword = BSK::Super;
         }
 
-        span.ancestorBaselineShifts.push_back({ancestorKeyword, ancestorShift, ancestorFontSizePx});
-      }
-    }
-
-    if (auto* textComp = registry.try_get<components::TextComponent>(span.sourceEntity)) {
-      if (textComp->textLength.has_value()) {
-        span.textLength = textComp->textLength;
-        span.lengthAdjust = textComp->lengthAdjust;
+        span.ancestorBaselineShifts.push_back(
+            {ancestorKeyword, ancestorShift,
+             metricsFor(
+                 ancestor,
+                 LengthNeedsMeasuredFont(ancestorShift) ||
+                     LengthNeedsMeasuredFont(ancestorStyle->properties()->fontSize.get().value()) ||
+                     (!ancestorStyle->properties()->lineHeight.get().value().isNormal() &&
+                      LengthNeedsMeasuredFont(
+                          ancestorStyle->properties()->lineHeight.get().value().length)))});
       }
     }
   }
@@ -1350,12 +1397,17 @@ bool FinalizeTextPathMeasurementAdmission(TextPathMeasurementAdmission& admissio
   return true;
 }
 
+const FontMetrics& SpanFontMetrics(const components::ComputedTextComponent::TextSpan& span,
+                                   const TextLayoutParams& params) {
+  return span.fontMetrics ? *span.fontMetrics : params.fontMetrics;
+}
+
 /// Resolves a per-character displacement, returning zero when it is absent.
 double TextPathDisplacement(const SmallVector<std::optional<Lengthd>, 1>& positions,
                             unsigned int charIndex, const TextLayoutParams& params,
-                            Lengthd::Extent extent) {
+                            const FontMetrics& metrics, Lengthd::Extent extent) {
   return charIndex < positions.size() && positions[charIndex]
-             ? positions[charIndex]->toPixels(params.viewBox, params.fontMetrics, extent)
+             ? positions[charIndex]->toPixels(params.viewBox, metrics, extent)
              : 0.0;
 }
 
@@ -1366,8 +1418,9 @@ std::optional<double> TextPathAbsoluteAlong(const components::ComputedTextCompon
   if (charIndex >= span.xList.size() || !span.xList[charIndex]) {
     return std::nullopt;
   }
-  return span.xList[charIndex]->toPixels(params.viewBox, params.fontMetrics, Lengthd::Extent::X) +
-         TextPathDisplacement(span.dxList, charIndex, params, Lengthd::Extent::X);
+  const FontMetrics& metrics = SpanFontMetrics(span, params);
+  return span.xList[charIndex]->toPixels(params.viewBox, metrics, Lengthd::Extent::X) +
+         TextPathDisplacement(span.dxList, charIndex, params, metrics, Lengthd::Extent::X);
 }
 
 /// Returns whether this glyph ends its run-local typographic cluster.
@@ -1391,6 +1444,7 @@ void StageTextPathRun(TextRun& run, size_t runIndex,
   state.advance += boundaryKern;
   const std::string_view spanText = shapingText;
   const bool vertical = isVertical(params.writingMode);
+  const FontMetrics& metrics = SpanFontMetrics(span, params);
   for (size_t gi = 0; gi < run.glyphs.size(); ++gi) {
     TextGlyph& glyph = run.glyphs[gi];
     const uint32_t positioningCluster = GetPositioningCluster(glyph);
@@ -1401,8 +1455,8 @@ void StageTextPathRun(TextRun& run, size_t runIndex,
       state.advance += glyph.xKern;
     }
     if (gi == 0 || charIndex != state.clusters.back().charIndex) {
-      state.advance += TextPathDisplacement(dxList, charIndex, params, Lengthd::Extent::X);
-      state.dy += TextPathDisplacement(dyList, charIndex, params, Lengthd::Extent::Y);
+      state.advance += TextPathDisplacement(dxList, charIndex, params, metrics, Lengthd::Extent::X);
+      state.dy += TextPathDisplacement(dyList, charIndex, params, metrics, Lengthd::Extent::Y);
       state.clusters.push_back(
           {runIndex, gi, gi + 1, charIndex, state.advance, defaultY + state.dy});
       state.clusters.back().circuitAnchor = span.textAnchor;
@@ -2174,10 +2228,16 @@ private:
 
   void initializeScope(OrdinaryLengthScope& scope, Entity owner, const Span& span) {
     scope.owner = owner;
-    scope.metrics = params_.fontMetrics;
+    if (owner == span.sourceEntity) {
+      scope.metrics = SpanFontMetrics(span, params_);
+    } else if (const auto found = text_.textLengthOwnerFontMetrics.find(owner);
+               found != text_.textLengthOwnerFontMetrics.end() && found->second) {
+      scope.metrics = *found->second;
+    } else {
+      scope.metrics = params_.fontMetrics;
+    }
     if (const auto size = ownerFontSize(owner, span)) {
-      const double pixels =
-          size->toPixels(params_.viewBox, params_.fontMetrics, Lengthd::Extent::Y);
+      const double pixels = size->toPixels(params_.viewBox, scope.metrics, Lengthd::Extent::Y);
       if (std::isfinite(pixels) && pixels >= 0) {
         scope.metrics.fontSize = pixels;
       }
@@ -2204,7 +2264,7 @@ private:
     OrdinaryLengthScope candidate;
     candidate.authoredTarget = span.textLength;
     candidate.adjust = span.lengthAdjust;
-    candidate.metrics = params_.fontMetrics;
+    candidate.metrics = SpanFontMetrics(span, params_);
     hasManagedScope_ = true;
     return appendScope(0, std::move(candidate));
   }
@@ -2681,8 +2741,9 @@ void applyTextLength(std::vector<TextRun>& runs, const components::ComputedTextC
         continue;
       }
 
-      const double targetLength = span.textLength->toPixels(
-          params.viewBox, params.fontMetrics, vertical ? Lengthd::Extent::Y : Lengthd::Extent::X);
+      const double targetLength =
+          span.textLength->toPixels(params.viewBox, SpanFontMetrics(span, params),
+                                    vertical ? Lengthd::Extent::Y : Lengthd::Extent::X);
 
       if (targetLength < 0.0) {
         continue;
@@ -3087,7 +3148,7 @@ double computeSpanBaselineShiftPx(const TextBackend& backend,
                                   const TextLayoutParams& params) {
   using BSK = components::ComputedTextComponent::TextSpan::BaselineShiftKeyword;
 
-  FontMetrics spanFontMetrics = params.fontMetrics;
+  FontMetrics spanFontMetrics = SpanFontMetrics(span, params);
   const float spanFontSizePx = CheckedFontSizePx(ResolvedSpanFontSizePx(span, params));
   spanFontMetrics.fontSize = spanFontSizePx;
 
@@ -3115,15 +3176,14 @@ double computeSpanBaselineShiftPx(const TextBackend& backend,
     for (const auto& ancestor : span.ancestorBaselineShifts) {
       if (subSuper.has_value() && ancestor.keyword == BSK::Sub) {
         const float ancestorScale =
-            backend.scaleForEmToPixels(spanFont, CheckedFontSizePx(ancestor.fontSizePx));
+            backend.scaleForEmToPixels(spanFont, CheckedFontSizePx(ancestor.fontMetrics->fontSize));
         spanBaselineShiftPx += -static_cast<double>(subSuper->subscriptYOffset) * ancestorScale;
       } else if (subSuper.has_value() && ancestor.keyword == BSK::Super) {
         const float ancestorScale =
-            backend.scaleForEmToPixels(spanFont, CheckedFontSizePx(ancestor.fontSizePx));
+            backend.scaleForEmToPixels(spanFont, CheckedFontSizePx(ancestor.fontMetrics->fontSize));
         spanBaselineShiftPx += static_cast<double>(subSuper->superscriptYOffset) * ancestorScale;
       } else {
-        FontMetrics ancestorFm = params.fontMetrics;
-        ancestorFm.fontSize = ancestor.fontSizePx;
+        const FontMetrics& ancestorFm = *ancestor.fontMetrics;
         spanBaselineShiftPx +=
             ancestor.shift.toPixels(params.viewBox, ancestorFm, Lengthd::Extent::Y);
       }
@@ -5372,10 +5432,11 @@ private:
         continue;
       }
       const auto& span = text.spans[character.span];
+      const FontMetrics& metrics = SpanFontMetrics(span, params);
       const size_t index = character.position;
       const auto value = [&](const auto& list, Lengthd::Extent extent) {
         return index < list.size() && list[index]
-                   ? list[index]->toPixels(params.viewBox, params.fontMetrics, extent)
+                   ? list[index]->toPixels(params.viewBox, metrics, extent)
                    : 0.0;
       };
       if (index < span.xList.size() && span.xList[index]) {
@@ -6722,12 +6783,13 @@ bool IsWordSpacingGroupEnd(const PreparedSpanChunk& chunk, size_t index, uint32_
 /// Applies internal displacements to the following group, retaining end-of-span carry.
 SmallVector<std::optional<Lengthd>, 1> ResolveGroupDisplacements(
     const SmallVector<std::optional<Lengthd>, 1>& values, const std::vector<bool>& groupStarts,
-    Lengthd::Extent extent, const TextLayoutParams& params, double& pending) {
+    Lengthd::Extent extent, const TextLayoutParams& params, const FontMetrics& metrics,
+    double& pending) {
   SmallVector<std::optional<Lengthd>, 1> result;
   result.resize(groupStarts.size());
   for (size_t index = 0; index < groupStarts.size(); ++index) {
     if (index < values.size() && values[index]) {
-      pending += values[index]->toPixels(params.viewBox, params.fontMetrics, extent);
+      pending += values[index]->toPixels(params.viewBox, metrics, extent);
     }
     if (groupStarts[index]) {
       if (pending != 0.0) {
@@ -7394,31 +7456,28 @@ private:
   double spanStartInlineDisplacement(const SpanState& state) const {
     const auto& values = state.vertical ? state.dyList : state.dxList;
     return !values.empty() && values[0]
-               ? values[0]->toPixels(params_.viewBox, params_.fontMetrics,
+               ? values[0]->toPixels(params_.viewBox, SpanFontMetrics(*state.span, params_),
                                      state.vertical ? Lengthd::Extent::Y : Lengthd::Extent::X)
                : 0.0;
   }
 
   void consumeSpanStartPositions(SpanState& state) const {
+    const FontMetrics& metrics = SpanFontMetrics(*state.span, params_);
     if (!state.xList.empty() && state.xList[0]) {
-      state.penX =
-          state.xList[0]->toPixels(params_.viewBox, params_.fontMetrics, Lengthd::Extent::X);
+      state.penX = state.xList[0]->toPixels(params_.viewBox, metrics, Lengthd::Extent::X);
       state.xList[0].reset();
     }
     if (!state.dxList.empty() && state.dxList[0]) {
-      state.penX +=
-          state.dxList[0]->toPixels(params_.viewBox, params_.fontMetrics, Lengthd::Extent::X);
+      state.penX += state.dxList[0]->toPixels(params_.viewBox, metrics, Lengthd::Extent::X);
       state.dxList[0].reset();
     }
     if (!state.yList.empty() && state.yList[0]) {
       state.penY =
-          state.yList[0]->toPixels(params_.viewBox, params_.fontMetrics, Lengthd::Extent::Y) +
-          state.defaultY;
+          state.yList[0]->toPixels(params_.viewBox, metrics, Lengthd::Extent::Y) + state.defaultY;
       state.yList[0].reset();
     }
     if (!state.dyList.empty() && state.dyList[0]) {
-      state.penY +=
-          state.dyList[0]->toPixels(params_.viewBox, params_.fontMetrics, Lengthd::Extent::Y);
+      state.penY += state.dyList[0]->toPixels(params_.viewBox, metrics, Lengthd::Extent::Y);
       state.dyList[0].reset();
     }
   }
@@ -7640,10 +7699,10 @@ private:
         state.emergency.blocked.end());
     state.dxList = ResolveGroupDisplacements(
         state.span->pathSpline ? state.span->dxList : state.dxList, state.shaping.groupStarts,
-        Lengthd::Extent::X, params_, pendingDx_);
+        Lengthd::Extent::X, params_, SpanFontMetrics(*state.span, params_), pendingDx_);
     state.dyList = ResolveGroupDisplacements(
         state.span->pathSpline ? state.span->dyList : state.dyList, state.shaping.groupStarts,
-        Lengthd::Extent::Y, params_, pendingDy_);
+        Lengthd::Extent::Y, params_, SpanFontMetrics(*state.span, params_), pendingDy_);
     state.previousChunkCodepoint = previousSpanCodepoint_;
     state.previousChunkFont = previousSpanFont_;
     state.previousChunkFontSizePx = previousSpanFontSizePx_;
@@ -7683,7 +7742,7 @@ private:
     if (firstChar >= state.yList.size() || !state.yList[firstChar]) {
       return std::nullopt;
     }
-    return state.yList[firstChar]->toPixels(params_.viewBox, params_.fontMetrics,
+    return state.yList[firstChar]->toPixels(params_.viewBox, SpanFontMetrics(*state.span, params_),
                                             Lengthd::Extent::Y) +
            state.defaultY;
   }
@@ -7783,8 +7842,9 @@ private:
                                 const std::optional<Lengthd>& dx,
                                 const std::optional<Lengthd>& dy) {
     const auto& value = state.vertical ? dy : dx;
+    const FontMetrics& metrics = SpanFontMetrics(*state.span, params_);
     double distance =
-        value ? value->toPixels(params_.viewBox, params_.fontMetrics,
+        value ? value->toPixels(params_.viewBox, metrics,
                                 state.vertical ? Lengthd::Extent::Y : Lengthd::Extent::X)
               : 0.0;
     if (chunkIndex == 0 && glyphIndex == 0) {
@@ -7810,17 +7870,18 @@ private:
                              const std::optional<Lengthd>& groupDx,
                              const std::optional<Lengthd>& groupDy,
                              const KernAdjustment& crossKern) const {
+    const FontMetrics& metrics = SpanFontMetrics(*state.span, params_);
     if (groupY) {
-      state.penY = groupY->toPixels(params_.viewBox, params_.fontMetrics, Lengthd::Extent::Y);
+      state.penY = groupY->toPixels(params_.viewBox, metrics, Lengthd::Extent::Y);
     }
     if (groupDy) {
-      state.penY += groupDy->toPixels(params_.viewBox, params_.fontMetrics, Lengthd::Extent::Y);
+      state.penY += groupDy->toPixels(params_.viewBox, metrics, Lengthd::Extent::Y);
     }
     if (groupX) {
-      state.penX = groupX->toPixels(params_.viewBox, params_.fontMetrics, Lengthd::Extent::X);
+      state.penX = groupX->toPixels(params_.viewBox, metrics, Lengthd::Extent::X);
     }
     if (groupDx) {
-      state.penX += groupDx->toPixels(params_.viewBox, params_.fontMetrics, Lengthd::Extent::X);
+      state.penX += groupDx->toPixels(params_.viewBox, metrics, Lengthd::Extent::X);
     }
     if (!groupX && !groupY) {
       if (glyphIndex == 0 && crossKern.applied) {
@@ -7941,20 +8002,20 @@ private:
                                const std::optional<Lengthd>& groupDx,
                                const std::optional<Lengthd>& groupDy,
                                const std::optional<double>& yOverride) const {
+    const FontMetrics& metrics = SpanFontMetrics(*state.span, params_);
     if (groupX) {
-      state.penX = groupX->toPixels(params_.viewBox, params_.fontMetrics, Lengthd::Extent::X);
+      state.penX = groupX->toPixels(params_.viewBox, metrics, Lengthd::Extent::X);
     }
     if (groupDx) {
-      state.penX += groupDx->toPixels(params_.viewBox, params_.fontMetrics, Lengthd::Extent::X);
+      state.penX += groupDx->toPixels(params_.viewBox, metrics, Lengthd::Extent::X);
     }
     if (yOverride) {
       state.penY = *yOverride;
     } else if (groupY) {
-      state.penY = groupY->toPixels(params_.viewBox, params_.fontMetrics, Lengthd::Extent::Y) +
-                   state.defaultY;
+      state.penY = groupY->toPixels(params_.viewBox, metrics, Lengthd::Extent::Y) + state.defaultY;
     }
     if (groupDy) {
-      state.penY += groupDy->toPixels(params_.viewBox, params_.fontMetrics, Lengthd::Extent::Y);
+      state.penY += groupDy->toPixels(params_.viewBox, metrics, Lengthd::Extent::Y);
     }
   }
 
@@ -8121,7 +8182,8 @@ private:
       const double word = source.codepoint == 0x20 ? state.span->wordSpacingPx : 0.0;
       cluster.bidi = BidiPathPlacement{
           *character, cluster.pathOffset - previousEnd - boundaryKern, letter + word,
-          TextPathDisplacement(state.dyList, cluster.charIndex, params_, Lengthd::Extent::Y),
+          TextPathDisplacement(state.dyList, cluster.charIndex, params_,
+                               SpanFontMetrics(*state.span, params_), Lengthd::Extent::Y),
           state.defaultY};
     }
   }
@@ -8359,8 +8421,9 @@ private:
       cluster.absoluteAlong = TextPathAbsoluteAlong(span, logical.position, params_);
       cluster.circuitAnchor = span.textAnchor;
       if (cluster.absoluteAlong) {
-        return BidiPathOrigin{*origin, TextPathDisplacement(span.dxList, logical.position, params_,
-                                                            Lengthd::Extent::X)};
+        return BidiPathOrigin{
+            *origin, TextPathDisplacement(span.dxList, logical.position, params_,
+                                          SpanFontMetrics(span, params_), Lengthd::Extent::X)};
       }
     }
     return std::nullopt;
@@ -8539,18 +8602,19 @@ private:
 
   std::optional<double> bidiAuthoredPosition(const NormalBidiPlan::Character& initial,
                                              const SmallVector<std::optional<Lengthd>, 1>& values,
+                                             const FontMetrics& metrics,
                                              Lengthd::Extent extent) const {
     return initial.position < values.size() && values[initial.position]
-               ? std::optional(values[initial.position]->toPixels(params_.viewBox,
-                                                                  params_.fontMetrics, extent))
+               ? std::optional(values[initial.position]->toPixels(params_.viewBox, metrics, extent))
                : std::nullopt;
   }
 
   void beginBidiParagraph(std::vector<size_t>& order, const NormalBidiPlan::Character& initial,
                           BidiPen& pen) {
     const auto& span = text_.spans[initial.span];
-    const auto x = bidiAuthoredPosition(initial, span.xList, Lengthd::Extent::X);
-    const auto y = bidiAuthoredPosition(initial, span.yList, Lengthd::Extent::Y);
+    const FontMetrics& metrics = SpanFontMetrics(span, params_);
+    const auto x = bidiAuthoredPosition(initial, span.xList, metrics, Lengthd::Extent::X);
+    const auto y = bidiAuthoredPosition(initial, span.yList, metrics, Lengthd::Extent::Y);
     if (x) {
       pen.x = *x;
     }
@@ -8747,8 +8811,9 @@ private:
     }
     const auto& source = normalBidi_.characters[item.character];
     const auto& span = text_.spans[source.span];
-    const auto x = bidiAuthoredPosition(source, span.xList, Lengthd::Extent::X);
-    const auto y = bidiAuthoredPosition(source, span.yList, Lengthd::Extent::Y);
+    const FontMetrics& metrics = SpanFontMetrics(span, params_);
+    const auto x = bidiAuthoredPosition(source, span.xList, metrics, Lengthd::Extent::X);
+    const auto y = bidiAuthoredPosition(source, span.yList, metrics, Lengthd::Extent::Y);
     if (x) {
       pen.x = *x;
     }

@@ -818,9 +818,15 @@ TEST(TextEngineHelperTest, ComputeSpanBaselineShiftUsesFontMetricsAndLengthFallb
   components::ComputedTextComponent::TextSpan span;
   span.baselineShiftKeyword = BSK::Sub;
   span.baselineShift = Lengthd(-0.33, Lengthd::Unit::Em);
-  span.ancestorBaselineShifts.push_back({BSK::Super, Lengthd(0.4, Lengthd::Unit::Em), 20.0});
-  span.ancestorBaselineShifts.push_back({BSK::Sub, Lengthd(-0.33, Lengthd::Unit::Em), 30.0});
-  span.ancestorBaselineShifts.push_back({BSK::Length, Lengthd(3.0, Lengthd::Unit::None), 12.0});
+  span.ancestorBaselineShifts.push_back(
+      {BSK::Super, Lengthd(0.4, Lengthd::Unit::Em),
+       std::make_shared<const FontMetrics>(FontMetrics::DefaultsWithFontSize(20.0))});
+  span.ancestorBaselineShifts.push_back(
+      {BSK::Sub, Lengthd(-0.33, Lengthd::Unit::Em),
+       std::make_shared<const FontMetrics>(FontMetrics::DefaultsWithFontSize(30.0))});
+  span.ancestorBaselineShifts.push_back(
+      {BSK::Length, Lengthd(3.0, Lengthd::Unit::None),
+       std::make_shared<const FontMetrics>(FontMetrics::DefaultsWithFontSize(12.0))});
 
   EXPECT_NEAR(text_engine_detail::computeSpanBaselineShiftPx(backendWithMetrics, span, FontHandle{},
                                                              0.01f, params),
@@ -832,7 +838,8 @@ TEST(TextEngineHelperTest, ComputeSpanBaselineShiftUsesFontMetricsAndLengthFallb
   fallbackSpan.baselineShiftKeyword = BSK::Super;
   fallbackSpan.baselineShift = Lengthd(0.5, Lengthd::Unit::Em);
   fallbackSpan.ancestorBaselineShifts.push_back(
-      {BSK::Sub, Lengthd(-0.33, Lengthd::Unit::Em), 20.0});
+      {BSK::Sub, Lengthd(-0.33, Lengthd::Unit::Em),
+       std::make_shared<const FontMetrics>(FontMetrics::DefaultsWithFontSize(20.0))});
 
   EXPECT_NEAR(text_engine_detail::computeSpanBaselineShiftPx(backendWithoutMetrics, fallbackSpan,
                                                              FontHandle{}, 0.01f, params),
