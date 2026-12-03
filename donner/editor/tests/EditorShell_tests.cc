@@ -1781,6 +1781,10 @@ public:
     shell.handleGlobalShortcuts();
   }
 
+  static bool ActiveToolIsDirectSelect(const EditorShell& shell) {
+    return shell.activeTool_ == EditorShell::ActiveTool::DirectSelect;
+  }
+
   static bool ActiveToolIsSelect(const EditorShell& shell) {
     return shell.activeTool_ == EditorShell::ActiveTool::Select;
   }
@@ -2404,7 +2408,8 @@ std::optional<ImVec2> CurrentPopupFirstButtonCenter() {
 }
 
 void RenderToolPaletteFrame(gui::EditorWindow& window, EditorShell& shell, const ImVec2& paneOrigin,
-                            const ImVec2& contentRegion, const ImVec2& mouse, bool mouseDown) {
+                            const ImVec2& contentRegion, const ImVec2& mouse, bool mouseDown,
+                            const char* capture = nullptr) {
   ImGuiIO& io = ImGui::GetIO();
   io.DisplaySize = ImVec2(640.0f, 480.0f);
   if (!io.Fonts->IsBuilt()) {
@@ -2421,7 +2426,18 @@ void RenderToolPaletteFrame(gui::EditorWindow& window, EditorShell& shell, const
   ImGui::Begin("EditorShellToolPaletteMouseHost", nullptr, kHostFlags);
   EditorShellTestAccess::RenderToolPalette(shell, paneOrigin, contentRegion);
   ImGui::End();
-  window.endFrame();
+  if (capture) {
+    const auto bitmap = window.endFrameAndReadPixels();
+    ASSERT_FALSE(bitmap.empty());
+    if (const char* dir = std::getenv("TEST_UNDECLARED_OUTPUTS_DIR")) {
+      const auto path = std::filesystem::path(dir) / capture;
+      (void)svg::RendererImageIO::writeRgbaPixelsToPngFile(path.string().c_str(), bitmap.pixels,
+                                                           bitmap.dimensions.x, bitmap.dimensions.y,
+                                                           bitmap.rowBytes / 4u);
+    }
+  } else {
+    window.endFrame();
+  }
 }
 
 void RenderPaneMouseFrame(gui::EditorWindow& window, EditorShell& shell,
@@ -7948,7 +7964,7 @@ TEST(EditorShellTest, ShellGeometryHelpersClampToViewportAndSelectionCache) {
       shell, ImVec2(0.0f, compactLandscape.topBarHeight),
       ImVec2(844.0f, 390.0f - compactLandscape.topBarHeight));
   EXPECT_LE(compactPalette.bottomRight.x, compactLandscape.panelX);
-  EXPECT_FLOAT_EQ(compactPalette.width(), 252.0f);
+  EXPECT_FLOAT_EQ(compactPalette.width(), 204.0f);
 }
 
 TEST(EditorShellTest, PendingPreviewRetriesWhenAdmissionWakePrecedesResultPolling) {
@@ -11541,7 +11557,7 @@ TEST(EditorShellTest, ToolPaletteButtonsReachTheCenteredBottomEdge) {
   const float paletteCenterY =
       (static_cast<float>(palette.topLeft.y) + static_cast<float>(palette.bottomRight.y)) * 0.5f;
   const float penButtonCenterX =
-      static_cast<float>(palette.topLeft.x) + 8.0f + 2.0f * (buttonSize + 4.0f) + buttonSize * 0.5f;
+      static_cast<float>(palette.topLeft.x) + 8.0f + (buttonSize + 4.0f) + buttonSize * 0.5f;
   const ImVec2 abovePenButton(penButtonCenterX, paletteCenterY - buttonSize * 0.5f - 2.0f);
   const ImVec2 penButtonNearBottom(penButtonCenterX, paletteCenterY + buttonSize * 0.5f - 2.0f);
 
@@ -11554,6 +11570,47 @@ TEST(EditorShellTest, ToolPaletteButtonsReachTheCenteredBottomEdge) {
   RenderToolPaletteFrame(window, shell, kPaneOrigin, kContentRegion, penButtonNearBottom, true);
   RenderToolPaletteFrame(window, shell, kPaneOrigin, kContentRegion, penButtonNearBottom, false);
   EXPECT_THAT(EditorShellTestAccess::ActiveToolIsPen(shell), testing::Eq(true));
+}
+
+TEST(EditorShellTest, SelectionFlyoutSwitchesBetweenBothArrows) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Selection tool flyout",
+      .initialWidth = 640,
+      .initialHeight = 480,
+      .forceOffscreenRenderTarget = true,
+      .enableFramebufferReadback = true,
+  }));
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  const ImVec2 origin(0, 0);
+  const ImVec2 region(640, 480);
+  const Box2d palette = EditorShellTestAccess::ToolPaletteScreenRect(shell, origin, region);
+  const float size = EditorShellTestAccess::AdaptiveUiLayout(shell).toolButtonSize;
+  const ImVec2 corner(
+      static_cast<float>(palette.topLeft.x) + 8.0f + size - 5.0f,
+      static_cast<float>((palette.topLeft.y + palette.bottomRight.y) * 0.5) + size * 0.5f - 5.0f);
+  const auto click = [&](const ImVec2& position) {
+    for (bool down : {false, true, false}) {
+      RenderToolPaletteFrame(window, shell, origin, region, position, down);
+    }
+  };
+
+  RenderToolPaletteFrame(window, shell, origin, region, ImVec2(-100, -100), false);
+  click(corner);
+  ExpectPresentationSlot(window);
+  RenderToolPaletteFrame(window, shell, origin, region, corner, false, "selection-flyout.png");
+  auto first = CurrentPopupFirstButtonCenter();
+  ASSERT_THAT(first, testing::Ne(std::nullopt));
+  click(ImVec2(first->x, first->y + size + ImGui::GetStyle().ItemSpacing.y));
+  EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsDirectSelect(shell));
+  EXPECT_THAT(CurrentPopupFirstButtonCenter(), testing::Eq(std::nullopt));
+
+  click(corner);
+  RenderToolPaletteFrame(window, shell, origin, region, corner, false);
+  first = CurrentPopupFirstButtonCenter();
+  ASSERT_THAT(first, testing::Ne(std::nullopt));
+  click(*first);
+  EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsSelect(shell));
 }
 
 TEST(EditorShellTest, ToolbarEyedropperButtonArmsWithoutSamplingItsActivationClick) {
@@ -11569,7 +11626,7 @@ TEST(EditorShellTest, ToolbarEyedropperButtonArmsWithoutSamplingItsActivationCli
       EditorShellTestAccess::ToolPaletteScreenRect(shell, paneOrigin, contentRegion);
   const float buttonSize = EditorShellTestAccess::AdaptiveUiLayout(shell).toolButtonSize;
   const ImVec2 eyedropperCenter(
-      static_cast<float>(palette.topLeft.x) + 8.0f + 4.0f * (buttonSize + 4.0f) + buttonSize * 0.5f,
+      static_cast<float>(palette.topLeft.x) + 8.0f + 3.0f * (buttonSize + 4.0f) + buttonSize * 0.5f,
       static_cast<float>(palette.topLeft.y) + 8.0f + buttonSize * 0.5f);
   RenderToolPaletteFrame(window, shell, paneOrigin, contentRegion, eyedropperCenter,
                          /*mouseDown=*/false);
@@ -11636,7 +11693,7 @@ TEST(EditorShellTest, ActivePaintSwatchRoutesToolbarAndShortcutWithoutChangingSo
       EditorShellTestAccess::ToolPaletteScreenRect(shell, paneOrigin, contentRegion);
   const float buttonSize = EditorShellTestAccess::AdaptiveUiLayout(shell).toolButtonSize;
   const ImVec2 eyedropperCenter(
-      static_cast<float>(palette.topLeft.x) + 8.0f + 4.0f * (buttonSize + 4.0f) + buttonSize * 0.5f,
+      static_cast<float>(palette.topLeft.x) + 8.0f + 3.0f * (buttonSize + 4.0f) + buttonSize * 0.5f,
       static_cast<float>(palette.topLeft.y) + 8.0f + buttonSize * 0.5f);
   RenderToolPaletteFrame(window, shell, paneOrigin, contentRegion, eyedropperCenter, false);
   RenderToolPaletteFrame(window, shell, paneOrigin, contentRegion, eyedropperCenter, true);

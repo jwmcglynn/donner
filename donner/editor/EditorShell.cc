@@ -1966,6 +1966,7 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
   }
   includeWake(nextSessionRecordingWake());
   includeWake(nextSessionCountdownWake());
+  includeWake(selectionFlyoutWakeSeconds_);
   includeWake(nextAnimationPreviewWakeSeconds());
   includeWake(documentSyncController_.nextTextSyncWakeSeconds());
   includeWake(nextViewportRenderWakeSeconds());
@@ -5673,6 +5674,59 @@ void EditorShell::renderFillStrokeToolbarWidget() {
   renderToolbarPaintPopup("##stroke_color_picker", "##stroke_picker", "stroke", paintState.stroke);
 }
 
+void EditorShell::renderSelectionFlyout(bool pressed, const ToolbarIconTextureProvider& icons) {
+  constexpr const char* kPopup = "Selection tools";
+  const ImVec2 lo = ImGui::GetItemRectMin();
+  const ImVec2 hi = ImGui::GetItemRectMax();
+  const ImVec2 mouse = ImGui::GetMousePos();
+  const bool corner = mouse.x >= hi.x - 12 && mouse.y >= hi.y - 12;
+  constexpr float kHoldSeconds = 0.35f;
+  const bool holding = ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+  const float remaining = kHoldSeconds - ImGui::GetIO().MouseDownDuration[0];
+  if (holding && remaining > 0.0f) {
+    selectionFlyoutWakeSeconds_ = remaining;
+  }
+  const bool held = holding && remaining <= 0.0f;
+  ImGui::GetWindowDrawList()->AddTriangleFilled(
+      ImVec2(hi.x - 9, hi.y - 4), ImVec2(hi.x - 4, hi.y - 9), ImVec2(hi.x - 4, hi.y - 4),
+      EditorTheme::Active().textMuted);
+  if (held || (pressed && (corner || isSelectionToolActive()))) {
+    ImGui::OpenPopup(kPopup);
+  } else if (pressed) {
+    onToolbarToolClicked(selectionSlotTool_);
+  }
+  renderSelectionFlyoutPopup(kPopup, ImVec2(lo.x, hi.y + 4.0f), icons);
+}
+
+void EditorShell::renderSelectionFlyoutPopup(const char* popup, ImVec2 position,
+                                             const ToolbarIconTextureProvider& icons) {
+  ImGui::SetNextWindowPos(position, ImGuiCond_Appearing);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6, 6));
+  if (ImGui::BeginPopup(popup)) {
+    const auto& theme = EditorTheme::Active();
+    const auto row = [&](ActiveTool tool, ToolbarIcon icon, const char* label, const char* key) {
+      const ImVec2 start = ImGui::GetCursorScreenPos();
+      const float height = adaptiveUiLayout_.toolButtonSize;
+      const std::string id = std::string("##") + label;
+      const bool choose =
+          ImGui::Selectable(id.c_str(), selectionSlotTool_ == tool, 0, ImVec2(196.0f, height));
+      DrawToolbarIcon(icon, start, ImVec2(start.x + height, start.y + height), theme.textPrimary,
+                      icons);
+      ImDrawList* draw = ImGui::GetWindowDrawList();
+      const float textY = start.y + (height - ImGui::GetTextLineHeight()) * 0.5f;
+      draw->AddText(ImVec2(start.x + height + 4, textY), theme.textPrimary, label);
+      draw->AddText(ImVec2(start.x + 180, textY), theme.textMuted, key);
+      if (choose) {
+        onToolbarToolClicked(tool);
+      }
+    };
+    row(ActiveTool::Select, ToolbarIcon::Select, "Selection", "V");
+    row(ActiveTool::DirectSelect, ToolbarIcon::DirectSelect, "Direct Selection", "A");
+    ImGui::EndPopup();
+  }
+  ImGui::PopStyleVar();
+}
+
 void EditorShell::renderToolPalette(const ImVec2& paneOrigin, const ImVec2& contentRegion) {
   const Box2d rect = toolPaletteScreenRect(paneOrigin, contentRegion);
   ImDrawList* drawList = ImGui::GetWindowDrawList();
@@ -5726,10 +5780,8 @@ void EditorShell::renderToolPalette(const ImVec2& paneOrigin, const ImVec2& cont
       ImGui::PushStyleColor(ImGuiCol_ButtonHovered, fill);
       ImGui::PushStyleColor(ImGuiCol_ButtonActive, fillActive);
     }
-    if (ImGui::Button(label,
-                      ImVec2(adaptiveUiLayout_.toolButtonSize, adaptiveUiLayout_.toolButtonSize))) {
-      onToolbarToolClicked(tool);
-    }
+    const bool pressed = ImGui::Button(
+        label, ImVec2(adaptiveUiLayout_.toolButtonSize, adaptiveUiLayout_.toolButtonSize));
     // The icon preserves its authored black core and white halo. The selected
     // tool gets an accent stroke on top, routed through the theme.
     DrawToolbarIcon(icon, ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), theme.textPrimary,
@@ -5744,24 +5796,30 @@ void EditorShell::renderToolPalette(const ImVec2& paneOrigin, const ImVec2& cont
     if (selected) {
       ImGui::PopStyleColor(3);
     }
+    return pressed;
   };
 
-  const std::string selectTooltip = ToolTooltipText(ToolId::Select);
-  const std::string directSelectTooltip = ToolTooltipText(ToolId::DirectSelect);
-  const std::string penTooltip = ToolTooltipText(ToolId::Pen);
-  const std::string textTooltip = ToolTooltipText(ToolId::Text);
-  const std::string eyedropperTooltip = ToolTooltipText(ToolId::Eyedropper);
-  renderButton(ActiveTool::Select, "##select_tool", ToolbarIcon::Select, selectTooltip.c_str());
-  ImGui::SameLine(0.0f, kToolPaletteGap);
-  renderButton(ActiveTool::DirectSelect, "##direct_select_tool", ToolbarIcon::DirectSelect,
-               directSelectTooltip.c_str());
-  ImGui::SameLine(0.0f, kToolPaletteGap);
-  renderButton(ActiveTool::Pen, "##pen_tool", ToolbarIcon::Pen, penTooltip.c_str());
-  ImGui::SameLine(0.0f, kToolPaletteGap);
-  renderButton(ActiveTool::Text, "##text_tool", ToolbarIcon::Text, textTooltip.c_str());
-  ImGui::SameLine(0.0f, kToolPaletteGap);
-  renderButton(ActiveTool::Eyedropper, "##eyedropper_tool", ToolbarIcon::Eyedropper,
-               eyedropperTooltip.c_str());
+  if (isSelectionToolActive()) {
+    selectionSlotTool_ = activeTool_;
+  }
+  const bool direct = selectionSlotTool_ == ActiveTool::DirectSelect;
+  const std::string selectionTooltip =
+      ToolTooltipText(direct ? ToolId::DirectSelect : ToolId::Select) +
+      " - Hold or click the corner for selection tools";
+  const bool pressed = renderButton(selectionSlotTool_, "##select_tool",
+                                    direct ? ToolbarIcon::DirectSelect : ToolbarIcon::Select,
+                                    selectionTooltip.c_str());
+  renderSelectionFlyout(pressed, toolbarIconProvider);
+  const auto toolButton = [&](ActiveTool tool, const char* label, ToolbarIcon icon, ToolId id) {
+    ImGui::SameLine(0.0f, kToolPaletteGap);
+    if (renderButton(tool, label, icon, ToolTooltipText(id).c_str())) {
+      onToolbarToolClicked(tool);
+    }
+  };
+  toolButton(ActiveTool::Pen, "##pen_tool", ToolbarIcon::Pen, ToolId::Pen);
+  toolButton(ActiveTool::Text, "##text_tool", ToolbarIcon::Text, ToolId::Text);
+  toolButton(ActiveTool::Eyedropper, "##eyedropper_tool", ToolbarIcon::Eyedropper,
+             ToolId::Eyedropper);
   if (adaptiveUiLayout_.showPaintControls) {
     ImGui::SameLine(0.0f, kToolPaletteGap);
     const ImVec2 paintCursor = ImGui::GetCursorScreenPos();
@@ -11645,6 +11703,7 @@ void EditorShell::layoutDockViewport(const FramePaneLayout& layout, const Vector
 }
 
 void EditorShell::runFrame() {
+  selectionFlyoutWakeSeconds_.reset();
   const EditorFrameKind frameKind = std::exchange(nextFrameKind_, EditorFrameKind::Scheduled);
   ZoneScopedN("EditorShell::runFrame");
   const ScopedHeapDelta uiFrameHeapDelta(MemoryStage::AppUiFrame);

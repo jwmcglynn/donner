@@ -38,6 +38,7 @@
 #include "donner/editor/EditorInputBridge.h"
 #include "donner/editor/EditorShellLayout.h"
 #include "donner/editor/EditorShellPresentation.h"
+#include "donner/editor/ToolbarIconSet.h"
 #ifndef __EMSCRIPTEN__
 #include "donner/editor/FontPreviewCache.h"
 #endif
@@ -717,6 +718,9 @@ private:
   /// Unobstructed canvas area that Zoom to Fit and newly opened documents fit into.
   [[nodiscard]] Box2d canvasFitScreenRect() const;
   [[nodiscard]] Box2d canvasZoomControlScreenRect() const;
+  void renderSelectionFlyoutPopup(const char* popup, ImVec2 position,
+                                  const ToolbarIconTextureProvider& icons);
+  void renderSelectionFlyout(bool pressed, const ToolbarIconTextureProvider& icons);
   void renderToolPalette(const ImVec2& paneOrigin, const ImVec2& contentRegion);
   const IsolationTrail& isolationTrail();
   void renderEditingScopeBreadcrumb();
@@ -1078,6 +1082,8 @@ private:
     Eyedropper,
   };
   ActiveTool activeTool_ = ActiveTool::Select;
+  ActiveTool selectionSlotTool_ = ActiveTool::Select;
+  std::optional<float> selectionFlyoutWakeSeconds_;
   ActiveTool previousEyedropperTool_ = ActiveTool::Select;
   PaintTarget activePaintTarget_ = PaintTarget::Fill;
   PaintTarget eyedropperTarget_ = PaintTarget::Fill;

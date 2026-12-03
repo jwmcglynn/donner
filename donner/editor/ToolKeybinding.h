@@ -31,11 +31,12 @@ struct ToolKeybinding {
   char key = '\0';         //!< Single-character keyboard binding, or zero when none is assigned.
 };
 
-/// The full toolbar tool list in display (top-to-bottom) order. The single
-/// source of truth shared by the toolbar buttons, the tooltip text, and the
-/// keyboard shortcut handler.
-inline constexpr std::array<ToolId, 5> kToolbarTools = {
-    ToolId::Select, ToolId::DirectSelect, ToolId::Pen, ToolId::Text, ToolId::Eyedropper,
+/// Top-level palette slots. Selection also hosts Direct Selection in its flyout.
+inline constexpr std::array<ToolId, 4> kToolbarTools = {
+    ToolId::Select,
+    ToolId::Pen,
+    ToolId::Text,
+    ToolId::Eyedropper,
 };
 
 /// Map a tool to its display label and standard shortcut key.
