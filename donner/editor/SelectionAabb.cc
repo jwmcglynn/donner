@@ -249,18 +249,17 @@ Box2d TextWorldAabbOfLocalRect(const svg::SVGTextElement& text, const Box2d& loc
   return worldRect;
 }
 
-void CollectRenderableUseBoundsImpl(const svg::SVGElement& node, std::vector<Box2d>& out) {
+template <typename Visitor>
+void VisitRenderableUsesImpl(const svg::SVGElement& node, Visitor&& visitor) {
   if (!HasLiveSvgTreeComponents(node) || IsNonRenderedContainer(node.type())) {
     return;
   }
-  if (const auto use = node.tryCast<svg::SVGUseElement>()) {
-    if (auto bounds = use->worldBounds()) {
-      out.push_back(*bounds);
-    }
+  if (node.isa<svg::SVGUseElement>()) {
+    visitor(node);
     return;
   }
   for (auto child = SafeFirstChild(node); child; child = SafeNextSibling(*child)) {
-    CollectRenderableUseBoundsImpl(*child, out);
+    VisitRenderableUsesImpl(*child, visitor);
   }
 }
 
@@ -376,8 +375,13 @@ std::vector<svg::SVGImageElement> CollectRenderableImages(const svg::SVGElement&
 
 std::vector<Box2d> CollectRenderableUseBounds(const svg::SVGElement& root) {
   std::vector<Box2d> out;
-  root.withWriteAccess(
-      [&](svg::DocumentWriteAccess&, EntityHandle) { CollectRenderableUseBoundsImpl(root, out); });
+  root.withWriteAccess([&](svg::DocumentWriteAccess&, EntityHandle) {
+    VisitRenderableUsesImpl(root, [&](const svg::SVGElement& element) {
+      if (const auto bounds = element.cast<svg::SVGUseElement>().worldBounds()) {
+        out.push_back(*bounds);
+      }
+    });
+  });
   return out;
 }
 
@@ -846,8 +850,13 @@ std::vector<Box2d> SnapshotSelectionWorldBoundsForUse(
       merge(CaptureSelectionBoundsAfterAxisScale(
           image, /*includeOrdinaryBounds=*/true)(documentFromSourceDocument));
     }
-    for (const Box2d& bounds : CollectRenderableUseBounds(selected)) {
-      merge(documentFromSourceDocument.transformBox(bounds));
+    std::vector<svg::SVGElement> nestedUses;
+    selected.withReadAccess([&](svg::DocumentReadAccess&, EntityHandle) {
+      VisitRenderableUsesImpl(
+          selected, [&](const svg::SVGElement& element) { nestedUses.push_back(element); });
+    });
+    for (const auto& bounds : controller.occurrenceWorldBounds(use, nestedUses)) {
+      merge(bounds);
     }
     if (merged) {
       result.push_back(*merged);

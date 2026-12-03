@@ -289,6 +289,24 @@ DonnerController::occurrenceComputedStyles(const SVGGraphicsElement& use,
   return result;
 }
 
+std::vector<std::optional<Box2d>> DonnerController::occurrenceWorldBounds(
+    const SVGGraphicsElement& use, std::span<const SVGElement> elements) {
+  const auto access = document_.writeAccess();
+  Registry& registry = access.registry();
+  if (use.entityHandle().registry() != &registry) {
+    return std::vector<std::optional<Box2d>>(elements.size());
+  }
+  std::vector<Entity> lightEntities;
+  lightEntities.reserve(elements.size());
+  for (const SVGElement& element : elements) {
+    lightEntities.push_back(element.entityHandle().registry() == &registry
+                                ? element.entityHandle().entity()
+                                : Entity(entt::null));
+  }
+  return components::RenderingContext(registry).useContentWorldBounds(use.entityHandle().entity(),
+                                                                      lightEntities);
+}
+
 std::optional<DonnerController::LinkHit> DonnerController::hitTestLink(const Vector2d& point) {
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();

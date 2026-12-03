@@ -228,6 +228,10 @@ public:
   std::vector<std::optional<OccurrenceComputedStyle>> occurrenceComputedStyles(
       const SVGGraphicsElement& use, std::span<const SVGElement> elements);
 
+  /// World bounds of authored elements as instantiated inside one rendered `<use>`.
+  std::vector<std::optional<Box2d>> occurrenceWorldBounds(const SVGGraphicsElement& use,
+                                                          std::span<const SVGElement> elements);
+
 private:
   /// Resolve a rendered hit to the document-tree graphics element that receives its events. Hits
   /// on `<use>` content resolve to the `<use>` element, which outlives the shadow tree rebuilt with

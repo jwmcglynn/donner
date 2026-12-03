@@ -175,6 +175,10 @@ public:
   std::vector<Box2d> sharedUseWorldBounds(Entity use);
   std::vector<Transform2d> sharedUseTransforms(Entity use);
 
+  /// World bounds of authored elements as instantiated inside one `<use>` occurrence.
+  std::vector<std::optional<Box2d>> useContentWorldBounds(Entity use,
+                                                          std::span<const Entity> lightEntities);
+
   /// Find painted leaves of an instantiated use intersecting a document-space marquee.
   std::vector<Entity> findUseIntersections(Entity use, const Box2d& rect,
                                            std::size_t maximumHits = 65536);

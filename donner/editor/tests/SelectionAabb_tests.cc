@@ -73,6 +73,32 @@ TEST(SelectionAabbTest, TransformedSnapshotCombinesSourceAndInstanceRotationBefo
   EXPECT_NEAR(bounds.front().height(), 20.0, 1e-6);
 }
 
+TEST(SelectionAabbTest, UseSnapshotUsesNestedOccurrenceGeometryBeforeAabb) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <defs>
+        <rect id="tile" width="20" height="20" transform="rotate(45)"/>
+        <g id="definition"><use id="nested" href="#tile"/></g>
+      </defs>
+      <use id="instance" href="#definition" transform="rotate(-45)"/>
+    </svg>)svg"));
+  const auto nested = app.document().document().querySelector("#nested");
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(nested, testing::Ne(std::nullopt));
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  const auto reference = instance->cast<svg::SVGUseElement>().instanceReference();
+  ASSERT_THAT(reference, testing::Ne(std::nullopt));
+  const std::array<svg::SVGElement, 1> selection{*nested};
+
+  const auto bounds = SnapshotSelectionWorldBoundsForUse(
+      selection, instance->cast<svg::SVGGraphicsElement>(), reference->instanceFromSource);
+
+  ASSERT_THAT(bounds, testing::SizeIs(1));
+  EXPECT_NEAR(bounds.front().width(), 20.0, 1e-6);
+  EXPECT_NEAR(bounds.front().height(), 20.0, 1e-6);
+}
+
 TEST(SelectionAabbTest, UseSnapshotMeasuresTextWithOccurrenceFontSize) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(

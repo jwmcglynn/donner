@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -2384,6 +2385,36 @@ std::vector<Transform2d> RenderingContext::sharedUseTransforms(Entity use) {
     AppendFiniteTransform(transforms, instanceFromSource);
   }
   return transforms;
+}
+
+std::vector<std::optional<Box2d>> RenderingContext::useContentWorldBounds(
+    Entity use, std::span<const Entity> lightEntities) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  instantiateRenderTree(false, sink);
+  std::vector<std::optional<Box2d>> result(lightEntities.size());
+  std::unordered_map<Entity, std::size_t> requested;
+  requested.reserve(lightEntities.size());
+  for (std::size_t i = 0; i < lightEntities.size(); ++i) {
+    requested.emplace(lightEntities[i], i);
+  }
+  for (const Entity occurrence : registry_.view<const ShadowEntityComponent>()) {
+    const auto& shadow = registry_.get<const ShadowEntityComponent>(occurrence);
+    const auto found = requested.find(shadow.lightEntity);
+    if (found == requested.end() || EventTargetEntity(registry_, occurrence) != use) {
+      continue;
+    }
+    Entity boundsRoot = occurrence;
+    if (const auto* nested = registry_.try_get<ComputedShadowTreeComponent>(occurrence);
+        nested && nested->mainBranch && nested->mainBranch->shadowRoot() != entt::null) {
+      boundsRoot = nested->mainBranch->shadowRoot();
+    }
+    if (const auto bounds = ShapeSystem().getShapeWorldBounds(EntityHandle(registry_, boundsRoot),
+                                                              /*includeStroke=*/true)) {
+      auto& destination = result[found->second];
+      destination = destination ? std::make_optional(Box2d::Union(*destination, *bounds)) : bounds;
+    }
+  }
+  return result;
 }
 
 namespace {
