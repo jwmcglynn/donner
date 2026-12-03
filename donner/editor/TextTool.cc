@@ -425,31 +425,57 @@ struct OccurrenceCaretChrome {
   Box2d frame;
 };
 
+struct OccurrenceCaretLocation {
+  std::size_t domCharsBefore = 0u;
+  bool startsLogicalLine = false;
+  bool hasCharacterOnLine = false;
+};
+
+OccurrenceCaretLocation ResolveOccurrenceCaretLocation(const std::u32string& content,
+                                                       std::size_t caretIndex) {
+  return OccurrenceCaretLocation{
+      .domCharsBefore = DomCharsBeforeLogicalIndex(content, caretIndex),
+      .startsLogicalLine =
+          caretIndex > 0u && caretIndex <= content.size() && content[caretIndex - 1u] == U'\n',
+      .hasCharacterOnLine = caretIndex < content.size() && content[caretIndex] != U'\n'};
+}
+
+double OccurrenceCaretX(const svg::DonnerController::TextOccurrenceGeometry& occurrence,
+                        const OccurrenceCaretLocation& location, double fallback) {
+  if (location.startsLogicalLine) {
+    return location.hasCharacterOnLine && location.domCharsBefore < occurrence.characters.size()
+               ? occurrence.characters[location.domCharsBefore].startPosition.x
+               : fallback;
+  }
+  if (location.domCharsBefore > 0u && location.domCharsBefore <= occurrence.characters.size()) {
+    return occurrence.characters[location.domCharsBefore - 1u].endPosition.x;
+  }
+  return occurrence.characters.empty() ? fallback : occurrence.characters.front().startPosition.x;
+}
+
+std::pair<double, double> OccurrenceCaretVerticalBounds(
+    const svg::DonnerController::TextOccurrenceGeometry& occurrence,
+    const OccurrenceCaretLocation& location, double fallbackTop, double fallbackBottom) {
+  if (occurrence.characters.empty() ||
+      (location.startsLogicalLine && !location.hasCharacterOnLine)) {
+    return {fallbackTop, fallbackBottom};
+  }
+  const auto& adjacent =
+      occurrence.characters[std::min(location.domCharsBefore, occurrence.characters.size() - 1u)];
+  return adjacent.hasExtent ? std::pair(adjacent.extent.topLeft.y, adjacent.extent.bottomRight.y)
+                            : std::pair(fallbackTop, fallbackBottom);
+}
+
 OccurrenceCaretChrome BuildOccurrenceCaretChrome(
     const svg::DonnerController::TextOccurrenceGeometry& occurrence, const std::u32string& content,
     std::size_t caretIndex, double fallbackX, double fallbackTop, double fallbackBottom) {
   OccurrenceCaretChrome result{fallbackX, fallbackTop, fallbackBottom, occurrence.frame};
-  const std::size_t domCharsBeforeCaret = DomCharsBeforeLogicalIndex(content, caretIndex);
-  const bool startsLogicalLine =
-      caretIndex > 0u && caretIndex <= content.size() && content[caretIndex - 1u] == U'\n';
-  const bool hasCharacterOnLine = caretIndex < content.size() && content[caretIndex] != U'\n';
-  if (startsLogicalLine) {
-    if (hasCharacterOnLine && domCharsBeforeCaret < occurrence.characters.size()) {
-      result.x = occurrence.characters[domCharsBeforeCaret].startPosition.x;
-    }
-  } else if (domCharsBeforeCaret > 0u && domCharsBeforeCaret <= occurrence.characters.size()) {
-    result.x = occurrence.characters[domCharsBeforeCaret - 1u].endPosition.x;
-  } else if (!occurrence.characters.empty()) {
-    result.x = occurrence.characters.front().startPosition.x;
-  }
-  if (!occurrence.characters.empty() && (!startsLogicalLine || hasCharacterOnLine)) {
-    const auto& adjacent =
-        occurrence.characters[std::min(domCharsBeforeCaret, occurrence.characters.size() - 1u)];
-    if (adjacent.hasExtent) {
-      result.top = adjacent.extent.topLeft.y;
-      result.bottom = adjacent.extent.bottomRight.y;
-    }
-  }
+  const OccurrenceCaretLocation location = ResolveOccurrenceCaretLocation(content, caretIndex);
+  result.x = OccurrenceCaretX(occurrence, location, fallbackX);
+  const auto [top, bottom] =
+      OccurrenceCaretVerticalBounds(occurrence, location, fallbackTop, fallbackBottom);
+  result.top = top;
+  result.bottom = bottom;
   return result;
 }
 
