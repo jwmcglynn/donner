@@ -163,5 +163,43 @@ TEST_F(CompositorDebugPanelImGuiTest, ShortThumbnailStorageRegistersNothing) {
       << "A buffer covering only part of its extent must be refused before it is read.";
 }
 
+TEST_F(CompositorDebugPanelImGuiTest, PreviewTintAppliesDeferredOpacityOnlyToGpuSnapshots) {
+  class FakeTextureSnapshot final : public svg::RendererTextureSnapshot {
+  public:
+    svg::RendererTextureSnapshotBackend backend() const override {
+      return svg::RendererTextureSnapshotBackend::Geode;
+    }
+    Vector2i dimensions() const override { return Vector2i(8, 8); }
+    svg::AlphaType alphaType() const override { return svg::AlphaType::Premultiplied; }
+  };
+
+  CompositeTileSnapshot gpuTile;
+  gpuTile.kind = CompositeTileSnapshot::Kind::Layer;
+  gpuTile.id = "layer:1";
+  gpuTile.hasValidBitmap = true;
+  gpuTile.bitmapDims = Vector2i(8, 8);
+  gpuTile.textureSnapshot = std::make_shared<FakeTextureSnapshot>();
+  gpuTile.opacity = 0.5;
+
+  const ImVec4 gpuTint = CompositorDebugPanelTestAccess::previewTintForTile(gpuTile);
+  EXPECT_FLOAT_EQ(gpuTint.x, 1.0f);
+  EXPECT_FLOAT_EQ(gpuTint.y, 1.0f);
+  EXPECT_FLOAT_EQ(gpuTint.z, 1.0f);
+  EXPECT_FLOAT_EQ(gpuTint.w, 0.5f);
+
+  CompositeTileSnapshot cpuTile;
+  cpuTile.kind = CompositeTileSnapshot::Kind::Layer;
+  cpuTile.id = "layer:2";
+  cpuTile.hasValidBitmap = true;
+  cpuTile.thumbnailDims = Vector2i(8, 8);
+  cpuTile.opacity = 0.5;
+
+  const ImVec4 cpuTint = CompositorDebugPanelTestAccess::previewTintForTile(cpuTile);
+  EXPECT_FLOAT_EQ(cpuTint.x, 1.0f);
+  EXPECT_FLOAT_EQ(cpuTint.y, 1.0f);
+  EXPECT_FLOAT_EQ(cpuTint.z, 1.0f);
+  EXPECT_FLOAT_EQ(cpuTint.w, 1.0f);
+}
+
 }  // namespace
 }  // namespace donner::editor

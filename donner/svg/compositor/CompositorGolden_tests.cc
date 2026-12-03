@@ -1558,6 +1558,7 @@ TEST_F(CompositorGoldenTest, PaintServerContentAndStopEditsRedrawReferencingElem
 
     compositor.renderFrame(viewport_);
     const RendererBitmap composited = renderer_.takeSnapshot();
+
     RendererDriver driver(renderer_);
     driver.draw(document);
     const RendererBitmap reference = renderer_.takeSnapshot();
@@ -1734,6 +1735,82 @@ TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
                                            std::string("style_d_compositor_") + testCase.name,
                                            editor::tests::PixelmatchIdentityParams());
     }
+  }
+}
+
+TEST_F(CompositorGoldenTest, PremultipliedTileSnapshotsMatchFullRenderForTranslucentMarkers) {
+  // 1. Translucent path with markers composed from its own layer tile across repeated frames.
+  {
+    SVGDocument document = parseDocument(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+        <defs>
+          <marker id="mk" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="24" refX="12"
+                  refY="12" overflow="visible">
+            <circle cx="12" cy="12" r="10" fill="#c60"/>
+          </marker>
+        </defs>
+        <rect width="96" height="96" fill="#eee"/>
+        <path d="M 20 60 L 76 60" stroke="#333" stroke-width="2" fill="none"
+              marker-start="url(#mk)" marker-end="url(#mk)" opacity="0.5"/>
+        <rect x="8" y="8" width="20" height="20" fill="#06c"/>
+      </svg>
+    )svg");
+    RenderViewport smallViewport;
+    smallViewport.size = Vector2d(96, 96);
+    smallViewport.devicePixelRatio = 1.0;
+
+    CompositorController compositor(document, renderer_);
+    compositor.renderFrame(smallViewport);
+    RendererDriver driver(renderer_);
+    driver.draw(document);
+    const RendererBitmap reference = renderer_.takeSnapshot();
+
+    for (int frame = 2; frame <= 3; ++frame) {
+      compositor.renderFrame(smallViewport);
+      const RendererBitmap composited = renderer_.takeSnapshot();
+      editor::tests::CompareBitmapToBitmap(
+          composited, reference,
+          "premultiplied_tile_translucent_path_markers_" + std::to_string(frame),
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+
+  // 2. Axis-aligned translucent marker rendered in a static segment beside a promoted sibling.
+  {
+    SVGDocument document = parseDocument(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">
+        <rect width="96" height="96" fill="white"/>
+        <rect id="other" x="72" y="4" width="20" height="10" fill="blue"/>
+        <defs>
+          <marker id="dot" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16"
+                  refX="16" refY="8">
+            <rect width="16" height="16" fill="rgba(200, 40, 40, 0.6)"/>
+          </marker>
+        </defs>
+        <path id="marked" d="M 28 48 L 60 48" fill="none" stroke="black" stroke-width="2"
+              marker-start="url(#dot)"/>
+      </svg>
+    )svg");
+    RenderViewport smallViewport;
+    smallViewport.size = Vector2d(96, 96);
+    smallViewport.devicePixelRatio = 1.0;
+
+    CompositorController compositor(document, renderer_);
+    auto other = document.querySelector("#other");
+    ASSERT_THAT(other, testing::Optional(testing::_));
+    ASSERT_EQ(compositor.promoteEntity(other->unsafeEntityHandle().entity()),
+              CompositorController::PromoteResult::PromotedLayer);
+    compositor.renderFrame(smallViewport);
+    EXPECT_TRUE(compositor.isPromoted(other->unsafeEntityHandle().entity()));
+    const RendererBitmap composited = renderer_.takeSnapshot();
+
+    RendererDriver driver(renderer_);
+    driver.draw(document);
+    const RendererBitmap reference = renderer_.takeSnapshot();
+
+    editor::tests::CompareBitmapToBitmap(composited, reference,
+                                         "premultiplied_tile_translucent_marker",
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -2978,11 +3055,10 @@ TEST_F(CompositorGoldenTest, GaussianBlurredShapeMatchesFullRenderAfterPromotion
 }
 
 // A group with opacity composes from its cached layer bitmap instead of
-// re-rendering the subtree every composed frame. The cached bitmap is correct
-// by construction: layer rasterization pushes the isolated layer itself, so
-// the bitmap holds the children composited against transparency with the
-// group opacity applied, and blitting that premultiplied raster source-over
-// is exactly the group-opacity compositing model. The overlapping children
+// re-rendering the subtree every composed frame. The cached bitmap holds the
+// isolated children composited against transparency, and the root group
+// opacity is deferred onto `CompositorLayer::opacity()` and applied once when
+// blitting that premultiplied raster source-over. The overlapping children
 // make this discriminating: re-rendering them with per-child opacity instead
 // would double-darken the overlap.
 TEST_F(CompositorGoldenTest, OpacityGroupComposesFromCachedBitmapWithoutRerender) {
@@ -3184,6 +3260,82 @@ RendererBitmap ComposedTiles(const CompositorController& compositor,
                                            static_cast<int>(std::lround(origin.y))));
   }
   return canvas.toBitmap(reference.alphaType);
+}
+
+/// Composes uploaded compositor tiles through the real renderer (`drawTextureSnapshot` on GPU
+/// backends, `drawBitmap` on CPU backends) so tests exercise the shipped tile-opacity and
+/// premultiplied-alpha consumer path.
+RendererBitmap ComposeUploadedTilesViaRenderer(svg::Renderer& renderer,
+                                               const RenderViewport& viewport,
+                                               std::span<const CompositorTile> tiles) {
+  renderer.beginFrame(viewport);
+  renderer.setPaint(PaintParams{});
+  for (const CompositorTile& tile : tiles) {
+    const Vector2d origin = tile.canvasOffsetPx + tile.canvasFromBitmap.translation();
+    renderer.setTransform(Transform2d::Translate(std::round(origin.x), std::round(origin.y)));
+    if (renderer.supportsTextureSnapshotCompositing()) {
+      if (tile.textureSnapshot == nullptr) {
+        continue;
+      }
+      const Vector2i dims = tile.textureSnapshot->dimensions();
+      EXPECT_TRUE(renderer.drawTextureSnapshot(
+          *tile.textureSnapshot,
+          Box2d(Vector2d::Zero(),
+                Vector2d(static_cast<double>(dims.x), static_cast<double>(dims.y))),
+          tile.opacity));
+    } else {
+      if (tile.bitmap.empty()) {
+        continue;
+      }
+      ImageParams params;
+      params.targetRect =
+          Box2d(Vector2d::Zero(), Vector2d(static_cast<double>(tile.bitmap.dimensions.x),
+                                           static_cast<double>(tile.bitmap.dimensions.y)));
+      params.opacity = tile.opacity;
+      renderer.drawBitmap(tile.bitmap, params);
+    }
+  }
+  renderer.endFrame();
+  return renderer.takeSnapshot();
+}
+
+TEST_F(CompositorGoldenTest, UploadedTilesApplyDeferredRootOpacityForTranslucentMarkers) {
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+      <defs>
+        <marker id="mk" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="24" refX="12"
+                refY="12" overflow="visible">
+          <circle cx="12" cy="12" r="10" fill="#c60"/>
+        </marker>
+      </defs>
+      <rect width="96" height="96" fill="#eee"/>
+      <path d="M 20 60 L 76 60" stroke="#333" stroke-width="2" fill="none"
+            marker-start="url(#mk)" marker-end="url(#mk)" opacity="0.5"/>
+      <rect x="8" y="8" width="20" height="20" fill="#06c"/>
+    </svg>
+  )svg");
+  RenderViewport smallViewport;
+  smallViewport.size = Vector2d(96, 96);
+  smallViewport.devicePixelRatio = 1.0;
+
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(smallViewport);
+  RendererDriver driver(renderer_);
+  driver.draw(document);
+  const RendererBitmap reference = renderer_.takeSnapshot();
+
+  compositor.renderFrame(smallViewport);
+  std::vector<CompositorTile> tiles = compositor.snapshotTilesForUpload();
+  std::ranges::sort(tiles, {}, &CompositorTile::paintOrderIndex);
+  const auto hasDeferredOpacity =
+      ::testing::Field(&CompositorTile::opacity, ::testing::DoubleNear(0.5, 1e-6));
+  EXPECT_THAT(tiles, ::testing::Contains(hasDeferredOpacity));
+
+  const RendererBitmap uploadedComposite =
+      ComposeUploadedTilesViaRenderer(renderer_, smallViewport, tiles);
+  editor::tests::CompareBitmapToBitmap(uploadedComposite, reference,
+                                       "uploaded_tiles_translucent_path_markers",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 /// A comparison artifact name for the running test and @p step, safe as a file name.

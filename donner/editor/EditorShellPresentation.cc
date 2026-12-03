@@ -125,10 +125,9 @@ FrameCostBreakdown::DirectPresentation DrawDocumentPresentationToFramebuffer(
     }
 
     renderer.setTransform(*framebufferFromTexture);
-    renderer.drawTextureSnapshot(
-        *tile.textureSnapshot,
-        Box2d(Vector2d::Zero(), Vector2d(static_cast<double>(textureSizePx.x),
-                                         static_cast<double>(textureSizePx.y))));
+    const Box2d targetRect(Vector2d::Zero(), Vector2d(static_cast<double>(textureSizePx.x),
+                                                      static_cast<double>(textureSizePx.y)));
+    renderer.drawTextureSnapshot(*tile.textureSnapshot, targetRect, tile.opacity);
     return true;
   };
 

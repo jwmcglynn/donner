@@ -1013,6 +1013,8 @@ struct ImageParams {
   EntityHandle sourceEntity;
   /// Resolved CSS image sampling policy.
   ImageRendering imageRendering = ImageRendering::Auto;
+  /// Opacity multiplier in `[0, 1]` applied when compositing the image or bitmap.
+  double opacity = 1.0;
 };
 
 /**
@@ -1510,6 +1512,15 @@ public:
    *   discard them.
    */
   virtual void draw(SVGDocument& document, ParseWarningSink& warningSink) = 0;
+
+  /**
+   * Captures a CPU-readable snapshot preserving the backend's premultiplied alpha representation
+   * when available, avoiding an unpremultiply/repremultiply round-trip for compositor tile blits.
+   *
+   * Backends that do not expose a premultiplied buffer inherit the default \ref takeSnapshot
+   * implementation.
+   */
+  [[nodiscard]] virtual RendererBitmap takePremultipliedSnapshot() const { return takeSnapshot(); }
 
 protected:
   /// Sets the scheduler that document preparation borrows; see \ref preparationScheduler.

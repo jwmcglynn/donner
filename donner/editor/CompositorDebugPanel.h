@@ -146,6 +146,13 @@ private:
   /// Return the current telemetry history as a JSONL payload.
   [[nodiscard]] std::string heuristicTelemetryHistoryJson() const;
 
+  /// Compute the ImGui tint color for a tile preview. GPU texture snapshots carry unattenuated
+  /// pixels with deferred root opacity in `tile.opacity`, whereas CPU thumbnails already have
+  /// opacity baked into `tile.thumbnailPixels`.
+  /// @param tile Composite tile being previewed.
+  [[nodiscard]] static ImVec4 previewTintForTile(
+      const svg::compositor::CompositorController::CompositeTileSnapshot& tile);
+
   struct HeuristicTelemetryHistoryEntry {
     std::string key;
     std::string jsonLine;

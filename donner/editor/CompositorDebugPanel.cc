@@ -232,6 +232,15 @@ std::string CompositorDebugPanel::heuristicTelemetryHistoryJson() const {
   return result;
 }
 
+ImVec4 CompositorDebugPanel::previewTintForTile(
+    const svg::compositor::CompositorController::CompositeTileSnapshot& tile) {
+  if (tile.textureSnapshot != nullptr) {
+    const float alpha = static_cast<float>(std::clamp(tile.opacity, 0.0, 1.0));
+    return ImVec4(1.0f, 1.0f, 1.0f, alpha);
+  }
+  return ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+}
+
 void CompositorDebugPanel::dropThumbnailRegistration(const std::string& id) {
   auto it = textures_.find(id);
   if (it == textures_.end()) {
@@ -638,7 +647,8 @@ void CompositorDebugPanel::render(
                                                        static_cast<float>(tile.bitmapDims.y)
                                                  : 1.0f;
       const ImVec2 displaySize(kThumbnailDisplayHeight * aspect, kThumbnailDisplayHeight);
-      ImGui::Image(texture, displaySize);
+      ImGui::Image(texture, displaySize, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
+                   previewTintForTile(tile));
     } else {
       ImGui::TextDisabled("(none)");
     }

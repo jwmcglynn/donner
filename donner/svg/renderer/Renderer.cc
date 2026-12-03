@@ -646,6 +646,10 @@ RendererBitmap Renderer::takeSnapshot() const {
   return impl_->takeSnapshot();
 }
 
+RendererBitmap Renderer::takePremultipliedSnapshot() const {
+  return impl_->takePremultipliedSnapshot();
+}
+
 RendererBitmap Renderer::takeSnapshotInterruptibly(
     const std::function<bool()>& shouldCancel) const {
   return impl_->takeSnapshotInterruptibly(shouldCancel);

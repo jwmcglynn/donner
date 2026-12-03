@@ -34,6 +34,7 @@ struct TileKey {
   Transform2d documentFromCachedDocument = Transform2d();
   bool metadataOnly = false;
   bool isDragTarget = false;
+  double opacity = 1.0;
 };
 
 TileKey MakeTileKey(const GlTextureCache::TileView& tile) {
@@ -50,6 +51,7 @@ TileKey MakeTileKey(const GlTextureCache::TileView& tile) {
       .documentFromCachedDocument = tile.documentFromCachedDocument,
       .metadataOnly = tile.metadataOnly,
       .isDragTarget = tile.isDragTarget,
+      .opacity = tile.opacity,
   };
 }
 
@@ -57,14 +59,22 @@ bool EqualTransform(const Transform2d& lhs, const Transform2d& rhs) {
   return std::equal(std::begin(lhs.data), std::end(lhs.data), std::begin(rhs.data));
 }
 
-bool EqualTileKey(const TileKey& lhs, const TileKey& rhs) {
+bool EqualTileKeyIdentity(const TileKey& lhs, const TileKey& rhs) {
   return lhs.texture == rhs.texture && lhs.id == rhs.id && lhs.layerEntity == rhs.layerEntity &&
          lhs.generation == rhs.generation && lhs.bitmapDimsPx == rhs.bitmapDimsPx &&
-         lhs.canvasOffsetDoc == rhs.canvasOffsetDoc && lhs.bitmapDimsDoc == rhs.bitmapDimsDoc &&
+         lhs.metadataOnly == rhs.metadataOnly && lhs.isDragTarget == rhs.isDragTarget;
+}
+
+bool EqualTileKeyPlacement(const TileKey& lhs, const TileKey& rhs) {
+  return lhs.canvasOffsetDoc == rhs.canvasOffsetDoc && lhs.bitmapDimsDoc == rhs.bitmapDimsDoc &&
          lhs.dragTranslationDoc == rhs.dragTranslationDoc &&
          lhs.uvBottomRight == rhs.uvBottomRight &&
          EqualTransform(lhs.documentFromCachedDocument, rhs.documentFromCachedDocument) &&
-         lhs.metadataOnly == rhs.metadataOnly && lhs.isDragTarget == rhs.isDragTarget;
+         lhs.opacity == rhs.opacity;
+}
+
+bool EqualTileKey(const TileKey& lhs, const TileKey& rhs) {
+  return EqualTileKeyIdentity(lhs, rhs) && EqualTileKeyPlacement(lhs, rhs);
 }
 
 struct SavedSoftwareUnpack {
@@ -364,10 +374,13 @@ void main() {
     const std::string tileFragmentSource = std::string(kVersion) +
                                            R"glsl(in vec2 uv;
 uniform sampler2D sourceTexture;
+uniform int sourcePremultiplied;
+uniform float tileOpacity;
 out vec4 outputColor;
 void main() {
   vec4 color = texture(sourceTexture, uv);
-  outputColor = vec4(color.rgb * color.a, color.a);
+  vec4 premul = sourcePremultiplied != 0 ? color : vec4(color.rgb * color.a, color.a);
+  outputColor = premul * tileOpacity;
 }
 )glsl";
     const std::string resolveFragmentSource = std::string(kVersion) +
@@ -454,7 +467,8 @@ void main() {
   }
 
   void drawQuad(GLuint texture, const PresentedTileQuad& quad, const Vector2d& uvBottomRight,
-                GLuint program, const Vector2i& outputSize) const {
+                GLuint program, const Vector2i& outputSize, bool sourcePremultiplied = false,
+                float tileOpacity = 1.0f) const {
     const float u = static_cast<float>(uvBottomRight.x);
     const float v = static_cast<float>(uvBottomRight.y);
     const std::array<Vertex, 6> vertices = {
@@ -472,6 +486,11 @@ void main() {
     glUniform2f(glGetUniformLocation(program, "outputSizePx"), static_cast<float>(outputSize.x),
                 static_cast<float>(outputSize.y));
     glUniform1i(glGetUniformLocation(program, "sourceTexture"), 0);
+    if (program == tileProgram) {
+      glUniform1i(glGetUniformLocation(program, "sourcePremultiplied"),
+                  sourcePremultiplied ? 1 : 0);
+      glUniform1f(glGetUniformLocation(program, "tileOpacity"), tileOpacity);
+    }
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture);
     glBindVertexArray(vertexArray);
@@ -605,7 +624,8 @@ void main() {
         return;
       }
       drawQuad(static_cast<GLuint>(tile.texture), *quad, tile.uvBottomRight, tileProgram,
-               outputSize);
+               outputSize, tile.alphaType == svg::AlphaType::Premultiplied,
+               static_cast<float>(std::clamp(tile.opacity, 0.0, 1.0)));
     };
 
     glEnable(GL_SCISSOR_TEST);

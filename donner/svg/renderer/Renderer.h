@@ -341,6 +341,9 @@ public:
    */
   [[nodiscard]] RendererBitmap takeSnapshot() const override;
 
+  /// Captures a CPU-readable premultiplied snapshot when supported by the active backend.
+  [[nodiscard]] RendererBitmap takePremultipliedSnapshot() const override;
+
   /// Forwards cancellation-aware CPU snapshot capture to the active backend.
   [[nodiscard]] RendererBitmap takeSnapshotInterruptibly(
       const std::function<bool()>& shouldCancel) const override;

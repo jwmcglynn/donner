@@ -280,6 +280,14 @@ public:
   /// Opt in only for a fresh cropped damage render with normal blending and no filters.
   void setDamageMaskElisionEnabled(bool enabled) { damageMaskElisionEnabled_ = enabled; }
 
+  /// Defer @p entity's root opacity (when in `(0, 1)` with normal blend mode) out of the offscreen
+  /// render pass so the compositor can apply it once during final layer composition.
+  void setDeferredRootOpacityEntity(Entity entity) { deferredRootOpacityEntity_ = entity; }
+
+  /// Opacity deferred from the root entity configured via \ref setDeferredRootOpacityEntity during
+  /// the most recent entity-range draw (`1.0` when no root opacity was deferred).
+  [[nodiscard]] double deferredRootOpacity() const { return deferredRootOpacity_; }
+
   /**
    * Draw order of the last instance among the mask, marker and pattern content drawn for an
    * instance, or the instance's own draw order when it draws none. That content is instantiated
@@ -796,6 +804,11 @@ private:
   StylePassScheduler scheduler_ = {};
 
   void syncFilterPreparationStats();
+  bool pushRangeEntityIsolatedLayer(Entity entity, const components::ComputedStyleComponent& style,
+                                    bool filterHidesElement);
+
+  Entity deferredRootOpacityEntity_ = entt::null;
+  double deferredRootOpacity_ = 1.0;
 
   /// Filter graphs resolved and pre-rendered by \ref prepareFilterGraphs. Keyed by the entity
   /// whose filter produced the graph. Populated in a pre-pass before \ref traverse so the main

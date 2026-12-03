@@ -145,6 +145,9 @@ struct CompositorTile {
   /// True when this segment or promoted layer should be presented as a transient
   /// immediate-mode tile instead of a persistent presentation texture.
   bool immediate = false;
+
+  /// Deferred root opacity in `(0, 1]` applied when compositing this tile.
+  double opacity = 1.0;
 };
 
 /// Cancellation handle for `CompositorController::renderFrame`. The token
@@ -953,6 +956,9 @@ public:
     /// Optional backend-owned GPU texture. Geode-backed editor builds render this directly in the
     /// layer panel to avoid a CPU readback just for diagnostics.
     std::shared_ptr<const RendererTextureSnapshot> textureSnapshot;
+    /// Deferred root opacity applied when presenting `textureSnapshot` directly. CPU
+    /// `thumbnailPixels` already have this opacity applied during thumbnail generation.
+    double opacity = 1.0;
     /// Aspect-preserving CPU downsample (max-side `kLayerThumbnailMaxSide`) of the source bitmap.
     /// Empty when the source has no CPU bitmap or when `textureSnapshot` is used instead.
     Vector2i thumbnailDims = Vector2i::Zero();
@@ -1229,7 +1235,7 @@ private:
   bool composePayloadWithProvenance(const RendererBitmap* bitmap,
                                     const std::shared_ptr<const RendererTextureSnapshot>& texture,
                                     const Transform2d& canvasFromPayload, bool textureMode,
-                                    bool styleWorkIncomplete);
+                                    bool styleWorkIncomplete, double opacity = 1.0);
 
   /// Diagnostic checkpoints observe cancellation around existing operations; they do not preempt
   /// a draw or capture that is already running.
@@ -1445,7 +1451,7 @@ private:
   /// declined a texture payload in texture mode, so the caller can re-rasterize the tile.
   bool composePayload(const RendererBitmap* bitmap,
                       const std::shared_ptr<const RendererTextureSnapshot>& texture,
-                      const Transform2d& canvasFromPayload, bool textureMode);
+                      const Transform2d& canvasFromPayload, bool textureMode, double opacity = 1.0);
   /// Counts a compose payload the main renderer could not present.
   void recordComposePayloadRefusal();
   /**

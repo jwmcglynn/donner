@@ -23,6 +23,7 @@
 #include "donner/editor/RenderCoordinator.h"
 #include "donner/editor/RenderPanePresenter.h"
 #include "donner/editor/gui/EditorWindow.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/editor/tests/FramePresentationTestAccess.h"
 #include "donner/svg/renderer/RendererImageIO.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
@@ -605,6 +606,143 @@ TEST(RenderPanePresenterVisualReproTest, PaintUploadPreservesForeignUnpackStateA
   glDeleteBuffers(1, &foreignBuffer);
   ASSERT_NE(actual.texture, 0u);
   EXPECT_EQ(ReadCompositeTexture(actual).pixels, expected.pixels);
+  EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
+TEST(RenderPanePresenterVisualReproTest,
+     PremultipliedTileCompositesWithoutDoublePremultiplication) {
+  gui::EditorWindow window(gui::EditorWindowOptions{
+      .title = "Premultiplied GL Tile Alpha",
+      .initialWidth = kLogicalWidth,
+      .initialHeight = kLogicalHeight,
+      .visible = false,
+      .offscreen = true,
+      .offscreenContentScale = 1.0,
+  });
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+
+  auto makeTranslucentPreview = [](svg::AlphaType alphaType, std::array<std::uint8_t, 4> rgba) {
+    RenderResult::CompositedPreview preview;
+    RenderResult::CompositedTile tile;
+    tile.id = "seg:0";
+    tile.kind = RenderResult::CompositedTile::Kind::Segment;
+    tile.generation = 1;
+    tile.rasterCanvasSize = Vector2i(32, 32);
+    tile.canvasOffsetDoc = Vector2d::Zero();
+    tile.bitmapDimsDoc = Vector2d(32.0, 32.0);
+    tile.bitmap.dimensions = Vector2i(32, 32);
+    tile.bitmap.rowBytes = 32u * 4u;
+    tile.bitmap.alphaType = alphaType;
+    tile.bitmap.pixels.resize(32u * 32u * 4u);
+    for (std::size_t i = 0; i < tile.bitmap.pixels.size(); i += 4u) {
+      tile.bitmap.pixels[i] = rgba[0];
+      tile.bitmap.pixels[i + 1u] = rgba[1];
+      tile.bitmap.pixels[i + 2u] = rgba[2];
+      tile.bitmap.pixels[i + 3u] = rgba[3];
+    }
+    preview.tiles.push_back(std::move(tile));
+    return preview;
+  };
+
+  ViewportState viewport;
+  viewport.paneSize = Vector2d(32.0, 32.0);
+  viewport.documentViewBox = Box2d::FromXYWH(0.0, 0.0, 32.0, 32.0);
+  viewport.panDocPoint = Vector2d::Zero();
+  viewport.panScreenPoint = Vector2d::Zero();
+
+  GlTextureCache straightTextures(PresentationDevice(window));
+  straightTextures.initialize();
+  ASSERT_TRUE(straightTextures.uploadComposited(
+      makeTranslucentPreview(svg::AlphaType::Unpremultiplied, {200, 40, 40, 153})));
+  const auto straightFrame = FrameForTiles(straightTextures, viewport, entt::null, std::nullopt,
+                                           std::nullopt, 1, false, PresentationDecorations{});
+  ASSERT_NE(straightFrame, nullptr);
+  DocumentPresentationCompositor straightCompositor;
+  const auto straightResult = straightCompositor.compose(*straightFrame);
+  ASSERT_NE(straightResult.texture, 0u);
+  const svg::RendererBitmap straightPixels = ReadCompositeTexture(straightResult);
+
+  GlTextureCache premulTextures(PresentationDevice(window));
+  premulTextures.initialize();
+  ASSERT_TRUE(premulTextures.uploadComposited(
+      makeTranslucentPreview(svg::AlphaType::Premultiplied, {120, 24, 24, 153})));
+  const auto premulFrame = FrameForTiles(premulTextures, viewport, entt::null, std::nullopt,
+                                         std::nullopt, 1, false, PresentationDecorations{});
+  ASSERT_NE(premulFrame, nullptr);
+  DocumentPresentationCompositor premulCompositor;
+  const auto premulResult = premulCompositor.compose(*premulFrame);
+  ASSERT_NE(premulResult.texture, 0u);
+  const svg::RendererBitmap premulPixels = ReadCompositeTexture(premulResult);
+
+  EXPECT_THAT(svg::test::PixelAt(premulPixels, 0, 0), svg::test::RgbaEq(200, 40, 40, 153));
+  tests::CompareBitmapToBitmap(premulPixels, straightPixels,
+                               "premultiplied_tile_without_double_premultiplication",
+                               tests::PixelmatchIdentityParams());
+  EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
+TEST(RenderPanePresenterVisualReproTest, DeferredTileOpacityCompositesAtRequestedAlpha) {
+  gui::EditorWindow window(gui::EditorWindowOptions{
+      .title = "Deferred Tile Opacity",
+      .initialWidth = kLogicalWidth,
+      .initialHeight = kLogicalHeight,
+      .visible = false,
+      .offscreen = true,
+      .offscreenContentScale = 1.0,
+  });
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+
+  auto makeTile = [](std::string id, RenderResult::CompositedTile::Kind kind,
+                     svg::AlphaType alphaType, std::array<std::uint8_t, 4> rgba, double opacity) {
+    RenderResult::CompositedTile tile;
+    tile.id = std::move(id);
+    tile.kind = kind;
+    tile.generation = 1;
+    tile.rasterCanvasSize = Vector2i(32, 32);
+    tile.canvasOffsetDoc = Vector2d::Zero();
+    tile.bitmapDimsDoc = Vector2d(32.0, 32.0);
+    tile.opacity = opacity;
+    tile.bitmap.dimensions = Vector2i(32, 32);
+    tile.bitmap.rowBytes = 32u * 4u;
+    tile.bitmap.alphaType = alphaType;
+    tile.bitmap.pixels.resize(32u * 32u * 4u);
+    for (std::size_t i = 0; i < tile.bitmap.pixels.size(); i += 4u) {
+      tile.bitmap.pixels[i] = rgba[0];
+      tile.bitmap.pixels[i + 1u] = rgba[1];
+      tile.bitmap.pixels[i + 2u] = rgba[2];
+      tile.bitmap.pixels[i + 3u] = rgba[3];
+    }
+    return tile;
+  };
+
+  RenderResult::CompositedPreview preview;
+  preview.tiles.push_back(makeTile("seg:0", RenderResult::CompositedTile::Kind::Segment,
+                                   svg::AlphaType::Unpremultiplied, {240, 240, 240, 255}, 1.0));
+  preview.tiles.push_back(makeTile("layer:1", RenderResult::CompositedTile::Kind::Layer,
+                                   svg::AlphaType::Premultiplied, {200, 100, 0, 255}, 0.5));
+
+  ViewportState viewport;
+  viewport.paneSize = Vector2d(32.0, 32.0);
+  viewport.documentViewBox = Box2d::FromXYWH(0.0, 0.0, 32.0, 32.0);
+  viewport.panDocPoint = Vector2d::Zero();
+  viewport.panScreenPoint = Vector2d::Zero();
+
+  GlTextureCache textures(PresentationDevice(window));
+  textures.initialize();
+  ASSERT_TRUE(textures.uploadComposited(preview));
+  const auto frame = FrameForTiles(textures, viewport, entt::null, std::nullopt, std::nullopt, 1,
+                                   false, PresentationDecorations{});
+  ASSERT_NE(frame, nullptr);
+  DocumentPresentationCompositor compositor;
+  const auto result = compositor.compose(*frame);
+  ASSERT_NE(result.texture, 0u);
+  const svg::RendererBitmap pixels = ReadCompositeTexture(result);
+
+  EXPECT_THAT(svg::test::PixelAt(pixels, 0, 0), svg::test::RgbaEq(220, 170, 120, 255));
   EXPECT_EQ(glGetError(), GL_NO_ERROR);
 }
 #endif

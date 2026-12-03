@@ -284,6 +284,9 @@ public:
    * @return A snapshot of the rendered frame.
    */
   [[nodiscard]] RendererBitmap takeSnapshot() const override;
+
+  /// Captures a CPU-readable snapshot preserving TinySkia's native premultiplied alpha bytes.
+  [[nodiscard]] RendererBitmap takePremultipliedSnapshot() const override;
   [[nodiscard]] std::unique_ptr<RendererInterface> createOffscreenInstance() const override;
   void injectFilterLocalRasterAllocationFailureForTesting() override {
     failNextLocalFilterRasterAllocationForTesting_ = true;
