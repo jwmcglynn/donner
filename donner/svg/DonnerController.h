@@ -5,6 +5,7 @@
 #include <span>
 #include <vector>
 
+#include "donner/base/Path.h"
 #include "donner/base/RcString.h"
 #include "donner/svg/SVGAElement.h"
 #include "donner/svg/SVGDocument.h"
@@ -242,6 +243,10 @@ public:
   /// Snapshot computed styles for authored elements in one rendered `<use>` occurrence.
   std::vector<std::optional<OccurrenceComputedStyle>> occurrenceComputedStyles(
       const SVGGraphicsElement& use, std::span<const SVGElement> elements);
+
+  /// Document-space geometry paths painted by one rendered `<use>` occurrence.
+  /// Definition-only and offscreen resource instances are excluded.
+  std::vector<Path> occurrenceGeometryPaths(const SVGGraphicsElement& use);
 
   /// World bounds of authored elements as instantiated inside one rendered `<use>`.
   std::vector<std::optional<Box2d>> occurrenceWorldBounds(const SVGGraphicsElement& use,

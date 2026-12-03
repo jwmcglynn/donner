@@ -7841,10 +7841,7 @@ Path XrayOutline(const EditorApp& app, svg::SVGElement element) {
     return outline.build();
   }
   if (const auto use = element.tryCast<svg::SVGUseElement>()) {
-    if (const auto reference = use->instanceReference()) {
-      element = reference->source;
-      intoInstance = reference->instanceFromSource * intoInstance;
-    }
+    return SnapshotXrayOutlineForUse(*use).transformed(intoInstance);
   }
   const auto chrome = OverlayRenderer::captureChromeSnapshot(
       {}, std::nullopt, {}, std::nullopt, std::span<const svg::SVGElement>(&element, 1));

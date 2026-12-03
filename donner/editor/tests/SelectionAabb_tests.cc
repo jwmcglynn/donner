@@ -99,6 +99,70 @@ TEST(SelectionAabbTest, UseSnapshotUsesNestedOccurrenceGeometryBeforeAabb) {
   EXPECT_NEAR(bounds.front().height(), 20.0, 1e-6);
 }
 
+TEST(SelectionAabbTest, SymbolGeometryExistsOnlyThroughItsUseOccurrence) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">
+      <defs>
+        <symbol id="badge" viewBox="0 0 10 10">
+          <rect width="10" height="10"/>
+          <defs><rect width="100" height="100"/></defs>
+        </symbol>
+      </defs>
+      <use id="instance" href="#badge" x="20" y="30" width="40" height="20"/>
+    </svg>)svg"));
+  const auto symbol = app.document().document().querySelector("#badge");
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(symbol, testing::Optional(testing::_));
+  ASSERT_THAT(instance, testing::Optional(testing::_));
+  EXPECT_THAT(CollectRenderableGeometry(*symbol), testing::IsEmpty());
+
+  const auto reference = instance->cast<svg::SVGUseElement>().instanceReference();
+  ASSERT_THAT(reference, testing::Optional(testing::_));
+  const std::array<svg::SVGElement, 1> selection{reference->source};
+  const auto bounds = SnapshotSelectionWorldBoundsForUse(
+      selection, instance->cast<svg::SVGGraphicsElement>(), reference->instanceFromSource);
+
+  ASSERT_THAT(bounds, testing::SizeIs(1));
+  EXPECT_THAT(bounds.front(), BoxFromXYWHIs(30.0, 30.0, 20.0, 20.0));
+}
+
+TEST(SelectionAabbTest, XrayOutlinePreservesSymbolOccurrenceSilhouette) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">
+      <defs>
+        <symbol id="badge" viewBox="0 0 10 10">
+          <path d="M0 10 L5 0 L10 10 Z"/>
+          <defs><rect x="-100" y="-100" width="200" height="200"/></defs>
+        </symbol>
+      </defs>
+      <use id="instance" href="#badge" x="20" y="30" width="40" height="20"/>
+    </svg>)svg"));
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(instance, testing::Optional(testing::_));
+
+  const Path outline = SnapshotXrayOutlineForUse(instance->cast<svg::SVGUseElement>());
+  EXPECT_TRUE(outline.isInside({40.0, 40.0}));
+  EXPECT_FALSE(outline.isInside({31.0, 31.0}));
+  EXPECT_FALSE(outline.isInside({100.0, 100.0}));
+}
+
+TEST(SelectionAabbTest, XrayOutlinePreservesOrdinaryUseSilhouette) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">
+      <defs><circle id="dot" cx="10" cy="10" r="10"/></defs>
+      <use id="instance" href="#dot" x="40" y="20" transform="scale(2)"/>
+    </svg>)svg"));
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(instance, testing::Optional(testing::_));
+
+  const Path outline = SnapshotXrayOutlineForUse(instance->cast<svg::SVGUseElement>());
+  EXPECT_TRUE(outline.isInside({100.0, 60.0}));
+  EXPECT_FALSE(outline.isInside({81.0, 41.0}));
+}
+
 TEST(SelectionAabbTest, UseSnapshotMeasuresTextWithOccurrenceFontSize) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(

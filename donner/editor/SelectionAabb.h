@@ -15,6 +15,7 @@
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/SVGUseElement.h"
 
 namespace donner::editor {
 
@@ -104,6 +105,10 @@ namespace donner::editor {
 [[nodiscard]] std::vector<Box2d> SnapshotSelectionWorldBoundsForUse(
     std::span<const svg::SVGElement> selection, svg::SVGGraphicsElement use,
     const Transform2d& documentFromSourceDocument);
+
+/// Capture the actual document-space geometry silhouette of a rendered `<use>` occurrence.
+/// Falls back to occurrence bounds when the instance contains no path geometry.
+[[nodiscard]] Path SnapshotXrayOutlineForUse(svg::SVGUseElement use);
 
 /// Capture owning geometry for predicting a group's painted bounds under a positive,
 /// document-axis scale and translation, without mutating the document. Host-space strokes

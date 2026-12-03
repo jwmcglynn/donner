@@ -6,6 +6,7 @@
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
+#include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
@@ -326,6 +327,31 @@ DonnerController::occurrenceComputedStyles(const SVGGraphicsElement& use,
           .strokeLinecap = properties.strokeLinecap.get().value(),
           .strokeLinejoin = properties.strokeLinejoin.get().value(),
           .strokeMiterlimit = properties.strokeMiterlimit.get().value()};
+    }
+  }
+  return result;
+}
+
+std::vector<Path> DonnerController::occurrenceGeometryPaths(const SVGGraphicsElement& use) {
+  const auto access = document_.writeAccess();
+  Registry& registry = access.registry();
+  std::vector<Path> result;
+  if (use.entityHandle().registry() != &registry ||
+      !components::RenderingContext(registry).useReference(use.entityHandle().entity())) {
+    return result;
+  }
+
+  for (const Entity entity : registry.view<const components::RenderingInstanceComponent>()) {
+    const auto& instance = registry.get<const components::RenderingInstanceComponent>(entity);
+    if (!instance.visible || instance.feImageFragment ||
+        components::RenderingContext::EventTargetEntity(registry, entity) !=
+            use.entityHandle().entity()) {
+      continue;
+    }
+    const auto* computed = components::ShapeSystem::geometryHandle(EntityHandle(registry, entity))
+                               .try_get<components::ComputedPathComponent>();
+    if (computed != nullptr && !computed->spline.empty()) {
+      result.push_back(computed->spline.transformed(instance.worldFromEntityTransform));
     }
   }
   return result;

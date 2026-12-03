@@ -154,12 +154,14 @@ std::optional<svg::SVGElement> SafeNextSibling(const svg::SVGElement& element) {
 }
 
 void CollectRenderableGeometryImpl(const svg::SVGElement& root,
-                                   std::vector<svg::SVGGeometryElement>& out) {
+                                   std::vector<svg::SVGGeometryElement>& out,
+                                   bool allowDefinitionRoot = false) {
   if (!HasLiveSvgTreeComponents(root)) {
     return;
   }
 
-  if (IsNonRenderedContainer(root.type())) {
+  if (IsNonRenderedContainer(root.type()) &&
+      !(allowDefinitionRoot && root.type() == svg::ElementType::Symbol)) {
     return;
   }
   if (root.isa<svg::SVGGeometryElement>()) {
@@ -176,12 +178,14 @@ void CollectRenderableGeometryImpl(const svg::SVGElement& root,
 }
 
 void CollectRenderableTextRootsImpl(const svg::SVGElement& root,
-                                    std::vector<svg::SVGTextElement>& out) {
+                                    std::vector<svg::SVGTextElement>& out,
+                                    bool allowDefinitionRoot = false) {
   if (!HasLiveSvgTreeComponents(root)) {
     return;
   }
 
-  if (IsNonRenderedContainer(root.type())) {
+  if (IsNonRenderedContainer(root.type()) &&
+      !(allowDefinitionRoot && root.type() == svg::ElementType::Symbol)) {
     return;
   }
   if (root.isa<svg::SVGTextElement>()) {
@@ -200,12 +204,14 @@ void CollectRenderableTextRootsImpl(const svg::SVGElement& root,
 }
 
 void CollectRenderableImagesImpl(const svg::SVGElement& root,
-                                 std::vector<svg::SVGImageElement>& out) {
+                                 std::vector<svg::SVGImageElement>& out,
+                                 bool allowDefinitionRoot = false) {
   if (!HasLiveSvgTreeComponents(root)) {
     return;
   }
 
-  if (IsNonRenderedContainer(root.type())) {
+  if (IsNonRenderedContainer(root.type()) &&
+      !(allowDefinitionRoot && root.type() == svg::ElementType::Symbol)) {
     return;
   }
   if (root.isa<svg::SVGImageElement>()) {
@@ -849,7 +855,8 @@ std::optional<Box2d> OccurrenceGeometryBounds(svg::DonnerController& controller,
                                               const svg::SVGGraphicsElement& use,
                                               const svg::SVGElement& selected,
                                               const Transform2d& documentFromSourceDocument) {
-  const auto geometries = CollectRenderableGeometry(selected);
+  std::vector<svg::SVGGeometryElement> geometries;
+  CollectRenderableGeometryImpl(selected, geometries, /*allowDefinitionRoot=*/true);
   std::vector<svg::SVGElement> elements(geometries.begin(), geometries.end());
   const auto styles = controller.occurrenceComputedStyles(use, elements);
   std::optional<Box2d> merged;
@@ -880,7 +887,9 @@ std::vector<Box2d> SnapshotSelectionWorldBoundsForUse(
       }
     };
     merge(OccurrenceGeometryBounds(controller, use, selected, documentFromSourceDocument));
-    for (const svg::SVGTextElement& text : CollectRenderableTextRoots(selected)) {
+    std::vector<svg::SVGTextElement> textRoots;
+    CollectRenderableTextRootsImpl(selected, textRoots, /*allowDefinitionRoot=*/true);
+    for (const svg::SVGTextElement& text : textRoots) {
       if (const auto occurrence = controller.textOccurrenceGeometry(use, text); occurrence) {
         const Transform2d documentFromText = text.elementFromWorld() * documentFromSourceDocument;
         if (const auto frame = TextOccurrenceFrameLocal(text, *occurrence, documentFromText)) {
@@ -888,7 +897,9 @@ std::vector<Box2d> SnapshotSelectionWorldBoundsForUse(
         }
       }
     }
-    for (const svg::SVGImageElement& image : CollectRenderableImages(selected)) {
+    std::vector<svg::SVGImageElement> images;
+    CollectRenderableImagesImpl(selected, images, /*allowDefinitionRoot=*/true);
+    for (const svg::SVGImageElement& image : images) {
       merge(CaptureSelectionBoundsAfterAxisScale(
           image, /*includeOrdinaryBounds=*/true)(documentFromSourceDocument));
     }
@@ -905,6 +916,28 @@ std::vector<Box2d> SnapshotSelectionWorldBoundsForUse(
     }
   }
   return result;
+}
+
+Path SnapshotXrayOutlineForUse(svg::SVGUseElement use) {
+  svg::DonnerController controller(use.ownerDocument());
+  PathBuilder outline;
+  const std::vector<Path> paths =
+      controller.occurrenceGeometryPaths(use.cast<svg::SVGGraphicsElement>());
+  for (const Path& path : paths) {
+    outline.addPath(path);
+  }
+  if (!paths.empty()) {
+    return outline.build();
+  }
+
+  if (const auto reference = use.instanceReference()) {
+    for (const Box2d& box : SnapshotSelectionWorldBoundsForUse(
+             std::span<const svg::SVGElement>(&reference->source, 1),
+             use.cast<svg::SVGGraphicsElement>(), reference->instanceFromSource)) {
+      outline.addRect(box);
+    }
+  }
+  return outline.build();
 }
 
 std::vector<Box2d> SnapshotSelectionOccludingWorldBounds(
