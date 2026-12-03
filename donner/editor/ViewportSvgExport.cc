@@ -454,15 +454,11 @@ std::string UniqueInjectedId(const svg::SVGDocument& document, std::string_view 
   return id;
 }
 
-}  // namespace
-
-std::string SerializeOverlaySnapshotToSvg(const SelectionChromeSnapshot& snapshot,
-                                          std::string_view elementPrefix) {
-  std::string out;
-
+void AppendSelectionOutlines(std::string& out, std::string_view elementPrefix,
+                             const std::vector<SelectionChromeSnapshot::PathItem>& paths) {
   // Selected path outlines. `vector-effect="non-scaling-stroke"` keeps the 1.5px
   // chrome stroke constant regardless of the export viewBox scale.
-  for (const SelectionChromeSnapshot::PathItem& item : snapshot.paths) {
+  for (const SelectionChromeSnapshot::PathItem& item : paths) {
     const RcString pathData = item.pathDoc.toSVGPathData();
     if (pathData.empty()) {
       continue;
@@ -474,6 +470,53 @@ std::string SerializeOverlaySnapshotToSvg(const SelectionChromeSnapshot& snapsho
            OverlayPaintStyle("none", kOverlayStroke, "1.5") +
            " vector-effect=\"non-scaling-stroke\"/>";
   }
+}
+
+void AppendEditingChrome(std::string& out, std::string_view prefix,
+                         const SelectionChromeSnapshot& snapshot) {
+  AppendSelectionOutlines(out, prefix, snapshot.hoverPaths);
+  if (snapshot.penPreviewSegmentDoc) {
+    const RcString penPath = snapshot.penPreviewSegmentDoc->toSVGPathData();
+    out += "<" + std::string(prefix) + "path d=\"" + EscapeXmlAttributeValue(penPath.str()) +
+           "\" fill=\"none\" stroke=\"#1ea7fd\" vector-effect=\"non-scaling-stroke\"/>";
+  }
+  if (snapshot.penCloseAffordanceDoc) {
+    AppendRect(
+        &out, prefix,
+        OverlayRenderer::ChromeSquareForPoint(snapshot, OverlayRenderer::ChromeSquare::PathAnchor,
+                                              *snapshot.penCloseAffordanceDoc),
+        kOverlayHandleFill, kOverlayStroke, "1", kOverlayHandleClass);
+  }
+  if (snapshot.textCaretDoc) {
+    AppendControlLine(&out, prefix,
+                      {snapshot.textCaretDoc->topDoc, snapshot.textCaretDoc->bottomDoc});
+  }
+  if (snapshot.textFrameCornersDoc) {
+    AppendOrientedBox(&out, prefix, *snapshot.textFrameCornersDoc);
+  }
+  if (snapshot.textBoxDragPreviewDoc) {
+    const auto& preview = *snapshot.textBoxDragPreviewDoc;
+    AppendRect(&out, prefix, preview.boxDoc, "none", kOverlayStroke, "1", kOverlayLineClass);
+    AppendControlLine(&out, prefix, {preview.baselineStartDoc, preview.baselineEndDoc});
+    AppendControlLine(&out, prefix, {preview.ibeamTopDoc, preview.ibeamBottomDoc});
+  }
+  for (const auto& quad : snapshot.textSelectionQuadsDoc) {
+    out += "<" + std::string(prefix) + "polygon fill=\"#1ea7fd\" fill-opacity=\"0.25\" points=\"";
+    for (const auto& point : quad) {
+      out += FormatNumber(point.x) + "," + FormatNumber(point.y) + " ";
+    }
+    out += "\"/>";
+  }
+}
+
+}  // namespace
+
+std::string SerializeOverlaySnapshotToSvg(const SelectionChromeSnapshot& snapshot,
+                                          std::string_view elementPrefix,
+                                          bool includeEditingChrome) {
+  std::string out;
+
+  AppendSelectionOutlines(out, elementPrefix, snapshot.paths);
 
   // Selected path Bezier control lines and points.
   for (const SelectionChromeSnapshot::PathControlLine& controlLineDoc :
@@ -517,6 +560,9 @@ std::string SerializeOverlaySnapshotToSvg(const SelectionChromeSnapshot& snapsho
                kOverlayLineClass);
   }
 
+  if (includeEditingChrome) {
+    AppendEditingChrome(out, elementPrefix, snapshot);
+  }
   return out;
 }
 

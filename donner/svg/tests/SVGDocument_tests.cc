@@ -3369,6 +3369,18 @@ std::optional<double> NextAnimationFrameTime(SVGDocument& document) {
 
 }  // namespace
 
+TEST(SVGDocument, AnimationSystemNextFrameTimeSkipsDiscreteHoldsAcrossSeeks) {
+  auto doc = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect>
+    <animate attributeName="fill" values="red;blue;green" keyTimes="0;.25;.75"
+             dur="4s" repeatCount="2" calcMode="discrete"/></rect></svg>)");
+  for (auto [time, next] : {std::pair{0.0, 1.0}, {1.0, 3.0}, {3.5, 4.0}, {6.0, 7.0}, {0.5, 1.0}}) {
+    doc.setTime(time);
+    EXPECT_THAT(NextAnimationFrameTime(doc), testing::Optional(testing::DoubleEq(next)));
+  }
+  doc.setTime(8.0);
+  EXPECT_EQ(NextAnimationFrameTime(doc), std::nullopt);
+}
+
 TEST(SVGDocument, AnimationSystemNextFrameTimeCoversStaticSmilGifAndSecureStatic) {
   {
     auto staticDoc = ParseSVG(

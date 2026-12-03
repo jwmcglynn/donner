@@ -228,6 +228,14 @@ public:
     std::optional<double> nextFrameTime;
   };
 
+  struct PreviewRange {
+    double duration = 0;  ///< Finite timeline or common loop length in seconds, zero if unknown.
+    bool loops = false;
+  };
+
+  /// Resolve the transport range without waiting for the render thread.
+  [[nodiscard]] std::optional<PreviewRange> previewRange();
+
   /// Query the next animation boundary without blocking on a busy render worker.
   [[nodiscard]] AnimationFrameSchedule nextAnimationFrameSchedule();
 

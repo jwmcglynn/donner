@@ -56,6 +56,14 @@ public:
   /// world-from-element transform; invert it to map world points into element space.
   Transform2d elementFromWorld() const;
 
+  /// Resolve the local transform needed for an absolute document pose while preserving any
+  /// element viewport/content mapping. The resolved transform includes the origin adjustment,
+  /// so apply it with a zero transform origin. The element is left untouched.
+  /// @param documentFromElement Desired absolute mapping of the element's content coordinates.
+  /// @return Local transform, or nullopt when a required coordinate mapping is singular.
+  [[nodiscard]] std::optional<Transform2d> localTransformForDocumentPose(
+      const Transform2d& documentFromElement) const;
+
   /// Return this element's single effective clip outline in document coordinates. The transform
   /// includes the referencing element's own transform, as required for userSpaceOnUse and
   /// objectBoundingBox clips; callers can distinguish an inherited clip by querying the ancestor

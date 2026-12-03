@@ -72,10 +72,17 @@
 #include <string>
 #include <vector>
 
+#include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGTextElement.h"
 
 namespace donner::editor {
+
+/// Materialize the live text renderer's placed glyphs in a separate recording document.
+std::optional<xml::XMLNode> makeRecordingTextGroup(xml::XMLDocument& xml,
+                                                   const xml::XMLNode& original,
+                                                   const svg::SVGTextElement& text);
 
 /// Result of preparing a text-to-outline conversion.
 struct ConvertTextToOutlinesResult {

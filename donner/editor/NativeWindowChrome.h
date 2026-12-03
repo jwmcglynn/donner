@@ -11,6 +11,7 @@
 ///      (`setRepresentedURL:`), so the editor behaves like a real Mac app.
 ///      Other platforms provide no-op stubs.
 
+#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -42,6 +43,20 @@ struct WindowChromeState {
 ///   `showEditedDotInText`.
 [[nodiscard]] std::string ComposeWindowTitle(const WindowChromeState& state,
                                              bool showEditedDotInText);
+
+/// Recording geometry obtained from a platform cursor at the window's backing scale.
+struct NativeCursorArtwork {
+  std::string svg;
+  double hotspotX;
+  double hotspotY;
+  double width;
+  double height;
+};
+
+/// Identity of the cursor installed by the window system, or zero if unavailable.
+std::uintptr_t CurrentNativeCursorIdentity();
+/// Return the artwork, dimensions and hotspot of that installed cursor.
+std::optional<NativeCursorArtwork> ReadCurrentNativeCursorArtwork(double scale);
 
 /// Whether this platform/build drives native title-bar chrome (the edited
 /// dot and proxy icon). True only on macOS.

@@ -5,7 +5,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <format>
+#include <locale>
 #include <optional>
+#include <sstream>
 #include <utility>
 #include <vector>
 
@@ -411,7 +414,7 @@ std::vector<SelectionChromeSnapshot::ClipGuide> ProjectCachedClipGuidePaths(
   return guides;
 }
 
-void DrawClipGuidePaths(svg::RendererInterface& renderer, const SelectionChromeSnapshot& snapshot,
+void DrawClipGuidePaths(auto& renderer, const SelectionChromeSnapshot& snapshot,
                         double selectionStrokeWidthWorld) {
   if (snapshot.clipGuidesDoc.empty()) {
     return;
@@ -426,8 +429,7 @@ void DrawClipGuidePaths(svg::RendererInterface& renderer, const SelectionChromeS
   }
 }
 
-void DrawSelectedPathOutlines(svg::RendererInterface& renderer,
-                              const SelectionChromeSnapshot& snapshot,
+void DrawSelectedPathOutlines(auto& renderer, const SelectionChromeSnapshot& snapshot,
                               const svg::PaintParams& selectionPaint,
                               const svg::PaintParams& hiddenSelectionPaint) {
   if (snapshot.paths.empty()) {
@@ -1145,28 +1147,25 @@ Box2d OverlayRenderer::ChromeSquareForPoint(const SelectionChromeSnapshot& snaps
   return HandleBoxForCorner(pointDoc, drawScale.canvasScale);
 }
 
-void OverlayRenderer::drawChromeFromSnapshot(svg::RendererInterface& renderer,
-                                             const SelectionChromeSnapshot& snapshot) {
-  ZoneScopedN("OverlayRenderer::drawChromeFromSnapshot");
-  if (snapshot.paths.empty() && snapshot.clipGuidesDoc.empty() && snapshot.hoverPaths.empty() &&
-      snapshot.aabbsDoc.empty() && snapshot.hoverAabbsDoc.empty() &&
-      !snapshot.orientedBoundsDoc.has_value() && snapshot.handleAnchorsDoc.empty() &&
-      snapshot.pathAnchorPointsDoc.empty() && snapshot.pathControlLinesDoc.empty() &&
-      snapshot.pathControlPointsDoc.empty() && !snapshot.marqueeDoc.has_value() &&
-      !snapshot.lockedFlash.has_value() && !snapshot.livePathPreview.has_value() &&
-      !snapshot.penPreviewSegmentDoc.has_value() && !snapshot.penCloseAffordanceDoc.has_value() &&
-      !snapshot.textCaretDoc.has_value() && snapshot.textSelectionQuadsDoc.empty() &&
-      !snapshot.textFrameCornersDoc.has_value() && !snapshot.textBoxDragPreviewDoc.has_value() &&
-      snapshot.textBaselinesDoc.empty()) {
-    return;
-  }
-
-  // Every chrome size below is resolved against the transform this draw uses,
-  // never the one capture sampled with. That is what keeps handles at a
-  // constant screen size when the same snapshot is redrawn at a new zoom.
-  const ChromeDrawScale drawScale =
-      ChromeDrawScaleFor(snapshot.canvasFromDoc, snapshot.devicePixelRatio);
-
+namespace {
+bool NoSelectionGeometry(const SelectionChromeSnapshot& snapshot) {
+  return snapshot.paths.empty() && snapshot.clipGuidesDoc.empty() && snapshot.hoverPaths.empty() &&
+         snapshot.aabbsDoc.empty() && snapshot.hoverAabbsDoc.empty() &&
+         !snapshot.orientedBoundsDoc.has_value() && snapshot.handleAnchorsDoc.empty();
+}
+bool NoPathDecorations(const SelectionChromeSnapshot& snapshot) {
+  return snapshot.pathAnchorPointsDoc.empty() && snapshot.pathControlLinesDoc.empty() &&
+         snapshot.pathControlPointsDoc.empty() && !snapshot.marqueeDoc.has_value() &&
+         !snapshot.lockedFlash.has_value() && !snapshot.livePathPreview.has_value() &&
+         !snapshot.penPreviewSegmentDoc.has_value();
+}
+bool NoTextDecorations(const SelectionChromeSnapshot& snapshot) {
+  return !snapshot.penCloseAffordanceDoc.has_value() && !snapshot.textCaretDoc.has_value() &&
+         snapshot.textSelectionQuadsDoc.empty() && !snapshot.textFrameCornersDoc.has_value() &&
+         !snapshot.textBoxDragPreviewDoc.has_value() && snapshot.textBaselinesDoc.empty();
+}
+void DrawLivePathAndSelection(auto& renderer, const SelectionChromeSnapshot& snapshot,
+                              [[maybe_unused]] ChromeDrawScale drawScale) {
   // Live pen-path geometry first: it stands in for the (suppressed) document
   // raster of the edited path, so every chrome layer must draw on top of it.
   if (snapshot.livePathPreview.has_value()) {
@@ -1200,7 +1199,9 @@ void OverlayRenderer::drawChromeFromSnapshot(svg::RendererInterface& renderer,
       renderer.drawPath(svg::PathShape{&quad}, selectionFill.strokeParams);
     }
   }
-
+}
+void DrawTextBaselinesAndHover(auto& renderer, const SelectionChromeSnapshot& snapshot,
+                               [[maybe_unused]] ChromeDrawScale drawScale) {
   // Baseline underlay for selected text: drawn before every other chrome
   // layer so the selection rectangle, handles, and caret all read on top of
   // it. Guidance styling (translucent control-line stroke), not committed-
@@ -1236,7 +1237,9 @@ void OverlayRenderer::drawChromeFromSnapshot(svg::RendererInterface& renderer,
       renderer.drawRect(aabb, hoverBoundsPaint.strokeParams);
     }
   }
-
+}
+void DrawContoursAndPenGuides(auto& renderer, const SelectionChromeSnapshot& snapshot,
+                              [[maybe_unused]] ChromeDrawScale drawScale) {
   const svg::PaintParams selectionStrokePaint =
       MakeSelectionStrokePaint(drawScale.selectionStrokeWidthWorld);
   const svg::PaintParams displayNoneSelectionStrokePaint =
@@ -1270,7 +1273,9 @@ void OverlayRenderer::drawChromeFromSnapshot(svg::RendererInterface& renderer,
                             *snapshot.penCloseAffordanceDoc + halfSize),
                       affordancePaint.strokeParams);
   }
-
+}
+void DrawTextEditingChrome(auto& renderer, const SelectionChromeSnapshot& snapshot,
+                           [[maybe_unused]] ChromeDrawScale drawScale) {
   // Drag-to-create text-box preview: a crisp cyan frame (no fill - the
   // marquee is the one with the translucent fill + white outline), a
   // guidance first-baseline segment, and an I-beam marker (bar + serifs) at
@@ -1350,7 +1355,9 @@ void OverlayRenderer::drawChromeFromSnapshot(svg::RendererInterface& renderer,
     const Path caretPath = caretBuilder.build();
     renderer.drawPath(svg::PathShape{&caretPath}, caretPaint.strokeParams);
   }
-
+}
+void DrawPathHandles(auto& renderer, const SelectionChromeSnapshot& snapshot,
+                     [[maybe_unused]] ChromeDrawScale drawScale) {
   if (!snapshot.pathControlLinesDoc.empty()) {
     const svg::PaintParams pathControlLinePaint =
         MakePathControlLinePaint(drawScale.selectionStrokeWidthWorld);
@@ -1387,7 +1394,10 @@ void OverlayRenderer::drawChromeFromSnapshot(svg::RendererInterface& renderer,
                         pathAnchorPaint.strokeParams);
     }
   }
-
+}
+void DrawSelectionBoxes(auto& renderer, const SelectionChromeSnapshot& snapshot,
+                        [[maybe_unused]] ChromeDrawScale drawScale) {
+  const auto selectionStrokePaint = MakeSelectionStrokePaint(drawScale.selectionStrokeWidthWorld);
   // Selection AABBs: one rectangle per element, plus a single combined
   // envelope when there are multiple elements. Drawn in document space
   // with `canvasFromDoc` applied so they line up with the content
@@ -1418,7 +1428,9 @@ void OverlayRenderer::drawChromeFromSnapshot(svg::RendererInterface& renderer,
                         handlePaint.strokeParams);
     }
   }
-
+}
+void DrawInteractionFeedback(auto& renderer, const SelectionChromeSnapshot& snapshot,
+                             [[maybe_unused]] ChromeDrawScale drawScale) {
   // Marquee: translucent cyan fill + solid white outline. Two passes
   // (fill then stroke) - different fill/stroke paints per the legacy
   // ImGui styling.
@@ -1450,6 +1462,66 @@ void OverlayRenderer::drawChromeFromSnapshot(svg::RendererInterface& renderer,
     renderer.drawPath(svg::PathShape{&snapshot.lockedFlash->pathDoc},
                       lockedFlashPaint.strokeParams);
   }
+}
+void DrawSnapshot(auto& renderer, const SelectionChromeSnapshot& snapshot) {
+  ZoneScopedN("OverlayRenderer::drawChromeFromSnapshot");
+  if (NoSelectionGeometry(snapshot) && NoPathDecorations(snapshot) && NoTextDecorations(snapshot)) {
+    return;
+  }
+  const auto scale = ChromeDrawScaleFor(snapshot.canvasFromDoc, snapshot.devicePixelRatio);
+  DrawLivePathAndSelection(renderer, snapshot, scale);
+  DrawTextBaselinesAndHover(renderer, snapshot, scale);
+  DrawContoursAndPenGuides(renderer, snapshot, scale);
+  DrawTextEditingChrome(renderer, snapshot, scale);
+  DrawPathHandles(renderer, snapshot, scale);
+  DrawSelectionBoxes(renderer, snapshot, scale);
+  DrawInteractionFeedback(renderer, snapshot, scale);
+}
+struct SvgChrome {
+  std::string shapes;
+  std::string style;
+  void setTransform(const Transform2d&) {}
+  void setPaint(const svg::PaintParams& paint) {
+    const auto color = [](const auto& server) -> std::string {
+      const auto* solid = std::get_if<svg::PaintServer::Solid>(&server);
+      return solid ? solid->color.asRGBA().toHexString() : "none";
+    };
+    const auto& stroke = paint.strokeParams;
+    std::ostringstream attrs;
+    attrs.imbue(std::locale::classic());
+    attrs << " fill=\"" << color(paint.fill) << "\" stroke=\"" << color(paint.stroke)
+          << "\" stroke-width=\"" << stroke.strokeWidth << "\" stroke-linecap=\"" << stroke.lineCap
+          << "\" stroke-linejoin=\"" << stroke.lineJoin << "\" opacity=\"" << paint.opacity
+          << "\" fill-opacity=\"" << paint.fillOpacity << "\" stroke-opacity=\""
+          << paint.strokeOpacity << "\"";
+    if (!stroke.dashArray.empty()) {
+      attrs << " stroke-dasharray=\"";
+      for (double value : stroke.dashArray) {
+        attrs << value << " ";
+      }
+      attrs << "\"";
+    }
+    style = attrs.str();
+  }
+  void drawPath(const svg::PathShape& path, const svg::StrokeParams&) {
+    shapes += std::format("<path d=\"{}\"{}/>", path.path->toSVGPathData().str(), style);
+  }
+  void drawRect(const Box2d& rect, const svg::StrokeParams&) {
+    shapes += std::format("<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"{}/>", rect.topLeft.x,
+                          rect.topLeft.y, rect.width(), rect.height(), style);
+  }
+};
+}  // namespace
+
+void OverlayRenderer::drawChromeFromSnapshot(svg::RendererInterface& renderer,
+                                             const SelectionChromeSnapshot& snapshot) {
+  DrawSnapshot(renderer, snapshot);
+}
+
+std::string OverlayRenderer::serializeChrome(const SelectionChromeSnapshot& snapshot) {
+  SvgChrome svg;
+  DrawSnapshot(svg, snapshot);
+  return std::move(svg.shapes);
 }
 
 void OverlayRenderer::drawChromeWithTransform(

@@ -93,6 +93,9 @@ void ApplyMenuBarCommand(bool activated, MenuBarCommand command, const MenuBarSt
       return;
     case MenuBarCommand::ToggleLayoutLock: actions->toggleLayoutLock = true; return;
     case MenuBarCommand::ResetLayout: actions->resetLayout = true; return;
+    default:
+      actions->openSessionRecording = command == MenuBarCommand::OpenSessionRecording;
+      return;
   }
 }
 

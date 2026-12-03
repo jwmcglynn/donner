@@ -32,6 +32,13 @@
 
 namespace donner::editor {
 
+/// Copy an element subtree into another recording document.
+xml::XMLNode CloneRecordingElement(xml::XMLDocument& doc, const xml::XMLNode& source);
+
+/// Clone SVG artwork into a recording, scoping its IDs and stylesheet references.
+xml::XMLNode InlineRecordingArtwork(xml::XMLDocument& destination, std::string_view id,
+                                    const xml::XMLNode& root);
+
 /// Build a clipboard payload from the given selection (in paint order).
 ///
 /// Serializes each selected element subtree from the document source store. For

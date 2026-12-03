@@ -55,10 +55,49 @@ attributes accept mouse event names (`click`, `mouseover`, `mouseout`, `mousedow
 Clock lists, event offsets, syncbase references, and repeat-event timing are supported. CSS
 interaction pseudo-classes and script execution remain separate features. Middle-button or Space dragging and the wheel retain viewport navigation.
 
+Drag the playhead at the bottom of the canvas to seek forward or backward. Pause to inspect a frame, then press Play to resume from that time. Session recordings show one loop on the timeline.
+
 Preview captures bounded hit geometry with each rendered frame so queued clicks target the
 visible shape, including when that shape is moving. These geometry snapshots add no GPU readback.
 Secure SVG subdocuments do not accept interactive event dispatch. Focused contracts are covered by
 `//donner/editor/tests:async_svg_document_tests` and `//donner/editor/tests:editor_shell_tests`.
+
+### Compare Preview screenshots with Firefox
+
+Run the macOS screenshot test to compare the same SVG at fixed playback times. The default
+fixture moves a cursor through a referenced viewport and seeks backward. To compare another
+self-contained recording, make the SVG available as a Bazel file label and run
+
+```sh
+bazel test //donner/editor/wasm/tests:preview_firefox_screenshot_test \
+  --//donner/editor/wasm/tests:preview_comparison_svg=//your/package:recording.svg \
+  --test_env=DONNER_PREVIEW_TIMES=0,1.25,0.25
+```
+
+Use a macOS test runner with a graphics session. The harness uses the recording's intrinsic
+width and height (up to 2048 pixels per side), one device pixel per CSS pixel, and a self-contained
+SVG with a matching viewBox aspect ratio. Each timestamp waits for a presented Preview frame.
+Open `report.html` in the test outputs to inspect the full-resolution Firefox and Donner PNGs.
+`comparison.tsv` gives the exact pixelmatch count at each timestamp. A difference fails the test
+and retains a diff image. Differences can include renderer antialiasing.
+
+## Record an editing session
+
+Choose **File → Session Recording...** to open the controls above the canvas. Click **Record** to start the 3–2–1 countdown. Press **Esc** to cancel during the countdown.
+A filled red dot beside the timer indicates recording. Press **Esc** or click the stop square to
+choose a filename. The X closes the toolbar and stops an active recording. Reopen the toolbar and
+use the save icon to export that recording or reopen a canceled save dialog. On compact layouts the recording icon opens the same controls.
+
+Playback uses inline SVG shapes and SMIL animation tracks for changes to geometry, paint, and
+transforms. The recording also includes the canvas cursor and selection overlays. The initial
+visible document rectangle sets the capture bounds. Image elements come from the source artwork.
+
+Recorded text uses the editor's positioned glyph outlines when available, so playback preserves the
+font metrics used by the selection handles. On macOS, the I-beam uses the system cursor artwork
+and hotspot. Recording reuses unchanged canvas controls and document geometry across samples.
+
+Recording runs in Edit mode and stops after 30 seconds or 32 MiB of retained frame data.
+Playback loops in SVG viewers with SMIL support.
 
 ## Building
 

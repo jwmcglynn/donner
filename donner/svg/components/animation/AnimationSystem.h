@@ -3,6 +3,7 @@
 
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
@@ -46,6 +47,9 @@ bool IsAnimationInSvgNamespace(Registry& registry, Entity entity);
 /// Evaluates declarative SVG animation elements at a document time and applies their values.
 class AnimationSystem {
 public:
+  /// Resolved scrub range in seconds and whether all intervals share one repeating period.
+  static std::pair<double, bool> previewRange(Registry& registry);
+
   /**
    * Advance all animations to the given document time.
    *

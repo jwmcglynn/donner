@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -54,6 +55,8 @@
 #include "donner/editor/SamplePickerController.h"
 #include "donner/editor/SamplePickerPresenter.h"
 #include "donner/editor/SelectTool.h"
+#include "donner/editor/SessionSvgRecording.h"
+#include "donner/editor/SessionUiShapes.h"
 #include "donner/editor/SidebarPresenter.h"
 #include "donner/editor/SourceDiagnosticsPanel.h"
 #include "donner/editor/SourceStructuralMove.h"
@@ -94,6 +97,7 @@ class DocumentPresentationCompositor;
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 class NativeMenuMac;
 #endif
+enum class ToolbarIcon : std::uint8_t;
 
 namespace internal {
 struct DocumentLoadFailureNotice;
@@ -496,6 +500,7 @@ private:
   void consumeBrowserFileResult(BrowserFileDialog::Result result);
   void finishBrowserSave(const BrowserFileDialog::Result& result);
   void servicePendingBrowserSave();
+  std::optional<std::string> prepareBrowserSaveSource(std::string* error, bool* retry);
   void requestBrowserSave(bool saveAs);
   std::optional<std::string> prepareViewportExportSource(std::string* error, bool* retryWhenReady);
   /// Result of writing a path chosen in a native save panel.
@@ -512,10 +517,34 @@ private:
   /// When \p includeOverlay is true, the export also serializes the current
   /// editor selection overlay; otherwise it is content-only.
   void requestExportViewportSvg(bool includeOverlay = false, std::string error = std::string());
-  /// Generate the viewport SVG content and write it to \p path. Returns false
-  /// and sets \p error on failure (mirrors \ref trySavePath's contract).
-  bool tryExportViewportSvgToPath(std::string_view path, std::string* error,
-                                  bool* retryWhenReady = nullptr);
+  /// Write the document or export requested by the save dialog.
+  bool trySaveDialogPath(std::string_view path, std::string* error, bool* retryWhenReady = nullptr);
+  [[nodiscard]] bool supportsSessionRecordingControls() const;
+  [[nodiscard]] bool canStartSessionRecording() const;
+  void openSessionRecordingToolbar();
+  void applyTextFrameCursor(const SelectionTransformHandleIntent& textFrameIntent);
+  void applySessionRecordingToolbarAction(const MenuBarActions& menuActions);
+  void renderCompactRecordingButton(float targetSize, float gap);
+  void startSessionRecording();
+  /// Close the timeline at \p now while retaining captured frames for export.
+  void stopSessionRecording(std::chrono::steady_clock::time_point now);
+  void requestExportSessionRecording();
+  /// Sample the vector artwork and editor overlays at the recording cadence.
+  void requestSessionFrame();
+  void appendSessionVectorFrame(SessionSvgRecording::Time elapsed, const FramePresentation& frame);
+  std::shared_ptr<const std::string> sessionArtworkFor(const FramePresentation& frame);
+  [[nodiscard]] bool sessionArtworkMatches(std::uint64_t version, const Box2d& bounds,
+                                           std::span<const PresentationPose> poses) const;
+  void stopSessionRecordingForPreview(bool enabled);
+  void registerSessionUiTexture(std::uint64_t stableId, ImTextureID texture);
+  [[nodiscard]] bool sessionUiCaptureDue() const;
+  void captureCanvasControls(unsigned firstIndex);
+  void renderSessionRecordingNotice();
+  void renderSessionRecordingToolbar(float menuBottom);
+  void renderSessionRecordingControls();
+  void advanceSessionCountdown();
+  bool takeSessionEscape();
+  std::optional<float> nextSessionCountdownWake() const;
   bool synchronizeSourceBeforeSave(std::string* error, bool* retryWhenReady = nullptr);
   void updateWindowTitle();
   void requestHistoryAction(HistoryAction action);
@@ -625,6 +654,7 @@ private:
     float originY;
     float height;
     EditorMainPaneLayout panes;
+    float recordingToolbarHeight = 0.0f;
   };
   void adoptPresentedSample();
   void flushIdleDocumentMutations();
@@ -796,6 +826,21 @@ private:
   bool animationPreview_ = false;
   bool animationResetPending_ = false;
   double animationPreviewStartSeconds_ = 0.0;
+  bool previewPaused_ = false;
+  bool previewDragging_ = false;
+  std::optional<double> pendingPreviewSeek_;
+  std::optional<AsyncSVGDocument::PreviewRange> previewRange_;
+  AsyncSVGDocument::AnimationFrameSchedule previewSchedule_;
+  std::uint64_t previewScheduleVersion_ = 0;
+  AsyncSVGDocument::AnimationFrameSchedule previewFrameSchedule();
+  void restartPreviewClock(double nowSeconds);
+  bool holdPreviewTransport(double nowSeconds);
+  std::optional<float> nextPlayingWakeSeconds();
+  void renderPreviewTransport();
+  double displayedPreviewTime(double nowSeconds) const;
+  void renderPreviewPlayhead(double nowSeconds, bool showTimes);
+  void togglePreviewPlayback(double now);
+  bool servicePreviewSeek(double now);
   double animationPreviewLastTime_ = -1.0;
   std::uint64_t animationPreviewDocumentGeneration_ = 0;
 
@@ -1113,15 +1158,31 @@ private:
   std::optional<EditorShellDocumentReplayInput> pendingDocumentSpaceReplayInput_;
   bool textChromeMeasurementBlockedForReplay_ = false;
 #endif
-  /// True while the save modal is being used for File → Export Viewport as SVG
-  /// rather than an ordinary document save. Routes the dialog's write callback
-  /// to \ref tryExportViewportSvgToPath.
-  bool pendingViewportExport_ = false;
-  /// True when the pending viewport export should include the editor selection
-  /// overlay (File → Export Viewport as SVG (with overlay)). Drives
-  /// \ref ViewportExportOptions::includeSelectionOverlay and the
-  /// capture-at-export-time overlay snapshot in \ref tryExportViewportSvgToPath.
-  bool pendingViewportExportOverlay_ = false;
+  /// Selects what the current save dialog writes.
+  enum class SaveTarget { Document, Viewport, ViewportWithOverlay, Session };
+  SaveTarget saveTarget_ = SaveTarget::Document;
+  SessionSvgRecording sessionRecording_;
+  SessionArtworkCapture sessionArtworkCapture_;
+  bool sessionTrailingCapture_ = false;
+  bool sessionSavedTexturedLines_ = true;
+  bool sessionRecordingToolbarOpen_ = false;
+  bool sessionStopRequested_ = false;
+  std::optional<std::chrono::steady_clock::time_point> sessionCountdownEnd_;
+  std::optional<std::chrono::steady_clock::time_point> sessionRecordingStart_;
+  std::chrono::steady_clock::time_point nextSessionCapture_;
+  SessionSvgRecording::Time sessionRecordingEnd_{0};
+  std::shared_ptr<const std::string> sessionArtwork_;
+  std::uint64_t sessionArtworkVersion_ = 0;
+  Box2d sessionArtworkBounds_;
+  std::vector<PresentationPose> sessionArtworkPoses_;
+  std::map<ImTextureID, std::string> sessionUiTextures_;
+  SessionUiShapeCache sessionUiCache_;
+  std::string sessionControlsSvg_;
+  std::map<std::pair<std::uintptr_t, double>, SessionSvgRecording::Pointer> nativeCursorCache_;
+  std::optional<SessionSvgRecording::Pointer> captureSessionPointer(const Box2d& region);
+  std::optional<SessionSvgRecording::Pointer> installedSessionCursor();
+  std::string sessionRecordingPath_;
+  std::string sessionRecordingNotice_;
   /// Chosen native save path awaiting a render/font readiness retry.
   std::optional<std::string> pendingNativeSavePath_;
   /// The document selected in the native panel; a later document must not inherit its path.

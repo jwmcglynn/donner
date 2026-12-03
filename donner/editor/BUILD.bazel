@@ -152,6 +152,25 @@ donner_cc_library(
     ],
 )
 
+donner_cc_library(
+    name = "session_svg_recording",
+    srcs = ["SessionSvgRecording.cc", "SessionShapeTimeline.cc"],
+    hdrs = ["SessionSvgRecording.h", "SessionShapeTimeline.h"],
+    deps = [
+        ":overlay_renderer",
+        ":text_to_outlines",
+        ":presentation_pose",
+        ":shape_clipboard_commands",
+        "//donner/css/parser",
+        "//donner/svg/parser",
+        ":viewport_state",
+        "//donner/base",
+        "//donner/base/encoding:base64",
+        "//donner/base/xml",
+        "//donner/svg",
+    ],
+)
+
 # Viewport SVG export. Content-only: copies source SVG children into a clipped
 # group cropped to the viewport, with an optional overlay group for the
 # serialized selection chrome.
@@ -1291,10 +1310,12 @@ donner_cc_library(
     name = "editor_shell",
     srcs = [
         "EditorShell.cc",
+        "SessionUiShapes.cc",
         "FillStrokeWidget.cc",
     ],
     hdrs = [
         "EditorShell.h",
+        "SessionUiShapes.h",
         "EditorShellInternal.h",
         "FillStrokeWidget.h",
     ],
@@ -1304,6 +1325,7 @@ donner_cc_library(
         "//conditions:default": [],
     }),
     deps = [
+        "@stb//:truetype",
         ":attribute_writeback",
         ":browser_file_dialog",
         ":canvas_scrollbars",
@@ -1353,6 +1375,7 @@ donner_cc_library(
         ":select_tool",
         ":selection_transform_handles",
         ":serial_renderer",
+        ":session_svg_recording",
         ":shape_clipboard_commands",
         ":shape_clipboard_payload",
         ":sidebar_presenter",

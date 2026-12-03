@@ -3,6 +3,7 @@
 /// Internal bridge exposing `components::AnimationSystem::nextAnimationFrameTime` to the editor.
 
 #include <optional>
+#include <utility>
 
 #include "donner/base/EcsRegistry.h"
 
@@ -19,5 +20,8 @@ namespace donner::svg::internal {
  * @return Next change time in seconds, or `std::nullopt` if nothing changes in the future.
  */
 std::optional<double> NextAnimationFrameTime(Registry& registry);
+
+/// Preview transport extent and common-loop flag; caller holds document write access.
+std::pair<double, bool> PreviewRange(Registry& registry);
 
 }  // namespace donner::svg::internal

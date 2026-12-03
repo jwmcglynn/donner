@@ -13,6 +13,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/css/Token.h"
+#include "donner/css/parser/StylesheetParser.h"
 #include "donner/css/parser/details/Tokenizer.h"
 #include "donner/editor/EditorParseOptions.h"
 #include "donner/svg/SVGGElement.h"
@@ -608,7 +609,98 @@ std::vector<svg::SVGElement> collectPastedElements(
   return elements;
 }
 
+void ScopeSelectors(xml::XMLNode node, std::string_view scope) {
+  if (isStyleElement(node)) {
+    for (auto child = node.firstChild(); child; child = child->nextSibling()) {
+      if (!isTextOrCDataNode(*child)) {
+        continue;
+      }
+      std::string text = child->value().value_or(RcString()).str();
+      ParseWarningSink warnings = ParseWarningSink::Disabled();
+      const auto sheet = css::parser::StylesheetParser::Parse(text, warnings);
+      std::vector<std::size_t> starts;
+      for (const auto& rule : sheet.rules()) {
+        for (const auto& range : rule.selectorEntrySourceRanges) {
+          if (range.start.offset) {
+            starts.push_back(*range.start.offset);
+          }
+        }
+      }
+      std::sort(starts.rbegin(), starts.rend());
+      for (const auto start : starts) {
+        text.insert(start, std::string("#") + std::string(scope) + " ");
+      }
+      child->setValue(std::string_view(text));
+    }
+  }
+}
+void ScopeRecordingStyle(xml::XMLNode node, std::string_view scope) {
+  ScopeSelectors(node, scope);
+  for (auto child = node.firstChild(); child;) {
+    auto next = child->nextSibling();
+    if (child->type() == xml::XMLNode::Type::Element) {
+      const auto tag = child->tagName();
+      if (tag.name == "script" || tag.name == "foreignObject") {
+        child->remove();
+      } else {
+        ScopeRecordingStyle(*child, scope);
+      }
+    }
+    child = next;
+  }
+  for (const auto& attr : node.attributes()) {
+    if (std::string_view(attr.name).starts_with("on") ||
+        (node.tagName().name == "a" && isHrefAttribute(attr))) {
+      node.removeAttribute(attr);
+    }
+  }
+}
 }  // namespace
+
+xml::XMLNode CloneRecordingElement(xml::XMLDocument& doc, const xml::XMLNode& source) {
+  return cloneElementWithRenames(doc, source, {});
+}
+
+xml::XMLNode InlineRecordingArtwork(xml::XMLDocument& doc, std::string_view id,
+                                    const xml::XMLNode& root) {
+  std::vector<std::string> ids;
+  VectorSet<std::string> refs;
+  collectFragmentIdsAndRefs(root, ids, refs);
+  VectorMap<std::string, std::string> names;
+  for (const auto& original : ids) {
+    names.insertOrAssign(original, std::string(id) + "-" + original);
+  }
+  auto copy = cloneElementWithRenames(doc, root, names);
+  if (!copy.getAttribute("viewBox")) {
+    copy.setAttribute("viewBox", "0 0 " + copy.getAttribute("width").value_or(RcString("1")).str() +
+                                     " " +
+                                     copy.getAttribute("height").value_or(RcString("1")).str());
+  }
+  copy.setAttribute("width", "1");
+  copy.setAttribute("height", "1");
+  copy.setAttribute("preserveAspectRatio", "none");
+  ScopeRecordingStyle(copy, id);
+  auto group = xml::XMLNode::CreateElementNode(doc, "g");
+  group.setAttribute("id", id);
+  group.appendChild(copy);
+  return group;
+}
+
+std::string MakeSessionSvgAsset(std::string_view id, std::string_view source) {
+  auto parsed = xml::XMLParser::Parse(source);
+  if (parsed.hasError()) {
+    return {};
+  }
+  auto root = parsed.result().root().firstChild();
+  while (root && root->type() != xml::XMLNode::Type::Element) {
+    root = root->nextSibling();
+  }
+  if (!root) {
+    return {};
+  }
+  xml::XMLDocument doc;
+  return InlineRecordingArtwork(doc, id, *root).serializeToString(0, false).str();
+}
 
 std::optional<ShapeClipboardPayload> copySelectionToPayload(
     const svg::SVGDocument& document, const std::vector<svg::SVGElement>& selection) {

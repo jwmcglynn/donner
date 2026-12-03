@@ -3407,6 +3407,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     const bool hasViewportClip = instance.clipRect.has_value();
     if (hasViewportClip) {
       ResolvedClip viewportClip;
+      renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
       viewportClip.clipRect = instance.clipRect;
       renderer_.pushClip(viewportClip);
     }
@@ -4280,12 +4281,10 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
       continue;
     }
 
-    // Viewport clip rect is in the parent's coordinate space (includes x,y positioning).
-    // Apply before the entity's own setTransform, so the clip is established with whatever
-    // matrix was left from the previous element (which shares the parent's transform).
     const bool hasViewportClip = instance.clipRect.has_value();
     if (hasViewportClip) {
       ResolvedClip viewportClip;
+      renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
       viewportClip.clipRect = instance.clipRect;
       renderer_.pushClip(viewportClip);
     }

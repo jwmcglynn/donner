@@ -56,6 +56,7 @@
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererImageIO.h"
+#include "donner/svg/renderer/tests/RendererImageTestUtils.h"
 #ifdef DONNER_EDITOR_WGPU
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
@@ -1033,6 +1034,10 @@ public:
   static void SetAnimationPreview(EditorShell& shell, bool enabled) {
     shell.setAnimationPreview(enabled);
   }
+  static void SeekPausedPreview(EditorShell& shell, double seconds) {
+    shell.previewPaused_ = true;
+    shell.pendingPreviewSeek_ = seconds;
+  }
   static void AdvanceAnimationPreview(EditorShell& shell, double nowSeconds,
                                       EditorFrameKind frameKind = EditorFrameKind::Scheduled) {
     shell.advanceAnimationPreview(nowSeconds, frameKind);
@@ -1373,15 +1378,36 @@ public:
 
   static bool TryExportViewportSvgToPath(EditorShell& shell, std::string_view path,
                                          std::string* error) {
-    return shell.tryExportViewportSvgToPath(path, error);
+    return shell.trySaveDialogPath(path, error);
   }
 
+  static bool CanUseRecordingControls(const EditorShell& shell) {
+    return shell.supportsSessionRecordingControls();
+  }
+
+  static void OpenRecordingToolbar(EditorShell& shell) {
+    shell.applyMenuActions(MenuBarActions{.openSessionRecording = true});
+  }
+
+  static bool CountingDown(const EditorShell& shell) {
+    return shell.sessionCountdownEnd_.has_value();
+  }
+
+  static bool RecordedLoupe(const EditorShell& shell) {
+    return shell.sessionRecording_.toSvg(std::chrono::milliseconds(1000)).find("#1a1d22f6") !=
+           std::string::npos;
+  }
+  static bool SessionHasFrame(const EditorShell& shell) { return !shell.sessionRecording_.empty(); }
+
+  static void ExportSessionRecording(EditorShell& shell) { shell.requestExportSessionRecording(); }
+
   static bool PendingViewportExport(const EditorShell& shell) {
-    return shell.pendingViewportExport_;
+    return shell.saveTarget_ == EditorShell::SaveTarget::Viewport ||
+           shell.saveTarget_ == EditorShell::SaveTarget::ViewportWithOverlay;
   }
 
   static bool PendingViewportExportOverlay(const EditorShell& shell) {
-    return shell.pendingViewportExportOverlay_;
+    return shell.saveTarget_ == EditorShell::SaveTarget::ViewportWithOverlay;
   }
 
   static bool OpenFileModalRequested(const EditorShell& shell) {
@@ -4873,6 +4899,7 @@ TEST(EditorShellTest, ViewportSvgExportRequestsAndWritesCroppedSvg) {
   {
     EditorShell invalidShell(window, OptionsWithSource("<svg><rect></svg>", "broken.svg"));
     ASSERT_TRUE(invalidShell.valid());
+    EditorShellTestAccess::RequestExportViewportSvg(invalidShell, /*includeOverlay=*/false);
     EXPECT_FALSE(EditorShellTestAccess::TryExportViewportSvgToPath(invalidShell,
                                                                    exportPath.string(), &error));
     EXPECT_EQ(error, "No document is open to export.");
@@ -4901,9 +4928,257 @@ TEST(EditorShellTest, ViewportSvgExportRequestsAndWritesCroppedSvg) {
   EXPECT_NE(exported.find("target"), std::string::npos);
 
   error.clear();
+  EditorShellTestAccess::RequestExportViewportSvg(shell, /*includeOverlay=*/false);
   EXPECT_FALSE(EditorShellTestAccess::TryExportViewportSvgToPath(
       shell, TempPathForTest("missing_directory/viewport.svg").string(), &error));
   EXPECT_FALSE(error.empty());
+}
+
+namespace {
+void ClickAt(gui::EditorWindow& window, EditorShell& shell, const ImVec2& pos);
+}
+TEST(EditorShellTest, SessionUiReusesUnchangedGlyphsAndGeometry) {
+  auto window = MakeHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  RunShellFrame(window, shell);
+  window.beginFrame();
+  auto& list = *ImGui::GetForegroundDrawList();
+  const auto first = list.IdxBuffer.Size;
+  list.AddText(ImVec2(40, 60), IM_COL32_WHITE, "SVG  100%  Recording");
+  list.AddRectFilled(ImVec2(40, 90), ImVec2(240, 120), IM_COL32_WHITE, 4);
+  const Box2d crop = Box2d::FromXYWH(0, 0, 300, 160);
+  const auto expected = CaptureSessionUiShapes(list, first, crop, {});
+  ASSERT_FALSE(expected.empty());
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < 100; ++i) {
+    ASSERT_EQ(CaptureSessionUiShapes(list, first, crop, {}), expected);
+  }
+  const auto before = std::chrono::steady_clock::now();
+  SessionUiShapeCache cache;
+  for (int i = 0; i < 100; ++i) {
+    ASSERT_EQ(cache.capture(list, first, crop, {}), expected);
+  }
+  const auto after = std::chrono::steady_clock::now();
+  RecordProperty("uncached_ui_us",
+                 std::chrono::duration_cast<std::chrono::microseconds>(before - start).count());
+  RecordProperty("cached_ui_us",
+                 std::chrono::duration_cast<std::chrono::microseconds>(after - before).count());
+  list.AddCircleFilled(ImVec2(20, 20), 8, IM_COL32_WHITE);
+  EXPECT_NE(cache.capture(list, first, crop, {}), expected);
+  window.endFrame();
+}
+
+// Driven by the Firefox screenshot test. Each seek must reach the presented frame before readback.
+TEST(EditorShellTest, DISABLED_ComparePreviewScreenshots) {
+  const char* fixture = std::getenv("DONNER_PREVIEW_SVG");
+  const char* directory = std::getenv("TEST_UNDECLARED_OUTPUTS_DIR");
+  ASSERT_NE(fixture, nullptr);
+  ASSERT_NE(directory, nullptr);
+  const std::filesystem::path output(directory);
+  std::ifstream samples(output / "samples.txt");
+  std::ofstream report(output / "comparison.tsv");
+  report << "index\tseconds\tdifferent_pixels\n";
+  int width = 0, height = 0;
+  ASSERT_TRUE(samples >> width >> height);
+  ASSERT_GT(width, 0);
+  ASSERT_GT(height, 0);
+  gui::EditorWindow window(TestWindowOptions({.title = "SVG preview comparison",
+                                              .initialWidth = width + 640,
+                                              .initialHeight = height + 160,
+                                              .forceOffscreenRenderTarget = true,
+                                              .enableFramebufferReadback = true},
+                                             1.0));
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(ReadTextFile(fixture)));
+  EditorShellTestAccess::DropBackgroundFontPreviews(shell);
+  RunShellFrame(window, shell);
+  EditorShellTestAccess::SetAnimationPreview(shell, true);
+  // Freeze playback before waiting for the initial frame of a busy animation.
+  EditorShellTestAccess::SeekPausedPreview(shell, 0.0);
+  ASSERT_TRUE(tests::WaitUntil([&] {
+    RunShellFrame(window, shell);
+    return EditorShellTestAccess::PreviewInputReady(shell);
+  }));
+  auto view = shell.viewportForReadback();
+  ASSERT_GT(view.documentViewBox.width(), 0);
+  view.zoom = width / view.documentViewBox.width();
+  view.panDocPoint = view.documentViewBox.topLeft;
+  view.panScreenPoint = Vector2d(std::ceil((view.paneOrigin.x + 1) / 32) * 32,
+                                 std::ceil((view.paneOrigin.y + 1) / 32) * 32);
+  ASSERT_NEAR(view.imageScreenRect().height(), height, 0.01);
+  ASSERT_TRUE((Box2d(view.paneOrigin, view.paneOrigin + view.paneSize))
+                  .contains(view.imageScreenRect().bottomRight));
+  shell.overrideViewportForReplay(view);
+  int index = 0;
+  double seconds;
+  while (samples >> seconds) {
+    SCOPED_TRACE(seconds);
+    EditorShellTestAccess::SeekPausedPreview(shell, seconds);
+    ASSERT_TRUE(tests::WaitUntil([&] {
+      RunShellFrame(window, shell);
+      return EditorShellTestAccess::PreviewInputReady(shell) &&
+             EditorShellTestAccess::App(shell).document().document().currentTime() == seconds;
+    }));
+    const auto frame = CaptureShellFrame(window, shell, true);
+    ASSERT_FALSE(frame.empty());
+    const auto rect = shell.viewportForReadback().imageScreenRect();
+    const auto bitmap =
+        tests::CropBitmap(frame, Vector2i(std::lround(rect.topLeft.x), std::lround(rect.topLeft.y)),
+                          Vector2i(width, height));
+    const auto actual = output / std::format("donner-{}.png", index);
+    ASSERT_TRUE(svg::RendererImageIO::writeRgbaPixelsToPngFile(actual.c_str(), bitmap.pixels, width,
+                                                               height, bitmap.rowBytes / 4));
+    auto reference = svg::RendererImageTestUtils::readRgbaImageFromPngFile(
+        (output / std::format("firefox-{}.png", index)).c_str());
+    ASSERT_TRUE(reference);
+    svg::RendererBitmap expected{Vector2i(reference->width, reference->height),
+                                 std::move(reference->data), reference->strideInPixels * 4u,
+                                 svg::AlphaType::Unpremultiplied};
+    int different = -1;
+    tests::CompareBitmapToBitmap(bitmap, expected, std::format("seek-{}", index),
+                                 tests::PixelmatchIdentityParams(), &different);
+    report << index << '\t' << seconds << '\t' << different << '\n';
+    ++index;
+  }
+  EXPECT_GT(index, 0);
+}
+TEST(EditorShellTest, PreviewTransportSeeksForwardAndBackwardWhilePaused) {
+  gui::EditorWindow window(TestWindowOptions({.title = "Preview transport",
+                                              .initialWidth = 1200,
+                                              .initialHeight = 720,
+                                              .forceOffscreenRenderTarget = true,
+                                              .enableFramebufferReadback = true},
+                                             1.0));
+  ASSERT_TRUE(window.valid());
+  constexpr std::string_view source =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <rect width="100" height="100"><animate attributeName="fill" values="red;blue"
+      dur="10s" calcMode="discrete" repeatCount="indefinite"/></rect></svg>)";
+  EditorShell shell(window, OptionsWithSource(source));
+  RunShellFrame(window, shell);
+  EditorShellTestAccess::SetAnimationPreview(shell, true);
+  auto settle = [&] {
+    for (int i = 0; i < 200; ++i) {
+      RunShellFrame(window, shell);
+      if (EditorShellTestAccess::PreviewInputReady(shell)) {
+        return;
+      }
+    }
+  };
+  settle();
+  RunShellFrame(window, shell);
+  const auto* bar = ImGui::FindWindowByName("##preview_transport");
+  ASSERT_NE(bar, nullptr);
+  const float y = bar->Pos.y + bar->Size.y * 0.5f;
+  auto click = [&](float x) {
+    ClickAt(window, shell, {bar->Pos.x + x, y});
+    settle();
+  };
+  click(30);
+  click(bar->Size.x * 0.63f);
+  auto& doc = EditorShellTestAccess::App(shell).document();
+  const double later = doc.document().currentTime();
+  EXPECT_GT(later, 5);
+  click(bar->Size.x * 0.3f);
+  const double earlier = doc.document().currentTime();
+  EXPECT_GT(earlier, 0);
+  EXPECT_LT(earlier, later);
+  EditorShellTestAccess::AdvanceAnimationPreview(shell, PreviewSteadyClockSeconds() + 5);
+  EXPECT_DOUBLE_EQ(doc.document().currentTime(), earlier);
+  if (const char* dir = std::getenv("TEST_UNDECLARED_OUTPUTS_DIR")) {
+    const auto frame = CaptureShellFrame(window, shell);
+    const auto path = std::filesystem::path(dir) / "preview-transport.png";
+    EXPECT_TRUE(svg::RendererImageIO::writeRgbaPixelsToPngFile(
+        path.c_str(), frame.pixels, frame.dimensions.x, frame.dimensions.y, frame.rowBytes / 4));
+  }
+  click(30);
+  EditorShellTestAccess::AdvanceAnimationPreview(shell, PreviewSteadyClockSeconds() + 6);
+  EXPECT_GT(doc.document().currentTime(), earlier);
+  EXPECT_EQ(doc.document().source(), source);
+}
+
+TEST(EditorShellTest, SessionExportPreservesDocumentPathAndDirtyState) {
+  gui::EditorWindow window(TestWindowOptions({.title = "Session recording toolbar",
+                                              .initialWidth = 800,
+                                              .initialHeight = 600,
+                                              .forceOffscreenRenderTarget = true,
+                                              .enableFramebufferReadback = true},
+                                             kTestContentScale));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "source.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  RunShellFrame(window, shell);
+  EditorShellTestAccess::OpenRecordingToolbar(shell);
+  RunShellFrame(window, shell);
+  RunShellFrame(window, shell);
+  ASSERT_FALSE(EditorShellTestAccess::SessionHasFrame(shell));
+  const auto* toolbar = ImGui::FindWindowByName("##session_recording_toolbar");
+  ASSERT_NE(toolbar, nullptr);
+  const Box2d art = SessionSvgRecording::CaptureRegion(shell.viewportForReadback(), {});
+  EXPECT_NEAR(toolbar->Pos.x, art.topLeft.x, 1.0);
+  ASSERT_LE(toolbar->Pos.y + toolbar->Size.y, art.topLeft.y);
+  if (const char* directory = std::getenv("TEST_UNDECLARED_OUTPUTS_DIR")) {
+    const auto frame = CaptureShellFrame(window, shell);
+    const auto file = std::filesystem::path(directory) / "recording-toolbar.png";
+    EXPECT_TRUE(svg::RendererImageIO::writeRgbaPixelsToPngFile(
+        file.c_str(), frame.pixels, frame.dimensions.x, frame.dimensions.y, frame.rowBytes / 4));
+  }
+  ClickAt(window, shell, {toolbar->Pos.x + toolbar->Size.x - 24, toolbar->Pos.y + 20});
+  RunShellFrame(window, shell);
+  EXPECT_FALSE(toolbar->Active);
+  EditorShellTestAccess::OpenRecordingToolbar(shell);
+  RunShellFrame(window, shell);
+  ClickAt(window, shell, ImVec2(toolbar->Pos.x + 24, toolbar->Pos.y + 20));
+  ASSERT_TRUE(EditorShellTestAccess::CountingDown(shell));
+  EXPECT_FALSE(EditorShellTestAccess::SessionHasFrame(shell));
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
+  RunShellFrame(window, shell);
+  EXPECT_FALSE(EditorShellTestAccess::CountingDown(shell));
+  EXPECT_FALSE(EditorShellTestAccess::SaveFileModalRequested(shell));
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
+  RunShellFrame(window, shell);
+  ClickAt(window, shell, ImVec2(toolbar->Pos.x + 24, toolbar->Pos.y + 20));
+  ASSERT_TRUE(tests::WaitUntil([&] {
+    window.pollIdleGpu();
+    RunShellFrame(window, shell);
+    return EditorShellTestAccess::SessionHasFrame(shell);
+  }));
+  ASSERT_TRUE(EditorShellTestAccess::ArmEyedropper(shell, false));
+  const auto center = (art.topLeft + art.bottomRight) * 0.5;
+  ImGui::GetIO().AddMousePosEvent(center.x, center.y);
+  ASSERT_TRUE(tests::WaitUntil([&] {
+    RunShellFrame(window, shell);
+    return EditorShellTestAccess::RecordedLoupe(shell);
+  }));
+  if (const char* directory = std::getenv("TEST_UNDECLARED_OUTPUTS_DIR")) {
+    const auto frame = CaptureShellFrame(window, shell);
+    EXPECT_TRUE(svg::RendererImageIO::writeRgbaPixelsToPngFile(
+        (std::filesystem::path(directory) / "recording-active.png").c_str(), frame.pixels,
+        frame.dimensions.x, frame.dimensions.y, frame.rowBytes / 4));
+  }
+  app.markDirty();
+  RunShellFrame(window, shell);
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
+  RunShellFrame(window, shell);
+  ASSERT_TRUE(EditorShellTestAccess::SaveFileModalRequested(shell));
+
+  std::string error;
+  const auto exportPath = TempPathForTest("session.svg");
+  EditorShellTestAccess::QueueNativeSaveSelection(shell, exportPath.string());
+  EXPECT_EQ(EditorShellTestAccess::TryPendingNativeSave(shell, &error),
+            EditorShellTestAccess::NativeSaveOutcome::Saved)
+      << error;
+  const std::string recording = ReadTextFile(exportPath);
+  EXPECT_THAT(recording, testing::Not(testing::HasSubstr("<image")));
+  EXPECT_THAT(recording, testing::HasSubstr("id=\"artwork0\""));
+  EXPECT_THAT(recording, testing::Not(testing::HasSubstr("data:image/png")));
+  EXPECT_TRUE(app.isDirty());
+  EXPECT_THAT(app.currentFilePath(), testing::Optional(testing::StrEq("source.svg")));
 }
 
 TEST(EditorShellTest, ViewportSvgExportRequestUsesUntitledDocument) {
@@ -10584,8 +10859,8 @@ ImVec2 CompactTopBarButtonCenter(const gui::EditorWindow& window, const EditorSh
   const EditorAdaptiveUiLayout& layout = EditorShellTestAccess::AdaptiveUiLayout(shell);
   const float targetSize = std::max(44.0f, layout.toolButtonSize);
   constexpr float kButtonGap = 4.0f;
-  constexpr int kButtonCount = 5;
-  const float controlsWidth = targetSize * kButtonCount + kButtonGap * (kButtonCount - 1);
+  const int buttonCount = EditorShellTestAccess::CanUseRecordingControls(shell) ? 6 : 5;
+  const float controlsWidth = targetSize * buttonCount + kButtonGap * (buttonCount - 1);
   const float controlsX =
       std::max(8.0f, static_cast<float>(window.windowSize().x) - controlsWidth - 8.0f);
   const float x = controlsX + static_cast<float>(buttonIndex) * (targetSize + kButtonGap);

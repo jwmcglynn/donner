@@ -543,9 +543,11 @@ Transform2d LayoutSystem::getEntityContentFromEntityTransform(EntityHandle entit
     } else {
       return elementContentFromViewBox;
     }
-  } else if (UTILS_PREDICT_FALSE(entity.all_of<ShadowTreeRootComponent>())) {
+  } else if (const auto* shadow = entity.try_get<ShadowEntityComponent>()) {
+    // Descendants of a use instance carry their SVG geometry on the source element.
+    // A nested svg still contributes its own viewport transform inside a referenced group.
     return getEntityContentFromEntityTransform(
-        EntityHandle(*entity.registry(), entity.get<ShadowEntityComponent>().lightEntity));
+        EntityHandle(*entity.registry(), shadow->lightEntity));
   } else if (entity.all_of<SizedElementComponent>() &&
              entity.registry()->ctx().get<SVGDocumentContext>().rootEntity != entity.entity()) {
     const SizedElementComponent& sizedElement = entity.get<SizedElementComponent>();
@@ -940,6 +942,10 @@ std::optional<Box2d> LayoutSystem::clipRect(EntityHandle handle) const {
   // Check for shadow sized element component
   if (const auto* shadowSizedElement = handle.try_get<ComputedShadowSizedElementComponent>()) {
     return shadowSizedElement->bounds;
+  }
+
+  if (const auto* shadow = handle.try_get<ShadowEntityComponent>()) {
+    return clipRect(EntityHandle(*handle.registry(), shadow->lightEntity));
   }
 
   // Check for regular sized element component

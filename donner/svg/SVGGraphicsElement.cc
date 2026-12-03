@@ -130,6 +130,25 @@ Transform2d SVGGraphicsElement::elementFromWorld() const {
   return components::LayoutSystem().getEntityFromWorldTransform(handle_);
 }
 
+std::optional<Transform2d> SVGGraphicsElement::localTransformForDocumentPose(
+    const Transform2d& documentFromElement) const {
+  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  restoreStandaloneState();
+  const auto parent = parentElement();
+  if (!parent) {
+    return std::nullopt;
+  }
+  components::LayoutSystem layout;
+  const Transform2d documentFromParent = layout.getEntityFromWorldTransform(parent->entityHandle());
+  const Transform2d elementFromContent = layout.getEntityContentFromEntityTransform(handle_);
+  if (documentFromParent.determinant() == 0.0 || elementFromContent.determinant() == 0.0) {
+    return std::nullopt;
+  }
+  const Transform2d result =
+      elementFromContent.inverse() * documentFromElement * documentFromParent.inverse();
+  return FiniteTransform(result) ? std::optional<Transform2d>(result) : std::nullopt;
+}
+
 std::optional<Path> SVGGraphicsElement::resolvedSimpleClipPathOutline(std::size_t maxVerbs,
                                                                       std::size_t maxPoints,
                                                                       std::size_t maxBytes,

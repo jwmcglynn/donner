@@ -30,6 +30,8 @@ struct MenuBarState {
   bool inspectorTextInputFocused = false;
   /// Whether the current document can be saved.
   bool canSave = false;
+  /// Whether the recording toolbar can be opened.
+  bool canOpenSessionRecording = false;
   /// Whether the current document can be restored from its saved source.
   bool canRevert = false;
   /// Whether the active editing context has an undo entry.
@@ -92,6 +94,8 @@ struct MenuBarActions {
   bool exportViewportSvg = false;
   /// Request a viewport SVG export including selection overlays.
   bool exportViewportSvgWithOverlay = false;
+  /// Open the floating recording toolbar.
+  bool openSessionRecording = false;
   /// Request restoring the last saved document.
   bool revertFile = false;
   /// Request application shutdown.
@@ -173,6 +177,7 @@ enum class MenuBarCommand {
   SaveFileAs,
   ExportViewportSvg,
   ExportViewportSvgWithOverlay,
+  OpenSessionRecording,
   RevertFile,
   Quit,
   Undo,
