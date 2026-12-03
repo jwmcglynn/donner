@@ -9299,6 +9299,44 @@ TEST_F(RendererGeodeTest, ClippedVerticalOnlyFillWithEmptyVerticalBandsRenders) 
       << "A clipped fill with no vertical bands must not invalidate the frame it is drawn in.";
 }
 
+TEST_F(RendererGeodeTest, CameraPanCoalescesResidentRecordUploads) {
+  std::string shapes;
+  for (int i = 0; i < 320; ++i) {
+    shapes += "<rect x=\"" + std::to_string(i % 32 * 3) + "\" y=\"" + std::to_string(i / 32 * 3) +
+              "\" width=\"2\" height=\"2\"/>";
+  }
+  const std::string root = R"(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="64">)";
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(root + shapes + "</svg>", warnings);
+  ASSERT_FALSE(parsed.hasError());
+  SVGDocument document = std::move(parsed).result();
+  RendererGeode renderer = createRenderer();
+  renderer.draw(document);
+  RendererDriver driver(renderer);
+  const RenderViewport viewport{.size = Vector2d(128, 64)};
+  const Transform2d pan = Transform2d::Translate(4, 1);
+  // Refuse the first changed record run. A failed upload must invalidate this frame
+  // and leave the mirrors retryable for an identical camera on the next frame.
+  renderer.beginFrame(viewport);
+  renderer.injectActiveArenaWriteFailureForTesting();
+  {
+    auto access = document.writeAccess();
+    driver.drawDocumentIntoCurrentFrame(document, viewport, pan);
+  }
+  renderer.endFrame();
+  EXPECT_TRUE(renderer.takeSnapshot().empty());
+  driver.draw(document, viewport, pan);
+  const auto counters = renderer.lastFrameTimings().counters;
+  EXPECT_EQ(counters.pathEncodes, 0u);
+  EXPECT_LT(counters.bufferWrites, 16u);
+  const auto reference =
+      RenderOnFreshDevice(root + R"svg(<g transform="translate(4 1)">)svg" + shapes + "</g></svg>");
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), reference, "camera_pan_batch",
+                                       editor::tests::PixelmatchIdentityParams());
+  driver.draw(document, viewport, pan);
+  EXPECT_EQ(renderer.lastFrameTimings().counters.bufferWrites, 0u);
+}
+
 #if defined(__APPLE__)
 TEST_F(RendererGeodeTest, BatchedArenaUploadsStayWithinNormalMetalLimit) {
   std::string source =

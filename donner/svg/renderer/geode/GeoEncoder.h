@@ -809,6 +809,26 @@ public:
     float clipRect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   };
 
+  /// When an ordered draw publishes per-instance state.
+  enum class SceneRecordMode { Publish, CaptureForBatch, Replay };
+
+  /// Adjacent changed records staged during the final replay of one ordered draw.
+  /// The pending batch owns all mirror pointers until the draw returns.
+  class SceneRecordWrites {
+  public:
+    explicit SceneRecordWrites(GeoEncoder& encoder) : encoder_(encoder) {}
+    bool append(const gpu::Buffer& buffer, uint64_t offset, const InstanceRecord& record,
+                std::vector<uint8_t>* mirror);
+    bool flush();
+
+  private:
+    GeoEncoder& encoder_;
+    const gpu::Buffer* buffer_ = nullptr;
+    uint64_t offset_ = 0;
+    std::vector<InstanceRecord> records_;
+    std::vector<std::vector<uint8_t>*> mirrors_;
+  };
+
   /**
    * Ensure a resident slot's geometry is uploaded and its instance record
    * (record-slab slot, chunk-relative bases, transform-bearing) is current
@@ -834,24 +854,33 @@ public:
    *   state. Null means the override slot is per-frame scratch and is always
    *   written. Ignored when `recordSlotOverride` is null.
    * @param recordState Carries the record fields that come from encoder-side
-   *   state. When `publishPaint` is true this is an OUT parameter: `paint` is
+   *   state. During capture or initial publication this is an OUT parameter: `paint` is
    *   published into the slot and the resulting scalars, plus the live clip
-   *   rectangle, are written here. When it is false this is an IN parameter:
+   *   rectangle, are written here. During replay this is an IN parameter:
    *   the record takes these exact values and neither the slot's paint nor the
    *   encoder's current clip is consulted. Null on either side falls back to
    *   the slot's and the encoder's current state.
-   * @param publishPaint True to publish `paint` into the slot's paint block
-   *   and paint scalars; false to replay `recordState` instead. A batch's
-   *   flush-time re-ensure passes false, because by then the slot's paint may
-   *   belong to a later draw and the encoder's clip may have moved on.
-   * @return True when the slot is resident and current.
+   * @param mode CaptureForBatch defers the upload until replay. Publish writes immediately.
+   * @param writes Optional destination for adjacent records during final batch replay.
+   * @return True when the slot is ready for the requested phase.
    */
+  bool ensureResidentSceneRecord(
+      GeodeResidentSlot& slot, const EncodedPath& encoded, const ScenePaint& paint, FillRule rule,
+      const Transform2d& recordTransform, const GeodeRecordSlab::Slot* recordSlotOverride = nullptr,
+      std::vector<uint8_t>* overrideRecordCache = nullptr, SceneRecordState* recordState = nullptr,
+      SceneRecordMode mode = SceneRecordMode::Publish, SceneRecordWrites* writes = nullptr);
+
+  /// Immediate publication or replay of a previously captured record.
   bool ensureResidentSceneRecord(GeodeResidentSlot& slot, const EncodedPath& encoded,
                                  const ScenePaint& paint, FillRule rule,
-                                 const Transform2d& recordTransform,
-                                 const GeodeRecordSlab::Slot* recordSlotOverride = nullptr,
-                                 std::vector<uint8_t>* overrideRecordCache = nullptr,
-                                 SceneRecordState* recordState = nullptr, bool publishPaint = true);
+                                 const Transform2d& transform,
+                                 const GeodeRecordSlab::Slot* recordSlot,
+                                 std::vector<uint8_t>* cache, SceneRecordState* state,
+                                 bool publishPaint) {
+    return ensureResidentSceneRecord(
+        slot, encoded, paint, rule, transform, recordSlot, cache, state,
+        publishPaint ? SceneRecordMode::Publish : SceneRecordMode::Replay);
+  }
 
   /** Cancel one prepared scene instance before demoting it to a different draw path. */
   void releasePreparedSceneAdmission(const EncodedPath& encoded);

@@ -6859,7 +6859,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     geode::GeoEncoder::SceneRecordState recordState;
     if (!encoder->ensureResidentSceneRecord(slot, encoded, geode::GeoEncoder::ScenePaint{color},
                                             rule, deviceFromLocalTransform, recordSlot, recordCache,
-                                            &recordState)) {
+                                            &recordState,
+                                            geode::GeoEncoder::SceneRecordMode::CaptureForBatch)) {
       return false;
     }
     appendOrOpenSceneBatch(
@@ -7283,9 +7284,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     // The ensure both establishes residence on first sight of this glyph and
     // publishes this occurrence's record; a repeat frame writes neither.
     geode::GeoEncoder::SceneRecordState recordState;
-    if (!encoder->ensureResidentSceneRecord(
-            entry.slot, entry.encoded, geode::GeoEncoder::ScenePaint{color}, FillRule::NonZero,
-            deviceFromGlyph, recordSlot, recordCache, &recordState)) {
+    if (!encoder->ensureResidentSceneRecord(entry.slot, entry.encoded,
+                                            geode::GeoEncoder::ScenePaint{color}, FillRule::NonZero,
+                                            deviceFromGlyph, recordSlot, recordCache, &recordState,
+                                            geode::GeoEncoder::SceneRecordMode::CaptureForBatch)) {
       return false;
     }
 
@@ -7702,6 +7704,92 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
             pendingBatch->sceneInstances.empty());
   }
 
+  void publishSceneBatch(PendingBatch& batch, const geode::GeoEncoder::SceneBatchBinding& binding) {
+    // The batched entry points read colour and fill rule from each instance's
+    // record, so these two only populate the draw-level uniform the batched
+    // shader does not consult. They come from the first instance because the
+    // uniform still has to hold something well-formed.
+    const css::RGBA batchColor = batch.sceneInstances.front().color;
+    const FillRule batchRule = batch.sceneInstances.front().rule;
+    // Ensure each instance's geometry + batch-form record immediately
+    // before the draw that consumes them, so solo flushes never observe
+    // the batch form's bytes. Pass each instance's resolved record slot:
+    // a temp-diverted instance must re-ensure its TEMP record, never the
+    // primary (a primary write here would retroactively retransform the
+    // earlier draw that references the primary record, because all
+    // buffer writes execute before all draws at submit). For
+    // primary-slot instances the cached-record compare makes this a
+    // no-op when the record is unchanged.
+    geode::GeoEncoder::SceneRecordWrites writes(*encoder);
+    bool recordsReady = true;
+    for (PendingBatch::SceneInstance& inst : batch.sceneInstances) {
+      if (inst.slot != nullptr && inst.encoded != nullptr) {
+        recordsReady &= encoder->ensureResidentSceneRecord(
+            *inst.slot, *inst.encoded, geode::GeoEncoder::ScenePaint{inst.color}, inst.rule,
+            inst.deviceFromLocal, inst.recordSlotOverride, inst.recordCacheOverride,
+            // Replay what the append captured. Re-reading the slot's paint
+            // or the encoder's clip here would take a later draw's state.
+            &inst.recordState, geode::GeoEncoder::SceneRecordMode::Replay, &writes);
+      }
+    }
+    if (writes.flush() && recordsReady) {
+      encoder->fillPathSceneBatch(batchColor, batchRule, binding);
+    } else {
+      frameArenaWriteFailed = true;
+    }
+    // The batch now references each instance's record: mark them so a
+    // same-frame repeat of any of them gets a fresh temporary record
+    // instead of overwriting this batch's content.
+    for (const PendingBatch::SceneInstance& inst : batch.sceneInstances) {
+      if (inst.slot != nullptr) {
+        inst.slot->lastSceneFrame = currentFrameIndex;
+      }
+    }
+  }
+
+  void drawOrderedBatch(PendingBatch& batch) {
+    // Ordered batch: one draw over the consecutive record-slab
+    // records. Every instance's geometry and record were ensured via
+    // `ensureResidentSceneRecord`; the encoder transform is identity so
+    // the batch uniform is orthographic-only and each record carries its
+    // own full transform.
+    deviceFromLocalTransform = Transform2d();
+    syncTransform();
+
+    if (debugGeometryOverlay) {
+      // Ordered batches issue one GPU draw, so the overlay sink never
+      // sees the per-instance geometry through the draw itself. Report
+      // each instance in paint order with the packed-transform wire
+      // format the instanced path uses (encoder transform is identity
+      // here, matching the batch draw's uniform).
+      for (const PendingBatch::SceneInstance& inst : batch.sceneInstances) {
+        if (inst.encoded != nullptr) {
+          float packed[8];
+          packTransform(inst.deviceFromLocal, packed);
+          encoder->recordGeometryDebugInstance(*inst.encoded, std::span<const float>(packed, 8u));
+        }
+      }
+    }
+
+    geode::GeoEncoder::SceneBatchBinding binding = {};
+    binding.chunkBuffer = batch.sceneChunkBuffer;
+    binding.chunkBytes = batch.sceneChunkBytes;
+    binding.recordBuffer = batch.sceneRecordBuffer;
+    binding.chunkBufferId = batch.sceneChunkBufferId;
+    binding.recordBufferId = batch.sceneRecordBufferId;
+    binding.firstRecordOffset = batch.sceneFirstRecordOffset;
+    binding.instanceCount = static_cast<uint32_t>(batch.sceneInstances.size());
+    binding.vertexCount = batch.sceneVertexCount;
+    // Every instance's record lives in this batch's record buffer, so the
+    // first instance's slab owns the batch uniform too.
+    binding.recordSlab = batch.sceneInstances.front().slot != nullptr
+                             ? batch.sceneInstances.front().slot->recordSlab.get()
+                             : nullptr;
+    binding.clipUniform = batch.sceneClipUniform;
+
+    publishSceneBatch(batch, binding);
+  }
+
   /// Emit any pending `<use>` batch. No-op if there's nothing pending.
   /// On size == 1 the batch degrades to a single `fillPath` call so we
   /// don't pay the per-instance-buffer cost when we accumulated
@@ -7731,79 +7819,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     } queuedAdmission{admittingQueuedDraws, std::exchange(admittingQueuedDraws, true)};
 
     if (batch.mode == PendingBatch::Mode::Scene) {
-      // Ordered batch: one draw over the consecutive record-slab
-      // records. Every instance's geometry and record were ensured via
-      // `ensureResidentSceneRecord`; the encoder transform is identity so
-      // the batch uniform is orthographic-only and each record carries its
-      // own full transform.
-      deviceFromLocalTransform = Transform2d();
-      syncTransform();
-
-      if (debugGeometryOverlay) {
-        // Ordered batches issue one GPU draw, so the overlay sink never
-        // sees the per-instance geometry through the draw itself. Report
-        // each instance in paint order with the packed-transform wire
-        // format the instanced path uses (encoder transform is identity
-        // here, matching the batch draw's uniform).
-        for (const PendingBatch::SceneInstance& inst : batch.sceneInstances) {
-          if (inst.encoded != nullptr) {
-            float packed[8];
-            packTransform(inst.deviceFromLocal, packed);
-            encoder->recordGeometryDebugInstance(*inst.encoded, std::span<const float>(packed, 8u));
-          }
-        }
-      }
-
-      geode::GeoEncoder::SceneBatchBinding binding = {};
-      binding.chunkBuffer = batch.sceneChunkBuffer;
-      binding.chunkBytes = batch.sceneChunkBytes;
-      binding.recordBuffer = batch.sceneRecordBuffer;
-      binding.chunkBufferId = batch.sceneChunkBufferId;
-      binding.recordBufferId = batch.sceneRecordBufferId;
-      binding.firstRecordOffset = batch.sceneFirstRecordOffset;
-      binding.instanceCount = static_cast<uint32_t>(batch.sceneInstances.size());
-      binding.vertexCount = batch.sceneVertexCount;
-      // Every instance's record lives in this batch's record buffer, so the
-      // first instance's slab owns the batch uniform too.
-      binding.recordSlab = batch.sceneInstances.front().slot != nullptr
-                               ? batch.sceneInstances.front().slot->recordSlab.get()
-                               : nullptr;
-      binding.clipUniform = batch.sceneClipUniform;
-
-      // The batched entry points read colour and fill rule from each instance's
-      // record, so these two only populate the draw-level uniform the batched
-      // shader does not consult. They come from the first instance because the
-      // uniform still has to hold something well-formed.
-      const css::RGBA batchColor = batch.sceneInstances.front().color;
-      const FillRule batchRule = batch.sceneInstances.front().rule;
-      // Ensure each instance's geometry + batch-form record immediately
-      // before the draw that consumes them, so solo flushes never observe
-      // the batch form's bytes. Pass each instance's resolved record slot:
-      // a temp-diverted instance must re-ensure its TEMP record, never the
-      // primary (a primary write here would retroactively retransform the
-      // earlier draw that references the primary record, because all
-      // buffer writes execute before all draws at submit). For
-      // primary-slot instances the cached-record compare makes this a
-      // no-op when the record is unchanged.
-      for (PendingBatch::SceneInstance& inst : batch.sceneInstances) {
-        if (inst.slot != nullptr && inst.encoded != nullptr) {
-          (void)encoder->ensureResidentSceneRecord(
-              *inst.slot, *inst.encoded, geode::GeoEncoder::ScenePaint{inst.color}, inst.rule,
-              inst.deviceFromLocal, inst.recordSlotOverride, inst.recordCacheOverride,
-              // Replay what the append captured. Re-reading the slot's paint
-              // or the encoder's clip here would take a later draw's state.
-              &inst.recordState, /*publishPaint=*/false);
-        }
-      }
-      encoder->fillPathSceneBatch(batchColor, batchRule, binding);
-      // The batch now references each instance's record: mark them so a
-      // same-frame repeat of any of them gets a fresh temporary record
-      // instead of overwriting this batch's content.
-      for (const PendingBatch::SceneInstance& inst : batch.sceneInstances) {
-        if (inst.slot != nullptr) {
-          inst.slot->lastSceneFrame = currentFrameIndex;
-        }
-      }
+      drawOrderedBatch(batch);
       deviceFromLocalTransform = savedDeviceFromLocalTransform;
       return;
     }
@@ -8002,7 +8018,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (sceneEligible && wantsRecord &&
         encoder->ensureResidentSceneRecord(*residentSlot, *encoded, paint, rule,
                                            deviceFromLocalTransform, recordSlotPtr,
-                                           /*overrideRecordCache=*/nullptr, &recordState)) {
+                                           /*overrideRecordCache=*/nullptr, &recordState,
+                                           geode::GeoEncoder::SceneRecordMode::CaptureForBatch)) {
       const geode::GeodeRecordSlab::Slot& effectiveRecordSlot =
           recordSlotPtr != nullptr ? *recordSlotPtr : residentSlot->recordSlot;
       const gpu::BufferRef chunk = residentSlot->buffer;
@@ -8179,7 +8196,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         !encoder->ensureResidentSceneRecord(*first.slot, *first.encoded,
                                             geode::GeoEncoder::ScenePaint{first.color}, first.rule,
                                             first.deviceFromLocal, firstRecordSlotPtr,
-                                            /*overrideRecordCache=*/nullptr, &first.recordState)) {
+                                            /*overrideRecordCache=*/nullptr, &first.recordState,
+                                            geode::GeoEncoder::SceneRecordMode::CaptureForBatch)) {
       return false;
     }
     first.slot->lastSceneFrame = currentFrameIndex;

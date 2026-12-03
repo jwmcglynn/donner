@@ -436,9 +436,9 @@ void MarkSelectorSensitivePresentationEdit(EntityHandle handle, std::string_view
  * @param actualName The presentation attribute it maps to (`gradientTransform` maps to
  *   `transform`).
  */
-bool RouteCommonPresentationStyleEdit(EntityHandle handle, std::string_view name, bool useGeometry,
-                                      bool commonProperty, TryStyleEdit route) {
-  if (!commonProperty || useGeometry || !route || !route(handle, name, {})) {
+bool RoutePresentationStyleEdit(EntityHandle handle, std::string_view name, bool eligible,
+                                TryStyleEdit route) {
+  if (!eligible || !route || !route(handle, name, {})) {
     return false;
   }
   auto& dirty = handle.get<components::DirtyFlagsComponent>();
@@ -467,7 +467,10 @@ void MarkPresentationAttributeDirty(EntityHandle handle, ElementType elementType
     // For CSS properties (fill, stroke, etc.) and element-specific attributes (cx, cy, r, d,
     // etc.), mark style cascade + shape dirty.
     const bool useGeometry = elementType == ElementType::Use && IsUseGeometryAttribute(actualName);
-    if (RouteCommonPresentationStyleEdit(handle, name, useGeometry, commonProperty, route)) {
+    // A rectangle's element-specific properties feed the same retained path preparation as
+    // stylesheet geometry. Route their selector dependencies and shadow occurrences together.
+    const bool localProperty = commonProperty || elementType == ElementType::Rect;
+    if (RoutePresentationStyleEdit(handle, name, localProperty && !useGeometry, route)) {
       return;
     }
     markNeedsFullStyleRecompute(handle);
