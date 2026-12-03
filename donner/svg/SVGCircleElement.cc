@@ -3,6 +3,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/shape/CircleComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 
@@ -75,6 +76,7 @@ void SVGCircleElement::invalidate() const {
 void SVGCircleElement::compute() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
+  components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
   auto& circle = handle_.get_or_emplace<components::CircleComponent>(access);
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   components::ShapeSystem().createComputedPath(handle_, circle, FontMetrics(), disabledSink);
