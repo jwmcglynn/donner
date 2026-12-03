@@ -132,6 +132,7 @@ TEST_F(DonnerSvgToolThreadsTest, ZeroRendersSerially) {
         // task ran off the calling thread.
         Require(DefaultSchedulerExists(), "the render used the default scheduler");
         Require(tasks::DefaultTaskScheduler().workerCount() == 0, "no worker started");
+        tasks::ShutdownDefaultTaskScheduler();
         std::exit(0);
       },
       testing::ExitedWithCode(0), "");
@@ -145,6 +146,7 @@ TEST_F(DonnerSvgToolThreadsTest, CountConfiguresTheDefaultScheduler) {
           Require(DefaultSchedulerExists(), "the render used the default scheduler");
           Require(tasks::DefaultTaskScheduler().workerCount() == Started(count),
                   "the requested workers started");
+          tasks::ShutdownDefaultTaskScheduler();
           std::exit(0);
         },
         testing::ExitedWithCode(0), "")
@@ -159,6 +161,7 @@ TEST_F(DonnerSvgToolThreadsTest, WithoutTheOptionTheLibraryDefaultApplies) {
         Require(DefaultSchedulerExists(), "the render used the default scheduler");
         Require(tasks::DefaultTaskScheduler().workerCount() == Started(tasks::DefaultWorkerCount()),
                 "the default worker count");
+        tasks::ShutdownDefaultTaskScheduler();
         std::exit(0);
       },
       testing::ExitedWithCode(0), "");
@@ -171,6 +174,7 @@ TEST_F(DonnerSvgToolThreadsTest, OutputIsTheSameForEveryCount) {
     EXPECT_EXIT(
         {
           Render(modes[i], output("mode" + std::to_string(i) + ".png"));
+          tasks::ShutdownDefaultTaskScheduler();
           std::exit(0);
         },
         testing::ExitedWithCode(0), "");

@@ -91,45 +91,54 @@ protected:
   void SetUp() override { GTEST_FLAG_SET(death_test_style, "threadsafe"); }
 };
 
+void CheckDefaultRendererScheduler() {
+  Require(tasks::ConfigureDefaultTaskScheduler({.workerCount = 2}), "configuration stored");
+  const RendererBitmap reference = SerialReference();
+  Require(!DefaultSchedulerExists(2), "a serial renderer leaves the default scheduler alone");
+  Renderer renderer;
+  // With threading compiled out the renderer never needs the default scheduler.
+  Require(DefaultSchedulerExists(2) == kThreadingEnabled,
+          "the renderer creates the default scheduler when threading is compiled in");
+  Require(static_cast<bool>(renderer.preparationScheduler()) == kThreadingEnabled,
+          "the renderer prepares on a scheduler when threading is compiled in");
+  if (kThreadingEnabled) {
+    Require(tasks::DefaultTaskScheduler().workerCount() == 2, "the configured workers");
+  }
+  const Frame frame = Draw(renderer);
+  Require((frame.scheduledPasses > 0) == kThreadingEnabled,
+          "the default scheduler ran the style pass");
+  editor::tests::CompareBitmapToBitmap(frame.bitmap, reference, "default_scheduler_matches",
+                                       editor::tests::PixelmatchIdentityParams());
+  Require(!testing::Test::HasFailure(), "the output matches serial rendering");
+}
+
 TEST_F(RendererOptionsTest, DefaultOptionsUseTheDefaultScheduler) {
   EXPECT_EXIT(
       {
-        Require(tasks::ConfigureDefaultTaskScheduler({.workerCount = 2}), "configuration stored");
-        const RendererBitmap reference = SerialReference();
-        Require(!DefaultSchedulerExists(2), "a serial renderer leaves the default scheduler alone");
-        Renderer renderer;
-        // With threading compiled out the renderer never needs the default scheduler.
-        Require(DefaultSchedulerExists(2) == kThreadingEnabled,
-                "the renderer creates the default scheduler when threading is compiled in");
-        Require(static_cast<bool>(renderer.preparationScheduler()) == kThreadingEnabled,
-                "the renderer prepares on a scheduler when threading is compiled in");
-        if (kThreadingEnabled) {
-          Require(tasks::DefaultTaskScheduler().workerCount() == 2, "the configured workers");
-        }
-        const Frame frame = Draw(renderer);
-        Require((frame.scheduledPasses > 0) == kThreadingEnabled,
-                "the default scheduler ran the style pass");
-        editor::tests::CompareBitmapToBitmap(frame.bitmap, reference, "default_scheduler_matches",
-                                             editor::tests::PixelmatchIdentityParams());
-        Require(!testing::Test::HasFailure(), "the output matches serial rendering");
+        CheckDefaultRendererScheduler();
+        tasks::ShutdownDefaultTaskScheduler();
         std::exit(0);
       },
       testing::ExitedWithCode(0), "");
 }
 
+void CheckExplicitRendererScheduler() {
+  const RendererBitmap reference = SerialReference();
+  tasks::TaskScheduler scheduler({.workerCount = 2});
+  Renderer renderer(RendererOptions{.scheduler = &scheduler});
+  const Frame frame = Draw(renderer);
+  Require(!DefaultSchedulerExists(1), "the default scheduler is not created");
+  Require((frame.scheduledPasses > 0) == kThreadingEnabled,
+          "the caller's scheduler ran the style pass");
+  editor::tests::CompareBitmapToBitmap(frame.bitmap, reference, "explicit_scheduler_matches",
+                                       editor::tests::PixelmatchIdentityParams());
+  Require(!testing::Test::HasFailure(), "the output matches serial rendering");
+}
+
 TEST_F(RendererOptionsTest, ExplicitSchedulerIsUsedInsteadOfTheDefault) {
   EXPECT_EXIT(
       {
-        const RendererBitmap reference = SerialReference();
-        tasks::TaskScheduler scheduler({.workerCount = 2});
-        Renderer renderer(RendererOptions{.scheduler = &scheduler});
-        const Frame frame = Draw(renderer);
-        Require(!DefaultSchedulerExists(1), "the default scheduler is not created");
-        Require((frame.scheduledPasses > 0) == kThreadingEnabled,
-                "the caller's scheduler ran the style pass");
-        editor::tests::CompareBitmapToBitmap(frame.bitmap, reference, "explicit_scheduler_matches",
-                                             editor::tests::PixelmatchIdentityParams());
-        Require(!testing::Test::HasFailure(), "the output matches serial rendering");
+        CheckExplicitRendererScheduler();
         std::exit(0);
       },
       testing::ExitedWithCode(0), "");
@@ -187,19 +196,23 @@ TEST_F(RendererOptionsTest, DirectBackendWithoutASchedulerPreparesSerially) {
   EXPECT_EXIT(DirectBackendWithoutASchedulerScenario(), testing::ExitedWithCode(0), "");
 }
 
+void CheckExplicitBackendScheduler() {
+  const RendererBitmap reference = SerialReference();
+  tasks::TaskScheduler scheduler({.workerCount = 2});
+  RendererTinySkia backend(RendererOptions{.scheduler = &scheduler});
+  const Frame frame = Draw(backend);
+  Require((frame.scheduledPasses > 0) == kThreadingEnabled,
+          "the given scheduler ran the style pass");
+  editor::tests::CompareBitmapToBitmap(frame.bitmap, reference, "direct_backend_matches",
+                                       editor::tests::PixelmatchIdentityParams());
+  Require(!testing::Test::HasFailure(), "the output matches serial rendering");
+  Require(!DefaultSchedulerExists(1), "the default scheduler is not created");
+}
+
 TEST_F(RendererOptionsTest, DirectBackendUsesTheSchedulerItIsGiven) {
   EXPECT_EXIT(
       {
-        const RendererBitmap reference = SerialReference();
-        tasks::TaskScheduler scheduler({.workerCount = 2});
-        RendererTinySkia backend(RendererOptions{.scheduler = &scheduler});
-        const Frame frame = Draw(backend);
-        Require((frame.scheduledPasses > 0) == kThreadingEnabled,
-                "the given scheduler ran the style pass");
-        editor::tests::CompareBitmapToBitmap(frame.bitmap, reference, "direct_backend_matches",
-                                             editor::tests::PixelmatchIdentityParams());
-        Require(!testing::Test::HasFailure(), "the output matches serial rendering");
-        Require(!DefaultSchedulerExists(1), "the default scheduler is not created");
+        CheckExplicitBackendScheduler();
         std::exit(0);
       },
       testing::ExitedWithCode(0), "");
