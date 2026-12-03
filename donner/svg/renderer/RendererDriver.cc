@@ -664,32 +664,30 @@ Entity AuthoredTextEntity(Registry& registry, Entity styleEntity) {
   return shadow ? shadow->lightEntity : styleEntity;
 }
 
-/**
- * Resolves the stroke lengths of the element styled by \p properties into user units:
- * font-relative units against that element's own font size, itself resolved against a 12 px
- * base, then multiplied by \p scale.
- */
+/// Resolves stroke widths, dashes and offsets in the rendered occurrence's coordinate system.
 class StrokeLengthResolver {
 public:
-  /// @param properties Style of the element whose stroke lengths are resolved.
-  /// @param viewBox Viewport for percentage lengths.
-  /// @param scale Factor applied to every resolved length, such as a `non-scaling-stroke`
-  ///   adjustment.
-  StrokeLengthResolver(const PropertyRegistry& properties, const Box2d& viewBox, double scale = 1.0)
-      : viewBox_(viewBox),
-        fontMetrics_(FontMetrics::DefaultsWithFontSize(properties.fontSize.get().value().toPixels(
-            viewBox, FontMetrics::DefaultsWithFontSize(12.0)))),
-        scale_(scale) {}
+  StrokeLengthResolver(EntityHandle style, const Box2d& viewBox, double scale = 1.0)
+      : style_(style), viewBox_(viewBox), scale_(scale) {}
 
-  /// \p length in user units, scaled.
-  double operator()(const Lengthd& length) const {
-    return length.toPixels(viewBox_, fontMetrics_, Lengthd::Extent::Mixed) * scale_;
+  double operator()(const Lengthd& length) {
+    if (length.isAbsoluteSize() || length.unit == Lengthd::Unit::Percent) {
+      return length.toPixels(viewBox_, FontMetrics{}, Lengthd::Extent::Mixed) * scale_;
+    }
+    // Most strokes have only unitless or absolute lengths. Fetch the full font and viewport
+    // context once when a width or dash actually needs it.
+    if (!metrics_) {
+      metrics_ = components::LayoutSystem::resolveFontMetrics(*style_.registry(), style_.entity(),
+                                                              viewBox_);
+    }
+    return length.toPixels(viewBox_, *metrics_, Lengthd::Extent::Mixed) * scale_;
   }
 
 private:
+  EntityHandle style_;
   Box2d viewBox_;
-  FontMetrics fontMetrics_;
   double scale_;
+  std::optional<FontMetrics> metrics_;
 };
 
 /// The stroke width of the shape drawn for \p instance, in user units: its authored length
@@ -700,11 +698,12 @@ double ResolvedStrokeWidth(Registry& registry,
                            const components::RenderingInstanceComponent& instance,
                            const PropertyRegistry& properties) {
   const Lengthd width = properties.strokeWidth.get().value();
-  if (width.unit == Lengthd::Unit::None || width.unit == Lengthd::Unit::Px) {
+  if (!width.hasMathExpr() &&
+      (width.unit == Lengthd::Unit::None || width.unit == Lengthd::Unit::Px)) {
     return width.value;
   }
   const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
-  return StrokeLengthResolver(properties, viewBox)(width);
+  return StrokeLengthResolver(instance.styleHandle(registry), viewBox)(width);
 }
 
 /// Builds the decoration that \p declaringProperties declare, painted with the style of
@@ -729,8 +728,8 @@ std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
         resolveSpanPaint(props.stroke.get().value(), providerStyle->externalStroke, true);
     origin.fillOpacity = props.fillOpacity.get().value();
     origin.strokeOpacity = props.strokeOpacity.get().value();
-    origin.strokeWidth =
-        StrokeLengthResolver(props, viewBox, strokeScale)(props.strokeWidth.get().value());
+    origin.strokeWidth = StrokeLengthResolver(EntityHandle(registry, provider), viewBox,
+                                              strokeScale)(props.strokeWidth.get().value());
     origin.paintOrder = props.paintOrder.get().value();
     origin.style =
         declaringProperties.textDecorationStyle.get().value_or(TextDecorationStyle::Solid);
@@ -843,8 +842,9 @@ struct SpanStrokeLengths {
 /// the text root's (\ref StrokeLengthResolver), multiplied by \p strokeScale, the text's
 /// `non-scaling-stroke` adjustment. The dash lengths are returned apart, for the caller to share.
 std::pair<SpanStrokeLengths, std::vector<double>> ResolveSpanStrokeLengths(
-    const PropertyRegistry& properties, const Box2d& viewBox, double strokeScale) {
-  const StrokeLengthResolver toPixels(properties, viewBox, strokeScale);
+    EntityHandle style, const PropertyRegistry& properties, const Box2d& viewBox,
+    double strokeScale) {
+  StrokeLengthResolver toPixels(style, viewBox, strokeScale);
 
   SpanStrokeLengths lengths;
   lengths.width = toPixels(properties.strokeWidth.get().value());
@@ -870,12 +870,15 @@ std::pair<SpanStrokeLengths, std::vector<double>> ResolveSpanStrokeLengths(
  */
 class SpanStrokeLengthCache {
 public:
+  explicit SpanStrokeLengthCache(Registry& registry) : registry_(registry) {}
+
   /// The stroke lengths of the spans styled by \p styleEntity, whose style is \p properties.
   const SpanStrokeLengths& lengthsFor(Entity styleEntity, const PropertyRegistry& properties,
                                       const Box2d& viewBox, double strokeScale) {
     auto [found, inserted] = byStyle_.try_emplace(styleEntity);
     if (inserted) {
-      auto [lengths, dashes] = ResolveSpanStrokeLengths(properties, viewBox, strokeScale);
+      auto [lengths, dashes] = ResolveSpanStrokeLengths(EntityHandle(registry_, styleEntity),
+                                                        properties, viewBox, strokeScale);
       lengths.dashArray = share(std::move(dashes));
       found->second = std::move(lengths);
     }
@@ -903,6 +906,7 @@ private:
     return shared;
   }
 
+  Registry& registry_;
   std::unordered_map<Entity, SpanStrokeLengths> byStyle_;
   std::unordered_multimap<std::size_t, std::shared_ptr<const std::vector<double>>> distinctDashes_;
 };
@@ -1101,7 +1105,7 @@ void resolvePerSpanStyles(Registry& registry, components::ComputedTextComponent&
   };
 
   const Box2d viewBox = SpanStyleViewBox(registry, textRootHandle, styleContext);
-  SpanStrokeLengthCache strokeLengths;
+  SpanStrokeLengthCache strokeLengths(registry);
   const bool updatePatternSlots = !spanPatterns.empty() || text.spanPatternSlotsAssigned;
   const std::unordered_map<std::uint64_t, std::uint64_t> patternSlots =
       spanPatterns.empty() ? std::unordered_map<std::uint64_t, std::uint64_t>{}
@@ -1225,7 +1229,7 @@ StrokeParams toStrokeParams(Registry& registry,
   const auto& properties = *style.properties();
 
   const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
-  const StrokeLengthResolver toPixels(properties, viewBox);
+  StrokeLengthResolver toPixels(instance.styleHandle(registry), viewBox);
 
   stroke.strokeWidth = toPixels(properties.strokeWidth.get().value());
   stroke.lineCap = properties.strokeLinecap.get().value();
