@@ -34,6 +34,21 @@ struct FakeNativeDevice {
   std::atomic<int> deferredBackingReleases{0};
 };
 
+/// A steady clock moved by a test, used to order progress without depending on host scheduling.
+class FakeProgressClock {
+public:
+  FakeProgressClock() : ticks_(std::chrono::steady_clock::now().time_since_epoch().count()) {}
+
+  std::chrono::steady_clock::time_point now() const {
+    return std::chrono::steady_clock::time_point(
+        std::chrono::steady_clock::duration(ticks_.load()));
+  }
+  void advance(std::chrono::steady_clock::duration by) { ticks_.fetch_add(by.count()); }
+
+private:
+  std::atomic<std::chrono::steady_clock::rep> ticks_;
+};
+
 /// One native texture allocation; alive while any device slot, export or registration holds it.
 class FakeNativeTexture {
 public:
@@ -67,15 +82,25 @@ private:
 /// Completion the test drives, shared with every export of the device that owns it.
 class FakeCompletion final : public SubmissionCompletion {
 public:
+  explicit FakeCompletion(std::shared_ptr<FakeProgressClock> clock = {})
+      : clock_(std::move(clock)) {}
+
   uint64_t completedSerial() const override { return completed.load(); }
   uint64_t committedSerial() const override { return committed.load(); }
   bool failed() const override { return failedFlag.load(); }
   std::optional<std::chrono::steady_clock::time_point> lastProgress() const override {
+    const int generation = progressGeneration.load(std::memory_order_acquire);
+    progressReads.fetch_add(1);
+    progressReads.notify_all();
     const std::chrono::steady_clock::rep ticks = progressTicks.load();
+    observedProgressGeneration.store(generation, std::memory_order_release);
     if (ticks == 0) {
       return std::nullopt;
     }
     return std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(ticks));
+  }
+  std::chrono::steady_clock::time_point progressTime() const override {
+    return clock_ ? clock_->now() : std::chrono::steady_clock::now();
   }
 
   std::atomic<uint64_t> completed{0};
@@ -83,6 +108,12 @@ public:
   std::atomic<bool> failedFlag{false};
   /// When the producer last made progress, in steady clock ticks, or zero while it reports none.
   std::atomic<std::chrono::steady_clock::rep> progressTicks{0};
+  mutable std::atomic<int> progressReads{0};
+  std::atomic<int> progressGeneration{0};
+  mutable std::atomic<int> observedProgressGeneration{0};
+
+private:
+  std::shared_ptr<FakeProgressClock> clock_;
 };
 
 /// What a test device is built with.
@@ -91,6 +122,7 @@ struct SharingOptions {
   SourceOrdering ordering = SourceOrdering::WaitForSource;  //!< Ordering its exports report.
   std::shared_ptr<DeviceLostState> lostState;               //!< Shared loss condition, or null.
   bool refuseExport = false;                                //!< Refuse native texture export.
+  std::shared_ptr<FakeProgressClock> progressClock;         //!< Optional test-controlled clock.
 };
 
 /**
@@ -101,7 +133,9 @@ struct SharingOptions {
 class SharingDevice final : public Device {
 public:
   SharingDevice(FakeNativeDevice& native, SharingOptions options = {})
-      : native_(native), options_(std::move(options)) {
+      : native_(native),
+        options_(std::move(options)),
+        completion_(std::make_shared<FakeCompletion>(options_.progressClock)) {
     adoptLostState(options_.lostState);
   }
 
@@ -117,8 +151,15 @@ public:
   /// Reports progress on this device's queue now, as a backend that tracks progress does when a
   /// command buffer completes. Until the first call the device reports no progress notion.
   /// Callable from any thread.
-  void noteProgress() {
-    completion_->progressTicks.store(std::chrono::steady_clock::now().time_since_epoch().count());
+  int noteProgress() {
+    completion_->progressTicks.store(completion_->progressTime().time_since_epoch().count());
+    return completion_->progressGeneration.fetch_add(1, std::memory_order_release) + 1;
+  }
+  /// Number of times a source wait has read this completion's progress.
+  int progressReads() const { return completion_->progressReads.load(); }
+  /// Highest progress generation a source wait loaded together with its timestamp.
+  int observedProgressGeneration() const {
+    return completion_->observedProgressGeneration.load(std::memory_order_acquire);
   }
   /// Accepted submissions stop reaching the native queue until \ref commitDeferred, standing in
   /// for a backend that accepts work before it hands it over.
@@ -268,7 +309,7 @@ private:
 
   FakeNativeDevice& native_;
   SharingOptions options_;
-  std::shared_ptr<FakeCompletion> completion_ = std::make_shared<FakeCompletion>();
+  std::shared_ptr<FakeCompletion> completion_;
   std::vector<TextureSlot> textures_;
   std::optional<uint32_t> frameSlot_;  //!< Texture slot of the frame the surface has out.
   bool held_ = false;

@@ -121,6 +121,11 @@ public:
   /// judges a stall by, or nothing when the producer's backend does not track progress. The
   /// default reports nothing. Callable from any thread.
   [[nodiscard]] virtual std::optional<std::chrono::steady_clock::time_point> lastProgress() const;
+
+  /// Current time on the clock used to stamp \ref lastProgress. The default is the steady clock.
+  /// A completion that uses another clock must override both, so consumers judge its progress in
+  /// the same time domain. Callable from any thread.
+  [[nodiscard]] virtual std::chrono::steady_clock::time_point progressTime() const;
 };
 
 /// What a backend reports when it exports one of its textures.
