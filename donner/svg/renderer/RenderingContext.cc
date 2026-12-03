@@ -2021,6 +2021,7 @@ void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& war
   renderState.needsFullStyleRecompute = false;
   renderState.needsInstanceRebuild = false;
   renderState.hasBeenBuilt = true;
+  renderState.markPreRenderQueriesCurrent();
 }
 
 void RenderingContext::consumeContentFrameMarks() {

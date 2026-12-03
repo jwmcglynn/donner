@@ -27,6 +27,7 @@
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
 
@@ -1687,6 +1688,19 @@ TEST_F(SVGInvalidationTests, FirstTextPathQueryUsesPinnedFontMetricsForReference
 
   EXPECT_THAT(freshX, testing::DoubleNear(warmedX, 1e-6));
   EXPECT_GT(freshX, 20.0) << "Noto Sans 1ch must not use the 0.5em fallback";
+}
+
+TEST_F(SVGInvalidationTests, RenderCompletionMarksPublicQueryCohortsCurrent) {
+  auto doc = parseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+    font-size="10vw"><rect width="20" height="20"/><text y="50">X</text></svg>)svg");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  components::RenderingContext(doc.registry()).instantiateRenderTree(false, warnings);
+
+  const auto& state = doc.registry().ctx().get<RenderTreeState>();
+  EXPECT_TRUE(state.preRenderStylesCurrent);
+  EXPECT_TRUE(state.preRenderLayoutCurrent);
+  EXPECT_TRUE(state.preRenderGeometryCurrent);
+  EXPECT_TRUE(state.preRenderTextGeometryCurrent);
 }
 
 TEST_F(SVGInvalidationTests, TextQueryRefreshesViewportAfterStylesheetEdit) {

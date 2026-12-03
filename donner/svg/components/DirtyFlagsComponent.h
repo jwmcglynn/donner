@@ -113,6 +113,14 @@ struct RenderTreeState {
     preRenderTextGeometryCurrent = false;
   }
 
+  /// A successful render preparation populated every cohort public synchronous queries consume.
+  void markPreRenderQueriesCurrent() {
+    preRenderStylesCurrent = true;
+    preRenderLayoutCurrent = true;
+    preRenderGeometryCurrent = true;
+    preRenderTextGeometryCurrent = true;
+  }
+
   /// True if the render tree needs a full rebuild (structure changed, canvas resized, etc.).
   bool needsFullRebuild = true;
 
