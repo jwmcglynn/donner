@@ -985,190 +985,244 @@ bool LengthNeedsMeasuredFont(const Lengthd& length) {
   return length.usesFontMetricUnit();
 }
 
-bool SpanNeedsMeasuredFont(const components::ComputedTextComponent::TextSpan& span,
-                           const PropertyRegistry& properties) {
+bool PositionListsNeedMeasuredFont(const components::ComputedTextComponent::TextSpan& span) {
   const auto listNeedsMetrics = [](const auto& list) {
     return std::ranges::any_of(list, [](const auto& value) {
       return value.has_value() && LengthNeedsMeasuredFont(*value);
     });
   };
+  return listNeedsMetrics(span.xList) || listNeedsMetrics(span.yList) ||
+         listNeedsMetrics(span.dxList) || listNeedsMetrics(span.dyList);
+}
+
+bool StyleLengthsNeedMeasuredFont(const PropertyRegistry& properties) {
   const LineHeight lineHeight = properties.lineHeight.get().value();
+  const bool measuredLineHeight =
+      !lineHeight.isNormal() && LengthNeedsMeasuredFont(lineHeight.length);
   return LengthNeedsMeasuredFont(properties.fontSize.get().value()) ||
          LengthNeedsMeasuredFont(properties.letterSpacing.get().value()) ||
          LengthNeedsMeasuredFont(properties.wordSpacing.get().value()) ||
-         LengthNeedsMeasuredFont(properties.baselineShift.get().value()) ||
-         (!lineHeight.isNormal() && LengthNeedsMeasuredFont(lineHeight.length)) ||
-         (span.textLength && LengthNeedsMeasuredFont(*span.textLength)) ||
-         listNeedsMetrics(span.xList) || listNeedsMetrics(span.yList) ||
-         listNeedsMetrics(span.dxList) || listNeedsMetrics(span.dyList);
+         LengthNeedsMeasuredFont(properties.baselineShift.get().value()) || measuredLineHeight;
+}
+
+bool SpanNeedsMeasuredFont(const components::ComputedTextComponent::TextSpan& span,
+                           const PropertyRegistry& properties) {
+  const bool measuredTextLength = span.textLength && LengthNeedsMeasuredFont(*span.textLength);
+  return StyleLengthsNeedMeasuredFont(properties) || measuredTextLength ||
+         PositionListsNeedMeasuredFont(span);
+}
+
+class SpanMetricsCache {
+public:
+  SpanMetricsCache(Registry& registry, const Box2d& viewBox, const FontMetrics& fallback)
+      : registry_(registry), viewBox_(viewBox), fallback_(fallback) {}
+
+  std::shared_ptr<const FontMetrics> get(Entity entity, bool measured) {
+    auto& cache = measured ? measured_ : cheap_;
+    auto [found, inserted] = cache.try_emplace(entity);
+    if (!inserted) {
+      return found->second;
+    }
+    FontMetrics resolved =
+        components::LayoutSystem::resolveFontMetrics(registry_, entity, viewBox_, measured);
+    if (!resolved.viewportSize.has_value()) {
+      resolved.viewportSize = fallback_.viewportSize;
+    }
+    found->second = std::make_shared<const FontMetrics>(std::move(resolved));
+    return found->second;
+  }
+
+private:
+  Registry& registry_;
+  const Box2d& viewBox_;
+  const FontMetrics& fallback_;
+  std::unordered_map<Entity, std::shared_ptr<const FontMetrics>> cheap_;
+  std::unordered_map<Entity, std::shared_ptr<const FontMetrics>> measured_;
+};
+
+struct ResolvedSpanStyle {
+  Entity entity = entt::null;
+  components::ComputedStyleComponent* style = nullptr;
+};
+
+ResolvedSpanStyle FindSpanStyle(Registry& registry, Entity source,
+                                const TextStyleContext* styleContext) {
+  Entity entity = styleContext ? styleContext->styleEntityFor(source) : source;
+  auto* style = registry.try_get<components::ComputedStyleComponent>(entity);
+  if ((style && style->properties()) ||
+      !registry.all_of<donner::components::TreeComponent>(entity)) {
+    return {entity, style};
+  }
+  const Entity parent = registry.get<donner::components::TreeComponent>(entity).parent();
+  return parent != entt::null
+             ? ResolvedSpanStyle{parent,
+                                 registry.try_get<components::ComputedStyleComponent>(parent)}
+             : ResolvedSpanStyle{entity, style};
+}
+
+void ResolveTextLengthOwnerStyles(Registry& registry, components::ComputedTextComponent& text,
+                                  const TextStyleContext* styleContext, SpanMetricsCache& metrics) {
+  text.textLengthOwnerFontMetrics.clear();
+  for (auto& [owner, fontSize] : text.textLengthOwnerFontSizes) {
+    const ResolvedSpanStyle resolved = FindSpanStyle(registry, owner, styleContext);
+    if (!resolved.style || !resolved.style->properties()) {
+      continue;
+    }
+    fontSize = resolved.style->properties()->fontSize.get().value();
+    const auto* component = registry.try_get<components::TextComponent>(owner);
+    const bool measured =
+        component && component->textLength && LengthNeedsMeasuredFont(*component->textLength);
+    text.textLengthOwnerFontMetrics[owner] = metrics.get(resolved.entity, measured);
+  }
+}
+
+DominantBaseline ResolveSpanDominantBaseline(Registry& registry, Entity entity,
+                                             const PropertyRegistry& properties) {
+  const DominantBaseline baseline = properties.dominantBaseline.get().value();
+  if (baseline != DominantBaseline::NoChange ||
+      !registry.all_of<donner::components::TreeComponent>(entity)) {
+    return baseline;
+  }
+  const Entity parent = registry.get<donner::components::TreeComponent>(entity).parent();
+  const auto* parentStyle =
+      parent != entt::null ? registry.try_get<components::ComputedStyleComponent>(parent) : nullptr;
+  return parentStyle && parentStyle->properties()
+             ? parentStyle->properties()->dominantBaseline.get().value()
+             : baseline;
+}
+
+using SpanBaselineKeyword = components::ComputedTextComponent::TextSpan::BaselineShiftKeyword;
+
+SpanBaselineKeyword SpanBaselineKeywordFor(const Lengthd& shift) {
+  if (shift.unit == Lengthd::Unit::Em && shift.value == -0.33) {
+    return SpanBaselineKeyword::Sub;
+  }
+  if (shift.unit == Lengthd::Unit::Em && shift.value == 0.4) {
+    return SpanBaselineKeyword::Super;
+  }
+  return SpanBaselineKeyword::Length;
+}
+
+bool IsTextRoot(Registry& registry, Entity entity, const TextStyleContext* styleContext) {
+  return styleContext ? entity == styleContext->rootEntity
+                      : registry.any_of<components::TextRootComponent>(entity);
+}
+
+bool StopsSpanAncestorWalk(Registry& registry, Entity entity,
+                           const TextStyleContext* styleContext) {
+  return entity == entt::null || (styleContext && entity == styleContext->rootEntity) ||
+         registry.any_of<components::TextRootComponent>(entity);
+}
+
+void ResolveSpanAncestorShifts(Registry& registry,
+                               components::ComputedTextComponent::TextSpan& span, Entity entity,
+                               const TextStyleContext* styleContext, SpanMetricsCache& metrics) {
+  while (registry.all_of<donner::components::TreeComponent>(entity)) {
+    entity = registry.get<donner::components::TreeComponent>(entity).parent();
+    if (StopsSpanAncestorWalk(registry, entity, styleContext)) {
+      return;
+    }
+    const auto* style = registry.try_get<components::ComputedStyleComponent>(entity);
+    if (!style || !style->properties()) {
+      continue;
+    }
+    const PropertyRegistry& properties = *style->properties();
+    const Lengthd shift = properties.baselineShift.get().value();
+    span.ancestorBaselineShifts.push_back(
+        {SpanBaselineKeywordFor(shift), shift,
+         metrics.get(entity,
+                     LengthNeedsMeasuredFont(shift) || StyleLengthsNeedMeasuredFont(properties))});
+  }
+}
+
+void ResolveSpanTextLength(Registry& registry, components::ComputedTextComponent::TextSpan& span) {
+  const auto* component = registry.try_get<components::TextComponent>(span.sourceEntity);
+  if (!component || !component->textLength.has_value()) {
+    return;
+  }
+  span.textLength = component->textLength;
+  span.lengthAdjust = component->lengthAdjust;
+}
+
+void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent::TextSpan& span,
+                           Entity styleEntity, const PropertyRegistry& properties,
+                           const Box2d& viewBox, SpanFontFamilyLists& fontFamilyLists,
+                           SpanMetricsCache& metrics) {
+  span.fontWeight = properties.fontWeight.get().value();
+  span.fontStyle = properties.fontStyle.get().value();
+  span.fontStretch = static_cast<FontStretch>(properties.fontStretch.get().value());
+  span.fontVariant = properties.fontVariant.get().value();
+  span.fontSynthesisSmallCaps = properties.fontSynthesisSmallCaps.get().value();
+  span.fontSynthesisStyle = properties.fontSynthesisStyle.get().value();
+  span.textTransform = properties.textTransform.get().value();
+  span.overflowWrap = properties.overflowWrap.get().value();
+  span.fontKerning = properties.fontKerning.get().value();
+  span.fontSizeAdjust.emplace(properties.fontSizeAdjust.get().value());
+  span.fontSize = properties.fontSize.get().value();
+  span.hasResolvedFontSize = true;
+  ResolveSpanTextLength(registry, span);
+  span.fontMetrics = metrics.get(styleEntity, SpanNeedsMeasuredFont(span, properties));
+  span.fontFamilies = fontFamilyLists.listFor(styleEntity, properties);
+  span.visibility = properties.visibility.get().value();
+  span.letterSpacingPx = properties.letterSpacing.get().value().toPixels(viewBox, *span.fontMetrics,
+                                                                         Lengthd::Extent::X);
+  span.wordSpacingPx =
+      properties.wordSpacing.get().value().toPixels(viewBox, *span.fontMetrics, Lengthd::Extent::X);
+}
+
+void ResolveSpanBaseline(Registry& registry, components::ComputedTextComponent::TextSpan& span,
+                         Entity styleEntity, const PropertyRegistry& properties,
+                         const TextStyleContext* styleContext, SpanMetricsCache& metrics) {
+  span.baselineShift = properties.baselineShift.get().value();
+  const DominantBaseline alignment = properties.alignmentBaseline.get().value();
+  const DominantBaseline dominant = ResolveSpanDominantBaseline(registry, styleEntity, properties);
+  span.alignmentBaseline = alignment != DominantBaseline::Auto ? alignment : dominant;
+  span.baselineShiftKeyword = SpanBaselineKeyword::Length;
+  span.ancestorBaselineShifts.clear();
+  if (IsTextRoot(registry, styleEntity, styleContext)) {
+    span.baselineShift = Lengthd(0, Lengthd::Unit::None);
+    return;
+  }
+  span.baselineShiftKeyword = SpanBaselineKeywordFor(span.baselineShift);
+  ResolveSpanAncestorShifts(registry, span, styleEntity, styleContext, metrics);
+}
+
+void ResolveSpanPositioningStyle(Registry& registry,
+                                 components::ComputedTextComponent::TextSpan& span,
+                                 Entity styleEntity, const PropertyRegistry& properties,
+                                 const TextStyleContext* styleContext) {
+  span.rightToLeftInline =
+      RightToLeftInline(properties.direction.get().value(), properties.writingMode.get().value(),
+                        span.pathSpline.has_value());
+  ResolveBidiEmbeddings(registry, styleEntity, styleContext, span);
+  span.textAnchor = PhysicalTextAnchor(properties.textAnchor.get().value(), span.rightToLeftInline);
+  span.textDecoration = properties.textDecoration.get().value();
+  span.textOrientation = properties.textOrientation.get().value();
 }
 
 void ResolvePerSpanLayoutStyles(Registry& registry, components::ComputedTextComponent& text,
                                 const Box2d& viewBox, const FontMetrics& fontMetrics,
                                 const TextStyleContext* styleContext = nullptr) {
-  using BSK = components::ComputedTextComponent::TextSpan::BaselineShiftKeyword;
   SpanFontFamilyLists fontFamilyLists;
-  std::unordered_map<Entity, std::shared_ptr<const FontMetrics>> cheapMetricsByStyle;
-  std::unordered_map<Entity, std::shared_ptr<const FontMetrics>> measuredMetricsByStyle;
-  const auto metricsFor = [&](Entity entity, bool needsMeasuredFont) {
-    auto& cache = needsMeasuredFont ? measuredMetricsByStyle : cheapMetricsByStyle;
-    auto [found, inserted] = cache.try_emplace(entity);
-    if (inserted) {
-      FontMetrics resolved = components::LayoutSystem::resolveFontMetrics(registry, entity, viewBox,
-                                                                          needsMeasuredFont);
-      if (!resolved.viewportSize.has_value()) {
-        resolved.viewportSize = fontMetrics.viewportSize;
-      }
-      found->second = std::make_shared<const FontMetrics>(std::move(resolved));
-    }
-    return found->second;
-  };
-
-  text.textLengthOwnerFontMetrics.clear();
-  for (auto& [owner, fontSize] : text.textLengthOwnerFontSizes) {
-    const Entity styleEntity = styleContext ? styleContext->styleEntityFor(owner) : owner;
-    if (styleEntity != entt::null) {
-      if (const auto* style = registry.try_get<components::ComputedStyleComponent>(styleEntity);
-          style && style->properties()) {
-        fontSize = style->properties()->fontSize.get().value();
-        const auto* component = registry.try_get<components::TextComponent>(owner);
-        const bool needsMeasuredFont =
-            component && component->textLength && LengthNeedsMeasuredFont(*component->textLength);
-        text.textLengthOwnerFontMetrics[owner] = metricsFor(styleEntity, needsMeasuredFont);
-      }
-    }
-  }
+  SpanMetricsCache metrics(registry, viewBox, fontMetrics);
+  ResolveTextLengthOwnerStyles(registry, text, styleContext, metrics);
 
   for (auto& span : text.spans) {
     if (span.sourceEntity == entt::null) {
       continue;
     }
 
-    Entity styleEntity =
-        styleContext ? styleContext->styleEntityFor(span.sourceEntity) : span.sourceEntity;
-    auto* style = registry.try_get<components::ComputedStyleComponent>(styleEntity);
-    if ((!style || !style->properties()) &&
-        registry.all_of<donner::components::TreeComponent>(styleEntity)) {
-      const Entity parent = registry.get<donner::components::TreeComponent>(styleEntity).parent();
-      if (parent != entt::null) {
-        style = registry.try_get<components::ComputedStyleComponent>(parent);
-        styleEntity = parent;
-      }
-    }
-
-    if (!style || !style->properties()) {
+    const ResolvedSpanStyle resolved = FindSpanStyle(registry, span.sourceEntity, styleContext);
+    if (!resolved.style || !resolved.style->properties()) {
       continue;
     }
+    const PropertyRegistry& properties = *resolved.style->properties();
+    ResolveSpanPositioningStyle(registry, span, resolved.entity, properties, styleContext);
 
-    span.rightToLeftInline = RightToLeftInline(style->properties()->direction.get().value(),
-                                               style->properties()->writingMode.get().value(),
-                                               span.pathSpline.has_value());
-    ResolveBidiEmbeddings(registry, styleEntity, styleContext, span);
-    span.textAnchor =
-        PhysicalTextAnchor(style->properties()->textAnchor.get().value(), span.rightToLeftInline);
-    span.textDecoration = style->properties()->textDecoration.get().value();
-    span.textOrientation = style->properties()->textOrientation.get().value();
-    span.baselineShift = style->properties()->baselineShift.get().value();
+    ResolveSpanTypography(registry, span, resolved.entity, properties, viewBox, fontFamilyLists,
+                          metrics);
 
-    // Effective baseline alignment (matching resvg): a non-auto `alignment-baseline`
-    // overrides; otherwise the span's (inherited) `dominant-baseline` applies.
-    {
-      DominantBaseline dominantBaseline = style->properties()->dominantBaseline.get().value();
-      if (dominantBaseline == DominantBaseline::NoChange) {
-        // `no-change` uses the parent element's dominant baseline (one level, matching
-        // resvg). A residual NoChange (parent is also no-change, or there is no parent
-        // style) behaves like auto in computeBaselineShift.
-        if (registry.all_of<donner::components::TreeComponent>(styleEntity)) {
-          const Entity parent =
-              registry.get<donner::components::TreeComponent>(styleEntity).parent();
-          if (const auto* parentStyle =
-                  parent != entt::null
-                      ? registry.try_get<components::ComputedStyleComponent>(parent)
-                      : nullptr;
-              parentStyle && parentStyle->properties()) {
-            dominantBaseline = parentStyle->properties()->dominantBaseline.get().value();
-          }
-        }
-      }
-
-      const DominantBaseline alignmentBaseline =
-          style->properties()->alignmentBaseline.get().value();
-      span.alignmentBaseline =
-          alignmentBaseline != DominantBaseline::Auto ? alignmentBaseline : dominantBaseline;
-    }
-
-    span.fontWeight = style->properties()->fontWeight.get().value();
-    span.fontStyle = style->properties()->fontStyle.get().value();
-    span.fontStretch = static_cast<FontStretch>(style->properties()->fontStretch.get().value());
-    span.fontVariant = style->properties()->fontVariant.get().value();
-    span.fontSynthesisSmallCaps = style->properties()->fontSynthesisSmallCaps.get().value();
-    span.fontSynthesisStyle = style->properties()->fontSynthesisStyle.get().value();
-    span.textTransform = style->properties()->textTransform.get().value();
-    span.overflowWrap = style->properties()->overflowWrap.get().value();
-    span.fontKerning = style->properties()->fontKerning.get().value();
-    span.fontSizeAdjust.emplace(style->properties()->fontSizeAdjust.get().value());
-    span.fontSize = style->properties()->fontSize.get().value();
-    span.hasResolvedFontSize = true;
-    if (auto* textComp = registry.try_get<components::TextComponent>(span.sourceEntity)) {
-      if (textComp->textLength.has_value()) {
-        span.textLength = textComp->textLength;
-        span.lengthAdjust = textComp->lengthAdjust;
-      }
-    }
-    span.fontMetrics = metricsFor(styleEntity, SpanNeedsMeasuredFont(span, *style->properties()));
-    span.fontFamilies = fontFamilyLists.listFor(styleEntity, *style->properties());
-    span.visibility = style->properties()->visibility.get().value();
-    span.letterSpacingPx = style->properties()->letterSpacing.get().value().toPixels(
-        viewBox, *span.fontMetrics, Lengthd::Extent::X);
-    span.wordSpacingPx = style->properties()->wordSpacing.get().value().toPixels(
-        viewBox, *span.fontMetrics, Lengthd::Extent::X);
-
-    span.baselineShiftKeyword = BSK::Length;
-    span.ancestorBaselineShifts.clear();
-    const bool isTextRoot = styleContext
-                                ? styleEntity == styleContext->rootEntity
-                                : registry.any_of<components::TextRootComponent>(styleEntity);
-    if (isTextRoot) {
-      span.baselineShift = Lengthd(0, Lengthd::Unit::None);
-    } else {
-      if (span.baselineShift.unit == Lengthd::Unit::Em && span.baselineShift.value == -0.33) {
-        span.baselineShiftKeyword = BSK::Sub;
-      } else if (span.baselineShift.unit == Lengthd::Unit::Em && span.baselineShift.value == 0.4) {
-        span.baselineShiftKeyword = BSK::Super;
-      }
-
-      Entity ancestor = styleEntity;
-      while (registry.all_of<donner::components::TreeComponent>(ancestor)) {
-        ancestor = registry.get<donner::components::TreeComponent>(ancestor).parent();
-        if (ancestor == entt::null || (styleContext && ancestor == styleContext->rootEntity) ||
-            registry.any_of<components::TextRootComponent>(ancestor)) {
-          break;
-        }
-
-        auto* ancestorStyle = registry.try_get<components::ComputedStyleComponent>(ancestor);
-        if (!ancestorStyle || !ancestorStyle->properties()) {
-          continue;
-        }
-
-        const Lengthd ancestorShift = ancestorStyle->properties()->baselineShift.get().value();
-        BSK ancestorKeyword = BSK::Length;
-        if (ancestorShift.unit == Lengthd::Unit::Em && ancestorShift.value == -0.33) {
-          ancestorKeyword = BSK::Sub;
-        } else if (ancestorShift.unit == Lengthd::Unit::Em && ancestorShift.value == 0.4) {
-          ancestorKeyword = BSK::Super;
-        }
-
-        span.ancestorBaselineShifts.push_back(
-            {ancestorKeyword, ancestorShift,
-             metricsFor(
-                 ancestor,
-                 LengthNeedsMeasuredFont(ancestorShift) ||
-                     LengthNeedsMeasuredFont(ancestorStyle->properties()->fontSize.get().value()) ||
-                     (!ancestorStyle->properties()->lineHeight.get().value().isNormal() &&
-                      LengthNeedsMeasuredFont(
-                          ancestorStyle->properties()->lineHeight.get().value().length)))});
-      }
-    }
+    ResolveSpanBaseline(registry, span, resolved.entity, properties, styleContext, metrics);
   }
 
   ResolveAnimatedTextPositions(registry, text, viewBox, fontMetrics);
