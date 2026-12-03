@@ -12,6 +12,7 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/css/FontFace.h"
+#include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGRectElement.h"
@@ -1625,6 +1626,25 @@ TEST_F(SVGInvalidationTests, FreshStandaloneGeometryQueryDoesNotRequireRenderTre
   ASSERT_TRUE(rect.computedSpline().has_value());
   EXPECT_NEAR(rect.computedSpline()->bounds().width(), 30.0, 1e-3);
   EXPECT_NEAR(rect.computedPathLength(), 100.0, 1e-3);
+}
+
+TEST_F(SVGInvalidationTests, CircleGettersSeeEditedStylesheetBeforeRendering) {
+  auto doc = parseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+    <style id="sheet">circle { cx:5px; cy:8px; r:10px }</style><circle id="dot"/>
+  </svg>)");
+  auto dot = doc.querySelector("#dot");
+  auto sheet = doc.querySelector("#sheet");
+  ASSERT_THAT(dot, testing::Optional(testing::_));
+  ASSERT_THAT(sheet, testing::Optional(testing::_));
+  const auto circle = dot->cast<SVGCircleElement>();
+  EXPECT_EQ(circle.computedR(), Lengthd(10, Lengthd::Unit::Px));
+  simulateRenderComplete(doc);
+
+  sheet->cast<SVGStyleElement>().setContents("circle { cx:15px; cy:18px; r:20px }");
+  EXPECT_EQ(circle.computedR(), Lengthd(20, Lengthd::Unit::Px));
+  EXPECT_EQ(circle.computedCx(), Lengthd(15, Lengthd::Unit::Px));
+  EXPECT_EQ(circle.computedCy(), Lengthd(18, Lengthd::Unit::Px));
+  EXPECT_TRUE(doc.hasPendingRenderInvalidation());
 }
 
 TEST_F(SVGInvalidationTests, TextQueryRefreshesReferencedPathAfterStylesheetEdit) {
