@@ -1804,6 +1804,10 @@ public:
     shell.handleGlobalShortcuts();
   }
 
+  static std::size_t XrayCandidateCount(const EditorShell& shell) {
+    return shell.xray_.candidates.size();
+  }
+
   static bool ActiveToolIsDirectSelect(const EditorShell& shell) {
     return shell.activeTool_ == EditorShell::ActiveTool::DirectSelect;
   }
@@ -11089,7 +11093,7 @@ svg::RendererBitmap CaptureFrameWithMouse(gui::EditorWindow& window, EditorShell
   return window.endFrameAndReadPixels();
 }
 
-void WriteEyedropperScreenshot(const svg::RendererBitmap& bitmap, std::string_view name) {
+void WriteEditorScreenshot(const svg::RendererBitmap& bitmap, std::string_view name) {
   const char* outputDir = std::getenv("TEST_UNDECLARED_OUTPUTS_DIR");
   ASSERT_NE(outputDir, nullptr);
   ASSERT_FALSE(bitmap.empty());
@@ -11638,6 +11642,62 @@ TEST(EditorShellTest, SelectionFlyoutSwitchesBetweenBothArrows) {
   EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsSelect(shell));
 }
 
+TEST(EditorShellTest, XrayClickPicksFrontAndHoldCanPickThroughAGroup) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "X-ray Selection",
+      .initialWidth = 1050,
+      .initialHeight = 740,
+      .forceOffscreenRenderTarget = true,
+      .enableFramebufferReadback = true,
+  }));
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(
+      window,
+      OptionsWithSource(
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="300" height="220" viewBox="0 0 300 220">
+    <g><g><rect id="base" x="30" y="40" width="190" height="150" rx="12" fill="#455372"/>
+    <circle id="disc" cx="175" cy="100" r="65" fill="#a26954"/></g></g></svg>)svg"));
+  for (int i = 0; i < 5; ++i) {
+    RunFrameWithMouse(window, shell, ImVec2(-10, -10), false);
+    ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+  }
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_A, true);
+  RunFrameWithMouse(window, shell, ImVec2(-10, -10), false);
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_A, false);
+  const auto at = [&](double x, double y) {
+    const auto p = shell.viewportForReadback().documentToScreen(Vector2d(x, y));
+    return ImVec2(p.x, p.y);
+  };
+  const ImVec2 overlap = at(155, 110);
+  RunFrameWithMouse(window, shell, overlap, false);
+  ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsDirectSelect(shell));
+  WriteEditorScreenshot(CaptureFrameWithMouse(window, shell, overlap), "xray-hover.png");
+  ASSERT_EQ(EditorShellTestAccess::XrayCandidateCount(shell), 2u) << overlap.x << "," << overlap.y;
+  ClickAt(window, shell, overlap);
+  EXPECT_EQ(shell.selectedElementLabelForReadback(), "<circle> #disc");
+  const ImVec2 hold = at(178, 117);
+  RunFrameWithMouse(window, shell, hold, true);
+  // Advance the stationary press to its scheduled wake without a wall-clock sleep.
+  ImGui::GetIO().MouseDownDuration[0] = 0.36f;
+  RunFrameWithMouse(window, shell, hold, true);
+  RunFrameWithMouse(window, shell, hold, false);
+  const auto first = CurrentPopupFirstButtonCenter();
+  ASSERT_TRUE(first.has_value());
+  const ImVec2 backRow(first->x, first->y + ImGui::GetTextLineHeightWithSpacing() +
+                                     ImGui::GetFrameHeightWithSpacing() +
+                                     ImGui::GetStyle().ItemSpacing.y);
+  WriteEditorScreenshot(CaptureFrameWithMouse(window, shell, backRow), "xray-picker.png");
+  ClickAt(window, shell, backRow);
+  EXPECT_EQ(shell.selectedElementLabelForReadback(), "<rect> #base");
+  EXPECT_FALSE(CurrentPopupFirstButtonCenter().has_value());
+
+  ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, true);
+  ClickAt(window, shell, overlap);
+  ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, false);
+  RunFrameWithMouse(window, shell, overlap, false);
+  EXPECT_EQ(EditorShellTestAccess::App(shell).selectedElements().size(), 2u);
+}
+
 TEST(EditorShellTest, ToolbarEyedropperButtonArmsWithoutSamplingItsActivationClick) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -11799,12 +11859,12 @@ TEST(EditorShellTest, FillAndStrokeForegroundWidgetScreenshots) {
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_THAT(shell.valid(), testing::Eq(true));
   constexpr ImVec2 kWidgetCursor(20.0f, 40.0f);
-  WriteEyedropperScreenshot(CapturePaintWidgetFrame(window, shell, kWidgetCursor),
-                            "fill_stroke_fill_active.png");
+  WriteEditorScreenshot(CapturePaintWidgetFrame(window, shell, kWidgetCursor),
+                        "fill_stroke_fill_active.png");
   ClickToolbar(window, shell, kWidgetCursor, ImVec2(57.0f, 76.0f));
   ASSERT_THAT(EditorShellTestAccess::ActivePaintTargetIsStroke(shell), testing::Eq(true));
-  WriteEyedropperScreenshot(CapturePaintWidgetFrame(window, shell, kWidgetCursor),
-                            "fill_stroke_stroke_active.png");
+  WriteEditorScreenshot(CapturePaintWidgetFrame(window, shell, kWidgetCursor),
+                        "fill_stroke_stroke_active.png");
 }
 
 namespace {
@@ -11893,7 +11953,7 @@ TEST(EditorShellTest, SvgAndCssSourcePaletteScreenshot) {
   const auto pixels = window.endFrameAndReadPixels();
   ASSERT_FALSE(pixels.empty());
   EXPECT_THAT(editor.getText(), testing::Eq(kSource));
-  WriteEyedropperScreenshot(pixels, "svg_css_source_palette.png");
+  WriteEditorScreenshot(pixels, "svg_css_source_palette.png");
 }
 
 TEST(EditorShellTest, CssSourceColoringAndCompletionScreenshot) {
@@ -11975,7 +12035,7 @@ TEST(EditorShellTest, CssSourceColoringAndCompletionScreenshot) {
   ASSERT_FALSE(source.isAutocompleteOpen());
   window.endFrame();
   EXPECT_THAT(source.getText(), testing::HasSubstr("fill: no"));
-  WriteEyedropperScreenshot(screenshot, "css_source_coloring_completion.png");
+  WriteEditorScreenshot(screenshot, "css_source_coloring_completion.png");
 }
 
 TEST(EditorShellTest, SampledFillChangesSelectedStylesInOneUndoAndDefaultsNewText) {
@@ -12081,7 +12141,7 @@ TEST(EditorShellTest, EyedropperSamplesDonnerTextAndShowsEdgeLoupe) {
   EXPECT_THAT(edgePixel->y, testing::Lt(5));
   const svg::RendererBitmap screenshot = CaptureFrameWithMouse(
       window, shell, ImVec2(static_cast<float>(edgeScreen.x), static_cast<float>(edgeScreen.y)));
-  WriteEyedropperScreenshot(screenshot, "eyedropper_loupe_document_edge.png");
+  WriteEditorScreenshot(screenshot, "eyedropper_loupe_document_edge.png");
   const ImVec2 textMouse(static_cast<float>(textScreen.x), static_cast<float>(textScreen.y));
   RunFrameWithMouse(window, shell, textMouse, false);
   RunFrameWithMouse(window, shell, textMouse, true);

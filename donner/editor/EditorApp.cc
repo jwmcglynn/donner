@@ -3094,6 +3094,23 @@ std::optional<svg::SVGGraphicsElement> EditorApp::hitTest(const Vector2d& docume
   return std::nullopt;
 }
 
+std::vector<svg::SVGGraphicsElement> EditorApp::xrayHits(const Vector2d& documentPoint) {
+  if (!document_.hasDocument()) {
+    return {};
+  }
+  auto& document = document_.document();
+  const auto access = document.writeAccess();
+  svg::DonnerController controller(document);
+  auto hits =
+      focusedUse_
+          ? controller.findAllInUse(documentPoint, focusedUse_->cast<svg::SVGGraphicsElement>(),
+                                    *editingScope_)
+          : controller.findAllIntersecting(documentPoint, svg::HitTestMode::EditorSelection);
+  std::erase_if(hits,
+                [&](const auto& hit) { return !isElementInEditingScope(hit) || IsLocked(hit); });
+  return hits;
+}
+
 std::vector<svg::SVGGraphicsElement> EditorApp::hitTestRect(const Box2d& documentRect) {
   std::vector<svg::SVGGraphicsElement> hits;
   if (!document_.hasDocument()) {

@@ -31,7 +31,7 @@ struct ToolKeybinding {
   char key = '\0';         //!< Single-character keyboard binding, or zero when none is assigned.
 };
 
-/// Top-level palette slots. Selection also hosts Direct Selection in its flyout.
+/// Top-level palette slots. Selection also hosts X-ray Selection in its flyout.
 inline constexpr std::array<ToolId, 4> kToolbarTools = {
     ToolId::Select,
     ToolId::Pen,
@@ -43,7 +43,7 @@ inline constexpr std::array<ToolId, 4> kToolbarTools = {
 [[nodiscard]] constexpr ToolKeybinding KeybindingForTool(ToolId tool) {
   switch (tool) {
     case ToolId::Select: return ToolKeybinding{"Selection", 'V'};
-    case ToolId::DirectSelect: return ToolKeybinding{"Direct Selection", 'A'};
+    case ToolId::DirectSelect: return ToolKeybinding{"X-ray Selection", 'A'};
     case ToolId::Pen: return ToolKeybinding{"Pen", 'P'};
     case ToolId::Text: return ToolKeybinding{"Type", 'T'};
     case ToolId::Eyedropper: return ToolKeybinding{"Eyedropper", 'I'};

@@ -225,6 +225,11 @@ public:
   std::vector<SVGElement> hitTestUseContent(const Vector2d& point, const SVGGraphicsElement& use,
                                             const SVGElement& scope);
 
+  /// Find every painted object at a document point inside the isolated instance and source scope,
+  /// front to back. Nested instances retain their authored identity.
+  std::vector<SVGGraphicsElement> findAllInUse(const Vector2d& point, const SVGGraphicsElement& use,
+                                               const SVGElement& scope);
+
   /// Find authored elements of an isolated use under a document-space marquee.
   std::vector<SVGGraphicsElement> hitTestUseContentRect(const Box2d& rect,
                                                         const SVGGraphicsElement& use,
@@ -254,6 +259,9 @@ private:
 
   static std::vector<SVGElement> AttachedInstancePath(Registry& registry, Entity hit);
 
+  static std::vector<SVGGraphicsElement> ScopedInstanceTargets(Registry& registry,
+                                                               std::span<const Entity> hits,
+                                                               const SVGElement& scope);
   SVGDocument document_;
 };
 

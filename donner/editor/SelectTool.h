@@ -36,7 +36,7 @@ namespace donner::editor {
 /// Canvas tool for selection, marquee gestures, and selection transforms.
 class SelectTool final : public Tool {
 public:
-  /// Select individual shapes through groups in Direct Selection mode.
+  /// Select individual shapes through groups in X-ray Selection mode.
   void setDirectSelection(bool value) { directSelection_ = value; }
 
   /// Resolve a canvas hit to the selected object for the current tool and edit scope.

@@ -353,6 +353,31 @@ TEST_F(SelectToolTest, SelectAndDirectSelectTreatLayerGroupsDifferently) {
   EXPECT_THAT(selectedElementIds(), testing::ElementsAre("shape"));
 }
 
+TEST_F(SelectToolTest, XrayStackRespectsShapeGeometryLocksAndInstanceIsolation) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100">
+    <defs><g id="tile"><rect id="back" width="40" height="40"/>
+      <circle id="front" cx="20" cy="20" r="15"/></g></defs>
+    <rect id="paper" width="160" height="100"/>
+    <g id="layer"><g><use id="stamp" x="50" y="10" href="#tile"/></g></g>
+    <rect width="160" height="100" data-donner-locked="true"/>
+  </svg>)svg");
+  const auto hits = [&](double x, double y) {
+    std::vector<std::string> ids;
+    for (const auto& hit : app.xrayHits(Vector2d(x, y))) {
+      ids.push_back(hit.withReadAccess(
+          [&](svg::DocumentReadAccess&, EntityHandle) { return std::string(hit.id()); }));
+    }
+    return ids;
+  };
+  EXPECT_THAT(hits(70, 30), testing::ElementsAre("stamp", "paper"));
+  ASSERT_TRUE(app.enterGroupEdit(elementById("#layer")));
+  EXPECT_THAT(hits(70, 30), testing::ElementsAre("stamp"));
+  ASSERT_TRUE(app.enterUseEdit(elementById("#stamp")));
+  EXPECT_THAT(hits(70, 30), testing::ElementsAre("front", "back"));
+  EXPECT_THAT(hits(51, 11), testing::ElementsAre("back"));
+  EXPECT_THAT(hits(10, 10), testing::IsEmpty());
+}
+
 TEST_F(SelectToolTest, DoubleClickUseEditsItsSharedDefinitionInPlace) {
   loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">
     <defs><g id="tile"><rect id="shape" width="30" height="30"/></g></defs>

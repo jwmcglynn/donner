@@ -60,11 +60,13 @@ std::size_t CountOpaqueBlackPixels(const RotateCursorImage& image) {
   return count;
 }
 
-std::size_t CountOpaqueWhitePixels(const RotateCursorImage& image) {
+std::size_t CountOpaqueHighlightPixels(const RotateCursorImage& image, bool green = false) {
   std::size_t count = 0;
   for (std::size_t i = 0; i + 3 < image.rgba.size(); i += 4) {
-    if (image.rgba[i + 3] > 180 && image.rgba[i] > 220 && image.rgba[i + 1] > 220 &&
-        image.rgba[i + 2] > 220) {
+    const bool highlight =
+        green ? image.rgba[i + 1] > 200 && image.rgba[i] < 155 && image.rgba[i + 2] < 190
+              : image.rgba[i] > 220 && image.rgba[i + 1] > 220 && image.rgba[i + 2] > 220;
+    if (image.rgba[i + 3] > 180 && highlight) {
       ++count;
     }
   }
@@ -91,7 +93,7 @@ TEST(RotateCursorSetTest, RotateCursorUsesBlackGlyphWithWhiteOutline) {
 
   ASSERT_TRUE(image.has_value());
   EXPECT_GT(CountOpaqueBlackPixels(*image), 30u);
-  EXPECT_GT(CountOpaqueWhitePixels(*image), 10u);
+  EXPECT_GT(CountOpaqueHighlightPixels(*image), 10u);
 }
 
 TEST(RotateCursorSetTest, RendersPanCursorImage) {
@@ -110,7 +112,7 @@ TEST(RotateCursorSetTest, PanCursorsUseWhiteFillWithBlackOutline) {
   for (PanCursorKind kind : {PanCursorKind::OpenHand, PanCursorKind::ClosedHand}) {
     const std::optional<RotateCursorImage> image = RenderPanCursorImage(kind, nullptr);
     ASSERT_TRUE(image.has_value());
-    EXPECT_GT(CountOpaqueBlackPixels(*image), CountOpaqueWhitePixels(*image));
+    EXPECT_GT(CountOpaqueBlackPixels(*image), CountOpaqueHighlightPixels(*image));
   }
 }
 
@@ -124,7 +126,7 @@ TEST(RotateCursorSetTest, PenCursorUsesBlackGlyphWithWhiteOutline) {
   EXPECT_GT(CountNonTransparentPixels(*image), 90u);
   EXPECT_LT(CountNonTransparentPixels(*image), 32u * 32u);
   EXPECT_GT(CountOpaqueBlackPixels(*image), 45u);
-  EXPECT_GT(CountOpaqueWhitePixels(*image), 8u);
+  EXPECT_GT(CountOpaqueHighlightPixels(*image), 8u);
 }
 
 TEST(RotateCursorSetTest, OpenAndClosedPanCursorsProduceDifferentBitmaps) {
@@ -169,7 +171,8 @@ TEST(RotateCursorSetTest, EveryEditorCursorRendersWithAnInBoundsHotspot) {
     EXPECT_LT(CountNonTransparentPixels(*image),
               static_cast<std::size_t>(kCursorSizePx) * kCursorSizePx);
     EXPECT_GT(CountOpaqueBlackPixels(*image), 8u) << "cursor index " << static_cast<int>(cursor);
-    EXPECT_GT(CountOpaqueWhitePixels(*image), 4u) << "cursor index " << static_cast<int>(cursor);
+    EXPECT_GT(CountOpaqueHighlightPixels(*image, cursor == EditorCursor::DirectSelect), 4u)
+        << "cursor index " << static_cast<int>(cursor);
 
     const CursorHotspot hotspot = HotspotForCursor(cursor);
     EXPECT_GE(hotspot.x, 0);
@@ -201,7 +204,7 @@ TEST(RotateCursorSetTest, ScaleCursorIsBlackGlyphWithWhiteOutlineAndRotatesPerCo
   ASSERT_TRUE(topLeft.has_value());
   ASSERT_TRUE(topRight.has_value());
   EXPECT_GT(CountOpaqueBlackPixels(*topLeft), 20u);
-  EXPECT_GT(CountOpaqueWhitePixels(*topLeft), 8u);
+  EXPECT_GT(CountOpaqueHighlightPixels(*topLeft), 8u);
   const PixelBounds glyphBounds = NonTransparentPixelBounds(*topLeft);
   EXPECT_LE(glyphBounds.width(), 19);
   EXPECT_LE(glyphBounds.height(), 19);

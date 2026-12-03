@@ -1,15 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <!-- Direct Selection pointer: a solid arrowhead with no tail. Tip (hotspot) at top-left. -->
-  <path
-    d="
-      M 5 3.5
-      L 5 20.5
-      L 9.8 15.7
-      L 17 15.7
-      Z"
-    fill="#ffffff"
-    stroke="#000000"
-    stroke-width="1.75"
-    stroke-linejoin="round"
-    stroke-linecap="round" />
+  <path d="M5 4 20 17H12L5 24Z" fill="#113a2b" stroke="#101e18" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M9 8v12m4-9v6m4-3v3M5 10h7M5 14h12M5 18h6"
+        fill="none" stroke="#56df94" stroke-width=".85"/>
+  <path d="M5 4 20 17H12L5 24Z" fill="none" stroke="#86ffaf" stroke-width="1.4" stroke-linejoin="round"/>
 </svg>

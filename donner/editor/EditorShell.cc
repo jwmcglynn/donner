@@ -93,6 +93,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/renderer/RendererInterface.h"
@@ -742,6 +743,9 @@ constexpr double kTrackpadPanPixelsPerScrollUnit = 10.0;
 // owned by `donner/editor/PinchZoomPolicy.h` (enclosing `donner::editor`
 // namespace) so the desktop pinch monitor, the browser pinch bridge, and this
 // shell can never drift apart. Unqualified uses below resolve to it.
+constexpr char kXrayPopup[] = "Objects under pointer##xray";
+constexpr double kXrayHoldSeconds = 0.35;
+constexpr ImU32 kXrayGreen = IM_COL32(83, 249, 147, 255);
 constexpr double kSelectMarqueeHoldDelaySeconds = 0.20;
 constexpr int kMaxSaveSyncFlushPasses = 4;
 constexpr float kSelectionSizeChipPaddingX = 6.0f;
@@ -2816,6 +2820,7 @@ bool EditorShell::tryApplyGroupOperation(bool ungroup) {
 }
 
 void EditorShell::resetPresentationForLoadedDocument(std::string_view canonicalSource) {
+  xray_ = {};
   selectTool_.resetForLoadedDocument();
   penTool_.cancel();
   textTool_.cancel();
@@ -5742,7 +5747,7 @@ void EditorShell::renderSelectionFlyoutPopup(const char* popup, ImVec2 position,
       }
     };
     row(ActiveTool::Select, ToolbarIcon::Select, "Selection", "V");
-    row(ActiveTool::DirectSelect, ToolbarIcon::DirectSelect, "Direct Selection", "A");
+    row(ActiveTool::DirectSelect, ToolbarIcon::DirectSelect, "X-ray Selection", "A");
     ImGui::EndPopup();
   }
   ImGui::PopStyleVar();
@@ -5826,7 +5831,8 @@ void EditorShell::renderToolPalette(const ImVec2& paneOrigin, const ImVec2& cont
   const bool direct = selectionSlotTool_ == ActiveTool::DirectSelect;
   const std::string selectionTooltip =
       ToolTooltipText(direct ? ToolId::DirectSelect : ToolId::Select) +
-      " - Hold or click the corner for selection tools";
+      (direct ? " - Hold over artwork to pick an object underneath"
+              : " - Hold or click the corner for selection tools");
   const bool pressed = renderButton(selectionSlotTool_, "##select_tool",
                                     direct ? ToolbarIcon::DirectSelect : ToolbarIcon::Select,
                                     selectionTooltip.c_str());
@@ -6631,9 +6637,7 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
     pendingSelectClickStartSeconds_ = ImGui::GetTime();
   }
 
-  captureReleasedSelectionDrag();
-  dispatchBufferedRenderPaneClick(selectToolActive, penToolActive, textToolActive,
-                                  pointerHitTestPixelsPerDocUnit);
+  handleCanvasPick(toolEligible, screenToDocument(hoverMousePos), pointerHitTestPixelsPerDocUnit);
 
   // After-idle follow-up for the fast-path click. This reads the
   // live registry, so it must wait for the worker to land. Keep the
@@ -6853,6 +6857,7 @@ void EditorShell::renderRenderPanePresentation(
   const unsigned firstUiIndex = ImGui::GetWindowDrawList()->IdxBuffer.Size;
   if (!contentOnlyCaptureThisFrame_) {
     const auto focusChip = renderCanvasEditingFocus(frame.get());
+    drawXrayOutlines();
     renderDocumentLoadFailureNotice();
     renderSelectionSizeChip(hoverTransformIntent, chipGesturePreview, focusChip);
     renderReferenceHighlightChip();
@@ -7814,7 +7819,221 @@ void DrawFocusScrim(ImDrawList& draw, const Box2d& artboard, std::vector<Box2d> 
   }
 }
 
+Path XrayOutline(const EditorApp& app, svg::SVGElement element) {
+  Transform2d intoInstance = app.focusedInstanceFromSource();
+  if (app.focusedUse() &&
+      (element.tryType() == svg::ElementType::Use || element.tryType() == svg::ElementType::Text)) {
+    PathBuilder outline;
+    for (const auto& box : SnapshotSelectionWorldBoundsForUse(
+             std::span(&element, 1), app.focusedUse()->cast<svg::SVGGraphicsElement>(),
+             intoInstance)) {
+      outline.addRect(box);
+    }
+    return outline.build();
+  }
+  if (const auto use = element.tryCast<svg::SVGUseElement>()) {
+    if (const auto reference = use->instanceReference()) {
+      element = reference->source;
+      intoInstance = reference->instanceFromSource * intoInstance;
+    }
+  }
+  const auto chrome = OverlayRenderer::captureChromeSnapshot(
+      {}, std::nullopt, {}, std::nullopt, std::span<const svg::SVGElement>(&element, 1));
+  PathBuilder outline;
+  for (const auto& item : chrome.hoverPaths) {
+    outline.addPath(item.pathDoc);
+  }
+  if (chrome.hoverPaths.empty()) {
+    for (const auto& box : chrome.hoverAabbsDoc) {
+      outline.addRect(box);
+    }
+  }
+  return outline.build().transformed(intoInstance);
+}
+
+void StrokeXrayOutline(ImDrawList& draw, const ViewportState& viewport, const Path& path,
+                       ImU32 color, float width) {
+  const auto screen = [&](const Vector2d& point) {
+    return ToImVec(viewport.documentToScreen(point));
+  };
+  path.forEach([&](Path::Verb verb, std::span<const Vector2d> points) {
+    switch (verb) {
+      case Path::Verb::MoveTo:
+        draw.PathStroke(color, 0, width);
+        draw.PathLineTo(screen(points[0]));
+        break;
+      case Path::Verb::LineTo: draw.PathLineTo(screen(points[0])); break;
+      case Path::Verb::QuadTo:
+        draw.PathBezierQuadraticCurveTo(screen(points[0]), screen(points[1]));
+        break;
+      case Path::Verb::CurveTo:
+        draw.PathBezierCubicCurveTo(screen(points[0]), screen(points[1]), screen(points[2]));
+        break;
+      case Path::Verb::ClosePath: draw.PathStroke(color, ImDrawFlags_Closed, width); break;
+    }
+  });
+  draw.PathStroke(color, 0, width);
+}
 }  // namespace
+
+void EditorShell::handleCanvasPick(bool eligible, const Vector2d& point, double pixelsPerDocUnit) {
+  captureReleasedSelectionDrag();
+  const bool xrayEligible = activeTool_ == ActiveTool::DirectSelect && eligible;
+  const auto& pending = interactionController_.pendingClick();
+  updateXrayHover(xrayEligible, pending ? pending->documentPoint : point);
+  if (!handleXrayPress(xrayEligible)) {
+    dispatchBufferedRenderPaneClick(isSelectionToolActive(), activeTool_ == ActiveTool::Pen,
+                                    activeTool_ == ActiveTool::Text, pixelsPerDocUnit);
+  }
+  renderXrayMenu();
+}
+
+bool EditorShell::xraySceneMatches() const {
+  const auto& document = app_.document();
+  return xray_.version == document.currentFrameVersion() &&
+         xray_.generation == document.documentGeneration() && xray_.scope == app_.editingScope() &&
+         xray_.instance == app_.focusedUse();
+}
+
+void EditorShell::updateXrayHover(bool eligible, const Vector2d& point) {
+  if (activeTool_ != ActiveTool::DirectSelect || !app_.hasDocument() || animationPreview_) {
+    xray_ = {};
+    return;
+  }
+  const bool sameScene = xraySceneMatches();
+  if (ImGui::IsPopupOpen(kXrayPopup) && sameScene) {
+    return;
+  }
+  if (!eligible || selectTool_.isDragging() || selectTool_.isMarqueeing()) {
+    xray_ = {};
+    return;
+  }
+  if (sameScene && xray_.point == point) {
+    return;
+  }
+  refreshXrayCandidates(point, sameScene);
+}
+
+void EditorShell::refreshXrayCandidates(const Vector2d& point, bool sameScene) {
+  const auto& document = app_.document();
+  const auto access = app_.document().document().tryWriteAccess();
+  if (!access) {
+    xray_ = {};
+    return;
+  }
+  const auto hits = app_.xrayHits(point);
+  if (!sameScene ||
+      !std::ranges::equal(hits, xray_.candidates, {}, std::identity{}, &XrayCandidate::element)) {
+    xray_.candidates.clear();
+    for (const auto& hit : hits) {
+      xray_.candidates.push_back({hit, ElementContextMenuLabel(hit), XrayOutline(app_, hit)});
+    }
+  }
+  xray_.point = point;
+  xray_.version = document.currentFrameVersion();
+  xray_.generation = document.documentGeneration();
+  xray_.scope = app_.editingScope();
+  xray_.instance = app_.focusedUse();
+  xrayEmphasis_ = 0;
+}
+
+void EditorShell::chooseXrayHit(std::size_t index, bool additive) {
+  const svg::SVGElement element = xray_.candidates[index].element;
+  if (additive) {
+    app_.toggleInSelection(element);
+  } else {
+    app_.setSelection(element);
+  }
+  renderCoordinator_.requestSelectionGeometryRefresh();
+  requestRenderAtEndOfFrame_ = true;
+}
+
+bool EditorShell::handleXrayPress(bool eligible) {
+  const auto& pending = interactionController_.pendingClick();
+  if (!eligible || !pending || pending->modifiers.doubleClick || pending->releasedDragPoint ||
+      ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
+    return false;
+  }
+  if (!xray_.point) {
+    return true;  // The worker will wake the UI when document access becomes available.
+  }
+  if (xray_.candidates.empty()) {
+    return false;
+  }
+  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    chooseXrayHit(0, pending->modifiers.shift);
+  } else {
+    const float remaining =
+        static_cast<float>(kXrayHoldSeconds - ImGui::GetIO().MouseDownDuration[0]);
+    if (remaining > 0.0f) {
+      selectionFlyoutWakeSeconds_ = remaining;
+      return true;
+    }
+    xrayAdditive_ = pending->modifiers.shift;
+    ImGui::OpenPopup(kXrayPopup);
+  }
+  interactionController_.clearPendingClick();
+  return true;
+}
+
+void EditorShell::renderXrayMenu() {
+  if (!ImGui::IsPopupOpen(kXrayPopup)) {
+    return;
+  }
+  ImGui::SetNextWindowSizeConstraints(ImVec2(190, 0), ImVec2(360, 260));
+  if (!ImGui::BeginPopup(kXrayPopup)) {
+    return;
+  }
+  if (xray_.candidates.empty()) {
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::TextDisabled("Objects under pointer");
+  ImGui::Separator();
+  xrayEmphasis_ = 0;
+  for (std::size_t i = 0; i < xray_.candidates.size(); ++i) {
+    ImGui::PushID(static_cast<int>(i));
+    const auto& candidate = xray_.candidates[i];
+    const ImVec2 start = ImGui::GetCursorScreenPos();
+    const float height = ImGui::GetFrameHeight();
+    const float width =
+        std::clamp(ImGui::CalcTextSize(candidate.label.c_str()).x + 24.0f, 174.0f, 340.0f);
+    const bool chosen =
+        ImGui::Selectable("##object", ContainsElement(app_.selectedElements(), candidate.element),
+                          ImGuiSelectableFlags_SpanAvailWidth, ImVec2(width, height));
+    const auto& theme = EditorTheme::Active();
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->AddCircleFilled(ImVec2(start.x + 7, start.y + height * 0.5f), 3,
+                          i == 0 ? kXrayGreen : WithAlpha(kXrayGreen, 110));
+    draw->AddText(ImVec2(start.x + 19, start.y + (height - ImGui::GetTextLineHeight()) * 0.5f),
+                  theme.textPrimary, candidate.label.c_str());
+    if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) {
+      xrayEmphasis_ = i;
+    }
+    if (chosen) {
+      chooseXrayHit(i, xrayAdditive_ || ImGui::GetIO().KeyShift);
+    }
+    ImGui::PopID();
+  }
+  ImGui::EndPopup();
+}
+
+void EditorShell::drawXrayOutlines() const {
+  if (xray_.candidates.empty() || selectTool_.isDragging() || selectTool_.isMarqueeing()) {
+    return;
+  }
+  const auto& viewport = interactionController_.viewport();
+  const auto artboard = viewport.imageScreenRect();
+  auto& draw = *ImGui::GetWindowDrawList();
+  draw.PushClipRect(ToImVec(artboard.topLeft), ToImVec(artboard.bottomRight), true);
+  for (std::size_t i = xray_.candidates.size(); i-- > 0;) {
+    if (i != xrayEmphasis_) {
+      StrokeXrayOutline(draw, viewport, xray_.candidates[i].outline, WithAlpha(kXrayGreen, 120),
+                        1.5f);
+    }
+  }
+  StrokeXrayOutline(draw, viewport, xray_.candidates[xrayEmphasis_].outline, kXrayGreen, 2);
+  draw.PopClipRect();
+}
 
 void EditorShell::renderUseSelectionBadge(const FramePresentation& frame) {
   if (app_.selectedElements().size() != 1 || frame.selectionBounds().size() != 1 ||

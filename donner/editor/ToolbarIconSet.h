@@ -23,7 +23,7 @@ namespace donner::editor {
 /// a live ImGui context.
 enum class ToolbarIcon : std::uint8_t {
   Select,        ///< Selection / black arrow tool.
-  DirectSelect,  ///< Direct Selection / white arrow tool.
+  DirectSelect,  ///< X-ray Selection tool.
   Pen,           ///< Pen (path) tool.
   Text,          ///< Type / text tool.
   Eyedropper,    ///< Document pixel picker.

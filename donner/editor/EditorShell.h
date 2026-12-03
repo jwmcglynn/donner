@@ -727,6 +727,14 @@ private:
   [[nodiscard]] Box2d canvasZoomControlScreenRect() const;
   void renderSelectionFlyoutPopup(const char* popup, ImVec2 position,
                                   const ToolbarIconTextureProvider& icons);
+  void handleCanvasPick(bool eligible, const Vector2d& point, double pixelsPerDocUnit);
+  bool xraySceneMatches() const;
+  void refreshXrayCandidates(const Vector2d& point, bool sameScene);
+  void updateXrayHover(bool eligible, const Vector2d& point);
+  bool handleXrayPress(bool eligible);
+  void renderXrayMenu();
+  void drawXrayOutlines() const;
+  void chooseXrayHit(std::size_t index, bool additive);
   void renderSelectionFlyout(bool pressed, const ToolbarIconTextureProvider& icons);
   void renderToolPalette(const ImVec2& paneOrigin, const ImVec2& contentRegion);
   const IsolationTrail& isolationTrail();
@@ -1092,6 +1100,22 @@ private:
   ActiveTool activeTool_ = ActiveTool::Select;
   ActiveTool selectionSlotTool_ = ActiveTool::Select;
   std::optional<float> selectionFlyoutWakeSeconds_;
+  struct XrayCandidate {
+    svg::SVGElement element;
+    std::string label;
+    Path outline;
+  };
+  struct XraySnapshot {
+    std::optional<Vector2d> point;
+    std::uint64_t generation = 0;
+    std::uint64_t version = 0;
+    std::optional<svg::SVGElement> scope;
+    std::optional<svg::SVGElement> instance;
+    std::vector<XrayCandidate> candidates;
+  };
+  XraySnapshot xray_;
+  std::size_t xrayEmphasis_ = 0;
+  bool xrayAdditive_ = false;
   ActiveTool previousEyedropperTool_ = ActiveTool::Select;
   PaintTarget activePaintTarget_ = PaintTarget::Fill;
   PaintTarget eyedropperTarget_ = PaintTarget::Fill;

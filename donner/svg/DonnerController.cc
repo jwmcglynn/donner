@@ -206,10 +206,28 @@ std::vector<SVGGraphicsElement> DonnerController::hitTestUseContentRect(
     const Box2d& rect, const SVGGraphicsElement& use, const SVGElement& scope) {
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();
+  return ScopedInstanceTargets(registry,
+                               components::RenderingContext(registry).findUseIntersections(
+                                   use.entityHandle().entity(), rect),
+                               scope);
+}
+
+std::vector<SVGGraphicsElement> DonnerController::findAllInUse(const Vector2d& point,
+                                                               const SVGGraphicsElement& use,
+                                                               const SVGElement& scope) {
+  const auto access = document_.writeAccess();
+  Registry& registry = access.registry();
+  auto hits = components::RenderingContext(registry).findAllIntersecting(
+      point, HitTestMode::EditorSelection);
+  std::erase_if(hits, [&](Entity hit) { return HitTarget(registry, hit) != use; });
+  return ScopedInstanceTargets(registry, hits, scope);
+}
+
+std::vector<SVGGraphicsElement> DonnerController::ScopedInstanceTargets(
+    Registry& registry, std::span<const Entity> hits, const SVGElement& scope) {
   std::unordered_set<Entity> seen;
   std::vector<SVGGraphicsElement> result;
-  for (Entity hit : components::RenderingContext(registry).findUseIntersections(
-           use.entityHandle().entity(), rect)) {
+  for (Entity hit : hits) {
     for (const auto& light : AttachedInstancePath(registry, hit)) {
       if (const auto target = light.tryCast<SVGGraphicsElement>();
           target && IsWithinScope(*target, scope)) {
