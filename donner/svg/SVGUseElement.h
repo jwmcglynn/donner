@@ -227,6 +227,8 @@ public:
 
   /// Bounds of other rendered instances that reuse this definition.
   std::vector<Box2d> sharedInstanceWorldBounds() const;
+  /// Source-to-instance transforms of other rendered uses of this definition.
+  std::vector<Transform2d> sharedInstanceTransforms() const;
 
   /// Whether the rectangle overlaps any visible instantiated leaf in document space.
   bool intersectsWorldRect(const Box2d& rect) const;

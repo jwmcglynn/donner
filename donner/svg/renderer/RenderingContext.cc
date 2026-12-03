@@ -2346,6 +2346,48 @@ std::vector<Box2d> RenderingContext::sharedUseWorldBounds(Entity use) {
 
 namespace {
 
+void AppendFiniteTransform(std::vector<Transform2d>& transforms, const Transform2d& transform) {
+  if (std::ranges::all_of(transform.data, [](double value) { return std::isfinite(value); })) {
+    transforms.push_back(transform);
+  }
+}
+
+}  // namespace
+
+std::vector<Transform2d> RenderingContext::sharedUseTransforms(Entity use) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  instantiateRenderTree(false, sink);
+  std::vector<Transform2d> transforms;
+  const auto* tree = registry_.try_get<ComputedShadowTreeComponent>(use);
+  if (!tree || tree->mainLightRoot() == entt::null) {
+    return transforms;
+  }
+  const Entity source = tree->mainLightRoot();
+  const Transform2d sourceFromLocal =
+      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry_, source));
+  if (sourceFromLocal.determinant() == 0.0) {
+    return transforms;
+  }
+  const auto candidates =
+      registry_.view<const ComputedShadowTreeComponent, const RenderingInstanceComponent>();
+  for (Entity candidate : candidates) {
+    const auto& instance = candidates.get<const RenderingInstanceComponent>(candidate);
+    const auto& shadow = candidates.get<const ComputedShadowTreeComponent>(candidate);
+    if (candidate == use || !instance.visible || instance.feImageFragment ||
+        shadow.mainLightRoot() != source || shadow.mainBranch->shadowRoot() == entt::null ||
+        EventTargetEntity(registry_, candidate) == entt::null) {
+      continue;
+    }
+    const Transform2d instanceFromLocal = LayoutSystem().getEntityFromWorldTransform(
+        EntityHandle(registry_, shadow.mainBranch->shadowRoot()));
+    const Transform2d instanceFromSource = sourceFromLocal.inverse() * instanceFromLocal;
+    AppendFiniteTransform(transforms, instanceFromSource);
+  }
+  return transforms;
+}
+
+namespace {
+
 bool BoxOverlapsRect(const Box2d& bounds, const Box2d& rect) {
   return bounds.topLeft.x <= rect.bottomRight.x && bounds.bottomRight.x >= rect.topLeft.x &&
          bounds.topLeft.y <= rect.bottomRight.y && bounds.bottomRight.y >= rect.topLeft.y;

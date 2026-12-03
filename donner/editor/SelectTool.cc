@@ -131,12 +131,11 @@ svg::SVGElement GroupSelectionTarget(const svg::SVGElement& hit, const svg::SVGE
 
 std::vector<Box2d> SelectionBoundsForEditor(const EditorApp& editor,
                                             std::span<const svg::SVGElement> selection) {
-  auto bounds = SnapshotSelectionWorldBounds(selection);
   const auto instanceFromSource = editor.focusedInstanceFromSource();
-  for (auto& box : bounds) {
-    box = instanceFromSource.transformBox(box);
+  if (editor.focusedUse()) {
+    return SnapshotSelectionWorldBoundsTransformed(selection, instanceFromSource);
   }
-  return bounds;
+  return SnapshotSelectionWorldBounds(selection);
 }
 
 /// True when \p selection is one element other than the document root. The root's bounds cover the

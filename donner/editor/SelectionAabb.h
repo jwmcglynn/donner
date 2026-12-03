@@ -85,6 +85,12 @@ namespace donner::editor {
 [[nodiscard]] std::vector<Box2d> SnapshotSelectionWorldBounds(
     std::span<const svg::SVGElement> selection);
 
+/// Snapshot selection bounds after applying an affine mapping to the underlying leaf geometry.
+/// Unlike transforming an existing AABB, this preserves cancellation between source and instance
+/// rotations or skews before taking the final document-space envelope.
+[[nodiscard]] std::vector<Box2d> SnapshotSelectionWorldBoundsTransformed(
+    std::span<const svg::SVGElement> selection, const Transform2d& documentFromSourceDocument);
+
 /// Capture owning geometry for predicting a group's painted bounds under a positive,
 /// document-axis scale and translation, without mutating the document. Host-space strokes
 /// are expanded after the proposed transform; other painted bounds scale with the geometry.

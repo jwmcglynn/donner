@@ -16,6 +16,7 @@
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/LockState.h"
 #include "donner/editor/SelectionTransformHandles.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -299,12 +300,21 @@ std::size_t LogicalIndexForDomChar(const std::u32string& content, std::size_t do
     if (content[logical] == U'\n') {
       continue;
     }
-    if (domIndex == domChar) {
+    const std::size_t units = content[logical] > 0xFFFF ? 2u : 1u;
+    if (domChar < domIndex + units) {
       break;
     }
-    ++domIndex;
+    domIndex += units;
   }
   return logical;
+}
+
+std::size_t DomCharsBeforeLogicalIndex(const std::u32string& content, std::size_t logicalIndex) {
+  std::size_t result = 0u;
+  for (std::size_t i = 0; i < logicalIndex && i < content.size(); ++i) {
+    result += content[i] == U'\n' ? 0u : (content[i] > 0xFFFF ? 2u : 1u);
+  }
+  return result;
 }
 
 struct TextVerticalMetrics {
@@ -361,6 +371,105 @@ std::u32string StripHardBreak(const std::u32string& line) {
   return !line.empty() && line.back() == U'\n' ? line.substr(0, line.size() - 1u) : line;
 }
 
+struct OccurrenceCaretCell {
+  std::size_t before = 0u;
+  std::size_t after = 0u;
+  double startX = 0.0;
+  double endX = 0.0;
+};
+
+struct OccurrenceCaretLine {
+  double baselineY = 0.0;
+  double minX = 0.0;
+  double maxX = 0.0;
+  std::vector<OccurrenceCaretCell> cells;
+};
+
+std::vector<OccurrenceCaretLine> BuildOccurrenceCaretLines(
+    const svg::DonnerController::TextOccurrenceGeometry& occurrence,
+    const std::u32string& content) {
+  std::vector<OccurrenceCaretLine> lines;
+  constexpr double kBaselineYToleranceLocal = 0.25;
+  for (std::size_t i = 0; i < occurrence.characters.size(); ++i) {
+    const auto& character = occurrence.characters[i];
+    const Vector2d start = character.startPosition;
+    const Vector2d end = character.endPosition;
+    if (lines.empty() || std::abs(start.y - lines.back().baselineY) > kBaselineYToleranceLocal) {
+      lines.push_back(OccurrenceCaretLine{.baselineY = start.y,
+                                          .minX = std::min(start.x, end.x),
+                                          .maxX = std::max(start.x, end.x)});
+    }
+    OccurrenceCaretLine& line = lines.back();
+    line.minX = std::min(line.minX, std::min(start.x, end.x));
+    line.maxX = std::max(line.maxX, std::max(start.x, end.x));
+    const std::size_t logical = LogicalIndexForDomChar(content, i);
+    line.cells.push_back(OccurrenceCaretCell{.before = logical,
+                                             .after = std::min(logical + 1u, content.size()),
+                                             .startX = start.x,
+                                             .endX = end.x});
+  }
+  return lines;
+}
+
+template <typename Fallback>
+std::vector<OccurrenceCaretLine> BuildPreferredCaretLines(
+    const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence,
+    const std::u32string& content, Fallback&& fallback) {
+  return occurrence ? BuildOccurrenceCaretLines(*occurrence, content) : fallback();
+}
+
+struct OccurrenceCaretChrome {
+  double x = 0.0;
+  double top = 0.0;
+  double bottom = 0.0;
+  Box2d frame;
+};
+
+OccurrenceCaretChrome BuildOccurrenceCaretChrome(
+    const svg::DonnerController::TextOccurrenceGeometry& occurrence, const std::u32string& content,
+    std::size_t caretIndex, double fallbackX, double fallbackTop, double fallbackBottom) {
+  OccurrenceCaretChrome result{fallbackX, fallbackTop, fallbackBottom, occurrence.frame};
+  const std::size_t domCharsBeforeCaret = DomCharsBeforeLogicalIndex(content, caretIndex);
+  if (domCharsBeforeCaret > 0u && domCharsBeforeCaret <= occurrence.characters.size()) {
+    result.x = occurrence.characters[domCharsBeforeCaret - 1u].endPosition.x;
+  } else if (!occurrence.characters.empty()) {
+    result.x = occurrence.characters.front().startPosition.x;
+  }
+  if (!occurrence.characters.empty()) {
+    const auto& adjacent =
+        occurrence.characters[std::min(caretIndex, occurrence.characters.size() - 1u)];
+    if (adjacent.hasExtent) {
+      result.top = adjacent.extent.topLeft.y;
+      result.bottom = adjacent.extent.bottomRight.y;
+    }
+  }
+  return result;
+}
+
+void ApplyOccurrenceCaretChrome(const std::optional<OccurrenceCaretChrome>& occurrence, double& x,
+                                double& top, double& bottom) {
+  if (occurrence) {
+    x = occurrence->x;
+    top = occurrence->top;
+    bottom = occurrence->bottom;
+  }
+}
+
+std::optional<OccurrenceCaretChrome> BuildOptionalOccurrenceCaretChrome(
+    const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence,
+    const std::u32string& content, std::size_t caretIndex, double fallbackX, double fallbackTop,
+    double fallbackBottom) {
+  return occurrence ? std::make_optional(BuildOccurrenceCaretChrome(
+                          *occurrence, content, caretIndex, fallbackX, fallbackTop, fallbackBottom))
+                    : std::nullopt;
+}
+
+std::optional<Box2d> OccurrenceFrameOr(const std::optional<OccurrenceCaretChrome>& occurrence,
+                                       const std::optional<Box2d>& fallback) {
+  return occurrence && !occurrence->frame.isEmpty() ? std::make_optional(occurrence->frame)
+                                                    : fallback;
+}
+
 }  // namespace
 
 void TextTool::placeCaretFromPointer(std::size_t index, bool extendSelection) {
@@ -377,7 +486,8 @@ void TextTool::placeCaretFromPointer(std::size_t index, bool extendSelection) {
   resetCaretBlinkPhase();
 }
 
-bool TextTool::handleEditingMouseDown(const Vector2d& documentPoint, MouseModifiers modifiers) {
+bool TextTool::handleEditingMouseDown(EditorApp& editor, const Vector2d& documentPoint,
+                                      MouseModifiers modifiers) {
   if (!sessionText_.has_value()) {
     return false;
   }
@@ -410,7 +520,7 @@ void TextTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
 
   if (state_ == State::Editing) {
     // Clicks on text and its frame stay in the session; outside clicks commit it.
-    if (handleEditingMouseDown(documentPoint, modifiers)) {
+    if (handleEditingMouseDown(editor, documentPoint, modifiers)) {
       return;
     }
     commit(editor);
@@ -566,6 +676,7 @@ void TextTool::beginEditingSession(EditorApp& editor, const Vector2d& originDoc,
 
   previousSelection_ = editor.selectedElements();
   sessionText_ = text;
+  sessionEditor_ = &editor;
   createdBySession_ = true;
   documentFromText_ = docFromText;
   boxText_ = boxLocal;
@@ -648,6 +759,7 @@ void TextTool::beginEditingSessionForExisting(EditorApp& editor, const svg::SVGT
   beginSessionUndo(editor);
   previousSelection_ = editor.selectedElements();
   sessionText_ = text;
+  sessionEditor_ = &editor;
   createdBySession_ = false;
   // One write scope covers child text, attributes, transforms, and character geometry.
   text.withWriteAccess([this, &text, &editor](svg::DocumentWriteAccess&, EntityHandle) {
@@ -673,6 +785,16 @@ void TextTool::beginEditingSessionForExisting(EditorApp& editor, const svg::SVGT
   editor.flushFrame();
 }
 
+std::optional<svg::DonnerController::TextOccurrenceGeometry> TextTool::textOccurrenceGeometry()
+    const {
+  if (!sessionText_ || sessionEditor_ == nullptr || !sessionEditor_->focusedUse()) {
+    return std::nullopt;
+  }
+  return svg::DonnerController(sessionEditor_->document().document())
+      .textOccurrenceGeometry(sessionEditor_->focusedUse()->cast<svg::SVGGraphicsElement>(),
+                              *sessionText_);
+}
+
 std::optional<std::size_t> TextTool::caretIndexAtPoint(const Vector2d& documentPoint,
                                                        bool clampToNearestLine) const {
   if (!sessionText_.has_value()) {
@@ -680,44 +802,36 @@ std::optional<std::size_t> TextTool::caretIndexAtPoint(const Vector2d& documentP
   }
 
   const Vector2d textPoint = documentFromText_.inverse().transformPosition(documentPoint);
-  struct CaretCell {
-    std::size_t before = 0u;
-    std::size_t after = 0u;
-    double startX = 0.0;
-    double endX = 0.0;
-  };
-  struct CaretLine {
-    double baselineY = 0.0;
-    double minX = 0.0;
-    double maxX = 0.0;
-    std::vector<CaretCell> cells;
-  };
-  const std::vector<CaretLine> caretLines =
-      sessionText_->withWriteAccess([this](svg::DocumentWriteAccess&, EntityHandle) {
-        std::vector<CaretLine> lines;
-        const long charCount = sessionText_->getNumberOfChars();
-        constexpr double kBaselineYToleranceLocal = 0.25;
-        for (long i = 0; i < charCount; ++i) {
-          const std::size_t domIndex = static_cast<std::size_t>(i);
-          const Vector2d start = sessionText_->getStartPositionOfChar(domIndex);
-          const Vector2d end = sessionText_->getEndPositionOfChar(domIndex);
-          if (lines.empty() ||
-              std::abs(start.y - lines.back().baselineY) > kBaselineYToleranceLocal) {
-            lines.push_back(CaretLine{.baselineY = start.y,
-                                      .minX = std::min(start.x, end.x),
-                                      .maxX = std::max(start.x, end.x)});
-          }
-          CaretLine& line = lines.back();
-          line.minX = std::min(line.minX, std::min(start.x, end.x));
-          line.maxX = std::max(line.maxX, std::max(start.x, end.x));
-          const std::size_t logical = LogicalIndexForDomChar(content_, domIndex);
-          line.cells.push_back(CaretCell{.before = logical,
-                                         .after = std::min(logical + 1u, content_.size()),
-                                         .startX = start.x,
-                                         .endX = end.x});
+  using CaretCell = OccurrenceCaretCell;
+  using CaretLine = OccurrenceCaretLine;
+  const auto occurrence = textOccurrenceGeometry();
+  const std::vector<CaretLine> caretLines = BuildPreferredCaretLines(occurrence, content_, [this] {
+    return sessionText_->withWriteAccess([this](svg::DocumentWriteAccess&, EntityHandle) {
+      std::vector<CaretLine> lines;
+      const long charCount = sessionText_->getNumberOfChars();
+      constexpr double kBaselineYToleranceLocal = 0.25;
+      for (long i = 0; i < charCount; ++i) {
+        const std::size_t domIndex = static_cast<std::size_t>(i);
+        const Vector2d start = sessionText_->getStartPositionOfChar(domIndex);
+        const Vector2d end = sessionText_->getEndPositionOfChar(domIndex);
+        if (lines.empty() ||
+            std::abs(start.y - lines.back().baselineY) > kBaselineYToleranceLocal) {
+          lines.push_back(CaretLine{.baselineY = start.y,
+                                    .minX = std::min(start.x, end.x),
+                                    .maxX = std::max(start.x, end.x)});
         }
-        return lines;
-      });
+        CaretLine& line = lines.back();
+        line.minX = std::min(line.minX, std::min(start.x, end.x));
+        line.maxX = std::max(line.maxX, std::max(start.x, end.x));
+        const std::size_t logical = LogicalIndexForDomChar(content_, domIndex);
+        line.cells.push_back(CaretCell{.before = logical,
+                                       .after = std::min(logical + 1u, content_.size()),
+                                       .startX = start.x,
+                                       .endX = end.x});
+      }
+      return lines;
+    });
+  });
   if (caretLines.empty()) {
     return std::nullopt;
   }
@@ -1233,6 +1347,7 @@ void TextTool::cancel() {
   state_ = State::Idle;
   frameGesture_ = FrameGesture::None;
   sessionText_.reset();
+  sessionEditor_ = nullptr;
   createdBySession_ = true;
   documentFromText_ = Transform2d();
   boxText_.reset();
@@ -1622,6 +1737,7 @@ std::optional<TextTool::EditingChrome> TextTool::editingChrome(EditorApp& editor
   }
   const std::vector<std::u32string> lines = displayLines(const_cast<EditorApp&>(editor));
   const auto [line, column] = caretLineColumn(lines);
+  const auto occurrence = textOccurrenceGeometry();
 
   // Caret X: origin plus the measured widths of the code points before the
   // caret on its display line. Caret Y: the line's baseline. Both computed
@@ -1639,10 +1755,7 @@ std::optional<TextTool::EditingChrome> TextTool::editingChrome(EditorApp& editor
     // Point text has no wrapping dependency on cached widths. Read just the
     // glyph adjacent to the caret instead of scanning every glyph after each
     // edit. DOM character indices exclude the logical hard-break markers.
-    std::size_t domCharsBeforeCaret = 0u;
-    for (std::size_t i = 0; i < caretIndex_ && i < content_.size(); ++i) {
-      domCharsBeforeCaret += content_[i] != U'\n' ? 1u : 0u;
-    }
+    const std::size_t domCharsBeforeCaret = DomCharsBeforeLogicalIndex(content_, caretIndex_);
     if (domCharsBeforeCaret > 0u) {
       caretX = sessionText_->withWriteAccess(
           [this, domChar = domCharsBeforeCaret - 1u](svg::DocumentWriteAccess&, EntityHandle) {
@@ -1659,14 +1772,18 @@ std::optional<TextTool::EditingChrome> TextTool::editingChrome(EditorApp& editor
   const double lineHeight = fontSize_ * kLineHeightFactor;
   const double baselineY = originText_.y + static_cast<double>(line) * lineHeight;
   const TextVerticalMetrics verticalMetrics = ResolveTextVerticalMetrics(*sessionText_, fontSize_);
+  double caretTop = baselineY - verticalMetrics.ascent;
+  double caretBottom = baselineY + verticalMetrics.descent;
+  const std::optional<OccurrenceCaretChrome> occurrenceChrome = BuildOptionalOccurrenceCaretChrome(
+      occurrence, content_, caretIndex_, caretX, caretTop, caretBottom);
+  ApplyOccurrenceCaretChrome(occurrenceChrome, caretX, caretTop, caretBottom);
 
   EditingChrome chrome;
-  chrome.caretTopDoc =
-      documentFromText_.transformPosition(Vector2d(caretX, baselineY - verticalMetrics.ascent));
-  chrome.caretBottomDoc =
-      documentFromText_.transformPosition(Vector2d(caretX, baselineY + verticalMetrics.descent));
+  chrome.caretTopDoc = documentFromText_.transformPosition(Vector2d(caretX, caretTop));
+  chrome.caretBottomDoc = documentFromText_.transformPosition(Vector2d(caretX, caretBottom));
   const float frameOpacity = pointFrameOpacity();
-  if (const std::optional<Box2d> frameLocal = sessionFrameLocal(); frameLocal.has_value()) {
+  const std::optional<Box2d> frameLocal = OccurrenceFrameOr(occurrenceChrome, sessionFrameLocal());
+  if (frameLocal.has_value()) {
     chrome.frameCornersDoc = FrameCornersDoc(documentFromText_, *frameLocal);
     chrome.frameOpacity = frameOpacity;
   }

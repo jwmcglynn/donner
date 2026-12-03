@@ -10,6 +10,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGTextElement.h"
 #include "donner/svg/core/Cursor.h"
 #include "donner/svg/core/HitTestMode.h"
 
@@ -31,6 +32,17 @@ namespace donner::svg {
  */
 class DonnerController {
 public:
+  /// Character geometry resolved for one rendered text occurrence inside a `<use>`.
+  struct TextOccurrenceGeometry {
+    struct Character {
+      Vector2d startPosition;
+      Vector2d endPosition;
+      Box2d extent;
+      bool hasExtent = false;
+    };
+    std::vector<Character> characters;
+    Box2d frame;
+  };
   /// The public hit target and the authored counterparts of any instantiated descendants.
   struct PointerTarget {
     SVGGraphicsElement element;
@@ -196,6 +208,10 @@ public:
   std::vector<SVGGraphicsElement> hitTestUseContentRect(const Box2d& rect,
                                                         const SVGGraphicsElement& use,
                                                         const SVGElement& scope);
+
+  /// Measure authored text using the inherited styles of one rendered `<use>` occurrence.
+  std::optional<TextOccurrenceGeometry> textOccurrenceGeometry(const SVGGraphicsElement& use,
+                                                               const SVGTextElement& text);
 
 private:
   /// Resolve a rendered hit to the document-tree graphics element that receives its events. Hits

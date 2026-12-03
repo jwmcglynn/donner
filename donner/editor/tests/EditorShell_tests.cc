@@ -65,6 +65,20 @@
 #include "donner/svg/resources/FontManager.h"
 
 namespace donner::editor {
+
+TEST(EditorShellFocusProjectionTest, SelectedOnlyReplicasDropOldHoleAndKeepOwnScale) {
+  const std::array<std::optional<Box2d>, 2> stationary{std::nullopt, std::nullopt};
+  const std::array<Box2d, 2> presentedSelection{Box2d::FromXYWH(40, 50, 20, 20),
+                                                Box2d::FromXYWH(140, 50, 40, 10)};
+
+  const auto holes = ComposeEditingFocusBounds(stationary, presentedSelection);
+
+  ASSERT_THAT(holes, testing::SizeIs(2));
+  EXPECT_EQ(holes[0], presentedSelection[0]);
+  EXPECT_EQ(holes[1], presentedSelection[1]);
+  EXPECT_FALSE(holes[0].contains(Vector2d(10, 10)));
+  EXPECT_NE(holes[0].size(), holes[1].size());
+}
 namespace {
 
 constexpr std::string_view kInitialSvg = R"svg(

@@ -173,6 +173,7 @@ public:
 
   /// Bounds of other rendered occurrences of the same use definition.
   std::vector<Box2d> sharedUseWorldBounds(Entity use);
+  std::vector<Transform2d> sharedUseTransforms(Entity use);
 
   /// Find painted leaves of an instantiated use intersecting a document-space marquee.
   std::vector<Entity> findUseIntersections(Entity use, const Box2d& rect,

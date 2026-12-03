@@ -9975,6 +9975,20 @@ Box2d TextEngine::computedInkBounds(EntityHandle handle) const {
 
 Box2d TextEngine::computedInkBounds(EntityHandle handle,
                                     const TextStyleContext& styleContext) const {
+  const components::ComputedTextGeometryComponent geometry =
+      occurrenceGeometry(handle, styleContext);
+  Box2d result;
+  bool initialized = false;
+  for (const auto& character : geometry.characters) {
+    if (character.hasExtent && isDescendantOf(registry_, character.sourceEntity, handle.entity())) {
+      addBox(result, initialized, character.extent);
+    }
+  }
+  return result;
+}
+
+components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
+    EntityHandle handle, const TextStyleContext& styleContext) const {
   const ScopedTextPathMeasurementWorkEpoch textPathWorkEpoch(registry_);
   const Entity textRootEntity = findTextRootEntity(handle);
   const auto* computedText = registry_.try_get<components::ComputedTextComponent>(textRootEntity);
@@ -9982,7 +9996,7 @@ Box2d TextEngine::computedInkBounds(EntityHandle handle,
   const EntityHandle styleRoot(registry_, styleContext.rootEntity);
   const auto* style = styleRoot.try_get<components::ComputedStyleComponent>();
   if (!computedText || !textComp || !style || !style->properties()) {
-    return Box2d();
+    return {};
   }
 
   components::ComputedTextComponent styledText = *computedText;
@@ -10005,14 +10019,7 @@ Box2d TextEngine::computedInkBounds(EntityHandle handle,
                           /*retainOutlines=*/false, /*persistReservation=*/false);
   }
 
-  Box2d result;
-  bool initialized = false;
-  for (const auto& character : geometry.characters) {
-    if (character.hasExtent && isDescendantOf(registry_, character.sourceEntity, handle.entity())) {
-      addBox(result, initialized, character.extent);
-    }
-  }
-  return result;
+  return geometry;
 }
 
 Entity TextEngine::textRootEntity(EntityHandle handle) const {

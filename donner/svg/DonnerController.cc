@@ -3,8 +3,12 @@
 #include <unordered_set>
 
 #include "donner/svg/components/NodeLifetimeComponent.h"
+#include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/renderer/RenderingContext.h"
+#include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg {
 
@@ -196,6 +200,50 @@ std::vector<SVGGraphicsElement> DonnerController::hitTestUseContentRect(
     }
   }
   return result;
+}
+
+std::optional<DonnerController::TextOccurrenceGeometry> DonnerController::textOccurrenceGeometry(
+    const SVGGraphicsElement& use, const SVGTextElement& text) {
+  const auto access = document_.writeAccess();
+  Registry& registry = access.registry();
+  components::RenderingContext context(registry);
+  if (!context.useReference(use.entityHandle().entity()) ||
+      !registry.ctx().contains<TextEngine>()) {
+    return std::nullopt;
+  }
+  const Entity source = text.entityHandle().entity();
+  std::optional<Entity> occurrenceEntity;
+  for (const Entity entity : registry.view<const components::RenderingInstanceComponent>()) {
+    const auto& instance = registry.get<const components::RenderingInstanceComponent>(entity);
+    if ((instance.dataEntity != source && instance.textSpanRoot != source) ||
+        components::RenderingContext::EventTargetEntity(registry, entity) !=
+            use.entityHandle().entity()) {
+      continue;
+    }
+    occurrenceEntity = entity;
+    break;
+  }
+  if (occurrenceEntity) {
+    const auto* authored = registry.try_get<components::ComputedTextComponent>(source);
+    if (authored == nullptr) {
+      return std::nullopt;
+    }
+    const auto styleContext = BuildShadowTextStyleContext(registry, *occurrenceEntity, *authored);
+    if (!styleContext) {
+      return std::nullopt;
+    }
+    const auto geometry = registry.ctx().get<TextEngine>().occurrenceGeometry(
+        EntityHandle(registry, source), *styleContext);
+    TextOccurrenceGeometry result;
+    result.frame = geometry.emBoxBounds;
+    result.characters.reserve(geometry.characters.size());
+    for (const auto& character : geometry.characters) {
+      result.characters.push_back(TextOccurrenceGeometry::Character{
+          character.startPosition, character.endPosition, character.extent, character.hasExtent});
+    }
+    return result;
+  }
+  return std::nullopt;
 }
 
 std::optional<DonnerController::LinkHit> DonnerController::hitTestLink(const Vector2d& point) {

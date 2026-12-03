@@ -748,6 +748,20 @@ std::function<std::optional<Box2d>(const Transform2d&)> CaptureSelectionBoundsAf
   };
 }
 
+std::vector<Box2d> SnapshotSelectionWorldBoundsTransformed(
+    std::span<const svg::SVGElement> selection, const Transform2d& documentFromSourceDocument) {
+  std::vector<Box2d> result;
+  result.reserve(selection.size());
+  for (const svg::SVGElement& element : selection) {
+    const auto evaluate =
+        CaptureSelectionBoundsAfterAxisScale(element, /*includeOrdinaryBounds=*/true);
+    if (const auto bounds = evaluate(documentFromSourceDocument)) {
+      result.push_back(*bounds);
+    }
+  }
+  return result;
+}
+
 std::vector<Box2d> SnapshotSelectionOccludingWorldBounds(
     std::span<const svg::SVGElement> selection) {
   if (selection.size() != 1u) {

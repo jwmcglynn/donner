@@ -22,6 +22,7 @@
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/text/TextTier.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
@@ -2228,15 +2229,17 @@ TEST(EditorAppTest, NestedUseIsolationIgnoresOverlappingSiblingsOutsideTheEditin
   EXPECT_EQ(hit->id(), "target");
 }
 
-#ifdef DONNER_TEXT_ENABLED
 TEST(EditorAppTest, UseTextHitGeometryUsesTheInstanceFontSize) {
+  if (!svg::IsTextBuiltIn()) {
+    GTEST_SKIP() << "Text is not built into this configuration";
+  }
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="300" height="100">
       <defs><g id="definition"><text id="label" x="0" y="40">MMMMMMMM</text></g></defs>
       <use id="instance" href="#definition" font-size="10"/>
     </svg>)svg"));
-  const auto instance = app.document().document().querySelector("#instance");
+  auto instance = app.document().document().querySelector("#instance");
   ASSERT_THAT(instance, testing::Ne(std::nullopt));
   ASSERT_TRUE(app.enterUseEdit(*instance));
 
@@ -2248,7 +2251,6 @@ TEST(EditorAppTest, UseTextHitGeometryUsesTheInstanceFontSize) {
   instance->setAttribute("font-size", "10");
   EXPECT_FALSE(app.hitTest(Vector2d(250, 20)).has_value());
 }
-#endif
 
 TEST(EditorAppTest, UseMarqueeDoesNotHitAnEmptyCornerOfARotatedImageBounds) {
   EditorApp app;

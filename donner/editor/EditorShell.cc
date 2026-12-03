@@ -108,6 +108,17 @@
 
 namespace donner::editor {
 
+std::vector<Box2d> ComposeEditingFocusBounds(std::span<const std::optional<Box2d>> stationary,
+                                             std::span<const Box2d> selection) {
+  std::vector<Box2d> result;
+  const std::size_t count = std::min(stationary.size(), selection.size());
+  result.reserve(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    result.push_back(stationary[i] ? Box2d::Union(*stationary[i], selection[i]) : selection[i]);
+  }
+  return result;
+}
+
 namespace {
 
 double AnimationPreviewClockSeconds() {
@@ -7708,6 +7719,56 @@ std::vector<Box2d> VisibleFocusHoles(std::span<const Box2d> boxes, const Viewpor
   return result;
 }
 
+bool FocusChromeReadyForFrame(const std::optional<Box2d>& projected, bool projectedUse,
+                              std::uint64_t capturedVersion, const FramePresentation& frame,
+                              std::span<const Box2d> bounds) {
+  return (projected || projectedUse || capturedVersion == frame.identity().version) &&
+         !bounds.empty() && frame.documentClipRect().has_value();
+}
+
+std::vector<Box2d> EffectiveFocusBounds(const std::optional<Box2d>& projected,
+                                        std::vector<Box2d> projectedUse,
+                                        std::span<const Box2d> cached) {
+  if (projected) {
+    return {*projected};
+  }
+  return projectedUse.empty() ? std::vector<Box2d>(cached.begin(), cached.end())
+                              : std::move(projectedUse);
+}
+
+std::optional<Box2d> ProjectedSelectionSnapshotBounds(const SelectionChromeSnapshot& source,
+                                                      const Transform2d& documentFromSource) {
+  const SelectionChromeSnapshot projected =
+      OverlayRenderer::projectSelectionSnapshot(source, documentFromSource);
+  std::optional<Box2d> result;
+  const auto merge = [&](const Box2d& bounds) {
+    result = result ? std::make_optional(Box2d::Union(*result, bounds)) : bounds;
+  };
+  for (const Box2d& bounds : projected.aabbsDoc) {
+    merge(bounds);
+  }
+  for (const SelectionChromeSnapshot::PathItem& path : projected.paths) {
+    if (!path.pathDoc.empty()) {
+      merge(path.pathDoc.bounds());
+    }
+  }
+  return result;
+}
+
+std::vector<Box2d> ProjectOccurrenceSelectionBounds(
+    const FramePresentation& frame, std::span<const Transform2d> instanceFromSource) {
+  std::vector<Box2d> result;
+  result.reserve(instanceFromSource.size());
+  for (const Transform2d& transform : instanceFromSource) {
+    const auto bounds = ProjectedSelectionSnapshotBounds(frame.chrome(), transform);
+    if (!bounds) {
+      return {};
+    }
+    result.push_back(*bounds);
+  }
+  return result;
+}
+
 void DrawFocusScrimRow(ImDrawList& draw, const Box2d& artboard, std::span<const Box2d> holes,
                        double top, double bottom, ImU32 color) {
   double x = artboard.topLeft.x;
@@ -7788,6 +7849,18 @@ std::optional<Box2d> EditorShell::projectFocusedGroupBounds(const FramePresentat
   return bounds;
 }
 
+std::vector<Box2d> EditorShell::projectFocusedUseBounds(const FramePresentation& frame) {
+  if (!selectTool_.isDragging() || !app_.focusedUse() ||
+      focusChromeSelection_ != app_.selectedElements()) {
+    focusChromePresentedSelectionBounds_.clear();
+    return {};
+  }
+  focusChromePresentedSelectionBounds_ =
+      ProjectOccurrenceSelectionBounds(frame, focusChromeInstanceTransforms_);
+  return ComposeEditingFocusBounds(focusChromeStationaryOccurrenceBounds_,
+                                   focusChromePresentedSelectionBounds_);
+}
+
 void EditorShell::refreshEditingFocusChrome(const FramePresentation& frame) {
   const auto& scope = app_.editingScope();
   const auto& use = app_.focusedUse();
@@ -7796,6 +7869,9 @@ void EditorShell::refreshEditingFocusChrome(const FramePresentation& frame) {
     focusChromeBounds_.clear();
     focusChromeSelectionBounds_.clear();
     focusChromeStationaryBounds_.reset();
+    focusChromeInstanceTransforms_.clear();
+    focusChromeStationaryOccurrenceBounds_.clear();
+    focusChromePresentedSelectionBounds_.clear();
   }
   const auto version = frame.identity().version;
   if (!changed && focusChromeVersion_ == version &&
@@ -7827,25 +7903,36 @@ void EditorShell::captureEditingFocusChrome(const FramePresentation& frame) {
   if (const auto id = CompactElementId(focusElement); !id.empty()) {
     focusChromeLabel_ += " #" + id;
   }
-  focusChromeSelectionBounds_ =
-      use ? SnapshotSelectionWorldBounds(focusChromeSelection_) : std::vector<Box2d>{};
-  const Transform2d fromSource = app_.focusedInstanceFromSource();
-  for (auto& bounds : focusChromeSelectionBounds_) {
-    bounds = fromSource.transformBox(bounds);
+  focusChromeSelectionBounds_ = use ? SnapshotSelectionWorldBoundsTransformed(
+                                          focusChromeSelection_, app_.focusedInstanceFromSource())
+                                    : std::vector<Box2d>{};
+  focusChromeInstanceTransforms_ = app_.editingFocusInstanceTransforms();
+  focusChromeStationaryOccurrenceBounds_.clear();
+  focusChromePresentedSelectionBounds_.clear();
+  if (use) {
+    const auto stationary = SnapshotStationaryScopeBounds(*scope, focusChromeSelection_);
+    for (const Transform2d& transform : focusChromeInstanceTransforms_) {
+      focusChromeStationaryOccurrenceBounds_.push_back(
+          stationary ? std::make_optional(transform.transformBox(*stationary)) : std::nullopt);
+    }
   }
 }
 
 void EditorShell::renderFocusedUseSelection(const ViewportState& viewport) {
-  if (focusChromeSelectionBounds_.empty() || focusChromeSelection_ != app_.selectedElements()) {
+  const std::span<const Box2d> selectionBounds =
+      focusChromePresentedSelectionBounds_.empty()
+          ? std::span<const Box2d>(focusChromeSelectionBounds_)
+          : std::span<const Box2d>(focusChromePresentedSelectionBounds_);
+  if (selectionBounds.empty() || focusChromeSelection_ != app_.selectedElements()) {
     return;
   }
   ImDrawList* draw = ImGui::GetWindowDrawList();
   const ImU32 accent = EditorTheme::Active().accentDefault;
-  for (const Box2d& bounds : focusChromeSelectionBounds_) {
+  for (const Box2d& bounds : selectionBounds) {
     const Box2d box = ScreenBox(viewport, bounds);
     draw->AddRect(ToImVec(box.topLeft), ToImVec(box.bottomRight), accent);
   }
-  const Box2d combined = CombinedSelectionBounds(focusChromeSelectionBounds_);
+  const Box2d combined = CombinedSelectionBounds(selectionBounds);
   for (const Vector2d& corner : TransformedBoxCorners(combined, Transform2d())) {
     const Vector2d center = viewport.documentToScreen(corner);
     draw->AddRectFilled(ToImVec(center - Vector2d(3, 3)), ToImVec(center + Vector2d(3, 3)), accent);
@@ -7877,12 +7964,14 @@ std::optional<Box2d> EditorShell::renderCanvasEditingFocus(const FramePresentati
     return std::nullopt;
   }
   const auto projected = projectFocusedGroupBounds(*frame);
+  const std::vector<Box2d> projectedUseBounds = projectFocusedUseBounds(*frame);
   if (!projected) {
     refreshEditingFocusChrome(*frame);
   }
-  const std::span<const Box2d> bounds = projected ? std::span<const Box2d>(&*projected, 1)
-                                                  : std::span<const Box2d>(focusChromeBounds_);
-  if (bounds.empty() || !frame->documentClipRect()) {
+  const std::vector<Box2d> bounds =
+      EffectiveFocusBounds(projected, projectedUseBounds, focusChromeBounds_);
+  if (!FocusChromeReadyForFrame(projected, !projectedUseBounds.empty(), focusChromeVersion_, *frame,
+                                bounds)) {
     return std::nullopt;
   }
 

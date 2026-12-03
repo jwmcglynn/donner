@@ -94,6 +94,9 @@ struct ReplaySemanticActionCost;
 
 namespace donner::editor {
 
+std::vector<Box2d> ComposeEditingFocusBounds(std::span<const std::optional<Box2d>> stationary,
+                                             std::span<const Box2d> selection);
+
 /// The containing artwork or instance and the currently isolated subject.
 struct IsolationTrail {
   std::string context;
@@ -727,6 +730,7 @@ private:
   std::optional<Box2d> renderCanvasEditingFocus(const FramePresentation* frame);
   void renderUseSelectionBadge(const FramePresentation& frame);
   std::optional<Box2d> projectFocusedGroupBounds(const FramePresentation& frame) const;
+  std::vector<Box2d> projectFocusedUseBounds(const FramePresentation& frame);
   Box2d renderFocusChip(const Box2d& outline);
   void drawCanvasChip(const Box2d& rect, std::string_view label);
   void captureEditingFocusChrome(const FramePresentation& frame);
@@ -1370,6 +1374,9 @@ private:
   std::string focusChromeLabel_;
   std::uint64_t focusChromeGeometryRevision_ = 0;
   std::vector<Box2d> focusChromeSelectionBounds_;
+  std::vector<Transform2d> focusChromeInstanceTransforms_;
+  std::vector<std::optional<Box2d>> focusChromeStationaryOccurrenceBounds_;
+  std::vector<Box2d> focusChromePresentedSelectionBounds_;
   std::vector<svg::SVGElement> focusChromeSelection_;
   std::uint64_t focusChromeVersion_ = 0;
   std::optional<svg::SVGElement> lastTreeSelection_;

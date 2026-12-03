@@ -37,6 +37,12 @@ std::vector<Box2d> SVGUseElement::sharedInstanceWorldBounds() const {
   return components::RenderingContext(*handle_.registry()).sharedUseWorldBounds(handle_.entity());
 }
 
+std::vector<Transform2d> SVGUseElement::sharedInstanceTransforms() const {
+  [[maybe_unused]] const auto access = handle_.writeAccess();
+  restoreStandaloneState();
+  return components::RenderingContext(*handle_.registry()).sharedUseTransforms(handle_.entity());
+}
+
 bool SVGUseElement::intersectsWorldRect(const Box2d& rect) const {
   [[maybe_unused]] const auto access = handle_.writeAccess();
   restoreStandaloneState();

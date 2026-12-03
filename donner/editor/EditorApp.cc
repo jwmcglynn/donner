@@ -2716,6 +2716,20 @@ std::vector<Box2d> EditorApp::editingFocusBounds() const {
   return result;
 }
 
+std::vector<Transform2d> EditorApp::editingFocusInstanceTransforms() const {
+  if (!focusedUse_) {
+    return {};
+  }
+  const auto active = focusedUse_->tryCast<svg::SVGUseElement>();
+  if (!active) {
+    return {};
+  }
+  std::vector<Transform2d> result{focusedInstanceFromSource_};
+  auto shared = active->sharedInstanceTransforms();
+  result.insert(result.end(), shared.begin(), shared.end());
+  return result;
+}
+
 bool EditorApp::setAttributeOnSelection(std::string_view attrName, std::string_view attrValue) {
   if (selection_.empty()) {
     return false;

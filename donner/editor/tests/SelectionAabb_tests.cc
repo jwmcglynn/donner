@@ -54,6 +54,24 @@ TEST(SelectionAabbTest, SnapshotSelectionWorldBoundsSkipsNonGeometryWithoutBound
   EXPECT_THAT(bounds, testing::ElementsAre(BoxFromXYWHIs(10.0, 15.0, 20.0, 25.0)));
 }
 
+TEST(SelectionAabbTest, TransformedSnapshotCombinesSourceAndInstanceRotationBeforeAabb) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <rect id="target" width="20" height="20" transform="rotate(45)"/>
+    </svg>)svg"));
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+  const std::array<svg::SVGElement, 1> selection{*target};
+
+  const auto bounds = SnapshotSelectionWorldBoundsTransformed(
+      selection, Transform2d::Rotate(-MathConstants<double>::kPi / 4.0));
+
+  ASSERT_THAT(bounds, testing::SizeIs(1));
+  EXPECT_NEAR(bounds.front().width(), 20.0, 1e-6);
+  EXPECT_NEAR(bounds.front().height(), 20.0, 1e-6);
+}
+
 TEST(SelectionAabbTest, SnapshotBoundsFollowNestedUseAndSymbolViewport) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(

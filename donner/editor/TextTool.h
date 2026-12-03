@@ -31,6 +31,7 @@
 #include "donner/editor/PresentationPose.h"
 #include "donner/editor/SelectionTransformHandles.h"
 #include "donner/editor/Tool.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGTextElement.h"
 
 namespace donner::svg {
@@ -278,7 +279,7 @@ private:
                                       const Vector2d& documentPoint);
   void loadExistingTextContentAndStyles(const svg::SVGTextElement& text);
   void loadExistingTextGeometry(const svg::SVGTextElement& text);
-  [[nodiscard]] bool handleEditingMouseDown(const Vector2d& documentPoint,
+  [[nodiscard]] bool handleEditingMouseDown(EditorApp& editor, const Vector2d& documentPoint,
                                             MouseModifiers modifiers);
   void placeCaretFromPointer(std::size_t index, bool extendSelection);
   /// Caret index nearest @p documentPoint inside the session's text line
@@ -287,6 +288,8 @@ private:
   /// the nearest caret position for continuous pointer selection.
   [[nodiscard]] std::optional<std::size_t> caretIndexAtPoint(const Vector2d& documentPoint,
                                                              bool clampToNearestLine = false) const;
+  [[nodiscard]] std::optional<svg::DonnerController::TextOccurrenceGeometry>
+  textOccurrenceGeometry() const;
   /// Delete the active text range and collapse the caret to its start.
   /// Returns true when content was removed.
   bool deleteSelection();
@@ -366,6 +369,7 @@ private:
   Vector2d rotateCenterDoc_ = Vector2d::Zero();
   /// The session's `<text>` element (valid in Editing).
   std::optional<svg::SVGTextElement> sessionText_;
+  EditorApp* sessionEditor_ = nullptr;  //!< Editor owning the active synchronous session.
   /// True when the session created its `<text>` element (a click-away with
   /// empty content silently deletes it); false when the session edits an
   /// existing element (emptying it deletes it as an undoable edit).

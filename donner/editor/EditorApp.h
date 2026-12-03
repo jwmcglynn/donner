@@ -422,6 +422,8 @@ public:
 
   /// The active focus bounds first, followed by other rendered uses of the same definition.
   std::vector<Box2d> editingFocusBounds() const;
+  /// Source-to-instance mappings in the same active-then-shared order as the focus bounds.
+  std::vector<Transform2d> editingFocusInstanceTransforms() const;
 
   /// Exit one isolated editing level and select the group that was being edited.
   bool exitGroupEdit();

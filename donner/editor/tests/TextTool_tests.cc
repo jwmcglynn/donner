@@ -1229,6 +1229,71 @@ TEST_F(TextToolExistingTextTest, FocusedUseMapsCaretAndFrameIntoTheInstance) {
   EXPECT_GE(chrome->frameCornersDoc->front().x, 110.0);
 }
 
+TEST_F(TextToolExistingTextTest, FocusedUseUsesOccurrenceFontSizeForCaretAndFrame) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="500" height="240">
+      <defs><text id="t" x="10" y="50" font-family="sans-serif">MMMM</text></defs>
+      <use id="instance" href="#t" x="100" y="35" font-size="40"/>
+    </svg>)svg";
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  const auto instance = app.document().document().querySelector("#instance");
+  const auto source = app.document().document().querySelector("#t");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  ASSERT_THAT(source, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterUseEdit(*instance));
+  const auto occurrence = svg::DonnerController(app.document().document())
+                              .textOccurrenceGeometry(instance->cast<svg::SVGGraphicsElement>(),
+                                                      source->cast<svg::SVGTextElement>());
+  ASSERT_THAT(occurrence, testing::Ne(std::nullopt));
+  ASSERT_THAT(occurrence->characters, testing::SizeIs(4));
+  const auto& second = occurrence->characters[1];
+  const Vector2d localPoint = (second.startPosition + second.endPosition) * 0.5;
+  clickAt(app.focusedInstanceFromSource().transformPosition(localPoint));
+
+  ASSERT_TRUE(tool.isEditing());
+  EXPECT_EQ(tool.caretIndex(), 1u);
+  const auto chrome = tool.editingChrome(app);
+  ASSERT_THAT(chrome, testing::Ne(std::nullopt));
+  ASSERT_THAT(chrome->frameCornersDoc, testing::Ne(std::nullopt));
+  EXPECT_GT(chrome->frameCornersDoc->at(2).y - chrome->frameCornersDoc->at(0).y, 30.0);
+}
+
+TEST_F(TextToolExistingTextTest, FocusedUseCaretMapsSupplementaryTextAcrossAHardBreak) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="500" height="300">
+      <defs><text id="t" x="10" y="50" font-family="sans-serif">M😀MM</text></defs>
+      <use id="instance" href="#t" x="100" y="35" font-size="40"/>
+    </svg>)svg";
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  const auto instance = app.document().document().querySelector("#instance");
+  const auto source = app.document().document().querySelector("#t");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  ASSERT_THAT(source, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterUseEdit(*instance));
+  auto occurrence = svg::DonnerController(app.document().document())
+                        .textOccurrenceGeometry(instance->cast<svg::SVGGraphicsElement>(),
+                                                source->cast<svg::SVGTextElement>());
+  ASSERT_THAT(occurrence, testing::Ne(std::nullopt));
+  const auto& first = occurrence->characters.front();
+  clickAt(app.focusedInstanceFromSource().transformPosition(
+      (first.startPosition + first.endPosition) * 0.5));
+  ASSERT_TRUE(tool.isEditing());
+  tool.moveCaret(app, TextTool::CaretMove::LineStart);
+  tool.moveCaret(app, TextTool::CaretMove::Right);
+  tool.moveCaret(app, TextTool::CaretMove::Right);
+  tool.insertNewline(app);
+  occurrence = svg::DonnerController(app.document().document())
+                   .textOccurrenceGeometry(instance->cast<svg::SVGGraphicsElement>(),
+                                           source->cast<svg::SVGTextElement>());
+  ASSERT_THAT(occurrence, testing::Ne(std::nullopt));
+  ASSERT_GE(occurrence->characters.size(), 4u);
+  const auto& afterBreak = occurrence->characters[3];
+  clickAt(app.focusedInstanceFromSource().transformPosition(
+      (afterBreak.startPosition + afterBreak.endPosition) * 0.5));
+
+  EXPECT_EQ(tool.caretIndex(), 3u);
+}
+
 TEST_F(TextToolExistingTextTest, BoxTextSoftWrapRoundTripsThroughReedit) {
   ASSERT_TRUE(app.loadFromString(kEmptySvg));
 
