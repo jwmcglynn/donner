@@ -117,6 +117,9 @@ public:
    */
   void instantiateAllComputedPaths(Registry& registry, ParseWarningSink& warningSink);
 
+  /// Prepare pending styles, layout and dependent shape paths for a synchronous DOM query.
+  static void preparePendingGeometryForPublicQuery(Registry& registry);
+
   /// Recompute the prepared authored and instance paths whose styles changed in a retained edit.
   /// @param registry Document registry with freshly computed styles.
   /// @param entities Entities selected by the retained update plan.

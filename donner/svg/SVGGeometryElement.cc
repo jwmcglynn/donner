@@ -12,27 +12,13 @@
 
 namespace donner::svg {
 
-namespace {
-
-void PrepareGeometryQuery(EntityHandle handle) {
-  components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle.registry());
-  auto* state = handle.registry()->ctx().find<components::RenderTreeState>();
-  if (state && !state->preRenderGeometryCurrent) {
-    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-    components::ShapeSystem().instantiateAllComputedPaths(*handle.registry(), disabledSink);
-    state->preRenderGeometryCurrent = true;
-  }
-}
-
-}  // namespace
-
 double SVGGeometryElement::computedPathLength() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
   if (!handle_.registry()->ctx().contains<FontMetricsProvider>()) {
     TextEngine::ensureDocumentFontsPrepared(*handle_.registry());
   }
-  PrepareGeometryQuery(handle_);
+  components::ShapeSystem::preparePendingGeometryForPublicQuery(*handle_.registry());
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   std::ignore = components::StyleSystem().computeStyle(handle_, disabledSink);
   if (const components::ComputedPathComponent* path =
@@ -71,7 +57,7 @@ std::optional<Path> SVGGeometryElement::computedSpline() const {
   if (!handle_.registry()->ctx().contains<FontMetricsProvider>()) {
     TextEngine::ensureDocumentFontsPrepared(*handle_.registry());
   }
-  PrepareGeometryQuery(handle_);
+  components::ShapeSystem::preparePendingGeometryForPublicQuery(*handle_.registry());
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   std::ignore = components::StyleSystem().computeStyle(handle_, disabledSink);
   if (const components::ComputedPathComponent* computedPath =
@@ -92,7 +78,7 @@ std::optional<Box2d> SVGGeometryElement::worldBounds() const {
   if (!handle_.registry()->ctx().contains<FontMetricsProvider>()) {
     TextEngine::ensureDocumentFontsPrepared(*handle_.registry());
   }
-  PrepareGeometryQuery(handle_);
+  components::ShapeSystem::preparePendingGeometryForPublicQuery(*handle_.registry());
   return components::ShapeSystem().getShapeWorldBounds(handle_);
 }
 

@@ -1115,6 +1115,16 @@ ComputedPathComponent* ShapeSystem::createComputedPathIfShape(EntityHandle handl
   return computedPath;
 }
 
+void ShapeSystem::preparePendingGeometryForPublicQuery(Registry& registry) {
+  LayoutSystem::preparePendingLayoutForPublicQuery(registry);
+  auto* state = registry.ctx().find<RenderTreeState>();
+  if (state && !state->preRenderGeometryCurrent) {
+    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+    ShapeSystem().instantiateAllComputedPaths(registry, disabledSink);
+    state->preRenderGeometryCurrent = true;
+  }
+}
+
 void ShapeSystem::instantiateAllComputedPaths(Registry& registry, ParseWarningSink& warningSink) {
   for (auto [entity, state] : registry.view<ComputedInstanceGeometryComponent>().each()) {
     state.prepared = false;
