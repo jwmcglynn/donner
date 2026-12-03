@@ -236,6 +236,13 @@ public:
     return snapshot ? snapshot->findIntersecting(viewport_.screenToDocument(point)) : std::nullopt;
   }
 
+  /// Resolve a screen point for preview dispatch, including instantiated descendants.
+  std::optional<svg::DonnerController::PointerTarget> pointerEventTargetAt(
+      const Vector2d& point) const {
+    const auto snapshot = rasterCapture_ ? rasterCapture_->pointerTargets() : nullptr;
+    return snapshot ? snapshot->pointerTargetAt(viewport_.screenToDocument(point)) : std::nullopt;
+  }
+
 private:
   FramePresentation() = default;
   void initialize(const FramePresentationInput& input, bool useOverview);

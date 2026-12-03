@@ -160,8 +160,9 @@ struct FrameHistory {
 
 /// Document-space click buffered until the document is available for interaction.
 struct PendingClick {
-  Vector2d documentPoint;    //!< Buffered click position in document coordinates.
-  MouseModifiers modifiers;  //!< Keyboard modifiers captured with the click.
+  Vector2d documentPoint;                     //!< Buffered click position in document coordinates.
+  std::optional<Vector2d> releasedDragPoint;  //!< Deferred release position of a completed drag.
+  MouseModifiers modifiers;                   //!< Keyboard modifiers captured with the click.
 };
 
 /// Result of consuming render-pane scroll events for one UI frame.
@@ -259,6 +260,9 @@ public:
 
   /// Return the buffered click, if one is waiting.
   [[nodiscard]] const std::optional<PendingClick>& pendingClick() const { return pendingClick_; }
+
+  /// Preserve the end of a drag released before the renderer grants document access.
+  void finishPendingDrag(const Vector2d& documentPoint);
 
   /// Discard the buffered click.
   void clearPendingClick() { pendingClick_.reset(); }

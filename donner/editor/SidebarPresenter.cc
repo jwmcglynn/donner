@@ -38,6 +38,7 @@
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "embed_resources/BootstrapIcons.h"
 #include "embed_resources/EditorIcons.h"
@@ -79,16 +80,13 @@ namespace {
 
 bool HasPaintedInspectorBounds(const svg::SVGElement& element) {
   return element.isa<svg::SVGTextElement>() || element.isa<svg::SVGImageElement>() ||
-         element.isa<svg::SVGGElement>();
+         element.isa<svg::SVGGElement>() || element.isa<svg::SVGUseElement>();
 }
 
 /// Document-space bounds behind the Inspector's Position and Size fields. Path
-/// geometry reports its fill bounds. `<text>` and `<g>` have no path geometry of
-/// their own, so they report the box their selection chrome draws: the text's
-/// laid-out frame, or the union of the group's rendered children. Those boxes
-/// include visible stroke, so a group around a stroked shape reports a larger
-/// box than the shape selected alone. Other elements have no bounds, and their
-/// Position and Size fields stay disabled.
+/// geometry reports its fill bounds. Text, groups, and use instances report the box
+/// shown by selection chrome, including strokes. Position and Size stay disabled
+/// for elements without bounds.
 std::optional<Box2d> InspectorBounds(const svg::SVGElement& element) {
   if (element.isa<svg::SVGGeometryElement>()) {
     return element.cast<svg::SVGGeometryElement>().worldBounds();

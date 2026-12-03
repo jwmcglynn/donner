@@ -57,6 +57,7 @@
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/core/FontMetricsProvider.h"
+#include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/RenderingContext.h"
 #include "donner/svg/text/TextEngine.h"
@@ -1068,15 +1069,22 @@ void SVGDocument::setTime(double seconds) {
   }
 }
 
-bool SVGDocument::dispatchMouseEvent(EventType type, const SVGElement& target) {
-  return dispatchAnimationEvent(EventTypeName(type), target, eventBubbles(type));
+bool SVGDocument::dispatchMouseEvent(EventType type, const SVGElement& target,
+                                     std::span<const SVGElement> instancePath) {
+  return dispatchAnimationEventImpl(EventTypeName(type), target, eventBubbles(type), instancePath);
 }
 
 bool SVGDocument::dispatchAnimationEvent(std::string_view name, const SVGElement& target,
                                          bool bubbles) {
+  return dispatchAnimationEventImpl(name, target, bubbles, {});
+}
+
+bool SVGDocument::dispatchAnimationEventImpl(std::string_view name, const SVGElement& target,
+                                             bool bubbles,
+                                             std::span<const SVGElement> instancePath) {
   DocumentMutationBatch mutation(*documentState_, true);
   Registry& registry = mutation.access().registry();
-  if (target.handle_.unsafeRegistry() != &registry) {
+  if (target.handle_.unsafeRegistry() != &registry || instancePath.size() > 128) {
     mutation.cancel();
     return false;
   }
@@ -1085,10 +1093,29 @@ bool SVGDocument::dispatchAnimationEvent(std::string_view name, const SVGElement
       registry.get<components::NodeLifetimeComponent>(handle.entity()).treeState !=
           components::NodeLifetimeComponent::TreeState::Attached ||
       registry.ctx().get<components::ResourceManagerContext>().processingMode() !=
-          ProcessingMode::DynamicInteractive ||
-      !components::AnimationSystem().dispatchEvent(
+          ProcessingMode::DynamicInteractive) {
+    mutation.cancel();
+    return false;
+  }
+  SmallVector<Entity, 8> instanceEntities;
+  for (const auto& element : instancePath) {
+    if (element.handle_.unsafeRegistry() != &registry) {
+      mutation.cancel();
+      return false;
+    }
+    const auto source = element.unsafeEntityHandle();
+    if (!source.valid() ||
+        registry.get<components::NodeLifetimeComponent>(source.entity()).treeState !=
+            components::NodeLifetimeComponent::TreeState::Attached) {
+      mutation.cancel();
+      return false;
+    }
+    instanceEntities.push_back(source.entity());
+  }
+  if (!components::AnimationSystem().dispatchEvent(
           registry, handle.entity(), name, bubbles,
-          registry.ctx().get<components::SVGDocumentContext>().documentTime)) {
+          registry.ctx().get<components::SVGDocumentContext>().documentTime,
+          std::span<const Entity>(instanceEntities.data(), instanceEntities.size()))) {
     mutation.cancel();
     return false;
   }
@@ -2130,6 +2157,15 @@ xml::ApplySourceEditResult SVGDocument::replaceElementTextSpans(
   }
   components::NodeLifetimeCollector::Collect(documentState_->registry());
   return result;
+}
+
+std::optional<SVGElement> SVGDocument::resolveFragment(const RcString& href) const {
+  const auto access = readAccess();
+  Registry& registry = access.registry();
+  if (const auto resolved = Reference(href).resolve(registry)) {
+    return SVGElement(resolved->handle);
+  }
+  return std::nullopt;
 }
 
 std::optional<SVGElement> SVGDocument::querySelector(std::string_view str) {

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <!-- Direct Selection tool: the same tailless pointer silhouette as the canvas cursor.
+       Separate outer and inner shapes keep the white core inside a clean black halo. -->
+  <path
+    d="
+      M 8.327 3.097
+      L 8.327 20.097
+      L 13.127 15.297
+      L 20.327 15.297
+      Z"
+    fill="#000000" />
+  <path
+    d="
+      M 8.327 3.097
+      L 8.327 20.097
+      L 13.127 15.297
+      L 20.327 15.297
+      Z"
+    fill="#ffffff"
+    transform="translate(12 12) scale(0.82) translate(-12 -12)" />
+</svg>

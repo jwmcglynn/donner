@@ -192,8 +192,9 @@ public:
    * Get the bounds for the given entity in world space, if it has a shape component.
    *
    * @param handle Entity handle to get the bounds for
+   * @param includeStroke Whether to include the styled stroke outline.
    */
-  std::optional<Box2d> getShapeWorldBounds(EntityHandle handle);
+  std::optional<Box2d> getShapeWorldBounds(EntityHandle handle, bool includeStroke = false);
 
   /**
    * Returns true if the shape's path fill intersects the given point.

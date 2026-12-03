@@ -695,6 +695,11 @@ std::optional<Box2d> AppendChromeItems(
         AddBoxToOptional(&mergedBounds, representedFrameBoundsDoc);
       }
 
+      for (const Box2d& bounds : CollectRenderableUseBounds(element)) {
+        AddBoxToOptional(&mergedBounds,
+                         options.representedDocumentFromLiveDocument.transformBox(bounds));
+      }
+
       if (mergedBounds.has_value() && BoxIntersectsCullRect(*mergedBounds, cullRectDoc)) {
         AddBoxToOptional(&combinedBounds, *mergedBounds);
         if (options.includePerElementAabbs) {

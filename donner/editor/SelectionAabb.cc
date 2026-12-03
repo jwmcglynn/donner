@@ -18,6 +18,7 @@
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/core/NonScalingStroke.h"
 #include "donner/svg/core/Stroke.h"
 #include "donner/svg/core/VectorEffect.h"
@@ -247,49 +248,40 @@ Box2d TextWorldAabbOfLocalRect(const svg::SVGTextElement& text, const Box2d& loc
   return worldRect;
 }
 
+void CollectRenderableUseBoundsImpl(const svg::SVGElement& node, std::vector<Box2d>& out) {
+  if (!HasLiveSvgTreeComponents(node) || IsNonRenderedContainer(node.type())) {
+    return;
+  }
+  if (const auto use = node.tryCast<svg::SVGUseElement>()) {
+    if (auto bounds = use->worldBounds()) {
+      out.push_back(*bounds);
+    }
+    return;
+  }
+  for (auto child = SafeFirstChild(node); child; child = SafeNextSibling(*child)) {
+    CollectRenderableUseBoundsImpl(*child, out);
+  }
+}
+
 /// Merge the document-space bounds of every renderable leaf (geometry world
 /// bounds + text frame bounds) in @p root's subtree into @p merged.
 void MergeRenderableWorldBounds(const svg::SVGElement& root, std::optional<Box2d>& merged) {
-  std::vector<svg::SVGGeometryElement> geometryElements;
-  CollectRenderableGeometryImpl(root, geometryElements);
-  for (const auto& geometry : geometryElements) {
-    const auto wb = GeometryWorldFrameBounds(geometry);
-    if (!wb.has_value()) {
-      continue;
+  const auto mergeBox = [&](const std::optional<Box2d>& box) {
+    if (box) {
+      merged = merged ? Box2d::Union(*merged, *box) : *box;
     }
-    if (merged.has_value()) {
-      merged->addBox(*wb);
-    } else {
-      merged = *wb;
-    }
+  };
+  for (const auto& geometry : CollectRenderableGeometry(root)) {
+    mergeBox(GeometryWorldFrameBounds(geometry));
   }
-
-  std::vector<svg::SVGTextElement> textRoots;
-  CollectRenderableTextRootsImpl(root, textRoots);
-  for (const auto& text : textRoots) {
-    const std::optional<Box2d> frameDoc = TextWorldFrameBounds(text);
-    if (!frameDoc.has_value()) {
-      continue;
-    }
-    if (merged.has_value()) {
-      merged->addBox(*frameDoc);
-    } else {
-      merged = *frameDoc;
-    }
+  for (const auto& text : CollectRenderableTextRoots(root)) {
+    mergeBox(TextWorldFrameBounds(text));
   }
-
-  std::vector<svg::SVGImageElement> images;
-  CollectRenderableImagesImpl(root, images);
-  for (const auto& image : images) {
-    const std::optional<Box2d> frameDoc = ImageWorldFrameBounds(image);
-    if (!frameDoc.has_value()) {
-      continue;
-    }
-    if (merged.has_value()) {
-      merged->addBox(*frameDoc);
-    } else {
-      merged = *frameDoc;
-    }
+  for (const auto& image : CollectRenderableImages(root)) {
+    mergeBox(ImageWorldFrameBounds(image));
+  }
+  for (const Box2d& bounds : CollectRenderableUseBounds(root)) {
+    mergeBox(bounds);
   }
 }
 
@@ -307,6 +299,10 @@ bool AppendRenderableLeafBounds(const svg::SVGElement& element, bool collect,
   } else if (element.isa<svg::SVGImageElement>()) {
     if (collect) {
       bounds = ImageWorldFrameBounds(element.cast<svg::SVGImageElement>());
+    }
+  } else if (const auto use = element.tryCast<svg::SVGUseElement>()) {
+    if (collect) {
+      bounds = use->worldBounds();
     }
   } else {
     return false;
@@ -360,6 +356,13 @@ std::vector<svg::SVGImageElement> CollectRenderableImages(const svg::SVGElement&
   root.withReadAccess([&out, &root](svg::DocumentReadAccess&, EntityHandle) {
     CollectRenderableImagesImpl(root, out);
   });
+  return out;
+}
+
+std::vector<Box2d> CollectRenderableUseBounds(const svg::SVGElement& root) {
+  std::vector<Box2d> out;
+  root.withWriteAccess(
+      [&](svg::DocumentWriteAccess&, EntityHandle) { CollectRenderableUseBoundsImpl(root, out); });
   return out;
 }
 
@@ -707,6 +710,9 @@ std::function<std::optional<Box2d>(const Transform2d&)> CaptureSelectionBoundsAf
       if (auto leaf = CaptureImageResizeLeaf(image, includeOrdinaryBounds); leaf.has_value()) {
         leaves.push_back(std::move(*leaf));
       }
+    }
+    for (const Box2d& useBounds : CollectRenderableUseBounds(root)) {
+      leaves.push_back(Leaf{useBounds, std::nullopt, std::nullopt, std::nullopt, std::nullopt});
     }
   });
   if (!includeOrdinaryBounds && std::ranges::none_of(leaves, [](const Leaf& leaf) {

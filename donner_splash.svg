@@ -783,7 +783,6 @@
     <radialGradient id="radial-gradient-66" cx="501.67" cy="272.28" fx="501.67" fy="272.28"
       xlink:href="#radial-gradient-63" />
   </defs>
-  <g class="cls-94">
     <g id="Background" data-donner-locked="true">
       <rect class="cls-89" width="892" height="512" />
     </g>
@@ -1045,5 +1044,4 @@
       <circle class="cls-59" cx="486.03" cy="267" r="1.44" />
       <circle class="cls-63" cx="501.67" cy="272.28" r="1.44" />
     </g>
-  </g>
 </svg>

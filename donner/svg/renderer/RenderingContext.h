@@ -165,6 +165,21 @@ public:
    */
   std::optional<Box2d> getWorldBounds(Entity entity);
 
+  /// The reference source and the mapping from source document space to this instance.
+  std::optional<std::pair<Entity, Transform2d>> useReference(Entity use);
+
+  /// Document-space bounds, including stroke, of an instantiated use's shadow content.
+  std::optional<Box2d> useWorldBounds(Entity use);
+
+  /// Bounds of other rendered occurrences of the same use definition.
+  std::vector<Box2d> sharedUseWorldBounds(Entity use);
+
+  /// Test overlap against individual leaves of an instantiated use.
+  bool useIntersectsRect(Entity use, const Box2d& rect);
+
+  /// Light DOM counterparts of the hit's shadow ancestors, in event order.
+  static std::vector<Entity> ShadowEventPath(const Registry& registry, Entity hit);
+
   /**
    * Invalidate the rendering tree, forcing it to be recreated on the next render.
    */

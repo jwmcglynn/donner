@@ -2,6 +2,7 @@
 
 #include <unordered_set>
 
+#include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
@@ -20,9 +21,20 @@ std::optional<SVGGraphicsElement> DonnerController::HitTarget(Registry& registry
   return element.cast<SVGGraphicsElement>();
 }
 
+std::vector<SVGElement> DonnerController::AttachedInstancePath(Registry& registry, Entity hit) {
+  std::vector<SVGElement> path;
+  for (Entity light : components::RenderingContext::ShadowEventPath(registry, hit)) {
+    const auto* lifetime = registry.try_get<components::NodeLifetimeComponent>(light);
+    if (lifetime && lifetime->treeState == components::NodeLifetimeComponent::TreeState::Attached) {
+      path.push_back(SVGElement(EntityHandle(registry, light)));
+    }
+  }
+  return path;
+}
+
 struct DonnerController::HitTestSnapshot::Impl {
   std::optional<std::vector<components::RenderingContext::HitRecord>> records;
-  std::vector<SVGGraphicsElement> targets;
+  std::vector<PointerTarget> targets;
 };
 
 bool DonnerController::HitTestSnapshot::complete() const {
@@ -30,6 +42,14 @@ bool DonnerController::HitTestSnapshot::complete() const {
 }
 
 std::optional<SVGGraphicsElement> DonnerController::HitTestSnapshot::findIntersecting(
+    const Vector2d& point) const {
+  if (const auto target = pointerTargetAt(point)) {
+    return target->element;
+  }
+  return std::nullopt;
+}
+
+std::optional<DonnerController::PointerTarget> DonnerController::HitTestSnapshot::pointerTargetAt(
     const Vector2d& point) const {
   if (!impl_->records) {
     return std::nullopt;
@@ -52,10 +72,18 @@ std::shared_ptr<const DonnerController::HitTestSnapshot> DonnerController::captu
     impl->records.emplace();
     impl->records->reserve(records->size());
     impl->targets.reserve(records->size());
+    std::size_t remainingInstancePathEntries = 65536;
     for (auto& record : *records) {
       if (std::optional<SVGGraphicsElement> target = HitTarget(registry, record.entity)) {
+        auto instancePath = AttachedInstancePath(registry, record.entity);
+        if (instancePath.size() > remainingInstancePathEntries) {
+          impl->records.reset();
+          impl->targets.clear();
+          break;
+        }
+        remainingInstancePathEntries -= instancePath.size();
         impl->records->push_back(std::move(record));
-        impl->targets.push_back(std::move(*target));
+        impl->targets.push_back(PointerTarget{std::move(*target), std::move(instancePath)});
       }
     }
   }
@@ -118,21 +146,62 @@ std::optional<Cursor> DonnerController::cursorAt(const Vector2d& point) {
   return style.properties()->cursor.get().value();
 }
 
+std::vector<SVGElement> DonnerController::hitTestUseContent(const Vector2d& point,
+                                                            const SVGGraphicsElement& use) {
+  const auto access = document_.writeAccess();
+  Registry& registry = access.registry();
+  for (Entity hit : components::RenderingContext(registry).findAllIntersecting(
+           point, HitTestMode::EditorSelection)) {
+    if (HitTarget(registry, hit) == use) {
+      return AttachedInstancePath(registry, hit);
+    }
+  }
+  return {};
+}
+
 std::optional<DonnerController::LinkHit> DonnerController::hitTestLink(const Vector2d& point) {
-  std::optional<SVGGraphicsElement> hit = findIntersecting(point);
-  if (!hit) {
+  const auto access = document_.writeAccess();
+  Registry& registry = access.registry();
+  components::RenderingContext context(registry);
+  Entity renderedHit = context.findIntersecting(point);
+  if (renderedHit == entt::null) {
     return std::nullopt;
+  }
+  auto hit = HitTarget(registry, renderedHit);
+  if (!hit) {
+    for (Entity candidate : context.findAllIntersecting(point)) {
+      if ((hit = HitTarget(registry, candidate))) {
+        renderedHit = candidate;
+        break;
+      }
+    }
+    if (!hit) {
+      return std::nullopt;
+    }
+  }
+
+  return LinkForTarget(*hit, AttachedInstancePath(registry, renderedHit));
+}
+
+std::optional<DonnerController::LinkHit> DonnerController::LinkForTarget(
+    const SVGGraphicsElement& hit, std::span<const SVGElement> instancePath) {
+  for (const auto& element : instancePath) {
+    if (auto anchor = element.tryCast<SVGAElement>()) {
+      if (auto href = anchor->href()) {
+        return LinkHit{*anchor, std::move(*href), hit};
+      }
+    }
   }
 
   // Enclosing-<a> semantics: a hit on any descendant of an `<a>` resolves to that `<a>`'s target.
   // Walk the ancestor chain, starting at the hit element itself, to the nearest `<a>` that carries
   // a link target. An `<a>` without an href is not a link and is skipped so an outer linked `<a>`
   // can still match.
-  std::optional<SVGElement> current = *hit;
+  std::optional<SVGElement> current = hit;
   while (current) {
     if (std::optional<SVGAElement> anchor = current->tryCast<SVGAElement>()) {
       if (std::optional<RcString> href = anchor->href()) {
-        return LinkHit{*anchor, std::move(*href), *hit};
+        return LinkHit{*anchor, std::move(*href), hit};
       }
     }
 

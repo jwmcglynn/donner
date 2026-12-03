@@ -1056,11 +1056,13 @@ public:
   static std::size_t QueuedPreviewEdges(const EditorShell& shell) {
     return shell.previewPointerEdges_.size();
   }
-  static void QueuePreviewClick(EditorShell& shell, const svg::SVGElement& target, Vector2d point) {
+  static void QueuePreviewClick(EditorShell& shell, const svg::SVGElement& target, Vector2d point,
+                                const std::vector<svg::SVGElement>& instancePath) {
     for (bool pressed : {true, false}) {
       shell.previewPointerInput_ = {
           .point = point,
           .target = target,
+          .instancePath = instancePath,
           .documentGeneration = shell.app_.document().documentGeneration(),
           .pressed = pressed,
           .released = !pressed,
@@ -1090,9 +1092,10 @@ public:
     return shell.previewHoveredElement_;
   }
   static std::vector<std::pair<svg::EventType, RcString>> HoverTransition(
-      EditorShell& shell, const std::optional<svg::SVGElement>& target) {
+      EditorShell& shell, const std::optional<svg::SVGElement>& target,
+      const std::vector<svg::SVGElement>& instancePath = {}) {
     std::vector<EditorShell::PreviewMouseDispatch> events;
-    shell.collectPreviewHoverEvents(target, events);
+    shell.collectPreviewHoverEvents(target, events, instancePath);
     std::vector<std::pair<svg::EventType, RcString>> result;
     for (const auto& event : events) {
       result.emplace_back(event.type, event.target.id());
@@ -2971,9 +2974,12 @@ TEST(EditorShellTest, QueuedPreviewClickStartsAtCurrentTimeUsingItsCapturedTarge
       <circle id="orb" cx="60" cy="45" r="10" pointer-events="none">
         <animate attributeName="r" values="10;30;10" begin="pad.click" dur="0.6s"/>
       </circle>
-      <rect id="pad" x="10" y="90" width="40" height="20">
-        <animate attributeName="x" from="10" to="70" dur="1s" fill="freeze"/>
-      </rect>
+      <defs>
+        <rect id="pad" x="10" y="90" width="40" height="20">
+          <animate attributeName="x" from="10" to="70" dur="1s" fill="freeze"/>
+        </rect>
+      </defs>
+      <use id="pad-instance" href="#pad"/>
     </svg>)svg";
   gui::EditorWindow window = MakeHiddenWindow();
   ASSERT_TRUE(window.valid());
@@ -2993,16 +2999,17 @@ TEST(EditorShellTest, QueuedPreviewClickStartsAtCurrentTimeUsingItsCapturedTarge
   ASSERT_DOUBLE_EQ(document.currentTime(), 0);
   const auto frame = EditorShellTestAccess::Coordinator(shell).framePresentation();
   const Vector2d point = frame->viewport().documentToScreen(Vector2d(30, 100));
-  const auto target = frame->pointerTargetAt(point);
-  ASSERT_TRUE(target.has_value());
-  ASSERT_EQ(target, document.querySelector("#pad"));
+  const auto target = frame->pointerEventTargetAt(point);
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+  EXPECT_EQ(target->element, *document.querySelector("#pad-instance"));
+  EXPECT_THAT(target->instancePath, testing::ElementsAre(*document.querySelector("#pad")));
   const std::string sourceBefore(document.source());
 
   EditorShellTestAccess::ClearPreviewPointer(shell);
   EditorShellTestAccess::SetPreviewStart(shell, 10);
   EditorShellTestAccess::ApplyPreviewInputAt(shell, 20);
   EXPECT_DOUBLE_EQ(document.currentTime(), 0) << "Empty input leaves normal ticking in charge";
-  EditorShellTestAccess::QueuePreviewClick(shell, *target, point);
+  EditorShellTestAccess::QueuePreviewClick(shell, target->element, point, target->instancePath);
   EditorShellTestAccess::ApplyPreviewInputAt(shell, std::numeric_limits<double>::quiet_NaN());
   EXPECT_EQ(EditorShellTestAccess::QueuedPreviewEdges(shell), 2u);
   EXPECT_DOUBLE_EQ(document.currentTime(), 0);
@@ -3026,7 +3033,8 @@ TEST(EditorShellTest, QueuedPreviewClickStartsAtCurrentTimeUsingItsCapturedTarge
         document.querySelector("#orb")->cast<svg::SVGGeometryElement>().worldBounds();
     ASSERT_TRUE(bounds.has_value());
     EXPECT_NEAR(bounds->width(), diameter, 1e-6);
-    const auto padBounds = target->cast<svg::SVGGeometryElement>().worldBounds();
+    const auto padBounds =
+        document.querySelector("#pad")->cast<svg::SVGGeometryElement>().worldBounds();
     ASSERT_TRUE(padBounds.has_value());
     EXPECT_NEAR(padBounds->topLeft.x, 70, 1e-6) << "The captured target moved before dispatch";
   }
@@ -3088,7 +3096,7 @@ TEST(EditorShellTest, PreviewPointerOverUseTargetsTheStableUseElementAcrossTicks
       </rect></defs>
       <use id="u" x="10" y="10" href="#tile"/>
       <rect id="entered" y="90" width="10" height="10" visibility="hidden">
-        <set attributeName="visibility" to="visible" begin="u.mouseover"/>
+        <set attributeName="visibility" to="visible" begin="tile.mouseover"/>
       </rect>
       <rect id="left" x="20" y="90" width="10" height="10" visibility="hidden">
         <set attributeName="visibility" to="visible" begin="u.mouseout"/>
@@ -3129,7 +3137,10 @@ TEST(EditorShellTest, PreviewPointerOverUseTargetsTheStableUseElementAcrossTicks
     }
     const auto target = frame->pointerTargetAt(*point);
     EXPECT_THAT(target, testing::Optional(*use));
-    EXPECT_THAT(EditorShellTestAccess::HoverTransition(shell, target), testing::IsEmpty());
+    const auto eventTarget = frame->pointerEventTargetAt(*point);
+    ASSERT_THAT(eventTarget, testing::Ne(std::nullopt));
+    EXPECT_THAT(EditorShellTestAccess::HoverTransition(shell, target, eventTarget->instancePath),
+                testing::IsEmpty());
     enteredFlag = frame->pointerTargetAt(frame->viewport().documentToScreen(Vector2d(5, 95)));
     if (const auto left =
             frame->pointerTargetAt(frame->viewport().documentToScreen(Vector2d(25, 95)))) {
@@ -3139,7 +3150,7 @@ TEST(EditorShellTest, PreviewPointerOverUseTargetsTheStableUseElementAcrossTicks
   EXPECT_THAT(versions, testing::SizeIs(testing::Ge(3u)));
   EXPECT_GT(document.currentTime(), 0.0);
   EXPECT_THAT(enteredFlag, testing::Optional(*document.querySelector("#entered")))
-      << "mouseover on the <use> instance starts its animation";
+      << "mouseover on the instance starts timing on its referenced element";
   EXPECT_EQ(leftFlag, std::nullopt) << "re-instantiated <use> content dispatched a mouseout";
   EXPECT_FALSE(app.hasSelection());
   EXPECT_FALSE(app.isDirty());
@@ -3252,7 +3263,9 @@ TEST(EditorShellTest, SelectToolDragsAUseInstanceAndUndoRestoresIt) {
   const auto settle = [&] {
     for (const tests::HangGuard guard; guard.active();) {
       runFrameWithMouse(Vector2d(-20, -20), /*mouseDown=*/false);
-      if (!app.document().hasPendingMutations() && !EditorShellTestAccess::RendererBusy(shell) &&
+      if (!EditorShellTestAccess::HasPendingClick(shell) && !app.document().hasPendingMutations() &&
+          !app.document().hasUnmirroredSourceDeltas() &&
+          !EditorShellTestAccess::RendererBusy(shell) &&
           EditorShellTestAccess::DisplayedDocVersion(shell) ==
               app.document().currentFrameVersion()) {
         return true;
@@ -3262,47 +3275,38 @@ TEST(EditorShellTest, SelectToolDragsAUseInstanceAndUndoRestoresIt) {
   };
   ASSERT_TRUE(settle());
 
-  // Keep the render worker inside its document access across the input below, as raster work that
-  // has not reached a cancellation check does. A selected <use> has no cached selection bounds, so
-  // the shell buffers the press until it can hit-test the document.
+  app.setSelection(*use);
+  ASSERT_TRUE(settle());
+
+  // Complete a short drag while the worker still owns the document.
   RenderWorker& renderer = shell.renderWorkerForReplay();
   renderer.setReplayRenderDelayIgnoresCancellationForTesting(true);
   renderer.setReplayRenderDelayForTesting(std::chrono::milliseconds(1000));
-  app.setSelection(*use);
   for (const tests::HangGuard guard;
        !EditorShellTestAccess::RendererBusy(shell) && guard.active();) {
     EditorShellTestAccess::SetRequestRenderAtEndOfFrame(shell);
     runFrameWithMouse(Vector2d(20, 20), /*mouseDown=*/false);
   }
-  ASSERT_TRUE(EditorShellTestAccess::RendererBusy(shell)) << "The selection change must render";
-  // The worker takes the document on its own thread; wait until it holds it before pressing.
+  ASSERT_TRUE(EditorShellTestAccess::RendererBusy(shell));
   for (const tests::HangGuard guard;
        app.document().document().tryWriteAccess().has_value() && guard.active();) {
     std::this_thread::sleep_for(tests::kPollInterval);
   }
-  ASSERT_FALSE(app.document().document().tryWriteAccess().has_value())
-      << "The render worker never took the document";
+  ASSERT_FALSE(app.document().document().tryWriteAccess().has_value());
   runFrameWithMouse(Vector2d(20, 20), /*mouseDown=*/true);
-  ASSERT_TRUE(EditorShellTestAccess::HasPendingClick(shell))
-      << "The press must wait while the worker holds the document";
-  renderer.setReplayRenderDelayForTesting(std::chrono::milliseconds(0));
-  renderer.setReplayRenderDelayIgnoresCancellationForTesting(false);
-  // A user's press outlasts the render: hold the button until the shell dispatches the press.
-  for (const tests::HangGuard guard;
-       EditorShellTestAccess::HasPendingClick(shell) && guard.active();) {
-    runFrameWithMouse(Vector2d(20, 20), /*mouseDown=*/true);
-  }
-  ASSERT_FALSE(EditorShellTestAccess::HasPendingClick(shell))
-      << "The press was never dispatched after the worker released the document";
-  runFrameWithMouse(Vector2d(25, 23), /*mouseDown=*/true);
   runFrameWithMouse(Vector2d(35, 28), /*mouseDown=*/true);
   runFrameWithMouse(Vector2d(35, 28), /*mouseDown=*/false);
+  ASSERT_TRUE(EditorShellTestAccess::HasPendingClick(shell))
+      << "The release must happen before the worker yields document access";
+  renderer.setReplayRenderDelayForTesting(std::chrono::milliseconds(0));
+  renderer.setReplayRenderDelayIgnoresCancellationForTesting(false);
   ASSERT_TRUE(settle());
 
   ASSERT_THAT(app.selectedElement(), testing::Optional(*use));
   EXPECT_EQ(use->cast<svg::SVGGraphicsElement>().transform(), Transform2d::Translate(15.0, 8.0));
   EXPECT_THAT(use->getAttribute("transform"), testing::Ne(std::nullopt));
 
+  ASSERT_TRUE(app.canUndo());
   app.undo();
   ASSERT_TRUE(settle());
   EXPECT_EQ(use->cast<svg::SVGGraphicsElement>().transform(), Transform2d());
@@ -5481,6 +5485,39 @@ TEST(EditorShellTest, DrawsInheritedCssVariableAndPaintServerRopesInSourcePane) 
   EXPECT_EQ(ropes.drawnCount, 2);
 }
 
+TEST(EditorShellTest, UseIsolationKeepsTheDefinitionAndBacklinkRopesInSourceFocus) {
+  constexpr std::string_view source = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <defs>
+        <g id="shared"><rect id="inside" width="30" height="30"/></g>
+      </defs>
+      <use id="first" x="10" y="20" href="#shared"/>
+      <use id="second" x="100" y="20" href="#shared"/>
+    </svg>)svg";
+  gui::EditorWindow window = MakeHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(source));
+  auto& app = EditorShellTestAccess::App(shell);
+  const auto first = app.document().document().querySelector("#first");
+  ASSERT_THAT(first, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterUseEdit(*first));
+  EditorShellTestAccess::SetSourcePaneVisible(shell, true);
+  EditorShellTestAccess::SetSourceFocusMode(shell, true);
+  EditorShellTestAccess::HighlightSelectionSourceIfNeeded(shell);
+  window.beginFrame();
+  auto& io = ImGui::GetIO();
+  if (!io.Fonts->IsBuilt()) {
+    io.Fonts->Build();
+  }
+  EditorShellTestAccess::RenderSourcePane(shell, 0.0f, 440.0f, 600.0f, io.Fonts->Fonts[0]);
+  window.endFrame();
+
+  const auto& text = EditorShellTestAccess::Source(shell);
+  EXPECT_TRUE(text.hasFocusPartition());
+  EXPECT_GE(text.lastSourceRopeCost().candidateCount, 2);
+  EXPECT_GE(text.lastSourceRopeCost().drawnCount, 2);
+}
+
 TEST(EditorShellTest, TypingStylesheetColorKeepsSourceFocusAndReferenceRopes) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -5945,6 +5982,75 @@ bool CachedRasterCoversVisibleArtboard(EditorShell& shell, const ViewportState& 
 
 }  // namespace
 
+TEST(EditorShellTest, SharedDefinitionFocusDimsOtherArtworkAndKeepsInstancesBright) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Shared definition focus pixels",
+      .initialWidth = 960,
+      .initialHeight = 720,
+      .forceOffscreenRenderTarget = true,
+      .enableFramebufferReadback = true,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "Framebuffer readback is unavailable on this host";
+  }
+  constexpr std::string_view source = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="320" height="200">
+      <defs><g id="tile"><rect width="50" height="45" rx="8" fill="#ffc246"/></g></defs>
+      <use id="first" x="30" y="90" href="#tile"/>
+      <use id="second" x="210" y="90" href="#tile"/>
+      <rect x="120" y="90" width="50" height="45" rx="8" fill="#ffc246"/>
+    </svg>)svg";
+  EditorShell shell(window, OptionsWithSource(source));
+  auto& app = EditorShellTestAccess::App(shell);
+  const auto first = app.document().document().querySelector("#first");
+  ASSERT_THAT(first, testing::Ne(std::nullopt));
+
+  for (const tests::HangGuard guard; guard.active();) {
+    RunShellFrame(window, shell);
+    if (CachedRasterCoversVisibleArtboard(shell, shell.viewportForReadback(),
+                                          /*requireRequestedDensity=*/false) &&
+        !EditorShellTestAccess::RendererBusy(shell)) {
+      break;
+    }
+  }
+  ASSERT_TRUE(CachedRasterCoversVisibleArtboard(shell, shell.viewportForReadback(),
+                                                /*requireRequestedDensity=*/false));
+  const auto viewport = shell.viewportForReadback();
+  const auto before = CaptureShellFrame(window, shell, /*contentOnly=*/false);
+  ASSERT_FALSE(before.empty());
+  ASSERT_TRUE(app.enterUseEdit(*first));
+  const auto isolated = CaptureShellFrame(window, shell, /*contentOnly=*/false);
+  ASSERT_FALSE(isolated.empty());
+
+  const auto crop = [&](const svg::RendererBitmap& bitmap, double x) {
+    return CropDocumentRect(bitmap, viewport, window.displayScale(), Box2d::FromXYWH(x, 105, 9, 9));
+  };
+  for (double x : {48.0, 228.0}) {
+    SCOPED_TRACE(x);
+    const auto original = crop(before, x);
+    const auto focused = crop(isolated, x);
+    ASSERT_FALSE(original.empty());
+    ASSERT_FALSE(focused.empty());
+    tests::CompareBitmapToBitmap(focused, original, "instance_retains_color",
+                                 tests::PixelmatchIdentityParams());
+  }
+  const auto otherBefore = crop(before, 138.0);
+  const auto otherInFocus = crop(isolated, 138.0);
+  ASSERT_FALSE(otherBefore.empty());
+  ASSERT_FALSE(otherInFocus.empty());
+  auto params = tests::PixelmatchIdentityParams();
+  params.maxMismatchedPixels = std::numeric_limits<int>::max();
+  int changed = 0;
+  tests::CompareBitmapToBitmap(otherInFocus, otherBefore, "other_artwork_dimmed", params, &changed);
+  EXPECT_GT(changed, 0);
+  if (const char* outputDir = std::getenv("TEST_UNDECLARED_OUTPUTS_DIR")) {
+    const auto path = std::filesystem::path(outputDir) / "shared-definition-focus.png";
+    (void)svg::RendererImageIO::writeRgbaPixelsToPngFile(
+        path.string().c_str(), isolated.pixels, isolated.dimensions.x, isolated.dimensions.y,
+        isolated.rowBytes / 4u);
+  }
+}
+
 TEST(EditorShellTest, PartlyOffscreenSplashShineEllipseFirstHeldMoveMatchesSettledPixels) {
   gui::EditorWindow window(TestWindowOptions({
       .title = "Partly offscreen splash drag pixels",
@@ -5961,6 +6067,7 @@ TEST(EditorShellTest, PartlyOffscreenSplashShineEllipseFirstHeldMoveMatchesSettl
   ASSERT_NE(splash, nullptr);
   EditorShell shell(window, OptionsWithSource(splash->source, "donner_splash.svg"));
   ASSERT_TRUE(shell.valid());
+  DriveGlobalShortcut(shell, {ImGuiKey_A});
   EditorApp& app = EditorShellTestAccess::App(shell);
   // A canvas click hits the child ellipse. Explicit group promotion from the Layers panel is
   // covered separately by the compositor test for #Background_shine.
@@ -6189,6 +6296,7 @@ TEST(EditorShellTest, ColdSplashShineDragGetsFullTileBeforeMouseUp) {
   ASSERT_NE(splash, nullptr);
   EditorShell shell(window, OptionsWithSource(splash->source, "donner_splash.svg"));
   ASSERT_TRUE(shell.valid());
+  DriveGlobalShortcut(shell, {ImGuiKey_A});
   EditorApp& app = EditorShellTestAccess::App(shell);
   const auto shine = app.document().document().querySelector("#Background_shine ellipse");
   ASSERT_TRUE(shine.has_value());
@@ -6323,6 +6431,7 @@ TEST(EditorShellTest, GeodeMaskedChildrenUpdateCanvasThroughTwoHeldMoves) {
   ASSERT_NE(splash, nullptr);
   EditorShell shell(window, OptionsWithSource(splash->source, "geode_splash.svg"));
   ASSERT_TRUE(shell.valid());
+  DriveGlobalShortcut(shell, {ImGuiKey_A});
   EditorApp& app = EditorShellTestAccess::App(shell);
   const auto captureContent = [&] {
     return CaptureShellFrame(window, shell, /*contentOnly=*/true);
@@ -6491,6 +6600,7 @@ void RunGeodeColdDirectRetinaDrag(std::string_view id, bool selectFromLayers,
   ASSERT_NE(splash, nullptr);
   EditorShell shell(window, OptionsWithSource(splash->source, "geode_splash.svg"));
   ASSERT_TRUE(shell.valid());
+  DriveGlobalShortcut(shell, {ImGuiKey_A});
   ASSERT_NEAR(window.displayScale(), 2.0, 1e-6);
   EditorApp& app = EditorShellTestAccess::App(shell);
   const auto frame = [&](const Vector2d& documentPoint, bool mouseDown, bool capture) {
@@ -7697,7 +7807,7 @@ TEST(EditorShellTest, ShellGeometryHelpersClampToViewportAndSelectionCache) {
       shell, ImVec2(0.0f, compactLandscape.topBarHeight),
       ImVec2(844.0f, 390.0f - compactLandscape.topBarHeight));
   EXPECT_LE(compactPalette.bottomRight.x, compactLandscape.panelX);
-  EXPECT_FLOAT_EQ(compactPalette.width(), 204.0f);
+  EXPECT_FLOAT_EQ(compactPalette.width(), 252.0f);
 }
 
 TEST(EditorShellTest, PendingPreviewRetriesWhenAdmissionWakePrecedesResultPolling) {
@@ -9932,31 +10042,36 @@ TEST(EditorShellTest, EditingScopeBreadcrumbMouseClicksExitOneNestedLevelAtATime
   app.setSelection(*leaf);
 
   const auto innerItem =
-      RenderEditingScopeBreadcrumbFrame(window, shell, "<  inner##exit_group_edit");
+      RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group  /  inner###exit_group_edit");
   ASSERT_TRUE(innerItem.has_value());
   EXPECT_EQ(innerItem->id, innerItem->expectedLabelId);
   const ImVec2 innerCenter = innerItem->rect.GetCenter();
-  const auto hovered =
-      RenderEditingScopeBreadcrumbFrame(window, shell, "<  inner##exit_group_edit", innerCenter);
+  const auto hovered = RenderEditingScopeBreadcrumbFrame(
+      window, shell, "<  Group  /  inner###exit_group_edit", innerCenter);
   ASSERT_TRUE(hovered.has_value());
   EXPECT_TRUE(hovered->hovered);
-  RenderEditingScopeBreadcrumbFrame(window, shell, "<  inner##exit_group_edit", innerCenter,
+  RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group  /  inner###exit_group_edit",
+                                    innerCenter,
                                     /*mouseDown=*/true);
   EXPECT_THAT(app.editingScope(), testing::Optional(*inner));
-  RenderEditingScopeBreadcrumbFrame(window, shell, "<  inner##exit_group_edit", innerCenter);
+  RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group  /  inner###exit_group_edit",
+                                    innerCenter);
   EXPECT_THAT(app.editingScope(), testing::Optional(*outer));
   EXPECT_THAT(app.selectedElement(), testing::Optional(*inner));
   EXPECT_EQ(EditorShellTestAccess::Source(shell).getText(), originalSource);
 
   const auto outerItem =
-      RenderEditingScopeBreadcrumbFrame(window, shell, "<  outer##exit_group_edit");
+      RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group  /  outer###exit_group_edit");
   ASSERT_TRUE(outerItem.has_value());
   EXPECT_EQ(outerItem->id, outerItem->expectedLabelId);
   const ImVec2 outerCenter = outerItem->rect.GetCenter();
-  RenderEditingScopeBreadcrumbFrame(window, shell, "<  outer##exit_group_edit", outerCenter);
-  RenderEditingScopeBreadcrumbFrame(window, shell, "<  outer##exit_group_edit", outerCenter,
+  RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group  /  outer###exit_group_edit",
+                                    outerCenter);
+  RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group  /  outer###exit_group_edit",
+                                    outerCenter,
                                     /*mouseDown=*/true);
-  RenderEditingScopeBreadcrumbFrame(window, shell, "<  outer##exit_group_edit", outerCenter);
+  RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group  /  outer###exit_group_edit",
+                                    outerCenter);
   EXPECT_FALSE(app.editingScope().has_value());
   EXPECT_THAT(app.selectedElement(), testing::Optional(*outer));
   EXPECT_FALSE(RenderEditingScopeBreadcrumbFrame(window, shell, "unused").has_value());
@@ -9989,14 +10104,14 @@ TEST(EditorShellTest, EditingScopeBreadcrumbAnonymousGroupUsesClickableFallbackL
   EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0.0, 0.0, 120.0, 120.0));
   const std::string originalSource = EditorShellTestAccess::Source(shell).getText();
 
-  const auto item = RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group##exit_group_edit");
+  const auto item = RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group###exit_group_edit");
   ASSERT_TRUE(item.has_value());
   EXPECT_EQ(item->id, item->expectedLabelId);
   const ImVec2 center = item->rect.GetCenter();
-  RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group##exit_group_edit", center);
-  RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group##exit_group_edit", center,
+  RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group###exit_group_edit", center);
+  RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group###exit_group_edit", center,
                                     /*mouseDown=*/true);
-  RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group##exit_group_edit", center);
+  RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group###exit_group_edit", center);
   EXPECT_FALSE(app.editingScope().has_value());
   EXPECT_THAT(app.selectedElement(), testing::Optional(*group));
   EXPECT_EQ(EditorShellTestAccess::Source(shell).getText(), originalSource);
@@ -10025,16 +10140,17 @@ TEST(EditorShellTest, EditingScopeBreadcrumbOutsideClickPreservesScopeAndSelecti
   EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0.0, 0.0, 120.0, 120.0));
   const std::string originalSource = EditorShellTestAccess::Source(shell).getText();
 
-  const auto item = RenderEditingScopeBreadcrumbFrame(window, shell, "<  scope##exit_group_edit");
+  const auto item =
+      RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group  /  scope###exit_group_edit");
   ASSERT_TRUE(item.has_value());
   const ImVec2 outside = item->rect.Max + ImVec2(20.0f, 20.0f);
-  const auto hovered =
-      RenderEditingScopeBreadcrumbFrame(window, shell, "<  scope##exit_group_edit", outside);
+  const auto hovered = RenderEditingScopeBreadcrumbFrame(
+      window, shell, "<  Group  /  scope###exit_group_edit", outside);
   ASSERT_TRUE(hovered.has_value());
   EXPECT_FALSE(hovered->hovered);
-  RenderEditingScopeBreadcrumbFrame(window, shell, "<  scope##exit_group_edit", outside,
+  RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group  /  scope###exit_group_edit", outside,
                                     /*mouseDown=*/true);
-  RenderEditingScopeBreadcrumbFrame(window, shell, "<  scope##exit_group_edit", outside);
+  RenderEditingScopeBreadcrumbFrame(window, shell, "<  Group  /  scope###exit_group_edit", outside);
   EXPECT_THAT(app.editingScope(), testing::Optional(*scope));
   EXPECT_THAT(app.selectedElement(), testing::Optional(*leaf));
   EXPECT_EQ(EditorShellTestAccess::Source(shell).getText(), originalSource);
@@ -11284,7 +11400,7 @@ TEST(EditorShellTest, ToolPaletteButtonsReachTheCenteredBottomEdge) {
   const float paletteCenterY =
       (static_cast<float>(palette.topLeft.y) + static_cast<float>(palette.bottomRight.y)) * 0.5f;
   const float penButtonCenterX =
-      static_cast<float>(palette.topLeft.x) + 8.0f + buttonSize + 4.0f + buttonSize * 0.5f;
+      static_cast<float>(palette.topLeft.x) + 8.0f + 2.0f * (buttonSize + 4.0f) + buttonSize * 0.5f;
   const ImVec2 abovePenButton(penButtonCenterX, paletteCenterY - buttonSize * 0.5f - 2.0f);
   const ImVec2 penButtonNearBottom(penButtonCenterX, paletteCenterY + buttonSize * 0.5f - 2.0f);
 
@@ -11312,7 +11428,7 @@ TEST(EditorShellTest, ToolbarEyedropperButtonArmsWithoutSamplingItsActivationCli
       EditorShellTestAccess::ToolPaletteScreenRect(shell, paneOrigin, contentRegion);
   const float buttonSize = EditorShellTestAccess::AdaptiveUiLayout(shell).toolButtonSize;
   const ImVec2 eyedropperCenter(
-      static_cast<float>(palette.topLeft.x) + 8.0f + 3.0f * (buttonSize + 4.0f) + buttonSize * 0.5f,
+      static_cast<float>(palette.topLeft.x) + 8.0f + 4.0f * (buttonSize + 4.0f) + buttonSize * 0.5f,
       static_cast<float>(palette.topLeft.y) + 8.0f + buttonSize * 0.5f);
   RenderToolPaletteFrame(window, shell, paneOrigin, contentRegion, eyedropperCenter,
                          /*mouseDown=*/false);
@@ -11379,7 +11495,7 @@ TEST(EditorShellTest, ActivePaintSwatchRoutesToolbarAndShortcutWithoutChangingSo
       EditorShellTestAccess::ToolPaletteScreenRect(shell, paneOrigin, contentRegion);
   const float buttonSize = EditorShellTestAccess::AdaptiveUiLayout(shell).toolButtonSize;
   const ImVec2 eyedropperCenter(
-      static_cast<float>(palette.topLeft.x) + 8.0f + 3.0f * (buttonSize + 4.0f) + buttonSize * 0.5f,
+      static_cast<float>(palette.topLeft.x) + 8.0f + 4.0f * (buttonSize + 4.0f) + buttonSize * 0.5f,
       static_cast<float>(palette.topLeft.y) + 8.0f + buttonSize * 0.5f);
   RenderToolPaletteFrame(window, shell, paneOrigin, contentRegion, eyedropperCenter, false);
   RenderToolPaletteFrame(window, shell, paneOrigin, contentRegion, eyedropperCenter, true);

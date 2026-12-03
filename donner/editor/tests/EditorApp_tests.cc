@@ -2147,6 +2147,26 @@ TEST(EditorAppTest, HitTestRectSelectsTextRootNotXmlTextNodeChildren) {
   EXPECT_THAT(ElementIds(hits), ::testing::ElementsAre("label", "r1"));
 }
 
+TEST(EditorAppTest, MarqueeAndSelectAllTargetUseInstances) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <defs><g id="pair">
+        <rect id="source" width="10" height="10"/>
+        <rect x="30" width="10" height="10"/>
+      </g></defs>
+      <use id="first" href="#pair" x="40" y="20"/>
+      <use id="second" href="#pair" x="100" y="20"/>
+    </svg>)svg"));
+
+  EXPECT_THAT(ElementIds(app.selectableElements()), testing::ElementsAre("first", "second"));
+  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(38, 18, 14, 14))),
+              testing::ElementsAre("first"));
+  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(98, 18, 14, 14))),
+              testing::ElementsAre("second"));
+  EXPECT_THAT(app.hitTestRect(Box2d::FromXYWH(55, 18, 10, 14)), testing::IsEmpty());
+}
+
 TEST(EditorAppTest, HitTestRectReturnsEmptyWithoutDocument) {
   EditorApp app;
   EXPECT_TRUE(app.hitTestRect(Box2d::FromXYWH(0.0, 0.0, 100.0, 100.0)).empty());

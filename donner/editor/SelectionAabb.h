@@ -39,6 +39,9 @@ namespace donner::editor {
 [[nodiscard]] std::vector<svg::SVGImageElement> CollectRenderableImages(
     const svg::SVGElement& root);
 
+/// Collect document-space bounds for use instances in the authored subtree.
+[[nodiscard]] std::vector<Box2d> CollectRenderableUseBounds(const svg::SVGElement& root);
+
 /// Entity-local layout rectangle of @p image, or nullopt when display:none, singular, or empty.
 [[nodiscard]] std::optional<Box2d> ImageLocalFrameBounds(const svg::SVGImageElement& image);
 

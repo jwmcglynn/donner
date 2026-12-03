@@ -524,9 +524,11 @@ public:
    * source. Secure documents ignore interactive events.
    * @param type Event being delivered.
    * @param target Element under the pointer, belonging to this document.
+   * @param instancePath Authored nodes on the hit's shadow path, as captured by DonnerController.
    * @return True if an animation interval changed; false for ignored events or invalid targets.
    */
-  bool dispatchMouseEvent(EventType type, const SVGElement& target);
+  bool dispatchMouseEvent(EventType type, const SVGElement& target,
+                          std::span<const SVGElement> instancePath = {});
 
   /** Deliver a named host event to declarative timing, without executing scripts.
    * @param name Event name, at most 128 bytes.
@@ -682,7 +684,12 @@ public:
 
   std::optional<SVGElement> querySelector(std::string_view selector);
 
+  /// Find the target of a same-document fragment reference such as "#section".
+  std::optional<SVGElement> resolveFragment(const RcString& href) const;
+
 private:
+  bool dispatchAnimationEventImpl(std::string_view name, const SVGElement& target, bool bubbles,
+                                  std::span<const SVGElement> instancePath);
   bool scheduleAnimationBoundary(const SVGElement& animation, double offset, bool begin);
   /**
    * Apply every XML mutation in \p result to this SVG document's semantic projection, keeping the

@@ -406,6 +406,18 @@ public:
   /// passing `selectedElements().front()` is naming.
   bool enterGroupEdit(svg::SVGElement group);
 
+  /// Enter the shared definition of a rendered same-document use instance.
+  bool enterUseEdit(svg::SVGElement instance);
+
+  /// The instance through which the shared definition is being edited.
+  [[nodiscard]] const std::optional<svg::SVGElement>& focusedUse() const { return focusedUse_; }
+
+  /// Map the definition's document space into the focused instance on the canvas.
+  [[nodiscard]] Transform2d focusedInstanceFromSource() const { return focusedInstanceFromSource_; }
+
+  /// The active focus bounds first, followed by other rendered uses of the same definition.
+  std::vector<Box2d> editingFocusBounds() const;
+
   /// Exit one isolated editing level and select the group that was being edited.
   bool exitGroupEdit();
 
@@ -754,6 +766,10 @@ private:
   /// single-element compatibility accessor can hand out a reference.
   std::optional<svg::SVGElement> cachedFirstSelection_;
   std::optional<svg::SVGElement> editingScope_;
+  std::vector<std::optional<svg::SVGElement>> previousEditingScopes_;
+  std::optional<svg::SVGElement> focusedUse_;
+  std::size_t useScopeDepth_ = 0;
+  Transform2d focusedInstanceFromSource_;
   UndoTimeline undoTimeline_;
 
   // Lazily-rebuilt hit-test controller. Recreated whenever the document's

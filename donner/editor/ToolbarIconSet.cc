@@ -18,6 +18,7 @@ constexpr float kToolbarIconDisplaySize = 20.0f;
 ResourceLease ToolbarIconSvg(ToolbarIcon icon) {
   switch (icon) {
     case ToolbarIcon::Select: return embedded::kToolSelectIconSvg;
+    case ToolbarIcon::DirectSelect: return embedded::kToolDirectSelectIconSvg;
     case ToolbarIcon::Pen: return embedded::kToolPenIconSvg;
     case ToolbarIcon::Text: return embedded::kToolTextIconSvg;
     case ToolbarIcon::Eyedropper: return embedded::kToolEyedropperIconSvg;
@@ -29,6 +30,7 @@ std::uint64_t ToolbarIconTextureKey(ToolbarIcon icon) {
   constexpr std::uint64_t kIconTextureKeyBase = 0xf700000000000000ull;
   switch (icon) {
     case ToolbarIcon::Select: return kIconTextureKeyBase + 1u;
+    case ToolbarIcon::DirectSelect: return kIconTextureKeyBase + 5u;
     case ToolbarIcon::Pen: return kIconTextureKeyBase + 2u;
     case ToolbarIcon::Text: return kIconTextureKeyBase + 3u;
     case ToolbarIcon::Eyedropper: return kIconTextureKeyBase + 4u;
@@ -39,6 +41,7 @@ std::uint64_t ToolbarIconTextureKey(ToolbarIcon icon) {
 std::vector<EmbeddedSvgIconRequest> ToolbarIconPrewarmRequests() {
   return {
       {ToolbarIconSvg(ToolbarIcon::Select), kToolbarIconRasterSizePx, /*tintableMask=*/false},
+      {ToolbarIconSvg(ToolbarIcon::DirectSelect), kToolbarIconRasterSizePx, /*tintableMask=*/false},
       {ToolbarIconSvg(ToolbarIcon::Pen), kToolbarIconRasterSizePx, /*tintableMask=*/false},
       {ToolbarIconSvg(ToolbarIcon::Text), kToolbarIconRasterSizePx, /*tintableMask=*/false},
       {ToolbarIconSvg(ToolbarIcon::Eyedropper), kToolbarIconRasterSizePx,
@@ -51,6 +54,11 @@ const std::optional<svg::RendererBitmap>& CachedToolbarIconBitmap(ToolbarIcon ic
     case ToolbarIcon::Select: {
       static const std::optional<svg::RendererBitmap> bitmap =
           RenderEmbeddedSvgArtwork(ToolbarIconSvg(ToolbarIcon::Select), kToolbarIconRasterSizePx);
+      return bitmap;
+    }
+    case ToolbarIcon::DirectSelect: {
+      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgArtwork(
+          ToolbarIconSvg(ToolbarIcon::DirectSelect), kToolbarIconRasterSizePx);
       return bitmap;
     }
     case ToolbarIcon::Pen: {

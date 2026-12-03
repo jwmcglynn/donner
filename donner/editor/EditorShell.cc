@@ -55,6 +55,7 @@
 #include "donner/editor/EditorSymbolGlyphs.h"
 #include "donner/editor/EditorTheme.h"
 #include "donner/editor/EmbeddedSvgIcon.h"
+#include "donner/editor/ExternalUrlLauncher.h"
 #include "donner/editor/FillStrokeWidget.h"
 #include "donner/editor/FocusView.h"
 #include "donner/editor/FrameMissTelemetry.h"
@@ -939,15 +940,31 @@ std::optional<Box2d> TextFormatBarScreenRect(const ImVec2& paneOrigin, const ImV
   return Box2d::FromXYWH(barX, barY, barWidth, barHeight);
 }
 
-std::optional<Box2d> EditingScopeBreadcrumbScreenRect(
-    const ImVec2& paneOrigin, const Box2d& toolPaletteRect,
-    const std::optional<svg::SVGElement>& editingScope) {
-  if (!editingScope.has_value()) {
+std::string EditingScopeLabel(const EditorApp& app) {
+  if (!app.editingScope()) {
+    return {};
+  }
+  const auto& scope = *app.editingScope();
+  std::string name = scope.id().str();
+  if (name.size() > 40) {
+    std::size_t limit = 40;
+    while ((static_cast<unsigned char>(name[limit]) & 0xc0) == 0x80) {
+      --limit;
+    }
+    name.resize(limit);
+    name += "...";
+  }
+  return std::string(app.focusedUse() ? "<  Shared definition" : "<  Group") +
+         (name.empty() ? "" : "  /  " + name);
+}
+
+std::optional<Box2d> EditingScopeBreadcrumbScreenRect(const ImVec2& paneOrigin,
+                                                      const Box2d& toolPaletteRect,
+                                                      const std::string& label) {
+  if (label.empty()) {
     return std::nullopt;
   }
-  const std::string scopeName =
-      editingScope->id().empty() ? std::string("Group") : editingScope->id().str();
-  const float width = ImGui::CalcTextSize(("<  " + scopeName).c_str()).x + 20.0f;
+  const float width = ImGui::CalcTextSize(label.c_str()).x + 20.0f;
   const float height = ImGui::GetFrameHeight() + 6.0f;
   const float x = paneOrigin.x + 12.0f;
   float y = paneOrigin.y + kToolPaletteTopInset;
@@ -4300,16 +4317,7 @@ void EditorShell::handleGlobalShortcuts() {
     return;
   }
 
-  if (!sourcePaneFocused && !anyPopupOpen && !cmd &&
-      ImGui::IsKeyPressed(ImGuiKey_V, /*repeat=*/false)) {
-    // Switching to Select commits any in-progress pen path as one undoable
-    // command instead of discarding it.
-    penTool_.commitOpenPath(app_);
-    flushQueuedMutationAndRefreshOverlay();
-    commitTextToolIfNeeded();
-    cancelEyedropper(false);
-    activeTool_ = ActiveTool::Select;
-  }
+  handleSelectionToolShortcuts(sourcePaneFocused, anyPopupOpen, cmd);
 
   if (!sourcePaneFocused && !anyPopupOpen && !cmd &&
       ImGui::IsKeyPressed(ImGuiKey_P, /*repeat=*/false)) {
@@ -4435,7 +4443,7 @@ void EditorShell::handleGlobalShortcuts() {
 
 bool EditorShell::handleSelectionTextFormatShortcuts(bool cmd, bool shift, bool anyPopupOpen,
                                                      bool sourcePaneFocused) {
-  if (activeTool_ != ActiveTool::Select || sourcePaneFocused || anyPopupOpen || !cmd || shift) {
+  if (!isSelectionToolActive() || sourcePaneFocused || anyPopupOpen || !cmd || shift) {
     return false;
   }
   const std::vector<svg::SVGElement>& selection = app_.selectedElements();
@@ -4481,7 +4489,15 @@ void EditorShell::selectAllCanvasElements() {
   // Route through the same setSelection() path normal selection uses so the canvas highlight,
   // source-pane sync, and overlay all update together. The selectable set is the canonical
   // marquee/Select-All set (every selectable geometry element in the document).
-  app_.setSelection(app_.selectableElements());
+  selectTool_.setDirectSelection(activeTool_ == ActiveTool::DirectSelect);
+  std::vector<svg::SVGElement> targets;
+  for (const auto& element : app_.selectableElements()) {
+    const auto target = selectTool_.selectionTarget(app_, element);
+    if (std::find(targets.begin(), targets.end(), target) == targets.end()) {
+      targets.push_back(target);
+    }
+  }
+  app_.setSelection(std::move(targets));
 }
 
 void EditorShell::copySelectedShapesToClipboard() {
@@ -4970,7 +4986,7 @@ void EditorShell::renderSourcePane(float paneOriginX, float paneOriginY, float p
 
 Box2d EditorShell::toolPaletteScreenRect(const ImVec2& paneOrigin,
                                          const ImVec2& contentRegion) const {
-  constexpr float kButtonCount = 4.0f;
+  constexpr float kButtonCount = static_cast<float>(kToolbarTools.size());
   const float buttonSize = adaptiveUiLayout_.toolButtonSize;
   const float paintWidth =
       adaptiveUiLayout_.showPaintControls ? kToolPalettePaintWidgetWidth : 0.0f;
@@ -5144,6 +5160,22 @@ void EditorShell::commitTextToolIfNeeded() {
   }
 }
 
+bool EditorShell::isSelectionToolActive() const {
+  return activeTool_ == ActiveTool::Select || activeTool_ == ActiveTool::DirectSelect;
+}
+
+void EditorShell::handleSelectionToolShortcuts(bool sourcePaneFocused, bool anyPopupOpen,
+                                               bool commandDown) {
+  if (sourcePaneFocused || anyPopupOpen || commandDown || ImGui::GetIO().KeyAlt) {
+    return;
+  }
+  if (ImGui::IsKeyPressed(ImGuiKey_V, /*repeat=*/false)) {
+    onToolbarToolClicked(ActiveTool::Select);
+  } else if (ImGui::IsKeyPressed(ImGuiKey_A, /*repeat=*/false)) {
+    onToolbarToolClicked(ActiveTool::DirectSelect);
+  }
+}
+
 void EditorShell::onToolbarToolClicked(ActiveTool tool) {
   if (tool == ActiveTool::Eyedropper) {
     armEyedropper(activePaintTarget_);
@@ -5157,6 +5189,7 @@ void EditorShell::onToolbarToolClicked(ActiveTool tool) {
   }
   cancelEyedropper(false);
   activeTool_ = tool;
+  selectTool_.setDirectSelection(tool == ActiveTool::DirectSelect);
 }
 
 void EditorShell::cancelEyedropperForSessionChange() {
@@ -5696,10 +5729,14 @@ void EditorShell::renderToolPalette(const ImVec2& paneOrigin, const ImVec2& cont
   };
 
   const std::string selectTooltip = ToolTooltipText(ToolId::Select);
+  const std::string directSelectTooltip = ToolTooltipText(ToolId::DirectSelect);
   const std::string penTooltip = ToolTooltipText(ToolId::Pen);
   const std::string textTooltip = ToolTooltipText(ToolId::Text);
   const std::string eyedropperTooltip = ToolTooltipText(ToolId::Eyedropper);
   renderButton(ActiveTool::Select, "##select_tool", ToolbarIcon::Select, selectTooltip.c_str());
+  ImGui::SameLine(0.0f, kToolPaletteGap);
+  renderButton(ActiveTool::DirectSelect, "##direct_select_tool", ToolbarIcon::DirectSelect,
+               directSelectTooltip.c_str());
   ImGui::SameLine(0.0f, kToolPaletteGap);
   renderButton(ActiveTool::Pen, "##pen_tool", ToolbarIcon::Pen, penTooltip.c_str());
   ImGui::SameLine(0.0f, kToolPaletteGap);
@@ -5832,7 +5869,7 @@ SelectionTransformHandleIntent EditorShell::updateRenderPaneToolCursor(
         SetImGuiOsCursorManagementEnabled(true);
         ImGui::SetMouseCursor(CursorForTransformHandleIntent(hoverTransformIntent));
       }
-    } else if (rotateCursorSet_.setSelectCursor()) {
+    } else if (rotateCursorSet_.setSelectCursor(activeTool_ == ActiveTool::DirectSelect)) {
       // Custom arrow (no tail) over empty canvas in the select tool.
       SetImGuiOsCursorManagementEnabled(false);
     } else {
@@ -5899,7 +5936,8 @@ EditorShell::BufferedClickIntent EditorShell::prepareBufferedClickIntent(
   const bool redragEligible = CanAttemptSelectedRedrag(selectToolActive, cacheMatchesSelection,
                                                        pendingClick.modifiers, pendingHandleIntent);
   const bool leftMouseDown = ImGui::IsMouseDown(ImGuiMouseButton_Left);
-  const bool selectDragIntent = ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f);
+  const bool selectDragIntent = pendingClick.releasedDragPoint.has_value() ||
+                                ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f);
   const bool occludedSelectedPress = IsOccludedSelectedBoundsPress(
       pendingClick.documentPoint, redragBoundsDoc, redragOccludingBoundsDoc,
       pointerHitTestPixelsPerDocUnit, redragEligible);
@@ -5917,6 +5955,9 @@ bool EditorShell::tryBufferedSelectionRedrag(const BufferedClickIntent& intent,
   const auto& redragOccludingBoundsDoc = !boundsCache.displayedOccludingBoundsDoc.empty()
                                              ? boundsCache.displayedOccludingBoundsDoc
                                              : boundsCache.pendingOccludingBoundsDoc;
+  if (!intent.leftMouseDown && !pendingClick.releasedDragPoint) {
+    return false;
+  }
   bool tookFastRedrag =
       documentWriteAvailable && intent.redragEligible &&
       selectTool_.tryStartRedragOnSelected(app_, pendingClick.documentPoint, pendingClick.modifiers,
@@ -5930,6 +5971,17 @@ bool EditorShell::tryBufferedSelectionRedrag(const BufferedClickIntent& intent,
                                                           std::span<const Box2d>());
   }
   return tookFastRedrag;
+}
+
+void EditorShell::finishReleasedSelectionDrag(const PendingClick& click) {
+  const auto end = click.releasedDragPoint.value_or(click.documentPoint);
+  if (click.releasedDragPoint) {
+    selectTool_.onMouseMove(app_, end, /*buttonHeld=*/true, click.modifiers);
+  }
+  selectTool_.onMouseUp(app_, end);
+  if (click.releasedDragPoint) {
+    std::ignore = flushQueuedMutationAndRefreshOverlay();
+  }
 }
 
 void EditorShell::dispatchBufferedToolPress(bool selectToolActive, bool penToolActive,
@@ -5946,7 +5998,7 @@ void EditorShell::dispatchBufferedToolPress(bool selectToolActive, bool penToolA
     } else {
       selectTool_.onMouseDown(app_, pendingClick.documentPoint, pendingClick.modifiers);
       if (!leftMouseDown) {
-        selectTool_.onMouseUp(app_, pendingClick.documentPoint);
+        finishReleasedSelectionDrag(pendingClick);
       }
     }
   } else if (penToolActive) {
@@ -6011,6 +6063,29 @@ void EditorShell::dispatchIdleBufferedClick(bool selectToolActive, bool penToolA
   }
 }
 
+void EditorShell::captureReleasedSelectionDrag() {
+  if (!isSelectionToolActive() || !ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+    return;
+  }
+  const ImVec2 drag = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 2.0f);
+  if (drag.x != 0.0f || drag.y != 0.0f) {
+    const ImVec2 position = ImGui::GetMousePos();
+    interactionController_.finishPendingDrag(
+        interactionController_.viewport().screenToDocument(Vector2d(position.x, position.y)));
+  }
+}
+
+void EditorShell::completeBufferedSelectionRedrag(bool leftMouseDown) {
+  if (!leftMouseDown) {
+    finishReleasedSelectionDrag(*interactionController_.pendingClick());
+    requestRenderAtEndOfFrame_ = true;
+  }
+  lastPostedScreenPoint_.reset();
+  interactionController_.clearPendingClick();
+  pendingClickFollowupAfterIdle_ = true;
+  renderCoordinator_.requestSelectionGeometryRefresh();
+}
+
 void EditorShell::dispatchBufferedRenderPaneClick(bool selectToolActive, bool penToolActive,
                                                   bool textToolActive,
                                                   double pointerHitTestPixelsPerDocUnit) {
@@ -6032,10 +6107,7 @@ void EditorShell::dispatchBufferedRenderPaneClick(bool selectToolActive, bool pe
   const bool tookFastRedrag = tryBufferedSelectionRedrag(intent, documentWriteAvailable);
   switch (PendingClickBusyActionForState(tookFastRedrag, !documentWriteAvailable)) {
     case PendingClickBusyAction::CompleteFastRedrag:
-      lastPostedScreenPoint_.reset();
-      interactionController_.clearPendingClick();
-      pendingClickFollowupAfterIdle_ = true;
-      renderCoordinator_.requestSelectionGeometryRefresh();
+      completeBufferedSelectionRedrag(intent.leftMouseDown);
       break;
     case PendingClickBusyAction::RunIdleClickPath:
       dispatchIdleBufferedClick(selectToolActive, penToolActive, textToolActive, intent);
@@ -6339,7 +6411,7 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
                               adaptiveUiLayout_.showTextFormatBar && formatBarShouldShow(),
                               TextFormatBarPresenter::BarHeight());
   const std::optional<Box2d> editingScopeBreadcrumbRect =
-      EditingScopeBreadcrumbScreenRect(paneOriginImGui, toolPaletteRect, app_.editingScope());
+      EditingScopeBreadcrumbScreenRect(paneOriginImGui, toolPaletteRect, EditingScopeLabel(app_));
   const Box2d canvasZoomControlRect = canvasZoomControlScreenRect();
   const std::optional<Box2d> compactPanelRect = compactPanelScreenRect();
   bool canvasChromeHovered = CanvasChromeCapturesInput(
@@ -6430,7 +6502,9 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
   capturePreviewPointer(canvasHovered, spaceHeld, overCanvasScrollbar);
   const bool toolEligible = previewAllowsEditing(canvasHovered) &&
                             !interactionController_.panning() && !spaceHeld && !overCanvasScrollbar;
-  const bool selectToolActive = activeTool_ == ActiveTool::Select;
+  const bool directSelection = activeTool_ == ActiveTool::DirectSelect;
+  selectTool_.setDirectSelection(directSelection);
+  const bool selectToolActive = isSelectionToolActive();
   const bool penToolActive = activeTool_ == ActiveTool::Pen;
   const bool textToolActive = activeTool_ == ActiveTool::Text;
   const bool eyedropperToolActive = activeTool_ == ActiveTool::Eyedropper;
@@ -6459,6 +6533,7 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
     pendingSelectClickStartSeconds_ = ImGui::GetTime();
   }
 
+  captureReleasedSelectionDrag();
   dispatchBufferedRenderPaneClick(selectToolActive, penToolActive, textToolActive,
                                   pointerHitTestPixelsPerDocUnit);
 
@@ -6679,6 +6754,7 @@ void EditorShell::renderRenderPanePresentation(
   renderPanePresenter_.render(paneState);
   const unsigned firstUiIndex = ImGui::GetWindowDrawList()->IdxBuffer.Size;
   if (!contentOnlyCaptureThisFrame_) {
+    renderCanvasEditingFocus(frame.get());
     renderDocumentLoadFailureNotice();
     renderSelectionSizeChip(hoverTransformIntent, chipGesturePreview);
     renderReferenceHighlightChip();
@@ -7502,21 +7578,194 @@ void EditorShell::renderSamplePicker(const ImVec2& paneOrigin, const ImVec2& con
   }
 }
 
+namespace {
+
+ImVec2 ToImVec(const Vector2d& point) {
+  return ImVec2(static_cast<float>(point.x), static_cast<float>(point.y));
+}
+
+Box2d ScreenBox(const ViewportState& viewport, const Box2d& box) {
+  return Box2d(viewport.documentToScreen(box.topLeft), viewport.documentToScreen(box.bottomRight));
+}
+
+std::vector<Box2d> VisibleFocusHoles(std::span<const Box2d> boxes, const ViewportState& viewport,
+                                     const Box2d& artboard) {
+  std::vector<Box2d> result;
+  for (const Box2d& docBox : boxes) {
+    const Box2d screen = ScreenBox(viewport, docBox).inflatedBy(3.0);
+    const Vector2d topLeft(std::max(screen.topLeft.x, artboard.topLeft.x),
+                           std::max(screen.topLeft.y, artboard.topLeft.y));
+    const Vector2d bottomRight(std::min(screen.bottomRight.x, artboard.bottomRight.x),
+                               std::min(screen.bottomRight.y, artboard.bottomRight.y));
+    if (topLeft.x < bottomRight.x && topLeft.y < bottomRight.y) {
+      result.emplace_back(topLeft, bottomRight);
+    }
+    if (result.size() == 128) {
+      break;
+    }
+  }
+  return result;
+}
+
+void DrawFocusScrimRow(ImDrawList& draw, const Box2d& artboard, std::span<const Box2d> holes,
+                       double top, double bottom, ImU32 color) {
+  double x = artboard.topLeft.x;
+  for (const Box2d& hole : holes) {
+    if (hole.topLeft.y > top || hole.bottomRight.y <= top) {
+      continue;
+    }
+    if (hole.topLeft.x > x) {
+      draw.AddRectFilled(ToImVec(Vector2d(x, top)), ToImVec(Vector2d(hole.topLeft.x, bottom)),
+                         color);
+    }
+    x = std::max(x, hole.bottomRight.x);
+  }
+  if (x < artboard.bottomRight.x) {
+    draw.AddRectFilled(ToImVec(Vector2d(x, top)), ToImVec(Vector2d(artboard.bottomRight.x, bottom)),
+                       color);
+  }
+}
+
+void DrawFocusScrim(ImDrawList& draw, const Box2d& artboard, std::vector<Box2d> holes,
+                    ImU32 color) {
+  std::vector<double> edges{artboard.topLeft.y, artboard.bottomRight.y};
+  for (const Box2d& hole : holes) {
+    edges.push_back(hole.topLeft.y);
+    edges.push_back(hole.bottomRight.y);
+  }
+  std::sort(edges.begin(), edges.end());
+  edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+  std::ranges::sort(holes, {}, [](const Box2d& box) { return box.topLeft.x; });
+  // Each strip fills the complement of the union, so overlapping instances stay bright.
+  for (std::size_t i = 1; i < edges.size(); ++i) {
+    DrawFocusScrimRow(draw, artboard, holes, edges[i - 1], edges[i], color);
+  }
+}
+
+}  // namespace
+
+void EditorShell::renderUseSelectionBadge(const FramePresentation& frame) {
+  if (app_.selectedElements().size() != 1 || frame.selectionBounds().size() != 1 ||
+      !frame.hasSelectionGeometry()) {
+    return;
+  }
+  const auto& selected = app_.selectedElements().front();
+  if (const auto access = app_.document().document().tryReadAccess()) {
+    useBadgeSelection_ =
+        selected.tryType() == svg::ElementType::Use ? std::make_optional(selected) : std::nullopt;
+  }
+  if (useBadgeSelection_ != selected) {
+    return;
+  }
+  const auto& theme = EditorTheme::Active();
+  const Box2d bounds = ScreenBox(frame.viewport(), frame.selectionBounds().front());
+  const ImVec2 size = ImGui::CalcTextSize("Use instance");
+  const Box2d& pane = frame.paneClipRect();
+  const Vector2d origin(std::clamp(bounds.topLeft.x, pane.topLeft.x,
+                                   std::max(pane.topLeft.x, pane.bottomRight.x - size.x - 14.0)),
+                        std::min(bounds.bottomRight.y + 7.0, pane.bottomRight.y - size.y - 6.0));
+  ImDrawList* draw = ImGui::GetWindowDrawList();
+  draw->AddRectFilled(ToImVec(origin), ToImVec(origin + Vector2d(size.x + 14, size.y + 6)),
+                      WithAlpha(theme.surfaceOverlay, 248), theme.radiusControl);
+  draw->AddText(ToImVec(origin + Vector2d(7, 3)), theme.textPrimary, "Use instance");
+}
+
+void EditorShell::refreshEditingFocusChrome(const FramePresentation& frame) {
+  const auto& scope = app_.editingScope();
+  const auto& use = app_.focusedUse();
+  const bool changed = focusChromeScope_ != scope || focusChromeUse_ != use;
+  if (changed) {
+    focusChromeBounds_.clear();
+    focusChromeSelectionBounds_.clear();
+  }
+  const auto version = frame.identity().version;
+  if (!changed && focusChromeVersion_ == version &&
+      focusChromeSelection_ == app_.selectedElements()) {
+    return;
+  }
+  const auto access = app_.document().document().tryWriteAccess();
+  if (!access || app_.document().currentFrameVersion() != version) {
+    return;
+  }
+  focusChromeBounds_ = app_.editingFocusBounds();
+  focusChromeScope_ = scope;
+  focusChromeUse_ = use;
+  focusChromeVersion_ = version;
+  focusChromeSelection_ = app_.selectedElements();
+  focusChromeSelectionBounds_ =
+      use ? SnapshotSelectionWorldBounds(focusChromeSelection_) : std::vector<Box2d>{};
+  const Transform2d fromSource = app_.focusedInstanceFromSource();
+  for (auto& bounds : focusChromeSelectionBounds_) {
+    bounds = fromSource.transformBox(bounds);
+  }
+}
+
+void EditorShell::renderFocusedUseSelection(const ViewportState& viewport) {
+  if (focusChromeSelectionBounds_.empty() || focusChromeSelection_ != app_.selectedElements()) {
+    return;
+  }
+  ImDrawList* draw = ImGui::GetWindowDrawList();
+  const ImU32 accent = EditorTheme::Active().accentDefault;
+  for (const Box2d& bounds : focusChromeSelectionBounds_) {
+    const Box2d box = ScreenBox(viewport, bounds);
+    draw->AddRect(ToImVec(box.topLeft), ToImVec(box.bottomRight), accent);
+  }
+  const Box2d combined = CombinedSelectionBounds(focusChromeSelectionBounds_);
+  for (const Vector2d& corner : TransformedBoxCorners(combined, Transform2d())) {
+    const Vector2d center = viewport.documentToScreen(corner);
+    draw->AddRectFilled(ToImVec(center - Vector2d(3, 3)), ToImVec(center + Vector2d(3, 3)), accent);
+  }
+}
+
+void EditorShell::renderCanvasEditingFocus(const FramePresentation* frame) {
+  if (!frame || animationPreview_) {
+    return;
+  }
+  if (!app_.editingScope()) {
+    focusChromeBounds_.clear();
+    focusChromeScope_.reset();
+    focusChromeUse_.reset();
+    focusChromeSelection_.clear();
+    renderUseSelectionBadge(*frame);
+    return;
+  }
+  refreshEditingFocusChrome(*frame);
+  if (focusChromeBounds_.empty() || !frame->documentClipRect()) {
+    return;
+  }
+
+  const auto& viewport = frame->viewport();
+  const Box2d& artboard = *frame->documentClipRect();
+  const auto& theme = EditorTheme::Active();
+  ImDrawList* draw = ImGui::GetWindowDrawList();
+  draw->PushClipRect(ToImVec(artboard.topLeft), ToImVec(artboard.bottomRight), true);
+  DrawFocusScrim(*draw, artboard, VisibleFocusHoles(focusChromeBounds_, viewport, artboard),
+                 WithAlpha(theme.surfaceCanvas, 60));
+  for (std::size_t i = 0; i < focusChromeBounds_.size(); ++i) {
+    const Box2d box = ScreenBox(viewport, focusChromeBounds_[i]).inflatedBy(3.0);
+    const bool primary = i == 0;
+    draw->AddRect(ToImVec(box.topLeft), ToImVec(box.bottomRight),
+                  primary ? theme.accentDefault : WithAlpha(theme.accentDefault, 155),
+                  theme.radiusControl, 0, primary ? 2.0f : 1.0f);
+  }
+  renderFocusedUseSelection(viewport);
+  draw->PopClipRect();
+}
+
 void EditorShell::renderEditingScopeBreadcrumb() {
   if (!app_.editingScope().has_value()) {
     return;
   }
 
   const EditorTheme& theme = EditorTheme::Active();
-  const svg::SVGElement& scope = *app_.editingScope();
-  const std::string scopeName = scope.id().empty() ? std::string("Group") : scope.id().str();
+  const std::string label = EditingScopeLabel(app_);
   const ViewportState& viewport = interactionController_.viewport();
   const Box2d toolPaletteRect = toolPaletteScreenRect(
       ImVec2(static_cast<float>(viewport.paneOrigin.x), static_cast<float>(viewport.paneOrigin.y)),
       ImVec2(static_cast<float>(viewport.paneSize.x), static_cast<float>(viewport.paneSize.y)));
   const std::optional<Box2d> rect = EditingScopeBreadcrumbScreenRect(
       ImVec2(static_cast<float>(viewport.paneOrigin.x), static_cast<float>(viewport.paneOrigin.y)),
-      toolPaletteRect, app_.editingScope());
+      toolPaletteRect, label);
   if (!rect.has_value()) {
     return;
   }
@@ -7528,15 +7777,19 @@ void EditorShell::renderEditingScopeBreadcrumb() {
   ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
                         ImGui::ColorConvertU32ToFloat4(theme.surfaceRaised));
   ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(theme.surfaceCanvas));
-  const std::string label = "<  " + scopeName + "##exit_group_edit";
-  if (ImGui::Button(label.c_str(), ImVec2(static_cast<float>(rect->width()),
-                                          static_cast<float>(rect->height())))) {
+  const std::string buttonLabel = label + "###exit_group_edit";
+  if (ImGui::Button(buttonLabel.c_str(), ImVec2(static_cast<float>(rect->width()),
+                                                static_cast<float>(rect->height())))) {
     if (app_.exitGroupEdit()) {
       window_.wakeEventLoop();
     }
   }
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("Exit group edit");
+    if (app_.focusedUse()) {
+      ImGui::SetTooltip("Editing the definition updates every instance. Exit with Esc.");
+    } else {
+      ImGui::SetTooltip("Exit group isolation (Esc)");
+    }
   }
   ImGui::PopStyleColor(3);
   ImGui::PopStyleVar(2);
@@ -7889,11 +8142,14 @@ void EditorShell::rebasePreviewClock(double nowSeconds, double seconds) {
 }
 
 void EditorShell::resetPreviewPointer() {
+  pendingPreviewWebUrl_.reset();
   previewPointerInput_ = {};
   previewPointerEdges_.clear();
   previewHoveredElement_.reset();
   previewHoveredPath_.clear();
+  previewHoveredInstancePath_.clear();
   previewPressedElement_.reset();
+  previewPressedInstancePath_.clear();
   previewPreviousPointerPosition_.reset();
   previewPressedDoubleClick_ = false;
   previewPointerOverflow_ = false;
@@ -7914,7 +8170,10 @@ void EditorShell::capturePreviewPointer(bool canvasHovered, bool spaceHeld, bool
   };
   const auto frame = renderCoordinator_.framePresentation();
   if (frame && previewPointerInput_.point) {
-    previewPointerInput_.target = frame->pointerTargetAt(*previewPointerInput_.point);
+    if (auto hit = frame->pointerEventTargetAt(*previewPointerInput_.point)) {
+      previewPointerInput_.target = std::move(hit->element);
+      previewPointerInput_.instancePath = std::move(hit->instancePath);
+    }
     previewPointerInput_.documentGeneration = frame->identity().documentGeneration;
   } else {
     previewPointerInput_.documentGeneration = app_.document().documentGeneration();
@@ -7960,30 +8219,34 @@ std::vector<svg::SVGElement> PreviewElementAncestry(std::optional<svg::SVGElemen
 }  // namespace
 
 void EditorShell::collectPreviewHoverEvents(const std::optional<svg::SVGElement>& target,
-                                            std::vector<PreviewMouseDispatch>& events) {
-  if (target == previewHoveredElement_) {
+                                            std::vector<PreviewMouseDispatch>& events,
+                                            const std::vector<svg::SVGElement>& instancePath) {
+  if (target == previewHoveredElement_ && instancePath == previewHoveredInstancePath_) {
     return;
   }
   auto previous = previewHoveredPath_;
   auto next = PreviewElementAncestry(target);
+  next.insert(next.begin(), instancePath.begin(), instancePath.end());
   previewHoveredPath_ = next;
   while (!previous.empty() && !next.empty() && previous.back() == next.back()) {
     previous.pop_back();
     next.pop_back();
   }
   if (previewHoveredElement_) {
-    events.push_back({svg::EventType::MouseOut, *previewHoveredElement_});
+    events.push_back(
+        {svg::EventType::MouseOut, *previewHoveredElement_, previewHoveredInstancePath_});
   }
   for (const auto& element : previous) {
     events.push_back({svg::EventType::MouseLeave, element});
   }
   if (target) {
-    events.push_back({svg::EventType::MouseOver, *target});
+    events.push_back({svg::EventType::MouseOver, *target, instancePath});
   }
   for (auto it = next.rbegin(); it != next.rend(); ++it) {
     events.push_back({svg::EventType::MouseEnter, *it});
   }
   previewHoveredElement_ = target;
+  previewHoveredInstancePath_ = instancePath;
 }
 
 void EditorShell::collectPreviewButtonEvents(const PreviewPointerInput& input,
@@ -7991,9 +8254,10 @@ void EditorShell::collectPreviewButtonEvents(const PreviewPointerInput& input,
                                              std::vector<PreviewMouseDispatch>& events) {
   if (input.pressed) {
     previewPressedElement_ = target;
+    previewPressedInstancePath_ = input.instancePath;
     previewPressedDoubleClick_ = input.doubleClick;
     if (target) {
-      events.push_back({svg::EventType::MouseDown, *target});
+      events.push_back({svg::EventType::MouseDown, *target, input.instancePath});
     }
   }
   if (!input.released) {
@@ -8001,15 +8265,18 @@ void EditorShell::collectPreviewButtonEvents(const PreviewPointerInput& input,
   }
   const auto releasedTarget = target ? target : previewPressedElement_;
   if (releasedTarget) {
-    events.push_back({svg::EventType::MouseUp, *releasedTarget});
+    events.push_back({svg::EventType::MouseUp, *releasedTarget,
+                      target ? input.instancePath : previewPressedInstancePath_});
   }
-  if (target && target == previewPressedElement_) {
-    events.push_back({svg::EventType::Click, *target});
+  if (target && target == previewPressedElement_ &&
+      input.instancePath == previewPressedInstancePath_) {
+    events.push_back({svg::EventType::Click, *target, input.instancePath});
     if (previewPressedDoubleClick_) {
-      events.push_back({svg::EventType::DblClick, *target});
+      events.push_back({svg::EventType::DblClick, *target, input.instancePath});
     }
   }
   previewPressedElement_.reset();
+  previewPressedInstancePath_.clear();
   previewPressedDoubleClick_ = false;
 }
 
@@ -8019,9 +8286,9 @@ void EditorShell::collectPreviewPointerEvents(const PreviewPointerInput& input,
     return;
   }
   const auto& target = input.target;
-  collectPreviewHoverEvents(target, events);
+  collectPreviewHoverEvents(target, events, input.instancePath);
   if (target && input.point != previewPreviousPointerPosition_) {
-    events.push_back({svg::EventType::MouseMove, *target});
+    events.push_back({svg::EventType::MouseMove, *target, input.instancePath});
   }
   previewPreviousPointerPosition_ = input.point;
   collectPreviewButtonEvents(input, target, events);
@@ -8030,9 +8297,11 @@ void EditorShell::collectPreviewPointerEvents(const PreviewPointerInput& input,
 void EditorShell::collectPreviewCancellationEvents(std::vector<PreviewMouseDispatch>& events) {
   if (previewPointerOverflow_) {
     if (previewPressedElement_) {
-      events.push_back({svg::EventType::MouseUp, *previewPressedElement_});
+      events.push_back(
+          {svg::EventType::MouseUp, *previewPressedElement_, previewPressedInstancePath_});
     }
     previewPressedElement_.reset();
+    previewPressedInstancePath_.clear();
     previewPointerOverflow_ = false;
   }
 }
@@ -8067,6 +8336,7 @@ bool EditorShell::canApplyPreviewPointerInput() const {
 bool EditorShell::hasPreviewPointerChanges() const {
   return !previewPointerEdges_.empty() || previewPointerOverflow_ ||
          previewPointerInput_.target != previewHoveredElement_ ||
+         previewPointerInput_.instancePath != previewHoveredInstancePath_ ||
          previewPointerInput_.point != previewPreviousPointerPosition_;
 }
 
@@ -8084,25 +8354,58 @@ void EditorShell::applyPreviewPointerInput(double nowSeconds) {
   }
   // Retain interaction state and queued edges until the dispatch clock is admitted.
   auto previousState = std::make_tuple(previewHoveredElement_, previewHoveredPath_,
-                                       previewPressedElement_, previewPreviousPointerPosition_,
+                                       previewHoveredInstancePath_, previewPressedElement_,
+                                       previewPressedInstancePath_, previewPreviousPointerPosition_,
                                        previewPressedDoubleClick_, previewPointerOverflow_);
   const auto events = collectQueuedPreviewPointerEvents();
   if (!events) {
     return;
   }
   if (!events->empty() && !applyAnimationPreviewTime(*seconds)) {
-    std::tie(previewHoveredElement_, previewHoveredPath_, previewPressedElement_,
-             previewPreviousPointerPosition_, previewPressedDoubleClick_, previewPointerOverflow_) =
-        std::move(previousState);
+    std::tie(previewHoveredElement_, previewHoveredPath_, previewHoveredInstancePath_,
+             previewPressedElement_, previewPressedInstancePath_, previewPreviousPointerPosition_,
+             previewPressedDoubleClick_, previewPointerOverflow_) = std::move(previousState);
     return;
   }
   previewPointerEdges_.clear();
   // Targets came from the displayed frame. Updating time must not re-hit-test their positions.
   for (const auto& event : *events) {
-    const bool changed = app_.document().dispatchMouseEvent(event.type, event.target);
-    requestRenderAtEndOfFrame_ |= changed;
-    TracePreviewPointer(2, static_cast<int>(event.type), entt::to_integral(event.target.entity()),
-                        app_.document().document().currentTime(), changed);
+    dispatchPreviewMouseEvent(event);
+  }
+}
+
+void EditorShell::dispatchPreviewMouseEvent(const PreviewMouseDispatch& event) {
+  const bool changed =
+      app_.document().dispatchMouseEvent(event.type, event.target, event.instancePath);
+  requestRenderAtEndOfFrame_ |= changed;
+  TracePreviewPointer(2, static_cast<int>(event.type), entt::to_integral(event.target.entity()),
+                      app_.document().document().currentTime(), changed);
+  if (event.type != svg::EventType::Click) {
+    return;
+  }
+  if (const auto target = event.target.tryCast<svg::SVGGraphicsElement>()) {
+    if (const auto link = svg::DonnerController::LinkForTarget(*target, event.instancePath)) {
+      followPreviewLink(link->href);
+    }
+  }
+}
+
+void EditorShell::followPreviewLink(const RcString& href) {
+  if (IsPreviewWebUrl(href)) {
+    pendingPreviewWebUrl_ = href;
+    return;
+  }
+  const auto target = app_.document().document().resolveFragment(href);
+  if (!target) {
+    return;
+  }
+  const auto bounds = SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(&*target, 1));
+  if (!bounds.empty()) {
+    auto& viewport = interactionController_.viewport();
+    const Vector2d center = (bounds.front().topLeft + bounds.front().bottomRight) * 0.5;
+    viewport.panBy(viewport.paneOrigin + viewport.paneSize * 0.5 -
+                   viewport.documentToScreen(center));
+    requestRenderAtEndOfFrame_ = true;
   }
 }
 
@@ -9261,6 +9564,11 @@ bool EditorShell::highlightSelectionSourceIfNeeded() {
 
   const bool preserveSourceEditCursor =
       preserveSourceEditFocusCursor_ && sourceFocusMode_ && textEditor_.isCursorInsideFocusRange();
+  if (app_.editingScope() != lastHighlightedEditingScope_) {
+    lastHighlightedEditingScope_ = app_.editingScope();
+    highlightChangedSelectionSource(/*preserveSourceEditCursor=*/false);
+    return true;
+  }
   if (app_.selectedElements() != lastHighlightedSelection_) {
     highlightChangedSelectionSource(preserveSourceEditCursor);
     return true;
@@ -9294,7 +9602,7 @@ void EditorShell::highlightChangedSelectionSource(bool preserveSourceEditCursor)
     }
     sourceSelectionOriginatedInText_ = false;
     preserveSourceEditFocusCursor_ = false;
-  } else if (!selectionNow.empty()) {
+  } else if (!selectionNow.empty() || app_.editingScope()) {
     updateSourceFocusView(/*scrollToSelection=*/true);
   } else {
     deferredSourceFocusScroll_.reset();
@@ -9863,6 +10171,9 @@ void EditorShell::renderReferenceHighlightChip() {
 }
 
 SelectionChromeDetail EditorShell::selectionChromeDetailForActiveTool() const {
+  if (app_.focusedUse()) {
+    return SelectionChromeDetail::EditingChromeOnly;
+  }
   if (activeTool_ == ActiveTool::Pen) {
     return SelectionChromeDetail::PathOutlinesOnly;
   }
@@ -9878,11 +10189,11 @@ SelectionChromeDetail EditorShell::selectionChromeDetailForActiveTool() const {
 
 bool EditorShell::tryBeginTextEditingFromSelectDoubleClick(const Vector2d& documentPoint,
                                                            MouseModifiers modifiers) {
-  if (activeTool_ != ActiveTool::Select || !modifiers.doubleClick || !app_.hasDocument()) {
+  if (!isSelectionToolActive() || !modifiers.doubleClick || !app_.hasDocument()) {
     return false;
   }
   const std::optional<svg::SVGGraphicsElement> hit = app_.hitTest(documentPoint);
-  if (!hit.has_value() || IsLocked(*hit)) {
+  if (!hit.has_value() || IsLocked(*hit) || selectTool_.selectionTarget(app_, *hit) != *hit) {
     return false;
   }
   const bool hitText = hit->withReadAccess(
@@ -10106,7 +10417,7 @@ bool EditorShell::flushInteractiveDragMutationAndRequestRender() {
   const bool posted = renderCoordinator_.maybeRequestRender(
       app_, selectTool_, interactionController_.viewport(), &textures_,
       /*supersedeInFlight=*/false, selectionChromeDetailForActiveTool(),
-      activeTool_ == ActiveTool::Select && interactionController_.pendingClick().has_value());
+      isSelectionToolActive() && interactionController_.pendingClick().has_value());
   requestRenderAtEndOfFrame_ = !posted;
   window_.wakeEventLoop();
   return true;
@@ -10375,7 +10686,7 @@ bool EditorShell::sourcePaneAwaitsDocumentEdits() const {
 void EditorShell::updateSourceFocusView(bool scrollToSelection) {
   sourceFocusOriginatedInStyle_ = false;
   deferredSourceFocusScroll_.reset();
-  if (!app_.hasDocument() || app_.selectedElements().empty()) {
+  if (!app_.hasDocument() || (app_.selectedElements().empty() && !app_.editingScope())) {
     textEditor_.clearFocusPartition();
     return;
   }
@@ -10390,10 +10701,18 @@ void EditorShell::updateSourceFocusView(bool scrollToSelection) {
     return;
   }
 
-  const svg::SVGElement selected = *app_.selectedElement();
+  std::vector<svg::SVGElement> focusElements = app_.selectedElements();
+  if (app_.editingScope()) {
+    AddUniqueElements(&focusElements, std::span<const svg::SVGElement>(&*app_.editingScope(), 1));
+  }
+  if (app_.focusedUse()) {
+    AddUniqueElements(&focusElements, std::span<const svg::SVGElement>(&*app_.focusedUse(), 1));
+  }
   sourceFocusSourceVersion_ = app_.document().document().sourceVersion();
   sourceFocusSelectionLine_ = selectedElementSourceLine();
-  applySourcePartition(ComputeFocusPartition(app_.document().document(), app_.selectedElements()));
+  applySourcePartition(ComputeFocusPartition(app_.document().document(), focusElements));
+  const svg::SVGElement& selected =
+      app_.selectedElement() ? focusElements.front() : *app_.editingScope();
   if (scrollToSelection) {
     std::ignore = HighlightElementSource(textEditor_, selected);
   }
@@ -10871,8 +11190,7 @@ void EditorShell::applyDeferredRenderRequest() {
           !renderCoordinator_.maybeRequestRender(
               app_, selectTool_, interactionController_.viewport(), &textures_,
               /*supersedeInFlight=*/false, selectionChromeDetailForActiveTool(),
-              activeTool_ == ActiveTool::Select &&
-                  interactionController_.pendingClick().has_value()) &&
+              isSelectionToolActive() && interactionController_.pendingClick().has_value()) &&
           hadCoordinatorWork;
       requestRenderAtEndOfFrame_ = false;
       break;
@@ -11338,6 +11656,9 @@ void EditorShell::runFrame() {
   adoptCatalogFontResources();
   const double animationNow = AnimationPreviewClockSeconds();
   applyPreviewPointerInput(animationNow);
+  if (const auto url = std::exchange(pendingPreviewWebUrl_, std::nullopt)) {
+    std::ignore = LaunchPreviewWebUrl(*url);
+  }
   advanceAnimationPreview(animationNow, frameKind);
   applyDeferredRenderRequest();
   advanceVisiblePreviews();

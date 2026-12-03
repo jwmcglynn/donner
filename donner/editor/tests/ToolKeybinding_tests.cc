@@ -27,8 +27,8 @@ TEST(ToolKeybinding, MapsEachToolToItsStandardKey) {
 }
 
 TEST(ToolKeybinding, ToolbarIncludesEyedropperAfterText) {
-  EXPECT_THAT(kToolbarTools,
-              ElementsAre(ToolId::Select, ToolId::Pen, ToolId::Text, ToolId::Eyedropper));
+  EXPECT_THAT(kToolbarTools, ElementsAre(ToolId::Select, ToolId::DirectSelect, ToolId::Pen,
+                                         ToolId::Text, ToolId::Eyedropper));
 }
 
 }  // namespace

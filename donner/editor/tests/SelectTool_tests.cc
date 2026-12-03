@@ -35,8 +35,10 @@ constexpr std::string_view kCompositeSiblingSvg =
              <feGaussianBlur stdDeviation="1"/>
            </filter>
          </defs>
-         <g id="anchor" filter="url(#halo)">
-           <rect id="anchor_leaf" x="10" y="10" width="20" height="20" fill="black"/>
+         <g id="layer">
+           <g id="anchor" filter="url(#halo)">
+             <rect id="anchor_leaf" x="10" y="10" width="20" height="20" fill="black"/>
+           </g>
          </g>
          <g id="peer_contained">
            <rect id="peer_contained_leaf" x="20" y="10" width="12" height="20" fill="cyan"/>
@@ -320,14 +322,14 @@ TEST_F(SelectToolTest, ClickInsideFilterGroupSelectsTheGroupNotSiblings) {
   EXPECT_DOUBLE_EQ(transformOf("#peer_excluded").data[5], 0.0);
 }
 
-TEST_F(SelectToolTest, NonCompositingGroupSelectsLeafNotGroup) {
+TEST_F(SelectToolTest, TopLevelLayersAllowSelectionOfTheirDirectShapes) {
   loadSvg(kPlainGroupSiblingSvg);
 
   quickClick(Vector2d(12.0, 20.0));
 
   ASSERT_EQ(app.selectedElements().size(), 1u);
   EXPECT_THAT(selectedElementIds(), testing::ElementsAre("plain_leaf"))
-      << "plain `<g>` is not a compositing object - select the leaf path";
+      << "A top-level layer does not become the selected object";
 
   drag(Vector2d(12.0, 20.0), Vector2d(32.0, 40.0));
   ASSERT_TRUE(app.flushFrame());
@@ -336,6 +338,47 @@ TEST_F(SelectToolTest, NonCompositingGroupSelectsLeafNotGroup) {
   EXPECT_DOUBLE_EQ(transformOf("#plain_leaf").data[5], 20.0);
   EXPECT_DOUBLE_EQ(transformOf("#plain_peer").data[4], 0.0);
   EXPECT_DOUBLE_EQ(transformOf("#plain_peer").data[5], 0.0);
+}
+
+TEST_F(SelectToolTest, SelectAndDirectSelectTreatLayerGroupsDifferently) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">
+    <g id="layer"><g id="group"><rect id="shape" x="10" y="10" width="40" height="40"/></g></g>
+  </svg>)svg");
+  quickClick(Vector2d(25, 25));
+  EXPECT_THAT(selectedElementIds(), testing::ElementsAre("group"));
+
+  app.clearSelection();
+  tool.setDirectSelection(true);
+  quickClick(Vector2d(25, 25));
+  EXPECT_THAT(selectedElementIds(), testing::ElementsAre("shape"));
+}
+
+TEST_F(SelectToolTest, DoubleClickUseEditsItsSharedDefinitionInPlace) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">
+    <defs><g id="tile"><rect id="shape" width="30" height="30"/></g></defs>
+    <use id="first" x="10" y="20" href="#tile"/>
+    <use id="second" x="110" y="20" href="#tile"/>
+  </svg>)svg");
+
+  tool.setDirectSelection(true);
+  quickClick(Vector2d(25, 35));
+  EXPECT_THAT(selectedElementIds(), testing::ElementsAre("first"));
+
+  tool.onMouseDown(app, Vector2d(25, 35), MouseModifiers{.doubleClick = true});
+  tool.onMouseUp(app, Vector2d(25, 35));
+  EXPECT_THAT(app.focusedUse(), testing::Optional(elementById("#first")));
+  EXPECT_THAT(app.editingScope(), testing::Optional(elementById("#tile")));
+  EXPECT_THAT(app.editingFocusBounds(), testing::SizeIs(2));
+  EXPECT_THAT(app.hitTest(Vector2d(125, 35)), testing::Eq(std::nullopt));
+
+  drag(Vector2d(25, 35), Vector2d(31, 43));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(selectedElementIds(), testing::ElementsAre("shape"));
+  EXPECT_EQ(transformOf("#shape"), Transform2d::Translate(6, 8));
+  EXPECT_EQ(transformOf("#first"), Transform2d());
+  EXPECT_EQ(transformOf("#second"), Transform2d());
+  ASSERT_TRUE(app.exitGroupEdit());
+  EXPECT_THAT(selectedElementIds(), testing::ElementsAre("first"));
 }
 
 TEST_F(SelectToolTest, DragTranslatesSelectedElement) {
@@ -1499,7 +1542,7 @@ TEST_F(SelectToolTest, RedragFastPathDoesNotStealClickFromFrontOverlappingObject
   EXPECT_TRUE(selectionIs("#front"));
 }
 
-TEST_F(SelectToolTest, DoubleClickEntersNearestGroupAndSelectsHitLeaf) {
+TEST_F(SelectToolTest, DoubleClickEntersGroupWithinLayerAndSelectsHitLeaf) {
   constexpr std::string_view kNestedGroupsSvg =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">
         <g id="outer"><g id="inner"><rect id="leaf" x="10" y="10" width="40" height="40"/></g></g>

@@ -1326,8 +1326,8 @@ std::optional<Box2d> ShapeSystem::getCircleReferenceBox(EntityHandle handle,
   return std::nullopt;
 }
 
-std::optional<Box2d> ShapeSystem::getShapeWorldBounds(EntityHandle handle) {
-  return getTransformedShapeBounds(handle, Transform2d());
+std::optional<Box2d> ShapeSystem::getShapeWorldBounds(EntityHandle handle, bool includeStroke) {
+  return getTransformedShapeBounds(handle, Transform2d(), includeStroke);
 }
 
 bool ShapeSystem::pathFillIntersects(EntityHandle handle, const Vector2d& point,

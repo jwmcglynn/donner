@@ -6,8 +6,9 @@
 
 namespace donner::editor {
 
-bool LaunchExternalUrl(ExternalUrlTarget target) {
-  const std::string url(ExternalUrlValue(target));
+namespace {
+
+bool LaunchWebUrl(const std::string& url) {
   if (url.empty()) {
     return false;
   }
@@ -21,6 +22,16 @@ bool LaunchExternalUrl(ExternalUrlTarget target) {
     NSURL* externalUrl = [NSURL URLWithString:value];
     return externalUrl != nil && [[NSWorkspace sharedWorkspace] openURL:externalUrl];
   }
+}
+
+}  // namespace
+
+bool LaunchExternalUrl(ExternalUrlTarget target) {
+  return LaunchWebUrl(std::string(ExternalUrlValue(target)));
+}
+
+bool LaunchPreviewWebUrl(std::string_view url) {
+  return IsPreviewWebUrl(url) && LaunchWebUrl(std::string(url));
 }
 
 }  // namespace donner::editor

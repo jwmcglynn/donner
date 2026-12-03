@@ -17,6 +17,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGUseElement.h"
 
 namespace donner::editor {
 
@@ -106,116 +107,32 @@ std::optional<Transform2d> RotateTransform(const Vector2d& center, double startA
   return rotatedDocumentFromStartDocument;
 }
 
-/// Elements that don't contribute geometry to the rendered tree.
-/// `<defs>` / `<title>` / `<desc>` / `<metadata>` / `<style>` / `<script>`
-/// live under an SVG document but paint nothing - they must be excluded
-/// when detecting "wrapping single-g containers" so the presence of a
-/// `<defs>` block doesn't prevent a top-level `<g>` from being recognised
-/// as the sole render child.
-bool IsNonRenderChild(const svg::SVGElement& element) {
-  const RcString tag = element.tagName().name;
-  return tag == RcString("defs") || tag == RcString("title") || tag == RcString("desc") ||
-         tag == RcString("metadata") || tag == RcString("style") || tag == RcString("script");
-}
-
-/// Walk down from the document root through "wrapping" layers - each
-/// level where the element has exactly one render-contributing child
-/// that's a `<g>` - and return the deepest such container. The children
-/// of this container are the document's **top-level objects**: the
-/// logical units the editor treats as grouped for click/drag selection.
-///
-/// Rationale (design intent, post-#582): SVG artists routinely wrap
-/// their whole document in one or more `<g>` layers (scale, paint order,
-/// viewport coord reset, etc.) that carry no semantic weight. Treating
-/// those wrappers as selection targets means clicks on any visible path
-/// would select the entire document. Descending through them to reach
-/// the *real* top-level grouping (e.g. `<g id="Donner">`,
-/// `<g id="Lightning_glow_dark">`, `<g id="Big_lightning_glow">` on the
-/// splash) matches established professional vector-editor behavior and what
-/// a user expects when they click on a composed object.
-///
-/// Stop conditions, each "top-level object(s) live here" signal:
-///   * current element has ≠ 1 render child (zero or multiple distinct
-///     objects at this level);
-///   * the lone render child isn't a `<g>` (a terminal geometry element
-///     like `<path>` is itself a top-level object);
-///   * the lone child carries `filter` / `mask` / `clip-path` / `id`, or
-///     any attribute the editor treats as semantic - those are the
-///     "this wrapper IS a logical object" markers.
-svg::SVGElement DeepestWrappingContainer(svg::SVGElement root) {
-  svg::SVGElement current = root;
-  while (true) {
-    std::optional<svg::SVGElement> soleRenderChild;
-    bool multipleRenderChildren = false;
-    for (auto child = current.firstChild(); child.has_value(); child = child->nextSibling()) {
-      if (IsNonRenderChild(*child)) {
-        continue;
-      }
-      if (soleRenderChild.has_value()) {
-        multipleRenderChildren = true;
-        break;
-      }
-      soleRenderChild = *child;
+// Root groups are layers. Select the outermost group inside the current layer or edit scope.
+svg::SVGElement GroupSelectionTarget(const svg::SVGElement& hit, const svg::SVGElement& root,
+                                     const std::optional<svg::SVGElement>& scope) {
+  const svg::SVGElement boundary = scope.value_or(root);
+  svg::SVGElement target = hit;
+  for (auto parent = hit.parentElement(); parent && *parent != boundary;
+       parent = parent->parentElement()) {
+    if (parent->tryType() != svg::ElementType::G) {
+      continue;
     }
-    if (multipleRenderChildren || !soleRenderChild.has_value()) {
-      return current;
+    if (!scope && parent->parentElement() == root) {
+      break;
     }
-
-    // Stop at non-`<g>` children (terminal geometry) and at `<g>`s that
-    // carry semantic attributes - a `<g id="Foo">` or `<g filter="...">`
-    // is itself a top-level object, not a wrapper.
-    const RcString tag = soleRenderChild->tagName().name;
-    if (tag != RcString("g")) {
-      return current;
-    }
-    if (!soleRenderChild->id().empty()) {
-      return current;
-    }
-    if (soleRenderChild->hasAttribute(xml::XMLQualifiedNameRef("filter")) ||
-        soleRenderChild->hasAttribute(xml::XMLQualifiedNameRef("mask")) ||
-        soleRenderChild->hasAttribute(xml::XMLQualifiedNameRef("clip-path"))) {
-      return current;
-    }
-
-    current = *soleRenderChild;
+    target = *parent;
   }
+  return target;
 }
 
-/// True when @p element carries an inline `filter` / `mask` / `clip-path`
-/// attribute - the markers the editor treats as "this group is a
-/// compositing-aware object, not a plain transparent wrapper".
-bool HasCompositingAttribute(const svg::SVGElement& element) {
-  return element.hasAttribute(xml::XMLQualifiedNameRef("filter")) ||
-         element.hasAttribute(xml::XMLQualifiedNameRef("mask")) ||
-         element.hasAttribute(xml::XMLQualifiedNameRef("clip-path"));
-}
-
-/// Return the ancestor of @p hit that's a direct child of @p container, or
-/// @p hit unchanged if no such ancestor exists (the hit either IS the
-/// container or sits outside it entirely).
-svg::SVGElement TopLevelAncestor(svg::SVGElement hit, const svg::SVGElement& container) {
-  svg::SVGElement cursor = hit;
-  while (auto parent = cursor.parentElement()) {
-    if (*parent == container) {
-      return cursor;
-    }
-    cursor = *parent;
+std::vector<Box2d> SelectionBoundsForEditor(const EditorApp& editor,
+                                            std::span<const svg::SVGElement> selection) {
+  auto bounds = SnapshotSelectionWorldBounds(selection);
+  const auto instanceFromSource = editor.focusedInstanceFromSource();
+  for (auto& box : bounds) {
+    box = instanceFromSource.transformBox(box);
   }
-  return hit;
-}
-
-std::optional<svg::SVGElement> NearestEditableGroupAncestor(
-    const svg::SVGElement& hit, const std::optional<svg::SVGElement>& currentScope) {
-  for (std::optional<svg::SVGElement> current = hit.parentElement(); current.has_value();
-       current = current->parentElement()) {
-    if (currentScope.has_value() && *current == *currentScope) {
-      return std::nullopt;
-    }
-    if (current->tryType() == svg::ElementType::G) {
-      return current;
-    }
-  }
-  return std::nullopt;
+  return bounds;
 }
 
 /// True when \p selection is one element other than the document root. The root's bounds cover the
@@ -256,7 +173,7 @@ bool SelectTool::tryStartRedragOnSelected(EditorApp& editor, const Vector2d& doc
                                           std::span<const Box2d> selectionBoundsDoc,
                                           std::span<const Box2d> occludingBoundsDoc) {
   const auto& currentSelection = editor.selectedElements();
-  if (modifiers.shift || !IsSingleNonRootSelection(editor, currentSelection)) {
+  if (!canStartSelectedRedrag(editor, modifiers, currentSelection)) {
     return false;
   }
   // Bounds are caller-supplied so this path is race-safe during a
@@ -334,6 +251,28 @@ bool SelectTool::tryStartRedragOnSelected(EditorApp& editor, const Vector2d& doc
   return true;
 }
 
+bool SelectTool::canStartSelectedRedrag(EditorApp& editor, MouseModifiers modifiers,
+                                        std::span<const svg::SVGElement> selection) const {
+  if (editor.focusedUse() || modifiers.shift || modifiers.doubleClick ||
+      !IsSingleNonRootSelection(editor, selection)) {
+    return false;
+  }
+  const auto& selected = selection.front();
+  return directSelection_ ? selected.tryType() != svg::ElementType::G
+                          : selectionTarget(editor, selected) == selected;
+}
+
+svg::SVGElement SelectTool::selectionTarget(const EditorApp& editor,
+                                            const svg::SVGElement& hit) const {
+  if (directSelection_) {
+    return hit;
+  }
+  const auto& document = editor.document().document();
+  return document.withReadAccess([&](svg::DocumentReadAccess&) {
+    return GroupSelectionTarget(hit, document.svgElement(), editor.editingScope());
+  });
+}
+
 bool SelectTool::clickHitsCurrentSelection(EditorApp& editor, const Vector2d& documentPoint) const {
   const auto& currentSelection = editor.selectedElements();
   if (currentSelection.empty()) {
@@ -345,7 +284,7 @@ bool SelectTool::clickHitsCurrentSelection(EditorApp& editor, const Vector2d& do
     return false;
   }
 
-  const svg::SVGElement hitElement = *hit;
+  const svg::SVGElement hitElement = selectionTarget(editor, *hit);
   for (const svg::SVGElement& selected : currentSelection) {
     if (!IsLocked(selected) && SelectedElementContainsHit(selected, hitElement)) {
       return true;
@@ -359,6 +298,18 @@ bool SelectTool::clickHitsImmediatelySelectableElement(EditorApp& editor,
                                                        const Vector2d& documentPoint) const {
   const std::optional<svg::SVGGraphicsElement> hit = editor.hitTest(documentPoint);
   return hit.has_value() && !IsLocked(*hit);
+}
+
+bool SelectTool::enterFocusForHit(EditorApp& editor, const svg::SVGElement& hit,
+                                  const svg::SVGElement& selection) {
+  if (IsLocked(hit)) {
+    return false;
+  }
+  if (selection.tryType() == svg::ElementType::G && editor.enterGroupEdit(selection)) {
+    editor.setSelection(selectionTarget(editor, hit));
+    return true;
+  }
+  return selection.tryType() == svg::ElementType::Use && editor.enterUseEdit(selection);
 }
 
 void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
@@ -375,7 +326,8 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
       return element.isa<svg::SVGGraphicsElement>();
     });
   };
-  const auto makeDragParticipant = [](const svg::SVGElement& element) {
+  const auto instanceFromSource = editor.focusedInstanceFromSource();
+  const auto makeDragParticipant = [&](const svg::SVGElement& element) {
     const svg::SVGGraphicsElement graphicsElement =
         element.withReadAccess([&element](svg::DocumentReadAccess&, EntityHandle) {
           return element.cast<svg::SVGGraphicsElement>();
@@ -390,16 +342,15 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
         .entity = EntityOf(element),
         .startTransform = startTransform,
         .currentTransform = startTransform,
-        .documentFromParent = DocumentFromParentTransform(element),
-        .startDocumentFromElement = graphicsElement.elementFromWorld(),
+        .documentFromParent = DocumentFromParentTransform(element) * instanceFromSource,
+        .startDocumentFromElement = graphicsElement.elementFromWorld() * instanceFromSource,
         .writebackTarget = captureAttributeWritebackTarget(element),
         .sourceTransformAttributeValue = sourceTransformAttributeValue,
     };
   };
 
-  const auto selectedBoundsDoc =
-      SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(editor.selectedElements()));
-  if (!selectedBoundsDoc.empty() && !editor.selectedElements().empty()) {
+  const auto selectedBoundsDoc = SelectionBoundsForEditor(editor, editor.selectedElements());
+  if (!modifiers.doubleClick && !selectedBoundsDoc.empty() && !editor.selectedElements().empty()) {
     const SelectionTransformHandleIntent handleIntent = HitTestSelectionTransformHandles(
         selectedBoundsDoc, documentPoint, modifiers.pixelsPerDocUnit,
         /*includeRotate=*/!modifiers.shift);
@@ -456,8 +407,7 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
   // already gated on `!isBusy()`, so a live `SnapshotSelectionWorldBounds`
   // call is race-free.
   if (!hit.has_value()) {
-    const auto liveBoundsDoc =
-        SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(editor.selectedElements()));
+    const auto liveBoundsDoc = SelectionBoundsForEditor(editor, editor.selectedElements());
     if (tryStartRedragOnSelected(editor, documentPoint, modifiers, liveBoundsDoc)) {
       return;
     }
@@ -481,73 +431,26 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
     return;
   }
 
-  if (modifiers.doubleClick && !IsLocked(*hit)) {
-    if (const std::optional<svg::SVGElement> group =
-            NearestEditableGroupAncestor(*hit, editor.editingScope());
-        group.has_value() && editor.enterGroupEdit(*group)) {
-      editor.setSelection(*hit);
-      return;
-    }
+  const svg::SVGElement element = selectionTarget(editor, *hit);
+  if (modifiers.doubleClick && enterFocusForHit(editor, *hit, element)) {
+    return;
   }
 
-  // Shift+click on an element → toggle membership in the current
-  // selection without starting a drag. The user is curating a
-  // multi-element set, not moving anything. Leaf-accuracy matters here
-  // so the user can add/remove individual paths from a set - no
-  // compositing-group elevation.
   if (modifiers.shift) {
-    // Locked elements (or elements inside a locked group) can't be added to the
-    // selection. Reject and flash the outline red as feedback.
     if (IsLocked(*hit)) {
       requestLockedRejectionFlash(*hit);
       return;
     }
-    editor.toggleInSelection(*hit);
+    editor.toggleInSelection(element);
     return;
   }
-
-  // Plain click on an element. Two-step elevation:
-  //
-  //   1. Find the "top-level object" - the ancestor that sits directly
-  //      under the deepest `<g>`-only wrapping container (see
-  //      `DeepestWrappingContainer`). This skips past transparent
-  //      `<g class="cls-94">`-style outer wrappers that exist only to
-  //      group the paint order, so the editor treats their children
-  //      as the document's top-level objects.
-  //
-  //   2. Elevate the click to that top-level object ONLY IF it carries
-  //      a compositing attribute (`filter` / `mask` / `clip-path`).
-  //      Compositing attributes mark a `<g>` as a unit whose
-  //      descendants can't be individually dragged without visibly
-  //      breaking the composition (the filter output depends on the
-  //      whole subtree being rendered as one). Plain `<g>`s (no
-  //      compositing attribute) leave the selection on the clicked
-  //      leaf - a single Donner letter, a single cloud path, etc. -
-  //      matching what a vector editor's direct-select tool does.
-  //
-  // Auto-expansion to sibling composite layers was explicitly vetoed
-  // (issue #582 follow-up): if a document author wants siblings to
-  // move together they wrap them in a `<g>`; the editor shouldn't
-  // guess.
-  //
-  // TODO: double-click "focus into" to descend one level deeper in a
-  // filter-group - select the clicked path instead of the whole group.
-  // Requires double-click detection in the pointer-event protocol.
-  svg::SVGDocument& doc = editor.document().document();
-  const std::optional<svg::SVGElement> editingScope = editor.editingScope();
-  const svg::SVGElement element = doc.withReadAccess([&](svg::DocumentReadAccess&) {
-    const svg::SVGElement container =
-        editingScope.has_value() ? *editingScope : DeepestWrappingContainer(doc.svgElement());
-    const svg::SVGElement topLevel = TopLevelAncestor(*hit, container);
-    return HasCompositingAttribute(topLevel) ? topLevel : *hit;
-  });
 
   // Locked elements (or elements inside a locked group) can't be selected or dragged. Treat the
   // rejected plain click like any other non-select canvas click: clear the current selection, then
   // flash the rejected element's outline red as feedback.
-  if (IsLocked(element)) {
+  if (IsLocked(*hit)) {
     editor.clearSelection();
-    requestLockedRejectionFlash(element);
+    requestLockedRejectionFlash(*hit);
     return;
   }
 
@@ -575,7 +478,7 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
     }
   } else {
     const std::array<svg::SVGElement, 1> startSelection{element};
-    dragStartBoundsDoc = SnapshotSelectionWorldBounds(startSelection);
+    dragStartBoundsDoc = SelectionBoundsForEditor(editor, startSelection);
     editor.setSelection(element);
   }
 
@@ -779,39 +682,47 @@ void SelectTool::beginMarquee(EditorApp& editor, const Vector2d& documentPoint, 
   };
 }
 
+void SelectTool::finishMarquee(EditorApp& editor) {
+  // Snapshot what we need from the marquee state *before* clearing
+  // it, so the rest of this branch can read clean values without
+  // tripping over a reset optional.
+  const Box2d rect = *marqueeRect();
+  const bool additive = marqueeState_->additive;
+  marqueeState_.reset();
+
+  auto hits = editor.hitTestRect(rect);
+  std::vector<svg::SVGElement> hitsAsElements;
+  hitsAsElements.reserve(hits.size());
+  for (const auto& hit : hits) {
+    if (IsLocked(hit)) {
+      continue;
+    }
+    const auto target = selectionTarget(editor, hit);
+    if (!IsLocked(target) &&
+        std::find(hitsAsElements.begin(), hitsAsElements.end(), target) == hitsAsElements.end()) {
+      hitsAsElements.push_back(target);
+    }
+  }
+
+  if (additive) {
+    // Shift+marquee appends to the existing selection. Use
+    // `addToSelection` so duplicates collapse silently - a marquee
+    // that re-grabs an already-selected element shouldn't toggle
+    // it off.
+    for (const auto& element : hitsAsElements) {
+      editor.addToSelection(element);
+    }
+  } else {
+    editor.setSelection(std::move(hitsAsElements));
+  }
+}
+
 void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/) {
   // Marquee resolution: convert the rect to a selection set. The tool
   // can only ever be in one of {drag, marquee} at a time, so both
   // branches are independent.
-  if (marqueeState_.has_value()) {
-    // Snapshot what we need from the marquee state *before* clearing
-    // it, so the rest of this branch can read clean values without
-    // tripping over a reset optional.
-    const Box2d rect = *marqueeRect();
-    const bool additive = marqueeState_->additive;
-    marqueeState_.reset();
-
-    auto hits = editor.hitTestRect(rect);
-    std::vector<svg::SVGElement> hitsAsElements;
-    hitsAsElements.reserve(hits.size());
-    for (const auto& hit : hits) {
-      if (IsLocked(hit)) {
-        continue;
-      }
-      hitsAsElements.emplace_back(hit);
-    }
-
-    if (additive) {
-      // Shift+marquee appends to the existing selection. Use
-      // `addToSelection` so duplicates collapse silently - a marquee
-      // that re-grabs an already-selected element shouldn't toggle
-      // it off.
-      for (const auto& element : hitsAsElements) {
-        editor.addToSelection(element);
-      }
-    } else {
-      editor.setSelection(std::move(hitsAsElements));
-    }
+  if (marqueeState_) {
+    finishMarquee(editor);
     return;
   }
 

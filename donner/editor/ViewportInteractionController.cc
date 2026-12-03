@@ -254,10 +254,17 @@ ScrollConsumptionResult ViewportInteractionController::consumeScrollEvents(
   return result;
 }
 
+void ViewportInteractionController::finishPendingDrag(const Vector2d& documentPoint) {
+  if (pendingClick_) {
+    pendingClick_->releasedDragPoint = documentPoint;
+  }
+}
+
 void ViewportInteractionController::bufferPendingClick(const Vector2d& documentPoint,
                                                        MouseModifiers modifiers) {
   pendingClick_ = PendingClick{
       .documentPoint = documentPoint,
+      .releasedDragPoint = std::nullopt,
       .modifiers = modifiers,
   };
 }

@@ -23,4 +23,10 @@ enum class ExternalUrlTarget {
 /// @return True when the platform accepted the launch request.
 [[nodiscard]] bool LaunchExternalUrl(ExternalUrlTarget target);
 
+/// Whether a document-authored URL has an allowed web scheme and a nonempty authority.
+[[nodiscard]] bool IsPreviewWebUrl(std::string_view url);
+
+/// Open a user-activated document link in an external browser.
+[[nodiscard]] bool LaunchPreviewWebUrl(std::string_view url);
+
 }  // namespace donner::editor

@@ -2251,6 +2251,127 @@ Entity RenderingContext::EventTargetEntity(const Registry& registry, Entity enti
   return entity;
 }
 
+std::vector<Entity> RenderingContext::ShadowEventPath(const Registry& registry, Entity hit) {
+  std::vector<Entity> result;
+  while (const auto* shadow = registry.try_get<ShadowEntityComponent>(hit)) {
+    if (result.size() == 128) {
+      return {};
+    }
+    result.push_back(shadow->lightEntity);
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(hit);
+    if (!tree || tree->parent() == entt::null) {
+      return {};
+    }
+    hit = tree->parent();
+  }
+  return result;
+}
+
+std::optional<std::pair<Entity, Transform2d>> RenderingContext::useReference(Entity use) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  instantiateRenderTree(false, sink);
+  const auto* tree = registry_.try_get<ComputedShadowTreeComponent>(use);
+  if (!tree || !tree->mainBranch || tree->mainBranch->shadowRoot() == entt::null) {
+    return std::nullopt;
+  }
+  const Entity source = tree->mainLightRoot();
+  const Transform2d sourceFromLocal =
+      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry_, source));
+  const Transform2d instanceFromLocal = LayoutSystem().getEntityFromWorldTransform(
+      EntityHandle(registry_, tree->mainBranch->shadowRoot()));
+  if (sourceFromLocal.determinant() == 0.0 || instanceFromLocal.determinant() == 0.0) {
+    return std::nullopt;
+  }
+  const Transform2d instanceFromSource = sourceFromLocal.inverse() * instanceFromLocal;
+  if (!std::ranges::all_of(instanceFromSource.data,
+                           [](double value) { return std::isfinite(value); })) {
+    return std::nullopt;
+  }
+  return std::pair(source, instanceFromSource);
+}
+
+std::optional<Box2d> RenderingContext::useWorldBounds(Entity use) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  instantiateRenderTree(false, sink);
+  const auto* tree = registry_.try_get<ComputedShadowTreeComponent>(use);
+  if (!tree || !tree->mainBranch || tree->mainBranch->shadowRoot() == entt::null) {
+    return std::nullopt;
+  }
+  return ShapeSystem().getShapeWorldBounds(EntityHandle(registry_, tree->mainBranch->shadowRoot()),
+                                           /*includeStroke=*/true);
+}
+
+std::vector<Box2d> RenderingContext::sharedUseWorldBounds(Entity use) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  instantiateRenderTree(false, sink);
+  std::vector<Box2d> bounds;
+  const auto* tree = registry_.try_get<ComputedShadowTreeComponent>(use);
+  if (!tree || tree->mainLightRoot() == entt::null) {
+    return bounds;
+  }
+  const auto candidates =
+      registry_.view<const ComputedShadowTreeComponent, const RenderingInstanceComponent>();
+  for (Entity candidate : candidates) {
+    const auto& instance = candidates.get<const RenderingInstanceComponent>(candidate);
+    const auto& shadow = candidates.get<const ComputedShadowTreeComponent>(candidate);
+    if (candidate == use || !instance.visible || instance.feImageFragment ||
+        shadow.mainLightRoot() != tree->mainLightRoot() ||
+        shadow.mainBranch->shadowRoot() == entt::null ||
+        EventTargetEntity(registry_, candidate) == entt::null) {
+      continue;
+    }
+    if (const auto box = ShapeSystem().getShapeWorldBounds(
+            EntityHandle(registry_, shadow.mainBranch->shadowRoot()), /*includeStroke=*/true)) {
+      bounds.push_back(*box);
+    }
+  }
+  return bounds;
+}
+
+namespace {
+
+bool HitGeometryOverlapsRect(const RenderingContext::HitGeometry& geometry, const Path* path,
+                             const Box2d& rect) {
+  if (!geometry.textBounds && !geometry.boundsOnly && path == nullptr) {
+    return false;
+  }
+  const Box2d bounds =
+      geometry.textBounds
+          ? geometry.entityFromDocumentTransform.inverse().transformBox(*geometry.textBounds)
+          : geometry.documentBounds;
+  const bool containsRect = bounds.contains(rect.topLeft) && bounds.contains(rect.bottomRight);
+  const bool overlaps =
+      bounds.topLeft.x <= rect.bottomRight.x && bounds.bottomRight.x >= rect.topLeft.x &&
+      bounds.topLeft.y <= rect.bottomRight.y && bounds.bottomRight.y >= rect.topLeft.y;
+  return overlaps && !containsRect;
+}
+
+}  // namespace
+
+bool RenderingContext::useIntersectsRect(Entity use, const Box2d& rect) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  instantiateRenderTree(false, sink);
+  const auto* tree = registry_.try_get<ComputedShadowTreeComponent>(use);
+  if (!tree || !tree->mainBranch || tree->mainBranch->shadowRoot() == entt::null) {
+    return false;
+  }
+  bool hit = false;
+  donner::components::ForAllChildrenRecursivePruned(
+      EntityHandle(registry_, tree->mainBranch->shadowRoot()), [&](EntityHandle child) {
+        if (hit) {
+          return false;
+        }
+        HitGeometry geometry;
+        const Path* path = nullptr;
+        if (!prepareHitGeometry(child.entity(), geometry, path, HitTestMode::EditorSelection)) {
+          return true;
+        }
+        hit = HitGeometryOverlapsRect(geometry, path, rect);
+        return !hit;
+      });
+  return hit;
+}
+
 bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, const Path*& path,
                                           HitTestMode mode) {
   path = nullptr;

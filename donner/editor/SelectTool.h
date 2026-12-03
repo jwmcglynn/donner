@@ -36,6 +36,12 @@ namespace donner::editor {
 /// Canvas tool for selection, marquee gestures, and selection transforms.
 class SelectTool final : public Tool {
 public:
+  /// Select individual shapes through groups in Direct Selection mode.
+  void setDirectSelection(bool value) { directSelection_ = value; }
+
+  /// Resolve a canvas hit to the selected object for the current tool and edit scope.
+  svg::SVGElement selectionTarget(const EditorApp& editor, const svg::SVGElement& hit) const;
+
   /// Preview state for an in-progress drag, consumed by the render worker.
   struct ActiveDragPreview {
     /// Entity being dragged.
@@ -256,6 +262,13 @@ public:
   void tickLockedRejectionFlash(float deltaSeconds);
 
 private:
+  bool canStartSelectedRedrag(EditorApp& editor, MouseModifiers modifiers,
+                              std::span<const svg::SVGElement> selection) const;
+  bool enterFocusForHit(EditorApp& editor, const svg::SVGElement& hit,
+                        const svg::SVGElement& selection);
+  void finishMarquee(EditorApp& editor);
+  bool directSelection_ = false;
+
   /// Per-element bookkeeping for one participant in a drag. Carries the parent-local start and
   /// current transforms, the parent-to-document transform used to convert the shared gesture, and
   /// the stable locator for later canvas-to-text writeback.

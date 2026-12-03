@@ -2,6 +2,7 @@
 /// @file
 
 #include <optional>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -94,7 +95,7 @@ public:
    * @return Whether a runtime instance was retained.
    */
   bool dispatchEvent(Registry& registry, Entity targetEntity, std::string_view name, bool bubbles,
-                     double documentTime);
+                     double documentTime, std::span<const Entity> instancePath = {});
 
   /**
    * Return the earliest document time, in seconds, at which the document's animated appearance

@@ -3,6 +3,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cmath>
 
 #include "donner/base/MathUtils.h"
@@ -51,6 +52,23 @@ TEST(SelectionAabbTest, SnapshotSelectionWorldBoundsSkipsNonGeometryWithoutBound
       SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(selection));
 
   EXPECT_THAT(bounds, testing::ElementsAre(BoxFromXYWHIs(10.0, 15.0, 20.0, 25.0)));
+}
+
+TEST(SelectionAabbTest, SnapshotBoundsFollowNestedUseAndSymbolViewport) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <defs>
+        <symbol id="tile" viewBox="0 0 10 10"><rect x="2" y="1" width="4" height="5"/></symbol>
+        <g id="group"><use href="#tile" width="20" height="20"/></g>
+      </defs>
+      <g transform="translate(10 20)"><use id="instance" x="40" y="10" href="#group"/></g>
+    </svg>)svg"));
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  const std::array selection{*instance};
+  EXPECT_THAT(SnapshotSelectionWorldBounds(selection),
+              testing::ElementsAre(BoxFromXYWHIs(54, 32, 8, 10)));
 }
 
 TEST(SelectionAabbTest, SnapshotBoundsAllowConcurrentDom) {

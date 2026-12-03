@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -242,7 +243,8 @@ public:
   /// Deliver a preview mouse event without an authored edit. Busy access is retried by the caller.
   /// @param type Mouse event to deliver. @param target Hit element in the current document.
   /// @return True when an animation interval changed.
-  bool dispatchMouseEvent(svg::EventType type, const svg::SVGElement& target);
+  bool dispatchMouseEvent(svg::EventType type, const svg::SVGElement& target,
+                          std::span<const svg::SVGElement> instancePath = {});
 
   /// Frame-boundary font adoption identity, distinct from the manager's individual face counter.
   [[nodiscard]] std::uint64_t fontResourceRevision() const { return fontResourceRevision_; }

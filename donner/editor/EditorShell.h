@@ -676,6 +676,8 @@ private:
   BufferedClickIntent prepareBufferedClickIntent(bool selectToolActive,
                                                  double pointerHitTestPixelsPerDocUnit);
   bool tryBufferedSelectionRedrag(const BufferedClickIntent& intent, bool documentWriteAvailable);
+  void finishReleasedSelectionDrag(const PendingClick& click);
+  void completeBufferedSelectionRedrag(bool leftMouseDown);
   void dispatchBufferedToolPress(bool selectToolActive, bool penToolActive, bool textToolActive,
                                  bool leftMouseDown);
   void dispatchIdleBufferedClick(bool selectToolActive, bool penToolActive, bool textToolActive,
@@ -711,6 +713,10 @@ private:
   [[nodiscard]] Box2d canvasZoomControlScreenRect() const;
   void renderToolPalette(const ImVec2& paneOrigin, const ImVec2& contentRegion);
   void renderEditingScopeBreadcrumb();
+  void renderCanvasEditingFocus(const FramePresentation* frame);
+  void renderUseSelectionBadge(const FramePresentation& frame);
+  void refreshEditingFocusChrome(const FramePresentation& frame);
+  void renderFocusedUseSelection(const ViewportState& viewport);
   void activateCanvasZoomControl();
   void renderCanvasZoomControl();
   /// Explain on the canvas why an opened document did not load, with a button that shows the
@@ -756,6 +762,9 @@ private:
   bool handleEyedropperGlobalShortcut(bool sourcePaneFocused, bool anyPopupOpen, bool cmd);
   void commitTextToolIfNeeded();
   void onToolbarToolClicked(ActiveTool tool);
+  void handleSelectionToolShortcuts(bool sourcePaneFocused, bool anyPopupOpen, bool commandDown);
+  [[nodiscard]] bool isSelectionToolActive() const;
+  void captureReleasedSelectionDrag();
   void cancelEyedropperForSessionChange();
   void handleRenderPaneRightClick(bool canvasHovered, const Vector2d& documentPoint);
   void handleEyedropperCanvasClick(bool toolEligible, bool spaceHeld, bool overCanvasScrollbar);
@@ -788,6 +797,7 @@ private:
   struct PreviewPointerInput {
     std::optional<Vector2d> point;
     std::optional<svg::SVGElement> target;
+    std::vector<svg::SVGElement> instancePath;
     std::uint64_t documentGeneration = 0;
     bool pressed = false;
     bool released = false;
@@ -796,6 +806,7 @@ private:
   struct PreviewMouseDispatch {
     svg::EventType type;
     svg::SVGElement target;
+    std::vector<svg::SVGElement> instancePath = {};
   };
   void capturePreviewPointer(bool canvasHovered, bool spaceHeld, bool overScrollbar);
   void queuePreviewPointerEdge();
@@ -803,20 +814,26 @@ private:
   [[nodiscard]] bool canApplyPreviewPointerInput() const;
   [[nodiscard]] bool hasPreviewPointerChanges() const;
   void applyPreviewPointerInput(double nowSeconds);
+  void followPreviewLink(const RcString& href);
+  void dispatchPreviewMouseEvent(const PreviewMouseDispatch& event);
   std::optional<std::vector<PreviewMouseDispatch>> collectQueuedPreviewPointerEvents();
   void collectPreviewPointerEvents(const PreviewPointerInput& input,
                                    std::vector<PreviewMouseDispatch>& events);
   void collectPreviewHoverEvents(const std::optional<svg::SVGElement>& target,
-                                 std::vector<PreviewMouseDispatch>& events);
+                                 std::vector<PreviewMouseDispatch>& events,
+                                 const std::vector<svg::SVGElement>& instancePath = {});
   void collectPreviewButtonEvents(const PreviewPointerInput& input,
                                   const std::optional<svg::SVGElement>& target,
                                   std::vector<PreviewMouseDispatch>& events);
   void resetPreviewPointer();
+  std::optional<RcString> pendingPreviewWebUrl_;
   PreviewPointerInput previewPointerInput_;
   std::vector<PreviewPointerInput> previewPointerEdges_;
   std::optional<svg::SVGElement> previewHoveredElement_;
   std::vector<svg::SVGElement> previewHoveredPath_;
+  std::vector<svg::SVGElement> previewHoveredInstancePath_;
   std::optional<svg::SVGElement> previewPressedElement_;
+  std::vector<svg::SVGElement> previewPressedInstancePath_;
   std::optional<Vector2d> previewPreviousPointerPosition_;
   bool previewPressedDoubleClick_ = false;
   bool previewPointerOverflow_ = false;
@@ -1043,6 +1060,7 @@ private:
   TextTool textTool_;
   enum class ActiveTool : std::uint8_t {
     Select,
+    DirectSelect,
     Pen,
     Text,
     Eyedropper,
@@ -1321,6 +1339,14 @@ private:
   /// so toggling the panel rebuilds the layout to add or reclaim its slot.
   bool dockCompositorIncludedInLayout_ = false;
   std::vector<svg::SVGElement> lastHighlightedSelection_;
+  std::optional<svg::SVGElement> lastHighlightedEditingScope_;
+  std::optional<svg::SVGElement> useBadgeSelection_;
+  std::optional<svg::SVGElement> focusChromeScope_;
+  std::optional<svg::SVGElement> focusChromeUse_;
+  std::vector<Box2d> focusChromeBounds_;
+  std::vector<Box2d> focusChromeSelectionBounds_;
+  std::vector<svg::SVGElement> focusChromeSelection_;
+  std::uint64_t focusChromeVersion_ = 0;
   std::optional<svg::SVGElement> lastTreeSelection_;
   std::optional<ImVec2> lastPostedScreenPoint_;
   bool treeviewPendingScroll_ = false;
