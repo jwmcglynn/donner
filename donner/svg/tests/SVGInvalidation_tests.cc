@@ -1619,6 +1619,29 @@ TEST_F(SVGInvalidationTests, FreshStandaloneGeometryQueryDoesNotRequireRenderTre
   EXPECT_NEAR(rect.computedPathLength(), 100.0, 1e-3);
 }
 
+TEST_F(SVGInvalidationTests, TextQueryRefreshesReferencedPathAfterStylesheetEdit) {
+  auto doc = parseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+    <style id="sheet">#track { d: 'M70 30H180' }</style>
+    <path id="track" d="M10 30H120"/>
+    <text id="label"><textPath href="#track">ABC</textPath></text>
+  </svg>)svg");
+  auto track = doc.querySelector("#track");
+  auto label = doc.querySelector("#label");
+  auto sheet = doc.querySelector("#sheet");
+  ASSERT_THAT(track, testing::Optional(testing::_));
+  ASSERT_THAT(label, testing::Optional(testing::_));
+  ASSERT_THAT(sheet, testing::Optional(testing::_));
+  ASSERT_THAT(track->cast<SVGGeometryElement>().computedSpline(), testing::Optional(testing::_));
+  auto text = label->cast<SVGTextElement>();
+  const double before = text.getStartPositionOfChar(0).x;
+  ASSERT_GT(before, 60.0);
+  simulateRenderComplete(doc);
+
+  sheet->cast<SVGStyleElement>().setContents("");
+  EXPECT_NEAR(text.getStartPositionOfChar(0).x, before - 60.0, 1e-5);
+  EXPECT_TRUE(doc.hasPendingRenderInvalidation());
+}
+
 TEST_F(SVGInvalidationTests, TextQueryRefreshesViewportAfterStylesheetEdit) {
   auto doc = parseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
     <style id="sheet">svg { width:100px }</style>
