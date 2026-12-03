@@ -615,5 +615,40 @@ TEST(AsyncSVGDocumentTest, SuccessfulReloadClearsParseError) {
   EXPECT_FALSE(doc.lastParseError().has_value());
 }
 
+TEST(AsyncSVGDocumentTest,
+     SetTextContentWithSpansPatchesExactSpanAndRejectsInvalidBatchAtomically) {
+  AsyncSVGDocument doc;
+  constexpr std::string_view kStyleSvg =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\n"
+      "  <style><![CDATA[#a > .c { fill: red; }]]></style>\n"
+      "</svg>";
+  ASSERT_TRUE(doc.loadFromString(std::string(kStyleSvg)));
+  const auto style = doc.document().querySelector("style");
+  ASSERT_TRUE(style.has_value());
+
+  // Valid span edit patches `#a` to `#b` while preserving CDATA and `>`.
+  doc.applyMutation(EditorCommand::SetTextContentWithSpansCommand(
+      *style, "#b > .c { fill: red; }",
+      {EditorCommand::TextSpanEdit{
+          .childIndex = std::nullopt, .startOffset = 10u, .endOffset = 11u, .replacement = "b"}}));
+  ASSERT_TRUE(doc.flushFrame());
+  EXPECT_THAT(std::string(doc.document().source()),
+              ::testing::HasSubstr("<![CDATA[#b > .c { fill: red; }]]>"));
+
+  // A multi-span batch with one out-of-range edit must reject before applying any span edit,
+  // falling back cleanly to full text replacement instead of leaving a partial span mutation.
+  doc.applyMutation(EditorCommand::SetTextContentWithSpansCommand(
+      *style, "#fallback { fill: blue; }",
+      {EditorCommand::TextSpanEdit{
+           .childIndex = std::nullopt, .startOffset = 10u, .endOffset = 11u, .replacement = "c"},
+       EditorCommand::TextSpanEdit{.childIndex = std::nullopt,
+                                   .startOffset = 9999u,
+                                   .endOffset = 10000u,
+                                   .replacement = "bad"}}));
+  ASSERT_TRUE(doc.flushFrame());
+  EXPECT_THAT(std::string(doc.document().source()),
+              ::testing::HasSubstr("#fallback { fill: blue; }"));
+}
+
 }  // namespace
 }  // namespace donner::editor

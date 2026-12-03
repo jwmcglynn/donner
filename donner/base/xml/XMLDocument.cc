@@ -3973,6 +3973,156 @@ ApplySourceEditResult XMLDocument::setElementText(XMLNode element, std::string_v
   return InsertElementText(*this, element, text, std::string_view(*escaped), replacement.allText);
 }
 
+namespace {
+
+std::optional<XMLNode> ResolveTextSpanTarget(const XMLNode& element,
+                                             std::optional<std::size_t> childIndex) {
+  if (!childIndex.has_value()) {
+    return element;
+  }
+  std::size_t index = 0;
+  for (std::optional<XMLNode> child = element.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    if (child->type() != XMLNode::Type::Data && child->type() != XMLNode::Type::CData) {
+      continue;
+    }
+    if (index == *childIndex) {
+      return child;
+    }
+    ++index;
+  }
+  return std::nullopt;
+}
+
+std::optional<SourceRange> TextSpanBaseLocation(const XMLNode& target) {
+  if (target.type() == XMLNode::Type::Element) {
+    const std::optional<SourceRange> opening = target.getOpeningTagLocation();
+    const std::optional<SourceRange> closing = target.getClosingTagLocation();
+    if (opening.has_value() && closing.has_value()) {
+      return SourceRange{opening->end, closing->start};
+    }
+  }
+  if (std::optional<SourceRange> loc = target.getValueLocation()) {
+    return loc;
+  }
+  if (target.type() == XMLNode::Type::Data) {
+    return target.getNodeLocation();
+  }
+  return std::nullopt;
+}
+
+struct ValidatedTextSpanEdit {
+  std::size_t start = 0;
+  std::size_t end = 0;
+  const std::string* replacement = nullptr;
+};
+
+std::optional<ValidatedTextSpanEdit> ResolveOneTextSpanEdit(const XMLNode& element,
+                                                            const XMLTextSpanEdit& edit) {
+  const std::optional<XMLNode> target = ResolveTextSpanTarget(element, edit.childIndex);
+  if (!target.has_value()) {
+    return std::nullopt;
+  }
+  const std::optional<SourceRange> baseLoc = TextSpanBaseLocation(*target);
+  if (!baseLoc.has_value() || !baseLoc->start.offset.has_value() ||
+      !baseLoc->end.offset.has_value()) {
+    return std::nullopt;
+  }
+  const std::size_t baseStart = *baseLoc->start.offset;
+  const std::size_t baseEnd = *baseLoc->end.offset;
+  if (baseEnd < baseStart || edit.startOffset > edit.endOffset ||
+      edit.endOffset > baseEnd - baseStart) {
+    return std::nullopt;
+  }
+  return ValidatedTextSpanEdit{
+      .start = baseStart + edit.startOffset,
+      .end = baseStart + edit.endOffset,
+      .replacement = &edit.replacement,
+  };
+}
+
+std::optional<std::vector<ValidatedTextSpanEdit>> ResolveValidatedTextSpanEdits(
+    const XMLNode& element, std::span<const XMLTextSpanEdit> edits) {
+  std::vector<ValidatedTextSpanEdit> resolved;
+  resolved.reserve(edits.size());
+  std::size_t previousEnd = 0;
+  for (const XMLTextSpanEdit& edit : edits) {
+    const std::optional<ValidatedTextSpanEdit> validated = ResolveOneTextSpanEdit(element, edit);
+    if (!validated.has_value() || (!resolved.empty() && validated->start < previousEnd)) {
+      return std::nullopt;
+    }
+    previousEnd = validated->end;
+    resolved.push_back(*validated);
+  }
+  return resolved;
+}
+
+void AppendSpanStepResult(ApplySourceEditResult& combined, ApplySourceEditResult step) {
+  if (static_cast<std::uint8_t>(step.scope) > static_cast<std::uint8_t>(combined.scope)) {
+    combined.scope = step.scope;
+  }
+  combined.sourceDeltas.insert(combined.sourceDeltas.end(), step.sourceDeltas.begin(),
+                               step.sourceDeltas.end());
+  combined.mutations.insert(combined.mutations.end(),
+                            std::make_move_iterator(step.mutations.begin()),
+                            std::make_move_iterator(step.mutations.end()));
+  if (step.diagnostic.has_value() && !combined.diagnostic.has_value()) {
+    combined.diagnostic = std::move(step.diagnostic);
+  }
+}
+
+}  // namespace
+
+ApplySourceEditResult XMLDocument::replaceElementTextSpans(XMLNode element,
+                                                           std::span<const XMLTextSpanEdit> edits) {
+  ApplySourceEditResult result;
+  result.scope = ReparseScope::TextNode;
+
+  const SourceRange diagnosticRange = MakeNodeDiagnosticRange(element);
+  if (!IsDocumentNode(*this, element)) {
+    result.diagnostic = MakeEditDiagnostic(
+        "Cannot replace text spans on a node from another document", diagnosticRange);
+    return result;
+  }
+  if (sourceStore() == nullptr) {
+    result.diagnostic =
+        MakeEditDiagnostic("Cannot replace text spans without source text", diagnosticRange);
+    return result;
+  }
+  if (element.type() != XMLNode::Type::Element) {
+    result.diagnostic =
+        MakeEditDiagnostic("Cannot replace text spans on a non-element node", diagnosticRange);
+    return result;
+  }
+  if (edits.empty()) {
+    return result;
+  }
+
+  const std::optional<std::vector<ValidatedTextSpanEdit>> resolved =
+      ResolveValidatedTextSpanEdits(element, edits);
+  if (!resolved.has_value()) {
+    result.diagnostic = MakeEditDiagnostic("Invalid text span edit range", diagnosticRange);
+    return result;
+  }
+
+  for (auto it = resolved->rbegin(); it != resolved->rend(); ++it) {
+    ApplySourceEditResult step = applySourceEdit(XMLEditIntent{
+        .range = SourceRange{FileOffset::Offset(it->start), FileOffset::Offset(it->end)},
+        .replacement = *it->replacement,
+        .sourceVersion = sourceVersion(),
+    });
+    const bool stepApplied = step.applied;
+    AppendSpanStepResult(result, std::move(step));
+    if (!stepApplied) {
+      result.applied = false;
+      return result;
+    }
+  }
+
+  result.applied = true;
+  return result;
+}
+
 void XMLDocument::setSource(std::string source, std::size_t maximumSourceSize) {
   XMLDocumentContext& context = registry_->ctx().get<XMLDocumentContext>();
   const XMLSourceStore* previousStore = context.sourceStoreHolder->store.get();

@@ -1913,6 +1913,61 @@ TEST(SVGDocument, SetElementTextContentOnNonTextElementReportsDiagnostic) {
   EXPECT_THAT(document.source(), testing::HasSubstr(">new</custom>"));
 }
 
+TEST(SVGDocument, ReplaceElementTextSpansPreservesCDataAndReprojectsStyle) {
+  auto document = ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s"><![CDATA[#old > rect { fill: red; }]]></style><rect id="new"/></svg>)");
+  SVGElement style = document.querySelector("#s").value();
+  // `<![CDATA[#old` -> "old" starts at byte 10 inside the `<style>` element's body.
+  const std::vector<xml::XMLTextSpanEdit> edits = {
+      xml::XMLTextSpanEdit{
+          .childIndex = std::nullopt, .startOffset = 10, .endOffset = 13, .replacement = "new"},
+  };
+
+  xml::ApplySourceEditResult result = document.replaceElementTextSpans(style, edits);
+
+  EXPECT_TRUE(result.applied);
+  EXPECT_EQ(result.scope, xml::ReparseScope::ElementSubtree);
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(result.sourceDeltas, testing::SizeIs(1));
+  EXPECT_THAT(document.source(), testing::HasSubstr("<![CDATA[#new > rect { fill: red; }]]>"));
+  EXPECT_THAT(style.cast<SVGStyleElement>().textContent(),
+              testing::StrEq("#new > rect { fill: red; }"));
+
+  // A second consecutive CDATA edit updates the attached CDATA child in place and re-projects.
+  const std::vector<xml::XMLTextSpanEdit> secondEdits = {
+      xml::XMLTextSpanEdit{
+          .childIndex = std::nullopt, .startOffset = 10, .endOffset = 13, .replacement = "two"},
+  };
+  xml::ApplySourceEditResult secondResult = document.replaceElementTextSpans(style, secondEdits);
+
+  EXPECT_TRUE(secondResult.applied);
+  EXPECT_EQ(secondResult.scope, xml::ReparseScope::TextNode);
+  EXPECT_THAT(secondResult.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(document.source(), testing::HasSubstr("<![CDATA[#two > rect { fill: red; }]]>"));
+  EXPECT_THAT(style.cast<SVGStyleElement>().textContent(),
+              testing::StrEq("#two > rect { fill: red; }"));
+}
+
+TEST(SVGDocument, ReplaceElementTextSpansRejectsOverlappingSpansWithoutMutation) {
+  const std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s">#old { fill: red; }</style></svg>)";
+  auto document = ParseSVG(kSource);
+  SVGElement style = document.querySelector("#s").value();
+  const std::vector<xml::XMLTextSpanEdit> edits = {
+      xml::XMLTextSpanEdit{
+          .childIndex = std::nullopt, .startOffset = 1, .endOffset = 4, .replacement = "new"},
+      xml::XMLTextSpanEdit{
+          .childIndex = std::nullopt, .startOffset = 3, .endOffset = 5, .replacement = "x"},
+  };
+
+  xml::ApplySourceEditResult result = document.replaceElementTextSpans(style, edits);
+
+  EXPECT_FALSE(result.applied);
+  EXPECT_THAT(result.sourceDeltas, testing::IsEmpty());
+  EXPECT_TRUE(result.diagnostic.has_value());
+  EXPECT_THAT(document.source(), testing::StrEq(kSource));
+}
+
 TEST(SVGDocument, MixedContentTextNodeEditReprojectsTextChunks) {
   // Editing a text node inside an element with mixed content (text plus child elements) reprojects
   // the parent element's text, preserving chunk boundaries around the child element.

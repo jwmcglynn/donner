@@ -101,6 +101,15 @@ struct ApplySourceEditResult {
   std::optional<ParseDiagnostic> diagnostic;  ///< Diagnostic if local reparsing failed.
 };
 
+/// One byte-span replacement relative to an element's text/CDATA child (or element body range
+/// when `childIndex` is unset).
+struct XMLTextSpanEdit {
+  std::optional<std::size_t> childIndex;  ///< Index among `Data`/`CData` children, or nullopt.
+  std::size_t startOffset = 0;            ///< Byte offset from target node's value start.
+  std::size_t endOffset = 0;              ///< End byte offset from target node's value start.
+  std::string replacement;                ///< Raw replacement bytes to splice into `[start, end)`.
+};
+
 /**
  * Represents an XML document, which holds a collection of \ref XMLNode as the document tree.
  *
@@ -344,6 +353,20 @@ public:
    * @param text New raw (unescaped) text content; empty clears the content.
    */
   ApplySourceEditResult setElementText(XMLNode element, std::string_view text);
+
+  /**
+   * Replace targeted byte spans within an element's text or CDATA content while preserving
+   * untouched surrounding XML bytes (such as CDATA sections, comments, and formatting).
+   *
+   * All span bounds are validated upfront in ascending non-overlapping order before any source
+   * bytes are modified, then applied from right to left through the incremental XML edit path.
+   *
+   * @param element Element whose text/CDATA content spans to replace.
+   * @param edits Non-empty ascending non-overlapping span replacements relative to the target
+   *   text/CDATA node's value range (or the element's inner body when `childIndex` is unset).
+   */
+  ApplySourceEditResult replaceElementTextSpans(XMLNode element,
+                                                std::span<const XMLTextSpanEdit> edits);
 
   /**
    * Install owned source text for this document, replacing its source store if it has one.

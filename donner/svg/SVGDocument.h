@@ -450,6 +450,23 @@ public:
   xml::ApplySourceEditResult setElementTextContent(const SVGElement& element,
                                                    std::string_view text);
 
+  /**
+   * Replace targeted byte spans within an element's text or CDATA content through this document
+   * while preserving untouched surrounding XML bytes (such as CDATA sections and comments).
+   *
+   * Delegates span validation and source updates to \ref
+   * donner::xml::XMLDocument::replaceElementTextSpans and projects the resulting XML mutations onto
+   * typed SVG components (such as `<style>` and
+   * `<text>`). If the document has no source store or \p edits is empty, nothing changes and the
+   * result is unapplied without a diagnostic.
+   *
+   * @param element Element whose text/CDATA content spans to replace.
+   * @param edits Ascending non-overlapping span replacements relative to the target text/CDATA
+   *   child's value range (or element inner body when `childIndex` is unset).
+   */
+  xml::ApplySourceEditResult replaceElementTextSpans(const SVGElement& element,
+                                                     std::span<const xml::XMLTextSpanEdit> edits);
+
   /// Get the root ECS Entity of the document, for advanced use.
   EntityHandle rootEntityHandle() const;
 

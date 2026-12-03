@@ -1999,6 +1999,32 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
   return result;
 }
 
+xml::ApplySourceEditResult SVGDocument::replaceElementTextSpans(
+    const SVGElement& element, std::span<const xml::XMLTextSpanEdit> edits) {
+  [[maybe_unused]] DocumentWriteAccess access = writeAccess();
+  xml::ApplySourceEditResult result;
+  result.scope = xml::ReparseScope::TextNode;
+  if (!hasSourceStore() || edits.empty()) {
+    return result;
+  }
+
+  std::optional<xml::XMLNode> elementNode = xml::XMLNode::TryCast(element.handle_);
+  if (!elementNode.has_value()) {
+    result.diagnostic = ParseDiagnostic::Error(
+        "Cannot replace text spans on an element without XML source identity", FallbackRange());
+    return result;
+  }
+
+  {
+    DetachedNodeCollectionDeferral collectionDeferral =
+        documentState_->deferDetachedNodeCollection();
+    result = xmlDocument().replaceElementTextSpans(*elementNode, edits);
+    applyXMLMutations(result, /*sourceEdit=*/true);
+  }
+  components::NodeLifetimeCollector::Collect(documentState_->registry());
+  return result;
+}
+
 std::optional<SVGElement> SVGDocument::querySelector(std::string_view str) {
   const auto selectorResult = css::parser::SelectorParser::Parse(str);
   if (selectorResult.hasError()) {

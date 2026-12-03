@@ -279,6 +279,15 @@ private:
   /// Paste clipboard shapes into the document DOM and collect emitted source deltas.
   void applyPasteShapes(const EditorCommand& command);
 
+  /// Replace the entire document from serialized SVG bytes.
+  void applyReplaceDocument(const EditorCommand& command);
+
+  /// Apply SetTransform, SetAttribute, RemoveAttribute, InsertElement, or DeleteElement.
+  void applyElementMutation(const EditorCommand& command);
+
+  /// Apply SetTextContent via source-preserving span edits when provided, else full text replace.
+  void applySetTextContent(const EditorCommand& command);
+
   /// Apply an admitted queued command; return true if rollback invalidated later handles.
   bool applyQueuedCommand(EditorCommand& command,
                           std::unordered_map<Entity, Entity>& activeStructuralRemap);
