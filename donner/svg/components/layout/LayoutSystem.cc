@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <vector>
 
 #include "donner/base/CompileTimeMap.h"
 #include "donner/base/ParseWarningSink.h"
@@ -410,32 +411,105 @@ const PropertyRegistry* TryComputedProperties(const Registry& registry, Entity e
   return (style && style->properties()) ? &*style->properties() : nullptr;
 }
 
-FontMetrics DeclaringMetricsForAncestorHops(const Registry& registry, Entity entity, uint16_t hops,
-                                            const FontMetrics& baseMetrics) {
-  FontMetrics evalMetrics = baseMetrics;
-  if (hops == 0) {
-    return evalMetrics;
-  }
-  Entity declaring = entity;
-  for (uint16_t hop = 0; hop < hops; ++hop) {
-    const auto* tree = registry.try_get<donner::components::TreeComponent>(declaring);
-    if (!tree || tree->parent() == entt::null || !registry.valid(tree->parent())) {
+enum class FallbackLineHeightKind { Normal, Number, Length };
+
+struct FallbackLineHeightValue {
+  FallbackLineHeightKind kind = FallbackLineHeightKind::Normal;
+  double px = 0.0;
+  double multiplier = 1.2;
+};
+
+std::vector<Entity> FallbackLineage(const Registry& registry, Entity entity) {
+  std::vector<Entity> lineage;
+  const auto* docCtx = registry.ctx().find<SVGDocumentContext>();
+  for (Entity current = entity; current != entt::null && registry.valid(current);) {
+    lineage.push_back(current);
+    if (docCtx && current == docCtx->rootEntity) {
       break;
     }
-    declaring = tree->parent();
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
+    if (!tree || tree->parent() == current) {
+      break;
+    }
+    current = tree->parent();
   }
-  if (const auto* declaringProps = TryComputedProperties(registry, declaring)) {
-    const double declaringFs = declaringProps->fontSize.get().value().value;
-    if (std::isfinite(declaringFs) && declaringFs >= 0.0) {
-      evalMetrics.fontSize = declaringFs;
-      evalMetrics.lhPx = 1.2 * declaringFs;
-      const auto* docCtx = registry.ctx().find<SVGDocumentContext>();
-      if (docCtx && declaring == docCtx->rootEntity) {
-        evalMetrics.rootLhPx = 1.2 * declaringFs;
-      }
+  std::reverse(lineage.begin(), lineage.end());
+  return lineage;
+}
+
+FallbackLineHeightValue ResolveInheritedFallbackLineHeight(
+    const LineHeight& lh, double fontSizePx, std::size_t index,
+    const std::vector<FallbackLineHeightValue>& resolved) {
+  const std::size_t sourceIndex =
+      lh.ancestorHops < index ? index - lh.ancestorHops : std::size_t{0};
+  FallbackLineHeightValue value = resolved[sourceIndex];
+  if (value.kind == FallbackLineHeightKind::Normal) {
+    value.px = 1.2 * fontSizePx;
+  } else if (value.kind == FallbackLineHeightKind::Number) {
+    value.px = value.multiplier * fontSizePx;
+  }
+  return value;
+}
+
+FallbackLineHeightValue ResolveLocalFallbackLineHeight(const LineHeight& lh, double fontSizePx,
+                                                       const Box2d& viewBox,
+                                                       const FontMetrics& baseMetrics,
+                                                       std::optional<double> parentLhPx,
+                                                       std::optional<double> rootLhPx) {
+  FontMetrics evalMetrics = baseMetrics;
+  evalMetrics.fontSize = fontSizePx;
+  evalMetrics.lhPx = parentLhPx;
+  evalMetrics.rootLhPx = rootLhPx;
+  FallbackLineHeightValue value;
+  if (lh.isNumber()) {
+    value.kind = FallbackLineHeightKind::Number;
+    value.multiplier = lh.number.evaluate(viewBox, evalMetrics);
+    value.px = value.multiplier * fontSizePx;
+  } else if (lh.isLength()) {
+    value.kind = FallbackLineHeightKind::Length;
+    value.px = lh.length.toPixels(viewBox, evalMetrics, Lengthd::Extent::Y);
+  } else {
+    value.px = 1.2 * fontSizePx;
+  }
+  return value;
+}
+
+std::optional<double> ResolveFallbackLineHeight(const Registry& registry, Entity entity,
+                                                const Box2d& viewBox,
+                                                const FontMetrics& baseMetrics) {
+  const std::vector<Entity> lineage = FallbackLineage(registry, entity);
+
+  std::vector<FallbackLineHeightValue> resolved;
+  resolved.reserve(lineage.size());
+  std::optional<double> rootLhPx = baseMetrics.rootLhPx;
+  for (std::size_t index = 0; index < lineage.size(); ++index) {
+    const PropertyRegistry* props = TryComputedProperties(registry, lineage[index]);
+    if (!props) {
+      resolved.push_back({});
+      continue;
+    }
+    const double fontSizePx = props->fontSize.get().value().value;
+    if (!std::isfinite(fontSizePx) || fontSizePx < 0.0) {
+      resolved.push_back({});
+      continue;
+    }
+    const LineHeight lh = props->lineHeight.get().value();
+    if (lh.ancestorHops > 0 && !resolved.empty()) {
+      resolved.push_back(ResolveInheritedFallbackLineHeight(lh, fontSizePx, index, resolved));
+    } else {
+      const std::optional<double> parentLhPx = resolved.empty()
+                                                   ? std::optional<double>(1.2 * fontSizePx)
+                                                   : std::optional<double>(resolved.back().px);
+      const std::optional<double> evalRootLhPx =
+          index == 0 ? std::optional<double>(1.2 * fontSizePx) : rootLhPx;
+      resolved.push_back(ResolveLocalFallbackLineHeight(lh, fontSizePx, viewBox, baseMetrics,
+                                                        parentLhPx, evalRootLhPx));
+    }
+    if (index == 0) {
+      rootLhPx = resolved.back().px;
     }
   }
-  return evalMetrics;
+  return resolved.empty() ? std::nullopt : std::optional<double>(resolved.back().px);
 }
 
 void ApplyStyleFontAndLineHeight(const Registry& registry, Entity entity,
@@ -447,23 +521,16 @@ void ApplyStyleFontAndLineHeight(const Registry& registry, Entity entity,
     return;
   }
   outFontSize = fs;
-  outLhPx = 1.2 * fs;
-  FontMetrics elementMetrics = metrics;
-  elementMetrics.fontSize = fs;
-  if (const auto* docCtx = registry.ctx().find<SVGDocumentContext>();
-      docCtx && entity == docCtx->rootEntity) {
-    elementMetrics.rootFontSize = fs;
-  }
   const LineHeight lh = props.lineHeight.get().value();
-  if (lh.isNumber()) {
-    const FontMetrics evalMetrics =
-        DeclaringMetricsForAncestorHops(registry, entity, lh.ancestorHops, elementMetrics);
-    outLhPx = lh.number.evaluate(viewBox, evalMetrics) * fs;
-  } else if (lh.isLength()) {
-    const FontMetrics evalMetrics =
-        DeclaringMetricsForAncestorHops(registry, entity, lh.ancestorHops, elementMetrics);
-    outLhPx = lh.length.toPixels(viewBox, evalMetrics, Lengthd::Extent::Y);
+  if (lh.ancestorHops == 0 && lh.isNormal()) {
+    outLhPx = 1.2 * fs;
+    return;
   }
+  if (lh.ancestorHops == 0 && lh.isNumber() && lh.number.isConstant()) {
+    outLhPx = lh.number.constantValue * fs;
+    return;
+  }
+  outLhPx = ResolveFallbackLineHeight(registry, entity, viewBox, metrics).value_or(1.2 * fs);
 }
 
 std::optional<Vector2d> ResolveFallbackViewportSize(const SVGDocumentContext* docCtx,

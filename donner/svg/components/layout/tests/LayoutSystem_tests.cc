@@ -1555,6 +1555,36 @@ TEST_F(LayoutSystemTest, NoTextRootFallbackLineHeightUsesResolvedRootFontSize) {
   EXPECT_THAT(child.rootLhPx, testing::Optional(20.0));
 }
 
+TEST_F(LayoutSystemTest, NoTextNestedLineHeightUsesOneParentToChildEvaluation) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+         style="font-size: 12px; line-height: 18px">
+      <g style="font-size: 10px; line-height: 30px">
+        <rect id="localLh" style="font-size: 10px; line-height: 2lh"/>
+        <rect id="localNumber" style="font-size: 10px; line-height: calc(1lh / 10px)"/>
+        <rect id="inherited" style="font-size: 20px; line-height: inherit"/>
+        <rect id="equalLocal" style="font-size: 20px; line-height: 30px"/>
+        <rect id="rootLh" style="font-size: 10px; line-height: 2rlh"/>
+      </g>
+    </svg>
+  )svg");
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  const Box2d viewBox = Box2d::FromXYWH(0, 0, 200, 100);
+  const auto lineHeight = [&](std::string_view selector) {
+    const Entity entity = document.querySelector(selector)->entityHandle().entity();
+    return LayoutSystem::resolveFontMetrics(document.registry(), entity, viewBox,
+                                            /*needsFontTableMetrics=*/false)
+        .lhPx;
+  };
+  EXPECT_THAT(lineHeight("#localLh"), testing::Optional(60.0));
+  EXPECT_THAT(lineHeight("#localNumber"), testing::Optional(30.0));
+  EXPECT_THAT(lineHeight("#inherited"), testing::Optional(30.0));
+  EXPECT_THAT(lineHeight("#equalLocal"), testing::Optional(30.0));
+  EXPECT_THAT(lineHeight("#rootLh"), testing::Optional(36.0));
+}
+
 TEST_F(LayoutSystemTest, FontSizeLhAndRlhResolveAgainstParentAndRootLineHeight) {
   auto document = ParseSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
