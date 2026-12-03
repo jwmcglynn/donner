@@ -4,8 +4,8 @@
 #include "donner/base/Vector2.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/TreeMutation.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/style/SelectorContent.h"
-#include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
@@ -19,7 +19,7 @@ namespace {
 TextEngine& getPreparedTextEngine(EntityHandle handle) {
   Registry& registry = *handle.registry();
   components::ExternalUseStyleRetention::RestoreStandaloneForRead(registry);
-  components::StyleSystem::preparePendingStylesForPublicQuery(registry);
+  components::LayoutSystem::preparePendingLayoutForPublicQuery(registry);
   if (auto* state = registry.ctx().find<components::RenderTreeState>();
       state && !state->preRenderTextGeometryCurrent) {
     registry.clear<components::ComputedTextGeometryComponent>();

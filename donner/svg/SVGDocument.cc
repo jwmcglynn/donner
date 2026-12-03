@@ -1419,11 +1419,12 @@ bool RootSvgNeedsFontMetrics(Registry& registry) {
 }
 
 bool RootSvgNeedsStyleComputation(const Registry& registry) {
-  const auto& ctx = registry.ctx().get<components::SVGDocumentContext>();
   if (const auto* state = registry.ctx().find<components::RenderTreeState>();
-      state && state->needsFullStyleRecompute && !state->preRenderStylesCurrent) {
+      state && state->needsFullStyleRecompute && !state->preRenderLayoutCurrent) {
+    // A fixed canvas still fits the document's intrinsic aspect ratio.
     return true;
   }
+  const auto& ctx = registry.ctx().get<components::SVGDocumentContext>();
   if (registry.all_of<components::ComputedStyleComponent>(ctx.rootEntity)) {
     return false;
   }
@@ -1445,7 +1446,7 @@ bool RootSvgNeedsStyleComputation(const Registry& registry) {
 
 void PrepareRootSizingForCanvas(Registry& registry) {
   if (RootSvgNeedsStyleComputation(registry)) {
-    components::StyleSystem::preparePendingStylesForPublicQuery(registry);
+    components::LayoutSystem::preparePendingLayoutForPublicQuery(registry);
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
     std::ignore = components::StyleSystem().computeStyle(
         EntityHandle(registry, registry.ctx().get<components::SVGDocumentContext>().rootEntity),
