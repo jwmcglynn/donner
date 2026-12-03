@@ -3096,6 +3096,33 @@ TEST_F(StyleSystemTest, LocalDeclarationsOutrankMoreSpecificInheritedDeclaration
               testing::Optional(css::Color(css::RGBA(0, 0, 255, 255))));
 }
 
+TEST_F(StyleSystemTest, LocalLineHeightAndSizeAdjustOutrankImportantInheritedDeclarations) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <g style="line-height: 40px !important; font-size-adjust: 0.8 !important">
+        <rect id="number" style="line-height: 1.5; font-size-adjust: 0.6"/>
+        <rect id="length" style="line-height: 20px"/>
+        <rect id="normal" style="line-height: normal"/>
+      </g>
+    </svg>
+  )");
+
+  const PropertyRegistry* number =
+      document.querySelector("#number")->entityHandle().get<ComputedStyleComponent>().properties();
+  const PropertyRegistry* length =
+      document.querySelector("#length")->entityHandle().get<ComputedStyleComponent>().properties();
+  const PropertyRegistry* normal =
+      document.querySelector("#normal")->entityHandle().get<ComputedStyleComponent>().properties();
+  ASSERT_THAT(number, NotNull());
+  ASSERT_THAT(length, NotNull());
+  ASSERT_THAT(normal, NotNull());
+  EXPECT_THAT(number->lineHeight.get(), testing::Optional(LineHeight::Number(1.5)));
+  EXPECT_THAT(number->fontSizeAdjust.get(), testing::Optional(0.6));
+  EXPECT_THAT(length->lineHeight.get(),
+              testing::Optional(LineHeight::Length(Lengthd(20, Lengthd::Unit::Px))));
+  EXPECT_THAT(normal->lineHeight.get(), testing::Optional(LineHeight::Normal()));
+}
+
 TEST_F(StyleSystemTest, DirtyOnlyPassCountsItsBudgetRejection) {
   auto document = ParseAndComputeStyles(R"(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">

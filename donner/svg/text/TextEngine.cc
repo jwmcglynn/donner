@@ -7005,8 +7005,11 @@ TextEngine::CachedFaceUnits ScaleCachedFaceUnitsForFontSize(TextEngine::CachedFa
                                                             float shapeSize, double fontSizePx) {
   if (shapeSize > 0.0f && std::isfinite(fontSizePx) && fontSizePx > 0.0) {
     const double ratio = static_cast<double>(shapeSize) / fontSizePx;
+    units.exInEm *= ratio;
+    units.capInEm *= ratio;
     units.chInEm *= ratio;
     units.icInEm *= ratio;
+    units.normalLhInEm *= ratio;
   }
   return units;
 }

@@ -738,9 +738,10 @@ void ApplyContextualFontSize(const Registry& registry, AnimationResourceBudget* 
 /// Properties whose set or explicitly initial local value is kept when the parent's declaration
 /// is more specific.
 constexpr auto kPreservedLocalProperties = std::make_tuple(
-    &PropertyRegistry::fontSize, &PropertyRegistry::textIndent, &PropertyRegistry::color,
-    &PropertyRegistry::fill, &PropertyRegistry::stroke, &PropertyRegistry::colorInterpolation,
-    &PropertyRegistry::opacity, &PropertyRegistry::fillOpacity, &PropertyRegistry::strokeOpacity,
+    &PropertyRegistry::fontSize, &PropertyRegistry::fontSizeAdjust, &PropertyRegistry::lineHeight,
+    &PropertyRegistry::textIndent, &PropertyRegistry::color, &PropertyRegistry::fill,
+    &PropertyRegistry::stroke, &PropertyRegistry::colorInterpolation, &PropertyRegistry::opacity,
+    &PropertyRegistry::fillOpacity, &PropertyRegistry::strokeOpacity,
     &PropertyRegistry::strokeMiterlimit);
 
 template <typename PropertyType>
