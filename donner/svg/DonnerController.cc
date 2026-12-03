@@ -14,6 +14,25 @@
 
 namespace donner::svg {
 
+namespace {
+
+void PopulateOccurrenceStroke(EntityHandle styleHandle,
+                              DonnerController::TextOccurrenceGeometry& result) {
+  const auto* style = styleHandle.try_get<components::ComputedStyleComponent>();
+  if (!style || !style->properties()) {
+    return;
+  }
+  const PropertyRegistry& properties = *style->properties();
+  result.strokePainted = !properties.stroke.get().value().is<PaintServer::None>();
+  result.strokeWidth = components::ResolveComputedStrokeWidth(styleHandle);
+  result.vectorEffect = properties.vectorEffect.get().value();
+  result.strokeLinecap = properties.strokeLinecap.get().value();
+  result.strokeLinejoin = properties.strokeLinejoin.get().value();
+  result.strokeMiterlimit = properties.strokeMiterlimit.get().value();
+}
+
+}  // namespace
+
 std::optional<SVGGraphicsElement> DonnerController::HitTarget(Registry& registry, Entity hit) {
   const Entity target = components::RenderingContext::EventTargetEntity(registry, hit);
   if (target == entt::null) {
@@ -238,6 +257,11 @@ std::optional<DonnerController::TextOccurrenceGeometry> DonnerController::textOc
         EntityHandle(registry, source), *styleContext);
     TextOccurrenceGeometry result;
     result.frame = geometry.emBoxBounds;
+    result.inkBounds = geometry.inkBounds;
+    result.lineHeight = geometry.lineHeightPx;
+    result.ascent = geometry.ascentPx;
+    result.descent = geometry.descentPx;
+    PopulateOccurrenceStroke(EntityHandle(registry, *occurrenceEntity), result);
     result.characters.reserve(geometry.characters.size());
     for (const auto& character : geometry.characters) {
       result.characters.push_back(TextOccurrenceGeometry::Character{

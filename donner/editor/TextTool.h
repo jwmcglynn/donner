@@ -302,6 +302,14 @@ private:
   /// text, or the font em-box bounds for point text. Nullopt when no glyph
   /// geometry exists and no box is authored.
   [[nodiscard]] std::optional<Box2d> sessionFrameLocal() const;
+  /// The frame currently presented for interaction: occurrence geometry while editing a focused
+  /// use, otherwise the authored session frame.
+  [[nodiscard]] std::optional<Box2d> visibleSessionFrameLocal() const;
+  [[nodiscard]] std::optional<Box2d> visibleSessionFrameLocal(
+      const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence) const;
+  [[nodiscard]] SelectionTransformHandleIntent frameHandleIntentAtFrame(
+      const Vector2d& documentPoint, double pixelsPerDocUnit, bool includeRotate,
+      const Box2d& frameLocal) const;
   /// Start a frame resize/rotate when @p documentPoint lands on the session
   /// frame's transform handles. Returns true when a gesture began.
   bool beginFrameGestureAtPoint(const Vector2d& documentPoint, MouseModifiers modifiers);

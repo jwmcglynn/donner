@@ -119,6 +119,16 @@ std::vector<Box2d> ComposeEditingFocusBounds(std::span<const std::optional<Box2d
   return result;
 }
 
+std::optional<Box2d> FocusedUseHandleBounds(std::span<const Box2d> idleSelectionBounds,
+                                            std::span<const Box2d> projectedOccurrenceBounds) {
+  if (!projectedOccurrenceBounds.empty()) {
+    return projectedOccurrenceBounds.front();
+  }
+  return idleSelectionBounds.empty()
+             ? std::nullopt
+             : std::make_optional(CombinedSelectionBounds(idleSelectionBounds));
+}
+
 namespace {
 
 double AnimationPreviewClockSeconds() {
@@ -7934,8 +7944,12 @@ void EditorShell::renderFocusedUseSelection(const ViewportState& viewport) {
     const Box2d box = ScreenBox(viewport, bounds);
     draw->AddRect(ToImVec(box.topLeft), ToImVec(box.bottomRight), accent);
   }
-  const Box2d combined = CombinedSelectionBounds(selectionBounds);
-  for (const Vector2d& corner : TransformedBoxCorners(combined, Transform2d())) {
+  const std::optional<Box2d> active =
+      FocusedUseHandleBounds(focusChromeSelectionBounds_, focusChromePresentedSelectionBounds_);
+  if (!active) {
+    return;
+  }
+  for (const Vector2d& corner : TransformedBoxCorners(*active, Transform2d())) {
     const Vector2d center = viewport.documentToScreen(corner);
     draw->AddRectFilled(ToImVec(center - Vector2d(3, 3)), ToImVec(center + Vector2d(3, 3)), accent);
   }

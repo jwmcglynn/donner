@@ -44,6 +44,16 @@ public:
     };
     std::vector<Character> characters;
     Box2d frame;
+    Box2d inkBounds;
+    double lineHeight = 0.0;
+    double ascent = 0.0;
+    double descent = 0.0;
+    bool strokePainted = false;
+    double strokeWidth = 0.0;
+    VectorEffect vectorEffect = VectorEffect::None;
+    StrokeLinecap strokeLinecap = StrokeLinecap::Butt;
+    StrokeLinejoin strokeLinejoin = StrokeLinejoin::Miter;
+    double strokeMiterlimit = 4.0;
   };
 
   struct OccurrenceComputedStyle {

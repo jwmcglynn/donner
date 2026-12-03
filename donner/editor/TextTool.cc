@@ -15,6 +15,7 @@
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/LockState.h"
+#include "donner/editor/SelectionAabb.h"
 #include "donner/editor/SelectionTransformHandles.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGDocument.h"
@@ -350,6 +351,20 @@ TextVerticalMetrics ResolveTextVerticalMetrics(const svg::SVGTextElement& text,
   });
 }
 
+double VisibleLineHeight(
+    const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence,
+    double fallback) {
+  return occurrence && occurrence->lineHeight > 0.0 ? occurrence->lineHeight : fallback;
+}
+
+TextVerticalMetrics VisibleVerticalMetrics(
+    const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence,
+    TextVerticalMetrics fallback) {
+  return occurrence && occurrence->ascent > 0.0 && occurrence->descent >= 0.0
+             ? TextVerticalMetrics{occurrence->ascent, occurrence->descent}
+             : fallback;
+}
+
 /// Creation box for a text-box drag release, or nullopt for a click or a
 /// degenerate horizontal/vertical drag. Short boxes grow to the minimum
 /// height so the first baseline stays inside the frame.
@@ -497,12 +512,6 @@ std::optional<OccurrenceCaretChrome> BuildOptionalOccurrenceCaretChrome(
                     : std::nullopt;
 }
 
-std::optional<Box2d> OccurrenceFrameOr(const std::optional<OccurrenceCaretChrome>& occurrence,
-                                       const std::optional<Box2d>& fallback) {
-  return occurrence && !occurrence->frame.isEmpty() ? std::make_optional(occurrence->frame)
-                                                    : fallback;
-}
-
 }  // namespace
 
 void TextTool::placeCaretFromPointer(std::size_t index, bool extendSelection) {
@@ -532,7 +541,7 @@ bool TextTool::handleEditingMouseDown(EditorApp& editor, const Vector2d& documen
     placeCaretFromPointer(*caret, modifiers.shift);
     return true;
   }
-  if (const std::optional<Box2d> frameLocal = sessionFrameLocal(); frameLocal.has_value()) {
+  if (const std::optional<Box2d> frameLocal = visibleSessionFrameLocal(); frameLocal.has_value()) {
     const Vector2d localPoint = documentFromText_.inverse().transformPosition(documentPoint);
     if (frameLocal->contains(localPoint)) {
       placeCaretFromPointer(content_.size(), modifiers.shift);
@@ -928,6 +937,34 @@ std::optional<Box2d> TextTool::sessionFrameLocal() const {
   return emBoxLocal;
 }
 
+std::optional<Box2d> TextTool::visibleSessionFrameLocal() const {
+  return visibleSessionFrameLocal(textOccurrenceGeometry());
+}
+
+std::optional<Box2d> TextTool::visibleSessionFrameLocal(
+    const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence) const {
+  if (occurrence) {
+    if (const auto frame =
+            TextOccurrenceFrameLocal(*sessionText_, *occurrence, documentFromText_)) {
+      return frame;
+    }
+  }
+  return sessionFrameLocal();
+}
+
+SelectionTransformHandleIntent TextTool::frameHandleIntentAtFrame(const Vector2d& documentPoint,
+                                                                  double pixelsPerDocUnit,
+                                                                  bool includeRotate,
+                                                                  const Box2d& frameLocal) const {
+  const Vector2d localPoint = documentFromText_.inverse().transformPosition(documentPoint);
+  const double docUnitsPerLocalUnit =
+      documentFromText_.transformVector(Vector2d(1.0, 0.0)).length();
+  const double pixelsPerLocalUnit = pixelsPerDocUnit * docUnitsPerLocalUnit;
+  const std::array<Box2d, 1> bounds{frameLocal};
+  return HitTestSelectionTransformHandles(std::span<const Box2d>(bounds), localPoint,
+                                          pixelsPerLocalUnit, includeRotate);
+}
+
 SelectionTransformHandleIntent TextTool::frameHandleIntentAt(const Vector2d& documentPoint,
                                                              double pixelsPerDocUnit,
                                                              bool includeRotate) const {
@@ -935,7 +972,7 @@ SelectionTransformHandleIntent TextTool::frameHandleIntentAt(const Vector2d& doc
       (!boxText_.has_value() && !pointFrameVisible_)) {
     return {};
   }
-  const std::optional<Box2d> frameLocal = sessionFrameLocal();
+  const std::optional<Box2d> frameLocal = visibleSessionFrameLocal();
   if (!frameLocal.has_value()) {
     return {};
   }
@@ -945,24 +982,17 @@ SelectionTransformHandleIntent TextTool::frameHandleIntentAt(const Vector2d& doc
   // track the oriented corners instead of the axis-aligned envelope, and it
   // keeps the returned corner identity in the frame's local space - which is
   // exactly the space the resize gesture operates in.
-  const Vector2d localPoint = documentFromText_.inverse().transformPosition(documentPoint);
-  const double docUnitsPerLocalUnit =
-      documentFromText_.transformVector(Vector2d(1.0, 0.0)).length();
-  const double pixelsPerLocalUnit = pixelsPerDocUnit * docUnitsPerLocalUnit;
-  const std::array<Box2d, 1> bounds{*frameLocal};
-  return HitTestSelectionTransformHandles(std::span<const Box2d>(bounds), localPoint,
-                                          pixelsPerLocalUnit, includeRotate);
+  return frameHandleIntentAtFrame(documentPoint, pixelsPerDocUnit, includeRotate, *frameLocal);
 }
 
 bool TextTool::beginFrameGestureAtPoint(const Vector2d& documentPoint, MouseModifiers modifiers) {
-  const SelectionTransformHandleIntent intent = frameHandleIntentAt(
-      documentPoint, modifiers.pixelsPerDocUnit, /*includeRotate=*/!modifiers.shift);
-  if (intent.kind == SelectionTransformHandleKind::None) {
+  const std::optional<Box2d> frameLocal = visibleSessionFrameLocal();
+  if (!frameLocal.has_value()) {
     return false;
   }
-
-  const std::optional<Box2d> frameLocal = sessionFrameLocal();
-  if (!frameLocal.has_value()) {
+  const SelectionTransformHandleIntent intent = frameHandleIntentAtFrame(
+      documentPoint, modifiers.pixelsPerDocUnit, /*includeRotate=*/!modifiers.shift, *frameLocal);
+  if (intent.kind == SelectionTransformHandleKind::None) {
     return false;
   }
 
@@ -1802,9 +1832,10 @@ std::optional<TextTool::EditingChrome> TextTool::editingChrome(EditorApp& editor
     }
   }
 
-  const double lineHeight = fontSize_ * kLineHeightFactor;
+  const double lineHeight = VisibleLineHeight(occurrence, fontSize_ * kLineHeightFactor);
   const double baselineY = originText_.y + static_cast<double>(line) * lineHeight;
-  const TextVerticalMetrics verticalMetrics = ResolveTextVerticalMetrics(*sessionText_, fontSize_);
+  const TextVerticalMetrics verticalMetrics =
+      VisibleVerticalMetrics(occurrence, ResolveTextVerticalMetrics(*sessionText_, fontSize_));
   double caretTop = baselineY - verticalMetrics.ascent;
   double caretBottom = baselineY + verticalMetrics.descent;
   const std::optional<OccurrenceCaretChrome> occurrenceChrome = BuildOptionalOccurrenceCaretChrome(
@@ -1815,7 +1846,7 @@ std::optional<TextTool::EditingChrome> TextTool::editingChrome(EditorApp& editor
   chrome.caretTopDoc = documentFromText_.transformPosition(Vector2d(caretX, caretTop));
   chrome.caretBottomDoc = documentFromText_.transformPosition(Vector2d(caretX, caretBottom));
   const float frameOpacity = pointFrameOpacity();
-  const std::optional<Box2d> frameLocal = OccurrenceFrameOr(occurrenceChrome, sessionFrameLocal());
+  const std::optional<Box2d> frameLocal = visibleSessionFrameLocal(occurrence);
   if (frameLocal.has_value()) {
     chrome.frameCornersDoc = FrameCornersDoc(documentFromText_, *frameLocal);
     chrome.frameOpacity = frameOpacity;

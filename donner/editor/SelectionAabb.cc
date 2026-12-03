@@ -480,6 +480,31 @@ std::optional<Box2d> AuthoredTextBoxLocal(const svg::SVGTextElement& text) {
   return Box2d(topLeft, topLeft + Vector2d(*boxWidth, *boxHeight));
 }
 
+std::optional<Box2d> TextOccurrenceFrameLocal(
+    const svg::SVGTextElement& text,
+    const svg::DonnerController::TextOccurrenceGeometry& occurrence,
+    const Transform2d& documentFromText) {
+  std::optional<Box2d> frame = AuthoredTextBoxLocal(text);
+  if (!frame && !occurrence.frame.isEmpty()) {
+    frame = occurrence.frame;
+  }
+  if (!frame) {
+    return std::nullopt;
+  }
+  if (!occurrence.strokePainted || occurrence.inkBounds.isEmpty()) {
+    return frame;
+  }
+  const svg::NonScalingStrokeMode mode = svg::ResolveNonScalingStrokeMode(
+      occurrence.vectorEffect, documentFromText, /*geometryMustStayLocal=*/true);
+  const double width = svg::EffectiveStrokeWidth(occurrence.strokeWidth, mode, documentFromText);
+  const double padding = svg::StrokeCullHalfExtent(
+      width, occurrence.strokeLinecap, occurrence.strokeLinejoin, occurrence.strokeMiterlimit);
+  if (width > 0.0 && std::isfinite(padding)) {
+    frame->addBox(occurrence.inkBounds.inflatedBy(padding));
+  }
+  return frame;
+}
+
 std::optional<Box2d> TextWorldFrameBounds(const svg::SVGTextElement& text) {
   std::optional<Box2d> frameLocal = AuthoredTextBoxLocal(text);
   if (!frameLocal.has_value()) {
@@ -840,10 +865,11 @@ std::vector<Box2d> SnapshotSelectionWorldBoundsForUse(
     };
     merge(OccurrenceGeometryBounds(controller, use, selected, documentFromSourceDocument));
     for (const svg::SVGTextElement& text : CollectRenderableTextRoots(selected)) {
-      if (const auto occurrence = controller.textOccurrenceGeometry(use, text);
-          occurrence && !occurrence->frame.isEmpty()) {
-        merge(
-            (text.elementFromWorld() * documentFromSourceDocument).transformBox(occurrence->frame));
+      if (const auto occurrence = controller.textOccurrenceGeometry(use, text); occurrence) {
+        const Transform2d documentFromText = text.elementFromWorld() * documentFromSourceDocument;
+        if (const auto frame = TextOccurrenceFrameLocal(text, *occurrence, documentFromText)) {
+          merge(documentFromText.transformBox(*frame));
+        }
       }
     }
     for (const svg::SVGImageElement& image : CollectRenderableImages(selected)) {

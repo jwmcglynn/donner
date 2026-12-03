@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "donner/base/Box.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -67,6 +68,13 @@ namespace donner::editor {
 /// without an explicit frame origin are anchored one font-size above the
 /// text's `x`/`y` origin. Nullopt for point text.
 [[nodiscard]] std::optional<Box2d> AuthoredTextBoxLocal(const svg::SVGTextElement& text);
+
+/// Text frame currently rendered for one focused-use occurrence, preserving an authored editor
+/// box and expanding it by the occurrence's resolved stroke ink.
+[[nodiscard]] std::optional<Box2d> TextOccurrenceFrameLocal(
+    const svg::SVGTextElement& text,
+    const svg::DonnerController::TextOccurrenceGeometry& occurrence,
+    const Transform2d& documentFromText);
 
 /// Document-space frame of @p text: the authored text box when present (the
 /// region the user dragged out), otherwise the full laid-out object bounds of

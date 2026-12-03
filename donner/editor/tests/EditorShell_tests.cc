@@ -79,6 +79,15 @@ TEST(EditorShellFocusProjectionTest, SelectedOnlyReplicasDropOldHoleAndKeepOwnSc
   EXPECT_FALSE(holes[0].contains(Vector2d(10, 10)));
   EXPECT_NE(holes[0].size(), holes[1].size());
 }
+
+TEST(EditorShellFocusProjectionTest, HandlesBelongOnlyToActiveOccurrence) {
+  const std::array bounds{Box2d::FromXYWH(10, 20, 20, 20), Box2d::FromXYWH(110, 120, 120, 120)};
+
+  EXPECT_THAT(FocusedUseHandleBounds({}, bounds), testing::Optional(bounds.front()));
+  EXPECT_THAT(FocusedUseHandleBounds(bounds, {}),
+              testing::Optional(Box2d::FromXYWH(10, 20, 220, 220)));
+  EXPECT_THAT(FocusedUseHandleBounds({}, {}), testing::Eq(std::nullopt));
+}
 namespace {
 
 constexpr std::string_view kInitialSvg = R"svg(

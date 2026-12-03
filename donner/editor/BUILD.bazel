@@ -1548,6 +1548,7 @@ donner_cc_library(
         ":editor_app",
         ":lock_state",
         ":presentation_pose",
+        ":selection_aabb",
         ":selection_transform_handles",
         ":tool",
         "//donner/base",

@@ -9987,6 +9987,29 @@ Box2d TextEngine::computedInkBounds(EntityHandle handle,
   return result;
 }
 
+void PopulateOccurrenceLineMetrics(TextEngine& engine, std::span<const TextRun> runs,
+                                   components::ComputedTextGeometryComponent& geometry) {
+  if (runs.empty()) {
+    return;
+  }
+  const TextRun& rootRun = runs.front();
+  geometry.usedFontSizePx = rootRun.usedFontSizePx;
+  const float scale =
+      rootRun.font ? engine.scaleForPixelHeight(rootRun.font, rootRun.usedFontSizePx) : 0;
+  if (rootRun.font && scale > 0.0f) {
+    const FontVMetrics metrics = engine.fontVMetrics(rootRun.font);
+    geometry.ascentPx = static_cast<double>(metrics.ascent) * scale;
+    geometry.descentPx = -static_cast<double>(metrics.descent) * scale;
+    geometry.lineHeightPx =
+        static_cast<double>(metrics.ascent - metrics.descent + metrics.lineGap) * scale;
+  }
+  if (!(geometry.lineHeightPx > 0.0)) {
+    geometry.lineHeightPx = geometry.usedFontSizePx * 1.2;
+    geometry.ascentPx = geometry.usedFontSizePx * 0.8;
+    geometry.descentPx = geometry.usedFontSizePx * 0.2;
+  }
+}
+
 components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
     EntityHandle handle, const TextStyleContext& styleContext) const {
   const ScopedTextPathMeasurementWorkEpoch textPathWorkEpoch(registry_);
@@ -10018,6 +10041,7 @@ components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
                           objectBoundingBoxSpanVisits, stretchedCacheReservation,
                           /*retainOutlines=*/false, /*persistReservation=*/false);
   }
+  PopulateOccurrenceLineMetrics(const_cast<TextEngine&>(*this), runs, geometry);
 
   return geometry;
 }

@@ -97,6 +97,10 @@ namespace donner::editor {
 std::vector<Box2d> ComposeEditingFocusBounds(std::span<const std::optional<Box2d>> stationary,
                                              std::span<const Box2d> selection);
 
+/// Handle envelope for the active focused-use occurrence. Other entries are replica outlines.
+std::optional<Box2d> FocusedUseHandleBounds(std::span<const Box2d> idleSelectionBounds,
+                                            std::span<const Box2d> projectedOccurrenceBounds);
+
 /// The containing artwork or instance and the currently isolated subject.
 struct IsolationTrail {
   std::string context;
