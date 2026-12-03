@@ -1875,6 +1875,9 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
     // without running the entire editor frame ten times a second while a save is waiting.
     includeWake(0.25f);
   }
+  if (hasPendingMutationIdleWake()) {
+    includeWake(0.0f);
+  }
   includeWake(nextAnimationPreviewWakeSeconds());
   includeWake(documentSyncController_.nextTextSyncWakeSeconds());
   includeWake(nextViewportRenderWakeSeconds());
@@ -9976,24 +9979,70 @@ void EditorShell::renderMenuBarAndDialogs(bool compactUi) {
       });
 }
 
+bool EditorShell::hasPendingMutationIdleWake() {
+  return (!showSamplePicker_ || samplePresentationPending_) && app_.hasDocument() &&
+         app_.document().hasPendingMutations() &&
+         !renderCoordinator_.renderWorker().isBusyOrHasUnpolledResultWithIdleWake();
+}
+
 void EditorShell::queueIdleRenderRefreshIfNeeded() {
   const std::optional<float> canvasCommitWake = nextViewportRenderWakeSeconds();
   if (canvasCommitWake.has_value() && *canvasCommitWake <= 0.0f) {
     requestRenderAtEndOfFrame_ = true;
   }
-  if (app_.hasDocument() && viewportInitialized_ &&
-      (renderCoordinator_.presentationRefreshPending() ||
-       ((!showSamplePicker_ || samplePresentationPending_) &&
-        (renderCoordinator_.frameRepairPending() ||
-         renderCoordinator_.needsOverviewInfillForViewport(
-             app_, interactionController_.viewport().rasterViewport(),
-             selectTool_.activeDragPreview().has_value(), &textures_)))) &&
+  if (app_.hasDocument() && viewportInitialized_ && needsIdleDocumentRenderRefresh() &&
       !renderCoordinator_.renderWorker().isBusyOrHasUnpolledResult()) {
     requestRenderAtEndOfFrame_ = true;
   }
 }
 
+bool EditorShell::needsIdleDocumentRenderRefresh() {
+  if (renderCoordinator_.presentationRefreshPending()) {
+    return true;
+  }
+  if (showSamplePicker_ && !samplePresentationPending_) {
+    return false;
+  }
+  return hasPendingCoordinatorPresentationWork() ||
+         renderCoordinator_.needsOverviewInfillForViewport(
+             app_, interactionController_.viewport().rasterViewport(),
+             selectTool_.activeDragPreview().has_value(), &textures_);
+}
+
+bool EditorShell::hasPendingCoordinatorPresentationWork() const {
+  const Vector2d paneSize = interactionController_.viewport().paneSize;
+  if (paneSize.x <= 0.0 || paneSize.y <= 0.0) {
+    return false;
+  }
+  if (renderCoordinator_.presentationRefreshPending()) {
+    return true;
+  }
+  return !selectTool_.isDragging() &&
+         (renderCoordinator_.frameRepairPending() ||
+          renderCoordinator_.compositedPresentation().isWaitingForFullRender());
+}
+
+bool EditorShell::interactionWorkerBusyForStats() const {
+  return renderCoordinator_.renderWorker().isBusyOrHasUnpolledResult();
+}
+
+bool EditorShell::hasPendingRenderWorkForIdleStats() const {
+  if (requestRenderAtEndOfFrame_) {
+    return true;
+  }
+  if (!app_.hasDocument() || (showSamplePicker_ && !samplePresentationPending_)) {
+    return false;
+  }
+  if (app_.document().hasPendingMutations() ||
+      renderCoordinator_.nextNothingToPresentRetryWakeSeconds().has_value()) {
+    return true;
+  }
+  return viewportInitialized_ && !deferredRenderDeclinedThisFrame_ &&
+         hasPendingCoordinatorPresentationWork();
+}
+
 void EditorShell::applyDeferredRenderRequest() {
+  deferredRenderDeclinedThisFrame_ = false;
   queueIdleRenderRefreshIfNeeded();
   if (!requestRenderAtEndOfFrame_) {
     return;
@@ -10020,13 +10069,18 @@ void EditorShell::applyDeferredRenderRequest() {
       // without further input.
       window_.wakeEventLoop();
       break;
-    case internal::DeferredRenderAction::SubmitRender:
-      renderCoordinator_.maybeRequestRender(
-          app_, selectTool_, interactionController_.viewport(), &textures_,
-          /*supersedeInFlight=*/false, selectionChromeDetailForActiveTool(),
-          activeTool_ == ActiveTool::Select && interactionController_.pendingClick().has_value());
+    case internal::DeferredRenderAction::SubmitRender: {
+      const bool hadCoordinatorWork = hasPendingCoordinatorPresentationWork();
+      deferredRenderDeclinedThisFrame_ =
+          !renderCoordinator_.maybeRequestRender(
+              app_, selectTool_, interactionController_.viewport(), &textures_,
+              /*supersedeInFlight=*/false, selectionChromeDetailForActiveTool(),
+              activeTool_ == ActiveTool::Select &&
+                  interactionController_.pendingClick().has_value()) &&
+          hadCoordinatorWork;
       requestRenderAtEndOfFrame_ = false;
       break;
+    }
     case internal::DeferredRenderAction::WaitForRendererCompletion:
       // RenderWorker's completion callback wakes the host. Posting another
       // wake here would spin the Wasm main thread at requestAnimationFrame
@@ -10141,14 +10195,14 @@ void EditorShell::recordFrameTelemetry(
     PublishInteractionStats(
         static_cast<int>(app_.selectedElements().size()),
         interactionController_.pendingClick().has_value() ? 1 : 0,
-        renderCoordinator_.renderWorker().isBusy() ? 1 : 0, selectTool_.isDragging() ? 1 : 0,
+        interactionWorkerBusyForStats() ? 1 : 0, selectTool_.isDragging() ? 1 : 0,
         selectTool_.dragHasVisualChange() ? 1 : 0,
         pointerValid ? static_cast<double>(imguiMousePos.x) : -1.0,
         pointerValid ? static_cast<double>(imguiMousePos.y) : -1.0,
         activeTool_ == ActiveTool::Eyedropper,
         renderCoordinator_.documentPixelCaptureFor(app_, interactionController_.viewport()) !=
             nullptr,
-        renderCoordinator_.documentPixelCaptureUnavailable(), requestRenderAtEndOfFrame_,
+        renderCoordinator_.documentPixelCaptureUnavailable(), hasPendingRenderWorkForIdleStats(),
         renderCoordinator_.hasPendingViewportSettle());
   }
   publishEyedropperTestStateIfEnabled();

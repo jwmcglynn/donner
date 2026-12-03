@@ -1201,6 +1201,14 @@ public:
     shell.installFramePresentation(std::move(frame));
   }
 
+  static bool InteractionWorkerBusyForStats(const EditorShell& shell) {
+    return shell.interactionWorkerBusyForStats();
+  }
+
+  static bool HasPendingRenderWorkForIdleStats(const EditorShell& shell) {
+    return shell.hasPendingRenderWorkForIdleStats();
+  }
+
   static FormatBarFontPreview FontPreviewForFamily(EditorShell& shell, std::string_view family) {
     return shell.fontPreviewForFamily(family);
   }
@@ -12030,5 +12038,94 @@ TEST(EditorShellTest, ZeroContentWidthAnimationModePanelSkipsSegmentsWithoutCras
   RunShellFrame(window, shell);
   EXPECT_TRUE(shell.valid());
   EXPECT_DOUBLE_EQ(EditorShellTestAccess::AnimationControlRect(shell).width(), 0.0);
+}
+
+TEST(EditorShellTest, InteractionIdleStatsStayBusyWhileWorkerHasUnpolledResult) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Donner EditorShell unpolled worker idle stats test",
+      .initialWidth = 1280,
+      .initialHeight = 900,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  for (int frame = 0; frame < 4; ++frame) {
+    RunShellFrame(window, shell);
+  }
+  auto& coordinator = EditorShellTestAccess::Coordinator(shell);
+  ASSERT_THAT(tests::WaitForNoRenderInFlight(coordinator.renderWorker()), testing::IsTrue());
+  (void)coordinator.renderWorker().pollResult();
+  ASSERT_THAT(EditorShellTestAccess::InteractionWorkerBusyForStats(shell), testing::IsFalse());
+
+  auto& app = EditorShellTestAccess::App(shell);
+  RenderRequest request(coordinator.renderer(), app.document().document());
+  request.version = app.document().currentFrameVersion();
+  request.documentGeneration = app.document().documentGeneration();
+  request.rasterViewport.outputSizePx = Vector2i(128, 128);
+  coordinator.renderWorker().requestRender(request);
+  ASSERT_THAT(tests::WaitForNoRenderInFlight(coordinator.renderWorker()), testing::IsTrue());
+
+  ASSERT_THAT(coordinator.renderWorker().hasUnpolledResult(), testing::IsTrue());
+  EXPECT_THAT(EditorShellTestAccess::InteractionWorkerBusyForStats(shell), testing::IsTrue());
+
+  ASSERT_THAT(coordinator.renderWorker().pollResult(), testing::Optional(testing::_));
+  EXPECT_THAT(EditorShellTestAccess::InteractionWorkerBusyForStats(shell), testing::IsFalse());
+}
+
+TEST(EditorShellTest, InteractionIdleStatsReportPendingWorkForMutationsAndSettle) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Donner EditorShell pending render idle stats test",
+      .initialWidth = 1280,
+      .initialHeight = 900,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  ASSERT_THAT(OpenAndLatchInitialView(window, shell), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, shell, 2);
+  auto& coordinator = EditorShellTestAccess::Coordinator(shell);
+  auto& app = EditorShellTestAccess::App(shell);
+  EditorShellTestAccess::ClearRequestRenderAtEndOfFrame(shell);
+  RunShellFrame(window, shell);
+  ASSERT_THAT(EditorShellTestAccess::ViewportInitialized(shell), testing::IsTrue());
+  ASSERT_THAT(app.document().hasPendingMutations(), testing::IsFalse());
+  ASSERT_THAT(coordinator.presentationRefreshPending(), testing::IsFalse());
+  ASSERT_THAT(coordinator.compositedPresentation().isWaitingForFullRender(), testing::IsFalse());
+  EXPECT_THAT(EditorShellTestAccess::HasPendingRenderWorkForIdleStats(shell), testing::IsFalse());
+
+  auto rect = app.document().document().querySelector("#target");
+  ASSERT_THAT(rect, testing::Optional(testing::_));
+  app.applyMutation(EditorCommand::SetTransformCommand(*rect, Transform2d::Translate(10.0, 5.0)));
+  EXPECT_THAT(EditorShellTestAccess::HasPendingRenderWorkForIdleStats(shell), testing::IsTrue());
+  EXPECT_THAT(shell.nextIdleWakeSeconds(), testing::Optional(testing::Eq(0.0f)));
+  ASSERT_THAT(app.flushFrame(), testing::IsTrue());
+
+  SelectTool::ActiveDragPreview settlePreview;
+  settlePreview.entity = rect->entity();
+  settlePreview.translation = Vector2d(10.0, 5.0);
+  settlePreview.documentFromCachedDocument = Transform2d::Translate(10.0, 5.0);
+  settlePreview.dragGeneration = 1;
+  coordinator.compositedPresentation().beginSettling(settlePreview,
+                                                     app.document().currentFrameVersion() + 1);
+  EXPECT_THAT(EditorShellTestAccess::HasPendingRenderWorkForIdleStats(shell), testing::IsTrue());
+
+  // When a frame's deferred render request is declined by the coordinator, idle stats must not
+  // stay permanently busy.
+  RunShellFrame(window, shell);
+  EXPECT_THAT(EditorShellTestAccess::HasPendingRenderWorkForIdleStats(shell), testing::IsFalse());
+
+  coordinator.compositedPresentation().beginSettling(std::nullopt, 0);
+  RunShellFrame(window, shell);
+  coordinator.requestPresentationRefresh();
+  EXPECT_THAT(EditorShellTestAccess::HasPendingRenderWorkForIdleStats(shell), testing::IsTrue());
+
+  RunIdleFramesToQuiescence(window, shell, 2);
+  EXPECT_THAT(EditorShellTestAccess::HasPendingRenderWorkForIdleStats(shell), testing::IsFalse());
 }
 }  // namespace donner::editor

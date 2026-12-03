@@ -587,7 +587,20 @@ private:
 #endif
   [[gnu::noinline]] void renderMenuBarAndDialogs(bool compactUi);
   [[nodiscard]] std::optional<float> nextViewportRenderWakeSeconds();
+  /// Return true when queued document mutations can flush on the next idle frame.
+  [[nodiscard]] bool hasPendingMutationIdleWake();
+  /// Queue a deferred end-of-frame render when a timer, repair, or overview obligation is due.
   void queueIdleRenderRefreshIfNeeded();
+  /// Return true when the active document needs an idle coordinator render refresh.
+  [[nodiscard]] bool needsIdleDocumentRenderRefresh();
+  /// Return true when coordinator presentation state (refresh, repair, or settling drag) needs
+  /// another render while the document viewport is active.
+  [[nodiscard]] bool hasPendingCoordinatorPresentationWork() const;
+  /// Return true while the background render worker is active or holds an unpolled result.
+  [[nodiscard]] bool interactionWorkerBusyForStats() const;
+  /// Return true while queued mutations, deferred render requests, or coordinator presentation work
+  /// still require a subsequent UI frame or worker render before the editor is idle.
+  [[nodiscard]] bool hasPendingRenderWorkForIdleStats() const;
   [[gnu::noinline]] void applyDeferredRenderRequest();
   [[gnu::noinline]] void recordFrameTelemetry(
       const FrameCostBreakdown::MainFrame& mainFrameCost,
@@ -1121,6 +1134,8 @@ private:
   /// History commands waiting for the render worker to release document read access.
   std::deque<HistoryAction> pendingHistoryActions_;
   bool requestRenderAtEndOfFrame_ = false;
+  /// True when `maybeRequestRender` explicitly declined to post a render on the latest frame.
+  bool deferredRenderDeclinedThisFrame_ = false;
   /// Render-pane ImGui scroll state sampled each frame for diagnostics.
   float renderPaneScrollYForDiagnostics_ = 0.0f;
   float renderPaneScrollMaxYForDiagnostics_ = 0.0f;
