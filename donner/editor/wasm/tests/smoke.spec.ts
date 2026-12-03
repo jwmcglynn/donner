@@ -3939,8 +3939,8 @@ test("wasm editor drains thumbnails for default-expanded Splash layers", async (
   // Sunburst is expanded initially. Collapse and reopen that same semantic row so this journey
   // still covers incremental nested-row admission under the current default expansion policy.
   const sunburstDisclosure = {
-    x: bounds.x + bounds.width - kRightPaneWidth + 35,
-    y: bounds.y + 125,
+    x: bounds.x + bounds.width - kRightPaneWidth + 19,
+    y: bounds.y + 165,
   };
   await page.mouse.click(sunburstDisclosure.x, sunburstDisclosure.y);
   await expect
@@ -4033,10 +4033,10 @@ test("Firefox renders every visible Splash layer thumbnail", async ({ browserNam
     },
     {
       name: "Blue_center_burst",
-      x: bounds.width - kRightPaneWidth + 60,
-      y: 232 + animationModeDockHeight,
-      width: 30,
-      height: 26,
+      x: bounds.width - kRightPaneWidth + 40,
+      y: 300,
+      width: 50,
+      height: 36,
     },
   ];
   // The published stats above prove the thumbnails rendered, not that the
