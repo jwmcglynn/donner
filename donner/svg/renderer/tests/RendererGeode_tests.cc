@@ -14956,5 +14956,121 @@ TEST_F(RendererGeodeTest, FeTurbulencePreservesUserSpaceCoordinatesUnderTranslat
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererGeodeTest, ViewBoxOriginAndUseTransformReferenceBoxMatchFoldedGeometry) {
+  const auto renderBoth = [&](std::string_view source, Vector2i canvasSize) {
+    std::optional<SVGDocument> geodeDoc;
+    ParseDocumentWithoutWarnings(source, geodeDoc);
+    EXPECT_THAT(geodeDoc, testing::Ne(std::nullopt));
+    std::optional<SVGDocument> cpuDoc;
+    ParseDocumentWithoutWarnings(source, cpuDoc);
+    EXPECT_THAT(cpuDoc, testing::Ne(std::nullopt));
+    if (!geodeDoc || !cpuDoc) {
+      return std::pair<RendererBitmap, RendererBitmap>{};
+    }
+
+    geodeDoc->setCanvasSize(canvasSize.x, canvasSize.y);
+    RendererGeode geodeRenderer(sharedDevice());
+    geodeRenderer.draw(*geodeDoc);
+
+    cpuDoc->setCanvasSize(canvasSize.x, canvasSize.y);
+    RendererTinySkia cpuRenderer;
+    cpuRenderer.draw(*cpuDoc);
+
+    return std::pair<RendererBitmap, RendererBitmap>{geodeRenderer.takeSnapshot(),
+                                                     cpuRenderer.takeSnapshot()};
+  };
+
+  // 1. Scale under viewBoxes with nonzero x/y origins vs folded geometry (plus zero-origin
+  // control).
+  struct ViewBoxCase {
+    const char* name;
+    const char* viewBox;
+  };
+  const std::array<ViewBoxCase, 4> viewBoxCases = {{
+      {"origin_y_67_5", "0 67.5 120 67.5"},
+      {"origin_y_10", "0 10 120 67.5"},
+      {"origin_x_10", "10 0 120 67.5"},
+      {"origin_zero_control", "0 0 120 67.5"},
+  }};
+  for (const ViewBoxCase& item : viewBoxCases) {
+    SCOPED_TRACE(item.name);
+    const std::string scaledSvg =
+        std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox=")svg") + item.viewBox +
+        R"svg(">
+      <circle cx="32" cy="32" r="18" fill="crimson" transform="scale(2)"/>
+    </svg>)svg";
+    const std::string foldedSvg =
+        std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox=")svg") + item.viewBox +
+        R"svg(">
+      <circle cx="64" cy="64" r="36" fill="crimson"/>
+    </svg>)svg";
+
+    const auto [scaledGeode, scaledCpu] = renderBoth(scaledSvg, Vector2i(240, 135));
+    const auto [foldedGeode, foldedCpu] = renderBoth(foldedSvg, Vector2i(240, 135));
+    ASSERT_FALSE(scaledGeode.empty());
+    ASSERT_FALSE(scaledCpu.empty());
+    ASSERT_FALSE(foldedGeode.empty());
+    ASSERT_FALSE(foldedCpu.empty());
+    editor::tests::CompareBitmapToBitmap(scaledGeode, foldedGeode,
+                                         std::string("geode_viewbox_scale_") + item.name,
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(scaledCpu, foldedCpu,
+                                         std::string("cpu_viewbox_scale_") + item.name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // 2. Rotate with transform-origin under nonzero viewBox origin.
+  {
+    constexpr std::string_view kRotateOriginSvg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="100 100 200 200">
+        <rect x="120" y="120" width="40" height="20" fill="teal"
+              style="transform-origin: 50% 50%; transform: rotate(90deg)"/>
+      </svg>
+    )svg";
+    constexpr std::string_view kRotateExpectedSvg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="100 100 200 200">
+        <rect x="120" y="120" width="40" height="20" fill="teal"
+              transform="translate(100, 100) rotate(90) translate(-100, -100)"/>
+      </svg>
+    )svg";
+    const auto [actualGeode, actualCpu] = renderBoth(kRotateOriginSvg, Vector2i(200, 200));
+    const auto [expectedGeode, expectedCpu] = renderBoth(kRotateExpectedSvg, Vector2i(200, 200));
+    ASSERT_FALSE(actualGeode.empty());
+    ASSERT_FALSE(actualCpu.empty());
+    ASSERT_FALSE(expectedGeode.empty());
+    ASSERT_FALSE(expectedCpu.empty());
+    editor::tests::CompareBitmapToBitmap(actualGeode, expectedGeode, "geode_viewbox_rotate_origin",
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(actualCpu, expectedCpu, "cpu_viewbox_rotate_origin",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // 3. `<use x="100" y="50" transform="scale(2)">` matches `transform="scale(2) translate(100,
+  // 50)"`.
+  {
+    constexpr std::string_view kUseScaledSvg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 200">
+        <defs><rect id="r" x="0" y="0" width="20" height="20" fill="navy"/></defs>
+        <use href="#r" x="100" y="50" transform="scale(2)"/>
+      </svg>
+    )svg";
+    constexpr std::string_view kUseExpectedSvg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 200">
+        <rect x="200" y="100" width="40" height="40" fill="navy"/>
+      </svg>
+    )svg";
+    const auto [actualGeode, actualCpu] = renderBoth(kUseScaledSvg, Vector2i(300, 200));
+    const auto [expectedGeode, expectedCpu] = renderBoth(kUseExpectedSvg, Vector2i(300, 200));
+    ASSERT_FALSE(actualGeode.empty());
+    ASSERT_FALSE(actualCpu.empty());
+    ASSERT_FALSE(expectedGeode.empty());
+    ASSERT_FALSE(expectedCpu.empty());
+    editor::tests::CompareBitmapToBitmap(actualGeode, expectedGeode, "geode_use_xy_scale",
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(actualCpu, expectedCpu, "cpu_use_xy_scale",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
