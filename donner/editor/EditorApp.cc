@@ -3051,7 +3051,7 @@ std::optional<svg::SVGGraphicsElement> EditorApp::hitTest(const Vector2d& docume
   if (focusedUse_) {
     const auto access = document_.document().writeAccess();
     for (const auto& hit : controller_->hitTestUseContent(
-             documentPoint, focusedUse_->cast<svg::SVGGraphicsElement>())) {
+             documentPoint, focusedUse_->cast<svg::SVGGraphicsElement>(), *editingScope_)) {
       if (isElementInEditingScope(hit)) {
         if (auto graphics = hit.tryCast<svg::SVGGraphicsElement>()) {
           return graphics;

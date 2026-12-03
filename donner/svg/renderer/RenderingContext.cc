@@ -2181,11 +2181,24 @@ void ConfigureHitPaint(Registry& registry, Entity entity, const ComputedStyleCom
 }
 
 std::optional<Box2d> TextHitBounds([[maybe_unused]] Registry& registry,
+                                   [[maybe_unused]] Entity entity,
                                    [[maybe_unused]] EntityHandle textData) {
 #ifdef DONNER_TEXT_ENABLED
   // Shadow text retains its authored text-root component on the light entity.
   if (textData.all_of<TextRootComponent>() && registry.ctx().contains<TextEngine>()) {
-    return registry.ctx().get<TextEngine>().computedInkBounds(textData);
+    TextEngine& textEngine = registry.ctx().get<TextEngine>();
+    if (registry.all_of<ShadowEntityComponent>(entity)) {
+      const auto* text = textData.try_get<ComputedTextComponent>();
+      if (text == nullptr) {
+        return Box2d();
+      }
+      const auto styleContext = BuildShadowTextStyleContext(registry, entity, *text);
+      if (!styleContext) {
+        return Box2d();
+      }
+      return textEngine.computedInkBounds(textData, *styleContext);
+    }
+    return textEngine.computedInkBounds(textData);
   }
 #endif
   return std::nullopt;
@@ -2231,7 +2244,7 @@ std::optional<Box2d> ImageHitBounds(Registry& registry, const RenderingInstanceC
 
 std::optional<Box2d> LocalHitBounds(Registry& registry, const RenderingInstanceComponent& instance,
                                     Entity entity, PointerEvents pointerEvents, HitTestMode mode) {
-  if (const auto textBounds = TextHitBounds(registry, instance.dataHandle(registry))) {
+  if (const auto textBounds = TextHitBounds(registry, entity, instance.dataHandle(registry))) {
     return textBounds;
   }
   return ImageHitBounds(registry, instance, entity, pointerEvents, mode);

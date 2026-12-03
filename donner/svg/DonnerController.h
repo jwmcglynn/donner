@@ -188,7 +188,9 @@ public:
   /// Find the shadow hit path for one particular instance, ignoring other canvas objects.
   /// @param point Document-space pointer position.
   /// @param use The authored instance to hit-test.
-  std::vector<SVGElement> hitTestUseContent(const Vector2d& point, const SVGGraphicsElement& use);
+  /// @param scope The authored editing scope within the instance.
+  std::vector<SVGElement> hitTestUseContent(const Vector2d& point, const SVGGraphicsElement& use,
+                                            const SVGElement& scope);
 
   /// Find authored elements of an isolated use under a document-space marquee.
   std::vector<SVGGraphicsElement> hitTestUseContentRect(const Box2d& rect,

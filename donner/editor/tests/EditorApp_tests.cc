@@ -2206,6 +2206,50 @@ TEST(EditorAppTest, IsolatedUseMarqueeRetainsItsShapeUnderRotation) {
               testing::ElementsAre("source"));
 }
 
+TEST(EditorAppTest, NestedUseIsolationIgnoresOverlappingSiblingsOutsideTheEditingScope) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <defs><g id="definition">
+        <g id="inner"><rect id="target" width="40" height="40"/></g>
+        <rect id="occluder" width="40" height="40"/>
+      </g></defs>
+      <use id="instance" href="#definition"/>
+    </svg>)svg"));
+  const auto instance = app.document().document().querySelector("#instance");
+  const auto inner = app.document().document().querySelector("#inner");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  ASSERT_THAT(inner, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterUseEdit(*instance));
+  ASSERT_TRUE(app.enterGroupEdit(*inner));
+
+  const auto hit = app.hitTest(Vector2d(20, 20));
+  ASSERT_THAT(hit, testing::Ne(std::nullopt));
+  EXPECT_EQ(hit->id(), "target");
+}
+
+#ifdef DONNER_TEXT_ENABLED
+TEST(EditorAppTest, UseTextHitGeometryUsesTheInstanceFontSize) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="300" height="100">
+      <defs><g id="definition"><text id="label" x="0" y="40">MMMMMMMM</text></g></defs>
+      <use id="instance" href="#definition" font-size="10"/>
+    </svg>)svg"));
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterUseEdit(*instance));
+
+  EXPECT_FALSE(app.hitTest(Vector2d(250, 20)).has_value());
+  instance->setAttribute("font-size", "40");
+  const auto hit = app.hitTest(Vector2d(250, 20));
+  ASSERT_THAT(hit, testing::Ne(std::nullopt));
+  EXPECT_EQ(hit->id(), "label");
+  instance->setAttribute("font-size", "10");
+  EXPECT_FALSE(app.hitTest(Vector2d(250, 20)).has_value());
+}
+#endif
+
 TEST(EditorAppTest, UseMarqueeDoesNotHitAnEmptyCornerOfARotatedImageBounds) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(

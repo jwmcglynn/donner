@@ -146,19 +146,6 @@ std::optional<Cursor> DonnerController::cursorAt(const Vector2d& point) {
   return style.properties()->cursor.get().value();
 }
 
-std::vector<SVGElement> DonnerController::hitTestUseContent(const Vector2d& point,
-                                                            const SVGGraphicsElement& use) {
-  const auto access = document_.writeAccess();
-  Registry& registry = access.registry();
-  for (Entity hit : components::RenderingContext(registry).findAllIntersecting(
-           point, HitTestMode::EditorSelection)) {
-    if (HitTarget(registry, hit) == use) {
-      return AttachedInstancePath(registry, hit);
-    }
-  }
-  return {};
-}
-
 namespace {
 
 bool IsWithinScope(const SVGElement& element, const SVGElement& scope) {
@@ -171,6 +158,24 @@ bool IsWithinScope(const SVGElement& element, const SVGElement& scope) {
 }
 
 }  // namespace
+
+std::vector<SVGElement> DonnerController::hitTestUseContent(const Vector2d& point,
+                                                            const SVGGraphicsElement& use,
+                                                            const SVGElement& scope) {
+  const auto access = document_.writeAccess();
+  Registry& registry = access.registry();
+  for (Entity hit : components::RenderingContext(registry).findAllIntersecting(
+           point, HitTestMode::EditorSelection)) {
+    if (HitTarget(registry, hit) == use) {
+      std::vector<SVGElement> path = AttachedInstancePath(registry, hit);
+      if (std::ranges::any_of(
+              path, [&](const SVGElement& element) { return IsWithinScope(element, scope); })) {
+        return path;
+      }
+    }
+  }
+  return {};
+}
 
 std::vector<SVGGraphicsElement> DonnerController::hitTestUseContentRect(
     const Box2d& rect, const SVGGraphicsElement& use, const SVGElement& scope) {
