@@ -108,6 +108,7 @@ struct RenderTreeState {
   void requestFullStyleRecompute() {
     needsFullStyleRecompute = true;
     preRenderStylesCurrent = false;
+    preRenderLayoutCurrent = false;
     preRenderGeometryCurrent = false;
     preRenderTextGeometryCurrent = false;
   }
@@ -122,6 +123,10 @@ struct RenderTreeState {
   /// True when a non-rendering public query already refreshed computed styles for the current
   /// mutation generation. Render dirtiness remains pending until a drawing preparation consumes it.
   bool preRenderStylesCurrent = true;
+
+  /// True when cached size, viewBox, local-transform and absolute-transform layout is current for
+  /// public pre-render queries in this mutation generation.
+  bool preRenderLayoutCurrent = true;
 
   /// True when public geometry queries prepared shape paths for the current pre-render styles.
   bool preRenderGeometryCurrent = false;

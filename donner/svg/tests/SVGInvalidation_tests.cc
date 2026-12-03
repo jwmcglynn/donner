@@ -1619,6 +1619,35 @@ TEST_F(SVGInvalidationTests, FreshStandaloneGeometryQueryDoesNotRequireRenderTre
   EXPECT_NEAR(rect.computedPathLength(), 100.0, 1e-3);
 }
 
+TEST_F(SVGInvalidationTests, StylesheetEditRefreshesCachedTransformsBeforeRender) {
+  const std::string input = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">
+      <style id="sheet">#moved { transform: translate(0px, 0px); }</style>
+      <g id="moved"><rect id="box" width="20" height="10"/></g>
+    </svg>
+  )svg";
+  auto doc = parseSVG(input);
+  auto moved = doc.querySelector("#moved");
+  auto box = doc.querySelector("#box");
+  auto sheet = doc.querySelector("#sheet");
+  ASSERT_TRUE(moved.has_value());
+  ASSERT_TRUE(box.has_value());
+  ASSERT_TRUE(sheet.has_value());
+
+  ASSERT_TRUE(box->cast<SVGGeometryElement>().worldBounds().has_value());
+  EXPECT_NEAR(box->cast<SVGGeometryElement>().worldBounds()->topLeft.x, 0.0, 1e-3);
+  EXPECT_NEAR(moved->cast<SVGGraphicsElement>().elementFromWorld().translation().x, 0.0, 1e-3);
+  simulateRenderComplete(doc);
+
+  sheet->cast<SVGStyleElement>().setContents("#moved { transform: translate(40px, 0); }");
+
+  EXPECT_TRUE(doc.hasPendingRenderInvalidation());
+  EXPECT_NEAR(moved->cast<SVGGraphicsElement>().elementFromWorld().translation().x, 40.0, 1e-3);
+  ASSERT_TRUE(box->cast<SVGGeometryElement>().worldBounds().has_value());
+  EXPECT_NEAR(box->cast<SVGGeometryElement>().worldBounds()->topLeft.x, 40.0, 1e-3);
+  EXPECT_TRUE(doc.hasPendingRenderInvalidation());
+}
+
 TEST_F(SVGInvalidationTests, FullStyleInvalidationPreservesUnchangedComputedPaths) {
   auto doc = parseSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" data-mode="wide">

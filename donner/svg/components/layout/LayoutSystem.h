@@ -57,6 +57,14 @@ public:
   static FontMetrics resolveFontMetrics(Registry& registry, Entity entity, const Box2d& viewBox,
                                         bool needsFontTableMetrics = true);
 
+  /// Resolve the host viewport for font-relative viewport units, including definite automatic
+  /// root dimensions when no explicit canvas override exists.
+  static std::optional<Vector2d> resolveViewportSizeForFontMetrics(Registry& registry,
+                                                                   const Box2d& viewBox);
+
+  /// Refresh styles and retire stale cached layout once for public pre-render queries.
+  static void preparePendingLayoutForPublicQuery(Registry& registry);
+
   /**
    * Calculate the intrinsic aspect ratio per
    * https://svgwg.org/svg2-draft/coords.html#SizingSVGInCSS, which defines how content is scaled to

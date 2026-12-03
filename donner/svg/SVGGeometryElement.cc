@@ -15,7 +15,7 @@ namespace donner::svg {
 namespace {
 
 void PrepareGeometryQuery(EntityHandle handle) {
-  components::StyleSystem::preparePendingStylesForPublicQuery(*handle.registry());
+  components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle.registry());
   auto* state = handle.registry()->ctx().find<components::RenderTreeState>();
   if (state && !state->preRenderGeometryCurrent) {
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();

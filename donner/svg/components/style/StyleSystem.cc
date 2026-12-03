@@ -4642,6 +4642,7 @@ void StyleSystem::preparePendingStylesForPublicQuery(Registry& registry) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   StyleSystem().computeAllStyles(registry, disabledSink);
   state->preRenderStylesCurrent = true;
+  state->preRenderLayoutCurrent = false;
   state->preRenderGeometryCurrent = false;
   state->preRenderTextGeometryCurrent = false;
 }

@@ -116,6 +116,7 @@ SVGGraphicsElement::SVGGraphicsElement(EntityHandle handle) : SVGElement(handle)
 Transform2d SVGGraphicsElement::transform() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
+  components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
   return components::LayoutSystem().getRawEntityFromParentTransform(handle_);
 }
 
@@ -127,6 +128,7 @@ void SVGGraphicsElement::setTransform(const Transform2d& transform) {
 Transform2d SVGGraphicsElement::elementFromWorld() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
+  components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
   return components::LayoutSystem().getEntityFromWorldTransform(handle_);
 }
 
@@ -140,6 +142,7 @@ std::optional<Path> SVGGraphicsElement::resolvedSimpleClipPathOutline(std::size_
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
   Registry& registry = *handle_.registry();
+  components::LayoutSystem::preparePendingLayoutForPublicQuery(registry);
   const auto* instance = registry.try_get<components::RenderingInstanceComponent>(handle_.entity());
   if (instance == nullptr || !instance->visible) {
     return std::nullopt;

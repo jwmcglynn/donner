@@ -568,6 +568,19 @@ FontMetrics LayoutSystem::resolveFontMetrics(Registry& registry, Entity entity,
   return metrics;
 }
 
+void LayoutSystem::preparePendingLayoutForPublicQuery(Registry& registry) {
+  StyleSystem::preparePendingStylesForPublicQuery(registry);
+  auto* state = registry.ctx().find<RenderTreeState>();
+  if (!state || state->preRenderLayoutCurrent) {
+    return;
+  }
+  registry.clear<ComputedSizedElementComponent>();
+  registry.clear<ComputedLocalTransformComponent>();
+  registry.clear<ComputedViewBoxComponent>();
+  registry.clear<ComputedAbsoluteTransformComponent>();
+  state->preRenderLayoutCurrent = true;
+}
+
 std::optional<float> LayoutSystem::intrinsicAspectRatio(EntityHandle entity,
                                                         bool allowMutation) const {
   Registry& registry = *entity.registry();
