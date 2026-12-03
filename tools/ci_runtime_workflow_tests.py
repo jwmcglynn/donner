@@ -1759,6 +1759,11 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         self.assertIn("uses: ./.github/actions/upload-bazel-test-artifacts", step)
         self.assertIn("name: coverage-test-failure-${{ github.job }}", step)
 
+    def test_coverage_disables_the_tracy_profiler(self):
+        flags = bazelrc_configs.expand("coverage", ["--config=coverage"], self.configs)
+        self.assertEqual([flag for flag in flags if flag.startswith("--//build_defs:enable_tracy=")],
+                         ["--//build_defs:enable_tracy=false"])
+
     def test_coverage_excludes_all_opt_in_test_tags(self):
         """Coverage must not run manual/perf tests through its own override."""
         match = re.search(
