@@ -2867,7 +2867,7 @@ bool GeoEncoder::Impl::publishInstanceRecord(GeodeResidentSlot& slot, const Inst
   }
 
   const gpu::Buffer& buffer = slot.recordSlab->bufferForId(recordSlot.bufferId);
-  if (cache && !recordSlotOverride && !slot.reserveRecordMirror(sizeof(InstanceRecord))) {
+  if (!recordSlotOverride && !slot.reserveRecordMirror(sizeof(InstanceRecord))) {
     cache = nullptr;
   }
   if (writes) {
