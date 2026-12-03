@@ -14,6 +14,7 @@
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererImageIO.h"
+#include "donner/svg/resources/FontManager.h"
 
 namespace {
 
@@ -34,6 +35,7 @@ std::string FormatPx(double px) {
 struct CliOptions {
   std::string svgPath;
   std::string pngOut;
+  std::string fullPngOut;
   std::string jsonOut;
   std::string svgOut;
   std::string insetOverride;
@@ -52,6 +54,8 @@ CliOptions ParseArgs(int argc, char** argv) {
       opts.pngOut = val;
     } else if (arg == "--json-out") {
       opts.jsonOut = val;
+    } else if (arg == "--full-png-out") {
+      opts.fullPngOut = val;
     } else if (arg == "--svg-out") {
       opts.svgOut = val;
     } else if (arg == "--inset") {
@@ -63,6 +67,25 @@ CliOptions ParseArgs(int argc, char** argv) {
     }
   }
   return opts;
+}
+
+bool WriteFullPng(donner::svg::SVGDocument& doc, const std::string& pngOut,
+                  donner::Vector2i& outDimensions) {
+  donner::svg::Renderer renderer;
+  renderer.draw(doc);
+  const donner::svg::RendererBitmap bitmap = renderer.takeSnapshot();
+  if (bitmap.empty()) {
+    std::cerr << "Full fixture rendered bitmap is empty\n";
+    return false;
+  }
+  auto* manager = doc.unsafeRegistry().ctx().find<donner::svg::FontManager>();
+  if (!manager || !manager->hasFamily("PillSans") || !manager->findFont("PillSans")) {
+    std::cerr << "Embedded PillSans font was not loaded by Donner\n";
+    return false;
+  }
+  outDimensions = bitmap.dimensions;
+  return donner::svg::RendererImageIO::writeRgbaPixelsToPngFile(
+      pngOut.c_str(), bitmap.pixels, bitmap.dimensions.x, bitmap.dimensions.y, bitmap.rowBytes / 4);
 }
 
 std::string ApplyOverrides(std::string source, const CliOptions& opts) {
@@ -131,7 +154,15 @@ bool WriteShapeOnlyPng(const std::string& source, const std::string& pngOut,
 bool WriteOracleOutputs(donner::svg::SVGDocument& doc, const std::string& source,
                         const CliOptions& opts, donner::ParseWarningSink& warnings) {
   donner::Vector2i dimensions;
+  donner::Vector2i fullDimensions;
+  if (!WriteFullPng(doc, opts.fullPngOut, fullDimensions)) {
+    return false;
+  }
   if (!WriteShapeOnlyPng(source, opts.pngOut, warnings, dimensions)) {
+    return false;
+  }
+  if (dimensions != fullDimensions) {
+    std::cerr << "Shape-only and full fixture dimensions differ\n";
     return false;
   }
 
@@ -151,6 +182,12 @@ bool WriteOracleOutputs(donner::svg::SVGDocument& doc, const std::string& source
   const auto labelEl = doc.querySelector("#label")->cast<donner::svg::SVGTextElement>();
   const auto labelBox = labelEl.elementFromWorld().transformBox(labelEl.objectBoundingBox());
   const double labelAdvance = labelEl.getComputedTextLength();
+  const double expectedLabelAdvance = opts.labelOverride.empty() ? 63.6016 : 98.5859;
+  if (std::abs(labelAdvance - expectedLabelAdvance) > 0.0001) {
+    std::cerr << "PillSans label advance changed: expected " << expectedLabelAdvance << ", got "
+              << labelAdvance << "\n";
+    return false;
+  }
 
   std::ofstream outJson(opts.jsonOut);
   outJson << "{\n"
@@ -193,9 +230,10 @@ bool WriteOptionalSvgOut(const std::string& svgOut, const std::string& source) {
 
 int main(int argc, char** argv) {
   const CliOptions opts = ParseArgs(argc, argv);
-  if (opts.svgPath.empty() || opts.pngOut.empty() || opts.jsonOut.empty()) {
+  if (opts.svgPath.empty() || opts.pngOut.empty() || opts.fullPngOut.empty() ||
+      opts.jsonOut.empty()) {
     std::cerr << "Usage: optical_pill_browser_oracle_helper --svg <in.svg> --png-out <out.png> "
-                 "--json-out <out.json> [--svg-out <out.svg>] "
+                 "--full-png-out <out.png> --json-out <out.json> [--svg-out <out.svg>] "
                  "[--inset <val>] [--icon <val>] [--label <text>]\n";
     return 2;
   }

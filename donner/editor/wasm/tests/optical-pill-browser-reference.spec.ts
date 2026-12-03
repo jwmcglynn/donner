@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { compareStandaloneGeodeBitmaps } from "./standalone-geode-bitmap-compare";
 
 interface DonnerMetrics {
@@ -54,6 +54,7 @@ test("Donner optical pill layout, text metrics, and shape rendering match Chromi
   const helper = requireEnv("DONNER_OPTICAL_PILL_ORACLE");
   const fixtureSvg = requireEnv("DONNER_OPTICAL_PILL_SVG");
   const comparator = requireEnv("DONNER_BROWSER_GOLDEN_COMPARE");
+  const baselineRoot = dirname(requireEnv("DONNER_OPTICAL_PILL_BASELINE_MARKER"));
   const outputRoot = resolve(
     process.env.TEST_UNDECLARED_OUTPUTS_DIR || process.env.TEST_TMPDIR || "/tmp",
   );
@@ -62,7 +63,9 @@ test("Donner optical pill layout, text metrics, and shape rendering match Chromi
   for (const variant of CASES) {
     const svgOut = join(outputRoot, `${variant.name}.svg`);
     const donnerPng = join(outputRoot, `${variant.name}_donner.png`);
+    const donnerFullPng = join(outputRoot, `${variant.name}_donner_full.png`);
     const browserPng = join(outputRoot, `${variant.name}_chromium.png`);
+    const browserFullPng = join(outputRoot, `${variant.name}_chromium_full.png`);
     const jsonOut = join(outputRoot, `${variant.name}_donner.json`);
     const reportOut = join(outputRoot, `${variant.name}_compare.json`);
 
@@ -71,6 +74,8 @@ test("Donner optical pill layout, text metrics, and shape rendering match Chromi
       fixtureSvg,
       "--png-out",
       donnerPng,
+      "--full-png-out",
+      donnerFullPng,
       "--json-out",
       jsonOut,
       "--svg-out",
@@ -88,9 +93,13 @@ test("Donner optical pill layout, text metrics, and shape rendering match Chromi
       `<!doctype html><html><head><style>html,body{margin:0;padding:0;background:transparent;}svg{display:block;}</style></head><body>${svgSource}</body></html>`,
       { waitUntil: "load" },
     );
-    await page.evaluate(async () => {
+    const browserFontLoaded = await page.evaluate(async () => {
       await document.fonts.ready;
+      const faces = await document.fonts.load('16px "PillSans"', "Continue");
+      return faces.length > 0 && faces.every((face) => face.status === "loaded")
+        && document.fonts.check('16px "PillSans"', "Continue");
     });
+    expect(browserFontLoaded, `${variant.name} embedded PillSans loaded in Chromium`).toBe(true);
 
     const browser = await page.evaluate(() => {
       const svg = document.querySelector("svg") as SVGSVGElement;
@@ -187,12 +196,32 @@ test("Donner optical pill layout, text metrics, and shape rendering match Chromi
       `${variant.name} labelAdvance`,
     ).toBeLessThan(1.0);
 
-    // Cross-engine glyph rasterization differs on 16px Roboto-Regular (HarfBuzz 26.6 fixed-point
-    // advances vs CoreText/Skia float advances and scanline vs analytic AA on curved stems).
-    // Label glyph rasterization is covered by Donner's own pixelmatch tests
-    // (OpticalPillButton_tests.cc and OpticalPillEditorRoundTrip_tests.cc); hide #label here so
-    // shape rendering (pill + disc + triangle) is gated with zero non-AA mismatched pixels via
-    // the canonical pixelmatch comparator.
+    await page.screenshot({
+      path: browserFullPng,
+      omitBackground: true,
+      clip: { x: 0, y: 0, width: donner.canvasWidth, height: donner.canvasHeight },
+    });
+
+    for (const [engine, actual] of [
+      ["donner", donnerFullPng],
+      ["chromium", browserFullPng],
+    ] as const) {
+      const fullComparison = compareStandaloneGeodeBitmaps(
+        `${variant.name} ${engine} full fixture baseline`,
+        comparator,
+        join(outputRoot, `${variant.name}_${engine}_full_compare.json`),
+        {
+          DONNER_ACTUAL_PNG: actual,
+          DONNER_GOLDEN_PNG: join(baselineRoot, `${variant.name}_${engine}.png`),
+        },
+      );
+      expect(fullComparison.matched, `[${variant.name} ${engine}] ${fullComparison.detail}`).toBe(
+        true,
+      );
+    }
+
+    // Preserve the direct independent-engine shape gate at zero non-AA mismatched pixels. Full
+    // visible-label output is pinned separately above for each engine at pixel identity.
     await page.evaluate(() => {
       const label = document.querySelector("#label") as SVGTextElement | null;
       if (label) {
