@@ -848,6 +848,9 @@ public:
   /// style pass. The caller must recompute before consuming the document's styles.
   static bool invalidateFontMetricStyles(Registry& registry);
 
+  /** Refresh whole-document styles once for public pre-render queries after a non-local edit. */
+  static void preparePendingStylesForPublicQuery(Registry& registry);
+
   /**
    * Discard every computed style and its retained style budget to restyle the whole document,
    * counted in \ref StyleCascadeCounters::fullClears. Style passes that follow with

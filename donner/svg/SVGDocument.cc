@@ -387,13 +387,13 @@ components::RenderTreeState& GetRenderTreeState(EntityHandle handle) {
 void MarkStylesheetChanged(EntityHandle handle) {
   components::RenderTreeState& renderState = GetRenderTreeState(handle);
   renderState.needsFullRebuild = true;
-  renderState.needsFullStyleRecompute = true;
+  renderState.requestFullStyleRecompute();
 }
 
 void MarkSubtreeReplaced(EntityHandle handle) {
   components::RenderTreeState& renderState = GetRenderTreeState(handle);
   renderState.needsFullRebuild = true;
-  renderState.needsFullStyleRecompute = true;
+  renderState.requestFullStyleRecompute();
 
   if (handle.all_of<components::ElementTypeComponent>()) {
     handle.get_or_emplace<components::DirtyFlagsComponent>().mark(
@@ -415,7 +415,7 @@ void MarkChildRemoved(EntityHandle parentHandle) {
   // Removing a child changes structural selector matches (:nth-child, :empty, :first-child and
   // the sibling combinators) for the elements that remain. Per-entity dirty flags do not track
   // those non-local dependencies, so the whole tree has to be restyled.
-  renderState.needsFullStyleRecompute = true;
+  renderState.requestFullStyleRecompute();
 
   parentHandle.get_or_emplace<components::DirtyFlagsComponent>().mark(
       components::DirtyFlagsComponent::All);
@@ -432,7 +432,7 @@ void MarkDirtySubtree(EntityHandle handle, uint16_t flags) {
 void MarkChildInserted(EntityHandle parentHandle, EntityHandle childHandle) {
   components::RenderTreeState& renderState = GetRenderTreeState(parentHandle);
   renderState.needsFullRebuild = true;
-  renderState.needsFullStyleRecompute = true;
+  renderState.requestFullStyleRecompute();
 
   parentHandle.get_or_emplace<components::DirtyFlagsComponent>().mark(
       components::DirtyFlagsComponent::All);
@@ -1420,6 +1420,10 @@ bool RootSvgNeedsFontMetrics(Registry& registry) {
 
 bool RootSvgNeedsStyleComputation(const Registry& registry) {
   const auto& ctx = registry.ctx().get<components::SVGDocumentContext>();
+  if (const auto* state = registry.ctx().find<components::RenderTreeState>();
+      state && state->needsFullStyleRecompute && !state->preRenderStylesCurrent) {
+    return true;
+  }
   if (registry.all_of<components::ComputedStyleComponent>(ctx.rootEntity)) {
     return false;
   }
@@ -1441,6 +1445,7 @@ bool RootSvgNeedsStyleComputation(const Registry& registry) {
 
 void PrepareRootSizingForCanvas(Registry& registry) {
   if (RootSvgNeedsStyleComputation(registry)) {
+    components::StyleSystem::preparePendingStylesForPublicQuery(registry);
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
     std::ignore = components::StyleSystem().computeStyle(
         EntityHandle(registry, registry.ctx().get<components::SVGDocumentContext>().rootEntity),

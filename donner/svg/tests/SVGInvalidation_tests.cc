@@ -1569,6 +1569,7 @@ TEST_F(SVGInvalidationTests, GenericAttributeMutationInvalidatesCanvasSizeAndWor
         svg { --w: 120px; width: var(--w); height: 40px; }
         svg[data-mode="narrow"] { --w: 60px; }
         #box { width: var(--w); height: 40px; }
+        svg[data-mode="narrow"] #box { fill: red; }
       </style>
       <rect id="box" x="0" y="0" />
     </svg>
@@ -1582,9 +1583,40 @@ TEST_F(SVGInvalidationTests, GenericAttributeMutationInvalidatesCanvasSizeAndWor
 
   doc.svgElement().setAttribute("data-mode", "narrow");
 
+  EXPECT_THAT(
+      box->getComputedStyle().fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))))));
+  EXPECT_EQ(doc.canvasSize(), Vector2i(60, 40));
   EXPECT_EQ(doc.canvasSize(), Vector2i(60, 40));
   ASSERT_TRUE(box->cast<SVGGeometryElement>().worldBounds().has_value());
   EXPECT_NEAR(box->cast<SVGGeometryElement>().worldBounds()->width(), 60.0, 1e-3);
+  EXPECT_NEAR(box->cast<SVGGeometryElement>().worldBounds()->width(), 60.0, 1e-3);
+  ASSERT_TRUE(box->cast<SVGGeometryElement>().computedSpline().has_value());
+  EXPECT_NEAR(box->cast<SVGGeometryElement>().computedSpline()->bounds().width(), 60.0, 1e-3);
+  EXPECT_NEAR(box->cast<SVGGeometryElement>().computedPathLength(), 200.0, 1e-3);
+
+  doc.svgElement().setAttribute("data-mode", "wide");
+  EXPECT_EQ(doc.canvasSize(), Vector2i(120, 40));
+  EXPECT_NEAR(box->cast<SVGGeometryElement>().worldBounds()->width(), 120.0, 1e-3);
+  EXPECT_NEAR(box->cast<SVGGeometryElement>().computedPathLength(), 320.0, 1e-3);
+
+  SVGRectElement rect = box->cast<SVGRectElement>();
+  rect.setWidth(Lengthd(80, Lengthd::Unit::Px));
+  ASSERT_TRUE(rect.computedSpline().has_value());
+  EXPECT_NEAR(rect.computedSpline()->bounds().width(), 80.0, 1e-3);
+  EXPECT_NEAR(rect.computedPathLength(), 240.0, 1e-3);
+}
+
+TEST_F(SVGInvalidationTests, FreshStandaloneGeometryQueryDoesNotRequireRenderTreeState) {
+  SVGDocument doc;
+  SVGRectElement rect = SVGRectElement::Create(doc);
+  rect.setWidth(Lengthd(30, Lengthd::Unit::Px));
+  rect.setHeight(Lengthd(20, Lengthd::Unit::Px));
+  doc.unsafeRegistry().ctx().erase<RenderTreeState>();
+
+  ASSERT_TRUE(rect.computedSpline().has_value());
+  EXPECT_NEAR(rect.computedSpline()->bounds().width(), 30.0, 1e-3);
+  EXPECT_NEAR(rect.computedPathLength(), 100.0, 1e-3);
 }
 
 TEST_F(SVGInvalidationTests, FullStyleInvalidationPreservesUnchangedComputedPaths) {

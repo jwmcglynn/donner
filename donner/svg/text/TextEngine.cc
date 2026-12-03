@@ -4254,7 +4254,7 @@ std::vector<Entity> TextEngine::refreshFontResources() {
     if (const auto* fsState = registry_.ctx().find<FontMetricFontSizeState>();
         fsState && fsState->present.load(std::memory_order_relaxed)) {
       if (auto* renderState = registry_.ctx().find<components::RenderTreeState>()) {
-        renderState->needsFullStyleRecompute = true;
+        renderState->requestFullStyleRecompute();
       }
     }
   }

@@ -104,12 +104,30 @@ struct DirtyFlagsComponent {
  * `setCanvasSize()`), separate from per-entity dirty flags.
  */
 struct RenderTreeState {
+  /// Request a whole-document restyle and invalidate every pre-render query preparation cohort.
+  void requestFullStyleRecompute() {
+    needsFullStyleRecompute = true;
+    preRenderStylesCurrent = false;
+    preRenderGeometryCurrent = false;
+    preRenderTextGeometryCurrent = false;
+  }
+
   /// True if the render tree needs a full rebuild (structure changed, canvas resized, etc.).
   bool needsFullRebuild = true;
 
   /// True if styles must be recomputed for the whole tree because selector dependencies may be
   /// non-local (for example class/id/attribute changes or tree mutations).
   bool needsFullStyleRecompute = true;
+
+  /// True when a non-rendering public query already refreshed computed styles for the current
+  /// mutation generation. Render dirtiness remains pending until a drawing preparation consumes it.
+  bool preRenderStylesCurrent = true;
+
+  /// True when public geometry queries prepared shape paths for the current pre-render styles.
+  bool preRenderGeometryCurrent = false;
+
+  /// True when stale text-query geometry was retired for the current pre-render styles.
+  bool preRenderTextGeometryCurrent = false;
 
   /// True if the render tree has been built at least once.
   bool hasBeenBuilt = false;
