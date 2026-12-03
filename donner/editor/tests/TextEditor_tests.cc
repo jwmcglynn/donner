@@ -6046,6 +6046,32 @@ TEST_F(TextEditorTests, ProcessFindSelectsMatchAndMovesCursor) {
       << "processFind should move the cursor to the end of the match";
 }
 
+TEST_F(TextEditorTests, ProcessFindMapsBothUtf8ByteOffsetsToVisualColumns) {
+  editor.setText("é\tAß\n\tBeta. é\tAß\n\tBeta.");
+  editor.setCursorPosition(Coordinates(0, 0));
+  for (int expectedLine : {1, 2, 1}) {
+    editor.processFind("aß\n\tbeta", true);
+    EXPECT_EQ(editor.getSelectedText(), "Aß\n\tBeta");
+    EXPECT_EQ(editor.getCursorPosition().line, expectedLine);
+  }
+}
+
+TEST_F(TextEditorTests, ProcessFindRefreshesAfterEditsUndoAndDocumentReplacement) {
+  editor.setText("first");
+  editor.processFind("FIRST", true);
+  editor.insertText("second");
+  editor.setCursorPosition(Coordinates(0, 0));
+  editor.processFind("SECOND", true);
+  EXPECT_EQ(editor.getSelectedText(), "second");
+  editor.undo();
+  editor.setCursorPosition(Coordinates(0, 0));
+  editor.processFind("FIRST", true);
+  EXPECT_EQ(editor.getSelectedText(), "first");
+  editor.setText("third");
+  editor.processFind("THIRD", true);
+  EXPECT_EQ(editor.getSelectedText(), "third");
+}
+
 TEST_F(TextEditorTests, ProcessFindInitialOutsideFrameDoesNotCrash) {
   editor.setText("alpha beta gamma beta");
   editor.setCursorPosition(Coordinates(0, 0));
