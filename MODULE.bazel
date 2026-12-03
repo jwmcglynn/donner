@@ -219,7 +219,7 @@ playwright = use_extension(
 )
 playwright.repo(
     name = "playwright",
-    browsers_json = "//donner/editor/wasm/tests:browsers.1.65.1.json",
+    browsers_json = "//donner/editor/wasm/tests:browsers.1.65.2.json",
     integrity_path_map = {
         "builds/ffmpeg/1013/ffmpeg-linux-arm64.zip": "sha256-RXNg6AOn2NX49/Xs9WKy0zj2tPf4YznQwxk4pFHoh4s=",
         "builds/ffmpeg/1013/ffmpeg-linux.zip": "sha256-7phkNNFY90+12cX/EJICbO7bY/Mk/pC1volGCSa3tnk=",
@@ -247,7 +247,7 @@ playwright.repo(
 )
 
 # rules_playwright 0.5.3 still generates the retired legacy macOS Chromium
-# archive path. Playwright 1.65.1 uses Chrome for Testing for supported macOS
+# archive path. Playwright 1.65.2 uses Chrome for Testing for supported macOS
 # releases, so provide that exact pinned archive to the generated repositories.
 http_file(
     name = "playwright_webkit_mac_arm64",
@@ -264,7 +264,7 @@ http_file(
 )
 
 # rules_playwright 0.5.3 also uses retired Chromium paths on Linux.
-# Playwright 1.65.1 fetches these Chrome for Testing archives instead.
+# Playwright 1.65.2 fetches these Chrome for Testing archives instead.
 http_file(
     name = "playwright_chromium_linux_x64",
     dev_dependency = True,

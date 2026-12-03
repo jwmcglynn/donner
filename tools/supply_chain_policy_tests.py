@@ -38,10 +38,10 @@ from python.runfiles import runfiles
 
 NATIVE_DOWNLOAD_APIS = frozenset({"download", "download_and_extract"})
 # The manifest and archive set are reviewed together; changing either requires a new review.
-REVIEWED_PLAYWRIGHT_MANIFEST = "//donner/editor/wasm/tests:browsers.1.65.1.json"
-REVIEWED_PLAYWRIGHT_MANIFEST_PATH = "donner/editor/wasm/tests/browsers.1.65.1.json"
+REVIEWED_PLAYWRIGHT_MANIFEST = "//donner/editor/wasm/tests:browsers.1.65.2.json"
+REVIEWED_PLAYWRIGHT_MANIFEST_PATH = "donner/editor/wasm/tests/browsers.1.65.2.json"
 REVIEWED_PLAYWRIGHT_MANIFEST_SHA256 = \
-    "51f492242ef6f453ebce4221aa02425fa977b2def0b56f4b3e3f01e44b603805"
+    "c91c86c4e60273ab3b6b3ae3078e03a740262610dd80969724b648d9d42fbf00"
 REVIEWED_PLAYWRIGHT_ARCHIVES = frozenset({
     'builds/ffmpeg/1013/ffmpeg-linux-arm64.zip',
     'builds/ffmpeg/1013/ffmpeg-linux.zip',
@@ -909,7 +909,7 @@ class CheckerTest(unittest.TestCase):
 
     def test_playwright_manifest_identity_is_required_and_literal(self):
         for manifest in (None, '"//other:browsers.json"', 'MANIFEST',
-                         '"//donner/editor/wasm/tests:" + "browsers.1.65.1.json"'):
+                         '"//donner/editor/wasm/tests:" + "browsers.1.65.2.json"'):
             with self.subTest(manifest=manifest):
                 selected = "" if manifest is None else "browsers_json = %s, " % manifest
                 source = self._browser('pw.repo(%sintegrity_path_map = %r)' % (

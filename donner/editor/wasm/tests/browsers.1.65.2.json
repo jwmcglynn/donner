@@ -1,6 +1,6 @@
 {
-  "playwrightVersion": "1.65.1",
-  "comment": "Pinned from playwright-core 1.65.1; update with the npm lock.",
+  "playwrightVersion": "1.65.2",
+  "comment": "Pinned from playwright-core 1.65.2; update with the npm lock.",
   "browsers": [
     {
       "name": "chromium",
