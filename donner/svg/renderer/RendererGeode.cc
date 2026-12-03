@@ -6859,7 +6859,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     geode::GeoEncoder::SceneRecordState recordState;
     if (!encoder->ensureResidentSceneRecord(slot, encoded, geode::GeoEncoder::ScenePaint{color},
                                             rule, deviceFromLocalTransform, recordSlot, recordCache,
-                                            &recordState)) {
+                                            &recordState, true, /*deferRecord=*/true)) {
       return false;
     }
     appendOrOpenSceneBatch(
@@ -7285,7 +7285,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     geode::GeoEncoder::SceneRecordState recordState;
     if (!encoder->ensureResidentSceneRecord(
             entry.slot, entry.encoded, geode::GeoEncoder::ScenePaint{color}, FillRule::NonZero,
-            deviceFromGlyph, recordSlot, recordCache, &recordState)) {
+            deviceFromGlyph, recordSlot, recordCache, &recordState, true, /*deferRecord=*/true)) {
       return false;
     }
 
@@ -7785,17 +7785,25 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       // buffer writes execute before all draws at submit). For
       // primary-slot instances the cached-record compare makes this a
       // no-op when the record is unchanged.
+      geode::GeoEncoder::SceneRecordWrites writes;
+      bool recordsReady = true;
       for (PendingBatch::SceneInstance& inst : batch.sceneInstances) {
         if (inst.slot != nullptr && inst.encoded != nullptr) {
-          (void)encoder->ensureResidentSceneRecord(
+          recordsReady &= encoder->ensureResidentSceneRecord(
               *inst.slot, *inst.encoded, geode::GeoEncoder::ScenePaint{inst.color}, inst.rule,
               inst.deviceFromLocal, inst.recordSlotOverride, inst.recordCacheOverride,
               // Replay what the append captured. Re-reading the slot's paint
               // or the encoder's clip here would take a later draw's state.
-              &inst.recordState, /*publishPaint=*/false);
+              &inst.recordState, /*publishPaint=*/false, /*deferRecord=*/false, &writes);
         }
       }
-      encoder->fillPathSceneBatch(batchColor, batchRule, binding);
+      if (writes.flush(device->runtimeDevice()) && recordsReady) {
+        encoder->fillPathSceneBatch(batchColor, batchRule, binding);
+      } else {
+        for (const auto& inst : batch.sceneInstances) {
+          encoder->releasePreparedSceneAdmission(*inst.encoded);
+        }
+      }
       // The batch now references each instance's record: mark them so a
       // same-frame repeat of any of them gets a fresh temporary record
       // instead of overwriting this batch's content.
@@ -8000,9 +8008,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         resolveSceneRecordSlot(*residentSlot, recordSlotPtr);
     geode::GeoEncoder::SceneRecordState recordState;
     if (sceneEligible && wantsRecord &&
-        encoder->ensureResidentSceneRecord(*residentSlot, *encoded, paint, rule,
-                                           deviceFromLocalTransform, recordSlotPtr,
-                                           /*overrideRecordCache=*/nullptr, &recordState)) {
+        encoder->ensureResidentSceneRecord(
+            *residentSlot, *encoded, paint, rule, deviceFromLocalTransform, recordSlotPtr,
+            /*overrideRecordCache=*/nullptr, &recordState, true, /*deferRecord=*/true)) {
       const geode::GeodeRecordSlab::Slot& effectiveRecordSlot =
           recordSlotPtr != nullptr ? *recordSlotPtr : residentSlot->recordSlot;
       const gpu::BufferRef chunk = residentSlot->buffer;
@@ -8176,10 +8184,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     const geode::GeodeRecordSlab::Slot* firstRecordSlotPtr = nullptr;
     if (!ensureRecordSlot(*first.slot, *pendingBatch->sourceRegistry) ||
         !resolveSceneRecordSlot(*first.slot, firstRecordSlotPtr) ||
-        !encoder->ensureResidentSceneRecord(*first.slot, *first.encoded,
-                                            geode::GeoEncoder::ScenePaint{first.color}, first.rule,
-                                            first.deviceFromLocal, firstRecordSlotPtr,
-                                            /*overrideRecordCache=*/nullptr, &first.recordState)) {
+        !encoder->ensureResidentSceneRecord(
+            *first.slot, *first.encoded, geode::GeoEncoder::ScenePaint{first.color}, first.rule,
+            first.deviceFromLocal, firstRecordSlotPtr,
+            /*overrideRecordCache=*/nullptr, &first.recordState, true, /*deferRecord=*/true)) {
       return false;
     }
     first.slot->lastSceneFrame = currentFrameIndex;

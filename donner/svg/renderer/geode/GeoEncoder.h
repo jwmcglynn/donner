@@ -809,6 +809,21 @@ public:
     float clipRect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   };
 
+  /// Adjacent changed records staged during the final replay of one ordered draw.
+  /// The pending batch owns all mirror pointers until the draw returns.
+  class SceneRecordWrites {
+  public:
+    bool append(gpu::Device& device, const gpu::Buffer& buffer, uint64_t offset,
+                const InstanceRecord& record, std::vector<uint8_t>* mirror);
+    bool flush(gpu::Device& device);
+
+  private:
+    const gpu::Buffer* buffer_ = nullptr;
+    uint64_t offset_ = 0;
+    std::vector<InstanceRecord> records_;
+    std::vector<std::vector<uint8_t>*> mirrors_;
+  };
+
   /**
    * Ensure a resident slot's geometry is uploaded and its instance record
    * (record-slab slot, chunk-relative bases, transform-bearing) is current
@@ -844,14 +859,17 @@ public:
    *   and paint scalars; false to replay `recordState` instead. A batch's
    *   flush-time re-ensure passes false, because by then the slot's paint may
    *   belong to a later draw and the encoder's clip may have moved on.
-   * @return True when the slot is resident and current.
+   * @param deferRecord Capture paint and clip now and publish the record when the batch replays.
+   * @param writes Optional destination for adjacent records during final batch replay.
+   * @return True when the slot is ready for the requested phase.
    */
   bool ensureResidentSceneRecord(GeodeResidentSlot& slot, const EncodedPath& encoded,
                                  const ScenePaint& paint, FillRule rule,
                                  const Transform2d& recordTransform,
                                  const GeodeRecordSlab::Slot* recordSlotOverride = nullptr,
                                  std::vector<uint8_t>* overrideRecordCache = nullptr,
-                                 SceneRecordState* recordState = nullptr, bool publishPaint = true);
+                                 SceneRecordState* recordState = nullptr, bool publishPaint = true,
+                                 bool deferRecord = false, SceneRecordWrites* writes = nullptr);
 
   /** Cancel one prepared scene instance before demoting it to a different draw path. */
   void releasePreparedSceneAdmission(const EncodedPath& encoded);
