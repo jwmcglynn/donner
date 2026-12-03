@@ -4628,6 +4628,7 @@ bool StyleSystem::invalidateFontMetricStyles(Registry& registry) {
   }
   discardComputedStyles(registry);
   return true;
+}
 
 void StyleSystem::preparePendingStylesForPublicQuery(Registry& registry) {
   auto* state = registry.ctx().find<RenderTreeState>();
