@@ -1,11 +1,17 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <fstream>
+#include <iterator>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/tests/Runfiles.h"
+#include "donner/css/FontFace.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGRectElement.h"
@@ -14,6 +20,7 @@
 #include "donner/svg/SVGUnknownElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/PathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
@@ -1640,6 +1647,46 @@ TEST_F(SVGInvalidationTests, TextQueryRefreshesReferencedPathAfterStylesheetEdit
   sheet->cast<SVGStyleElement>().setContents("");
   EXPECT_NEAR(text.getStartPositionOfChar(0).x, before - 60.0, 1e-5);
   EXPECT_TRUE(doc.hasPendingRenderInvalidation());
+}
+
+TEST_F(SVGInvalidationTests, FirstTextPathQueryUsesPinnedFontMetricsForReferencedShape) {
+  const auto makeDocument = [&] {
+    auto doc = parseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <rect id="track" x="1ch" y="30" width="120" height="20"
+            font-family="MetricNotoSans" font-size="40"/>
+      <text id="label"><textPath href="#track">ABC</textPath></text>
+    </svg>)svg");
+    const std::string path =
+        Runfiles::instance().Rlocation("third_party/resvg-test-suite/fonts/NotoSans-Regular.ttf");
+    std::ifstream file(path, std::ios::binary);
+    EXPECT_TRUE(file.good());
+    const auto bytes = std::make_shared<const std::vector<uint8_t>>(
+        std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    EXPECT_FALSE(bytes->empty());
+    css::FontFaceSource source;
+    source.kind = css::FontFaceSource::Kind::Data;
+    source.payload = bytes;
+    source.trusted = true;
+    css::FontFace face;
+    face.familyName = RcString("MetricNotoSans");
+    face.sources.push_back(std::move(source));
+    doc.registry().ctx().get<components::ResourceManagerContext>().addFontFaces(
+        std::span<const css::FontFace>(&face, 1));
+    return doc;
+  };
+
+  auto fresh = makeDocument();
+  const double freshX =
+      fresh.querySelector("#label")->cast<SVGTextElement>().getStartPositionOfChar(0).x;
+
+  auto warmed = makeDocument();
+  ASSERT_THAT(warmed.querySelector("#track")->cast<SVGGeometryElement>().computedSpline(),
+              testing::Optional(testing::_));
+  const double warmedX =
+      warmed.querySelector("#label")->cast<SVGTextElement>().getStartPositionOfChar(0).x;
+
+  EXPECT_THAT(freshX, testing::DoubleNear(warmedX, 1e-6));
+  EXPECT_GT(freshX, 20.0) << "Noto Sans 1ch must not use the 0.5em fallback";
 }
 
 TEST_F(SVGInvalidationTests, TextQueryRefreshesViewportAfterStylesheetEdit) {

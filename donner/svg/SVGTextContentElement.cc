@@ -11,6 +11,7 @@
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextPathComponent.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/text/TextEngine.h"
 
@@ -24,6 +25,9 @@ TextEngine& getPreparedTextEngine(EntityHandle handle) {
   if (registry.view<const components::TextPathComponent>().empty()) {
     components::LayoutSystem::preparePendingLayoutForPublicQuery(registry);
   } else {
+    if (!registry.ctx().contains<FontMetricsProvider>()) {
+      TextEngine::ensureDocumentFontsPrepared(registry);
+    }
     components::ShapeSystem::preparePendingGeometryForPublicQuery(registry);
   }
   if (auto* state = registry.ctx().find<components::RenderTreeState>();

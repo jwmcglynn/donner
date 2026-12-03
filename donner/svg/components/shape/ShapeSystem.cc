@@ -1120,6 +1120,8 @@ void ShapeSystem::preparePendingGeometryForPublicQuery(Registry& registry) {
   auto* state = registry.ctx().find<RenderTreeState>();
   if (state && !state->preRenderGeometryCurrent) {
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+    StyleSystem().computeAllStyles(registry, disabledSink,
+                                   StyleSystem::FullRestyle::ComputeMissing);
     ShapeSystem().instantiateAllComputedPaths(registry, disabledSink);
     state->preRenderGeometryCurrent = true;
   }
