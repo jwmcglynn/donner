@@ -27,6 +27,8 @@ SITE_URL = "https://jwmcglynn.github.io/donner/"
 # window so back-to-back main publications do not time out behind a warm edge cache.
 LIVE_PROPAGATION_SECONDS = 660
 LIVE_PROPAGATION_ATTEMPTS = 132
+SITE_READ_ATTEMPTS = 3
+SITE_READ_BACKOFF_SECONDS = 1.0
 
 
 def _gh(argv: list[str], stream=None, **kwargs) -> subprocess.CompletedProcess:
@@ -368,17 +370,56 @@ def _https_response(url: str, headers: dict, timeout: float = 30):
     return urllib.request.build_opener(_NoRedirects()).open(request, timeout=timeout)
 
 
+def _site_pause(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _read_site_once(url: str, limit: int, deadline: float | None,
+                    check_prefix: str | None) -> bytes:
+    with _https_response(url, {"Cache-Control": "no-cache"},
+                         timeout=_request_timeout(deadline)) as response:
+        if check_prefix is not None:
+            site.require(response.geturl().startswith(check_prefix),
+                         "live file redirected outside docs")
+        return _read_body(response, limit, deadline)
+
+
+def _retry_backoff_delay(attempt: int, deadline: float | None) -> float | None:
+    if attempt >= SITE_READ_ATTEMPTS - 1:
+        return None
+    delay = SITE_READ_BACKOFF_SECONDS * (2 ** attempt)
+    if deadline is not None and (deadline - time.monotonic()) <= delay:
+        return None
+    return delay
+
+
+def _read_site_url(url: str, limit: int, *, deadline: float | None = None,
+                   allow_not_found: bool = False, check_prefix: str | None = None) -> bytes | None:
+    for attempt in range(SITE_READ_ATTEMPTS):
+        try:
+            return _read_site_once(url, limit, deadline, check_prefix)
+        except urllib.error.HTTPError as error:
+            if allow_not_found and error.code == 404:
+                return None
+            if error.code < 500 and error.code != 429:
+                raise
+            transient: Exception = error
+        except (TimeoutError, urllib.error.URLError, http.client.HTTPException, OSError) as error:
+            transient = error
+        delay = _retry_backoff_delay(attempt, deadline)
+        if delay is None:
+            raise transient
+        _site_pause(delay)
+    raise AssertionError("unreachable")
+
+
 def live_marker(url: str = SITE_URL, *, deadline: float | None = None) -> dict | None:
-    try:
-        with _https_response(url + "docs-site.json", {"Cache-Control": "no-cache"},
-                             timeout=_request_timeout(deadline)) as response:
-            data = _read_body(response, site.MAX_FILE, deadline)
-        site.require(len(data) <= site.MAX_FILE, "live marker is oversized")
-        return json.loads(data)
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            return None
-        raise
+    data = _read_site_url(url + "docs-site.json", site.MAX_FILE,
+                          deadline=deadline, allow_not_found=True)
+    if data is None:
+        return None
+    site.require(len(data) <= site.MAX_FILE, "live marker is oversized")
+    return json.loads(data)
 
 
 def deploy(artifact_id: int, commit: str, api, wait=time.sleep, receipt: Path | None = None) -> str:
@@ -728,11 +769,8 @@ def _read_body(response, limit: int, deadline: float | None) -> bytes:
 
 def _live_file(name: str, limit=site.MAX_FILE, *, deadline: float | None = None) -> bytes:
     site.safe_path(name)
-    with _https_response(SITE_URL + name, {"Cache-Control": "no-cache"},
-                         timeout=_request_timeout(deadline)) as response:
-        site.require(response.geturl().startswith(SITE_URL), "live file redirected outside docs")
-        data = _read_body(response, limit, deadline)
-    site.require(len(data) <= limit, "live file is oversized")
+    data = _read_site_url(SITE_URL + name, limit, deadline=deadline, check_prefix=SITE_URL)
+    site.require(data is not None and len(data) <= limit, "live file is oversized")
     return data
 
 
@@ -1020,15 +1058,63 @@ def _bundle_attestation(path: Path, bundle: Path, commit: str, output: Path) -> 
                         "--deny-self-hosted-runners", "--format", "json"], stdout=stream)
 
 
-def _auto_artifact(name: str, work: Path, output: Path) -> None:
-    run_id = int(os.environ["GITHUB_RUN_ID"])
-    artifacts = github_json(f"{store.REPO}/actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
-    selected = [value for value in artifacts if value["name"] == name and value["expired"] is False]
+def _auto_artifact(name: str, work: Path, output: Path,
+                   artifacts: list[dict] | None = None) -> None:
+    if artifacts is None:
+        run_id = int(os.environ["GITHUB_RUN_ID"])
+        artifacts = github_json(f"{store.REPO}/actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
+    selected = [value for value in artifacts
+                if value.get("name") == name and value.get("expired") is False]
     site.require(len(selected) == 1, "automatic handoff artifact is missing or ambiguous")
     archive = work / (name + ".zip")
     candidate._download_checked(selected[0]["id"], selected[0]["digest"].removeprefix("sha256:"),
                                 archive, download, "automatic handoff")
     _extract_payload(archive, output)
+
+
+def _trusted_auto_run_attempt(run: dict, run_id: int, attempt: int, commit: str,
+                              *, require_in_progress: bool) -> bool:
+    return (run.get("id") == run_id and run.get("run_attempt") == attempt
+            and run.get("path") == WORKFLOW and run.get("event") == "workflow_run"
+            and run.get("head_branch") == "main" and run.get("head_sha") == commit
+            and (run.get("repository") or {}).get("full_name") == "jwmcglynn/donner"
+            and (not require_in_progress or run.get("status") == "in_progress"))
+
+
+def _prior_handoff_attempt(counts: dict[str, int], attempt: int) -> int:
+    prefix = "docs-site-payload-"
+    candidates = []
+    for name, count in counts.items():
+        if not name.startswith(prefix) or count != 1:
+            continue
+        suffix = name[len(prefix):]
+        if not (suffix.isascii() and suffix.isdecimal() and not suffix.startswith("0")):
+            continue
+        prior_attempt = int(suffix)
+        if 1 <= prior_attempt < attempt and counts.get(f"docs-site-attestation-{prior_attempt}") == 1:
+            candidates.append(prior_attempt)
+    site.require(bool(candidates), "automatic handoff artifact is missing or ambiguous")
+    return max(candidates)
+
+
+def _resolve_auto_handoff_attempt(artifacts: list[dict], run_id: int, attempt: int, commit: str) -> int:
+    counts: dict[str, int] = {}
+    for value in artifacts:
+        if value.get("expired") is False:
+            name = value.get("name", "")
+            counts[name] = counts.get(name, 0) + 1
+    current_payload = f"docs-site-payload-{attempt}"
+    current_proof = f"docs-site-attestation-{attempt}"
+    if counts.get(current_payload, 0) > 0 or counts.get(current_proof, 0) > 0:
+        site.require(counts.get(current_payload) == 1 and counts.get(current_proof) == 1,
+                     "automatic handoff artifact is missing or ambiguous")
+        return attempt
+    handoff_attempt = _prior_handoff_attempt(counts, attempt)
+    source_run = github_json(f"{store.REPO}/actions/runs/{run_id}/attempts/{handoff_attempt}")
+    site.require(_trusted_auto_run_attempt(source_run, run_id, handoff_attempt, commit,
+                                           require_in_progress=False),
+                 "automatic handoff is not this trusted workflow run")
+    return handoff_attempt
 
 
 def _fetch_auto_composition(expected: str, work: Path) -> dict:
@@ -1037,20 +1123,19 @@ def _fetch_auto_composition(expected: str, work: Path) -> dict:
     run_id, attempt = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
     commit = os.environ["GITHUB_SHA"]
     run = github_json(f"{store.REPO}/actions/runs/{run_id}/attempts/{attempt}")
-    site.require(run.get("id") == run_id and run.get("run_attempt") == attempt
-                 and run.get("path") == WORKFLOW and run.get("event") == "workflow_run"
-                 and run.get("head_branch") == "main" and run.get("head_sha") == commit
-                 and run.get("repository", {}).get("full_name") == "jwmcglynn/donner"
-                 and run.get("status") == "in_progress", "automatic handoff is not this trusted workflow run")
-    _auto_artifact(f"docs-site-payload-{attempt}", work, work / "payload")
-    _auto_artifact(f"docs-site-attestation-{attempt}", work, work / "proof")
+    site.require(_trusted_auto_run_attempt(run, run_id, attempt, commit, require_in_progress=True),
+                 "automatic handoff is not this trusted workflow run")
+    artifacts = github_json(f"{store.REPO}/actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
+    handoff_attempt = _resolve_auto_handoff_attempt(artifacts, run_id, attempt, commit)
+    _auto_artifact(f"docs-site-payload-{handoff_attempt}", work, work / "payload", artifacts=artifacts)
+    _auto_artifact(f"docs-site-attestation-{handoff_attempt}", work, work / "proof", artifacts=artifacts)
     site.require(set(site.inventory(work / "proof")) == {"bundle.json"}, "unexpected automatic proof files")
     bundle = work / "proof/bundle.json"
     path = work / "payload/composition.json"
     site.require(bcr_source.digest(path) == expected, "automatic composition record differs")
     _bundle_attestation(path, bundle, commit, work / "composition-attestation.json")
     record = site.read_json(path)
-    site.require(record["run_id"] == run_id and record["attempt"] == attempt
+    site.require(record["run_id"] == run_id and record["attempt"] == handoff_attempt
                  and record["workflow_commit"] == commit, "automatic composition identity differs")
     files = site.inventory(work / "payload", store.CHUNK)
     files.pop("composition.json")

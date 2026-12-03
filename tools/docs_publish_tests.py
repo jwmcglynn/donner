@@ -1301,6 +1301,316 @@ class DocsPublishTest(unittest.TestCase):
                          {"kind": "legacy", "index_sha256": bootstrap["observed_index_sha256"]})
         self.assertEqual(boot_plan["recovery_identity"], recovery_identity)
 
+    def test_site_reads_retry_transient_timeouts_and_5xx_with_bounded_backoff(self):
+        class _FakeResponse:
+            def __init__(self, body: bytes, url: str = publish.SITE_URL + "index.html"):
+                self._body = body
+                self._url = url
+                self._pos = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def geturl(self):
+                return self._url
+
+            def read(self, size: int = -1):
+                chunk = self._body[self._pos:] if size < 0 else self._body[self._pos:self._pos + size]
+                self._pos += len(chunk)
+                return chunk
+
+            def read1(self, size: int = -1):
+                return self.read(size)
+
+        pauses = []
+        marker_payload = site.canonical({"manifest_sha256": "a" * 64, "files": {}})
+        with mock.patch.object(
+            publish,
+            "_https_response",
+            side_effect=[
+                TimeoutError("The read operation timed out"),
+                publish.urllib.error.HTTPError(publish.SITE_URL + "docs-site.json", 503, "Service Unavailable", {}, None),
+                _FakeResponse(marker_payload, publish.SITE_URL + "docs-site.json"),
+            ],
+        ) as opener, mock.patch.object(publish, "_site_pause", side_effect=pauses.append):
+            marker = publish.live_marker()
+        self.assertEqual(marker, {"manifest_sha256": "a" * 64, "files": {}})
+        self.assertEqual(opener.call_count, 3)
+        self.assertEqual(pauses, [1.0, 2.0])
+
+        file_pauses = []
+        with mock.patch.object(
+            publish,
+            "_https_response",
+            side_effect=[
+                TimeoutError("The read operation timed out"),
+                publish.urllib.error.HTTPError(
+                    publish.SITE_URL + "index.html", 429, "Too Many Requests", {}, None),
+                _FakeResponse(b"<html>ok</html>", publish.SITE_URL + "index.html"),
+            ],
+        ) as opener, mock.patch.object(publish, "_site_pause", side_effect=file_pauses.append):
+            self.assertEqual(publish._live_file("index.html"), b"<html>ok</html>")
+        self.assertEqual(opener.call_count, 3)
+        self.assertEqual(file_pauses, [1.0, 2.0])
+
+        class _MidBodyTimeoutResponse(_FakeResponse):
+            def read(self, size: int = -1):
+                raise TimeoutError("mid-body read timed out")
+
+        body_pauses = []
+        with mock.patch.object(
+            publish,
+            "_https_response",
+            side_effect=[
+                _MidBodyTimeoutResponse(b"", publish.SITE_URL + "index.html"),
+                _FakeResponse(b"<html>recovered</html>", publish.SITE_URL + "index.html"),
+            ],
+        ) as opener, mock.patch.object(publish, "_site_pause", side_effect=body_pauses.append):
+            self.assertEqual(publish._live_file("index.html"), b"<html>recovered</html>")
+        self.assertEqual(opener.call_count, 2)
+        self.assertEqual(body_pauses, [1.0])
+
+    def test_site_reads_fail_closed_after_retry_budget_or_non_transient_error(self):
+        pauses = []
+        with mock.patch.object(
+            publish,
+            "_https_response",
+            side_effect=TimeoutError("The read operation timed out"),
+        ) as opener, mock.patch.object(publish, "_site_pause", side_effect=pauses.append), \
+             self.assertRaisesRegex(TimeoutError, "timed out"):
+            publish.live_marker()
+        self.assertEqual(opener.call_count, publish.SITE_READ_ATTEMPTS)
+        self.assertEqual(pauses, [1.0, 2.0])
+
+        not_found_pauses = []
+        with mock.patch.object(
+            publish,
+            "_https_response",
+            side_effect=publish.urllib.error.HTTPError(
+                publish.SITE_URL + "docs-site.json", 404, "Not Found", {}, None),
+        ) as opener, mock.patch.object(publish, "_site_pause", side_effect=not_found_pauses.append):
+            self.assertIsNone(publish.live_marker())
+        self.assertEqual(opener.call_count, 1)
+        self.assertEqual(not_found_pauses, [])
+
+        redirect_pauses = []
+        with mock.patch.object(
+            publish,
+            "_https_response",
+            side_effect=ValueError("HTTPS redirects are not allowed"),
+        ) as opener, mock.patch.object(publish, "_site_pause", side_effect=redirect_pauses.append), \
+             self.assertRaisesRegex(ValueError, "redirects"):
+            publish._live_file("index.html")
+        self.assertEqual(opener.call_count, 1)
+        self.assertEqual(redirect_pauses, [])
+
+        forbidden_pauses = []
+        with mock.patch.object(
+            publish,
+            "_https_response",
+            side_effect=publish.urllib.error.HTTPError(
+                publish.SITE_URL + "index.html", 403, "Forbidden", {}, None),
+        ) as opener, mock.patch.object(publish, "_site_pause", side_effect=forbidden_pauses.append), \
+             self.assertRaises(publish.urllib.error.HTTPError):
+            publish._live_file("index.html")
+        self.assertEqual(opener.call_count, 1)
+        self.assertEqual(forbidden_pauses, [])
+
+        deadline_pauses = []
+        short_deadline = publish.time.monotonic() + 0.5
+        with mock.patch.object(
+            publish,
+            "_https_response",
+            side_effect=TimeoutError("The read operation timed out"),
+        ) as opener, mock.patch.object(publish, "_site_pause", side_effect=deadline_pauses.append), \
+             self.assertRaisesRegex(TimeoutError, "timed out"):
+            publish.live_marker(deadline=short_deadline)
+        self.assertEqual(opener.call_count, 1)
+        self.assertEqual(deadline_pauses, [])
+
+    def test_automatic_handoff_recovers_prior_attempt_on_failed_job_rerun(self):
+        env = {**self.automatic_environment(), "GITHUB_RUN_ATTEMPT": "2"}
+        commit = env["GITHUB_SHA"]
+        run_id = int(env["GITHUB_RUN_ID"])
+        run_attempt_2 = {
+            "id": run_id,
+            "run_attempt": 2,
+            "path": publish.WORKFLOW,
+            "event": "workflow_run",
+            "head_branch": "main",
+            "head_sha": commit,
+            "repository": {"full_name": "jwmcglynn/donner"},
+            "status": "in_progress",
+        }
+        run_attempt_1 = {**run_attempt_2, "run_attempt": 1, "status": "completed"}
+        artifacts = {
+            "artifacts": [
+                {"id": 101, "name": "docs-site-payload-1", "expired": False, "digest": "sha256:" + "1" * 64},
+                {"id": 102, "name": "docs-site-attestation-1", "expired": False, "digest": "sha256:" + "2" * 64},
+            ]
+        }
+        record = {
+            "run_id": run_id,
+            "attempt": 1,
+            "workflow_commit": commit,
+            "payload_files": {"selection.json": site.digest(b"{}")},
+            "archive_sha256": "c" * 64,
+        }
+        record_bytes = site.canonical(record)
+        expected = site.digest(record_bytes)
+
+        def fake_github_json(url: str):
+            if url.endswith(f"/runs/{run_id}/attempts/2"):
+                return run_attempt_2
+            if url.endswith(f"/runs/{run_id}/attempts/1"):
+                return run_attempt_1
+            if f"/runs/{run_id}/artifacts" in url:
+                return artifacts
+            raise AssertionError(f"unexpected URL: {url}")
+
+        def fake_auto_artifact(name: str, work: Path, output: Path, artifacts=None):
+            output.mkdir(parents=True, exist_ok=True)
+            if name == "docs-site-payload-1":
+                (output / "composition.json").write_bytes(record_bytes)
+                (output / "selection.json").write_bytes(b"{}")
+            elif name == "docs-site-attestation-1":
+                (output / "bundle.json").write_bytes(b"{}")
+            else:
+                raise AssertionError(f"unexpected artifact name: {name}")
+
+        work = self.root / "auto-rerun"
+        work.mkdir()
+        with mock.patch.dict(os.environ, env), \
+             mock.patch.object(publish, "github_json", side_effect=fake_github_json), \
+             mock.patch.object(publish, "_auto_artifact", side_effect=fake_auto_artifact), \
+             mock.patch.object(publish, "_bundle_attestation") as attest, \
+             mock.patch.object(publish, "_fetch_pages") as fetch_pages:
+            fetched = publish._fetch_auto_composition(expected, work)
+        self.assertEqual(fetched, record)
+        attest.assert_called_once()
+        fetch_pages.assert_called_once()
+
+        both_artifacts = {
+            "artifacts": [
+                {"id": 101, "name": "docs-site-payload-1", "expired": False, "digest": "sha256:" + "1" * 64},
+                {"id": 102, "name": "docs-site-attestation-1", "expired": False, "digest": "sha256:" + "2" * 64},
+                {"id": 201, "name": "docs-site-payload-2", "expired": False, "digest": "sha256:" + "3" * 64},
+                {"id": 202, "name": "docs-site-attestation-2", "expired": False, "digest": "sha256:" + "4" * 64},
+            ]
+        }
+        record_attempt_2 = {**record, "attempt": 2}
+        record_attempt_2_bytes = site.canonical(record_attempt_2)
+        expected_2 = site.digest(record_attempt_2_bytes)
+
+        def fake_github_json_current(url: str):
+            if url.endswith(f"/runs/{run_id}/attempts/2"):
+                return run_attempt_2
+            if f"/runs/{run_id}/artifacts" in url:
+                return both_artifacts
+            raise AssertionError(f"unexpected URL: {url}")
+
+        def fake_auto_artifact_current(name: str, work: Path, output: Path, artifacts=None):
+            output.mkdir(parents=True, exist_ok=True)
+            if name == "docs-site-payload-2":
+                (output / "composition.json").write_bytes(record_attempt_2_bytes)
+                (output / "selection.json").write_bytes(b"{}")
+            elif name == "docs-site-attestation-2":
+                (output / "bundle.json").write_bytes(b"{}")
+            else:
+                raise AssertionError(f"unexpected artifact name: {name}")
+
+        work_current = self.root / "auto-rerun-current"
+        work_current.mkdir()
+        with mock.patch.dict(os.environ, env), \
+             mock.patch.object(publish, "github_json", side_effect=fake_github_json_current), \
+             mock.patch.object(publish, "_auto_artifact", side_effect=fake_auto_artifact_current), \
+             mock.patch.object(publish, "_bundle_attestation") as attest_2, \
+             mock.patch.object(publish, "_fetch_pages") as fetch_pages_2:
+            fetched_2 = publish._fetch_auto_composition(expected_2, work_current)
+        self.assertEqual(fetched_2, record_attempt_2)
+        attest_2.assert_called_once()
+        fetch_pages_2.assert_called_once()
+
+    def test_automatic_handoff_rejects_untrusted_prior_attempt_or_future_attempt_artifacts(self):
+        env = {**self.automatic_environment(), "GITHUB_RUN_ATTEMPT": "2"}
+        commit = env["GITHUB_SHA"]
+        run_id = int(env["GITHUB_RUN_ID"])
+        run_attempt_2 = {
+            "id": run_id,
+            "run_attempt": 2,
+            "path": publish.WORKFLOW,
+            "event": "workflow_run",
+            "head_branch": "main",
+            "head_sha": commit,
+            "repository": {"full_name": "jwmcglynn/donner"},
+            "status": "in_progress",
+        }
+
+        future_artifacts = {
+            "artifacts": [
+                {"id": 201, "name": "docs-site-payload-3", "expired": False, "digest": "sha256:" + "1" * 64},
+                {"id": 202, "name": "docs-site-attestation-3", "expired": False, "digest": "sha256:" + "2" * 64},
+            ]
+        }
+        with mock.patch.dict(os.environ, env), \
+             mock.patch.object(publish, "github_json", side_effect=[run_attempt_2, future_artifacts]), \
+             self.assertRaisesRegex(ValueError, "missing or ambiguous"):
+            publish._fetch_auto_composition("a" * 64, self.root / "future-rerun")
+
+        prior_artifacts = {
+            "artifacts": [
+                {"id": 101, "name": "docs-site-payload-1", "expired": False, "digest": "sha256:" + "1" * 64},
+                {"id": 102, "name": "docs-site-attestation-1", "expired": False, "digest": "sha256:" + "2" * 64},
+            ]
+        }
+        wrong_commit_attempt_1 = {**run_attempt_2, "run_attempt": 1, "head_sha": "9" * 40}
+        with mock.patch.dict(os.environ, env), \
+             mock.patch.object(
+                 publish,
+                 "github_json",
+                 side_effect=[run_attempt_2, prior_artifacts, wrong_commit_attempt_1],
+             ), \
+             self.assertRaisesRegex(ValueError, "not this trusted workflow run"):
+            publish._fetch_auto_composition("a" * 64, self.root / "wrong-commit-rerun")
+
+        partial_current_artifacts = {
+            "artifacts": [
+                {"id": 101, "name": "docs-site-payload-1", "expired": False, "digest": "sha256:" + "1" * 64},
+                {"id": 102, "name": "docs-site-attestation-1", "expired": False, "digest": "sha256:" + "2" * 64},
+                {"id": 201, "name": "docs-site-payload-2", "expired": False, "digest": "sha256:" + "3" * 64},
+            ]
+        }
+        with mock.patch.dict(os.environ, env), \
+             mock.patch.object(publish, "github_json", side_effect=[run_attempt_2, partial_current_artifacts]), \
+             self.assertRaisesRegex(ValueError, "missing or ambiguous"):
+            publish._fetch_auto_composition("a" * 64, self.root / "partial-current-rerun")
+
+        duplicate_prior_artifacts = {
+            "artifacts": [
+                {"id": 101, "name": "docs-site-payload-1", "expired": False, "digest": "sha256:" + "1" * 64},
+                {"id": 103, "name": "docs-site-payload-1", "expired": False, "digest": "sha256:" + "1" * 64},
+                {"id": 102, "name": "docs-site-attestation-1", "expired": False, "digest": "sha256:" + "2" * 64},
+            ]
+        }
+        with mock.patch.dict(os.environ, env), \
+             mock.patch.object(publish, "github_json", side_effect=[run_attempt_2, duplicate_prior_artifacts]), \
+             self.assertRaisesRegex(ValueError, "missing or ambiguous"):
+            publish._fetch_auto_composition("a" * 64, self.root / "duplicate-prior-rerun")
+
+        zero_attempt_artifacts = {
+            "artifacts": [
+                {"id": 100, "name": "docs-site-payload-0", "expired": False, "digest": "sha256:" + "1" * 64},
+                {"id": 101, "name": "docs-site-attestation-0", "expired": False, "digest": "sha256:" + "2" * 64},
+            ]
+        }
+        with mock.patch.dict(os.environ, env), \
+             mock.patch.object(publish, "github_json", side_effect=[run_attempt_2, zero_attempt_artifacts]), \
+             self.assertRaisesRegex(ValueError, "missing or ambiguous"):
+            publish._fetch_auto_composition("a" * 64, self.root / "zero-attempt-rerun")
+
 
 if __name__ == "__main__":
     unittest.main()
