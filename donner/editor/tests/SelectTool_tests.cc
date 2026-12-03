@@ -1592,6 +1592,41 @@ TEST_F(SelectToolTest, DoubleClickInsideCurrentScopeEntersNestedGroupOnly) {
   EXPECT_TRUE(selectionIs("#leaf"));
 }
 
+TEST_F(SelectToolTest, DoubleClickLayerChildEntersLayerAndMovesOnlyThatChild) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">
+    <g id="lightning"><rect id="bolt" x="10" y="10" width="20" height="20"/>
+      <rect id="sibling" x="60" y="10" width="20" height="20"/></g>
+  </svg>)svg");
+
+  const Vector2d point(20, 20);
+  tool.onMouseDown(app, point, MouseModifiers{.doubleClick = true});
+  tool.onMouseUp(app, point);
+  ASSERT_THAT(app.editingScope(), testing::Optional(elementById("#lightning")));
+  EXPECT_THAT(selectedElementIds(), testing::ElementsAre("bolt"));
+
+  drag(point, Vector2d(27, 23));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_EQ(transformOf("#bolt"), Transform2d::Translate(7, 3));
+  EXPECT_EQ(transformOf("#sibling"), Transform2d());
+  EXPECT_EQ(transformOf("#lightning"), Transform2d());
+}
+
+TEST_F(SelectToolTest, DoubleClickOutsideGroupExitsOnlyTheInnermostFocus) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">
+    <g id="outer"><g id="inner"><rect id="leaf" x="10" y="10" width="20" height="20"/></g>
+      <rect id="sibling" x="60" y="10" width="20" height="20"/></g>
+  </svg>)svg");
+  ASSERT_TRUE(app.enterGroupEdit(elementById("#outer")));
+  ASSERT_TRUE(app.enterGroupEdit(elementById("#inner")));
+  const Vector2d point(70, 20);
+  quickClick(point);
+  EXPECT_THAT(app.editingScope(), testing::Optional(elementById("#inner")));
+  tool.onMouseDown(app, point, MouseModifiers{.doubleClick = true});
+  tool.onMouseUp(app, point);
+  EXPECT_THAT(app.editingScope(), testing::Optional(elementById("#outer")));
+  EXPECT_THAT(selectedElementIds(), testing::ElementsAre("inner"));
+}
+
 TEST_F(SelectToolTest, ClickInsideCompositeEditingScopeDoesNotSelectScope) {
   constexpr std::string_view kCompositeScopeSvg =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">

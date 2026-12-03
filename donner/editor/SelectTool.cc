@@ -109,7 +109,8 @@ std::optional<Transform2d> RotateTransform(const Vector2d& center, double startA
 
 // Root groups are layers. Select the outermost group inside the current layer or edit scope.
 svg::SVGElement GroupSelectionTarget(const svg::SVGElement& hit, const svg::SVGElement& root,
-                                     const std::optional<svg::SVGElement>& scope) {
+                                     const std::optional<svg::SVGElement>& scope,
+                                     bool rootGroupsAreLayers = true) {
   const svg::SVGElement boundary = scope.value_or(root);
   if (hit == boundary) {
     return hit;
@@ -120,7 +121,7 @@ svg::SVGElement GroupSelectionTarget(const svg::SVGElement& hit, const svg::SVGE
     if (parent->tryType() != svg::ElementType::G) {
       continue;
     }
-    if (!scope && parent->parentElement() == root) {
+    if (rootGroupsAreLayers && !scope && parent->parentElement() == root) {
       break;
     }
     target = *parent;
@@ -303,16 +304,31 @@ bool SelectTool::clickHitsImmediatelySelectableElement(EditorApp& editor,
   return hit.has_value() && !IsLocked(*hit);
 }
 
-bool SelectTool::enterFocusForHit(EditorApp& editor, const svg::SVGElement& hit,
-                                  const svg::SVGElement& selection) {
-  if (IsLocked(hit)) {
+bool SelectTool::handleFocusDoubleClick(EditorApp& editor,
+                                        const std::optional<svg::SVGElement>& hit) {
+  if (!hit) {
+    return editor.exitGroupEdit();
+  }
+  if (IsLocked(*hit)) {
     return false;
   }
-  if (selection.tryType() == svg::ElementType::G && editor.enterGroupEdit(selection)) {
-    editor.setSelection(selectionTarget(editor, hit));
-    return true;
+  svg::SVGElement target = selectionTarget(editor, *hit);
+  if (target.tryType() == svg::ElementType::Use) {
+    return editor.enterUseEdit(target);
   }
-  return selection.tryType() == svg::ElementType::Use && editor.enterUseEdit(selection);
+  if (!directSelection_ && target == *hit && !editor.editingScope()) {
+    // Single clicks select artwork within a layer. Double-click can isolate the layer itself.
+    const auto& doc = editor.document().document();
+    target = doc.withReadAccess([&](svg::DocumentReadAccess&) {
+      return GroupSelectionTarget(*hit, doc.svgElement(), std::nullopt,
+                                  /*rootGroupsAreLayers=*/false);
+    });
+  }
+  if (target.tryType() != svg::ElementType::G || !editor.enterGroupEdit(target)) {
+    return false;
+  }
+  editor.setSelection(selectionTarget(editor, *hit));
+  return true;
 }
 
 void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
@@ -395,7 +411,10 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
     }
   }
 
-  auto hit = editor.hitTest(documentPoint);
+  const auto hit = editor.hitTest(documentPoint);
+  if (modifiers.doubleClick && handleFocusDoubleClick(editor, hit)) {
+    return;
+  }
 
   // Snapshot-safe fallback for clicks inside the selected element's
   // bbox that miss its geometric path: clicking on the transparent
@@ -435,10 +454,6 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
   }
 
   const svg::SVGElement element = selectionTarget(editor, *hit);
-  if (modifiers.doubleClick && enterFocusForHit(editor, *hit, element)) {
-    return;
-  }
-
   if (modifiers.shift) {
     if (IsLocked(*hit)) {
       requestLockedRejectionFlash(*hit);

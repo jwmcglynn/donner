@@ -911,6 +911,15 @@ SelectionChromeSnapshot OverlayRenderer::withLivePathGeometry(SelectionChromeSna
   return snapshot;
 }
 
+namespace {
+
+bool ShouldCaptureSelection(std::span<const svg::SVGElement> selection,
+                            SelectionChromeDetail detail) {
+  return !selection.empty() && detail != SelectionChromeDetail::Hidden;
+}
+
+}  // namespace
+
 SelectionChromeSnapshot OverlayRenderer::captureChromeSnapshot(
     std::span<const svg::SVGElement> selection, const std::optional<Box2d>& marqueeRectDoc,
     const Transform2d& canvasFromDoc,
@@ -965,7 +974,7 @@ SelectionChromeSnapshot OverlayRenderer::captureChromeSnapshot(
                       AppendChromeItemsOptions{.includePathPointChrome = false});
   }
 
-  if (selection.empty()) {
+  if (!ShouldCaptureSelection(selection, selectionDetail)) {
     return snapshot;
   }
 

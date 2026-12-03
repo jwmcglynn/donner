@@ -5912,7 +5912,8 @@ bool EditorShell::bufferedClickCanStartMarquee(bool selectToolActive,
     return false;
   }
   const auto& pendingClick = *interactionController_.pendingClick();
-  return !selectTool_.clickHitsCurrentSelection(app_, pendingClick.documentPoint) &&
+  return !pendingClick.modifiers.doubleClick &&
+         !selectTool_.clickHitsCurrentSelection(app_, pendingClick.documentPoint) &&
          !selectTool_.clickHitsImmediatelySelectableElement(app_, pendingClick.documentPoint);
 }
 
@@ -10171,18 +10172,15 @@ void EditorShell::renderReferenceHighlightChip() {
 }
 
 SelectionChromeDetail EditorShell::selectionChromeDetailForActiveTool() const {
-  if (app_.focusedUse()) {
+  if (activeTool_ == ActiveTool::Text && textTool_.isEditing()) {
+    // The caret, range highlights, and oriented session frame are attached separately.
     return SelectionChromeDetail::EditingChromeOnly;
+  }
+  if (app_.focusedUse()) {
+    return SelectionChromeDetail::Hidden;
   }
   if (activeTool_ == ActiveTool::Pen) {
     return SelectionChromeDetail::PathOutlinesOnly;
-  }
-  if (activeTool_ == ActiveTool::Text && textTool_.isEditing()) {
-    // The caret, range highlights, and oriented session frame are pushed
-    // explicitly through setTextEditingChrome. Retain only the generic text
-    // baseline from the selected element; EditingChromeOnly skips its bounds
-    // and path traversal while preserving that guidance line.
-    return SelectionChromeDetail::EditingChromeOnly;
   }
   return SelectionChromeDetail::Full;
 }

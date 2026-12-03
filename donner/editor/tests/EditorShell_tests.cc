@@ -6018,7 +6018,25 @@ TEST(EditorShellTest, SharedDefinitionFocusDimsOtherArtworkAndKeepsInstancesBrig
   const auto viewport = shell.viewportForReadback();
   const auto before = CaptureShellFrame(window, shell, /*contentOnly=*/false);
   ASSERT_FALSE(before.empty());
-  ASSERT_TRUE(app.enterUseEdit(*first));
+  const auto pointerFrame = [&](Vector2d point, bool down) {
+    const auto screen = shell.viewportForReadback().documentToScreen(point);
+    gui::EditorWindowInputOverride input{.mousePosition = screen};
+    input.mouseDown[0] = down;
+    ExpectPresentationSlot(window);
+    window.beginFrameWithInput(input);
+    shell.runFrame();
+    window.endFrame();
+  };
+  const auto click = [&](Vector2d point) {
+    pointerFrame(point, true);
+    pointerFrame(point, false);
+  };
+  click(Vector2d(52, 110));
+  click(Vector2d(52, 110));
+  for (const tests::HangGuard guard; !app.focusedUse() && guard.active();) {
+    pointerFrame(Vector2d(52, 110), false);
+  }
+  ASSERT_THAT(app.focusedUse(), testing::Optional(*first));
   const auto isolated = CaptureShellFrame(window, shell, /*contentOnly=*/false);
   ASSERT_FALSE(isolated.empty());
 
@@ -6043,6 +6061,36 @@ TEST(EditorShellTest, SharedDefinitionFocusDimsOtherArtworkAndKeepsInstancesBrig
   int changed = 0;
   tests::CompareBitmapToBitmap(otherInFocus, otherBefore, "other_artwork_dimmed", params, &changed);
   EXPECT_GT(changed, 0);
+  // Select a leaf after the double-click interval. A selection without an active text
+  // session must continue presenting the document and its isolated artwork.
+  const auto sourceRect = app.document().document().querySelector("defs rect");
+  ASSERT_THAT(sourceRect, testing::Ne(std::nullopt));
+  gui::EditorWindowInputOverride pause{
+      .deltaSeconds = ImGui::GetIO().MouseDoubleClickTime + 1.0 / 60.0,
+      .mousePosition = viewport.documentToScreen(Vector2d(52, 110))};
+  ExpectPresentationSlot(window);
+  window.beginFrameWithInput(pause);
+  shell.runFrame();
+  window.endFrame();
+  click(Vector2d(52, 110));
+  for (const tests::HangGuard guard; app.selectedElement() != sourceRect && guard.active();) {
+    pointerFrame(Vector2d(52, 110), false);
+  }
+  ASSERT_THAT(app.selectedElement(), testing::Optional(*sourceRect));
+  EXPECT_NE(EditorShellTestAccess::Coordinator(shell).framePresentation(), nullptr);
+  const auto selected = CaptureShellFrame(window, shell, /*contentOnly=*/false);
+  tests::CompareBitmapToBitmap(crop(selected, 48.0), crop(before, 48.0),
+                               "selected_instance_retains_color",
+                               tests::PixelmatchIdentityParams());
+
+  click(Vector2d(145, 112));
+  click(Vector2d(145, 112));
+  for (const tests::HangGuard guard; app.focusedUse() && guard.active();) {
+    pointerFrame(Vector2d(145, 112), false);
+  }
+  EXPECT_THAT(app.editingScope(), testing::Eq(std::nullopt));
+  EXPECT_THAT(app.selectedElement(), testing::Optional(*first));
+
   if (const char* outputDir = std::getenv("TEST_UNDECLARED_OUTPUTS_DIR")) {
     const auto path = std::filesystem::path(outputDir) / "shared-definition-focus.png";
     (void)svg::RendererImageIO::writeRgbaPixelsToPngFile(

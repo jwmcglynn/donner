@@ -410,7 +410,8 @@ bool IsCurrentCommittedFrame(const CapturedPresentation& capture,
 }
 FramePresentationBuildResult FinishFrameResult(std::shared_ptr<const FramePresentation> frame,
                                                const FramePresentationInput& input) {
-  const auto failure = !input.selection.empty() && !frame->hasSelectionGeometry()
+  const auto failure = input.detail != SelectionChromeDetail::Hidden && !input.selection.empty() &&
+                               !frame->hasSelectionGeometry()
                            ? FramePresentationFailure::MissingSelectionGeometry
                            : FramePresentationFailure::None;
   return {.frame = std::move(frame), .failure = failure};
@@ -726,6 +727,11 @@ void FramePresentation::applyCapturedAdornments(const FramePresentationInput& in
 }
 
 void FramePresentation::applyDetail(SelectionChromeDetail detail) {
+  if (detail == SelectionChromeDetail::Hidden) {
+    ClearSelectionGeometry(chrome_);
+    selectionBounds_.clear();
+    return;
+  }
   if (detail != SelectionChromeDetail::Complete &&
       detail != SelectionChromeDetail::PathOutlinesOnly) {
     chrome_.pathAnchorPointsDoc.clear();

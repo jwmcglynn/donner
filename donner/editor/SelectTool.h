@@ -264,8 +264,7 @@ public:
 private:
   bool canStartSelectedRedrag(EditorApp& editor, MouseModifiers modifiers,
                               std::span<const svg::SVGElement> selection) const;
-  bool enterFocusForHit(EditorApp& editor, const svg::SVGElement& hit,
-                        const svg::SVGElement& selection);
+  bool handleFocusDoubleClick(EditorApp& editor, const std::optional<svg::SVGElement>& hit);
   void finishMarquee(EditorApp& editor);
   bool directSelection_ = false;
 

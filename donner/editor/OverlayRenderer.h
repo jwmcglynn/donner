@@ -72,6 +72,8 @@ enum class SelectionChromeDetail {
   /// Capture only the combined selection bounds. An active scale/rotate
   /// preview also keeps the selection path outline aligned with the gesture.
   CombinedBoundsOnly,
+  /// Selection chrome is drawn separately in the focused instance's coordinates.
+  Hidden,
   /// Skip selection geometry entirely. Dedicated editing chrome (for example
   /// a text caret and session frame) is attached to the snapshot separately.
   EditingChromeOnly,
