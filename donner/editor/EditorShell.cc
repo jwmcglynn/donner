@@ -1929,16 +1929,7 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
   if (hasPendingMutationIdleWake()) {
     includeWake(0.0f);
   }
-  if (sessionRecordingStart_) {
-    const auto now = std::chrono::steady_clock::now();
-    const auto nextSecond =
-        *sessionRecordingStart_ +
-        std::chrono::floor<std::chrono::seconds>(now - *sessionRecordingStart_) +
-        std::chrono::seconds(1);
-    const auto wakeAt =
-        sessionTrailingCapture_ ? std::min(nextSessionCapture_, nextSecond) : nextSecond;
-    includeWake(std::chrono::duration<float>(wakeAt - now).count());
-  }
+  includeWake(nextSessionRecordingWake());
   includeWake(nextSessionCountdownWake());
   includeWake(nextAnimationPreviewWakeSeconds());
   includeWake(documentSyncController_.nextTextSyncWakeSeconds());
@@ -3372,6 +3363,20 @@ bool TransportButton(const char* id, TransportIcon icon, const char* tooltip, bo
 
 constexpr float kSessionRecordingToolbarHeight = 54.0f;
 }  // namespace
+
+std::optional<float> EditorShell::nextSessionRecordingWake() const {
+  if (sessionRecordingStart_) {
+    const auto now = std::chrono::steady_clock::now();
+    const auto nextSecond =
+        *sessionRecordingStart_ +
+        std::chrono::floor<std::chrono::seconds>(now - *sessionRecordingStart_) +
+        std::chrono::seconds(1);
+    const auto wakeAt =
+        sessionTrailingCapture_ ? std::min(nextSessionCapture_, nextSecond) : nextSecond;
+    return std::chrono::duration<float>(wakeAt - now).count();
+  }
+  return std::nullopt;
+}
 
 std::optional<float> EditorShell::nextSessionCountdownWake() const {
   if (!sessionCountdownEnd_) {

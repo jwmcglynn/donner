@@ -103,6 +103,10 @@ struct Revision {
   Time time;
   std::vector<std::optional<RcString>> inlineStyles;
   std::vector<ElementHistory> history;
+
+  bool sameStructure(const Revision& other) const {
+    return structure == other.structure && elements.size() == other.elements.size();
+  }
 };
 
 void Extract(Node node, Revision& revision) {
@@ -509,8 +513,7 @@ std::string AnimateSessionShapes(std::span<const SessionArtworkRevision> revisio
     if (!current) {
       return {};
     }
-    if (scene && (merged || scene->structure != current->structure ||
-                  scene->elements.size() != current->elements.size())) {
+    if (scene && (merged || !scene->sameStructure(*current))) {
       if (MergeRevision(*scene, *current)) {
         ++count;
         merged = true;
@@ -518,17 +521,14 @@ std::string AnimateSessionShapes(std::span<const SessionArtworkRevision> revisio
       }
       flush();
     }
+    auto values = std::move(current->values);
+    const Time time = current->time;
     if (!scene) {
       scene = std::move(current);
       scene->history.resize(scene->elements.size());
-      for (std::size_t i = 0; i < scene->values.size(); ++i) {
-        RecordPresent(scene->history[i], scene->values[i], scene->time);
-      }
-      scene->values.clear();
-    } else {
-      for (std::size_t i = 0; i < current->values.size(); ++i) {
-        RecordPresent(scene->history[i], current->values[i], current->time);
-      }
+    }
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      RecordPresent(scene->history[i], values[i], time);
     }
     ++count;
   }

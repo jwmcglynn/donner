@@ -544,6 +544,7 @@ private:
   void renderSessionRecordingControls();
   void advanceSessionCountdown();
   bool takeSessionEscape();
+  std::optional<float> nextSessionRecordingWake() const;
   std::optional<float> nextSessionCountdownWake() const;
   bool synchronizeSourceBeforeSave(std::string* error, bool* retryWhenReady = nullptr);
   void updateWindowTitle();
