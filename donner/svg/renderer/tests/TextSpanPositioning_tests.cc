@@ -114,8 +114,10 @@ TEST(TextSpanPositioningTest, SpanPositionLengthsUseTheirRetainedMetrics) {
   const auto explicitRuns = engine.layout(explicitText, rootParams);
   ASSERT_THAT(contextualRuns, ElementsAre(testing::Field(&TextRun::glyphs, SizeIs(1))));
   ASSERT_THAT(explicitRuns, ElementsAre(testing::Field(&TextRun::glyphs, SizeIs(1))));
-  EXPECT_DOUBLE_EQ(contextualRuns[0].glyphs[0].xPosition, explicitRuns[0].glyphs[0].xPosition);
-  EXPECT_DOUBLE_EQ(contextualRuns[0].glyphs[0].yPosition, explicitRuns[0].glyphs[0].yPosition);
+  EXPECT_THAT(
+      Vector2d(contextualRuns[0].glyphs[0].xPosition, contextualRuns[0].glyphs[0].yPosition),
+      Vector2Eq(testing::DoubleEq(explicitRuns[0].glyphs[0].xPosition),
+                testing::DoubleEq(explicitRuns[0].glyphs[0].yPosition)));
 }
 
 TEST(TextSpanPositioningTest, SimpleBackendFallsBackFromUntrustedDocumentFont) {

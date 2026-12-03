@@ -408,6 +408,11 @@ struct ComputedTextComponent {
     SmallVector<std::optional<Lengthd>, 1> dxList;
     /// Per-character relative Y offsets from \c dy attribute lists.
     SmallVector<std::optional<Lengthd>, 1> dyList;
+    /// Declaring element of each authored position, aligned with the corresponding list.
+    SmallVector<Entity, 1> xListOwners;
+    SmallVector<Entity, 1> yListOwners;
+    SmallVector<Entity, 1> dxListOwners;
+    SmallVector<Entity, 1> dyListOwners;
     /// Per-character rotation in degrees from \c rotate attribute lists. Per SVG spec, the
     /// last value repeats for all subsequent characters beyond the list length.
     SmallVector<double, 1> rotateList;

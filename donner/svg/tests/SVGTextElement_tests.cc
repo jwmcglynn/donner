@@ -609,6 +609,15 @@ TEST(SVGTextElementPublicApiTests, SpanLengthsUseTheSpansMeasuredLineMetrics) {
         style="line-height:2ex" dy="1lh">H</tspan></text>
       <text x="210" y="100" font-size="20"><tspan id="ex-control" font-size="25"
         dy="26.8px">H</tspan></text>
+      <text x="1em" y="1em" font-size="20"><tspan id="ancestor-position-local"
+        font-size="40" dx="1em" dy="1em">I</tspan></text>
+      <text x="20px" y="20px" font-size="20"><tspan id="ancestor-position-control"
+        font-size="40" dx="40px" dy="40px">I</tspan></text>
+      <path id="position-track" d="M0 190H300"/>
+      <text x="1em" font-size="20"><textPath href="#position-track"><tspan
+        id="path-position-local" font-size="40" dx="1em">J</tspan></textPath></text>
+      <text x="20px" font-size="20"><textPath href="#position-track"><tspan
+        id="path-position-control" font-size="40" dx="40px">J</tspan></textPath></text>
     </svg>
   )",
                                             {}, Vector2i(300, 200));
@@ -664,6 +673,19 @@ TEST(SVGTextElementPublicApiTests, SpanLengthsUseTheSpansMeasuredLineMetrics) {
                 Vector2Near(explicitPixels.getStartPositionOfChar(0).x,
                             explicitPixels.getStartPositionOfChar(0).y));
   }
+  const auto ancestorLocal =
+      document.querySelector("#ancestor-position-local")->cast<SVGTSpanElement>();
+  const auto ancestorControl =
+      document.querySelector("#ancestor-position-control")->cast<SVGTSpanElement>();
+  EXPECT_THAT(ancestorLocal.getStartPositionOfChar(0),
+              Vector2Near(ancestorControl.getStartPositionOfChar(0).x,
+                          ancestorControl.getStartPositionOfChar(0).y));
+  const auto pathLocal = document.querySelector("#path-position-local")->cast<SVGTSpanElement>();
+  const auto pathControl =
+      document.querySelector("#path-position-control")->cast<SVGTSpanElement>();
+  EXPECT_THAT(pathLocal.getStartPositionOfChar(0),
+              Vector2Near(pathControl.getStartPositionOfChar(0).x,
+                          pathControl.getStartPositionOfChar(0).y));
 }
 
 TEST(SVGTextElementPublicApiTests, SpanCanDisableInheritedSizeAdjustment) {

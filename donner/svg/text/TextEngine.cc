@@ -637,12 +637,66 @@ const SmallVector<double, 1>* TextPositionValues(Registry& registry, Entity owne
              : nullptr;
 }
 
+Entity ParentTextPositionOwner(Registry& registry, Entity current) {
+  if (registry.any_of<components::TextRootComponent>(current)) {
+    return entt::null;
+  }
+  const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
+  return tree ? tree->parent() : entt::null;
+}
+
+template <typename Value>
+struct PositionLookup {
+  bool handled = false;
+  std::optional<Value> value;
+};
+
+template <typename Value>
+PositionLookup<Value> LookupSampledTextPosition(
+    const std::unordered_map<Entity, SampledTextPositions>& sampled, Entity owner, size_t index,
+    size_t attributeIndex, bool repeatLast) {
+  const auto replacement = sampled.find(owner);
+  if (replacement == sampled.end()) {
+    return {};
+  }
+  if constexpr (std::is_same_v<Value, double>) {
+    if (!replacement->second.rotations) {
+      return {};
+    }
+    const auto& values = *replacement->second.rotations;
+    if (index < values.size()) {
+      return {true, values[index]};
+    }
+    return {true, repeatLast && !values.empty() ? std::optional(values.back()) : std::nullopt};
+  } else {
+    const auto& values = replacement->second.lengths[attributeIndex];
+    if (!values) {
+      return {};
+    }
+    return {true, index < values->size() ? std::optional((*values)[index]) : std::nullopt};
+  }
+}
+
+template <typename Value>
+std::optional<Value> LookupStaticTextPosition(Registry& registry, Entity owner, size_t index,
+                                              size_t attributeIndex, bool repeatLast) {
+  const auto* values = TextPositionValues<SmallVector<Value, 1>>(registry, owner, attributeIndex);
+  if (!values || values->empty()) {
+    return std::nullopt;
+  }
+  if (index < values->size()) {
+    return (*values)[index];
+  }
+  return repeatLast ? std::optional(values->back()) : std::nullopt;
+}
+
 template <typename Value>
 std::optional<Value> ResolveSpanTextPosition(
     Registry& registry, const components::ComputedTextComponent& text,
     std::span<const size_t> spanPrefix,
     const std::unordered_map<Entity, SampledTextPositions>& sampled, size_t spanIndex,
-    size_t characterIndex, size_t attributeIndex, bool repeatLast) {
+    size_t characterIndex, size_t attributeIndex, bool repeatLast,
+    Entity* resolvedOwner = nullptr) {
   Entity current = text.spans[spanIndex].sourceEntity;
   while (current != entt::null && registry.valid(current)) {
     const auto range = text.ownerSpanRanges.find(current);
@@ -650,146 +704,266 @@ std::optional<Value> ResolveSpanTextPosition(
       break;
     }
     const size_t index = spanPrefix[spanIndex] - spanPrefix[range->second.begin] + characterIndex;
-    if (const auto replacement = sampled.find(current); replacement != sampled.end()) {
-      if constexpr (std::is_same_v<Value, double>) {
-        if (replacement->second.rotations) {
-          const auto& values = *replacement->second.rotations;
-          if (index < values.size()) {
-            return values[index];
-          }
-          if (repeatLast && !values.empty()) {
-            return values.back();
-          }
-          current = registry.any_of<components::TextRootComponent>(current)
-                        ? entt::null
-                        : registry.get<donner::components::TreeComponent>(current).parent();
-          continue;
+    const PositionLookup<Value> sampledValue =
+        LookupSampledTextPosition<Value>(sampled, current, index, attributeIndex, repeatLast);
+    if (sampledValue.value) {
+      if (resolvedOwner) {
+        *resolvedOwner = current;
+      }
+      return sampledValue.value;
+    }
+    if (!sampledValue.handled) {
+      if (const auto value = LookupStaticTextPosition<Value>(registry, current, index,
+                                                             attributeIndex, repeatLast)) {
+        if (resolvedOwner) {
+          *resolvedOwner = current;
         }
-      } else {
-        const auto& values = replacement->second.lengths[attributeIndex];
-        if (values) {
-          if (index < values->size()) {
-            return (*values)[index];
-          }
-          current = registry.any_of<components::TextRootComponent>(current)
-                        ? entt::null
-                        : registry.get<donner::components::TreeComponent>(current).parent();
-          continue;
-        }
+        return value;
       }
     }
-    if (const auto* values =
-            TextPositionValues<SmallVector<Value, 1>>(registry, current, attributeIndex);
-        values && !values->empty()) {
-      if (index < values->size()) {
-        return (*values)[index];
-      }
-      if (repeatLast) {
-        return values->back();
-      }
+    current = ParentTextPositionOwner(registry, current);
+  }
+  return std::nullopt;
+}
+
+void ResizeProjectedPositionLists(components::ComputedTextComponent::TextSpan& span, size_t count) {
+  span.xList.resize(count);
+  span.yList.resize(count);
+  span.dxList.resize(count);
+  span.dyList.resize(count);
+  span.xListOwners.resize(count);
+  span.yListOwners.resize(count);
+  span.dxListOwners.resize(count);
+  span.dyListOwners.resize(count);
+  std::fill(span.xListOwners.begin(), span.xListOwners.end(), entt::null);
+  std::fill(span.yListOwners.begin(), span.yListOwners.end(), entt::null);
+  std::fill(span.dxListOwners.begin(), span.dxListOwners.end(), entt::null);
+  std::fill(span.dyListOwners.begin(), span.dyListOwners.end(), entt::null);
+}
+
+void ProjectSpanTextPositions(Registry& registry, components::ComputedTextComponent& text,
+                              std::span<const size_t> spanPrefix,
+                              const std::unordered_map<Entity, SampledTextPositions>& sampled,
+                              size_t spanIndex) {
+  auto& span = text.spans[spanIndex];
+  const size_t count = spanPrefix[spanIndex + 1] - spanPrefix[spanIndex];
+  if (span.hidden || span.sourceEntity == entt::null) {
+    return;
+  }
+  ResizeProjectedPositionLists(span, count);
+  for (size_t index = 0; index < count; ++index) {
+    span.xList[index] = ResolveSpanTextPosition<Lengthd>(
+        registry, text, spanPrefix, sampled, spanIndex, index, 0, false, &span.xListOwners[index]);
+    span.yList[index] = ResolveSpanTextPosition<Lengthd>(
+        registry, text, spanPrefix, sampled, spanIndex, index, 1, false, &span.yListOwners[index]);
+    span.dxList[index] = ResolveSpanTextPosition<Lengthd>(
+        registry, text, spanPrefix, sampled, spanIndex, index, 2, false, &span.dxListOwners[index]);
+    span.dyList[index] = ResolveSpanTextPosition<Lengthd>(
+        registry, text, spanPrefix, sampled, spanIndex, index, 3, false, &span.dyListOwners[index]);
+  }
+  span.rotateList.clear();
+  for (size_t index = 0; index < count; ++index) {
+    const auto rotation = ResolveSpanTextPosition<double>(registry, text, spanPrefix, sampled,
+                                                          spanIndex, index, 0, true);
+    if (rotation) {
+      span.rotateList.push_back(*rotation);
     }
+  }
+  const bool textPath = span.pathSpline.has_value();
+  span.startsNewChunk = !textPath && !span.xList.empty() &&
+                        (span.xList.front().has_value() || span.yList.front().has_value());
+}
+
+void ProjectAnimatedTextPositions(Registry& registry, components::ComputedTextComponent& text,
+                                  std::span<const size_t> spanPrefix,
+                                  const std::unordered_map<Entity, SampledTextPositions>& sampled) {
+  for (size_t spanIndex = 0; spanIndex < text.spans.size(); ++spanIndex) {
+    ProjectSpanTextPositions(registry, text, spanPrefix, sampled, spanIndex);
+  }
+}
+
+struct TextPositionRecipe {
+  Entity owner = entt::null;
+  size_t attributeIndex = 0;
+  bool rotate = false;
+  std::shared_ptr<const components::ContextualLengthRecipe> value;
+};
+
+bool AddTextPositionRecipe(std::vector<TextPositionRecipe>& recipes, Entity owner,
+                           size_t attributeIndex, bool rotate,
+                           const std::shared_ptr<const components::ContextualLengthRecipe>& value,
+                           size_t& work) {
+  if (value->evaluationWork > std::numeric_limits<size_t>::max() - work) {
+    return false;
+  }
+  const auto arity = TextPositionRecipeArity(*value);
+  if (!arity || *arity > components::AnimationResourceBudget::kMaximumNumbersPerValue ||
+      *arity > std::numeric_limits<size_t>::max() / 16) {
+    return true;
+  }
+  const size_t serializationWork = *arity * 16;
+  work += value->evaluationWork;
+  if (serializationWork > std::numeric_limits<size_t>::max() - work) {
+    return false;
+  }
+  work += serializationWork;
+  recipes.push_back({owner, attributeIndex, rotate, value});
+  return true;
+}
+
+bool CollectOwnerTextPositionRecipes(const components::AnimatedValuesComponent& animated,
+                                     Entity owner, std::vector<TextPositionRecipe>& recipes,
+                                     size_t& work) {
+  for (size_t index = 0; index < kTextLengthListNames.size(); ++index) {
+    const auto found = animated.contextualLengths.find(std::string(kTextLengthListNames[index]));
+    if (found != animated.contextualLengths.end() &&
+        !AddTextPositionRecipe(recipes, owner, index, false, found->second, work)) {
+      return false;
+    }
+  }
+  const auto rotate = animated.contextualLengths.find("rotate");
+  return rotate == animated.contextualLengths.end() ||
+         AddTextPositionRecipe(recipes, owner, 0, true, rotate->second, work);
+}
+
+bool CollectTextPositionRecipes(Registry& registry, const components::ComputedTextComponent& text,
+                                std::span<const size_t> spanPrefix,
+                                std::vector<TextPositionRecipe>& recipes, size_t& work) {
+  for (const auto& [owner, range] : text.ownerSpanRanges) {
+    const auto* animated = registry.try_get<components::AnimatedValuesComponent>(owner);
+    if (range.end >= spanPrefix.size()) {
+      return false;
+    }
+    if (animated && !CollectOwnerTextPositionRecipes(*animated, owner, recipes, work)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::optional<size_t> TextPositionProjectionWork(Registry& registry, Entity source,
+                                                 size_t characters) {
+  if (characters == 0 || source == entt::null) {
+    return 0;
+  }
+  size_t depth = 0;
+  for (Entity current = source; current != entt::null && registry.valid(current);) {
+    ++depth;
     if (registry.any_of<components::TextRootComponent>(current)) {
       break;
     }
     const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
     current = tree ? tree->parent() : entt::null;
   }
-  return std::nullopt;
+  if (depth > (std::numeric_limits<size_t>::max() - 4) / 5 ||
+      characters > std::numeric_limits<size_t>::max() / (depth * 5 + 4)) {
+    return std::nullopt;
+  }
+  return characters * (depth * 5 + 4);
+}
+
+bool AddTextPositionProjectionWork(Registry& registry,
+                                   const components::ComputedTextComponent& text,
+                                   std::span<const size_t> spanPrefix, size_t& work) {
+  for (size_t index = 0; index < text.spans.size(); ++index) {
+    const auto added = TextPositionProjectionWork(registry, text.spans[index].sourceEntity,
+                                                  spanPrefix[index + 1] - spanPrefix[index]);
+    if (!added || *added > std::numeric_limits<size_t>::max() - work) {
+      return false;
+    }
+    work += *added;
+  }
+  return true;
+}
+
+void SampleRotationRecipe(Registry& registry, const TextPositionRecipe& recipe,
+                          const components::AnimationValueContext& context,
+                          std::unordered_map<Entity, SampledTextPositions>& sampled) {
+  std::vector<double> underlying;
+  if (const auto* local = TextPositionValues<SmallVector<double, 1>>(registry, recipe.owner, 0)) {
+    if (local->size() > components::AnimationResourceBudget::kMaximumNumbersPerValue) {
+      return;
+    }
+    underlying.assign(local->begin(), local->end());
+  }
+  const auto result = SampleTextPositionRecipe(
+      *recipe.value, SerializeTextPositionRotations(underlying), context, true, false);
+  const auto parsed = result ? components::ParseAnimationLengths(*result) : std::nullopt;
+  if (!parsed) {
+    return;
+  }
+  std::vector<double> rotations;
+  rotations.reserve(parsed->size());
+  for (const Lengthd& value : *parsed) {
+    if (value.unit != Lengthd::Unit::None) {
+      return;
+    }
+    rotations.push_back(value.value);
+  }
+  sampled[recipe.owner].rotations = std::move(rotations);
+}
+
+void SampleLengthRecipe(Registry& registry, const TextPositionRecipe& recipe,
+                        components::AnimationValueContext context,
+                        std::unordered_map<Entity, SampledTextPositions>& sampled) {
+  context.extent = recipe.attributeIndex % 2 == 0 ? Lengthd::Extent::X : Lengthd::Extent::Y;
+  std::vector<Lengthd> underlying;
+  if (const auto* local = TextPositionValues<SmallVector<Lengthd, 1>>(registry, recipe.owner,
+                                                                      recipe.attributeIndex)) {
+    if (local->size() > components::AnimationResourceBudget::kMaximumNumbersPerValue) {
+      return;
+    }
+    underlying.assign(local->begin(), local->end());
+  }
+  const auto result =
+      SampleTextPositionRecipe(*recipe.value, SerializeTextPositionLengths(underlying), context,
+                               false, recipe.attributeIndex >= 2);
+  auto parsed = result ? components::ParseAnimationLengths(*result) : std::nullopt;
+  if (parsed) {
+    sampled[recipe.owner].lengths[recipe.attributeIndex] = std::move(*parsed);
+  }
+}
+
+std::optional<std::unordered_map<Entity, SampledTextPositions>> SampleTextPositionRecipes(
+    Registry& registry, const components::ComputedTextComponent& text,
+    std::span<const size_t> spanPrefix, const Box2d& viewBox,
+    std::span<const TextPositionRecipe> recipes,
+    const std::function<FontMetrics(Entity)>& resolveOwnerMetrics) {
+  std::unordered_map<Entity, SampledTextPositions> sampled;
+  for (const TextPositionRecipe& recipe : recipes) {
+    const auto range = text.ownerSpanRanges.find(recipe.owner);
+    if (range == text.ownerSpanRanges.end() || range->second.end >= spanPrefix.size()) {
+      return std::nullopt;
+    }
+    components::AnimationValueContext context;
+    context.viewBox = viewBox;
+    context.fontMetrics = resolveOwnerMetrics(recipe.owner);
+    if (recipe.rotate) {
+      SampleRotationRecipe(registry, recipe, context, sampled);
+    } else {
+      SampleLengthRecipe(registry, recipe, context, sampled);
+    }
+  }
+  return sampled;
 }
 
 void ResolveAnimatedTextPositions(Registry& registry, components::ComputedTextComponent& text,
-                                  const Box2d& viewBox, const FontMetrics& fontMetrics) {
+                                  const Box2d& viewBox,
+                                  const std::function<FontMetrics(Entity)>& resolveOwnerMetrics) {
   std::vector<size_t> spanPrefix(text.spans.size() + 1);
   for (size_t index = 0; index < text.spans.size(); ++index) {
     spanPrefix[index + 1] = spanPrefix[index] + TextSpanCodepointCount(text.spans[index]);
   }
 
-  struct Recipe {
-    Entity owner = entt::null;
-    size_t attributeIndex = 0;
-    bool rotate = false;
-    std::shared_ptr<const components::ContextualLengthRecipe> value;
-  };
-  std::vector<Recipe> recipes;
+  std::vector<TextPositionRecipe> recipes;
   size_t evaluationWork = 0;
-  for (const auto& [owner, range] : text.ownerSpanRanges) {
-    const auto* animated = registry.try_get<components::AnimatedValuesComponent>(owner);
-    if (!animated) {
-      continue;
-    }
-    if (range.end >= spanPrefix.size()) {
-      return;
-    }
-    for (size_t attributeIndex = 0; attributeIndex < kTextLengthListNames.size();
-         ++attributeIndex) {
-      const auto found =
-          animated->contextualLengths.find(std::string(kTextLengthListNames[attributeIndex]));
-      if (found == animated->contextualLengths.end()) {
-        continue;
-      }
-      if (found->second->evaluationWork > std::numeric_limits<size_t>::max() - evaluationWork) {
-        return;
-      }
-      const auto arity = TextPositionRecipeArity(*found->second);
-      if (!arity || *arity > components::AnimationResourceBudget::kMaximumNumbersPerValue ||
-          *arity > std::numeric_limits<size_t>::max() / 16) {
-        continue;
-      }
-      const size_t serializationWork = *arity * 16;
-      evaluationWork += found->second->evaluationWork;
-      if (serializationWork > std::numeric_limits<size_t>::max() - evaluationWork) {
-        return;
-      }
-      evaluationWork += serializationWork;
-      recipes.push_back({owner, attributeIndex, false, found->second});
-    }
-    if (const auto found = animated->contextualLengths.find("rotate");
-        found != animated->contextualLengths.end()) {
-      if (found->second->evaluationWork > std::numeric_limits<size_t>::max() - evaluationWork) {
-        return;
-      }
-      const auto arity = TextPositionRecipeArity(*found->second);
-      if (!arity || *arity > components::AnimationResourceBudget::kMaximumNumbersPerValue ||
-          *arity > std::numeric_limits<size_t>::max() / 16) {
-        continue;
-      }
-      const size_t serializationWork = *arity * 16;
-      evaluationWork += found->second->evaluationWork;
-      if (serializationWork > std::numeric_limits<size_t>::max() - evaluationWork) {
-        return;
-      }
-      evaluationWork += serializationWork;
-      recipes.push_back({owner, 0, true, found->second});
-    }
-  }
-  if (recipes.empty()) {
+  if (!CollectTextPositionRecipes(registry, text, spanPrefix, recipes, evaluationWork) ||
+      recipes.empty()) {
     return;
   }
 
-  for (size_t spanIndex = 0; spanIndex < text.spans.size(); ++spanIndex) {
-    const size_t characterCount = spanPrefix[spanIndex + 1] - spanPrefix[spanIndex];
-    if (characterCount == 0 || text.spans[spanIndex].sourceEntity == entt::null) {
-      continue;
-    }
-    size_t depth = 0;
-    Entity current = text.spans[spanIndex].sourceEntity;
-    while (current != entt::null && registry.valid(current)) {
-      ++depth;
-      if (registry.any_of<components::TextRootComponent>(current)) {
-        break;
-      }
-      const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
-      current = tree ? tree->parent() : entt::null;
-    }
-    if (depth > (std::numeric_limits<size_t>::max() - 4) / 5 ||
-        characterCount > std::numeric_limits<size_t>::max() / (depth * 5 + 4)) {
-      return;
-    }
-    const size_t projectionWork = characterCount * (depth * 5 + 4);
-    if (projectionWork > std::numeric_limits<size_t>::max() - evaluationWork) {
-      return;
-    }
-    evaluationWork += projectionWork;
+  if (!AddTextPositionProjectionWork(registry, text, spanPrefix, evaluationWork)) {
+    return;
   }
 
   auto* budget = registry.ctx().find<components::AnimationResourceBudget>();
@@ -797,101 +971,10 @@ void ResolveAnimatedTextPositions(Registry& registry, components::ComputedTextCo
     return;
   }
 
-  std::unordered_map<Entity, SampledTextPositions> sampled;
-  for (const Recipe& recipe : recipes) {
-    const auto range = text.ownerSpanRanges.find(recipe.owner);
-    if (range == text.ownerSpanRanges.end() || range->second.end >= spanPrefix.size()) {
-      return;
-    }
-    components::AnimationValueContext context;
-    context.viewBox = viewBox;
-    context.fontMetrics = fontMetrics;
-    if (const auto fontSize = text.textLengthOwnerFontSizes.find(recipe.owner);
-        fontSize != text.textLengthOwnerFontSizes.end()) {
-      context.fontMetrics.fontSize =
-          fontSize->second.toPixels(viewBox, fontMetrics, Lengthd::Extent::Y);
-    }
-
-    if (recipe.rotate) {
-      std::vector<double> underlying;
-      if (const auto* local =
-              TextPositionValues<SmallVector<double, 1>>(registry, recipe.owner, 0)) {
-        if (local->size() > components::AnimationResourceBudget::kMaximumNumbersPerValue) {
-          continue;
-        }
-        underlying.assign(local->begin(), local->end());
-      }
-      const auto result = SampleTextPositionRecipe(
-          *recipe.value, SerializeTextPositionRotations(underlying), context, true, false);
-      const auto parsed = result ? components::ParseAnimationLengths(*result) : std::nullopt;
-      if (!parsed) {
-        continue;
-      }
-      std::vector<double> rotations;
-      rotations.reserve(parsed->size());
-      bool valid = true;
-      for (const Lengthd& value : *parsed) {
-        if (value.unit != Lengthd::Unit::None) {
-          valid = false;
-          break;
-        }
-        rotations.push_back(value.value);
-      }
-      if (valid) {
-        sampled[recipe.owner].rotations = std::move(rotations);
-      }
-      continue;
-    }
-
-    context.extent = recipe.attributeIndex % 2 == 0 ? Lengthd::Extent::X : Lengthd::Extent::Y;
-    std::vector<Lengthd> underlying;
-    if (const auto* local = TextPositionValues<SmallVector<Lengthd, 1>>(registry, recipe.owner,
-                                                                        recipe.attributeIndex)) {
-      if (local->size() > components::AnimationResourceBudget::kMaximumNumbersPerValue) {
-        continue;
-      }
-      underlying.assign(local->begin(), local->end());
-    }
-    const auto result =
-        SampleTextPositionRecipe(*recipe.value, SerializeTextPositionLengths(underlying), context,
-                                 false, recipe.attributeIndex >= 2);
-    auto parsed = result ? components::ParseAnimationLengths(*result) : std::nullopt;
-    if (parsed) {
-      sampled[recipe.owner].lengths[recipe.attributeIndex] = std::move(*parsed);
-    }
-  }
-
-  for (size_t spanIndex = 0; spanIndex < text.spans.size(); ++spanIndex) {
-    auto& span = text.spans[spanIndex];
-    const size_t count = spanPrefix[spanIndex + 1] - spanPrefix[spanIndex];
-    if (span.hidden || span.sourceEntity == entt::null) {
-      continue;
-    }
-    span.xList.resize(count);
-    span.yList.resize(count);
-    span.dxList.resize(count);
-    span.dyList.resize(count);
-    for (size_t index = 0; index < count; ++index) {
-      span.xList[index] = ResolveSpanTextPosition<Lengthd>(registry, text, spanPrefix, sampled,
-                                                           spanIndex, index, 0, false);
-      span.yList[index] = ResolveSpanTextPosition<Lengthd>(registry, text, spanPrefix, sampled,
-                                                           spanIndex, index, 1, false);
-      span.dxList[index] = ResolveSpanTextPosition<Lengthd>(registry, text, spanPrefix, sampled,
-                                                            spanIndex, index, 2, false);
-      span.dyList[index] = ResolveSpanTextPosition<Lengthd>(registry, text, spanPrefix, sampled,
-                                                            spanIndex, index, 3, false);
-    }
-    span.rotateList.clear();
-    for (size_t index = 0; index < count; ++index) {
-      const auto rotation = ResolveSpanTextPosition<double>(registry, text, spanPrefix, sampled,
-                                                            spanIndex, index, 0, true);
-      if (rotation) {
-        span.rotateList.push_back(*rotation);
-      }
-    }
-    const bool textPath = span.pathSpline.has_value();
-    span.startsNewChunk = !textPath && !span.xList.empty() &&
-                          (span.xList.front().has_value() || span.yList.front().has_value());
+  const auto sampled =
+      SampleTextPositionRecipes(registry, text, spanPrefix, viewBox, recipes, resolveOwnerMetrics);
+  if (sampled) {
+    ProjectAnimatedTextPositions(registry, text, spanPrefix, *sampled);
   }
 }
 
@@ -1200,6 +1283,50 @@ void ResolveSpanPositioningStyle(Registry& registry,
   span.textOrientation = properties.textOrientation.get().value();
 }
 
+void BindOwnedPositionList(Registry& registry, SmallVector<std::optional<Lengthd>, 1>& values,
+                           const SmallVector<Entity, 1>& owners, Lengthd::Extent extent,
+                           const Box2d& viewBox, const TextStyleContext* styleContext,
+                           Entity spanSource, const FontMetrics& spanMetrics,
+                           SpanMetricsCache& metrics) {
+  const size_t count = std::min(values.size(), owners.size());
+  for (size_t index = 0; index < count; ++index) {
+    if (!values[index] || owners[index] == entt::null) {
+      continue;
+    }
+    if (owners[index] == spanSource && styleContext) {
+      continue;
+    }
+    if (owners[index] == spanSource) {
+      values[index] = Lengthd(values[index]->toPixels(viewBox, spanMetrics, extent));
+      continue;
+    }
+    const ResolvedSpanStyle owner = FindSpanStyle(registry, owners[index], styleContext);
+    if (owner.style && owner.style->properties()) {
+      const bool measured = LengthNeedsMeasuredFont(*values[index]) ||
+                            StyleLengthsNeedMeasuredFont(*owner.style->properties());
+      values[index] =
+          Lengthd(values[index]->toPixels(viewBox, *metrics.get(owner.entity, measured), extent));
+    }
+  }
+}
+
+void BindOwnedPositionLists(Registry& registry, components::ComputedTextComponent::TextSpan& span,
+                            const Box2d& viewBox, const TextStyleContext* styleContext,
+                            const FontMetrics& rootMetrics, SpanMetricsCache& metrics) {
+  FontMetrics localMetrics = styleContext ? rootMetrics : *span.fontMetrics;
+  if (!styleContext && span.hasResolvedFontSize) {
+    localMetrics.fontSize = span.fontSize.toPixels(viewBox, rootMetrics, Lengthd::Extent::Mixed);
+  }
+  BindOwnedPositionList(registry, span.xList, span.xListOwners, Lengthd::Extent::X, viewBox,
+                        styleContext, span.sourceEntity, localMetrics, metrics);
+  BindOwnedPositionList(registry, span.yList, span.yListOwners, Lengthd::Extent::Y, viewBox,
+                        styleContext, span.sourceEntity, localMetrics, metrics);
+  BindOwnedPositionList(registry, span.dxList, span.dxListOwners, Lengthd::Extent::X, viewBox,
+                        styleContext, span.sourceEntity, localMetrics, metrics);
+  BindOwnedPositionList(registry, span.dyList, span.dyListOwners, Lengthd::Extent::Y, viewBox,
+                        styleContext, span.sourceEntity, localMetrics, metrics);
+}
+
 void ResolvePerSpanLayoutStyles(Registry& registry, components::ComputedTextComponent& text,
                                 const Box2d& viewBox, const FontMetrics& fontMetrics,
                                 const TextStyleContext* styleContext = nullptr) {
@@ -1225,7 +1352,20 @@ void ResolvePerSpanLayoutStyles(Registry& registry, components::ComputedTextComp
     ResolveSpanBaseline(registry, span, resolved.entity, properties, styleContext, metrics);
   }
 
-  ResolveAnimatedTextPositions(registry, text, viewBox, fontMetrics);
+  const auto resolveOwnerMetrics = [&](Entity owner) {
+    const ResolvedSpanStyle resolved = FindSpanStyle(registry, owner, styleContext);
+    FontMetrics result =
+        resolved.entity != entt::null ? *metrics.get(resolved.entity, true) : fontMetrics;
+    if (const auto size = text.textLengthOwnerFontSizes.find(owner);
+        size != text.textLengthOwnerFontSizes.end()) {
+      result.fontSize = size->second.toPixels(viewBox, fontMetrics, Lengthd::Extent::Y);
+    }
+    return result;
+  };
+  ResolveAnimatedTextPositions(registry, text, viewBox, resolveOwnerMetrics);
+  for (auto& span : text.spans) {
+    BindOwnedPositionLists(registry, span, viewBox, styleContext, fontMetrics, metrics);
+  }
 }
 
 }  // namespace
@@ -7192,9 +7332,11 @@ FontMetrics TextEngine::resolveEntityFontMetrics(Entity entity, const Box2d& vie
     const auto* docCtx = registry_.ctx().find<components::SVGDocumentContext>();
     const Entity rootEntity =
         (docCtx && registry_.valid(docCtx->rootEntity)) ? docCtx->rootEntity : entity;
-    const std::optional<Vector2d> viewportSize =
-        !viewBox.isEmpty() ? std::make_optional(viewBox.size())
-                           : components::StyleSystem::resolveAutomaticViewportSize(registry_);
+    std::optional<Vector2d> viewportSize =
+        components::StyleSystem::resolveAutomaticViewportSize(registry_);
+    if (!viewportSize && !viewBox.isEmpty()) {
+      viewportSize = viewBox.size();
+    }
 
     const double rootFontSizePx = GetEntityFontSizePx(registry_, rootEntity);
     const bool rootVertical = IsEntityVerticalWritingMode(registry_, rootEntity);

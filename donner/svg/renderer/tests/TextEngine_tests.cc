@@ -28,6 +28,7 @@
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/text/TextBackendFull.h"
 #include "donner/svg/text/TextBackendSimple.h"
 #include "donner/svg/text/TextEngineHelpers.h"
@@ -1058,6 +1059,30 @@ TEST(TextEngineTest, SidewaysVerticalGlyphCentersOnAscentDescentMidpoint) {
                                                            GlyphXPositionIs(DoubleNear(92.0, 1e-5)),
                                                            GlyphYPositionIs(DoubleEq(10.0)))))));
   }
+}
+
+TEST(TextEngineTest, ProviderPrefersAutomaticCanvasOverCallerViewBoxForViewportUnits) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+              viewBox="0 0 100 50">
+           <text id="t" style="font-size:20px;line-height:10vw">A</text>
+         </svg>)",
+      warnings);
+  ASSERT_THAT(parsed, ParseResultIs(_));
+  auto document = std::move(parsed).result();
+  Registry& registry = document.registry();
+  FontManager fonts(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fonts);
+  const EntityHandle text = document.querySelector("#t")->unsafeEntityHandle();
+  engine.prepareForElement(text, warnings);
+  TextEngine::installFontMetricsProvider(registry, engine);
+  const auto& provider = registry.ctx().get<FontMetricsProvider>();
+
+  const FontMetrics metrics =
+      provider.resolveReadOnly(registry, text.entity(), Box2d::FromXYWH(0, 0, 100, 50));
+  EXPECT_THAT(metrics.viewportSize, testing::Optional(Vector2Eq(200, 100)));
+  EXPECT_THAT(metrics.lhPx, testing::Optional(DoubleNear(20.0, 1e-6)));
 }
 
 // Lays out one span at (100, 100) with the full text backend, the given families and writing mode.
