@@ -953,23 +953,36 @@ std::string CompactElementId(const svg::SVGElement& element) {
   return name;
 }
 
-std::string EditingScopeLabel(const EditorApp& app) {
+IsolationTrail EditingScopeTrail(const EditorApp& app) {
   if (!app.editingScope()) {
     return {};
   }
   const auto& scope = *app.editingScope();
-  const std::string name = CompactElementId(scope);
-  return std::string(app.focusedUse() ? "<  Shared definition" : "<  Group") +
-         (name.empty() ? "" : "  /  " + name);
+  auto name = CompactElementId(scope);
+  if (app.editingUseDefinition()) {
+    const auto instance = CompactElementId(*app.focusedUse());
+    return {instance.empty() ? "Instance" : "Instance " + instance,
+            name.empty() ? "Definition" : "Definition " + name};
+  }
+  const auto parent = scope.parentElement();
+  std::string context = parent ? CompactElementId(*parent) : "";
+  if (context.empty()) {
+    context = parent && parent->tryType() == svg::ElementType::G ? "Group" : "Artwork";
+  }
+  return {std::move(context), name.empty() ? "Group" : std::move(name)};
 }
 
 std::optional<Box2d> EditingScopeBreadcrumbScreenRect(const ImVec2& paneOrigin,
                                                       const Box2d& toolPaletteRect,
-                                                      const std::string& label) {
-  if (label.empty()) {
+                                                      const IsolationTrail& trail,
+                                                      double paneWidth) {
+  if (trail.subject.empty()) {
     return std::nullopt;
   }
-  const float width = ImGui::CalcTextSize(label.c_str()).x + 20.0f;
+  const float labelsWidth =
+      ImGui::CalcTextSize(trail.context.c_str()).x + ImGui::CalcTextSize(trail.subject.c_str()).x;
+  const float width =
+      std::min(labelsWidth + 82.0f, std::max(1.0f, static_cast<float>(paneWidth) - 24.0f));
   const float height = ImGui::GetFrameHeight() + 6.0f;
   const float x = paneOrigin.x + 12.0f;
   float y = paneOrigin.y + kToolPaletteTopInset;
@@ -6416,8 +6429,8 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
       TextFormatBarScreenRect(paneOriginImGui, contentRegion, toolPaletteRect,
                               adaptiveUiLayout_.showTextFormatBar && formatBarShouldShow(),
                               TextFormatBarPresenter::BarHeight());
-  const std::optional<Box2d> editingScopeBreadcrumbRect =
-      EditingScopeBreadcrumbScreenRect(paneOriginImGui, toolPaletteRect, EditingScopeLabel(app_));
+  const std::optional<Box2d> editingScopeBreadcrumbRect = EditingScopeBreadcrumbScreenRect(
+      paneOriginImGui, toolPaletteRect, isolationTrail(), contentRegion.x);
   const Box2d canvasZoomControlRect = canvasZoomControlScreenRect();
   const std::optional<Box2d> compactPanelRect = compactPanelScreenRect();
   bool canvasChromeHovered = CanvasChromeCapturesInput(
@@ -6760,9 +6773,9 @@ void EditorShell::renderRenderPanePresentation(
   renderPanePresenter_.render(paneState);
   const unsigned firstUiIndex = ImGui::GetWindowDrawList()->IdxBuffer.Size;
   if (!contentOnlyCaptureThisFrame_) {
-    renderCanvasEditingFocus(frame.get());
+    const auto focusChip = renderCanvasEditingFocus(frame.get());
     renderDocumentLoadFailureNotice();
-    renderSelectionSizeChip(hoverTransformIntent, chipGesturePreview);
+    renderSelectionSizeChip(hoverTransformIntent, chipGesturePreview, focusChip);
     renderReferenceHighlightChip();
     renderTextToolHint();
     ImGui::BeginDisabled(animationPreview_);
@@ -7594,6 +7607,18 @@ Box2d ScreenBox(const ViewportState& viewport, const Box2d& box) {
   return Box2d(viewport.documentToScreen(box.topLeft), viewport.documentToScreen(box.bottomRight));
 }
 
+Box2d PlaceDragChip(Box2d placement, const std::optional<Box2d>& focusChip) {
+  if (focusChip &&
+      ImRect(ToImVec(placement.topLeft), ToImVec(placement.bottomRight))
+          .Overlaps(ImRect(ToImVec(focusChip->topLeft), ToImVec(focusChip->bottomRight)))) {
+    const double offset =
+        focusChip->topLeft.y - placement.bottomRight.y - kSelectionSizeChipGapFromAabb;
+    placement.topLeft.y += offset;
+    placement.bottomRight.y += offset;
+  }
+  return placement;
+}
+
 bool FrameHasCurrentChipSelection(const FramePresentation& frame, const EditorApp& app) {
   if (!app.hasDocument() ||
       frame.identity().documentGeneration != app.document().documentGeneration() ||
@@ -7738,8 +7763,9 @@ void EditorShell::captureEditingFocusChrome(const FramePresentation& frame) {
   focusChromeStationaryBounds_ = !use && !focusChromeSelection_.empty()
                                      ? SnapshotStationaryScopeBounds(*scope, focusChromeSelection_)
                                      : std::nullopt;
-  const auto& focusElement = use ? *use : *scope;
-  focusChromeLabel_ = use ? "<use>" : "<g>";
+  const bool definition = app_.editingUseDefinition();
+  const auto& focusElement = definition ? *use : *scope;
+  focusChromeLabel_ = definition ? "<use>" : "<g>";
   if (const auto id = CompactElementId(focusElement); !id.empty()) {
     focusChromeLabel_ += " #" + id;
   }
@@ -7768,22 +7794,21 @@ void EditorShell::renderFocusedUseSelection(const ViewportState& viewport) {
   }
 }
 
-void EditorShell::renderFocusChip(const Box2d& screenBounds, const Box2d& artboard) {
-  // Keep the persistent focus chip just inside the outline. The live drag chip stays above it.
+Box2d EditorShell::renderFocusChip(const Box2d& outline) {
   const auto textSize =
       SelectionSizeChipTextSize(focusChromeLabel_, SelectionSizeChipFont(uiFontBold_));
-  const double height = textSize.y + 2.0 * kSelectionSizeChipPaddingY;
-  const Vector2d chipAnchor =
-      screenBounds.topLeft +
-      Vector2d(kSelectionSizeChipGapFromAabb, height + 2.0 * kSelectionSizeChipGapFromAabb);
-  if (const auto rect = selectionSizeChipScreenRect(focusChromeLabel_, chipAnchor, artboard)) {
-    drawCanvasChip(*rect, focusChromeLabel_);
-  }
+  const Vector2d size(textSize.x + 2.0 * kSelectionSizeChipPaddingX,
+                      textSize.y + 2.0 * kSelectionSizeChipPaddingY);
+  const Vector2d origin(outline.topLeft.x,
+                        outline.topLeft.y - kSelectionSizeChipGapFromAabb - size.y);
+  const Box2d rect(origin, origin + size);
+  drawCanvasChip(rect, focusChromeLabel_);
+  return rect;
 }
 
-void EditorShell::renderCanvasEditingFocus(const FramePresentation* frame) {
+std::optional<Box2d> EditorShell::renderCanvasEditingFocus(const FramePresentation* frame) {
   if (!frame || animationPreview_) {
-    return;
+    return std::nullopt;
   }
   if (!app_.editingScope()) {
     focusChromeBounds_.clear();
@@ -7791,7 +7816,7 @@ void EditorShell::renderCanvasEditingFocus(const FramePresentation* frame) {
     focusChromeUse_.reset();
     focusChromeSelection_.clear();
     renderUseSelectionBadge(*frame);
-    return;
+    return std::nullopt;
   }
   const auto projected = projectFocusedGroupBounds(*frame);
   if (!projected) {
@@ -7800,7 +7825,7 @@ void EditorShell::renderCanvasEditingFocus(const FramePresentation* frame) {
   const std::span<const Box2d> bounds = projected ? std::span<const Box2d>(&*projected, 1)
                                                   : std::span<const Box2d>(focusChromeBounds_);
   if (bounds.empty() || !frame->documentClipRect()) {
-    return;
+    return std::nullopt;
   }
 
   const auto& viewport = frame->viewport();
@@ -7818,51 +7843,96 @@ void EditorShell::renderCanvasEditingFocus(const FramePresentation* frame) {
                   theme.radiusControl, 0, primary ? 2.0f : 1.0f);
   }
   renderFocusedUseSelection(viewport);
-  renderFocusChip(ScreenBox(viewport, bounds.front()), artboard);
+  draw->PopClipRect();
+  return renderFocusChip(ScreenBox(viewport, bounds.front()).inflatedBy(3.0));
+}
+
+namespace {
+
+void DrawIsolationTrail(const Box2d& rect, const IsolationTrail& trail, bool hovered) {
+  const auto& theme = EditorTheme::Active();
+  ImDrawList* draw = ImGui::GetWindowDrawList();
+  const ImVec2 lo = ToImVec(rect.topLeft);
+  const ImVec2 hi = ToImVec(rect.bottomRight);
+  const float mid = (lo.y + hi.y) * 0.5f;
+  const float textY = mid - ImGui::GetTextLineHeight() * 0.5f;
+  draw->PushClipRect(lo, hi, true);
+  draw->AddRectFilled(lo, hi, theme.surfaceOverlay, theme.radiusControl);
+  draw->AddRect(lo, hi, theme.borderStrong, theme.radiusControl);
+  if (hovered) {
+    draw->AddRectFilled(lo, ImVec2(lo.x + 31, hi.y), theme.surfaceHover, theme.radiusControl);
+  }
+  const ImVec2 arrow[]{ImVec2(lo.x + 18, mid - 5), ImVec2(lo.x + 13, mid),
+                       ImVec2(lo.x + 18, mid + 5)};
+  draw->AddPolyline(arrow, 3, theme.textPrimary, 0, 1.5f);
+  draw->AddLine(ImVec2(lo.x + 32, lo.y + 5), ImVec2(lo.x + 32, hi.y - 5), theme.borderStrong);
+  const float start = lo.x + 42;
+  float icon = start + 4;
+  const float contextWidth = ImGui::CalcTextSize(trail.context.c_str()).x;
+  if (contextWidth + ImGui::CalcTextSize(trail.subject.c_str()).x + 81 <= rect.width()) {
+    draw->AddText(ImVec2(start, textY), theme.textMuted, trail.context.c_str());
+    const float next = start + contextWidth + 8;
+    const ImVec2 separator[]{ImVec2(next, mid - 3), ImVec2(next + 3, mid), ImVec2(next, mid + 3)};
+    draw->AddPolyline(separator, 3, theme.textMuted, 0, 1.0f);
+    icon = next + 14;
+  }
+  const ImVec2 diamond[]{ImVec2(icon, mid - 4), ImVec2(icon + 4, mid), ImVec2(icon, mid + 4),
+                         ImVec2(icon - 4, mid)};
+  draw->AddConvexPolyFilled(diamond, 4, theme.isolationOutline);
+  draw->AddText(ImVec2(icon + 10, textY), theme.textPrimary, trail.subject.c_str());
   draw->PopClipRect();
 }
 
-void EditorShell::renderEditingScopeBreadcrumb() {
-  if (!app_.editingScope().has_value()) {
-    return;
-  }
+}  // namespace
 
-  const EditorTheme& theme = EditorTheme::Active();
-  const std::string label = EditingScopeLabel(app_);
-  const ViewportState& viewport = interactionController_.viewport();
-  const Box2d toolPaletteRect = toolPaletteScreenRect(
-      ImVec2(static_cast<float>(viewport.paneOrigin.x), static_cast<float>(viewport.paneOrigin.y)),
-      ImVec2(static_cast<float>(viewport.paneSize.x), static_cast<float>(viewport.paneSize.y)));
-  const std::optional<Box2d> rect = EditingScopeBreadcrumbScreenRect(
-      ImVec2(static_cast<float>(viewport.paneOrigin.x), static_cast<float>(viewport.paneOrigin.y)),
-      toolPaletteRect, label);
-  if (!rect.has_value()) {
+const IsolationTrail& EditorShell::isolationTrail() {
+  const auto& scope = app_.editingScope();
+  const auto& instance = app_.focusedUse();
+  if (trailScope_ != scope || trailInstance_ != instance) {
+    trailScope_ = scope;
+    trailInstance_ = instance;
+    cachedTrail_ = {};
+  }
+  if (!scope) {
+    return cachedTrail_;
+  }
+  const auto& doc = app_.document().document();
+  if (const auto access = doc.tryReadAccess()) {
+    const auto version = doc.sourceVersion();
+    if (cachedTrail_.subject.empty() || trailSourceVersion_ != version) {
+      cachedTrail_ = EditingScopeTrail(app_);
+      trailSourceVersion_ = version;
+    }
+  }
+  return cachedTrail_;
+}
+
+void EditorShell::renderEditingScopeBreadcrumb() {
+  if (!app_.editingScope()) {
     return;
   }
-  ImGui::SetCursorScreenPos(
-      ImVec2(static_cast<float>(rect->topLeft.x), static_cast<float>(rect->topLeft.y)));
-  ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, theme.radiusControl);
-  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 7.0f));
-  ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(theme.surfaceOverlay));
-  ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                        ImGui::ColorConvertU32ToFloat4(theme.surfaceRaised));
-  ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::ColorConvertU32ToFloat4(theme.surfaceCanvas));
-  const std::string buttonLabel = label + "###exit_group_edit";
-  if (ImGui::Button(buttonLabel.c_str(), ImVec2(static_cast<float>(rect->width()),
-                                                static_cast<float>(rect->height())))) {
-    if (app_.exitGroupEdit()) {
-      window_.wakeEventLoop();
-    }
+  const auto& trail = isolationTrail();
+  const auto& viewport = interactionController_.viewport();
+  const ImVec2 origin = ToImVec(viewport.paneOrigin);
+  const auto rect = EditingScopeBreadcrumbScreenRect(
+      origin, toolPaletteScreenRect(origin, ToImVec(viewport.paneSize)), trail,
+      viewport.paneSize.x);
+  if (!rect) {
+    return;
   }
+  ImGui::SetCursorScreenPos(ToImVec(rect->topLeft));
+  const bool back =
+      ImGui::InvisibleButton("###exit_group_edit",
+                             ImVec2(std::min(32.0f, static_cast<float>(rect->width())),
+                                    static_cast<float>(rect->height())),
+                             ImGuiButtonFlags_EnableNav);
+  DrawIsolationTrail(*rect, trail, ImGui::IsItemHovered() || ImGui::IsItemFocused());
   if (ImGui::IsItemHovered()) {
-    if (app_.focusedUse()) {
-      ImGui::SetTooltip("Editing the definition updates every instance. Exit with Esc.");
-    } else {
-      ImGui::SetTooltip("Exit group isolation (Esc)");
-    }
+    ImGui::SetTooltip("Back one isolation level (Esc)");
   }
-  ImGui::PopStyleColor(3);
-  ImGui::PopStyleVar(2);
+  if (back && app_.exitGroupEdit()) {
+    window_.wakeEventLoop();
+  }
 }
 
 bool EditorShell::renderCanvasZoomMenu(const Box2d& controlRect) {
@@ -10110,7 +10180,8 @@ std::optional<Box2d> EditorShell::selectionSizeChipScreenRect(std::string_view l
 
 void EditorShell::renderSelectionSizeChip(
     const SelectionTransformHandleIntent& hoverTransformIntent,
-    const std::optional<SelectTool::ActiveGesturePreview>& activeGesturePreview) {
+    const std::optional<SelectTool::ActiveGesturePreview>& activeGesturePreview,
+    const std::optional<Box2d>& focusChip) {
   const bool hoverResizeHandle = !activeGesturePreview.has_value() &&
                                  hoverTransformIntent.kind == SelectionTransformHandleKind::Resize;
   if (!activeGesturePreview.has_value() && !hoverResizeHandle) {
@@ -10146,7 +10217,7 @@ void EditorShell::renderSelectionSizeChip(
     return;
   }
 
-  drawCanvasChip(*rect, label);
+  drawCanvasChip(PlaceDragChip(*rect, focusChip), label);
 }
 
 void EditorShell::drawCanvasChip(const Box2d& rect, std::string_view label) {

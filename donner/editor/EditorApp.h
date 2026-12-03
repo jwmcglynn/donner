@@ -412,6 +412,11 @@ public:
   /// The instance through which the shared definition is being edited.
   [[nodiscard]] const std::optional<svg::SVGElement>& focusedUse() const { return focusedUse_; }
 
+  /// Whether the isolation breadcrumb is at the shared definition's entry level.
+  [[nodiscard]] bool editingUseDefinition() const {
+    return focusedUse_ && useScopeDepth_ == previousEditingScopes_.size();
+  }
+
   /// Map the definition's document space into the focused instance on the canvas.
   [[nodiscard]] Transform2d focusedInstanceFromSource() const { return focusedInstanceFromSource_; }
 

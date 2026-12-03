@@ -6041,7 +6041,7 @@ TEST(EditorShellTest, SharedDefinitionFocusDimsOtherArtworkAndKeepsInstancesBrig
   ASSERT_FALSE(isolated.empty());
 
   const auto crop = [&](const svg::RendererBitmap& bitmap, double x) {
-    return CropDocumentRect(bitmap, viewport, window.displayScale(), Box2d::FromXYWH(x, 117, 9, 9));
+    return CropDocumentRect(bitmap, viewport, window.displayScale(), Box2d::FromXYWH(x, 104, 9, 9));
   };
   for (double x : {48.0, 228.0}) {
     SCOPED_TRACE(x);
@@ -6143,7 +6143,14 @@ TEST(EditorShellTest, GroupIsolationCutoutFollowsEachPresentedDragPose) {
   const auto crop = [&](const svg::RendererBitmap& bitmap, double x) {
     return CropDocumentRect(bitmap, viewport, window.displayScale(), Box2d::FromXYWH(x, 115, 5, 5));
   };
-  const auto baseline = crop(CaptureShellFrame(window, shell), 93);
+  const auto groupFocus = CaptureShellFrame(window, shell);
+  const auto baseline = crop(groupFocus, 93);
+  if (const char* outputDir = std::getenv("TEST_UNDECLARED_OUTPUTS_DIR")) {
+    const auto path = std::filesystem::path(outputDir) / "group-focus.png";
+    (void)svg::RendererImageIO::writeRgbaPixelsToPngFile(
+        path.string().c_str(), groupFocus.pixels, groupFocus.dimensions.x, groupFocus.dimensions.y,
+        groupFocus.rowBytes / 4u);
+  }
   ASSERT_FALSE(baseline.empty());
 
   const auto dragFrame = [&](double mouseX, bool readPixels) {

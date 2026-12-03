@@ -93,6 +93,12 @@ struct ReplaySemanticActionCost;
 
 namespace donner::editor {
 
+/// The containing artwork or instance and the currently isolated subject.
+struct IsolationTrail {
+  std::string context;
+  std::string subject;
+};
+
 class DocumentPresentationCompositor;
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 class NativeMenuMac;
@@ -712,11 +718,12 @@ private:
   [[nodiscard]] Box2d canvasFitScreenRect() const;
   [[nodiscard]] Box2d canvasZoomControlScreenRect() const;
   void renderToolPalette(const ImVec2& paneOrigin, const ImVec2& contentRegion);
+  const IsolationTrail& isolationTrail();
   void renderEditingScopeBreadcrumb();
-  void renderCanvasEditingFocus(const FramePresentation* frame);
+  std::optional<Box2d> renderCanvasEditingFocus(const FramePresentation* frame);
   void renderUseSelectionBadge(const FramePresentation& frame);
   std::optional<Box2d> projectFocusedGroupBounds(const FramePresentation& frame) const;
-  void renderFocusChip(const Box2d& screenBounds, const Box2d& artboard);
+  Box2d renderFocusChip(const Box2d& outline);
   void drawCanvasChip(const Box2d& rect, std::string_view label);
   void captureEditingFocusChrome(const FramePresentation& frame);
   void refreshEditingFocusChrome(const FramePresentation& frame);
@@ -982,7 +989,8 @@ private:
                                                                  const Box2d& imageRect) const;
   void renderSelectionSizeChip(
       const SelectionTransformHandleIntent& hoverTransformIntent,
-      const std::optional<SelectTool::ActiveGesturePreview>& activeGesturePreview);
+      const std::optional<SelectTool::ActiveGesturePreview>& activeGesturePreview,
+      const std::optional<Box2d>& focusChip = std::nullopt);
   void renderReferenceHighlightChip();
   /// Discoverability hint while the text tool is idle: double-click places
   /// point text, drag draws a text box. Bottom-center of the render pane.
@@ -1345,6 +1353,10 @@ private:
   std::vector<svg::SVGElement> lastHighlightedSelection_;
   std::optional<svg::SVGElement> lastHighlightedEditingScope_;
   std::optional<svg::SVGElement> useBadgeSelection_;
+  IsolationTrail cachedTrail_;
+  std::optional<svg::SVGElement> trailScope_;
+  std::optional<svg::SVGElement> trailInstance_;
+  std::uint64_t trailSourceVersion_ = 0;
   std::optional<svg::SVGElement> focusChromeScope_;
   std::optional<svg::SVGElement> focusChromeUse_;
   std::vector<Box2d> focusChromeBounds_;
