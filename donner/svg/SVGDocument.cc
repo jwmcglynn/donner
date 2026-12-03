@@ -385,15 +385,6 @@ components::RenderTreeState& GetRenderTreeState(EntityHandle handle) {
 }
 
 void MarkStylesheetChanged(EntityHandle handle) {
-  Registry& registry = *handle.registry();
-  components::StyleSystem::discardComputedStyles(registry);
-  registry.clear<components::ComputedTextGeometryComponent>();
-  registry.clear<components::ComputedPathComponent>();
-  registry.clear<components::ComputedSizedElementComponent>();
-  registry.clear<components::ComputedLocalTransformComponent>();
-  registry.clear<components::ComputedViewBoxComponent>();
-  registry.clear<components::ComputedAbsoluteTransformComponent>();
-
   components::RenderTreeState& renderState = GetRenderTreeState(handle);
   renderState.needsFullRebuild = true;
   renderState.needsFullStyleRecompute = true;

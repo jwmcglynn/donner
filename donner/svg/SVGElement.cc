@@ -28,9 +28,7 @@
 #include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
-#include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
-#include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/paint/StopComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
@@ -41,7 +39,6 @@
 #include "donner/svg/components/style/SelectorDependencySummary.h"
 #include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
-#include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextRootComponent.h"
 #include "donner/svg/properties/PresentationAttributeParsing.h"
@@ -219,13 +216,6 @@ components::RenderTreeState& getRenderTreeState(EntityHandle handle) {
 }
 
 void markNeedsFullStyleRecompute(EntityHandle handle) {
-  Registry& registry = *handle.registry();
-  components::StyleSystem::discardComputedStyles(registry);
-  registry.clear<components::ComputedTextGeometryComponent>();
-  registry.clear<components::ComputedSizedElementComponent>();
-  registry.clear<components::ComputedLocalTransformComponent>();
-  registry.clear<components::ComputedViewBoxComponent>();
-  registry.clear<components::ComputedAbsoluteTransformComponent>();
   getRenderTreeState(handle).needsFullStyleRecompute = true;
 }
 
