@@ -4021,10 +4021,9 @@ void TextEngine::ensureDocumentFontsPrepared(Registry& registry) {
   if (engine.needsFontResourceRefresh()) {
     std::ignore = engine.refreshFontResources();
   }
-  if (const auto* fsState = registry.ctx().find<FontMetricFontSizeState>();
-      fsState && fsState->present.load(std::memory_order_relaxed)) {
-    components::StyleSystem::discardComputedStyles(registry);
-    components::StyleSystem().computeAllStyles(registry, disabledSink);
+  if (components::StyleSystem::invalidateFontMetricStyles(registry)) {
+    components::StyleSystem().computeAllStyles(
+        registry, disabledSink, components::StyleSystem::FullRestyle::ComputeMissing);
   }
 }
 

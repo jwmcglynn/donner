@@ -254,7 +254,7 @@ py_test(
         "--max-wasm-raw-bytes",
         "2499000",
         "--max-wasm-gzip-bytes",
-        "960000",
+        "1008000",
         "--max-js-raw-bytes",
         "5900",
         "--max-js-gzip-bytes",

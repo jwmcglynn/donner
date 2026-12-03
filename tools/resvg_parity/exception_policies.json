@@ -811,6 +811,33 @@
       }
     },
     {
+      "id": "measured-font-size-ex",
+      "paths": [
+        "text/font-size/ex-nested-and-mixed.svg",
+        "text/font-size/ex.svg"
+      ],
+      "kinds": [
+        "shared_golden"
+      ],
+      "classification": "reference-disagreement",
+      "disposition": "Resolve ex from the selected Noto Sans x-height (536 units per 1000 em).",
+      "evidence": [
+        "donner/svg/renderer/testdata/golden/README.md"
+      ],
+      "removal_criteria": "Use the upstream references when they match the pinned-font explicit-size controls at the default comparison limits.",
+      "reference_provenance": "The controls replace ex with independently calculated px sizes while preserving text, positioning and font.",
+      "max_threshold": 0.02,
+      "max_pixels": 100,
+      "references_by_fixture": {
+        "text/font-size/ex-nested-and-mixed.svg": {
+          "shared_golden": "donner/svg/renderer/testdata/golden/donner-font-size-ex-nested.png"
+        },
+        "text/font-size/ex.svg": {
+          "shared_golden": "donner/svg/renderer/testdata/golden/donner-font-size-ex.png"
+        }
+      }
+    },
+    {
       "id": "named-font-size",
       "paths": [
         "text/font-size/named-value.svg",

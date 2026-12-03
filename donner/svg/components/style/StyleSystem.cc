@@ -4464,6 +4464,20 @@ void StyleSystem::discardComputedStyles(Registry& registry) {
   MatchedPropertiesCache::discardComputedStyles(registry);
 }
 
+bool StyleSystem::invalidateFontMetricStyles(Registry& registry) {
+  const auto* state = registry.ctx().find<FontMetricFontSizeState>();
+  if (!state || !state->present.load(std::memory_order_relaxed)) {
+    return false;
+  }
+  // A partial rebuild can enter here with only one dirty element. Once every style is
+  // discarded, recomputing just that element would leave its clean siblings without styles.
+  if (auto* renderState = registry.ctx().find<RenderTreeState>()) {
+    renderState->needsFullStyleRecompute = true;
+  }
+  discardComputedStyles(registry);
+  return true;
+}
+
 void StyleSystem::discardComputedStylesForFullRestyle(Registry& registry) {
   StyleCascadeMetrics& metrics = GetStyleCascadeMetrics(registry);
   const StyleTimeScope timeScope(metrics);

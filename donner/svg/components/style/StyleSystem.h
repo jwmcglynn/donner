@@ -837,6 +837,10 @@ public:
    */
   static void discardComputedStyles(Registry& registry);
 
+  /// If font metrics affected a computed font size, discard that cascade and require a full
+  /// style pass. The caller must recompute before consuming the document's styles.
+  static bool invalidateFontMetricStyles(Registry& registry);
+
   /**
    * Discard every computed style and its retained style budget to restyle the whole document,
    * counted in \ref StyleCascadeCounters::fullClears. Style passes that follow with

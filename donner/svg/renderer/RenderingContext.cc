@@ -2598,9 +2598,7 @@ namespace {
 
 void RecomputeStylesIfFontMetricFontSizesPresent(Registry& registry, ParseWarningSink& warningSink,
                                                  StylePassScheduler scheduler) {
-  const auto* fsState = registry.ctx().find<FontMetricFontSizeState>();
-  if (fsState && fsState->present.load(std::memory_order_relaxed)) {
-    StyleSystem::discardComputedStyles(registry);
+  if (StyleSystem::invalidateFontMetricStyles(registry)) {
     std::ignore = ComputeFrameStyles(registry, warningSink, scheduler, nullptr);
   }
 }
