@@ -1108,10 +1108,36 @@ LayerPaintRange FindLayerPaintRange(Registry& registry, const std::vector<Entity
       break;
     }
   }
-  if (firstIdx < paintOrder.size() && lastIdx < paintOrder.size()) {
+  if (firstIdx < paintOrder.size()) {
+    if (lastIdx >= paintOrder.size()) {
+      lastIdx = firstIdx;
+    }
     lastIdx = LastIndexWithDrawnContent(registry, paintOrder, firstIdx, lastIdx);
   }
   return {firstIdx, lastIdx};
+}
+
+/// Computes `[startIdx, endIdx]` paint-order slices for each static segment around `layerRanges`.
+/// Layers absent from `paintOrder` (`firstIdx >= paintOrderSize`) yield an empty preceding slot
+/// without advancing the cursor, keeping multi-layer segment slices monotonic and disjoint.
+std::vector<std::pair<size_t, size_t>> ComputeStaticSegmentPaintRanges(
+    size_t paintOrderSize, std::span<const LayerPaintRange> layerRanges) {
+  constexpr std::pair<size_t, size_t> kEmptyRange{1u, 0u};
+  std::vector<std::pair<size_t, size_t>> ranges(layerRanges.size() + 1u, kEmptyRange);
+  size_t cursor = 0;
+  for (size_t i = 0; i < layerRanges.size(); ++i) {
+    if (layerRanges[i].firstIdx >= paintOrderSize) {
+      continue;
+    }
+    if (cursor < layerRanges[i].firstIdx) {
+      ranges[i] = {cursor, layerRanges[i].firstIdx - 1u};
+    }
+    cursor = std::max(cursor, layerRanges[i].lastIdx + 1u);
+  }
+  if (paintOrderSize > 0u && cursor < paintOrderSize) {
+    ranges[layerRanges.size()] = {cursor, paintOrderSize - 1u};
+  }
+  return ranges;
 }
 
 }  // namespace
@@ -1181,6 +1207,8 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
     layerRanges[i] = FindLayerPaintRange(registry, paintOrder, layers_[i].firstEntity(),
                                          layers_[i].lastEntity());
   }
+  const std::vector<std::pair<size_t, size_t>> segmentRanges =
+      ComputeStaticSegmentPaintRanges(paintOrder.size(), layerRanges);
 
   double immediateBudgetUsedMs = 0.0;
   for (size_t i = 0; i <= layerCount; ++i) {
@@ -1211,16 +1239,9 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
         staticSegmentTextures_[i];
     const Vector2d previousSegmentOffset = staticSegmentOffsets_[i];
 
-    // Segment `i` spans paint order strictly between layer i-1 and
-    // layer i (exclusive on both ends). Edge cases: segment 0 starts
-    // at the document's first paint-ordered entity; segment N ends at
-    // the last. If the computed range is empty (two layers back-to-
-    // back in paint order), keep only an internal placeholder.
-    const size_t startIdx = (i == 0) ? 0u : (layerRanges[i - 1].lastIdx + 1u);
-    const size_t endIdx = (i == layerCount)
-                              ? (paintOrder.empty() ? 0u : paintOrder.size() - 1u)
-                              : (layerRanges[i].firstIdx == 0u ? 0u : layerRanges[i].firstIdx - 1u);
-
+    // Segment `i` spans paint order strictly between the preceding and
+    // following present layers (exclusive on both ends).
+    const auto [startIdx, endIdx] = segmentRanges[i];
     const bool segmentIsEmpty =
         paintOrder.empty() || startIdx > endIdx || startIdx >= paintOrder.size();
 

@@ -179,9 +179,9 @@ namespace {
 
 /// A layer's bounds on the canvas, or why it has none.
 struct LayerCanvasBounds {
-  /// Canvas-space bounds; unset when the content cannot be bounded or lies outside the canvas.
+  /// Canvas-space bounds; unset when the content cannot be bounded or has no pixels on the canvas.
   std::optional<Box2d> bounds;
-  /// The content is bounded and lies wholly outside the canvas.
+  /// The content is provably empty or bounded wholly outside the canvas.
   bool offCanvas = false;
 };
 
@@ -193,26 +193,35 @@ LayerCanvasBounds QueryLayerCanvasBounds(RendererInterface& renderer, Registry& 
                                          const Transform2d& surfaceFromCanvas, bool clipToCanvas) {
   ZoneScopedN("Compositor::computeLayerRasterGeometry::computeBounds");
   RendererDriver boundsDriver(renderer);
+  bool unknown = false;
   RendererDriver::EntityRangeBoundsOptions options{
       .clipToCanvas = clipToCanvas,
       // A mask can only remove source coverage. Bounding the unmasked source geometry is
       // conservative, and lets expensive masked layers stay intrinsic-sized instead of
       // allocating/rasterizing the full visible canvas on every child edit.
       .allowMaskSuperset = true,
+      .outUnknown = &unknown,
   };
   LayerCanvasBounds result;
   result.bounds = boundsDriver.computeEntityRangeBounds(registry, firstEntity, lastEntity, viewport,
                                                         surfaceFromCanvas, options);
-  if (result.bounds.has_value() || !clipToCanvas) {
+  if (result.bounds.has_value()) {
     return result;
   }
-  // Clipped bounds are also absent for content wholly outside the canvas; only the unclipped
-  // bounds tell that apart from content that cannot be bounded.
+  if (!clipToCanvas) {
+    result.offCanvas = !unknown;
+    return result;
+  }
+  // Clipped bounds are also absent for content that draws nothing or lies wholly outside the
+  // canvas; only the unclipped bounds tell that apart from content that cannot be bounded.
+  bool unclippedUnknown = false;
   options.clipToCanvas = false;
+  options.outUnknown = &unclippedUnknown;
   const std::optional<Box2d> unclipped = boundsDriver.computeEntityRangeBounds(
       registry, firstEntity, lastEntity, viewport, surfaceFromCanvas, options);
-  result.offCanvas = unclipped.has_value() &&
-                     PaddedBoundsMissCanvas(*unclipped, kLayerEdgePaddingPx, viewport.size);
+  result.offCanvas = (!unclipped.has_value() && !unclippedUnknown) ||
+                     (unclipped.has_value() &&
+                      PaddedBoundsMissCanvas(*unclipped, kLayerEdgePaddingPx, viewport.size));
   if (!result.offCanvas) {
     result.bounds = unclipped;
   }
@@ -256,7 +265,7 @@ LayerRasterGeometry ComputeLayerRasterGeometry(RendererInterface& renderer, Regi
       QueryLayerCanvasBounds(renderer, registry, firstEntity, lastEntity, viewport,
                              surfaceFromCanvas, /*clipToCanvas=*/!retainFullInteractionBounds);
   if (!query.bounds.has_value()) {
-    result.interactionBoundsRejected = retainFullInteractionBounds;
+    result.interactionBoundsRejected = false;
     result.interactionBoundsUnavailable = retainFullInteractionBounds;
     result.offCanvas = query.offCanvas;
     return result;

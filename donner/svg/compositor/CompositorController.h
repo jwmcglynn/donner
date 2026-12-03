@@ -889,6 +889,13 @@ public:
     staticSpanRasterizeElapsedMsForTesting_ = elapsedMs;
   }
 
+  /// Skip the per-frame interaction bounds recheck in tests that exercise rasterization and
+  /// composition when an interaction layer reaches composition with no painted bounds.
+  /// @param skip True to bypass `dropOversizedInteractionHintsForViewport`.
+  void setSkipInteractionBoundsRecheckForTesting(bool skip) {
+    skipInteractionBoundsRecheckForTesting_ = skip;
+  }
+
   /// One row of the layer inspector's paint-order tile structure. Promoted layers remain visible
   /// in this view even when they have no bitmap or texture payload. When pixels are available,
   /// a CPU thumbnail or backend texture snapshot lets the panel show a preview inline.
@@ -1646,11 +1653,19 @@ private:
   /// @p surfaceFromCanvas outgrow in canvas size or content scale.
   void withdrawOutgrownAdmissions(Registry& registry, const RenderViewport& viewport,
                                   const Transform2d& surfaceFromCanvas);
+  bool shouldRecheckInteractionHints(Registry& registry, bool firstViewport, bool surfaceChanged,
+                                     bool viewportSizeChanged,
+                                     const std::vector<Entity>& dirtyEntities,
+                                     const std::vector<Entity>& transformDirtyEntities,
+                                     bool boundsMayHaveChanged) const;
   void dropOversizedInteractionHintsForViewport(
       Registry& registry, const RenderViewport& viewport, const Transform2d& surfaceFromCanvas,
       bool firstViewport, bool surfaceChanged, bool viewportSizeChanged,
       const std::vector<Entity>& dirtyEntities, const std::vector<Entity>& transformDirtyEntities,
       bool allowAffineDragPreview = true, bool boundsMayHaveChanged = false);
+  void markDirtyStaticSegmentOrRoot(Registry& registry,
+                                    const DirtyEntityInvalidation& invalidation);
+  void refreshLayerRangeAndFallbacks(Registry& registry, CompositorLayer& layer);
   bool assignInteractionLayer(Registry& registry, Entity entity, InteractionHint interactionKind,
                               bool needsExclusiveLayer, bool suspendBucketAncestors);
   bool remapAncillaryInteractionEntities(const std::unordered_map<Entity, Entity>& remap);
@@ -1836,6 +1851,8 @@ private:
   /// steady-clock measurement so immediate/cached presentation can adapt to
   /// real render cost.
   std::optional<double> staticSpanRasterizeElapsedMsForTesting_;
+  /// Test-only flag that bypasses `dropOversizedInteractionHintsForViewport`.
+  bool skipInteractionBoundsRecheckForTesting_ = false;
   /// Per-segment immediate-vs-cached presentation plan, parallel to
   /// `staticSegments_` after the first segment raster pass.
   std::vector<StaticSpanPlan> staticSpanPlans_;
