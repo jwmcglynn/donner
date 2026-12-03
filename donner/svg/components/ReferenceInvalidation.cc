@@ -71,10 +71,23 @@ bool PathGeometryMayHaveChanged(uint16_t flags) {
                                             (flags & DirtyFlagsComponent::Compositing) == 0);
 }
 
+/// Whether a text path's referenced \p path requires re-laying out the text.
+bool ReferencedPathInvalidatesTextPath(Registry& registry, Entity path,
+                                       bool fullStylesheetRebuild) {
+  if (path == entt::null) {
+    return false;
+  }
+  if (fullStylesheetRebuild) {
+    return true;
+  }
+  const auto* dirty = registry.try_get<DirtyFlagsComponent>(path);
+  return dirty != nullptr && PathGeometryMayHaveChanged(dirty->flags);
+}
+
 /// A text path follows its path's geometry and the path's own transform. Its ancestors'
 /// transforms do not apply. It also follows its `href` to whichever element that names now: an
 /// `id` that is set, moved or removed can retarget it to another element or to none.
-void InvalidateTextPathLayouts(Registry& registry) {
+void InvalidateTextPathLayouts(Registry& registry, bool fullStylesheetRebuild) {
   for (const auto& [entity, textPath] : registry.view<const TextPathComponent>().each()) {
     if (textPath.inlinePath.has_value() && !textPath.inlinePath->empty()) {
       continue;
@@ -89,8 +102,7 @@ void InvalidateTextPathLayouts(Registry& registry) {
       (void)InvalidateTextLayout(EntityHandle(registry, entity));
       continue;
     }
-    const auto* dirty = path != entt::null ? registry.try_get<DirtyFlagsComponent>(path) : nullptr;
-    if (dirty != nullptr && PathGeometryMayHaveChanged(dirty->flags)) {
+    if (ReferencedPathInvalidatesTextPath(registry, path, fullStylesheetRebuild)) {
       (void)InvalidateTextLayout(EntityHandle(registry, entity));
     }
   }
@@ -768,13 +780,15 @@ void InvalidateReferencedResources(Registry& registry) {
 
 void InvalidateReferenceDependents(Registry& registry) {
   // An `id` edit marks no element dirty, only a document-wide restyle, but it can retarget a text
-  // path's `href`.
+  // path's `href`. A stylesheet edit marks no element dirty either, only a full rebuild and
+  // document-wide restyle, which can change a referenced path's geometry.
   const auto* state = registry.ctx().find<RenderTreeState>();
   const bool restyle = state != nullptr && state->needsFullStyleRecompute;
+  const bool fullStylesheetRebuild = restyle && state->needsFullRebuild;
   if (registry.view<const DirtyFlagsComponent>().empty() && !restyle) {
     return;
   }
-  InvalidateTextPathLayouts(registry);
+  InvalidateTextPathLayouts(registry, fullStylesheetRebuild);
   std::unordered_set<Entity> contentFrames = ContentFrameMarked(registry);
   if (!contentFrames.empty()) {
     SpreadContentFrameMarks(registry, contentFrames);
