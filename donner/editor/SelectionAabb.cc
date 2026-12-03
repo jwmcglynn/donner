@@ -567,38 +567,75 @@ struct Leaf {
   std::optional<ImageFrame> imageFrame;
 };
 
-std::optional<Leaf> CaptureGeometryResizeLeaf(const svg::SVGGeometryElement& geometry,
-                                              bool includeOrdinaryBounds) {
-  const auto bounds = GeometryWorldFrameBounds(geometry);
+struct ResolvedGeometryStroke {
+  bool painted;
+  double width;
+  svg::VectorEffect vectorEffect;
+  svg::StrokeLinecap cap;
+  svg::StrokeLinejoin join;
+  double miterLimit;
+};
+
+ResolvedGeometryStroke ResolveGeometryStroke(
+    const svg::PropertyRegistry& style,
+    const svg::DonnerController::OccurrenceComputedStyle* occurrence) {
+  if (occurrence != nullptr) {
+    return {occurrence->strokePainted, occurrence->strokeWidth,    occurrence->vectorEffect,
+            occurrence->strokeLinecap, occurrence->strokeLinejoin, occurrence->strokeMiterlimit};
+  }
+  return {!style.stroke.get().value().is<svg::PaintServer::None>(),
+          style.strokeWidth.get().value().value,
+          style.vectorEffect.get().value(),
+          style.strokeLinecap.get().value(),
+          style.strokeLinejoin.get().value(),
+          style.strokeMiterlimit.get().value()};
+}
+
+std::optional<Box2d> GeometryCaptureBounds(
+    const svg::SVGGeometryElement& geometry, const std::optional<Path>& spline,
+    const svg::DonnerController::OccurrenceComputedStyle* occurrence) {
+  if (auto bounds = GeometryWorldFrameBounds(geometry)) {
+    return bounds;
+  }
+  if (occurrence != nullptr && spline.has_value() && !spline->empty()) {
+    return spline->transformedBounds(geometry.elementFromWorld());
+  }
+  return std::nullopt;
+}
+
+std::optional<Leaf> CaptureGeometryResizeLeaf(
+    const svg::SVGGeometryElement& geometry, bool includeOrdinaryBounds,
+    const svg::DonnerController::OccurrenceComputedStyle* occurrenceStyle = nullptr) {
+  const auto spline = geometry.computedSpline();
+  const auto bounds = GeometryCaptureBounds(geometry, spline, occurrenceStyle);
   if (!bounds.has_value()) {
     return std::nullopt;
   }
   Leaf leaf{*bounds, std::nullopt, std::nullopt, std::nullopt};
-  const auto style = geometry.getComputedStyle();
+  const svg::PropertyRegistry& style = geometry.getComputedStyle();
+  const ResolvedGeometryStroke stroke = ResolveGeometryStroke(style, occurrenceStyle);
   const Transform2d documentFromGeometry = geometry.elementFromWorld();
-  if (!style.stroke.get().value().is<svg::PaintServer::None>() &&
-      style.vectorEffect.get().value() == svg::VectorEffect::NonScalingStroke) {
-    const auto spline = geometry.computedSpline();
+  if (stroke.painted && stroke.vectorEffect == svg::VectorEffect::NonScalingStroke) {
     if (spline.has_value() && !spline->empty()) {
       StrokeStyle strokeStyle;
-      strokeStyle.width = style.strokeWidth.get().value().value;
-      strokeStyle.cap = ToLineCap(style.strokeLinecap.get().value());
-      strokeStyle.join = ToLineJoin(style.strokeLinejoin.get().value());
-      strokeStyle.miterLimit = style.strokeMiterlimit.get().value();
+      strokeStyle.width = stroke.width;
+      strokeStyle.cap = ToLineCap(stroke.cap);
+      strokeStyle.join = ToLineJoin(stroke.join);
+      strokeStyle.miterLimit = stroke.miterLimit;
       leaf.hostStroke =
           HostStroke{spline->transformed(documentFromGeometry), *spline, documentFromGeometry,
                      StrokeIsPatternPainted(style, geometry), strokeStyle};
     }
   }
   if (includeOrdinaryBounds && !leaf.hostStroke.has_value()) {
-    if (const auto spline = geometry.computedSpline(); spline.has_value()) {
+    if (spline.has_value()) {
       Path outline;
-      if (!style.stroke.get().value().is<svg::PaintServer::None>()) {
+      if (stroke.painted) {
         StrokeStyle strokeStyle;
-        strokeStyle.width = style.strokeWidth.get().value().value;
-        strokeStyle.cap = ToLineCap(style.strokeLinecap.get().value());
-        strokeStyle.join = ToLineJoin(style.strokeLinejoin.get().value());
-        strokeStyle.miterLimit = style.strokeMiterlimit.get().value();
+        strokeStyle.width = stroke.width;
+        strokeStyle.cap = ToLineCap(stroke.cap);
+        strokeStyle.join = ToLineJoin(stroke.join);
+        strokeStyle.miterLimit = stroke.miterLimit;
         outline = spline->strokeToFill(strokeStyle, Path::kLocalFlattenTolerance);
       }
       leaf.geometryFrame = GeometryFrame{*spline, std::move(outline), documentFromGeometry};
@@ -763,6 +800,27 @@ std::vector<Box2d> SnapshotSelectionWorldBoundsTransformed(
   return result;
 }
 
+std::optional<Box2d> OccurrenceGeometryBounds(svg::DonnerController& controller,
+                                              const svg::SVGGraphicsElement& use,
+                                              const svg::SVGElement& selected,
+                                              const Transform2d& documentFromSourceDocument) {
+  const auto geometries = CollectRenderableGeometry(selected);
+  std::vector<svg::SVGElement> elements(geometries.begin(), geometries.end());
+  const auto styles = controller.occurrenceComputedStyles(use, elements);
+  std::optional<Box2d> merged;
+  for (std::size_t i = 0; i < geometries.size(); ++i) {
+    const auto& style = styles[i];
+    const auto leaf = CaptureGeometryResizeLeaf(geometries[i], /*includeOrdinaryBounds=*/true,
+                                                style ? &*style : nullptr);
+    if (!leaf) {
+      continue;
+    }
+    const Box2d bounds = ResizeLeafBounds(*leaf, documentFromSourceDocument);
+    merged = merged ? std::make_optional(Box2d::Union(*merged, bounds)) : bounds;
+  }
+  return merged;
+}
+
 std::vector<Box2d> SnapshotSelectionWorldBoundsForUse(
     std::span<const svg::SVGElement> selection, svg::SVGGraphicsElement use,
     const Transform2d& documentFromSourceDocument) {
@@ -776,10 +834,7 @@ std::vector<Box2d> SnapshotSelectionWorldBoundsForUse(
         merged = merged ? std::make_optional(Box2d::Union(*merged, *bounds)) : bounds;
       }
     };
-    for (const svg::SVGGeometryElement& geometry : CollectRenderableGeometry(selected)) {
-      merge(CaptureSelectionBoundsAfterAxisScale(
-          geometry, /*includeOrdinaryBounds=*/true)(documentFromSourceDocument));
-    }
+    merge(OccurrenceGeometryBounds(controller, use, selected, documentFromSourceDocument));
     for (const svg::SVGTextElement& text : CollectRenderableTextRoots(selected)) {
       if (const auto occurrence = controller.textOccurrenceGeometry(use, text);
           occurrence && !occurrence->frame.isEmpty()) {

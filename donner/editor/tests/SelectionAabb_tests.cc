@@ -98,6 +98,84 @@ TEST(SelectionAabbTest, UseSnapshotMeasuresTextWithOccurrenceFontSize) {
   EXPECT_GT(occurrence.front().height(), authored.front().height() * 2.0);
 }
 
+TEST(SelectionAabbTest, UseSnapshotUsesOccurrenceInheritedStroke) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <defs><g id="shape"><g><rect id="target" width="20" height="10" fill="none"/></g></g></defs>
+      <use id="instance" href="#shape" x="40" stroke="black" stroke-width="2em"
+           font-size="10"/>
+    </svg>)svg"));
+  const auto target = app.document().document().querySelector("#target");
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  const auto reference = instance->cast<svg::SVGUseElement>().instanceReference();
+  ASSERT_THAT(reference, testing::Ne(std::nullopt));
+  const std::array<svg::SVGElement, 1> selection{*target};
+
+  EXPECT_THAT(
+      SnapshotSelectionWorldBoundsForUse(selection, instance->cast<svg::SVGGraphicsElement>(),
+                                         reference->instanceFromSource),
+      testing::ElementsAre(BoxFromXYWHIs(30, -10, 40, 30)));
+}
+
+TEST(SelectionAabbTest, UseSnapshotPreservesOccurrenceNoStrokeAndNonScalingStroke) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <defs><g id="shape">
+        <rect id="scaling" width="20" height="10" fill="none"/>
+        <rect id="non-scaling" y="30" width="20" height="10" fill="none"
+              vector-effect="non-scaling-stroke"/>
+        <rect id="no-stroke" y="60" width="20" height="10" fill="none" stroke="none"/>
+      </g></defs>
+      <g stroke="black" stroke-width="8">
+        <use id="instance" href="#shape" transform="matrix(2 0 0 2 40 0)"/>
+      </g>
+    </svg>)svg"));
+  const auto instance = app.document().document().querySelector("#instance");
+  const auto scaling = app.document().document().querySelector("#scaling");
+  const auto nonScaling = app.document().document().querySelector("#non-scaling");
+  const auto noStroke = app.document().document().querySelector("#no-stroke");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  ASSERT_THAT(scaling, testing::Ne(std::nullopt));
+  ASSERT_THAT(nonScaling, testing::Ne(std::nullopt));
+  ASSERT_THAT(noStroke, testing::Ne(std::nullopt));
+  const auto reference = instance->cast<svg::SVGUseElement>().instanceReference();
+  ASSERT_THAT(reference, testing::Ne(std::nullopt));
+  const auto use = instance->cast<svg::SVGGraphicsElement>();
+  const auto boundsFor = [&](const svg::SVGElement& target) {
+    const std::array<svg::SVGElement, 1> selection{target};
+    return SnapshotSelectionWorldBoundsForUse(selection, use, reference->instanceFromSource);
+  };
+
+  EXPECT_THAT(boundsFor(*scaling), testing::ElementsAre(BoxFromXYWHIs(32, -8, 56, 36)));
+  EXPECT_THAT(boundsFor(*nonScaling), testing::ElementsAre(BoxFromXYWHIs(36, 56, 48, 28)));
+  EXPECT_THAT(boundsFor(*noStroke), testing::ElementsAre(BoxFromXYWHIs(40, 120, 40, 20)));
+}
+
+TEST(SelectionAabbTest, OccurrenceStyleLookupRejectsElementFromAnotherDocument) {
+  EditorApp app;
+  EditorApp other;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><defs><rect id="target" width="10" height="10"/></defs>
+      <use id="instance" href="#target" stroke="black"/></svg>)svg"));
+  ASSERT_TRUE(other.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="foreign" width="10" height="10"/></svg>)svg"));
+  const auto instance = app.document().document().querySelector("#instance");
+  const auto foreign = other.document().document().querySelector("#foreign");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  ASSERT_THAT(foreign, testing::Ne(std::nullopt));
+  ASSERT_THAT(instance->cast<svg::SVGUseElement>().instanceReference(), testing::Ne(std::nullopt));
+  const std::array<svg::SVGElement, 1> elements{*foreign};
+
+  svg::DonnerController controller(app.document().document());
+  EXPECT_THAT(
+      controller.occurrenceComputedStyles(instance->cast<svg::SVGGraphicsElement>(), elements),
+      testing::ElementsAre(testing::Not(testing::Optional(testing::_))));
+}
+
 TEST(SelectionAabbTest, SnapshotBoundsFollowNestedUseAndSymbolViewport) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(

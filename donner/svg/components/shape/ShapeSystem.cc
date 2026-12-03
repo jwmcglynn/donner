@@ -1072,6 +1072,16 @@ private:
 
 }  // namespace
 
+double ResolveComputedStrokeWidth(EntityHandle handle) {
+  const auto* style = handle.try_get<ComputedStyleComponent>();
+  if (style == nullptr || style->properties() == nullptr) {
+    return 0.0;
+  }
+  return style->properties()->strokeWidth.get().value().toPixels(
+      LayoutSystem().getViewBox(handle),
+      fontMetricsForElement(*handle.registry(), *style, handle.entity()), Lengthd::Extent::Mixed);
+}
+
 EntityHandle ShapeSystem::geometryHandle(EntityHandle instance) {
   const auto* shadow = instance.try_get<ShadowEntityComponent>();
   if (!shadow) {

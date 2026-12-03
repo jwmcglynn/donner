@@ -13,6 +13,8 @@
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/core/Cursor.h"
 #include "donner/svg/core/HitTestMode.h"
+#include "donner/svg/core/Stroke.h"
+#include "donner/svg/core/VectorEffect.h"
 
 namespace donner::svg {
 
@@ -42,6 +44,15 @@ public:
     };
     std::vector<Character> characters;
     Box2d frame;
+  };
+
+  struct OccurrenceComputedStyle {
+    bool strokePainted = false;
+    double strokeWidth = 0.0;
+    VectorEffect vectorEffect = VectorEffect::None;
+    StrokeLinecap strokeLinecap = StrokeLinecap::Butt;
+    StrokeLinejoin strokeLinejoin = StrokeLinejoin::Miter;
+    double strokeMiterlimit = 4.0;
   };
   /// The public hit target and the authored counterparts of any instantiated descendants.
   struct PointerTarget {
@@ -212,6 +223,10 @@ public:
   /// Measure authored text using the inherited styles of one rendered `<use>` occurrence.
   std::optional<TextOccurrenceGeometry> textOccurrenceGeometry(const SVGGraphicsElement& use,
                                                                const SVGTextElement& text);
+
+  /// Snapshot computed styles for authored elements in one rendered `<use>` occurrence.
+  std::vector<std::optional<OccurrenceComputedStyle>> occurrenceComputedStyles(
+      const SVGGraphicsElement& use, std::span<const SVGElement> elements);
 
 private:
   /// Resolve a rendered hit to the document-tree graphics element that receives its events. Hits

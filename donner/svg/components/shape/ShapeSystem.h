@@ -19,6 +19,9 @@
 
 namespace donner::svg::components {
 
+/// Resolve a computed stroke width with the viewport and font metrics used by shape rendering.
+double ResolveComputedStrokeWidth(EntityHandle handle);
+
 /// Shared work limit for resolving basic-shape reference geometry during one render preparation.
 struct CircleClipGeometryBudget {
   /// Maximum aggregate path/entity work accepted during one preparation.

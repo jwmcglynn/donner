@@ -1,10 +1,12 @@
 #include "donner/svg/DonnerController.h"
 
+#include <unordered_map>
 #include <unordered_set>
 
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
+#include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/renderer/RenderingContext.h"
@@ -244,6 +246,47 @@ std::optional<DonnerController::TextOccurrenceGeometry> DonnerController::textOc
     return result;
   }
   return std::nullopt;
+}
+
+std::vector<std::optional<DonnerController::OccurrenceComputedStyle>>
+DonnerController::occurrenceComputedStyles(const SVGGraphicsElement& use,
+                                           std::span<const SVGElement> elements) {
+  const auto access = document_.writeAccess();
+  Registry& registry = access.registry();
+  std::vector<std::optional<OccurrenceComputedStyle>> result(elements.size());
+  if (use.entityHandle().registry() != &registry ||
+      !components::RenderingContext(registry).useReference(use.entityHandle().entity())) {
+    return result;
+  }
+  std::unordered_map<Entity, std::size_t> requested;
+  requested.reserve(elements.size());
+  for (std::size_t i = 0; i < elements.size(); ++i) {
+    if (elements[i].entityHandle().registry() == &registry) {
+      requested.emplace(elements[i].entityHandle().entity(), i);
+    }
+  }
+  for (const Entity entity : registry.view<const components::RenderingInstanceComponent>()) {
+    const auto& instance = registry.get<const components::RenderingInstanceComponent>(entity);
+    const auto found = requested.find(instance.dataEntity);
+    if (found == requested.end() || result[found->second].has_value() ||
+        components::RenderingContext::EventTargetEntity(registry, entity) !=
+            use.entityHandle().entity()) {
+      continue;
+    }
+    const EntityHandle styleHandle = instance.styleHandle(registry);
+    const auto* computed = styleHandle.try_get<components::ComputedStyleComponent>();
+    if (computed != nullptr && computed->properties() != nullptr) {
+      const PropertyRegistry& properties = *computed->properties();
+      result[found->second] = OccurrenceComputedStyle{
+          .strokePainted = !properties.stroke.get().value().is<PaintServer::None>(),
+          .strokeWidth = components::ResolveComputedStrokeWidth(styleHandle),
+          .vectorEffect = properties.vectorEffect.get().value(),
+          .strokeLinecap = properties.strokeLinecap.get().value(),
+          .strokeLinejoin = properties.strokeLinejoin.get().value(),
+          .strokeMiterlimit = properties.strokeMiterlimit.get().value()};
+    }
+  }
+  return result;
 }
 
 std::optional<DonnerController::LinkHit> DonnerController::hitTestLink(const Vector2d& point) {
