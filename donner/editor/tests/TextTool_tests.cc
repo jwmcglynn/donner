@@ -663,6 +663,11 @@ TEST_F(TextToolTest, PointTextFrameUsesStableFontExtentsAndFadesAfterTyping) {
                                      /*includeRotate=*/true)
                 .kind,
             SelectionTransformHandleKind::None);
+  tool.onMouseDown(app, topLeft, MouseModifiers{});
+  EXPECT_FALSE(tool.isAdjustingFrame());
+  EXPECT_TRUE(tool.isEditing());
+  EXPECT_EQ(tool.caretIndex(), 0u);
+  tool.onMouseUp(app, topLeft);
 
   tool.notifyPointerMoved(Vector2d(50.0, 80.0));
   EXPECT_FLOAT_EQ(tool.editingChrome(app)->frameOpacity, 0.0f);

@@ -178,6 +178,9 @@ public:
   /// World bounds of authored elements as instantiated inside one `<use>` occurrence.
   std::vector<std::optional<Box2d>> useContentWorldBounds(Entity use,
                                                           std::span<const Entity> lightEntities);
+  /// Union requested light-DOM content separately in the active use and every shared occurrence.
+  std::vector<std::optional<Box2d>> sharedUseContentWorldBounds(
+      Entity use, std::span<const Entity> lightEntities);
 
   /// Find painted leaves of an instantiated use intersecting a document-space marquee.
   std::vector<Entity> findUseIntersections(Entity use, const Box2d& rect,

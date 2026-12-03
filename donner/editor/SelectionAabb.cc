@@ -327,6 +327,22 @@ void CollectStationaryBounds(const svg::SVGElement& node, std::span<const svg::S
   }
 }
 
+void CollectStationaryElements(const svg::SVGElement& node, std::span<const svg::SVGElement> moving,
+                               std::vector<svg::SVGElement>& out) {
+  if (!HasLiveSvgTreeComponents(node) || IsNonRenderedContainer(node.type()) ||
+      std::ranges::find(moving, node) != moving.end()) {
+    return;
+  }
+  if (node.isa<svg::SVGGeometryElement>() || node.isa<svg::SVGTextElement>() ||
+      node.isa<svg::SVGImageElement>() || node.isa<svg::SVGUseElement>()) {
+    out.push_back(node);
+    return;
+  }
+  for (auto child = SafeFirstChild(node); child; child = SafeNextSibling(*child)) {
+    CollectStationaryElements(*child, moving, out);
+  }
+}
+
 void CollectLaterRenderableBoundsImpl(const svg::SVGElement& root, const svg::SVGElement& selected,
                                       bool& afterSelected, std::vector<Box2d>& out) {
   if (!HasLiveSvgTreeComponents(root) || IsNonRenderedContainer(root.type())) {
@@ -926,6 +942,18 @@ std::optional<Box2d> SnapshotStationaryScopeBounds(const svg::SVGElement& scope,
     combined.addBox(box);
   }
   return combined;
+}
+
+std::vector<std::optional<Box2d>> SnapshotStationaryScopeBoundsForUse(
+    const svg::SVGElement& scope, std::span<const svg::SVGElement> moving,
+    const svg::SVGGraphicsElement& use) {
+  std::vector<svg::SVGElement> elements;
+  scope.withReadAccess([&](svg::DocumentReadAccess&, EntityHandle) {
+    CollectStationaryElements(scope, moving, elements);
+  });
+  svg::SVGElement scopeHandle = scope;
+  return svg::DonnerController(scopeHandle.ownerDocument())
+      .sharedOccurrenceWorldBounds(use, elements);
 }
 
 void PromoteSelectionBoundsIfReady(SelectionBoundsCache& cache, std::uint64_t displayedDocVersion) {

@@ -149,6 +149,11 @@ struct SelectionBoundsCache {
 std::optional<Box2d> SnapshotStationaryScopeBounds(const svg::SVGElement& scope,
                                                    std::span<const svg::SVGElement> moving);
 
+/// Stationary scope bounds in active-then-shared focused-use occurrence order.
+std::vector<std::optional<Box2d>> SnapshotStationaryScopeBoundsForUse(
+    const svg::SVGElement& scope, std::span<const svg::SVGElement> moving,
+    const svg::SVGGraphicsElement& use);
+
 /// Promote pending bounds when the corresponding document bitmap is visible.
 void PromoteSelectionBoundsIfReady(SelectionBoundsCache& cache, std::uint64_t displayedDocVersion);
 

@@ -381,6 +381,48 @@ TEST_F(SelectToolTest, DoubleClickUseEditsItsSharedDefinitionInPlace) {
   EXPECT_THAT(selectedElementIds(), testing::ElementsAre("first"));
 }
 
+TEST_F(SelectToolTest, NestedUseFocusBoundsExcludeDistantSiblingForEveryCopy) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="300" height="180">
+    <defs><g id="tile">
+      <g id="nested" transform="rotate(45)">
+        <rect width="20" height="20" fill="blue" stroke="inherit"/>
+      </g>
+      <rect id="distant" x="80" y="60" width="15" height="15"/>
+    </g></defs>
+    <use id="first" href="#tile" transform="translate(50 50) rotate(-45)"
+         stroke="black" stroke-width="6"/>
+    <use id="second" href="#tile" transform="translate(200 50) rotate(-45)"
+         stroke="black" stroke-width="10"/>
+  </svg>)svg");
+  ASSERT_TRUE(app.enterUseEdit(elementById("#first")));
+  ASSERT_TRUE(app.enterGroupEdit(elementById("#nested")));
+
+  const auto bounds = app.editingFocusBounds();
+  ASSERT_THAT(bounds, testing::SizeIs(2));
+  EXPECT_NEAR(bounds[0].width(), 26.0, 1e-6);
+  EXPECT_NEAR(bounds[0].height(), 26.0, 1e-6);
+  EXPECT_NEAR(bounds[1].width(), 30.0, 1e-6);
+  EXPECT_NEAR(bounds[1].height(), 30.0, 1e-6);
+  const auto stationary = SnapshotStationaryScopeBoundsForUse(
+      *app.editingScope(), {}, app.focusedUse()->cast<svg::SVGGraphicsElement>());
+  ASSERT_THAT(stationary, testing::SizeIs(2));
+  ASSERT_THAT(stationary[0], testing::Ne(std::nullopt));
+  ASSERT_THAT(stationary[1], testing::Ne(std::nullopt));
+  EXPECT_NEAR(stationary[0]->width(), 26.0, 1e-6);
+  EXPECT_NEAR(stationary[1]->width(), 30.0, 1e-6);
+}
+
+TEST_F(SelectToolTest, MissingActiveFocusBoundsDoNotPromoteVisibleCopy) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="260" height="100">
+    <defs><g id="tile"><text x="0" y="30">Hi</text></g></defs>
+    <use id="first" x="20" href="#tile" font-size="0"/>
+    <use id="second" x="160" href="#tile" font-size="24"/>
+  </svg>)svg");
+  ASSERT_TRUE(app.enterUseEdit(elementById("#first")));
+
+  EXPECT_THAT(app.editingFocusBounds(), testing::IsEmpty());
+}
+
 TEST_F(SelectToolTest, UseIsolationCanDragAReferencedLeafWithoutMovingItsParent) {
   loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">
     <defs><g id="container"><rect id="leaf" width="30" height="30"/></g></defs>

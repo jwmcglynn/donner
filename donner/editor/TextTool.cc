@@ -952,6 +952,14 @@ std::optional<Box2d> TextTool::visibleSessionFrameLocal(
   return sessionFrameLocal();
 }
 
+std::optional<Box2d> TextTool::interactiveSessionFrameLocal() const {
+  if (state_ != State::Editing || !sessionText_.has_value() ||
+      (!boxText_.has_value() && !pointFrameVisible_)) {
+    return std::nullopt;
+  }
+  return visibleSessionFrameLocal();
+}
+
 SelectionTransformHandleIntent TextTool::frameHandleIntentAtFrame(const Vector2d& documentPoint,
                                                                   double pixelsPerDocUnit,
                                                                   bool includeRotate,
@@ -968,11 +976,7 @@ SelectionTransformHandleIntent TextTool::frameHandleIntentAtFrame(const Vector2d
 SelectionTransformHandleIntent TextTool::frameHandleIntentAt(const Vector2d& documentPoint,
                                                              double pixelsPerDocUnit,
                                                              bool includeRotate) const {
-  if (state_ != State::Editing || !sessionText_.has_value() ||
-      (!boxText_.has_value() && !pointFrameVisible_)) {
-    return {};
-  }
-  const std::optional<Box2d> frameLocal = visibleSessionFrameLocal();
+  const std::optional<Box2d> frameLocal = interactiveSessionFrameLocal();
   if (!frameLocal.has_value()) {
     return {};
   }
@@ -986,7 +990,7 @@ SelectionTransformHandleIntent TextTool::frameHandleIntentAt(const Vector2d& doc
 }
 
 bool TextTool::beginFrameGestureAtPoint(const Vector2d& documentPoint, MouseModifiers modifiers) {
-  const std::optional<Box2d> frameLocal = visibleSessionFrameLocal();
+  const std::optional<Box2d> frameLocal = interactiveSessionFrameLocal();
   if (!frameLocal.has_value()) {
     return false;
   }

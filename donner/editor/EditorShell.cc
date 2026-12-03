@@ -7922,11 +7922,8 @@ void EditorShell::captureEditingFocusChrome(const FramePresentation& frame) {
   focusChromeStationaryOccurrenceBounds_.clear();
   focusChromePresentedSelectionBounds_.clear();
   if (use) {
-    const auto stationary = SnapshotStationaryScopeBounds(*scope, focusChromeSelection_);
-    for (const Transform2d& transform : focusChromeInstanceTransforms_) {
-      focusChromeStationaryOccurrenceBounds_.push_back(
-          stationary ? std::make_optional(transform.transformBox(*stationary)) : std::nullopt);
-    }
+    focusChromeStationaryOccurrenceBounds_ = SnapshotStationaryScopeBoundsForUse(
+        *scope, focusChromeSelection_, use->cast<svg::SVGGraphicsElement>());
   }
 }
 

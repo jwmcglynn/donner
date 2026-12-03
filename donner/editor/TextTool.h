@@ -307,6 +307,9 @@ private:
   [[nodiscard]] std::optional<Box2d> visibleSessionFrameLocal() const;
   [[nodiscard]] std::optional<Box2d> visibleSessionFrameLocal(
       const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence) const;
+  /// Frame eligible for resize/rotate handles. Hidden point frames still participate in caret
+  /// placement but never begin a transform gesture.
+  [[nodiscard]] std::optional<Box2d> interactiveSessionFrameLocal() const;
   [[nodiscard]] SelectionTransformHandleIntent frameHandleIntentAtFrame(
       const Vector2d& documentPoint, double pixelsPerDocUnit, bool includeRotate,
       const Box2d& frameLocal) const;

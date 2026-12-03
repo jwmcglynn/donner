@@ -241,6 +241,9 @@ public:
   /// World bounds of authored elements as instantiated inside one rendered `<use>`.
   std::vector<std::optional<Box2d>> occurrenceWorldBounds(const SVGGraphicsElement& use,
                                                           std::span<const SVGElement> elements);
+  /// Requested content bounds in active-then-shared occurrence order.
+  std::vector<std::optional<Box2d>> sharedOccurrenceWorldBounds(
+      const SVGGraphicsElement& use, std::span<const SVGElement> elements);
 
 private:
   /// Resolve a rendered hit to the document-tree graphics element that receives its events. Hits

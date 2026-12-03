@@ -7,6 +7,7 @@
 #include <optional>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -2415,6 +2416,71 @@ std::vector<std::optional<Box2d>> RenderingContext::useContentWorldBounds(
     }
   }
   return result;
+}
+
+namespace {
+
+std::vector<Entity> SharedUseOccurrences(Registry& registry, Entity use) {
+  const auto* tree = registry.try_get<ComputedShadowTreeComponent>(use);
+  if (!tree || tree->mainLightRoot() == entt::null) {
+    return {};
+  }
+  std::vector<Entity> result{use};
+  const Entity source = tree->mainLightRoot();
+  const auto candidates =
+      registry.view<const ComputedShadowTreeComponent, const RenderingInstanceComponent>();
+  for (Entity candidate : candidates) {
+    const auto& instance = candidates.get<const RenderingInstanceComponent>(candidate);
+    const auto& shadow = candidates.get<const ComputedShadowTreeComponent>(candidate);
+    if (candidate != use && instance.visible && !instance.feImageFragment &&
+        shadow.mainLightRoot() == source && shadow.mainBranch &&
+        shadow.mainBranch->shadowRoot() != entt::null &&
+        RenderingContext::EventTargetEntity(registry, candidate) != entt::null) {
+      result.push_back(candidate);
+    }
+  }
+  return result;
+}
+
+std::vector<std::optional<Box2d>> RequestedOccurrenceBounds(Registry& registry,
+                                                            std::span<const Entity> occurrences,
+                                                            std::span<const Entity> lightEntities) {
+  std::vector<std::optional<Box2d>> result(occurrences.size());
+  std::unordered_map<Entity, std::size_t> occurrenceIndices;
+  occurrenceIndices.reserve(occurrences.size());
+  for (std::size_t i = 0; i < occurrences.size(); ++i) {
+    occurrenceIndices.emplace(occurrences[i], i);
+  }
+  const std::unordered_set<Entity> requested(lightEntities.begin(), lightEntities.end());
+  for (const Entity shadowEntity : registry.view<const ShadowEntityComponent>()) {
+    const auto& shadow = registry.get<const ShadowEntityComponent>(shadowEntity);
+    const auto occurrence =
+        occurrenceIndices.find(RenderingContext::EventTargetEntity(registry, shadowEntity));
+    if (!requested.contains(shadow.lightEntity) || occurrence == occurrenceIndices.end()) {
+      continue;
+    }
+    Entity boundsRoot = shadowEntity;
+    if (const auto* nested = registry.try_get<ComputedShadowTreeComponent>(shadowEntity);
+        nested && nested->mainBranch && nested->mainBranch->shadowRoot() != entt::null) {
+      boundsRoot = nested->mainBranch->shadowRoot();
+    }
+    if (const auto bounds = ShapeSystem().getShapeWorldBounds(EntityHandle(registry, boundsRoot),
+                                                              /*includeStroke=*/true)) {
+      auto& destination = result[occurrence->second];
+      destination = destination ? std::make_optional(Box2d::Union(*destination, *bounds)) : bounds;
+    }
+  }
+  return result;
+}
+
+}  // namespace
+
+std::vector<std::optional<Box2d>> RenderingContext::sharedUseContentWorldBounds(
+    Entity use, std::span<const Entity> lightEntities) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  instantiateRenderTree(false, sink);
+  const std::vector<Entity> occurrences = SharedUseOccurrences(registry_, use);
+  return RequestedOccurrenceBounds(registry_, occurrences, lightEntities);
 }
 
 namespace {

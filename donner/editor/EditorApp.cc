@@ -2706,13 +2706,20 @@ std::vector<Box2d> EditorApp::editingFocusBounds() const {
   if (!focusedUse_) {
     return SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(&*editingScope_, 1));
   }
-  const auto active = focusedUse_->tryCast<svg::SVGUseElement>();
-  const auto bounds = active ? active->worldBounds() : std::nullopt;
-  if (!bounds) {
+  svg::DonnerController controller(document_.document());
+  const auto occurrences =
+      controller.sharedOccurrenceWorldBounds(focusedUse_->cast<svg::SVGGraphicsElement>(),
+                                             std::span<const svg::SVGElement>(&*editingScope_, 1));
+  if (occurrences.empty() || !occurrences.front() || occurrences.front()->isEmpty()) {
     return {};
   }
-  auto result = active->sharedInstanceWorldBounds();
-  result.insert(result.begin(), *bounds);
+  std::vector<Box2d> result;
+  result.reserve(occurrences.size());
+  for (const auto& bounds : occurrences) {
+    if (bounds) {
+      result.push_back(*bounds);
+    }
+  }
   return result;
 }
 
