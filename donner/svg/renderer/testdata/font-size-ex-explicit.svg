@@ -1,0 +1,7 @@
+<svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+  <title>Explicit geometry oracle for font-size ex</title>
+  <g font-family="Noto Sans" font-size="12">
+    <text x="60" y="100" font-size="32.16px">Text</text>
+  </g>
+  <rect x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
+</svg>

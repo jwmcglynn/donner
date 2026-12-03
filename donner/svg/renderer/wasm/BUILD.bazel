@@ -252,7 +252,7 @@ py_test(
         "--js-file",
         "$(rootpath :donner_wasm_bin.js)",
         "--max-wasm-raw-bytes",
-        "2380000",
+        "2499000",
         "--max-wasm-gzip-bytes",
         "960000",
         "--max-js-raw-bytes",

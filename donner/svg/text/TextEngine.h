@@ -3,12 +3,12 @@
 
 #include <cstddef>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <span>
 #include <unordered_map>
 #include <vector>
 
+#include "donner/base/Mutex.h"
 #include "donner/base/ParseDiagnostic.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/css/FontFace.h"
@@ -306,7 +306,7 @@ private:
   std::optional<std::size_t> bidiRunCandidateLimit_;
   bool bidiNestedOwnersPreserved_ = false;
   mutable std::size_t objectBoundingBoxSpanVisits_ = 0;
-  mutable std::mutex faceUnitsCacheMutex_;
+  mutable Mutex faceUnitsCacheMutex_;
   mutable std::unordered_map<uint64_t, CachedFaceUnits> faceUnitsCache_;
 };
 

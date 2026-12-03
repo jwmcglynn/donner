@@ -1806,6 +1806,8 @@ PNGs") and `resvg-complex-transform.png`, which an independent model reproduces 
 | `donner-feColorMatrix-identity.png` | `da52a1059a66c0ae3155dd5b3b5d5d155e6f6d4b88fab102e538f4183bc04916` | `filters/feColorMatrix` identity rows |
 | `donner-font-simple-case.png` | `f4a40c7b0fe7dbc476eda3ce0fff92a35a00a38249b14dafa22625ba1120473c` | Donner renderings of disputed rows |
 | `donner-font-size-adjust-simple-case.png` | `7493132a5ca79910e11d3ece3c025cab71a14360162feb6e1e550df1c2762abb` | Donner-rendered font-size-adjust reference |
+| `donner-font-size-ex-nested.png` | `219e2fcf57533854c3a0fcb0626903c0400272358ffec083ce4be79bf7a3bc55` | Noto Sans explicit-size control `font-size-ex-nested-explicit.svg`: 36px, then `3 * 36 * 536 / 1000 = 57.888px`, then `57.888 * 536 / 1000 = 31.027968px` |
+| `donner-font-size-ex.png` | `a6ad2125d0ee82aae77efda0868d8244e47e471fb91e6d495b397f40c49f5b27` | Noto Sans explicit-size control `font-size-ex-explicit.svg`: `5 * 12 * 536 / 1000 = 32.16px` |
 | `donner-hanging-on-vertical.png` | `7adf76966bf9ae515051db400b4f29bd5f61952c8c37acd2b2ff2db4715e398d` | Donner-rendered references |
 | `donner-in-BackgroundAlpha.png` | `31f0653e11fdba78f6f23ff4c5abf93d52168c3d6a19d169eef1e29f0be4a990` | `filters/filter/in=BackgroundAlpha` |
 | `donner-invalid-FuncIRI.png` | `e1409e0b459dfb962a6c6a38ffe82fdaa57a4435a016696fb85ff0555558a50f` | Donner renderings of disputed rows |

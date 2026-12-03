@@ -3946,7 +3946,7 @@ bool TextEngine::needsFontResourceRefresh() const {
 
 std::vector<Entity> TextEngine::refreshFontResources() {
   {
-    std::lock_guard<std::mutex> lock(faceUnitsCacheMutex_);
+    LockGuard lock(faceUnitsCacheMutex_);
     faceUnitsCache_.clear();
   }
   fontManager_.refreshPendingFonts();
@@ -7022,7 +7022,7 @@ TextEngine::CachedFaceUnits TextEngine::cachedFaceUnits(FontHandle font, float s
   const uint64_t key = (static_cast<uint64_t>(entt::to_integral(font.entity())) << 32) |
                        (static_cast<uint64_t>(quantizedSize) << 1) | (vertical ? 1ULL : 0ULL);
   {
-    std::lock_guard<std::mutex> lock(faceUnitsCacheMutex_);
+    LockGuard lock(faceUnitsCacheMutex_);
     if (const auto it = faceUnitsCache_.find(key); it != faceUnitsCache_.end()) {
       return ScaleCachedFaceUnitsForFontSize(it->second, shapeSize, fontSizePx);
     }
@@ -7047,7 +7047,7 @@ TextEngine::CachedFaceUnits TextEngine::cachedFaceUnits(FontHandle font, float s
                                                  shapeSizePx, vertical, units.icInEm);
   }
   {
-    std::lock_guard<std::mutex> lock(faceUnitsCacheMutex_);
+    LockGuard lock(faceUnitsCacheMutex_);
     faceUnitsCache_.emplace(key, units);
   }
   return ScaleCachedFaceUnitsForFontSize(units, shapeSize, fontSizePx);
@@ -7056,7 +7056,11 @@ TextEngine::CachedFaceUnits TextEngine::cachedFaceUnits(FontHandle font, float s
 static void RecordEntityFontMetricDependencies(Registry& registry, FontManager& fontManager,
                                                Entity entity,
                                                std::vector<FontFaceDependency>&& dependencies) {
-  if (entity == entt::null || !registry.valid(entity) || dependencies.empty()) {
+  if (entity == entt::null || !registry.valid(entity)) {
+    return;
+  }
+  if (dependencies.empty()) {
+    registry.remove<components::FontMetricDependenciesComponent>(entity);
     return;
   }
   registry.emplace_or_replace<components::FontMetricDependenciesComponent>(

@@ -131,14 +131,6 @@ FontMetrics fontMetricsForElement(Registry& registry, Entity entity,
       }
     }
   }
-
-  // Element's computed font-size for em/ex/ch units.
-  if (style.properties()) {
-    // Resolve font-size using default metrics (font-size itself can't be em-relative to itself).
-    metrics.fontSize = style.properties()->fontSize.get().value().toPixels(Box2d(), FontMetrics(),
-                                                                           Lengthd::Extent::Mixed);
-  }
-
   return metrics;
 }
 

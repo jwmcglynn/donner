@@ -1467,6 +1467,18 @@ INSTANTIATE_TEST_SUITE_P(
         ValuesIn(getTestsInCategory(
             "text/font-size",
             {
+                {"ex.svg",
+                 Params::WithGoldenOverride(
+                     "donner/svg/renderer/testdata/golden/donner-font-size-ex.png",
+                     kDefaultThreshold,
+                     "Reference disagreement: explicit 32.16px oracle derives from Noto Sans "
+                     "OS/2 sxHeight (536/1000) in font-size-ex-explicit.svg")},
+                {"ex-nested-and-mixed.svg",
+                 Params::WithGoldenOverride(
+                     "donner/svg/renderer/testdata/golden/donner-font-size-ex-nested.png",
+                     kDefaultThreshold,
+                     "Reference disagreement: explicit 57.888px then 31.027968px oracle derives "
+                     "from Noto Sans OS/2 sxHeight in font-size-ex-nested-explicit.svg")},
                 // The PNGs scale named sizes by the CSS 2 factor of 1.2 per step; Donner follows
                 // the CSS Fonts 4 absolute-size table. testdata/golden/README.md has the evidence.
                 {"named-value-without-a-parent.svg",

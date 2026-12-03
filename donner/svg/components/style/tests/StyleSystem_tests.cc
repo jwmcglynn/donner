@@ -2587,6 +2587,30 @@ TEST_F(StyleSystemTest, PreparedFontMetricSizeReplaysBeforeCallingProvider) {
               ::testing::Optional(Lengthd(7.0, Lengthd::Unit::Px)));
 }
 
+TEST_F(StyleSystemTest, RootFontMetricSizeUsesInitialMetrics) {
+  auto doc = ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" font-family="Selected" font-size="5ex"/>)");
+  auto& registry = doc.registry();
+  std::atomic<int> providerCalls = 0;
+  const auto resolve = [&providerCalls](const Registry&, Entity, const Box2d&) {
+    providerCalls.fetch_add(1, std::memory_order_relaxed);
+    FontMetrics metrics = FontMetrics::DefaultsWithFontSize(12.0);
+    metrics.exUnitInEm = 0.9;
+    return metrics;
+  };
+  registry.ctx().insert_or_assign<FontMetricsProvider>(
+      FontMetricsProvider{[&resolve](Registry& registry, Entity entity, const Box2d& viewBox) {
+                            return resolve(registry, entity, viewBox);
+                          },
+                          resolve});
+
+  ParseWarningSink warnings;
+  const auto& style = styleSystem.computeStyle(doc.svgElement().entityHandle(), warnings);
+  EXPECT_EQ(providerCalls.load(std::memory_order_relaxed), 0);
+  EXPECT_THAT(style.properties()->fontSize.get(),
+              ::testing::Optional(Lengthd(30.0, Lengthd::Unit::Px)));
+}
+
 TEST_F(StyleSystemTest, WorkerWarningsCommitAcrossParentRecursionInSerialOrder) {
   constexpr auto source = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <style>#p {fill: no-parent-paint}

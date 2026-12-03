@@ -3139,6 +3139,11 @@ std::optional<FontMetrics> TryResolveFontMetricParentContext(const Registry& reg
   if (const auto* fsState = registry.ctx().find<FontMetricFontSizeState>()) {
     fsState->present.store(true, std::memory_order_relaxed);
   }
+  // The root's font-relative font-size is based on the initial font metrics, not on the face that
+  // the root declaration itself selects.
+  if (rootCtx.isRootElement) {
+    return std::nullopt;
+  }
   const auto* provider = registry.ctx().find<FontMetricsProvider>();
   if (!provider || !provider->resolveReadOnly) {
     return std::nullopt;
@@ -3146,10 +3151,6 @@ std::optional<FontMetrics> TryResolveFontMetricParentContext(const Registry& reg
   const Entity metricTarget =
       (parent != entt::null) ? parent : (document ? document->rootEntity : entity);
   FontMetrics resolved = provider->resolveReadOnly(registry, metricTarget, rootCtx.viewportBox);
-  if (rootCtx.isRootElement) {
-    resolved.fontSize = 12.0;
-    resolved.lhPx = std::nullopt;
-  }
   return resolved;
 }
 
