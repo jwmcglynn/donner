@@ -3295,7 +3295,7 @@ bool StyleSystem::recomputeViewportFontSizes(Registry& registry, Vector2d viewpo
   registry.ctx().insert_or_assign<OwnerMeasuredViewportContext>(
       OwnerMeasuredViewportContext{viewport});
   if (auto* renderState = registry.ctx().find<RenderTreeState>()) {
-    renderState->needsFullStyleRecompute = true;
+    renderState->requestFullStyleRecompute();
   }
   discardComputedStyles(registry);
   StyleSystem().computeAllStyles(registry, warningSink, FullRestyle::ComputeMissing);
