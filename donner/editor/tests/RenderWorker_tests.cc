@@ -20,6 +20,7 @@
 
 #include "donner/base/ThreadingConfig.h"
 #include "donner/base/Transform.h"
+#include "donner/base/tasks/DefaultTaskScheduler.h"
 #include "donner/base/tasks/TaskScheduler.h"
 #include "donner/base/tests/RunfileGate.h"
 #include "donner/editor/AsyncSVGDocument.h"
@@ -8658,3 +8659,11 @@ TEST(CapturedPresentationTest, CaptureRejectsForeignSelectionWithoutTouchingFore
 #endif  // DONNER_THREADING_ENABLED
 
 }  // namespace donner::editor
+
+int main(int argc, char** argv) {
+  ::testing::InitGoogleTest(&argc, argv);
+  const int result = RUN_ALL_TESTS();
+  // Join renderer preparation workers before LLVM writes the process's coverage counters.
+  donner::tasks::ShutdownDefaultTaskScheduler();
+  return result;
+}
