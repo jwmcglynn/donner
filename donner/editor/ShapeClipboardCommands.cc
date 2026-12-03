@@ -727,7 +727,13 @@ void AppendGlyphGuard(std::string_view text, const SourceRange& range,
   });
   if (last != tokens.rend()) {
     const auto end = start + last->end;
-    replacements.push_back({.start = end, .end = end, .bytes = guard});
+    const auto rangeEnd = *range.end.offset;
+    // Keep trailing selector comments separate from the generated functional pseudo-class.
+    if (end < rangeEnd) {
+      replacements.push_back(
+          {.start = start, .end = start, .bytes = std::string(text.substr(end, rangeEnd - end))});
+    }
+    replacements.push_back({.start = end, .end = rangeEnd, .bytes = guard});
   }
 }
 }  // namespace

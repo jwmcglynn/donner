@@ -118,6 +118,10 @@ struct Revision {
   std::vector<Node> linkedTracks;
   std::string targetPrefix;
 
+  bool needsMergePlan(const Revision& other, bool alreadyMerged) const {
+    return alreadyMerged || !sameStructure(other);
+  }
+
   bool sameStructure(const Revision& other) const {
     return structure == other.structure && elements.size() == other.elements.size();
   }
@@ -646,7 +650,7 @@ std::string AnimateSessionShapes(std::span<const SessionArtworkRevision> revisio
     if (scene && NeedsSeparateSelectorScene(*scene, *current)) {
       flush();
     }
-    if (scene && (merged || !scene->sameStructure(*current))) {
+    if (scene && scene->needsMergePlan(*current, merged)) {
       if (MergeRevision(*scene, *current)) {
         ++count;
         merged = true;
