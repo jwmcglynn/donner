@@ -688,7 +688,15 @@ bool ChangedPropertyRequiresSeparateScene(const Revision& scene, const Revision&
                                           std::string_view name, std::string_view value) {
   const std::string key(name);
   const auto prior = scene.history[sceneIndex].find(key);
-  if (prior == scene.history[sceneIndex].end() || prior->second.back().value == value) {
+  if (prior == scene.history[sceneIndex].end()) {
+    return false;
+  }
+  const bool priorityChanged = scene.inlineImportantProperties[sceneIndex].contains(key) !=
+                               current.inlineImportantProperties[currentIndex].contains(key);
+  if (priorityChanged && PropertyHasImportantStylesheetConflict(scene, current, name)) {
+    return true;
+  }
+  if (prior->second.back().value == value) {
     return false;
   }
   if (name == "transform" &&

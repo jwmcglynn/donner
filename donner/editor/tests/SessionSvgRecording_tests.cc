@@ -340,14 +340,18 @@ TEST(SessionSvgRecordingTest, InsertionAndUnitTransformEditUseSeparateScenes) {
 TEST(SessionSvgRecordingTest, ImportantInlineAnimationConflictUsesSeparateScenes) {
   const Box2d bounds = Box2d::FromXYWH(0, 0, 16, 16);
   SessionSvgRecording recording;
-  for (const std::string_view fill : {"red", "blue"}) {
+  const std::array samples{std::pair{"red", true}, std::pair{"blue", false},
+                           std::pair{"blue", true}};
+  for (std::size_t i = 0; i < samples.size(); ++i) {
+    const auto& [fill, important] = samples[i];
     const auto art = std::make_shared<const std::string>(std::format(
-        R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><style>rect {{ fill:green!important }}</style><rect width="16" height="16" style="fill:{}!important"/></svg>)",
-        fill));
-    ASSERT_TRUE(recording.appendFrame(Time(fill == "red" ? 0 : 100), Sample(bounds, art)));
+        R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><style>rect {{ fill:green!important }}</style><rect width="16" height="16" style="fill:{}{}"/></svg>)",
+        fill, important ? "!important" : ""));
+    ASSERT_TRUE(recording.appendFrame(Time(i * 100), Sample(bounds, art)));
   }
-  const std::string output = recording.toSvg(Time(200));
+  const std::string output = recording.toSvg(Time(300));
   EXPECT_THAT(output, HasSubstr("id=\"artwork1\""));
+  EXPECT_THAT(output, HasSubstr("id=\"artwork2\""));
   auto warnings = ParseWarningSink::Disabled();
   auto parsed = svg::parser::SVGParser::ParseSVG(output, warnings);
   ASSERT_FALSE(parsed.hasError());
@@ -359,7 +363,8 @@ TEST(SessionSvgRecordingTest, ImportantInlineAnimationConflictUsesSeparateScenes
     return renderer.takeSnapshot();
   };
   EXPECT_THAT(svg::test::PixelAt(draw(0.05), 8, 8), svg::test::Rgba(255, 0, 0, 255));
-  EXPECT_THAT(svg::test::PixelAt(draw(0.15), 8, 8), svg::test::Rgba(0, 0, 255, 255));
+  EXPECT_THAT(svg::test::PixelAt(draw(0.15), 8, 8), svg::test::Rgba(0, 128, 0, 255));
+  EXPECT_THAT(svg::test::PixelAt(draw(0.25), 8, 8), svg::test::Rgba(0, 0, 255, 255));
 }
 
 TEST(SessionSvgRecordingTest, StructuralSelectorInsertionUsesSeparateScenes) {
