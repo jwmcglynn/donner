@@ -301,6 +301,10 @@ public:
     /// A mask can remove source pixels but cannot expand their geometric extent. When enabled,
     /// accumulate the unmasked geometry as a conservative upper bound instead of giving up.
     bool allowMaskSuperset = false;
+    /// Optional output flag set to `true` when `computeEntityRangeBounds` returned `std::nullopt`
+    /// because an entity uses unmodeled/unbounded content or the viewport is invalid, and `false`
+    /// when the range was bounded (including an empty range that draws no pixels).
+    bool* outUnknown = nullptr;
   };
 
   /**

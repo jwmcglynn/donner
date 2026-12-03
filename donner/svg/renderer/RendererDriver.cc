@@ -519,15 +519,6 @@ bool IsNonDrawingContainer(const EntityHandle& dataHandle) {
   }
 }
 
-/// Whether \p dataHandle paints nothing itself: a non-drawing container, or a `foreignObject`,
-/// whose children are never drawn and which paints only a frame bound to it. Callers handle a
-/// bound frame before asking.
-bool PaintsNoOwnContent(const EntityHandle& dataHandle) {
-  const auto* type = dataHandle.try_get<components::ElementTypeComponent>();
-  return IsNonDrawingContainer(dataHandle) ||
-         (type != nullptr && type->type() == ElementType::ForeignObject);
-}
-
 /// Returns true if the transformed AABB should be skipped because it falls
 /// outside the render target or because it's below the sub-pixel visible
 /// threshold. Device-pixel coordinates assumed.
@@ -3578,6 +3569,14 @@ RangeBoundContribution BoundFilteredEntity(Registry& registry, Entity entity,
                                            const components::RenderingInstanceComponent& instance,
                                            const Transform2d& finalTransform,
                                            const RangeBoundsContext& context) {
+  if (const auto* reference = std::get_if<ResolvedReference>(&*instance.resolvedFilter);
+      reference != nullptr && !registry.all_of<components::ComputedFilterComponent>(*reference)) {
+    RangeBoundContribution hidden;
+    if (instance.subtreeInfo && entity != instance.subtreeInfo->lastRenderedEntity) {
+      hidden.consumedSubtreeEnd = instance.subtreeInfo->lastRenderedEntity;
+    }
+    return hidden;
+  }
   const std::optional<Box2d> local = computeFilterRegion(
       registry, *instance.resolvedFilter, instance, context.filterObjectBounds(entity, instance));
   if (!local) {
@@ -3631,22 +3630,16 @@ RangeBoundContribution BoundRenderTarget(Entity entity, const EntityHandle& data
   return {.bounds = box};
 }
 
-void TraceUnknownDrawable(Registry& registry, Entity entity,
-                          const components::RenderingInstanceComponent& instance) {
-  if (TraceRangeBounds()) {
-    const EntityHandle data = instance.dataHandle(registry);
-    const auto* type = data.try_get<components::ElementTypeComponent>();
-    std::fprintf(stderr, "[bounds] entity=%u data=%u type=%d unknown drawable → BAIL\n",
-                 static_cast<unsigned>(entity), static_cast<unsigned>(data.entity()),
-                 type != nullptr ? static_cast<int>(type->type()) : -1);
-  }
-}
-
 /// The kind of content \p data draws that the bound scan does not model, or null: text, an image,
 /// or external `<use>` content, which is drawn from its sub-document and so not visited here.
-const char* UnmodeledContentKind(const EntityHandle& data) {
-  if (data.try_get<components::ComputedTextComponent>()) {
+const char* UnmodeledContentKind(Registry& registry,
+                                 const components::RenderingInstanceComponent& instance,
+                                 const EntityHandle& data) {
+  if (InstanceTextRootEntity(registry, instance) != entt::null) {
     return "text";
+  }
+  if (data.try_get<components::LoadedSVGImageComponent>()) {
+    return "svg image";
   }
   if (data.try_get<components::LoadedImageComponent>()) {
     return "image";
@@ -3676,18 +3669,16 @@ RangeBoundContribution BoundVisibleEntity(Registry& registry, Entity entity,
                              .try_get<components::ComputedPathComponent>()) {
     return BoundPathEntity(registry, entity, instance, style, surfaceFromCanvas, *path);
   }
-  if (const char* reason = UnmodeledContentKind(data)) {
+  if (const char* reason = UnmodeledContentKind(registry, instance, data)) {
     TraceBoundReason(entity, reason);
     return {.unknown = true};
   }
   if (data.all_of<components::RenderTargetComponent>()) {
     return BoundRenderTarget(entity, data, finalTransform);
   }
-  if (PaintsNoOwnContent(data) || instance.subtreeInfo) {
-    return {};
-  }
-  TraceUnknownDrawable(registry, entity, instance);
-  return {.unknown = true};
+  // Every remaining entity (containers, unresolved <use>, zero-sized shapes without a computed
+  // path, unloaded <image>, etc.) draws nothing in `drawElementContent`.
+  return {};
 }
 
 bool IsPaintedBoundsCandidate(const components::RenderingInstanceComponent& instance,
@@ -3704,9 +3695,14 @@ void AddRangeBound(std::optional<Box2d>& accumulated, const Box2d& box) {
   }
 }
 
-std::optional<Box2d> ScanRangeBounds(Registry& registry, RenderingInstanceView& view,
-                                     Entity lastEntity, const Transform2d& surfaceFromCanvas,
-                                     const RangeBoundsContext& context) {
+struct ScannedRangeBounds {
+  std::optional<Box2d> bounds;
+  bool unknown = false;
+};
+
+ScannedRangeBounds ScanRangeBounds(Registry& registry, RenderingInstanceView& view,
+                                   Entity lastEntity, const Transform2d& surfaceFromCanvas,
+                                   const RangeBoundsContext& context) {
   std::optional<Box2d> accumulated;
   bool reachedLast = false;
   while (!view.done() && !reachedLast) {
@@ -3721,7 +3717,7 @@ std::optional<Box2d> ScanRangeBounds(Registry& registry, RenderingInstanceView& 
     const RangeBoundContribution bound =
         BoundVisibleEntity(registry, entity, instance, style, surfaceFromCanvas, context);
     if (bound.unknown) {
-      return std::nullopt;
+      return {.bounds = std::nullopt, .unknown = true};
     }
     if (bound.bounds) {
       AddRangeBound(accumulated, *bound.bounds);
@@ -3730,7 +3726,7 @@ std::optional<Box2d> ScanRangeBounds(Registry& registry, RenderingInstanceView& 
       reachedLast = reachedLast || SkipBoundedSubtree(view, *bound.consumedSubtreeEnd, lastEntity);
     }
   }
-  return accumulated;
+  return {.bounds = accumulated, .unknown = false};
 }
 
 std::optional<Box2d> FinalizeRangeBounds(std::optional<Box2d> accumulated,
@@ -3767,8 +3763,14 @@ std::optional<Box2d> RendererDriver::computeEntityRangeBounds(Registry& registry
                                                               const RenderViewport& viewport,
                                                               const Transform2d& surfaceFromCanvas,
                                                               EntityRangeBoundsOptions options) {
+  if (options.outUnknown != nullptr) {
+    *options.outUnknown = false;
+  }
   const Vector2d canvasSize = viewport.size;
   if (canvasSize.x <= 0.0 || canvasSize.y <= 0.0) {
+    if (options.outUnknown != nullptr) {
+      *options.outUnknown = true;
+    }
     return std::nullopt;
   }
 
@@ -3797,9 +3799,13 @@ std::optional<Box2d> RendererDriver::computeEntityRangeBounds(Registry& registry
                                 const components::RenderingInstanceComponent& instance) {
         return filterObjectBounds(registry, entity, instance);
       }};
+  const ScannedRangeBounds scanned =
+      ScanRangeBounds(registry, view, lastEntity, surfaceFromCanvas, context);
+  if (options.outUnknown != nullptr) {
+    *options.outUnknown = scanned.unknown;
+  }
   std::optional<Box2d> bounds =
-      FinalizeRangeBounds(ScanRangeBounds(registry, view, lastEntity, surfaceFromCanvas, context),
-                          canvasSize, options.clipToCanvas);
+      FinalizeRangeBounds(scanned.bounds, canvasSize, options.clipToCanvas);
   forgetAllEffectBounds();
   textFrameCache_->hostFonts.clear();
   return bounds;

@@ -154,9 +154,9 @@ private:
 bool InteractionRasterFitsBudget(const LayerRasterGeometry& geometry) {
   const double pixelWidth = geometry.viewport.size.x * geometry.viewport.devicePixelRatio;
   const double pixelHeight = geometry.viewport.size.y * geometry.viewport.devicePixelRatio;
-  return !geometry.interactionBoundsRejected && std::isfinite(pixelWidth) &&
-         std::isfinite(pixelHeight) && pixelWidth > 0.0 && pixelHeight > 0.0 &&
-         pixelWidth <= kMaximumInteractionTileSidePx &&
+  return !geometry.interactionBoundsRejected && !geometry.interactionBoundsUnavailable &&
+         !geometry.offCanvas && std::isfinite(pixelWidth) && std::isfinite(pixelHeight) &&
+         pixelWidth > 0.0 && pixelHeight > 0.0 && pixelWidth <= kMaximumInteractionTileSidePx &&
          pixelHeight <= kMaximumInteractionTileSidePx &&
          pixelWidth * pixelHeight <= static_cast<double>(kMaximumInteractionTilePixels);
 }
@@ -914,6 +914,18 @@ void CompositorController::withdrawOutgrownAdmissions(Registry& registry,
   reconcileLayers(registry);
 }
 
+bool CompositorController::shouldRecheckInteractionHints(
+    Registry& registry, bool firstViewport, bool surfaceChanged, bool viewportSizeChanged,
+    const std::vector<Entity>& dirtyEntities, const std::vector<Entity>& transformDirtyEntities,
+    bool boundsMayHaveChanged) const {
+  if (skipInteractionBoundsRecheckForTesting_) {
+    return false;
+  }
+  return firstViewport || surfaceChanged || viewportSizeChanged ||
+         hasDirtyFilteredInteraction(registry, transformDirtyEntities) ||
+         hasChangedInteraction(registry, dirtyEntities, boundsMayHaveChanged);
+}
+
 void CompositorController::dropOversizedInteractionHintsForViewport(
     Registry& registry, const RenderViewport& viewport, const Transform2d& surfaceFromCanvas,
     bool firstViewport, bool surfaceChanged, bool viewportSizeChanged,
@@ -922,9 +934,8 @@ void CompositorController::dropOversizedInteractionHintsForViewport(
   // A style edit can add unbounded marker geometry to an already-promoted shape, and an edit of
   // what an element draws or references (a `<use>` whose target stops resolving after an `href` or
   // `id` edit, or whose target stops drawing) can leave it with no bounds at all.
-  if (!firstViewport && !surfaceChanged && !viewportSizeChanged &&
-      !hasDirtyFilteredInteraction(registry, transformDirtyEntities) &&
-      !hasChangedInteraction(registry, dirtyEntities, boundsMayHaveChanged)) {
+  if (!shouldRecheckInteractionHints(registry, firstViewport, surfaceChanged, viewportSizeChanged,
+                                     dirtyEntities, transformDirtyEntities, boundsMayHaveChanged)) {
     return;
   }
   std::vector<std::pair<Entity, PromoteRefusalReason>> refused;
@@ -948,10 +959,12 @@ void CompositorController::dropOversizedInteractionHintsForViewport(
     activeHints_.erase(entity);
     pendingDemotions_.erase(entity);
     clearTransientInteractionOwner(entity);
-    failedExclusiveInteractionRoot_ = entity;
-    failedExclusiveCanvasSize_ = BitmapDimensionsForViewport(viewport);
-    failedExclusiveSurfaceFromCanvas_ = surfaceFromCanvas;
-    failedInteractionRefusalReason_ = reason;
+    if (reason == PromoteRefusalReason::MemoryLimit) {
+      failedExclusiveInteractionRoot_ = entity;
+      failedExclusiveCanvasSize_ = BitmapDimensionsForViewport(viewport);
+      failedExclusiveSurfaceFromCanvas_ = surfaceFromCanvas;
+      failedInteractionRefusalReason_ = reason;
+    }
   }
   resolveLayerAssignments(registry);
   reconcileLayers(registry);
@@ -3370,6 +3383,24 @@ CompositorController::captureDirtyEntityInvalidations(
   return result;
 }
 
+void CompositorController::markDirtyStaticSegmentOrRoot(
+    Registry& registry, const DirtyEntityInvalidation& invalidation) {
+  // Per-segment dirty: mark just the paint-order slot that contains this entity. Every other
+  // segment (and every promoted layer) stays cached. Use the pre-prepare segment first so an
+  // entity that just became `display:none` invalidates its prior slot; an entity with no
+  // `RenderingInstanceComponent` (for example a `<defs>` target) falls back to `rootDirty_`.
+  std::optional<size_t> segmentIndex = invalidation.staticSegmentIndexBeforePrepare;
+  if (!segmentIndex.has_value() && registry.valid(invalidation.entity) &&
+      registry.all_of<components::RenderingInstanceComponent>(invalidation.entity)) {
+    segmentIndex = findSegmentForEntity(invalidation.entity);
+  }
+  if (segmentIndex.has_value() && *segmentIndex < staticSegmentDirty_.size()) {
+    staticSegmentDirty_[*segmentIndex] = true;
+  } else {
+    rootDirty_ = true;
+  }
+}
+
 void CompositorController::consumeDirtyFlags(
     const std::vector<DirtyEntityInvalidation>& dirtyInvalidations) {
   Registry& registry = document().registry();
@@ -3401,25 +3432,7 @@ void CompositorController::consumeDirtyFlags(
     }
 
     if (!matchedPromotedRange) {
-      // Per-segment dirty: mark just the paint-order slot that contains
-      // this entity. Every other segment (and every promoted layer)
-      // stays cached, so a mutation on a non-promoted rect at the far
-      // end of the document doesn't invalidate the whole static tree.
-      //
-      // Use the pre-prepare segment first. When an entity just became
-      // `display:none`, preparation removes it from paint order, and a
-      // current lookup would fall through to the tail segment instead of
-      // the cached segment that still holds its old pixels.
-      std::optional<size_t> segmentIndex = invalidation.staticSegmentIndexBeforePrepare;
-      if (!segmentIndex.has_value()) {
-        segmentIndex = findSegmentForEntity(entity);
-      }
-
-      if (segmentIndex.has_value() && *segmentIndex < staticSegmentDirty_.size()) {
-        staticSegmentDirty_[*segmentIndex] = true;
-      } else {
-        rootDirty_ = true;
-      }
+      markDirtyStaticSegmentOrRoot(registry, invalidation);
     }
   }
 
@@ -3436,22 +3449,27 @@ void CompositorController::consumeDirtyFlags(
   }
 }
 
+void CompositorController::refreshLayerRangeAndFallbacks(Registry& registry,
+                                                         CompositorLayer& layer) {
+  const auto [firstEntity, lastEntity] = computeEntityRange(registry, layer.entity());
+  layer.setEntityRange(firstEntity, lastEntity);
+
+  if (const auto* instance =
+          registry.try_get<components::RenderingInstanceComponent>(layer.entity());
+      instance != nullptr) {
+    layer.setFallbackReasons(detectFallbackReasons(registry, *instance));
+  } else {
+    layer.setFallbackReasons(FallbackReason::None);
+  }
+}
+
 void CompositorController::refreshLayerMetadata() {
   Registry& registry = document().registry();
   for (auto& layer : layers_) {
     if (!registry.valid(layer.entity())) {
       continue;
     }
-
-    const auto [firstEntity, lastEntity] = computeEntityRange(registry, layer.entity());
-    layer.setEntityRange(firstEntity, lastEntity);
-
-    if (registry.all_of<components::RenderingInstanceComponent>(layer.entity())) {
-      const auto& instance = registry.get<components::RenderingInstanceComponent>(layer.entity());
-      layer.setFallbackReasons(detectFallbackReasons(registry, instance));
-    } else {
-      layer.setFallbackReasons(FallbackReason::None);
-    }
+    refreshLayerRangeAndFallbacks(registry, layer);
   }
 }
 
@@ -3534,6 +3552,7 @@ void CompositorController::reconcileLayers(Registry& registry) {
       if (existing->id() != assignment.layerId) {
         existing->setLayerId(assignment.layerId);
       }
+      refreshLayerRangeAndFallbacks(registry, *existing);
       continue;
     }
 

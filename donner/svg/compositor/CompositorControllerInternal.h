@@ -35,7 +35,8 @@ struct LayerRasterGeometry {
   bool interactionBoundsRejected = false;
   /// No conservative full-object bound is available for the selected content.
   bool interactionBoundsUnavailable = false;
-  /// The content is bounded and lies wholly outside the canvas, so it has no pixels to retain.
+  /// The content is provably empty or bounded wholly outside the canvas, so it has no pixels to
+  /// retain.
   bool offCanvas = false;
 };
 

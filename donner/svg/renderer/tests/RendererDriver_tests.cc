@@ -2533,5 +2533,52 @@ TEST(SubDocumentWarningsTest, BatchesDifferingOnlyInLineInfoAreBothHeld) {
               testing::ElementsAre(first.warnings().front(), second.warnings().front()));
 }
 
+TEST_F(RendererDriverTest, ComputeEntityRangeBoundsDistinguishesEmptyFromUnmodeledContent) {
+  auto document = makeDocument(R"svg(
+    <defs>
+      <marker id="m" markerWidth="4" markerHeight="4"><rect width="4" height="4" fill="red"/></marker>
+      <filter id="droppedFilter"><feOffset/></filter>
+    </defs>
+    <rect id="hidden" x="2" y="2" width="10" height="10" fill="red" display="none"/>
+    <use id="missingUse" href="#doesNotExist"/>
+    <rect id="zeroWidth" x="2" y="2" width="0" height="20" fill="blue"/>
+    <g id="failedFilter" filter="url(#droppedFilter)">
+      <rect x="2" y="2" width="10" height="10" fill="purple"/>
+    </g>
+    <rect id="missingFilter" x="2" y="2" width="10" height="10" fill="green"
+          filter="url(#doesNotExist)"/>
+    <path id="marked" d="M4 4 L20 20" stroke="black" marker-end="url(#m)"/>
+    <text id="label" x="4" y="20">hi</text>
+  )svg",
+                               Vector2i(64, 64));
+  ParseWarningSink warnings;
+  RendererUtils::prepareDocumentForRendering(document, false, warnings);
+  const auto droppedFilter = document.querySelector("#droppedFilter");
+  ASSERT_THAT(droppedFilter, testing::Ne(std::nullopt));
+  droppedFilter->entityHandle().remove<components::ComputedFilterComponent>();
+  const RenderViewport viewport{.size = Vector2d(64, 64)};
+
+  const auto checkBounds = [&](std::string_view selector, bool expectedUnknown) {
+    SCOPED_TRACE(selector);
+    const auto element = document.querySelector(selector);
+    ASSERT_THAT(element, testing::Ne(std::nullopt));
+    const Entity entity = element->entityHandle().entity();
+    bool unknown = !expectedUnknown;
+    const auto bounds = driver.computeEntityRangeBounds(
+        document.registry(), entity, entity, viewport, Transform2d(),
+        RendererDriver::EntityRangeBoundsOptions{.clipToCanvas = false, .outUnknown = &unknown});
+    EXPECT_THAT(bounds, testing::Eq(std::nullopt));
+    EXPECT_THAT(unknown, testing::Eq(expectedUnknown));
+  };
+
+  checkBounds("#hidden", /*expectedUnknown=*/false);
+  checkBounds("#missingUse", /*expectedUnknown=*/false);
+  checkBounds("#zeroWidth", /*expectedUnknown=*/false);
+  checkBounds("#failedFilter", /*expectedUnknown=*/false);
+  checkBounds("#missingFilter", /*expectedUnknown=*/true);
+  checkBounds("#marked", /*expectedUnknown=*/true);
+  checkBounds("#label", /*expectedUnknown=*/true);
+}
+
 }  // namespace
 }  // namespace donner::svg

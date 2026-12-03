@@ -1253,6 +1253,156 @@ TEST_F(CompositorGoldenTest, PromotedElementThatStopsDrawingKeepsTheRestOfTheFra
           std::string("promoted_stops_drawing_") + edit.name + "_" + std::to_string(frame),
           editor::tests::PixelmatchIdentityParams());
     }
+    EXPECT_EQ(
+        compositor.promoteEntity(document.querySelector("#target")->unsafeEntityHandle().entity(),
+                                 InteractionHint::Selection),
+        CompositorController::PromoteResult::PromotedLayer);
+  }
+}
+
+namespace {
+
+RendererBitmap ComposeUploadedTilesForTest(svg::Renderer& renderer,
+                                           const std::vector<CompositorTile>& tiles,
+                                           const RenderViewport& viewport) {
+  svg::Renderer cpuTileRenderer;
+  svg::Renderer& tileRenderer =
+      renderer.supportsTextureSnapshotCompositing() ? renderer : cpuTileRenderer;
+  tileRenderer.beginFrame(viewport);
+  for (const CompositorTile& tile : tiles) {
+    if (tile.bitmapDims.x <= 0 || tile.bitmapDims.y <= 0) {
+      continue;
+    }
+    tileRenderer.setPaint(PaintParams{});
+    Transform2d canvasFromBitmap = tile.canvasFromBitmap;
+    if (canvasFromBitmap.isTranslation()) {
+      const Vector2d t = canvasFromBitmap.translation();
+      canvasFromBitmap = Transform2d::Translate(std::round(t.x + tile.canvasOffsetPx.x),
+                                                std::round(t.y + tile.canvasOffsetPx.y));
+    } else {
+      canvasFromBitmap = Transform2d::Translate(tile.canvasOffsetPx) * canvasFromBitmap;
+    }
+    tileRenderer.setTransform(canvasFromBitmap);
+    const Box2d targetRect(Vector2d::Zero(), Vector2d(static_cast<double>(tile.bitmapDims.x),
+                                                      static_cast<double>(tile.bitmapDims.y)));
+    if (tile.textureSnapshot != nullptr) {
+      EXPECT_TRUE(tileRenderer.drawTextureSnapshot(*tile.textureSnapshot, targetRect));
+    } else if (!tile.bitmap.empty()) {
+      ImageParams params;
+      params.targetRect = targetRect;
+      tileRenderer.drawBitmap(tile.bitmap, params);
+    }
+  }
+  tileRenderer.endFrame();
+  return tileRenderer.takeSnapshot();
+}
+
+void VerifyFrameAndUploadedTilesMatchFresh(CompositorController& compositor,
+                                           svg::Renderer& renderer, SVGDocument& document,
+                                           const RenderViewport& viewport,
+                                           const std::string& label) {
+  compositor.renderFrame(viewport);
+  EXPECT_TRUE(compositor.hasCompleteTileSetForPresentation());
+  EXPECT_EQ(compositor.lastRenderFrameStats().textureAllocationFailureCount, 0u);
+
+  svg::Renderer referenceRenderer;
+  RendererDriver(referenceRenderer).draw(document, viewport, Transform2d());
+  const RendererBitmap referenceBitmap = referenceRenderer.takeSnapshot();
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), referenceBitmap, label,
+                                       editor::tests::PixelmatchIdentityParams());
+  const std::vector<CompositorTile> tiles =
+      compositor.snapshotTilesForUpload(CompositorTileBitmapPayload::All);
+  editor::tests::CompareBitmapToBitmap(ComposeUploadedTilesForTest(renderer, tiles, viewport),
+                                       referenceBitmap, label + "_tiles",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+}  // namespace
+
+// Even when the per-frame interaction bounds recheck is bypassed so an interaction layer reaches
+// rasterization and composition with no painted bounds, the compositor must keep surrounding
+// static tiles and multi-layer paint order intact instead of dropping static segments.
+TEST_F(CompositorGoldenTest,
+       PromotedElementWithoutBoundsComposesSurroundingStaticTilesWithoutRecheck) {
+  struct Edit {
+    const char* name;
+    void (*apply)(SVGDocument& document);
+    void (*undo)(SVGDocument& document);
+  };
+  const std::array<Edit, 6> edits = {{
+      {"display_none",
+       [](SVGDocument& d) {
+         d.querySelector("#target")->setAttribute(xml::XMLQualifiedNameRef("display"), "none");
+       },
+       [](SVGDocument& d) {
+         d.querySelector("#target")->setAttribute(xml::XMLQualifiedNameRef("display"), "inline");
+       }},
+      {"use_href_missing",
+       [](SVGDocument& d) {
+         d.querySelector("#target")->cast<SVGUseElement>().setHref(RcString("#missing"));
+       },
+       [](SVGDocument& d) {
+         d.querySelector("#target")->cast<SVGUseElement>().setHref(RcString("#ref"));
+       }},
+      {"use_target_id_removed", [](SVGDocument& d) { d.querySelector("#ref")->setId("gone"); },
+       [](SVGDocument& d) { d.querySelector("#gone")->setId("ref"); }},
+      {"use_target_collapsed",
+       [](SVGDocument& d) {
+         d.querySelector("#ref")->setAttribute(xml::XMLQualifiedNameRef("width"), "0");
+       },
+       [](SVGDocument& d) {
+         d.querySelector("#ref")->setAttribute(xml::XMLQualifiedNameRef("width"), "80");
+       }},
+      {"use_target_hidden",
+       [](SVGDocument& d) {
+         d.querySelector("#ref")->setAttribute(xml::XMLQualifiedNameRef("display"), "none");
+       },
+       [](SVGDocument& d) {
+         d.querySelector("#ref")->setAttribute(xml::XMLQualifiedNameRef("display"), "inline");
+       }},
+      {"filter_reference_missing",
+       [](SVGDocument& d) {
+         d.querySelector("#target")->setAttribute(xml::XMLQualifiedNameRef("filter"),
+                                                  "url(#missing)");
+       },
+       [](SVGDocument& d) {
+         d.querySelector("#target")->removeAttribute(xml::XMLQualifiedNameRef("filter"));
+       }},
+  }};
+
+  for (const Edit& edit : edits) {
+    SCOPED_TRACE(edit.name);
+    SVGDocument document = parseDocument(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+        <defs>
+          <rect id="ref" x="10" y="10" width="80" height="60" fill="red"/>
+          <filter id="shift"><feOffset dx="2" dy="2"/></filter>
+        </defs>
+        <rect width="200" height="100" fill="white"/>
+        <use id="target" href="#ref"/>
+        <g id="filtered" filter="url(#shift)">
+          <rect x="110" y="20" width="30" height="30" fill="blue"/>
+        </g>
+        <rect id="other" x="170" y="5" width="20" height="10" fill="green"/>
+      </svg>)svg");
+    CompositorController compositor(document, renderer_);
+    compositor.renderFrame(viewport_);
+    ASSERT_EQ(
+        compositor.promoteEntity(document.querySelector("#target")->unsafeEntityHandle().entity(),
+                                 InteractionHint::Selection),
+        CompositorController::PromoteResult::PromotedLayer);
+    compositor.renderFrame(viewport_);
+    compositor.setSkipInteractionBoundsRecheckForTesting(true);
+    for (int frame = 0; frame < 4; ++frame) {
+      if (frame == 0) {
+        edit.apply(document);
+      } else if (frame == 2) {
+        edit.undo(document);
+      }
+      VerifyFrameAndUploadedTilesMatchFresh(
+          compositor, renderer_, document, viewport_,
+          std::string("boundless_no_recheck_") + edit.name + "_" + std::to_string(frame));
+    }
   }
 }
 
