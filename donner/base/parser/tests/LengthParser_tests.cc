@@ -224,11 +224,18 @@ TEST(LengthParser, RangeNumberParseErrorPropagated) {
 // accepts, which is the whole point of the serializer.
 TEST(LengthParser, ToRcStringRoundTrip) {
   constexpr Lengthd::Unit kUnits[] = {
-      Lengthd::Unit::None, Lengthd::Unit::Percent, Lengthd::Unit::Cm, Lengthd::Unit::Mm,
-      Lengthd::Unit::Q,    Lengthd::Unit::In,      Lengthd::Unit::Pc, Lengthd::Unit::Pt,
-      Lengthd::Unit::Px,   Lengthd::Unit::Em,      Lengthd::Unit::Ex, Lengthd::Unit::Ch,
-      Lengthd::Unit::Rem,  Lengthd::Unit::Vw,      Lengthd::Unit::Vh, Lengthd::Unit::Vmin,
-      Lengthd::Unit::Vmax,
+      Lengthd::Unit::None,  Lengthd::Unit::Percent, Lengthd::Unit::Cm,    Lengthd::Unit::Mm,
+      Lengthd::Unit::Q,     Lengthd::Unit::In,      Lengthd::Unit::Pc,    Lengthd::Unit::Pt,
+      Lengthd::Unit::Px,    Lengthd::Unit::Em,      Lengthd::Unit::Ex,    Lengthd::Unit::Ch,
+      Lengthd::Unit::Rem,   Lengthd::Unit::Vw,      Lengthd::Unit::Vh,    Lengthd::Unit::Vmin,
+      Lengthd::Unit::Vmax,  Lengthd::Unit::Cap,     Lengthd::Unit::Ic,    Lengthd::Unit::Lh,
+      Lengthd::Unit::Rex,   Lengthd::Unit::Rcap,    Lengthd::Unit::Rch,   Lengthd::Unit::Ric,
+      Lengthd::Unit::Rlh,   Lengthd::Unit::Vi,      Lengthd::Unit::Vb,    Lengthd::Unit::Svw,
+      Lengthd::Unit::Svh,   Lengthd::Unit::Svi,     Lengthd::Unit::Svb,   Lengthd::Unit::Svmin,
+      Lengthd::Unit::Svmax, Lengthd::Unit::Lvw,     Lengthd::Unit::Lvh,   Lengthd::Unit::Lvi,
+      Lengthd::Unit::Lvb,   Lengthd::Unit::Lvmin,   Lengthd::Unit::Lvmax, Lengthd::Unit::Dvw,
+      Lengthd::Unit::Dvh,   Lengthd::Unit::Dvi,     Lengthd::Unit::Dvb,   Lengthd::Unit::Dvmin,
+      Lengthd::Unit::Dvmax,
   };
   constexpr double kValues[] = {0.0, 1.0, 10.0, -5.0, 1.5, 0.25, 3.14, -0.5, 100.0};
 

@@ -5,6 +5,7 @@
 
 #include "donner/base/MathUtils.h"
 #include "donner/base/StringUtils.h"
+#include "donner/css/parser/CssMathParser.h"
 #include "donner/css/parser/details/ComponentValueParser.h"
 #include "donner/css/parser/details/Tokenizer.h"
 
@@ -126,6 +127,34 @@ private:
           break;
         }
 
+      } else if (IsMathFunction(component)) {
+        lastOffset_ = component.sourceOffset();
+        components_ = components_.subspan(1);
+        const size_t tokenOffset = lastOffset_.offset.value_or(0);
+        if (auto numOrPct = ParseMathNumberOrPercentage(component, false);
+            numOrPct.hasResult() && numOrPct.result().isConstant()) {
+          if (numOrPct.result().isPercentage) {
+            next_ = Token(
+                Token::Percentage(numOrPct.result().constantValue, RcString(), NumberType::Number),
+                tokenOffset);
+          } else {
+            next_ = Token(
+                Token::Number(numOrPct.result().constantValue, RcString(), NumberType::Number),
+                tokenOffset);
+          }
+          break;
+        }
+        if (auto angle = ParseMathAngleRadians(component);
+            angle.hasResult() && angle.result().isConstant()) {
+          next_ = Token(Token::Dimension(angle.result().constantValue, RcString("rad"),
+                                         std::nullopt, RcString(), NumberType::Number),
+                        tokenOffset);
+          break;
+        }
+        next_ = ParseDiagnostic::Error(
+            RcString("Invalid math expression when parsing function '" + functionName_ + "'"),
+            lastOffset_);
+        break;
       } else {
         next_ = ParseDiagnostic::Error(
             RcString("Unexpected token when parsing function '" + functionName_ + "'"),

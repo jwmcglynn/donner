@@ -81,6 +81,8 @@ FontMetrics fontMetricsForElement(Registry& registry, const ComputedStyleCompone
           // Use default FontMetrics for resolving root font-size (avoids circular dependency).
           metrics.rootFontSize = rootStyle->properties()->fontSize.get().value().toPixels(
               Box2d(), FontMetrics(), Lengthd::Extent::Mixed);
+          metrics.rootVerticalWritingMode =
+              isVertical(rootStyle->properties()->writingMode.get().value());
         }
       }
     }

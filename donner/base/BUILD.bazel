@@ -66,6 +66,7 @@ donner_cc_library(
     name = "base",
     srcs = [
         "BezierUtils.cc",
+        "CssMathExpr.cc",
         "FileUtils.cc",
         "FormatNumber.cc",
         "ParseDiagnostic.cc",
@@ -82,6 +83,7 @@ donner_cc_library(
         "ChunkedString.h",
         "ClassicNumberStream.h",
         "CompileTimeMap.h",
+        "CssMathExpr.h",
         "EcsRegistry.h",
         "EcsRegistry_fwd.h",
         "FileOffset.h",
@@ -392,6 +394,7 @@ donner_cc_test(
         "tests/ChunkedString_tests.cc",
         "tests/CompileTimeMap_tests.cc",
         "tests/ContinuousIntegrationMarkers_tests.cc",
+        "tests/CssMathExpr_tests.cc",
         "tests/DiagnosticRenderer_tests.cc",
         "tests/EcsRegistry_tests.cc",
         "tests/EnvironmentCapabilityGate_tests.cc",

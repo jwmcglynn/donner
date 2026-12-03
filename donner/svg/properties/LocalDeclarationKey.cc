@@ -122,7 +122,14 @@ private:
     }
   }
 
-  void append(const Lengthd& value) { appendMembers<2>(value); }
+  void append(const CssMathExpr::Instruction& value) { appendMembers<6>(value); }
+  void append(const CssMathExprPtr& value) {
+    append(static_cast<bool>(value));
+    if (value) {
+      fields(value->minClamp(), value->maxClamp(), value->instructions());
+    }
+  }
+  void append(const Lengthd& value) { appendMembers<3>(value); }
   void append(const Vector2d& value) { appendMembers<2>(value); }
   void append(const TransformOrigin& value) { appendMembers<2>(value); }
   void append(const css::RGBA& value) { appendMembers<4>(value); }

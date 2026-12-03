@@ -364,14 +364,13 @@ ParseDiagnostic InvalidDecoration() {
   return error;
 }
 
-bool IsSupportedDecorationUnit(Lengthd::Unit unit) {
-  switch (unit) {
+bool IsSupportedDecorationLength(const Lengthd& length) {
+  if (length.usesViewportUnit()) {
+    return false;
+  }
+  switch (length.unit) {
     case Lengthd::Unit::Ex:
-    case Lengthd::Unit::Ch:
-    case Lengthd::Unit::Vw:
-    case Lengthd::Unit::Vh:
-    case Lengthd::Unit::Vmin:
-    case Lengthd::Unit::Vmax: return false;
+    case Lengthd::Unit::Ch: return false;
     default: return true;
   }
 }
@@ -393,7 +392,7 @@ ParseResult<TextDecorationThickness> ParseDecorationThickness(
   if (length.hasError() || !std::isfinite(length.result().value)) {
     return InvalidDecoration();
   }
-  if (!IsSupportedDecorationUnit(length.result().unit)) {
+  if (!IsSupportedDecorationLength(length.result())) {
     return InvalidDecoration();
   }
   return TextDecorationThickness{TextDecorationThickness::Kind::Length, length.result()};
@@ -4339,6 +4338,8 @@ void PropertyRegistry::resolveInsetClipLengths(double rootFontSizePx) {
 
 void PropertyRegistry::resolveFontSize(double parentFontSizePx) {
   const Lengthd fs = fontSize.get().value();
+  FontMetrics parentMetrics = FontMetrics::DefaultsWithFontSize(parentFontSizePx);
+  parentMetrics.rootFontSize = 12.0;
   double resolvedPx;
   switch (fs.unit) {
     case Lengthd::Unit::Percent:
@@ -4355,8 +4356,8 @@ void PropertyRegistry::resolveFontSize(double parentFontSizePx) {
       resolvedPx = fs.value * 12.0;
       break;
     default:
-      // Absolute units (px, pt, cm, etc.) - resolve with empty context.
-      resolvedPx = fs.toPixels(Box2d(), FontMetrics(), Lengthd::Extent::Mixed);
+      // Absolute and newly accepted font-relative units resolve against parent/root metrics.
+      resolvedPx = fs.toPixels(Box2d(), parentMetrics, Lengthd::Extent::Mixed);
       break;
   }
   fontSize.value = Lengthd(resolvedPx, Lengthd::Unit::Px);
@@ -4369,8 +4370,10 @@ void PropertyRegistry::resolveFontSize(double parentFontSizePx) {
   if (indent.unit == Lengthd::Unit::Em) {
     textIndent.value = Lengthd(indent.value * resolvedPx, Lengthd::Unit::Px);
   } else if (indent.unit != Lengthd::Unit::Percent && indent.unit != Lengthd::Unit::Px) {
-    textIndent.value =
-        Lengthd(indent.toPixels(Box2d(), FontMetrics(), Lengthd::Extent::Mixed), Lengthd::Unit::Px);
+    FontMetrics elementMetrics = FontMetrics::DefaultsWithFontSize(resolvedPx);
+    elementMetrics.rootFontSize = 12.0;
+    textIndent.value = Lengthd(indent.toPixels(Box2d(), elementMetrics, Lengthd::Extent::Mixed),
+                               Lengthd::Unit::Px);
   }
 }
 

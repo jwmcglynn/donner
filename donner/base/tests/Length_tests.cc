@@ -114,12 +114,61 @@ TEST(LengthTest, ToPixelsCoversFontRelativeUnits) {
   fontMetrics.fontSize = 20.0;
   fontMetrics.rootFontSize = 18.0;
   fontMetrics.exUnitInEm = 0.4;
+  fontMetrics.capUnitInEm = 0.72;
   fontMetrics.chUnitInEm = 0.6;
+  fontMetrics.icUnitInEm = 0.95;
+  fontMetrics.lhPx = 25.0;
+  fontMetrics.rootExUnitInEm = 0.45;
+  fontMetrics.rootCapUnitInEm = 0.7;
+  fontMetrics.rootChUnitInEm = 0.55;
+  fontMetrics.rootIcUnitInEm = 1.0;
+  fontMetrics.rootLhPx = 22.0;
 
   EXPECT_DOUBLE_EQ(Lengthd(2.0, Lengthd::Unit::Em).toPixels(viewBox, fontMetrics), 40.0);
   EXPECT_DOUBLE_EQ(Lengthd(2.0, Lengthd::Unit::Ex).toPixels(viewBox, fontMetrics), 16.0);
+  EXPECT_DOUBLE_EQ(Lengthd(2.0, Lengthd::Unit::Cap).toPixels(viewBox, fontMetrics), 28.8);
   EXPECT_DOUBLE_EQ(Lengthd(2.0, Lengthd::Unit::Ch).toPixels(viewBox, fontMetrics), 24.0);
+  EXPECT_DOUBLE_EQ(Lengthd(2.0, Lengthd::Unit::Ic).toPixels(viewBox, fontMetrics), 38.0);
+  EXPECT_DOUBLE_EQ(Lengthd(2.0, Lengthd::Unit::Lh).toPixels(viewBox, fontMetrics), 50.0);
   EXPECT_DOUBLE_EQ(Lengthd(2.0, Lengthd::Unit::Rem).toPixels(viewBox, fontMetrics), 36.0);
+  EXPECT_DOUBLE_EQ(Lengthd(2.0, Lengthd::Unit::Rex).toPixels(viewBox, fontMetrics), 16.2);
+  EXPECT_DOUBLE_EQ(Lengthd(2.0, Lengthd::Unit::Rcap).toPixels(viewBox, fontMetrics), 25.2);
+  EXPECT_DOUBLE_EQ(Lengthd(2.0, Lengthd::Unit::Rch).toPixels(viewBox, fontMetrics), 19.8);
+  EXPECT_DOUBLE_EQ(Lengthd(2.0, Lengthd::Unit::Ric).toPixels(viewBox, fontMetrics), 36.0);
+  EXPECT_DOUBLE_EQ(Lengthd(2.0, Lengthd::Unit::Rlh).toPixels(viewBox, fontMetrics), 44.0);
+}
+
+TEST(LengthTest, ToPixelsCoversValues4ViewportUnits) {
+  const Box2d viewBox = Box2d::FromXYWH(0.0, 0.0, 200.0, 100.0);
+  FontMetrics horizontal;
+  horizontal.viewportSize = Vector2d(80.0, 160.0);
+  horizontal.rootVerticalWritingMode = false;
+
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Vi).toPixels(viewBox, horizontal), 8.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Vb).toPixels(viewBox, horizontal), 16.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Svw).toPixels(viewBox, horizontal), 8.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Svh).toPixels(viewBox, horizontal), 16.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Svmin).toPixels(viewBox, horizontal), 8.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Svmax).toPixels(viewBox, horizontal), 16.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Lvw).toPixels(viewBox, horizontal), 8.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Lvh).toPixels(viewBox, horizontal), 16.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Lvmin).toPixels(viewBox, horizontal), 8.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Lvmax).toPixels(viewBox, horizontal), 16.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Dvw).toPixels(viewBox, horizontal), 8.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Dvh).toPixels(viewBox, horizontal), 16.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Dvmin).toPixels(viewBox, horizontal), 8.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Dvmax).toPixels(viewBox, horizontal), 16.0);
+
+  FontMetrics vertical = horizontal;
+  vertical.rootVerticalWritingMode = true;
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Vi).toPixels(viewBox, vertical), 16.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Vb).toPixels(viewBox, vertical), 8.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Svi).toPixels(viewBox, vertical), 16.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Svb).toPixels(viewBox, vertical), 8.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Lvi).toPixels(viewBox, vertical), 16.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Lvb).toPixels(viewBox, vertical), 8.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Dvi).toPixels(viewBox, vertical), 16.0);
+  EXPECT_DOUBLE_EQ(Lengthd(10.0, Lengthd::Unit::Dvb).toPixels(viewBox, vertical), 8.0);
 }
 
 TEST(LengthTest, ToPixelsCoversViewportUnitsWithoutExplicitViewport) {

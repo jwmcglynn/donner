@@ -1328,6 +1328,20 @@ TEST(PropertyRegistry, FontSizeRelativeKeywordsAndResolution) {
     registry.resolveFontSize(99.0);
     EXPECT_THAT(registry.fontSize.get(), Optional(Lengthd(24, Lengthd::Unit::Px)));
   }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("font-size: 1ic");
+    registry.resolveFontSize(20.0);
+    EXPECT_THAT(registry.fontSize.get(), Optional(Lengthd(20, Lengthd::Unit::Px)));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("font-size: 2rex");
+    registry.resolveFontSize(30.0);
+    EXPECT_THAT(registry.fontSize.get(), Optional(Lengthd(12, Lengthd::Unit::Px)));
+  }
 }
 
 TEST(PropertyRegistry, FontWeight) {
@@ -2310,6 +2324,33 @@ TEST(PropertyRegistry, RoundedInsetAcceptsOneToFourRadiiAndIndependentAxes) {
                 Optional(testing::Field(&ClipPath::value,
                                         testing::VariantWith<InsetClipPath>(testing::_))));
     EXPECT_EQ(registry.complexPropertyBytes(), 0u);
+  }
+}
+
+TEST(PropertyRegistry, EarlyResolvedPropertiesRejectEveryViewportUnit) {
+  constexpr std::string_view kViewportUnits[] = {
+      "vw",  "vh",  "vmin", "vmax", "vi",    "vb",    "svw", "svh", "svi", "svb", "svmin", "svmax",
+      "lvw", "lvh", "lvi",  "lvb",  "lvmin", "lvmax", "dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax",
+  };
+  for (const std::string_view unit : kViewportUnits) {
+    SCOPED_TRACE(unit);
+    PropertyRegistry registry;
+    registry.parseStyle("clip-path:url(#fallback);clip-path:inset(1" + std::string(unit) +
+                        ");text-decoration-thickness:3px;text-decoration-thickness:1" +
+                        std::string(unit));
+    EXPECT_THAT(registry.clipPath.get(), Optional(ClipPath(Reference("#fallback"))));
+    ASSERT_THAT(registry.textDecorationThickness.get(), Optional(testing::_));
+    EXPECT_THAT(registry.textDecorationThickness.get()->value, LengthValueIs(3, Lengthd::Unit::Px));
+
+    PropertyRegistry mathRegistry;
+    mathRegistry.parseStyle("clip-path:url(#fallback);clip-path:inset(calc(1" + std::string(unit) +
+                            " + 1px));text-decoration-thickness:3px;"
+                            "text-decoration-thickness:calc(1" +
+                            std::string(unit) + " + 1px)");
+    EXPECT_THAT(mathRegistry.clipPath.get(), Optional(ClipPath(Reference("#fallback"))));
+    ASSERT_THAT(mathRegistry.textDecorationThickness.get(), Optional(testing::_));
+    EXPECT_THAT(mathRegistry.textDecorationThickness.get()->value,
+                LengthValueIs(3, Lengthd::Unit::Px));
   }
 }
 

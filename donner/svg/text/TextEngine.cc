@@ -454,15 +454,6 @@ void AppendGeneral6(std::string& out, double value) {
   }
 }
 
-std::string_view LengthUnitSuffix(LengthUnit unit) {
-  constexpr std::array<std::string_view, 17> kUnitNames = {
-      "",   "%",  "cm", "mm",  "q",  "in", "pc",   "pt",   "px",
-      "em", "ex", "ch", "rem", "vw", "vh", "vmin", "vmax",
-  };
-  const auto index = static_cast<size_t>(unit);
-  return index < kUnitNames.size() ? kUnitNames[index] : "";
-}
-
 std::string SerializeTextPositionLengths(std::span<const Lengthd> values) {
   std::string output;
   for (size_t index = 0; index < values.size(); ++index) {
@@ -470,7 +461,7 @@ std::string SerializeTextPositionLengths(std::span<const Lengthd> values) {
       output += ' ';
     }
     AppendGeneral6(output, values[index].value);
-    output += LengthUnitSuffix(values[index].unit);
+    output += donner::LengthUnitSuffix(values[index].unit);
   }
   return output;
 }
@@ -799,7 +790,7 @@ void ResolveAnimatedTextPositions(Registry& registry, components::ComputedTextCo
       std::vector<double> rotations;
       rotations.reserve(parsed->size());
       bool valid = true;
-      for (const Lengthd value : *parsed) {
+      for (const Lengthd& value : *parsed) {
         if (value.unit != Lengthd::Unit::None) {
           valid = false;
           break;

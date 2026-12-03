@@ -333,16 +333,12 @@ ParseResult<ClipPath> ParsePolygonFunction(const css::Function& function, Radial
 
 std::optional<Lengthd> FiniteInsetLength(const Component& component, bool allowUserUnits) {
   const auto length = FiniteLength(component, allowUserUnits);
-  if (!length) {
+  if (!length || length->usesViewportUnit()) {
     return std::nullopt;
   }
   switch (length->unit) {
     case Lengthd::Unit::Ex:
-    case Lengthd::Unit::Ch:
-    case Lengthd::Unit::Vw:
-    case Lengthd::Unit::Vh:
-    case Lengthd::Unit::Vmin:
-    case Lengthd::Unit::Vmax: return std::nullopt;
+    case Lengthd::Unit::Ch: return std::nullopt;
     default: return length;
   }
 }
