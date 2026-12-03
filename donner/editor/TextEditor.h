@@ -1272,15 +1272,16 @@ private:
   int& replaceIndex_;         //!< Replace operation index (core-owned)
 
   // UI state
-  bool sidebar_ = true;          //!< Show sidebar
-  std::string findWord_;         //!< Current search term
-  bool findOpened_ = false;      //!< Search dialog is open
-  bool findJustOpened_ = false;  //!< Search dialog was just opened
-  bool findNext_ = false;        //!< Find next occurrence
-  bool findFocused_ = false;     //!< Search input is focused
-  bool replaceFocused_ = false;  //!< Replace input is focused
-  bool replaceOpened_ = false;   //!< Replace dialog is open
-  std::string replaceWord_;      //!< Current replace term
+  bool sidebar_ = true;                        //!< Show sidebar
+  std::optional<std::string> foldedFindText_;  //!< ASCII-folded source for repeated Find commands.
+  std::string findWord_;                       //!< Current search term
+  bool findOpened_ = false;                    //!< Search dialog is open
+  bool findJustOpened_ = false;                //!< Search dialog was just opened
+  bool findNext_ = false;                      //!< Find next occurrence
+  bool findFocused_ = false;                   //!< Search input is focused
+  bool replaceFocused_ = false;                //!< Replace input is focused
+  bool replaceOpened_ = false;                 //!< Replace dialog is open
+  std::string replaceWord_;                    //!< Current replace term
 
   // Code folding - begin/end positions and sorted flag live in `core_`
   // (mutated by insertion/deletion bookkeeping); the render-side state

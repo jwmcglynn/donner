@@ -100,6 +100,7 @@ TextEditor::TextEditor()
     handleFunctionTooltip(static_cast<ImWchar>(ch), pos);
   };
   core_.onContentUpdateInternal = [this] {
+    foldedFindText_.reset();
     visualLayoutMaxColumns_ = 0;
     if (onContentUpdate) {
       onContentUpdate(this);
@@ -4051,40 +4052,22 @@ void renderScrollbarErrors(ImDrawList* drawList, const ImRect& scrollBarRect,
 }  // namespace
 
 void TextEditor::processFind(const std::string& findWord, bool findNext) {
-  auto curPos = getCursorPosition();
-  size_t charIndex = 0;
-
-  for (size_t ln = 0; ln < curPos.line; ln++) {
-    charIndex += text_.getLineCharacterCount(ln) + 1;
+  if (!foldedFindText_) {
+    foldedFindText_ = getText();
+    for (char& ch : *foldedFindText_) {
+      ch = StringUtils::ToLowerAscii(ch);
+    }
   }
-  charIndex += curPos.column;
-
-  std::string wordLower = findWord;
-  std::string textSrc = getText();
-  std::transform(wordLower.begin(), wordLower.end(), wordLower.begin(), ::tolower);
-  std::transform(textSrc.begin(), textSrc.end(), textSrc.begin(), ::tolower);
-
-  size_t textLoc = textSrc.find(wordLower, charIndex);
-  if (textLoc == std::string::npos) {
-    textLoc = textSrc.find(wordLower, 0);
+  const std::string needle = StringUtils::ToLowerAscii(findWord);
+  const size_t start = text_.getByteOffset(getCursorPosition());
+  size_t textLoc = foldedFindText_->find(needle, start);
+  if (textLoc == std::string::npos && start != 0) {
+    textLoc = foldedFindText_->find(needle);
   }
 
   if (textLoc != std::string::npos) {
-    Coordinates newPos{0, 0};
-    size_t currentIndex = 0;
-
-    for (size_t ln = 0; ln < text_.getTotalLines(); ln++) {
-      int charCount = text_.getLineCharacterCount(ln) + 1;
-      if (currentIndex + charCount > textLoc) {
-        newPos.line = ln;
-        newPos.column = textLoc - currentIndex;
-        break;
-      }
-      currentIndex += charCount;
-    }
-
-    auto selEnd = newPos;
-    selEnd.column += wordLower.size();
+    const auto newPos = text_.getCoordinatesAtByteOffset(textLoc);
+    const auto selEnd = text_.getCoordinatesAtByteOffset(textLoc + needle.size());
     setSelection(newPos, selEnd);
     setCursorPosition(selEnd);
     scrollToCursor_ = true;
@@ -4361,6 +4344,7 @@ void TextEditor::renderReplaceControls(const std::string& titleStr) {
 }
 
 void TextEditor::setText(std::string_view text, bool preserveScroll) {
+  foldedFindText_.reset();
   visualLayoutMaxColumns_ = 0;
   sourceStyleDecorationRefreshPending_ = false;
   for (auto& [link, state] : focusReferenceRopes_) {
