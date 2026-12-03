@@ -688,6 +688,27 @@ TEST(SVGTextElementPublicApiTests, SpanLengthsUseTheSpansMeasuredLineMetrics) {
                           pathControl.getStartPositionOfChar(0).y));
 }
 
+TEST(SVGTextElementPublicApiTests, CalculatedBaselineShiftUsesDeclaringFontForPercentages) {
+  SVGDocument document = instantiateSubtree(R"svg(
+    <svg width="300" height="200" viewBox="0 0 300 200">
+      <text x="20" y="120" font-size="20"><tspan id="local"
+        baseline-shift="calc(50% + 0px)">A</tspan></text>
+      <text x="20" y="120" font-size="20"><tspan id="literal" baseline-shift="50%">A</tspan></text>
+      <text x="20" y="120" font-size="20"><tspan baseline-shift="calc(50% + 10vh)">
+        <tspan id="nested" font-size="40" baseline-shift="calc(25% + 2px)">A</tspan></tspan></text>
+      <text x="20" y="120" font-size="20"><tspan baseline-shift="30px">
+        <tspan id="pixels" font-size="40" baseline-shift="12px">A</tspan></tspan></text>
+    </svg>)svg",
+                                            {}, Vector2i(300, 200));
+  const auto position = [&](std::string_view selector) {
+    return document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(0);
+  };
+  const Vector2d literal = position("#literal");
+  const Vector2d pixels = position("#pixels");
+  EXPECT_THAT(position("#local"), Vector2Near(literal.x, literal.y));
+  EXPECT_THAT(position("#nested"), Vector2Near(pixels.x, pixels.y));
+}
+
 TEST(SVGTextElementPublicApiTests, SpanCanDisableInheritedSizeAdjustment) {
   SVGDocument document = instantiateSubtree(R"(
     <svg viewBox="0 0 200 200" font-size="64">
