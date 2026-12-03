@@ -3099,8 +3099,9 @@ TEST_F(StyleSystemTest, LocalDeclarationsOutrankMoreSpecificInheritedDeclaration
 TEST_F(StyleSystemTest, LocalLineHeightAndSizeAdjustOutrankImportantInheritedDeclarations) {
   auto document = ParseAndComputeStyles(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
-      <g style="line-height: 40px !important; font-size-adjust: 0.8 !important">
-        <rect id="number" style="line-height: 1.5; font-size-adjust: 0.6"/>
+      <g style="line-height: 40px !important; font-size-adjust: 0.8 !important;
+                text-indent: 2ex !important">
+        <rect id="number" style="line-height: 1.5; font-size-adjust: 0.6; text-indent: 2ex"/>
         <rect id="length" style="line-height: 20px"/>
         <rect id="normal" style="line-height: normal"/>
       </g>
@@ -3118,6 +3119,9 @@ TEST_F(StyleSystemTest, LocalLineHeightAndSizeAdjustOutrankImportantInheritedDec
   ASSERT_THAT(normal, NotNull());
   EXPECT_THAT(number->lineHeight.get(), testing::Optional(LineHeight::Number(1.5)));
   EXPECT_THAT(number->fontSizeAdjust.get(), testing::Optional(0.6));
+  EXPECT_THAT(number->textIndent.get(),
+              testing::Optional(LengthIs(testing::DoubleEq(2.0), Lengthd::Unit::Ex)));
+  EXPECT_EQ(number->textIndentAncestorHops, 0u);
   EXPECT_THAT(length->lineHeight.get(),
               testing::Optional(LineHeight::Length(Lengthd(20, Lengthd::Unit::Px))));
   EXPECT_THAT(normal->lineHeight.get(), testing::Optional(LineHeight::Normal()));

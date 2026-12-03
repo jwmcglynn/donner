@@ -6,6 +6,7 @@
 
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGSVGElement.h"
+#include "donner/svg/renderer/tests/DecorationTestScene.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
@@ -16,6 +17,11 @@ RendererBitmap RenderInsetScene(std::string_view body) {
   SVGDocument document =
       instantiateSubtree(std::string(body) + "<rect x='1' y='1' width='3' height='3' fill='lime'/>",
                          {}, Vector2i(64, 64));
+  return RenderDocumentWithBackend(document, ActiveRendererBackend());
+}
+
+RendererBitmap RenderInsetMetricScene(std::string_view body) {
+  SVGDocument document = tests::DecorationDocument(body);
   return RenderDocumentWithBackend(document, ActiveRendererBackend());
 }
 
@@ -130,6 +136,62 @@ TEST(InsetClipPath, InheritedEmUsesDeclaringFontSize) {
   const auto expected = RenderInsetScene("<rect x='4' y='4' width='56' height='56' fill='red'/>");
   editor::tests::CompareBitmapToBitmap(actual, expected, "inset_inherited_em",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(InsetClipPath, LineHeightUnitsUseActualComputedLineHeight) {
+  for (const auto value : {".1lh", "calc(.1lh + 0px)"}) {
+    SCOPED_TRACE(value);
+    const auto actual = RenderInsetScene(
+        "<g style='font-size:20px;line-height:40px;clip-path:inset(" + std::string(value) +
+        ") view-box'><rect width='64' height='64' fill='red'/></g>");
+    const auto expected = RenderInsetScene("<rect x='4' y='4' width='56' height='56' fill='red'/>");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "inset_actual_line_height",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST(InsetClipPath, CapUnitsUseSelectedFaceMetrics) {
+  for (const auto value : {"1cap", "calc(1cap + 0px)"}) {
+    SCOPED_TRACE(value);
+    const auto actual = RenderInsetMetricScene(
+        "<g style='font-size:20px;font-size-adjust:1;clip-path:inset(" + std::string(value) +
+        ") view-box'><rect width='100' height='100' fill='red'/></g>");
+    const auto expected = RenderInsetMetricScene(
+        "<g clip-path='inset(28.56px) view-box'><rect width='100' height='100' fill='red'/></g>");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "inset_actual_cap_height",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST(InsetClipPath, DeferredContextualOffsetsAndRadiiUseLiveMetrics) {
+  struct Example {
+    std::string_view value;
+    double expectedPx;
+  };
+  for (const auto& example :
+       {Example{"10vw", 10.0}, Example{"calc(10vw + 0px)", 10.0}, Example{"1ex", 20.0},
+        Example{"calc(1ex + 0px)", 20.0}, Example{"1ch", 10.0}, Example{"calc(1ch + 0px)", 10.0}}) {
+    SCOPED_TRACE(example.value);
+    const std::string context = "font-size:20px;font-size-adjust:1;";
+    const std::string expected = std::to_string(example.expectedPx) + "px";
+    const auto actualOffset = RenderInsetMetricScene(
+        "<g style='" + context + "clip-path:inset(" + std::string(example.value) +
+        ") view-box'><rect width='100' height='100' fill='red'/></g>");
+    const auto expectedOffset =
+        RenderInsetMetricScene("<g clip-path='inset(" + expected +
+                               ") view-box'><rect width='100' height='100' fill='red'/></g>");
+    editor::tests::CompareBitmapToBitmap(actualOffset, expectedOffset, "inset_contextual_offset",
+                                         editor::tests::PixelmatchIdentityParams());
+
+    const auto actualRadius = RenderInsetMetricScene(
+        "<g style='" + context + "clip-path:inset(8px round " + std::string(example.value) +
+        ") view-box'><rect width='100' height='100' fill='red'/></g>");
+    const auto expectedRadius =
+        RenderInsetMetricScene("<g clip-path='inset(8px round " + expected +
+                               ") view-box'><rect width='100' height='100' fill='red'/></g>");
+    editor::tests::CompareBitmapToBitmap(actualRadius, expectedRadius, "inset_contextual_radius",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 TEST(InsetClipPath, RootFontMutationRecomputesInheritedRem) {

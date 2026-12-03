@@ -448,14 +448,20 @@ void ApplyStyleFontAndLineHeight(const Registry& registry, Entity entity,
   }
   outFontSize = fs;
   outLhPx = 1.2 * fs;
+  FontMetrics elementMetrics = metrics;
+  elementMetrics.fontSize = fs;
+  if (const auto* docCtx = registry.ctx().find<SVGDocumentContext>();
+      docCtx && entity == docCtx->rootEntity) {
+    elementMetrics.rootFontSize = fs;
+  }
   const LineHeight lh = props.lineHeight.get().value();
   if (lh.isNumber()) {
     const FontMetrics evalMetrics =
-        DeclaringMetricsForAncestorHops(registry, entity, lh.ancestorHops, metrics);
+        DeclaringMetricsForAncestorHops(registry, entity, lh.ancestorHops, elementMetrics);
     outLhPx = lh.number.evaluate(viewBox, evalMetrics) * fs;
   } else if (lh.isLength()) {
     const FontMetrics evalMetrics =
-        DeclaringMetricsForAncestorHops(registry, entity, lh.ancestorHops, metrics);
+        DeclaringMetricsForAncestorHops(registry, entity, lh.ancestorHops, elementMetrics);
     outLhPx = lh.length.toPixels(viewBox, evalMetrics, Lengthd::Extent::Y);
   }
 }

@@ -755,6 +755,10 @@ std::optional<PropertyType> PreservedLocalValue(const PropertyType& local) {
 /// Inherit \p parent into \p properties in place, keeping the preserved local values.
 void InheritPreservingLocalValues(PropertyRegistry& properties, const PropertyRegistry& parent,
                                   PropertyInheritOptions options) {
+  const bool preservesLocalTextIndent =
+      properties.textIndent.state == PropertyState::Set ||
+      properties.textIndent.state == PropertyState::ExplicitInitial;
+  const uint16_t localTextIndentAncestorHops = properties.textIndentAncestorHops;
   std::apply(
       [&](auto... members) {
         auto preserved = std::make_tuple(PreservedLocalValue(properties.*members)...);
@@ -766,6 +770,9 @@ void InheritPreservingLocalValues(PropertyRegistry& properties, const PropertyRe
             preserved);
       },
       kPreservedLocalProperties);
+  if (preservesLocalTextIndent) {
+    properties.textIndentAncestorHops = localTextIndentAncestorHops;
+  }
 }
 
 struct ShadowedElementAdapter {

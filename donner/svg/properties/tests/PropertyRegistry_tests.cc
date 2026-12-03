@@ -2327,7 +2327,7 @@ TEST(PropertyRegistry, RoundedInsetAcceptsOneToFourRadiiAndIndependentAxes) {
   }
 }
 
-TEST(PropertyRegistry, EarlyResolvedPropertiesRejectEveryViewportUnit) {
+TEST(PropertyRegistry, InsetAcceptsAndDecorationRejectsEveryViewportUnit) {
   constexpr std::string_view kViewportUnits[] = {
       "vw",  "vh",  "vmin", "vmax", "vi",    "vb",    "svw", "svh", "svi", "svb", "svmin", "svmax",
       "lvw", "lvh", "lvi",  "lvb",  "lvmin", "lvmax", "dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax",
@@ -2338,19 +2338,28 @@ TEST(PropertyRegistry, EarlyResolvedPropertiesRejectEveryViewportUnit) {
     registry.parseStyle("clip-path:url(#fallback);clip-path:inset(1" + std::string(unit) +
                         ");text-decoration-thickness:3px;text-decoration-thickness:1" +
                         std::string(unit));
-    EXPECT_THAT(registry.clipPath.get(), Optional(ClipPath(Reference("#fallback"))));
-    ASSERT_THAT(registry.textDecorationThickness.get(), Optional(testing::_));
-    EXPECT_THAT(registry.textDecorationThickness.get()->value, LengthValueIs(3, Lengthd::Unit::Px));
+    EXPECT_THAT(registry.clipPath.get(),
+                Optional(testing::Field(&ClipPath::value,
+                                        testing::VariantWith<InsetClipPath>(testing::_))));
+    EXPECT_THAT(
+        registry.textDecorationThickness.get(),
+        Optional(testing::AllOf(
+            testing::Field(&TextDecorationThickness::kind, TextDecorationThickness::Kind::Length),
+            testing::Field(&TextDecorationThickness::value, LengthValueIs(3, Lengthd::Unit::Px)))));
 
     PropertyRegistry mathRegistry;
     mathRegistry.parseStyle("clip-path:url(#fallback);clip-path:inset(calc(1" + std::string(unit) +
                             " + 1px));text-decoration-thickness:3px;"
                             "text-decoration-thickness:calc(1" +
                             std::string(unit) + " + 1px)");
-    EXPECT_THAT(mathRegistry.clipPath.get(), Optional(ClipPath(Reference("#fallback"))));
-    ASSERT_THAT(mathRegistry.textDecorationThickness.get(), Optional(testing::_));
-    EXPECT_THAT(mathRegistry.textDecorationThickness.get()->value,
-                LengthValueIs(3, Lengthd::Unit::Px));
+    EXPECT_THAT(mathRegistry.clipPath.get(),
+                Optional(testing::Field(&ClipPath::value,
+                                        testing::VariantWith<InsetClipPath>(testing::_))));
+    EXPECT_THAT(
+        mathRegistry.textDecorationThickness.get(),
+        Optional(testing::AllOf(
+            testing::Field(&TextDecorationThickness::kind, TextDecorationThickness::Kind::Length),
+            testing::Field(&TextDecorationThickness::value, LengthValueIs(3, Lengthd::Unit::Px)))));
   }
 }
 

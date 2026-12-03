@@ -335,26 +335,13 @@ ParseResult<ClipPath> ParsePolygonFunction(const css::Function& function, Radial
   return InvalidShape();
 }
 
-std::optional<Lengthd> FiniteInsetLength(const Component& component, bool allowUserUnits,
-                                         bool nonNegative) {
-  const auto length = FiniteLength(component, allowUserUnits, nonNegative);
-  if (!length || length->usesViewportUnit()) {
-    return std::nullopt;
-  }
-  switch (length->unit) {
-    case Lengthd::Unit::Ex:
-    case Lengthd::Unit::Ch: return std::nullopt;
-    default: return length;
-  }
-}
-
 bool ParseInsetLengths(std::span<const Component* const> args, std::array<Lengthd, 4>& values,
                        bool allowUserUnits, bool nonNegative) {
   if (args.empty() || args.size() > values.size()) {
     return false;
   }
   for (std::size_t i = 0; i < args.size(); ++i) {
-    const auto length = FiniteInsetLength(*args[i], allowUserUnits, nonNegative);
+    const auto length = FiniteLength(*args[i], allowUserUnits, nonNegative);
     if (!length || (nonNegative && !length->hasMathExpr() && length->value < 0)) {
       return false;
     }

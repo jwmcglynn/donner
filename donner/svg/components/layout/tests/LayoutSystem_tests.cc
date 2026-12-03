@@ -1533,6 +1533,28 @@ TEST_F(LayoutSystemTest, InheritedRootRlhLineHeightDoesNotDoubleApply) {
   EXPECT_THAT(childMetrics.lhPx, testing::Optional(testing::DoubleNear(24.0, 1e-6)));
 }
 
+TEST_F(LayoutSystemTest, NoTextRootFallbackLineHeightUsesResolvedRootFontSize) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+         style="font-size: 20px; line-height: 2ex">
+      <rect id="child" width="1rlh" height="10"/>
+    </svg>
+  )svg");
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  const Box2d viewBox = Box2d::FromXYWH(0, 0, 200, 100);
+  const FontMetrics root = LayoutSystem::resolveFontMetrics(
+      document.registry(), document.svgElement().entityHandle().entity(), viewBox,
+      /*needsFontTableMetrics=*/false);
+  const FontMetrics child = LayoutSystem::resolveFontMetrics(
+      document.registry(), document.querySelector("#child")->entityHandle().entity(), viewBox,
+      /*needsFontTableMetrics=*/false);
+  EXPECT_DOUBLE_EQ(root.fontSize, 20.0);
+  EXPECT_THAT(root.lhPx, testing::Optional(20.0));
+  EXPECT_THAT(child.rootLhPx, testing::Optional(20.0));
+}
+
 TEST_F(LayoutSystemTest, FontSizeLhAndRlhResolveAgainstParentAndRootLineHeight) {
   auto document = ParseSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
