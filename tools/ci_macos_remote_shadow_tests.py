@@ -404,7 +404,9 @@ class LaneCommandTest(unittest.TestCase):
                                               if flag.startswith(
                                                   "--//build_defs:release_source_commit=")])
         rule = _read("build_defs/editor_build_info.bzl")
-        self.assertIn('execution_requirements = {} if commit else {"local": "1"}', rule)
+        self.assertIn("ctx.info_file", rule)
+        self.assertIn('execution_requirements = {} if commit else {"local": "1", "no-cache": "1"}',
+                      rule)
 
     def test_tag_filters_split_gpu_tests_from_everything_else(self):
         native_positive, native_negative = _tag_filter_sets(lane.tag_filters("native"))

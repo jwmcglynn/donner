@@ -6,6 +6,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//build_defs:banned_deps.bzl", "banned_deps_test")
 load("//build_defs:ci_link_options_tests.bzl", "ci_link_options_test")
 load("//build_defs:dep_audit.bzl", "configured_dependency_audit_test")
+load("//build_defs:editor_build_info_tests.bzl", "editor_build_info_test_suite")
 load("//build_defs:performance_tests.bzl", "performance_tests")
 load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_multi_transitioned_test", "fuzzer_compatible_with")
 load("//build_defs:variant_neutral_tests.bzl", "variant_neutral_test_suite")
@@ -581,3 +582,5 @@ filegroup(
 )
 
 performance_tests()
+
+editor_build_info_test_suite()

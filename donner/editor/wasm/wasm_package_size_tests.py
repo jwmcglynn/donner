@@ -55,6 +55,23 @@ _TASK_SCHEDULER_FUNCTIONS = (
 _READABLE_DONNER_FUNCTION = re.compile(r"donner::svg::[\w:~<>, ]+\(|^_ZN6donner3svg")
 
 
+# Path prefixes that indicate a host or Bazel output-base filesystem path leaked into a shipped
+# Wasm or JS bundle artifact (for example via unmapped `__FILE__` or linker paths).
+_FORBIDDEN_WASM_HOST_PATH_MARKERS = (
+    b"_bazel_",
+    b"execroot/",
+    b"/private/var/tmp/",
+    b"/var/folders/",
+    b"/Users/",
+    b"/Volumes/",
+    b"/home/",
+)
+
+
+def _find_forbidden_wasm_host_paths(data: bytes) -> list[bytes]:
+    return [marker for marker in _FORBIDDEN_WASM_HOST_PATH_MARKERS if marker in data]
+
+
 def _compressed_size(path: Path) -> int:
     return len(gzip.compress(path.read_bytes(), compresslevel=9, mtime=0))
 
@@ -504,6 +521,23 @@ class WasmPackageSizeTest(unittest.TestCase):
             "the Wasm module has enough passive data segments to create a pathological memory "
             "initializer", prefix, enforce=self.payload_budget_mode == "enforce",
         )
+
+    @_for_each_runtime
+    def test_wasm_contains_no_host_or_bazel_checkout_paths(self, wasm_path, js_path, prefix) -> None:
+        del prefix
+        # Emscripten's virtual POSIX filesystem creates its default web_user home directory in JS
+        # runtime glue; strip that constant before scanning JS so real host home paths still fail.
+        emscripten_virtual_home = b"/" + b"home/web_user"
+        for artifact, data in (
+            (wasm_path, wasm_path.read_bytes()),
+            (js_path, js_path.read_bytes().replace(emscripten_virtual_home, b"")),
+        ):
+            leaked = _find_forbidden_wasm_host_paths(data)
+            self.assertEqual(
+                leaked,
+                [],
+                f"{artifact.name} contains leaked host or Bazel checkout path markers: {leaked!r}",
+            )
 
 
 if __name__ == "__main__":

@@ -37,6 +37,9 @@ common --repo_env=ASPECT_TOOLS_TELEMETRY=-all
 # Enables using platform-specific configs such as build:linux and build:macos in this .bazelrc file
 build --enable_platform_specific_config
 query --enable_platform_specific_config
+# Track Git HEAD in stable-status.txt so unpinned developer builds invalidate editor_build_info_txt
+# across commits without affecting CI/release actions that pass --//build_defs:release_source_commit.
+build --workspace_status_command=tools/workspace_status.sh
 # The Linux venue aspect reads configured TestRunner execution_info. Starlark semantics are an
 # external repository cache input, so use the same setting for native CI, CMake and plain queries.
 common:linux --experimental_google_legacy_api
