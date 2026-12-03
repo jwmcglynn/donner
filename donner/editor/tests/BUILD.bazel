@@ -1471,6 +1471,9 @@ donner_cc_test(
 filegroup(
     name = "rnr_replay_testdata",
     srcs = [
+        # The coordinate-only recording uses the original splash, whose layer hierarchy and
+        # artwork match the captured frame and its pixel reference.
+        "filter_drag_repro.svg",
         "filter_elm_disappear-2.rnr",
         "filter_elm_disappear-3.rnr",
         "filter_elm_disappear-4.rnr",
