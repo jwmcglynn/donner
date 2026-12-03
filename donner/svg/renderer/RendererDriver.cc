@@ -3337,9 +3337,28 @@ void RendererDriver::drawElementImage(Registry& registry,
   renderer_.popClip();
 }
 
+bool RendererDriver::pushRangeEntityIsolatedLayer(Entity entity,
+                                                  const components::ComputedStyleComponent& style,
+                                                  bool filterHidesElement) {
+  const double opacity = filterHidesElement ? 0.0 : style.properties()->opacity.get().value();
+  const MixBlendMode blendMode = style.properties()->mixBlendMode.get().value();
+  const Isolation isolation = style.properties()->isolation.get().value();
+  if (entity == deferredRootOpacityEntity_ && !filterHidesElement &&
+      blendMode == MixBlendMode::Normal && opacity > 0.0 && opacity < 1.0) {
+    deferredRootOpacity_ = opacity;
+    return false;
+  }
+  if (opacity < 1.0 || blendMode != MixBlendMode::Normal || isolation == Isolation::Isolate) {
+    renderer_.pushIsolatedLayer(opacity, blendMode);
+    return true;
+  }
+  return false;
+}
+
 bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEntity,
                                              Entity lastEntity,
                                              const std::function<bool()>& shouldCancel) {
+  deferredRootOpacity_ = 1.0;
   const auto cancelled = [&]() { return shouldCancel && shouldCancel(); };
   if (cancelled()) {
     return false;
@@ -3415,14 +3434,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     const auto* filterStages = preparedFilterStagesFor(entity);
     const std::size_t filterLayerCount = filterStages ? filterStages->size() : 0;
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
-    const double opacity = filterHidesElement ? 0.0 : style.properties()->opacity.get().value();
-    const MixBlendMode blendMode = style.properties()->mixBlendMode.get().value();
-    const Isolation isolation = style.properties()->isolation.get().value();
-    const bool hasIsolatedLayer =
-        opacity < 1.0 || blendMode != MixBlendMode::Normal || isolation == Isolation::Isolate;
-    if (hasIsolatedLayer) {
-      renderer_.pushIsolatedLayer(opacity, blendMode);
-    }
+    const bool hasIsolatedLayer = pushRangeEntityIsolatedLayer(entity, style, filterHidesElement);
 
     int maskDepth = 0;
 

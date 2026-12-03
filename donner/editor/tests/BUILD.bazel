@@ -637,6 +637,7 @@ donner_cc_test(
     name = "render_pane_presenter_visual_repro_tests",
     srcs = ["RenderPanePresenterVisualRepro_tests.cc"],
     deps = [
+        ":bitmap_golden_compare",
         ":frame_presentation_test_access",
         "//donner/base",
         "//donner/base:base_test_utils",

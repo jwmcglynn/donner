@@ -3297,6 +3297,7 @@ void RendererTinySkia::drawImagePixmap(const tiny_skia::PixmapView& source, int 
       tiny_skia::PixmapPaint paint =
           makePixmapPaint(destination, tiny_skia::FilterQuality::Nearest);
       paint.blendMode = tiny_skia::BlendMode::SourceOver;
+      paint.opacity = NarrowToFloat(std::clamp(params.opacity, 0.0, 1.0));
       const tiny_skia::Mask* mask = currentClipCoverage();
       DrawProceduralPixelatedImage(source, sourceWidth, sourceHeight, plan.destFromSource,
                                    destination, paint, mask, verbose_);
@@ -3310,6 +3311,7 @@ void RendererTinySkia::drawImagePixmap(const tiny_skia::PixmapView& source, int 
   tiny_skia::PixmapPaint paint =
       makePixmapPaint(currentPixmap(), FilterQualityForImageRendering(imageRendering));
   paint.blendMode = tiny_skia::BlendMode::SourceOver;
+  paint.opacity = NarrowToFloat(std::clamp(params.opacity, 0.0, 1.0));
 
   const tiny_skia::Mask* mask = currentClipCoverage();
   auto pixmapView = currentPixmapView();
@@ -3902,33 +3904,29 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
 #endif
 }
 
-RendererBitmap RendererTinySkia::takeSnapshot() const {
+RendererBitmap RendererTinySkia::takePremultipliedSnapshot() const {
   RendererBitmap snapshot;
   snapshot.dimensions = Vector2i(width(), height());
   snapshot.rowBytes = static_cast<std::size_t>(width()) * 4u;
-  // `frame_` stores premultiplied RGBA8 (see the storage-model note on the
-  // member declaration). This is the one place the frame leaves the renderer,
-  // so it is the one place the premultiplied -> straight-alpha conversion runs.
-  // The published contract stays straight alpha so every existing consumer
-  // (compositor layer rasters, PNG export, texture uploads, the editor) keeps
-  // reading the same semantics.
-  snapshot.alphaType = AlphaType::Unpremultiplied;
+  snapshot.alphaType = AlphaType::Premultiplied;
   if (frame_.width() == 0 || frame_.height() == 0) {
     return snapshot;
   }
 
-  // Copy straight into the snapshot's buffer. The caller owns the returned
-  // pixels and `frame_` has to survive for the next frame, so one copy is
-  // unavoidable; staging it through a temporary `Pixmap` (build a vector,
-  // re-validate its length against a size we already own, then move the vector
-  // back out) only adds moves and a redundant check around that same copy.
+  // `frame_` already stores premultiplied RGBA8; copy it directly so compositor
+  // tile blits avoid the unpremultiply -> repremultiply quantization round-trip.
   const std::span<const std::uint8_t> framePixels = frame_.data();
   snapshot.pixels.assign(framePixels.begin(), framePixels.end());
-  // Scalar pass, measured at roughly 2 ms for a 900x900 frame. It already
-  // short-circuits alpha==255 and alpha==0 pixels, so a separate "is the frame
-  // opaque?" pre-scan would only add a second full read without removing work;
-  // the useful next step is a SIMD (4-8 pixels per iteration) implementation
-  // inside `UnpremultiplyRgbaInPlace`, which would speed up every caller.
+  return snapshot;
+}
+
+RendererBitmap RendererTinySkia::takeSnapshot() const {
+  RendererBitmap snapshot = takePremultipliedSnapshot();
+  // Publish straight alpha for external callers (PNG export, tests, editor).
+  snapshot.alphaType = AlphaType::Unpremultiplied;
+  if (snapshot.pixels.empty()) {
+    return snapshot;
+  }
   UnpremultiplyRgbaInPlace(snapshot.pixels);
   return snapshot;
 }

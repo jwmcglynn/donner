@@ -6863,8 +6863,79 @@ TEST(RendererPublicApiTest, RendererInterfaceDefaultMethodsRejectUnsupportedText
                                             /*opacity=*/0.5,
                                             /*pixelated=*/true));
   EXPECT_EQ(renderer.takeTextureSnapshot(), nullptr);
+  EXPECT_TRUE(renderer.takePremultipliedSnapshot().empty());
   EXPECT_FALSE(renderer.requiresTextureSnapshotPresentation());
   EXPECT_EQ(renderer.createOffscreenInstance(), nullptr);
+}
+
+TEST(RendererPublicApiTest, TakePremultipliedSnapshotPreservesPremultipliedPixels) {
+  Renderer renderer;
+  renderer.beginFrame(RenderViewport{
+      .size = Vector2d(8.0, 8.0),
+      .devicePixelRatio = 1.0,
+  });
+
+  PaintParams paint;
+  paint.opacity = 1.0;
+  paint.fillOpacity = 1.0;
+  paint.fill = PaintServer::Solid(css::Color(css::RGBA(200, 40, 40, 153)));
+  renderer.setPaint(paint);
+  renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 8.0, 8.0), StrokeParams{});
+  renderer.endFrame();
+
+  const RendererBitmap premul = renderer.takePremultipliedSnapshot();
+  ASSERT_FALSE(premul.empty());
+  EXPECT_EQ(premul.dimensions, Vector2i(8, 8));
+  if (!renderer.supportsTextureSnapshotCompositing()) {
+    EXPECT_EQ(premul.alphaType, AlphaType::Premultiplied);
+    // For straight RGBA(200, 40, 40, 153): premultiplied channels are round(c * 153 / 255) =
+    // (120, 24, 24, 153), which must not suffer an unpremultiply/repremultiply round-trip.
+    EXPECT_THAT(PixelAt(premul, 0, 0), test::RgbaEq(120, 24, 24, 153));
+  } else {
+    EXPECT_EQ(premul.alphaType, AlphaType::Unpremultiplied);
+    const RendererBitmap straight = renderer.takeSnapshot();
+    editor::tests::CompareBitmapToBitmap(premul, straight,
+                                         "take-premultiplied-snapshot-gpu-fallback",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST(RendererPublicApiTest, DrawBitmapAppliesImageParamsOpacity) {
+  RendererBitmap source;
+  source.dimensions = Vector2i(8, 8);
+  source.rowBytes = 8u * 4u;
+  source.alphaType = AlphaType::Unpremultiplied;
+  source.pixels.resize(8u * 8u * 4u);
+  for (std::size_t i = 0; i < source.pixels.size(); i += 4u) {
+    source.pixels[i] = 200;
+    source.pixels[i + 1u] = 100;
+    source.pixels[i + 2u] = 0;
+    source.pixels[i + 3u] = 255;
+  }
+
+  Renderer renderer;
+  renderer.beginFrame(RenderViewport{
+      .size = Vector2d(8.0, 8.0),
+      .devicePixelRatio = 1.0,
+  });
+
+  PaintParams bgPaint;
+  bgPaint.opacity = 1.0;
+  bgPaint.fillOpacity = 1.0;
+  bgPaint.fill = PaintServer::Solid(css::Color(css::RGBA(240, 240, 240, 255)));
+  renderer.setPaint(bgPaint);
+  renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 8.0, 8.0), StrokeParams{});
+
+  renderer.setPaint(PaintParams{});
+  ImageParams params;
+  params.targetRect = Box2d::FromXYWH(0.0, 0.0, 8.0, 8.0);
+  params.opacity = 0.5;
+  renderer.drawBitmap(source, params);
+  renderer.endFrame();
+
+  const RendererBitmap actual = renderer.takeSnapshot();
+  ASSERT_FALSE(actual.empty());
+  EXPECT_THAT(PixelAt(actual, 4, 4), test::RgbaEq(220, 170, 120, 255));
 }
 
 TEST(RendererPublicApiTest, FacadeForwardsFrameStateAndPrimitiveCalls) {

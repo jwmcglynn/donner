@@ -1259,12 +1259,29 @@ FallbackReason CompositorController::fallbackReasonsOf(Entity entity) const {
 
 namespace {
 
-/// Nearest-neighbor downsample of an RGBA8 bitmap into a thumbnail of at
+void ScaleStraightAlphaOpacityInPlace(std::vector<uint8_t>& rgba, double opacity) {
+  if (opacity >= 1.0) {
+    return;
+  }
+  const double clampedOpacity = std::clamp(opacity, 0.0, 1.0);
+  for (size_t i = 0; i + 3u < rgba.size(); i += 4u) {
+    const uint8_t scaledAlpha =
+        static_cast<uint8_t>(std::lround(static_cast<double>(rgba[i + 3u]) * clampedOpacity));
+    rgba[i + 3u] = scaledAlpha;
+    if (scaledAlpha == 0u) {
+      rgba[i + 0u] = 0u;
+      rgba[i + 1u] = 0u;
+      rgba[i + 2u] = 0u;
+    }
+  }
+}
+
+/// Nearest-neighbor downsample of an RGBA8 bitmap into a straight-alpha thumbnail of at
 /// most `kLayerThumbnailMaxSide` on the longer side, preserving aspect.
-/// Output is tightly packed (no row padding) so the editor can hand it
-/// directly to `glTexImage2D`.
+/// Output is tightly packed straight-alpha (`AlphaType::Unpremultiplied`, no row padding)
+/// so the editor can hand it directly to `glTexImage2D` or ImGui texture uploaders.
 void BuildThumbnail(const RendererBitmap& bitmap, Vector2i* outDims,
-                    std::vector<uint8_t>* outPixels) {
+                    std::vector<uint8_t>* outPixels, double opacity = 1.0) {
   *outDims = Vector2i::Zero();
   outPixels->clear();
 
@@ -1309,6 +1326,10 @@ void BuildThumbnail(const RendererBitmap& bitmap, Vector2i* outDims,
       dstPx[3] = srcPx[3];
     }
   }
+  if (bitmap.alphaType == AlphaType::Premultiplied) {
+    UnpremultiplyRgbaInPlace(*outPixels);
+  }
+  ScaleStraightAlphaOpacityInPlace(*outPixels, opacity);
 }
 
 }  // namespace
@@ -1324,7 +1345,7 @@ CompositorController::snapshotCompositeTiles(SnapshotThumbnails thumbnails) cons
                                    const std::shared_ptr<const RendererTextureSnapshot>& texture,
                                    uint64_t generation, double lastRasterizeMs, bool isDragTarget,
                                    const StaticSpanPlan* spanPlan,
-                                   const ImmediateLayerPlan* layerPlan) {
+                                   const ImmediateLayerPlan* layerPlan, double opacity) {
     CompositeTileSnapshot tile;
     tile.kind = kind;
     tile.id = std::move(id);
@@ -1332,6 +1353,7 @@ CompositorController::snapshotCompositeTiles(SnapshotThumbnails thumbnails) cons
     tile.generation = generation;
     tile.lastRasterizeMs = lastRasterizeMs;
     tile.isDragTarget = isDragTarget;
+    tile.opacity = std::clamp(opacity, 0.0, 1.0);
     if (spanPlan != nullptr) {
       tile.immediate = spanPlan->mode == StaticSpanMode::Immediate;
       tile.staticHeuristicImmediate = spanPlan->staticHeuristicImmediate;
@@ -1368,7 +1390,7 @@ CompositorController::snapshotCompositeTiles(SnapshotThumbnails thumbnails) cons
     if (tile.hasValidBitmap) {
       tile.bitmapDims = bitmap != nullptr ? bitmap->dimensions : texture->dimensions();
       if (includeThumbnails && bitmap != nullptr) {
-        BuildThumbnail(*bitmap, &tile.thumbnailDims, &tile.thumbnailPixels);
+        BuildThumbnail(*bitmap, &tile.thumbnailDims, &tile.thumbnailPixels, opacity);
       }
       tile.textureSnapshot = texture;
     }
@@ -1403,7 +1425,7 @@ CompositorController::snapshotCompositeTiles(SnapshotThumbnails thumbnails) cons
       const StaticSpanPlan* spanPlan = i < staticSpanPlans_.size() ? &staticSpanPlans_[i] : nullptr;
       pushPayloadTile(CompositeTileSnapshot::Kind::Segment, id, label, segmentBitmap,
                       segmentTexture, segGen, segMs, /*isDragTarget=*/false, spanPlan,
-                      /*layerPlan=*/nullptr);
+                      /*layerPlan=*/nullptr, 1.0);
     }
     if (i < layerCount) {
       const CompositorLayer& layer = layers_[i];
@@ -1421,7 +1443,7 @@ CompositorController::snapshotCompositeTiles(SnapshotThumbnails thumbnails) cons
       const RendererBitmap* layerBitmap = PublicLayerBitmap(layer);
       pushPayloadTile(CompositeTileSnapshot::Kind::Layer, id, label, layerBitmap,
                       layer.textureSnapshot(), layer.generation(), layer.lastRasterizeMs(),
-                      isDragTarget, /*spanPlan=*/nullptr, &layer.immediatePlan());
+                      isDragTarget, /*spanPlan=*/nullptr, &layer.immediatePlan(), layer.opacity());
     }
   }
 
@@ -1492,7 +1514,7 @@ CompositorController::snapshotLayerInspectorRows(SnapshotThumbnails thumbnails) 
     if (layer.hasValidBitmap()) {
       row.bitmapSize = layer.bitmap().dimensions;
       if (includeThumbnails) {
-        BuildThumbnail(layer.bitmap(), &row.thumbnailDims, &row.thumbnailPixels);
+        BuildThumbnail(layer.bitmap(), &row.thumbnailDims, &row.thumbnailPixels, layer.opacity());
       }
     } else if (layer.textureSnapshot() != nullptr) {
       row.bitmapSize = layer.textureSnapshot()->dimensions();
@@ -4048,12 +4070,12 @@ FallbackReason CompositorController::detectFallbackReasons(
     Registry& registry, const components::RenderingInstanceComponent& instance) {
   FallbackReason reasons = FallbackReason::None;
 
-  // Isolated layers (opacity < 1, isolation groups). The layer's offscreen
-  // rasterization pushes the isolated layer itself, so the cached bitmap
-  // already holds the group composited against transparency with its opacity
-  // applied, and constant opacity on a premultiplied raster commutes with
-  // source-over. The flag is informational for such layers; only a
-  // non-normal blend mode (below) genuinely needs the live backdrop.
+  // Isolated layers (opacity < 1, isolation groups). Normal-blend root opacity
+  // in (0, 1) is deferred onto `CompositorLayer::opacity()` and applied once at
+  // composition time; other isolated groups composite against transparency
+  // during offscreen rasterization. Constant opacity on a premultiplied raster
+  // commutes with source-over, so this flag is informational; only a non-normal
+  // blend mode (below) genuinely needs the live backdrop.
   if (instance.isolatedLayer) {
     reasons |= FallbackReason::IsolatedLayer;
   }

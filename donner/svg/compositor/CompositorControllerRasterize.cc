@@ -57,7 +57,7 @@ bool SetLayerPayloadFromOffscreen(CompositorLayer& layer, RendererInterface& off
                                   const Transform2d& surfaceFromEntity,
                                   const CompositorLayer::PayloadRaster& raster) {
   if (!offscreen.supportsTextureSnapshotCompositing()) {
-    RendererBitmap bitmap = offscreen.takeSnapshot();
+    RendererBitmap bitmap = offscreen.takePremultipliedSnapshot();
     if (bitmap.empty()) {
       return false;
     }
@@ -79,7 +79,7 @@ bool SetSegmentPayloadFromOffscreen(RendererBitmap& segment,
                                     std::shared_ptr<const RendererTextureSnapshot>& segmentTexture,
                                     RendererInterface& offscreen) {
   if (!offscreen.supportsTextureSnapshotCompositing()) {
-    RendererBitmap bitmap = offscreen.takeSnapshot();
+    RendererBitmap bitmap = offscreen.takePremultipliedSnapshot();
     if (bitmap.empty()) {
       return false;
     }
@@ -707,6 +707,7 @@ void CompositorController::rasterizeLayer(CompositorLayer& layer, const RenderVi
                     CompositorLayer::PayloadRaster{.canvasSize = canvasSize,
                                                    .surfaceFromCanvas = surfaceFromCanvas});
     layer.setGeneration(nextTileGeneration_++);
+    layer.setOpacity(1.0);
     layer.setCanvasOffset(Vector2d::Zero());
     layer.setLastRasterizeMs(0.0);
     layer.setImmediatePlan(ImmediateLayerPlan{});
@@ -748,14 +749,17 @@ void CompositorController::rasterizeLayer(CompositorLayer& layer, const RenderVi
   // is unreachable in practice. Keep the assert to catch pool corruption.
   UTILS_RELEASE_ASSERT(offscreen != nullptr);
 
+  double deferredOpacity = 1.0;
   {
     ZoneScopedN("Compositor::rasterizeLayer::drawEntityRange");
     RendererDriver driver(*offscreen, false, nullptr, styleWork_);
+    driver.setDeferredRootOpacityEntity(layer.entity());
     if (!driver.drawEntityRangeInterruptibly(registry, layer.firstEntity(), layer.lastEntity(),
                                              geometry.viewport, geometry.surfaceFromCanvas,
                                              [this]() { return isCancelled(); })) {
       return;
     }
+    deferredOpacity = driver.deferredRootOpacity();
   }
 
   // Stamp the payload so the fast path in `renderFrame` can tell a pure translation, which reuses
@@ -784,6 +788,7 @@ void CompositorController::rasterizeLayer(CompositorLayer& layer, const RenderVi
   // pixels never upload. Stamp a process-monotonic generation (shared with
   // static segments) so each rasterization is globally unique.
   layer.setGeneration(nextTileGeneration_++);
+  layer.setOpacity(deferredOpacity);
   layer.setCanvasOffset(geometry.canvasOffset);
   const auto rasterizeEnd = std::chrono::steady_clock::now();
   const auto elapsedUs =
@@ -839,11 +844,13 @@ bool CompositorController::rasterizeLayerDamage(CompositorLayer& layer,
   RendererDriver patchDriver(*offscreen, false, nullptr, styleWork_);
   patchDriver.setConservativeEarlyLeafCulling(true);
   patchDriver.setDamageMaskElisionEnabled(true);
+  patchDriver.setDeferredRootOpacityEntity(layer.entity());
   if (!patchDriver.drawEntityRangeInterruptibly(registry, layer.firstEntity(), layer.lastEntity(),
                                                 patchViewport, patchSurfaceFromCanvas,
                                                 [this]() { return isCancelled(); })) {
     return false;
   }
+  const double deferredOpacity = patchDriver.deferredRootOpacity();
   const RendererResourceStats patchStats = offscreen->resourceStats();
   std::shared_ptr<const RendererTextureSnapshot> patch = offscreen->takeTextureSnapshot();
   if (patch == nullptr) {
@@ -873,6 +880,7 @@ bool CompositorController::rasterizeLayerDamage(CompositorLayer& layer,
   }
   tileAllocatedThisFrame_ = true;
   layer.setGeneration(nextTileGeneration_++);
+  layer.setOpacity(deferredOpacity);
   layer.setCanvasOffset(geometry.canvasOffset);
   layer.setLastRasterizeMs(
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
@@ -1044,6 +1052,7 @@ bool CompositorController::composeMaskedOwnerFromPieces(CompositorLayer& owner,
   }
   tileAllocatedThisFrame_ = true;
   owner.setGeneration(nextTileGeneration_++);
+  owner.setOpacity(1.0);
   owner.setCanvasOffset(geometry.canvasOffset);
   owner.setLastRasterizeMs(
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
@@ -1621,6 +1630,7 @@ std::vector<CompositorTile> CompositorController::snapshotTilesForUpload(
         .canvasFromBitmap = layer.canvasFromBitmap(),
         .isDragTarget = isDragTarget,
         .immediate = immediate,
+        .opacity = layer.opacity(),
     });
   }
   // Trailing segment after the last layer.
@@ -1801,7 +1811,7 @@ void CompositorController::recordComposePayloadRefusal() {
 
 bool CompositorController::composePayload(
     const RendererBitmap* bitmap, const std::shared_ptr<const RendererTextureSnapshot>& texture,
-    const Transform2d& canvasFromPayload, bool textureMode) {
+    const Transform2d& canvasFromPayload, bool textureMode, double opacity) {
   const Vector2i payloadDims = ComposePayloadDimensions(bitmap, texture);
   if (payloadDims.x <= 0 || payloadDims.y <= 0) {
     return true;
@@ -1809,12 +1819,13 @@ bool CompositorController::composePayload(
   ImageParams params;
   params.targetRect = Box2d(Vector2d::Zero(), Vector2d(static_cast<double>(payloadDims.x),
                                                        static_cast<double>(payloadDims.y)));
+  params.opacity = opacity;
   // Tile blits are not element draws. Reset per-element paint so they cannot inherit styling
   // from the previous element on a backend that consumes paint state for bitmap payloads.
   renderer().setPaint(PaintParams{});
   renderer().setTransform(canvasFromPayload);
   if (texture != nullptr) {
-    if (renderer().drawTextureSnapshot(*texture, params.targetRect)) {
+    if (renderer().drawTextureSnapshot(*texture, params.targetRect, opacity)) {
       return true;
     }
     if (textureMode) {
@@ -1871,8 +1882,9 @@ void CompositorController::markRefusedTilesDirty(const std::vector<Entity>& refu
 
 bool CompositorController::composePayloadWithProvenance(
     const RendererBitmap* bitmap, const std::shared_ptr<const RendererTextureSnapshot>& texture,
-    const Transform2d& canvasFromPayload, bool textureMode, bool styleWorkIncomplete) {
-  const bool composed = composePayload(bitmap, texture, canvasFromPayload, textureMode);
+    const Transform2d& canvasFromPayload, bool textureMode, bool styleWorkIncomplete,
+    double opacity) {
+  const bool composed = composePayload(bitmap, texture, canvasFromPayload, textureMode, opacity);
   const bool contributes =
       texture != nullptr || (!textureMode && bitmap != nullptr && HasPublicTileBitmap(*bitmap));
   if (composed && contributes && styleWorkIncomplete) {
@@ -1914,9 +1926,10 @@ void CompositorController::composeLayers(const RenderViewport& viewport,
   const bool textureMode = renderer().supportsTextureSnapshotCompositing();
   const auto drawPayload = [&](const RendererBitmap* bitmap,
                                const std::shared_ptr<const RendererTextureSnapshot>& texture,
-                               const Transform2d& canvasFromPayload, bool styleWorkIncomplete) {
+                               const Transform2d& canvasFromPayload, bool styleWorkIncomplete,
+                               double opacity) {
     return composePayloadWithProvenance(bitmap, texture, canvasFromPayload, textureMode,
-                                        styleWorkIncomplete);
+                                        styleWorkIncomplete, opacity);
   };
 
   if (staticSegmentComposeDeclines_.size() != staticSegments_.size()) {
@@ -1972,8 +1985,8 @@ void CompositorController::composeLayers(const RenderViewport& viewport,
       canvasFromBitmap = Transform2d::Translate(offset) * canvasFromBitmap;
     }
     const RendererBitmap* bitmap = layer.hasValidBitmap() ? &layer.bitmap() : nullptr;
-    if (drawPayload(bitmap, layer.textureSnapshot(), canvasFromBitmap,
-                    layer.styleWorkIncomplete())) {
+    if (drawPayload(bitmap, layer.textureSnapshot(), canvasFromBitmap, layer.styleWorkIncomplete(),
+                    layer.opacity())) {
       layer.clearComposeDeclines();
     } else if (layer.recordComposeDecline() < 2) {
       // One re-rasterize recovers a texture the renderer can draw after a device change; a
@@ -1995,7 +2008,7 @@ void CompositorController::composeLayers(const RenderViewport& viewport,
                                                      : nullptr;
     if (drawPayload(&staticSegments_[segmentIndex], segmentTexture,
                     Transform2d::Translate(segmentOffset),
-                    staticSegmentStyleWorkIncomplete_[segmentIndex])) {
+                    staticSegmentStyleWorkIncomplete_[segmentIndex], 1.0)) {
       staticSegmentComposeDeclines_[segmentIndex] = 0;
     } else if (staticSegmentComposeDeclines_[segmentIndex] < 2 &&
                ++staticSegmentComposeDeclines_[segmentIndex] < 2) {

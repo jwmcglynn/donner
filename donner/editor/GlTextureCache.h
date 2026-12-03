@@ -258,12 +258,15 @@ public:
 #ifndef DONNER_EDITOR_WGPU
     /// Shared GL allocation retained by every frame referencing this tile.
     std::shared_ptr<const GLuint> glTextureLifetime;
+    /// Alpha encoding of the uploaded GL texture pixels.
+    svg::AlphaType alphaType = svg::AlphaType::Unpremultiplied;
 #endif
     Vector2d uvBottomRight = Vector2d(1.0, 1.0);  //!< Bottom-right UV of valid texture content.
     Transform2d documentFromCachedDocument =
         Transform2d();          //!< Transform from cached-document to current-document space.
     bool metadataOnly = false;  //!< True when the tile carries no new texture payload.
     bool isDragTarget = false;  //!< Whether this tile is the active drag target.
+    double opacity = 1.0;       //!< Deferred root opacity in `(0, 1]` applied at composition time.
   };
 
   /// Owner-indexed coverage and paint bounds in one immutable raster coordinate system.
@@ -386,6 +389,7 @@ private:
     std::shared_ptr<const svg::RendererTextureSnapshot> textureSnapshot;
 #ifndef DONNER_EDITOR_WGPU
     std::shared_ptr<const GLuint> glTextureLifetime;
+    svg::AlphaType alphaType = svg::AlphaType::Unpremultiplied;
 #endif
     CompositedTileTextureIdentity identity;
     std::uint64_t uploadedGeneration = 0;

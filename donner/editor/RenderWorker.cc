@@ -2214,6 +2214,7 @@ std::optional<RenderResult::CompositedTile> RenderWorker::buildCompositedPreview
     tile.dragTranslationDoc = tile.documentFromCachedDocument.translation();
   }
   tile.isDragTarget = ct.isDragTarget;
+  tile.opacity = ct.opacity;
   if (!metadataOnly) {
     tile.bitmap = std::move(ct.bitmap);
     tile.textureSnapshot = std::move(ct.textureSnapshot);

@@ -10854,7 +10854,7 @@ void RendererGeode::drawEllipse(const Box2d& bounds, const StrokeParams& stroke)
 
 void RendererGeode::drawImage(const ImageResource& image, const ImageParams& params) {
   impl_->flushPendingBatch();  // Flush any pending `<use>` batch.
-  if (!impl_->encoder) {
+  if (!impl_->encoder || params.opacity <= 0.0) {
     return;
   }
   impl_->syncTransform();
@@ -10865,13 +10865,14 @@ void RendererGeode::drawImage(const ImageResource& image, const ImageParams& par
   if (!impl_->encoder->acceptsImage(image, params.targetRect)) {
     return;
   }
+  const double clampedOpacity = std::min(params.opacity, 1.0);
   if (const gpu::Texture* texture = impl_->residentImageTexture(params.sourceEntity, image)) {
     impl_->encoder->drawImageTexture(
-        *texture, Vector2i(image.width, image.height), params.targetRect, 1.0, imageRendering,
-        impl_->imageBlits.binding(impl_->imageBlits.claim(), *texture));
+        *texture, Vector2i(image.width, image.height), params.targetRect, clampedOpacity,
+        imageRendering, impl_->imageBlits.binding(impl_->imageBlits.claim(), *texture));
     return;
   }
-  impl_->encoder->drawImage(image, params.targetRect, 1.0, imageRendering);
+  impl_->encoder->drawImage(image, params.targetRect, clampedOpacity, imageRendering);
 }
 
 bool RendererGeodeTextureSnapshot::canSampleWith(const geode::GeodeDevice& device) const {

@@ -530,6 +530,8 @@ struct RenderResult {
     /// pre-test inspection; the editor's blit math treats drag and
     /// non-drag tiles uniformly via `dragTranslationDoc`.
     bool isDragTarget = false;
+    /// Deferred root opacity in `(0, 1]` applied when compositing this tile.
+    double opacity = 1.0;
   };
 
   /// Paint-ordered composited tiles and promoted interaction state.

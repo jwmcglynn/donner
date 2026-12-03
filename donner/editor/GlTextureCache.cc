@@ -242,11 +242,13 @@ GlTextureCache::TileView GlTextureCache::makeTileView(const RenderResult::Compos
       .textureSnapshot = entry.textureSnapshot,
 #ifndef DONNER_EDITOR_WGPU
       .glTextureLifetime = entry.glTextureLifetime,
+      .alphaType = entry.alphaType,
 #endif
       .uvBottomRight = entry.uvBottomRight,
       .documentFromCachedDocument = tile.documentFromCachedDocument,
       .metadataOnly = !TileHasPayload(tile),
       .isDragTarget = tile.isDragTarget,
+      .opacity = tile.opacity,
   };
 }
 
@@ -295,6 +297,7 @@ std::optional<GlTextureCache::CachedTextureEntry> GlTextureCache::uploadTilePayl
         delete texture;
       });
   InitializeTexture(entry.texture);
+  entry.alphaType = tile.bitmap.alphaType;
   UploadBitmap(entry.texture, tile.bitmap, &entry.width, &entry.height, &entry.allocatedWidth,
                &entry.allocatedHeight, &entry.uvBottomRight);
 #endif

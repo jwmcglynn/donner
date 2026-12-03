@@ -47,6 +47,13 @@ struct CompositorDebugPanelTestAccess {
   static void seedRegistrationWithoutTexture(CompositorDebugPanel& panel, const std::string& id) {
     panel.textures_[id] = CompositorDebugPanel::ThumbnailTexture{};
   }
+
+  /// Returns the preview tint color applied to \p tile when rendering its thumbnail.
+  /// @param tile Composite tile being previewed.
+  static ImVec4 previewTintForTile(
+      const svg::compositor::CompositorController::CompositeTileSnapshot& tile) {
+    return CompositorDebugPanel::previewTintForTile(tile);
+  }
 };
 
 }  // namespace donner::editor

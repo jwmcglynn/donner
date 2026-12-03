@@ -3879,4 +3879,36 @@ INSTANTIATE_TEST_SUITE_P(CpuAndTextureTiles, CompositorControllerRasterChangeTes
                            return info.param ? "CpuTiles" : "TextureTiles";
                          });
 
+TEST_F(CompositorControllerTest, SnapshotCompositeTilesPropagatesDeferredLayerOpacity) {
+  SVGDocument document = makeDocument(R"svg(
+    <rect width="16" height="16" fill="white" />
+    <g id="translucent" opacity="0.5">
+      <rect x="2" y="2" width="8" height="8" fill="red" />
+    </g>
+    <rect x="12" y="2" width="4" height="4" fill="blue" />
+  )svg");
+
+  configureMockForCaching();
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+  compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+
+  const auto inspectorTiles = compositor.snapshotCompositeTiles();
+  ASSERT_FALSE(inspectorTiles.empty());
+
+  bool sawTranslucentLayer = false;
+  bool sawOpaqueSegment = false;
+  for (const auto& tile : inspectorTiles) {
+    if (tile.kind == CompositorController::CompositeTileSnapshot::Kind::Layer) {
+      EXPECT_DOUBLE_EQ(tile.opacity, 0.5);
+      sawTranslucentLayer = true;
+    } else if (tile.kind == CompositorController::CompositeTileSnapshot::Kind::Segment) {
+      EXPECT_DOUBLE_EQ(tile.opacity, 1.0);
+      sawOpaqueSegment = true;
+    }
+  }
+  EXPECT_TRUE(sawTranslucentLayer);
+  EXPECT_TRUE(sawOpaqueSegment);
+}
+
 }  // namespace donner::svg::compositor

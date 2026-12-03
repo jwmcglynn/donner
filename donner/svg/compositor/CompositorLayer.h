@@ -163,7 +163,9 @@ public:
    * Returns a CPU-readable bitmap for this layer.
    *
    * GPU-backed layers perform and cache an explicit texture readback on first access. Presentation
-   * code should use \ref textureSnapshot instead so normal frames remain readback-free.
+   * code should use \ref textureSnapshot instead so normal frames remain readback-free. Callers
+   * consuming the returned pixels must inspect `RendererBitmap::alphaType` (`Premultiplied` for
+   * CPU-rasterized tiles vs `Unpremultiplied` for GPU texture readbacks).
    *
    * @return Cached or read-back bitmap, or an empty bitmap if the layer has no payload.
    */
@@ -206,6 +208,12 @@ public:
   /// `setBitmap` when the layer was rasterized into a tight-bound
   /// offscreen.
   void setCanvasOffset(const Vector2d& offset) { canvasOffset_ = offset; }
+
+  /// Deferred root opacity in `(0, 1]` applied when compositing this layer's cached payload.
+  [[nodiscard]] double opacity() const { return opacity_; }
+
+  /// Record the deferred root opacity applied when compositing this layer's cached payload.
+  void setOpacity(double opacity) { opacity_ = opacity; }
 
   /// Raster a payload was drawn under.
   struct PayloadRaster {
@@ -286,6 +294,7 @@ public:
     bitmap_ = RendererBitmap{};
     textureSnapshot_.reset();
     payloadRaster_.reset();
+    opacity_ = 1.0;
   }
 
   /// Record that the main renderer declined to draw this layer's texture payload; returns the
@@ -446,6 +455,7 @@ private:
   uint32_t rasterizeCount_ = 0;
   uint8_t composeDeclines_ = 0;
   double lastRasterizeMs_ = 0.0;
+  double opacity_ = 1.0;
   Vector2d canvasOffset_ = Vector2d::Zero();
   /// Raster the payload was drawn under; set and reset with the payload.
   std::optional<PayloadRaster> payloadRaster_;
