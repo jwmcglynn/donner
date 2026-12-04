@@ -2121,6 +2121,8 @@ test.describe("Geode detailed interactions", () => {
             x: Math.round(viewport.documentX + viewport.documentWidth * (1589 / 3) / 1536),
             y: Math.round(viewport.documentY + viewport.documentHeight * (1558 / 3) / 1024),
           };
+          // X-ray Selection reaches the crown face through the enclosing crystal-cavity group.
+          await page.keyboard.press("a");
           await dispatchCanvasPointer(page, point, true);
           await expect.poll(() =>
             page.evaluate(() =>
