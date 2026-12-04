@@ -99,6 +99,9 @@ test("Donner optical pill layout, text metrics, and shape rendering match Chromi
   const fixtureSvg = requireEnv("DONNER_OPTICAL_PILL_SVG");
   const comparator = requireEnv("DONNER_BROWSER_GOLDEN_COMPARE");
   const baselineRoot = dirname(requireEnv("DONNER_OPTICAL_PILL_BASELINE_MARKER"));
+  const chromiumBaselineRoot = process.env.DONNER_CI_MACOS_LANE === "self-hosted-vm"
+    ? join(baselineRoot, "macos_vm")
+    : baselineRoot;
   const outputRoot = resolve(
     process.env.TEST_UNDECLARED_OUTPUTS_DIR || process.env.TEST_TMPDIR || "/tmp",
   );
@@ -248,9 +251,9 @@ test("Donner optical pill layout, text metrics, and shape rendering match Chromi
 
     await captureChromiumSvg(page, browserFullPng, donner.canvasWidth, donner.canvasHeight);
 
-    for (const [engine, actual] of [
-      ["donner", donnerFullPng],
-      ["chromium", browserFullPng],
+    for (const [engine, actual, goldenRoot] of [
+      ["donner", donnerFullPng, baselineRoot],
+      ["chromium", browserFullPng, chromiumBaselineRoot],
     ] as const) {
       const fullComparison = compareStandaloneGeodeBitmaps(
         `${variant.name} ${engine} full fixture baseline`,
@@ -258,7 +261,7 @@ test("Donner optical pill layout, text metrics, and shape rendering match Chromi
         join(outputRoot, `${variant.name}_${engine}_full_compare.json`),
         {
           DONNER_ACTUAL_PNG: actual,
-          DONNER_GOLDEN_PNG: join(baselineRoot, `${variant.name}_${engine}.png`),
+          DONNER_GOLDEN_PNG: join(goldenRoot, `${variant.name}_${engine}.png`),
         },
       );
       // Preserve every failing variant's capture so cross-host differences can be compared.
