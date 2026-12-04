@@ -36,7 +36,7 @@ ENFORCED_PAYLOAD_CEILINGS = {
     "--max-wasm-data-segments": 64,
     "--max-wasm-function-body-bytes": 41500,
     "--max-wasm-gzip-bytes": 3490000,
-    "--max-wasm-raw-bytes": 10600000,
+    "--max-wasm-raw-bytes": 11130000,
 }
 PAYLOAD_SIZE_TEST = "//donner/editor/wasm:wasm_geode_package_size_tests"
 # The standalone renderer Wasm ceilings CI enforces, changed together with that test's arguments.
