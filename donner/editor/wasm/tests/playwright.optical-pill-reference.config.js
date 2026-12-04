@@ -22,6 +22,10 @@ module.exports = {
     headless: true,
     viewport: { width: 640, height: 240 },
     deviceScaleFactor: 1,
-    launchOptions: { env: chromiumLaunchEnvironment(process.env, process.env.TEST_TMPDIR) },
+    launchOptions: {
+      // Fix the raster path across hosts so curved edges compare at pixel identity.
+      args: ["--disable-gpu"],
+      env: chromiumLaunchEnvironment(process.env, process.env.TEST_TMPDIR),
+    },
   },
 };

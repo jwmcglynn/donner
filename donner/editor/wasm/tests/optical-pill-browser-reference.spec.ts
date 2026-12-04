@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { PNG } from "pngjs";
 import { compareStandaloneGeodeBitmaps } from "./standalone-geode-bitmap-compare";
 
 interface DonnerMetrics {
@@ -46,6 +47,16 @@ function requireEnv(name: string): string {
     throw new Error(`${name} must be supplied by the Bazel test target`);
   }
   return resolve(value);
+}
+
+// The pill reaches the image edge. Give pixelmatch one transparent neighbor on every side
+// so its existing anti-aliasing detector can classify curved pixels even at the image boundary.
+function addTransparentBorder(inputPath: string, outputPath: string): void {
+  const original = PNG.sync.read(readFileSync(inputPath));
+  const padded = new PNG({ width: original.width + 2, height: original.height + 2 });
+  padded.data.fill(0);
+  PNG.bitblt(original, padded, 0, 0, original.width, original.height, 1, 1);
+  writeFileSync(outputPath, PNG.sync.write(padded));
 }
 
 test("Donner optical pill layout, text metrics, and shape rendering match Chromium across variants", async ({
@@ -234,14 +245,19 @@ test("Donner optical pill layout, text metrics, and shape rendering match Chromi
       clip: { x: 0, y: 0, width: donner.canvasWidth, height: donner.canvasHeight },
     });
 
+    const donnerShape = join(outputRoot, `${variant.name}_donner_shape_with_border.png`);
+    const browserShape = join(outputRoot, `${variant.name}_chromium_shape_with_border.png`);
+    addTransparentBorder(donnerPng, donnerShape);
+    addTransparentBorder(browserPng, browserShape);
+
     const comparison = compareStandaloneGeodeBitmaps(
       `${variant.name} Donner vs Chromium shape rendering`,
       comparator,
       reportOut,
       {
         DONNER_BROWSER_COMPARE_MODE: "cross_engine_reference",
-        DONNER_ACTUAL_PNG: donnerPng,
-        DONNER_EXPECTED_PNG: browserPng,
+        DONNER_ACTUAL_PNG: donnerShape,
+        DONNER_EXPECTED_PNG: browserShape,
       },
     );
     expect(comparison.matched, `[${variant.name}] ${comparison.detail}`).toBe(true);

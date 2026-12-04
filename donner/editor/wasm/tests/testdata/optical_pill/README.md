@@ -3,11 +3,13 @@
 These PNGs pin the visible optical-pill fixture separately for each rendering engine. The browser
 test compares each full render to its same-engine baseline at pixel identity, then hides the label
 and retains the independent Donner-vs-Chromium shape comparison with zero non-antialiased pixel
-mismatches.
+mismatches. The shape comparison adds one transparent pixel around both images so pixelmatch can
+classify antialiasing at the pill's outer edges.
 
 - `*_donner.png`: Donner's native TinySkia renderer using the embedded `PillSans` face.
 - `*_chromium.png`: Playwright Chromium revision 1255 (Chrome for Testing 159.0.8154.6) using the
-  same embedded face.
+  same embedded face. The dedicated Playwright config forces software rasterization for repeatable
+  edge coverage.
 
 The browser test explicitly verifies that `PillSans` is loaded before accepting either engine's
 output. Regeneration must preserve the per-engine naming and use the canonical pixelmatch
