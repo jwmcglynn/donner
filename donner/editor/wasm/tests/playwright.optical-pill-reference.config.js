@@ -23,8 +23,8 @@ module.exports = {
     viewport: { width: 640, height: 240 },
     deviceScaleFactor: 1,
     launchOptions: {
-      // Fix the raster path across hosts so curved edges compare at pixel identity.
-      args: ["--disable-gpu"],
+      // Pin software rasterization and CPU blending for exact reference pixels.
+      args: ["--disable-gpu", "--disable-skia-runtime-opts"],
       env: chromiumLaunchEnvironment(process.env, process.env.TEST_TMPDIR),
     },
   },

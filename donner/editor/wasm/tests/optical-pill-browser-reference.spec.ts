@@ -261,9 +261,9 @@ test("Donner optical pill layout, text metrics, and shape rendering match Chromi
           DONNER_GOLDEN_PNG: join(baselineRoot, `${variant.name}_${engine}.png`),
         },
       );
-      expect(fullComparison.matched, `[${variant.name} ${engine}] ${fullComparison.detail}`).toBe(
-        true,
-      );
+      // Preserve every failing variant's capture so cross-host differences can be compared.
+      expect.soft(fullComparison.matched, `[${variant.name} ${engine}] ${fullComparison.detail}`)
+        .toBe(true);
     }
 
     // Preserve the direct independent-engine shape gate at zero non-AA mismatched pixels. Full
