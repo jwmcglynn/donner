@@ -546,6 +546,41 @@ TEST(SessionSvgRecordingTest, AuthoredPathSelectorsExcludeGeneratedGlyphs) {
                                tests::PixelmatchIdentityParams());
 }
 
+TEST(SessionSvgRecordingTest, OutlinedTextKeepsItsOwnSelectorMatchesAndClipping) {
+  if (!svg::IsTextBuiltIn()) {
+    GTEST_SKIP() << "Text rendering is disabled";
+  }
+  const Box2d bounds = Box2d::FromXYWH(0, 0, 128, 64);
+  const auto capture = [&](std::string_view rules, std::string_view attributes) {
+    auto warnings = ParseWarningSink::Disabled();
+    auto parsed = svg::parser::SVGParser::ParseSVG(
+        std::format(
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="64">
+          <style>{}</style>
+          <defs><clipPath id="half"><rect width="30" height="64"/></clipPath></defs>
+          <g id="ordinary"><rect width="8" height="8"/></g>
+          <text x="12" y="48" font-size="40" fill="red" {}>SVG</text>
+        </svg>)svg",
+            rules, attributes),
+        warnings);
+    auto document = std::move(parsed).result();
+    const auto access = document.writeAccess();
+    auto art =
+        std::make_shared<const std::string>(SerializeSessionArtwork(document, bounds, {}, nullptr));
+    SessionSvgRecording recording;
+    EXPECT_TRUE(recording.appendFrame(Time(0), Sample(bounds, art)));
+    auto output = svg::parser::SVGParser::ParseSVG(recording.toSvg(Time(100)), warnings);
+    svg::Renderer renderer;
+    renderer.draw(output.result());
+    return renderer.takeSnapshot();
+  };
+  const auto expected = capture("#ordinary { fill:blue }", R"svg(clip-path="url(#half)")svg");
+  EXPECT_THAT(svg::test::PixelAt(expected, 4, 4), svg::test::Rgba(0, 0, 255, 255));
+  const auto actual = capture("g { fill:blue } text { clip-path:url(#half) }", "");
+  tests::CompareBitmapToBitmap(actual, expected, "recorded_text_selector_clipping",
+                               tests::PixelmatchIdentityParams());
+}
+
 TEST(SessionSvgRecordingTest, RootSelectorTargetsEmbeddedArtworkRoot) {
   const Box2d bounds = Box2d::FromXYWH(0, 0, 16, 16);
   const auto art = std::make_shared<const std::string>(
