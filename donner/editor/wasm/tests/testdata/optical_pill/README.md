@@ -9,7 +9,8 @@ classify antialiasing at the pill's outer edges.
 - `*_donner.png`: Donner's native TinySkia renderer using the embedded `PillSans` face.
 - `*_chromium.png`: Playwright Chromium revision 1255 (Chrome for Testing 159.0.8154.6) using the
   same embedded face. The dedicated Playwright config forces software rasterization for repeatable
-  edge coverage. The browser fixture uses unhinted grayscale glyphs for the captured label.
+  edge coverage. Chromium rasterizes the SVG image into a software canvas and uses unhinted
+  grayscale glyphs for the captured label.
 
 The browser test explicitly verifies that `PillSans` is loaded before accepting either engine's
 output. Regeneration must preserve the per-engine naming and use the canonical pixelmatch

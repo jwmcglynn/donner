@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -59,6 +59,39 @@ function addTransparentBorder(inputPath: string, outputPath: string): void {
   writeFileSync(outputPath, PNG.sync.write(padded));
 }
 
+// Ask Chromium to rasterize the SVG into a software canvas. The headless screenshot protocol
+// requires a compositor surface that may be unavailable on a remote Darwin worker.
+async function captureChromiumSvg(
+  page: Page,
+  outputPath: string,
+  width: number,
+  height: number,
+): Promise<void> {
+  const png = await page.evaluate(async ({ width, height }) => {
+    const svg = document.querySelector("svg") as SVGSVGElement;
+    const bounds = svg.getBoundingClientRect();
+    const snapshot = svg.cloneNode(true) as SVGSVGElement;
+    snapshot.setAttribute("width", String(bounds.width));
+    snapshot.setAttribute("height", String(bounds.height));
+
+    const source = new XMLSerializer().serializeToString(snapshot);
+    const image = new Image();
+    image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(source);
+    await image.decode();
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) {
+      throw new Error("Could not create the Chromium SVG reference canvas");
+    }
+    context.drawImage(image, 0, 0);
+    return canvas.toDataURL("image/png");
+  }, { width, height });
+  writeFileSync(outputPath, Buffer.from(png.slice("data:image/png;base64,".length), "base64"));
+}
+
 test("Donner optical pill layout, text metrics, and shape rendering match Chromium across variants", async ({
   page,
 }) => {
@@ -105,8 +138,6 @@ test("Donner optical pill layout, text metrics, and shape rendering match Chromi
       <html><head><style>
         html, body { margin: 0; padding: 0; background: transparent; }
         svg { display: block; }
-        /* Keep glyph hinting and subpixel color smoothing independent of macOS defaults. */
-        #label { -webkit-font-smoothing: antialiased; }
       </style></head><body>${svgSource}</body></html>`,
       { waitUntil: "load" },
     );
@@ -125,6 +156,8 @@ test("Donner optical pill layout, text metrics, and shape rendering match Chromi
       const iconDisc = document.querySelector("#icon-disc") as SVGCircleElement;
       const iconArrow = document.querySelector("#icon path") as SVGPathElement;
       const label = document.querySelector("#label") as SVGTextElement;
+      // Keep glyph hinting and subpixel color smoothing independent of macOS defaults.
+      label.style.setProperty("-webkit-font-smoothing", "antialiased");
 
       const svgRect = svg.getBoundingClientRect();
       const pillRect = pill.getBoundingClientRect();
@@ -213,11 +246,7 @@ test("Donner optical pill layout, text metrics, and shape rendering match Chromi
       `${variant.name} labelAdvance`,
     ).toBeLessThan(1.0);
 
-    await page.screenshot({
-      path: browserFullPng,
-      omitBackground: true,
-      clip: { x: 0, y: 0, width: donner.canvasWidth, height: donner.canvasHeight },
-    });
+    await captureChromiumSvg(page, browserFullPng, donner.canvasWidth, donner.canvasHeight);
 
     for (const [engine, actual] of [
       ["donner", donnerFullPng],
@@ -245,11 +274,7 @@ test("Donner optical pill layout, text metrics, and shape rendering match Chromi
         label.style.visibility = "hidden";
       }
     });
-    await page.screenshot({
-      path: browserPng,
-      omitBackground: true,
-      clip: { x: 0, y: 0, width: donner.canvasWidth, height: donner.canvasHeight },
-    });
+    await captureChromiumSvg(page, browserPng, donner.canvasWidth, donner.canvasHeight);
 
     const donnerShape = join(outputRoot, `${variant.name}_donner_shape_with_border.png`);
     const browserShape = join(outputRoot, `${variant.name}_chromium_shape_with_border.png`);
