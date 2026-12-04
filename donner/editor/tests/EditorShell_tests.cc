@@ -755,6 +755,15 @@ TEST(EditorShellInternalTest, PendingClickIdleActionWaitsForMarqueeIntentBeforeS
             internal::PendingClickIdleAction::DispatchSlowPath);
 }
 
+TEST(EditorShellInternalTest, XrayPointerMovementUsesTwoScreenPixelThreshold) {
+  const Vector2d start(100.0, 80.0);
+  constexpr double kPixelsPerDocUnit = 0.68;
+  EXPECT_FALSE(internal::XrayPointerMoved(start, start + Vector2d(1.0 / kPixelsPerDocUnit, 0.0),
+                                          kPixelsPerDocUnit));
+  EXPECT_FALSE(internal::XrayPointerMoved(start, start + Vector2d(0.5, 0.0), kPixelsPerDocUnit));
+  EXPECT_TRUE(internal::XrayPointerMoved(start, start + Vector2d(4.0, 0.0), kPixelsPerDocUnit));
+}
+
 TEST(EditorShellInternalTest, ActivePaintStateUsesFillAndStrokeAttributes) {
   ActivePaintStyle style;
   style.fill = "#ff0000";
@@ -6917,8 +6926,18 @@ void RunGeodeColdDirectRetinaDrag(std::string_view id, bool selectFromLayers,
   bool activeDrag = false;
   bool wrongActiveDragEntity = false;
   int requestsPosted = 0;
+  constexpr double kFirstHeldDx = 12.0;
+  // Begin with a clear drag before the X-ray hold timer can open its picker on a slow frame.
+  // The two held presentation probes remain at 12 and 20 document units inside the clip.
+  constexpr double kInitialMovementScreenPx = 3.0;
+  ASSERT_GT(viewport.pixelsPerDocUnit(), 0.0);
+  const double firstMovementDx = kInitialMovementScreenPx / viewport.pixelsPerDocUnit();
+  ASSERT_LT(firstMovementDx, kFirstHeldDx)
+      << "logical pixels per document unit: " << viewport.pixelsPerDocUnit();
   for (int move = 1; move <= 24; ++move) {
-    (void)frame(*hitPoint + Vector2d(move * 0.5, 0.0), true, false);
+    const double dx =
+        firstMovementDx + (kFirstHeldDx - firstMovementDx) * static_cast<double>(move - 1) / 23.0;
+    (void)frame(*hitPoint + Vector2d(dx, 0.0), true, false);
     const LayerInspectorStatusReadback status = shell.layerInspectorStatusForReadback();
     if (status.activeDragPreview.has_value()) {
       activeDrag = true;
@@ -7021,7 +7040,7 @@ void RunGeodeColdDirectRetinaDrag(std::string_view id, bool selectFromLayers,
   // The crown is clipped to the unmoved crystal silhouette. Large translations move it entirely
   // outside that clip, making two correctly rendered held frames identical; keep both probes
   // within the visible clip so pixel movement is a meaningful presentation oracle.
-  const auto firstHeld = awaitHeldPixels(12.0, displayedBefore, beforeCrop, "first_held");
+  const auto firstHeld = awaitHeldPixels(kFirstHeldDx, displayedBefore, beforeCrop, "first_held");
   if (!firstHeld.has_value() && lastHeldFrame.has_value() && lastHeldCrop.has_value()) {
     if (const char* outputDir = std::getenv("TEST_UNDECLARED_OUTPUTS_DIR")) {
       const std::array<std::pair<const char*, const svg::RendererBitmap*>, 4> frames = {
@@ -7039,6 +7058,8 @@ void RunGeodeColdDirectRetinaDrag(std::string_view id, bool selectFromLayers,
   ASSERT_TRUE(firstHeld.has_value())
       << "The first held position never reached the canvas before mouse-up; posted="
       << requestsPosted << " busy=" << EditorShellTestAccess::RendererBusy(shell)
+      << " logicalPixelsPerDocUnit=" << viewport.pixelsPerDocUnit()
+      << " firstMovementDx=" << firstMovementDx
       << " cropFrameOrigin=" << viewport.documentToScreen(crop.topLeft) * window.displayScale()
       << " cropDims=" << beforeCrop.dimensions.x << "x" << beforeCrop.dimensions.y
       << " framebufferDims=" << before.dimensions.x << "x" << before.dimensions.y

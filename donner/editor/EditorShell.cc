@@ -753,14 +753,6 @@ constexpr float kSelectionSizeChipPaddingX = 6.0f;
 constexpr float kSelectionSizeChipPaddingY = 3.0f;
 constexpr float kSelectionSizeChipRadius = 5.0f;
 
-bool XrayPointerMoved(const Vector2d& start, const Vector2d& current, double pixelsPerDocUnit) {
-  if (pixelsPerDocUnit <= 0.0) {
-    return current != start;
-  }
-  const double threshold = kXrayDragThresholdScreenPx / pixelsPerDocUnit;
-  return (current - start).lengthSquared() >= threshold * threshold;
-}
-
 std::string PaintServerForDiagnostics(const svg::PaintServer& paint) {
   std::ostringstream stream;
   stream << paint;
@@ -7955,7 +7947,7 @@ bool EditorShell::handleXrayPress(bool eligible, const Vector2d& currentPoint,
       ImGui::IsMouseDragging(ImGuiMouseButton_Left, kXrayDragThresholdScreenPx)) {
     return false;
   }
-  if (XrayPointerMoved(pending->documentPoint, currentPoint, pixelsPerDocUnit)) {
+  if (internal::XrayPointerMoved(pending->documentPoint, currentPoint, pixelsPerDocUnit)) {
     return false;
   }
   if (!xray_.point) {
@@ -12257,6 +12249,14 @@ PendingClickIdleAction PendingClickIdleActionForState(bool leftMouseDown,
   }
 
   return PendingClickIdleAction::WaitForMarqueeIntent;
+}
+
+bool XrayPointerMoved(const Vector2d& start, const Vector2d& current, double pixelsPerDocUnit) {
+  if (pixelsPerDocUnit <= 0.0) {
+    return current != start;
+  }
+  const double threshold = kXrayDragThresholdScreenPx / pixelsPerDocUnit;
+  return (current - start).lengthSquared() >= threshold * threshold;
 }
 
 }  // namespace internal
