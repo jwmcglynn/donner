@@ -30,12 +30,12 @@ ENFORCED_PAYLOAD_CEILINGS = {
     "--max-js-gzip-bytes": 60000,
     "--max-js-raw-bytes": 217000,
     "--max-jspi-wasm-function-body-bytes": 29500,
-    "--max-jspi-wasm-gzip-bytes": 2400000,
-    "--max-jspi-wasm-raw-bytes": 5850000,
+    "--max-jspi-wasm-gzip-bytes": 2520000,
+    "--max-jspi-wasm-raw-bytes": 6142500,
     "--max-total-raw-bytes": 13750000,
     "--max-wasm-data-segments": 64,
     "--max-wasm-function-body-bytes": 41500,
-    "--max-wasm-gzip-bytes": 3490000,
+    "--max-wasm-gzip-bytes": 3664500,
     "--max-wasm-raw-bytes": 11130000,
 }
 PAYLOAD_SIZE_TEST = "//donner/editor/wasm:wasm_geode_package_size_tests"

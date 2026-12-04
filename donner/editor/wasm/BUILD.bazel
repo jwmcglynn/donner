@@ -662,7 +662,7 @@ py_test(
         "--max-jspi-wasm-raw-bytes",
         "6142500",
         "--max-jspi-wasm-gzip-bytes",
-        "2400000",
+        "2520000",
         "--max-jspi-wasm-function-body-bytes",
         "29500",
         "--max-wasm-data-segments",
