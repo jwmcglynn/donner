@@ -15,7 +15,12 @@ DecorationBackend::DecorationBackend(bool underlineMetrics, double glyphHeight)
     : hasUnderlineMetrics_(underlineMetrics), glyphHeight_(glyphHeight) {}
 
 FontVMetrics DecorationBackend::fontVMetrics(FontHandle) const {
-  return {.ascent = 800, .descent = -200, .lineGap = 0, .xHeight = 500, .unitsPerEm = 1000};
+  return {.ascent = 800,
+          .descent = -200,
+          .lineGap = 0,
+          .xHeight = 500,
+          .capHeight = 714,
+          .unitsPerEm = 1000};
 }
 
 float DecorationBackend::scaleForPixelHeight(FontHandle, float size) const {

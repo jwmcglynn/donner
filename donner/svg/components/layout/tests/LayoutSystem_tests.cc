@@ -3,12 +3,17 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <future>
+
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGUseElement.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/style/OwnerMeasuredViewportContext.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/parser/SVGParser.h"
 
 namespace donner::svg::components {
@@ -1435,6 +1440,380 @@ TEST_F(LayoutSystemTest, ViewBoxReferenceBoxOriginAndUseTransformOrder) {
     EXPECT_THAT(layoutSystem.getEntityFromParentTransform(pct->entityHandle()),
                 TransformEq(Transform2d::Translate({100.0, 25.0})));
   }
+}
+
+TEST_F(LayoutSystemTest, RootSvgCssMathWidthAndHeightSizing) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        svg {
+          font-size: 16px;
+          line-height: 20px;
+          --inset: 8px;
+          --radius: calc(var(--inset) + 0.5lh);
+          width: calc(100px + var(--radius) * 2);
+          height: calc(var(--radius) * 2);
+        }
+      </style>
+    </svg>
+  )svg");
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+
+  // --radius = 8 + 10 = 18px -> width = 136px, height = 36px.
+  EXPECT_THAT(layoutSystem.calculateDocumentSize(document.registry()), Vector2Eq(136, 36));
+}
+
+TEST_F(LayoutSystemTest, LineHeightViewportUnitsUseAutomaticCanvasDimensions) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 100 50">
+      <rect id="r" width="1lh" height="10" style="line-height: 10vw"/>
+    </svg>
+  )svg");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  layoutSystem.instantiateAllComputedComponents(document.registry(), warnings);
+
+  const Entity rectEntity = document.querySelector("#r")->entityHandle().entity();
+  const FontMetrics metrics = LayoutSystem::resolveFontMetrics(
+      document.registry(), rectEntity, Box2d::FromXYWH(0, 0, 100, 50), true);
+  // 10vw against 200px canvas width is 20px (not 10px from the 100-unit viewBox).
+  EXPECT_THAT(metrics.lhPx, testing::Optional(testing::DoubleNear(20.0, 1e-6)));
+}
+
+TEST_F(LayoutSystemTest, StandaloneLayoutDoesNotRetainMeasuredViewportAcrossMutation) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" viewBox="0 0 100 50"
+         preserveAspectRatio="none"/>
+  )svg");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+
+  layoutSystem.instantiateAllComputedComponents(document.registry(), warnings);
+  const Entity root = document.svgElement().entityHandle().entity();
+  EXPECT_THAT(document.registry().get<ComputedSizedElementComponent>(root).bounds,
+              BoxEq(Vector2d(0, 0), Vector2d(200, 512)));
+  EXPECT_FALSE(document.registry().ctx().contains<OwnerMeasuredViewportContext>());
+
+  document.svgElement().setWidth(Lengthd(300, Lengthd::Unit::Px));
+  layoutSystem.instantiateAllComputedComponents(document.registry(), warnings);
+  EXPECT_THAT(document.registry().get<ComputedSizedElementComponent>(root).bounds,
+              BoxEq(Vector2d(0, 0), Vector2d(300, 512)));
+  EXPECT_FALSE(document.registry().ctx().contains<OwnerMeasuredViewportContext>());
+}
+
+TEST_F(LayoutSystemTest, AutomaticFontViewportUsesCascadedAndAspectDerivedRootSize) {
+  for (const auto root : {
+           R"(<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150"
+                    style="width:200px;height:100px" viewBox="0 0 100 50">)",
+           R"(<svg xmlns="http://www.w3.org/2000/svg" style="width:200px" viewBox="0 0 100 50">)",
+           R"(<svg xmlns="http://www.w3.org/2000/svg" style="height:100px" viewBox="0 0 100 50">)",
+           R"(<svg xmlns="http://www.w3.org/2000/svg" style="font-size:20px;width:10em"
+                    viewBox="0 0 100 50">)",
+       }) {
+    SCOPED_TRACE(root);
+    auto document = ParseSVG(std::string(root) +
+                             R"(<rect id="r" width="1lh" height="10"
+                                      style="line-height:10vw"/></svg>)");
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    StyleSystem().computeAllStyles(document.registry(), warnings);
+    layoutSystem.instantiateAllComputedComponents(document.registry(), warnings);
+    const Entity rectEntity = document.querySelector("#r")->entityHandle().entity();
+    const FontMetrics metrics = LayoutSystem::resolveFontMetrics(
+        document.registry(), rectEntity, Box2d::FromXYWH(0, 0, 100, 50), true);
+    EXPECT_THAT(metrics.viewportSize, testing::Optional(Vector2Eq(200, 100)));
+    EXPECT_THAT(metrics.lhPx, testing::Optional(testing::DoubleNear(20.0, 1e-6)));
+  }
+}
+
+TEST_F(LayoutSystemTest, AutomaticFontViewportUsesRootLineHeightForLhCanvasSize) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" style="line-height:40px;width:10lh;height:100px">
+      <rect id="r" width="1lh" height="10" style="line-height:10vw"/>
+    </svg>)svg");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  const Entity rectEntity = document.querySelector("#r")->entityHandle().entity();
+  const FontMetrics metrics = LayoutSystem::resolveFontMetrics(
+      document.registry(), rectEntity, Box2d(), /*needsFontTableMetrics=*/true);
+
+  EXPECT_THAT(metrics.viewportSize, testing::Optional(Vector2Eq(400, 100)));
+  EXPECT_THAT(metrics.lhPx, testing::Optional(testing::DoubleNear(40.0, 1e-6)));
+}
+
+TEST_F(LayoutSystemTest, AutomaticFontViewportUsesResolvedRootFaceUnits) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"
+         style="font-size:20px;width:10cap;height:100px">
+      <rect id="r" style="font-size:10vw"/>
+    </svg>)svg");
+  std::atomic<int> providerCalls = 0;
+  auto resolve = [&providerCalls](const Registry&, Entity, const Box2d&) {
+    providerCalls.fetch_add(1, std::memory_order_relaxed);
+    FontMetrics metrics = FontMetrics::DefaultsWithFontSize(20.0);
+    metrics.capUnitInEm = 0.65;
+    metrics.rootCapUnitInEm = 0.65;
+    return metrics;
+  };
+  document.registry().ctx().insert_or_assign<FontMetricsProvider>(
+      FontMetricsProvider{[resolve](Registry& registry, Entity entity, const Box2d& viewBox) {
+                            return resolve(registry, entity, viewBox);
+                          },
+                          resolve});
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  const auto coldViewport = StyleSystem::resolveAutomaticViewportSize(document.registry());
+  const auto* coldStyle =
+      document.registry()
+          .get<ComputedStyleComponent>(document.querySelector("#r")->entityHandle().entity())
+          .properties();
+
+  // Cold read-side style evaluation stays backend-free and uses the specified fallback ratio.
+  EXPECT_EQ(providerCalls.load(std::memory_order_relaxed), 0);
+  EXPECT_THAT(coldViewport, testing::Optional(Vector2Eq(140, 100)));
+  ASSERT_THAT(coldStyle, testing::NotNull());
+  EXPECT_THAT(coldStyle->fontSize.get(), testing::Optional(Lengthd(14, Lengthd::Unit::Px)));
+
+  // Owner-side layout publishes the font-accurate root viewport. Clean readers reuse that immutable
+  // snapshot; they never enter the provider or trust it after any dirty flag is present.
+  const Entity root = document.svgElement().entityHandle().entity();
+  document.registry().emplace_or_replace<ComputedSizedElementComponent>(
+      root, Box2d::FromXYWH(0, 0, 130, 100), Box2d());
+  auto& renderState = document.registry().ctx().emplace<RenderTreeState>();
+  renderState.hasBeenBuilt = true;
+  renderState.needsFullRebuild = false;
+  renderState.needsFullStyleRecompute = false;
+  renderState.hasUnrenderedChanges = false;
+  document.registry().clear<DirtyFlagsComponent>();
+
+  document.registry().get_or_emplace<DirtyFlagsComponent>(root).mark(DirtyFlagsComponent::Layout);
+  EXPECT_THAT(StyleSystem::resolveAutomaticViewportSize(document.registry()),
+              testing::Optional(Vector2Eq(140, 100)));
+  document.registry().clear<DirtyFlagsComponent>();
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  const auto readViewport = [document]() mutable {
+    DocumentReadAccess access = document.readAccess();
+    return StyleSystem::resolveAutomaticViewportSize(access.registry());
+  };
+  auto first = std::async(std::launch::async, readViewport);
+  auto second = std::async(std::launch::async, readViewport);
+  EXPECT_THAT(first.get(), testing::Optional(Vector2Eq(130, 100)));
+  EXPECT_THAT(second.get(), testing::Optional(Vector2Eq(130, 100)));
+  EXPECT_EQ(providerCalls.load(std::memory_order_relaxed), 0);
+}
+
+TEST_F(LayoutSystemTest, ChildViewportFontSizeUsesAutomaticCanvasDimensions) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <rect id="r" style="font-size:calc(10vw + 1px)"/>
+    </svg>)svg");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  const auto* style =
+      document.registry()
+          .get<ComputedStyleComponent>(document.querySelector("#r")->entityHandle().entity())
+          .properties();
+  ASSERT_THAT(style, testing::NotNull());
+  EXPECT_THAT(style->fontSize.get(), testing::Optional(Lengthd(21, Lengthd::Unit::Px)));
+}
+
+TEST_F(LayoutSystemTest, AutomaticFontViewportIsReadOnlyAndUsesLiveRootStyle) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="300" height="150"
+         style="width:200px;height:100px" viewBox="0 0 100 50"/>)svg");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  auto root = document.svgElement();
+  root.setAttribute("style", "width:240px;height:120px");
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+
+  const auto readViewport = [document]() mutable {
+    DocumentReadAccess access = document.readAccess();
+    return StyleSystem::resolveAutomaticViewportSize(access.registry());
+  };
+  auto first = std::async(std::launch::async, readViewport);
+  auto second = std::async(std::launch::async, readViewport);
+
+  EXPECT_THAT(first.get(), testing::Optional(Vector2Eq(240, 120)));
+  EXPECT_THAT(second.get(), testing::Optional(Vector2Eq(240, 120)));
+}
+
+TEST_F(LayoutSystemTest, InheritedContextualLineHeightNumberUsesDeclaringFont) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <g style="font-size: 10px; line-height: calc(1em / 10px)">
+        <rect id="emChild" width="1lh" height="10" style="font-size: 20px"/>
+      </g>
+      <g style="font-size: 10px; line-height: calc(2ex / 10px)">
+        <rect id="exChild" width="1lh" height="10" style="font-size: 20px"/>
+      </g>
+    </svg>
+  )svg");
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  layoutSystem.instantiateAllComputedComponents(document.registry(), warnings);
+
+  const Entity emChild = document.querySelector("#emChild")->entityHandle().entity();
+  const FontMetrics emMetrics = LayoutSystem::resolveFontMetrics(
+      document.registry(), emChild, Box2d::FromXYWH(0, 0, 200, 100), true);
+  // Parent multiplier is 10px / 10px = 1.0, so 20px child resolves to 20px (not 40px).
+  EXPECT_THAT(emMetrics.lhPx, testing::Optional(testing::DoubleNear(20.0, 1e-6)));
+
+  const Entity exChild = document.querySelector("#exChild")->entityHandle().entity();
+  const FontMetrics exMetrics = LayoutSystem::resolveFontMetrics(
+      document.registry(), exChild, Box2d::FromXYWH(0, 0, 200, 100), true);
+  // Parent ex is exUnitInEm * 10px -> multiplier = 2 * exUnitInEm -> child lh = 2 * exUnitInEm
+  // * 20.
+  EXPECT_THAT(exMetrics.lhPx,
+              testing::Optional(testing::DoubleNear(2.0 * exMetrics.exUnitInEm * 20.0, 1e-5)));
+}
+
+TEST_F(LayoutSystemTest, InheritedRootRlhLineHeightDoesNotDoubleApply) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+         style="font-size: 10px; line-height: 2rlh">
+      <rect id="child" width="1lh" height="10" style="font-size: 10px"/>
+    </svg>
+  )svg");
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  layoutSystem.instantiateAllComputedComponents(document.registry(), warnings);
+
+  const Box2d viewBox = Box2d::FromXYWH(0, 0, 200, 100);
+  const FontMetrics rootMetrics = LayoutSystem::resolveFontMetrics(
+      document.registry(), document.svgElement().entityHandle().entity(), viewBox, true);
+  const FontMetrics childMetrics = LayoutSystem::resolveFontMetrics(
+      document.registry(), document.querySelector("#child")->entityHandle().entity(), viewBox,
+      true);
+  // Root 2rlh resolves against normal 1.2 * 10px = 12px -> 24px; child inherits 24px (not 48px).
+  EXPECT_THAT(rootMetrics.lhPx, testing::Optional(testing::DoubleNear(24.0, 1e-6)));
+  EXPECT_THAT(childMetrics.lhPx, testing::Optional(testing::DoubleNear(24.0, 1e-6)));
+}
+
+TEST_F(LayoutSystemTest, NoTextRootFallbackLineHeightUsesResolvedRootFontSize) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+         style="font-size: 20px; line-height: 2ex">
+      <rect id="child" width="1rlh" height="10"/>
+    </svg>
+  )svg");
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  const Box2d viewBox = Box2d::FromXYWH(0, 0, 200, 100);
+  const FontMetrics root = LayoutSystem::resolveFontMetrics(
+      document.registry(), document.svgElement().entityHandle().entity(), viewBox,
+      /*needsFontTableMetrics=*/false);
+  const FontMetrics child = LayoutSystem::resolveFontMetrics(
+      document.registry(), document.querySelector("#child")->entityHandle().entity(), viewBox,
+      /*needsFontTableMetrics=*/false);
+  EXPECT_DOUBLE_EQ(root.fontSize, 20.0);
+  EXPECT_THAT(root.lhPx, testing::Optional(20.0));
+  EXPECT_THAT(child.rootLhPx, testing::Optional(20.0));
+}
+
+TEST_F(LayoutSystemTest, NoTextNestedLineHeightUsesOneParentToChildEvaluation) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+         style="font-size: 12px; line-height: 18px">
+      <g style="font-size: 10px; line-height: 30px">
+        <rect id="localLh" style="font-size: 10px; line-height: 2lh"/>
+        <rect id="localNumber" style="font-size: 10px; line-height: calc(1lh / 10px)"/>
+        <rect id="inherited" style="font-size: 20px; line-height: inherit"/>
+        <rect id="equalLocal" style="font-size: 20px; line-height: 30px"/>
+        <rect id="rootLh" style="font-size: 10px; line-height: 2rlh"/>
+      </g>
+    </svg>
+  )svg");
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  const Box2d viewBox = Box2d::FromXYWH(0, 0, 200, 100);
+  const auto lineHeight = [&](std::string_view selector) {
+    const Entity entity = document.querySelector(selector)->entityHandle().entity();
+    return LayoutSystem::resolveFontMetrics(document.registry(), entity, viewBox,
+                                            /*needsFontTableMetrics=*/false)
+        .lhPx;
+  };
+  EXPECT_THAT(lineHeight("#localLh"), testing::Optional(60.0));
+  EXPECT_THAT(lineHeight("#localNumber"), testing::Optional(30.0));
+  EXPECT_THAT(lineHeight("#inherited"), testing::Optional(30.0));
+  EXPECT_THAT(lineHeight("#equalLocal"), testing::Optional(30.0));
+  EXPECT_THAT(lineHeight("#rootLh"), testing::Optional(36.0));
+}
+
+TEST_F(LayoutSystemTest, FontSizeLhAndRlhResolveAgainstParentAndRootLineHeight) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+         style="font-size: 12px; line-height: 24px">
+      <g style="font-size: 10px; line-height: 30px">
+        <rect id="lhChild" width="1em" height="10" style="font-size: 1lh"/>
+        <rect id="calcChild" width="1em" height="10" style="font-size: calc(1lh + 1px)"/>
+        <rect id="rlhChild" width="1em" height="10" style="font-size: 1rlh"/>
+      </g>
+      <g style="font-size: 10px; line-height: 2em">
+        <g style="font-size: 20px">
+          <rect id="inheritedLhGrandchild" width="1em" height="10" style="font-size: 1lh"/>
+        </g>
+      </g>
+    </svg>
+  )svg");
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  layoutSystem.instantiateAllComputedComponents(document.registry(), warnings);
+
+  const Box2d viewBox = Box2d::FromXYWH(0, 0, 200, 100);
+  const FontMetrics lhMetrics = LayoutSystem::resolveFontMetrics(
+      document.registry(), document.querySelector("#lhChild")->entityHandle().entity(), viewBox,
+      true);
+  const FontMetrics calcMetrics = LayoutSystem::resolveFontMetrics(
+      document.registry(), document.querySelector("#calcChild")->entityHandle().entity(), viewBox,
+      true);
+  const FontMetrics rlhMetrics = LayoutSystem::resolveFontMetrics(
+      document.registry(), document.querySelector("#rlhChild")->entityHandle().entity(), viewBox,
+      true);
+  const FontMetrics inheritedMetrics = LayoutSystem::resolveFontMetrics(
+      document.registry(),
+      document.querySelector("#inheritedLhGrandchild")->entityHandle().entity(), viewBox, true);
+  EXPECT_DOUBLE_EQ(lhMetrics.fontSize, 30.0);
+  EXPECT_DOUBLE_EQ(calcMetrics.fontSize, 31.0);
+  EXPECT_DOUBLE_EQ(rlhMetrics.fontSize, 24.0);
+  // Declarer has 2em at 10px = 20px; intermediate <g> inherits 20px (not 40px).
+  EXPECT_DOUBLE_EQ(inheritedMetrics.fontSize, 20.0);
+}
+
+TEST_F(LayoutSystemTest, InheritedLineHeightSurvivesDeepNestingBeyond64Groups) {
+  std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">)svg";
+  svg += R"svg(<g style="font-size: 10px; line-height: 30px">)svg";
+  for (int i = 0; i < 70; ++i) {
+    svg += "<g>";
+  }
+  svg += R"svg(<rect id="deep" width="1lh" height="10"/>)svg";
+  for (int i = 0; i < 70; ++i) {
+    svg += "</g>";
+  }
+  svg += "</g></svg>";
+
+  auto document = ParseSVG(svg);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+  layoutSystem.instantiateAllComputedComponents(document.registry(), warnings);
+
+  const Box2d viewBox = Box2d::FromXYWH(0, 0, 200, 100);
+  const FontMetrics deepMetrics = LayoutSystem::resolveFontMetrics(
+      document.registry(), document.querySelector("#deep")->entityHandle().entity(), viewBox, true);
+  EXPECT_THAT(deepMetrics.lhPx, testing::Optional(testing::DoubleNear(30.0, 1e-6)));
+}
+
+TEST_F(LayoutSystemTest, CanvasSizeComputesRootStyleForEmDimensionsBeforeRender) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="10em" height="5em" style="font-size: 20px"/>
+  )svg");
+  EXPECT_THAT(document.canvasSize(), Vector2Eq(200, 100));
 }
 
 }  // namespace donner::svg::components

@@ -590,6 +590,13 @@ public:
   /// Capacity of the calling thread's candidate list, in entries, for tests of the retention cap.
   static std::size_t CandidateListCapacityForTesting();
 
+  /// Resolve definite automatic root dimensions without mutating style or layout state.
+  static std::optional<Vector2d> resolveAutomaticViewportSize(const Registry& registry);
+
+  /// Replay viewport-dependent font sizes against an owner-measured automatic viewport.
+  static bool recomputeViewportFontSizes(Registry& registry, Vector2d viewport,
+                                         ParseWarningSink& warningSink);
+
   /**
    * Compute the style for the given entity handle, applying the CSS cascade and inheritance rules.
    *
@@ -837,6 +844,10 @@ public:
    */
   static void discardComputedStyles(Registry& registry);
 
+  /// If font metrics affected a computed font size, discard that cascade and require a full
+  /// style pass. The caller must recompute before consuming the document's styles.
+  static bool invalidateFontMetricStyles(Registry& registry);
+
   /**
    * Discard every computed style and its retained style budget to restyle the whole document,
    * counted in \ref StyleCascadeCounters::fullClears. Style passes that follow with
@@ -970,7 +981,7 @@ private:
                                     PropertyRegistry& properties, ComputedStyleComponent& computed,
                                     ParseWarningSink& warningSink, SerialCascade* serial);
   static void resolveComputedParentFonts(const Registry& registry, Entity entity, Entity parent,
-                                         PropertyRegistry& properties);
+                                         PropertyRegistry& properties, StagedRecords* staging);
   static void inheritProperties(const Registry& registry, Entity parent,
                                 PropertyRegistry& properties);
   static void resolveRelativeFontProperties(const Registry& registry, Entity parent,

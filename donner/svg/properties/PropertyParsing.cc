@@ -1,5 +1,6 @@
 #include "donner/svg/properties/PropertyParsing.h"
 
+#include "donner/css/parser/CssMathParser.h"
 #include "donner/css/parser/ValueParser.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
 
@@ -119,7 +120,16 @@ ParseResult<std::optional<Lengthd>> ParseLengthPercentageOrAuto(
 ParseResult<double> ParseAlphaValue(std::span<const css::ComponentValue> components) {
   if (components.size() == 1) {
     const css::ComponentValue& component = components.front();
-    if (const auto* number = component.tryGetToken<css::Token::Number>()) {
+    if (css::parser::IsMathFunction(component)) {
+      auto parsed = css::parser::ParseMathNumberOrPercentage(
+          component, /*scalePercentZeroToOne=*/true, 0.0, 1.0);
+      if (parsed.hasError()) {
+        return std::move(parsed.error());
+      }
+      if (parsed.result().isConstant()) {
+        return Clamp(parsed.result().constantValue, 0.0, 1.0);
+      }
+    } else if (const auto* number = component.tryGetToken<css::Token::Number>()) {
       return Clamp(number->value, 0.0, 1.0);
     } else if (const auto* percentage = component.tryGetToken<css::Token::Percentage>()) {
       return Clamp(percentage->value / 100.0, 0.0, 1.0);

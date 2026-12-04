@@ -32,6 +32,7 @@
 #include "donner/svg/core/FontVariant.h"
 #include "donner/svg/core/ImageRendering.h"
 #include "donner/svg/core/Isolation.h"
+#include "donner/svg/core/LineHeight.h"
 #include "donner/svg/core/MaskType.h"
 #include "donner/svg/core/MixBlendMode.h"
 #include "donner/svg/core/Overflow.h"
@@ -308,6 +309,8 @@ public:
   /// none.
   Property<ClipPath, PropertyCascade::None> clipPath{
       "clip-path", []() -> std::optional<ClipPath> { return std::nullopt; }};
+  /// Inheritance distance to the declaring ancestor of a deferred inset clip length.
+  uint16_t clipPathAncestorHops = 0;
 
   /// `clip-rule` property, which determines how the interior of the element is filled in the case
   /// of overlapping shapes. Defaults to \ref ClipRule::NonZero.
@@ -386,6 +389,11 @@ public:
   /// Initial value is `medium`, which maps to the UA default font size (12px).
   Property<Lengthd, PropertyCascade::Inherit> fontSize{
       "font-size", []() -> std::optional<Lengthd> { return Lengthd(12, Lengthd::Unit::Px); }};
+
+  /// `line-height` property, which determines line spacing and the `lh` / `rlh` font-relative
+  /// length units. Inherited. Initial value is `normal`.
+  Property<LineHeight, PropertyCascade::Inherit> lineHeight{
+      "line-height", []() -> std::optional<LineHeight> { return LineHeight::Normal(); }};
 
   /// Sentinel value for the `bolder` relative keyword, resolved during cascade.
   static constexpr int kFontWeightBolder = -1;
@@ -563,6 +571,9 @@ public:
   Property<Lengthd, PropertyCascade::Inherit> textIndent{
       "text-indent", []() -> std::optional<Lengthd> { return Lengthd(0, Lengthd::Unit::Px); }};
 
+  /// Inheritance distance to the declaring ancestor of `textIndent` (0 = declared locally).
+  uint16_t textIndentAncestorHops = 0;
+
   /// Properties which don't have specific listings above, which are stored as raw css
   /// declarations.
   std::map<RcString, parser::UnparsedProperty> unparsedProperties;
@@ -611,7 +622,7 @@ public:
         strokeLinecap, strokeLinejoin, strokeMiterlimit, strokeDasharray, strokeDashoffset,
         vectorEffect, clipPath, clipRule, mask, maskType, colorInterpolation, filter,
         colorInterpolationFilters, pointerEvents, cursor, markerStart, markerMid, markerEnd,
-        fontFamily, fontSize, fontWeight, fontStyle, fontStretch, fontVariant,
+        fontFamily, fontSize, lineHeight, fontWeight, fontStyle, fontStretch, fontVariant,
         fontSynthesisSmallCaps, fontSynthesisStyle, fontKerning, fontSizeAdjust, textTransform,
         overflowWrap, whiteSpace, direction, unicodeBidi, textAnchor, textDecoration,
         textDecorationStyle, textDecorationColor, textDecorationThickness, dominantBaseline,
@@ -711,7 +722,12 @@ public:
    * @param parentFontSizePx The parent element's computed font-size in pixels. Use the renderer's
    *   initial 12px font-size for the root element.
    */
-  void resolveFontSize(double parentFontSizePx);
+  void resolveFontSize(double parentFontSizePx, double rootFontSizePx = 12.0,
+                       const Box2d& viewportBox = Box2d(), bool isRootElement = false,
+                       std::optional<double> parentLineHeightPx = std::nullopt,
+                       std::optional<double> rootLineHeightPx = std::nullopt,
+                       bool rootVerticalWritingMode = false,
+                       const FontMetrics* resolvedParentMetrics = nullptr);
 
   /// Compute font-relative decoration lengths before a descendant explicitly inherits them.
   /// @param rootFontSizePx Root computed font size for rem units.

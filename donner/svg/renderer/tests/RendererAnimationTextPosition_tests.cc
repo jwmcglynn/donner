@@ -72,6 +72,31 @@ TEST(RendererAnimationTextPosition, LocalListAnimationRetainsAncestorFallback) {
   }
 }
 
+TEST(RendererAnimationTextPosition, AnimatedAndFallbackLengthsUseTheirDeclaringFonts) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  auto document = ParseTextPosition(
+      "<text y='24' font-size='20' dx='0 1em 2em'>A<tspan id='target' font-size='40'>BC</tspan>"
+      "</text><animate href='#target' attributeName='dx' to='1em' dur='2s'/>");
+  document.setTime(1.0);
+  CompareTextPosition(
+      document,
+      "<text y='24' font-size='20' dx='0 20px 40px'>A<tspan font-size='40' dx='20px'>BC</tspan>"
+      "</text>",
+      "animated-local-and-parent-fallback-fonts");
+}
+
+TEST(RendererAnimationTextPosition, PxTextLengthDoesNotMakeAnimatedLhUseCheapMetrics) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  auto document = ParseTextPosition(
+      "<text id='target' y='24' font-size='20' style='line-height:40px' textLength='10px' "
+      "dx='0'>A</text><animate href='#target' attributeName='dx' to='1lh' dur='2s'/>");
+  document.setTime(1.0);
+  CompareTextPosition(
+      document,
+      "<text y='24' font-size='20' style='line-height:40px' textLength='10px' dx='20px'>A</text>",
+      "animated-lh-with-px-text-length");
+}
+
 TEST(RendererAnimationTextPosition, LocalRotationListRepeatsItsLastSampleAcrossDescendants) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   auto document = ParseTextPosition(

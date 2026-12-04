@@ -2488,9 +2488,11 @@ TEST(TextEngineScriptedTest, SubSuperMetricsResolveSpanAndAncestorBaselineShifts
 
   auto inherited = MakeSpan("C");
   inherited.ancestorBaselineShifts.push_back(
-      {BaselineShiftKeyword::Sub, Lengthd(-0.33, Lengthd::Unit::Em), 20.0});
+      {BaselineShiftKeyword::Sub, Lengthd(-0.33, Lengthd::Unit::Em),
+       std::make_shared<const FontMetrics>(FontMetrics::DefaultsWithFontSize(20.0))});
   inherited.ancestorBaselineShifts.push_back(
-      {BaselineShiftKeyword::Super, Lengthd(0.4, Lengthd::Unit::Em), 20.0});
+      {BaselineShiftKeyword::Super, Lengthd(0.4, Lengthd::Unit::Em),
+       std::make_shared<const FontMetrics>(FontMetrics::DefaultsWithFontSize(20.0))});
 
   text.spans.push_back(std::move(sub));
   text.spans.push_back(std::move(super));

@@ -31,6 +31,7 @@
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
@@ -221,6 +222,77 @@ std::string TextSvgWithFamily(std::string_view family, std::string_view extraAtt
       .append("\" ")
       .append(extraAttributes)
       .append(">Text</text></svg>");
+}
+
+TEST(FontSelectionTest, FontSizeAdjustScalesEveryMeasuredHeightMetricForRootAndChild) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+         style="font-family: Noto Sans; font-size: 20px">
+      <g id="base" style="font-size-adjust: none"/>
+      <g id="adjusted" style="font-size-adjust: 1"/>
+    </svg>
+  )svg",
+                                            warnings, {});
+  ASSERT_FALSE(parsed.hasError()) << parsed.error();
+  SVGDocument document = std::move(parsed.result());
+  RegisterFontsFromDirectoryForTesting(document, TestFontsDir());
+  components::StyleSystem().computeAllStyles(document.registry(), warnings);
+  TextEngine::ensureDocumentFontsPrepared(document.registry());
+
+  const Box2d viewBox = Box2d::FromXYWH(0, 0, 200, 100);
+  const FontMetrics base = components::LayoutSystem::resolveFontMetrics(
+      document.registry(), document.querySelector("#base")->entityHandle().entity(), viewBox, true);
+  const FontMetrics adjusted = components::LayoutSystem::resolveFontMetrics(
+      document.registry(), document.querySelector("#adjusted")->entityHandle().entity(), viewBox,
+      true);
+  const double ratio = adjusted.exUnitInEm / base.exUnitInEm;
+  EXPECT_GT(ratio, 1.0);
+  EXPECT_THAT(adjusted.capUnitInEm, testing::DoubleNear(base.capUnitInEm * ratio, 1e-6));
+  EXPECT_GT(adjusted.chUnitInEm, base.chUnitInEm);
+  EXPECT_GT(adjusted.icUnitInEm, base.icUnitInEm);
+  ASSERT_THAT(base.lhPx, testing::Optional(testing::_));
+  EXPECT_THAT(adjusted.lhPx, testing::Optional(testing::DoubleNear(*base.lhPx * ratio, 1e-6)));
+
+  auto rootParsed = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+         style="font-family: Noto Sans; font-size: 20px; font-size-adjust: 1"/>
+  )svg",
+                                                warnings, {});
+  ASSERT_FALSE(rootParsed.hasError()) << rootParsed.error();
+  SVGDocument rootDocument = std::move(rootParsed.result());
+  RegisterFontsFromDirectoryForTesting(rootDocument, TestFontsDir());
+  components::StyleSystem().computeAllStyles(rootDocument.registry(), warnings);
+  TextEngine::ensureDocumentFontsPrepared(rootDocument.registry());
+  const FontMetrics root = components::LayoutSystem::resolveFontMetrics(
+      rootDocument.registry(), rootDocument.svgElement().entityHandle().entity(), viewBox, true);
+  EXPECT_THAT(root.exUnitInEm, testing::DoubleNear(adjusted.exUnitInEm, 1e-6));
+  EXPECT_THAT(root.capUnitInEm, testing::DoubleNear(adjusted.capUnitInEm, 1e-6));
+  EXPECT_THAT(root.chUnitInEm, testing::DoubleNear(adjusted.chUnitInEm, 1e-6));
+  EXPECT_THAT(root.icUnitInEm, testing::DoubleNear(adjusted.icUnitInEm, 1e-6));
+  ASSERT_THAT(adjusted.lhPx, testing::Optional(testing::_));
+  EXPECT_THAT(root.lhPx, testing::Optional(testing::DoubleNear(*adjusted.lhPx, 1e-6)));
+}
+
+TEST(FontSelectionTest, AdjustedNotoMetricsKeepComputedFontSizeAsLengthBasis) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <text id="adjusted" style="font-family:Noto Sans;font-size:10px;font-size-adjust:1.072">X</text>
+    </svg>)svg",
+                                            warnings, {});
+  ASSERT_FALSE(parsed.hasError()) << parsed.error();
+  SVGDocument document = std::move(parsed.result());
+  RegisterFontsFromDirectoryForTesting(document, TestFontsDir());
+  components::StyleSystem().computeAllStyles(document.registry(), warnings);
+  TextEngine::ensureDocumentFontsPrepared(document.registry());
+  const Entity adjusted = document.querySelector("#adjusted")->entityHandle().entity();
+  const Box2d viewBox = Box2d::FromXYWH(0, 0, 200, 100);
+  const FontMetrics metrics = components::LayoutSystem::resolveFontMetrics(
+      document.registry(), adjusted, viewBox, /*needsFontTableMetrics=*/true);
+
+  EXPECT_DOUBLE_EQ(metrics.fontSize, 10.0);
+  EXPECT_NEAR(metrics.capUnitInEm * metrics.fontSize, 14.28, 1e-2);
 }
 
 class VendoredFaceLoader final : public ResourceLoaderInterface {

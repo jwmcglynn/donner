@@ -32,6 +32,7 @@ TextLayoutParams ToTextLayoutParams(const TextParams& params) {
   layoutParams.lengthAdjust = params.lengthAdjust;
   layoutParams.inlineSizePx = params.inlineSizePx;
   layoutParams.textIndentPx = params.textIndentPx;
+  layoutParams.lineHeightPx = params.lineHeightPx;
   return layoutParams;
 }
 

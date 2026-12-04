@@ -283,6 +283,11 @@ struct ComputedTextComponent {
     /// programmatic spans keep their root-size fallback when fontSize has the default zero value.
     bool hasResolvedFontSize = false;
 
+    /// Per-element font and line metrics used to resolve this span's authored lengths. Retained so
+    /// renderer and geometry-query layouts use the same context for positions, spacing, and
+    /// baseline shifts.
+    std::shared_ptr<const FontMetrics> fontMetrics;
+
     /// CSS font-family list for this span, shared by every span styled by the same element, so a
     /// text of many spans holds one copy; null until resolved.
     std::shared_ptr<const SmallVector<RcString, 1>> fontFamilies;
@@ -312,13 +317,13 @@ struct ComputedTextComponent {
     BaselineShiftKeyword baselineShiftKeyword = BaselineShiftKeyword::Length;
 
     /// Unresolved baseline-shift values from ancestor tspan elements. Each entry is the ancestor's
-    /// (baseline-shift keyword, baseline-shift Lengthd, font-size in pixels). Layout engines
+    /// (baseline-shift keyword, baseline-shift Lengthd, font metrics). Layout engines
     /// resolve each entry using font OS/2 metrics for sub/super or toPixels() for explicit lengths,
     /// then sum to get the total ancestor shift.
     struct AncestorShift {
       BaselineShiftKeyword keyword;
       Lengthd shift;
-      double fontSizePx;
+      std::shared_ptr<const FontMetrics> fontMetrics;
     };
     /// Ordered stack of baseline shifts contributed by ancestor text spans.
     SmallVector<AncestorShift, 2> ancestorBaselineShifts;
@@ -403,6 +408,11 @@ struct ComputedTextComponent {
     SmallVector<std::optional<Lengthd>, 1> dxList;
     /// Per-character relative Y offsets from \c dy attribute lists.
     SmallVector<std::optional<Lengthd>, 1> dyList;
+    /// Declaring element of each authored position, aligned with the corresponding list.
+    SmallVector<Entity, 1> xListOwners;
+    SmallVector<Entity, 1> yListOwners;
+    SmallVector<Entity, 1> dxListOwners;
+    SmallVector<Entity, 1> dyListOwners;
     /// Per-character rotation in degrees from \c rotate attribute lists. Per SVG spec, the
     /// last value repeats for all subsequent characters beyond the list length.
     SmallVector<double, 1> rotateList;
@@ -436,6 +446,8 @@ struct ComputedTextComponent {
   bool spanPatternSlotsAssigned = false;
   /// One occurrence-resolved font size per authored text owner.
   std::unordered_map<entt::entity, Lengthd> textLengthOwnerFontSizes;
+  /// Metrics of each authored textLength declaration owner, shared with spans of the same style.
+  std::unordered_map<entt::entity, std::shared_ptr<const FontMetrics>> textLengthOwnerFontMetrics;
   /// Contiguous computed-span range covered by each authored text owner.
   std::unordered_map<entt::entity, OwnerSpanRange> ownerSpanRanges;
 };

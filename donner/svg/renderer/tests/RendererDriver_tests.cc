@@ -115,6 +115,19 @@ protected:
   RendererDriver driver{renderer};
 };
 
+TEST_F(RendererDriverTest, DrawResolvesStrokeAndDashesAgainstComputedLineHeight) {
+  SVGDocument document = makeDocument(R"svg(
+    <path d="M0 30H100" style="font-size:10px;line-height:30px;fill:none;stroke:black;
+          stroke-width:calc(1lh + 1px);stroke-dasharray:1lh 2px;stroke-dashoffset:0.5lh" />
+  )svg");
+  EXPECT_CALL(renderer, drawPath(_, _)).WillOnce([](const PathShape&, const StrokeParams& stroke) {
+    EXPECT_DOUBLE_EQ(stroke.strokeWidth, 31.0);
+    EXPECT_THAT(stroke.dashArray, testing::ElementsAre(30.0, 2.0));
+    EXPECT_DOUBLE_EQ(stroke.dashOffset, 15.0);
+  });
+  driver.draw(document);
+}
+
 TEST_F(RendererDriverTest, MiterClipRangeBoundsIncludeTheClippedTip) {
   auto document = makeDocument(R"svg(
     <path id="stroke" d="M20 36 L32 20 L44 36" fill="none" stroke="green"

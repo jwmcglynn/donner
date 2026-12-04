@@ -51,6 +51,12 @@ public:
   /// @name Regular properties
   /// @{
 
+  /// Resolve full CSS Values 4 `FontMetrics` for \p entity using the registered
+  /// \ref FontMetricsProvider when available, or falling back to computed `font-size` and
+  /// `line-height` styles.
+  static FontMetrics resolveFontMetrics(Registry& registry, Entity entity, const Box2d& viewBox,
+                                        bool needsFontTableMetrics = true);
+
   /**
    * Calculate the intrinsic aspect ratio per
    * https://svgwg.org/svg2-draft/coords.html#SizingSVGInCSS, which defines how content is scaled to
@@ -58,7 +64,7 @@ public:
    *
    * @param entity Current entity.
    */
-  std::optional<float> intrinsicAspectRatio(EntityHandle entity) const;
+  std::optional<float> intrinsicAspectRatio(EntityHandle entity, bool allowMutation = true) const;
 
   /**
    * Calculate the document size of the current entity. This is the size of the document viewBox
@@ -90,8 +96,14 @@ public:
    * @param behavior Controls the behavior when the document size is invalid, either returning a
    * default size or empty box.
    */
-  Vector2i calculateCanvasScaledDocumentSize(Registry& registry,
-                                             InvalidSizeBehavior behavior) const;
+  Vector2i calculateCanvasScaledDocumentSize(Registry& registry, InvalidSizeBehavior behavior,
+                                             bool allowMutation = true) const;
+
+  /// Return the prepared document size when the clean render tree owns a current root layout.
+  std::optional<Vector2i> cachedCanvasScaledDocumentSize(const Registry& registry) const;
+
+  /// Return whether the effective root dimensions require font-table-derived metrics.
+  bool rootSizeUsesFontMetricUnits(Registry& registry) const;
 
   /**
    * Returns the parentFromEntity transform without modifiers (e.g. not including transform-origin)
@@ -334,7 +346,7 @@ private:
    *
    * @param registry ECS registry
    */
-  Vector2d calculateRawDocumentSize(Registry& registry) const;
+  Vector2d calculateRawDocumentSize(Registry& registry, bool allowMutation = true) const;
 };
 
 /**

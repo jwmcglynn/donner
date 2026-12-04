@@ -28,6 +28,7 @@
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/text/TextBackendFull.h"
 #include "donner/svg/text/TextBackendSimple.h"
 #include "donner/svg/text/TextEngineHelpers.h"
@@ -818,9 +819,15 @@ TEST(TextEngineHelperTest, ComputeSpanBaselineShiftUsesFontMetricsAndLengthFallb
   components::ComputedTextComponent::TextSpan span;
   span.baselineShiftKeyword = BSK::Sub;
   span.baselineShift = Lengthd(-0.33, Lengthd::Unit::Em);
-  span.ancestorBaselineShifts.push_back({BSK::Super, Lengthd(0.4, Lengthd::Unit::Em), 20.0});
-  span.ancestorBaselineShifts.push_back({BSK::Sub, Lengthd(-0.33, Lengthd::Unit::Em), 30.0});
-  span.ancestorBaselineShifts.push_back({BSK::Length, Lengthd(3.0, Lengthd::Unit::None), 12.0});
+  span.ancestorBaselineShifts.push_back(
+      {BSK::Super, Lengthd(0.4, Lengthd::Unit::Em),
+       std::make_shared<const FontMetrics>(FontMetrics::DefaultsWithFontSize(20.0))});
+  span.ancestorBaselineShifts.push_back(
+      {BSK::Sub, Lengthd(-0.33, Lengthd::Unit::Em),
+       std::make_shared<const FontMetrics>(FontMetrics::DefaultsWithFontSize(30.0))});
+  span.ancestorBaselineShifts.push_back(
+      {BSK::Length, Lengthd(3.0, Lengthd::Unit::None),
+       std::make_shared<const FontMetrics>(FontMetrics::DefaultsWithFontSize(12.0))});
 
   EXPECT_NEAR(text_engine_detail::computeSpanBaselineShiftPx(backendWithMetrics, span, FontHandle{},
                                                              0.01f, params),
@@ -832,7 +839,8 @@ TEST(TextEngineHelperTest, ComputeSpanBaselineShiftUsesFontMetricsAndLengthFallb
   fallbackSpan.baselineShiftKeyword = BSK::Super;
   fallbackSpan.baselineShift = Lengthd(0.5, Lengthd::Unit::Em);
   fallbackSpan.ancestorBaselineShifts.push_back(
-      {BSK::Sub, Lengthd(-0.33, Lengthd::Unit::Em), 20.0});
+      {BSK::Sub, Lengthd(-0.33, Lengthd::Unit::Em),
+       std::make_shared<const FontMetrics>(FontMetrics::DefaultsWithFontSize(20.0))});
 
   EXPECT_NEAR(text_engine_detail::computeSpanBaselineShiftPx(backendWithoutMetrics, fallbackSpan,
                                                              FontHandle{}, 0.01f, params),
@@ -1051,6 +1059,30 @@ TEST(TextEngineTest, SidewaysVerticalGlyphCentersOnAscentDescentMidpoint) {
                                                            GlyphXPositionIs(DoubleNear(92.0, 1e-5)),
                                                            GlyphYPositionIs(DoubleEq(10.0)))))));
   }
+}
+
+TEST(TextEngineTest, ProviderPrefersAutomaticCanvasOverCallerViewBoxForViewportUnits) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+              viewBox="0 0 100 50">
+           <text id="t" style="font-size:20px;line-height:10vw">A</text>
+         </svg>)",
+      warnings);
+  ASSERT_THAT(parsed, ParseResultIs(_));
+  auto document = std::move(parsed).result();
+  Registry& registry = document.registry();
+  FontManager fonts(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fonts);
+  const EntityHandle text = document.querySelector("#t")->unsafeEntityHandle();
+  engine.prepareForElement(text, warnings);
+  TextEngine::installFontMetricsProvider(registry, engine);
+  const auto& provider = registry.ctx().get<FontMetricsProvider>();
+
+  const FontMetrics metrics =
+      provider.resolveReadOnly(registry, text.entity(), Box2d::FromXYWH(0, 0, 100, 50));
+  EXPECT_THAT(metrics.viewportSize, testing::Optional(Vector2Eq(200, 100)));
+  EXPECT_THAT(metrics.lhPx, testing::Optional(DoubleNear(20.0, 1e-6)));
 }
 
 // Lays out one span at (100, 100) with the full text backend, the given families and writing mode.

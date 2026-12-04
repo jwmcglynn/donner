@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
 #include <barrier>
 #include <chrono>
 #include <cstdint>
@@ -52,6 +53,7 @@
 #include "donner/svg/components/style/StyleAncestorFilter.h"
 #include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/style/tests/StyleSystemTest.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/parser/SVGParser.h"
 
 using testing::NotNull;
@@ -1341,10 +1343,10 @@ TEST_F(StyleSystemTest, DecorationThicknessRetainsInheritedPercentage) {
               LengthIs(testing::DoubleEq(20), Lengthd::Unit::Percent));
 }
 
-TEST_F(StyleSystemTest, DecorationRemUsesComputedRootSizeAndRejectsViewportUnits) {
+TEST_F(StyleSystemTest, DecorationRemUsesComputedRootSizeAndRejectsInvalidSyntax) {
   auto document = ParseAndComputeStyles(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" font-size="30"><text font-size="20"
-      style="text-decoration-thickness:1rem;text-decoration-thickness:1vw">
+      style="text-decoration-thickness:1rem;text-decoration-thickness:calc(1px + 2deg)">
       <tspan id="child" font-size="40" style="text-decoration-thickness:inherit">X</tspan>
     </text></svg>)svg");
   const auto child = document.querySelector("#child")->entityHandle();
@@ -1356,12 +1358,12 @@ TEST_F(StyleSystemTest, DecorationRemUsesComputedRootSizeAndRejectsViewportUnits
               LengthIs(testing::DoubleEq(30), Lengthd::Unit::Px));
 }
 
-TEST_F(StyleSystemTest, RejectedDecorationUnitsPreserveNestedInheritance) {
-  for (const auto unit : {"ex", "ch", "vw", "vh", "vmin", "vmax"}) {
+TEST_F(StyleSystemTest, RejectedDecorationValuesPreserveNestedInheritance) {
+  for (const auto value : {"1unknown", "calc()", "calc(1px + 2deg)"}) {
     auto document = ParseAndComputeStyles(
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'>"
-        "<g style='text-decoration-thickness:5px;text-decoration-thickness:1" +
-        std::string(unit) +
+        "<g style='text-decoration-thickness:5px;text-decoration-thickness:" +
+        std::string(value) +
         "'><svg viewBox='0 0 10 10' style='text-decoration-thickness:inherit'>"
         "<text id='child' font-size='40' style='text-decoration-thickness:inherit'>X</text>"
         "</svg></g></svg>");
@@ -1552,6 +1554,27 @@ TEST_F(StyleSystemTest, InsetLengthsComputeBeforeInheritanceAndKeepPercentages) 
                                     LengthIs(testing::DoubleEq(25), Lengthd::Unit::Percent),
                                     LengthIs(testing::DoubleEq(2), Lengthd::Unit::Px)))))));
   }
+}
+
+TEST_F(StyleSystemTest, InsetDeferredMetricProvenanceTracksDeclaringAncestor) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <g id="parent" font-size="20" clip-path="inset(.2ex)">
+        <rect id="child" font-size="40" clip-path="inherit"/>
+        <rect id="local" font-size="40" clip-path="inset(.2ex)"/>
+      </g>
+    </svg>)svg");
+  const auto hops = [&](std::string_view selector) {
+    const auto element = document.querySelector(selector);
+    EXPECT_THAT(element, testing::Optional(testing::_));
+    return document.registry()
+        .get<ComputedStyleComponent>(element->entityHandle().entity())
+        .properties()
+        ->clipPathAncestorHops;
+  };
+  EXPECT_EQ(hops("#parent"), 0u);
+  EXPECT_EQ(hops("#child"), 1u);
+  EXPECT_EQ(hops("#local"), 0u);
 }
 
 TEST_F(StyleSystemTest, InsetRootOwnRemUsesAlreadyComputedRootFont) {
@@ -2549,6 +2572,89 @@ TEST_F(StyleSystemTest, WorkerMetadataUsesRefundableFamilyScratchOnly) {
   family->releaseStylePreparation(limits.stylePreparationBytes);
 }
 
+TEST_F(StyleSystemTest, PreparedFontMetricSizeReplaysBeforeCallingProvider) {
+  auto doc = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" font-size="10px">
+    <rect id="metric" style="font-size:1cap"/>
+  </svg>)");
+  auto& registry = doc.registry();
+  ParseWarningSink warnings;
+  std::ignore = styleSystem.computeStyle(doc.svgElement().entityHandle(), warnings);
+  const EntityHandle metric = doc.querySelector("#metric")->entityHandle();
+  std::ignore = metric.get_or_emplace<ComputedStyleComponent>();
+
+  std::atomic<int> providerCalls = 0;
+  const auto resolve = [&providerCalls](const Registry&, Entity, const Box2d&) {
+    providerCalls.fetch_add(1, std::memory_order_relaxed);
+    FontMetrics metrics = FontMetrics::DefaultsWithFontSize(10.0);
+    metrics.capUnitInEm = 0.7;
+    return metrics;
+  };
+  registry.ctx().insert_or_assign<FontMetricsProvider>(
+      FontMetricsProvider{[&resolve](Registry& registry, Entity entity, const Box2d& viewBox) {
+                            return resolve(registry, entity, viewBox);
+                          },
+                          resolve});
+
+  const std::array entities{metric.entity()};
+  StyleSystem::PreparedBatch batch(registry, entities, 1);
+  auto* worker = batch.bindWorker();
+  ASSERT_THAT(worker, NotNull());
+  EXPECT_FALSE(batch.compute(metric.entity(), *worker));
+  EXPECT_EQ(providerCalls.load(std::memory_order_relaxed), 0);
+
+  EXPECT_EQ(batch.commit(entities, warnings, true), 0u);
+  EXPECT_GT(providerCalls.load(std::memory_order_relaxed), 0);
+  EXPECT_THAT(registry.get<ComputedStyleComponent>(metric.entity()).properties()->fontSize.get(),
+              ::testing::Optional(Lengthd(7.0, Lengthd::Unit::Px)));
+}
+
+TEST_F(StyleSystemTest, RootFontMetricSizeUsesInitialMetrics) {
+  auto doc = ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" font-family="Selected" font-size="5ex"/>)");
+  auto& registry = doc.registry();
+  std::atomic<int> providerCalls = 0;
+  const auto resolve = [&providerCalls](const Registry&, Entity, const Box2d&) {
+    providerCalls.fetch_add(1, std::memory_order_relaxed);
+    FontMetrics metrics = FontMetrics::DefaultsWithFontSize(12.0);
+    metrics.exUnitInEm = 0.9;
+    return metrics;
+  };
+  registry.ctx().insert_or_assign<FontMetricsProvider>(
+      FontMetricsProvider{[&resolve](Registry& registry, Entity entity, const Box2d& viewBox) {
+                            return resolve(registry, entity, viewBox);
+                          },
+                          resolve});
+
+  ParseWarningSink warnings;
+  const auto& style = styleSystem.computeStyle(doc.svgElement().entityHandle(), warnings);
+  EXPECT_EQ(providerCalls.load(std::memory_order_relaxed), 0);
+  EXPECT_THAT(style.properties()->fontSize.get(),
+              ::testing::Optional(Lengthd(30.0, Lengthd::Unit::Px)));
+}
+
+TEST_F(StyleSystemTest, ViewportFontReplayRebuildsCleanSiblingAfterPartialEdit) {
+  auto doc = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <rect id="dirty" style="font-size:10vw"/>
+      <rect id="clean" style="font-size:10vw"/>
+    </svg>)");
+  auto& registry = doc.registry();
+  ParseWarningSink warnings;
+  styleSystem.computeAllStyles(registry, warnings);
+  const Entity dirty = doc.querySelector("#dirty")->entityHandle().entity();
+  const Entity clean = doc.querySelector("#clean")->entityHandle().entity();
+  registry.ctx().emplace<RenderTreeState>().hasBeenBuilt = true;
+  registry.get_or_emplace<DirtyFlagsComponent>(dirty).mark(DirtyFlagsComponent::Style);
+
+  ASSERT_TRUE(StyleSystem::recomputeViewportFontSizes(registry, Vector2d(300, 100), warnings));
+  const auto* dirtyStyle = registry.get<ComputedStyleComponent>(dirty).properties();
+  const auto* cleanStyle = registry.get<ComputedStyleComponent>(clean).properties();
+  ASSERT_THAT(dirtyStyle, testing::NotNull());
+  ASSERT_THAT(cleanStyle, testing::NotNull());
+  EXPECT_THAT(dirtyStyle->fontSize.get(), testing::Optional(Lengthd(30, Lengthd::Unit::Px)));
+  EXPECT_THAT(cleanStyle->fontSize.get(), testing::Optional(Lengthd(30, Lengthd::Unit::Px)));
+}
+
 TEST_F(StyleSystemTest, WorkerWarningsCommitAcrossParentRecursionInSerialOrder) {
   constexpr auto source = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <style>#p {fill: no-parent-paint}
@@ -3032,6 +3138,37 @@ TEST_F(StyleSystemTest, LocalDeclarationsOutrankMoreSpecificInheritedDeclaration
               testing::Optional(LengthIs(testing::DoubleEq(10), Lengthd::Unit::Px)));
   EXPECT_THAT(style.properties()->color.get(),
               testing::Optional(css::Color(css::RGBA(0, 0, 255, 255))));
+}
+
+TEST_F(StyleSystemTest, LocalLineHeightAndSizeAdjustOutrankImportantInheritedDeclarations) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <g style="line-height: 40px !important; font-size-adjust: 0.8 !important;
+                text-indent: 2ex !important">
+        <rect id="number" style="line-height: 1.5; font-size-adjust: 0.6; text-indent: 2ex"/>
+        <rect id="length" style="line-height: 20px"/>
+        <rect id="normal" style="line-height: normal"/>
+      </g>
+    </svg>
+  )");
+
+  const PropertyRegistry* number =
+      document.querySelector("#number")->entityHandle().get<ComputedStyleComponent>().properties();
+  const PropertyRegistry* length =
+      document.querySelector("#length")->entityHandle().get<ComputedStyleComponent>().properties();
+  const PropertyRegistry* normal =
+      document.querySelector("#normal")->entityHandle().get<ComputedStyleComponent>().properties();
+  ASSERT_THAT(number, NotNull());
+  ASSERT_THAT(length, NotNull());
+  ASSERT_THAT(normal, NotNull());
+  EXPECT_THAT(number->lineHeight.get(), testing::Optional(LineHeight::Number(1.5)));
+  EXPECT_THAT(number->fontSizeAdjust.get(), testing::Optional(0.6));
+  EXPECT_THAT(number->textIndent.get(),
+              testing::Optional(LengthIs(testing::DoubleEq(2.0), Lengthd::Unit::Ex)));
+  EXPECT_EQ(number->textIndentAncestorHops, 0u);
+  EXPECT_THAT(length->lineHeight.get(),
+              testing::Optional(LineHeight::Length(Lengthd(20, Lengthd::Unit::Px))));
+  EXPECT_THAT(normal->lineHeight.get(), testing::Optional(LineHeight::Normal()));
 }
 
 TEST_F(StyleSystemTest, DirtyOnlyPassCountsItsBudgetRejection) {

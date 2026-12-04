@@ -19,6 +19,7 @@ cc_library(
     hdrs = [
         "ComputedStyleComponent.h",
         "DoNotInheritFillOrStrokeTag.h",
+        "OwnerMeasuredViewportContext.h",
         "StyleCascadeMetrics.h",
         "StyleComponent.h",
     ],
@@ -190,11 +191,13 @@ donner_perf_sensitive_cc_library(
         "//donner/svg/components/animation:components",
         "//donner/svg/components/animation:value_sampler",
         "//donner/svg/components/filter:components",
+        "//donner/svg/components/layout:components",
         "//donner/svg/components/paint:components",
         "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/components/shadow:components",
         "//donner/svg/components/shadow:shadow_tree_system",
         "//donner/svg/components/text:components",
+        "//donner/svg/properties:property_parsing",
     ],
 )
 
@@ -284,8 +287,8 @@ donner_cc_test(
 donner_cc_test(
     name = "style_system_tests",
     srcs = [
-        "tests/StyleSystem_tests.cc",
         "tests/StyleSystemTest.h",
+        "tests/StyleSystem_tests.cc",
     ],
     # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.

@@ -44,6 +44,7 @@
 #include "donner/svg/parser/AngleParser.h"
 #include "donner/svg/parser/AnimationAttributeParser.h"
 #include "donner/svg/parser/ClockValueParser.h"
+#include "donner/svg/parser/LengthPercentageParser.h"
 #include "donner/svg/parser/ListParser.h"
 #include "donner/svg/parser/Number2dParser.h"
 #include "donner/svg/parser/PathParser.h"
@@ -86,6 +87,24 @@ std::optional<int> CheckedInteger(double value, int minimum, int maximum) {
 }
 
 std::optional<Lengthd> ParseLengthAttribute(SVGParserContext& context, std::string_view value) {
+  if (value.find('(') != std::string_view::npos) {
+    const auto parsedComponents = css::parser::ValueParser::Parse(value);
+    std::span<const css::ComponentValue> trimmed(parsedComponents);
+    while (!trimmed.empty() && trimmed.front().isToken<css::Token::Whitespace>()) {
+      trimmed = trimmed.subspan(1);
+    }
+    while (!trimmed.empty() && trimmed.back().isToken<css::Token::Whitespace>()) {
+      trimmed = trimmed.subspan(0, trimmed.size() - 1);
+    }
+    auto maybeMathLength = ParseLengthPercentage(trimmed, /*allowUserUnits=*/true);
+    if (maybeMathLength.hasError()) {
+      context.addSubparserWarning(std::move(maybeMathLength.error()),
+                                  context.parserOriginFrom(value));
+      return std::nullopt;
+    }
+    return maybeMathLength.result();
+  }
+
   using donner::parser::LengthParser;
 
   LengthParser::Options options;

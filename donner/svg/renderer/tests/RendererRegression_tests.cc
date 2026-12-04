@@ -29,10 +29,12 @@
 #include "donner/base/tests/Runfiles.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGFEOffsetElement.h"
+#include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
@@ -3277,6 +3279,78 @@ TEST_F(RendererRegressionTests, FontSizeAdjustMatchesExplicitUsedSize) {
   ExpectBitmapsIdentical(actual, expected, "font_size_adjust_used_size");
 }
 
+TEST_F(RendererRegressionTests, AutomaticCapViewportReplaysViewportFontSize) {
+  if (!IsTextBuiltIn()) {
+    GTEST_SKIP() << "requires a text backend for pinned face metrics";
+  }
+  SVGDocument document = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" font-family="Noto Sans" font-size="20px"
+         style="width:10cap;height:100px">
+      <rect id="child" width="10" height="10" style="font-size:10vw"/>
+    </svg>)svg");
+  RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+  const RendererBitmap rendered = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  ASSERT_THAT(rendered.empty(), testing::IsFalse());
+
+  const Entity root = document.svgElement().entityHandle().entity();
+  const double measuredWidth =
+      document.registry().get<components::ComputedSizedElementComponent>(root).bounds.width();
+  const auto* childStyle = document.registry()
+                               .get<components::ComputedStyleComponent>(
+                                   document.querySelector("#child")->entityHandle().entity())
+                               .properties();
+  ASSERT_THAT(childStyle, testing::NotNull());
+  ASSERT_THAT(childStyle->fontSize.get(), testing::Optional(testing::_));
+  EXPECT_THAT(measuredWidth, testing::Not(testing::DoubleNear(140.0, 1e-6)));
+  EXPECT_NEAR(childStyle->fontSize.get()->value, measuredWidth * 0.1, 1e-6);
+}
+
+TEST_F(RendererRegressionTests, AutomaticMeasuredCanvasDrivesGeometryAndRefreshesAfterMutation) {
+  if (!IsTextBuiltIn()) {
+    GTEST_SKIP() << "requires a text backend for pinned face metrics";
+  }
+  SVGDocument document = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" font-family="Noto Sans" font-size="20px"
+         width="100ex" height="100px">
+      <rect id="child" width="1lh" height="10" style="line-height:10vw"/>
+    </svg>)svg");
+  RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+  SVGGeometryElement child = document.querySelector("#child")->cast<SVGGeometryElement>();
+
+  std::ignore = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  const Entity root = document.svgElement().entityHandle().entity();
+  EXPECT_THAT(document.registry().get<components::ComputedSizedElementComponent>(root).bounds,
+              BoxEq(Vector2d(0, 0), Vector2d(1072, 100)));
+  const auto initial = child.computedSpline();
+  ASSERT_THAT(initial, testing::Optional(testing::_));
+  EXPECT_THAT(initial->bounds(), BoxEq(Vector2d(0, 0), Vector2d(107.2, 10)));
+
+  document.svgElement().setWidth(Lengthd(50, Lengthd::Unit::Ex));
+  std::ignore = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  EXPECT_THAT(document.registry().get<components::ComputedSizedElementComponent>(root).bounds,
+              BoxEq(Vector2d(0, 0), Vector2d(536, 100)));
+  const auto mutated = child.computedSpline();
+  ASSERT_THAT(mutated, testing::Optional(testing::_));
+  EXPECT_THAT(mutated->bounds(), BoxEq(Vector2d(0, 0), Vector2d(53.6, 10)));
+}
+
+TEST_F(RendererRegressionTests, AutomaticCanvasFallbackHonorsPreserveAspectRatioNone) {
+  SVGDocument document = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" viewBox="0 0 100 50"
+         preserveAspectRatio="none">
+      <rect id="child" width="1lh" height="10" style="line-height:10vh"/>
+    </svg>)svg");
+  SVGGeometryElement child = document.querySelector("#child")->cast<SVGGeometryElement>();
+
+  std::ignore = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  const Entity root = document.svgElement().entityHandle().entity();
+  EXPECT_THAT(document.registry().get<components::ComputedSizedElementComponent>(root).bounds,
+              BoxEq(Vector2d(0, 0), Vector2d(200, 512)));
+  const auto bounds = child.computedSpline();
+  ASSERT_THAT(bounds, testing::Optional(testing::_));
+  EXPECT_THAT(bounds->bounds(), BoxEq(Vector2d(0, 0), Vector2d(51.2, 10)));
+}
+
 TEST_F(RendererRegressionTests, FontSizeAdjustDecorationMatchesExplicitDeclaringSize) {
   for (const std::string decoration : {"underline", "overline", "line-through"}) {
     for (bool childOverride : {false, true}) {
@@ -3613,7 +3687,7 @@ TEST_F(RendererRegressionTests, TextSpanResolvesItsOwnStrokeDash) {
 TEST_F(RendererRegressionTests, TextSpanStrokeLengthsResolveAgainstTheSpanFontSize) {
   // Font-relative stroke-width, stroke-dasharray and stroke-dashoffset resolve against the font
   // size of the element that styles the span: 60 for the text, 40 for a tspan that sets its own.
-  // An ex is half an em.
+  // The pinned Noto Sans has a 536-unit x-height in a 1000-unit em.
   constexpr std::string_view kPaint = R"svg(fill="none" stroke="black")svg";
   const std::array<SpanStrokeCase, 3> cases = {{
       {"em",
@@ -3622,8 +3696,9 @@ TEST_F(RendererRegressionTests, TextSpanStrokeLengthsResolveAgainstTheSpanFontSi
        R"svg(stroke-width="2.4" stroke-dasharray="6 3" stroke-dashoffset="3")svg"},
       {"ex",
        R"svg(fill="none" stroke="black" stroke-width="2" stroke-dasharray="0.2ex 0.1ex" stroke-dashoffset="0.1ex")svg",
-       "", kPaint, R"svg(stroke-width="2" stroke-dasharray="6 3" stroke-dashoffset="3")svg",
-       R"svg(stroke-width="2" stroke-dasharray="6 3" stroke-dashoffset="3")svg"},
+       "", kPaint,
+       R"svg(stroke-width="2" stroke-dasharray="6.432 3.216" stroke-dashoffset="3.216")svg",
+       R"svg(stroke-width="2" stroke-dasharray="6.432 3.216" stroke-dashoffset="3.216")svg"},
       {"span_font_size",
        R"svg(fill="none" stroke="black" stroke-width="2" stroke-dasharray="6 4")svg",
        R"svg(font-size="40" stroke-width="0.05em" stroke-dasharray="0.1em 0.05em" stroke-dashoffset="0.05em")svg",
@@ -4860,8 +4935,8 @@ RendererBitmap RenderStrokedUnderline(std::string_view attributes,
 
 TEST_F(RendererRegressionTests, TextDecorationStrokeWidthResolvesAgainstItsFontSize) {
   // A font-relative stroke-width on a decoration resolves against the font size of the element
-  // that provides the decoration's paint, here the text: 0.1em and 0.2ex at font size 40 stroke
-  // the underline 4 wide, also over a tspan of font size 10, whose own 0.1em would be 1.
+  // that provides the decoration's paint. At 40px, 0.1em is 4px even over a 10px span, and
+  // 0.2ex is 4.288px for the pinned Noto Sans (536/1000 em x-height).
   const RendererBitmap expected =
       RenderStrokedUnderline(R"svg(x="20" y="100" stroke-width="4")svg");
   AssertVisibleFixture(expected, "decoration_stroke_width_visible");
@@ -4869,21 +4944,24 @@ TEST_F(RendererRegressionTests, TextDecorationStrokeWidthResolvesAgainstItsFontS
   const RendererBitmap expectedOverSpan =
       RenderStrokedUnderline(R"svg(x="20" y="100" stroke-width="4")svg", kSmallSpan);
   AssertVisibleFixture(expectedOverSpan, "decoration_stroke_width_over_span_visible");
+  const RendererBitmap expectedEx =
+      RenderStrokedUnderline(R"svg(x="20" y="100" stroke-width="4.288")svg");
   struct Case {
     std::string_view label;
     std::string_view width;
     std::string_view content;
+    const RendererBitmap& expected;
   };
-  for (const Case& testCase : {Case{"em", "0.1em", "        "}, Case{"ex", "0.2ex", "        "},
-                               Case{"em_over_span", "0.1em", kSmallSpan}}) {
+  for (const Case& testCase :
+       {Case{"em", "0.1em", "        ", expected}, Case{"ex", "0.2ex", "        ", expectedEx},
+        Case{"em_over_span", "0.1em", kSmallSpan, expectedOverSpan}}) {
     SCOPED_TRACE(testCase.label);
     const RendererBitmap actual = RenderStrokedUnderline(
         R"svg(x="20" y="100" stroke-width=")svg" + std::string(testCase.width) + "\"",
         testCase.content);
-    editor::tests::CompareBitmapToBitmap(
-        actual, testCase.content == kSmallSpan ? expectedOverSpan : expected,
-        "decoration_stroke_width_" + std::string(testCase.label),
-        editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(actual, testCase.expected,
+                                         "decoration_stroke_width_" + std::string(testCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 

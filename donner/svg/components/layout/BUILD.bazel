@@ -3,6 +3,7 @@ load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
 donner_cc_library(
     name = "components",
     hdrs = [
+        "RootSizeResolution.h",
         "SizedElementComponent.h",
         "SymbolComponent.h",
         "TransformComponent.h",
@@ -12,6 +13,7 @@ donner_cc_library(
         "//donner/svg:__subpackages__",
     ],
     deps = [
+        "//donner/svg/core",
         "//donner/svg/properties:property",
     ],
 )
@@ -34,6 +36,8 @@ donner_cc_library(
     srcs = [
         "LayoutSystem.cc",
     ],
+    # Sees the WOFF2 parser headers through its deps only in the full text tier.
+    variant_neutral = False,
     visibility = [
         "//donner/svg:__subpackages__",
         "//donner/svg/components:__subpackages__",
@@ -51,8 +55,6 @@ donner_cc_library(
         "//donner/svg/components/style:style_system",
         "//donner/svg/properties:property_parsing",
     ],
-    # Sees the WOFF2 parser headers through its deps only in the full text tier.
-    variant_neutral = False,
 )
 
 donner_cc_test(

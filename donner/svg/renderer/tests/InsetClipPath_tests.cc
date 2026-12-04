@@ -6,6 +6,7 @@
 
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGSVGElement.h"
+#include "donner/svg/renderer/tests/DecorationTestScene.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
@@ -16,6 +17,11 @@ RendererBitmap RenderInsetScene(std::string_view body) {
   SVGDocument document =
       instantiateSubtree(std::string(body) + "<rect x='1' y='1' width='3' height='3' fill='lime'/>",
                          {}, Vector2i(64, 64));
+  return RenderDocumentWithBackend(document, ActiveRendererBackend());
+}
+
+RendererBitmap RenderInsetMetricScene(std::string_view body) {
+  SVGDocument document = tests::DecorationDocument(body);
   return RenderDocumentWithBackend(document, ActiveRendererBackend());
 }
 
@@ -132,6 +138,81 @@ TEST(InsetClipPath, InheritedEmUsesDeclaringFontSize) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(InsetClipPath, InheritedFontMetricUnitsUseDeclaringMetrics) {
+  for (const auto value : {".2ex", ".1lh", "calc(.2ex + 0px)"}) {
+    SCOPED_TRACE(value);
+    const auto actual = RenderInsetScene(
+        "<g style='font-size:20px;line-height:40px;clip-path:inset(" + std::string(value) +
+        ") view-box'><rect width='64' height='64' fill='red' "
+        "style='font-size:40px;line-height:80px;clip-path:inherit'/></g>");
+    // The child explicitly inherits a clip, so both group and child apply it. Keep the same
+    // clip depth in the control: clipping a fractional edge twice changes its coverage on Geode.
+    const std::string declaringStyle =
+        "font-size:20px;line-height:40px;clip-path:inset(" + std::string(value) + ") view-box";
+    const auto control = RenderInsetScene("<g style='" + declaringStyle +
+                                          "'><rect width='64' height='64' fill='red' style='" +
+                                          declaringStyle + "'/></g>");
+    editor::tests::CompareBitmapToBitmap(actual, control, "inset_inherited_declaring_metrics",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST(InsetClipPath, LineHeightUnitsUseActualComputedLineHeight) {
+  for (const auto value : {".1lh", "calc(.1lh + 0px)"}) {
+    SCOPED_TRACE(value);
+    const auto actual = RenderInsetScene(
+        "<g style='font-size:20px;line-height:40px;clip-path:inset(" + std::string(value) +
+        ") view-box'><rect width='64' height='64' fill='red'/></g>");
+    const auto expected = RenderInsetScene("<rect x='4' y='4' width='56' height='56' fill='red'/>");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "inset_actual_line_height",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST(InsetClipPath, CapUnitsUseSelectedFaceMetrics) {
+  for (const auto value : {"1cap", "calc(1cap + 0px)"}) {
+    SCOPED_TRACE(value);
+    const auto actual = RenderInsetMetricScene(
+        "<g style='font-size:20px;font-size-adjust:1;clip-path:inset(" + std::string(value) +
+        ") view-box'><rect width='100' height='100' fill='red'/></g>");
+    const auto expected = RenderInsetMetricScene(
+        "<g clip-path='inset(28.56px) view-box'><rect width='100' height='100' fill='red'/></g>");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "inset_actual_cap_height",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST(InsetClipPath, DeferredContextualOffsetsAndRadiiUseLiveMetrics) {
+  struct Example {
+    std::string_view value;
+    double expectedPx;
+  };
+  for (const auto& example :
+       {Example{"10vw", 10.0}, Example{"calc(10vw + 0px)", 10.0}, Example{"1ex", 20.0},
+        Example{"calc(1ex + 0px)", 20.0}, Example{"1ch", 10.0}, Example{"calc(1ch + 0px)", 10.0}}) {
+    SCOPED_TRACE(example.value);
+    const std::string context = "font-size:20px;font-size-adjust:1;";
+    const std::string expected = std::to_string(example.expectedPx) + "px";
+    const auto actualOffset = RenderInsetMetricScene(
+        "<g style='" + context + "clip-path:inset(" + std::string(example.value) +
+        ") view-box'><rect width='100' height='100' fill='red'/></g>");
+    const auto expectedOffset =
+        RenderInsetMetricScene("<g clip-path='inset(" + expected +
+                               ") view-box'><rect width='100' height='100' fill='red'/></g>");
+    editor::tests::CompareBitmapToBitmap(actualOffset, expectedOffset, "inset_contextual_offset",
+                                         editor::tests::PixelmatchIdentityParams());
+
+    const auto actualRadius = RenderInsetMetricScene(
+        "<g style='" + context + "clip-path:inset(8px round " + std::string(example.value) +
+        ") view-box'><rect width='100' height='100' fill='red'/></g>");
+    const auto expectedRadius =
+        RenderInsetMetricScene("<g clip-path='inset(8px round " + expected +
+                               ") view-box'><rect width='100' height='100' fill='red'/></g>");
+    editor::tests::CompareBitmapToBitmap(actualRadius, expectedRadius, "inset_contextual_radius",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST(InsetClipPath, RootFontMutationRecomputesInheritedRem) {
   auto document = instantiateSubtree(R"svg(
     <g font-size="20" clip-path="inset(.25rem) view-box">
@@ -170,7 +251,7 @@ TEST(InsetClipPath, InheritedPercentagesKeepChildSpecificReferenceBox) {
 
 TEST(InsetClipPath, MalformedSyntaxKeepsLastValidClip) {
   for (const auto value : {"inset()", "inset(1px 2px 3px 4px 5px)", "inset(1px,2px)",
-                           "inset(2px round)", "inset(1e999px)", "inset(calc(1px))"}) {
+                           "inset(2px round)", "inset(1e999px)", "inset(calc(1px + 2deg))"}) {
     SCOPED_TRACE(value);
     const auto actual =
         RenderInsetScene("<g style='clip-path:inset(25%) view-box;clip-path:" + std::string(value) +
@@ -322,7 +403,7 @@ TEST(RoundedInsetClipPath, StyleMutationReplacesRadii) {
 
 TEST(RoundedInsetClipPath, InvalidRadiusKeepsLastValidDeclaration) {
   for (const auto value : {"-1px", "1px /", "/ 1px", "1px / 2px / 3px", "1px 2px 3px 4px 5px",
-                           "1e999px", "1ex", "1vw", "calc(1px)"}) {
+                           "1e999px", "1unknown", "calc()", "calc(1px + 2deg)"}) {
     SCOPED_TRACE(value);
     const auto actual = RenderInsetScene(
         "<g style='clip-path:inset(8px round 8px) view-box;clip-path:inset(0 round " +

@@ -920,5 +920,62 @@ INSTANTIATE_TEST_SUITE_P(
                      testing::Values(SignedTabCase{-10, 10, 100}, SignedTabCase{-1, 81, 180},
                                      SignedTabCase{0, 80, 180}, SignedTabCase{10, 70, 180})));
 
+TEST(TextIndentTest, InheritedExTextIndentResolvesAgainstDeclaringFont) {
+  const std::string directScene = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">
+      <text id="t" x="100" y="100"
+            style="font-family:IndentFace;font-size:10px;inline-size:200px;text-indent:2ex">AB</text>
+    </svg>
+  )svg";
+  const std::string inheritedScene = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">
+      <g style="font-family:IndentFace;font-size:10px;text-indent:2ex">
+        <text id="t" x="100" y="100" style="font-size:20px;inline-size:200px">AB</text>
+      </g>
+    </svg>
+  )svg";
+
+  const auto direct = ObserveIndent(directScene, false, "NotoSans-Regular.ttf");
+  const auto inherited = ObserveIndent(inheritedScene, false, "NotoSans-Regular.ttf");
+  ASSERT_THAT(direct.glyphs, SizeIs(2));
+  ASSERT_THAT(inherited.glyphs, SizeIs(2));
+  // Inherited `2ex` from the 10px `<g>` must match direct `2ex` at 10px, not double at 20px.
+  EXPECT_GT(direct.glyphs[0].xPosition, 100.0);
+  EXPECT_THAT(inherited.glyphs[0].xPosition, DoubleNear(direct.glyphs[0].xPosition, 1e-4));
+}
+
+TEST(TextIndentTest, FaceUnitCacheHandlesFontSizeAdjustAndHugeFontSize) {
+  const std::string svg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">
+      <rect id="unadjusted" width="1ch" height="10" style="font-family:IndentFace;font-size:20px"/>
+      <rect id="adjusted" width="1ch" height="10"
+            style="font-family:IndentFace;font-size:10px;font-size-adjust:1.072"/>
+      <rect id="huge" width="1ch" height="10" style="font-family:IndentFace;font-size:1e30px"/>
+    </svg>
+  )svg";
+  WithNativeIndentDocument(svg, [](SVGDocument& document, const css::FontFace&) {
+    FontManager fonts(document.registry());
+    TextEngine engine(fonts, document.registry());
+    std::ignore = document.querySelector("#unadjusted")->getComputedStyle();
+    std::ignore = document.querySelector("#adjusted")->getComputedStyle();
+    std::ignore = document.querySelector("#huge")->getComputedStyle();
+
+    const Box2d viewBox = Box2d::FromXYWH(0, 0, 400, 400);
+    const FontMetrics unadjusted = engine.resolveEntityFontMetrics(
+        document.querySelector("#unadjusted")->entityHandle().entity(), viewBox);
+    const FontMetrics adjusted = engine.resolveEntityFontMetrics(
+        document.querySelector("#adjusted")->entityHandle().entity(), viewBox);
+    const FontMetrics huge = engine.resolveEntityFontMetrics(
+        document.querySelector("#huge")->entityHandle().entity(), viewBox);
+
+    // Both shape at ~20px, so their resolved 1ch pixel advance must agree even though their
+    // computed font-sizes differ by 2x (meaning chUnitInEm differs by ~2x).
+    EXPECT_NEAR(adjusted.chUnitInEm * adjusted.fontSize,
+                unadjusted.chUnitInEm * unadjusted.fontSize, 0.25);
+    EXPECT_GT(adjusted.chUnitInEm, unadjusted.chUnitInEm * 1.5);
+    EXPECT_TRUE(std::isfinite(huge.chUnitInEm));
+  });
+}
+
 }  // namespace
 }  // namespace donner::svg

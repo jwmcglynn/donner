@@ -801,7 +801,7 @@ private:
   }
 
   std::optional<Lengthd> findAncestorValue(EntityHandle handle, size_t charIndex,
-                                           LengthListMember member) const {
+                                           LengthListMember member, Entity& owner) const {
     Entity current = handle.entity();
     while (current != entt::null) {
       const auto* positioning = registry_.try_get<TextPositioningComponent>(current);
@@ -809,6 +809,7 @@ private:
         const auto& values = positioning->*member;
         const size_t startIndex = entitySubtreeCharOffset_.valueOr(current, 0);
         if (startIndex < values.size() && charIndex < values.size() - startIndex) {
+          owner = current;
           return values[startIndex + charIndex];
         }
       }
@@ -832,11 +833,23 @@ private:
     span.yList.resize(charCount);
     span.dxList.resize(charCount);
     span.dyList.resize(charCount);
+    span.xListOwners.resize(charCount);
+    span.yListOwners.resize(charCount);
+    span.dxListOwners.resize(charCount);
+    span.dyListOwners.resize(charCount);
+    std::fill(span.xListOwners.begin(), span.xListOwners.end(), entt::null);
+    std::fill(span.yListOwners.begin(), span.yListOwners.end(), entt::null);
+    std::fill(span.dxListOwners.begin(), span.dxListOwners.end(), entt::null);
+    std::fill(span.dyListOwners.begin(), span.dyListOwners.end(), entt::null);
     for (size_t charIndex = 0; charIndex < charCount; ++charIndex) {
-      span.xList[charIndex] = findAncestorValue(handle, charIndex, &TextPositioningComponent::x);
-      span.yList[charIndex] = findAncestorValue(handle, charIndex, &TextPositioningComponent::y);
-      span.dxList[charIndex] = findAncestorValue(handle, charIndex, &TextPositioningComponent::dx);
-      span.dyList[charIndex] = findAncestorValue(handle, charIndex, &TextPositioningComponent::dy);
+      span.xList[charIndex] = findAncestorValue(handle, charIndex, &TextPositioningComponent::x,
+                                                span.xListOwners[charIndex]);
+      span.yList[charIndex] = findAncestorValue(handle, charIndex, &TextPositioningComponent::y,
+                                                span.yListOwners[charIndex]);
+      span.dxList[charIndex] = findAncestorValue(handle, charIndex, &TextPositioningComponent::dx,
+                                                 span.dxListOwners[charIndex]);
+      span.dyList[charIndex] = findAncestorValue(handle, charIndex, &TextPositioningComponent::dy,
+                                                 span.dyListOwners[charIndex]);
     }
   }
 

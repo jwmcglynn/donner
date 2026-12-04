@@ -1164,6 +1164,7 @@ donner_cc_test(
         "//donner/base",
         "//donner/base:base_test_utils",
         "//donner/svg",
+        "//donner/svg/components/layout:layout_system",
         "//donner/svg/components/style:style_system",
         "//donner/svg/components/text:components",
         "//donner/svg/parser",
@@ -1234,6 +1235,7 @@ donner_cc_test(
     deps = [
         "//donner/base:base_test_utils",
         "//donner/svg",
+        "//donner/svg/core",
         "//donner/svg/text:text_backend_full",
         "//donner/svg/text:text_backend_simple",
         "//donner/svg/text:text_engine",
@@ -2976,6 +2978,7 @@ donner_cc_test(
     opens_gpu_device = True,
     variants = ["geode"],
     deps = [
+        ":decoration_test_scene",
         ":image_comparison_test_fixture",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/tests:parser_test_utils",

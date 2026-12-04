@@ -94,8 +94,9 @@ bool CanDecodeGlyphOutline(const FontManager& fontManager, FontHandle font, int 
           fontManager.glyphOutlineComplexity(font, glyphIndex).has_value());
 }
 
-/// Measure the lowercase x top in unscaled design units when the font omits sxHeight.
-int MeasureXHeight(const FontManager& manager, FontHandle handle, hb_font_t* font) {
+/// Measure a glyph's top bearing in unscaled design units.
+int MeasureGlyphTopBearing(const FontManager& manager, FontHandle handle, hb_font_t* font,
+                           FT_ULong codepoint) {
   if (!font) {
     return 0;
   }
@@ -103,7 +104,7 @@ int MeasureXHeight(const FontManager& manager, FontHandle handle, hb_font_t* fon
   if (!face) {
     return 0;
   }
-  const FT_UInt glyph = FT_Get_Char_Index(face, 'x');
+  const FT_UInt glyph = FT_Get_Char_Index(face, codepoint);
   if (glyph == 0 || !CanDecodeGlyphOutline(manager, handle, static_cast<int>(glyph), 1.0f)) {
     return 0;
   }
@@ -112,6 +113,16 @@ int MeasureXHeight(const FontManager& manager, FontHandle handle, hb_font_t* fon
   }
   const FT_Pos top = face->glyph->metrics.horiBearingY;
   return top > 0 && top <= std::numeric_limits<int>::max() ? static_cast<int>(top) : 0;
+}
+
+/// Measure the lowercase x top in unscaled design units when the font omits sxHeight.
+int MeasureXHeight(const FontManager& manager, FontHandle handle, hb_font_t* font) {
+  return MeasureGlyphTopBearing(manager, handle, font, 'x');
+}
+
+/// Measure the uppercase O top in unscaled design units when the font omits sCapHeight.
+int MeasureCapHeight(const FontManager& manager, FontHandle handle, hb_font_t* font) {
+  return MeasureGlyphTopBearing(manager, handle, font, 'O');
 }
 
 /// Checks the exclusive fixed-point bound before converting to FreeType's signed integer type.
@@ -494,6 +505,40 @@ hb_font_t* TextBackendFull::getOrCreateHbFont(FontHandle handle) const {
 // Font metrics
 // ---------------------------------------------------------------------------
 
+namespace {
+
+void PopulateOs2Heights(const FontManager& fontManager, FontHandle font, FontVMetrics& metrics) {
+  // x-height (`sxHeight`, offset 86) and cap-height (`sCapHeight`, offset 88) from the OS/2
+  // table, present in version >= 2.
+  const auto os2 = fontManager.sfntTable(font, "OS/2");
+  if (!os2 || os2->size() < 88) {
+    return;
+  }
+  const uint16_t os2Version = static_cast<uint16_t>(ReadInt16Be(*os2, 0));
+  if (os2Version < 2) {
+    return;
+  }
+  metrics.xHeight = ReadInt16Be(*os2, 86);
+  if (os2->size() >= 90) {
+    metrics.capHeight = ReadInt16Be(*os2, 88);
+  }
+}
+
+void FillMissingXAndCapHeights(const FontManager& fontManager, FontHandle font, hb_font_t* hbFont,
+                               FontVMetrics& metrics) {
+  if (metrics.xHeight <= 0) {
+    metrics.xHeight = MeasureXHeight(fontManager, font, hbFont);
+  }
+  if (metrics.capHeight <= 0) {
+    metrics.capHeight = MeasureCapHeight(fontManager, font, hbFont);
+  }
+  if (metrics.capHeight <= 0 && metrics.ascent > 0) {
+    metrics.capHeight = metrics.ascent;
+  }
+}
+
+}  // namespace
+
 FontVMetrics TextBackendFull::fontVMetrics(FontHandle font) const {
   // Read from the raw font data's hhea table to match stb_truetype's behavior.
   // FreeType's FT_Face->ascender may come from OS/2 instead of hhea, causing mismatches.
@@ -508,27 +553,16 @@ FontVMetrics TextBackendFull::fontVMetrics(FontHandle font) const {
     metrics.descent = ReadInt16Be(*hhea, 6);
     metrics.lineGap = ReadInt16Be(*hhea, 8);
     metrics.unitsPerEm = ReadUnitsPerEm(fontManager_, font);
-
-    // x-height from the OS/2 table (`sxHeight`, offset 86), present in version >= 2.
-    const auto os2 = fontManager_.sfntTable(font, "OS/2");
-    if (os2 && os2->size() >= 88) {
-      const uint16_t os2Version = static_cast<uint16_t>(ReadInt16Be(*os2, 0));
-      if (os2Version >= 2) {
-        metrics.xHeight = ReadInt16Be(*os2, 86);
-      }
-    }
-    if (metrics.xHeight <= 0) {
-      metrics.xHeight = MeasureXHeight(fontManager_, font, getOrCreateHbFont(font));
+    PopulateOs2Heights(fontManager_, font, metrics);
+    if (metrics.xHeight <= 0 || metrics.capHeight <= 0) {
+      FillMissingXAndCapHeights(fontManager_, font, getOrCreateHbFont(font), metrics);
     }
     return metrics;
   }
 
   // Fallback to FreeType if hhea not found.
   hb_font_t* hbFont = getOrCreateHbFont(font);
-  if (!hbFont) {
-    return {};
-  }
-  FT_Face ftFace = hb_ft_font_get_ft_face(hbFont);
+  FT_Face ftFace = hbFont ? hb_ft_font_get_ft_face(hbFont) : nullptr;
   if (!ftFace) {
     return {};
   }
@@ -537,7 +571,7 @@ FontVMetrics TextBackendFull::fontVMetrics(FontHandle font) const {
   metrics.descent = ftFace->descender;
   metrics.lineGap = ftFace->height - (ftFace->ascender - ftFace->descender);
   metrics.unitsPerEm = ftFace->units_per_EM;
-  metrics.xHeight = MeasureXHeight(fontManager_, font, hbFont);
+  FillMissingXAndCapHeights(fontManager_, font, hbFont, metrics);
   return metrics;
 }
 

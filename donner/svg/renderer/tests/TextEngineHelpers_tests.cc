@@ -837,9 +837,15 @@ TEST(ComputeSpanBaselineShiftPxTest, AccumulatesAncestorKeywordAndLengthShifts) 
 
   components::ComputedTextComponent::TextSpan span;
   span.baselineShift = Lengthd(5.0, Lengthd::Unit::Px);
-  span.ancestorBaselineShifts.push_back({BSK::Sub, Lengthd(-0.33, Lengthd::Unit::Em), 18.0});
-  span.ancestorBaselineShifts.push_back({BSK::Super, Lengthd(0.4, Lengthd::Unit::Em), 18.0});
-  span.ancestorBaselineShifts.push_back({BSK::Length, Lengthd(3.0, Lengthd::Unit::Px), 18.0});
+  span.ancestorBaselineShifts.push_back(
+      {BSK::Sub, Lengthd(-0.33, Lengthd::Unit::Em),
+       std::make_shared<const FontMetrics>(FontMetrics::DefaultsWithFontSize(18.0))});
+  span.ancestorBaselineShifts.push_back(
+      {BSK::Super, Lengthd(0.4, Lengthd::Unit::Em),
+       std::make_shared<const FontMetrics>(FontMetrics::DefaultsWithFontSize(18.0))});
+  span.ancestorBaselineShifts.push_back(
+      {BSK::Length, Lengthd(3.0, Lengthd::Unit::Px),
+       std::make_shared<const FontMetrics>(FontMetrics::DefaultsWithFontSize(18.0))});
 
   TextLayoutParams params;
   params.viewBox = Box2d(Vector2d::Zero(), Vector2d(200, 200));

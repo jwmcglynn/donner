@@ -43,6 +43,7 @@
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/internal/RenderingDiagnostics.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PaintServer.h"
@@ -367,6 +368,55 @@ TEST(SVGDocument, CanvasSizeFromFile) {
       </svg>
     )");
     EXPECT_EQ(document.canvasSize(), Vector2i(100, 200));
+  }
+}
+
+TEST(SVGDocument, CanvasOverrideContainsFreshCssRootSizeBeforeAndAfterRender) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>svg { width:100px; height:50px }</style>
+    </svg>
+  )svg");
+  document.setCanvasSize(200, 200);
+
+  EXPECT_THAT(document.canvasSize(), Vector2Eq(200, 100));
+
+  Renderer renderer;
+  renderer.draw(document);
+  EXPECT_THAT(document.canvasSize(), Vector2Eq(200, 100));
+}
+
+TEST(SVGDocument, CanvasOverrideReadsFreshGeometryWithoutPreparingStyleOrFonts) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"/>
+  )svg");
+  document.setCanvasSize(200, 200);
+  const Entity root = document.svgElement().entityHandle().entity();
+
+  EXPECT_FALSE(document.registry().all_of<components::ComputedStyleComponent>(root));
+  EXPECT_FALSE(document.registry().ctx().contains<FontMetricsProvider>());
+  EXPECT_THAT(document.canvasSize(), Vector2Eq(200, 100));
+  EXPECT_FALSE(document.registry().all_of<components::ComputedStyleComponent>(root));
+  EXPECT_FALSE(document.registry().ctx().contains<FontMetricsProvider>());
+}
+
+TEST(SVGDocument, CanvasOverridePreparesOnlyRequiredCssRootDependencies) {
+  for (const auto& [declarations, expectsFontMetrics] :
+       std::array<std::pair<std::string_view, bool>, 3>{
+           std::pair{"width:100px;height:50px", false},
+           std::pair{"font-size:20px;width:5em;height:2.5em", false},
+           std::pair{"font-size:20px;width:100ex;height:50ex", true},
+       }) {
+    SCOPED_TRACE(declarations);
+    auto document = ParseSVG(std::string(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg"><style>svg {)svg") +
+                             std::string(declarations) + "}</style></svg>");
+    document.setCanvasSize(200, 200);
+
+    EXPECT_EQ(document.registry().ctx().contains<FontMetricsProvider>(), expectsFontMetrics);
+    EXPECT_THAT(document.canvasSize(), Vector2Eq(200, 100));
+    EXPECT_EQ(document.registry().ctx().contains<FontMetricsProvider>(), expectsFontMetrics);
+    EXPECT_THAT(document.canvasSize(), Vector2Eq(200, 100));
   }
 }
 

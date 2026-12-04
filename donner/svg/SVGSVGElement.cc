@@ -59,7 +59,8 @@ void SVGSVGElement::setViewBox(std::optional<Box2d> viewBox) {
 }
 
 void SVGSVGElement::setPreserveAspectRatio(PreserveAspectRatio preserveAspectRatio) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
+  auto mutation = mutationScope(
+      [this]() { components::LayoutSystem().invalidate(handle_, /*viewportChanged=*/true); });
   DocumentWriteAccess& access = mutation.access();
   handle_.get<components::PreserveAspectRatioComponent>(access).preserveAspectRatio =
       preserveAspectRatio;
@@ -76,12 +77,14 @@ void SVGSVGElement::setY(Lengthd value) {
 }
 
 void SVGSVGElement::setWidth(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
+  auto mutation = mutationScope(
+      [this]() { components::LayoutSystem().invalidate(handle_, /*viewportChanged=*/true); });
   details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::width, value);
 }
 
 void SVGSVGElement::setHeight(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
+  auto mutation = mutationScope(
+      [this]() { components::LayoutSystem().invalidate(handle_, /*viewportChanged=*/true); });
   details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::height,
                                  value);
 }

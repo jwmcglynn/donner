@@ -22,6 +22,7 @@ TextEngine& getPreparedTextEngine(EntityHandle handle) {
                             ? registry.ctx().get<FontManager>()
                             : registry.ctx().emplace<FontManager>(registry);
     textEngine = &registry.ctx().emplace<TextEngine>(fontManager, registry);
+    TextEngine::installFontMetricsProvider(registry, *textEngine);
   }
 
   ParseWarningSink warningSink;

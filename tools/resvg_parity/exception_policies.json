@@ -811,6 +811,33 @@
       }
     },
     {
+      "id": "measured-font-size-ex",
+      "paths": [
+        "text/font-size/ex-nested-and-mixed.svg",
+        "text/font-size/ex.svg"
+      ],
+      "kinds": [
+        "shared_golden"
+      ],
+      "classification": "reference-disagreement",
+      "disposition": "Resolve ex from the selected Noto Sans x-height (536 units per 1000 em).",
+      "evidence": [
+        "donner/svg/renderer/testdata/golden/README.md"
+      ],
+      "removal_criteria": "Use the upstream references when they match the pinned-font explicit-size controls at the default comparison limits.",
+      "reference_provenance": "The controls replace ex with independently calculated px sizes while preserving text, positioning and font.",
+      "max_threshold": 0.02,
+      "max_pixels": 100,
+      "references_by_fixture": {
+        "text/font-size/ex-nested-and-mixed.svg": {
+          "shared_golden": "donner/svg/renderer/testdata/golden/donner-font-size-ex-nested.png"
+        },
+        "text/font-size/ex.svg": {
+          "shared_golden": "donner/svg/renderer/testdata/golden/donner-font-size-ex.png"
+        }
+      }
+    },
+    {
       "id": "named-font-size",
       "paths": [
         "text/font-size/named-value.svg",
@@ -1213,26 +1240,31 @@
     {
       "id": "css-values-4-relative-units",
       "paths": [
+        "shapes/rect/ex-values.svg",
         "shapes/rect/ic-values.svg",
         "shapes/rect/lh-values.svg",
         "shapes/rect/rlh-values.svg",
-        "shapes/rect/vi-and-vb-values.svg"
+        "shapes/rect/vi-and-vb-values.svg",
+        "text/text/em-and-ex-coordinates.svg"
       ],
       "kinds": [
         "shared_golden"
       ],
       "classification": "reference-disagreement",
-      "disposition": "Evaluate CSS Values 4 ic, lh, rlh, and logical viewport (vi/vb) units per spec.",
+      "disposition": "Evaluate CSS Values 4 font-metric, line-height, and logical viewport units against font OS/2 metrics and SVG 2 presentation-attribute rules.",
       "evidence": [
         "donner/svg/renderer/testdata/golden/README.md",
         "donner/base/tests/Length_tests.cc",
         "https://www.w3.org/TR/css-values-4/#font-relative-lengths"
       ],
-      "removal_criteria": "Switch to adjacent references when the vendored suite implements ic/lh/rlh/vi/vb units.",
-      "reference_provenance": "Donner TinySkia renderings; vendored resvg 0.50.0 PNGs omit unimplemented CSS Values 4 units.",
+      "removal_criteria": "Switch to adjacent references when the vendored suite implements ic/lh/rlh/vi/vb units and measures OS/2 sxHeight for ex.",
+      "reference_provenance": "Donner TinySkia renderings using the corpus NotoSans-Regular.ttf face; vendored resvg 0.50.0 PNGs use the 0.5em ex fallback or omit unimplemented CSS Values 4 units.",
       "max_threshold": 0.02,
       "max_pixels": 100,
       "references_by_fixture": {
+        "shapes/rect/ex-values.svg": {
+          "shared_golden": "donner/svg/renderer/testdata/golden/donner-rect-ex-values.png"
+        },
         "shapes/rect/ic-values.svg": {
           "shared_golden": "donner/svg/renderer/testdata/golden/donner-rect-ic-values.png"
         },
@@ -1244,6 +1276,9 @@
         },
         "shapes/rect/vi-and-vb-values.svg": {
           "shared_golden": "donner/svg/renderer/testdata/golden/donner-rect-vi-and-vb-values.png"
+        },
+        "text/text/em-and-ex-coordinates.svg": {
+          "shared_golden": "donner/svg/renderer/testdata/golden/donner-text-em-and-ex-coordinates.png"
         }
       }
     }

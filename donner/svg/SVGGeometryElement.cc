@@ -3,18 +3,29 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/PathLengthComponent.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
+#include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/core/FontMetricsProvider.h"
+#include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg {
 
 double SVGGeometryElement::computedPathLength() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
+  if (!handle_.registry()->ctx().contains<FontMetricsProvider>()) {
+    TextEngine::ensureDocumentFontsPrepared(*handle_.registry());
+  }
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  std::ignore = components::StyleSystem().computeStyle(handle_, disabledSink);
   if (const components::ComputedPathComponent* path =
-          components::ShapeSystem().createComputedPathIfShape(handle_, FontMetrics(),
-                                                              disabledSink)) {
+          components::ShapeSystem().createComputedPathIfShape(
+              handle_,
+              components::LayoutSystem::resolveFontMetrics(*handle_.registry(), handle_.entity(),
+                                                           Box2d()),
+              disabledSink)) {
     return path->spline.pathLength();
   } else {
     return 0.0;
@@ -42,10 +53,17 @@ void SVGGeometryElement::setPathLength(std::optional<double> value) {
 std::optional<Path> SVGGeometryElement::computedSpline() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
+  if (!handle_.registry()->ctx().contains<FontMetricsProvider>()) {
+    TextEngine::ensureDocumentFontsPrepared(*handle_.registry());
+  }
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  std::ignore = components::StyleSystem().computeStyle(handle_, disabledSink);
   if (const components::ComputedPathComponent* computedPath =
-          components::ShapeSystem().createComputedPathIfShape(handle_, FontMetrics(),
-                                                              disabledSink)) {
+          components::ShapeSystem().createComputedPathIfShape(
+              handle_,
+              components::LayoutSystem::resolveFontMetrics(*handle_.registry(), handle_.entity(),
+                                                           Box2d()),
+              disabledSink)) {
     return computedPath->spline;
   } else {
     return std::nullopt;
@@ -55,6 +73,9 @@ std::optional<Path> SVGGeometryElement::computedSpline() const {
 std::optional<Box2d> SVGGeometryElement::worldBounds() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
+  if (!handle_.registry()->ctx().contains<FontMetricsProvider>()) {
+    TextEngine::ensureDocumentFontsPrepared(*handle_.registry());
+  }
   return components::ShapeSystem().getShapeWorldBounds(handle_);
 }
 

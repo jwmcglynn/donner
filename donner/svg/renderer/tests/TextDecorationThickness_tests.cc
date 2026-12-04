@@ -99,6 +99,48 @@ TEST(TextDecorationThickness, PercentageUsesOriginUsedFontSize) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(TextDecorationThickness, LineHeightUnitsUseActualComputedLineHeight) {
+  for (const auto value : {".2lh", "calc(.2lh + 0px)"}) {
+    SCOPED_TRACE(value);
+    const std::string prefix =
+        "<text x='10' y='40' font-size='20' fill='red' style='line-height:40px;"
+        "text-decoration:underline;text-decoration-thickness:";
+    const auto actual = RenderDecorationScene(prefix + std::string(value) + "'>XX</text>");
+    const auto expected = RenderDecorationScene(prefix + "8px'>XX</text>");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "decoration_actual_line_height",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST(TextDecorationThickness, CapUnitsUseSelectedFaceMetrics) {
+  for (const auto value : {"1cap", "calc(1cap + 0px)"}) {
+    SCOPED_TRACE(value);
+    const std::string prefix =
+        "<text x='10' y='40' font-family='Noto Sans' font-size='20' fill='red' "
+        "style='text-decoration:underline;text-decoration-thickness:";
+    const auto actual = RenderDecorationScene(prefix + std::string(value) + "'>XX</text>");
+    const auto expected = RenderDecorationScene(prefix + "14.28px'>XX</text>");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "decoration_actual_cap_height",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST(TextDecorationThickness, FontSizeAdjustDoesNotRenormalizeDecorationLengths) {
+  const std::string prefix =
+      "<text x='10' y='40' font-family='Noto Sans' font-size='10' font-size-adjust='1.072' "
+      "fill='red' style='text-decoration:underline;text-decoration-thickness:";
+  for (const auto [value, expected] :
+       {std::pair{"1cap", "15.30816px"}, std::pair{"calc(1cap + 0px)", "15.30816px"},
+        std::pair{"1em", "10px"}, std::pair{"10%", "2.144px"},
+        std::pair{"calc(10% + 1px)", "3.144px"}}) {
+    SCOPED_TRACE(value);
+    const auto actual = RenderDecorationScene(prefix + value + "'>XX</text>");
+    const auto control = RenderDecorationScene(prefix + expected + "'>XX</text>");
+    editor::tests::CompareBitmapToBitmap(actual, control, "decoration_adjusted_metric_length",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST(TextDecorationThickness, FromFontUsesUnderlineMetricForLineThrough) {
   const auto actual = RenderDecorationScene(
       R"svg(<text x="10" y="40" font-size="20" fill="red" style="text-decoration:line-through;text-decoration-thickness:from-font">XX</text>)svg");

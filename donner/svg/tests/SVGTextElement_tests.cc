@@ -585,6 +585,130 @@ TEST(SVGTextElementPublicApiTests, SizeAdjustCharacterGeometryMatchesExplicitFon
   }
 }
 
+TEST(SVGTextElementPublicApiTests, SpanLengthsUseTheSpansMeasuredLineMetrics) {
+  SVGDocument document = instantiateSubtree(R"(
+    <svg viewBox="0 0 300 200" font-family="MetricNotoSans">
+      <text x="10" y="20" font-size="20" style="line-height:30px">A<tspan id="local"
+        font-size="25" style="line-height:2;letter-spacing:.2lh" dy="1lh">BC</tspan></text>
+      <text x="10" y="20" font-size="20">A<tspan id="control" font-size="25"
+        letter-spacing="10px" dy="50px">BC</tspan></text>
+      <text x="150" y="100" font-size="20"><tspan id="shift-local" font-size="25"
+        style="line-height:2;baseline-shift:1lh">D</tspan></text>
+      <text x="150" y="100" font-size="20"><tspan id="shift-control" font-size="25"
+        baseline-shift="50px">D</tspan></text>
+      <text x="10" y="150" font-size="20"><tspan id="length-local" font-size="25"
+        style="line-height:2" textLength="2lh" lengthAdjust="spacingAndGlyphs"><tspan
+        id="length-descendant">EF</tspan></tspan></text>
+      <text x="10" y="150" font-size="20"><tspan id="length-control" font-size="25"
+        textLength="100px" lengthAdjust="spacingAndGlyphs"><tspan>EF</tspan></tspan></text>
+      <text x="210" y="40" font-size="20"><tspan id="normal-local" font-size="25"
+        dy="1lh">G</tspan></text>
+      <text x="210" y="40" font-size="20"><tspan id="normal-control" font-size="25"
+        dy="34.05px">G</tspan></text>
+      <text x="210" y="100" font-size="20"><tspan id="ex-local" font-size="25"
+        style="line-height:2ex" dy="1lh">H</tspan></text>
+      <text x="210" y="100" font-size="20"><tspan id="ex-control" font-size="25"
+        dy="26.8px">H</tspan></text>
+      <text x="1em" y="1em" font-size="20"><tspan id="ancestor-position-local"
+        font-size="40" dx="1em" dy="1em">I</tspan></text>
+      <text x="20px" y="20px" font-size="20"><tspan id="ancestor-position-control"
+        font-size="40" dx="40px" dy="40px">I</tspan></text>
+      <path id="position-track" d="M0 190H300"/>
+      <text x="1em" font-size="20"><textPath href="#position-track"><tspan
+        id="path-position-local" font-size="40" dx="1em">J</tspan></textPath></text>
+      <text x="20px" font-size="20"><textPath href="#position-track"><tspan
+        id="path-position-control" font-size="40" dx="40px">J</tspan></textPath></text>
+    </svg>
+  )",
+                                            {}, Vector2i(300, 200));
+
+  const std::string fontPath =
+      Runfiles::instance().Rlocation("third_party/resvg-test-suite/fonts/NotoSans-Regular.ttf");
+  std::ifstream fontFile(fontPath, std::ios::binary);
+  ASSERT_THAT(fontFile.good(), testing::IsTrue()) << "Cannot read the pinned Noto Sans fixture";
+  const auto bytes = std::make_shared<const std::vector<uint8_t>>(
+      std::istreambuf_iterator<char>(fontFile), std::istreambuf_iterator<char>());
+  css::FontFaceSource source;
+  source.kind = css::FontFaceSource::Kind::Data;
+  source.payload = bytes;
+  source.trusted = true;
+  css::FontFace face;
+  face.familyName = RcString("MetricNotoSans");
+  face.fontWeight = 400;
+  face.sources.push_back(std::move(source));
+  FontManager fontManager(document.registry());
+  fontManager.addFontFace(face);
+  ASSERT_THAT(fontManager.fontData(fontManager.findFont("MetricNotoSans")), BytesEqual(*bytes));
+
+  const auto local = document.querySelector("#local")->cast<SVGTSpanElement>();
+  const auto control = document.querySelector("#control")->cast<SVGTSpanElement>();
+  for (size_t index = 0; index < 2; ++index) {
+    EXPECT_THAT(local.getStartPositionOfChar(index),
+                Vector2Near(control.getStartPositionOfChar(index).x,
+                            control.getStartPositionOfChar(index).y));
+  }
+  const auto shiftLocal = document.querySelector("#shift-local")->cast<SVGTSpanElement>();
+  const auto shiftControl = document.querySelector("#shift-control")->cast<SVGTSpanElement>();
+  EXPECT_THAT(shiftLocal.getStartPositionOfChar(0),
+              Vector2Near(shiftControl.getStartPositionOfChar(0).x,
+                          shiftControl.getStartPositionOfChar(0).y));
+  const auto lengthLocal = document.querySelector("#length-local")->cast<SVGTSpanElement>();
+  const auto lengthControl = document.querySelector("#length-control")->cast<SVGTSpanElement>();
+  const auto lengthDescendant =
+      document.querySelector("#length-descendant")->cast<SVGTSpanElement>();
+  ASSERT_EQ(lengthDescendant.getNumberOfChars(), 2);
+  EXPECT_THAT(lengthLocal.getComputedTextLength(), testing::DoubleNear(100.0, 1e-6));
+  EXPECT_THAT(lengthLocal.getComputedTextLength(),
+              testing::DoubleNear(lengthControl.getComputedTextLength(), 1e-6));
+  for (size_t index = 0; index < 2; ++index) {
+    EXPECT_THAT(lengthLocal.getStartPositionOfChar(index),
+                Vector2Near(lengthControl.getStartPositionOfChar(index).x,
+                            lengthControl.getStartPositionOfChar(index).y));
+  }
+  for (const auto& [localId, controlId] :
+       {std::pair{"#normal-local", "#normal-control"}, std::pair{"#ex-local", "#ex-control"}}) {
+    const auto measured = document.querySelector(localId)->cast<SVGTSpanElement>();
+    const auto explicitPixels = document.querySelector(controlId)->cast<SVGTSpanElement>();
+    EXPECT_THAT(measured.getStartPositionOfChar(0),
+                Vector2Near(explicitPixels.getStartPositionOfChar(0).x,
+                            explicitPixels.getStartPositionOfChar(0).y));
+  }
+  const auto ancestorLocal =
+      document.querySelector("#ancestor-position-local")->cast<SVGTSpanElement>();
+  const auto ancestorControl =
+      document.querySelector("#ancestor-position-control")->cast<SVGTSpanElement>();
+  EXPECT_THAT(ancestorLocal.getStartPositionOfChar(0),
+              Vector2Near(ancestorControl.getStartPositionOfChar(0).x,
+                          ancestorControl.getStartPositionOfChar(0).y));
+  const auto pathLocal = document.querySelector("#path-position-local")->cast<SVGTSpanElement>();
+  const auto pathControl =
+      document.querySelector("#path-position-control")->cast<SVGTSpanElement>();
+  EXPECT_THAT(pathLocal.getStartPositionOfChar(0),
+              Vector2Near(pathControl.getStartPositionOfChar(0).x,
+                          pathControl.getStartPositionOfChar(0).y));
+}
+
+TEST(SVGTextElementPublicApiTests, CalculatedBaselineShiftUsesDeclaringFontForPercentages) {
+  SVGDocument document = instantiateSubtree(R"svg(
+    <svg width="300" height="200" viewBox="0 0 300 200">
+      <text x="20" y="120" font-size="20"><tspan id="local"
+        baseline-shift="calc(50% + 0px)">A</tspan></text>
+      <text x="20" y="120" font-size="20"><tspan id="literal" baseline-shift="50%">A</tspan></text>
+      <text x="20" y="120" font-size="20"><tspan baseline-shift="calc(50% + 10vh)">
+        <tspan id="nested" font-size="40" baseline-shift="calc(25% + 2px)">A</tspan></tspan></text>
+      <text x="20" y="120" font-size="20"><tspan baseline-shift="30px">
+        <tspan id="pixels" font-size="40" baseline-shift="12px">A</tspan></tspan></text>
+    </svg>)svg",
+                                            {}, Vector2i(300, 200));
+  const auto position = [&](std::string_view selector) {
+    return document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(0);
+  };
+  const Vector2d literal = position("#literal");
+  const Vector2d pixels = position("#pixels");
+  EXPECT_THAT(position("#local"), Vector2Near(literal.x, literal.y));
+  EXPECT_THAT(position("#nested"), Vector2Near(pixels.x, pixels.y));
+}
+
 TEST(SVGTextElementPublicApiTests, SpanCanDisableInheritedSizeAdjustment) {
   SVGDocument document = instantiateSubtree(R"(
     <svg viewBox="0 0 200 200" font-size="64">
