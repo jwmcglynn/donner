@@ -101,7 +101,13 @@ test("Donner optical pill layout, text metrics, and shape rendering match Chromi
     const svgSource = readFileSync(svgOut, "utf8");
 
     await page.setContent(
-      `<!doctype html><html><head><style>html,body{margin:0;padding:0;background:transparent;}svg{display:block;}</style></head><body>${svgSource}</body></html>`,
+      `<!doctype html>
+      <html><head><style>
+        html, body { margin: 0; padding: 0; background: transparent; }
+        svg { display: block; }
+        /* Keep glyph hinting and subpixel color smoothing independent of macOS defaults. */
+        #label { -webkit-font-smoothing: antialiased; }
+      </style></head><body>${svgSource}</body></html>`,
       { waitUntil: "load" },
     );
     const browserFontLoaded = await page.evaluate(async () => {
