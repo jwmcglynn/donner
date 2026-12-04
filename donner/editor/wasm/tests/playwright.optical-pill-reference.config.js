@@ -22,6 +22,10 @@ module.exports = {
     headless: true,
     viewport: { width: 640, height: 240 },
     deviceScaleFactor: 1,
-    launchOptions: { env: chromiumLaunchEnvironment(process.env, process.env.TEST_TMPDIR) },
+    launchOptions: {
+      // Pin software rasterization and CPU blending for exact reference pixels.
+      args: ["--disable-gpu", "--disable-skia-runtime-opts"],
+      env: chromiumLaunchEnvironment(process.env, process.env.TEST_TMPDIR),
+    },
   },
 };
