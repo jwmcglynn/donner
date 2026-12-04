@@ -389,8 +389,8 @@ std::string_view BrowserCursorFallback(EditorCursor cursor, SelectionTransformCo
                  : "nesw-resize";
     case EditorCursor::PanOpen: return "grab";
     case EditorCursor::PanClosed: return "grabbing";
-    default: return "default";
   }
+  return "default";
 }
 
 bool RegisterBrowserCursorVariant(EditorCursor cursor, SelectionTransformCorner corner) {
@@ -564,8 +564,8 @@ CursorHotspot HotspotForCursor(EditorCursor cursor) {
     case EditorCursor::PathModify: return CursorHotspot{6, 6};
     case EditorCursor::PanOpen:
     case EditorCursor::PanClosed: return CursorHotspot{15, 15};
-    default: return CursorHotspot{0, 0};
   }
+  return CursorHotspot{0, 0};
 }
 
 bool CursorUsesCorner(EditorCursor cursor) {

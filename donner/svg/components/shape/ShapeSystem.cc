@@ -1078,8 +1078,8 @@ double ResolveComputedStrokeWidth(EntityHandle handle) {
     return 0.0;
   }
   return style->properties()->strokeWidth.get().value().toPixels(
-      LayoutSystem().getViewBox(handle),
-      fontMetricsForElement(*handle.registry(), handle.entity()), Lengthd::Extent::Mixed);
+      LayoutSystem().getViewBox(handle), fontMetricsForElement(*handle.registry(), handle.entity()),
+      Lengthd::Extent::Mixed);
 }
 
 EntityHandle ShapeSystem::geometryHandle(EntityHandle instance) {
