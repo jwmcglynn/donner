@@ -19,6 +19,9 @@
 
 namespace donner::svg::components {
 
+/// Resolve a computed stroke width with the viewport and font metrics used by shape rendering.
+double ResolveComputedStrokeWidth(EntityHandle handle);
+
 /// Shared work limit for resolving basic-shape reference geometry during one render preparation.
 struct CircleClipGeometryBudget {
   /// Maximum aggregate path/entity work accepted during one preparation.
@@ -153,6 +156,10 @@ public:
   /// @param handle Element whose local reference box is required.
   std::optional<Box2d> getStrokeBounds(EntityHandle handle);
 
+  /// Resolve the styled stroke outline of a prepared path in world space.
+  Path strokeOutlineInWorld(EntityHandle handle, const Path& path,
+                            const Transform2d& worldFromPath);
+
   /// Resolve a circle clipping shape in element-local coordinates; invalid geometry is empty.
   /// @param handle Styled element supplying reference geometry and length metrics.
   /// @param circle Parsed circle and reference-box selection.
@@ -192,8 +199,9 @@ public:
    * Get the bounds for the given entity in world space, if it has a shape component.
    *
    * @param handle Entity handle to get the bounds for
+   * @param includeStroke Whether to include the styled stroke outline.
    */
-  std::optional<Box2d> getShapeWorldBounds(EntityHandle handle);
+  std::optional<Box2d> getShapeWorldBounds(EntityHandle handle, bool includeStroke = false);
 
   /**
    * Returns true if the shape's path fill intersects the given point.

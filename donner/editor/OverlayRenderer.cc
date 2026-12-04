@@ -695,6 +695,11 @@ std::optional<Box2d> AppendChromeItems(
         AddBoxToOptional(&mergedBounds, representedFrameBoundsDoc);
       }
 
+      for (const Box2d& bounds : CollectRenderableUseBounds(element)) {
+        AddBoxToOptional(&mergedBounds,
+                         options.representedDocumentFromLiveDocument.transformBox(bounds));
+      }
+
       if (mergedBounds.has_value() && BoxIntersectsCullRect(*mergedBounds, cullRectDoc)) {
         AddBoxToOptional(&combinedBounds, *mergedBounds);
         if (options.includePerElementAabbs) {
@@ -906,6 +911,15 @@ SelectionChromeSnapshot OverlayRenderer::withLivePathGeometry(SelectionChromeSna
   return snapshot;
 }
 
+namespace {
+
+bool ShouldCaptureSelection(std::span<const svg::SVGElement> selection,
+                            SelectionChromeDetail detail) {
+  return !selection.empty() && detail != SelectionChromeDetail::Hidden;
+}
+
+}  // namespace
+
 SelectionChromeSnapshot OverlayRenderer::captureChromeSnapshot(
     std::span<const svg::SVGElement> selection, const std::optional<Box2d>& marqueeRectDoc,
     const Transform2d& canvasFromDoc,
@@ -960,7 +974,7 @@ SelectionChromeSnapshot OverlayRenderer::captureChromeSnapshot(
                       AppendChromeItemsOptions{.includePathPointChrome = false});
   }
 
-  if (selection.empty()) {
+  if (!ShouldCaptureSelection(selection, selectionDetail)) {
     return snapshot;
   }
 

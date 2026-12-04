@@ -22,6 +22,7 @@
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/text/TextTier.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
@@ -2145,6 +2146,132 @@ TEST(EditorAppTest, HitTestRectSelectsTextRootNotXmlTextNodeChildren) {
   // never breaks the walk.
   auto hits = app.hitTestRect(Box2d::FromXYWH(0.0, 0.0, 100.0, 100.0));
   EXPECT_THAT(ElementIds(hits), ::testing::ElementsAre("label", "r1"));
+}
+
+TEST(EditorAppTest, MarqueeAndSelectAllTargetUseInstances) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <defs><g id="pair">
+        <rect id="source" width="10" height="10"/>
+        <rect x="30" width="10" height="10"/>
+      </g></defs>
+      <use id="first" href="#pair" x="40" y="20"/>
+      <use id="second" href="#pair" x="100" y="20"/>
+    </svg>)svg"));
+
+  EXPECT_THAT(ElementIds(app.selectableElements()), testing::ElementsAre("first", "second"));
+  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(38, 18, 14, 14))),
+              testing::ElementsAre("first"));
+  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(98, 18, 14, 14))),
+              testing::ElementsAre("second"));
+  EXPECT_THAT(app.hitTestRect(Box2d::FromXYWH(55, 18, 10, 14)), testing::IsEmpty());
+}
+
+TEST(EditorAppTest, UseMarqueeTestsThePaintedPathInsteadOfItsBoundingBox) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="140">
+      <defs>
+        <path id="triangle" d="M0 0 H40 L0 40 Z"/>
+        <circle id="circle" cx="20" cy="20" r="20"/>
+        <path id="stroke" d="M0 0 H30" fill="none" stroke="black" stroke-width="10"
+              stroke-linecap="square"/>
+      </defs>
+      <use id="triangle-instance" href="#triangle" x="10" y="10"/>
+      <use id="circle-instance" href="#circle" x="80" y="10"/>
+      <use id="stroke-instance" href="#stroke" x="20" y="90"/>
+    </svg>)svg"));
+
+  EXPECT_THAT(app.hitTestRect(Box2d::FromXYWH(43, 29, 14, 8)), testing::IsEmpty());
+  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(86, 14, 8, 4))),
+              testing::ElementsAre("circle-instance"));
+  EXPECT_THAT(app.hitTestRect(Box2d::FromXYWH(97, 27, 6, 6)), testing::IsEmpty());
+  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(12, 87, 6, 6))),
+              testing::ElementsAre("stroke-instance"));
+}
+
+TEST(EditorAppTest, IsolatedUseMarqueeRetainsItsShapeUnderRotation) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <defs><g id="definition"><rect id="source" x="1" y="1" width=".3" height=".3"/></g></defs>
+      <use id="instance" href="#definition" transform="translate(30 30) rotate(45)"/>
+    </svg>)svg"));
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterUseEdit(*instance));
+
+  EXPECT_THAT(app.hitTestRect(Box2d::FromXYWH(29, 29, 2, 2)), testing::IsEmpty());
+  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(29.5, 31.2, 1, 1))),
+              testing::ElementsAre("source"));
+}
+
+TEST(EditorAppTest, NestedUseIsolationIgnoresOverlappingSiblingsOutsideTheEditingScope) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <defs><g id="definition">
+        <g id="inner"><rect id="target" width="40" height="40"/></g>
+        <rect id="occluder" width="40" height="40"/>
+      </g></defs>
+      <use id="instance" href="#definition"/>
+    </svg>)svg"));
+  const auto instance = app.document().document().querySelector("#instance");
+  const auto inner = app.document().document().querySelector("#inner");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  ASSERT_THAT(inner, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterUseEdit(*instance));
+  ASSERT_TRUE(app.enterGroupEdit(*inner));
+
+  const auto hit = app.hitTest(Vector2d(20, 20));
+  ASSERT_THAT(hit, testing::Ne(std::nullopt));
+  EXPECT_EQ(hit->id(), "target");
+}
+
+TEST(EditorAppTest, UseTextHitGeometryUsesTheInstanceFontSize) {
+  if (!svg::IsTextBuiltIn()) {
+    GTEST_SKIP() << "Text is not built into this configuration";
+  }
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="300" height="100">
+      <defs><g id="definition"><text id="label" x="0" y="40">MMMMMMMM</text></g></defs>
+      <use id="instance" href="#definition" font-size="10"/>
+    </svg>)svg"));
+  auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterUseEdit(*instance));
+
+  EXPECT_FALSE(app.hitTest(Vector2d(250, 20)).has_value());
+  instance->setAttribute("font-size", "40");
+  const auto hit = app.hitTest(Vector2d(250, 20));
+  ASSERT_THAT(hit, testing::Ne(std::nullopt));
+  EXPECT_EQ(hit->id(), "label");
+  instance->setAttribute("font-size", "10");
+  EXPECT_FALSE(app.hitTest(Vector2d(250, 20)).has_value());
+}
+
+TEST(EditorAppTest, UseMarqueeDoesNotHitAnEmptyCornerOfARotatedImageBounds) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <defs>
+        <image id="image" width="20" height="20"
+          href="data:image/gif;base64,R0lGODlhAQABAIABAP8AAP///yH5BAEAAAEALAAAAAABAAEAAAICTAEAOw=="/>
+      </defs>
+      <use id="instance" href="#image" transform="translate(50 50) rotate(45)"/>
+    </svg>)svg"));
+  const Box2d emptyCorner = Box2d::FromXYWH(35, 50, 4, 4);
+  const Box2d imageEdge = Box2d::FromXYWH(38, 60, 8, 8);
+  EXPECT_THAT(app.hitTestRect(emptyCorner), testing::IsEmpty());
+  EXPECT_THAT(ElementIds(app.hitTestRect(imageEdge)), testing::ElementsAre("instance"));
+
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterUseEdit(*instance));
+  EXPECT_THAT(app.hitTestRect(emptyCorner), testing::IsEmpty());
+  EXPECT_THAT(ElementIds(app.hitTestRect(imageEdge)), testing::ElementsAre("image"));
 }
 
 TEST(EditorAppTest, HitTestRectReturnsEmptyWithoutDocument) {

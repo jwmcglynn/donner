@@ -406,6 +406,25 @@ public:
   /// passing `selectedElements().front()` is naming.
   bool enterGroupEdit(svg::SVGElement group);
 
+  /// Enter the shared definition of a rendered same-document use instance.
+  bool enterUseEdit(svg::SVGElement instance);
+
+  /// The instance through which the shared definition is being edited.
+  [[nodiscard]] const std::optional<svg::SVGElement>& focusedUse() const { return focusedUse_; }
+
+  /// Whether the isolation breadcrumb is at the shared definition's entry level.
+  [[nodiscard]] bool editingUseDefinition() const {
+    return focusedUse_ && useScopeDepth_ == previousEditingScopes_.size();
+  }
+
+  /// Map the definition's document space into the focused instance on the canvas.
+  [[nodiscard]] Transform2d focusedInstanceFromSource() const { return focusedInstanceFromSource_; }
+
+  /// The active focus bounds first, followed by other rendered uses of the same definition.
+  std::vector<Box2d> editingFocusBounds() const;
+  /// Source-to-instance mappings in the same active-then-shared order as the focus bounds.
+  std::vector<Transform2d> editingFocusInstanceTransforms() const;
+
   /// Exit one isolated editing level and select the group that was being edited.
   bool exitGroupEdit();
 
@@ -550,6 +569,9 @@ public:
   /// or `std::nullopt` if no element is hit. Coordinates are in the SVG
   /// canvas space (the same space as the root `<svg>` viewBox).
   [[nodiscard]] std::optional<svg::SVGGraphicsElement> hitTest(const Vector2d& documentPoint);
+
+  /// Selectable painted objects at the point, front to back within the active editing scope.
+  [[nodiscard]] std::vector<svg::SVGGraphicsElement> xrayHits(const Vector2d& documentPoint);
 
   /// Find every geometry element whose painted shape intersects `documentRect`. Used by marquee
   /// selection. Returns elements in document order (root-to-leaf depth-first), so callers that care
@@ -754,6 +776,10 @@ private:
   /// single-element compatibility accessor can hand out a reference.
   std::optional<svg::SVGElement> cachedFirstSelection_;
   std::optional<svg::SVGElement> editingScope_;
+  std::vector<std::optional<svg::SVGElement>> previousEditingScopes_;
+  std::optional<svg::SVGElement> focusedUse_;
+  std::size_t useScopeDepth_ = 0;
+  Transform2d focusedInstanceFromSource_;
   UndoTimeline undoTimeline_;
 
   // Lazily-rebuilt hit-test controller. Recreated whenever the document's

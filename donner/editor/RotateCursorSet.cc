@@ -351,6 +351,10 @@ std::string EditorCursorSvg(EditorCursorVariant variant) {
     const ResourceLease bytes(embedded::kSelectCursorSvg);
     return std::string(bytes.text());
   }
+  if (cursor == EditorCursor::DirectSelect) {
+    const ResourceLease bytes(embedded::kDirectSelectCursorSvg);
+    return std::string(bytes.text());
+  }
   if (cursor == EditorCursor::PathModify) {
     const ResourceLease bytes(embedded::kPathModifyCursorSvg);
     return std::string(bytes.text());
@@ -367,21 +371,33 @@ std::string EditorCursorSvg(EditorCursorVariant variant) {
 
 namespace {
 #if defined(__EMSCRIPTEN__)
-std::string_view BrowserCursorFallback(EditorCursor cursor, SelectionTransformCorner corner) {
+std::string_view ScaleCursorFallback(SelectionTransformCorner corner) {
+  const bool diagonalDown = corner == SelectionTransformCorner::TopLeft ||
+                            corner == SelectionTransformCorner::BottomRight;
+  return diagonalDown ? "nwse-resize" : "nesw-resize";
+}
+
+bool UsesCrosshairFallback(EditorCursor cursor) {
   switch (cursor) {
-    case EditorCursor::Select: return "default";
-    default: return "text";
     case EditorCursor::Pen:
     case EditorCursor::PenAdd:
     case EditorCursor::PenRemove:
     case EditorCursor::PenClose:
-    case EditorCursor::PathModify: return "crosshair";
+    case EditorCursor::PathModify: return true;
+    default: return false;
+  }
+}
+
+std::string_view BrowserCursorFallback(EditorCursor cursor, SelectionTransformCorner corner) {
+  if (UsesCrosshairFallback(cursor)) {
+    return "crosshair";
+  }
+  switch (cursor) {
+    case EditorCursor::Select:
+    case EditorCursor::DirectSelect: return "default";
+    default: return "text";
     case EditorCursor::Rotate: return "all-scroll";
-    case EditorCursor::Scale:
-      return corner == SelectionTransformCorner::TopLeft ||
-                     corner == SelectionTransformCorner::BottomRight
-                 ? "nwse-resize"
-                 : "nesw-resize";
+    case EditorCursor::Scale: return ScaleCursorFallback(corner);
     case EditorCursor::PanOpen: return "grab";
     case EditorCursor::PanClosed: return "grabbing";
   }
@@ -549,7 +565,8 @@ std::optional<RotateCursorImage> RenderPenCursorImage(
 
 CursorHotspot HotspotForCursor(EditorCursor cursor) {
   switch (cursor) {
-    case EditorCursor::Select: return CursorHotspot{5, 4};
+    case EditorCursor::Select:
+    case EditorCursor::DirectSelect: return CursorHotspot{5, 4};
     case EditorCursor::Pen:
     case EditorCursor::PenAdd:
     case EditorCursor::PenRemove:
@@ -650,6 +667,8 @@ bool RotateCursorSet::initialize(GLFWwindow* window,
   const CursorHotspot pathModifyHotspot = HotspotForCursor(EditorCursor::PathModify);
   specs.push_back({SizedCursorSvg(embedded::kSelectCursorSvg), selectHotspot.x, selectHotspot.y,
                    &selectCursor_});
+  specs.push_back({SizedCursorSvg(embedded::kDirectSelectCursorSvg), selectHotspot.x,
+                   selectHotspot.y, &directSelectCursor_});
   specs.push_back({SizedCursorSvg(embedded::kPathModifyCursorSvg), pathModifyHotspot.x,
                    pathModifyHotspot.y, &pathModifyCursor_});
 
@@ -756,22 +775,24 @@ bool RotateCursorSet::setScaleCursor(SelectionTransformCorner corner) {
   return true;
 }
 
-bool RotateCursorSet::setSelectCursor() {
+bool RotateCursorSet::setSelectCursor(bool direct) {
   if (!valid_ || window_ == nullptr) {
     return false;
   }
 
 #if defined(__EMSCRIPTEN__)
-  if (!ApplyBrowserCursorVariant(EditorCursor::Select, SelectionTransformCorner::TopLeft)) {
+  if (!ApplyBrowserCursorVariant(direct ? EditorCursor::DirectSelect : EditorCursor::Select,
+                                 SelectionTransformCorner::TopLeft)) {
     return false;
   }
 #else
-  if (selectCursor_ == nullptr) {
+  GLFWcursor* cursor = direct ? directSelectCursor_ : selectCursor_;
+  if (cursor == nullptr) {
     return false;
   }
-  glfwSetCursor(window_, selectCursor_);
+  glfwSetCursor(window_, cursor);
 #endif
-  activeCursor_ = EditorCursorVariant{EditorCursor::Select};
+  activeCursor_ = EditorCursorVariant{direct ? EditorCursor::DirectSelect : EditorCursor::Select};
   return true;
 }
 
@@ -902,6 +923,7 @@ void RotateCursorSet::destroy() {
     destroyOne(cursor);
   }
   destroyOne(selectCursor_);
+  destroyOne(directSelectCursor_);
   destroyOne(pathModifyCursor_);
   destroyOne(textCursor_);
 #endif

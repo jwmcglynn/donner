@@ -2704,6 +2704,8 @@ test("Geode crown face paints at each held pointer position before release", asy
     x: viewport.documentX + x * viewport.documentWidth / 1536,
     y: viewport.documentY + y * viewport.documentHeight / 1024,
   });
+  // Direct Selection targets the crown face inside its artwork group.
+  await page.keyboard.press("a");
   // Native hit-testing identifies this interior point as #central-crown-face-2.
   const press = screenFromDocument(537, 498);
   const crop = { x: press.x - 50, y: press.y - 45, width: 145, height: 105 };
@@ -2858,7 +2860,9 @@ test("Geode crown face paints at each held pointer position before release", asy
         `Geode crown content did not leave its old interior during held move ${delta}`,
       )
         .toBe(false);
-      const staticControlRegion = { x: 115, y: 70, width: 15, height: 15 };
+      // The dark facets below and left of the crown stay visible throughout both held moves.
+      // The bright rim to the right carries a clip guide that changes during the drag.
+      const staticControlRegion = { x: 3, y: 67, width: 20, height: 24 };
       const staticControlComparison = comparePngBuffers(
         cropLocalCssPng(held, crop, staticControlRegion),
         cropLocalCssPng(baseline, crop, staticControlRegion),

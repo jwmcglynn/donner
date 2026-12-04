@@ -2,10 +2,54 @@
 
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/UseReference.h"
+#include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
+#include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
+
+std::optional<SVGUseElement::InstanceReference> SVGUseElement::instanceReference() const {
+  [[maybe_unused]] const auto access = handle_.writeAccess();
+  restoreStandaloneState();
+  Registry& registry = *handle_.registry();
+  const auto reference = components::RenderingContext(registry).useReference(handle_.entity());
+  if (!reference) {
+    return std::nullopt;
+  }
+  const auto& [source, instanceFromSource] = *reference;
+  const auto* lifetime = registry.try_get<components::NodeLifetimeComponent>(source);
+  if (!lifetime || lifetime->treeState != components::NodeLifetimeComponent::TreeState::Attached) {
+    return std::nullopt;
+  }
+  return InstanceReference{SVGElement(EntityHandle(registry, source)), instanceFromSource};
+}
+
+std::optional<Box2d> SVGUseElement::worldBounds() const {
+  [[maybe_unused]] const auto access = handle_.writeAccess();
+  restoreStandaloneState();
+  return components::RenderingContext(*handle_.registry()).useWorldBounds(handle_.entity());
+}
+
+std::vector<Box2d> SVGUseElement::sharedInstanceWorldBounds() const {
+  [[maybe_unused]] const auto access = handle_.writeAccess();
+  restoreStandaloneState();
+  return components::RenderingContext(*handle_.registry()).sharedUseWorldBounds(handle_.entity());
+}
+
+std::vector<Transform2d> SVGUseElement::sharedInstanceTransforms() const {
+  [[maybe_unused]] const auto access = handle_.writeAccess();
+  restoreStandaloneState();
+  return components::RenderingContext(*handle_.registry()).sharedUseTransforms(handle_.entity());
+}
+
+bool SVGUseElement::intersectsWorldRect(const Box2d& rect) const {
+  [[maybe_unused]] const auto access = handle_.writeAccess();
+  restoreStandaloneState();
+  return !components::RenderingContext(*handle_.registry())
+              .findUseIntersections(handle_.entity(), rect, /*maximumHits=*/1)
+              .empty();
+}
 
 SVGUseElement SVGUseElement::CreateOn(EntityHandle handle) {
   CreateEntityOn(handle, Tag, Type);

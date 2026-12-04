@@ -237,11 +237,15 @@ void RejectPositiveExtentEmptyOutline(const Path& source, CircleClipGeometryBudg
   }
 }
 
-std::optional<Box2d> StrokeBounds(EntityHandle styleHandle, const Path& centerline,
-                                  const Transform2d& worldFromGeometry,
-                                  const Transform2d& targetFromWorld,
-                                  CircleClipGeometryBudget* budget, bool geometryMustStayLocal,
-                                  bool& failed) {
+struct StrokeOutline {
+  Path path;
+  Transform2d worldFromOutline;
+};
+
+std::optional<StrokeOutline> MakeStrokeOutline(EntityHandle styleHandle, const Path& centerline,
+                                               const Transform2d& worldFromGeometry,
+                                               CircleClipGeometryBudget* budget,
+                                               bool geometryMustStayLocal, bool& failed) {
   const auto* style = styleHandle.try_get<ComputedStyleComponent>();
   if (!style || !style->properties()) {
     return std::nullopt;
@@ -264,7 +268,7 @@ std::optional<Box2d> StrokeBounds(EntityHandle styleHandle, const Path& centerli
   if (!strokeSource) {
     return std::nullopt;
   }
-  const Path outline = strokeSource->strokeToFill(*strokeStyle, Path::kLocalFlattenTolerance);
+  Path outline = strokeSource->strokeToFill(*strokeStyle, Path::kLocalFlattenTolerance);
   if (outline.empty()) {
     RejectPositiveExtentEmptyOutline(*strokeSource, budget, failed);
     return std::nullopt;
@@ -273,9 +277,20 @@ std::optional<Box2d> StrokeBounds(EntityHandle styleHandle, const Path& centerli
     failed = true;
     return std::nullopt;
   }
-  const Transform2d targetFromOutline =
-      hostSpace ? targetFromWorld : worldFromGeometry * targetFromWorld;
-  return outline.transformed(targetFromOutline).bounds();
+  return StrokeOutline{std::move(outline), hostSpace ? Transform2d() : worldFromGeometry};
+}
+
+std::optional<Box2d> StrokeBounds(EntityHandle styleHandle, const Path& centerline,
+                                  const Transform2d& worldFromGeometry,
+                                  const Transform2d& targetFromWorld,
+                                  CircleClipGeometryBudget* budget, bool geometryMustStayLocal,
+                                  bool& failed) {
+  const auto outline = MakeStrokeOutline(styleHandle, centerline, worldFromGeometry, budget,
+                                         geometryMustStayLocal, failed);
+  if (!outline) {
+    return std::nullopt;
+  }
+  return outline->path.transformed(outline->worldFromOutline * targetFromWorld).bounds();
 }
 
 constexpr std::array<std::string_view, 13> kShapeLengthAttributes = {
@@ -1057,6 +1072,16 @@ private:
 
 }  // namespace
 
+double ResolveComputedStrokeWidth(EntityHandle handle) {
+  const auto* style = handle.try_get<ComputedStyleComponent>();
+  if (style == nullptr || style->properties() == nullptr) {
+    return 0.0;
+  }
+  return style->properties()->strokeWidth.get().value().toPixels(
+      LayoutSystem().getViewBox(handle), fontMetricsForElement(*handle.registry(), handle.entity()),
+      Lengthd::Extent::Mixed);
+}
+
 EntityHandle ShapeSystem::geometryHandle(EntityHandle instance) {
   const auto* shadow = instance.try_get<ShadowEntityComponent>();
   if (!shadow) {
@@ -1174,6 +1199,14 @@ bool ShapeSystem::collectShapeGeometry(EntityHandle handle, const Transform2d& s
     return false;
   }
   return true;
+}
+
+Path ShapeSystem::strokeOutlineInWorld(EntityHandle handle, const Path& path,
+                                       const Transform2d& worldFromPath) {
+  bool failed = false;
+  const auto outline = MakeStrokeOutline(handle, path, worldFromPath, nullptr,
+                                         /*geometryMustStayLocal=*/false, failed);
+  return outline ? outline->path.transformed(outline->worldFromOutline) : Path();
 }
 
 std::optional<Box2d> ShapeSystem::getStrokeBounds(EntityHandle handle) {
@@ -1326,8 +1359,8 @@ std::optional<Box2d> ShapeSystem::getCircleReferenceBox(EntityHandle handle,
   return std::nullopt;
 }
 
-std::optional<Box2d> ShapeSystem::getShapeWorldBounds(EntityHandle handle) {
-  return getTransformedShapeBounds(handle, Transform2d());
+std::optional<Box2d> ShapeSystem::getShapeWorldBounds(EntityHandle handle, bool includeStroke) {
+  return getTransformedShapeBounds(handle, Transform2d(), includeStroke);
 }
 
 bool ShapeSystem::pathFillIntersects(EntityHandle handle, const Vector2d& point,

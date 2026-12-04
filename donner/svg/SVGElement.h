@@ -267,6 +267,7 @@ class SVGElement {
   friend class donner::editor::CapturedPresentation;
   friend class parser::AttributeParser;
   friend class DonnerController;
+  friend class SVGUseElement;
   friend class SVGDocument;
 
 protected:

@@ -29,7 +29,7 @@ struct LayerGoldenCase {
 };
 
 constexpr std::array<LayerGoldenCase, 10> kDonnerSplashLayerCases = {{
-    {"svg > g", "root_group",
+    {"svg", "document",
      "donner/editor/tests/testdata/layer_thumbnails/donner_splash_root_group.png"},
     {"#Background", "Background",
      "donner/editor/tests/testdata/layer_thumbnails/donner_splash_background.png"},
@@ -98,7 +98,9 @@ TEST(LayerThumbnailGoldenTest, DonnerSplashLayerThumbnailsMatchGoldens) {
           : PixelmatchIdentityParams();
 
   for (const LayerGoldenCase& testCase : kDonnerSplashLayerCases) {
-    std::optional<svg::SVGElement> element = document.querySelector(testCase.selector);
+    std::optional<svg::SVGElement> element =
+        testCase.selector == "svg" ? std::optional<svg::SVGElement>(document.svgElement())
+                                   : document.querySelector(testCase.selector);
     ASSERT_TRUE(element.has_value()) << "Missing layer selector " << testCase.selector;
 
     const svg::RendererBitmap bitmap =

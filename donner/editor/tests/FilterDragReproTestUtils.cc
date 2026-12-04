@@ -426,8 +426,10 @@ void RunFilterDragReproScenario(FilterDragReproResult* out, FilterDragReproRepla
   const donner::tests::RequiredRunfile reproFile =
       donner::tests::ResolveRequiredRunfile("donner/editor/tests/filter_drag_repro.rnr");
   DONNER_REQUIRE_RUNFILE(reproFile);
+  // The v1 recording stores pointer coordinates without a document snapshot. Keep the source
+  // shipped with the original replay so later layer edits cannot change its drag targets.
   const donner::tests::RequiredRunfile svgFile =
-      donner::tests::ResolveRequiredRunfile("donner_splash.svg");
+      donner::tests::ResolveRequiredRunfile("donner/editor/tests/filter_drag_repro.svg");
   DONNER_REQUIRE_RUNFILE(svgFile);
 
   ReplayResults r = ReplayRepro(reproFile.path, svgFile.path, mode);

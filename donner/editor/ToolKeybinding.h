@@ -16,10 +16,11 @@ namespace donner::editor {
 /// The editor's interactive tools. Mirrors `EditorShell::ActiveTool` one-to-one;
 /// kept as a standalone enum so the keybinding mapping is testable in isolation.
 enum class ToolId : std::uint8_t {
-  Select,      ///< Selection / Arrow tool.
-  Pen,         ///< Pen (path) tool.
-  Text,        ///< Type / Text tool.
-  Eyedropper,  ///< Document pixel picker.
+  Select,        ///< Group-aware selection tool.
+  DirectSelect,  ///< Select individual shapes through groups.
+  Pen,           ///< Pen (path) tool.
+  Text,          ///< Type / Text tool.
+  Eyedropper,    ///< Document pixel picker.
 };
 
 /// Display label and single-key shortcut for a tool. `key` is the binding
@@ -30,9 +31,7 @@ struct ToolKeybinding {
   char key = '\0';         //!< Single-character keyboard binding, or zero when none is assigned.
 };
 
-/// The full toolbar tool list in display (top-to-bottom) order. The single
-/// source of truth shared by the toolbar buttons, the tooltip text, and the
-/// keyboard shortcut handler.
+/// Top-level palette slots. Selection also hosts X-ray Selection in its flyout.
 inline constexpr std::array<ToolId, 4> kToolbarTools = {
     ToolId::Select,
     ToolId::Pen,
@@ -44,6 +43,7 @@ inline constexpr std::array<ToolId, 4> kToolbarTools = {
 [[nodiscard]] constexpr ToolKeybinding KeybindingForTool(ToolId tool) {
   switch (tool) {
     case ToolId::Select: return ToolKeybinding{"Selection", 'V'};
+    case ToolId::DirectSelect: return ToolKeybinding{"X-ray Selection", 'A'};
     case ToolId::Pen: return ToolKeybinding{"Pen", 'P'};
     case ToolId::Text: return ToolKeybinding{"Type", 'T'};
     case ToolId::Eyedropper: return ToolKeybinding{"Eyedropper", 'I'};

@@ -31,6 +31,7 @@
 #include "donner/editor/PresentationPose.h"
 #include "donner/editor/SelectionTransformHandles.h"
 #include "donner/editor/Tool.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGTextElement.h"
 
 namespace donner::svg {
@@ -278,7 +279,7 @@ private:
                                       const Vector2d& documentPoint);
   void loadExistingTextContentAndStyles(const svg::SVGTextElement& text);
   void loadExistingTextGeometry(const svg::SVGTextElement& text);
-  [[nodiscard]] bool handleEditingMouseDown(const Vector2d& documentPoint,
+  [[nodiscard]] bool handleEditingMouseDown(EditorApp& editor, const Vector2d& documentPoint,
                                             MouseModifiers modifiers);
   void placeCaretFromPointer(std::size_t index, bool extendSelection);
   /// Caret index nearest @p documentPoint inside the session's text line
@@ -287,6 +288,8 @@ private:
   /// the nearest caret position for continuous pointer selection.
   [[nodiscard]] std::optional<std::size_t> caretIndexAtPoint(const Vector2d& documentPoint,
                                                              bool clampToNearestLine = false) const;
+  [[nodiscard]] std::optional<svg::DonnerController::TextOccurrenceGeometry>
+  textOccurrenceGeometry() const;
   /// Delete the active text range and collapse the caret to its start.
   /// Returns true when content was removed.
   bool deleteSelection();
@@ -299,6 +302,17 @@ private:
   /// text, or the font em-box bounds for point text. Nullopt when no glyph
   /// geometry exists and no box is authored.
   [[nodiscard]] std::optional<Box2d> sessionFrameLocal() const;
+  /// The frame currently presented for interaction: occurrence geometry while editing a focused
+  /// use, otherwise the authored session frame.
+  [[nodiscard]] std::optional<Box2d> visibleSessionFrameLocal() const;
+  [[nodiscard]] std::optional<Box2d> visibleSessionFrameLocal(
+      const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence) const;
+  /// Frame eligible for resize/rotate handles. Hidden point frames still participate in caret
+  /// placement but never begin a transform gesture.
+  [[nodiscard]] std::optional<Box2d> interactiveSessionFrameLocal() const;
+  [[nodiscard]] SelectionTransformHandleIntent frameHandleIntentAtFrame(
+      const Vector2d& documentPoint, double pixelsPerDocUnit, bool includeRotate,
+      const Box2d& frameLocal) const;
   /// Start a frame resize/rotate when @p documentPoint lands on the session
   /// frame's transform handles. Returns true when a gesture began.
   bool beginFrameGestureAtPoint(const Vector2d& documentPoint, MouseModifiers modifiers);
@@ -366,6 +380,7 @@ private:
   Vector2d rotateCenterDoc_ = Vector2d::Zero();
   /// The session's `<text>` element (valid in Editing).
   std::optional<svg::SVGTextElement> sessionText_;
+  EditorApp* sessionEditor_ = nullptr;  //!< Editor owning the active synchronous session.
   /// True when the session created its `<text>` element (a click-away with
   /// empty content silently deletes it); false when the session edits an
   /// existing element (emptying it deletes it as an undoable edit).

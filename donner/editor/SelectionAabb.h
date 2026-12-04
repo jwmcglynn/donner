@@ -9,10 +9,13 @@
 #include <vector>
 
 #include "donner/base/Box.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGGeometryElement.h"
+#include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/SVGUseElement.h"
 
 namespace donner::editor {
 
@@ -39,6 +42,9 @@ namespace donner::editor {
 [[nodiscard]] std::vector<svg::SVGImageElement> CollectRenderableImages(
     const svg::SVGElement& root);
 
+/// Collect document-space bounds for use instances in the authored subtree.
+[[nodiscard]] std::vector<Box2d> CollectRenderableUseBounds(const svg::SVGElement& root);
+
 /// Entity-local layout rectangle of @p image, or nullopt when display:none, singular, or empty.
 [[nodiscard]] std::optional<Box2d> ImageLocalFrameBounds(const svg::SVGImageElement& image);
 
@@ -64,6 +70,13 @@ namespace donner::editor {
 /// text's `x`/`y` origin. Nullopt for point text.
 [[nodiscard]] std::optional<Box2d> AuthoredTextBoxLocal(const svg::SVGTextElement& text);
 
+/// Text frame currently rendered for one focused-use occurrence, preserving an authored editor
+/// box and expanding it by the occurrence's resolved stroke ink.
+[[nodiscard]] std::optional<Box2d> TextOccurrenceFrameLocal(
+    const svg::SVGTextElement& text,
+    const svg::DonnerController::TextOccurrenceGeometry& occurrence,
+    const Transform2d& documentFromText);
+
 /// Document-space frame of @p text: the authored text box when present (the
 /// region the user dragged out), otherwise the full laid-out object bounds of
 /// a point-text span. Visible stroke extent is included. This is the rect that
@@ -81,6 +94,26 @@ namespace donner::editor {
 ///   element that has geometry).
 [[nodiscard]] std::vector<Box2d> SnapshotSelectionWorldBounds(
     std::span<const svg::SVGElement> selection);
+
+/// Snapshot selection bounds after applying an affine mapping to the underlying leaf geometry.
+/// Unlike transforming an existing AABB, this preserves cancellation between source and instance
+/// rotations or skews before taking the final document-space envelope.
+[[nodiscard]] std::vector<Box2d> SnapshotSelectionWorldBoundsTransformed(
+    std::span<const svg::SVGElement> selection, const Transform2d& documentFromSourceDocument);
+
+/// Snapshot selected leaf geometry using one `<use>` occurrence's resolved text layout.
+[[nodiscard]] std::vector<Box2d> SnapshotSelectionWorldBoundsForUse(
+    std::span<const svg::SVGElement> selection, svg::SVGGraphicsElement use,
+    const Transform2d& documentFromSourceDocument);
+
+/// Capture a hit inside a use instance, using only that source element's rendered geometry.
+[[nodiscard]] Path SnapshotXrayOutlineForOccurrence(svg::SVGGraphicsElement use,
+                                                    const svg::SVGElement& selected,
+                                                    const Transform2d& documentFromSourceDocument);
+
+/// Capture the actual document-space geometry silhouette of a rendered `<use>` occurrence.
+/// Falls back to occurrence bounds when the instance contains no path geometry.
+[[nodiscard]] Path SnapshotXrayOutlineForUse(svg::SVGUseElement use);
 
 /// Capture owning geometry for predicting a group's painted bounds under a positive,
 /// document-axis scale and translation, without mutating the document. Host-space strokes
@@ -121,6 +154,15 @@ struct SelectionBoundsCache {
       std::numeric_limits<std::uint64_t>::max();  //!< Document frame version of the most recent
                                                   //!< bounds refresh.
 };
+
+/// Capture the bounds of the leaves within a scope that are outside the moving selection.
+std::optional<Box2d> SnapshotStationaryScopeBounds(const svg::SVGElement& scope,
+                                                   std::span<const svg::SVGElement> moving);
+
+/// Stationary scope bounds in active-then-shared focused-use occurrence order.
+std::vector<std::optional<Box2d>> SnapshotStationaryScopeBoundsForUse(
+    const svg::SVGElement& scope, std::span<const svg::SVGElement> moving,
+    const svg::SVGGraphicsElement& use);
 
 /// Promote pending bounds when the corresponding document bitmap is visible.
 void PromoteSelectionBoundsIfReady(SelectionBoundsCache& cache, std::uint64_t displayedDocVersion);

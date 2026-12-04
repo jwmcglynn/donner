@@ -165,6 +165,30 @@ public:
    */
   std::optional<Box2d> getWorldBounds(Entity entity);
 
+  /// The reference source and the mapping from source document space to this instance.
+  std::optional<std::pair<Entity, Transform2d>> useReference(Entity use);
+
+  /// Document-space bounds, including stroke, of an instantiated use's shadow content.
+  std::optional<Box2d> useWorldBounds(Entity use);
+
+  /// Bounds of other rendered occurrences of the same use definition.
+  std::vector<Box2d> sharedUseWorldBounds(Entity use);
+  std::vector<Transform2d> sharedUseTransforms(Entity use);
+
+  /// World bounds of authored elements as instantiated inside one `<use>` occurrence.
+  std::vector<std::optional<Box2d>> useContentWorldBounds(Entity use,
+                                                          std::span<const Entity> lightEntities);
+  /// Union requested light-DOM content separately in the active use and every shared occurrence.
+  std::vector<std::optional<Box2d>> sharedUseContentWorldBounds(
+      Entity use, std::span<const Entity> lightEntities);
+
+  /// Find painted leaves of an instantiated use intersecting a document-space marquee.
+  std::vector<Entity> findUseIntersections(Entity use, const Box2d& rect,
+                                           std::size_t maximumHits = 65536);
+
+  /// Light DOM counterparts of the hit's shadow ancestors, in event order.
+  static std::vector<Entity> ShadowEventPath(const Registry& registry, Entity hit);
+
   /**
    * Invalidate the rendering tree, forcing it to be recreated on the next render.
    */

@@ -282,13 +282,14 @@ independent of the active renderer.
 - \ref donner::svg::DonnerController::hitTestLink returns the hyperlink (\ref donner::svg::SVGAElement
   "&lt;a&gt;") at a point, if any.
 
-`hitTestLink` implements the SVG enclosing-`<a>` semantics: a point over any descendant of an `<a>`
-resolves to that link, so the whole subtree of a link is clickable. Donner never navigates; it
-returns the link target verbatim (a raw `href` such as `"#section"`, `"../other.svg"`, or an
-absolute URL) and the embedding application resolves and follows it. The query is stateless rather
-than a navigation callback, so the application calls it from its own pointer events and uses the
-same call for a click (activate the link) and for hover (show a pointer cursor, a hover highlight,
-or a tooltip).
+`hitTestLink` returns the nearest enclosing `<a>` with an authored destination. When a point
+hits content rendered through `<use>`, the query checks links in the instantiated branch
+before checking the ancestors of the authored `<use>`. The returned `hitElement` is the
+authored `<use>` in that case.
+
+The library returns the raw `href` so the embedding application can resolve it against the
+document's base URL and decide how to navigate. The same query serves click activation and
+hover affordances such as a pointer cursor or tooltip.
 
 ```cpp
 donner::svg::DonnerController controller(document);

@@ -236,6 +236,15 @@ public:
   /// Return the ink bounds for the text subtree rooted at \p handle.
   Box2d computedInkBounds(EntityHandle handle) const;
 
+  /// Return occurrence-specific ink bounds using the styles inherited by one shadow instance.
+  /// @param handle Authored text subtree to measure.
+  /// @param styleContext Authored-to-occurrence style mapping for the rendered instance.
+  Box2d computedInkBounds(EntityHandle handle, const TextStyleContext& styleContext) const;
+
+  /// Compute transient character and frame geometry for one styled shadow occurrence.
+  components::ComputedTextGeometryComponent occurrenceGeometry(
+      EntityHandle handle, const TextStyleContext& styleContext) const;
+
   /// Return the object bounding box for the text subtree rooted at \p handle.
   Box2d computedObjectBoundingBox(EntityHandle handle) const;
 

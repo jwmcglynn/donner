@@ -991,7 +991,8 @@ bool AnimationSystem::dispatchMouseEvent(Registry& registry, Entity targetEntity
 }
 
 bool AnimationSystem::dispatchEvent(Registry& registry, Entity targetEntity, std::string_view name,
-                                    bool bubbles, double documentTime) {
+                                    bool bubbles, double documentTime,
+                                    std::span<const Entity> instancePath) {
   if (name.empty() || name.size() > 128 || !registry.valid(targetEntity) ||
       !std::isfinite(documentTime)) {
     return false;
@@ -1002,7 +1003,10 @@ bool AnimationSystem::dispatchEvent(Registry& registry, Entity targetEntity, std
   if (!ResolveAnimationTimeline(registry, animations, documentTime, budget)) {
     return false;
   }
-  const auto path = MouseEventPath(registry, targetEntity, bubbles);
+  auto path = MouseEventPath(registry, targetEntity, bubbles);
+  for (Entity instanceSource : instancePath) {
+    path.insert(instanceSource);
+  }
   std::vector<PendingAnimationEvent> pending;
   for (Entity entity : animations) {
     const auto& timing = registry.get<AnimationTimingComponent>(entity);

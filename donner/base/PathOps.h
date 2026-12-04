@@ -67,4 +67,9 @@ struct PathBooleanResult {
 PathBooleanResult ApplyPathBoolean(PathBooleanOp op, std::span<const PathBooleanInput> inputs,
                                    const PathBooleanOptions& options = {});
 
+/// Whether a filled path touches a rectangle in the target space. A rectangle entirely inside
+/// the fill selects the path only when the path boundary enters it.
+bool FilledPathIntersectsRect(const Path& path, FillRule fillRule,
+                              const Transform2d& targetFromPath, const Box2d& rect);
+
 }  // namespace donner

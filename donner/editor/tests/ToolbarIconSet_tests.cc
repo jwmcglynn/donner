@@ -41,13 +41,16 @@ std::size_t CountOpaqueBlackPixels(const svg::RendererBitmap& bitmap) {
   return count;
 }
 
-std::size_t CountOpaqueWhitePixels(const svg::RendererBitmap& bitmap) {
+std::size_t CountOpaqueHighlightPixels(const svg::RendererBitmap& bitmap, ToolbarIcon icon) {
   std::size_t count = 0;
   for (int y = 0; y < bitmap.dimensions.y; ++y) {
     const unsigned char* row = bitmap.pixels.data() + static_cast<std::size_t>(y) * bitmap.rowBytes;
     for (int x = 0; x < bitmap.dimensions.x; ++x) {
       const unsigned char* pixel = row + static_cast<std::size_t>(x) * 4u;
-      if (pixel[3] > 220 && pixel[0] > 220 && pixel[1] > 220 && pixel[2] > 220) {
+      const bool highlight = icon == ToolbarIcon::DirectSelect
+                                 ? pixel[1] > 200 && pixel[0] < 155 && pixel[2] < 190
+                                 : pixel[0] > 220 && pixel[1] > 220 && pixel[2] > 220;
+      if (pixel[3] > 220 && highlight) {
         ++count;
       }
     }
@@ -149,7 +152,8 @@ TEST(ToolbarIconSet, EveryIconRastersToUnclippedTwoToneArtwork) {
     EXPECT_GT(bitmap->dimensions.y, 0);
     EXPECT_GT(CountVisiblePixels(*bitmap), 100u) << "icon index " << static_cast<int>(icon);
     EXPECT_GT(CountOpaqueBlackPixels(*bitmap), 20u) << "icon index " << static_cast<int>(icon);
-    EXPECT_GT(CountOpaqueWhitePixels(*bitmap), 20u) << "icon index " << static_cast<int>(icon);
+    EXPECT_GT(CountOpaqueHighlightPixels(*bitmap, icon), 20u)
+        << "icon index " << static_cast<int>(icon);
     EXPECT_FALSE(HasVisibleEdgePixel(*bitmap)) << "icon index " << static_cast<int>(icon);
   }
 }

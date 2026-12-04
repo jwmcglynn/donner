@@ -35,8 +35,10 @@ constexpr std::string_view kCompositeSiblingSvg =
              <feGaussianBlur stdDeviation="1"/>
            </filter>
          </defs>
-         <g id="anchor" filter="url(#halo)">
-           <rect id="anchor_leaf" x="10" y="10" width="20" height="20" fill="black"/>
+         <g id="layer">
+           <g id="anchor" filter="url(#halo)">
+             <rect id="anchor_leaf" x="10" y="10" width="20" height="20" fill="black"/>
+           </g>
          </g>
          <g id="peer_contained">
            <rect id="peer_contained_leaf" x="20" y="10" width="12" height="20" fill="cyan"/>
@@ -320,14 +322,14 @@ TEST_F(SelectToolTest, ClickInsideFilterGroupSelectsTheGroupNotSiblings) {
   EXPECT_DOUBLE_EQ(transformOf("#peer_excluded").data[5], 0.0);
 }
 
-TEST_F(SelectToolTest, NonCompositingGroupSelectsLeafNotGroup) {
+TEST_F(SelectToolTest, TopLevelLayersAllowSelectionOfTheirDirectShapes) {
   loadSvg(kPlainGroupSiblingSvg);
 
   quickClick(Vector2d(12.0, 20.0));
 
   ASSERT_EQ(app.selectedElements().size(), 1u);
   EXPECT_THAT(selectedElementIds(), testing::ElementsAre("plain_leaf"))
-      << "plain `<g>` is not a compositing object - select the leaf path";
+      << "A top-level layer does not become the selected object";
 
   drag(Vector2d(12.0, 20.0), Vector2d(32.0, 40.0));
   ASSERT_TRUE(app.flushFrame());
@@ -336,6 +338,131 @@ TEST_F(SelectToolTest, NonCompositingGroupSelectsLeafNotGroup) {
   EXPECT_DOUBLE_EQ(transformOf("#plain_leaf").data[5], 20.0);
   EXPECT_DOUBLE_EQ(transformOf("#plain_peer").data[4], 0.0);
   EXPECT_DOUBLE_EQ(transformOf("#plain_peer").data[5], 0.0);
+}
+
+TEST_F(SelectToolTest, SelectAndDirectSelectTreatLayerGroupsDifferently) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">
+    <g id="layer"><g id="group"><rect id="shape" x="10" y="10" width="40" height="40"/></g></g>
+  </svg>)svg");
+  quickClick(Vector2d(25, 25));
+  EXPECT_THAT(selectedElementIds(), testing::ElementsAre("group"));
+
+  app.clearSelection();
+  tool.setDirectSelection(true);
+  quickClick(Vector2d(25, 25));
+  EXPECT_THAT(selectedElementIds(), testing::ElementsAre("shape"));
+}
+
+TEST_F(SelectToolTest, XrayStackRespectsShapeGeometryLocksAndInstanceIsolation) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100">
+    <defs><g id="tile"><rect id="back" width="40" height="40"/>
+      <circle id="front" cx="20" cy="20" r="15"/></g></defs>
+    <rect id="paper" width="160" height="100"/>
+    <g id="layer"><g><use id="stamp" x="50" y="10" href="#tile"/></g></g>
+    <rect width="160" height="100" data-donner-locked="true"/>
+  </svg>)svg");
+  const auto hits = [&](double x, double y) {
+    std::vector<std::string> ids;
+    for (const auto& hit : app.xrayHits(Vector2d(x, y))) {
+      ids.push_back(hit.withReadAccess(
+          [&](svg::DocumentReadAccess&, EntityHandle) { return std::string(hit.id()); }));
+    }
+    return ids;
+  };
+  EXPECT_THAT(hits(70, 30), testing::ElementsAre("stamp", "paper"));
+  ASSERT_TRUE(app.enterGroupEdit(elementById("#layer")));
+  EXPECT_THAT(hits(70, 30), testing::ElementsAre("stamp"));
+  ASSERT_TRUE(app.enterUseEdit(elementById("#stamp")));
+  EXPECT_THAT(hits(70, 30), testing::ElementsAre("front", "back"));
+  EXPECT_THAT(hits(51, 11), testing::ElementsAre("back"));
+  EXPECT_THAT(hits(10, 10), testing::IsEmpty());
+}
+
+TEST_F(SelectToolTest, DoubleClickUseEditsItsSharedDefinitionInPlace) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">
+    <defs><g id="tile"><rect id="shape" width="30" height="30"/></g></defs>
+    <use id="first" x="10" y="20" href="#tile"/>
+    <use id="second" x="110" y="20" href="#tile"/>
+  </svg>)svg");
+
+  tool.setDirectSelection(true);
+  quickClick(Vector2d(25, 35));
+  EXPECT_THAT(selectedElementIds(), testing::ElementsAre("first"));
+
+  tool.onMouseDown(app, Vector2d(25, 35), MouseModifiers{.doubleClick = true});
+  tool.onMouseUp(app, Vector2d(25, 35));
+  EXPECT_THAT(app.focusedUse(), testing::Optional(elementById("#first")));
+  EXPECT_THAT(app.editingScope(), testing::Optional(elementById("#tile")));
+  EXPECT_THAT(app.editingFocusBounds(), testing::SizeIs(2));
+  EXPECT_THAT(app.hitTest(Vector2d(125, 35)), testing::Eq(std::nullopt));
+
+  drag(Vector2d(25, 35), Vector2d(31, 43));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(selectedElementIds(), testing::ElementsAre("shape"));
+  EXPECT_EQ(transformOf("#shape"), Transform2d::Translate(6, 8));
+  EXPECT_EQ(transformOf("#first"), Transform2d());
+  EXPECT_EQ(transformOf("#second"), Transform2d());
+  ASSERT_TRUE(app.exitGroupEdit());
+  EXPECT_THAT(selectedElementIds(), testing::ElementsAre("first"));
+}
+
+TEST_F(SelectToolTest, NestedUseFocusBoundsExcludeDistantSiblingForEveryCopy) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="300" height="180">
+    <defs><g id="tile">
+      <g id="nested" transform="rotate(45)">
+        <rect width="20" height="20" fill="blue" stroke="inherit"/>
+      </g>
+      <rect id="distant" x="80" y="60" width="15" height="15"/>
+    </g></defs>
+    <use id="first" href="#tile" transform="translate(50 50) rotate(-45)"
+         stroke="black" stroke-width="6"/>
+    <use id="second" href="#tile" transform="translate(200 50) rotate(-45)"
+         stroke="black" stroke-width="10"/>
+  </svg>)svg");
+  ASSERT_TRUE(app.enterUseEdit(elementById("#first")));
+  ASSERT_TRUE(app.enterGroupEdit(elementById("#nested")));
+
+  const auto bounds = app.editingFocusBounds();
+  ASSERT_THAT(bounds, testing::SizeIs(2));
+  EXPECT_NEAR(bounds[0].width(), 26.0, 1e-6);
+  EXPECT_NEAR(bounds[0].height(), 26.0, 1e-6);
+  EXPECT_NEAR(bounds[1].width(), 30.0, 1e-6);
+  EXPECT_NEAR(bounds[1].height(), 30.0, 1e-6);
+  const auto stationary = SnapshotStationaryScopeBoundsForUse(
+      *app.editingScope(), {}, app.focusedUse()->cast<svg::SVGGraphicsElement>());
+  ASSERT_THAT(stationary, testing::SizeIs(2));
+  ASSERT_THAT(stationary[0], testing::Ne(std::nullopt));
+  ASSERT_THAT(stationary[1], testing::Ne(std::nullopt));
+  EXPECT_NEAR(stationary[0]->width(), 26.0, 1e-6);
+  EXPECT_NEAR(stationary[1]->width(), 30.0, 1e-6);
+}
+
+TEST_F(SelectToolTest, MissingActiveFocusBoundsDoNotPromoteVisibleCopy) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="260" height="100">
+    <defs><g id="tile"><text x="0" y="30">Hi</text></g></defs>
+    <use id="first" x="20" href="#tile" font-size="0"/>
+    <use id="second" x="160" href="#tile" font-size="24"/>
+  </svg>)svg");
+  ASSERT_TRUE(app.enterUseEdit(elementById("#first")));
+
+  EXPECT_THAT(app.editingFocusBounds(), testing::IsEmpty());
+}
+
+TEST_F(SelectToolTest, UseIsolationCanDragAReferencedLeafWithoutMovingItsParent) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">
+    <defs><g id="container"><rect id="leaf" width="30" height="30"/></g></defs>
+    <use id="instance" x="20" y="20" href="#leaf"/>
+  </svg>)svg");
+
+  tool.onMouseDown(app, Vector2d(35, 35), MouseModifiers{.doubleClick = true});
+  tool.onMouseUp(app, Vector2d(35, 35));
+  ASSERT_THAT(app.editingScope(), testing::Optional(elementById("#leaf")));
+  drag(Vector2d(35, 35), Vector2d(45, 39));
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_THAT(selectedElementIds(), testing::ElementsAre("leaf"));
+  EXPECT_EQ(transformOf("#leaf"), Transform2d::Translate(10, 4));
+  EXPECT_EQ(transformOf("#container"), Transform2d());
 }
 
 TEST_F(SelectToolTest, DragTranslatesSelectedElement) {
@@ -1499,7 +1626,7 @@ TEST_F(SelectToolTest, RedragFastPathDoesNotStealClickFromFrontOverlappingObject
   EXPECT_TRUE(selectionIs("#front"));
 }
 
-TEST_F(SelectToolTest, DoubleClickEntersNearestGroupAndSelectsHitLeaf) {
+TEST_F(SelectToolTest, DoubleClickEntersGroupWithinLayerAndSelectsHitLeaf) {
   constexpr std::string_view kNestedGroupsSvg =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">
         <g id="outer"><g id="inner"><rect id="leaf" x="10" y="10" width="40" height="40"/></g></g>
@@ -1530,6 +1657,41 @@ TEST_F(SelectToolTest, DoubleClickInsideCurrentScopeEntersNestedGroupOnly) {
   ASSERT_TRUE(app.editingScope().has_value());
   EXPECT_EQ(app.editingScope()->id(), "inner");
   EXPECT_TRUE(selectionIs("#leaf"));
+}
+
+TEST_F(SelectToolTest, DoubleClickLayerChildEntersLayerAndMovesOnlyThatChild) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">
+    <g id="lightning"><rect id="bolt" x="10" y="10" width="20" height="20"/>
+      <rect id="sibling" x="60" y="10" width="20" height="20"/></g>
+  </svg>)svg");
+
+  const Vector2d point(20, 20);
+  tool.onMouseDown(app, point, MouseModifiers{.doubleClick = true});
+  tool.onMouseUp(app, point);
+  ASSERT_THAT(app.editingScope(), testing::Optional(elementById("#lightning")));
+  EXPECT_THAT(selectedElementIds(), testing::ElementsAre("bolt"));
+
+  drag(point, Vector2d(27, 23));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_EQ(transformOf("#bolt"), Transform2d::Translate(7, 3));
+  EXPECT_EQ(transformOf("#sibling"), Transform2d());
+  EXPECT_EQ(transformOf("#lightning"), Transform2d());
+}
+
+TEST_F(SelectToolTest, DoubleClickOutsideGroupExitsOnlyTheInnermostFocus) {
+  loadSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">
+    <g id="outer"><g id="inner"><rect id="leaf" x="10" y="10" width="20" height="20"/></g>
+      <rect id="sibling" x="60" y="10" width="20" height="20"/></g>
+  </svg>)svg");
+  ASSERT_TRUE(app.enterGroupEdit(elementById("#outer")));
+  ASSERT_TRUE(app.enterGroupEdit(elementById("#inner")));
+  const Vector2d point(70, 20);
+  quickClick(point);
+  EXPECT_THAT(app.editingScope(), testing::Optional(elementById("#inner")));
+  tool.onMouseDown(app, point, MouseModifiers{.doubleClick = true});
+  tool.onMouseUp(app, point);
+  EXPECT_THAT(app.editingScope(), testing::Optional(elementById("#outer")));
+  EXPECT_THAT(selectedElementIds(), testing::ElementsAre("inner"));
 }
 
 TEST_F(SelectToolTest, ClickInsideCompositeEditingScopeDoesNotSelectScope) {

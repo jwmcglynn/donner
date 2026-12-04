@@ -213,6 +213,26 @@ protected:
   static SVGUseElement CreateOn(EntityHandle handle);
 
 public:
+  /// A same-document definition and its placement at this instance.
+  struct InstanceReference {
+    SVGElement source;
+    Transform2d instanceFromSource;
+  };
+
+  /// Resolve the editable local definition after preparing the render tree.
+  std::optional<InstanceReference> instanceReference() const;
+
+  /// Document-space bounds of the instantiated content, including its stroke.
+  std::optional<Box2d> worldBounds() const;
+
+  /// Bounds of other rendered instances that reuse this definition.
+  std::vector<Box2d> sharedInstanceWorldBounds() const;
+  /// Source-to-instance transforms of other rendered uses of this definition.
+  std::vector<Transform2d> sharedInstanceTransforms() const;
+
+  /// Whether the rectangle overlaps any visible instantiated leaf in document space.
+  bool intersectsWorldRect(const Box2d& rect) const;
+
   /// Element type.
   static constexpr ElementType Type = ElementType::Use;
   /// XML tag name, \ref xml_use.

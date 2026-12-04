@@ -15,7 +15,9 @@
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/LockState.h"
+#include "donner/editor/SelectionAabb.h"
 #include "donner/editor/SelectionTransformHandles.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -50,15 +52,32 @@ unsigned char StyleFromComputed(const svg::SVGElement& element, unsigned char an
 /// Returns the element the new text should be inserted into: the selected
 /// element when it is a compatible container (a `<g>` or the root `<svg>`),
 /// otherwise the document's root `<svg>`.
-svg::SVGElement ResolveInsertParent(EditorApp& editor) {
+bool CanContainText(const svg::SVGElement& element) {
+  switch (element.tryType().value_or(svg::ElementType::Unknown)) {
+    case svg::ElementType::G:
+    case svg::ElementType::SVG:
+    case svg::ElementType::Symbol: return true;
+    default: return false;
+  }
+}
+
+std::optional<svg::SVGElement> ResolveInsertParent(EditorApp& editor) {
   const std::vector<svg::SVGElement>& selection = editor.selectedElements();
-  if (selection.size() == 1u) {
-    const svg::ElementType type = selection.front().type();
-    if (type == svg::ElementType::G || type == svg::ElementType::SVG) {
-      return selection.front();
-    }
+  if (selection.size() == 1u && CanContainText(selection.front())) {
+    return selection.front();
+  }
+  if (const auto& scope = editor.editingScope()) {
+    return CanContainText(*scope) ? scope : std::nullopt;
   }
   return editor.document().document().svgElement();
+}
+
+Transform2d TextInsertionTransform(const EditorApp& editor, const svg::SVGElement& parent) {
+  if (!editor.editingScope()) {
+    return Transform2d();
+  }
+  return parent.cast<svg::SVGGraphicsElement>().elementFromWorld() *
+         editor.focusedInstanceFromSource();
 }
 
 std::string Utf8FromCodepoints(const std::u32string& codepoints) {
@@ -282,18 +301,97 @@ std::size_t LogicalIndexForDomChar(const std::u32string& content, std::size_t do
     if (content[logical] == U'\n') {
       continue;
     }
-    if (domIndex == domChar) {
+    const std::size_t units = content[logical] > 0xFFFF ? 2u : 1u;
+    if (domChar < domIndex + units) {
       break;
     }
-    ++domIndex;
+    domIndex += units;
   }
   return logical;
+}
+
+std::size_t DomCharsBeforeLogicalIndex(const std::u32string& content, std::size_t logicalIndex) {
+  std::size_t result = 0u;
+  for (std::size_t i = 0; i < logicalIndex && i < content.size(); ++i) {
+    result += content[i] == U'\n' ? 0u : (content[i] > 0xFFFF ? 2u : 1u);
+  }
+  return result;
 }
 
 struct TextVerticalMetrics {
   double ascent = 0.0;
   double descent = 0.0;
 };
+
+struct SelectedLineRange {
+  double minX = 0.0;
+  double maxX = 0.0;
+  double baselineY = 0.0;
+  bool initialized = false;
+};
+
+class ForwardDomLogicalCursor {
+public:
+  explicit ForwardDomLogicalCursor(const std::u32string& content) : content_(content) {}
+
+  std::size_t logicalIndex(std::size_t domIndex) {
+    while (logicalIndex_ < content_.size()) {
+      if (content_[logicalIndex_] == U'\n') {
+        ++logicalIndex_;
+        continue;
+      }
+      const std::size_t units = content_[logicalIndex_] > 0xFFFF ? 2u : 1u;
+      if (domIndex < logicalDomStart_ + units) {
+        break;
+      }
+      logicalDomStart_ += units;
+      ++logicalIndex_;
+    }
+    return logicalIndex_;
+  }
+
+private:
+  const std::u32string& content_;
+  std::size_t logicalIndex_ = 0u;
+  std::size_t logicalDomStart_ = 0u;
+};
+
+template <typename PositionFn>
+std::vector<Box2d> BuildSelectedLineExtents(const std::u32string& content,
+                                            const TextTool::SelectionRange& selection,
+                                            std::span<const std::size_t> displayLineByLogicalIndex,
+                                            std::size_t lineCount,
+                                            const TextVerticalMetrics& verticalMetrics,
+                                            std::size_t domCharCount, PositionFn&& positions) {
+  std::vector<SelectedLineRange> rangesByLine(lineCount);
+  ForwardDomLogicalCursor cursor(content);
+  for (std::size_t domIndex = 0; domIndex < domCharCount; ++domIndex) {
+    const std::size_t logicalIndex = cursor.logicalIndex(domIndex);
+    if (logicalIndex >= content.size() || logicalIndex < selection.start ||
+        logicalIndex >= selection.end || logicalIndex >= displayLineByLogicalIndex.size()) {
+      continue;
+    }
+    const auto [start, end] = positions(domIndex);
+    SelectedLineRange& range = rangesByLine[displayLineByLogicalIndex[logicalIndex]];
+    const double minX = std::min(start.x, end.x);
+    const double maxX = std::max(start.x, end.x);
+    if (range.initialized) {
+      range.minX = std::min(range.minX, minX);
+      range.maxX = std::max(range.maxX, maxX);
+    } else {
+      range = SelectedLineRange{minX, maxX, start.y, true};
+    }
+  }
+  std::vector<Box2d> extents;
+  extents.reserve(rangesByLine.size());
+  for (const SelectedLineRange& range : rangesByLine) {
+    if (range.initialized) {
+      extents.emplace_back(Vector2d(range.minX, range.baselineY - verticalMetrics.ascent),
+                           Vector2d(range.maxX, range.baselineY + verticalMetrics.descent));
+    }
+  }
+  return extents;
+}
 
 /// Resolve a stable ascender-to-descender cell from the text's em-box.
 TextVerticalMetrics ResolveTextVerticalMetrics(const svg::SVGTextElement& text,
@@ -323,6 +421,20 @@ TextVerticalMetrics ResolveTextVerticalMetrics(const svg::SVGTextElement& text,
   });
 }
 
+double VisibleLineHeight(
+    const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence,
+    double fallback) {
+  return occurrence && occurrence->lineHeight > 0.0 ? occurrence->lineHeight : fallback;
+}
+
+TextVerticalMetrics VisibleVerticalMetrics(
+    const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence,
+    TextVerticalMetrics fallback) {
+  return occurrence && occurrence->ascent > 0.0 && occurrence->descent >= 0.0
+             ? TextVerticalMetrics{occurrence->ascent, occurrence->descent}
+             : fallback;
+}
+
 /// Creation box for a text-box drag release, or nullopt for a click or a
 /// degenerate horizontal/vertical drag. Short boxes grow to the minimum
 /// height so the first baseline stays inside the frame.
@@ -344,6 +456,136 @@ std::u32string StripHardBreak(const std::u32string& line) {
   return !line.empty() && line.back() == U'\n' ? line.substr(0, line.size() - 1u) : line;
 }
 
+struct OccurrenceCaretCell {
+  std::size_t before = 0u;
+  std::size_t after = 0u;
+  double startX = 0.0;
+  double endX = 0.0;
+};
+
+struct OccurrenceCaretLine {
+  double baselineY = 0.0;
+  double minX = 0.0;
+  double maxX = 0.0;
+  std::vector<OccurrenceCaretCell> cells;
+};
+
+std::vector<OccurrenceCaretLine> BuildOccurrenceCaretLines(
+    const svg::DonnerController::TextOccurrenceGeometry& occurrence,
+    const std::u32string& content) {
+  std::vector<OccurrenceCaretLine> lines;
+  constexpr double kBaselineYToleranceLocal = 0.25;
+  for (std::size_t i = 0; i < occurrence.characters.size(); ++i) {
+    const auto& character = occurrence.characters[i];
+    const Vector2d start = character.startPosition;
+    const Vector2d end = character.endPosition;
+    if (lines.empty() || std::abs(start.y - lines.back().baselineY) > kBaselineYToleranceLocal) {
+      lines.push_back(OccurrenceCaretLine{.baselineY = start.y,
+                                          .minX = std::min(start.x, end.x),
+                                          .maxX = std::max(start.x, end.x)});
+    }
+    OccurrenceCaretLine& line = lines.back();
+    line.minX = std::min(line.minX, std::min(start.x, end.x));
+    line.maxX = std::max(line.maxX, std::max(start.x, end.x));
+    const std::size_t logical = LogicalIndexForDomChar(content, i);
+    line.cells.push_back(OccurrenceCaretCell{.before = logical,
+                                             .after = std::min(logical + 1u, content.size()),
+                                             .startX = start.x,
+                                             .endX = end.x});
+  }
+  return lines;
+}
+
+template <typename Fallback>
+std::vector<OccurrenceCaretLine> BuildPreferredCaretLines(
+    const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence,
+    const std::u32string& content, Fallback&& fallback) {
+  return occurrence ? BuildOccurrenceCaretLines(*occurrence, content) : fallback();
+}
+
+struct OccurrenceCaretChrome {
+  double x = 0.0;
+  double top = 0.0;
+  double bottom = 0.0;
+  Box2d frame;
+};
+
+struct OccurrenceCaretLocation {
+  std::size_t domCharsBefore = 0u;
+  bool startsLogicalLine = false;
+  bool hasCharacterOnLine = false;
+};
+
+OccurrenceCaretLocation ResolveOccurrenceCaretLocation(const std::u32string& content,
+                                                       std::size_t caretIndex,
+                                                       bool startsDisplayLine) {
+  return OccurrenceCaretLocation{
+      .domCharsBefore = DomCharsBeforeLogicalIndex(content, caretIndex),
+      .startsLogicalLine = startsDisplayLine || (caretIndex > 0u && caretIndex <= content.size() &&
+                                                 content[caretIndex - 1u] == U'\n'),
+      .hasCharacterOnLine = caretIndex < content.size() && content[caretIndex] != U'\n'};
+}
+
+double OccurrenceCaretX(const svg::DonnerController::TextOccurrenceGeometry& occurrence,
+                        const OccurrenceCaretLocation& location, double fallback) {
+  if (location.startsLogicalLine) {
+    return location.hasCharacterOnLine && location.domCharsBefore < occurrence.characters.size()
+               ? occurrence.characters[location.domCharsBefore].startPosition.x
+               : fallback;
+  }
+  if (location.domCharsBefore > 0u && location.domCharsBefore <= occurrence.characters.size()) {
+    return occurrence.characters[location.domCharsBefore - 1u].endPosition.x;
+  }
+  return occurrence.characters.empty() ? fallback : occurrence.characters.front().startPosition.x;
+}
+
+std::pair<double, double> OccurrenceCaretVerticalBounds(
+    const svg::DonnerController::TextOccurrenceGeometry& occurrence,
+    const OccurrenceCaretLocation& location, double fallbackTop, double fallbackBottom) {
+  if (occurrence.characters.empty() ||
+      (location.startsLogicalLine && !location.hasCharacterOnLine)) {
+    return {fallbackTop, fallbackBottom};
+  }
+  const auto& adjacent =
+      occurrence.characters[std::min(location.domCharsBefore, occurrence.characters.size() - 1u)];
+  return adjacent.hasExtent ? std::pair(adjacent.extent.topLeft.y, adjacent.extent.bottomRight.y)
+                            : std::pair(fallbackTop, fallbackBottom);
+}
+
+OccurrenceCaretChrome BuildOccurrenceCaretChrome(
+    const svg::DonnerController::TextOccurrenceGeometry& occurrence, const std::u32string& content,
+    std::size_t caretIndex, bool startsDisplayLine, double fallbackX, double fallbackTop,
+    double fallbackBottom) {
+  OccurrenceCaretChrome result{fallbackX, fallbackTop, fallbackBottom, occurrence.frame};
+  const OccurrenceCaretLocation location =
+      ResolveOccurrenceCaretLocation(content, caretIndex, startsDisplayLine);
+  result.x = OccurrenceCaretX(occurrence, location, fallbackX);
+  const auto [top, bottom] =
+      OccurrenceCaretVerticalBounds(occurrence, location, fallbackTop, fallbackBottom);
+  result.top = top;
+  result.bottom = bottom;
+  return result;
+}
+
+void ApplyOccurrenceCaretChrome(const std::optional<OccurrenceCaretChrome>& occurrence, double& x,
+                                double& top, double& bottom) {
+  if (occurrence) {
+    x = occurrence->x;
+    top = occurrence->top;
+    bottom = occurrence->bottom;
+  }
+}
+
+std::optional<OccurrenceCaretChrome> BuildOptionalOccurrenceCaretChrome(
+    const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence,
+    const std::u32string& content, std::size_t caretIndex, bool startsDisplayLine, double fallbackX,
+    double fallbackTop, double fallbackBottom) {
+  return occurrence ? std::make_optional(BuildOccurrenceCaretChrome(
+                          *occurrence, content, caretIndex, startsDisplayLine, fallbackX,
+                          fallbackTop, fallbackBottom))
+                    : std::nullopt;
+}
+
 }  // namespace
 
 void TextTool::placeCaretFromPointer(std::size_t index, bool extendSelection) {
@@ -360,7 +602,8 @@ void TextTool::placeCaretFromPointer(std::size_t index, bool extendSelection) {
   resetCaretBlinkPhase();
 }
 
-bool TextTool::handleEditingMouseDown(const Vector2d& documentPoint, MouseModifiers modifiers) {
+bool TextTool::handleEditingMouseDown(EditorApp& editor, const Vector2d& documentPoint,
+                                      MouseModifiers modifiers) {
   if (!sessionText_.has_value()) {
     return false;
   }
@@ -372,7 +615,7 @@ bool TextTool::handleEditingMouseDown(const Vector2d& documentPoint, MouseModifi
     placeCaretFromPointer(*caret, modifiers.shift);
     return true;
   }
-  if (const std::optional<Box2d> frameLocal = sessionFrameLocal(); frameLocal.has_value()) {
+  if (const std::optional<Box2d> frameLocal = visibleSessionFrameLocal(); frameLocal.has_value()) {
     const Vector2d localPoint = documentFromText_.inverse().transformPosition(documentPoint);
     if (frameLocal->contains(localPoint)) {
       placeCaretFromPointer(content_.size(), modifiers.shift);
@@ -393,7 +636,7 @@ void TextTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
 
   if (state_ == State::Editing) {
     // Clicks on text and its frame stay in the session; outside clicks commit it.
-    if (handleEditingMouseDown(documentPoint, modifiers)) {
+    if (handleEditingMouseDown(editor, documentPoint, modifiers)) {
       return;
     }
     commit(editor);
@@ -512,14 +755,22 @@ void TextTool::onMouseUp(EditorApp& editor, const Vector2d& documentPoint) {
 
 void TextTool::beginEditingSession(EditorApp& editor, const Vector2d& originDoc,
                                    const std::optional<Box2d>& boxDoc) {
+  auto parent = ResolveInsertParent(editor);
+  if (!parent) {
+    state_ = State::Idle;
+    return;
+  }
   beginSessionUndo(editor);
 
+  const Transform2d docFromText = TextInsertionTransform(editor, *parent);
+  const Transform2d textFromDoc = docFromText.inverse();
+  const Vector2d originLocal = textFromDoc.transformPosition(originDoc);
+  const auto boxLocal =
+      boxDoc ? std::make_optional(textFromDoc.transformBox(*boxDoc)) : std::nullopt;
   svg::SVGDocument& document = editor.document().document();
-  svg::SVGElement parent = ResolveInsertParent(editor);
-
   svg::SVGTextElement text = svg::SVGTextElement::Create(document);
-  text.setAttribute("x", donner::detail::FormatNumberForSVG(originDoc.x));
-  text.setAttribute("y", donner::detail::FormatNumberForSVG(originDoc.y));
+  text.setAttribute("x", donner::detail::FormatNumberForSVG(originLocal.x));
+  text.setAttribute("y", donner::detail::FormatNumberForSVG(originLocal.y));
   text.setAttribute("font-family", std::string(kDefaultFontFamily));
   text.setAttribute("font-size", donner::detail::FormatNumberForSVG(kDefaultFontSize));
   // Fill goes through the style attribute - the same channel the editor's
@@ -528,23 +779,24 @@ void TextTool::beginEditingSession(EditorApp& editor, const Vector2d& originDoc,
   const std::string& activeFill = editor.activePaintStyle().fill;
   text.setAttribute("style",
                     "fill: " + (activeFill.empty() ? std::string(kDefaultFill) : activeFill));
-  if (boxDoc.has_value()) {
+  if (boxLocal.has_value()) {
     text.setAttribute("data-donner-text-box-x",
-                      donner::detail::FormatNumberForSVG(boxDoc->topLeft.x));
+                      donner::detail::FormatNumberForSVG(boxLocal->topLeft.x));
     text.setAttribute("data-donner-text-box-y",
-                      donner::detail::FormatNumberForSVG(boxDoc->topLeft.y));
+                      donner::detail::FormatNumberForSVG(boxLocal->topLeft.y));
     text.setAttribute("data-donner-text-box-width",
-                      donner::detail::FormatNumberForSVG(boxDoc->size().x));
+                      donner::detail::FormatNumberForSVG(boxLocal->size().x));
     text.setAttribute("data-donner-text-box-height",
-                      donner::detail::FormatNumberForSVG(boxDoc->size().y));
+                      donner::detail::FormatNumberForSVG(boxLocal->size().y));
   }
 
   previousSelection_ = editor.selectedElements();
   sessionText_ = text;
+  sessionEditor_ = &editor;
   createdBySession_ = true;
-  documentFromText_ = Transform2d();
-  boxText_ = boxDoc;
-  originText_ = originDoc;
+  documentFromText_ = docFromText;
+  boxText_ = boxLocal;
+  originText_ = originLocal;
   fontSize_ = kDefaultFontSize;
   content_.clear();
   characterStyles_.clear();
@@ -560,7 +812,7 @@ void TextTool::beginEditingSession(EditorApp& editor, const Vector2d& originDoc,
   pointFramePointerAnchorDoc_ = boxDoc.has_value() ? std::nullopt : std::make_optional(originDoc);
   resetCaretBlinkPhase();
 
-  editor.applyMutation(EditorCommand::InsertTextCommand(parent, text, ""));
+  editor.applyMutation(EditorCommand::InsertTextCommand(*parent, text, ""));
   editor.setSelection(text);
   editor.flushFrame();
 }
@@ -623,10 +875,11 @@ void TextTool::beginEditingSessionForExisting(EditorApp& editor, const svg::SVGT
   beginSessionUndo(editor);
   previousSelection_ = editor.selectedElements();
   sessionText_ = text;
+  sessionEditor_ = &editor;
   createdBySession_ = false;
   // One write scope covers child text, attributes, transforms, and character geometry.
-  text.withWriteAccess([this, &text](svg::DocumentWriteAccess&, EntityHandle) {
-    documentFromText_ = text.elementFromWorld();
+  text.withWriteAccess([this, &text, &editor](svg::DocumentWriteAccess&, EntityHandle) {
+    documentFromText_ = text.elementFromWorld() * editor.focusedInstanceFromSource();
     loadExistingTextContentAndStyles(text);
     loadExistingTextGeometry(text);
   });
@@ -648,6 +901,16 @@ void TextTool::beginEditingSessionForExisting(EditorApp& editor, const svg::SVGT
   editor.flushFrame();
 }
 
+std::optional<svg::DonnerController::TextOccurrenceGeometry> TextTool::textOccurrenceGeometry()
+    const {
+  if (!sessionText_ || sessionEditor_ == nullptr || !sessionEditor_->focusedUse()) {
+    return std::nullopt;
+  }
+  return svg::DonnerController(sessionEditor_->document().document())
+      .textOccurrenceGeometry(sessionEditor_->focusedUse()->cast<svg::SVGGraphicsElement>(),
+                              *sessionText_);
+}
+
 std::optional<std::size_t> TextTool::caretIndexAtPoint(const Vector2d& documentPoint,
                                                        bool clampToNearestLine) const {
   if (!sessionText_.has_value()) {
@@ -655,44 +918,36 @@ std::optional<std::size_t> TextTool::caretIndexAtPoint(const Vector2d& documentP
   }
 
   const Vector2d textPoint = documentFromText_.inverse().transformPosition(documentPoint);
-  struct CaretCell {
-    std::size_t before = 0u;
-    std::size_t after = 0u;
-    double startX = 0.0;
-    double endX = 0.0;
-  };
-  struct CaretLine {
-    double baselineY = 0.0;
-    double minX = 0.0;
-    double maxX = 0.0;
-    std::vector<CaretCell> cells;
-  };
-  const std::vector<CaretLine> caretLines =
-      sessionText_->withWriteAccess([this](svg::DocumentWriteAccess&, EntityHandle) {
-        std::vector<CaretLine> lines;
-        const long charCount = sessionText_->getNumberOfChars();
-        constexpr double kBaselineYToleranceLocal = 0.25;
-        for (long i = 0; i < charCount; ++i) {
-          const std::size_t domIndex = static_cast<std::size_t>(i);
-          const Vector2d start = sessionText_->getStartPositionOfChar(domIndex);
-          const Vector2d end = sessionText_->getEndPositionOfChar(domIndex);
-          if (lines.empty() ||
-              std::abs(start.y - lines.back().baselineY) > kBaselineYToleranceLocal) {
-            lines.push_back(CaretLine{.baselineY = start.y,
-                                      .minX = std::min(start.x, end.x),
-                                      .maxX = std::max(start.x, end.x)});
-          }
-          CaretLine& line = lines.back();
-          line.minX = std::min(line.minX, std::min(start.x, end.x));
-          line.maxX = std::max(line.maxX, std::max(start.x, end.x));
-          const std::size_t logical = LogicalIndexForDomChar(content_, domIndex);
-          line.cells.push_back(CaretCell{.before = logical,
-                                         .after = std::min(logical + 1u, content_.size()),
-                                         .startX = start.x,
-                                         .endX = end.x});
+  using CaretCell = OccurrenceCaretCell;
+  using CaretLine = OccurrenceCaretLine;
+  const auto occurrence = textOccurrenceGeometry();
+  const std::vector<CaretLine> caretLines = BuildPreferredCaretLines(occurrence, content_, [this] {
+    return sessionText_->withWriteAccess([this](svg::DocumentWriteAccess&, EntityHandle) {
+      std::vector<CaretLine> lines;
+      const long charCount = sessionText_->getNumberOfChars();
+      constexpr double kBaselineYToleranceLocal = 0.25;
+      for (long i = 0; i < charCount; ++i) {
+        const std::size_t domIndex = static_cast<std::size_t>(i);
+        const Vector2d start = sessionText_->getStartPositionOfChar(domIndex);
+        const Vector2d end = sessionText_->getEndPositionOfChar(domIndex);
+        if (lines.empty() ||
+            std::abs(start.y - lines.back().baselineY) > kBaselineYToleranceLocal) {
+          lines.push_back(CaretLine{.baselineY = start.y,
+                                    .minX = std::min(start.x, end.x),
+                                    .maxX = std::max(start.x, end.x)});
         }
-        return lines;
-      });
+        CaretLine& line = lines.back();
+        line.minX = std::min(line.minX, std::min(start.x, end.x));
+        line.maxX = std::max(line.maxX, std::max(start.x, end.x));
+        const std::size_t logical = LogicalIndexForDomChar(content_, domIndex);
+        line.cells.push_back(CaretCell{.before = logical,
+                                       .after = std::min(logical + 1u, content_.size()),
+                                       .startX = start.x,
+                                       .endX = end.x});
+      }
+      return lines;
+    });
+  });
   if (caretLines.empty()) {
     return std::nullopt;
   }
@@ -756,14 +1011,46 @@ std::optional<Box2d> TextTool::sessionFrameLocal() const {
   return emBoxLocal;
 }
 
+std::optional<Box2d> TextTool::visibleSessionFrameLocal() const {
+  return visibleSessionFrameLocal(textOccurrenceGeometry());
+}
+
+std::optional<Box2d> TextTool::visibleSessionFrameLocal(
+    const std::optional<svg::DonnerController::TextOccurrenceGeometry>& occurrence) const {
+  if (occurrence) {
+    if (const auto frame =
+            TextOccurrenceFrameLocal(*sessionText_, *occurrence, documentFromText_)) {
+      return frame;
+    }
+  }
+  return sessionFrameLocal();
+}
+
+std::optional<Box2d> TextTool::interactiveSessionFrameLocal() const {
+  if (state_ != State::Editing || !sessionText_.has_value() ||
+      (!boxText_.has_value() && !pointFrameVisible_)) {
+    return std::nullopt;
+  }
+  return visibleSessionFrameLocal();
+}
+
+SelectionTransformHandleIntent TextTool::frameHandleIntentAtFrame(const Vector2d& documentPoint,
+                                                                  double pixelsPerDocUnit,
+                                                                  bool includeRotate,
+                                                                  const Box2d& frameLocal) const {
+  const Vector2d localPoint = documentFromText_.inverse().transformPosition(documentPoint);
+  const double docUnitsPerLocalUnit =
+      documentFromText_.transformVector(Vector2d(1.0, 0.0)).length();
+  const double pixelsPerLocalUnit = pixelsPerDocUnit * docUnitsPerLocalUnit;
+  const std::array<Box2d, 1> bounds{frameLocal};
+  return HitTestSelectionTransformHandles(std::span<const Box2d>(bounds), localPoint,
+                                          pixelsPerLocalUnit, includeRotate);
+}
+
 SelectionTransformHandleIntent TextTool::frameHandleIntentAt(const Vector2d& documentPoint,
                                                              double pixelsPerDocUnit,
                                                              bool includeRotate) const {
-  if (state_ != State::Editing || !sessionText_.has_value() ||
-      (!boxText_.has_value() && !pointFrameVisible_)) {
-    return {};
-  }
-  const std::optional<Box2d> frameLocal = sessionFrameLocal();
+  const std::optional<Box2d> frameLocal = interactiveSessionFrameLocal();
   if (!frameLocal.has_value()) {
     return {};
   }
@@ -773,24 +1060,17 @@ SelectionTransformHandleIntent TextTool::frameHandleIntentAt(const Vector2d& doc
   // track the oriented corners instead of the axis-aligned envelope, and it
   // keeps the returned corner identity in the frame's local space - which is
   // exactly the space the resize gesture operates in.
-  const Vector2d localPoint = documentFromText_.inverse().transformPosition(documentPoint);
-  const double docUnitsPerLocalUnit =
-      documentFromText_.transformVector(Vector2d(1.0, 0.0)).length();
-  const double pixelsPerLocalUnit = pixelsPerDocUnit * docUnitsPerLocalUnit;
-  const std::array<Box2d, 1> bounds{*frameLocal};
-  return HitTestSelectionTransformHandles(std::span<const Box2d>(bounds), localPoint,
-                                          pixelsPerLocalUnit, includeRotate);
+  return frameHandleIntentAtFrame(documentPoint, pixelsPerDocUnit, includeRotate, *frameLocal);
 }
 
 bool TextTool::beginFrameGestureAtPoint(const Vector2d& documentPoint, MouseModifiers modifiers) {
-  const SelectionTransformHandleIntent intent = frameHandleIntentAt(
-      documentPoint, modifiers.pixelsPerDocUnit, /*includeRotate=*/!modifiers.shift);
-  if (intent.kind == SelectionTransformHandleKind::None) {
+  const std::optional<Box2d> frameLocal = interactiveSessionFrameLocal();
+  if (!frameLocal.has_value()) {
     return false;
   }
-
-  const std::optional<Box2d> frameLocal = sessionFrameLocal();
-  if (!frameLocal.has_value()) {
+  const SelectionTransformHandleIntent intent = frameHandleIntentAtFrame(
+      documentPoint, modifiers.pixelsPerDocUnit, /*includeRotate=*/!modifiers.shift, *frameLocal);
+  if (intent.kind == SelectionTransformHandleKind::None) {
     return false;
   }
 
@@ -821,15 +1101,21 @@ void TextTool::updateFrameGesture(EditorApp& editor, const Vector2d& documentPoi
         AngleFromCenter(rotateCenterDoc_, documentPoint) - rotateStartAngleRadians_;
     const Transform2d documentFromStartDocument =
         TransformDocumentAroundPoint(rotateCenterDoc_, Transform2d::Rotate(angleDelta));
-    editor.applyMutation(EditorCommand::SetTransformCommand(
-        *sessionText_, rotateStartTransform_ * documentFromStartDocument));
+    Transform2d textTransform = rotateStartTransform_ * documentFromStartDocument;
+    if (editor.focusedUse()) {
+      const Transform2d documentFromParent =
+          rotateStartTransform_.inverse() * frameStartDocumentFromText_;
+      textTransform = rotateStartTransform_ * documentFromParent * documentFromStartDocument *
+                      documentFromParent.inverse();
+    }
+    editor.applyMutation(EditorCommand::SetTransformCommand(*sessionText_, textTransform));
     editor.flushFrame();
     // The element transform changed under the session - refresh the local→
     // document mapping so caret math and subsequent frame hit-tests track
     // the rotated frame.
     documentFromText_ =
-        sessionText_->withWriteAccess([this](svg::DocumentWriteAccess&, EntityHandle) {
-          return sessionText_->elementFromWorld();
+        sessionText_->withWriteAccess([this, &editor](svg::DocumentWriteAccess&, EntityHandle) {
+          return sessionText_->elementFromWorld() * editor.focusedInstanceFromSource();
         });
     return;
   }
@@ -1202,6 +1488,7 @@ void TextTool::cancel() {
   state_ = State::Idle;
   frameGesture_ = FrameGesture::None;
   sessionText_.reset();
+  sessionEditor_ = nullptr;
   createdBySession_ = true;
   documentFromText_ = Transform2d();
   boxText_.reset();
@@ -1591,6 +1878,7 @@ std::optional<TextTool::EditingChrome> TextTool::editingChrome(EditorApp& editor
   }
   const std::vector<std::u32string> lines = displayLines(const_cast<EditorApp&>(editor));
   const auto [line, column] = caretLineColumn(lines);
+  const auto occurrence = textOccurrenceGeometry();
 
   // Caret X: origin plus the measured widths of the code points before the
   // caret on its display line. Caret Y: the line's baseline. Both computed
@@ -1608,10 +1896,7 @@ std::optional<TextTool::EditingChrome> TextTool::editingChrome(EditorApp& editor
     // Point text has no wrapping dependency on cached widths. Read just the
     // glyph adjacent to the caret instead of scanning every glyph after each
     // edit. DOM character indices exclude the logical hard-break markers.
-    std::size_t domCharsBeforeCaret = 0u;
-    for (std::size_t i = 0; i < caretIndex_ && i < content_.size(); ++i) {
-      domCharsBeforeCaret += content_[i] != U'\n' ? 1u : 0u;
-    }
+    const std::size_t domCharsBeforeCaret = DomCharsBeforeLogicalIndex(content_, caretIndex_);
     if (domCharsBeforeCaret > 0u) {
       caretX = sessionText_->withWriteAccess(
           [this, domChar = domCharsBeforeCaret - 1u](svg::DocumentWriteAccess&, EntityHandle) {
@@ -1625,17 +1910,22 @@ std::optional<TextTool::EditingChrome> TextTool::editingChrome(EditorApp& editor
     }
   }
 
-  const double lineHeight = fontSize_ * kLineHeightFactor;
+  const double lineHeight = VisibleLineHeight(occurrence, fontSize_ * kLineHeightFactor);
   const double baselineY = originText_.y + static_cast<double>(line) * lineHeight;
-  const TextVerticalMetrics verticalMetrics = ResolveTextVerticalMetrics(*sessionText_, fontSize_);
+  const TextVerticalMetrics verticalMetrics =
+      VisibleVerticalMetrics(occurrence, ResolveTextVerticalMetrics(*sessionText_, fontSize_));
+  double caretTop = baselineY - verticalMetrics.ascent;
+  double caretBottom = baselineY + verticalMetrics.descent;
+  const std::optional<OccurrenceCaretChrome> occurrenceChrome = BuildOptionalOccurrenceCaretChrome(
+      occurrence, content_, caretIndex_, line > 0u && column == 0u, caretX, caretTop, caretBottom);
+  ApplyOccurrenceCaretChrome(occurrenceChrome, caretX, caretTop, caretBottom);
 
   EditingChrome chrome;
-  chrome.caretTopDoc =
-      documentFromText_.transformPosition(Vector2d(caretX, baselineY - verticalMetrics.ascent));
-  chrome.caretBottomDoc =
-      documentFromText_.transformPosition(Vector2d(caretX, baselineY + verticalMetrics.descent));
+  chrome.caretTopDoc = documentFromText_.transformPosition(Vector2d(caretX, caretTop));
+  chrome.caretBottomDoc = documentFromText_.transformPosition(Vector2d(caretX, caretBottom));
   const float frameOpacity = pointFrameOpacity();
-  if (const std::optional<Box2d> frameLocal = sessionFrameLocal(); frameLocal.has_value()) {
+  const std::optional<Box2d> frameLocal = visibleSessionFrameLocal(occurrence);
+  if (frameLocal.has_value()) {
     chrome.frameCornersDoc = FrameCornersDoc(documentFromText_, *frameLocal);
     chrome.frameOpacity = frameOpacity;
   }
@@ -1647,53 +1937,24 @@ std::optional<TextTool::EditingChrome> TextTool::editingChrome(EditorApp& editor
         displayLineByLogicalIndex.push_back(displayLine);
       }
     }
-    struct SelectedLineRange {
-      double minX = 0.0;
-      double maxX = 0.0;
-      double baselineY = 0.0;
-      bool initialized = false;
-    };
     const std::vector<Box2d> selectedLineExtents =
-        sessionText_->withWriteAccess([this, &displayLineByLogicalIndex, &lines, &selection,
-                                       &verticalMetrics](svg::DocumentWriteAccess&, EntityHandle) {
-          std::vector<SelectedLineRange> rangesByLine(lines.size());
-          std::size_t domIndex = 0u;
-          const std::size_t domCharCount =
-              static_cast<std::size_t>(std::max(0L, sessionText_->getNumberOfChars()));
-          for (std::size_t logicalIndex = 0; logicalIndex < content_.size(); ++logicalIndex) {
-            if (content_[logicalIndex] == U'\n') {
-              continue;
-            }
-            if (logicalIndex >= selection->start && logicalIndex < selection->end &&
-                domIndex < domCharCount && logicalIndex < displayLineByLogicalIndex.size()) {
-              const Vector2d start = sessionText_->getStartPositionOfChar(domIndex);
-              const Vector2d end = sessionText_->getEndPositionOfChar(domIndex);
-              const std::size_t displayLine = displayLineByLogicalIndex[logicalIndex];
-              SelectedLineRange& range = rangesByLine[displayLine];
-              const double minX = std::min(start.x, end.x);
-              const double maxX = std::max(start.x, end.x);
-              if (range.initialized) {
-                range.minX = std::min(range.minX, minX);
-                range.maxX = std::max(range.maxX, maxX);
-              } else {
-                range.minX = minX;
-                range.maxX = maxX;
-                range.baselineY = start.y;
-                range.initialized = true;
-              }
-            }
-            ++domIndex;
-          }
-          std::vector<Box2d> extents;
-          extents.reserve(rangesByLine.size());
-          for (const SelectedLineRange& range : rangesByLine) {
-            if (range.initialized) {
-              extents.emplace_back(Vector2d(range.minX, range.baselineY - verticalMetrics.ascent),
-                                   Vector2d(range.maxX, range.baselineY + verticalMetrics.descent));
-            }
-          }
-          return extents;
-        });
+        occurrence ? BuildSelectedLineExtents(
+                         content_, *selection, displayLineByLogicalIndex, lines.size(),
+                         verticalMetrics, occurrence->characters.size(),
+                         [&](std::size_t domIndex) {
+                           const auto& character = occurrence->characters[domIndex];
+                           return std::pair(character.startPosition, character.endPosition);
+                         })
+                   : sessionText_->withWriteAccess([&](svg::DocumentWriteAccess&, EntityHandle) {
+                       const std::size_t domCharCount =
+                           static_cast<std::size_t>(std::max(0L, sessionText_->getNumberOfChars()));
+                       return BuildSelectedLineExtents(
+                           content_, *selection, displayLineByLogicalIndex, lines.size(),
+                           verticalMetrics, domCharCount, [&](std::size_t domIndex) {
+                             return std::pair(sessionText_->getStartPositionOfChar(domIndex),
+                                              sessionText_->getEndPositionOfChar(domIndex));
+                           });
+                     });
     chrome.selectionQuadsDoc.reserve(selectedLineExtents.size());
     for (const Box2d& extent : selectedLineExtents) {
       chrome.selectionQuadsDoc.push_back(FrameCornersDoc(documentFromText_, extent));

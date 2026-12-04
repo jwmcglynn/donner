@@ -1680,4 +1680,78 @@ PathBooleanResult ApplyPathBoolean(PathBooleanOp op, std::span<const PathBoolean
   return TraceOutput(std::move(classifiedEdges), tolerance, options);
 }
 
+namespace {
+
+bool PathEndpointIntersectsRect(const Path& path, const Transform2d& documentFromPath,
+                                const Box2d& documentRect) {
+  bool intersects = false;
+  path.forEach([&](Path::Verb /*verb*/, std::span<const Vector2d> points) {
+    if (points.empty()) {
+      return;
+    }
+
+    if (documentRect.contains(documentFromPath.transformPosition(points.back()))) {
+      intersects = true;
+    }
+  });
+  return intersects;
+}
+
+int CountRectCornersInsidePath(const Path& path, FillRule fillRule,
+                               const Transform2d& documentFromPath, const Box2d& documentRect) {
+  if (std::abs(documentFromPath.determinant()) < 1e-12) {
+    return 0;
+  }
+
+  const Transform2d pathFromDocument = documentFromPath.inverse();
+  int insideCount = 0;
+  const std::array corners{
+      documentRect.topLeft,
+      Vector2d(documentRect.bottomRight.x, documentRect.topLeft.y),
+      documentRect.bottomRight,
+      Vector2d(documentRect.topLeft.x, documentRect.bottomRight.y),
+  };
+  for (const Vector2d& corner : corners) {
+    if (path.isInside(pathFromDocument.transformPosition(corner), fillRule)) {
+      ++insideCount;
+    }
+  }
+  return insideCount;
+}
+
+}  // namespace
+
+bool FilledPathIntersectsRect(const Path& path, FillRule fillRule,
+                              const Transform2d& documentFromPath, const Box2d& documentRect) {
+  if (PathEndpointIntersectsRect(path, documentFromPath, documentRect)) {
+    return true;
+  }
+
+  const int insideCornerCount =
+      CountRectCornersInsidePath(path, fillRule, documentFromPath, documentRect);
+  if (insideCornerCount == 4) {
+    // The marquee is fully inside this filled shape. Do not select large containing geometry
+    // (backgrounds/glows) unless its own boundary or vertices enter the marquee.
+    return false;
+  }
+  if (insideCornerCount > 0) {
+    return true;
+  }
+
+  const std::array<PathBooleanInput, 2> inputs = {
+      PathBooleanInput{
+          .path = path,
+          .fillRule = fillRule,
+          .outputFromPath = documentFromPath,
+      },
+      PathBooleanInput{
+          .path = PathBuilder().addRect(documentRect).build(),
+          .fillRule = FillRule::NonZero,
+          .outputFromPath = Transform2d(),
+      },
+  };
+  const PathBooleanResult result = ApplyPathBoolean(PathBooleanOp::Intersect, inputs);
+  return result.status == PathBooleanStatus::Ok;
+}
+
 }  // namespace donner

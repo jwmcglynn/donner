@@ -763,7 +763,7 @@ donner_perf_cc_test(
     correctness_srcs = ["FilterDragReproCorrectness_tests.cc"],
     data = [
         ":filter_drag_repro.rnr",
-        "//:donner_splash.svg",
+        ":filter_drag_repro.svg",
     ],
     wallclock_srcs = ["FilterDragReproWallclock_tests.cc"],
     deps = [
@@ -1086,6 +1086,7 @@ donner_cc_test(
         "//donner/editor:editor_app",
         "//donner/editor:source_sync",
         "//donner/svg",
+        "//donner/svg/text:text_tier",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -1470,6 +1471,9 @@ donner_cc_test(
 filegroup(
     name = "rnr_replay_testdata",
     srcs = [
+        # The coordinate-only recording uses the original splash, whose layer hierarchy and
+        # artwork match the captured frame and its pixel reference.
+        "filter_drag_repro.svg",
         "filter_elm_disappear-2.rnr",
         "filter_elm_disappear-3.rnr",
         "filter_elm_disappear-4.rnr",

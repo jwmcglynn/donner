@@ -2,15 +2,20 @@
 /// @file
 
 #include <optional>
+#include <span>
 #include <vector>
 
+#include "donner/base/Path.h"
 #include "donner/base/RcString.h"
 #include "donner/svg/SVGAElement.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGTextElement.h"
 #include "donner/svg/core/Cursor.h"
 #include "donner/svg/core/HitTestMode.h"
+#include "donner/svg/core/Stroke.h"
+#include "donner/svg/core/VectorEffect.h"
 
 namespace donner::svg {
 
@@ -30,6 +35,47 @@ namespace donner::svg {
  */
 class DonnerController {
 public:
+  /// Character geometry resolved for one rendered text occurrence inside a `<use>`.
+  struct TextOccurrenceGeometry {
+    struct Character {
+      Vector2d startPosition;
+      Vector2d endPosition;
+      Box2d extent;
+      bool hasExtent = false;
+    };
+    std::vector<Character> characters;
+    Box2d frame;
+    Box2d inkBounds;
+    double lineHeight = 0.0;
+    double ascent = 0.0;
+    double descent = 0.0;
+    bool strokePainted = false;
+    double strokeWidth = 0.0;
+    VectorEffect vectorEffect = VectorEffect::None;
+    StrokeLinecap strokeLinecap = StrokeLinecap::Butt;
+    StrokeLinejoin strokeLinejoin = StrokeLinejoin::Miter;
+    double strokeMiterlimit = 4.0;
+  };
+
+  struct OccurrenceComputedStyle {
+    bool strokePainted = false;
+    double strokeWidth = 0.0;
+    VectorEffect vectorEffect = VectorEffect::None;
+    StrokeLinecap strokeLinecap = StrokeLinecap::Butt;
+    StrokeLinejoin strokeLinejoin = StrokeLinejoin::Miter;
+    double strokeMiterlimit = 4.0;
+  };
+  struct OccurrenceGeometry {
+    Path pathLocal;
+    Transform2d worldFromGeometry;
+    OccurrenceComputedStyle style;
+  };
+  /// The public hit target and the authored counterparts of any instantiated descendants.
+  struct PointerTarget {
+    SVGGraphicsElement element;
+    std::vector<SVGElement> instancePath;
+  };
+
   /// Immutable hit geometry for one rendered document state. No live layout access during queries.
   class HitTestSnapshot {
   public:
@@ -39,6 +85,10 @@ public:
     /// \ref DonnerController::findIntersecting, or \c std::nullopt when nothing is hit or the
     /// capture is incomplete.
     std::optional<SVGGraphicsElement> findIntersecting(const Vector2d& point) const;
+    /// Find the target and its instance event path in the captured geometry.
+    /// @param point Point in document coordinates.
+    std::optional<PointerTarget> pointerTargetAt(const Vector2d& point) const;
+
     /// False when capture exceeded its resource budget; queries then fail closed.
     bool complete() const;
 
@@ -69,9 +119,8 @@ public:
     /// performing any navigation; Donner returns the target verbatim and never navigates itself.
     RcString href;
 
-    /// The concrete painted descendant actually under the point (e.g. the nested `<rect>` inside
-    /// the `<a>`), or the `<use>` element whose content was hit. An `<a>` paints nothing of its
-    /// own, so this is always a descendant of \ref linkElement, never the `<a>` element itself.
+    /// The painted graphics element or the authored `<use>` whose instance was hit.
+    /// An anchor within the instance is returned through \ref linkElement.
     SVGGraphicsElement hitElement;
   };
 
@@ -139,12 +188,12 @@ public:
    * so the application keeps full control over what a hover versus a click does with the returned
    * target.
    *
-   * Hit resolution reuses \ref findIntersecting, so it honors `pointer-events`, `visibility`,
-   * `display`, paint-order, transforms, and per-shape fill/stroke geometry, and it is independent
-   * of the active renderer (TinySkia or Geode). A point that lands on any descendant of an `<a>`
-   * resolves to that `<a>` (the nearest ancestor `<a>` with a link target), matching the SVG
-   * requirement that the whole subtree of a link is clickable. If the topmost painted element at
-   * the point is not inside any `<a>`, no link is returned even when a lower, occluded element
+   * Hit resolution uses the same geometry as \ref findIntersecting, so it honors `pointer-events`,
+   * `visibility`, `display`, paint-order, transforms, and per-shape fill/stroke geometry, and it is
+   * independent of the active renderer (TinySkia or Geode). A point that lands on any descendant of
+   * an `<a>` resolves to that `<a>` (the nearest ancestor `<a>` with a link target), matching the
+   * SVG requirement that the whole subtree of a link is clickable. If the topmost painted element
+   * at the point is not inside any `<a>`, no link is returned even when a lower, occluded element
    * would have been linked.
    *
    * The point is in document coordinates (the user space of the root `<svg>` element's viewBox),
@@ -153,8 +202,8 @@ public:
    * Resolution follows the document-tree ancestor chain, which has two consequences worth noting:
    * a `<a>` wrapping graphics (or a whole `<text>`) resolves normally, but an inline `<a>` span
    * nested *inside* a `<text>` resolves to that enclosing `<text>` rather than to the inline span,
-   * because text is hit-tested at text-element granularity. Content rendered through `<use>`
-   * resolves to the `<use>` element, so a link applies when it encloses that `<use>` element.
+   * because text is hit-tested at text-element granularity. For a `<use>` hit, the nearest
+   * link in the instantiated branch takes precedence over links wrapping the `<use>`.
    *
    * ```cpp
    * DonnerController controller(document);
@@ -171,6 +220,46 @@ public:
    */
   std::optional<LinkHit> hitTestLink(const Vector2d& point);
 
+  /// Resolve the nearest link for a captured pointer target while holding document access.
+  static std::optional<LinkHit> LinkForTarget(const SVGGraphicsElement& target,
+                                              std::span<const SVGElement> instancePath);
+
+  /// Find the shadow hit path for one particular instance, ignoring other canvas objects.
+  /// @param point Document-space pointer position.
+  /// @param use The authored instance to hit-test.
+  /// @param scope The authored editing scope within the instance.
+  std::vector<SVGElement> hitTestUseContent(const Vector2d& point, const SVGGraphicsElement& use,
+                                            const SVGElement& scope);
+
+  /// Find every painted object at a document point inside the isolated instance and source scope,
+  /// front to back. Nested instances retain their authored identity.
+  std::vector<SVGGraphicsElement> findAllInUse(const Vector2d& point, const SVGGraphicsElement& use,
+                                               const SVGElement& scope);
+
+  /// Find authored elements of an isolated use under a document-space marquee.
+  std::vector<SVGGraphicsElement> hitTestUseContentRect(const Box2d& rect,
+                                                        const SVGGraphicsElement& use,
+                                                        const SVGElement& scope);
+
+  /// Measure authored text using the inherited styles of one rendered `<use>` occurrence.
+  std::optional<TextOccurrenceGeometry> textOccurrenceGeometry(const SVGGraphicsElement& use,
+                                                               const SVGTextElement& text);
+
+  /// Snapshot computed styles for authored elements in one rendered `<use>` occurrence.
+  std::vector<std::optional<OccurrenceComputedStyle>> occurrenceComputedStyles(
+      const SVGGraphicsElement& use, std::span<const SVGElement> elements);
+
+  /// Per-element geometry instantiated for one rendered `<use>` occurrence.
+  std::vector<std::vector<OccurrenceGeometry>> occurrenceGeometries(
+      const SVGGraphicsElement& use, std::span<const SVGElement> elements);
+
+  /// World bounds of authored elements as instantiated inside one rendered `<use>`.
+  std::vector<std::optional<Box2d>> occurrenceWorldBounds(const SVGGraphicsElement& use,
+                                                          std::span<const SVGElement> elements);
+  /// Requested content bounds in active-then-shared occurrence order.
+  std::vector<std::optional<Box2d>> sharedOccurrenceWorldBounds(
+      const SVGGraphicsElement& use, std::span<const SVGElement> elements);
+
 private:
   /// Resolve a rendered hit to the document-tree graphics element that receives its events. Hits
   /// on `<use>` content resolve to the `<use>` element, which outlives the shadow tree rebuilt with
@@ -178,6 +267,11 @@ private:
   /// @param registry Document registry. @param hit Entity returned by the render-tree hit test.
   static std::optional<SVGGraphicsElement> HitTarget(Registry& registry, Entity hit);
 
+  static std::vector<SVGElement> AttachedInstancePath(Registry& registry, Entity hit);
+
+  static std::vector<SVGGraphicsElement> ScopedInstanceTargets(Registry& registry,
+                                                               std::span<const Entity> hits,
+                                                               const SVGElement& scope);
   SVGDocument document_;
 };
 

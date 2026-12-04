@@ -38,6 +38,7 @@
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/core/Stroke.h"
 #include "donner/svg/parser/ClockValueParser.h"
 #include "donner/svg/properties/PaintServer.h"
@@ -97,16 +98,6 @@ bool BoxesIntersect(const Box2d& a, const Box2d& b) {
          a.topLeft.y <= b.bottomRight.y && a.bottomRight.y >= b.topLeft.y;
 }
 
-Path RectPath(const Box2d& box) {
-  return PathBuilder()
-      .moveTo(box.topLeft)
-      .lineTo(Vector2d(box.bottomRight.x, box.topLeft.y))
-      .lineTo(box.bottomRight)
-      .lineTo(Vector2d(box.topLeft.x, box.bottomRight.y))
-      .closePath()
-      .build();
-}
-
 std::array<Vector2d, 4> BoxCorners(const Box2d& box) {
   return {
       box.topLeft,
@@ -134,70 +125,6 @@ LineJoin ToLineJoin(svg::StrokeLinejoin join) {
     case svg::StrokeLinejoin::Arcs: return LineJoin::Miter;
   }
   return LineJoin::Miter;
-}
-
-bool PathEndpointIntersectsRect(const Path& path, const Transform2d& documentFromPath,
-                                const Box2d& documentRect) {
-  bool intersects = false;
-  path.forEach([&](Path::Verb /*verb*/, std::span<const Vector2d> points) {
-    if (points.empty()) {
-      return;
-    }
-
-    if (documentRect.contains(documentFromPath.transformPosition(points.back()))) {
-      intersects = true;
-    }
-  });
-  return intersects;
-}
-
-int CountRectCornersInsidePath(const Path& path, FillRule fillRule,
-                               const Transform2d& documentFromPath, const Box2d& documentRect) {
-  if (std::abs(documentFromPath.determinant()) < 1e-12) {
-    return 0;
-  }
-
-  const Transform2d pathFromDocument = documentFromPath.inverse();
-  int insideCount = 0;
-  for (const Vector2d& corner : BoxCorners(documentRect)) {
-    if (path.isInside(pathFromDocument.transformPosition(corner), fillRule)) {
-      ++insideCount;
-    }
-  }
-  return insideCount;
-}
-
-bool FilledPathIntersectsRect(const Path& path, FillRule fillRule,
-                              const Transform2d& documentFromPath, const Box2d& documentRect) {
-  if (PathEndpointIntersectsRect(path, documentFromPath, documentRect)) {
-    return true;
-  }
-
-  const int insideCornerCount =
-      CountRectCornersInsidePath(path, fillRule, documentFromPath, documentRect);
-  if (insideCornerCount == 4) {
-    // The marquee is fully inside this filled shape. Do not select large containing geometry
-    // (backgrounds/glows) unless its own boundary or vertices enter the marquee.
-    return false;
-  }
-  if (insideCornerCount > 0) {
-    return true;
-  }
-
-  const std::array<PathBooleanInput, 2> inputs = {
-      PathBooleanInput{
-          .path = path,
-          .fillRule = fillRule,
-          .outputFromPath = documentFromPath,
-      },
-      PathBooleanInput{
-          .path = RectPath(documentRect),
-          .fillRule = FillRule::NonZero,
-          .outputFromPath = Transform2d(),
-      },
-  };
-  const PathBooleanResult result = ApplyPathBoolean(PathBooleanOp::Intersect, inputs);
-  return result.status == PathBooleanStatus::Ok;
 }
 
 bool IsElementOrDescendant(const svg::SVGElement& ancestor, const svg::SVGElement& element) {
@@ -314,8 +241,8 @@ bool ImageIntersectsRect(const svg::SVGImageElement& image, const Box2d& documen
   if (!BoxesIntersect(documentFromImage.transformBox(*localBounds), documentRect)) {
     return false;
   }
-  return FilledPathIntersectsRect(RectPath(*localBounds), FillRule::NonZero, documentFromImage,
-                                  documentRect);
+  return FilledPathIntersectsRect(PathBuilder().addRect(*localBounds).build(), FillRule::NonZero,
+                                  documentFromImage, documentRect);
 }
 
 bool IsNonRenderedContainer(svg::ElementType type) {
@@ -336,7 +263,7 @@ bool IsNonRenderedContainer(svg::ElementType type) {
 
 /// Depth-first walk of the SVG tree rooted at `node`, invoking
 /// `visit(element)` on every selectable leaf: geometry elements, `<text>`
-/// roots (tspans select through their text root), and `<image>` elements.
+/// roots (tspans select through their text root), `<image>`, and `<use>` elements.
 /// Shared by `hitTestRect` and `selectableElements` so marquee selection
 /// and "Select All" agree.
 template <typename Visitor>
@@ -345,11 +272,23 @@ void ForEachSelectableElement(const svg::SVGElement& node, Visitor& visit) {
     return;
   }
   if (node.isa<svg::SVGGeometryElement>() || node.isa<svg::SVGTextElement>() ||
-      node.isa<svg::SVGImageElement>()) {
+      node.isa<svg::SVGImageElement>() || node.isa<svg::SVGUseElement>()) {
     visit(node.cast<svg::SVGGraphicsElement>());
   }
   for (auto child = node.firstChild(); child.has_value(); child = child->nextSibling()) {
     ForEachSelectableElement(*child, visit);
+  }
+}
+
+template <typename Visitor>
+void ForEachScopeSelectable(const svg::SVGElement& root, bool includeSymbolChildren,
+                            Visitor& visit) {
+  if (includeSymbolChildren && root.tryType() == svg::ElementType::Symbol) {
+    for (auto child = root.firstChild(); child; child = child->nextSibling()) {
+      ForEachSelectableElement(*child, visit);
+    }
+  } else {
+    ForEachSelectableElement(root, visit);
   }
 }
 
@@ -1875,6 +1814,9 @@ EditorApp::EditorApp() = default;
 bool EditorApp::loadFromString(std::string_view svgBytes) {
   selection_.clear();
   editingScope_.reset();
+  focusedUse_.reset();
+  previousEditingScopes_.clear();
+  focusedInstanceFromSource_ = Transform2d();
   refreshFirstSelectionCache();
   controller_.reset();
   undoTimeline_.clear();
@@ -1971,6 +1913,9 @@ bool EditorApp::reconcileDocumentReplacement(
     return false;
   }
   editingScope_.reset();
+  focusedUse_.reset();
+  previousEditingScopes_.clear();
+  focusedInstanceFromSource_ = Transform2d();
   std::vector<svg::SVGElement> remappedSelection;
   remappedSelection.reserve(selectionTargets.size());
   for (const auto& target : selectionTargets) {
@@ -2707,31 +2652,89 @@ bool EditorApp::enterGroupEdit(svg::SVGElement group) {
     return false;
   }
 
+  previousEditingScopes_.push_back(editingScope_);
   editingScope_ = group;
   clearSelection();
   return true;
 }
 
-bool EditorApp::exitGroupEdit() {
-  if (!editingScope_.has_value()) {
+bool EditorApp::enterUseEdit(svg::SVGElement instance) {
+  if (!document_.hasDocument() || focusedUse_ || !isElementInEditingScope(instance) ||
+      IsLocked(instance)) {
     return false;
   }
-  const svg::SVGElement exited = *editingScope_;
-  std::optional<svg::SVGElement> parent = exited.parentElement();
-  editingScope_.reset();
-  while (parent.has_value() && parent->tryType() != svg::ElementType::G) {
-    parent = parent->parentElement();
+  const auto use = instance.tryCast<svg::SVGUseElement>();
+  const auto reference = use ? use->instanceReference() : std::nullopt;
+  if (!reference || IsLocked(reference->source)) {
+    return false;
   }
-  if (parent.has_value()) {
-    editingScope_ = parent;
+  previousEditingScopes_.push_back(editingScope_);
+  useScopeDepth_ = previousEditingScopes_.size();
+  editingScope_ = reference->source;
+  focusedUse_ = std::move(instance);
+  focusedInstanceFromSource_ = reference->instanceFromSource;
+  clearSelection();
+  return true;
+}
+
+bool EditorApp::exitGroupEdit() {
+  if (!editingScope_ || previousEditingScopes_.empty()) {
+    return false;
   }
+  svg::SVGElement exited = *editingScope_;
+  if (focusedUse_ && previousEditingScopes_.size() == useScopeDepth_) {
+    exited = *focusedUse_;
+    focusedUse_.reset();
+    focusedInstanceFromSource_ = Transform2d();
+  }
+  editingScope_ = std::move(previousEditingScopes_.back());
+  previousEditingScopes_.pop_back();
   setSelection(exited);
   return true;
 }
 
 bool EditorApp::isElementInEditingScope(const svg::SVGElement& element) const {
-  return !editingScope_.has_value() ||
-         (*editingScope_ != element && IsElementOrDescendant(*editingScope_, element));
+  return !editingScope_ || ((*editingScope_ != element ||
+                             (focusedUse_ && useScopeDepth_ == previousEditingScopes_.size())) &&
+                            IsElementOrDescendant(*editingScope_, element));
+}
+
+std::vector<Box2d> EditorApp::editingFocusBounds() const {
+  if (!editingScope_) {
+    return {};
+  }
+  if (!focusedUse_) {
+    return SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(&*editingScope_, 1));
+  }
+  svg::DonnerController controller(document_.document());
+  const auto occurrences =
+      controller.sharedOccurrenceWorldBounds(focusedUse_->cast<svg::SVGGraphicsElement>(),
+                                             std::span<const svg::SVGElement>(&*editingScope_, 1));
+  if (occurrences.empty() || !occurrences.front() || occurrences.front()->isEmpty()) {
+    return {};
+  }
+  std::vector<Box2d> result;
+  result.reserve(occurrences.size());
+  for (const auto& bounds : occurrences) {
+    if (bounds) {
+      result.push_back(*bounds);
+    }
+  }
+  return result;
+}
+
+std::vector<Transform2d> EditorApp::editingFocusInstanceTransforms() const {
+  if (!focusedUse_) {
+    return {};
+  }
+  const auto active = focusedUse_->tryCast<svg::SVGUseElement>();
+  if (!active) {
+    return {};
+  }
+  std::vector<Transform2d> result{focusedInstanceFromSource_};
+  auto shared = active->sharedInstanceTransforms();
+  result.insert(result.end(), shared.begin(), shared.end());
+  return result;
 }
 
 bool EditorApp::setAttributeOnSelection(std::string_view attrName, std::string_view attrValue) {
@@ -3066,6 +3069,19 @@ std::optional<svg::SVGGraphicsElement> EditorApp::hitTest(const Vector2d& docume
     controllerVersion_ = currentVersion;
   }
 
+  if (focusedUse_) {
+    const auto access = document_.document().writeAccess();
+    for (const auto& hit : controller_->hitTestUseContent(
+             documentPoint, focusedUse_->cast<svg::SVGGraphicsElement>(), *editingScope_)) {
+      if (isElementInEditingScope(hit)) {
+        if (auto graphics = hit.tryCast<svg::SVGGraphicsElement>()) {
+          return graphics;
+        }
+      }
+    }
+    return std::nullopt;
+  }
+
   if (!editingScope_.has_value()) {
     return controller_->findIntersecting(documentPoint, svg::HitTestMode::EditorSelection);
   }
@@ -3078,21 +3094,43 @@ std::optional<svg::SVGGraphicsElement> EditorApp::hitTest(const Vector2d& docume
   return std::nullopt;
 }
 
+std::vector<svg::SVGGraphicsElement> EditorApp::xrayHits(const Vector2d& documentPoint) {
+  if (!document_.hasDocument()) {
+    return {};
+  }
+  auto& document = document_.document();
+  const auto access = document.writeAccess();
+  svg::DonnerController controller(document);
+  auto hits =
+      focusedUse_
+          ? controller.findAllInUse(documentPoint, focusedUse_->cast<svg::SVGGraphicsElement>(),
+                                    *editingScope_)
+          : controller.findAllIntersecting(documentPoint, svg::HitTestMode::EditorSelection);
+  std::erase_if(hits,
+                [&](const auto& hit) { return !isElementInEditingScope(hit) || IsLocked(hit); });
+  return hits;
+}
+
 std::vector<svg::SVGGraphicsElement> EditorApp::hitTestRect(const Box2d& documentRect) {
   std::vector<svg::SVGGraphicsElement> hits;
   if (!document_.hasDocument()) {
     return hits;
   }
 
-  // Walk the live document and collect every geometry element whose filled or stroked path
-  // intersects the marquee rect. We don't go through `DonnerController` because it's point-only;
-  // the linear walk is simple and fine for typical editor workloads.
+  auto doc = document_.document();
+  if (focusedUse_) {
+    const auto access = doc.writeAccess();
+    return svg::DonnerController(doc).hitTestUseContentRect(
+        documentRect, focusedUse_->cast<svg::SVGGraphicsElement>(), *editingScope_);
+  }
+
+  // Walk the live document and collect the authored geometry whose painted area intersects the
+  // marquee. Instances test their rendered leaves in document space.
   //
   // §concurrent-dom: the editor keeps the live document in ConcurrentDom, so this UI-thread walk
   // needs a scoped access guard or its DOM reads (isa / firstChild / nextSibling) trip the
   // `ElementAnchor` release assertion. GeometryIntersectsRect() calls worldBounds(), which lazily
   // computes shape state under *write* access, so the whole traversal takes one coarse write guard.
-  svg::SVGDocument doc = document_.document();
   doc.withWriteAccess([&](svg::DocumentWriteAccess&) {
     const svg::SVGElement root = editingScope_.value_or(doc.svgElement());
     auto visit = [&](const svg::SVGGraphicsElement& element) {
@@ -3108,6 +3146,9 @@ std::vector<svg::SVGGraphicsElement> EditorApp::hitTestRect(const Box2d& documen
         if (ImageIntersectsRect(element.cast<svg::SVGImageElement>(), documentRect)) {
           hits.push_back(element);
         }
+      } else if (const auto use = element.tryCast<svg::SVGUseElement>();
+                 use && use->intersectsWorldRect(documentRect)) {
+        hits.push_back(element);
       }
     };
     ForEachSelectableElement(root, visit);
@@ -3132,7 +3173,7 @@ std::vector<svg::SVGElement> EditorApp::selectableElements() {
   doc.withWriteAccess([&](svg::DocumentWriteAccess&) {
     const svg::SVGElement root = editingScope_.value_or(doc.svgElement());
     auto visit = [&](const svg::SVGGraphicsElement& element) { selectable.emplace_back(element); };
-    ForEachSelectableElement(root, visit);
+    ForEachScopeSelectable(root, focusedUse_.has_value(), visit);
   });
   return selectable;
 }

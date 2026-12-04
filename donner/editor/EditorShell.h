@@ -38,6 +38,7 @@
 #include "donner/editor/EditorInputBridge.h"
 #include "donner/editor/EditorShellLayout.h"
 #include "donner/editor/EditorShellPresentation.h"
+#include "donner/editor/ToolbarIconSet.h"
 #ifndef __EMSCRIPTEN__
 #include "donner/editor/FontPreviewCache.h"
 #endif
@@ -92,6 +93,19 @@ struct ReplaySemanticActionCost;
 #endif
 
 namespace donner::editor {
+
+std::vector<Box2d> ComposeEditingFocusBounds(std::span<const std::optional<Box2d>> stationary,
+                                             std::span<const Box2d> selection);
+
+/// Handle envelope for the active focused-use occurrence. Other entries are replica outlines.
+std::optional<Box2d> FocusedUseHandleBounds(std::span<const Box2d> idleSelectionBounds,
+                                            std::span<const Box2d> projectedOccurrenceBounds);
+
+/// The containing artwork or instance and the currently isolated subject.
+struct IsolationTrail {
+  std::string context;
+  std::string subject;
+};
 
 class DocumentPresentationCompositor;
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
@@ -676,6 +690,8 @@ private:
   BufferedClickIntent prepareBufferedClickIntent(bool selectToolActive,
                                                  double pointerHitTestPixelsPerDocUnit);
   bool tryBufferedSelectionRedrag(const BufferedClickIntent& intent, bool documentWriteAvailable);
+  void finishReleasedSelectionDrag(const PendingClick& click);
+  void completeBufferedSelectionRedrag(bool leftMouseDown);
   void dispatchBufferedToolPress(bool selectToolActive, bool penToolActive, bool textToolActive,
                                  bool leftMouseDown);
   void dispatchIdleBufferedClick(bool selectToolActive, bool penToolActive, bool textToolActive,
@@ -709,8 +725,30 @@ private:
   /// Unobstructed canvas area that Zoom to Fit and newly opened documents fit into.
   [[nodiscard]] Box2d canvasFitScreenRect() const;
   [[nodiscard]] Box2d canvasZoomControlScreenRect() const;
+  void renderSelectionFlyoutPopup(const char* popup, ImVec2 position,
+                                  const ToolbarIconTextureProvider& icons);
+  void handleCanvasPick(bool eligible, const Vector2d& point, double pixelsPerDocUnit);
+  bool xraySceneMatches() const;
+  void refreshXrayCandidates(const Vector2d& point, bool sameScene);
+  void updateXrayHover(bool eligible, const Vector2d& point);
+  bool handleXrayPress(bool eligible, const Vector2d& currentPoint, double pixelsPerDocUnit);
+  void renderXrayMenu();
+  [[nodiscard]] bool xrayPresentationMatches(const PresentationIdentity& identity) const;
+  void drawXrayOutlines(const FramePresentation* frame) const;
+  void chooseXrayHit(std::size_t index, bool additive);
+  void renderSelectionFlyout(bool pressed, const ToolbarIconTextureProvider& icons);
   void renderToolPalette(const ImVec2& paneOrigin, const ImVec2& contentRegion);
+  const IsolationTrail& isolationTrail();
   void renderEditingScopeBreadcrumb();
+  std::optional<Box2d> renderCanvasEditingFocus(const FramePresentation* frame);
+  void renderUseSelectionBadge(const FramePresentation& frame);
+  std::optional<Box2d> projectFocusedGroupBounds(const FramePresentation& frame) const;
+  std::vector<Box2d> projectFocusedUseBounds(const FramePresentation& frame);
+  Box2d renderFocusChip(const Box2d& outline);
+  void drawCanvasChip(const Box2d& rect, std::string_view label);
+  void captureEditingFocusChrome(const FramePresentation& frame);
+  void refreshEditingFocusChrome(const FramePresentation& frame);
+  void renderFocusedUseSelection(const ViewportState& viewport);
   void activateCanvasZoomControl();
   void renderCanvasZoomControl();
   /// Explain on the canvas why an opened document did not load, with a button that shows the
@@ -756,6 +794,9 @@ private:
   bool handleEyedropperGlobalShortcut(bool sourcePaneFocused, bool anyPopupOpen, bool cmd);
   void commitTextToolIfNeeded();
   void onToolbarToolClicked(ActiveTool tool);
+  void handleSelectionToolShortcuts(bool sourcePaneFocused, bool anyPopupOpen, bool commandDown);
+  [[nodiscard]] bool isSelectionToolActive() const;
+  void captureReleasedSelectionDrag();
   void cancelEyedropperForSessionChange();
   void handleRenderPaneRightClick(bool canvasHovered, const Vector2d& documentPoint);
   void handleEyedropperCanvasClick(bool toolEligible, bool spaceHeld, bool overCanvasScrollbar);
@@ -788,6 +829,7 @@ private:
   struct PreviewPointerInput {
     std::optional<Vector2d> point;
     std::optional<svg::SVGElement> target;
+    std::vector<svg::SVGElement> instancePath;
     std::uint64_t documentGeneration = 0;
     bool pressed = false;
     bool released = false;
@@ -796,6 +838,7 @@ private:
   struct PreviewMouseDispatch {
     svg::EventType type;
     svg::SVGElement target;
+    std::vector<svg::SVGElement> instancePath = {};
   };
   void capturePreviewPointer(bool canvasHovered, bool spaceHeld, bool overScrollbar);
   void queuePreviewPointerEdge();
@@ -803,20 +846,26 @@ private:
   [[nodiscard]] bool canApplyPreviewPointerInput() const;
   [[nodiscard]] bool hasPreviewPointerChanges() const;
   void applyPreviewPointerInput(double nowSeconds);
+  void followPreviewLink(const RcString& href);
+  void dispatchPreviewMouseEvent(const PreviewMouseDispatch& event);
   std::optional<std::vector<PreviewMouseDispatch>> collectQueuedPreviewPointerEvents();
   void collectPreviewPointerEvents(const PreviewPointerInput& input,
                                    std::vector<PreviewMouseDispatch>& events);
   void collectPreviewHoverEvents(const std::optional<svg::SVGElement>& target,
-                                 std::vector<PreviewMouseDispatch>& events);
+                                 std::vector<PreviewMouseDispatch>& events,
+                                 const std::vector<svg::SVGElement>& instancePath = {});
   void collectPreviewButtonEvents(const PreviewPointerInput& input,
                                   const std::optional<svg::SVGElement>& target,
                                   std::vector<PreviewMouseDispatch>& events);
   void resetPreviewPointer();
+  std::optional<RcString> pendingPreviewWebUrl_;
   PreviewPointerInput previewPointerInput_;
   std::vector<PreviewPointerInput> previewPointerEdges_;
   std::optional<svg::SVGElement> previewHoveredElement_;
   std::vector<svg::SVGElement> previewHoveredPath_;
+  std::vector<svg::SVGElement> previewHoveredInstancePath_;
   std::optional<svg::SVGElement> previewPressedElement_;
+  std::vector<svg::SVGElement> previewPressedInstancePath_;
   std::optional<Vector2d> previewPreviousPointerPosition_;
   bool previewPressedDoubleClick_ = false;
   bool previewPointerOverflow_ = false;
@@ -961,7 +1010,8 @@ private:
                                                                  const Box2d& imageRect) const;
   void renderSelectionSizeChip(
       const SelectionTransformHandleIntent& hoverTransformIntent,
-      const std::optional<SelectTool::ActiveGesturePreview>& activeGesturePreview);
+      const std::optional<SelectTool::ActiveGesturePreview>& activeGesturePreview,
+      const std::optional<Box2d>& focusChip = std::nullopt);
   void renderReferenceHighlightChip();
   /// Discoverability hint while the text tool is idle: double-click places
   /// point text, drag draws a text box. Bottom-center of the render pane.
@@ -1043,11 +1093,30 @@ private:
   TextTool textTool_;
   enum class ActiveTool : std::uint8_t {
     Select,
+    DirectSelect,
     Pen,
     Text,
     Eyedropper,
   };
   ActiveTool activeTool_ = ActiveTool::Select;
+  ActiveTool selectionSlotTool_ = ActiveTool::Select;
+  std::optional<float> selectionFlyoutWakeSeconds_;
+  struct XrayCandidate {
+    svg::SVGElement element;
+    std::string label;
+    Path outline;
+  };
+  struct XraySnapshot {
+    std::optional<Vector2d> point;
+    std::uint64_t generation = 0;
+    std::uint64_t version = 0;
+    std::optional<svg::SVGElement> scope;
+    std::optional<svg::SVGElement> instance;
+    std::vector<XrayCandidate> candidates;
+  };
+  XraySnapshot xray_;
+  std::size_t xrayEmphasis_ = 0;
+  bool xrayAdditive_ = false;
   ActiveTool previousEyedropperTool_ = ActiveTool::Select;
   PaintTarget activePaintTarget_ = PaintTarget::Fill;
   PaintTarget eyedropperTarget_ = PaintTarget::Fill;
@@ -1321,6 +1390,24 @@ private:
   /// so toggling the panel rebuilds the layout to add or reclaim its slot.
   bool dockCompositorIncludedInLayout_ = false;
   std::vector<svg::SVGElement> lastHighlightedSelection_;
+  std::optional<svg::SVGElement> lastHighlightedEditingScope_;
+  std::optional<svg::SVGElement> useBadgeSelection_;
+  IsolationTrail cachedTrail_;
+  std::optional<svg::SVGElement> trailScope_;
+  std::optional<svg::SVGElement> trailInstance_;
+  std::uint64_t trailSourceVersion_ = 0;
+  std::optional<svg::SVGElement> focusChromeScope_;
+  std::optional<svg::SVGElement> focusChromeUse_;
+  std::vector<Box2d> focusChromeBounds_;
+  std::optional<Box2d> focusChromeStationaryBounds_;
+  std::string focusChromeLabel_;
+  std::uint64_t focusChromeGeometryRevision_ = 0;
+  std::vector<Box2d> focusChromeSelectionBounds_;
+  std::vector<Transform2d> focusChromeInstanceTransforms_;
+  std::vector<std::optional<Box2d>> focusChromeStationaryOccurrenceBounds_;
+  std::vector<Box2d> focusChromePresentedSelectionBounds_;
+  std::vector<svg::SVGElement> focusChromeSelection_;
+  std::uint64_t focusChromeVersion_ = 0;
   std::optional<svg::SVGElement> lastTreeSelection_;
   std::optional<ImVec2> lastPostedScreenPoint_;
   bool treeviewPendingScroll_ = false;

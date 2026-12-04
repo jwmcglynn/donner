@@ -1,5 +1,7 @@
 #include "donner/editor/ExternalUrlLauncher.h"
 
+#include <cstdlib>
+#include <cstring>
 #include <string>
 
 #if defined(__EMSCRIPTEN__)
@@ -16,25 +18,31 @@ extern char** environ;
 
 namespace donner::editor {
 
-bool LaunchExternalUrl(ExternalUrlTarget target) {
-  const std::string_view url = ExternalUrlValue(target);
+namespace {
+
+bool LaunchWebUrl(std::string_view url, [[maybe_unused]] bool allowSameTab) {
   if (url.empty()) {
     return false;
   }
 
 #if defined(__EMSCRIPTEN__)
-  // The editor runs on a worker, so browser globals must be touched on the main thread. The URL
-  // points into static storage and remains valid until the asynchronous callback consumes it.
+  // The main-thread callback owns the URL until it has copied it into JavaScript.
+  const std::string ownedUrl(url);
+  char* transfer = ::strdup(ownedUrl.c_str());
+  if (!transfer) {
+    return false;
+  }
   // clang-format off
   MAIN_THREAD_ASYNC_EM_ASM(
       {
         const url = UTF8ToString($0, $1);
+        _free($0);
         const opened = window.open(url, '_blank', 'noopener');
-        if (!opened) {
+        if (!opened && $2) {
           window.location.assign(url);
         }
       },
-      url.data(), static_cast<int>(url.size()));
+      transfer, static_cast<int>(url.size()), allowSameTab);
   // clang-format on
   return true;
 #elif defined(__linux__)
@@ -55,6 +63,16 @@ bool LaunchExternalUrl(ExternalUrlTarget target) {
 #else
   return false;
 #endif
+}
+
+}  // namespace
+
+bool LaunchExternalUrl(ExternalUrlTarget target) {
+  return LaunchWebUrl(ExternalUrlValue(target), /*allowSameTab=*/true);
+}
+
+bool LaunchPreviewWebUrl(std::string_view url) {
+  return IsPreviewWebUrl(url) && LaunchWebUrl(url, /*allowSameTab=*/false);
 }
 
 }  // namespace donner::editor

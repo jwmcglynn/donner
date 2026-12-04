@@ -214,6 +214,10 @@ template <typename Resolver>
 [[nodiscard]] PendingClickIdleAction PendingClickIdleActionForState(
     bool leftMouseDown, bool pendingClickCanStartMarquee, bool selectHoldElapsed,
     bool selectDragIntent);
+
+/// Whether a buffered X-ray press moved at least the shared two-screen-pixel drag threshold.
+[[nodiscard]] bool XrayPointerMoved(const Vector2d& start, const Vector2d& current,
+                                    double pixelsPerDocUnit);
 /// Copy for the canvas notice shown when an opened document could not be loaded.
 struct DocumentLoadFailureNotice {
   std::string title;   //!< One-line summary of why the canvas is empty.

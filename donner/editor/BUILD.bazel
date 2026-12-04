@@ -1350,6 +1350,7 @@ donner_cc_library(
         ":editor_symbol_glyphs",
         ":editor_theme",
         ":embedded_svg_icon",
+        ":external_url_launcher",
         ":focus_view",
         ":frame_cost_breakdown",
         ":frame_miss_telemetry",
@@ -1547,6 +1548,7 @@ donner_cc_library(
         ":editor_app",
         ":lock_state",
         ":presentation_pose",
+        ":selection_aabb",
         ":selection_transform_handles",
         ":tool",
         "//donner/base",
@@ -1641,6 +1643,7 @@ packaged_resources(
     header_output = "donner/editor/SelectCursorSvg.h",
     resources = {
         "kSelectCursorSvg": "art/select_cursor.svg",
+        "kDirectSelectCursorSvg": "art/direct_select_cursor.svg",
     },
 )
 
@@ -1665,6 +1668,7 @@ packaged_resources(
     header_output = "donner/editor/ToolIconsSvg.h",
     resources = {
         "kToolSelectIconSvg": "art/tool_select_icon.svg",
+        "kToolDirectSelectIconSvg": "art/tool_direct_select_icon.svg",
         "kToolPenIconSvg": "art/tool_pen_icon.svg",
         "kToolTextIconSvg": "art/tool_text_icon.svg",
         "kToolEyedropperIconSvg": "art/tool_eyedropper_icon.svg",

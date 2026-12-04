@@ -485,6 +485,27 @@ TEST_F(DonnerControllerTest, LinkEnclosingUseResolvesThroughTheUseElement) {
   EXPECT_EQ(link->hitElement, *document.querySelector("#u"));
 }
 
+TEST_F(DonnerControllerTest, LinkInsideUseWinsOverLinkWrappingUse) {
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <defs><g id="content">
+        <a id="inside" href="#inner"><rect width="10" height="10"/></a>
+        <rect x="20" width="10" height="10"/>
+      </g></defs>
+      <a href="#outer"><use id="instance" href="#content" x="40"/></a>
+    </svg>)svg");
+  DonnerController controller(document);
+  const auto inside = controller.hitTestLink(Vector2d(45, 5));
+  ASSERT_THAT(inside, testing::Ne(std::nullopt));
+  EXPECT_THAT(inside->href, Eq(RcString("#inner")));
+  EXPECT_EQ(inside->linkElement, *document.querySelector("#inside"));
+  EXPECT_EQ(inside->hitElement, *document.querySelector("#instance"));
+
+  const auto outside = controller.hitTestLink(Vector2d(65, 5));
+  ASSERT_THAT(outside, testing::Ne(std::nullopt));
+  EXPECT_THAT(outside->href, Eq(RcString("#outer")));
+}
+
 /// @test The cursor over `<use>` content comes from the instantiated content's own style.
 TEST_F(DonnerControllerTest, CursorOverUseUsesTheInstanceStyle) {
   SVGDocument document = ParseSVG(R"(

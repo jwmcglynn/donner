@@ -9296,7 +9296,8 @@ components::GeometryPreparationResourceBudget& TextGeometryBudget(Registry& regi
 }
 
 bool ReserveStretchedCacheOutline(Registry& registry, FontManager& fontManager, Entity owner,
-                                  FontHandle font, int glyphIndex, std::size_t& retainedBytes) {
+                                  FontHandle font, int glyphIndex, std::size_t& retainedBytes,
+                                  bool persistReservation = true) {
   constexpr std::size_t kExpansion = kMaximumTextPathWarpExpansion;
   const auto complexity = fontManager.glyphOutlineComplexity(font, glyphIndex);
   if (!complexity || complexity->maximumVertices > Path::kMaximumGeometryQueryWork / kExpansion ||
@@ -9311,7 +9312,7 @@ bool ReserveStretchedCacheOutline(Registry& registry, FontManager& fontManager, 
     return false;
   }
   retainedBytes += expandedVertices * kPerVertexBytes;
-  return TextGeometryBudget(registry).reserve(owner, retainedBytes);
+  return !persistReservation || TextGeometryBudget(registry).reserve(owner, retainedBytes);
 }
 
 std::optional<Box2d> CachedTextRunCellBounds(const TextRun& run, double emTop, double emBottom) {
@@ -9415,7 +9416,8 @@ void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fo
                          bool vertical,
                          components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
                          components::ComputedTextGeometryComponent& cache, bool& hasInkBounds,
-                         std::size_t& stretchedCacheReservation) {
+                         std::size_t& stretchedCacheReservation, bool retainOutlines = true,
+                         bool persistReservation = true) {
   UpdateCachedCharacterGeometry(run, glyph, vertical, charGeom);
   if (!hasPaintedGlyphs) {
     return;
@@ -9426,7 +9428,7 @@ void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fo
   const bool outlineAdmitted =
       !run.stretchedTextPath ||
       ReserveStretchedCacheOutline(registry, fontManager, textRootEntity, font, glyph.glyphIndex,
-                                   stretchedCacheReservation);
+                                   stretchedCacheReservation, persistReservation);
   Path glyphPath = outlineAdmitted
                        ? engine.glyphOutline(font, glyph.glyphIndex, emScale * glyph.fontSizeScale,
                                              glyph.allowSyntheticOblique)
@@ -9439,7 +9441,7 @@ void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fo
     const Box2d extent = transformed.bounds();
     // The renderers draw no `.notdef`, so its outline is not cached with the ones they draw. Its
     // extent still counts toward the ink bounds and the character's extent.
-    if (glyph.glyphIndex != 0) {
+    if (retainOutlines && glyph.glyphIndex != 0) {
       cache.glyphs.push_back(
           {.sourceEntity = span.sourceEntity, .path = std::move(transformed), .extent = extent});
     }
@@ -9489,7 +9491,8 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
                            const components::ComputedTextComponent::TextSpan& span, bool vertical,
                            components::ComputedTextGeometryComponent& cache, bool& hasInkBounds,
                            bool& hasEmBoxBounds, std::size_t& objectBoundingBoxSpanVisits,
-                           std::size_t& stretchedCacheReservation) {
+                           std::size_t& stretchedCacheReservation, bool retainOutlines = true,
+                           bool persistReservation = true) {
   const std::string_view spanText(span.text.data() + span.start, span.end - span.start);
   if (spanText.empty()) {
     return;
@@ -9535,7 +9538,7 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
     const std::size_t outlinesBefore = cache.glyphs.size();
     PopulateCachedGlyph(engine, registry, fontManager, textRootEntity, run, span, glyph,
                         runFontSizePx, hasPaintedGlyphs, vertical, *charGeom, cache, hasInkBounds,
-                        stretchedCacheReservation);
+                        stretchedCacheReservation, retainOutlines, persistReservation);
     tagger.tagNewOutline(cache, outlinesBefore);
   }
   ExpandApiCharacterGeometryAliases(cache, charBaseIndex, apiMappings);
@@ -9968,6 +9971,79 @@ Box2d TextEngine::computedInkBounds(EntityHandle handle) const {
     }
   }
   return result;
+}
+
+Box2d TextEngine::computedInkBounds(EntityHandle handle,
+                                    const TextStyleContext& styleContext) const {
+  const components::ComputedTextGeometryComponent geometry =
+      occurrenceGeometry(handle, styleContext);
+  Box2d result;
+  bool initialized = false;
+  for (const auto& character : geometry.characters) {
+    if (character.hasExtent && isDescendantOf(registry_, character.sourceEntity, handle.entity())) {
+      addBox(result, initialized, character.extent);
+    }
+  }
+  return result;
+}
+
+void PopulateOccurrenceLineMetrics(TextEngine& engine, std::span<const TextRun> runs,
+                                   components::ComputedTextGeometryComponent& geometry) {
+  if (runs.empty()) {
+    return;
+  }
+  const TextRun& rootRun = runs.front();
+  geometry.usedFontSizePx = rootRun.usedFontSizePx;
+  const float scale =
+      rootRun.font ? engine.scaleForPixelHeight(rootRun.font, rootRun.usedFontSizePx) : 0;
+  if (rootRun.font && scale > 0.0f) {
+    const FontVMetrics metrics = engine.fontVMetrics(rootRun.font);
+    geometry.ascentPx = static_cast<double>(metrics.ascent) * scale;
+    geometry.descentPx = -static_cast<double>(metrics.descent) * scale;
+    geometry.lineHeightPx =
+        static_cast<double>(metrics.ascent - metrics.descent + metrics.lineGap) * scale;
+  }
+  if (!(geometry.lineHeightPx > 0.0)) {
+    geometry.lineHeightPx = geometry.usedFontSizePx * 1.2;
+    geometry.ascentPx = geometry.usedFontSizePx * 0.8;
+    geometry.descentPx = geometry.usedFontSizePx * 0.2;
+  }
+}
+
+components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
+    EntityHandle handle, const TextStyleContext& styleContext) const {
+  const ScopedTextPathMeasurementWorkEpoch textPathWorkEpoch(registry_);
+  const Entity textRootEntity = findTextRootEntity(handle);
+  const auto* computedText = registry_.try_get<components::ComputedTextComponent>(textRootEntity);
+  const auto* textComp = registry_.try_get<components::TextComponent>(textRootEntity);
+  const EntityHandle styleRoot(registry_, styleContext.rootEntity);
+  const auto* style = styleRoot.try_get<components::ComputedStyleComponent>();
+  if (!computedText || !textComp || !style || !style->properties()) {
+    return {};
+  }
+
+  components::ComputedTextComponent styledText = *computedText;
+  const TextLayoutParams params = buildTextLayoutParams(registry_, styleRoot, *style, *textComp);
+  ResolvePerSpanLayoutStyles(registry_, styledText, params.viewBox, params.fontMetrics,
+                             &styleContext);
+  std::vector<TextRun> runs = const_cast<TextEngine*>(this)->layout(styledText, params);
+
+  components::ComputedTextGeometryComponent geometry;
+  bool hasInkBounds = false;
+  bool hasEmBoxBounds = false;
+  std::size_t objectBoundingBoxSpanVisits = 0;
+  std::size_t stretchedCacheReservation = 0;
+  for (std::size_t runIndex = 0; runIndex < runs.size() && runIndex < styledText.spans.size();
+       ++runIndex) {
+    PopulateCachedTextRun(const_cast<TextEngine&>(*this), registry_, fontManager_, textRootEntity,
+                          runIndex, runs[runIndex], styledText.spans[runIndex],
+                          isVertical(params.writingMode), geometry, hasInkBounds, hasEmBoxBounds,
+                          objectBoundingBoxSpanVisits, stretchedCacheReservation,
+                          /*retainOutlines=*/false, /*persistReservation=*/false);
+  }
+  PopulateOccurrenceLineMetrics(const_cast<TextEngine&>(*this), runs, geometry);
+
+  return geometry;
 }
 
 Entity TextEngine::textRootEntity(EntityHandle handle) const {

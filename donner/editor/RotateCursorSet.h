@@ -57,6 +57,7 @@ enum class PenCursorHint {
 /// the corner.
 enum class EditorCursor : std::uint8_t {
   Select,
+  DirectSelect,
   Pen,
   PenAdd,
   PenRemove,
@@ -71,10 +72,11 @@ enum class EditorCursor : std::uint8_t {
 
 /// Every editor cursor, in a stable order. Single source of truth for the
 /// cursor-set completeness test.
-inline constexpr std::array<EditorCursor, 11> kEditorCursors = {
-    EditorCursor::Select,   EditorCursor::Pen,       EditorCursor::PenAdd, EditorCursor::PenRemove,
-    EditorCursor::PenClose, EditorCursor::Rotate,    EditorCursor::Scale,  EditorCursor::PathModify,
-    EditorCursor::PanOpen,  EditorCursor::PanClosed, EditorCursor::Text,
+inline constexpr std::array<EditorCursor, 12> kEditorCursors = {
+    EditorCursor::DirectSelect, EditorCursor::Select,    EditorCursor::Pen,
+    EditorCursor::PenAdd,       EditorCursor::PenRemove, EditorCursor::PenClose,
+    EditorCursor::Rotate,       EditorCursor::Scale,     EditorCursor::PathModify,
+    EditorCursor::PanOpen,      EditorCursor::PanClosed, EditorCursor::Text,
 };
 
 /// Exact vector cursor variant installed by the editor.
@@ -175,7 +177,7 @@ public:
   /// Set the custom select (arrow) cursor.
   ///
   /// @return true if a custom cursor was available and applied.
-  [[nodiscard]] bool setSelectCursor();
+  [[nodiscard]] bool setSelectCursor(bool direct = false);
 
   /// Set the custom path-modify (anchor-point) cursor.
   ///
@@ -221,6 +223,7 @@ private:
   std::array<GLFWcursor*, 2> panCursors_ = {};
   std::array<GLFWcursor*, 4> penCursors_ = {};  // Base/Add/Remove/Close.
   GLFWcursor* selectCursor_ = nullptr;
+  GLFWcursor* directSelectCursor_ = nullptr;
   GLFWcursor* pathModifyCursor_ = nullptr;
   GLFWcursor* textCursor_ = nullptr;
 #endif
