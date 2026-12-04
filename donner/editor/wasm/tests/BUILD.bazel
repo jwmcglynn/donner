@@ -1523,3 +1523,32 @@ js_test(
 )
 
 ci_darwin_targets()
+
+# Feed both renderers the same runfile, including when TestRunner runs remotely.
+label_flag(
+    name = "preview_comparison_svg",
+    build_setting_default = ":session-cursor-viewport.svg",
+)
+
+js_test(
+    name = "preview_firefox_screenshot_test",
+    size = "large",
+    copy_data_to_bin = False,
+    entry_point = "preview-firefox-screenshots.cjs",
+    data = [
+        "firefox-launch-env.cjs",
+        "prepare-browser-archives.js",
+        ":node_modules/@playwright/test",
+        ":preview_comparison_svg",
+        "//donner/editor/tests:editor_shell_tests",
+        "@playwright-firefox-mac14-arm64//file",
+    ],
+    env = {
+        "NODE_OPTIONS": "",
+        "DONNER_PREVIEW_SVG": "$(rootpath :preview_comparison_svg)",
+        "DONNER_PREVIEW_DRIVER": "$(rootpath //donner/editor/tests:editor_shell_tests)",
+        "DONNER_FIREFOX_ARCHIVE": "$(rootpath @playwright-firefox-mac14-arm64//file)",
+    },
+    tags = ["launches-browser", "no-sandbox", "requires_desktop_session"],
+    target_compatible_with = ["@platforms//cpu:aarch64", "@platforms//os:macos"],
+)

@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -13,6 +15,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/css/Token.h"
+#include "donner/css/parser/StylesheetParser.h"
 #include "donner/css/parser/details/Tokenizer.h"
 #include "donner/editor/EditorParseOptions.h"
 #include "donner/svg/SVGGElement.h"
@@ -608,7 +611,352 @@ std::vector<svg::SVGElement> collectPastedElements(
   return elements;
 }
 
+void AppendScopedSelectorReplacements(std::string_view text, const SourceRange& range,
+                                      std::string_view scope, std::string_view rootMarker,
+                                      std::vector<CssTextReplacement>& replacements) {
+  if (!range.start.offset || !range.end.offset || *range.end.offset > text.size()) {
+    return;
+  }
+  const std::size_t start = *range.start.offset;
+  const std::size_t end = *range.end.offset;
+  replacements.push_back(
+      {.start = start, .end = start, .bytes = std::string("#") + std::string(scope) + " "});
+  const std::vector<TokenSpan> tokens = tokenizeCss(text.substr(start, end - start));
+  for (std::size_t i = 0; i + 1 < tokens.size(); ++i) {
+    if (tokens[i].token.is<css::Token::Colon>() && tokens[i + 1].token.is<css::Token::Ident>() &&
+        StringUtils::EqualsLowercase(tokens[i + 1].token.get<css::Token::Ident>().value,
+                                     std::string_view("root"))) {
+      replacements.push_back({.start = start + tokens[i].start,
+                              .end = start + tokens[i + 1].end,
+                              .bytes = std::format("[{}]", rootMarker)});
+    }
+  }
+}
+
+void RewriteRecordingSelectors(xml::XMLNode node, auto appendReplacements) {
+  if (isStyleElement(node)) {
+    std::vector<xml::XMLNode> contentNodes;
+    std::string text;
+    for (auto child = node.firstChild(); child; child = child->nextSibling()) {
+      if (isTextOrCDataNode(*child)) {
+        contentNodes.push_back(*child);
+        text += child->value().value_or(RcString()).str();
+      }
+    }
+    if (!contentNodes.empty()) {
+      ParseWarningSink warnings = ParseWarningSink::Disabled();
+      const auto sheet = css::parser::StylesheetParser::Parse(text, warnings);
+      std::vector<CssTextReplacement> replacements;
+      for (const auto& rule : sheet.rules()) {
+        for (std::size_t i = 0; i < rule.selectorEntrySourceRanges.size(); ++i) {
+          appendReplacements(text, rule.selectorEntrySourceRanges[i], rule.selector.entries[i],
+                             replacements);
+        }
+      }
+      std::ranges::sort(replacements, [](const auto& a, const auto& b) {
+        return std::tie(a.start, a.end) < std::tie(b.start, b.end);
+      });
+      text = applyCssTextReplacements(text, replacements);
+      contentNodes.front().setValue(std::string_view(text));
+      for (auto extra : std::span(contentNodes).subspan(1)) {
+        extra.remove();
+      }
+    }
+  }
+}
+void ScopeRecordingStyle(xml::XMLNode node, std::string_view scope, std::string_view rootMarker) {
+  RewriteRecordingSelectors(
+      node, [&](std::string_view text, const SourceRange& range, const css::ComplexSelector&,
+                std::vector<CssTextReplacement>& replacements) {
+        AppendScopedSelectorReplacements(text, range, scope, rootMarker, replacements);
+      });
+  for (auto child = node.firstChild(); child;) {
+    auto next = child->nextSibling();
+    if (child->type() == xml::XMLNode::Type::Element) {
+      const auto tag = child->tagName();
+      if (tag.name == "script" || tag.name == "foreignObject") {
+        child->remove();
+      } else {
+        ScopeRecordingStyle(*child, scope, rootMarker);
+      }
+    }
+    child = next;
+  }
+  for (const auto& attr : node.attributes()) {
+    if (std::string_view(attr.name).starts_with("on") ||
+        (node.tagName().name == "a" && isHrefAttribute(attr))) {
+      node.removeAttribute(attr);
+    }
+  }
+}
+
+bool SubtreeHasAttributeLocalName(xml::XMLNode node, std::string_view name) {
+  for (const auto& attribute : node.attributes()) {
+    if (attribute.name == name) {
+      return true;
+    }
+  }
+  for (auto child = node.firstChild(); child; child = child->nextSibling()) {
+    if (child->type() == xml::XMLNode::Type::Element &&
+        SubtreeHasAttributeLocalName(*child, name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::string UniqueRecordingMarker(xml::XMLNode root, std::string_view base) {
+  std::string marker(base);
+  for (std::size_t suffix = 2; SubtreeHasAttributeLocalName(root, marker); ++suffix) {
+    marker = std::format("{}-{}", base, suffix);
+  }
+  return marker;
+}
+
+struct RecordingSelectorMirrors {
+  std::map<std::string, std::string> byLocalName;
+};
+
+void AddRecordingSelectorMirrors(const xml::XMLNode& source, xml::XMLNode copy,
+                                 const RecordingSelectorMirrors& mirrors) {
+  for (const auto& name : source.attributes()) {
+    const auto mirror = mirrors.byLocalName.find(name.name.str());
+    if (mirror != mirrors.byLocalName.end()) {
+      copy.setAttribute(xml::XMLQualifiedName(name.namespacePrefix, RcString(mirror->second)),
+                        *source.getAttribute(name));
+    }
+  }
+  auto sourceChild = source.firstChild();
+  auto copyChild = copy.firstChild();
+  while (sourceChild && copyChild) {
+    if (sourceChild->type() == xml::XMLNode::Type::Element &&
+        copyChild->type() == xml::XMLNode::Type::Element) {
+      AddRecordingSelectorMirrors(*sourceChild, *copyChild, mirrors);
+    }
+    sourceChild = sourceChild->nextSibling();
+    copyChild = copyChild->nextSibling();
+  }
+}
+
+struct SelectorAttributeTokenRange {
+  std::size_t first;
+  std::size_t end;
+  std::string_view localName;
+};
+
+const css::Token::Ident* SelectorIdentAt(std::span<const TokenSpan> tokens, std::size_t index) {
+  return index < tokens.size() ? tokens[index].token.tryGet<css::Token::Ident>() : nullptr;
+}
+
+bool SelectorDelimAt(std::span<const TokenSpan> tokens, std::size_t index, char value) {
+  const auto* delim =
+      index < tokens.size() ? tokens[index].token.tryGet<css::Token::Delim>() : nullptr;
+  return delim && delim->value == value;
+}
+
+std::optional<SelectorAttributeTokenRange> FindSelectorAttributeTokenRange(
+    std::span<const TokenSpan> tokens, std::size_t openIndex) {
+  std::size_t first = openIndex + 1u;
+  while (first < tokens.size() && tokens[first].token.is<css::Token::Whitespace>()) {
+    ++first;
+  }
+  const auto* firstIdent = SelectorIdentAt(tokens, first);
+  const bool emptyPrefix = SelectorDelimAt(tokens, first, '|');
+  if (!firstIdent && !SelectorDelimAt(tokens, first, '*') && !emptyPrefix) {
+    return std::nullopt;
+  }
+  const std::size_t separator = first + 1u;
+  const bool prefixed =
+      SelectorDelimAt(tokens, separator, '|') && SelectorIdentAt(tokens, separator + 1u) != nullptr;
+  const std::size_t localIndex = emptyPrefix ? first + 1u : (prefixed ? separator + 1u : first);
+  const auto* local = SelectorIdentAt(tokens, localIndex);
+  if (!local) {
+    return std::nullopt;
+  }
+  const std::size_t end = localIndex + 1u;
+  return SelectorAttributeTokenRange{localIndex, end, local->value};
+}
+
+void AppendAttributeMirrorReplacements(std::string_view text, const SourceRange& range,
+                                       xml::XMLNode root, RecordingSelectorMirrors& mirrors,
+                                       std::vector<CssTextReplacement>& replacements) {
+  if (!range.start.offset || !range.end.offset) {
+    return;
+  }
+  const std::size_t start = *range.start.offset;
+  const auto tokens = tokenizeCss(text.substr(start, *range.end.offset - start));
+  for (std::size_t i = 0; i < tokens.size(); ++i) {
+    if (!tokens[i].token.is<css::Token::SquareBracket>()) {
+      continue;
+    }
+    const auto attribute = FindSelectorAttributeTokenRange(tokens, i);
+    if (!attribute) {
+      continue;
+    }
+    auto [mirror, inserted] = mirrors.byLocalName.try_emplace(std::string(attribute->localName));
+    if (inserted) {
+      mirror->second = UniqueRecordingMarker(root, "data-donner-recording-original-attribute-" +
+                                                       std::to_string(mirrors.byLocalName.size()));
+    }
+    replacements.push_back({.start = start + tokens[attribute->first].start,
+                            .end = start + tokens[attribute->end - 1u].end,
+                            .bytes = mirror->second});
+  }
+}
+
+void RewriteRecordingAttributeSelectors(xml::XMLNode node, xml::XMLNode root,
+                                        RecordingSelectorMirrors& mirrors) {
+  RewriteRecordingSelectors(
+      node, [&](std::string_view text, const SourceRange& range, const css::ComplexSelector&,
+                std::vector<CssTextReplacement>& replacements) {
+        AppendAttributeMirrorReplacements(text, range, root, mirrors, replacements);
+      });
+  for (auto child = node.firstChild(); child; child = child->nextSibling()) {
+    if (child->type() == xml::XMLNode::Type::Element) {
+      RewriteRecordingAttributeSelectors(*child, root, mirrors);
+    }
+  }
+}
+
+struct RecordingTextRuleMatches {
+  std::span<RecordingTextOutline> outlines;
+  std::string attribute;
+  std::vector<std::string> matchedRules;
+  std::size_t nextRule = 0;
+
+  std::string replacementSelector(const css::ComplexSelector& selector, std::string_view original) {
+    const std::string rule = std::to_string(nextRule++);
+    bool matched = false;
+    for (std::size_t i = 0; i < outlines.size(); ++i) {
+      css::SelectorTraversalBudget budget;
+      css::SelectorMatchOptions<svg::SVGElement> options;
+      options.traversalBudget = &budget;
+      if (selector.matchesPattern(outlines[i].text, options)) {
+        matchedRules[i] += (matchedRules[i].empty() ? "" : " ") + rule;
+        matched = true;
+      }
+    }
+    // The original selector contributes its specificity. Its match on the original text is
+    // recorded in the zero-specificity attribute condition; :where(*) always matches.
+    return matched
+               ? std::format(", :where([{}~=\"{}\"]):is(:where(*), {})", attribute, rule, original)
+               : std::string();
+  }
+};
+
+void AppendOutlineSelector(std::string_view text, const SourceRange& range,
+                           const css::ComplexSelector& selector, const std::string& guard,
+                           RecordingTextRuleMatches& matches,
+                           std::vector<CssTextReplacement>& replacements) {
+  if (selector.entries.empty() || !range.start.offset || !range.end.offset) {
+    return;
+  }
+  const auto& subject = selector.entries.back().compoundSelector;
+  if (std::ranges::any_of(subject.entries, [](const auto& part) {
+        return std::holds_alternative<css::PseudoElementSelector>(part);
+      })) {
+    return;  // A pseudo-element rule cannot style the glyph path itself.
+  }
+  const auto start = *range.start.offset;
+  const auto tokens = tokenizeCss(text.substr(start, *range.end.offset - start));
+  const auto last = std::find_if(tokens.rbegin(), tokens.rend(), [](const TokenSpan& token) {
+    return !token.token.is<css::Token::Whitespace>();
+  });
+  if (last != tokens.rend()) {
+    const auto end = start + last->end;
+    const auto rangeEnd = *range.end.offset;
+    // Keep trailing selector comments separate from the generated functional pseudo-class.
+    if (end < rangeEnd) {
+      replacements.push_back(
+          {.start = start, .end = start, .bytes = std::string(text.substr(end, rangeEnd - end))});
+    }
+    replacements.push_back(
+        {.start = end,
+         .end = rangeEnd,
+         .bytes = guard + matches.replacementSelector(selector, text.substr(start, end - start))});
+  }
+}
 }  // namespace
+
+void PreserveRecordingTextSelectors(xml::XMLNode root, std::span<RecordingTextOutline> outlines,
+                                    std::span<xml::XMLNode> stylesheets) {
+  if (outlines.empty() || stylesheets.empty()) {
+    return;
+  }
+  const std::string marker = UniqueRecordingMarker(root, "data-donner-recording-glyph");
+  RecordingTextRuleMatches matches{outlines,
+                                   UniqueRecordingMarker(root, "data-donner-recording-text-rules"),
+                                   std::vector<std::string>(outlines.size())};
+  for (auto& outline : outlines) {
+    outline.group.setAttribute(std::string_view(marker), "");
+    for (auto glyph = outline.group.firstChild(); glyph; glyph = glyph->nextSibling()) {
+      glyph->setAttribute(std::string_view(marker), "");
+    }
+  }
+  const std::string guard = std::format(":where(:not([{}]))", marker);
+  for (auto sheet : stylesheets) {
+    RewriteRecordingSelectors(sheet, [&](std::string_view text, const SourceRange& range,
+                                         const css::ComplexSelector& selector,
+                                         std::vector<CssTextReplacement>& replacements) {
+      AppendOutlineSelector(text, range, selector, guard, matches, replacements);
+    });
+  }
+  for (std::size_t i = 0; i < outlines.size(); ++i) {
+    if (!matches.matchedRules[i].empty()) {
+      outlines[i].group.setAttribute(std::string_view(matches.attribute), matches.matchedRules[i]);
+    }
+  }
+}
+
+xml::XMLNode CloneRecordingElement(xml::XMLDocument& doc, const xml::XMLNode& source) {
+  return cloneElementWithRenames(doc, source, {});
+}
+
+xml::XMLNode InlineRecordingArtwork(xml::XMLDocument& doc, std::string_view id,
+                                    const xml::XMLNode& root) {
+  std::vector<std::string> ids;
+  VectorSet<std::string> refs;
+  collectFragmentIdsAndRefs(root, ids, refs);
+  VectorMap<std::string, std::string> names;
+  for (const auto& original : ids) {
+    names.insertOrAssign(original, std::string(id) + "-" + original);
+  }
+  RecordingSelectorMirrors mirrors;
+  auto copy = cloneElementWithRenames(doc, root, names);
+  RewriteRecordingAttributeSelectors(copy, copy, mirrors);
+  AddRecordingSelectorMirrors(root, copy, mirrors);
+  if (!copy.getAttribute("viewBox")) {
+    copy.setAttribute("viewBox", "0 0 " + copy.getAttribute("width").value_or(RcString("1")).str() +
+                                     " " +
+                                     copy.getAttribute("height").value_or(RcString("1")).str());
+  }
+  copy.setAttribute("width", "1");
+  copy.setAttribute("height", "1");
+  copy.setAttribute("preserveAspectRatio", "none");
+  const std::string rootMarker = UniqueRecordingMarker(copy, "data-donner-recording-root");
+  copy.setAttribute(std::string_view(rootMarker), "1");
+  ScopeRecordingStyle(copy, id, rootMarker);
+  auto group = xml::XMLNode::CreateElementNode(doc, "g");
+  group.setAttribute("id", id);
+  group.appendChild(copy);
+  return group;
+}
+
+std::string MakeSessionSvgAsset(std::string_view id, std::string_view source) {
+  auto parsed = xml::XMLParser::Parse(source);
+  if (parsed.hasError()) {
+    return {};
+  }
+  auto root = parsed.result().root().firstChild();
+  while (root && root->type() != xml::XMLNode::Type::Element) {
+    root = root->nextSibling();
+  }
+  if (!root) {
+    return {};
+  }
+  xml::XMLDocument doc;
+  return InlineRecordingArtwork(doc, id, *root).serializeToString(0, false).str();
+}
 
 std::optional<ShapeClipboardPayload> copySelectionToPayload(
     const svg::SVGDocument& document, const std::vector<svg::SVGElement>& selection) {

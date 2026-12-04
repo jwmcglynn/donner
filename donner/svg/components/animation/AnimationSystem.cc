@@ -1082,17 +1082,59 @@ std::optional<double> OptionalMinTime(std::optional<double> a, std::optional<dou
   return std::min(*a, *b);
 }
 
+struct DiscreteSteps {
+  std::span<const double> times;
+  std::size_t count;
+};
+
+template <typename Animation>
+std::optional<DiscreteSteps> StepsFor(const Animation* animation) {
+  if (!animation || animation->calcMode != CalcMode::Discrete || !animation->valid ||
+      animation->values.empty()) {
+    return std::nullopt;
+  }
+  const auto& times = animation->keyTimes;
+  if (!times.empty() && (times.size() != animation->values.size() || times.front() != 0 ||
+                         times.back() > 1 || !std::is_sorted(times.begin(), times.end()))) {
+    return std::nullopt;
+  }
+  return DiscreteSteps{times, animation->values.size()};
+}
+
+double NextDiscreteStep(DiscreteSteps steps, const AnimationInterval& interval, double duration,
+                        double now) {
+  const double elapsed = now - interval.begin;
+  const double offset = std::fmod(elapsed, duration);
+  const double origin = now - offset;
+  double fraction = 1;
+  if (steps.times.empty()) {
+    fraction = std::min(1.0, (std::floor(offset / duration * steps.count) + 1) / steps.count);
+  } else {
+    const auto next = std::upper_bound(steps.times.begin(), steps.times.end(), offset / duration);
+    if (next != steps.times.end()) {
+      fraction = *next;
+    }
+  }
+  const double boundary = std::min(
+      {origin + fraction * duration, interval.end, interval.begin + interval.repeatDuration});
+  return std::max(std::nextafter(now, std::numeric_limits<double>::infinity()), boundary);
+}
+
+bool HasSimpleInterpolation(bool isSet, double duration) {
+  return !isSet && std::isfinite(duration) && duration > 0;
+}
+
 std::optional<double> NextIntervalChangeTime(const AnimationInterval& interval,
                                              const AnimationTimingComponent& timing,
-                                             double simpleDuration, bool isSet,
-                                             double currentTime) {
+                                             double simpleDuration, bool isSet, double currentTime,
+                                             std::optional<DiscreteSteps> steps) {
   if (interval.begin > currentTime) {
     return std::isfinite(interval.begin) ? std::optional(interval.begin) : std::nullopt;
   }
   if (currentTime < interval.end) {
-    const bool interpolates = !isSet && std::isfinite(simpleDuration) && simpleDuration > 0.0;
+    const bool interpolates = HasSimpleInterpolation(isSet, simpleDuration);
     if (interpolates && currentTime < interval.begin + interval.repeatDuration) {
-      return currentTime;
+      return steps ? NextDiscreteStep(*steps, interval, simpleDuration, currentTime) : currentTime;
     }
     if ((isSet || timing.fill == AnimationFill::Remove) && std::isfinite(interval.end)) {
       return interval.end;
@@ -1116,10 +1158,14 @@ std::optional<double> NextDeclarativeAnimationFrameTime(Registry& registry, doub
     const bool isSet = registry.all_of<SetAnimationComponent>(entity);
     const auto& timing = registry.get<AnimationTimingComponent>(entity);
     const auto& state = registry.get<AnimationStateComponent>(entity);
+    auto steps = StepsFor(registry.try_get<AnimateValueComponent>(entity));
+    if (!steps) {
+      steps = StepsFor(registry.try_get<AnimateTransformComponent>(entity));
+    }
     for (const auto& interval : state.intervals) {
-      earliest = OptionalMinTime(
-          earliest,
-          NextIntervalChangeTime(interval, timing, state.simpleDuration, isSet, currentTime));
+      earliest =
+          OptionalMinTime(earliest, NextIntervalChangeTime(interval, timing, state.simpleDuration,
+                                                           isSet, currentTime, steps));
       if (earliest.has_value() && *earliest <= currentTime) {
         return currentTime;
       }
@@ -1128,7 +1174,36 @@ std::optional<double> NextDeclarativeAnimationFrameTime(Registry& registry, doub
   return earliest;
 }
 
+bool RepeatsFromStart(const AnimationInterval& interval) {
+  return !std::isfinite(interval.end) && std::isinf(interval.repeatDuration) && interval.begin == 0;
+}
+
 }  // namespace
+
+std::pair<double, bool> AnimationSystem::previewRange(Registry& registry) {
+  const auto animations = CollectAnimationEntities(registry, AnimationCollectionMode::ReadOnly);
+  if (!ResolveAnimationTimeline(registry, animations,
+                                registry.ctx().get<SVGDocumentContext>().documentTime)) {
+    return {};
+  }
+  double extent = 0;
+  bool commonLoop = true;
+  bool unbounded = false;
+  for (Entity entity : animations) {
+    const auto& state = registry.get<AnimationStateComponent>(entity);
+    for (const auto& interval : state.intervals) {
+      unbounded |= !std::isfinite(interval.end);
+      const bool loop = RepeatsFromStart(interval);
+      const double end =
+          std::isfinite(interval.end) ? interval.end : interval.begin + state.simpleDuration;
+      commonLoop &= loop && (extent == 0 || extent == end);
+      if (std::isfinite(end)) {
+        extent = std::max(extent, end);
+      }
+    }
+  }
+  return {unbounded && !commonLoop ? 0.0 : extent, extent > 0 && commonLoop};
+}
 
 std::optional<double> AnimationSystem::nextAnimationFrameTime(Registry& registry,
                                                               bool loadInlineImages) {

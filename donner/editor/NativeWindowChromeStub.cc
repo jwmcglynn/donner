@@ -5,6 +5,14 @@
 
 namespace donner::editor {
 
+std::uintptr_t CurrentNativeCursorIdentity() {
+  return 0;
+}
+
+std::optional<NativeCursorArtwork> ReadCurrentNativeCursorArtwork(double) {
+  return std::nullopt;
+}
+
 bool NativeWindowChromeAvailable() {
   return false;
 }

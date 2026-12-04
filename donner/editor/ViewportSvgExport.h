@@ -89,11 +89,13 @@ struct ViewportExportOptions {
  * @param elementPrefix Namespace prefix (including the trailing `:`) to give the emitted
  *   elements, so they resolve to the SVG namespace inside a root that is itself prefixed.
  *   Empty for the usual default-namespace root.
+ * @param includeEditingChrome Include transient pen, text and hover chrome for recordings.
  * @return Concatenated overlay SVG children, or an empty string when the
  *   snapshot has no drawable primitives.
  */
 std::string SerializeOverlaySnapshotToSvg(const SelectionChromeSnapshot& snapshot,
-                                          std::string_view elementPrefix = "");
+                                          std::string_view elementPrefix = "",
+                                          bool includeEditingChrome = false);
 
 /**
  * Export the currently-visible document region as a cropped, standalone SVG.

@@ -22,6 +22,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,23 @@
 #include "donner/svg/SVGElement.h"
 
 namespace donner::editor {
+
+/// Copy an element subtree into another recording document.
+xml::XMLNode CloneRecordingElement(xml::XMLDocument& doc, const xml::XMLNode& source);
+
+/// The original text provides selector identity for its replacement outline group.
+struct RecordingTextOutline {
+  svg::SVGElement text;
+  xml::XMLNode group;
+};
+
+/// Preserve the original text's stylesheet matches without applying artwork rules to new glyphs.
+void PreserveRecordingTextSelectors(xml::XMLNode root, std::span<RecordingTextOutline> outlines,
+                                    std::span<xml::XMLNode> stylesheets);
+
+/// Clone SVG artwork into a recording, scoping its IDs and stylesheet references.
+xml::XMLNode InlineRecordingArtwork(xml::XMLDocument& destination, std::string_view id,
+                                    const xml::XMLNode& root);
 
 /// Build a clipboard payload from the given selection (in paint order).
 ///

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "donner/editor/SelectionTransformHandles.h"
@@ -65,15 +66,26 @@ enum class EditorCursor : std::uint8_t {
   PathModify,
   PanOpen,
   PanClosed,
+  Text,
 };
 
 /// Every editor cursor, in a stable order. Single source of truth for the
 /// cursor-set completeness test.
-inline constexpr std::array<EditorCursor, 10> kEditorCursors = {
+inline constexpr std::array<EditorCursor, 11> kEditorCursors = {
     EditorCursor::Select,   EditorCursor::Pen,       EditorCursor::PenAdd, EditorCursor::PenRemove,
     EditorCursor::PenClose, EditorCursor::Rotate,    EditorCursor::Scale,  EditorCursor::PathModify,
-    EditorCursor::PanOpen,  EditorCursor::PanClosed,
+    EditorCursor::PanOpen,  EditorCursor::PanClosed, EditorCursor::Text,
 };
+
+/// Exact vector cursor variant installed by the editor.
+struct EditorCursorVariant {
+  EditorCursor kind = EditorCursor::Select;
+  SelectionTransformCorner corner = SelectionTransformCorner::TopLeft;
+};
+
+/// The same vector cursor source used to build the live cursor.
+/// @param variant Cursor identity and optional corner orientation.
+[[nodiscard]] std::string EditorCursorSvg(EditorCursorVariant variant);
 
 /// Pointer hotspot for a cursor, in 32x32 cursor-image pixels.
 struct CursorHotspot {
@@ -187,6 +199,12 @@ public:
   /// @return true if a custom cursor was available and applied.
   [[nodiscard]] bool setPenCursor(PenCursorHint hint);
 
+  /// Set the editor's text cursor.
+  [[nodiscard]] bool setTextCursor();
+
+  /// Cursor artwork currently applied to the live editor window.
+  [[nodiscard]] std::optional<EditorCursorVariant> activeCursor() const { return activeCursor_; }
+
   /// Restore GLFW's default cursor if a custom cursor is active.
   void clearIfActive();
 
@@ -204,8 +222,9 @@ private:
   std::array<GLFWcursor*, 4> penCursors_ = {};  // Base/Add/Remove/Close.
   GLFWcursor* selectCursor_ = nullptr;
   GLFWcursor* pathModifyCursor_ = nullptr;
+  GLFWcursor* textCursor_ = nullptr;
 #endif
-  bool customCursorActive_ = false;
+  std::optional<EditorCursorVariant> activeCursor_;
   bool valid_ = false;
 };
 

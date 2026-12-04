@@ -1104,10 +1104,10 @@ async function runRegression(driver, editorUrl, result) {
       ? state
       : null;
   });
-  assert.equal(result.browserCursor.stats.registered, 16, "browser cursor set was incomplete");
+  assert.equal(result.browserCursor.stats.registered, 17, "browser cursor set was incomplete");
   assert.equal(
     result.browserCursor.stats.svgSupported,
-    16,
+    17,
     "Safari rejected one or more embedded SVG cursors",
   );
   assert.deepEqual(result.browserCursor.stats.lastHotspot, [5, 4], "select hotspot changed");

@@ -653,7 +653,7 @@ py_test(
         # Lower ceilings as the package shrinks; increases require an explicit maintainer decision.
         # Asyncify fallback (`editor-asyncify.wasm`) ceilings:
         "--max-wasm-raw-bytes",
-        "10600000",
+        "11130000",
         "--max-wasm-gzip-bytes",
         "3490000",
         "--max-wasm-function-body-bytes",

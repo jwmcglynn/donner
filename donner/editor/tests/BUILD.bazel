@@ -2,6 +2,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_python//python:defs.bzl", "py_test")
 load("//build_defs:packaged_resources.bzl", "packaged_resource_bundle")
 load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
 load("@rules_python//python:defs.bzl", "py_test")
 load(
     "//build_defs:rules.bzl",
@@ -219,8 +220,23 @@ donner_cc_test(
     ],
 )
 
+objc_library(
+    name = "session_native_cursor_test_cases",
+    testonly = True,
+    srcs = ["SessionNativeCursor_tests.mm"],
+    sdk_frameworks = ["Cocoa"],
+    alwayslink = True,
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        "//donner/editor:native_window_chrome_macos",
+        "//donner/editor:native_window_chrome",
+        "@com_google_gtest//:gtest",
+    ],
+)
+
 donner_cc_test(
     name = "editor_shell_tests",
+    visibility = ["//donner/editor/wasm/tests:__pkg__"],
     # The suite renders at 2x content scale. Under AddressSanitizer its heaviest held-drag cases
     # take tens of seconds to minutes each, so a shard exceeds the 60 s the implicit "small"
     # allows while every render is still making progress. Each wait pumps until its condition
@@ -247,10 +263,14 @@ donner_cc_test(
         "//donner/svg/renderer",
         "//donner/svg/renderer:gif_encoder",
         "//donner/svg/renderer:renderer_image_io",
+        "//donner/svg/renderer/tests:renderer_image_test_utils",
         "//donner/svg/resources:font_catalog",
         "//donner/svg/resources:font_manager",
         "@com_google_gtest//:gtest_main",
-    ],
+    ] + select({
+        "@platforms//os:macos": [":session_native_cursor_test_cases"],
+        "//conditions:default": [],
+    }),
 )
 
 donner_cc_test(
@@ -1691,6 +1711,21 @@ donner_cc_test(
 )
 
 # Viewport SVG export.
+donner_cc_test(
+    name = "session_svg_recording_tests",
+    srcs = ["SessionSvgRecording_tests.cc"],
+    deps = [
+        ":bitmap_golden_compare",
+        "//donner/base",
+        "//donner/editor:session_svg_recording",
+        "//donner/svg/parser",
+        "//donner/svg/text:text_tier",
+        "//donner/svg/renderer",
+        "//donner/svg/renderer/tests:rgba_test_matchers",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 donner_cc_test(
     name = "viewport_svg_export_tests",
     srcs = ["ViewportSvgExport_tests.cc"],

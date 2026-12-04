@@ -394,6 +394,19 @@ public:
     std::optional<ContextPaintServers> savedContextPaintServers;
   };
 
+  Box2d localViewportClip(Entity treeEntity, const Box2d& bounds) const {
+    // Layout reports viewport bounds before the viewBox mapping. Store them in the
+    // viewport's own user space so each renderer can use its actual surface transform.
+    const Transform2d viewportFromContent =
+        treeEntity == registry_.ctx().get<SVGDocumentContext>().rootEntity
+            ? canvasFromDocumentWorldTransform_
+            : LayoutSystem().getEntityContentFromEntityTransform(
+                  EntityHandle(registry_, treeEntity));
+    return viewportFromContent.determinant() != 0.0
+               ? viewportFromContent.inverse().transformBox(bounds)
+               : Box2d::FromXYWH(0, 0, 0, 0);
+  }
+
   /// Instantiate one tree entity and retain only the state needed while its
   /// children are traversed. Keeping this large operation out of the recursive
   /// DFS bounds native/WASM call-frame usage on browsers with small stacks.
@@ -477,7 +490,7 @@ public:
 
       if (overflow != Overflow::Visible && overflow != Overflow::Auto) {
         ++layerDepth;
-        clipRect = maybeClipRect;
+        clipRect = localViewportClip(treeEntity, *maybeClipRect);
       }
     }
 

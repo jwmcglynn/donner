@@ -485,6 +485,7 @@ public:
   /// `drawChromeWithTransform(selection, marqueeRectDoc, canvasFromDoc)`
   /// given the same input snapshot - pinned by
   /// `OverlayRendererTest.SnapshotProducesByteIdenticalPixels`.
+  static std::string serializeChrome(const SelectionChromeSnapshot& snapshot);
   static void drawChromeFromSnapshot(svg::RendererInterface& renderer,
                                      const SelectionChromeSnapshot& snapshot);
 };

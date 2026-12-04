@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <optional>
 #include <span>
 #include <sstream>
@@ -452,24 +453,10 @@ private:
   bool nonScalingStroke_ = false;
 };
 
-ConvertTextToOutlinesResult buildDetachedTextOutlines(svg::SVGDocument& document,
-                                                      const svg::SVGElement& textElement) {
+ConvertTextToOutlinesResult buildDetachedTextOutlines(
+    svg::SVGDocument& document, const svg::SVGElement& textElement,
+    std::span<const svg::TextGlyphOutline> glyphs) {
   ConvertTextToOutlinesResult result;
-
-  // Resolve placed glyph outlines via the renderer-facing text geometry, retaining the source
-  // element that painted each glyph. This routes through `TextEngine::computedGlyphOutlines()` -
-  // the SAME positioned outlines the renderer fills - so the converted paths land exactly where
-  // the text rendered, and each glyph carries the `<text>`/`<tspan>` whose computed style colors
-  // it (so per-span paint survives). `convertToOutlineGlyphs()` is non-const, so operate on a copy
-  // of the value-type element handle.
-  svg::SVGTextElement text = textElement.cast<svg::SVGTextElement>();
-  const std::vector<svg::TextGlyphOutline> glyphs = text.convertToOutlineGlyphs();
-
-  if (auto error = validateOutlineGlyphs(document, textElement, glyphs)) {
-    result.error = std::move(*error);
-    return result;
-  }
-
   // Group id: base it on the text element's id when present, else a stable name.
   const RcString textId = textElement.id();
   const std::string groupId =
@@ -511,6 +498,49 @@ ConvertTextToOutlinesResult buildDetachedTextOutlines(svg::SVGDocument& document
 
 }  // namespace
 
+std::optional<xml::XMLNode> makeRecordingTextGroup(xml::XMLDocument& xml,
+                                                   const xml::XMLNode& original,
+                                                   const svg::SVGTextElement& text) {
+  const auto glyphs = text.convertToOutlineGlyphs();
+  if (glyphs.empty()) {
+    return std::nullopt;
+  }
+  svg::SVGDocument scratch;
+  const auto result = buildDetachedTextOutlines(scratch, text, glyphs);
+  auto group = xml::XMLNode::CreateElementNode(
+      xml, xml::XMLQualifiedNameRef(original.tagName().namespacePrefix, "g"));
+  for (const auto& name : original.attributes()) {
+    group.setAttribute(name, *original.getAttribute(name));
+  }
+  for (const auto& name : result.outlineGroup->attributes()) {
+    if (name.name != "id" && name.name != "transform") {
+      group.setAttribute(name, *result.outlineGroup->getAttribute(name));
+    }
+  }
+  // A selector targeting text no longer matches the outline group. Pin its computed pose.
+  const auto transform = text.localTransformForDocumentPose(text.elementFromWorld());
+  if (transform && *transform != Transform2d{}) {
+    const auto& m = transform->data;
+    group.setAttribute(
+        "style",
+        group.getAttribute("style").value_or(RcString()).str() +
+            std::format(
+                ";transform-origin:0 0!important;transform:matrix({},{},{},{},{},{})!important",
+                m[0], m[1], m[2], m[3], m[4], m[5]));
+  }
+  for (const auto& glyph : result.outlinePaths) {
+    auto path = xml::XMLNode::CreateElementNode(
+        xml, xml::XMLQualifiedNameRef(original.tagName().namespacePrefix, "path"));
+    for (const auto& name : glyph.attributes()) {
+      if (name.name != "id") {
+        path.setAttribute(name, *glyph.getAttribute(name));
+      }
+    }
+    group.appendChild(path);
+  }
+  return group;
+}
+
 ConvertTextsToOutlinesResult convertTextsToOutlines(svg::SVGDocument& document,
                                                     std::span<const svg::SVGElement> textElements) {
   [[maybe_unused]] const auto access = document.writeAccess();
@@ -524,12 +554,13 @@ ConvertTextsToOutlinesResult convertTextsToOutlines(svg::SVGDocument& document,
   }
   batch.conversions.reserve(textElements.size());
   for (const auto& element : textElements) {
-    auto result = buildDetachedTextOutlines(document, element);
-    if (!result.ok) {
-      batch.error = std::move(result.error);
+    const auto glyphs = element.cast<svg::SVGTextElement>().convertToOutlineGlyphs();
+    if (auto error = validateOutlineGlyphs(document, element, glyphs)) {
+      batch.error = std::move(*error);
       batch.conversions.clear();
       return batch;
     }
+    auto result = buildDetachedTextOutlines(document, element, glyphs);
     batch.conversions.push_back(std::move(result));
   }
   batch.ok = true;

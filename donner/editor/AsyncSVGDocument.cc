@@ -460,6 +460,18 @@ bool AsyncSVGDocument::restartAnimations() {
   return true;
 }
 
+std::optional<AsyncSVGDocument::PreviewRange> AsyncSVGDocument::previewRange() {
+  if (!document_) {
+    return std::nullopt;
+  }
+  const auto access = document_->tryWriteAccess();
+  if (!access) {
+    return std::nullopt;
+  }
+  auto [duration, loops] = svg::internal::PreviewRange(access->registry());
+  return PreviewRange{duration, loops};
+}
+
 AsyncSVGDocument::AnimationFrameSchedule AsyncSVGDocument::nextAnimationFrameSchedule() {
   if (!document_) {
     return {};

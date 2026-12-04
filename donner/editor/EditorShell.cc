@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iostream>
 #if DONNER_THREADING_ENABLED
@@ -68,6 +69,7 @@
 #include "donner/editor/PinchZoomPolicy.h"
 #include "donner/editor/SelectionTransformHandles.h"
 #include "donner/editor/SerialRenderer.h"
+#include "donner/editor/SessionUiShapes.h"
 #include "donner/editor/ShapeClipboardCommands.h"
 #include "donner/editor/ShapeClipboardPayload.h"
 #include "donner/editor/SourceSelection.h"
@@ -1927,6 +1929,8 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
   if (hasPendingMutationIdleWake()) {
     includeWake(0.0f);
   }
+  includeWake(nextSessionRecordingWake());
+  includeWake(nextSessionCountdownWake());
   includeWake(nextAnimationPreviewWakeSeconds());
   includeWake(documentSyncController_.nextTextSyncWakeSeconds());
   includeWake(nextViewportRenderWakeSeconds());
@@ -1949,6 +1953,9 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
 }
 
 EditorShell::~EditorShell() {
+  if (sessionRecordingStart_) {
+    ImGui::GetStyle().AntiAliasedLinesUseTex = sessionSavedTexturedLines_;
+  }
 #if defined(DONNER_EDITOR_WGPU) && !defined(__EMSCRIPTEN__)
   if (const std::shared_ptr<geode::GeodeDevice> context = window_.geodeDevice()) {
     context->setIdleWakeCallback({});
@@ -2554,6 +2561,7 @@ bool EditorShell::tryLoadSource(std::string_view source, std::optional<std::stri
     return false;
   }
 
+  stopSessionRecording(std::chrono::steady_clock::now());
   ++documentSessionId_;
   cancelSampleThumbnailGeneration();
   welcomePlaceholderActive_ = false;
@@ -2880,8 +2888,7 @@ void EditorShell::requestSaveAs(std::string error) {
     return;
   }
   pendingNativeSavePath_.reset();
-  pendingViewportExport_ = false;
-  pendingViewportExportOverlay_ = false;
+  saveTarget_ = SaveTarget::Document;
   dialogPresenter_.requestSaveFile(app_.currentFilePath(), std::move(error));
 }
 
@@ -2891,8 +2898,7 @@ void EditorShell::requestExportViewportSvg(bool includeOverlay, std::string erro
     return;
   }
   pendingNativeSavePath_.reset();
-  pendingViewportExport_ = true;
-  pendingViewportExportOverlay_ = includeOverlay;
+  saveTarget_ = includeOverlay ? SaveTarget::ViewportWithOverlay : SaveTarget::Viewport;
   // Default export filename: "<stem>_viewport.svg" beside the source document,
   // or "untitled_viewport.svg" for documents with no path.
   std::string defaultPath;
@@ -2924,7 +2930,7 @@ std::optional<std::string> EditorShell::prepareViewportExportSource(std::string*
     return std::nullopt;
   }
 
-  if (pendingViewportExportOverlay_ &&
+  if (saveTarget_ == SaveTarget::ViewportWithOverlay &&
       !requireCatalogFontsForElement(app_.document().document().svgElement(), error,
                                      retryWhenReady)) {
     return std::nullopt;
@@ -2942,14 +2948,14 @@ std::optional<std::string> EditorShell::prepareViewportExportSource(std::string*
 
   ViewportExportOptions options;
   options.transparentBackground = true;
-  options.includeSelectionOverlay = pendingViewportExportOverlay_;
+  options.includeSelectionOverlay = saveTarget_ == SaveTarget::ViewportWithOverlay;
 
   // Capture the overlay snapshot at export time so the serialized chrome samples
   // the same selection state the editor currently displays - it cannot be a
   // frame behind. Mirrors how `OverlayRenderer::drawChrome(renderer, editor)`
   // derives the transform + selection for the live chrome.
   std::optional<SelectionChromeSnapshot> overlaySnapshot;
-  if (pendingViewportExportOverlay_) {
+  if (saveTarget_ == SaveTarget::ViewportWithOverlay) {
     const Transform2d canvasFromDocument = app_.document().document().canvasFromDocumentTransform();
     overlaySnapshot = OverlayRenderer::captureChromeSnapshot(
         app_.selectedElements(), /*marqueeRectDoc=*/std::nullopt, canvasFromDocument, std::nullopt,
@@ -2967,10 +2973,20 @@ std::optional<std::string> EditorShell::prepareViewportExportSource(std::string*
   return std::move(exportResult.value);
 }
 
-bool EditorShell::tryExportViewportSvgToPath(std::string_view path, std::string* error,
-                                             bool* retryWhenReady) {
-  auto source = prepareViewportExportSource(error, retryWhenReady);
+bool EditorShell::trySaveDialogPath(std::string_view path, std::string* error,
+                                    bool* retryWhenReady) {
+  if (saveTarget_ == SaveTarget::Document) {
+    return trySavePath(path, error, retryWhenReady);
+  }
+  const bool isSession = saveTarget_ == SaveTarget::Session;
+  const std::optional<std::string> source =
+      isSession ? std::make_optional(sessionRecording_.toSvg(sessionRecordingEnd_))
+                : prepareViewportExportSource(error, retryWhenReady);
   if (!source) {
+    return false;
+  }
+  if (source->empty()) {
+    *error = "The recording contains no captured frames.";
     return false;
   }
   const DocumentSaveResult saveResult =
@@ -2980,10 +2996,529 @@ bool EditorShell::tryExportViewportSvgToPath(std::string_view path, std::string*
     return false;
   }
 
+  if (isSession) {
+    sessionRecording_ = {};
+  }
   dialogPresenter_.clearSaveFileError();
-  pendingViewportExport_ = false;
-  pendingViewportExportOverlay_ = false;
+  saveTarget_ = SaveTarget::Document;
   return true;
+}
+
+bool EditorShell::supportsSessionRecordingControls() const {
+  return options_.allowFileSystemActions;
+}
+
+bool EditorShell::canStartSessionRecording() const {
+  return supportsSessionRecordingControls() && app_.hasDocument() && !animationPreview_ &&
+         !showSamplePicker_ && !samplePresentationPending_ && !pendingNativeSavePath_ &&
+         !dialogPresenter_.saveFileModalRequested() && !browserDialogs_.pending() &&
+         !browserSavePending_;
+}
+
+std::optional<SessionSvgRecording::Pointer> EditorShell::installedSessionCursor() {
+  const auto identity = CurrentNativeCursorIdentity();
+  if (!identity) {
+    return std::nullopt;
+  }
+  const auto key = std::make_pair(identity, window_.displayScale());
+  if (auto found = nativeCursorCache_.find(key); found != nativeCursorCache_.end()) {
+    return found->second;
+  }
+  const auto cursor = ReadCurrentNativeCursorArtwork(key.second);
+  if (!cursor) {
+    return std::nullopt;
+  }
+  const std::string id = std::format("platform-cursor-{}", nativeCursorCache_.size());
+  sessionRecording_.appendUiDefinition(
+      std::format("<g id=\"{}\" transform=\"scale({} {})\">{}</g>", id, cursor->width / 32,
+                  cursor->height / 32, MakeSessionSvgAsset(id + "-shape", cursor->svg)));
+  SessionSvgRecording::Pointer pointer{{}, Vector2d(cursor->hotspotX, cursor->hotspotY), id};
+  nativeCursorCache_.emplace(key, pointer);
+  return pointer;
+}
+
+void EditorShell::startSessionRecording() {
+  if (sessionRecordingStart_ || !canStartSessionRecording()) {
+    return;
+  }
+  if (SessionSvgRecording::CaptureRegion(interactionController_.viewport(), {}).isEmpty()) {
+    sessionRecordingNotice_ = "Bring the SVG into view before recording.";
+    return;
+  }
+
+  std::filesystem::path path(app_.currentFilePath().value_or("untitled.svg"));
+  path.replace_filename(path.stem().string() + "_session.svg");
+  sessionRecordingPath_ = path.string();
+  sessionRecording_ = {};
+  std::string definitions;
+  for (const ToolbarIcon icon : kToolbarIcons) {
+    const ResourceLease source = ToolbarIconSvg(icon);
+    definitions +=
+        MakeSessionSvgAsset(std::format("session-tool-{}", static_cast<int>(icon)), source.text());
+  }
+  for (const auto kind : kEditorCursors) {
+    for (const auto corner :
+         {SelectionTransformCorner::TopLeft, SelectionTransformCorner::TopRight,
+          SelectionTransformCorner::BottomLeft, SelectionTransformCorner::BottomRight}) {
+      definitions += MakeSessionSvgAsset(std::format("cursor-{}-{}", int(kind), int(corner)),
+                                         EditorCursorSvg({kind, corner}));
+      if (!CursorUsesCorner(kind)) {
+        break;
+      }
+    }
+  }
+#ifdef DONNER_EDITOR_WGPU
+  constexpr double cell = geode::kTransparencyCheckerboardCellLogicalPx;
+  const auto shade = [](const auto& c) {
+    return css::RGBA(std::lround(c[0] * 255), std::lround(c[1] * 255), std::lround(c[2] * 255), 255)
+        .toHexString();
+  };
+  definitions += std::format(
+      R"svg(<pattern id="session-checkerboard" patternUnits="userSpaceOnUse" width="{0}" height="{0}"><rect width="{0}" height="{0}" fill="{1}"/><path fill="{2}" d="M0 0h{3}v{3}H0z M{3} {3}h{3}v{3}H{3}z"/></pattern>)svg",
+      cell * 2, shade(geode::kTransparencyCheckerboardDarkColor),
+      shade(geode::kTransparencyCheckerboardLightColor), cell);
+#endif
+  nativeCursorCache_.clear();
+  sessionRecording_.setUiDefinitions(std::move(definitions));
+  sessionUiTextures_.clear();
+  sessionSavedTexturedLines_ = ImGui::GetStyle().AntiAliasedLinesUseTex;
+  ImGui::GetStyle().AntiAliasedLinesUseTex = false;
+  sessionRecordingStart_ = std::chrono::steady_clock::now();
+  nextSessionCapture_ = *sessionRecordingStart_;
+  updateWindowTitle();
+}
+
+void EditorShell::stopSessionRecording(std::chrono::steady_clock::time_point now) {
+  sessionCountdownEnd_.reset();
+  sessionStopRequested_ = false;
+  if (!sessionRecordingStart_) {
+    return;
+  }
+  sessionRecordingEnd_ =
+      std::min(std::chrono::duration_cast<SessionSvgRecording::Time>(now - *sessionRecordingStart_),
+               SessionSvgRecording::kDurationLimit);
+  ImGui::GetStyle().AntiAliasedLinesUseTex = sessionSavedTexturedLines_;
+  sessionRecordingStart_.reset();
+  sessionArtwork_.reset();
+  sessionArtworkCapture_.clear();
+  sessionUiCache_ = {};
+  sessionTrailingCapture_ = false;
+  sessionArtworkPoses_.clear();
+  sessionControlsSvg_.clear();
+  updateWindowTitle();
+}
+
+void EditorShell::requestExportSessionRecording() {
+  stopSessionRecording(std::chrono::steady_clock::now());
+  if (pendingNativeSavePath_ || browserDialogs_.pending() || browserSavePending_) {
+    return;
+  }
+  if (sessionRecording_.empty()) {
+    sessionRecordingNotice_ = "No editor frames were captured. Try zooming out.";
+    return;
+  }
+  saveTarget_ = SaveTarget::Session;
+  dialogPresenter_.requestSaveFile(sessionRecordingPath_);
+  window_.wakeEventLoop();
+}
+
+std::optional<SessionSvgRecording::Pointer> EditorShell::captureSessionPointer(
+    const Box2d& region) {
+  const ImGuiIO& io = ImGui::GetIO();
+  const Vector2d mouse(io.MousePos.x, io.MousePos.y);
+  if (!ImGui::IsMousePosValid() || !region.contains(mouse)) {
+    return std::nullopt;
+  }
+  const auto active = rotateCursorSet_.activeCursor();
+  if (!active || active->kind == EditorCursor::Text) {
+    if (auto pointer = installedSessionCursor()) {
+      pointer->position = mouse;
+      return pointer;
+    }
+  }
+  const auto cursor = active.value_or(EditorCursorVariant{
+      ImGui::GetMouseCursor() == ImGuiMouseCursor_TextInput ? EditorCursor::Text
+                                                            : EditorCursor::Select});
+  const auto hotspot = HotspotForCursor(cursor.kind);
+  return SessionSvgRecording::Pointer{
+      mouse, Vector2d(hotspot.x, hotspot.y),
+      std::format("cursor-{}-{}", int(cursor.kind), int(cursor.corner))};
+}
+
+namespace {
+std::string ToolbarRecordingIconId(ToolbarIcon icon) {
+  return std::format("session-tool-{}", static_cast<int>(icon));
+}
+
+}  // namespace
+
+void EditorShell::registerSessionUiTexture(std::uint64_t stableId, ImTextureID texture) {
+  if (!sessionRecordingStart_) {
+    return;
+  }
+  for (const auto icon : kToolbarIcons) {
+    if (ToolbarIconTextureKey(icon) == stableId) {
+      sessionUiTextures_[texture] = ToolbarRecordingIconId(icon);
+    }
+  }
+}
+
+bool EditorShell::sessionUiCaptureDue() const {
+  return sessionRecordingStart_ && std::chrono::steady_clock::now() >= nextSessionCapture_;
+}
+
+void EditorShell::captureCanvasControls(unsigned firstIndex) {
+  if (!sessionUiCaptureDue()) {
+    return;
+  }
+  const auto region = SessionSvgRecording::CaptureRegion(interactionController_.viewport(),
+                                                         sessionRecording_.region());
+  sessionControlsSvg_ =
+      sessionUiCache_.capture(*ImGui::GetWindowDrawList(), firstIndex, region, sessionUiTextures_);
+}
+
+bool EditorShell::sessionArtworkMatches(std::uint64_t version, const Box2d& bounds,
+                                        std::span<const PresentationPose> poses) const {
+  const auto samePose = [](const PresentationPose& first, const PresentationPose& second) {
+    return first.entity == second.entity && first.documentFromElement == second.documentFromElement;
+  };
+  return sessionArtwork_ && version == sessionArtworkVersion_ && bounds == sessionArtworkBounds_ &&
+         std::ranges::equal(poses, sessionArtworkPoses_, samePose);
+}
+
+std::shared_ptr<const std::string> EditorShell::sessionArtworkFor(const FramePresentation& frame) {
+  AsyncSVGDocument& document = app_.document();
+  const PresentationIdentity identity = frame.selectionIdentity();
+  if (identity.documentGeneration != document.documentGeneration() ||
+      identity.geometryRevision != document.nonTransformRevision()) {
+    return nullptr;
+  }
+  const Box2d& bounds = frame.viewport().documentViewBox;
+  const auto& poses = frame.poses();
+  const auto& replacement = frame.replacementPaint();
+  const auto* livePath =
+      replacement && replacement->livePathPreview ? &*replacement->livePathPreview : nullptr;
+  const std::uint64_t version = document.currentFrameVersion();
+  if (livePath == nullptr && sessionArtworkMatches(version, bounds, poses)) {
+    return sessionArtwork_;
+  }
+
+  const svg::SVGDocument& svg = document.document();
+  const auto access = svg.tryWriteAccess();
+  if (!access) {
+    return nullptr;
+  }
+  std::string markup =
+      sessionArtworkCapture_.capture(svg, bounds, poses, livePath, document.nonTransformRevision());
+  if (markup.empty()) {
+    return nullptr;
+  }
+  auto artwork = std::make_shared<const std::string>(std::move(markup));
+  if (livePath == nullptr) {
+    sessionArtwork_ = artwork;
+    sessionArtworkVersion_ = version;
+    sessionArtworkBounds_ = bounds;
+    sessionArtworkPoses_ = poses;
+  }
+  return artwork;
+}
+
+void EditorShell::appendSessionVectorFrame(SessionSvgRecording::Time elapsed,
+                                           const FramePresentation& frame) {
+  const ViewportState& viewport = frame.viewport();
+  const Box2d region = SessionSvgRecording::CaptureRegion(viewport, sessionRecording_.region());
+  if (region.isEmpty()) {
+    sessionRecording_.appendFrame(elapsed, {});
+    return;
+  }
+  const auto artwork = sessionArtworkFor(frame);
+  if (!artwork) {
+    return;
+  }
+  const Vector2d origin = viewport.documentToScreen(Vector2d::Zero());
+  SelectionChromeSnapshot chrome = frame.chrome();
+  chrome.canvasFromDoc =
+      frame.framebufferFromDocument(Vector2d(viewport.devicePixelRatio, viewport.devicePixelRatio));
+  std::string overlay =
+      std::format("<g transform=\"translate({} {}) scale({})\">{}</g>", origin.x, origin.y,
+                  viewport.zoom, OverlayRenderer::serializeChrome(chrome));
+  for (const ImGuiWindow* popup : ImGui::GetCurrentContext()->Windows) {
+    if (popup->Active && !popup->Hidden &&
+        (popup->Flags & (ImGuiWindowFlags_Popup | ImGuiWindowFlags_Tooltip)) != 0) {
+      sessionControlsSvg_ +=
+          CaptureSessionUiShapes(*popup->DrawList, 0, region, sessionUiTextures_);
+    }
+  }
+  const SessionSvgRecording::Sample sample{
+      .region = region,
+      .artworkScreenRect = viewport.imageScreenRect(),
+      .artwork = artwork,
+      .chrome = std::move(overlay),
+      .controls = std::move(sessionControlsSvg_),
+      .pointer = captureSessionPointer(region),
+#ifdef DONNER_EDITOR_WGPU
+      .checkerboard = true,
+#endif
+  };
+  if (!sessionRecording_.appendFrame(elapsed, std::move(sample))) {
+    stopSessionRecording(std::chrono::steady_clock::now());
+    sessionRecordingNotice_ = sessionRecording_.empty()
+                                  ? "The SVG is too large to record."
+                                  : "Recording stopped at its storage limit. Export the recording.";
+    window_.wakeEventLoop();
+  }
+}
+
+void EditorShell::requestSessionFrame() {
+  if (!sessionRecordingStart_) {
+    return;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  const auto elapsed =
+      std::chrono::duration_cast<SessionSvgRecording::Time>(now - *sessionRecordingStart_);
+  if (elapsed >= SessionSvgRecording::kDurationLimit) {
+    stopSessionRecording(now);
+    sessionRecordingNotice_ = sessionRecording_.empty()
+                                  ? "No vector frames were captured."
+                                  : "Recording complete. Export the recording.";
+    window_.wakeEventLoop();
+    return;
+  }
+  if (now < nextSessionCapture_) {
+    sessionTrailingCapture_ = true;
+    return;
+  }
+  sessionTrailingCapture_ = false;
+  nextSessionCapture_ = now + SessionSvgRecording::kFrameInterval;
+  const auto frame = renderCoordinator_.framePresentation();
+  if (frame && app_.hasDocument() && !showSamplePicker_ && !samplePresentationPending_ &&
+      !contentOnlyCaptureThisFrame_) {
+    appendSessionVectorFrame(elapsed, *frame);
+  }
+}
+
+namespace {
+template <typename DrawIcon>
+bool RenderToolbarIconButton(const char* id, float targetSize, const char* tooltip, bool enabled,
+                             bool selected, DrawIcon drawIcon) {
+  const EditorTheme& theme = EditorTheme::Active();
+  if (selected) {
+    ImVec4 selectedFill = ImGui::ColorConvertU32ToFloat4(theme.accentDefault);
+    selectedFill.w = theme.selectionFillAlpha;
+    ImGui::PushStyleColor(ImGuiCol_Button, selectedFill);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, selectedFill);
+  }
+  ImGui::BeginDisabled(!enabled);
+  const bool clicked = ImGui::Button(id, ImVec2(targetSize, targetSize));
+  const ImVec2 itemMin = ImGui::GetItemRectMin();
+  const ImVec2 itemMax = ImGui::GetItemRectMax();
+  const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+  ImGui::EndDisabled();
+  drawIcon(itemMin, itemMax,
+           enabled ? (selected ? theme.accentDefault : theme.textPrimary) : theme.textDisabled);
+  if (selected) {
+    ImGui::GetWindowDrawList()->AddRect(itemMin, itemMax, theme.accentDefault, theme.radiusControl,
+                                        0, 1.5f);
+  }
+  if (hovered) {
+    ImGui::SetTooltip("%s", tooltip);
+  }
+  if (selected) {
+    ImGui::PopStyleColor(2);
+  }
+  return enabled && clicked;
+}
+
+enum class TransportIcon { Play, Pause, Record, Stop, Save, Close };
+
+bool TransportButton(const char* id, TransportIcon icon, const char* tooltip, bool enabled = true) {
+  return RenderToolbarIconButton(
+      id, 32.0f, tooltip, enabled, false, [=](ImVec2 min, ImVec2 max, ImU32 color) {
+        const ImVec2 c((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f);
+        const auto pt = [&](float x, float y) { return ImVec2(c.x + x, c.y + y); };
+        auto* draw = ImGui::GetWindowDrawList();
+        switch (icon) {
+          case TransportIcon::Play:
+            draw->AddTriangleFilled(pt(-4, -6), pt(6, 0), pt(-4, 6), color);
+            break;
+          case TransportIcon::Pause:
+            draw->AddRectFilled(pt(-5, -6), pt(-1, 6), color, 1);
+            draw->AddRectFilled(pt(1, -6), pt(5, 6), color, 1);
+            break;
+          case TransportIcon::Record: draw->AddCircle(c, 6, color, 0, 2); break;
+          case TransportIcon::Stop: draw->AddRectFilled(pt(-5, -5), pt(5, 5), color, 1); break;
+          case TransportIcon::Close:
+            draw->AddLine(pt(-5, -5), pt(5, 5), color, 2);
+            draw->AddLine(pt(-5, 5), pt(5, -5), color, 2);
+            break;
+          case TransportIcon::Save:
+            draw->AddLine(pt(0, -7), pt(0, 2), color, 2);
+            draw->AddPolyline(std::array{pt(-4, -1), pt(0, 3), pt(4, -1)}.data(), 3, color, 0, 2);
+            draw->AddPolyline(std::array{pt(-6, 3), pt(-6, 6), pt(6, 6), pt(6, 3)}.data(), 4, color,
+                              0, 2);
+            break;
+        }
+      });
+}
+
+constexpr float kSessionRecordingToolbarHeight = 54.0f;
+}  // namespace
+
+std::optional<float> EditorShell::nextSessionRecordingWake() const {
+  if (sessionRecordingStart_) {
+    const auto now = std::chrono::steady_clock::now();
+    const auto nextSecond =
+        *sessionRecordingStart_ +
+        std::chrono::floor<std::chrono::seconds>(now - *sessionRecordingStart_) +
+        std::chrono::seconds(1);
+    const auto wakeAt =
+        sessionTrailingCapture_ ? std::min(nextSessionCapture_, nextSecond) : nextSecond;
+    return std::chrono::duration<float>(wakeAt - now).count();
+  }
+  return std::nullopt;
+}
+
+std::optional<float> EditorShell::nextSessionCountdownWake() const {
+  if (!sessionCountdownEnd_) {
+    return std::nullopt;
+  }
+  const auto remaining = *sessionCountdownEnd_ - std::chrono::steady_clock::now();
+  const auto digit = std::chrono::ceil<std::chrono::seconds>(remaining);
+  if (digit.count() <= 0) {
+    return 0.0f;
+  }
+  return std::chrono::duration<float>(remaining - (digit - std::chrono::seconds(1))).count();
+}
+
+void EditorShell::advanceSessionCountdown() {
+  if (!sessionCountdownEnd_) {
+    return;
+  }
+  if (!canStartSessionRecording()) {
+    sessionCountdownEnd_.reset();
+    return;
+  }
+  if (std::chrono::steady_clock::now() >= *sessionCountdownEnd_) {
+    sessionCountdownEnd_.reset();
+    startSessionRecording();
+  }
+}
+
+bool EditorShell::takeSessionEscape() {
+  if ((!sessionCountdownEnd_ && !sessionRecordingStart_) ||
+      !ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    return false;
+  }
+  ImGui::SetKeyOwner(ImGuiKey_Escape, ImHashStr("DonnerRecordingEscape"),
+                     ImGuiInputFlags_LockThisFrame);
+  sessionStopRequested_ = sessionRecordingStart_.has_value();
+  sessionCountdownEnd_.reset();
+  window_.wakeEventLoop();
+  return true;
+}
+
+void EditorShell::renderSessionRecordingToolbar(float menuBottom) {
+  if (!sessionRecordingToolbarOpen_) {
+    return;
+  }
+  const EditorTheme& theme = EditorTheme::Active();
+  const auto& viewport = interactionController_.viewport();
+  const auto visible = SessionSvgRecording::CaptureRegion(viewport, std::nullopt);
+  const auto corner = visible.isEmpty() ? viewport.paneOrigin : visible.topLeft;
+  const float top =
+      std::max(menuBottom, static_cast<float>(corner.y) - kSessionRecordingToolbarHeight);
+  ImGui::SetNextWindowPos(ImVec2(static_cast<float>(corner.x), top + 6.0f));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 5.0f));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, theme.radiusContainer);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, theme.surfaceRaised);
+  ImGui::PushStyleColor(ImGuiCol_Border, theme.borderStrong);
+  constexpr ImGuiWindowFlags kToolbarFlags =
+      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDocking |
+      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize |
+      ImGuiWindowFlags_NoScrollbar;
+  ImGui::Begin("##session_recording_toolbar", nullptr, kToolbarFlags);
+  ImGui::PopStyleColor(2);
+  ImGui::PopStyleVar(3);
+
+  if (std::exchange(sessionStopRequested_, false)) {
+    requestExportSessionRecording();
+  }
+  advanceSessionCountdown();
+  renderSessionRecordingControls();
+  ImGui::End();
+}
+
+void EditorShell::renderSessionRecordingControls() {
+  if (sessionCountdownEnd_) {
+    const auto remaining = *sessionCountdownEnd_ - std::chrono::steady_clock::now();
+    const int digit = std::clamp(
+        static_cast<int>(std::chrono::ceil<std::chrono::seconds>(remaining).count()), 1, 3);
+    if (TransportButton("##cancel_countdown", TransportIcon::Stop, "Cancel countdown")) {
+      sessionCountdownEnd_.reset();
+    }
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::Text("%d", digit);
+  } else if (sessionRecordingStart_) {
+    const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+                             std::chrono::steady_clock::now() - *sessionRecordingStart_)
+                             .count();
+    if (TransportButton("##stop_recording", TransportIcon::Stop,
+                        "Stop recording and save SVG (Esc)")) {
+      requestExportSessionRecording();
+    }
+    ImGui::SameLine();
+    ImGui::Dummy({12, 32});
+    ImGui::GetWindowDrawList()->AddCircleFilled(ImGui::GetItemRectMin() + ImVec2(6, 16), 5,
+                                                EditorTheme::Active().destructive);
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::Text("%02d:%02d", static_cast<int>(elapsed / 60), static_cast<int>(elapsed % 60));
+  } else {
+    if (TransportButton("##record_session", TransportIcon::Record,
+                        "Start recording after a three-second countdown",
+                        canStartSessionRecording())) {
+      sessionCountdownEnd_ = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+      window_.wakeEventLoop();
+    }
+    if (!sessionRecording_.empty()) {
+      ImGui::SameLine();
+      if (TransportButton("##save_recording", TransportIcon::Save, "Save recorded SVG")) {
+        requestExportSessionRecording();
+      }
+    }
+  }
+  ImGui::SameLine();
+  if (TransportButton("##close_recording", TransportIcon::Close,
+                      sessionRecordingStart_ ? "Stop recording and close toolbar"
+                                             : "Close recording toolbar")) {
+    stopSessionRecording(std::chrono::steady_clock::now());
+    sessionRecordingToolbarOpen_ = false;
+    window_.wakeEventLoop();
+  }
+}
+
+void EditorShell::renderSessionRecordingNotice() {
+  if (!sessionRecordingNotice_.empty()) {
+    ImGui::OpenPopup("Session Recording");
+  }
+  if (ImGui::BeginPopupModal("Session Recording", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::TextUnformatted(sessionRecordingNotice_.c_str());
+    const bool exportRecording =
+        !sessionRecording_.empty() && ImGui::Button("Export Animated SVG...");
+    if (!sessionRecording_.empty()) {
+      ImGui::SameLine();
+    }
+    if (ImGui::Button("OK") || exportRecording) {
+      ImGui::CloseCurrentPopup();
+      sessionRecordingNotice_.clear();
+      if (exportRecording) {
+        requestExportSessionRecording();
+      }
+    }
+    ImGui::EndPopup();
+  }
 }
 
 void EditorShell::queueNativeSaveSelection(std::string path) {
@@ -3003,25 +3538,21 @@ EditorShell::NativeSaveOutcome EditorShell::tryPendingNativeSave(std::string* er
   }
   if (std::chrono::steady_clock::now() >= pendingNativeSaveDeadline_) {
     pendingNativeSavePath_.reset();
-    pendingViewportExport_ = false;
-    pendingViewportExportOverlay_ = false;
+    saveTarget_ = SaveTarget::Document;
     *error = "Saving timed out while rendering or fonts were being prepared. Try again.";
     return NativeSaveOutcome::Failed;
   }
-  if (!app_.hasDocument() ||
-      app_.document().documentGeneration() != pendingNativeSaveDocumentGeneration_) {
+  if (saveTarget_ != SaveTarget::Session &&
+      (!app_.hasDocument() ||
+       app_.document().documentGeneration() != pendingNativeSaveDocumentGeneration_)) {
     pendingNativeSavePath_.reset();
-    pendingViewportExport_ = false;
-    pendingViewportExportOverlay_ = false;
+    saveTarget_ = SaveTarget::Document;
     *error = "The document changed after choosing a save location. Choose a location again.";
     return NativeSaveOutcome::Failed;
   }
 
   bool retryWhenReady = false;
-  const bool saved =
-      pendingViewportExport_
-          ? tryExportViewportSvgToPath(*pendingNativeSavePath_, error, &retryWhenReady)
-          : trySavePath(*pendingNativeSavePath_, error, &retryWhenReady);
+  const bool saved = trySaveDialogPath(*pendingNativeSavePath_, error, &retryWhenReady);
   if (saved) {
     pendingNativeSavePath_.reset();
     return NativeSaveOutcome::Saved;
@@ -3032,8 +3563,7 @@ EditorShell::NativeSaveOutcome EditorShell::tryPendingNativeSave(std::string* er
   }
 
   pendingNativeSavePath_.reset();
-  pendingViewportExport_ = false;
-  pendingViewportExportOverlay_ = false;
+  saveTarget_ = SaveTarget::Document;
   return NativeSaveOutcome::Failed;
 }
 
@@ -3054,14 +3584,12 @@ void EditorShell::requestSave() {
     return;
   }
   if (BrowserFileDialog::available()) {
-    pendingViewportExport_ = false;
-    pendingViewportExportOverlay_ = false;
+    saveTarget_ = SaveTarget::Document;
     requestBrowserSave(false);
     return;
   }
   pendingNativeSavePath_.reset();
-  pendingViewportExport_ = false;
-  pendingViewportExportOverlay_ = false;
+  saveTarget_ = SaveTarget::Document;
   if (!app_.currentFilePath().has_value()) {
     requestSaveAs();
     return;
@@ -3093,7 +3621,8 @@ void EditorShell::requestRevert() {
 }
 
 void EditorShell::requestBrowserSave(bool saveAs) {
-  if (browserDialogs_.pending() || browserSavePending_ || !app_.hasDocument()) {
+  if (browserDialogs_.pending() || browserSavePending_ ||
+      (saveTarget_ != SaveTarget::Session && !app_.hasDocument())) {
     return;
   }
   browserSaveSessionId_ = documentSessionId_;
@@ -3102,7 +3631,7 @@ void EditorShell::requestBrowserSave(bool saveAs) {
                                     : app_.currentFilePath().value_or("untitled.svg");
   dialogPresenter_.consumeSaveFileModalRequest();
   browserDialogs_.chooseSaveTarget(suggested, saveAs || !app_.currentFilePath().has_value(),
-                                   !pendingViewportExport_);
+                                   saveTarget_ == SaveTarget::Document);
 }
 
 void EditorShell::consumeBrowserFileResult(BrowserFileDialog::Result result) {
@@ -3113,8 +3642,7 @@ void EditorShell::consumeBrowserFileResult(BrowserFileDialog::Result result) {
       result.status != BrowserFileDialog::Status::Downloaded) {
     browserSavePending_ = false;
     browserSavedSource_.reset();
-    pendingViewportExport_ = false;
-    pendingViewportExportOverlay_ = false;
+    saveTarget_ = SaveTarget::Document;
     if (result.status == BrowserFileDialog::Status::Failed) {
       BrowserFileDialog::reportError(result.error.empty() ? "The file operation failed."
                                                           : result.error);
@@ -3142,7 +3670,7 @@ void EditorShell::consumeBrowserFileResult(BrowserFileDialog::Result result) {
 void EditorShell::finishBrowserSave(const BrowserFileDialog::Result& result) {
   if (result.status == BrowserFileDialog::Status::Success && browserSavedSource_ &&
       app_.hasDocument() && documentSessionId_ == browserSaveSessionId_ &&
-      !pendingViewportExport_) {
+      saveTarget_ == SaveTarget::Document) {
     const std::string currentSource = textEditor_.getText();
     app_.setCurrentFilePath(result.name);
     app_.setCleanSourceText(CanonicalizeForTextEditor(*browserSavedSource_));
@@ -3155,9 +3683,33 @@ void EditorShell::finishBrowserSave(const BrowserFileDialog::Result& result) {
     activeSampleId_.clear();
     updateWindowTitle();
   }
+  if (saveTarget_ == SaveTarget::Session) {
+    sessionRecording_ = {};
+  }
   browserSavedSource_.reset();
-  pendingViewportExport_ = false;
-  pendingViewportExportOverlay_ = false;
+  saveTarget_ = SaveTarget::Document;
+}
+
+std::optional<std::string> EditorShell::prepareBrowserSaveSource(std::string* error, bool* retry) {
+  if (saveTarget_ != SaveTarget::Session &&
+      (!app_.hasDocument() || documentSessionId_ != browserSaveSessionId_)) {
+    *error = "The document changed after choosing a save location. Save again.";
+    return std::nullopt;
+  }
+  if (std::chrono::steady_clock::now() >= browserSaveDeadline_) {
+    *error = "Saving timed out while preparing the document. Try again.";
+    return std::nullopt;
+  }
+  if (saveTarget_ == SaveTarget::Session) {
+    return sessionRecording_.toSvg(sessionRecordingEnd_);
+  }
+  if (saveTarget_ != SaveTarget::Document) {
+    return prepareViewportExportSource(error, retry);
+  }
+  if (synchronizeSourceBeforeSave(error, retry)) {
+    return std::string(app_.document().document().source());
+  }
+  return std::nullopt;
 }
 
 void EditorShell::servicePendingBrowserSave() {
@@ -3166,16 +3718,7 @@ void EditorShell::servicePendingBrowserSave() {
   }
   std::string error;
   bool retry = false;
-  std::optional<std::string> source;
-  if (!app_.hasDocument() || documentSessionId_ != browserSaveSessionId_) {
-    error = "The document changed after choosing a save location. Save again.";
-  } else if (std::chrono::steady_clock::now() >= browserSaveDeadline_) {
-    error = "Saving timed out while preparing the document. Try again.";
-  } else if (pendingViewportExport_) {
-    source = prepareViewportExportSource(&error, &retry);
-  } else if (synchronizeSourceBeforeSave(&error, &retry)) {
-    source = std::string(app_.document().document().source());
-  }
+  const std::optional<std::string> source = prepareBrowserSaveSource(&error, &retry);
   if (retry) {
     if (!renderCoordinator_.renderWorker().isBusyWithIdleWake()) {
       window_.wakeEventLoop();
@@ -3184,8 +3727,10 @@ void EditorShell::servicePendingBrowserSave() {
   }
   browserSavePending_ = false;
   if (source) {
-    browserSavedSource_ = *source;
-    browserSavedFrameVersion_ = app_.document().currentFrameVersion();
+    if (saveTarget_ == SaveTarget::Document) {
+      browserSavedSource_ = *source;
+      browserSavedFrameVersion_ = app_.document().currentFrameVersion();
+    }
     if (browserDialogs_.write(*source)) {
       return;
     }
@@ -3193,8 +3738,7 @@ void EditorShell::servicePendingBrowserSave() {
     BrowserFileDialog::reportError(error);
   }
   browserSavedSource_.reset();
-  pendingViewportExport_ = false;
-  pendingViewportExportOverlay_ = false;
+  saveTarget_ = SaveTarget::Document;
 }
 
 bool EditorShell::serviceBrowserDialogs() {
@@ -3210,8 +3754,7 @@ bool EditorShell::serviceBrowserDialogs() {
   }
   if (dialogPresenter_.openFileModalRequested()) {
     dialogPresenter_.consumeOpenFileModalRequest();
-    pendingViewportExport_ = false;
-    pendingViewportExportOverlay_ = false;
+    saveTarget_ = SaveTarget::Document;
     browserDialogs_.open();
   } else if (dialogPresenter_.saveFileModalRequested()) {
     requestBrowserSave(true);
@@ -3273,8 +3816,7 @@ void EditorShell::serviceNativeDialogs() {
 
   if (dialogPresenter_.openFileModalRequested()) {
     pendingNativeSavePath_.reset();
-    pendingViewportExport_ = false;
-    pendingViewportExportOverlay_ = false;
+    saveTarget_ = SaveTarget::Document;
   } else {
     servicePendingNativeSave();
   }
@@ -3308,8 +3850,7 @@ void EditorShell::serviceNativeDialogs() {
       queueNativeSaveSelection(*chosen);
       servicePendingNativeSave();
     } else {
-      pendingViewportExport_ = false;
-      pendingViewportExportOverlay_ = false;
+      saveTarget_ = SaveTarget::Document;
     }
     window_.wakeEventLoop();
   }
@@ -3343,6 +3884,9 @@ void EditorShell::updateWindowTitle() {
   // proxy icon are shown by the OS, so keep them out of the title text.
   const bool nativeChrome = NativeWindowChromeAvailable();
   std::string title = ComposeWindowTitle(chromeState, /*showEditedDotInText=*/!nativeChrome);
+  if (sessionRecordingStart_) {
+    title += " (Recording)";
+  }
   if (title != lastWindowTitle_) {
     window_.setTitle(title);
     lastWindowTitle_ = std::move(title);
@@ -3401,6 +3945,17 @@ void EditorShell::applyMenuHistoryActions(const MenuBarActions& menuActions,
   }
 }
 
+void EditorShell::applySessionRecordingToolbarAction(const MenuBarActions& menuActions) {
+  if (menuActions.openSessionRecording) {
+    openSessionRecordingToolbar();
+  }
+}
+
+void EditorShell::openSessionRecordingToolbar() {
+  sessionRecordingToolbarOpen_ = true;
+  window_.wakeEventLoop();
+}
+
 void EditorShell::applyMenuActions(const MenuBarActions& menuActions) {
   const bool sourcePaneFocused =
       !adaptiveUiLayout_.compactTouch() && sourcePaneVisible_ && textEditor_.isFocused();
@@ -3433,6 +3988,7 @@ void EditorShell::applyMenuActions(const MenuBarActions& menuActions) {
   if (menuActions.exportViewportSvgWithOverlay) {
     requestExportViewportSvg(/*includeOverlay=*/true);
   }
+  applySessionRecordingToolbarAction(menuActions);
   if (menuActions.revertFile) {
     requestRevert();
   }
@@ -4775,6 +5331,7 @@ void EditorShell::renderEyedropperLoupe(const Vector2d& pointerScreen, const Box
                                std::max(static_cast<float>(paneRect.topLeft.y),
                                         static_cast<float>(paneRect.bottomRight.y) - height));
   ImDrawList* drawList = ImGui::GetForegroundDrawList();
+  const unsigned firstLoupeIndex = drawList->IdxBuffer.Size;
   drawList->PushClipRect(
       ImVec2(static_cast<float>(paneRect.topLeft.x), static_cast<float>(paneRect.topLeft.y)),
       ImVec2(static_cast<float>(paneRect.bottomRight.x),
@@ -4812,6 +5369,12 @@ void EditorShell::renderEyedropperLoupe(const Vector2d& pointerScreen, const Box
         IM_COL32(230, 235, 240, 255), alphaLabel.c_str());
   }
   drawList->PopClipRect();
+  if (sessionUiCaptureDue()) {
+    const auto crop = SessionSvgRecording::CaptureRegion(interactionController_.viewport(),
+                                                         sessionRecording_.region());
+    sessionControlsSvg_ +=
+        CaptureSessionUiShapes(*drawList, firstLoupeIndex, crop, sessionUiTextures_);
+  }
 }
 
 ToolbarPaintState EditorShell::toolbarPaintStateForFrame(bool rendererBusy, bool authoringSuspended,
@@ -5091,6 +5654,7 @@ void EditorShell::renderToolPalette(const ImVec2& paneOrigin, const ImVec2& cont
       [this](std::uint64_t stableId, const svg::RendererBitmap& bitmap) -> ToolbarIconTexture {
     const GlTextureCache::ThumbnailTextureView uploaded =
         toolbarIconTextures_.uploadThumbnail(stableId, bitmap);
+    registerSessionUiTexture(stableId, uploaded.texture);
     return ToolbarIconTexture{
         .texture = uploaded.texture,
         .uvBottomRight = uploaded.uvBottomRight,
@@ -5194,6 +5758,22 @@ SelectionTransformHandleIntent EditorShell::cachedSelectionHandleIntentAt(
                                           includeRotate);
 }
 
+void EditorShell::applyTextFrameCursor(const SelectionTransformHandleIntent& textFrameIntent) {
+  if (textFrameIntent.kind == SelectionTransformHandleKind::Rotate &&
+      rotateCursorSet_.setRotateCursor(textFrameIntent.corner)) {
+    SetImGuiOsCursorManagementEnabled(false);
+  } else if (textFrameIntent.kind == SelectionTransformHandleKind::None &&
+             rotateCursorSet_.setTextCursor()) {
+    SetImGuiOsCursorManagementEnabled(false);
+  } else {
+    rotateCursorSet_.clearIfActive();
+    SetImGuiOsCursorManagementEnabled(true);
+    ImGui::SetMouseCursor(textFrameIntent.kind != SelectionTransformHandleKind::None
+                              ? CursorForTransformHandleIntent(textFrameIntent)
+                              : ImGuiMouseCursor_TextInput);
+  }
+}
+
 SelectionTransformHandleIntent EditorShell::updateRenderPaneToolCursor(
     bool rotateCursorLocked, bool toolEligible, bool showPanCursor, bool selectToolActive,
     bool penToolActive, bool textToolActive, double pointerHitTestPixelsPerDocUnit) {
@@ -5274,16 +5854,7 @@ SelectionTransformHandleIntent EditorShell::updateRenderPaneToolCursor(
                                                       pointerHitTestPixelsPerDocUnit,
                                                       /*includeRotate=*/!ImGui::GetIO().KeyShift);
     }
-    if (textFrameIntent.kind == SelectionTransformHandleKind::Rotate &&
-        rotateCursorSet_.setRotateCursor(textFrameIntent.corner)) {
-      SetImGuiOsCursorManagementEnabled(false);
-    } else {
-      rotateCursorSet_.clearIfActive();
-      SetImGuiOsCursorManagementEnabled(true);
-      ImGui::SetMouseCursor(textFrameIntent.kind != SelectionTransformHandleKind::None
-                                ? CursorForTransformHandleIntent(textFrameIntent)
-                                : ImGuiMouseCursor_TextInput);
-    }
+    applyTextFrameCursor(textFrameIntent);
   } else if (!rotateCursorLocked && !toolEligible && !showPanCursor) {
     rotateCursorSet_.clearIfActive();
     SetImGuiOsCursorManagementEnabled(true);
@@ -6106,6 +6677,7 @@ void EditorShell::renderRenderPanePresentation(
       .perfOverlayMode = contentOnlyCaptureThisFrame_ ? PerfOverlayMode::Off : perfOverlayMode_,
   };
   renderPanePresenter_.render(paneState);
+  const unsigned firstUiIndex = ImGui::GetWindowDrawList()->IdxBuffer.Size;
   if (!contentOnlyCaptureThisFrame_) {
     renderDocumentLoadFailureNotice();
     renderSelectionSizeChip(hoverTransformIntent, chipGesturePreview);
@@ -6136,6 +6708,7 @@ void EditorShell::renderRenderPanePresentation(
       renderCanvasScrollbars();
     }
     renderRenderPaneContextMenu();
+    captureCanvasControls(firstUiIndex);
   }
 }
 
@@ -7533,6 +8106,12 @@ void EditorShell::applyPreviewPointerInput(double nowSeconds) {
   }
 }
 
+void EditorShell::stopSessionRecordingForPreview(bool enabled) {
+  if (enabled) {
+    stopSessionRecording(std::chrono::steady_clock::now());
+  }
+}
+
 void EditorShell::setAnimationPreview(bool enabled) {
   if (enabled == animationPreview_) {
     return;
@@ -7544,6 +8123,12 @@ void EditorShell::setAnimationPreview(bool enabled) {
   commitTextToolIfNeeded();
   cancelEyedropper(true);
   resetPreviewPointer();
+  stopSessionRecordingForPreview(enabled);
+  previewPaused_ = false;
+  previewDragging_ = false;
+  pendingPreviewSeek_.reset();
+  previewRange_.reset();
+  previewSchedule_ = {};
   animationPreview_ = enabled;
   if (enabled) {
     suspendAuxiliaryPreviewGeneration();
@@ -7554,6 +8139,25 @@ void EditorShell::setAnimationPreview(bool enabled) {
   animationPreviewLastTime_ = -1.0;
   animationPreviewDocumentGeneration_ = app_.document().documentGeneration();
   window_.wakeEventLoop();
+}
+
+void EditorShell::restartPreviewClock(double nowSeconds) {
+  if (!app_.document().restartAnimations()) {
+    TracePreviewAdvance(8);
+    return;
+  }
+  TracePreviewAdvance(1);
+  animationResetPending_ = false;
+  animationPreviewStartSeconds_ = nowSeconds;
+  animationPreviewLastTime_ = 0.0;
+  requestRenderAtEndOfFrame_ = true;
+}
+
+bool EditorShell::holdPreviewTransport(double nowSeconds) {
+  if (!previewRange_) {
+    previewRange_ = app_.document().previewRange();
+  }
+  return servicePreviewSeek(nowSeconds) || previewPaused_ || previewDragging_;
 }
 
 void EditorShell::advanceAnimationPreview(double nowSeconds, EditorFrameKind frameKind) {
@@ -7576,15 +8180,10 @@ void EditorShell::advanceAnimationPreview(double nowSeconds, EditorFrameKind fra
     return;
   }
   if (animationResetPending_) {
-    if (!app_.document().restartAnimations()) {
-      TracePreviewAdvance(8);
-      return;
-    }
-    TracePreviewAdvance(1);
-    animationResetPending_ = false;
-    animationPreviewStartSeconds_ = nowSeconds;
-    animationPreviewLastTime_ = 0.0;
-    requestRenderAtEndOfFrame_ = true;
+    restartPreviewClock(nowSeconds);
+    return;
+  }
+  if (holdPreviewTransport(nowSeconds)) {
     return;
   }
   if (frameKind == EditorFrameKind::Event || !animationFramePresented()) {
@@ -7654,6 +8253,15 @@ std::optional<float> EditorShell::discreteAnimationWakeSeconds(double nextBounda
   return RoundUpWakeSeconds(delta);
 }
 
+AsyncSVGDocument::AnimationFrameSchedule EditorShell::previewFrameSchedule() {
+  const auto version = app_.document().currentFrameVersion();
+  if (!previewSchedule_.available || previewScheduleVersion_ != version) {
+    previewSchedule_ = app_.document().nextAnimationFrameSchedule();
+    previewScheduleVersion_ = version;
+  }
+  return previewSchedule_;
+}
+
 std::optional<float> EditorShell::nextAnimationPreviewWakeSeconds() {
   if (!app_.hasDocument() || (!animationPreview_ && !animationResetPending_) ||
       renderCoordinator_.renderWorker().isBusyWithIdleWake()) {
@@ -7662,12 +8270,22 @@ std::optional<float> EditorShell::nextAnimationPreviewWakeSeconds() {
   if (animationResetPending_) {
     return 0.0f;
   }
+  if (pendingPreviewSeek_) {
+    return 0.0f;
+  }
   if (!animationFramePresented()) {
     return UnpresentedAnimationWakeSeconds(
         viewportInitialized_, renderCoordinator_.nextNothingToPresentRetryWakeSeconds().has_value(),
         requestRenderAtEndOfFrame_ || app_.document().hasPendingMutations());
   }
-  const auto schedule = app_.document().nextAnimationFrameSchedule();
+  if (previewPaused_ || previewDragging_) {
+    return std::nullopt;
+  }
+  return nextPlayingWakeSeconds();
+}
+
+std::optional<float> EditorShell::nextPlayingWakeSeconds() {
+  const auto schedule = previewFrameSchedule();
   if (!schedule.available) {
 #ifdef __EMSCRIPTEN__
     return 0.0f;
@@ -7679,13 +8297,19 @@ std::optional<float> EditorShell::nextAnimationPreviewWakeSeconds() {
     return std::nullopt;
   }
   if (*schedule.nextFrameTime > schedule.currentTime) {
-    return discreteAnimationWakeSeconds(*schedule.nextFrameTime);
+    auto wake = discreteAnimationWakeSeconds(*schedule.nextFrameTime);
+    // Update the transport clock during a held frame without sampling or repainting the SVG.
+    if (wake && previewRange_ && previewRange_->duration > 0 &&
+        AnimationPreviewClockSeconds() >= animationPreviewStartSeconds_) {
+      return std::min(*wake, 0.1f);
+    }
+    return wake;
   }
   return ContinuousAnimationWakeSeconds(animationPreviewStartSeconds_, schedule.currentTime);
 }
 
 void EditorShell::tickAnimationPreview(double nowSeconds) {
-  const auto schedule = app_.document().nextAnimationFrameSchedule();
+  const auto schedule = previewFrameSchedule();
   if (!schedule.available) {
     TracePreviewAdvance(7);
     return;
@@ -7735,6 +8359,9 @@ std::optional<double> EditorShell::animationPreviewTimeAt(double nowSeconds) con
   if (!std::isfinite(nowSeconds) || !std::isfinite(animationPreviewStartSeconds_)) {
     return std::nullopt;
   }
+  if (previewPaused_ || previewDragging_) {
+    return std::max(0.0, animationPreviewLastTime_);
+  }
   const double ticks = std::max(0.0, nowSeconds - animationPreviewStartSeconds_) * 60.0;
   if (!std::isfinite(ticks)) {
     return std::nullopt;
@@ -7770,6 +8397,129 @@ bool EditorShell::animationFramePresented() const {
 
 Box2d EditorShell::animationPreviewControlScreenRect() const {
   return animationPreviewControlRect_;
+}
+
+bool EditorShell::servicePreviewSeek(double now) {
+  if (!pendingPreviewSeek_) {
+    return false;
+  }
+  const double seconds = *pendingPreviewSeek_;
+  if (applyAnimationPreviewTime(seconds)) {
+    animationPreviewStartSeconds_ = now - seconds;
+    pendingPreviewSeek_.reset();
+  }
+  return true;
+}
+
+void EditorShell::togglePreviewPlayback(double now) {
+  if (!previewPaused_) {
+    pendingPreviewSeek_ = std::max(0.0, now - animationPreviewStartSeconds_);
+    if (previewRange_ && previewRange_->duration > 0 && !previewRange_->loops) {
+      pendingPreviewSeek_ = std::min(*pendingPreviewSeek_, previewRange_->duration);
+    }
+  }
+  if (previewPaused_ && previewRange_ && !previewRange_->loops && previewRange_->duration > 0 &&
+      animationPreviewLastTime_ >= previewRange_->duration) {
+    pendingPreviewSeek_ = 0;
+  }
+  previewPaused_ = !previewPaused_;
+  animationPreviewStartSeconds_ =
+      now - pendingPreviewSeek_.value_or(std::max(0.0, animationPreviewLastTime_));
+  window_.wakeEventLoop();
+}
+
+namespace {
+std::string PreviewTimeLabel(double seconds) {
+  return std::format("{:.0f}:{:02}.{}", std::floor(seconds / 60),
+                     static_cast<int>(std::fmod(seconds, 60)),
+                     static_cast<int>(std::fmod(seconds, 1) * 10));
+}
+
+bool PreviewTimeSlider(double& seconds, double limit, float width) {
+  const EditorTheme& theme = EditorTheme::Active();
+  const double zero = 0;
+  ImGui::SetNextItemWidth(width);
+  ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.0f);
+  const bool changed = ImGui::SliderScalar(
+      "##preview_playhead", ImGuiDataType_Double, &seconds, &zero, &limit, "",
+      ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoRoundToFormat | ImGuiSliderFlags_NoInput);
+  ImGui::PopStyleVar();
+  const ImVec2 pos = ImGui::GetItemRectMin();
+  const float mid = pos.y + ImGui::GetFrameHeight() * 0.5f;
+  const float inset = 2 + ImGui::GetStyle().GrabMinSize * 0.5f;
+  const float left = pos.x + inset, right = pos.x + width - inset;
+  const float x = std::lerp(left, right, static_cast<float>(seconds / limit));
+  ImDrawList* draw = ImGui::GetWindowDrawList();
+  draw->AddLine({left, mid}, {right, mid}, theme.borderStrong, 4);
+  draw->AddLine({left, mid}, {x, mid}, theme.accentDefault, 4);
+  draw->AddCircleFilled({x, mid}, ImGui::IsItemActive() ? 6.5f : 5.5f, theme.textPrimary);
+  return changed;
+}
+}  // namespace
+
+void EditorShell::renderPreviewTransport() {
+  if (!animationPreview_ || contentOnlyCaptureThisFrame_ || showSamplePicker_) {
+    return;
+  }
+  const auto& viewport = interactionController_.viewport();
+  const float width = static_cast<float>(std::min(520.0, viewport.paneSize.x - 16));
+  if (width < 120) {
+    return;
+  }
+  const auto center =
+      viewport.paneOrigin + Vector2d(viewport.paneSize.x * 0.5, viewport.paneSize.y);
+  const auto& theme = EditorTheme::Active();
+  ImGui::SetNextWindowPos(ImVec2(center.x, center.y - 12), ImGuiCond_Always, ImVec2(0.5f, 1));
+  ImGui::SetNextWindowSize(ImVec2(width, 0));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {12, 7});
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12.0f);
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, WithAlpha(theme.surfaceRaised, 245));
+  ImGui::Begin("##preview_transport", nullptr,
+               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking |
+                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
+                   ImGuiWindowFlags_NoFocusOnAppearing);
+  ImGui::PopStyleColor();
+  ImGui::PopStyleVar(2);
+  const double now = AnimationPreviewClockSeconds();
+  if (TransportButton("##preview_play", previewPaused_ ? TransportIcon::Play : TransportIcon::Pause,
+                      previewPaused_ ? "Play" : "Pause")) {
+    togglePreviewPlayback(now);
+  }
+  ImGui::SameLine();
+  renderPreviewPlayhead(now, width >= 260);
+  ImGui::End();
+}
+
+double EditorShell::displayedPreviewTime(double now) const {
+  const bool held = previewPaused_ || previewDragging_ || !previewSchedule_.nextFrameTime;
+  return pendingPreviewSeek_.value_or(
+      std::max(0.0, held ? animationPreviewLastTime_ : now - animationPreviewStartSeconds_));
+}
+
+void EditorShell::renderPreviewPlayhead(double now, bool showTimes) {
+  const auto [extent, loop] = previewRange_.value_or(AsyncSVGDocument::PreviewRange{});
+  double time = displayedPreviewTime(now);
+  if (loop) {
+    time = std::fmod(time, extent);
+  }
+  const double limit = extent > 0 ? extent : std::max(10.0, std::ceil(time));
+  time = std::min(time, limit);
+  auto label = PreviewTimeLabel(time) + " / " + PreviewTimeLabel(limit);
+  const float reserve =
+      showTimes ? ImGui::CalcTextSize(label.c_str()).x + ImGui::GetStyle().ItemSpacing.x : 0;
+  if (PreviewTimeSlider(time, limit, std::max(28.0f, ImGui::GetContentRegionAvail().x - reserve))) {
+    pendingPreviewSeek_ = loop && time == limit ? std::nextafter(limit, 0.0) : time;
+    resetPreviewPointer();
+    window_.wakeEventLoop();
+  }
+  if (ImGui::IsItemDeactivated()) {
+    animationPreviewStartSeconds_ = now - time;
+  }
+  previewDragging_ = ImGui::IsItemActive();
+  if (showTimes) {
+    ImGui::SameLine();
+    ImGui::TextUnformatted(label.c_str());
+  }
 }
 
 void EditorShell::renderAnimationModePanel() {
@@ -7887,6 +8637,23 @@ void EditorShell::renderAnimationPreviewControl() {
   ImGui::PopID();
 }
 
+void EditorShell::renderCompactRecordingButton(float targetSize, float gap) {
+  if (!supportsSessionRecordingControls()) {
+    return;
+  }
+  ImGui::SameLine(0.0f, gap);
+  if (RenderToolbarIconButton("##compact_recording", targetSize, "Session Recording", true,
+                              sessionRecordingToolbarOpen_,
+                              [](ImVec2 min, ImVec2 max, ImU32 color) {
+                                const ImVec2 center((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f);
+                                ImDrawList* draw = ImGui::GetWindowDrawList();
+                                draw->AddCircle(center, 7.0f, color, 0, 2.0f);
+                                draw->AddCircleFilled(center, 3.0f, color);
+                              })) {
+    openSessionRecordingToolbar();
+  }
+}
+
 void EditorShell::renderCompactTopBar() {
   if (!adaptiveUiLayout_.compactTouch()) {
     return;
@@ -7910,8 +8677,8 @@ void EditorShell::renderCompactTopBar() {
 
   const float targetSize = std::max(44.0f, adaptiveUiLayout_.toolButtonSize);
   constexpr float kButtonGap = 4.0f;
-  constexpr int kButtonCount = 5;
-  const float controlsWidth = targetSize * kButtonCount + kButtonGap * (kButtonCount - 1);
+  const int buttonCount = 5 + static_cast<int>(supportsSessionRecordingControls());
+  const float controlsWidth = targetSize * buttonCount + kButtonGap * (buttonCount - 1);
   const float controlsX = std::max(8.0f, static_cast<float>(windowSize.x) - controlsWidth - 8.0f);
 
   if (controlsX >= 84.0f) {
@@ -7973,31 +8740,9 @@ void EditorShell::renderCompactTopBar() {
   };
   const auto button = [&](const char* id, CompactIcon icon, const char* tooltip, bool enabled,
                           bool selected) {
-    if (selected) {
-      ImVec4 selectedFill = ImGui::ColorConvertU32ToFloat4(theme.accentDefault);
-      selectedFill.w = theme.selectionFillAlpha;
-      ImGui::PushStyleColor(ImGuiCol_Button, selectedFill);
-      ImGui::PushStyleColor(ImGuiCol_ButtonHovered, selectedFill);
-    }
-    ImGui::BeginDisabled(!enabled);
-    const bool clicked = ImGui::Button(id, ImVec2(targetSize, targetSize));
-    const ImVec2 itemMin = ImGui::GetItemRectMin();
-    const ImVec2 itemMax = ImGui::GetItemRectMax();
-    const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-    ImGui::EndDisabled();
-    drawIcon(icon, itemMin, itemMax,
-             enabled ? (selected ? theme.accentDefault : theme.textPrimary) : theme.textDisabled);
-    if (selected) {
-      ImGui::GetWindowDrawList()->AddRect(itemMin, itemMax, theme.accentDefault,
-                                          theme.radiusControl, 0, 1.5f);
-    }
-    if (hovered) {
-      ImGui::SetTooltip("%s", tooltip);
-    }
-    if (selected) {
-      ImGui::PopStyleColor(2);
-    }
-    return enabled && clicked;
+    return RenderToolbarIconButton(
+        id, targetSize, tooltip, enabled, selected,
+        [&](ImVec2 min, ImVec2 max, ImU32 color) { drawIcon(icon, min, max, color); });
   };
 
   ImGui::SetCursorPos(ImVec2(controlsX, 4.0f));
@@ -8037,6 +8782,7 @@ void EditorShell::renderCompactTopBar() {
       compactInspectorSheet_ = true;
     }
   }
+  renderCompactRecordingButton(targetSize, kButtonGap);
   ImGui::GetWindowDrawList()->AddLine(
       ImVec2(0.0f, adaptiveUiLayout_.topBarHeight - 1.0f),
       ImVec2(static_cast<float>(windowSize.x), adaptiveUiLayout_.topBarHeight - 1.0f),
@@ -9975,6 +10721,7 @@ MenuBarState EditorShell::buildMenuBarState(bool compactUi) {
           !sourcePaneFocused && activeTool_ == ActiveTool::Text && textTool_.isEditing(),
       .inspectorTextInputFocused = !sourcePaneFocused && ImGui::GetIO().WantTextInput,
       .canSave = options_.allowFileSystemActions && app_.hasDocument(),
+      .canOpenSessionRecording = supportsSessionRecordingControls(),
       .canRevert = history.canRevert,
       .canUndo = history.canUndo,
       .canRedo = history.canRedo,
@@ -10024,10 +10771,8 @@ void EditorShell::renderMenuBarAndDialogs(bool compactUi) {
   serviceNativeDialogs();
   dialogPresenter_.render(
       [this](std::string_view path, std::string* error) { return tryOpenPath(path, error); },
-      [this](std::string_view path, std::string* error) {
-        return pendingViewportExport_ ? tryExportViewportSvgToPath(path, error)
-                                      : trySavePath(path, error);
-      });
+      [this](std::string_view path, std::string* error) { return trySaveDialogPath(path, error); });
+  renderSessionRecordingNotice();
 }
 
 bool EditorShell::hasPendingMutationIdleWake() {
@@ -10295,6 +11040,9 @@ float EditorShell::menuBarHeightForFrame(bool compactUi) const {
 }
 
 void EditorShell::handleFrameShortcuts([[maybe_unused]] bool compactUi) {
+  if (takeSessionEscape()) {
+    return;
+  }
   if (animationPreview_ && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
     setAnimationPreview(false);
   }
@@ -10388,7 +11136,13 @@ EditorShell::FramePaneLayout EditorShell::computeFramePaneLayout(const Vector2i&
   sourcePaneRevealProgress_ = AdvanceSourcePaneRevealProgress(
       sourcePaneRevealProgress_, !compactUi && sourcePaneVisible_, ImGui::GetIO().DeltaTime);
   const float menuBarHeight = menuBarHeightForFrame(compactUi);
-  const float paneOriginY = menuBarHeight;
+  const ViewportState& viewport = interactionController_.viewport();
+  const float recordingToolbarHeight =
+      sessionRecordingToolbarOpen_ && viewport.imageScreenRect().topLeft.y - viewport.paneOrigin.y <
+                                          kSessionRecordingToolbarHeight
+          ? kSessionRecordingToolbarHeight
+          : 0.0f;
+  const float paneOriginY = menuBarHeight + recordingToolbarHeight;
   const float paneHeight = std::max(0.0f, static_cast<float>(windowSize.y) - paneOriginY);
   const EditorMainPaneLayout mainPaneLayout = ComputeEditorMainPaneLayout({
       .windowWidth = static_cast<float>(windowSize.x),
@@ -10407,7 +11161,7 @@ EditorShell::FramePaneLayout EditorShell::computeFramePaneLayout(const Vector2i&
   if (!compactUi) {
     rightPaneWidth_ = mainPaneLayout.rightPaneWidth;
   }
-  return {compactUi, paneOriginY, paneHeight, mainPaneLayout};
+  return {compactUi, paneOriginY, paneHeight, mainPaneLayout, recordingToolbarHeight};
 }
 
 void EditorShell::layoutDockViewport(const FramePaneLayout& layout, const Vector2i& windowSize) {
@@ -10451,6 +11205,7 @@ void EditorShell::runFrame() {
   ZoneScopedN("EditorShell::runFrame");
   const ScopedHeapDelta uiFrameHeapDelta(MemoryStage::AppUiFrame);
   ++frameTelemetryFrame_;
+  sessionControlsSvg_.clear();
   renderCoordinator_.beginFrameCostTracking();
   FrameCostBreakdown::MainFrame mainFrameCost;
   const FrameCostBreakdown::DirectPresentation directPresentationCost = lastDirectPresentationCost_;
@@ -10555,6 +11310,7 @@ void EditorShell::runFrame() {
                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   markPhase(mainFrameCost.renderPaneMs);
   renderAnimationModePanel();
+  renderPreviewTransport();
   ImGui::BeginDisabled(animationPreview_);
   renderSidebars();
   ImGui::EndDisabled();
@@ -10573,7 +11329,11 @@ void EditorShell::runFrame() {
     renderSamplePicker(ImVec2(0.0f, paneOriginY),
                        ImVec2(static_cast<float>(windowSize.x), paneHeight));
   }
+  if (sessionRecordingToolbarOpen_) {
+    renderSessionRecordingToolbar(paneOriginY - frameLayout.recordingToolbarHeight);
+  }
   markPhase(mainFrameCost.splittersMs);
+  requestSessionFrame();
   updateVisiblePreviewTasks();
   adoptCatalogFontResources();
   const double animationNow = AnimationPreviewClockSeconds();

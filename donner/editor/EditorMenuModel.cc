@@ -49,6 +49,7 @@ constexpr std::array kFileItems = {
     Item("Export Viewport as SVG...", "", MenuBarCommand::ExportViewportSvg),
     Item("Export Viewport as SVG (with overlay)...", "",
          MenuBarCommand::ExportViewportSvgWithOverlay),
+    Item("Session Recording...", "", MenuBarCommand::OpenSessionRecording),
     Separator(),
     Item("Revert", "", MenuBarCommand::RevertFile),
 };
@@ -163,6 +164,9 @@ std::optional<bool> SelectionEnabled(MenuBarCommand command, const MenuBarState&
 }
 
 bool CommandEnabled(MenuBarCommand command, const MenuBarState& state) {
+  if (command == MenuBarCommand::OpenSessionRecording) {
+    return state.canOpenSessionRecording;
+  }
   if (const std::optional<bool> enabled = FileAndHistoryEnabled(command, state)) {
     return *enabled;
   }
