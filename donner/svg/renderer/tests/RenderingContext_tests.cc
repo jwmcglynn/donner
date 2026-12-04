@@ -788,10 +788,12 @@ TEST_F(RenderingContextTest, UseOfInlineSvgOverridesSizeAndClips) {
       findShadowInstance(document.registry(), document.querySelector("#inner")->entityHandle());
   ASSERT_THAT(instance, NotNull());
 
-  // Viewport: x/y from the referenced <svg>, width/height overridden by the <use>.
-  EXPECT_THAT(instance->clipRect, Optional(Box2d(Vector2d(40.0, 40.0), Vector2d(140.0, 190.0))));
+  // The clip is stored in entity-local viewport space; the driver applies the instance transform.
+  EXPECT_THAT(instance->clipRect, Optional(Box2d::FromXYWH(0.0, 0.0, 100.0, 150.0)));
   EXPECT_THAT(instance->worldFromEntityTransform,
               TransformEq(Transform2d::Translate({40.0, 40.0})));
+  EXPECT_THAT(instance->worldFromEntityTransform.transformBox(*instance->clipRect),
+              BoxEq(Vector2d(40.0, 40.0), Vector2d(140.0, 190.0)));
 }
 
 /**
@@ -818,11 +820,13 @@ TEST_F(RenderingContextTest, UseOfInlineSvgWithViewBoxScalesContent) {
       findShadowInstance(document.registry(), document.querySelector("#inner")->entityHandle());
   ASSERT_THAT(instance, NotNull());
 
-  EXPECT_THAT(instance->clipRect, Optional(Box2d(Vector2d(0.0, 0.0), Vector2d(100.0, 150.0))));
+  EXPECT_THAT(instance->clipRect, Optional(Box2d(Vector2d(0.0, -50.0), Vector2d(200.0, 250.0))));
 
   // viewBox 200x200 into 100x150 with xMidYMid meet: scale 0.5, centered vertically (+25 on y).
   EXPECT_THAT(instance->worldFromEntityTransform,
               TransformEq(Transform2d::Scale({0.5, 0.5}) * Transform2d::Translate({0.0, 25.0})));
+  EXPECT_THAT(instance->worldFromEntityTransform.transformBox(*instance->clipRect),
+              BoxEq(Vector2d(0.0, 0.0), Vector2d(100.0, 150.0)));
 }
 
 /**
@@ -880,9 +884,11 @@ TEST_F(RenderingContextTest, NestedUseOfUseOfInlineSvgIgnoresOuterUseSize) {
   ASSERT_THAT(instance, NotNull());
 
   // Width stays 80 (from the svg), height 100 (from use2); use1's width="200" is ignored.
-  EXPECT_THAT(instance->clipRect, Optional(Box2d(Vector2d(40.0, 40.0), Vector2d(120.0, 140.0))));
+  EXPECT_THAT(instance->clipRect, Optional(Box2d::FromXYWH(0.0, 0.0, 80.0, 100.0)));
   EXPECT_THAT(instance->worldFromEntityTransform,
               TransformEq(Transform2d::Translate({40.0, 40.0})));
+  EXPECT_THAT(instance->worldFromEntityTransform.transformBox(*instance->clipRect),
+              BoxEq(Vector2d(40.0, 40.0), Vector2d(120.0, 140.0)));
 }
 
 /**

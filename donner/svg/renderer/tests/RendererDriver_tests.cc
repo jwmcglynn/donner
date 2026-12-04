@@ -645,6 +645,33 @@ TEST_F(RendererDriverTest, EmitsImageDrawCallsWithClipAndTransform) {
   driver.draw(document);
 }
 
+TEST_F(RendererDriverTest, ProjectsInlineUseViewportClipThroughInstanceTransform) {
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <svg id="inner" x="40" y="40" width="80" height="80">
+        <circle cx="100" cy="100" r="120" fill="green"/>
+      </svg>
+    </defs>
+    <use href="#inner" width="100" height="150"/>
+  )svg",
+                                      Vector2i(200, 200));
+  Transform2d currentTransform;
+  std::vector<Box2d> projectedClipRects;
+  ON_CALL(renderer, setTransform(_)).WillByDefault([&](const Transform2d& transform) {
+    currentTransform = transform;
+  });
+  ON_CALL(renderer, pushClip(_)).WillByDefault([&](const ResolvedClip& clip) {
+    if (clip.clipRect) {
+      projectedClipRects.push_back(currentTransform.transformBox(*clip.clipRect));
+    }
+  });
+
+  driver.draw(document);
+
+  EXPECT_THAT(projectedClipRects,
+              testing::Contains(Box2d(Vector2d(40.0, 40.0), Vector2d(140.0, 190.0))));
+}
+
 TEST_F(RendererDriverTest, AppliesDefaultPreserveAspectRatioWhenComponentMissing) {
   SVGDocument document = makeDocument(R"svg(
     <image x="2" y="0" width="6" height="4" href="dummy.png" />
