@@ -413,32 +413,6 @@ DonnerController::occurrenceComputedStyles(const SVGGraphicsElement& use,
   return result;
 }
 
-std::vector<Path> DonnerController::occurrenceGeometryPaths(const SVGGraphicsElement& use) {
-  const auto access = document_.writeAccess();
-  Registry& registry = access.registry();
-  std::vector<Path> result;
-  if (use.entityHandle().registry() != &registry) {
-    return result;
-  }
-  const auto reference =
-      components::RenderingContext(registry).useReference(use.entityHandle().entity());
-  if (!reference) {
-    return result;
-  }
-  const auto* tree =
-      registry.try_get<components::ComputedShadowTreeComponent>(use.entityHandle().entity());
-  if (tree == nullptr || !tree->mainBranch || tree->mainBranch->shadowRoot() == entt::null) {
-    return result;
-  }
-
-  for (const auto& occurrence :
-       CollectUseOccurrenceGeometries(registry, tree->mainBranch->shadowRoot())) {
-    result.push_back(
-        occurrence.geometry.pathLocal.transformed(occurrence.geometry.worldFromGeometry));
-  }
-  return result;
-}
-
 std::vector<std::vector<DonnerController::OccurrenceGeometry>>
 DonnerController::occurrenceGeometries(const SVGGraphicsElement& use,
                                        std::span<const SVGElement> elements) {

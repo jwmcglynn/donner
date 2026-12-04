@@ -249,10 +249,6 @@ public:
   std::vector<std::optional<OccurrenceComputedStyle>> occurrenceComputedStyles(
       const SVGGraphicsElement& use, std::span<const SVGElement> elements);
 
-  /// Document-space geometry paths painted by one rendered `<use>` occurrence.
-  /// Definition-only and offscreen resource instances are excluded.
-  std::vector<Path> occurrenceGeometryPaths(const SVGGraphicsElement& use);
-
   /// Per-element geometry instantiated for one rendered `<use>` occurrence.
   std::vector<std::vector<OccurrenceGeometry>> occurrenceGeometries(
       const SVGGraphicsElement& use, std::span<const SVGElement> elements);

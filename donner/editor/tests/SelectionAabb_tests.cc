@@ -163,6 +163,29 @@ TEST(SelectionAabbTest, XrayOutlinePreservesOrdinaryUseSilhouette) {
   EXPECT_FALSE(outline.isInside({81.0, 41.0}));
 }
 
+TEST(SelectionAabbTest, IsolatedXrayHitUsesItsRenderedSizeAndExcludesSiblings) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="240" height="160">
+      <defs><g id="art"><g id="tileGroup"><rect id="tile" width="1em" height="1em"/></g>
+        <rect id="other" x="80" width="8" height="8"/></g></defs>
+      <use id="large" href="#art" x="10" y="20" font-size="40"/>
+      <use id="small" href="#art" x="10" y="100" font-size="12"/>
+    </svg>)svg"));
+  auto& doc = app.document().document();
+  const auto use = doc.querySelector("#large")->cast<svg::SVGUseElement>();
+  const auto reference = use.instanceReference();
+  ASSERT_THAT(reference, testing::Optional(testing::_));
+  for (const auto* id : {"#tile", "#tileGroup"}) {
+    SCOPED_TRACE(id);
+    const auto source = doc.querySelector(id);
+    ASSERT_THAT(source, testing::Optional(testing::_));
+    const auto outline = SnapshotXrayOutlineForOccurrence(use.cast<svg::SVGGraphicsElement>(),
+                                                          *source, reference->instanceFromSource);
+    EXPECT_THAT(outline.bounds(), BoxFromXYWHIs(10, 20, 40, 40));
+  }
+}
+
 TEST(SelectionAabbTest, UseSnapshotUsesOccurrenceResolvedGeometry) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(

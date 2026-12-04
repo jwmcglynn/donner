@@ -7830,15 +7830,9 @@ void DrawFocusScrim(ImDrawList& draw, const Box2d& artboard, std::vector<Box2d> 
 
 Path XrayOutline(const EditorApp& app, svg::SVGElement element) {
   Transform2d intoInstance = app.focusedInstanceFromSource();
-  if (app.focusedUse() &&
-      (element.tryType() == svg::ElementType::Use || element.tryType() == svg::ElementType::Text)) {
-    PathBuilder outline;
-    for (const auto& box : SnapshotSelectionWorldBoundsForUse(
-             std::span(&element, 1), app.focusedUse()->cast<svg::SVGGraphicsElement>(),
-             intoInstance)) {
-      outline.addRect(box);
-    }
-    return outline.build();
+  if (const auto focused = app.focusedUse()) {
+    return SnapshotXrayOutlineForOccurrence(focused->cast<svg::SVGGraphicsElement>(), element,
+                                            intoInstance);
   }
   if (const auto use = element.tryCast<svg::SVGUseElement>()) {
     return SnapshotXrayOutlineForUse(*use).transformed(intoInstance);

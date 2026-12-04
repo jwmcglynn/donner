@@ -106,6 +106,11 @@ namespace donner::editor {
     std::span<const svg::SVGElement> selection, svg::SVGGraphicsElement use,
     const Transform2d& documentFromSourceDocument);
 
+/// Capture a hit inside a use instance, using only that source element's rendered geometry.
+[[nodiscard]] Path SnapshotXrayOutlineForOccurrence(svg::SVGGraphicsElement use,
+                                                    const svg::SVGElement& selected,
+                                                    const Transform2d& documentFromSourceDocument);
+
 /// Capture the actual document-space geometry silhouette of a rendered `<use>` occurrence.
 /// Falls back to occurrence bounds when the instance contains no path geometry.
 [[nodiscard]] Path SnapshotXrayOutlineForUse(svg::SVGUseElement use);

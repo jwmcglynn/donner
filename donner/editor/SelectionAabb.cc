@@ -939,26 +939,31 @@ std::vector<Box2d> SnapshotSelectionWorldBoundsForUse(
   return result;
 }
 
-Path SnapshotXrayOutlineForUse(svg::SVGUseElement use) {
+Path SnapshotXrayOutlineForOccurrence(svg::SVGGraphicsElement use, const svg::SVGElement& selected,
+                                      const Transform2d& documentFromSourceDocument) {
   svg::DonnerController controller(use.ownerDocument());
+  const std::span<const svg::SVGElement> selection(&selected, 1);
+  const auto occurrences = controller.occurrenceGeometries(use, selection);
   PathBuilder outline;
-  const std::vector<Path> paths =
-      controller.occurrenceGeometryPaths(use.cast<svg::SVGGraphicsElement>());
-  for (const Path& path : paths) {
-    outline.addPath(path);
-  }
-  if (!paths.empty()) {
-    return outline.build();
-  }
-
-  if (const auto reference = use.instanceReference()) {
-    for (const Box2d& box : SnapshotSelectionWorldBoundsForUse(
-             std::span<const svg::SVGElement>(&reference->source, 1),
-             use.cast<svg::SVGGraphicsElement>(), reference->instanceFromSource)) {
+  if (!occurrences.front().empty()) {
+    for (const auto& rendered : occurrences.front()) {
+      outline.addPath(rendered.pathLocal.transformed(rendered.worldFromGeometry));
+    }
+  } else {
+    for (const auto& box :
+         SnapshotSelectionWorldBoundsForUse(selection, use, documentFromSourceDocument)) {
       outline.addRect(box);
     }
   }
   return outline.build();
+}
+
+Path SnapshotXrayOutlineForUse(svg::SVGUseElement use) {
+  if (const auto reference = use.instanceReference()) {
+    return SnapshotXrayOutlineForOccurrence(use.cast<svg::SVGGraphicsElement>(), reference->source,
+                                            reference->instanceFromSource);
+  }
+  return {};
 }
 
 std::vector<Box2d> SnapshotSelectionOccludingWorldBounds(
