@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <thread>
@@ -1156,6 +1157,43 @@ TEST(SVGDocumentConcurrencyTests, CanvasSizeSucceedsUnderContendedReadAccess) {
 
   releaseCompetingReader.store(true, std::memory_order_release);
   competingReader.join();
+}
+
+TEST(SVGDocumentConcurrencyTests, PreparedCanvasSizeSupportsConcurrentDoubleRead) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>svg { width:100px; height:50px }</style>
+    </svg>
+  )svg",
+                                            warnings);
+  ASSERT_FALSE(parsed.hasError());
+  SVGDocument document = std::move(parsed).result();
+  document.setCanvasSize(200, 200);
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+
+  DocumentReadAccess outerRead = document.readAccess();
+  std::atomic<int> ready = 0;
+  std::atomic<bool> start = false;
+  Vector2i first, second;
+  auto read = [&](Vector2i& output) {
+    ready.fetch_add(1, std::memory_order_release);
+    while (!start.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    output = document.canvasSize();
+  };
+  std::thread firstReader(read, std::ref(first));
+  std::thread secondReader(read, std::ref(second));
+  while (ready.load(std::memory_order_acquire) != 2) {
+    std::this_thread::yield();
+  }
+  start.store(true, std::memory_order_release);
+  firstReader.join();
+  secondReader.join();
+
+  EXPECT_EQ(first, Vector2i(200, 100));
+  EXPECT_EQ(second, Vector2i(200, 100));
 }
 
 }  // namespace

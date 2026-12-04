@@ -224,6 +224,28 @@ SizedElementProperties EffectiveRootSizeProperties(Registry& registry, EntityHan
   return effective;
 }
 
+bool RootSizeUsesFontMetricUnits(const SizedElementProperties& properties) {
+  const auto usesMetrics = [](const Property<Lengthd>& property) {
+    const std::optional<Lengthd> value = property.get();
+    return value.has_value() && value->usesFontMetricUnit();
+  };
+  return usesMetrics(properties.width) || usesMetrics(properties.height);
+}
+
+FontMetrics ResolveRootSizingFontMetrics(Registry& registry, Entity root,
+                                         const SizedElementProperties& properties,
+                                         const Box2d& canvas, bool allowMutation) {
+  const bool needsFontMetrics = RootSizeUsesFontMetricUnits(properties);
+  if (!allowMutation && needsFontMetrics) {
+    if (const auto* provider = registry.ctx().find<FontMetricsProvider>();
+        provider && provider->resolveReadOnly) {
+      return provider->resolveReadOnly(registry, root, canvas);
+    }
+  }
+  return LayoutSystem::resolveFontMetrics(registry, root, canvas,
+                                          allowMutation && needsFontMetrics);
+}
+
 Box2d GetViewBoxInternal(Registry& registry, Entity rootEntity, std::optional<Box2d> parentViewBox,
                          Entity currentEntity) {
   if (const auto* viewBoxComponent = registry.try_get<ComputedViewBoxComponent>(currentEntity)) {
@@ -649,9 +671,9 @@ static bool IsCleanRenderTreeForCachedCanvasSize(const Registry& registry) {
   return dirtyView.begin() == dirtyView.end();
 }
 
-static std::optional<Vector2i> TryCachedReadOnlyCanvasSize(const Registry& registry,
-                                                           bool allowMutation) {
-  if (allowMutation || !IsCleanRenderTreeForCachedCanvasSize(registry)) {
+std::optional<Vector2i> LayoutSystem::cachedCanvasScaledDocumentSize(
+    const Registry& registry) const {
+  if (!IsCleanRenderTreeForCachedCanvasSize(registry)) {
     return std::nullopt;
   }
   const auto& ctx = registry.ctx().get<SVGDocumentContext>();
@@ -662,11 +684,20 @@ static std::optional<Vector2i> TryCachedReadOnlyCanvasSize(const Registry& regis
   return RoundSize(computed->bounds.size());
 }
 
+bool LayoutSystem::rootSizeUsesFontMetricUnits(Registry& registry) const {
+  const auto& ctx = registry.ctx().get<SVGDocumentContext>();
+  const SizedElementProperties properties = EffectiveRootSizeProperties(
+      registry, EntityHandle(registry, ctx.rootEntity), /*allowMutation=*/false);
+  return RootSizeUsesFontMetricUnits(properties);
+}
+
 Vector2i LayoutSystem::calculateCanvasScaledDocumentSize(Registry& registry,
                                                          InvalidSizeBehavior behavior,
                                                          bool allowMutation) const {
-  if (const auto cachedSize = TryCachedReadOnlyCanvasSize(registry, allowMutation)) {
-    return *cachedSize;
+  if (!allowMutation) {
+    if (const auto cachedSize = cachedCanvasScaledDocumentSize(registry)) {
+      return *cachedSize;
+    }
   }
   const Vector2d documentSize = calculateRawDocumentSize(registry, allowMutation);
   const auto& ctx = registry.ctx().get<SVGDocumentContext>();
@@ -1290,8 +1321,8 @@ Vector2d LayoutSystem::calculateRawDocumentSize(Registry& registry, bool allowMu
   const std::optional<Vector2i> maybeCanvasSize = ctx.canvasSize;
   const Box2d canvasMaxBounds = Box2d::WithSize(
       maybeCanvasSize.has_value() ? *maybeCanvasSize : Vector2i(kDefaultWidth, kDefaultHeight));
-  const FontMetrics rootFontMetrics =
-      resolveFontMetrics(registry, ctx.rootEntity, canvasMaxBounds, allowMutation);
+  const FontMetrics rootFontMetrics = ResolveRootSizingFontMetrics(
+      registry, ctx.rootEntity, properties, canvasMaxBounds, allowMutation);
 
   // Determine the document size based on the CSS Default Sizing Algorithm:
   // https://www.w3.org/TR/css-images-3/#default-sizing-algorithm

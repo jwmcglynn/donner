@@ -99,6 +99,12 @@ public:
   Vector2i calculateCanvasScaledDocumentSize(Registry& registry, InvalidSizeBehavior behavior,
                                              bool allowMutation = true) const;
 
+  /// Return the prepared document size when the clean render tree owns a current root layout.
+  std::optional<Vector2i> cachedCanvasScaledDocumentSize(const Registry& registry) const;
+
+  /// Return whether the effective root dimensions require font-table-derived metrics.
+  bool rootSizeUsesFontMetricUnits(Registry& registry) const;
+
   /**
    * Returns the parentFromEntity transform without modifiers (e.g. not including transform-origin)
    *

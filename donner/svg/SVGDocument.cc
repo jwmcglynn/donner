@@ -1007,6 +1007,12 @@ SVGSVGElement SVGDocument::svgElement() const {
   return SVGSVGElement(rootEntityHandle());
 }
 
+namespace {
+
+void PrepareRootSizingForCanvas(Registry& registry);
+
+}  // namespace
+
 void SVGDocument::setCanvasSize(int width, int height) {
   assert(width > 0 && height > 0);
   DocumentMutationBatch mutation(*documentState_, true);
@@ -1021,11 +1027,13 @@ void SVGDocument::setCanvasSize(int width, int height) {
     // viewport sync) cannot cheaply detect this themselves: the canvasSize()
     // getter returns the *derived* canvas-scaled document size, which does
     // not round-trip with the value stored here.
+    PrepareRootSizingForCanvas(registry);
     mutation.cancel();
     return;
   }
   components::RenderingContext(registry).invalidateRenderTree();
   documentContext.canvasSize = Vector2i(width, height);
+  PrepareRootSizingForCanvas(registry);
 }
 
 namespace {
@@ -1407,10 +1415,6 @@ void SVGDocument::useAutomaticCanvasSize() {
 
 namespace {
 
-bool OptionalLengthUsesFontMetric(const std::optional<Lengthd>& length) {
-  return length.has_value() && length->usesFontMetricUnit();
-}
-
 bool OptionalLengthNeedsRootStyle(const std::optional<Lengthd>& length) {
   if (!length.has_value()) {
     return false;
@@ -1419,58 +1423,64 @@ bool OptionalLengthNeedsRootStyle(const std::optional<Lengthd>& length) {
          length->unit == Lengthd::Unit::Rem || length->hasMathExpr();
 }
 
-bool RootSvgNeedsFontMetrics(const Registry& registry) {
+bool RootSvgNeedsFontMetrics(Registry& registry) {
+  return components::LayoutSystem().rootSizeUsesFontMetricUnits(registry);
+}
+
+bool RootSvgNeedsStyleComputation(const Registry& registry) {
   const auto& ctx = registry.ctx().get<components::SVGDocumentContext>();
-  if (ctx.canvasSize.has_value()) {
+  if (registry.all_of<components::ComputedStyleComponent>(ctx.rootEntity)) {
     return false;
   }
-  const Entity root = ctx.rootEntity;
-  if (const auto* style = registry.try_get<components::StyleComponent>(root)) {
+  if (const auto* style = registry.try_get<components::StyleComponent>(ctx.rootEntity)) {
     const auto& unparsed = style->properties().unparsedProperties;
     if (unparsed.contains(RcString("width")) || unparsed.contains(RcString("height"))) {
       return true;
     }
   }
-  const auto* sized = registry.try_get<components::SizedElementComponent>(root);
-  if (sized && (OptionalLengthUsesFontMetric(sized->properties.width.get()) ||
-                OptionalLengthUsesFontMetric(sized->properties.height.get()))) {
-    return true;
-  }
-  return !registry.view<const components::StylesheetComponent>().empty();
-}
-
-bool RootSvgNeedsStyleComputation(const Registry& registry) {
-  const auto& ctx = registry.ctx().get<components::SVGDocumentContext>();
-  if (ctx.canvasSize.has_value() ||
-      registry.all_of<components::ComputedStyleComponent>(ctx.rootEntity)) {
-    return false;
-  }
-  if (registry.all_of<components::StyleComponent>(ctx.rootEntity) ||
-      !registry.view<const components::StylesheetComponent>().empty()) {
-    return true;
+  for (const auto& stylesheet : registry.view<const components::StylesheetComponent>().each()) {
+    if (!std::get<1>(stylesheet).isUserAgentStylesheet) {
+      return true;
+    }
   }
   const auto* sized = registry.try_get<components::SizedElementComponent>(ctx.rootEntity);
   return sized && (OptionalLengthNeedsRootStyle(sized->properties.width.get()) ||
                    OptionalLengthNeedsRootStyle(sized->properties.height.get()));
 }
 
+void PrepareRootSizingForCanvas(Registry& registry) {
+  if (RootSvgNeedsStyleComputation(registry)) {
+    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+    std::ignore = components::StyleSystem().computeStyle(
+        EntityHandle(registry, registry.ctx().get<components::SVGDocumentContext>().rootEntity),
+        disabledSink);
+  }
+  if (RootSvgNeedsFontMetrics(registry) && !registry.ctx().contains<FontMetricsProvider>()) {
+    TextEngine::ensureDocumentFontsPrepared(registry);
+  }
+}
+
 }  // namespace
 
 Vector2i SVGDocument::canvasSize() const {
   DocumentReadAccess readAccess = documentState_->read();
-  const bool needsFontMetrics = RootSvgNeedsFontMetrics(readAccess.registry());
+  components::LayoutSystem layout;
+  if (const auto cached = layout.cachedCanvasScaledDocumentSize(readAccess.registry())) {
+    return *cached;
+  }
   const bool needsStyle = RootSvgNeedsStyleComputation(readAccess.registry());
-  if (needsFontMetrics || needsStyle) {
+  const bool needsFontMetrics = !needsStyle && RootSvgNeedsFontMetrics(readAccess.registry()) &&
+                                !readAccess.registry().ctx().contains<FontMetricsProvider>();
+  if (needsStyle || needsFontMetrics) {
     if (auto writeAccess = readAccess.tryUpgrade()) {
-      if (needsFontMetrics && !writeAccess->registry().ctx().contains<FontMetricsProvider>()) {
-        TextEngine::ensureDocumentFontsPrepared(writeAccess->registry());
-      }
-      return components::LayoutSystem().calculateCanvasScaledDocumentSize(
-          writeAccess->registry(), components::LayoutSystem::InvalidSizeBehavior::ReturnDefault,
+      Registry& registry = writeAccess->registry();
+      PrepareRootSizingForCanvas(registry);
+      return layout.calculateCanvasScaledDocumentSize(
+          registry, components::LayoutSystem::InvalidSizeBehavior::ReturnDefault,
           /*allowMutation=*/true);
     }
   }
-  return components::LayoutSystem().calculateCanvasScaledDocumentSize(
+  return layout.calculateCanvasScaledDocumentSize(
       readAccess.registry(), components::LayoutSystem::InvalidSizeBehavior::ReturnDefault,
       /*allowMutation=*/false);
 }
