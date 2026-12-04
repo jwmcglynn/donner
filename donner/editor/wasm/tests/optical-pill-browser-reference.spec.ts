@@ -99,7 +99,8 @@ test("Donner optical pill layout, text metrics, and shape rendering match Chromi
   const fixtureSvg = requireEnv("DONNER_OPTICAL_PILL_SVG");
   const comparator = requireEnv("DONNER_BROWSER_GOLDEN_COMPARE");
   const baselineRoot = dirname(requireEnv("DONNER_OPTICAL_PILL_BASELINE_MARKER"));
-  const chromiumBaselineRoot = process.env.DONNER_CI_MACOS_LANE === "self-hosted-vm"
+  const macosLane = process.env.DONNER_CI_MACOS_LANE;
+  const chromiumBaselineRoot = macosLane === "hosted" || macosLane === "self-hosted-vm"
     ? join(baselineRoot, "macos_vm")
     : baselineRoot;
   const outputRoot = resolve(

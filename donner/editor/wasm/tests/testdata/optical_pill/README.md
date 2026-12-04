@@ -11,9 +11,9 @@ classify antialiasing at the pill's outer edges.
   same embedded face. The dedicated Playwright config forces software rasterization for repeatable
   edge coverage. Chromium rasterizes the SVG image into a software canvas and uses unhinted
   grayscale glyphs for the captured label.
-- `macos_vm/*_chromium.png`: the same Chromium capture on the macOS VM lane. The lane produces
-  one-channel-step coverage differences at some opaque glyph edges. The lane is selected before
-  comparison, and each full image must still match its expected pixels exactly.
+- `macos_vm/*_chromium.png`: the same Chromium capture on the hosted and self-hosted macOS VM
+  lanes. Their five captures are byte-identical. They differ from desktop by one channel step at
+  some opaque glyph edges. Each lane must still match its expected pixels exactly.
 
 The browser test explicitly verifies that `PillSans` is loaded before accepting either engine's
 output. Regeneration must preserve the per-engine naming and use the canonical pixelmatch
