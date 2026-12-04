@@ -46,9 +46,12 @@ class SanitizerAllocatorIsolationTest(unittest.TestCase):
         cls.executables.write_python_entry("bazelisk", cls.fixture_bin / "bazelisk_fixture.py")
 
     def _commands(self, sanitizer):
-        marker = f"      - name: Test //donner/... with {sanitizer}\n        run: |\n"
+        marker = f"      - name: Test //donner/... with {sanitizer}\n"
         self.assertIn(marker, self.workflow)
-        block = self.workflow.split(marker, 1)[1]
+        step = self.workflow.split(marker, 1)[1].split("\n      - ", 1)[0]
+        run_marker = "        run: |\n"
+        self.assertIn(run_marker, step)
+        block = step.split(run_marker, 1)[1]
         lines = []
         for line in block.splitlines():
             if line.strip() and not line.startswith("          "):
