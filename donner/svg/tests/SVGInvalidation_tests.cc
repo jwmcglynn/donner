@@ -1757,6 +1757,22 @@ TEST_F(SVGInvalidationTests, ExplicitCanvasRecomputesAspectRatioAfterStylesheetE
   EXPECT_TRUE(doc.hasPendingRenderInvalidation());
 }
 
+TEST_F(SVGInvalidationTests, SameCanvasSizePreparesPendingStylesBeforeFirstRender) {
+  auto doc = parseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
+    <style id="sheet">svg { width:100px; height:50px }</style>
+  </svg>)svg");
+  doc.setCanvasSize(200, 200);
+  EXPECT_THAT(doc.canvasSize(), Vector2Eq(200, 100));
+
+  auto sheet = doc.querySelector("#sheet");
+  ASSERT_THAT(sheet, testing::Optional(testing::_));
+  sheet->cast<SVGStyleElement>().setContents("svg { width:50px; height:50px }");
+  doc.setCanvasSize(200, 200);
+
+  EXPECT_THAT(doc.canvasSize(), Vector2Eq(200, 200));
+  EXPECT_TRUE(doc.hasPendingRenderInvalidation());
+}
+
 TEST_F(SVGInvalidationTests, StylesheetEditRefreshesCachedTransformsBeforeRender) {
   const std::string input = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">
