@@ -371,22 +371,33 @@ std::string EditorCursorSvg(EditorCursorVariant variant) {
 
 namespace {
 #if defined(__EMSCRIPTEN__)
-std::string_view BrowserCursorFallback(EditorCursor cursor, SelectionTransformCorner corner) {
+std::string_view ScaleCursorFallback(SelectionTransformCorner corner) {
+  const bool diagonalDown = corner == SelectionTransformCorner::TopLeft ||
+                            corner == SelectionTransformCorner::BottomRight;
+  return diagonalDown ? "nwse-resize" : "nesw-resize";
+}
+
+bool UsesCrosshairFallback(EditorCursor cursor) {
   switch (cursor) {
-    case EditorCursor::Select:
-    case EditorCursor::DirectSelect: return "default";
-    default: return "text";
     case EditorCursor::Pen:
     case EditorCursor::PenAdd:
     case EditorCursor::PenRemove:
     case EditorCursor::PenClose:
-    case EditorCursor::PathModify: return "crosshair";
+    case EditorCursor::PathModify: return true;
+    default: return false;
+  }
+}
+
+std::string_view BrowserCursorFallback(EditorCursor cursor, SelectionTransformCorner corner) {
+  if (UsesCrosshairFallback(cursor)) {
+    return "crosshair";
+  }
+  switch (cursor) {
+    case EditorCursor::Select:
+    case EditorCursor::DirectSelect: return "default";
+    default: return "text";
     case EditorCursor::Rotate: return "all-scroll";
-    case EditorCursor::Scale:
-      return corner == SelectionTransformCorner::TopLeft ||
-                     corner == SelectionTransformCorner::BottomRight
-                 ? "nwse-resize"
-                 : "nesw-resize";
+    case EditorCursor::Scale: return ScaleCursorFallback(corner);
     case EditorCursor::PanOpen: return "grab";
     case EditorCursor::PanClosed: return "grabbing";
   }
