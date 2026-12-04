@@ -117,17 +117,96 @@ void TextInspectorPanel::syncBuffersFromSelection(const svg::SVGElement& text) {
   });
 
   contentDirty_ = false;
+  fillDragBeforeSource_.reset();
+  strokeDragBeforeSource_.reset();
 }
 
 bool TextInspectorPanel::commitPendingContent(EditorApp& liveApp) {
-  if (!contentDirty_ || !trackedElement_.has_value()) {
+  if (!contentDirty_ || !trackedElement_.has_value() || !liveApp.document().hasDocument()) {
     return false;
   }
+  const std::string beforeSource(liveApp.document().document().source());
   liveApp.applyMutation(
       EditorCommand::SetTextContentCommand(*trackedElement_, std::string(contentBuffer_.data())));
+  liveApp.recordDocumentSourceUndoOnNextFlush("Edit text", *trackedElement_, beforeSource);
   contentDirty_ = false;
   return true;
 }
+
+bool TextInspectorPanel::commitPendingColorEdits(EditorApp& liveApp) {
+  bool committed = false;
+  if (fillDragBeforeSource_.has_value()) {
+    if (trackedElement_.has_value()) {
+      liveApp.recordDocumentSourceUndoOnNextFlush("Change text fill", *trackedElement_,
+                                                  *fillDragBeforeSource_);
+      committed = true;
+    }
+    fillDragBeforeSource_.reset();
+  }
+  if (strokeDragBeforeSource_.has_value()) {
+    if (trackedElement_.has_value()) {
+      liveApp.recordDocumentSourceUndoOnNextFlush("Change text stroke", *trackedElement_,
+                                                  *strokeDragBeforeSource_);
+      committed = true;
+    }
+    strokeDragBeforeSource_.reset();
+  }
+  return committed;
+}
+
+namespace {
+
+bool ApplyTrackedAttribute(EditorApp& liveApp, const std::optional<svg::SVGElement>& trackedElement,
+                           std::string_view label, std::string_view attrName,
+                           std::string_view attrValue) {
+  if (!liveApp.document().hasDocument()) {
+    return false;
+  }
+  const std::string beforeSource(liveApp.document().document().source());
+  if (!liveApp.setAttributeOnSelection(attrName, attrValue)) {
+    return false;
+  }
+  if (trackedElement.has_value()) {
+    liveApp.recordDocumentSourceUndoOnNextFlush(std::string(label), *trackedElement, beforeSource);
+  }
+  return true;
+}
+
+bool RenderTrackedTextField(EditorApp& liveApp,
+                            const std::optional<svg::SVGElement>& trackedElement, const char* title,
+                            char* buffer, size_t bufferSize, ImGuiInputTextFlags flags,
+                            std::string_view undoLabel, std::string_view attrName) {
+  ImGui::InputText(title, buffer, bufferSize, flags);
+  if (ImGui::IsItemDeactivatedAfterEdit()) {
+    return ApplyTrackedAttribute(liveApp, trackedElement, undoLabel, attrName, buffer);
+  }
+  return false;
+}
+
+bool RenderTrackedColorField(EditorApp& liveApp,
+                             const std::optional<svg::SVGElement>& trackedElement,
+                             const char* title, std::array<float, 4>& color,
+                             std::optional<std::string>& dragBeforeSource,
+                             std::string_view undoLabel, std::string_view attrName) {
+  bool mutated = false;
+  if (ImGui::ColorEdit4(title, color.data()) && liveApp.document().hasDocument()) {
+    if (!dragBeforeSource.has_value()) {
+      dragBeforeSource = std::string(liveApp.document().document().source());
+    }
+    mutated = liveApp.setAttributeOnSelection(attrName, FormatColor(color));
+  }
+  if (ImGui::IsItemDeactivatedAfterEdit() && dragBeforeSource.has_value()) {
+    if (trackedElement.has_value()) {
+      liveApp.recordDocumentSourceUndoOnNextFlush(std::string(undoLabel), *trackedElement,
+                                                  *dragBeforeSource);
+      mutated = true;
+    }
+    dragBeforeSource.reset();
+  }
+  return mutated;
+}
+
+}  // namespace
 
 bool TextInspectorPanel::render(EditorApp* liveApp, double nowSeconds,
                                 const svg::FontCatalog* fontCatalog) {
@@ -141,7 +220,8 @@ bool TextInspectorPanel::render(EditorApp* liveApp, double nowSeconds,
     // lost when the selection changes.
     bool queued = false;
     if (trackedElement_.has_value()) {
-      queued = commitPendingContent(*liveApp);
+      queued = commitPendingContent(*liveApp) || queued;
+      queued = commitPendingColorEdits(*liveApp) || queued;
     }
     trackedElement_.reset();
     return queued;
@@ -153,6 +233,7 @@ bool TextInspectorPanel::render(EditorApp* liveApp, double nowSeconds,
     // Commit edits to the previously-tracked element before switching.
     if (trackedElement_.has_value()) {
       queuedMutation = commitPendingContent(*liveApp) || queuedMutation;
+      queuedMutation = commitPendingColorEdits(*liveApp) || queuedMutation;
     }
     trackedElement_ = text;
     syncBuffersFromSelection(*text);
@@ -165,46 +246,35 @@ bool TextInspectorPanel::render(EditorApp* liveApp, double nowSeconds,
     contentDirty_ = true;
     contentLastEditSeconds_ = nowSeconds;
   }
-  if (ImGui::IsItemDeactivatedAfterEdit()) {
-    queuedMutation = commitPendingContent(*liveApp) || queuedMutation;
-  } else if (contentDirty_ && (nowSeconds - contentLastEditSeconds_) >= kContentCommitIdleSeconds) {
+  const bool idleCommit =
+      contentDirty_ && (nowSeconds - contentLastEditSeconds_) >= kContentCommitIdleSeconds;
+  if (ImGui::IsItemDeactivatedAfterEdit() || idleCommit) {
     queuedMutation = commitPendingContent(*liveApp) || queuedMutation;
   }
 
-  // Font family.
-  ImGui::InputText("Font family", fontFamilyBuffer_.data(), fontFamilyBuffer_.size());
-  if (ImGui::IsItemDeactivatedAfterEdit()) {
-    queuedMutation =
-        liveApp->setAttributeOnSelection("font-family", fontFamilyBuffer_.data()) || queuedMutation;
-  }
-
+  queuedMutation =
+      RenderTrackedTextField(*liveApp, trackedElement_, "Font family", fontFamilyBuffer_.data(),
+                             fontFamilyBuffer_.size(), 0, "Change font family", "font-family") ||
+      queuedMutation;
   internal::RenderFontAvailability(fontCatalog, fontFamilyBuffer_.data());
 
-  // Font size.
-  ImGui::InputText("Font size", fontSizeBuffer_.data(), fontSizeBuffer_.size(),
-                   ImGuiInputTextFlags_CharsDecimal);
-  if (ImGui::IsItemDeactivatedAfterEdit()) {
-    queuedMutation =
-        liveApp->setAttributeOnSelection("font-size", fontSizeBuffer_.data()) || queuedMutation;
-  }
-
-  // Fill color picker.
-  if (ImGui::ColorEdit4("Fill", fillColor_.data())) {
-    queuedMutation =
-        liveApp->setAttributeOnSelection("fill", FormatColor(fillColor_)) || queuedMutation;
-  }
-
-  // Stroke color + width.
-  if (ImGui::ColorEdit4("Stroke", strokeColor_.data())) {
-    queuedMutation =
-        liveApp->setAttributeOnSelection("stroke", FormatColor(strokeColor_)) || queuedMutation;
-  }
-  ImGui::InputText("Stroke width", strokeWidthBuffer_.data(), strokeWidthBuffer_.size(),
-                   ImGuiInputTextFlags_CharsDecimal);
-  if (ImGui::IsItemDeactivatedAfterEdit()) {
-    queuedMutation = liveApp->setAttributeOnSelection("stroke-width", strokeWidthBuffer_.data()) ||
-                     queuedMutation;
-  }
+  queuedMutation =
+      RenderTrackedTextField(*liveApp, trackedElement_, "Font size", fontSizeBuffer_.data(),
+                             fontSizeBuffer_.size(), ImGuiInputTextFlags_CharsDecimal,
+                             "Change font size", "font-size") ||
+      queuedMutation;
+  queuedMutation = RenderTrackedColorField(*liveApp, trackedElement_, "Fill", fillColor_,
+                                           fillDragBeforeSource_, "Change text fill", "fill") ||
+                   queuedMutation;
+  queuedMutation =
+      RenderTrackedColorField(*liveApp, trackedElement_, "Stroke", strokeColor_,
+                              strokeDragBeforeSource_, "Change text stroke", "stroke") ||
+      queuedMutation;
+  queuedMutation =
+      RenderTrackedTextField(*liveApp, trackedElement_, "Stroke width", strokeWidthBuffer_.data(),
+                             strokeWidthBuffer_.size(), ImGuiInputTextFlags_CharsDecimal,
+                             "Change stroke width", "stroke-width") ||
+      queuedMutation;
 
   return queuedMutation;
 }

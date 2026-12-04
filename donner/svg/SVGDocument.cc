@@ -385,24 +385,15 @@ components::RenderTreeState& GetRenderTreeState(EntityHandle handle) {
 }
 
 void MarkStylesheetChanged(EntityHandle handle) {
-  Registry& registry = *handle.registry();
-  components::StyleSystem::discardComputedStyles(registry);
-  registry.clear<components::ComputedTextGeometryComponent>();
-  registry.clear<components::ComputedPathComponent>();
-  registry.clear<components::ComputedSizedElementComponent>();
-  registry.clear<components::ComputedLocalTransformComponent>();
-  registry.clear<components::ComputedViewBoxComponent>();
-  registry.clear<components::ComputedAbsoluteTransformComponent>();
-
   components::RenderTreeState& renderState = GetRenderTreeState(handle);
   renderState.needsFullRebuild = true;
-  renderState.needsFullStyleRecompute = true;
+  renderState.requestFullStyleRecompute();
 }
 
 void MarkSubtreeReplaced(EntityHandle handle) {
   components::RenderTreeState& renderState = GetRenderTreeState(handle);
   renderState.needsFullRebuild = true;
-  renderState.needsFullStyleRecompute = true;
+  renderState.requestFullStyleRecompute();
 
   if (handle.all_of<components::ElementTypeComponent>()) {
     handle.get_or_emplace<components::DirtyFlagsComponent>().mark(
@@ -424,7 +415,7 @@ void MarkChildRemoved(EntityHandle parentHandle) {
   // Removing a child changes structural selector matches (:nth-child, :empty, :first-child and
   // the sibling combinators) for the elements that remain. Per-entity dirty flags do not track
   // those non-local dependencies, so the whole tree has to be restyled.
-  renderState.needsFullStyleRecompute = true;
+  renderState.requestFullStyleRecompute();
 
   parentHandle.get_or_emplace<components::DirtyFlagsComponent>().mark(
       components::DirtyFlagsComponent::All);
@@ -441,7 +432,7 @@ void MarkDirtySubtree(EntityHandle handle, uint16_t flags) {
 void MarkChildInserted(EntityHandle parentHandle, EntityHandle childHandle) {
   components::RenderTreeState& renderState = GetRenderTreeState(parentHandle);
   renderState.needsFullRebuild = true;
-  renderState.needsFullStyleRecompute = true;
+  renderState.requestFullStyleRecompute();
 
   parentHandle.get_or_emplace<components::DirtyFlagsComponent>().mark(
       components::DirtyFlagsComponent::All);
@@ -1009,7 +1000,8 @@ SVGSVGElement SVGDocument::svgElement() const {
 
 namespace {
 
-void PrepareRootSizingForCanvas(Registry& registry);
+void PrepareRootSizingForCanvas(Registry& registry, bool includePendingFullRestyle = true);
+bool HasAuthorStylesheet(const Registry& registry);
 
 }  // namespace
 
@@ -1031,9 +1023,14 @@ void SVGDocument::setCanvasSize(int width, int height) {
     mutation.cancel();
     return;
   }
+  const auto* renderState = registry.ctx().find<components::RenderTreeState>();
+  const bool hadPendingFullRestyle =
+      renderState && renderState->needsFullStyleRecompute && !renderState->preRenderLayoutCurrent &&
+      (HasAuthorStylesheet(registry) ||
+       !registry.view<const components::ComputedStyleComponent>().empty());
   components::RenderingContext(registry).invalidateRenderTree();
   documentContext.canvasSize = Vector2i(width, height);
-  PrepareRootSizingForCanvas(registry);
+  PrepareRootSizingForCanvas(registry, hadPendingFullRestyle);
 }
 
 namespace {
@@ -1427,7 +1424,31 @@ bool RootSvgNeedsFontMetrics(Registry& registry) {
   return components::LayoutSystem().rootSizeUsesFontMetricUnits(registry);
 }
 
-bool RootSvgNeedsStyleComputation(const Registry& registry) {
+bool HasPendingRootLayout(const Registry& registry) {
+  const auto* state = registry.ctx().find<components::RenderTreeState>();
+  return state && state->needsFullStyleRecompute && !state->preRenderLayoutCurrent;
+}
+
+bool HasAuthorStylesheet(const Registry& registry) {
+  for (const auto& stylesheet : registry.view<const components::StylesheetComponent>().each()) {
+    if (!std::get<1>(stylesheet).isUserAgentStylesheet) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool PendingRootLayoutNeedsPreparation(const Registry& registry, bool includePendingFullRestyle) {
+  return includePendingFullRestyle && HasPendingRootLayout(registry) &&
+         (HasAuthorStylesheet(registry) ||
+          !registry.view<const components::ComputedStyleComponent>().empty());
+}
+
+bool RootSvgNeedsStyleComputation(const Registry& registry, bool includePendingFullRestyle = true) {
+  if (PendingRootLayoutNeedsPreparation(registry, includePendingFullRestyle)) {
+    // A fixed canvas still fits the document's intrinsic aspect ratio.
+    return true;
+  }
   const auto& ctx = registry.ctx().get<components::SVGDocumentContext>();
   if (registry.all_of<components::ComputedStyleComponent>(ctx.rootEntity)) {
     return false;
@@ -1438,18 +1459,19 @@ bool RootSvgNeedsStyleComputation(const Registry& registry) {
       return true;
     }
   }
-  for (const auto& stylesheet : registry.view<const components::StylesheetComponent>().each()) {
-    if (!std::get<1>(stylesheet).isUserAgentStylesheet) {
-      return true;
-    }
+  if (HasAuthorStylesheet(registry)) {
+    return true;
   }
   const auto* sized = registry.try_get<components::SizedElementComponent>(ctx.rootEntity);
   return sized && (OptionalLengthNeedsRootStyle(sized->properties.width.get()) ||
                    OptionalLengthNeedsRootStyle(sized->properties.height.get()));
 }
 
-void PrepareRootSizingForCanvas(Registry& registry) {
-  if (RootSvgNeedsStyleComputation(registry)) {
+void PrepareRootSizingForCanvas(Registry& registry, bool includePendingFullRestyle) {
+  if (RootSvgNeedsStyleComputation(registry, includePendingFullRestyle)) {
+    if (includePendingFullRestyle) {
+      components::LayoutSystem::preparePendingLayoutForPublicQuery(registry);
+    }
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
     std::ignore = components::StyleSystem().computeStyle(
         EntityHandle(registry, registry.ctx().get<components::SVGDocumentContext>().rootEntity),

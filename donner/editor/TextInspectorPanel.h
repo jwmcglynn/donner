@@ -10,6 +10,7 @@
 
 #include <array>
 #include <optional>
+#include <string>
 
 #include "donner/svg/SVGElement.h"
 
@@ -50,6 +51,9 @@ private:
   /// command. Returns true if a command was queued.
   bool commitPendingContent(EditorApp& liveApp);
 
+  /// Commit any in-progress color picker drag as a single undo entry.
+  bool commitPendingColorEdits(EditorApp& liveApp);
+
   /// Element the buffers were last synced from, so we re-seed on selection
   /// change instead of clobbering an in-progress edit.
   std::optional<svg::SVGElement> trackedElement_;
@@ -61,6 +65,10 @@ private:
 
   std::array<float, 4> fillColor_{0.0f, 0.0f, 0.0f, 1.0f};
   std::array<float, 4> strokeColor_{0.0f, 0.0f, 0.0f, 1.0f};
+
+  /// Captured pre-drag SVG source for coalescing Fill/Stroke color drags into one undo entry.
+  std::optional<std::string> fillDragBeforeSource_;
+  std::optional<std::string> strokeDragBeforeSource_;
 
   /// Pending (uncommitted) content edit state for debouncing.
   bool contentDirty_ = false;

@@ -581,6 +581,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
             "docs_selector_browser_tests",
             "linux_browser_archive_tests",
             "mac_browser_archive_tests",
+            "optical_pill_browser_reference_test",
             "slug_endpoint_chromium_tests",
             "standalone_geode_browser_renderer_test",
             "wgsl_chromium_compilation_tests",

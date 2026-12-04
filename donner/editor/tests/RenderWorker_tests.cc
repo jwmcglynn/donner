@@ -8340,7 +8340,6 @@ TEST(RenderWorkerSchedulerTest, DedicatedModeRendersWithActiveTaskSchedulerWorke
   auto renderScene = [&](RenderThreadMode mode, tasks::TaskScheduler* activeScheduler,
                          RunOutcome& outcome) {
     svg::SVGDocument document = svg::instantiateSubtree(wideScene);
-    document.setCanvasSize(64, 36);
     auto target = document.querySelector("#target");
     ASSERT_THAT(target, ::testing::Optional(::testing::_));
     const Entity targetEntity = target->entity();

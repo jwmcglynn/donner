@@ -271,7 +271,7 @@ bool RecomputeLiveStyles(Registry& registry, ParseWarningSink& warningSink,
     // Warning-free light styles can feed the full render rebuild directly. If a style
     // diagnostic or refusal occurred, recompute it in the normal full-pass order.
     if (tentativeWarnings.warningAttempts() || styleRefused) {
-      registry.ctx().get<RenderTreeState>().needsFullStyleRecompute = true;
+      registry.ctx().get<RenderTreeState>().requestFullStyleRecompute();
     }
     return false;
   }
@@ -280,7 +280,9 @@ bool RecomputeLiveStyles(Registry& registry, ParseWarningSink& warningSink,
     LayoutSystem().recomputeInvalidatedLayout(EntityHandle(registry, entity), tentativeWarnings);
   }
   if (!ShapeSystem().recomputeStyledPaths(registry, narrowed, tentativeWarnings)) {
-    registry.ctx().get<RenderTreeState>().needsFullStyleRecompute |= styleDiagnostics;
+    if (styleDiagnostics) {
+      registry.ctx().get<RenderTreeState>().requestFullStyleRecompute();
+    }
     return false;
   }
   warningSink.merge(std::move(tentativeWarnings));

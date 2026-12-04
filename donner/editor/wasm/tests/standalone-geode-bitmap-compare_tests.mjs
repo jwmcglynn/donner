@@ -50,9 +50,9 @@ function setup(name) {
   return { outputDirectory, environment, callerFiles: caller.files };
 }
 
-/** Writes an authored 16x12 PNG; `seed` changes every pixel. */
-function writePng(file, seed) {
-  const data = Buffer.alloc(16 * 12 * 4);
+/** Writes an authored PNG; `seed` changes every pixel. */
+function writePng(file, seed, width = 16, height = 12) {
+  const data = Buffer.alloc(width * height * 4);
   for (let index = 0; index < data.length; index += 4) {
     const pixel = index / 4;
     data[index] = (seed * 37 + pixel * 5) % 256;
@@ -60,7 +60,7 @@ function writePng(file, seed) {
     data[index + 2] = (seed * 71 + pixel) % 256;
     data[index + 3] = 255;
   }
-  fs.writeFileSync(file, PNG.sync.write({ width: 16, height: 12, data }));
+  fs.writeFileSync(file, PNG.sync.write({ width, height, data }));
   assert.deepEqual(PNG.sync.read(fs.readFileSync(file)).data, data);
   return file;
 }
@@ -89,12 +89,12 @@ function withDescription(expectedError) {
   return { message: new RegExp(`^${kDescription}: ${message}`) };
 }
 
-for (const mode of ["golden", "presented_canvas"]) {
+for (const mode of ["golden", "presented_canvas", "cross_engine_reference"]) {
   const comparison = (actual, reference) =>
     mode === "golden"
       ? { DONNER_ACTUAL_PNG: actual, DONNER_GOLDEN_PNG: reference }
       : {
-        DONNER_BROWSER_COMPARE_MODE: "presented_canvas",
+        DONNER_BROWSER_COMPARE_MODE: mode,
         DONNER_ACTUAL_PNG: actual,
         DONNER_EXPECTED_PNG: reference,
       };
@@ -119,8 +119,15 @@ for (const mode of ["golden", "presented_canvas"]) {
 
   test(`${mode}: different images do not match`, () => {
     const context = setup(`${mode}-mismatch`);
-    const actual = writePng(path.join(context.outputDirectory, "actual.png"), 1);
-    const reference = writePng(path.join(context.outputDirectory, "reference.png"), 2);
+    const width = mode === "cross_engine_reference" ? 24 : 16;
+    const height = mode === "cross_engine_reference" ? 16 : 12;
+    const actual = writePng(path.join(context.outputDirectory, "actual.png"), 1, width, height);
+    const reference = writePng(
+      path.join(context.outputDirectory, "reference.png"),
+      2,
+      width,
+      height,
+    );
     const reportPath = path.join(context.outputDirectory, "report.json");
     const result = compareStandaloneGeodeBitmaps(
       kDescription,

@@ -3295,7 +3295,7 @@ bool StyleSystem::recomputeViewportFontSizes(Registry& registry, Vector2d viewpo
   registry.ctx().insert_or_assign<OwnerMeasuredViewportContext>(
       OwnerMeasuredViewportContext{viewport});
   if (auto* renderState = registry.ctx().find<RenderTreeState>()) {
-    renderState->needsFullStyleRecompute = true;
+    renderState->requestFullStyleRecompute();
   }
   discardComputedStyles(registry);
   StyleSystem().computeAllStyles(registry, warningSink, FullRestyle::ComputeMissing);
@@ -4624,10 +4624,28 @@ bool StyleSystem::invalidateFontMetricStyles(Registry& registry) {
   // A partial rebuild can enter here with only one dirty element. Once every style is
   // discarded, recomputing just that element would leave its clean siblings without styles.
   if (auto* renderState = registry.ctx().find<RenderTreeState>()) {
-    renderState->needsFullStyleRecompute = true;
+    renderState->requestFullStyleRecompute();
   }
   discardComputedStyles(registry);
   return true;
+}
+
+void StyleSystem::preparePendingStylesForPublicQuery(Registry& registry) {
+  auto* state = registry.ctx().find<RenderTreeState>();
+  if (!state || !state->needsFullStyleRecompute || state->preRenderStylesCurrent) {
+    return;
+  }
+  if (registry.view<const ComputedStyleComponent>().empty()) {
+    state->preRenderStylesCurrent = true;
+    return;
+  }
+  discardComputedStyles(registry);
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  StyleSystem().computeAllStyles(registry, disabledSink);
+  state->preRenderStylesCurrent = true;
+  state->preRenderLayoutCurrent = false;
+  state->preRenderGeometryCurrent = false;
+  state->preRenderTextGeometryCurrent = false;
 }
 
 void StyleSystem::discardComputedStylesForFullRestyle(Registry& registry) {

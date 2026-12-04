@@ -123,10 +123,12 @@ donner_cc_test(
     deps = [
         ":parser_test_utils",
         "//donner/base:base_test_utils",
+        "//donner/base:runfiles",
         "//donner/css:core",
         "//donner/svg",
         "//donner/base/encoding:base64",
         "//donner/svg/components/animation:animation_system",
+        "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/core/tests:core_test_utils",
         "//donner/svg/internal:rendering_diagnostics",
         "//donner/svg/properties:property_parsing",

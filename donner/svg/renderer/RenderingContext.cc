@@ -2021,6 +2021,7 @@ void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& war
   renderState.needsFullStyleRecompute = false;
   renderState.needsInstanceRebuild = false;
   renderState.hasBeenBuilt = true;
+  renderState.markPreRenderQueriesCurrent();
 }
 
 void RenderingContext::consumeContentFrameMarks() {
@@ -2052,7 +2053,7 @@ void RenderingContext::ensureComputedComponents(ParseWarningSink& warningSink,
   if (!tryRetainedUpdate(warningSink, scheduler)) {
     ++renderState.counters.fullRebuilds;
     if (!rebuildComputedComponents(renderState, warningSink, scheduler)) {
-      renderState.needsFullStyleRecompute = true;
+      renderState.requestFullStyleRecompute();
       std::ignore = rebuildComputedComponents(renderState, warningSink, scheduler);
     }
     registry_.clear<DirtyFlagsComponent>();
@@ -2091,7 +2092,7 @@ bool RenderingContext::rebuildComputedComponents(RenderTreeState& renderState,
   // Entities that the shadow-tree instantiation below creates are handled there: it flags the
   // fresh clones dirty so the dirty-entity pass populates their placeholder styles.
   if (!registry_.view<AnimatedValuesComponent>().empty()) {
-    renderState.needsFullStyleRecompute = true;
+    renderState.requestFullStyleRecompute();
   }
 
   return createComputedComponents(renderState, warningSink, scheduler);
@@ -2394,7 +2395,7 @@ void RenderingContext::invalidateRenderTree() {
   registry_.clear<ComputedClipPathsComponent>();
   auto& renderState = getRenderTreeState(registry_);
   renderState.needsFullRebuild = true;
-  renderState.needsFullStyleRecompute = true;
+  renderState.requestFullStyleRecompute();
 }
 
 // 1. Setup shadow trees
@@ -2625,7 +2626,7 @@ bool RenderingContext::createComputedComponents(RenderTreeState& renderState,
   const bool importsReloaded =
       registry_.ctx().get<components::ResourceManagerContext>().loadStylesheetImports(warningSink);
   if (importsReloaded) {
-    renderState.needsFullStyleRecompute = true;
+    renderState.requestFullStyleRecompute();
   }
   // A full restyle discards every computed style once, here. Both style passes below then compute
   // only entities without a computed style: the first the document tree, the second the shadow-tree

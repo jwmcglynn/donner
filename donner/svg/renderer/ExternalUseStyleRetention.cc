@@ -528,7 +528,7 @@ void ExternalUseStyleRetention::PrepareInstance(Registry& registry) {
 
 void ExternalUseStyleRetention::ScheduleFullRestyle(Registry& registry) {
   auto& renderState = GetOrEmplaceContext<RenderTreeState>(registry);
-  renderState.needsFullStyleRecompute = true;
+  renderState.requestFullStyleRecompute();
   renderState.needsFullRebuild = true;
   auto* occurrence = registry.ctx().find<ExternalUseStyleContext>();
   if (occurrence != nullptr) {

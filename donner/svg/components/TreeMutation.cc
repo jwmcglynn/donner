@@ -71,7 +71,7 @@ void MarkNeedsFullRebuild(EntityHandle handle) {
   handle.registry()->clear<components::ComputedAbsoluteTransformComponent>();
   auto& renderState = GetRenderTreeState(handle);
   renderState.needsFullRebuild = true;
-  renderState.needsFullStyleRecompute = true;
+  renderState.requestFullStyleRecompute();
 }
 
 void MarkDirty(EntityHandle handle, uint16_t flags) {

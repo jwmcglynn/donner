@@ -18,6 +18,7 @@ double SVGGeometryElement::computedPathLength() const {
   if (!handle_.registry()->ctx().contains<FontMetricsProvider>()) {
     TextEngine::ensureDocumentFontsPrepared(*handle_.registry());
   }
+  components::ShapeSystem::preparePendingGeometryForPublicQuery(*handle_.registry());
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   std::ignore = components::StyleSystem().computeStyle(handle_, disabledSink);
   if (const components::ComputedPathComponent* path =
@@ -56,6 +57,7 @@ std::optional<Path> SVGGeometryElement::computedSpline() const {
   if (!handle_.registry()->ctx().contains<FontMetricsProvider>()) {
     TextEngine::ensureDocumentFontsPrepared(*handle_.registry());
   }
+  components::ShapeSystem::preparePendingGeometryForPublicQuery(*handle_.registry());
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   std::ignore = components::StyleSystem().computeStyle(handle_, disabledSink);
   if (const components::ComputedPathComponent* computedPath =
@@ -76,6 +78,7 @@ std::optional<Box2d> SVGGeometryElement::worldBounds() const {
   if (!handle_.registry()->ctx().contains<FontMetricsProvider>()) {
     TextEngine::ensureDocumentFontsPrepared(*handle_.registry());
   }
+  components::ShapeSystem::preparePendingGeometryForPublicQuery(*handle_.registry());
   return components::ShapeSystem().getShapeWorldBounds(handle_);
 }
 

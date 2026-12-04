@@ -103,6 +103,7 @@ std::optional<Lengthd> SVGImageElement::height() const {
 std::optional<Box2d> SVGImageElement::computedBounds() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
+  components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   const auto& style = components::StyleSystem().computeStyle(handle_, disabledSink);
   if (style.properties()->display.get().value() == Display::None) {
@@ -119,6 +120,7 @@ std::optional<Box2d> SVGImageElement::computedBounds() const {
 std::optional<Box2d> SVGImageElement::worldBounds() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
+  components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
   const std::optional<Box2d> bounds = components::ShapeSystem().getShapeWorldBounds(handle_);
   if (!bounds.has_value() || bounds->isEmpty()) {
     return std::nullopt;

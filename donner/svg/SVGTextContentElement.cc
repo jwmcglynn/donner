@@ -2,10 +2,16 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Vector2.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/TreeMutation.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
+#include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/SelectorContent.h"
+#include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
+#include "donner/svg/components/text/TextPathComponent.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/text/TextEngine.h"
 
@@ -16,6 +22,19 @@ namespace {
 TextEngine& getPreparedTextEngine(EntityHandle handle) {
   Registry& registry = *handle.registry();
   components::ExternalUseStyleRetention::RestoreStandaloneForRead(registry);
+  if (registry.view<const components::TextPathComponent>().empty()) {
+    components::LayoutSystem::preparePendingLayoutForPublicQuery(registry);
+  } else {
+    if (!registry.ctx().contains<FontMetricsProvider>()) {
+      TextEngine::ensureDocumentFontsPrepared(registry);
+    }
+    components::ShapeSystem::preparePendingGeometryForPublicQuery(registry);
+  }
+  if (auto* state = registry.ctx().find<components::RenderTreeState>();
+      state && !state->preRenderTextGeometryCurrent) {
+    registry.clear<components::ComputedTextGeometryComponent>();
+    state->preRenderTextGeometryCurrent = true;
+  }
   auto* textEngine = registry.ctx().find<TextEngine>();
   if (!textEngine) {
     auto& fontManager = registry.ctx().contains<FontManager>()

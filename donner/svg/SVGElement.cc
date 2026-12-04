@@ -216,7 +216,8 @@ components::RenderTreeState& getRenderTreeState(EntityHandle handle) {
 }
 
 void markNeedsFullStyleRecompute(EntityHandle handle) {
-  getRenderTreeState(handle).needsFullStyleRecompute = true;
+  components::RenderTreeState& state = getRenderTreeState(handle);
+  state.requestFullStyleRecompute();
 }
 
 void markConditionalProcessingChanged(EntityHandle handle) {
@@ -1334,6 +1335,7 @@ void SVGElement::restoreStandaloneState() const {
 const PropertyRegistry& SVGElement::getComputedStyle() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
+  components::StyleSystem::preparePendingStylesForPublicQuery(*handle_.registry());
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   const components::ComputedStyleComponent& computedStyle =
       components::StyleSystem().computeStyle(handle_, disabledSink);
