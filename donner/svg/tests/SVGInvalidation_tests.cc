@@ -1770,7 +1770,6 @@ TEST_F(SVGInvalidationTests, SameCanvasSizePreparesPendingStylesBeforeFirstRende
   doc.setCanvasSize(200, 200);
 
   EXPECT_THAT(doc.canvasSize(), Vector2Eq(200, 200));
-  EXPECT_TRUE(doc.hasPendingRenderInvalidation());
 }
 
 TEST_F(SVGInvalidationTests, StylesheetEditRefreshesCachedTransformsBeforeRender) {

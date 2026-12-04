@@ -1000,7 +1000,8 @@ SVGSVGElement SVGDocument::svgElement() const {
 
 namespace {
 
-void PrepareRootSizingForCanvas(Registry& registry);
+void PrepareRootSizingForCanvas(Registry& registry, bool includePendingFullRestyle = true);
+bool HasAuthorStylesheet(const Registry& registry);
 
 }  // namespace
 
@@ -1022,9 +1023,14 @@ void SVGDocument::setCanvasSize(int width, int height) {
     mutation.cancel();
     return;
   }
+  const auto* renderState = registry.ctx().find<components::RenderTreeState>();
+  const bool hadPendingFullRestyle =
+      renderState && renderState->needsFullStyleRecompute && !renderState->preRenderLayoutCurrent &&
+      (HasAuthorStylesheet(registry) ||
+       !registry.view<const components::ComputedStyleComponent>().empty());
   components::RenderingContext(registry).invalidateRenderTree();
   documentContext.canvasSize = Vector2i(width, height);
-  PrepareRootSizingForCanvas(registry);
+  PrepareRootSizingForCanvas(registry, hadPendingFullRestyle);
 }
 
 namespace {
@@ -1418,9 +1424,28 @@ bool RootSvgNeedsFontMetrics(Registry& registry) {
   return components::LayoutSystem().rootSizeUsesFontMetricUnits(registry);
 }
 
-bool RootSvgNeedsStyleComputation(const Registry& registry) {
-  if (const auto* state = registry.ctx().find<components::RenderTreeState>();
-      state && state->needsFullStyleRecompute && !state->preRenderLayoutCurrent) {
+bool HasPendingRootLayout(const Registry& registry) {
+  const auto* state = registry.ctx().find<components::RenderTreeState>();
+  return state && state->needsFullStyleRecompute && !state->preRenderLayoutCurrent;
+}
+
+bool HasAuthorStylesheet(const Registry& registry) {
+  for (const auto& stylesheet : registry.view<const components::StylesheetComponent>().each()) {
+    if (!std::get<1>(stylesheet).isUserAgentStylesheet) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool PendingRootLayoutNeedsPreparation(const Registry& registry, bool includePendingFullRestyle) {
+  return includePendingFullRestyle && HasPendingRootLayout(registry) &&
+         (HasAuthorStylesheet(registry) ||
+          !registry.view<const components::ComputedStyleComponent>().empty());
+}
+
+bool RootSvgNeedsStyleComputation(const Registry& registry, bool includePendingFullRestyle = true) {
+  if (PendingRootLayoutNeedsPreparation(registry, includePendingFullRestyle)) {
     // A fixed canvas still fits the document's intrinsic aspect ratio.
     return true;
   }
@@ -1434,19 +1459,19 @@ bool RootSvgNeedsStyleComputation(const Registry& registry) {
       return true;
     }
   }
-  for (const auto& stylesheet : registry.view<const components::StylesheetComponent>().each()) {
-    if (!std::get<1>(stylesheet).isUserAgentStylesheet) {
-      return true;
-    }
+  if (HasAuthorStylesheet(registry)) {
+    return true;
   }
   const auto* sized = registry.try_get<components::SizedElementComponent>(ctx.rootEntity);
   return sized && (OptionalLengthNeedsRootStyle(sized->properties.width.get()) ||
                    OptionalLengthNeedsRootStyle(sized->properties.height.get()));
 }
 
-void PrepareRootSizingForCanvas(Registry& registry) {
-  if (RootSvgNeedsStyleComputation(registry)) {
-    components::LayoutSystem::preparePendingLayoutForPublicQuery(registry);
+void PrepareRootSizingForCanvas(Registry& registry, bool includePendingFullRestyle) {
+  if (RootSvgNeedsStyleComputation(registry, includePendingFullRestyle)) {
+    if (includePendingFullRestyle) {
+      components::LayoutSystem::preparePendingLayoutForPublicQuery(registry);
+    }
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
     std::ignore = components::StyleSystem().computeStyle(
         EntityHandle(registry, registry.ctx().get<components::SVGDocumentContext>().rootEntity),
