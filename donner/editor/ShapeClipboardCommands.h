@@ -36,9 +36,15 @@ namespace donner::editor {
 /// Copy an element subtree into another recording document.
 xml::XMLNode CloneRecordingElement(xml::XMLDocument& doc, const xml::XMLNode& source);
 
-/// Exclude synthesized outline paths from the artwork's original stylesheet selectors.
-void IsolateRecordingGlyphs(xml::XMLNode root, std::span<xml::XMLNode> glyphs,
-                            std::span<xml::XMLNode> stylesheets);
+/// The original text provides selector identity for its replacement outline group.
+struct RecordingTextOutline {
+  svg::SVGElement text;
+  xml::XMLNode group;
+};
+
+/// Preserve the original text's stylesheet matches without applying artwork rules to new glyphs.
+void PreserveRecordingTextSelectors(xml::XMLNode root, std::span<RecordingTextOutline> outlines,
+                                    std::span<xml::XMLNode> stylesheets);
 
 /// Clone SVG artwork into a recording, scoping its IDs and stylesheet references.
 xml::XMLNode InlineRecordingArtwork(xml::XMLDocument& destination, std::string_view id,

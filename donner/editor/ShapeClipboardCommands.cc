@@ -804,22 +804,50 @@ void AppendAttributeMirrorReplacements(std::string_view text, const SourceRange&
   }
 }
 
-void RewriteRecordingAttributeSelectors(xml::XMLNode node, RecordingSelectorMirrors& mirrors) {
+void RewriteRecordingAttributeSelectors(xml::XMLNode node, xml::XMLNode root,
+                                        RecordingSelectorMirrors& mirrors) {
   RewriteRecordingSelectors(
       node, [&](std::string_view text, const SourceRange& range, const css::ComplexSelector&,
                 std::vector<CssTextReplacement>& replacements) {
-        AppendAttributeMirrorReplacements(text, range, node, mirrors, replacements);
+        AppendAttributeMirrorReplacements(text, range, root, mirrors, replacements);
       });
   for (auto child = node.firstChild(); child; child = child->nextSibling()) {
     if (child->type() == xml::XMLNode::Type::Element) {
-      RewriteRecordingAttributeSelectors(*child, mirrors);
+      RewriteRecordingAttributeSelectors(*child, root, mirrors);
     }
   }
 }
 
-void AppendGlyphGuard(std::string_view text, const SourceRange& range,
-                      const css::ComplexSelector& selector, const std::string& guard,
-                      std::vector<CssTextReplacement>& replacements) {
+struct RecordingTextRuleMatches {
+  std::span<RecordingTextOutline> outlines;
+  std::string attribute;
+  std::vector<std::string> matchedRules;
+  std::size_t nextRule = 0;
+
+  std::string replacementSelector(const css::ComplexSelector& selector, std::string_view original) {
+    const std::string rule = std::to_string(nextRule++);
+    bool matched = false;
+    for (std::size_t i = 0; i < outlines.size(); ++i) {
+      css::SelectorTraversalBudget budget;
+      css::SelectorMatchOptions<svg::SVGElement> options;
+      options.traversalBudget = &budget;
+      if (selector.matchesPattern(outlines[i].text, options)) {
+        matchedRules[i] += (matchedRules[i].empty() ? "" : " ") + rule;
+        matched = true;
+      }
+    }
+    // The original selector contributes its specificity. Its match on the original text is
+    // recorded in the zero-specificity attribute condition; :where(*) always matches.
+    return matched
+               ? std::format(", :where([{}~=\"{}\"]):is(:where(*), {})", attribute, rule, original)
+               : std::string();
+  }
+};
+
+void AppendOutlineSelector(std::string_view text, const SourceRange& range,
+                           const css::ComplexSelector& selector, const std::string& guard,
+                           RecordingTextRuleMatches& matches,
+                           std::vector<CssTextReplacement>& replacements) {
   if (selector.entries.empty() || !range.start.offset || !range.end.offset) {
     return;
   }
@@ -842,29 +870,41 @@ void AppendGlyphGuard(std::string_view text, const SourceRange& range,
       replacements.push_back(
           {.start = start, .end = start, .bytes = std::string(text.substr(end, rangeEnd - end))});
     }
-    replacements.push_back({.start = end, .end = rangeEnd, .bytes = guard});
+    replacements.push_back(
+        {.start = end,
+         .end = rangeEnd,
+         .bytes = guard + matches.replacementSelector(selector, text.substr(start, end - start))});
   }
 }
 }  // namespace
 
-void IsolateRecordingGlyphs(xml::XMLNode root, std::span<xml::XMLNode> glyphs,
-                            std::span<xml::XMLNode> stylesheets) {
-  if (glyphs.empty() || stylesheets.empty()) {
+void PreserveRecordingTextSelectors(xml::XMLNode root, std::span<RecordingTextOutline> outlines,
+                                    std::span<xml::XMLNode> stylesheets) {
+  if (outlines.empty() || stylesheets.empty()) {
     return;
   }
   const std::string marker = UniqueRecordingMarker(root, "data-donner-recording-glyph");
-  for (auto glyph : glyphs) {
-    glyph.setAttribute(std::string_view(marker), "");
+  RecordingTextRuleMatches matches{outlines,
+                                   UniqueRecordingMarker(root, "data-donner-recording-text-rules"),
+                                   std::vector<std::string>(outlines.size())};
+  for (auto& outline : outlines) {
+    outline.group.setAttribute(std::string_view(marker), "");
+    for (auto glyph = outline.group.firstChild(); glyph; glyph = glyph->nextSibling()) {
+      glyph->setAttribute(std::string_view(marker), "");
+    }
   }
-  // The new paths take their paint from the resolved text runs. Authored paths continue to
-  // match their rules, with the original selector specificity and cascade ordering.
   const std::string guard = std::format(":where(:not([{}]))", marker);
   for (auto sheet : stylesheets) {
     RewriteRecordingSelectors(sheet, [&](std::string_view text, const SourceRange& range,
                                          const css::ComplexSelector& selector,
                                          std::vector<CssTextReplacement>& replacements) {
-      AppendGlyphGuard(text, range, selector, guard, replacements);
+      AppendOutlineSelector(text, range, selector, guard, matches, replacements);
     });
+  }
+  for (std::size_t i = 0; i < outlines.size(); ++i) {
+    if (!matches.matchedRules[i].empty()) {
+      outlines[i].group.setAttribute(std::string_view(matches.attribute), matches.matchedRules[i]);
+    }
   }
 }
 
@@ -883,7 +923,7 @@ xml::XMLNode InlineRecordingArtwork(xml::XMLDocument& doc, std::string_view id,
   }
   RecordingSelectorMirrors mirrors;
   auto copy = cloneElementWithRenames(doc, root, names);
-  RewriteRecordingAttributeSelectors(copy, mirrors);
+  RewriteRecordingAttributeSelectors(copy, copy, mirrors);
   AddRecordingSelectorMirrors(root, copy, mirrors);
   if (!copy.getAttribute("viewBox")) {
     copy.setAttribute("viewBox", "0 0 " + copy.getAttribute("width").value_or(RcString("1")).str() +

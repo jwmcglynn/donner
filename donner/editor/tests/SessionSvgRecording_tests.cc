@@ -559,7 +559,8 @@ TEST(SessionSvgRecordingTest, OutlinedTextKeepsItsOwnSelectorMatchesAndClipping)
           <style>{}</style>
           <defs><clipPath id="half"><rect width="30" height="64"/></clipPath></defs>
           <g id="ordinary"><rect width="8" height="8"/></g>
-          <text x="12" y="48" font-size="40" fill="red" {}>SVG</text>
+          <text class="clipped" x="12" y="42" font-size="40" fill="red" {}>SVG</text>
+          <text x="60" y="62" font-size="18" fill="red">ink</text>
         </svg>)svg",
             rules, attributes),
         warnings);
@@ -576,8 +577,14 @@ TEST(SessionSvgRecordingTest, OutlinedTextKeepsItsOwnSelectorMatchesAndClipping)
   };
   const auto expected = capture("#ordinary { fill:blue }", R"svg(clip-path="url(#half)")svg");
   EXPECT_THAT(svg::test::PixelAt(expected, 4, 4), svg::test::Rgba(0, 0, 255, 255));
-  const auto actual = capture("g { fill:blue } text { clip-path:url(#half) }", "");
-  tests::CompareBitmapToBitmap(actual, expected, "recorded_text_selector_clipping",
+  tests::CompareBitmapToBitmap(capture("g { fill:blue }", R"svg(clip-path="url(#half)")svg"),
+                               expected, "recorded_outline_group_paint",
+                               tests::PixelmatchIdentityParams());
+  // The class rule comes last but has lower specificity than the text-and-class selector.
+  tests::CompareBitmapToBitmap(capture("#ordinary { fill:blue } text.clipped { "
+                                       "clip-path:url(#half) } .clipped { clip-path:none }",
+                                       ""),
+                               expected, "recorded_text_selector_clipping",
                                tests::PixelmatchIdentityParams());
 }
 

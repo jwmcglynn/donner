@@ -65,7 +65,7 @@ using Elements = std::unordered_map<Entity, CaptureElement>;
 
 struct CaptureStyles {
   std::vector<Node> sheets;
-  std::vector<Node> glyphs;
+  std::vector<RecordingTextOutline> outlines;
 };
 
 void BindCaptureElement(xml::XMLDocument& doc, const svg::SVGElement& element,
@@ -84,9 +84,7 @@ void BindCaptureElement(xml::XMLDocument& doc, const svg::SVGElement& element,
     if (auto outlines = makeRecordingTextGroup(doc, output, element.cast<svg::SVGTextElement>())) {
       output.parentElement()->replaceChild(*outlines, output);
       output = *outlines;
-      for (auto glyph = output.firstChild(); glyph; glyph = glyph->nextSibling()) {
-        styles.glyphs.push_back(*glyph);
-      }
+      styles.outlines.push_back({element, output});
     }
   } else if (output.tagName().name == "style") {
     styles.sheets.push_back(output);
@@ -236,7 +234,7 @@ struct SessionArtworkCapture::State {
     IndexRecordingTree(*root, byOffset);
     CaptureStyles styles;
     BindCaptureTree(state->copy, document.svgElement(), byOffset, state->elements, styles);
-    IsolateRecordingGlyphs(*root, styles.glyphs, styles.sheets);
+    PreserveRecordingTextSelectors(*root, styles.outlines, styles.sheets);
     return state;
   }
 };
