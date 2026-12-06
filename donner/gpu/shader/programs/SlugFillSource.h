@@ -1151,6 +1151,21 @@ fn shade_gradient(paint: PaintParams, sample: vec2f, coverage: f32) -> vec4f {
   return vec4f(straight.rgb * straight.a, straight.a) * coverage;
 }
 
+// Quantize premultiplied RGBA output to exact 8-bit UNORM levels in f32
+// before hardware SrcOver blending. Direct draws onto an RGBA8Unorm surface
+// blend the fragment output in the hardware blend unit (which on Metal rounds
+// fragment outputs to FP16 first, collapsing coverages near 0.5 to exact 0.5),
+// whereas composited draws store the fragment output into an RGBA8Unorm tile
+// first and blend that 8-bit texel onto the destination. Without quantizing in
+// f32, coverage 0.5 rounds both `alpha` and `1 - alpha` to 128/255: direct
+// draw onto white yields 128, while compositing an 8-bit tile yields
+// 255 - 128 = 127. Rounding in f32 preserves premultiplied monotonicity
+// (`rgb <= a`) and guarantees both paths feed identical 8-bit levels into
+// SrcOver blending.
+fn quantize_unorm8(color: vec4f) -> vec4f {
+  return floor(saturate(color) * 255.0 + vec4f(0.5)) / 255.0;
+}
+
 /// Shared-paint entry point: every instance of this draw carries the same
 /// paint and the same encoded path, so the parameters come from the uniform
 /// and the fragment stage never touches binding 7. Gradient paint never
@@ -1194,10 +1209,10 @@ fn fs_main(in: VertexOutput) -> FragOutput {
   var out: FragOutput;
   if (paint.paintMode == kPaintSolid) {
     // `paint.color` is premultiplied; scale all channels by coverage.
-    out.color = paint.color * coverage;
+    out.color = quantize_unorm8(paint.color * coverage);
     return out;
   }
-  out.color = shade_pattern(paint, sample, coverage);
+  out.color = quantize_unorm8(shade_pattern(paint, sample, coverage));
   return out;
 }
 
@@ -1240,14 +1255,14 @@ fn fs_main_batched(in: VertexOutput) -> FragOutput {
   }
   var out: FragOutput;
   if (paint.paintMode == kPaintSolid) {
-    out.color = paint.color * coverage;
+    out.color = quantize_unorm8(paint.color * coverage);
     return out;
   }
   if (paint.paintMode >= kPaintLinearGradient) {
-    out.color = shade_gradient(paint, sample, coverage);
+    out.color = quantize_unorm8(shade_gradient(paint, sample, coverage));
     return out;
   }
-  out.color = shade_pattern(paint, sample, coverage);
+  out.color = quantize_unorm8(shade_pattern(paint, sample, coverage));
   return out;
 }
 )wgsl"};

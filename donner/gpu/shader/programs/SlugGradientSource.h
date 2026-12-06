@@ -845,7 +845,9 @@ fn fs_main(in: VertexOutput) -> FragOutput {
   let straight = sample_stops(t);
 
   var out: FragOutput;
-  out.color = vec4f(straight.rgb * straight.a, straight.a) * coverage;
+  out.color =
+    floor(saturate(vec4f(straight.rgb * straight.a, straight.a) * coverage) * 255.0 + vec4f(0.5)) /
+    255.0;
   return out;
 }
 )wgsl"};
