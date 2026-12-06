@@ -9,9 +9,13 @@ Actions API payloads, and the workflow wiring that feeds it is pinned here too.
 
 from datetime import datetime, timezone
 import importlib.util
+import io
+import os
 from pathlib import Path
 import re
+import sys
 import unittest
+from unittest import mock
 
 from python.runfiles import runfiles
 
@@ -22,8 +26,10 @@ _LINUX_LANE = "linux-self-hosted"
 _OTHER_LANE = "other-self-hosted"
 _POOL = [_LINUX_LANE, _OTHER_LANE]
 
-# Three concurrent unified jobs to match cross-platform remote-execution capacity.
-_EXPECTED_CAPACITY = "3"
+# A total bound on concurrent unified jobs, and a lower bound on heavy ones to match
+# cross-platform remote-execution capacity.
+_EXPECTED_CAPACITY = "4"
+_EXPECTED_HEAVY_CAPACITY = "2"
 
 
 def _runfile(path):
@@ -227,6 +233,404 @@ class AdmissionTests(unittest.TestCase):
         ]
         decision = _decide(100, runs, capacity=1)
         self.assertEqual(decision["blockers"], ["10 (pending)", "12 (active)"])
+
+
+class ClassifyTests(unittest.TestCase):
+    """A run is light only when the planner's selection says so."""
+
+    def test_the_no_affected_targets_sentinel_is_light(self):
+        self.assertEqual(admission.LIGHT, admission.classify("false", admission.NO_AFFECTED_TARGETS))
+
+    def test_a_small_selection_is_light_up_to_the_threshold(self):
+        small = " ".join("//donner/base:t%d" % index for index in range(64))
+        self.assertEqual(admission.LIGHT, admission.classify("false", small))
+        self.assertEqual(admission.HEAVY, admission.classify("false", small + " //donner/base:x"))
+        self.assertEqual(admission.LIGHT, admission.classify("false", "//a:b\n//c:d\n", "", 2))
+        self.assertEqual(admission.HEAVY, admission.classify("false", "//a:b //c:d //e:f", "", 2))
+
+    def test_fallback_or_anything_unreadable_is_heavy(self):
+        for fallback, affected in (("true", ""), ("true", admission.NO_AFFECTED_TARGETS),
+                                   ("", "//a:b"), (None, "//a:b"), ("False", "//a:b"),
+                                   ("false", ""), ("false", None), ("false", "//..."),
+                                   ("false", "//donner/..."), ("false", "//a:all"),
+                                   ("false", "//a:*")):
+            with self.subTest(fallback=fallback, affected=affected):
+                self.assertEqual(admission.HEAVY, admission.classify(fallback, affected))
+
+    def test_the_webgpu_reference_suite_makes_a_run_heavy(self):
+        # The suite is added outside the selection, so the target count does not cover it.
+        self.assertEqual(admission.HEAVY,
+                         admission.classify("false", admission.NO_AFFECTED_TARGETS, "true"))
+        self.assertEqual(admission.LIGHT, admission.classify("false", "//a:b", "false"))
+
+    def test_any_suite_added_outside_the_selection_makes_a_run_heavy(self):
+        # Metal, browser archive, worker qualification and browser diagnostic suites are added
+        # by the self-hosted job from other planner outputs and labels, so a tiny selection that
+        # adds one of them is not light.
+        for added in ("false true", "true false false false false", "false false false false true"):
+            with self.subTest(added=added):
+                self.assertEqual(admission.HEAVY, admission.classify("false", "//a:b", added))
+        self.assertEqual(admission.LIGHT,
+                         admission.classify("false", "//a:b", "false false false false false"))
+
+    def test_the_classify_command_reads_every_added_suite_flag(self):
+        self.assertEqual(("WGPU_REFERENCE", "METAL_AFFECTED", "BROWSER_AFFECTED",
+                          "WORKER_QUALIFICATION", "BROWSER_DIAGNOSTIC"), admission.ADDED_SUITE_FLAGS)
+        for flag in admission.ADDED_SUITE_FLAGS:
+            with self.subTest(flag=flag):
+                environ = {"PLANNER_FALLBACK": "false", "PLANNER_AFFECTED": "//a:b", flag: "true"}
+                with mock.patch.dict(os.environ, environ, clear=True), \
+                        mock.patch.object(sys, "argv", ["admission.py", "classify"]), \
+                        mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                    self.assertEqual(0, admission.main())
+                self.assertEqual(admission.HEAVY, out.getvalue().strip())
+
+    def test_an_invalid_threshold_takes_the_default(self):
+        for value in (None, "", "many", "-1"):
+            with self.subTest(value=value):
+                self.assertEqual(admission.LIGHT_MAX_TARGETS, admission._light_max_targets(value))
+        self.assertEqual(0, admission._light_max_targets("0"))
+
+
+_TURNSTILE_JOB = _LINUX_LANE + "-turnstile"
+
+
+def _wait_step(cls, status="in_progress"):
+    """The wait step as the jobs API lists it once the runner evaluated its name."""
+    return {"name": "Wait for Linux self-hosted lane (%s %s)" % (admission.CLASS_MARKER, cls),
+            "status": status, "number": 3}
+
+
+def _turnstile(status, cls=None, step_status="in_progress", steps=None, name=_TURNSTILE_JOB):
+    """A turnstile job; with `cls`, its listed steps include the class marker."""
+    if steps is None:
+        steps = [{"name": "Set up job", "status": "completed", "number": 1}]
+        if cls is not None:
+            steps.append(_wait_step(cls, step_status))
+    return {"name": name, "status": status, "steps": steps}
+
+
+def _pool_job(status):
+    return {"name": _LINUX_LANE, "status": status}
+
+
+def _waiting(cls):
+    """A run waiting at its turnstile: the pool job is not listed while its needs run."""
+    return {"jobs": [_turnstile("in_progress", cls)]}
+
+
+def _holding(cls, pool_status="in_progress"):
+    """A run admitted with class `cls` whose pool job is listed."""
+    return {"jobs": [_turnstile("completed", cls, "completed"), _pool_job(pool_status)]}
+
+
+def _decide_by_class(me, runs, mine, capacity=4, heavy_capacity=2):
+    return admission.decide({"capacity": capacity, "heavy_capacity": heavy_capacity,
+                             "class": mine, "turnstile_job": _TURNSTILE_JOB, "me": me,
+                             "pool": [_LINUX_LANE], "runs": runs})
+
+
+class RunClassTests(unittest.TestCase):
+    def test_the_marker_step_names_the_class_and_the_job_the_phase(self):
+        self.assertEqual((admission.LIGHT, admission.WAITING),
+                         admission.run_class(_waiting("light"), _TURNSTILE_JOB))
+        self.assertEqual((admission.HEAVY, admission.DECIDED),
+                         admission.run_class(_holding("heavy"), _TURNSTILE_JOB))
+
+    def test_a_finished_wait_step_is_decided_while_its_job_winds_down(self):
+        payload = {"jobs": [_turnstile("in_progress", "light", "completed")]}
+        self.assertEqual((admission.LIGHT, admission.DECIDED),
+                         admission.run_class(payload, _TURNSTILE_JOB))
+
+    def test_a_queued_turnstile_job_is_waiting_with_an_unknown_class(self):
+        payload = {"jobs": [_turnstile("queued", steps=[])]}
+        self.assertEqual((admission.HEAVY, admission.WAITING),
+                         admission.run_class(payload, _TURNSTILE_JOB))
+
+    def test_a_malformed_or_unevaluated_marker_reads_heavy(self):
+        for name in ("Wait (RE admission class: ${{ steps.classify.outputs.class }})",
+                     "Wait (RE admission class: )", "Wait (RE admission class: medium)",
+                     "Wait (RE admission class: lightweight)", "Wait (RE admission class:light)",
+                     "Wait (RE admission class: light) extra"):
+            with self.subTest(name=name):
+                payload = {"jobs": [_turnstile("in_progress", steps=[
+                    {"name": name, "status": "in_progress"}])]}
+                self.assertEqual((admission.HEAVY, admission.WAITING),
+                                 admission.run_class(payload, _TURNSTILE_JOB))
+        for steps in (None, "steps", [None, 3, {"name": None}]):
+            with self.subTest(steps=steps):
+                payload = {"jobs": [_turnstile("in_progress", steps=steps)]}
+                self.assertEqual(admission.HEAVY,
+                                 admission.run_class(payload, _TURNSTILE_JOB)[0])
+
+    def test_conflicting_markers_read_heavy(self):
+        payload = {"jobs": [_turnstile("in_progress", steps=[_wait_step("light"),
+                                                             _wait_step("heavy")])]}
+        self.assertEqual(admission.HEAVY, admission.run_class(payload, _TURNSTILE_JOB)[0])
+        payload = {"jobs": [_turnstile("in_progress", steps=[_wait_step("light"),
+                                                             _wait_step("light")])]}
+        self.assertEqual(admission.HEAVY, admission.run_class(payload, _TURNSTILE_JOB)[0])
+
+    def test_a_marker_outside_the_turnstile_job_is_ignored(self):
+        payload = {"jobs": [_turnstile("completed", steps=[]),
+                            {"name": "macos", "status": "in_progress",
+                             "steps": [_wait_step("light")]}]}
+        self.assertEqual((admission.HEAVY, admission.DECIDED),
+                         admission.run_class(payload, _TURNSTILE_JOB))
+
+    def test_a_called_workflow_turnstile_job_is_read(self):
+        payload = {"jobs": [_turnstile("in_progress", "light",
+                                       name="base-change-ci / " + _TURNSTILE_JOB)]}
+        self.assertEqual((admission.LIGHT, admission.WAITING),
+                         admission.run_class(payload, _TURNSTILE_JOB))
+
+    def test_no_turnstile_job_or_an_unreadable_listing_has_no_phase(self):
+        for payload in (None, {"jobs": []}, {"jobs": [_pool_job("queued")]},
+                        {"total_count": 3, "jobs": [_turnstile("in_progress", "light")]}):
+            with self.subTest(payload=payload):
+                self.assertEqual((admission.HEAVY, None),
+                                 admission.run_class(payload, _TURNSTILE_JOB))
+
+
+class ClassAdmissionTests(unittest.TestCase):
+    """Admission by class: four slots, at most two of them heavy."""
+
+    def test_light_is_admitted_while_two_heavy_runs_hold(self):
+        runs = [_run(10, _holding("heavy")), _run(11, _holding("heavy"))]
+        decision = _decide_by_class(100, runs, "light")
+        self.assertEqual((2, 2), (decision["occupancy"], decision["heavy"]))
+        self.assertTrue(decision["admit"])
+        self.assertEqual(["10 (active, heavy)", "11 (active, heavy)"], decision["blockers"])
+
+    def test_heavy_is_blocked_at_the_heavy_cap(self):
+        runs = [_run(10, _holding("heavy")), _run(11, _holding("heavy", "queued"))]
+        decision = _decide_by_class(100, runs, "heavy")
+        self.assertFalse(decision["admit"])
+        self.assertEqual(1, decision["deficit"])
+        self.assertTrue(_decide_by_class(100, runs[:1], "heavy")["admit"])
+
+    def test_capacity_is_the_hard_stop_for_light_runs(self):
+        runs = [_run(10, _holding("heavy")), _run(11, _holding("light")),
+                _run(12, _holding("light")), _run(13, _holding("light"))]
+        decision = _decide_by_class(100, runs, "light")
+        self.assertEqual(4, decision["occupancy"])
+        self.assertFalse(decision["admit"])
+        self.assertTrue(_decide_by_class(100, runs[:3], "light")["admit"])
+
+    def test_an_unknown_class_counts_heavy(self):
+        unknown = [
+            {"jobs": [_pool_job("in_progress")]},  # no turnstile job listed
+            {"jobs": [_turnstile("completed", steps=[]), _pool_job("in_progress")]},
+            {"jobs": [_turnstile("completed", "medium", "completed"), _pool_job("queued")]},
+            None,  # unreadable
+        ]
+        for payload in unknown:
+            with self.subTest(payload=payload):
+                runs = [_run(10, _holding("heavy")), _run(11, payload)]
+                decision = _decide_by_class(100, runs, "heavy")
+                self.assertEqual(2, decision["heavy"])
+                self.assertFalse(decision["admit"])
+                self.assertTrue(_decide_by_class(100, runs, "light")["admit"])
+
+    def test_an_unknown_own_class_is_heavy(self):
+        runs = [_run(10, _holding("heavy")), _run(11, _holding("heavy"))]
+        for mine in ("", None, "medium", "Light"):
+            with self.subTest(mine=mine):
+                self.assertFalse(_decide_by_class(100, runs, mine)["admit"])
+
+    def test_an_older_eligible_heavy_waiter_is_not_passed_by_a_younger_light_run(self):
+        # Three slots held, one heavy: the older heavy waiter fits and takes the last slot.
+        runs = [_run(10, _holding("heavy")), _run(11, _holding("light")),
+                _run(12, _holding("light")), _run(20, _waiting("heavy"))]
+        decision = _decide_by_class(100, runs, "light")
+        self.assertFalse(decision["admit"])
+        self.assertIn("20 (queued ahead, heavy)", decision["blockers"])
+        self.assertTrue(_decide_by_class(20, runs, "heavy")["admit"])
+
+    def test_an_older_heavy_waiter_blocked_by_the_heavy_cap_does_not_block_light(self):
+        runs = [_run(10, _holding("heavy")), _run(11, _holding("heavy")),
+                _run(20, _waiting("heavy")), _run(21, _waiting("heavy"))]
+        decision = _decide_by_class(100, runs, "light")
+        self.assertTrue(decision["admit"])
+        self.assertEqual(2, decision["occupancy"])
+        self.assertFalse(_decide_by_class(20, runs, "heavy")["admit"])
+
+    def test_a_younger_heavy_never_passes_an_older_heavy(self):
+        runs = [_run(10, _holding("heavy")), _run(20, _waiting("heavy"))]
+        self.assertFalse(_decide_by_class(100, runs, "heavy")["admit"])
+        self.assertTrue(_decide_by_class(20, runs, "heavy")["admit"])
+
+    def test_an_older_light_waiter_that_fits_goes_first(self):
+        runs = [_run(10, _holding("heavy")), _run(11, _holding("heavy")),
+                _run(12, _holding("light")), _run(20, _waiting("light"))]
+        self.assertFalse(_decide_by_class(100, runs, "light")["admit"])
+        self.assertTrue(_decide_by_class(20, runs, "light")["admit"])
+
+    def test_light_runs_cannot_starve_a_heavy_waiter(self):
+        # A heavy waiter blocked by the heavy cap, then light runs keep arriving and taking the
+        # free slots. When a heavy holder finishes, the waiter is admitted and the next light
+        # run is not.
+        world = {10: _holding("heavy"), 11: _holding("heavy"), 20: _waiting("heavy")}
+
+        def runs():
+            return [_run(run_id, payload) for run_id, payload in sorted(world.items())]
+
+        for light in (30, 31):
+            world[light] = _waiting("light")
+            self.assertTrue(_decide_by_class(light, runs(), "light")["admit"])
+            world[light] = _holding("light")
+            self.assertFalse(_decide_by_class(20, runs(), "heavy")["admit"])
+        world[32] = _waiting("light")
+        self.assertFalse(_decide_by_class(32, runs(), "light")["admit"])  # four held
+        world[10] = {"jobs": [_turnstile("completed", "heavy", "completed"),
+                              _pool_job("completed")]}
+        self.assertTrue(_decide_by_class(20, runs(), "heavy")["admit"])
+        self.assertFalse(_decide_by_class(32, runs(), "light")["admit"])
+
+    def test_a_newer_admitted_run_holds_its_slot(self):
+        # A newer light run admitted past a capped heavy waiter counts as soon as its wait
+        # finished, before its pool job is listed or picked up.
+        heavy = [_run(10, _holding("heavy")), _run(11, _holding("heavy")),
+                 _run(12, _holding("light"))]
+        for payload in ({"jobs": [_turnstile("completed", "light", "completed")]},
+                        {"jobs": [_turnstile("in_progress", "light", "completed")]},
+                        _holding("light", "queued"), _holding("light")):
+            with self.subTest(payload=payload):
+                decision = _decide_by_class(20, heavy + [_run(30, payload)], "heavy")
+                self.assertEqual(4, decision["occupancy"])
+                self.assertFalse(decision["admit"])
+
+    def test_newer_waiting_runs_do_not_block_us(self):
+        runs = [_run(200 + index, _waiting(cls)) for index, cls in
+                enumerate(("heavy", "light", "heavy", "light", "light"))]
+        runs.append(_run(210, {"jobs": [_turnstile("queued", steps=[])]}))
+        runs.append(_run(211, {"jobs": [{"name": "gatekeeper", "status": "in_progress"}]}))
+        for mine in ("heavy", "light"):
+            with self.subTest(mine=mine):
+                decision = _decide_by_class(100, runs, mine)
+                self.assertEqual(0, decision["occupancy"])
+                self.assertTrue(decision["admit"])
+
+    def test_an_older_run_without_a_readable_turnstile_holds_a_heavy_slot(self):
+        # Still initializing, or a run of a workflow revision without the class marker: held as
+        # before, and heavy.
+        for payload in ({"jobs": [{"name": "gatekeeper", "status": "in_progress"}]}, {"jobs": []},
+                        {"jobs": [_main_job(_TURNSTILE_JOB, "completed", "success"),
+                                  _pool_job("queued")]}):
+            with self.subTest(payload=payload):
+                runs = [_run(10, _holding("heavy")), _run(11, payload)]
+                self.assertFalse(_decide_by_class(100, runs, "heavy")["admit"])
+
+    def test_an_older_run_without_a_readable_turnstile_is_held_not_queued(self):
+        # Held, it takes a slot even when it would not fit as a waiter: with two heavy runs
+        # holding, a light run still sees all four slots taken.
+        runs = [_run(10, _holding("heavy")), _run(11, _holding("heavy")),
+                _run(12, {"jobs": [{"name": "gatekeeper", "status": "in_progress"}]}),
+                _run(13, _holding("light"))]
+        decision = _decide_by_class(100, runs, "light")
+        self.assertEqual(4, decision["occupancy"])
+        self.assertFalse(decision["admit"])
+
+    def test_waiters_that_do_not_fit_are_counted_in_the_deficit_and_reported(self):
+        # Two heavy runs hold; three older heavy runs wait at the heavy cap. A heavy run needs
+        # four heavy releases; a light run needs none and is admitted.
+        runs = [_run(10, _holding("heavy")), _run(11, _holding("heavy")),
+                _run(12, _waiting("heavy")), _run(13, _waiting("heavy")),
+                _run(14, _waiting("heavy"))]
+        heavy = _decide_by_class(100, runs, "heavy")
+        self.assertFalse(heavy["admit"])
+        self.assertEqual(4, heavy["deficit"])
+        self.assertIn("12 (waiting ahead, heavy)", heavy["blockers"])
+        self.assertTrue(_decide_by_class(100, runs, "light")["admit"])
+        # With every slot taken, a light run waits behind older light and heavy waiters alike.
+        full = runs[:2] + [_run(15, _holding("light")), _run(16, _holding("light")),
+                           _run(17, _waiting("light"))]
+        light = _decide_by_class(100, full, "light")
+        self.assertFalse(light["admit"])
+        self.assertEqual(2, light["deficit"])
+
+    def test_the_queue_admits_exactly_what_fits_in_order(self):
+        # Eight runs arrive at once; each decides against the same world.
+        classes = {10: "heavy", 11: "light", 12: "heavy", 13: "heavy", 14: "light", 15: "light",
+                   16: "light", 17: "heavy"}
+        world = [_run(run_id, _waiting(cls)) for run_id, cls in classes.items()]
+        admitted = [run_id for run_id, cls in classes.items()
+                    if _decide_by_class(run_id, world, cls)["admit"]]
+        self.assertEqual([10, 11, 12, 14], admitted)
+
+    def test_the_heavy_cap_is_bounded_by_capacity(self):
+        runs = [_run(10, _holding("light"))]
+        self.assertFalse(_decide_by_class(100, runs, "heavy", capacity=1, heavy_capacity=3)["admit"])
+        self.assertTrue(_decide_by_class(100, [], "heavy", capacity=2, heavy_capacity=0)["admit"])
+        self.assertFalse(_decide_by_class(100, [_run(10, _holding("heavy"))], "heavy", capacity=2,
+                                          heavy_capacity=0)["admit"])
+
+    def test_without_a_heavy_cap_the_class_is_ignored(self):
+        # The same world as test_light_is_admitted_while_two_heavy_runs_hold, decided by the
+        # original rules: two slots, both taken.
+        runs = [_run(10, _holding("heavy")), _run(11, _holding("heavy"))]
+        for extra in ({}, {"heavy_capacity": None}, {"heavy_capacity": ""}):
+            with self.subTest(extra=extra):
+                request = dict({"capacity": 2, "class": "light", "me": 100,
+                                "pool": [_LINUX_LANE], "runs": runs}, **extra)
+                self.assertEqual({"occupancy": 2, "admit": False,
+                                  "blockers": ["10 (active)", "11 (active)"]},
+                                 admission.decide(request))
+
+
+def _prioritized(run_id, payload, priority):
+    return dict(_run(run_id, payload), priority=priority)
+
+
+def _decide_ranked(me, runs, mine, my_priority, capacity=4, heavy_capacity=2):
+    return admission.decide({"capacity": capacity, "heavy_capacity": heavy_capacity,
+                             "class": mine, "turnstile_job": _TURNSTILE_JOB, "me": me,
+                             "my_priority": my_priority, "pool": [_LINUX_LANE], "runs": runs})
+
+
+class RankedClassAdmissionTests(unittest.TestCase):
+    """Class admission ranks runs by priority first, then by age."""
+
+    def test_an_older_run_admitted_moments_ago_counts_against_a_priority_newcomer(self):
+        # Run 10 (priority 0) was admitted: its wait step completed, but its turnstile job is
+        # still winding down and its pool job is not listed yet. A priority-1 newcomer ranks
+        # ahead of it and must still count the slot it is about to use.
+        just_admitted = {"jobs": [_turnstile("in_progress", "heavy", "completed")]}
+        runs = [_run(9, _holding("heavy")), _run(10, just_admitted)]
+        decision = _decide_ranked(100, runs, "heavy", my_priority=1)
+        self.assertEqual((2, 2), (decision["occupancy"], decision["heavy"]))
+        self.assertFalse(decision["admit"])
+        self.assertIn("10 (absent, heavy)", decision["blockers"])
+
+    def test_a_lower_ranked_run_still_waiting_yields_to_a_priority_newcomer(self):
+        runs = [_run(9, _holding("heavy")), _run(10, _waiting("heavy"))]
+        decision = _decide_ranked(100, runs, "heavy", my_priority=1)
+        self.assertTrue(decision["admit"])
+        self.assertEqual(["9 (active, heavy)"], decision["blockers"])
+
+    def test_a_newer_priority_waiter_is_placed_ahead_of_an_older_run(self):
+        runs = [_run(9, _holding("heavy")), _prioritized(200, _waiting("heavy"), 1)]
+        decision = _decide_ranked(100, runs, "heavy", my_priority=0)
+        self.assertFalse(decision["admit"])
+        self.assertEqual(["200 (queued ahead, heavy, priority=1)", "9 (active, heavy)"],
+                         decision["blockers"])
+        self.assertTrue(_decide_ranked(100, runs, "light", my_priority=0)["admit"])
+
+    def test_a_priority_heavy_waiter_at_the_heavy_cap_does_not_block_a_light_run(self):
+        runs = [_run(9, _holding("heavy")), _run(10, _holding("heavy")),
+                _prioritized(200, _waiting("heavy"), 1)]
+        decision = _decide_ranked(100, runs, "light", my_priority=0)
+        self.assertTrue(decision["admit"])
+        self.assertIn("200 (waiting ahead, heavy, priority=1)", decision["blockers"])
+        self.assertFalse(_decide_ranked(100, runs, "heavy", my_priority=0)["admit"])
+
+    def test_within_a_priority_the_older_waiter_goes_first(self):
+        runs = [_run(9, _holding("heavy")), _prioritized(150, _waiting("heavy"), 1),
+                _prioritized(250, _waiting("heavy"), 1)]
+        decision = _decide_ranked(200, runs, "heavy", my_priority=1)
+        self.assertFalse(decision["admit"])
+        self.assertEqual(["150 (queued ahead, heavy, priority=1)", "9 (active, heavy)"],
+                         decision["blockers"])
 
 
 class WorkflowResolutionTests(unittest.TestCase):
@@ -513,17 +917,60 @@ class TurnstileWiringTests(unittest.TestCase):
         usages = [match.group("with") for match in pattern.finditer(text)]
         return {re.search(r"(?m)^ +lane: (\S+)$", usage).group(1): usage for usage in usages}
 
-    def test_the_linux_lane_is_gated_by_a_fleet_sized_pool(self):
+    def test_the_linux_lane_is_gated_by_a_class_bounded_pool(self):
         usages = self._turnstile_usages(self.workflows["main.yml"])
         self.assertEqual({_LINUX_LANE}, set(usages))
         usage = usages[_LINUX_LANE]
         self.assertRegex(usage, r"(?m)^\s+pool: " + _LINUX_LANE + r"$")
         self.assertRegex(usage, r"(?m)^\s+pool-workflows: main\.yml pr_base_change\.yml$")
-        self.assertRegex(usage, r"capacity:\s*\"?" + _EXPECTED_CAPACITY)
+        self.assertRegex(usage, r"(?m)^\s+capacity: \"" + _EXPECTED_CAPACITY + r"\"$")
+        self.assertRegex(usage, r"(?m)^\s+heavy-capacity: \"" + _EXPECTED_HEAVY_CAPACITY + r"\"$")
+        self.assertRegex(usage, r"(?m)^\s+class: \$\{\{ steps\.classify\.outputs\.class \}\}$")
+        self.assertRegex(usage, r"(?m)^\s+turnstile-job: " + _TURNSTILE_JOB + r"$")
         # The gating lane keeps the default fail-open timeout and the original absence rule.
         self.assertNotIn("timeout-result", usage)
         self.assertNotIn("pool-upstream", usage)
         self.assertNotIn("upstream-grace", usage)
+
+    def test_the_wait_step_name_declares_the_class(self):
+        # Other runs read this run's class from the wait step's name, so the name must carry the
+        # marker admission.run_class looks for, evaluated from the classify step.
+        body = self._job_body(self.workflows["main.yml"], _TURNSTILE_JOB)
+        names = re.findall(r"(?m)^      - name: (.*)$", body)
+        marked = [name for name in names if admission.CLASS_MARKER in name]
+        self.assertEqual(['"Wait for Linux self-hosted lane (' + admission.CLASS_MARKER +
+                          ' ${{ steps.classify.outputs.class }})"'], marked)
+        classify = body.split("      - name: Classify remote-execution demand\n", 1)[1]
+        classify = classify.split("\n\n", 1)[0]
+        self.assertIn("id: classify", classify)
+        for line in ("PLANNER_FALLBACK: ${{ needs.determine-targets.outputs.fallback }}",
+                     "PLANNER_AFFECTED: ${{ needs.determine-targets.outputs.affected }}",
+                     "WGPU_REFERENCE: ${{ needs.determine-targets.outputs.wgpu_reference }}",
+                     "METAL_AFFECTED: ${{ needs.determine-targets.outputs.metal_affected }}",
+                     "BROWSER_AFFECTED: ${{ needs.determine-targets.outputs.browser_affected }}",
+                     "WORKER_QUALIFICATION: ${{ contains(github.event.pull_request.labels.*.name,"
+                     " 'ci:vm-qualification') }}",
+                     "BROWSER_DIAGNOSTIC: ${{ contains(github.event.pull_request.labels.*.name,"
+                     " 'ci:browser-context-probe') }}"):
+            self.assertIn(line, classify)
+        # The planner's outputs reach the script through the environment, never the script text.
+        run = re.search(r"(?m)^        run: (.*)$", classify).group(1)
+        self.assertNotIn("${{", run)
+        self.assertIn("admission.py classify", run)
+        # A rendered, light marker reads as light.
+        rendered = marked[0].strip('"').replace("${{ steps.classify.outputs.class }}", "light")
+        payload = {"jobs": [_turnstile("in_progress", steps=[{"name": rendered,
+                                                              "status": "in_progress"}])]}
+        self.assertEqual((admission.LIGHT, admission.WAITING),
+                         admission.run_class(payload, _TURNSTILE_JOB))
+
+    def test_the_action_passes_the_class_inputs(self):
+        for line in ("TURNSTILE_HEAVY_CAPACITY: ${{ inputs.heavy-capacity }}",
+                     "TURNSTILE_CLASS: ${{ inputs.class }}",
+                     "TURNSTILE_JOB: ${{ inputs.turnstile-job }}"):
+            self.assertIn(line, self.action)
+        self.assertRegex(self.action, r'heavy-capacity:\n(?:.*\n)*?\s+default: ""')
+        self.assertRegex(self.action, r'  class:\n(?:.*\n)*?\s+default: "heavy"')
 
     def test_one_turnstile_admits_the_shared_native_graph(self):
         main = self.workflows["main.yml"]

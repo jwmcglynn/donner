@@ -12,12 +12,13 @@ Input:
     {
       "capacity": 4,
       "me": 42,
+      "my_priority": 0,        # optional: higher is admitted first
       "pool": ["linux-self-hosted"],
       "upstream": [],          # optional, see upstream_state
       "grace_seconds": 300,    # optional, with upstream
       "now": 1700000000.0,     # optional, with upstream: epoch seconds
       "runs": [
-        {"id": 41, "jobs": {"jobs": [{"name": "...", "status": "..."}]}},
+        {"id": 41, "priority": 1, "jobs": {"jobs": [{"name": "...", "status": "..."}]}},
         {"id": 40, "jobs": null}
       ]
     }
@@ -26,10 +27,27 @@ Input:
 failed. Output:
 
     {"admit": false, "occupancy": 4, "blockers": ["41 (active)", ...]}
+
+A request that also carries "heavy_capacity" admits by demand class instead;
+see decide_by_class. It adds:
+
+    {
+      "heavy_capacity": 2,
+      "class": "light",                         # this run's own class
+      "turnstile_job": "linux-self-hosted-turnstile"
+    }
+
+and its output adds "heavy" (heavy slots held) and "deficit" (slot releases
+needed before this run fits).
+
+`admission.py classify` prints this run's class from the planner's selection,
+read from the environment (see classify).
 """
 
 from datetime import datetime, timezone
 import json
+import os
+import re
 import sys
 
 # A pool job in any of these states has not finished, so the run still holds
@@ -207,7 +225,15 @@ def decide(request):
     Waiting lower-priority runs whose turnstile has not passed yield immediately
     to higher-priority runs while already-committed slots remain counted so the
     pool cannot over-admit.
+
+    Without a class marker these rules cannot see that a lower-priority run was
+    admitted until its turnstile job concludes, so a higher-priority run that
+    arrives in between may take the same slot. A request with a heavy_capacity
+    is decided by decide_by_class instead, which reads the wait step and narrows
+    that window to the Actions API's own reporting delay.
     """
+    if request.get("heavy_capacity") not in (None, ""):
+        return decide_by_class(request)
     capacity = int(request["capacity"])
     me = int(request["me"])
     my_priority = int(request.get("my_priority") or 0)
@@ -238,7 +264,270 @@ def decide(request):
     }
 
 
+# Demand classes. A light run's selection is small enough that it finishes in minutes and adds
+# little load to the shared remote-execution backend; every other run is heavy. Anything that
+# cannot be read as light counts as heavy, so a missing or malformed class narrows the pool.
+LIGHT = "light"
+HEAVY = "heavy"
+
+# The planner's selection when it proved that no target changed.
+NO_AFFECTED_TARGETS = "//tools/ci:no_affected_targets"
+
+# The largest affected-target selection that is still light. Small selections (a few dozen
+# targets at most) finish in minutes; selections that approach the full graph run for tens of
+# minutes. This sits well above the former and far below the latter, and a caller can lower it.
+LIGHT_MAX_TARGETS = 64
+
+# How a run declares its class to the other runs at the turnstile: the name of a step of its
+# turnstile job contains this marker followed by the class, for example
+# "Wait for Linux self-hosted lane (RE admission class: light)". The Actions API lists every
+# job's step names, so other runs read it from the same jobs listing that admission already
+# fetches. The name is an expression the runner evaluates when the step starts; before that it
+# shows the unevaluated text, which reads as heavy.
+CLASS_MARKER = "RE admission class:"
+_CLASS_PATTERN = re.compile(re.escape(CLASS_MARKER) + r" (\S+?)\)?$")
+
+
+def _target_count(affected):
+    """How many concrete targets a selection names, or None for a pattern or an empty list."""
+    labels = (affected or "").split()
+    if not labels or any("..." in label or "*" in label or label.endswith(":all")
+                         for label in labels):
+        return None
+    return len(labels)
+
+
+def classify(fallback, affected, added="", light_max_targets=LIGHT_MAX_TARGETS):
+    """This run's class from the planner's determine-targets outputs.
+
+    Light only when the planner says so: its fallback is exactly "false" (not the full graph),
+    its selection is the no-affected-targets sentinel or names at most light_max_targets
+    concrete targets, and no suite that the selection does not list is added. `added` holds the
+    whitespace-separated "true"/"false" flags that add such suites (WebGPU reference, Metal,
+    browser archive, worker qualification, browser diagnostic); any "true" makes the run heavy.
+    Everything else, including missing or malformed outputs, is heavy.
+    """
+    if fallback != "false" or "true" in (added or "").split():
+        return HEAVY
+    if (affected or "").split() == [NO_AFFECTED_TARGETS]:
+        return LIGHT
+    count = _target_count(affected)
+    if count is None or count > light_max_targets:
+        return HEAVY
+    return LIGHT
+
+
+# Environment variables whose "true" adds a suite outside the affected selection.
+ADDED_SUITE_FLAGS = ("WGPU_REFERENCE", "METAL_AFFECTED", "BROWSER_AFFECTED",
+                     "WORKER_QUALIFICATION", "BROWSER_DIAGNOSTIC")
+
+
+def _light_max_targets(value):
+    """A non-negative threshold, or the default for a missing or invalid one."""
+    try:
+        threshold = int(value)
+    except (TypeError, ValueError):
+        return LIGHT_MAX_TARGETS
+    return threshold if threshold >= 0 else LIGHT_MAX_TARGETS
+
+
+# A run's progress through its own turnstile, read from its turnstile job.
+#
+# WAITING  the turnstile job is queued or its wait has not finished: the run has not been
+#          admitted and holds no slot yet.
+# DECIDED  the wait finished (or the whole job did): the run was admitted, or its pool job
+#          will be skipped and listed as such.
+# None     no turnstile job is listed, so how far the run got cannot be told.
+WAITING = "waiting"
+DECIDED = "decided"
+
+
+def _marker_steps(jobs):
+    """Every step of `jobs` whose name carries the class marker."""
+    markers = []
+    for job in jobs:
+        steps = job.get("steps")
+        markers += [step for step in (steps if isinstance(steps, list) else [])
+                    if isinstance(step, dict) and isinstance(step.get("name"), str)
+                    and CLASS_MARKER in step["name"]]
+    return markers
+
+
+def _marker_class(markers):
+    """LIGHT only for exactly one marker that names "light"; HEAVY otherwise."""
+    if len(markers) != 1:
+        return HEAVY
+    found = _CLASS_PATTERN.search(markers[0]["name"])
+    return LIGHT if found and found.group(1) == LIGHT else HEAVY
+
+
+def _phase(jobs, markers):
+    """WAITING until the turnstile job, or every marker (wait) step in it, has completed."""
+    if all(job.get("status") == "completed" for job in jobs):
+        return DECIDED
+    if markers and all(step.get("status") == "completed" for step in markers):
+        return DECIDED
+    return WAITING
+
+
+def run_class(jobs_payload, turnstile_job):
+    """(class, phase) of another run, from its jobs listing.
+
+    The class is LIGHT only when the turnstile job carries exactly one marker step and it names
+    "light"; a missing, unevaluated, malformed or conflicting marker, an unreadable listing, or
+    no turnstile job reads as HEAVY. The phase is WAITING, DECIDED or None (see above).
+    """
+    if not isinstance(jobs_payload, dict) or _incomplete(jobs_payload):
+        return HEAVY, None
+    jobs = [job for job in jobs_payload.get("jobs") or []
+            if isinstance(job, dict) and is_pool_job(job.get("name"), [turnstile_job])]
+    if not jobs:
+        return HEAVY, None
+    markers = _marker_steps(jobs)
+    return _marker_class(markers), _phase(jobs, markers)
+
+
+def _rank(run_id, priority):
+    """A run's place in the queue: higher priority first, then oldest (lowest run id) first."""
+    return (-priority, run_id)
+
+
+def _holds_or_waits(rank, my_rank, state, phase):
+    """"holds", "waits" or None for another run in a non-clear state (see decide_by_class)."""
+    if rank < my_rank:
+        return "waits" if state != ACTIVE and phase == WAITING else "holds"
+    if state == ACTIVE or (state in (PENDING, ABSENT) and phase == DECIDED):
+        return "holds"
+    return None
+
+
+def _sort_runs(request):
+    """(holders, waiters ranked ahead of us) of a class request.
+
+    Both are lists of (rank, id, state, class); a waiter's state is "queued ahead" or
+    "waiting ahead" once decide_by_class has placed it.
+    """
+    me = int(request["me"])
+    my_rank = _rank(me, int(request.get("my_priority") or 0))
+    pool = list(request["pool"])
+    turnstile_job = request.get("turnstile_job") or ""
+    upstream = list(request.get("upstream") or [])
+    now = request.get("now")
+    grace_seconds = float(request.get("grace_seconds") or 0)
+    holders, waiters = [], []
+    for run in request.get("runs") or []:
+        run_id = int(run["id"])
+        jobs = run.get("jobs")
+        state = pool_state(jobs, pool, upstream, now, grace_seconds)
+        if run_id == me or state in _FREE:
+            continue
+        rank = _rank(run_id, int(run.get("priority") or 0))
+        cls, phase = run_class(jobs, turnstile_job)
+        role = _holds_or_waits(rank, my_rank, state, phase)
+        if role == "holds":
+            holders.append((rank, run_id, state, cls))
+        elif role == "waits":
+            waiters.append((rank, run_id, cls))
+    return holders, waiters
+
+
+def _describe(entry):
+    """A blocker's log line: "<id> (<state>, <class>)", plus its priority when it has one."""
+    (negative_priority, _), run_id, state, cls = entry
+    priority = "" if negative_priority == 0 else ", priority={0}".format(-negative_priority)
+    return "{0} ({1}, {2}{3})".format(run_id, state, cls, priority)
+
+
+class _Slots:
+    """Slots taken so far, against a total and a heavy cap."""
+
+    def __init__(self, capacity, heavy_capacity, holders):
+        self.capacity = capacity
+        self.heavy_capacity = heavy_capacity
+        self.total = len(holders)
+        self.heavy = sum(1 for *_, cls in holders if cls == HEAVY)
+
+    def fits(self, cls):
+        return self.total < self.capacity and (cls == LIGHT or self.heavy < self.heavy_capacity)
+
+    def take(self, cls):
+        self.total += 1
+        self.heavy += cls == HEAVY
+
+    def deficit(self, cls, queued=()):
+        """Slot releases needed before a run of class `cls` fits; at least 1.
+
+        `queued` holds the classes of older waiters that did not fit. Each one that competes
+        with `cls` will take a released slot first: every one of them competes with a heavy
+        run, and with a light run so do the light ones, and the heavy ones while every slot is
+        taken.
+        """
+        needed = self.total - self.capacity + 1
+        if cls == HEAVY:
+            needed = max(needed, self.heavy - self.heavy_capacity + 1)
+        full = self.total >= self.capacity
+        needed += sum(1 for other in queued if cls == HEAVY or other == LIGHT or full)
+        return max(1, needed)
+
+
+def decide_by_class(request):
+    """Decide by demand class: at most `capacity` holders, at most `heavy_capacity` heavy ones.
+
+    Runs are ranked as in decide: higher priority first, oldest first within a priority. A
+    run's turnstile job tells whether it is still waiting:
+
+      * a run ranked AHEAD of us holds a slot in any non-clear state unless its turnstile job
+        shows it is still waiting, in which case it is a waiter ahead of us (below);
+      * a run ranked BEHIND us holds a slot while its pool job executes, or once its own wait
+        has finished (it was admitted, possibly past us while its class or rank let it, or
+        before we arrived). A run behind us that is still waiting holds nothing: it yields to
+        us whenever we fit.
+
+    The second rule reads the wait step itself, not the turnstile job's conclusion, so a run
+    admitted moments ago counts as soon as its wait step completes rather than only after its
+    whole turnstile job concludes. A higher-priority newcomer therefore cannot take the slot
+    an already-admitted lower-priority run is about to use, beyond the Actions API's own
+    delay in reporting the completed step.
+
+    A holder or waiter whose class cannot be read counts as heavy. The waiters ahead of us are
+    then admitted, in rank order, into the slots left: a waiter fits when a slot is free and, if
+    heavy, a heavy slot is free; a waiter that fits takes its slots before any lower-ranked run
+    is considered, and one that does not fit takes nothing. We are admitted when we fit after
+    them. That is:
+
+      * a higher-ranked waiter that fits is never passed by a lower-ranked one;
+      * a higher-ranked heavy waiter blocked only by the heavy cap does not block a light run;
+      * no stream of light runs can hold back an eligible heavy waiter: a heavy holder's
+        release frees a slot and a heavy slot together, and the highest-ranked heavy waiter
+        then fits and takes both before any lower-ranked light run.
+    """
+    capacity = int(request["capacity"])
+    heavy_capacity = max(1, min(capacity, int(request["heavy_capacity"])))
+    mine = LIGHT if request.get("class") == LIGHT else HEAVY
+    holders, waiters = _sort_runs(request)
+    slots = _Slots(capacity, heavy_capacity, holders)
+    placed, queued = [], []
+    for rank, run_id, cls in sorted(waiters):
+        if slots.fits(cls):
+            slots.take(cls)
+            placed.append((rank, run_id, "queued ahead", cls))
+        else:
+            queued.append((rank, run_id, "waiting ahead", cls))
+    return {
+        "occupancy": slots.total,
+        "heavy": slots.heavy,
+        "admit": slots.fits(mine),
+        "deficit": slots.deficit(mine, [cls for *_, cls in queued]),
+        "blockers": [_describe(entry) for entry in sorted(holders + placed + queued)],
+    }
+
+
 def main():
+    if sys.argv[1:] == ["classify"]:
+        added = " ".join(os.environ.get(flag) or "" for flag in ADDED_SUITE_FLAGS)
+        print(classify(os.environ.get("PLANNER_FALLBACK"), os.environ.get("PLANNER_AFFECTED"),
+                       added, _light_max_targets(os.environ.get("LIGHT_MAX_TARGETS"))))
+        return 0
     if sys.argv[1:] == ["workflow-ids"]:
         request = json.load(sys.stdin)
         for workflow_id in workflow_ids(request, request.get("wanted") or []):
