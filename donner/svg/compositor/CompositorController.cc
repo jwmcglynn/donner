@@ -579,21 +579,57 @@ CompositorController::interactionRefusalForFrame(Registry& registry, Entity enti
   return reason;
 }
 
+namespace {
+
+uint8_t LayerClippedCanvasEdges(const CompositorLayer& layer) {
+  return layer.payloadRaster().has_value() ? layer.payloadRaster()->clippedCanvasEdges
+                                           : CompositorLayer::kClipEdgeNone;
+}
+
+bool TranslationRevealsClippedEdge(uint8_t clippedEdges, const Vector2d& translation) {
+  constexpr double kEpsilon = 1e-6;
+  return ((clippedEdges & CompositorLayer::kClipEdgeLeft) != 0 && translation.x > kEpsilon) ||
+         ((clippedEdges & CompositorLayer::kClipEdgeTop) != 0 && translation.y > kEpsilon) ||
+         ((clippedEdges & CompositorLayer::kClipEdgeRight) != 0 && translation.x < -kEpsilon) ||
+         ((clippedEdges & CompositorLayer::kClipEdgeBottom) != 0 && translation.y < -kEpsilon);
+}
+
+bool CanReuseClippedOrFilteredMovedBounds(bool filtered, bool unclippedInteractionLayer,
+                                          const Box2d& stampBounds, const Box2d& newBounds,
+                                          const RenderViewport& viewport) {
+  if (!filtered) {
+    return PaddedBoundsMissCanvas(newBounds, kLayerEdgePaddingPx, viewport.size);
+  }
+  if (PaddedLayerBoundsCrossCanvas(newBounds, viewport)) {
+    return false;
+  }
+  return unclippedInteractionLayer || !PaddedLayerBoundsCrossCanvas(stampBounds, viewport);
+}
+
+}  // namespace
+
 bool CompositorController::canReuseTranslatedLayerForFastPath(
     Registry& registry, Entity entity, const CompositorLayer& layer,
     const components::RenderingInstanceComponent& instance, const RenderViewport& viewport,
     const Transform2d& surfaceFromCanvas, const Transform2d& bitmapEntityFromEntity) const {
-  if (!instance.resolvedFilter.has_value()) {
+  const uint8_t clippedEdges = LayerClippedCanvasEdges(layer);
+  const bool clipped = clippedEdges != CompositorLayer::kClipEdgeNone;
+  const bool unclippedInteractionLayer = activeHints_.contains(entity) && !clipped;
+  const bool filtered = instance.resolvedFilter.has_value();
+  if (!filtered && !clipped) {
     return true;
   }
-  const bool isInteractionLayer = activeHints_.contains(entity);
   if (!bitmapEntityFromEntity.isTranslation()) {
-    return isInteractionLayer;
+    return unclippedInteractionLayer;
+  }
+  if (!filtered &&
+      !TranslationRevealsClippedEdge(clippedEdges, bitmapEntityFromEntity.translation())) {
+    return true;
   }
   const Transform2d prevCanvasFromBitmap = layer.bitmapEntityFromWorldTransform()->inverse() *
                                            (instance.worldFromEntityTransform * surfaceFromCanvas);
   if (!prevCanvasFromBitmap.isTranslation()) {
-    return isInteractionLayer;
+    return unclippedInteractionLayer;
   }
   if (WithoutComposeTranslationResidue(bitmapEntityFromEntity).isIdentity() &&
       WithoutComposeTranslationResidue(prevCanvasFromBitmap).isIdentity()) {
@@ -615,10 +651,8 @@ bool CompositorController::canReuseTranslatedLayerForFastPath(
   const Box2d stampBounds(currentRicBounds->topLeft - prevOffset,
                           currentRicBounds->bottomRight - prevOffset);
   const Box2d newBounds(stampBounds.topLeft + newOffset, stampBounds.bottomRight + newOffset);
-  if (PaddedLayerBoundsCrossCanvas(newBounds, viewport)) {
-    return false;
-  }
-  return isInteractionLayer || !PaddedLayerBoundsCrossCanvas(stampBounds, viewport);
+  return CanReuseClippedOrFilteredMovedBounds(filtered, unclippedInteractionLayer, stampBounds,
+                                              newBounds, viewport);
 }
 
 namespace {
@@ -782,6 +816,12 @@ void CompositorController::pruneAlreadyComposedSettledTransforms(
 bool CompositorController::canReuseTranslatedNonInteractionLayer(
     Registry& registry, const CompositorLayer& layer, const RenderViewport& viewport,
     const Transform2d& surfaceFromCanvas, const Vector2d& translation) const {
+  const auto& instance = registry.get<components::RenderingInstanceComponent>(layer.entity());
+  const bool filtered = instance.resolvedFilter.has_value();
+  const uint8_t clippedEdges = LayerClippedCanvasEdges(layer);
+  if (!filtered && !TranslationRevealsClippedEdge(clippedEdges, translation)) {
+    return true;
+  }
   RendererDriver boundsDriver(renderer());
   const std::optional<Box2d> newBounds = boundsDriver.computeEntityRangeBounds(
       registry, layer.firstEntity(), layer.lastEntity(), viewport, surfaceFromCanvas,
@@ -793,8 +833,8 @@ bool CompositorController::canReuseTranslatedNonInteractionLayer(
     return false;
   }
   const Box2d stampBounds(newBounds->topLeft - translation, newBounds->bottomRight - translation);
-  return !PaddedLayerBoundsCrossCanvas(stampBounds, viewport) &&
-         !PaddedLayerBoundsCrossCanvas(*newBounds, viewport);
+  return CanReuseClippedOrFilteredMovedBounds(filtered, /*unclippedInteractionLayer=*/false,
+                                              stampBounds, *newBounds, viewport);
 }
 
 void CompositorController::updateTranslatedLayerComposeTransforms(
@@ -815,12 +855,12 @@ void CompositorController::updateTranslatedLayerComposeTransforms(
       continue;
     }
     const Transform2d snappedCanvasFromBitmap = WithoutComposeTranslationResidue(canvasFromBitmap);
-    const bool invalidFilteredMove =
-        !activeHints_.contains(layer.entity()) && instance.resolvedFilter.has_value() &&
-        !snappedCanvasFromBitmap.isIdentity() &&
+    const bool needsCanvasReuseCheck =
+        LayerClippedCanvasEdges(layer) != CompositorLayer::kClipEdgeNone ||
+        !activeHints_.contains(layer.entity());
+    if (needsCanvasReuseCheck && !snappedCanvasFromBitmap.isIdentity() &&
         !canReuseTranslatedNonInteractionLayer(registry, layer, viewport, surfaceFromCanvas,
-                                               snappedCanvasFromBitmap.translation());
-    if (invalidFilteredMove) {
+                                               snappedCanvasFromBitmap.translation())) {
       layer.markDirty();
       continue;
     }

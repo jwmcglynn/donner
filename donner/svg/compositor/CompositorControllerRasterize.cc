@@ -702,10 +702,12 @@ void CompositorController::rasterizeLayer(CompositorLayer& layer, const RenderVi
   if (geometry.offCanvas) {
     // A placeholder stands in for the tile of a layer with nothing on this canvas, which would
     // otherwise rasterize into a transparent canvas-sized texture.
-    layer.setBitmap(TransparentPlaceholderBitmap(),
-                    SurfaceFromLayerEntity(registry, layer.entity(), surfaceFromCanvas),
-                    CompositorLayer::PayloadRaster{.canvasSize = canvasSize,
-                                                   .surfaceFromCanvas = surfaceFromCanvas});
+    layer.setBitmap(
+        TransparentPlaceholderBitmap(),
+        SurfaceFromLayerEntity(registry, layer.entity(), surfaceFromCanvas),
+        CompositorLayer::PayloadRaster{.canvasSize = canvasSize,
+                                       .surfaceFromCanvas = surfaceFromCanvas,
+                                       .clippedCanvasEdges = CompositorLayer::kClipEdgeAll});
     layer.setGeneration(nextTileGeneration_++);
     layer.setOpacity(1.0);
     layer.setCanvasOffset(Vector2d::Zero());
@@ -766,9 +768,12 @@ void CompositorController::rasterizeLayer(CompositorLayer& layer, const RenderVi
   // it, from a shape-changing transform, which re-rasterizes.
   const Transform2d surfaceFromEntity =
       SurfaceFromLayerEntity(registry, layer.entity(), surfaceFromCanvas);
-  const CompositorLayer::PayloadRaster payloadRaster{.canvasSize = canvasSize,
-                                                     .surfaceFromCanvas = surfaceFromCanvas,
-                                                     .styleWorkIncomplete = styleWork_->rejected()};
+  const CompositorLayer::PayloadRaster payloadRaster{
+      .canvasSize = canvasSize,
+      .surfaceFromCanvas = surfaceFromCanvas,
+      .styleWorkIncomplete = styleWork_->rejected(),
+      .clippedCanvasEdges = geometry.clippedCanvasEdges,
+  };
   if (!SetLayerPayloadFromOffscreen(layer, *offscreen, surfaceFromEntity, payloadRaster)) {
     const bool failedAlone = refusedTileCannotFitAlone(attempt, *offscreen);
     recordLayerAllocationFailure(layer, previousImmediatePlan, immediatePlan, canvasSize,
@@ -873,6 +878,7 @@ bool CompositorController::rasterizeLayerDamage(CompositorLayer& layer,
       .canvasSize = BitmapDimensionsForViewport(viewport),
       .surfaceFromCanvas = surfaceFromCanvas,
       .styleWorkIncomplete = styleWork_->rejected() || layer.styleWorkIncomplete(),
+      .clippedCanvasEdges = geometry.clippedCanvasEdges,
   };
   if (!SetLayerPayloadFromOffscreen(layer, *offscreen, surfaceFromEntity, raster)) {
     discardFailedOffscreen(std::move(offscreen));
@@ -1045,6 +1051,7 @@ bool CompositorController::composeMaskedOwnerFromPieces(CompositorLayer& owner,
       .canvasSize = BitmapDimensionsForViewport(viewport),
       .surfaceFromCanvas = surfaceFromCanvas,
       .styleWorkIncomplete = styleWork_->rejected() || pieces.styleWorkIncomplete,
+      .clippedCanvasEdges = geometry.clippedCanvasEdges,
   };
   if (!SetLayerPayloadFromOffscreen(owner, *offscreen, surfaceFromEntity, raster)) {
     discardFailedOffscreen(std::move(offscreen));

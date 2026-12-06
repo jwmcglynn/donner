@@ -1845,6 +1845,227 @@ TEST_F(CompositorGoldenTest, UseInsidePatternOrMarkerPrecedingTargetLayerRedraws
   }
 }
 
+TEST_F(CompositorGoldenTest, MovingAncestorRevealsClippedDescendantLayer) {
+  struct Case {
+    const char* name;
+    std::string_view document;
+    double dx;
+  };
+
+  constexpr std::string_view kPartlyOffCanvas = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+      <rect width="96" height="96" fill="white"/>
+      <g id="anc">
+        <rect x="64" y="16" width="16" height="16" fill="#444"/>
+        <g id="child" opacity="0.5">
+          <rect x="-20" y="16" width="40" height="40" fill="#e44"/>
+        </g>
+      </g>
+    </svg>)svg";
+
+  constexpr std::string_view kWhollyOffCanvas = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+      <rect width="96" height="96" fill="white"/>
+      <g id="anc">
+        <rect x="64" y="16" width="16" height="16" fill="#444"/>
+        <g id="child" opacity="0.5">
+          <rect x="-60" y="16" width="40" height="40" fill="#2a8"/>
+        </g>
+      </g>
+    </svg>)svg";
+
+  RenderViewport squareViewport;
+  squareViewport.size = Vector2d(96, 96);
+  squareViewport.devicePixelRatio = 1.0;
+
+  // 1. Unpromoted ancestor moving partly-clipped and wholly-off-canvas mandatory descendants.
+  constexpr std::array<Case, 2> ancestorCases = {{
+      {"partly_off_canvas_ancestor", kPartlyOffCanvas, 30.0},
+      {"wholly_off_canvas_ancestor", kWhollyOffCanvas, 80.0},
+  }};
+  for (const Case& testCase : ancestorCases) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = parseDocument(testCase.document);
+    CompositorController compositor(document, renderer_);
+    compositor.renderFrame(squareViewport);
+    auto ancestor = document.querySelector("#anc");
+    auto child = document.querySelector("#child");
+    ASSERT_THAT(ancestor, testing::Optional(testing::_));
+    ASSERT_THAT(child, testing::Optional(testing::_));
+    const CompositorLayer* childLayer =
+        compositor.findLayerForTest(child->unsafeEntityHandle().entity());
+    ASSERT_THAT(childLayer, testing::NotNull());
+    ASSERT_TRUE(childLayer->payloadRaster().has_value());
+    EXPECT_NE(childLayer->payloadRaster()->clippedCanvasEdges, CompositorLayer::kClipEdgeNone);
+
+    ancestor->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(testCase.dx, 0.0));
+    compositor.renderFrame(squareViewport);
+    const RendererBitmap composited = renderer_.takeSnapshot();
+
+    RendererDriver driver(renderer_);
+    driver.draw(document);
+    const RendererBitmap reference = renderer_.takeSnapshot();
+
+    editor::tests::CompareBitmapToBitmap(composited, reference,
+                                         std::string("reveal_clipped_") + testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // 2. Clipped mandatory layer promoted to ActiveDrag after Frame 1 must re-rasterize unclipped
+  //    when dragged into view, then reuse its unclipped payload on subsequent drag frames.
+  constexpr std::array<Case, 2> promotedChildCases = {{
+      {"partly_off_canvas_promoted_child", kPartlyOffCanvas, 30.0},
+      {"wholly_off_canvas_promoted_child", kWhollyOffCanvas, 80.0},
+  }};
+  for (const Case& testCase : promotedChildCases) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = parseDocument(testCase.document);
+    CompositorController compositor(document, renderer_);
+    compositor.renderFrame(squareViewport);
+    auto child = document.querySelector("#child");
+    ASSERT_THAT(child, testing::Optional(testing::_));
+    const Entity childEntity = child->unsafeEntityHandle().entity();
+    const CompositorLayer* childLayer = compositor.findLayerForTest(childEntity);
+    ASSERT_THAT(childLayer, testing::NotNull());
+    ASSERT_TRUE(childLayer->payloadRaster().has_value());
+    EXPECT_NE(childLayer->payloadRaster()->clippedCanvasEdges, CompositorLayer::kClipEdgeNone);
+
+    ASSERT_EQ(compositor.promoteEntity(childEntity, InteractionHint::ActiveDrag),
+              CompositorController::PromoteResult::PromotedLayer);
+    ASSERT_TRUE(compositor.isPromoted(childEntity));
+
+    child->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(testCase.dx, 0.0));
+    compositor.renderFrame(squareViewport);
+    const RendererBitmap firstDrag = renderer_.takeSnapshot();
+    RendererDriver driver(renderer_);
+    driver.draw(document);
+    const RendererBitmap firstRef = renderer_.takeSnapshot();
+    editor::tests::CompareBitmapToBitmap(firstDrag, firstRef,
+                                         std::string("reveal_clipped_") + testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
+
+    childLayer = compositor.findLayerForTest(childEntity);
+    ASSERT_THAT(childLayer, testing::NotNull());
+    ASSERT_TRUE(childLayer->payloadRaster().has_value());
+    EXPECT_EQ(childLayer->payloadRaster()->clippedCanvasEdges, CompositorLayer::kClipEdgeNone);
+    const uint64_t unclippedGen = childLayer->generation();
+
+    child->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(testCase.dx + 6.0, 0.0));
+    compositor.renderFrame(squareViewport);
+    const RendererBitmap secondDrag = renderer_.takeSnapshot();
+    driver.draw(document);
+    const RendererBitmap secondRef = renderer_.takeSnapshot();
+    editor::tests::CompareBitmapToBitmap(secondDrag, secondRef,
+                                         std::string("reveal_clipped_reuse_") + testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
+    childLayer = compositor.findLayerForTest(childEntity);
+    ASSERT_THAT(childLayer, testing::NotNull());
+    EXPECT_EQ(childLayer->generation(), unclippedGen)
+        << "once re-rasterized unclipped, further drag frames must reuse the cached payload";
+  }
+
+  // 3. Unclipped mandatory layer preserves its cached generation on ancestor translation.
+  {
+    SCOPED_TRACE("unclipped_layer_reuses_generation");
+    SVGDocument document = parseDocument(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+        <rect width="96" height="96" fill="white"/>
+        <g id="anc">
+          <g id="child" opacity="0.5">
+            <rect x="16" y="16" width="40" height="40" fill="#48c"/>
+          </g>
+        </g>
+      </svg>)svg");
+    CompositorController compositor(document, renderer_);
+    compositor.renderFrame(squareViewport);
+    auto ancestor = document.querySelector("#anc");
+    auto child = document.querySelector("#child");
+    ASSERT_THAT(ancestor, testing::Optional(testing::_));
+    ASSERT_THAT(child, testing::Optional(testing::_));
+    const Entity childEntity = child->unsafeEntityHandle().entity();
+    const CompositorLayer* childLayer = compositor.findLayerForTest(childEntity);
+    ASSERT_THAT(childLayer, testing::NotNull());
+    ASSERT_TRUE(childLayer->payloadRaster().has_value());
+    EXPECT_EQ(childLayer->payloadRaster()->clippedCanvasEdges, CompositorLayer::kClipEdgeNone);
+    const uint64_t initialGen = childLayer->generation();
+
+    ancestor->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(12.0, 0.0));
+    compositor.renderFrame(squareViewport);
+    const RendererBitmap composited = renderer_.takeSnapshot();
+    RendererDriver driver(renderer_);
+    driver.draw(document);
+    const RendererBitmap reference = renderer_.takeSnapshot();
+    editor::tests::CompareBitmapToBitmap(composited, reference, "reveal_clipped_unclipped_reuse",
+                                         editor::tests::PixelmatchIdentityParams());
+    childLayer = compositor.findLayerForTest(childEntity);
+    ASSERT_THAT(childLayer, testing::NotNull());
+    EXPECT_EQ(childLayer->generation(), initialGen);
+  }
+
+  // 4. Multi-step reveal: off-canvas -> still off-canvas (reuses placeholder) -> partly on-canvas
+  //    -> wholly on-canvas -> further move on-canvas (returns to cached generation reuse).
+  {
+    SCOPED_TRACE("multi_step_off_to_on_canvas_reveal");
+    SVGDocument document = parseDocument(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+        <rect width="96" height="96" fill="white"/>
+        <g id="anc">
+          <g id="child" opacity="0.5">
+            <rect x="-80" y="16" width="40" height="40" fill="#2a8"/>
+          </g>
+        </g>
+      </svg>)svg");
+    CompositorController compositor(document, renderer_);
+    compositor.renderFrame(squareViewport);
+    auto ancestor = document.querySelector("#anc");
+    auto child = document.querySelector("#child");
+    ASSERT_THAT(ancestor, testing::Optional(testing::_));
+    ASSERT_THAT(child, testing::Optional(testing::_));
+    const Entity childEntity = child->unsafeEntityHandle().entity();
+    const CompositorLayer* childLayer = compositor.findLayerForTest(childEntity);
+    ASSERT_THAT(childLayer, testing::NotNull());
+    ASSERT_TRUE(childLayer->payloadRaster().has_value());
+    EXPECT_NE(childLayer->payloadRaster()->clippedCanvasEdges, CompositorLayer::kClipEdgeNone);
+    const uint64_t offCanvasGen = childLayer->generation();
+
+    auto verifyStep = [&](double dx, const char* label) {
+      SCOPED_TRACE(label);
+      ancestor->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(dx, 0.0));
+      compositor.renderFrame(squareViewport);
+      const RendererBitmap composited = renderer_.takeSnapshot();
+      RendererDriver driver(renderer_);
+      driver.draw(document);
+      const RendererBitmap reference = renderer_.takeSnapshot();
+      editor::tests::CompareBitmapToBitmap(composited, reference, label,
+                                           editor::tests::PixelmatchIdentityParams());
+      return compositor.findLayerForTest(childEntity);
+    };
+
+    // Still wholly off-canvas (x=-70..-30): reuses placeholder generation.
+    childLayer = verifyStep(10.0, "reveal_step_still_off_canvas");
+    ASSERT_THAT(childLayer, testing::NotNull());
+    EXPECT_EQ(childLayer->generation(), offCanvasGen);
+    EXPECT_NE(childLayer->payloadRaster()->clippedCanvasEdges, CompositorLayer::kClipEdgeNone);
+
+    // Partly on-canvas (x=-20..20): re-rasterizes, still clipped.
+    childLayer = verifyStep(60.0, "reveal_step_partly_on_canvas");
+    ASSERT_THAT(childLayer, testing::NotNull());
+    EXPECT_NE(childLayer->generation(), offCanvasGen);
+    EXPECT_NE(childLayer->payloadRaster()->clippedCanvasEdges, CompositorLayer::kClipEdgeNone);
+
+    // Wholly on-canvas (x=20..60): re-rasterizes unclipped.
+    childLayer = verifyStep(100.0, "reveal_step_wholly_on_canvas");
+    ASSERT_THAT(childLayer, testing::NotNull());
+    EXPECT_EQ(childLayer->payloadRaster()->clippedCanvasEdges, CompositorLayer::kClipEdgeNone);
+    const uint64_t onCanvasGen = childLayer->generation();
+
+    // Further on-canvas move (x=30..70): returns to cached generation reuse.
+    childLayer = verifyStep(110.0, "reveal_step_on_canvas_reuse");
+    ASSERT_THAT(childLayer, testing::NotNull());
+    EXPECT_EQ(childLayer->generation(), onCanvasGen);
+  }
+}
+
 TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
   constexpr std::string_view kInitialSource = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">

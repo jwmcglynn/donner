@@ -38,6 +38,9 @@ struct LayerRasterGeometry {
   /// The content is provably empty or bounded wholly outside the canvas, so it has no pixels to
   /// retain.
   bool offCanvas = false;
+  /// Bitmask of canvas edges (`CompositorLayer::kClipEdge*`) that clipped the rasterized region
+  /// (or `kClipEdgeAll` for off-canvas placeholders and unbounded fallback tiles).
+  uint8_t clippedCanvasEdges = CompositorLayer::kClipEdgeNone;
 };
 
 inline constexpr std::uint64_t kMaximumInteractionTilePixels = 4ULL * 1024 * 1024;
