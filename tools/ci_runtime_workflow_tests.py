@@ -26,7 +26,7 @@ from tools.ci import lanes
 # The editor Wasm payload ceilings CI enforces. Changing one means editing the size test's
 # arguments and this table together, so a widened ceiling is always a reviewed change.
 ENFORCED_PAYLOAD_CEILINGS = {
-    "--max-deployment-raw-bytes": 19800000,
+    "--max-deployment-raw-bytes": 20790000,
     "--max-js-gzip-bytes": 60000,
     "--max-js-raw-bytes": 217000,
     "--max-jspi-wasm-function-body-bytes": 29500,

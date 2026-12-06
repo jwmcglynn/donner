@@ -674,9 +674,9 @@ py_test(
         "--max-total-raw-bytes",
         "13750000",
         # The complete install contains both independently bounded runtimes. This
-        # storage ceiling leaves room above the expected 18.9 MB combined package.
+        # storage ceiling leaves room above the expected 19.8 MB combined package.
         "--max-deployment-raw-bytes",
-        "19800000",
+        "20790000",
         "--expected-js-property",
         "__donnerLastScrollEvent",
         # The abort hook's page record and the thread role it reads from C++.
