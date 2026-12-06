@@ -87,7 +87,7 @@ class McpDelivery(NativeResourceFixture, DeliveryChecks):
         message = json.loads(response)
         self.assertEqual(message["jsonrpc"], "2.0", message)
         self.assertEqual(message["id"], 7, message)
-        self.assertEqual(message["result"]["serverInfo"]["name"], "donner-editor-control", message)
+        self.assertEqual(message["result"]["serverInfo"]["name"], "donner-editor", message)
 
 
 if __name__ == "__main__":
