@@ -69,9 +69,11 @@ TEST(RequiredExtensionsSupportedTest, AnyAsciiWhitespaceSeparatesTokens) {
   EXPECT_THAT("\t https://example.test/a\n\r https://example.test/b \f", IsSupportedBy(kDeclared));
 }
 
-TEST(RequiredExtensionsSupportedTest, BlankValuePasses) {
-  EXPECT_THAT("", IsSupportedBy(std::vector<RcString>{}));
-  EXPECT_THAT(" \t\n ", IsSupportedBy(std::vector<RcString>{}));
+TEST(RequiredExtensionsSupportedTest, BlankValueFails) {
+  EXPECT_THAT("", Not(IsSupportedBy(std::vector<RcString>{})));
+  EXPECT_THAT(" \t\n ", Not(IsSupportedBy(std::vector<RcString>{})));
+  EXPECT_THAT("", Not(IsSupportedBy(kDeclared)));
+  EXPECT_THAT(" \t\n\r\f ", Not(IsSupportedBy(kDeclared)));
 }
 
 TEST(RequiredExtensionsSupportedTest, ComparesBytesExactly) {
@@ -201,14 +203,32 @@ TEST(EvaluateConditionalProcessingTest, NonEmptyRequiredExtensionsEvaluatesToFal
   EXPECT_THAT(conditional, Not(EvaluatesToTrue()));
 }
 
-TEST(EvaluateConditionalProcessingTest, EmptyRequiredExtensionsEvaluatesToTrue) {
-  // Per SVG 1.1, an empty requiredExtensions list evaluates to true.
+TEST(EvaluateConditionalProcessingTest, EmptyRequiredExtensionsEvaluatesToFalse) {
+  // Per SVG 2 section 5.6.4, a present but empty or whitespace-only requiredExtensions evaluates to
+  // false, while an absent attribute evaluates to true.
+  const std::vector<RcString> languages = {RcString("en")};
+  const ConditionalProcessingContext context{.userLanguages = languages,
+                                             .supportedExtensions = kDeclared};
+
   ConditionalProcessingComponent conditional;
-  conditional.requiredExtensions = "";
   EXPECT_THAT(conditional, EvaluatesToTrue());
+  EXPECT_THAT(conditional, EvaluatesToTrueWith(context));
+
+  conditional.requiredExtensions = "";
+  EXPECT_THAT(conditional, Not(EvaluatesToTrue()));
+  EXPECT_THAT(conditional, Not(EvaluatesToTrueWith(context)));
 
   conditional.requiredExtensions = "  ";
+  EXPECT_THAT(conditional, Not(EvaluatesToTrue()));
+  EXPECT_THAT(conditional, Not(EvaluatesToTrueWith(context)));
+
+  conditional.requiredExtensions = "\t\n\r ";
+  EXPECT_THAT(conditional, Not(EvaluatesToTrue()));
+  EXPECT_THAT(conditional, Not(EvaluatesToTrueWith(context)));
+
+  conditional.requiredExtensions = std::nullopt;
   EXPECT_THAT(conditional, EvaluatesToTrue());
+  EXPECT_THAT(conditional, EvaluatesToTrueWith(context));
 }
 
 TEST(EvaluateConditionalProcessingTest, SystemLanguageEvaluatedAgainstUserLanguage) {
@@ -230,6 +250,9 @@ TEST(EvaluateConditionalProcessingTest, AllPresentAttributesMustEvaluateToTrue) 
   EXPECT_THAT(conditional, Not(EvaluatesToTrue()));
 
   conditional.requiredExtensions = "";
+  EXPECT_THAT(conditional, Not(EvaluatesToTrue()));
+
+  conditional.requiredExtensions = std::nullopt;
   EXPECT_THAT(conditional, EvaluatesToTrue());
 }
 

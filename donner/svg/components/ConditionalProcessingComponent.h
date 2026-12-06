@@ -31,9 +31,9 @@ struct ConditionalProcessingComponent {
 
   /**
    * Raw `requiredExtensions` attribute value, a whitespace-separated list of extension IRIs. It
-   * evaluates to true when every IRI is one the host declared with \ref
-   * SVGDocument::setSupportedExtensions; by default none is declared, so any non-blank value
-   * evaluates to false.
+   * evaluates to true when it contains at least one IRI and every IRI is one the host declared
+   * with \ref SVGDocument::setSupportedExtensions; an empty or whitespace-only value evaluates to
+   * false per SVG 2 section 5.6.4, while an absent attribute evaluates to true.
    */
   std::optional<RcString> requiredExtensions;
 
@@ -68,10 +68,11 @@ struct ConditionalProcessingContext {
 std::vector<RcString> NormalizeSupportedExtensions(std::vector<RcString> extensions);
 
 /**
- * Evaluates a `requiredExtensions` attribute value: true when the value is blank, or when every
- * token, separated by ASCII whitespace (space, tab, line feed, vertical tab, form feed and
- * carriage return), equals, byte for byte, an entry of \p supportedExtensions. Runs in
- * time linear in the value's length times the logarithm of the declared list's size.
+ * Evaluates a present `requiredExtensions` attribute value: true when the value contains at least
+ * one token separated by ASCII whitespace (space, tab, line feed, vertical tab, form feed and
+ * carriage return) and every token equals, byte for byte, an entry of \p supportedExtensions.
+ * An empty or whitespace-only value evaluates to false per SVG 2 section 5.6.4. Runs in time linear
+ * in the value's length times the logarithm of the declared list's size.
  *
  * @param requiredExtensions Raw attribute value.
  * @param supportedExtensions Declared extensions, normalized by \ref NormalizeSupportedExtensions.

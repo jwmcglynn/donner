@@ -6,9 +6,11 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
@@ -92,6 +94,68 @@ TEST(RequiredExtensionsTests, OrdinaryElementRendersOnlyWhenDeclared) {
       Render(rect, {RcString(kRenderTargetExtension)}),
       Render(std::string(kGreen) + "<rect x='4' y='4' width='8' height='8' fill='#2050d0'/>"),
       "required_extensions_element_shown", PixelmatchIdentityParams());
+}
+
+TEST(RequiredExtensionsTests, EmptyAndWhitespaceRequiredExtensionsEvaluateToFalse) {
+  constexpr std::array<std::pair<std::string_view, std::string_view>, 3> kBlankCases = {{
+      {"", "empty"},
+      {" ", "space"},
+      {"\t\n\r ", "whitespace"},
+  }};
+  for (const auto& [blank, label] : kBlankCases) {
+    SCOPED_TRACE(label);
+    const std::string suffix = "_" + std::string(label);
+    // Inside <switch>, an empty or whitespace-only requiredExtensions child is skipped in favor
+    // of the fallback, even when the host has declared extensions.
+    CompareBitmapToBitmap(Render(SwitchRequiring(blank)), Render(kGreen),
+                          "required_extensions_switch_blank" + suffix, PixelmatchIdentityParams());
+    CompareBitmapToBitmap(Render(SwitchRequiring(blank), {RcString(kRenderTargetExtension)}),
+                          Render(kGreen), "required_extensions_switch_blank_declared" + suffix,
+                          PixelmatchIdentityParams());
+
+    // On a direct shape, an empty or whitespace-only requiredExtensions hides the shape.
+    const std::string rect = std::string(kGreen) +
+                             "<rect x='4' y='4' width='8' height='8' fill='#2050d0' "
+                             "requiredExtensions='" +
+                             std::string(blank) + "'/>";
+    CompareBitmapToBitmap(Render(rect), Render(kGreen), "required_extensions_shape_blank" + suffix,
+                          PixelmatchIdentityParams());
+    CompareBitmapToBitmap(Render(rect, {RcString(kRenderTargetExtension)}), Render(kGreen),
+                          "required_extensions_shape_blank_declared" + suffix,
+                          PixelmatchIdentityParams());
+  }
+
+  // An absent requiredExtensions attribute still evaluates to true on <switch> and direct shapes,
+  // including when another conditional-processing attribute is present and after removing an empty
+  // requiredExtensions attribute.
+  const RendererBitmap kGreenWithBlueBox =
+      Render(std::string(kGreen) + "<rect x='4' y='4' width='8' height='8' fill='#2050d0'/>");
+  CompareBitmapToBitmap(
+      Render("<switch><rect width='16' height='16' fill='#2050d0' systemLanguage='en'/>"
+             "<rect width='16' height='16' fill='#20c040'/></switch>"),
+      Render(kBlue), "required_extensions_switch_absent", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(
+      Render(std::string(kGreen) +
+             "<rect x='4' y='4' width='8' height='8' fill='#2050d0' systemLanguage='en'/>"),
+      kGreenWithBlueBox, "required_extensions_shape_absent_with_system_language",
+      PixelmatchIdentityParams());
+
+  std::optional<SVGDocument> document =
+      Parse(std::string(kGreen) +
+            "<rect id='shape' x='4' y='4' width='8' height='8' fill='#2050d0' "
+            "requiredExtensions=''/>");
+  ASSERT_THAT(document, testing::Ne(std::nullopt));
+  Renderer renderer;
+  renderer.draw(*document);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), Render(kGreen),
+                        "required_extensions_shape_before_remove", PixelmatchIdentityParams());
+
+  std::optional<SVGElement> shape = document->querySelector("#shape");
+  ASSERT_THAT(shape, testing::Ne(std::nullopt));
+  shape->removeAttribute("requiredExtensions");
+  renderer.draw(*document);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), kGreenWithBlueBox,
+                        "required_extensions_shape_after_remove", PixelmatchIdentityParams());
 }
 
 TEST(RequiredExtensionsTests, ChangingDeclarationChangesNextRenderAndKeepsTheTree) {
