@@ -17,7 +17,9 @@ import {
   supervise,
 } from "./browser-watchdog.mjs";
 
-const { kStallGuardMs } = createRequire(import.meta.url)("./test-timing.cjs");
+const require = createRequire(import.meta.url);
+const { listWithRetries } = require("./browser-process-snapshot.cjs");
+const { kStallGuardMs } = require("./test-timing.cjs");
 // The test deadline in a case that asserts a different outcome (a stopped heartbeat, a teardown
 // cap, a clean exit) is only a backstop for a hang. It must never win the race against the
 // behavior under test, whatever the host load: a real Playwright run or a child start can take
@@ -609,7 +611,7 @@ test("a denied signal-zero probe survives one failed process listing", async () 
   const result = await superviseWithDeniedGroupProbe({
     cleanupProcesses: () => {
       if (++calls === 1) throw new Error("simulated ps timeout");
-      return processRows();
+      return listWithRetries(processRows);
     },
   });
   assert.equal(result.reason, null);
@@ -944,7 +946,7 @@ test("one failed final cleanup enumeration is retried", async () => {
     intervalMs: 5000,
     cleanupProcesses: () => {
       if (++calls === 1) throw new Error("simulated ps timeout");
-      return processRows();
+      return listWithRetries(processRows);
     },
   });
   assert.equal(result.reason, null);
@@ -1224,8 +1226,9 @@ test("unmeasured process tree survives a ten-second stall and fails past thirty 
           throw new Error("simulated 10.5s ps stall");
         }
         surviveClockMs += 100;
-        return processRows();
+        return [];
       },
+      cleanupProcesses: () => [],
     },
   );
   assert.equal(survived.reason, null);

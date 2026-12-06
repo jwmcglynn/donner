@@ -960,6 +960,7 @@ test("CI discovers Firefox, WebKit, and real Safari compatibility regressions", 
   const webkit = projects.get("webkit-geode-carousel");
   assert.ok(webkit, "missing WebKit Geode carousel project");
   assert.equal(webkit.use.browserName, "webkit");
+  assert.equal(webkit.timeout, 90000);
   assert.match(String(webkit.grep), /default editor runtime selection/);
   assert.match(
     String(webkit.grep),

@@ -37,6 +37,7 @@ const launchOptions = project.use.launchOptions || {};
 module.exports = {
   ...base,
   ...config,
+  globalTimeout: config.globalTimeout ?? 720000,
   testMatch: "**/*.spec.ts",
   testIgnore: [],
   metadata: { pinnedBrowsers: [engine] },

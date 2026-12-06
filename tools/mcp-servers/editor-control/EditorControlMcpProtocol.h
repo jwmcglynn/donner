@@ -42,8 +42,19 @@ void WriteMcpMessage(std::ostream& out, const nlohmann::json& message, FramingMo
 nlohmann::json HandleMcpRequest(EditorControlSession& session, const nlohmann::json& request,
                                 ToolProfile profile);
 
+/// Dispatch a single parsed JSON-RPC request, constructing @p session lazily only for
+/// `tools/call` requests.
+nlohmann::json HandleMcpRequest(std::optional<EditorControlSession>& session,
+                                const nlohmann::json& request, ToolProfile profile);
+
 /// Process framed JSON-RPC requests from @p in and write responses to @p out until EOF.
 void ProcessMcpStream(std::istream& in, std::ostream& out, EditorControlSession& session,
+                      const McpServerConfig& config = {});
+
+/// Process framed JSON-RPC requests from @p in and write responses to @p out until EOF,
+/// constructing @p session lazily only when a `tools/call` request arrives.
+void ProcessMcpStream(std::istream& in, std::ostream& out,
+                      std::optional<EditorControlSession>& session,
                       const McpServerConfig& config = {});
 
 }  // namespace donner::editor::mcp
