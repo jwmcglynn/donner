@@ -1816,6 +1816,76 @@ TEST_F(RendererGeodeTest, ClipStackFoldsOncePerPushedPolygon) {
   }
 }
 
+TEST_F(RendererGeodeTest, DisplacementMapFollowsAnisotropicScaleAndRotation) {
+  struct Case {
+    std::string_view name;
+    std::string_view filterAttrs;
+    std::string_view displacementScale;
+    std::string_view offsetAttrs;
+    std::string_view body;
+  };
+  const std::array<Case, 3> cases = {{
+      {
+          "anisotropic_scale_4_1",
+          R"svg(x="-1" y="-1" width="3" height="3")svg",
+          "8",
+          R"svg(dx="-4" dy="4")svg",
+          R"svg(<g transform="scale(4 1)"><rect x="6" y="20" width="8" height="8" fill="seagreen" filter="url(#f)"/></g>)svg",
+      },
+      {
+          "rotate_90",
+          R"svg(x="-1" y="-1" width="3" height="3")svg",
+          "8",
+          R"svg(dx="-4" dy="4")svg",
+          R"svg(<g transform="rotate(90 32 32)"><rect x="20" y="20" width="12" height="12" fill="seagreen" filter="url(#f)"/></g>)svg",
+      },
+      {
+          "obb_anisotropic_bounds",
+          R"svg(x="-1" y="-1" width="3" height="3" primitiveUnits="objectBoundingBox")svg",
+          "0.5",
+          R"svg(dx="-0.25" dy="0.25")svg",
+          R"svg(<rect x="32" y="24" width="32" height="16" fill="seagreen" filter="url(#f)"/>)svg",
+      },
+  }};
+
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    const auto makeSvg = [&](std::string_view primitives) {
+      return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"128\" height=\"64\">"
+             "<filter id=\"f\" " +
+             std::string(testCase.filterAttrs) + ">" + std::string(primitives) + "</filter>" +
+             std::string(testCase.body) + "</svg>";
+    };
+    std::optional<SVGDocument> actualDoc =
+        ParseFilterDocument(makeSvg("<feFlood flood-color=\"red\" result=\"map\"/>"
+                                    "<feDisplacementMap in=\"SourceGraphic\" in2=\"map\" scale=\"" +
+                                    std::string(testCase.displacementScale) +
+                                    "\" xChannelSelector=\"R\" yChannelSelector=\"G\"/>"));
+    std::optional<SVGDocument> expectedDoc =
+        ParseFilterDocument(makeSvg("<feOffset " + std::string(testCase.offsetAttrs) + "/>"));
+    ASSERT_THAT(actualDoc, testing::Optional(testing::_));
+    ASSERT_THAT(expectedDoc, testing::Optional(testing::_));
+
+    RendererGeode actualRenderer(sharedDevice());
+    (void)sharedDevice()->consumeReadbackStats();
+    actualRenderer.draw(*actualDoc);
+    const int frameReadbacks = sharedDevice()->consumeReadbackStats().count;
+    const RendererBitmap actual = actualRenderer.takeSnapshot();
+    ASSERT_THAT(actual.empty(), testing::IsFalse());
+    EXPECT_THAT(frameReadbacks, testing::Eq(0))
+        << "feDisplacementMap must remain GPU-resident with zero CPU readbacks";
+
+    RendererGeode expectedRenderer(sharedDevice());
+    expectedRenderer.draw(*expectedDoc);
+    const RendererBitmap expected = expectedRenderer.takeSnapshot();
+    ASSERT_THAT(expected.empty(), testing::IsFalse());
+
+    editor::tests::CompareBitmapToBitmap(actual, expected,
+                                         "geode_displacement_" + std::string(testCase.name),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // Filter passes reuse their parameter slots across frames and skip uploading bytes a slot already
 // holds. A document whose filter has the same passes with other parameters lands in the same slots
 // and binds the same textures, so its passes reuse every bind group; each changed parameter still
