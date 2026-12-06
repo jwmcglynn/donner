@@ -127,6 +127,11 @@ class Turnstile:
         # dependent job reads. The default keeps the gating lanes' fail-open behavior.
         self.fail_closed = environ.get("TURNSTILE_TIMEOUT_RESULT") == "skip"
         self.output = environ.get("GITHUB_OUTPUT") if self.fail_closed else None
+        self.explicit_priority = int(environ.get("TURNSTILE_PRIORITY") or "0")
+        self.priority_label = (environ.get("TURNSTILE_PRIORITY_LABEL") or "").strip()
+        self.auto_priority_prefixes = tuple(
+            (environ.get("TURNSTILE_AUTO_PRIORITY_PREFIXES") or "").split()
+        )
         self.client = client
         self.sleep = sleep
         self.clock = clock
@@ -134,6 +139,8 @@ class Turnstile:
         self.log = log
         # run id -> run attempt whose pool jobs have all finished.
         self.finished: dict[int, int] = {}
+        self.run_meta: dict[int, dict] = {}
+        self.pr_files_priority: dict[tuple[int, str], int] = {}
 
     def _url(self, path: str) -> str:
         return f"{self.api}/repos/{self.repo}/{path}"
@@ -165,8 +172,26 @@ class Turnstile:
         # The recorded window is now stale; the next response reports the new one.
         self.client.window = rate.RateLimit()
 
+    def _record_run_meta(self, run_id: int, run: dict) -> None:
+        prs = [
+            pr["number"]
+            for pr in run.get("pull_requests") or []
+            if isinstance(pr, dict) and isinstance(pr.get("number"), int)
+        ]
+        head_repo = run.get("head_repository")
+        self.run_meta[run_id] = {
+            "pr_numbers": prs,
+            "head_sha": run.get("head_sha") if isinstance(run.get("head_sha"), str) else "",
+            "head_branch": (
+                run.get("head_branch") if isinstance(run.get("head_branch"), str) else ""
+            ),
+            "head_repo": head_repo.get("full_name") if isinstance(head_repo, dict) else "",
+        }
+
     def workflow_ids(self) -> list[int]:
         me = self.client.get_json(self._url(f"actions/runs/{self.me}"))
+        if isinstance(me, dict):
+            self._record_run_meta(self.me, me)
         own = me.get("workflow_id") if isinstance(me, dict) else None
         if not isinstance(own, int):
             raise rate.ApiError(self._url(f"actions/runs/{self.me}"), 200, "no workflow_id")
@@ -200,11 +225,124 @@ class Turnstile:
             listed = body.get("workflow_runs") if isinstance(body, dict) else None
             if not isinstance(listed, list):
                 raise rate.ApiError(self._url("actions/workflows/runs"), 200, "malformed run list")
-            runs.update({run["id"]: int(run.get("run_attempt") or 1) for run in listed
-                         if isinstance(run.get("id"), int)})
+            for run in listed:
+                run_id = run.get("id")
+                if isinstance(run_id, int):
+                    runs[run_id] = int(run.get("run_attempt") or 1)
+                    self._record_run_meta(run_id, run)
             if len(listed) < PAGE_SIZE:
                 return runs
             page += 1
+
+    def _list_open_pulls(self) -> list[dict] | None:
+        pulls: list[dict] = []
+        page = 1
+        while True:
+            try:
+                listed = self.client.get_json(
+                    self._url(f"pulls?state=open&per_page={PAGE_SIZE}&page={page}")
+                )
+            except rate.ApiError:
+                return None
+            if not isinstance(listed, list):
+                return None
+            pulls.extend(pr for pr in listed if isinstance(pr, dict))
+            if len(listed) < PAGE_SIZE:
+                return pulls
+            page += 1
+
+    def _index_open_pulls(self, pulls: list[dict]):
+        by_number: dict[int, dict] = {}
+        by_sha: dict[str, dict] = {}
+        by_branch: dict[str, dict] = {}
+        for pr in pulls:
+            number = pr.get("number")
+            if isinstance(number, int):
+                by_number[number] = pr
+            head = pr.get("head")
+            if not isinstance(head, dict):
+                continue
+            sha = head.get("sha")
+            if isinstance(sha, str) and sha:
+                by_sha[sha] = pr
+            ref = head.get("ref")
+            head_repo = head.get("repo")
+            repo_name = head_repo.get("full_name") if isinstance(head_repo, dict) else ""
+            if isinstance(ref, str) and ref and repo_name == self.repo:
+                by_branch[ref] = pr
+        return by_number, by_sha, by_branch
+
+    def _match_open_pr(self, meta: dict, by_number: dict, by_sha: dict, by_branch: dict):
+        for pr_num in meta.get("pr_numbers") or ():
+            if pr_num in by_number:
+                return by_number[pr_num]
+        head_sha = meta.get("head_sha") or ""
+        if head_sha and head_sha in by_sha:
+            return by_sha[head_sha]
+        head_branch = meta.get("head_branch") or ""
+        head_repo = meta.get("head_repo") or ""
+        if head_branch and head_repo == self.repo and head_branch in by_branch:
+            return by_branch[head_branch]
+        return None
+
+    def _pr_files_match_prefixes(self, pr_num: int, head_sha: str) -> int:
+        key = (pr_num, head_sha)
+        if key in self.pr_files_priority:
+            return self.pr_files_priority[key]
+        try:
+            files = self.client.get_json(self._url(f"pulls/{pr_num}/files?per_page={PAGE_SIZE}"))
+        except rate.ApiError:
+            return 0
+        matched = (
+            isinstance(files, list)
+            and 0 < len(files) < PAGE_SIZE
+            and all(
+                isinstance(item, dict)
+                and isinstance(item.get("filename"), str)
+                and item["filename"].startswith(self.auto_priority_prefixes)
+                for item in files
+            )
+        )
+        priority = 1 if matched else 0
+        self.pr_files_priority[key] = priority
+        return priority
+
+    def _pr_priority(self, pr: dict) -> int:
+        if self.priority_label:
+            labels = [
+                lbl.get("name")
+                for lbl in pr.get("labels") or []
+                if isinstance(lbl, dict)
+            ]
+            if self.priority_label in labels:
+                return 1
+        if self.auto_priority_prefixes:
+            pr_num = pr.get("number")
+            head = pr.get("head")
+            head_sha = head.get("sha") if isinstance(head, dict) else None
+            if isinstance(pr_num, int) and isinstance(head_sha, str) and head_sha:
+                return self._pr_files_match_prefixes(pr_num, head_sha)
+        return 0
+
+    def _priorities(self, active_run_ids: list[int]) -> dict[int, int]:
+        if not self.priority_label and not self.auto_priority_prefixes:
+            return {}
+        pulls = self._list_open_pulls()
+        if pulls is None:
+            return {}
+        by_number, by_sha, by_branch = self._index_open_pulls(pulls)
+        result: dict[int, int] = {}
+        for run_id in active_run_ids:
+            meta = self.run_meta.get(run_id)
+            if not meta:
+                continue
+            pr = self._match_open_pr(meta, by_number, by_sha, by_branch)
+            if pr is None:
+                continue
+            priority = self._pr_priority(pr)
+            if priority:
+                result[run_id] = priority
+        return result
 
     def request(self, runs: dict[int, int]) -> dict:
         """The admission request, fetching job lists only for runs that may hold a slot."""
@@ -226,8 +364,22 @@ class Turnstile:
                 self.finished[run_id] = attempt
                 continue
             entries.append({"id": run_id, "jobs": jobs})
-        return {"capacity": self.capacity, "me": self.me, "pool": self.pool, "runs": entries,
-                "upstream": self.upstream, "grace_seconds": self.grace, "now": self.now()}
+        priorities = self._priorities([self.me] + [entry["id"] for entry in entries])
+        for entry in entries:
+            priority = priorities.get(entry["id"], 0)
+            if priority:
+                entry["priority"] = priority
+        my_priority = max(self.explicit_priority, priorities.get(self.me, 0))
+        return {
+            "capacity": self.capacity,
+            "me": self.me,
+            "my_priority": my_priority,
+            "pool": self.pool,
+            "runs": entries,
+            "upstream": self.upstream,
+            "grace_seconds": self.grace,
+            "now": self.now(),
+        }
 
     def now(self) -> float:
         """GitHub's time, from the last response's Date header, which the upstream grace compares

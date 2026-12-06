@@ -540,5 +540,156 @@ class WiringTests(unittest.TestCase):
         self.assertRegex(action, r'(?m)^  poll-seconds:\n(?:.*\n)*?\s+default: "60"')
 
 
+class _PriorityFakeActions(FakeActions):
+    """Fake Actions + Pulls API for priority-queue wait loop tests."""
+
+    def __init__(self, clock, runs, *, run_meta=None, open_pulls=None, pr_files=None):
+        super().__init__(clock, runs)
+        self.run_meta = dict(run_meta or {})
+        self.open_pulls = list(open_pulls or [])
+        self.pr_files = dict(pr_files or {})
+        self.pulls_error = False
+
+    def get_json(self, url):
+        path = url.split("/repos/owner/repo/", 1)[1]
+        if path.startswith("pulls?"):
+            self.requests += 1
+            self.urls.append(url)
+            if self.on_request:
+                self.on_request(self)
+            if self.pulls_error:
+                raise rate.ApiError(url, 502, "bad gateway")
+            return list(self.open_pulls)
+        files_match = re.fullmatch(r"pulls/(\d+)/files\?per_page=100", path)
+        if files_match:
+            self.requests += 1
+            self.urls.append(url)
+            if self.on_request:
+                self.on_request(self)
+            return list(self.pr_files.get(int(files_match.group(1)), []))
+        result = super().get_json(url)
+        if path == f"actions/runs/{_ME}" and _ME in self.run_meta:
+            result = {**result, **self.run_meta[_ME]}
+        elif path.startswith(f"actions/workflows/{_MAIN}/runs?status=in_progress"):
+            result = {
+                "workflow_runs": [
+                    {**entry, **self.run_meta.get(entry["id"], {})}
+                    for entry in result["workflow_runs"]
+                ]
+            }
+        return result
+
+
+class PriorityWaitTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = FakeClock()
+        self.logged = []
+
+    def _turnstile(self, api, **environ):
+        return turnstile.Turnstile(
+            _environ(**environ),
+            api,
+            sleep=self.clock.sleep,
+            clock=self.clock,
+            jitter=lambda: 0,
+            log=self.logged.append,
+        )
+
+    def test_priority_label_promotes_and_dynamically_reduces_deficit_on_later_poll(self):
+        # 1 active run + 3 older waiting runs (capacity 2). Initially unlabeled -> 4 blockers
+        # -> deficit 3 -> 180s poll. On poll 2 we gain the `ci:priority` label -> skip the 3
+        # waiting runs, leaving only 1 active run -> clear -> confirm in 10s -> admit.
+        runs = {
+            100: (1, "in_progress"),
+            200: (1, None),
+            201: (1, None),
+            202: (1, None),
+            _ME: (1, None),
+        }
+        run_meta = {
+            _ME: {
+                "pull_requests": [{"number": 77}],
+                "head_sha": "sha-me",
+                "head_branch": "feat/fast",
+                "head_repository": {"full_name": "owner/repo"},
+            },
+        }
+        open_pulls = [
+            {
+                "number": 77,
+                "labels": [],
+                "head": {"sha": "sha-me", "ref": "feat/fast", "repo": {"full_name": "owner/repo"}},
+            }
+        ]
+        api = _PriorityFakeActions(self.clock, runs, run_meta=run_meta, open_pulls=open_pulls)
+        polls = []
+
+        def add_label_on_second_poll(fake):
+            if "pulls?state=open" in fake.urls[-1]:
+                polls.append(1)
+                if len(polls) >= 2:
+                    fake.open_pulls[0]["labels"] = [{"name": "ci:priority"}]
+
+        api.on_request = add_label_on_second_poll
+        self.assertEqual(
+            self._turnstile(api, TURNSTILE_CAPACITY="2", TURNSTILE_PRIORITY_LABEL="ci:priority").run(),
+            0,
+        )
+        self.assertEqual(self.clock.slept, [180, 10])
+
+    def test_auto_priority_prefixes_promotes_pure_ci_pr_caches_files_and_skips_mixed_pr(self):
+        # Pure CI PR (77) is auto-promoted ahead of older waiting mixed PR (66), and
+        # /pulls/{n}/files is fetched only once per (pr_number, head_sha) across polls.
+        runs = {
+            100: (1, "in_progress"),
+            200: (1, None),
+            _ME: (1, None),
+        }
+        run_meta = {
+            200: {"pull_requests": [{"number": 66}], "head_sha": "sha-66"},
+            _ME: {"pull_requests": [{"number": 77}], "head_sha": "sha-77"},
+        }
+        open_pulls = [
+            {"number": 66, "labels": [], "head": {"sha": "sha-66", "ref": "mix"}},
+            {"number": 77, "labels": [], "head": {"sha": "sha-77", "ref": "ci-only"}},
+        ]
+        pr_files = {
+            66: [{"filename": ".github/workflows/main.yml"}, {"filename": "donner/svg/SVG.cc"}],
+            77: [{"filename": ".github/workflows/main.yml"}],
+        }
+        api = _PriorityFakeActions(
+            self.clock, runs, run_meta=run_meta, open_pulls=open_pulls, pr_files=pr_files
+        )
+        self.assertEqual(
+            self._turnstile(
+                api,
+                TURNSTILE_CAPACITY="2",
+                TURNSTILE_AUTO_PRIORITY_PREFIXES=".github/ tools/ci/",
+            ).run(),
+            0,
+        )
+        # Clear immediately (only 100 active; mixed PR 200 yields) -> 10s confirm -> admit.
+        self.assertEqual(self.clock.slept, [10])
+        files_urls = [u for u in api.urls if "/files?" in u]
+        self.assertEqual(files_urls.count("https://api.github.com/repos/owner/repo/pulls/77/files?per_page=100"), 1)
+        self.assertEqual(files_urls.count("https://api.github.com/repos/owner/repo/pulls/66/files?per_page=100"), 1)
+
+    def test_pulls_api_error_degrades_gracefully_to_normal_fifo(self):
+        runs = {100: (1, "in_progress"), _ME: (1, None)}
+        api = _PriorityFakeActions(self.clock, runs)
+        api.pulls_error = True
+        self.assertEqual(
+            self._turnstile(api, TURNSTILE_CAPACITY="2", TURNSTILE_PRIORITY_LABEL="ci:priority").run(),
+            0,
+        )
+        self.assertEqual(self.clock.slept, [10])
+
+    def test_empty_priority_config_makes_zero_pulls_api_calls(self):
+        runs = {100: (1, "in_progress"), _ME: (1, None)}
+        api = _PriorityFakeActions(self.clock, runs)
+        self.assertEqual(self._turnstile(api, TURNSTILE_CAPACITY="2").run(), 0)
+        self.assertFalse(any("/pulls" in u for u in api.urls))
+
+
 if __name__ == "__main__":
     unittest.main()

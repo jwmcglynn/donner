@@ -22,8 +22,8 @@ _LINUX_LANE = "linux-self-hosted"
 _OTHER_LANE = "other-self-hosted"
 _POOL = [_LINUX_LANE, _OTHER_LANE]
 
-# Two concurrent unified jobs to match cross-platform remote-execution capacity.
-_EXPECTED_CAPACITY = "2"
+# Three concurrent unified jobs to match cross-platform remote-execution capacity.
+_EXPECTED_CAPACITY = "3"
 
 
 def _runfile(path):
@@ -588,6 +588,154 @@ class TurnstileWiringTests(unittest.TestCase):
         self.assertIn("admission.workflow_ids(", self.loop)
         self.assertIn("admission.decide(", self.loop)
         self.assertNotIn('$wanted[] | select($w.path | endswith("/" + .))', self.action)
+
+    def test_priority_queue_wiring_and_action_defaults(self):
+        usage = self._turnstile_usages(self.workflows["main.yml"])[_LINUX_LANE]
+        self.assertRegex(usage, r"(?m)^\s+priority-label:\s*ci:priority$")
+        self.assertIn("auto-priority-prefixes:", usage)
+        self.assertRegex(self.action, r'priority:\n(?:.*\n)*?\s+default: "0"')
+        self.assertRegex(self.action, r'priority-label:\n(?:.*\n)*?\s+default: ""')
+        self.assertRegex(self.action, r'auto-priority-prefixes:\n(?:.*\n)*?\s+default: ""')
+        self.assertIn("TURNSTILE_PRIORITY: ${{ inputs.priority }}", self.action)
+        self.assertIn("TURNSTILE_PRIORITY_LABEL: ${{ inputs.priority-label }}", self.action)
+        self.assertIn(
+            "TURNSTILE_AUTO_PRIORITY_PREFIXES: ${{ inputs.auto-priority-prefixes }}", self.action
+        )
+
+
+class PriorityQueueAdmissionTests(unittest.TestCase):
+    """Priority-ordered admission skips waiting normal runs without over-admitting."""
+
+    def test_high_priority_newcomer_skips_waiting_normal_runs_but_counts_active(self):
+        runs = [
+            _run(10, _jobs((_LINUX_LANE, "in_progress"))),
+            _run(20, _jobs(("gatekeeper", "completed"))),  # ABSENT (waiting)
+            _run(30, _jobs(("gatekeeper", "completed"))),  # ABSENT (waiting)
+        ]
+        decision = admission.decide({
+            "capacity": 2,
+            "me": 200,
+            "my_priority": 1,
+            "pool": [_LINUX_LANE],
+            "runs": runs,
+        })
+        self.assertEqual(
+            decision,
+            {"occupancy": 1, "admit": True, "blockers": ["10 (active)"]},
+        )
+
+        # At capacity 1, the active run still blocks the high-priority newcomer.
+        blocked = admission.decide({
+            "capacity": 1,
+            "me": 200,
+            "my_priority": 1,
+            "pool": [_LINUX_LANE],
+            "runs": runs,
+        })
+        self.assertEqual(
+            blocked,
+            {"occupancy": 1, "admit": False, "blockers": ["10 (active)"]},
+        )
+
+    def test_older_waiting_normal_run_yields_to_newer_high_priority_run(self):
+        runs = [
+            _run(10, _jobs((_LINUX_LANE, "in_progress"))),
+            {"id": 200, "priority": 1, "jobs": _jobs(("gatekeeper", "completed"))},
+        ]
+        decision = admission.decide({
+            "capacity": 2,
+            "me": 45,
+            "my_priority": 0,
+            "pool": [_LINUX_LANE],
+            "runs": runs,
+        })
+        self.assertEqual(
+            decision,
+            {
+                "occupancy": 2,
+                "admit": False,
+                "blockers": ["200 (absent, priority=1)", "10 (active)"],
+            },
+        )
+
+    def test_concurrent_high_priority_runs_preserve_strict_fifo_by_run_id(self):
+        runs = [
+            {"id": 150, "priority": 1, "jobs": _jobs(("gatekeeper", "completed"))},
+            {"id": 250, "priority": 1, "jobs": _jobs(("gatekeeper", "completed"))},
+        ]
+        # Older high-priority run (150) blocks us (200), newer (250) yields to us.
+        decision = admission.decide({
+            "capacity": 1,
+            "me": 200,
+            "my_priority": 1,
+            "pool": [_LINUX_LANE],
+            "runs": runs,
+        })
+        self.assertEqual(
+            decision,
+            {
+                "occupancy": 1,
+                "admit": False,
+                "blockers": ["150 (absent, priority=1)"],
+            },
+        )
+
+    def test_committed_normal_run_after_turnstile_success_still_holds_slot(self):
+        committed_jobs = {
+            "jobs": [
+                {
+                    "name": f"{_LINUX_LANE}-turnstile",
+                    "status": "completed",
+                    "conclusion": "success",
+                },
+                {"name": _LINUX_LANE, "status": "queued"},
+            ]
+        }
+        waiting_jobs = {
+            "jobs": [
+                {
+                    "name": f"{_LINUX_LANE}-turnstile",
+                    "status": "in_progress",
+                    "conclusion": None,
+                },
+                {"name": _LINUX_LANE, "status": "queued"},
+            ]
+        }
+        decision = admission.decide({
+            "capacity": 1,
+            "me": 200,
+            "my_priority": 1,
+            "pool": [_LINUX_LANE],
+            "runs": [_run(40, committed_jobs), _run(41, waiting_jobs)],
+        })
+        self.assertEqual(
+            decision,
+            {"occupancy": 1, "admit": False, "blockers": ["40 (pending)"]},
+        )
+
+    def test_committed_normal_run_in_absent_handoff_window_still_holds_slot(self):
+        # Between `<pool>-turnstile` completing with success and GitHub listing `<pool>`,
+        # the run's pool state is ABSENT, yet its slot is already committed.
+        handoff_jobs = {
+            "jobs": [
+                {
+                    "name": f"{_LINUX_LANE}-turnstile",
+                    "status": "completed",
+                    "conclusion": "success",
+                },
+            ]
+        }
+        decision = admission.decide({
+            "capacity": 1,
+            "me": 200,
+            "my_priority": 1,
+            "pool": [_LINUX_LANE],
+            "runs": [_run(40, handoff_jobs)],
+        })
+        self.assertEqual(
+            decision,
+            {"occupancy": 1, "admit": False, "blockers": ["40 (absent)"]},
+        )
 
 
 if __name__ == "__main__":

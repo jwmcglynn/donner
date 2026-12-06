@@ -116,6 +116,25 @@ inputs:
       queue notices the pool draining.
     required: false
     default: "300"
+  priority:
+    description: >-
+      Optional integer base priority for this run. Higher values are admitted
+      ahead of waiting lower-priority runs while still respecting active and
+      already-committed slots.
+    required: false
+    default: "0"
+  priority-label:
+    description: >-
+      Optional pull-request label granting priority 1 (for example
+      "ci:priority"). Empty disables label-based priority lookup.
+    required: false
+    default: ""
+  auto-priority-prefixes:
+    description: >-
+      Optional whitespace-separated path prefixes whose pure-CI pull requests
+      automatically receive priority 1. Empty disables file-prefix lookup.
+    required: false
+    default: ""
 
 outputs:
   admitted:
@@ -143,5 +162,8 @@ runs:
         TURNSTILE_POLL_SECONDS: ${{ inputs.poll-seconds }}
         TURNSTILE_CONFIRM_SECONDS: ${{ inputs.confirm-seconds }}
         TURNSTILE_MAX_POLL_SECONDS: ${{ inputs.max-poll-seconds }}
+        TURNSTILE_PRIORITY: ${{ inputs.priority }}
+        TURNSTILE_PRIORITY_LABEL: ${{ inputs.priority-label }}
+        TURNSTILE_AUTO_PRIORITY_PREFIXES: ${{ inputs.auto-priority-prefixes }}
         TURNSTILE_ACTION_PATH: ${{ github.action_path }}
       run: python3 "${TURNSTILE_ACTION_PATH}/turnstile.py"
