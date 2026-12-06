@@ -831,6 +831,9 @@ private:
   std::optional<float> nextActiveAnimationWakeSeconds();
   float motionTimelineDockHeight(float workspaceHeight) const;
   bool editingMotionTimeline() const { return motionTimelineOpen_ && !animationPreview_; }
+  bool motionLoopPlaying() const {
+    return editingMotionTimeline() && !motionPaused_ && motionLoop_;
+  }
   bool animationClockActive() const { return animationPreview_ || motionTimelineOpen_; }
   bool canToggleMotionTimeline() const;
   void toggleMotionTimeline();
@@ -879,16 +882,34 @@ private:
   void stepMotionKey(const MotionLayer* active, bool forward);
   void renderMotionRecordControl(const MotionLayer* active, float x, float y);
   void renderMotionTransport(float width, float top, const MotionLayer* active);
+  void handleMotionTimelineShortcuts(const MotionLayer* active);
+  bool consumeMotionTimelineDeleteShortcut();
+  bool handleMotionNavigationShortcut(const MotionLayer* active, bool shift);
+  void beginMotionRowPress(const MotionLayer& row, bool active,
+                           const struct MotionSheetGeometry& geometry, float mouseX);
+  bool updateMotionKeyDrag(const MotionLayer& row, const struct MotionSheetGeometry& geometry,
+                           float mouseX);
+  void finishMotionKeyDrag(const MotionLayer& row);
   void renderMotionLayer(std::size_t index, const struct MotionSheetGeometry& geometry);
   void renderMotionSheet(const struct MotionSheetGeometry& geometry);
+  bool hasUncommittedMotionDraft() const;
   bool renderMotionPoseFields(const MotionLayer& layer, float fieldY, bool compact, float& x);
+  void renderMotionDraftActions(const MotionLayer& layer, float fieldY, bool compact, float& x);
   void renderMotionBindAction(const MotionLayer& layer, float fieldY, float& x);
-  bool renderMotionEase(const MotionLayer& layer, const MotionPose& pose, float width, float x,
-                        float fieldY);
+  bool renderMotionEase(const MotionLayer& layer, float width, float x, float fieldY,
+                        std::optional<int>& targetEaseFrame);
+  void commitMotionInspectorAction(const MotionLayer& active, const MotionPose& pose, bool apply,
+                                   bool ease, std::optional<int> targetEaseFrame);
   void renderMotionInspector(const MotionLayer* active, float width, float bottom);
-  void commitMotionPose(const MotionLayer& layer, MotionPose pose, bool ease);
+  void commitMotionPose(const MotionLayer& layer, MotionPose pose, bool ease,
+                        std::optional<int> targetFrame = std::nullopt);
+  void commitMotionKeys(const MotionLayer& layer, std::map<int, MotionPose> keys,
+                        std::optional<int> seekFrameAfterApply = std::nullopt);
   void commitMotionBatch(std::vector<std::pair<MotionLayer, MotionPose>> updates);
   bool hasMotionSkeleton() const;
+  bool hasAuthoredMotionTracks() const;
+  [[nodiscard]] std::optional<Box2d> canvasTimelineControlScreenRect() const;
+  void renderCanvasTimelineControl();
   void toggleMotionPlayback();
   void seekMotionFrame(int frame);
   void openMotionTimeline();
@@ -945,7 +966,7 @@ private:
   /// One-shot host context; every frame consumes it before any early return.
   EditorFrameKind nextFrameKind_ = EditorFrameKind::Scheduled;
   bool animationPreview_ = false;
-  float motionDockHeight_ = 204.0f;
+  float motionDockHeight_ = 224.0f;
   float motionDockTop_ = 0.0f;
   bool motionTracksDirty_ = true;
   std::uint64_t motionSourceVersion_ = 0;
@@ -961,13 +982,20 @@ private:
   std::optional<svg::SVGElement> boneRigHoverParent_;
   Vector2d boneRigHoverTipDoc_ = Vector2d::Zero();
   std::optional<PendingMotionKey> pendingMotionKey_;
+  std::optional<MotionKeyDragState> motionKeyDrag_;
   std::shared_ptr<const svg::DonnerController::HitTestSnapshot> motionHits_;
   std::string motionEditNotice_;
+  mutable std::uint64_t motionAuthoredProbeGeneration_ = 0;
+  mutable std::uint64_t motionAuthoredProbeVersion_ = 0;
+  mutable bool hasAuthoredMotionTracksCache_ = false;
   bool motionTimelineOpen_ = false;
+  bool motionTimelineDismissed_ = false;
+  bool motionTimelineFocused_ = false;
   bool motionPoseActive_ = false;
   bool motionSelectionToSync_ = false;
   Box2d motionActionRect_;
   bool motionPaused_ = false;
+  bool motionLoop_ = true;
   bool motionRecording_ = false;
   bool showMotionRig_ = true;
   std::optional<double> motionSeek_;
