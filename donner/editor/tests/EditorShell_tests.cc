@@ -1230,16 +1230,34 @@ public:
 
   static bool MotionTimelineOpen(const EditorShell& shell) { return shell.motionTimelineOpen_; }
   static bool PosingMotionTarget(const EditorShell& shell) { return shell.posingMotionTarget(); }
+  static bool MotionPaused(const EditorShell& shell) { return shell.motionPaused_; }
+  static bool MotionLoop(const EditorShell& shell) { return shell.motionLoop_; }
+  static bool MotionRecording(const EditorShell& shell) { return shell.motionRecording_; }
+  static float MotionDockTop(const EditorShell& shell) { return shell.motionDockTop_; }
   static int MotionFrame(const EditorShell& shell) { return shell.motionFrame_; }
   static Box2d MotionActionRect(const EditorShell& shell) { return shell.motionActionRect_; }
+  static std::optional<Box2d> CanvasTimelineControlRect(const EditorShell& shell) {
+    return shell.canvasTimelineControlScreenRect();
+  }
   static const std::vector<MotionHandle>& StageHandles(const EditorShell& shell) {
     return shell.motionHandles_;
   }
   static void ToggleMotionTimeline(EditorShell& shell) { shell.toggleMotionTimeline(); }
   static void SeekMotionFrame(EditorShell& shell, int frame) { shell.seekMotionFrame(frame); }
   static void ToggleMotionPlayback(EditorShell& shell) { shell.toggleMotionPlayback(); }
+  static void SetMotionLoop(EditorShell& shell, bool loop) { shell.motionLoop_ = loop; }
   static void SetMotionRecording(EditorShell& shell, bool recording) {
     shell.motionRecording_ = recording;
+  }
+  static void SelectMotionTarget(EditorShell& shell, svg::SVGElement target) {
+    shell.selectMotionTarget(std::move(target));
+  }
+  static void TickMotionPreviewForTesting(EditorShell& shell, double nowSeconds) {
+    shell.tickAnimationPreview(nowSeconds);
+  }
+  static void SetPreviewClockForTesting(EditorShell& shell, double startSeconds, double lastTime) {
+    shell.animationPreviewStartSeconds_ = startSeconds;
+    shell.animationPreviewLastTime_ = lastTime;
   }
 
   static void SetSidebarSnapshotRefreshPending(EditorShell& shell, bool pending) {
@@ -13524,5 +13542,310 @@ TEST(EditorShellTest, BoneToolRigsUnriggedSvgPosesWithIkSavesAndReopens) {
   ASSERT_THAT(reopenedBone2Handle, testing::Ne(reopenedHandles.end()));
   EXPECT_THAT(reopenedBone2Handle->tip.x, testing::DoubleNear(154.0, 3.0));
   EXPECT_THAT(reopenedBone2Handle->tip.y, testing::DoubleNear(126.0, 3.0));
+}
+
+namespace {
+
+void DragScreenPoints(gui::EditorWindow& window, EditorShell& shell, ImVec2 start, ImVec2 end) {
+  ImGuiIO& io = ImGui::GetIO();
+  io.AddMousePosEvent(start.x, start.y);
+  RunShellFrame(window, shell);
+  io.AddMouseButtonEvent(0, true);
+  RunShellFrame(window, shell);
+  io.AddMousePosEvent((start.x + end.x) * 0.5f, (start.y + end.y) * 0.5f);
+  RunShellFrame(window, shell);
+  io.AddMousePosEvent(end.x, end.y);
+  RunShellFrame(window, shell);
+  io.AddMouseButtonEvent(0, false);
+  RunIdleFramesToQuiescence(window, shell, 6);
+}
+
+ImVec2 MotionSheetPoint(float windowWidth, float dockTop, int rowIndex, int frame) {
+  const float gutter = std::clamp(windowWidth * 0.20f, 108.0f, 220.0f);
+  const float first = gutter + 12.0f;
+  const float last = windowWidth - 16.0f;
+  const float x = first + (last - first) * static_cast<float>(frame) / 48.0f;
+  const float y = dockTop + 46.0f + 28.0f + static_cast<float>(rowIndex) * 32.0f + 15.0f;
+  return ImVec2(x, y);
+}
+
+}  // namespace
+
+TEST(EditorShellTest, CanvasTimelinePillShowsForAnimatedSvgReopensAfterCloseAndLoopsPlayback) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Donner EditorShell timeline pill and loop playback",
+      .initialWidth = 1280,
+      .initialHeight = 800,
+      .enableFramebufferReadback = true,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  // Static SVG should not show the canvas timeline pill before the user opens Timeline.
+  {
+    EditorShell staticShell(window, OptionsWithSource(kTwoKeyArtworkSvg, "static-badge.svg"));
+    ASSERT_THAT(staticShell.valid(), testing::IsTrue());
+    RunIdleFramesToQuiescence(window, staticShell, 4);
+    EXPECT_THAT(EditorShellTestAccess::CanvasTimelineControlRect(staticShell),
+                testing::Eq(std::nullopt));
+  }
+
+  constexpr std::string_view kAnimatedBadgeSvg = R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160" viewBox="0 0 240 160">
+  <rect width="240" height="160" fill="#f8fafc"/>
+  <g id="badge" transform="translate(24 32)">
+    <rect width="48" height="48" rx="10" fill="#2563eb"/>
+    <animateTransform data-donner-motion="position" attributeName="transform" type="translate"
+                      additive="sum" dur="2s" fill="freeze" calcMode="spline"
+                      values="0 0;120 12" keyTimes="0;1" keySplines="0.333333 0 0.666667 1"/>
+  </g>
+</svg>)svg";
+
+  EditorShell shell(window, OptionsWithSource(kAnimatedBadgeSvg, "animated-badge.svg"));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, shell, 6);
+
+  // Opening an animated SVG surfaces the bottom-left timeline pill even while Timeline is closed.
+  const std::optional<Box2d> pillRect = EditorShellTestAccess::CanvasTimelineControlRect(shell);
+  ASSERT_THAT(pillRect, testing::Ne(std::nullopt));
+  EXPECT_THAT(EditorShellTestAccess::MotionTimelineOpen(shell), testing::IsFalse());
+  WriteMotionScreenshotIfRequested(CaptureShellFrame(window, shell), "ux-timeline-pill-closed.png");
+
+  // Click the bottom-left pill to open the Timeline dock.
+  ClickScreenPoint(
+      window, shell,
+      ImVec2(static_cast<float>((pillRect->topLeft.x + pillRect->bottomRight.x) * 0.5),
+             static_cast<float>((pillRect->topLeft.y + pillRect->bottomRight.y) * 0.5)));
+  RunIdleFramesToQuiescence(window, shell, 4);
+  EXPECT_THAT(EditorShellTestAccess::MotionTimelineOpen(shell), testing::IsTrue());
+  EXPECT_THAT(EditorShellTestAccess::CanvasTimelineControlRect(shell), testing::Eq(std::nullopt));
+
+  // Verify looping playback wraps back to frame 0 instead of stopping at 2.0s.
+  EXPECT_THAT(EditorShellTestAccess::MotionLoop(shell), testing::IsTrue());
+  EditorShellTestAccess::ToggleMotionPlayback(shell);
+  RunShellFrame(window, shell);
+  EXPECT_THAT(EditorShellTestAccess::MotionPaused(shell), testing::IsFalse());
+  EditorShellTestAccess::SetPreviewClockForTesting(shell, 0.0, 2.05);
+  EditorShellTestAccess::TickMotionPreviewForTesting(shell, 2.05);
+  EXPECT_THAT(EditorShellTestAccess::MotionPaused(shell), testing::IsFalse());
+  EXPECT_THAT(EditorShellTestAccess::MotionFrame(shell), testing::Eq(0));
+
+  // With loop disabled, reaching 2.0s pauses at frame 48.
+  EditorShellTestAccess::SetMotionLoop(shell, false);
+  EditorShellTestAccess::SetPreviewClockForTesting(shell, 0.0, 2.05);
+  RunShellFrame(window, shell);
+  EXPECT_THAT(EditorShellTestAccess::MotionPaused(shell), testing::IsTrue());
+  EXPECT_THAT(EditorShellTestAccess::MotionFrame(shell), testing::Eq(48));
+}
+
+TEST(EditorShellTest, InBetweenTweenCurveEditAndUnclippedCurvePopup) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Donner EditorShell in-between tween curve editor",
+      .initialWidth = 1280,
+      .initialHeight = 800,
+      .enableFramebufferReadback = true,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  constexpr std::string_view kAnimatedBadgeSvg = R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160" viewBox="0 0 240 160">
+  <rect width="240" height="160" fill="#f8fafc"/>
+  <g id="badge" transform="translate(24 32)">
+    <rect width="48" height="48" rx="10" fill="#2563eb"/>
+    <animateTransform data-donner-motion="position" attributeName="transform" type="translate"
+                      additive="sum" dur="2s" fill="freeze" calcMode="spline"
+                      values="0 0;120 12" keyTimes="0;1" keySplines="0.333333 0 0.666667 1"/>
+  </g>
+</svg>)svg";
+
+  auto options = OptionsWithSource(kAnimatedBadgeSvg, "tween-edit.svg");
+  options.showTimeline = true;
+  EditorShell shell(window, std::move(options));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, shell, 6);
+
+  auto badge = EditorShellTestAccess::App(shell).document().document().querySelector("#badge");
+  ASSERT_THAT(badge, testing::Ne(std::nullopt));
+  EditorShellTestAccess::SelectMotionTarget(shell, *badge);
+  // Park on an in-between frame (frame 24 between key 0 and key 48).
+  EditorShellTestAccess::SeekMotionFrame(shell, 24);
+  RunIdleFramesToQuiescence(window, shell, 6);
+
+  // Click the Tween button on the right side of the motion inspector bar.
+  const float easeButtonX = 1280.0f - 151.0f + 60.0f;
+  const float inspectorY = 800.0f - 49.0f + 24.0f;
+  ClickScreenPoint(window, shell, ImVec2(easeButtonX, inspectorY));
+  RunIdleFramesToQuiescence(window, shell, 4);
+  WriteMotionScreenshotIfRequested(CaptureShellFrame(window, shell), "ux-curve-popup.png");
+
+  // Select the 4th preset ("Ease out") inside the unclipped popup and click Apply.
+  const float popupLeft = std::clamp(1280.0f - 151.0f, 4.0f, 1280.0f - 284.0f);
+  const float popupTop = (800.0f - 49.0f + 10.0f - 8.0f) - 234.0f;
+  const float presetY = popupTop + 162.0f;
+  ClickScreenPoint(window, shell, ImVec2(popupLeft + 16.0f + 150.0f + 20.0f, presetY));
+  RunShellFrame(window, shell);
+  ClickScreenPoint(window, shell, ImVec2(popupLeft + 16.0f + 244.0f - 20.0f, presetY + 44.0f));
+  RunIdleFramesToQuiescence(window, shell, 6);
+
+  // Verify key 0's outgoing ease updated to Ease out (0 0 0.58 1) while playhead stayed at 24.
+  EXPECT_THAT(EditorShellTestAccess::MotionFrame(shell), testing::Eq(24));
+  const auto track = badge->querySelector("animateTransform");
+  ASSERT_THAT(track, testing::Ne(std::nullopt));
+  EXPECT_THAT(track->getAttribute("keySplines"),
+              testing::Optional(testing::Eq(RcString("0 0 0.58 1"))));
+}
+
+TEST(EditorShellTest, KeyframeClickSnapDragRetimeDeleteAndUndo) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Donner EditorShell keyframe retime delete and undo",
+      .initialWidth = 1280,
+      .initialHeight = 800,
+      .enableFramebufferReadback = true,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  constexpr std::string_view kThreeKeySvg = R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160" viewBox="0 0 240 160">
+  <rect width="240" height="160" fill="#f8fafc"/>
+  <g id="badge" transform="translate(24 32)">
+    <rect width="48" height="48" rx="10" fill="#2563eb"/>
+    <animateTransform data-donner-motion="position" attributeName="transform" type="translate"
+                      additive="sum" dur="2s" fill="freeze" calcMode="spline"
+                      values="0 0;60 20;120 0" keyTimes="0;0.25;1"
+                      keySplines="0.333333 0 0.666667 1;0.333333 0 0.666667 1"/>
+  </g>
+</svg>)svg";
+
+  auto options = OptionsWithSource(kThreeKeySvg, "retime-delete.svg");
+  options.showTimeline = true;
+  EditorShell shell(window, std::move(options));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, shell, 6);
+
+  const float dockTop = EditorShellTestAccess::MotionDockTop(shell);
+  ASSERT_THAT(dockTop, testing::Gt(0.0f));
+
+  // Drag the intermediate keyframe from frame 12 (0.25) horizontally to frame 24 (0.5).
+  const ImVec2 key12 = MotionSheetPoint(1280.0f, dockTop, 0, 12);
+  const ImVec2 key24 = MotionSheetPoint(1280.0f, dockTop, 0, 24);
+  DragScreenPoints(window, shell, key12, key24);
+  EXPECT_THAT(EditorShellTestAccess::MotionFrame(shell), testing::Eq(24));
+
+  auto track = EditorShellTestAccess::App(shell).document().document().querySelector(
+      "#badge > animateTransform");
+  ASSERT_THAT(track, testing::Ne(std::nullopt));
+  EXPECT_THAT(track->getAttribute("keyTimes"), testing::Optional(testing::Eq(RcString("0;0.5;1"))));
+
+  // Press Delete while timeline is focused to remove keyframe 24.
+  ImGuiIO& io = ImGui::GetIO();
+  io.AddKeyEvent(ImGuiKey_Delete, true);
+  RunShellFrame(window, shell);
+  io.AddKeyEvent(ImGuiKey_Delete, false);
+  RunIdleFramesToQuiescence(window, shell, 6);
+
+  track = EditorShellTestAccess::App(shell).document().document().querySelector(
+      "#badge > animateTransform");
+  ASSERT_THAT(track, testing::Ne(std::nullopt));
+  EXPECT_THAT(track->getAttribute("keyTimes"), testing::Optional(testing::Eq(RcString("0;1"))));
+
+  // Undo restores keyframe 24 cleanly.
+  EditorShellTestAccess::RequestUndo(shell);
+  RunIdleFramesToQuiescence(window, shell, 6);
+  track = EditorShellTestAccess::App(shell).document().document().querySelector(
+      "#badge > animateTransform");
+  ASSERT_THAT(track, testing::Ne(std::nullopt));
+  EXPECT_THAT(track->getAttribute("keyTimes"), testing::Optional(testing::Eq(RcString("0;0.5;1"))));
+}
+
+TEST(EditorShellTest, AutoKeyPersistsAcrossBonesDraftRevertAndCelExposureSpans) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Donner EditorShell auto-key persistence cel spans and draft revert",
+      .initialWidth = 1280,
+      .initialHeight = 800,
+      .enableFramebufferReadback = true,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  constexpr std::string_view kCharacterSvg = R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="200" viewBox="0 0 240 200">
+  <defs>
+    <g id="cel-idle"><circle cx="52" cy="54" r="14" fill="#fde68a"/></g>
+    <g id="cel-windup"><circle cx="52" cy="54" r="14" fill="#fbbf24"/></g>
+    <g id="cel-strike"><circle cx="52" cy="54" r="14" fill="#f97316"/></g>
+  </defs>
+  <rect width="240" height="200" fill="#f1f5f9"/>
+  <use id="head" href="#cel-idle">
+    <animate data-donner-motion="drawing" attributeName="href" calcMode="discrete"
+             dur="2s" fill="freeze" values="#cel-idle;#cel-windup;#cel-strike"
+             keyTimes="0;0.25;0.625"/>
+  </use>
+  <g transform="translate(100 84)">
+    <g id="Shoulder" data-donner-bone-end="0 44">
+      <animateTransform data-donner-motion="rotation" attributeName="transform" type="rotate"
+                        additive="sum" dur="2s" fill="freeze" calcMode="spline"
+                        values="0;0;-25" keyTimes="0;0.375;1"
+                        keySplines="1 0 1 0;0.333333 0 0.666667 1"/>
+      <g transform="translate(-100 -84)">
+        <rect x="92" y="80" width="16" height="48" rx="8" fill="#60a5fa"/>
+      </g>
+      <g transform="translate(0 44)">
+        <g id="Elbow" data-donner-bone-end="0 42">
+          <animateTransform data-donner-motion="rotation" attributeName="transform" type="rotate"
+                            additive="sum" dur="2s" fill="freeze" calcMode="spline"
+                            values="0;-30" keyTimes="0;1" keySplines="0.333333 0 0.666667 1"/>
+          <g transform="translate(-100 -128)">
+            <rect x="93" y="126" width="14" height="44" rx="7" fill="#3b82f6"/>
+          </g>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>)svg";
+
+  auto options = OptionsWithSource(kCharacterSvg, "character-spans.svg");
+  options.showTimeline = true;
+  EditorShell shell(window, std::move(options));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, shell, 6);
+
+  auto shoulder =
+      EditorShellTestAccess::App(shell).document().document().querySelector("#Shoulder");
+  auto elbow = EditorShellTestAccess::App(shell).document().document().querySelector("#Elbow");
+  ASSERT_THAT(shoulder, testing::Ne(std::nullopt));
+  ASSERT_THAT(elbow, testing::Ne(std::nullopt));
+
+  // Arm Auto-key on Shoulder, then switch selection to Elbow -> Auto-key remains armed.
+  EditorShellTestAccess::SelectMotionTarget(shell, *shoulder);
+  EditorShellTestAccess::SetMotionRecording(shell, true);
+  RunIdleFramesToQuiescence(window, shell, 4);
+  EditorShellTestAccess::SelectMotionTarget(shell, *elbow);
+  RunIdleFramesToQuiescence(window, shell, 4);
+  EXPECT_THAT(EditorShellTestAccess::MotionRecording(shell), testing::IsTrue());
+
+  // Turn Auto-key off, seek to frame 24, and drag Elbow tip to produce an uncommitted draft pose.
+  EditorShellTestAccess::SetMotionRecording(shell, false);
+  EditorShellTestAccess::SeekMotionFrame(shell, 24);
+  RunIdleFramesToQuiescence(window, shell, 6);
+  const auto& handles = EditorShellTestAccess::StageHandles(shell);
+  const auto elbowHandle = std::find_if(handles.begin(), handles.end(),
+                                        [](const auto& h) { return h.target.id() == "Elbow"; });
+  ASSERT_THAT(elbowHandle, testing::Ne(handles.end()));
+  DragStageDocumentPoints(window, shell, elbowHandle->tip, Vector2d(150.0, 118.0));
+  RunIdleFramesToQuiescence(window, shell, 4);
+  WriteMotionScreenshotIfRequested(CaptureShellFrame(window, shell), "ux-cel-and-draft-pose.png");
+
+  // Uncommitted draft pose does NOT write a new keyframe at 0.5 until committed.
+  const auto elbowTrack = EditorShellTestAccess::App(shell).document().document().querySelector(
+      "#Elbow > animateTransform");
+  ASSERT_THAT(elbowTrack, testing::Ne(std::nullopt));
+  EXPECT_THAT(elbowTrack->getAttribute("keyTimes"),
+              testing::Optional(testing::Eq(RcString("0;1"))));
 }
 }  // namespace donner::editor

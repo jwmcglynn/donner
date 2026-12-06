@@ -108,11 +108,21 @@ struct BoneRigDraft {
   bool active = false;
 };
 
+/// In-progress horizontal drag retiming an intermediate keyframe on the dope sheet.
+struct MotionKeyDragState {
+  svg::SVGElement target;
+  int originalFrame = -1;
+  int previewFrame = -1;
+  bool moved = false;
+};
+
 /// One explicit key edit (or atomic multi-bone IK batch) retained while the render worker runs.
 struct PendingMotionKey {
   MotionLayer layer;
   MotionPose pose;
   std::vector<std::pair<MotionLayer, MotionPose>> batchUpdates;
+  std::optional<std::map<int, MotionPose>> replacementKeys;
+  std::optional<int> seekFrameAfterApply;
   int frame = 0;
   std::uint64_t generation = 0;
   std::uint64_t sourceVersion = 0;
