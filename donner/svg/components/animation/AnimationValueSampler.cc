@@ -247,10 +247,10 @@ std::vector<std::vector<double>> BuildTransformKeyframes(
                    parse);
   } else if (transform.from && transform.to) {
     keyframes = {parse(*transform.from), parse(*transform.to)};
-  } else if (transform.by) {
-    keyframes = BuildByTransformKeyframes(transform);
   } else if (transform.to) {
     keyframes.push_back(parse(*transform.to));
+  } else if (transform.by) {
+    keyframes = BuildByTransformKeyframes(transform);
   }
   return keyframes;
 }

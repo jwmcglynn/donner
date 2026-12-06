@@ -77,6 +77,23 @@ wall-clock timing, `<discard>`, focus/keyboard navigation, browser event synthes
 and frame-pacing behavior remain outside this native suite profile. The tests do not
 claim complete SVG dynamic-interactive conformance or editor UI qualification.
 
+## Supported SMIL matrix and sampling contract
+
+| Feature area | Covered elements / attributes | Verification fixture(s) | Status |
+| --- | --- | --- | --- |
+| Elements | `<set>`, `<animate>`, `<animateTransform>`, `<animateMotion>`, `<mpath>` (`<path>` target) | `smil-matrix.svg`, `transform-motion.svg`, `absolute-time.svg` | Supported & tested (TinySkia + Geode) |
+| Target properties | Opacity (`opacity`), color (`fill`), geometry (`x`), compatible path morphing (`d`), additive transforms (`translate`), motion paths | `smil-matrix.svg`, `interpolation.svg`, `contextual-use.svg` | Supported & tested (TinySkia + Geode) |
+| Timing & lifecycle | `begin` offsets/lists/syncbase, `dur`, `end`, `repeatCount`, `fill="remove"` and `fill="freeze"`, `restart="always"\|"whenNotActive"\|"never"`, backward seek, `restartAnimations()` | `smil-matrix.svg`, `timing.svg`, `absolute-time.svg`, `click-start.svg` | Supported & tested (TinySkia + Geode) |
+| Interpolation & composition | `calcMode="discrete"\|"linear"\|"paced"\|"spline"`, `keyTimes`, `keySplines`, `additive="sum"`, `accumulate="sum"`, `to` precedence over `by` | `smil-matrix.svg`, `interpolation.svg`, `AnimateTransformElement_tests.cc` | Supported & tested |
+| Known divergences / partial | `dur="0s"` or negative `dur` clamps to zero active duration instead of indefinite; `<mpath>` referencing non-`<path>` basic shapes is ignored; CSS-only non-presentation properties are not animated | Tracked in `docs/spec_audit/animation.md` | Documented gap |
+| Out of scope | CSS Animations / Transitions, Web Animations, `accessKey` / `wallclock` timing, scripted `TimeEvent` feedback, sustained real-time cadence | — | Deferred |
+
+Sampling contract for deterministic pose comparison:
+- Document time is expressed in `double` seconds via `SVGDocument::setTime(t)`.
+- `SVGDocument::restartAnimations()` resets the document clock to `0.0` seconds and clears per-session restart latches.
+- Active intervals evaluate half-open boundaries `[begin, end)` with `fill="freeze"` retaining the final sampled value at `t >= end` and `fill="remove"` reverting to the underlying value.
+- Static `.reference.svg` pose comparisons use `CompareBitmapToBitmap(..., PixelmatchIdentityParams())` (threshold `0`, `0` mismatched pixels) on integer-aligned scenes.
+
 ## Failure triage
 
 Read the named checkpoint, exact source fixture, static reference and original-size

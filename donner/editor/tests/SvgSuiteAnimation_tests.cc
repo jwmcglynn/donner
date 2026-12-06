@@ -11,6 +11,7 @@
 #include "donner/editor/FramePresentation.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/editor/tests/FramePresentationTestAccess.h"
+#include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -323,6 +324,81 @@ TEST_F(SvgSuiteAnimation, UseShadowInstancesResolveAnimationInEachContext) {
   compareReference("contextual-use-end");
   document_->setTime(1);
   compareReference("contextual-use-mid");
+}
+
+TEST_F(SvgSuiteAnimation, SupportedSmilMatrixSamplesBoundariesAndBackwardSeeks) {
+  ASSERT_NO_FATAL_FAILURE(load("smil-matrix"));
+  const auto setBox = document_->querySelector("#set-box");
+  const auto splineBox = document_->querySelector("#spline-box");
+  const auto xformGroup = document_->querySelector("#xform-group");
+  ASSERT_THAT(setBox, Ne(std::nullopt));
+  ASSERT_THAT(splineBox, Ne(std::nullopt));
+  ASSERT_THAT(xformGroup, Ne(std::nullopt));
+
+  // Forward pass across pre-begin, exact begin, midpoint, repeat boundary, repeat midpoint, and
+  // post-end.
+  document_->setTime(0.0);
+  compareReference("smil-matrix-before");
+  EXPECT_THAT(setBox->cast<svg::SVGRectElement>().computedX().value, testing::DoubleEq(4.0));
+  EXPECT_THAT(splineBox->cast<svg::SVGRectElement>().computedX().value, testing::DoubleEq(4.0));
+
+  document_->setTime(0.499);
+  compareReference("smil-matrix-before");
+  EXPECT_THAT(setBox->cast<svg::SVGRectElement>().computedX().value, testing::DoubleEq(4.0));
+
+  document_->setTime(0.5);
+  compareReference("smil-matrix-begin");
+  EXPECT_THAT(setBox->cast<svg::SVGRectElement>().computedX().value, testing::DoubleEq(20.0));
+  EXPECT_THAT(splineBox->cast<svg::SVGRectElement>().computedX().value, testing::DoubleEq(4.0));
+
+  document_->setTime(1.25);
+  compareReference("smil-matrix-mid");
+  EXPECT_THAT(splineBox->cast<svg::SVGRectElement>().computedX().value,
+              testing::DoubleNear(20.0, 1e-9));
+  EXPECT_THAT(xformGroup->cast<svg::SVGGraphicsElement>().transform().data[4],
+              testing::DoubleNear(20.0, 1e-9));
+
+  document_->setTime(2.0);
+  compareReference("smil-matrix-end-repeat");
+  EXPECT_THAT(setBox->cast<svg::SVGRectElement>().computedX().value, testing::DoubleEq(20.0));
+  EXPECT_THAT(splineBox->cast<svg::SVGRectElement>().computedX().value, testing::DoubleEq(36.0));
+  EXPECT_THAT(xformGroup->cast<svg::SVGGraphicsElement>().transform().data[4],
+              testing::DoubleEq(36.0));
+
+  document_->setTime(2.75);
+  compareReference("smil-matrix-repeat-mid");
+
+  document_->setTime(3.5);
+  compareReference("smil-matrix-end-repeat");
+
+  document_->setTime(4.0);
+  compareReference("smil-matrix-end-repeat");
+
+  // Backward seeks must reproduce identical poses and pixels to the forward pass.
+  document_->setTime(2.75);
+  compareReference("smil-matrix-repeat-mid");
+
+  document_->setTime(2.0);
+  compareReference("smil-matrix-end-repeat");
+
+  document_->setTime(1.25);
+  compareReference("smil-matrix-mid");
+  EXPECT_THAT(splineBox->cast<svg::SVGRectElement>().computedX().value,
+              testing::DoubleNear(20.0, 1e-9));
+  EXPECT_THAT(xformGroup->cast<svg::SVGGraphicsElement>().transform().data[4],
+              testing::DoubleNear(20.0, 1e-9));
+
+  document_->setTime(0.499);
+  compareReference("smil-matrix-before");
+  EXPECT_THAT(setBox->cast<svg::SVGRectElement>().computedX().value, testing::DoubleEq(4.0));
+
+  // Forward again from pre-begin, then full session restart.
+  document_->setTime(1.25);
+  compareReference("smil-matrix-mid");
+
+  document_->restartAnimations();
+  EXPECT_THAT(document_->currentTime(), testing::DoubleEq(0.0));
+  compareReference("smil-matrix-before");
 }
 
 }  // namespace

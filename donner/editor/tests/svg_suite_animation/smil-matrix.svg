@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <rect width="64" height="64" fill="#ffffff" pointer-events="none"/>
+  <defs>
+    <path id="motion-track" d="M 0 0 L 32 0"/>
+  </defs>
+  <rect id="set-box" x="4" y="4" width="8" height="8" fill="#cc0000">
+    <set attributeName="fill" to="#00aa00" begin="0.5s" dur="1.5s" fill="remove"/>
+    <set attributeName="x" to="20" begin="0.5s" dur="1.5s" fill="freeze"/>
+  </rect>
+  <rect id="opacity-box" x="48" y="4" width="12" height="8" fill="#000000" opacity="0.2">
+    <animate attributeName="opacity" from="0.2" to="1" begin="0.5s" dur="1.5s" fill="freeze"/>
+  </rect>
+  <rect id="spline-box" x="4" y="16" width="8" height="8" fill="#0000c8">
+    <animate attributeName="x" values="4;20;36" keyTimes="0;0.5;1"
+             keySplines="0 0 1 1;0.5 0 0.5 1" calcMode="spline"
+             begin="0.5s" dur="1.5s" fill="freeze"/>
+    <animate attributeName="fill" from="#0000c8" to="#00c800"
+             begin="0.5s" dur="1.5s" fill="freeze"/>
+  </rect>
+  <path id="morph-path" fill="#c800c8" d="M 4 28 L 12 28 L 12 36 L 4 36 Z">
+    <animate attributeName="d"
+             from="M 4 28 L 12 28 L 12 36 L 4 36 Z"
+             to="M 20 28 L 36 28 L 36 36 L 20 36 Z"
+             begin="0.5s" dur="1.5s" fill="freeze"/>
+  </path>
+  <g id="xform-group" transform="translate(4, 40)">
+    <animateTransform attributeName="transform" type="translate"
+                      values="0 0;16 0;32 0" keyTimes="0;0.5;1"
+                      keySplines="0 0 1 1;0 0 1 1" calcMode="spline"
+                      additive="sum" begin="0.5s" dur="1.5s" fill="freeze"/>
+    <rect width="8" height="8" fill="#008080"/>
+  </g>
+  <rect id="motion-box" x="4" y="52" width="8" height="8" fill="#ff8000">
+    <animateMotion begin="0.5s" dur="1.5s" repeatCount="2" fill="remove">
+      <mpath href="#motion-track"/>
+    </animateMotion>
+  </rect>
+</svg>

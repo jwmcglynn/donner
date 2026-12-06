@@ -500,4 +500,15 @@ TEST(SVGAnimateTransformElement, SerializedValueIgnoresGlobalLocale) {
               testing::Optional(testing::StrEq("translate(1000.5)")));
 }
 
+TEST(SVGAnimateTransformElement, ToOverridesByWhenFromIsAbsent) {
+  auto document = parseSVGWithExperimental(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="10" height="10">
+      <animateTransform attributeName="transform" type="translate"
+                        to="16 8" by="100 50" begin="0s" dur="2s"/>
+    </rect></svg>)svg");
+
+  EXPECT_THAT(getAnimatedTransform(document, "#r", 1.0),
+              testing::Optional(testing::StrEq("translate(16, 8)")));
+}
+
 }  // namespace donner::svg
