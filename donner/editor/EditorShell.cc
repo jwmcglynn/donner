@@ -8400,6 +8400,7 @@ void EditorShell::renderCanvasZoomControl() {
   drawList->AddText(ImVec2(min.x + (max.x - min.x - textSize.x) * 0.5f,
                            min.y + (max.y - min.y - textSize.y) * 0.5f),
                     theme.textPrimary, label);
+  renderCanvasTimelineControl();
 }
 
 namespace {
@@ -9165,7 +9166,11 @@ std::optional<float> EditorShell::nextPlayingWakeSeconds() {
 #endif
   }
   if (!schedule.nextFrameTime.has_value()) {
-    return std::nullopt;
+    if (!motionLoopPlaying()) {
+      return std::nullopt;
+    }
+    return animationPreviewLastTime_ >= 2.0 ? std::optional(0.0f)
+                                            : discreteAnimationWakeSeconds(2.0);
   }
   if (*schedule.nextFrameTime > schedule.currentTime) {
     auto wake = discreteAnimationWakeSeconds(*schedule.nextFrameTime);
@@ -9180,18 +9185,27 @@ std::optional<float> EditorShell::nextPlayingWakeSeconds() {
 }
 
 void EditorShell::tickAnimationPreview(double nowSeconds) {
-  const auto schedule = previewFrameSchedule();
-  if (!schedule.available) {
-    TracePreviewAdvance(7);
+  const double elapsed = nowSeconds - animationPreviewStartSeconds_;
+  const bool loopBoundaryReached =
+      animationPreviewLastTime_ >= 2.0 || (std::isfinite(elapsed) && elapsed >= 2.0);
+  if (motionLoopPlaying() && loopBoundaryReached) {
+    rebasePreviewClock(nowSeconds, 0.0);
+    applyAnimationPreviewTime(0.0);
+    motionFrame_ = 0;
     return;
   }
-  if (!schedule.nextFrameTime.has_value()) {
-    TracePreviewAdvance(4);
+  const auto schedule = previewFrameSchedule();
+  if (!schedule.available || !schedule.nextFrameTime.has_value()) {
+    TracePreviewAdvance(schedule.available ? 4 : 7);
     return;
   }
   if (FramePacedPreviewClockRequested()) {
     const double lastTick = std::round(std::max(0.0, animationPreviewLastTime_) * 60.0);
-    const double seconds = (lastTick + 1.0) / 60.0;
+    double seconds = (lastTick + 1.0) / 60.0;
+    if (motionLoopPlaying() && seconds >= 2.0) {
+      seconds = 0.0;
+      motionFrame_ = 0;
+    }
     rebasePreviewClock(nowSeconds, seconds);
     applyAnimationPreviewTime(seconds);
     return;
@@ -11929,7 +11943,8 @@ void EditorShell::handleFrameShortcuts([[maybe_unused]] bool compactUi) {
     applyMenuActions(activated.actions);
   }
 #endif
-  if (!nativeKeyEquivalentActivated && !animationPreview_) {
+  if (!nativeKeyEquivalentActivated && !animationPreview_ &&
+      !consumeMotionTimelineDeleteShortcut()) {
     handleGlobalShortcuts();
   }
 }

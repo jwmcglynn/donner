@@ -103,33 +103,76 @@ void Diamond(float x, float y, float radius, ImU32 color) {
                                             {x - radius, y}, color);
 }
 
-enum class KeyAction { SetKey, ApplyEase };
+enum class KeyAction { SetKey, DeleteKey, ApplyEase };
 
-bool KeyActionButton(KeyAction action, float x, float y, float width) {
-  const char* label = action == KeyAction::SetKey ? "Set key (F6)" : "Apply ease";
+void DrawKeyActionGlyph(ImDrawList* draw, KeyAction action, ImVec2 center, ImU32 ink) {
+  if (action == KeyAction::SetKey) {
+    Diamond(center.x - 2.0f, center.y, 6.0f, ink);
+    draw->AddLine({center.x + 4.0f, center.y + 4.0f}, {center.x + 10.0f, center.y + 4.0f}, ink,
+                  1.6f);
+    draw->AddLine({center.x + 7.0f, center.y + 1.0f}, {center.x + 7.0f, center.y + 7.0f}, ink,
+                  1.6f);
+    return;
+  }
+  if (action == KeyAction::DeleteKey) {
+    const float cx = center.x - 2.0f;
+    draw->AddQuad({cx, center.y - 5.5f}, {cx + 5.5f, center.y}, {cx, center.y + 5.5f},
+                  {cx - 5.5f, center.y}, ink, 1.5f);
+    draw->AddLine({center.x + 4.0f, center.y + 4.0f}, {center.x + 10.0f, center.y + 4.0f}, ink,
+                  1.6f);
+    return;
+  }
+  draw->AddLine({center.x - 7.0f, center.y}, {center.x - 2.0f, center.y + 5.0f}, ink, 2.0f);
+  draw->AddLine({center.x - 2.0f, center.y + 5.0f}, {center.x + 7.0f, center.y - 6.0f}, ink, 2.0f);
+}
+
+bool KeyActionButton(KeyAction action, float x, float y, float width, bool emphasize = false) {
+  const char* label =
+      action == KeyAction::SetKey
+          ? "Set key (F6)"
+          : (action == KeyAction::DeleteKey ? "Delete keyframe (Delete)" : "Apply ease");
   const auto& theme = EditorTheme::Active();
   auto* draw = ImGui::GetWindowDrawList();
   const bool pressed = Hit(label, x, y, width, 28.0f);
   const bool hot = ImGui::IsItemHovered();
-  draw->AddRectFilled({x, y}, {x + width, y + 28.0f}, hot ? theme.accentHover : theme.accentDefault,
-                      5.0f);
-  const ImVec2 center{x + width * 0.5f, y + 14.0f};
-  if (action == KeyAction::SetKey) {
-    Diamond(center.x - 2.0f, center.y, 6.0f, theme.accentInk);
-    draw->AddLine({center.x + 4.0f, center.y + 4.0f}, {center.x + 10.0f, center.y + 4.0f},
-                  theme.accentInk, 1.6f);
-    draw->AddLine({center.x + 7.0f, center.y + 1.0f}, {center.x + 7.0f, center.y + 7.0f},
-                  theme.accentInk, 1.6f);
-  } else {
-    draw->AddLine({center.x - 7.0f, center.y}, {center.x - 2.0f, center.y + 5.0f}, theme.accentInk,
-                  2.0f);
-    draw->AddLine({center.x - 2.0f, center.y + 5.0f}, {center.x + 7.0f, center.y - 6.0f},
-                  theme.accentInk, 2.0f);
+  const bool isDelete = action == KeyAction::DeleteKey;
+  const ImU32 bg = isDelete ? (hot ? WithAlpha(theme.destructive, 56) : theme.surfaceRaised)
+                            : (hot ? theme.accentHover : theme.accentDefault);
+  const ImU32 ink = isDelete ? (hot ? theme.destructive : theme.textPrimary) : theme.accentInk;
+  draw->AddRectFilled({x, y}, {x + width, y + 28.0f}, bg, 5.0f);
+  if (emphasize) {
+    draw->AddRect({x, y}, {x + width, y + 28.0f}, theme.textPrimary, 5.0f, 0, 1.5f);
   }
+  DrawKeyActionGlyph(draw, action, {x + width * 0.5f, y + 14.0f}, ink);
   if (hot || ImGui::IsItemFocused()) {
     ImGui::SetTooltip("%s", label);
   }
   return pressed;
+}
+
+void DrawLoopToggle(float x, float y, bool& loop) {
+  const auto& theme = EditorTheme::Active();
+  auto* draw = ImGui::GetWindowDrawList();
+  if (Hit("Loop playback", x, y, 32.0f, 28.0f)) {
+    loop = !loop;
+  }
+  const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+  if (loop || hot) {
+    draw->AddRectFilled({x, y}, {x + 32.0f, y + 28.0f},
+                        loop ? WithAlpha(theme.accentDefault, 36) : theme.surfaceHover, 5.0f);
+  }
+  const ImU32 ink = loop ? theme.accentDefault : (hot ? theme.textPrimary : theme.textMuted);
+  draw->AddLine({x + 9.0f, y + 10.0f}, {x + 21.0f, y + 10.0f}, ink, 1.6f);
+  draw->AddLine({x + 9.0f, y + 10.0f}, {x + 9.0f, y + 14.0f}, ink, 1.6f);
+  draw->AddTriangleFilled({x + 20.0f, y + 7.0f}, {x + 25.0f, y + 10.0f}, {x + 20.0f, y + 13.0f},
+                          ink);
+  draw->AddLine({x + 11.0f, y + 18.0f}, {x + 23.0f, y + 18.0f}, ink, 1.6f);
+  draw->AddLine({x + 23.0f, y + 14.0f}, {x + 23.0f, y + 18.0f}, ink, 1.6f);
+  draw->AddTriangleFilled({x + 12.0f, y + 15.0f}, {x + 7.0f, y + 18.0f}, {x + 12.0f, y + 21.0f},
+                          ink);
+  if (hot) {
+    ImGui::SetTooltip("%s", loop ? "Loop playback (on)" : "Loop playback (off)");
+  }
 }
 
 void DrawAutoKey(float x, float y, bool& recording) {
@@ -177,15 +220,19 @@ void DrawCurvePresets(Curve& curve, float left, float strip) {
   auto* draw = ImGui::GetWindowDrawList();
   int index = 0;
   for (const auto& preset : {kHold, kLinear, kEaseIn, kEaseOut, kSmooth}) {
-    const float x = left + 46.0f * static_cast<float>(index++);
+    const float x = left + 50.0f * static_cast<float>(index++);
     const char* name = CurveName(preset);
-    if (Hit(name, x, strip, 42.0f, 24.0f)) {
+    if (Hit(name, x, strip, 44.0f, 24.0f)) {
       curve = preset;
     }
-    draw->AddRectFilled({x, strip}, {x + 42.0f, strip + 24.0f},
+    const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+    if (hot) {
+      ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    }
+    draw->AddRectFilled({x, strip}, {x + 44.0f, strip + 24.0f},
                         preset == curve ? theme.surfaceActive : theme.surfaceRaised, 4.0f);
-    const ImVec2 start{x + 8.0f, strip + 18.0f};
-    const ImVec2 end{x + 34.0f, strip + 5.0f};
+    const ImVec2 start{x + 9.0f, strip + 18.0f};
+    const ImVec2 end{x + 35.0f, strip + 5.0f};
     const ImU32 ink = preset == curve ? theme.accentHover : theme.textMuted;
     if (preset == kHold) {
       draw->AddLine(start, {end.x, start.y}, ink, 2.0f);
@@ -197,19 +244,31 @@ void DrawCurvePresets(Curve& curve, float left, float strip) {
       };
       draw->AddBezierCubic(start, point(0), point(2), end, ink, 2.0f);
     }
-    if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) {
+    if (hot) {
       ImGui::SetTooltip("%s", name);
     }
   }
 }
 
+void DrawCurveHeader(const Curve& curve, float left, float width) {
+  const auto& theme = EditorTheme::Active();
+  const ImVec2 pos = ImGui::GetCursorScreenPos();
+  ImGui::TextUnformatted("Outgoing ease");
+  char summary[40];
+  std::snprintf(summary, sizeof(summary), "(%.2f, %.2f, %.2f, %.2f)", curve[0], curve[1], curve[2],
+                curve[3]);
+  const float textWidth = ImGui::CalcTextSize(summary).x;
+  Caption(left + width - textWidth, pos.y, summary, theme.textMuted);
+}
+
 bool EditCurve(Curve& curve) {
   const auto& theme = EditorTheme::Active();
-  ImGui::TextUnformatted("Outgoing ease");
-  const ImVec2 origin = ImGui::GetCursorScreenPos();
-  constexpr float kWidth = 228.0f;
-  constexpr float kHeight = 110.0f;
+  constexpr float kWidth = 244.0f;
+  constexpr float kHeight = 112.0f;
   constexpr float kPad = 12.0f;
+  const float left = ImGui::GetCursorScreenPos().x;
+  DrawCurveHeader(curve, left, kWidth);
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
   const auto plot = [&](double x, double y) {
     return ImVec2(origin.x + kPad + (kWidth - 2.0f * kPad) * static_cast<float>(x),
                   origin.y + kHeight - kPad - (kHeight - 2.0f * kPad) * static_cast<float>(y));
@@ -226,6 +285,9 @@ bool EditCurve(Curve& curve) {
   for (const int i : {0, 2}) {
     const ImVec2 knob = plot(curve[i], curve[i + 1]);
     Hit(i == 0 ? "Outgoing handle" : "Incoming handle", knob.x - 8.0f, knob.y - 8.0f, 16.0f, 16.0f);
+    if (ImGui::IsItemHovered() || ImGui::IsItemActive()) {
+      ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    }
     if (ImGui::IsItemActive() && ImGui::IsMouseDragging(0, 0.0f)) {
       const ImVec2 mouse = ImGui::GetMousePos();
       curve[i] = std::clamp((mouse.x - a.x) / (b.x - a.x), 0.0f, 1.0f);
@@ -233,16 +295,16 @@ bool EditCurve(Curve& curve) {
     }
     const ImVec2 at = plot(curve[i], curve[i + 1]);
     draw->AddLine(i == 0 ? a : b, at, theme.textMuted);
-    draw->AddCircleFilled(at, 4.0f, theme.textPrimary);
+    draw->AddCircleFilled(at, 4.5f, theme.textPrimary);
   }
   draw->AddBezierCubic(a, plot(curve[0], curve[1]), plot(curve[2], curve[3]), b,
                        theme.accentDefault, 2.5f);
-  const float strip = origin.y + kHeight + 6.0f;
+  const float strip = origin.y + kHeight + 8.0f;
   DrawCurvePresets(curve, origin.x, strip);
-  if (Transport(Control::Close, "Cancel easing", origin.x + kWidth - 80.0f, strip + 31.0f)) {
+  if (Transport(Control::Close, "Cancel easing", origin.x + kWidth - 80.0f, strip + 32.0f)) {
     ImGui::CloseCurrentPopup();
   }
-  if (KeyActionButton(KeyAction::ApplyEase, origin.x + kWidth - 40.0f, strip + 31.0f, 40.0f)) {
+  if (KeyActionButton(KeyAction::ApplyEase, origin.x + kWidth - 40.0f, strip + 32.0f, 40.0f)) {
     ImGui::CloseCurrentPopup();
     return true;
   }
@@ -307,8 +369,141 @@ void DrawPlayhead(const MotionSheetGeometry& geometry, int frame) {
   Caption(x - ImGui::CalcTextSize(label.c_str()).x * 0.5f, y, label, theme.accentInk);
 }
 
+std::optional<int> ActiveSpanStartFrame(const Keys& keys, int frame) {
+  if (keys.empty()) {
+    return std::nullopt;
+  }
+  const auto upper = keys.upper_bound(frame);
+  if (upper == keys.begin()) {
+    return std::nullopt;
+  }
+  return std::prev(upper)->first;
+}
+
+std::optional<int> ActiveEaseKeyFrame(const MotionLayer& layer, int frame) {
+  if (layer.isDrawing() || !layer.authored || !layer.keys || frame >= kLastFrame) {
+    return std::nullopt;
+  }
+  return ActiveSpanStartFrame(*layer.keys, frame);
+}
+
+bool CanEditKeyBoundary(const MotionLayer& layer, int frame) {
+  return layer.isDrawing() ? frame > 0 : (frame > 0 && frame < kLastFrame);
+}
+
+bool CanDeleteMotionKey(const MotionLayer& layer, int frame) {
+  return layer.authored && !layer.locked && layer.keys && layer.keys->contains(frame) &&
+         layer.keys->size() > 1u && CanEditKeyBoundary(layer, frame);
+}
+
+std::optional<int> NearestKeyAtCursor(const MotionSheetGeometry& geometry, const Keys& keys,
+                                      float mouseX) {
+  std::optional<int> best;
+  float bestDistance = 6.5f;
+  for (const auto& [f, pose] : keys) {
+    const float distance = std::abs(geometry.x(f) - mouseX);
+    if (distance <= bestDistance) {
+      bestDistance = distance;
+      best = f;
+    }
+  }
+  return best;
+}
+
+std::string_view ShortCelLabel(std::string_view ref) {
+  if (ref.starts_with("#")) {
+    ref.remove_prefix(1);
+  }
+  if (ref.starts_with("sprite-")) {
+    ref.remove_prefix(7);
+  } else if (ref.starts_with("cel-")) {
+    ref.remove_prefix(4);
+  }
+  return ref;
+}
+
+void DrawMotionTransformSpans(const MotionSheetGeometry& geometry, const Keys& keys, bool active,
+                              float y, int frame) {
+  const auto& theme = EditorTheme::Active();
+  auto* draw = ImGui::GetWindowDrawList();
+  for (auto it = keys.begin(); it != keys.end(); ++it) {
+    const auto next = std::next(it);
+    if (next == keys.end()) {
+      break;
+    }
+    const float x0 = geometry.x(it->first);
+    const float x1 = geometry.x(next->first);
+    const bool spanActive = active && it->first <= frame && frame < next->first;
+    if (it->second.ease == kHold) {
+      const ImU32 lineColor =
+          WithAlpha(theme.accentDefault, spanActive ? 220 : (active ? 150 : 90));
+      draw->AddLine({x0, y + 19.0f}, {x1, y + 19.0f}, lineColor, 2.0f);
+      draw->AddLine({x1, y + 19.0f}, {x1, y + 11.0f}, lineColor, 1.5f);
+    } else {
+      const ImU32 fill = WithAlpha(theme.accentDefault, spanActive ? 92 : (active ? 54 : 24));
+      draw->AddRectFilled({x0, y + 9.0f}, {x1, y + 21.0f}, fill, 3.0f);
+    }
+  }
+}
+
+void DrawMotionDrawingSpans(const MotionSheetGeometry& geometry, const Keys& keys, bool active,
+                            float y, int frame) {
+  const auto& theme = EditorTheme::Active();
+  auto* draw = ImGui::GetWindowDrawList();
+  for (auto it = keys.begin(); it != keys.end(); ++it) {
+    const auto next = std::next(it);
+    const int endFrame = next == keys.end() ? kLastFrame : next->first;
+    const float x0 = geometry.x(it->first);
+    const float x1 = geometry.x(endFrame);
+    const bool spanActive =
+        active && it->first <= frame && (next == keys.end() || frame < next->first);
+    const ImU32 fill = spanActive ? WithAlpha(theme.accentDefault, 60) : theme.surfaceRaised;
+    draw->AddRectFilled({x0 + 1.0f, y + 5.0f}, {std::max(x0 + 3.0f, x1 - 1.0f), y + 25.0f}, fill,
+                        3.0f);
+    draw->AddRect({x0 + 1.0f, y + 5.0f}, {std::max(x0 + 3.0f, x1 - 1.0f), y + 25.0f},
+                  spanActive ? theme.accentDefault : theme.borderStrong, 3.0f);
+    const std::string_view label = ShortCelLabel(it->second.ref);
+    if (!label.empty() && x1 - x0 >= 30.0f) {
+      draw->PushClipRect({x0 + 7.0f, y + 5.0f}, {x1 - 4.0f, y + 25.0f}, true);
+      Caption(x0 + 8.0f, y + 8.0f, label, spanActive ? theme.textPrimary : theme.textMuted);
+      draw->PopClipRect();
+    }
+  }
+}
+
+void DrawSingleKeyDiamond(ImDrawList* draw, float cx, float y, bool ghost, bool atPlayhead,
+                          bool isActiveSpanStart, ImU32 keyColor) {
+  const auto& theme = EditorTheme::Active();
+  if (ghost) {
+    draw->AddQuad({cx, y + 10.0f}, {cx + 5.0f, y + 15.0f}, {cx, y + 20.0f}, {cx - 5.0f, y + 15.0f},
+                  theme.textMuted, 1.4f);
+    return;
+  }
+  const float radius = atPlayhead ? 6.0f : (isActiveSpanStart ? 5.0f : 4.0f);
+  Diamond(cx, y + 15.0f, radius, isActiveSpanStart ? theme.accentHover : keyColor);
+}
+
+void DrawMotionKeyDiamonds(const MotionSheetGeometry& geometry, const MotionLayer& row, bool active,
+                           float y, int frame, const std::optional<MotionKeyDragState>& drag) {
+  const auto& theme = EditorTheme::Active();
+  auto* draw = ImGui::GetWindowDrawList();
+  const ImU32 keyColor = active ? theme.accentDefault : theme.textMuted;
+  const std::optional<int> activeSpan =
+      active ? ActiveSpanStartFrame(*row.keys, frame) : std::nullopt;
+  const bool draggingRow = drag && drag->target == row.target && drag->moved;
+  for (const auto& [f, pose] : *row.keys) {
+    const bool ghost = draggingRow && f == drag->originalFrame;
+    const bool isActiveSpanStart = activeSpan.has_value() && f == *activeSpan;
+    DrawSingleKeyDiamond(draw, geometry.x(f), y, ghost, f == frame && active, isActiveSpanStart,
+                         keyColor);
+  }
+  if (draggingRow) {
+    Diamond(geometry.x(drag->previewFrame), y + 15.0f, 6.0f, theme.accentHover);
+  }
+}
+
 void DrawMotionRow(const MotionSheetGeometry& geometry, const MotionLayer& row, bool active,
-                   bool hover, float y, int frame) {
+                   bool hover, float y, int frame, const std::optional<MotionKeyDragState>& drag) {
   const auto& theme = EditorTheme::Active();
   auto* draw = ImGui::GetWindowDrawList();
   const float width = geometry.width;
@@ -326,11 +521,12 @@ void DrawMotionRow(const MotionSheetGeometry& geometry, const MotionLayer& row, 
   Caption(28.0f, y + 7.0f, row.name, theme.textPrimary);
   draw->PopClipRect();
   if (row.keys) {
-    draw->AddRectFilled({geometry.first(), y + 9.0f}, {geometry.last(), y + 21.0f},
-                        WithAlpha(theme.accentDefault, active ? 62 : 24), 3.0f);
-    for (const auto& [f, pose] : *row.keys) {
-      Diamond(geometry.x(f), y + 15.0f, f == frame && active ? 6.0f : 4.0f, keyColor);
+    if (row.isDrawing()) {
+      DrawMotionDrawingSpans(geometry, *row.keys, active, y, frame);
+    } else {
+      DrawMotionTransformSpans(geometry, *row.keys, active, y, frame);
     }
+    DrawMotionKeyDiamonds(geometry, row, active, y, frame, drag);
   }
   draw->AddLine({0.0f, y + 30.0f}, {width, y + 30.0f}, theme.borderSubtle);
 }
@@ -382,18 +578,21 @@ bool ShouldRecordPose(bool armed, bool finished, const Keys& keys, int frame,
   return pose.x != offset[0] || pose.y != offset[1];
 }
 
-bool EditableEase(const MotionLayer& layer, int frame) {
-  return !layer.isDrawing() && layer.authored && layer.keys->contains(frame) && frame < kLastFrame;
-}
-
-void DrawMotionFrameStatus(float width, float cursorX, float head, int motionFrame) {
+void DrawMotionFrameStatus(float width, float cursorX, float head, int motionFrame, bool boneTool,
+                           bool loopEnabled) {
   const auto& theme = EditorTheme::Active();
-  if (width > 440.0f) {
+  if (width > 460.0f) {
     Caption(cursorX, head + 5.0f, "Frame " + std::to_string(motionFrame + 1), theme.textPrimary);
-    cursorX += 82.0f;
+    cursorX += 80.0f;
   }
-  if (width > 560.0f) {
+  if (width > 580.0f) {
     Caption(cursorX, head + 5.0f, "24 fps", theme.textMuted);
+    cursorX += 56.0f;
+  }
+  if (width > 740.0f && boneTool) {
+    Caption(cursorX, head + 5.0f, "Drag on canvas to add bones", theme.textMuted);
+  } else if (width > 700.0f && !loopEnabled) {
+    Caption(cursorX, head + 5.0f, "One-shot", theme.textMuted);
   }
 }
 
@@ -423,6 +622,10 @@ std::optional<MotionPose> RenderDrawingCelCombo(const MotionLayer& layer, int mo
 }
 
 void ApplyPendingMotionUpdates(EditorApp& app, const PendingMotionKey& edit) {
+  if (edit.replacementKeys) {
+    WriteTrackKeys(app, edit.layer, *edit.replacementKeys);
+    return;
+  }
   if (!edit.batchUpdates.empty()) {
     for (const auto& [layer, pose] : edit.batchUpdates) {
       if (!layer.keys) {
@@ -517,13 +720,89 @@ void EditorShell::toggleMotionTimeline() {
   }
 }
 
+void DrawCanvasTimelinePill(ImVec2 min, ImVec2 max, bool animated, bool hovered) {
+  const EditorTheme& theme = EditorTheme::Active();
+  ImDrawList* draw = ImGui::GetWindowDrawList();
+  const ImU32 bg = WithAlpha(hovered ? theme.surfaceHover : theme.surfaceOverlay, 238);
+  draw->AddRectFilled(min, max, bg, theme.radiusControl);
+  draw->AddRect(min, max, hovered ? theme.accentDefault : theme.borderStrong, theme.radiusControl,
+                0, 1.0f);
+  const ImVec2 center((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f);
+  const ImU32 ink = animated ? theme.accentDefault : theme.textPrimary;
+  draw->AddLine({center.x - 7.0f, center.y - 3.5f}, {center.x + 7.0f, center.y - 3.5f}, ink, 1.5f);
+  draw->AddLine({center.x - 7.0f, center.y + 3.5f}, {center.x + 7.0f, center.y + 3.5f}, ink, 1.5f);
+  Diamond(center.x - 2.5f, center.y - 3.5f, 2.5f, ink);
+  Diamond(center.x + 3.0f, center.y + 3.5f, 2.5f, ink);
+  if (animated) {
+    draw->AddCircleFilled({max.x - 4.5f, min.y + 4.5f}, 2.5f, theme.accentDefault);
+  }
+}
+
+bool EditorShell::hasAuthoredMotionTracks() const {
+  if (!app_.hasDocument()) {
+    return false;
+  }
+  const auto generation = app_.document().documentGeneration();
+  const auto version = app_.document().currentFrameVersion();
+  if (generation == motionAuthoredProbeGeneration_ && version == motionAuthoredProbeVersion_) {
+    return hasAuthoredMotionTracksCache_;
+  }
+  auto& doc = const_cast<AsyncSVGDocument&>(app_.document()).document();
+  if (auto access = doc.tryReadAccess()) {
+    const auto layers = CollectLayers(doc, std::nullopt);
+    hasAuthoredMotionTracksCache_ = std::any_of(
+        layers.begin(), layers.end(), [](const MotionLayer& layer) { return layer.authored; });
+    motionAuthoredProbeGeneration_ = generation;
+    motionAuthoredProbeVersion_ = version;
+  }
+  return hasAuthoredMotionTracksCache_;
+}
+
+std::optional<Box2d> EditorShell::canvasTimelineControlScreenRect() const {
+  if (options_.useLegacyCanvasZoomControls || !canToggleMotionTimeline() || motionTimelineOpen_) {
+    return std::nullopt;
+  }
+  if (!motionTimelineDismissed_ && !hasAuthoredMotionTracks()) {
+    return std::nullopt;
+  }
+  const Box2d zoomRect = canvasZoomControlScreenRect();
+  const double height = zoomRect.height();
+  const double width = std::max(32.0, height);
+  return Box2d::FromXYWH(zoomRect.bottomRight.x + 6.0, zoomRect.topLeft.y, width, height);
+}
+
+void EditorShell::renderCanvasTimelineControl() {
+  const std::optional<Box2d> rect = canvasTimelineControlScreenRect();
+  if (!rect) {
+    return;
+  }
+  const ImVec2 min(static_cast<float>(rect->topLeft.x), static_cast<float>(rect->topLeft.y));
+  const ImVec2 max(static_cast<float>(rect->bottomRight.x),
+                   static_cast<float>(rect->bottomRight.y));
+  ImGui::SetCursorScreenPos(min);
+  const bool clicked = ImGui::InvisibleButton("##canvas_timeline_control", max - min);
+  const bool hovered = ImGui::IsItemHovered();
+  const bool animated = hasAuthoredMotionTracks();
+  if (hovered) {
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    ImGui::SetTooltip("%s", animated ? "Show timeline (animated)" : "Show timeline");
+  }
+  DrawCanvasTimelinePill(min, max, animated, hovered);
+  if (clicked) {
+    openMotionTimeline();
+    window_.wakeEventLoop();
+  }
+}
+
 void EditorShell::clearMotionTimeline() {
   clearMotionGesture();
   motionHandles_.clear();
   pendingMotionKey_.reset();
+  motionKeyDrag_.reset();
   motionHits_.reset();
   motionHandleTarget_.reset();
   motionTimelineOpen_ = false;
+  motionTimelineFocused_ = false;
   motionPoseActive_ = false;
   motionSelectionToSync_ = false;
   motionRecording_ = false;
@@ -540,6 +819,7 @@ void EditorShell::closeMotionTimeline() {
     return;
   }
   clearMotionTimeline();
+  motionTimelineDismissed_ = true;
   animationResetPending_ = true;
   window_.wakeEventLoop();
 }
@@ -549,6 +829,7 @@ void EditorShell::resetMotionDocument() {
   const bool posing = posingMotionTarget();
   const int frame = motionFrame_;
   clearMotionTimeline();
+  motionTimelineDismissed_ = false;
   if (resume) {
     openMotionTimeline();
     if (posing && motionTarget_) {
@@ -563,6 +844,7 @@ void EditorShell::openMotionTimeline() {
     return;
   }
   motionTimelineOpen_ = true;
+  motionTimelineDismissed_ = false;
   motionTracksDirty_ = true;
   motionCanvasSelection_ = app_.selectedElement();
   motionTarget_ = motionCanvasSelection_;
@@ -672,9 +954,6 @@ void EditorShell::toggleMotionPlayback() {
 void EditorShell::renderMotionRecordControl(const MotionLayer* active, float x, float y) {
   const bool available =
       posingMotionTarget() && active && active->keys && !active->locked && motionPaused_;
-  if (!available) {
-    motionRecording_ = false;
-  }
   ImGui::BeginDisabled(!available);
   DrawAutoKey(x, y, motionRecording_);
   ImGui::EndDisabled();
@@ -705,25 +984,84 @@ void EditorShell::renderMotionTransport(float width, float top, const MotionLaye
     stepMotionKey(active, true);
   }
   renderMotionRecordControl(active, transport + 102.0f, head);
-  float cursorX = transport + 142.0f;
+  DrawLoopToggle(transport + 136.0f, head, motionLoop_);
+  float cursorX = transport + 176.0f;
   if (hasMotionSkeleton()) {
     DrawRigToggle(cursorX, head, showMotionRig_);
     cursorX += 38.0f;
   }
-  DrawMotionFrameStatus(width, cursorX, head, motionFrame_);
+  DrawMotionFrameStatus(width, cursorX, head, motionFrame_, activeTool_ == ActiveTool::Bone,
+                        motionLoop_);
+}
+
+void EditorShell::beginMotionRowPress(const MotionLayer& row, bool active,
+                                      const MotionSheetGeometry& geometry, float mouseX) {
+  if (!active && !row.locked && row.keys) {
+    selectMotionTarget(row.target);
+    motionDraftFrame_ = -1;
+    motionEditNotice_.clear();
+  }
+  if (mouseX < geometry.gutter) {
+    return;
+  }
+  const std::optional<int> snapped =
+      row.keys ? NearestKeyAtCursor(geometry, *row.keys, mouseX) : std::nullopt;
+  seekMotionFrame(snapped.value_or(geometry.at(mouseX)));
+  if (snapped && CanDeleteMotionKey(row, *snapped)) {
+    motionKeyDrag_ = MotionKeyDragState{row.target, *snapped, *snapped, false};
+  }
+}
+
+bool EditorShell::updateMotionKeyDrag(const MotionLayer& row, const MotionSheetGeometry& geometry,
+                                      float mouseX) {
+  if (!motionKeyDrag_ || motionKeyDrag_->target != row.target) {
+    return false;
+  }
+  const int maxFrame = row.isDrawing() ? kLastFrame : kLastFrame - 1;
+  const int nextFrame = std::clamp(geometry.at(mouseX), 1, maxFrame);
+  motionKeyDrag_->previewFrame = nextFrame;
+  motionKeyDrag_->moved |= nextFrame != motionKeyDrag_->originalFrame;
+  ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+  return true;
+}
+
+void EditorShell::finishMotionKeyDrag(const MotionLayer& row) {
+  if (!motionKeyDrag_ || motionKeyDrag_->target != row.target) {
+    return;
+  }
+  const MotionKeyDragState finished = *motionKeyDrag_;
+  motionKeyDrag_.reset();
+  if (!finished.moved || !row.keys || !row.keys->contains(finished.originalFrame)) {
+    return;
+  }
+  auto keys = *row.keys;
+  MotionPose movedPose = keys.at(finished.originalFrame);
+  keys.erase(finished.originalFrame);
+  keys[finished.previewFrame] = std::move(movedPose);
+  commitMotionKeys(row, std::move(keys), finished.previewFrame);
+}
+
+void UpdateMotionRowHoverCursor(const MotionLayer& row, const MotionSheetGeometry& geometry,
+                                float mouseX) {
+  if (ImGui::IsItemHovered() && mouseX >= geometry.gutter && row.keys && !row.locked &&
+      NearestKeyAtCursor(geometry, *row.keys, mouseX)) {
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+  }
 }
 
 void EditorShell::handleMotionRowPress(const MotionLayer& row, bool active,
                                        const MotionSheetGeometry& geometry) {
-  if (ImGui::IsItemActivated() || (ImGui::IsItemActive() && ImGui::IsMouseDragging(0))) {
-    if (!active && !row.locked && row.keys) {
-      selectMotionTarget(row.target);
-      motionDraftFrame_ = -1;
-      motionEditNotice_.clear();
+  const float mouseX = ImGui::GetMousePos().x;
+  UpdateMotionRowHoverCursor(row, geometry, mouseX);
+  if (ImGui::IsItemActivated()) {
+    beginMotionRowPress(row, active, geometry, mouseX);
+  } else if (ImGui::IsItemActive()) {
+    if (!updateMotionKeyDrag(row, geometry, mouseX) && ImGui::IsMouseDragging(0) &&
+        mouseX >= geometry.gutter) {
+      seekMotionFrame(geometry.at(mouseX));
     }
-    if (ImGui::GetMousePos().x >= geometry.gutter) {
-      seekMotionFrame(geometry.at(ImGui::GetMousePos().x));
-    }
+  } else if (ImGui::IsItemDeactivated()) {
+    finishMotionKeyDrag(row);
   }
 }
 
@@ -736,7 +1074,7 @@ void EditorShell::renderMotionLayer(std::size_t index, const MotionSheetGeometry
   Hit("Layer", 0.0f, y, width - 12.0f, 31.0f);
   const bool hover = ImGui::IsItemHovered();
   handleMotionRowPress(row, active, geometry);
-  DrawMotionRow(geometry, row, active, hover, y, motionFrame_);
+  DrawMotionRow(geometry, row, active, hover, y, motionFrame_, motionKeyDrag_);
   if (active && motionGesture_ && motionGesture_->moved && !motionGesture_->held &&
       !pendingMotionKey_) {
     const float x = geometry.x(motionFrame_);
@@ -795,6 +1133,69 @@ void EditorShell::discardStaleMotionGesture(std::uint64_t version) {
   }
 }
 
+bool RenderRevertDraftButton(float fieldY, float& x) {
+  const auto& theme = EditorTheme::Active();
+  auto* draw = ImGui::GetWindowDrawList();
+  const ImVec2 pos{x + 4.0f, fieldY};
+  const bool revert = Hit("Revert draft pose", pos.x, pos.y, 58.0f, 28.0f);
+  const bool hot = ImGui::IsItemHovered();
+  draw->AddRectFilled(pos, {pos.x + 58.0f, pos.y + 28.0f},
+                      hot ? theme.surfaceHover : theme.surfaceRaised, 4.0f);
+  draw->AddRect(pos, {pos.x + 58.0f, pos.y + 28.0f}, theme.warning, 4.0f);
+  Caption(pos.x + 10.0f, pos.y + 6.0f, "Revert", theme.textPrimary);
+  if (hot) {
+    ImGui::SetTooltip("Discard uncommitted stage pose");
+  }
+  x += 68.0f;
+  return revert;
+}
+
+bool DrawMotionEaseButton(float easeX, float fieldY, float buttonWidth, bool canEase,
+                          const Curve& activeEase, std::optional<int> targetEaseFrame,
+                          int motionFrame) {
+  const auto& theme = EditorTheme::Active();
+  auto* draw = ImGui::GetWindowDrawList();
+  ImGui::BeginDisabled(!canEase);
+  const bool clicked = Hit("Outgoing ease", easeX, fieldY, buttonWidth, 28.0f);
+  const ImU32 ink = canEase ? theme.accentDefault : theme.textMuted;
+  draw->AddRectFilled({easeX, fieldY}, {easeX + buttonWidth, fieldY + 28.0f}, theme.surfaceRaised,
+                      4.0f);
+  const ImVec2 a{easeX + 9.0f, fieldY + 20.0f};
+  const ImVec2 b{easeX + 31.0f, fieldY + 7.0f};
+  const auto point = [&](int i) {
+    return ImVec2(a.x + (b.x - a.x) * static_cast<float>(activeEase[i]),
+                  a.y + (b.y - a.y) * static_cast<float>(activeEase[i + 1]));
+  };
+  draw->AddBezierCubic(a, point(0), point(2), b, ink, 2.0f);
+  Caption(easeX + 38.0f, fieldY + 6.0f, CurveName(activeEase),
+          canEase ? theme.textPrimary : theme.textMuted);
+  if (ImGui::IsItemHovered()) {
+    if (canEase && *targetEaseFrame != motionFrame) {
+      ImGui::SetTooltip("Change outgoing tween from frame %d", *targetEaseFrame + 1);
+    } else {
+      ImGui::SetTooltip("Change the outgoing tween");
+    }
+  }
+  ImGui::EndDisabled();
+  return clicked;
+}
+
+bool IsValidMotionPoseInput(const MotionLayer& layer, const MotionPose& pose, bool ease,
+                            const float (&offset)[2]) {
+  if (!layer.keys || layer.locked) {
+    return false;
+  }
+  if (!ease && !layer.isDrawing() && (!std::isfinite(offset[0]) || !std::isfinite(offset[1]))) {
+    return false;
+  }
+  return !layer.isDrawing() || (!pose.ref.empty() && pose.ref.front() == '#');
+}
+
+bool EditorShell::hasUncommittedMotionDraft() const {
+  return motionGesture_ && motionGesture_->moved && !motionGesture_->held && !motionRecording_ &&
+         !pendingMotionKey_;
+}
+
 bool EditorShell::renderMotionPoseFields(const MotionLayer& layer, float fieldY, bool compact,
                                          float& x) {
   const auto& theme = EditorTheme::Active();
@@ -817,71 +1218,70 @@ bool EditorShell::renderMotionPoseFields(const MotionLayer& layer, float fieldY,
     finishedEdit |= DrawAxisInput("Y", motionOffset_[1], x, fieldY, fieldWidth);
   }
   const bool apply =
-      KeyActionButton(KeyAction::SetKey, x + 4.0f, fieldY, 40.0f) || stageSetKeyShortcut();
-  x += 82.0f;
+      KeyActionButton(KeyAction::SetKey, x + 4.0f, fieldY, 40.0f, hasUncommittedMotionDraft()) ||
+      stageSetKeyShortcut();
+  x += 48.0f;
   return apply ||
          ShouldRecordPose(motionRecording_, finishedEdit, *layer.keys, motionFrame_, motionOffset_);
 }
 
-bool EditorShell::renderMotionEase(const MotionLayer& layer, const MotionPose& pose, float width,
-                                   float x, float fieldY) {
+void EditorShell::renderMotionDraftActions(const MotionLayer& layer, float fieldY, bool compact,
+                                           float& x) {
+  const bool canDelete = CanDeleteMotionKey(layer, motionFrame_);
+  ImGui::BeginDisabled(!canDelete);
+  const bool deleteClicked = KeyActionButton(KeyAction::DeleteKey, x + 2.0f, fieldY, 36.0f);
+  ImGui::EndDisabled();
+  x += 44.0f;
+  if (deleteClicked && layer.keys) {
+    auto keys = *layer.keys;
+    keys.erase(motionFrame_);
+    commitMotionKeys(layer, std::move(keys));
+  }
+  if (!hasUncommittedMotionDraft() || compact) {
+    return;
+  }
+  if (RenderRevertDraftButton(fieldY, x)) {
+    seekMotionFrame(motionFrame_);
+  }
+}
+
+bool EditorShell::renderMotionEase(const MotionLayer& layer, float width, float x, float fieldY,
+                                   std::optional<int>& targetEaseFrame) {
+  targetEaseFrame = ActiveEaseKeyFrame(layer, motionFrame_);
   if (layer.isDrawing()) {
     return false;
   }
   const bool compact = width < 640.0f;
-  const auto& theme = EditorTheme::Active();
-  auto* draw = ImGui::GetWindowDrawList();
-  const bool canEase = EditableEase(layer, motionFrame_);
-  const float easeX = compact ? x : std::max(x + 70.0f, width - 151.0f);
+  const bool canEase = targetEaseFrame.has_value();
+  const Curve activeEase = canEase ? layer.keys->at(*targetEaseFrame).ease : kSmooth;
+  const float easeX = compact ? x : std::max(x + 62.0f, width - 151.0f);
   if (!compact) {
-    Caption(easeX - 52.0f, fieldY + 6.0f, "Tween", theme.textMuted);
+    Caption(easeX - 52.0f, fieldY + 6.0f, "Tween", EditorTheme::Active().textMuted);
   }
+  if (easeX + 88.0f > width) {
+    return false;
+  }
+  const float buttonWidth = compact ? 86.0f : 133.0f;
+  if (DrawMotionEaseButton(easeX, fieldY, buttonWidth, canEase, activeEase, targetEaseFrame,
+                           motionFrame_)) {
+    motionCurveDraft_ = activeEase;
+    ImGui::OpenPopup("Tween curve");
+  }
+  ImGui::SetNextWindowPos({std::clamp(easeX, 4.0f, std::max(4.0f, width - 284.0f)), fieldY - 8.0f},
+                          ImGuiCond_Appearing, {0.0f, 1.0f});
+  ImGui::SetNextWindowSize({276.0f, 234.0f});
   bool applied = false;
-  if (easeX + 88.0f <= width) {
-    ImGui::BeginDisabled(!canEase);
-    const float buttonWidth = compact ? 86.0f : 133.0f;
-    if (Hit("Outgoing ease", easeX, fieldY, buttonWidth, 28.0f)) {
-      motionCurveDraft_ = pose.ease;
-      ImGui::OpenPopup("Tween curve");
-    }
-    const ImU32 ink = canEase ? theme.accentDefault : theme.textMuted;
-    draw->AddRectFilled({easeX, fieldY}, {easeX + buttonWidth, fieldY + 28.0f}, theme.surfaceRaised,
-                        4.0f);
-    const ImVec2 a{easeX + 9.0f, fieldY + 20.0f};
-    const ImVec2 b{easeX + 31.0f, fieldY + 7.0f};
-    const auto point = [&](int i) {
-      return ImVec2(a.x + (b.x - a.x) * static_cast<float>(pose.ease[i]),
-                    a.y + (b.y - a.y) * static_cast<float>(pose.ease[i + 1]));
-    };
-    draw->AddBezierCubic(a, point(0), point(2), b, ink, 2.0f);
-    Caption(easeX + 38.0f, fieldY + 6.0f, CurveName(pose.ease),
-            canEase ? theme.textPrimary : theme.textMuted);
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("Change the outgoing tween");
-    }
-    ImGui::EndDisabled();
-    ImGui::SetNextWindowPos(
-        {std::clamp(easeX, 4.0f, std::max(4.0f, width - 264.0f)), fieldY - 8.0f},
-        ImGuiCond_Appearing, {0.0f, 1.0f});
-    ImGui::SetNextWindowSize({248.0f, 208.0f});
-    if (ImGui::BeginPopup("Tween curve",
-                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
-      applied = EditCurve(motionCurveDraft_);
-      ImGui::EndPopup();
-    }
+  if (ImGui::BeginPopup("Tween curve",
+                        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+    applied = EditCurve(motionCurveDraft_);
+    ImGui::EndPopup();
   }
   return applied;
 }
 
-void EditorShell::commitMotionPose(const MotionLayer& layer, MotionPose pose, bool ease) {
-  if (!layer.keys || layer.locked) {
-    return;
-  }
-  if (!layer.isDrawing() &&
-      (!std::isfinite(motionOffset_[0]) || !std::isfinite(motionOffset_[1]))) {
-    return;
-  }
-  if (layer.isDrawing() && (pose.ref.empty() || pose.ref.front() != '#')) {
+void EditorShell::commitMotionPose(const MotionLayer& layer, MotionPose pose, bool ease,
+                                   std::optional<int> targetFrame) {
+  if (!IsValidMotionPoseInput(layer, pose, ease, motionOffset_)) {
     return;
   }
   if (ease) {
@@ -894,7 +1294,27 @@ void EditorShell::commitMotionPose(const MotionLayer& layer, MotionPose pose, bo
       .layer = layer,
       .pose = std::move(pose),
       .batchUpdates = {},
-      .frame = motionFrame_,
+      .replacementKeys = std::nullopt,
+      .seekFrameAfterApply = std::nullopt,
+      .frame = targetFrame.value_or(motionFrame_),
+      .generation = app_.document().documentGeneration(),
+      .sourceVersion = motionSourceVersion_,
+  };
+  applyPendingMotionKey();
+}
+
+void EditorShell::commitMotionKeys(const MotionLayer& layer, std::map<int, MotionPose> keys,
+                                   std::optional<int> seekFrameAfterApply) {
+  if (!layer.keys || layer.locked || keys.empty()) {
+    return;
+  }
+  pendingMotionKey_ = PendingMotionKey{
+      .layer = layer,
+      .pose = {},
+      .batchUpdates = {},
+      .replacementKeys = std::move(keys),
+      .seekFrameAfterApply = seekFrameAfterApply,
+      .frame = seekFrameAfterApply.value_or(motionFrame_),
       .generation = app_.document().documentGeneration(),
       .sourceVersion = motionSourceVersion_,
   };
@@ -957,13 +1377,30 @@ void EditorShell::applyPendingMotionKey() {
   }
   motionTracksDirty_ = true;
   motionEditNotice_.clear();
-  seekMotionFrame(motionFrame_);
+  seekMotionFrame(edit.seekFrameAfterApply.value_or(motionFrame_));
 }
 
 void EditorShell::renderMotionBindAction(const MotionLayer& layer, float fieldY, float& x) {
   if (layer.isRotation() && canBindSelectionToBone(layer.target) &&
       RenderBindArtworkButton(fieldY, x)) {
     bindSelectionToBone(layer.target);
+  }
+}
+
+void EditorShell::commitMotionInspectorAction(const MotionLayer& active, const MotionPose& pose,
+                                              bool apply, bool ease,
+                                              std::optional<int> targetEaseFrame) {
+  if (ease && targetEaseFrame && active.keys && active.keys->contains(*targetEaseFrame)) {
+    commitMotionPose(active, active.keys->at(*targetEaseFrame), true, *targetEaseFrame);
+    return;
+  }
+  if (!apply || active.isDrawing()) {
+    return;
+  }
+  if (auto batch = CollectActiveIkBatch(motionGesture_); !batch.empty()) {
+    commitMotionBatch(std::move(batch));
+  } else {
+    commitMotionPose(active, pose, false);
   }
 }
 
@@ -985,21 +1422,15 @@ void EditorShell::renderMotionInspector(const MotionLayer* active, float width, 
   const bool compact = width < 640.0f;
   float x = compact ? 8.0f : 16.0f;
   ImGui::BeginDisabled(!motionPaused_);
-  bool apply = renderMotionPoseFields(*active, fieldY, compact, x);
+  const bool apply = renderMotionPoseFields(*active, fieldY, compact, x);
+  renderMotionDraftActions(*active, fieldY, compact, x);
   if (!compact) {
     renderMotionBindAction(*active, fieldY, x);
   }
-  const bool ease = renderMotionEase(*active, pose, width, x, fieldY);
+  std::optional<int> targetEaseFrame;
+  const bool ease = renderMotionEase(*active, width, x, fieldY, targetEaseFrame);
   ImGui::EndDisabled();
-  if (ease) {
-    commitMotionPose(*active, pose, true);
-  } else if (apply && !active->isDrawing()) {
-    if (auto batch = CollectActiveIkBatch(motionGesture_); !batch.empty()) {
-      commitMotionBatch(std::move(batch));
-    } else {
-      commitMotionPose(*active, pose, false);
-    }
-  }
+  commitMotionInspectorAction(*active, pose, apply, ease, targetEaseFrame);
   if (!compact && !motionEditNotice_.empty()) {
     Caption(x + 12.0f, fieldY + 6.0f, motionEditNotice_, theme.warning);
   }
@@ -1043,12 +1474,91 @@ void EditorShell::toggleSelectedMotionTarget(svg::SVGElement target, bool select
   }
 }
 
+int MotionFrameStepDelta(bool shift) {
+  if (ImGui::IsKeyPressed(ImGuiKey_Comma, true) ||
+      (!shift && ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true))) {
+    return -1;
+  }
+  if (ImGui::IsKeyPressed(ImGuiKey_Period, true) ||
+      (!shift && ImGui::IsKeyPressed(ImGuiKey_RightArrow, true))) {
+    return 1;
+  }
+  return 0;
+}
+
+int MotionKeyStepDelta(bool shift) {
+  if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket, false) ||
+      (shift && ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false))) {
+    return -1;
+  }
+  if (ImGui::IsKeyPressed(ImGuiKey_RightBracket, false) ||
+      (shift && ImGui::IsKeyPressed(ImGuiKey_RightArrow, false))) {
+    return 1;
+  }
+  return 0;
+}
+
+bool TimelineShortcutsEligible() {
+  return ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+         !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+}
+
+bool DeleteKeyShortcutPressed() {
+  return ImGui::IsKeyPressed(ImGuiKey_Delete, false) ||
+         ImGui::IsKeyPressed(ImGuiKey_Backspace, false);
+}
+
+bool EditorShell::handleMotionNavigationShortcut(const MotionLayer* active, bool shift) {
+  if (const int frameDelta = MotionFrameStepDelta(shift); frameDelta != 0) {
+    seekMotionFrame(motionFrame_ + frameDelta);
+    return true;
+  }
+  if (const int keyDelta = MotionKeyStepDelta(shift); keyDelta != 0) {
+    stepMotionKey(active, keyDelta > 0);
+    return true;
+  }
+  return false;
+}
+
+bool EditorShell::consumeMotionTimelineDeleteShortcut() {
+  if (!editingMotionTimeline() || !motionTimelineFocused_ || !DeleteKeyShortcutPressed()) {
+    return false;
+  }
+  if (ImGui::GetIO().WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+    return false;
+  }
+  const MotionLayer* active = activeMotionLayer();
+  if (motionPaused_ && active && CanDeleteMotionKey(*active, motionFrame_)) {
+    auto keys = *active->keys;
+    keys.erase(motionFrame_);
+    commitMotionKeys(*active, std::move(keys));
+  }
+  return true;
+}
+
+void EditorShell::handleMotionTimelineShortcuts(const MotionLayer* active) {
+  if (!TimelineShortcutsEligible()) {
+    return;
+  }
+  if (ImGui::IsKeyPressed(ImGuiKey_Space, false) && !ImGui::IsMouseDown(0)) {
+    toggleMotionPlayback();
+    return;
+  }
+  (void)handleMotionNavigationShortcut(active, ImGui::GetIO().KeyShift);
+}
+
 void EditorShell::updateMotionTransportFrame() {
   if (!motionPaused_ && !motionSeek_) {
     motionFrame_ =
         static_cast<int>(std::round(std::clamp(animationPreviewLastTime_, 0.0, 2.0) * kFrameRate));
     if (animationPreviewLastTime_ >= 2.0) {
-      seekMotionFrame(kLastFrame);
+      if (motionLoop_) {
+        motionFrame_ = 0;
+        animationResetPending_ = true;
+        window_.wakeEventLoop();
+      } else {
+        seekMotionFrame(kLastFrame);
+      }
     }
   }
 }
@@ -1069,8 +1579,10 @@ void EditorShell::renderMotionTimeline() {
     return;
   }
   beginMotionDock(width, top, height);
+  motionTimelineFocused_ = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
   const MotionLayer* active = activeMotionLayer();
   updateMotionTransportFrame();
+  handleMotionTimelineShortcuts(active);
   renderMotionTransport(width, top, active);
   const bool close = Transport(Control::Close, "Close timeline", width - 44.0f, top + 10.0f);
   const MotionSheetGeometry geometry{

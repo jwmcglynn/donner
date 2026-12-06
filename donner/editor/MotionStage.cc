@@ -441,7 +441,6 @@ void EditorShell::leaveMotionTarget() {
   clearMotionGesture();
   motionPoseActive_ = false;
   motionSelectionToSync_ = false;
-  motionRecording_ = false;
   motionHandles_.clear();
   motionHandleTarget_.reset();
 }
@@ -713,6 +712,11 @@ void EditorShell::finishMotionGesture() {
 }
 
 bool EditorShell::ordinaryCanvasPress(bool eligible, bool selectToolActive) {
+  const ImVec2 mouse = ImGui::GetMousePos();
+  if (const auto timelineRect = canvasTimelineControlScreenRect();
+      timelineRect && timelineRect->contains(Vector2d(mouse.x, mouse.y))) {
+    return false;
+  }
   if (activeTool_ == ActiveTool::Bone) {
     (void)handleBoneRigPointer(eligible);
     return false;
@@ -747,6 +751,16 @@ bool EditorShell::acceptsMotionStageInput() const {
          !ImGui::IsKeyPressed(ImGuiKey_Escape);
 }
 
+namespace {
+
+void SetHandCursorIf(bool active) {
+  if (active) {
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+  }
+}
+
+}  // namespace
+
 bool EditorShell::handleMotionStagePointer(bool eligible) {
   if (!acceptsMotionStageInput()) {
     clearMotionGesture();
@@ -767,8 +781,11 @@ bool EditorShell::handleMotionStagePointer(bool eligible) {
     beginMotionGesture(*motionPress_);
   }
   if (!motionGesture_ || !motionGesture_->held) {
+    const double tolerance = 10.0 / interactionController_.viewport().pixelsPerDocUnit();
+    SetHandCursorIf(eligible && PickStageControl(motionHandles_, point, tolerance).has_value());
     return press || motionPress_.has_value();
   }
+  ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
   updateMotionGesture(point);
   if (!ImGui::IsMouseDown(0)) {
     finishMotionGesture();
