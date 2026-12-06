@@ -5248,18 +5248,6 @@ RendererBitmap RenderCheckerFeImage(std::string_view imageRendering = "") {
   return RenderDocumentWithBackend(document, ActiveRendererBackend());
 }
 
-/// Comparison for an image-sampling oracle: identity on TinySkia, which shares tiny-skia's
-/// sampling code, and the canonical default comparison on Geode. GPU sampling evaluates in float
-/// on the device and lands one 8-bit step from the reference in places: hardware bilinear
-/// filtering has reduced subtexel precision (684 pixels on Metal for the smooth case), and the
-/// shader cubic differs by at most one step in one channel (28 and 612 pixels on an Intel Vulkan
-/// device for the opaque and translucent cubic cases).
-editor::tests::BitmapGoldenCompareParams ImageSamplingOracleParams() {
-  return ActiveRendererBackend() == RendererBackend::Geode
-             ? editor::tests::BitmapGoldenCompareParams{}
-             : editor::tests::PixelmatchIdentityParams();
-}
-
 TEST_F(RendererRegressionTests, ImageQualityRenderingUsesMitchellCubicSampling) {
   const RendererBitmap mitchell = RenderCheckerFeImage();
   AssertVisibleFixture(mitchell, "image_mitchell_oracle_visible");
@@ -5269,7 +5257,7 @@ TEST_F(RendererRegressionTests, ImageQualityRenderingUsesMitchellCubicSampling) 
         RenderCheckerImage(imageRendering), mitchell,
         "image_quality_mitchell_" +
             std::string(imageRendering.empty() ? "unspecified" : imageRendering),
-        ImageSamplingOracleParams());
+        editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -5381,16 +5369,52 @@ TEST_F(RendererRegressionTests, ImageSmoothRenderingUsesBilinearSampling) {
           std::string(kCheckerImageDataUri) + "\"/>"),
       TinySkiaImageReference(CheckerPixels(), 4, 4, Box2d::FromXYWH(8, 8, 48, 48),
                              tiny_skia::FilterQuality::Bilinear),
-      "image_smooth_bilinear", ImageSamplingOracleParams());
+      "image_smooth_bilinear", editor::tests::PixelmatchIdentityParams());
 }
 
 TEST_F(RendererRegressionTests, ImageCubicClampsChannelsOnlyToOne) {
+  // Translucent source-over compositing onto an RGBA8Unorm target quantizes fragment output to
+  // 8-bit before blending on Vulkan fixed-function blend units, differing by at most 1/255 from
+  // float source-over (Metal matches by identity). Require zero pixels beyond that 1-step
+  // tolerance on Geode and exact identity on TinySkia.
+  const editor::tests::BitmapGoldenCompareParams params =
+      ActiveRendererBackend() == RendererBackend::Geode
+          ? editor::tests::ApprovedPixelToleranceParams(0.02f, 0, /*includeAntiAliasing=*/true)
+          : editor::tests::PixelmatchIdentityParams();
   editor::tests::CompareBitmapToBitmap(
       RenderImageOverGray(R"svg(<image x="8" y="8" width="48" height="48" href=")svg" +
                           std::string(kTranslucentCheckerDataUri) + "\"/>"),
       TinySkiaImageReference(TranslucentCheckerPixels(), 4, 4, Box2d::FromXYWH(8, 8, 48, 48),
                              tiny_skia::FilterQuality::Bicubic),
-      "image_cubic_translucent", ImageSamplingOracleParams());
+      "image_cubic_translucent", params);
+}
+
+TEST_F(RendererRegressionTests, ImageRotatedBilinearAndCubicMatchSoftwareRenderer) {
+  // Compare an interior region wholly covered by the 30-degree rotated 48x48 image centered at
+  // (32, 32), so edge-coverage rasterization differences do not confound sampling parity.
+  const Vector2i interiorOrigin(20, 20);
+  const Vector2i interiorSize(24, 24);
+  for (std::string_view imageRendering : {"smooth", "auto", "high-quality"}) {
+    SCOPED_TRACE(testing::Message() << "image-rendering=\"" << imageRendering << "\"");
+    const std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+        R"svg(<rect width="64" height="64" fill="rgb(128,128,128)"/>)svg"
+        R"svg(<image x="8" y="8" width="48" height="48" transform="rotate(30 32 32)" image-rendering=")svg" +
+        std::string(imageRendering) + R"svg(" href=")svg" + std::string(kCheckerImageDataUri) +
+        R"svg("/></svg>)svg";
+    SVGDocument softwareDoc = ParseSvg(svg);
+    SVGDocument activeDoc = ParseSvg(svg);
+    const RendererBitmap software =
+        editor::tests::CropBitmap(RenderDocumentWithBackend(softwareDoc, RendererBackend::TinySkia),
+                                  interiorOrigin, interiorSize);
+    const RendererBitmap active =
+        editor::tests::CropBitmap(RenderDocumentWithBackend(activeDoc, ActiveRendererBackend()),
+                                  interiorOrigin, interiorSize);
+    AssertVisibleFixture(software, "image_rotated_" + std::string(imageRendering) + "_visible");
+    editor::tests::CompareBitmapToBitmap(active, software,
+                                         "image_rotated_" + std::string(imageRendering),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 /// The `image-rendering` values of the sampling tests, with the empty string for none.
@@ -5675,10 +5699,7 @@ TEST_F(RendererRegressionTests, ImageNearestUnderTransformsMatchesSoftwareRender
                                        editor::tests::PixelmatchIdentityParams());
 }
 
-// The feImage oracles are `<image>` drawn by tiny-skia, whose sampling resvg shares. Both
-// backends' feImage samplers evaluate the kernels exactly, while Geode's own `<image>` blit
-// differs from tiny-skia by one 8-bit step in places (hardware bilinear subtexel precision, and
-// the blit's cubic under rotation), so it is not an identity oracle.
+// The feImage oracles compare against `<image>` drawn by tiny-skia, whose sampling resvg shares.
 TEST_F(RendererRegressionTests, FeImageSamplesLikeImageForEachRendering) {
   for (std::string_view imageRendering : kImageRenderingValues) {
     SCOPED_TRACE(testing::Message() << "image-rendering=\"" << imageRendering << "\"");

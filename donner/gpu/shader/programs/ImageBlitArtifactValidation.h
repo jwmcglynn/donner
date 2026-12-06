@@ -20,7 +20,8 @@ consteval bool ValidateImageBlitArtifact() {
   static_assert(shader.resource("imageSampler") &&
                 shader.resource("imageSampler")->type == BindingType::FilteringSampler);
   static_assert(shader.resource("imageTexture") &&
-                shader.resource("imageTexture")->type == BindingType::SampledTexture2dFloat);
+                shader.resource("imageTexture")->type ==
+                    BindingType::SampledTexture2dUnfilterableFloat);
   static_assert(shader.resource("maskTexture") &&
                 shader.resource("maskTexture")->type == BindingType::SampledTexture2dFloat);
   static_assert(shader.resource("dstSnapshotTexture") &&

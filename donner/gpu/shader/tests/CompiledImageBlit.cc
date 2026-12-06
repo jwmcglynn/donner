@@ -41,8 +41,8 @@ constexpr auto kMutatedSource = ReplaceExact(kRenamedVertexSource, "fn fs_main("
 constexpr auto kMutated = wgsl::Compile<kMutatedSource, wgsl::Projection::All>();
 constexpr CompiledShaderView kMutatedView = kMutated.view();
 constexpr auto kExplicitSource = ReplaceExact(
-    programs::kImageBlitSource, "  var sampled = textureSample(imageTexture, imageSampler, in.uv);",
-    "  var sampled = vec4f(0.0); if (in.uv.x > 0.0) { sampled = textureSampleLevel(imageTexture, "
+    programs::kImageBlitSource, "    sampled = sample_bilinear(in.clip_pos.xy);",
+    "    sampled = vec4f(0.0); if (in.uv.x > 0.0) { sampled = textureSampleLevel(imageTexture, "
     "imageSampler, in.uv, 0.0); }");
 constexpr auto kExplicit = wgsl::Compile<kExplicitSource, wgsl::Projection::All>();
 constexpr CompiledShaderView kExplicitView = kExplicit.view();

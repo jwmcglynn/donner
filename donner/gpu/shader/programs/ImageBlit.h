@@ -25,8 +25,8 @@ struct alignas(16) ImageBlitParams {
   float pixelatedScale[2];  //!< Device pixels per source texel.
   int32_t texelWholeX;      //!< Anchored sampling: whole texel x of the anchor pixel.
   int32_t texelWholeY;      //!< Anchored sampling: whole texel y of the anchor pixel.
-  /// Nearest sampling: x, y and constant terms of the texel x. Anchored sampling: x and y terms
-  /// and the anchor's fractional texel x.
+  /// Linear, nearest, and cubic sampling: x, y and constant terms of the texel x. Anchored
+  /// sampling: x and y terms and the anchor's fractional texel x.
   float texelFromTargetX[4];
   /// The same terms for the texel y.
   float texelFromTargetY[4];
