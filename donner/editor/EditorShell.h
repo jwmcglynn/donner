@@ -844,6 +844,15 @@ private:
   bool showStandardCanvasChrome() const;
   bool handleMotionStagePointer(bool eligible);
   void drawMotionStageHandles();
+  void drawLegacyBoneOverlay(const Vector2d& baseDoc, const Vector2d& tipDoc, bool active,
+                             bool showEndRing) const;
+  bool handleBoneRigPointer(bool eligible);
+  void drawBoneRigOverlay();
+  void clearBoneRigDraft();
+  bool commitNewBone(const Vector2d& startDoc, const Vector2d& endDoc,
+                     const std::optional<svg::SVGElement>& parentBone);
+  bool canBindSelectionToBone(const svg::SVGElement& bone) const;
+  bool bindSelectionToBone(const svg::SVGElement& bone);
   void refreshMotionHandles();
   void rebuildMotionHandles();
   void beginMotionGesture(Vector2d point);
@@ -873,6 +882,7 @@ private:
   void renderMotionLayer(std::size_t index, const struct MotionSheetGeometry& geometry);
   void renderMotionSheet(const struct MotionSheetGeometry& geometry);
   bool renderMotionPoseFields(const MotionLayer& layer, float fieldY, bool compact, float& x);
+  void renderMotionBindAction(const MotionLayer& layer, float fieldY, float& x);
   bool renderMotionEase(const MotionLayer& layer, const MotionPose& pose, float width, float x,
                         float fieldY);
   void renderMotionInspector(const MotionLayer* active, float width, float bottom);
@@ -947,6 +957,9 @@ private:
   std::uint64_t motionHandleCapture_ = 0;
   std::optional<MotionStageGesture> motionGesture_;
   std::optional<Vector2d> motionPress_;
+  std::optional<BoneRigDraft> boneRigDraft_;
+  std::optional<svg::SVGElement> boneRigHoverParent_;
+  Vector2d boneRigHoverTipDoc_ = Vector2d::Zero();
   std::optional<PendingMotionKey> pendingMotionKey_;
   std::shared_ptr<const svg::DonnerController::HitTestSnapshot> motionHits_;
   std::string motionEditNotice_;
@@ -1188,6 +1201,7 @@ private:
     Pen,
     Text,
     Eyedropper,
+    Bone,
   };
   ActiveTool activeTool_ = ActiveTool::Select;
   ActiveTool selectionSlotTool_ = ActiveTool::Select;

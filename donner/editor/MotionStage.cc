@@ -474,7 +474,9 @@ void EditorShell::syncMotionSelection() {
 }
 
 void EditorShell::refreshMotionHandles() {
-  if (!posingMotionTarget() || !motionPaused_ || !app_.hasDocument()) {
+  const bool needsHandles =
+      (posingMotionTarget() && motionPaused_) || activeTool_ == ActiveTool::Bone;
+  if (!needsHandles || !app_.hasDocument()) {
     return;
   }
   auto& doc = app_.document().document();
@@ -505,7 +507,9 @@ void EditorShell::rebuildMotionHandles() {
       motionHandles_.push_back(std::move(*handle));
     }
   }
-  KeepTargetRig(motionHandles_, motionTarget_);
+  if (activeTool_ != ActiveTool::Bone) {
+    KeepTargetRig(motionHandles_, motionTarget_);
+  }
   if (motionHits_) {
     SetHandleBounds(motionHandles_, *motionHits_);
   }
@@ -709,12 +713,17 @@ void EditorShell::finishMotionGesture() {
 }
 
 bool EditorShell::ordinaryCanvasPress(bool eligible, bool selectToolActive) {
+  if (activeTool_ == ActiveTool::Bone) {
+    (void)handleBoneRigPointer(eligible);
+    return false;
+  }
   const bool handled = handleMotionStagePointer(eligible && selectToolActive);
   return !handled && eligible && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
 }
 
 bool EditorShell::showStandardCanvasChrome() const {
-  const bool motionHandles = posingMotionTarget() && activeTool_ == ActiveTool::Select;
+  const bool motionHandles = (posingMotionTarget() && activeTool_ == ActiveTool::Select) ||
+                             activeTool_ == ActiveTool::Bone;
   return previewAllowsEditing(!contentOnlyCaptureThisFrame_ && !showSamplePicker_ &&
                               !motionHandles);
 }
@@ -767,8 +776,20 @@ bool EditorShell::handleMotionStagePointer(bool eligible) {
   return true;
 }
 
+void EditorShell::drawLegacyBoneOverlay(const Vector2d& baseDoc, const Vector2d& tipDoc,
+                                        bool active, bool showEndRing) const {
+  DrawLegacyBone(interactionController_.viewport(), baseDoc, tipDoc, active, showEndRing);
+}
+
 void EditorShell::drawMotionStageHandles() {
-  if (!posingMotionTarget() || !motionPaused_ || contentOnlyCaptureThisFrame_) {
+  if (contentOnlyCaptureThisFrame_) {
+    return;
+  }
+  if (activeTool_ == ActiveTool::Bone) {
+    drawBoneRigOverlay();
+    return;
+  }
+  if (!posingMotionTarget() || !motionPaused_) {
     return;
   }
   const auto& view = interactionController_.viewport();

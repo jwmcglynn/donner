@@ -1320,6 +1320,7 @@ donner_cc_library(
     srcs = [
         "EditorShell.cc",
         "FillStrokeWidget.cc",
+        "MotionRigging.cc",
         "MotionStage.cc",
         "MotionTimeline.cc",
         "SessionUiShapes.cc",
@@ -1685,6 +1686,7 @@ packaged_resources(
         "kToolPenIconSvg": "art/tool_pen_icon.svg",
         "kToolTextIconSvg": "art/tool_text_icon.svg",
         "kToolEyedropperIconSvg": "art/tool_eyedropper_icon.svg",
+        "kToolBoneIconSvg": "art/tool_bone_icon.svg",
     },
 )
 

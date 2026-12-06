@@ -737,8 +737,9 @@ bool DrawAxisInput(const char* axis, float& value, float& x, float fieldY, float
   const auto& theme = EditorTheme::Active();
   draw->AddRectFilled({x, fieldY}, {x + width, fieldY + 28.0f}, theme.surfaceRaised, 4.0f);
   Caption(x + 6.0f, fieldY + 6.0f, axis, theme.textMuted);
-  ImGui::SetCursorScreenPos({x + 19.0f, fieldY + 2.0f});
-  ImGui::SetNextItemWidth(width - 20.0f);
+  const float labelOffset = std::max(19.0f, ImGui::CalcTextSize(axis).x + 12.0f);
+  ImGui::SetCursorScreenPos({x + labelOffset, fieldY + 2.0f});
+  ImGui::SetNextItemWidth(std::max(28.0f, width - labelOffset - 2.0f));
   ImGui::PushStyleColor(ImGuiCol_FrameBg, theme.surfaceRaised);
   ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {3.0f, 4.0f});
   ImGui::PushID(axis);
@@ -749,6 +750,24 @@ bool DrawAxisInput(const char* axis, float& value, float& x, float fieldY, float
   ImGui::PopStyleColor();
   x += width + 5.0f;
   return finished;
+}
+
+float PoseFieldWidth(bool isRotation, bool compact) {
+  if (isRotation) {
+    return compact ? 64.0f : 96.0f;
+  }
+  return compact ? 53.0f : 82.0f;
+}
+
+bool RenderBindArtworkButton(float fieldY, float& x) {
+  const auto& theme = EditorTheme::Active();
+  auto* draw = ImGui::GetWindowDrawList();
+  const ImVec2 bindPos{x + 6.0f, fieldY};
+  const bool clicked = Hit("Bind selection", bindPos.x, bindPos.y, 96.0f, 28.0f);
+  draw->AddRectFilled(bindPos, {bindPos.x + 96.0f, bindPos.y + 28.0f}, theme.surfaceRaised, 4.0f);
+  Caption(bindPos.x + 8.0f, bindPos.y + 6.0f, "Bind artwork", theme.textPrimary);
+  x += 108.0f;
+  return clicked;
 }
 
 bool ShouldRecordPose(bool armed, bool finished, const Keys& keys, int frame,
@@ -1241,7 +1260,7 @@ bool EditorShell::renderMotionPoseFields(const MotionLayer& layer, float fieldY,
     Caption(x, fieldY + 6.0f, layer.isRotation() ? "Rotation" : "Position", theme.textMuted);
     x += 72.0f;
   }
-  const float fieldWidth = compact ? 53.0f : 82.0f;
+  const float fieldWidth = PoseFieldWidth(layer.isRotation(), compact);
   bool finishedEdit =
       DrawAxisInput(layer.isRotation() ? "deg" : "X", motionOffset_[0], x, fieldY, fieldWidth);
   if (!layer.isRotation()) {
@@ -1391,6 +1410,13 @@ void EditorShell::applyPendingMotionKey() {
   seekMotionFrame(motionFrame_);
 }
 
+void EditorShell::renderMotionBindAction(const MotionLayer& layer, float fieldY, float& x) {
+  if (layer.isRotation() && canBindSelectionToBone(layer.target) &&
+      RenderBindArtworkButton(fieldY, x)) {
+    bindSelectionToBone(layer.target);
+  }
+}
+
 void EditorShell::renderMotionInspector(const MotionLayer* active, float width, float bottom) {
   const auto& theme = EditorTheme::Active();
   auto* draw = ImGui::GetWindowDrawList();
@@ -1409,7 +1435,10 @@ void EditorShell::renderMotionInspector(const MotionLayer* active, float width, 
   const bool compact = width < 640.0f;
   float x = compact ? 8.0f : 16.0f;
   ImGui::BeginDisabled(!motionPaused_);
-  const bool apply = renderMotionPoseFields(*active, fieldY, compact, x);
+  bool apply = renderMotionPoseFields(*active, fieldY, compact, x);
+  if (!compact) {
+    renderMotionBindAction(*active, fieldY, x);
+  }
   const bool ease = renderMotionEase(*active, pose, width, x, fieldY);
   ImGui::EndDisabled();
   if (ease) {

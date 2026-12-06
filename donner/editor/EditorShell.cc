@@ -5218,6 +5218,15 @@ void EditorShell::handleSelectionToolShortcuts(bool sourcePaneFocused, bool anyP
     onToolbarToolClicked(ActiveTool::Select);
   } else if (ImGui::IsKeyPressed(ImGuiKey_A, /*repeat=*/false)) {
     onToolbarToolClicked(ActiveTool::DirectSelect);
+  } else if (ImGui::IsKeyPressed(ImGuiKey_B, /*repeat=*/false)) {
+    onToolbarToolClicked(ActiveTool::Bone);
+  } else if (activeTool_ == ActiveTool::Bone &&
+             ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
+    if (boneRigDraft_) {
+      clearBoneRigDraft();
+    } else {
+      onToolbarToolClicked(ActiveTool::Select);
+    }
   }
 }
 
@@ -5232,9 +5241,19 @@ void EditorShell::onToolbarToolClicked(ActiveTool tool) {
   if (tool != ActiveTool::Text) {
     commitTextToolIfNeeded();
   }
+  if (tool != ActiveTool::Bone) {
+    clearBoneRigDraft();
+  }
   cancelEyedropper(false);
   activeTool_ = tool;
   selectTool_.setDirectSelection(tool == ActiveTool::DirectSelect);
+  if (tool == ActiveTool::Bone && canToggleMotionTimeline()) {
+    if (!motionTimelineOpen_) {
+      openMotionTimeline();
+    }
+    showMotionRig_ = true;
+    seekMotionFrame(0);
+  }
 }
 
 void EditorShell::cancelEyedropperForSessionChange() {
@@ -5847,6 +5866,7 @@ void EditorShell::renderToolPalette(const ImVec2& paneOrigin, const ImVec2& cont
   toolButton(ActiveTool::Text, "##text_tool", ToolbarIcon::Text, ToolId::Text);
   toolButton(ActiveTool::Eyedropper, "##eyedropper_tool", ToolbarIcon::Eyedropper,
              ToolId::Eyedropper);
+  toolButton(ActiveTool::Bone, "##bone_tool", ToolbarIcon::Bone, ToolId::Bone);
   if (adaptiveUiLayout_.showPaintControls) {
     ImGui::SameLine(0.0f, kToolPaletteGap);
     const ImVec2 paintCursor = ImGui::GetCursorScreenPos();

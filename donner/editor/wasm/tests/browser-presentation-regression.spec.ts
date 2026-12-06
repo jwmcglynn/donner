@@ -3809,7 +3809,9 @@ async function openDonnerSplash(page: Page): Promise<{
   return { editorBounds };
 }
 
-const kToolPaletteWidth = 4 * 32 + 120 + 4 * 4 + 2 * 8;
+const kToolbarButtonCount = 5;
+const kToolPaletteWidth =
+  kToolbarButtonCount * 32 + 120 + kToolbarButtonCount * 4 + 2 * 8;
 
 function eyedropperToolbarPoint(viewport: ViewportStats): { x: number; y: number } {
   return {
@@ -3824,7 +3826,7 @@ function paintWidgetPoint(
 ): { x: number; y: number } {
   const paletteLeft = viewport.paneX + (viewport.paneWidth - kToolPaletteWidth) / 2;
   return {
-    x: paletteLeft + 8 + 4 * (32 + 4) + offset.x,
+    x: paletteLeft + 8 + kToolbarButtonCount * (32 + 4) + offset.x,
     y: viewport.paneY + 12 + 8 + offset.y,
   };
 }
