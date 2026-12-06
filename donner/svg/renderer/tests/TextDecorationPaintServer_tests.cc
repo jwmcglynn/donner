@@ -272,5 +272,222 @@ TEST(TextDecorationPaintServer, TextPathAndTransformedTextMapOntoTheTextBox) {
                      "scaled");
 }
 
+/// A pair of distinct user-space patterns `#patA` (red/yellow) and `#patB` (blue/cyan) with
+/// non-uniform tiles so tile alignment and pattern selection are both pixel-observable.
+constexpr std::string_view kPatterns =
+    "<defs>"
+    "<pattern id='patA' width='8' height='8' patternUnits='userSpaceOnUse'>"
+    "<rect width='8' height='8' fill='#d02020'/>"
+    "<rect width='4' height='4' fill='#ffe040'/>"
+    "</pattern>"
+    "<pattern id='patB' width='8' height='8' patternUnits='userSpaceOnUse'>"
+    "<rect width='8' height='8' fill='#2040d0'/>"
+    "<rect x='4' y='4' width='4' height='4' fill='#40e0ff'/>"
+    "</pattern>"
+    "</defs>";
+
+/// An objectBoundingBox pattern `#boxPat` for a 20x20 text box at (10, 24) and the equivalent
+/// userSpaceOnUse pattern `#userPat`.
+constexpr std::string_view kObjectBoundingBoxPatterns =
+    "<defs>"
+    "<pattern id='boxPat' width='0.5' height='0.5' patternUnits='objectBoundingBox'>"
+    "<rect width='10' height='10' fill='#d02020'/>"
+    "<rect width='5' height='5' fill='#ffe040'/>"
+    "</pattern>"
+    "<pattern id='userPat' x='10' y='24' width='10' height='10' patternUnits='userSpaceOnUse'>"
+    "<rect width='10' height='10' fill='#d02020'/>"
+    "<rect width='5' height='5' fill='#ffe040'/>"
+    "</pattern>"
+    "</defs>";
+
+TEST(TextDecorationPaintServer, PatternFillAndStrokePaintEachLine) {
+  struct Line {
+    std::string_view name;
+    int top;
+    bool beneathText;
+  };
+  constexpr Line kLines[] = {
+      {"underline", kUnderlineTop, true},
+      {"overline", kOverlineTop, true},
+      {"line-through", kLineThroughTop, false},
+  };
+  for (const Line& line : kLines) {
+    SCOPED_TRACE(line.name);
+    {
+      constexpr std::string_view kFill = "fill='url(#patA)'";
+      const std::string band = Band(10, line.top, 20, kFill);
+      const std::string glyphs = Glyphs(10, 2, kFill);
+      ExpectSceneMatches(
+          std::string(kPatterns) + "<text x='10' y='40' " + std::string(kFill) + " " +
+              std::string(kDecorated) + ";text-decoration-line:" + std::string(line.name) +
+              "'>XX</text>",
+          std::string(kPatterns) + (line.beneathText ? band + glyphs : glyphs + band),
+          "pattern_fill_" + std::string(line.name));
+    }
+    {
+      constexpr std::string_view kStroke = "fill='none' stroke='url(#patB)' stroke-width='2'";
+      const std::string band = Band(10, line.top, 20, kStroke);
+      const std::string glyphs = Glyphs(10, 2, kStroke);
+      ExpectSceneMatches(
+          std::string(kPatterns) + "<text x='10' y='40' " + std::string(kStroke) + " " +
+              std::string(kDecorated) + ";text-decoration-line:" + std::string(line.name) +
+              "'>XX</text>",
+          std::string(kPatterns) + (line.beneathText ? band + glyphs : glyphs + band),
+          "pattern_stroke_" + std::string(line.name));
+    }
+  }
+}
+
+TEST(TextDecorationPaintServer, ObjectBoundingBoxPatternFillAndStrokeMapOntoTheTextBox) {
+  constexpr std::string_view kTextFill = "fill='url(#boxPat)'";
+  constexpr std::string_view kRefFill = "fill='url(#userPat)'";
+  ExpectSceneMatches(std::string(kObjectBoundingBoxPatterns) + "<text x='10' y='40' " +
+                         std::string(kTextFill) + " " + std::string(kDecorated) +
+                         ";text-decoration-line:underline'>XX</text>",
+                     std::string(kObjectBoundingBoxPatterns) +
+                         Band(10, kUnderlineTop, 20, kRefFill) + Glyphs(10, 2, kRefFill),
+                     "obb_pattern_fill");
+
+  constexpr std::string_view kTextStroke = "fill='none' stroke='url(#boxPat)' stroke-width='2'";
+  constexpr std::string_view kRefStroke = "fill='none' stroke='url(#userPat)' stroke-width='2'";
+  ExpectSceneMatches(std::string(kObjectBoundingBoxPatterns) + "<text x='10' y='40' " +
+                         std::string(kTextStroke) + " " + std::string(kDecorated) +
+                         ";text-decoration-line:underline'>XX</text>",
+                     std::string(kObjectBoundingBoxPatterns) +
+                         Band(10, kUnderlineTop, 20, kRefStroke) + Glyphs(10, 2, kRefStroke),
+                     "obb_pattern_stroke");
+}
+
+TEST(TextDecorationPaintServer, SpanOwnPatternFillPaintsInsideSolidAndPatternText) {
+  struct Case {
+    std::string_view label;
+    std::string_view textPaint;
+    std::string_view spanPaint;
+    std::string_view line;
+    int top;
+    bool beneathText;
+  };
+  constexpr Case kCases[] = {
+      {"span_pattern_in_solid_text_underline", "fill='#101010'", "fill='url(#patB)'", "underline",
+       kUnderlineTop, true},
+      {"span_pattern_in_solid_text_overline", "fill='#101010'", "fill='url(#patB)'", "overline",
+       kOverlineTop, true},
+      {"span_pattern_in_solid_text_line_through", "fill='#101010'", "fill='url(#patB)'",
+       "line-through", kLineThroughTop, false},
+      {"span_pattern_in_pattern_text_underline", "fill='url(#patA)'", "fill='url(#patB)'",
+       "underline", kUnderlineTop, true},
+      {"span_pattern_with_fallback_in_solid_text", "fill='#101010'", "fill='url(#patB) #20a040'",
+       "underline", kUnderlineTop, true},
+      {"span_pattern_with_fallback_in_pattern_text", "fill='url(#patA)'",
+       "fill='url(#patB) #20a040'", "underline", kUnderlineTop, true},
+  };
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    const std::string band = Band(30, testCase.top, 20, "fill='url(#patB)'");
+    const std::string spanGlyphs = Glyphs(30, 2, "fill='url(#patB)'");
+    ExpectSceneMatches(std::string(kPatterns) + "<text x='10' y='40' font-size='20' " +
+                           std::string(testCase.textPaint) + ">XX<tspan " +
+                           std::string(testCase.spanPaint) +
+                           " style='text-decoration-line:" + std::string(testCase.line) +
+                           ";text-decoration-thickness:8px'>XX</tspan></text>",
+                       std::string(kPatterns) + Glyphs(10, 2, testCase.textPaint) +
+                           (testCase.beneathText ? band + spanGlyphs : spanGlyphs + band),
+                       testCase.label);
+  }
+}
+
+TEST(TextDecorationPaintServer, SpanOwnPatternStrokePaintsInsideSolidAndPatternText) {
+  struct Case {
+    std::string_view label;
+    std::string_view textPaint;
+    std::string_view spanPaint;
+  };
+  constexpr Case kCases[] = {
+      {"span_pattern_stroke_in_solid_text", "fill='none' stroke='#101010' stroke-width='2'",
+       "stroke='url(#patB)'"},
+      {"span_pattern_stroke_in_pattern_text", "fill='none' stroke='url(#patA)' stroke-width='2'",
+       "stroke='url(#patB)'"},
+      {"span_pattern_stroke_with_fallback_in_solid_text",
+       "fill='none' stroke='#101010' stroke-width='2'", "stroke='url(#patB) #20a040'"},
+      {"span_pattern_stroke_with_fallback_in_pattern_text",
+       "fill='none' stroke='url(#patA)' stroke-width='2'", "stroke='url(#patB) #20a040'"},
+  };
+  constexpr std::string_view kSpanRefPaint = "fill='none' stroke='url(#patB)' stroke-width='2'";
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    ExpectSceneMatches(
+        std::string(kPatterns) + "<text x='10' y='40' font-size='20' " +
+            std::string(testCase.textPaint) + ">XX<tspan " + std::string(testCase.spanPaint) +
+            " style='text-decoration:underline;"
+            "text-decoration-thickness:8px'>XX</tspan></text>",
+        std::string(kPatterns) + Glyphs(10, 2, testCase.textPaint) +
+            Band(30, kUnderlineTop, 20, kSpanRefPaint) + Glyphs(30, 2, kSpanRefPaint),
+        testCase.label);
+  }
+}
+
+TEST(TextDecorationPaintServer, PatternWithFallbackColorPaintsThePattern) {
+  struct Case {
+    std::string_view label;
+    std::string_view textPaint;
+    std::string_view referencePaint;
+  };
+  constexpr Case kCases[] = {
+      {"fill", "fill='url(#patA) #20a040'", "fill='url(#patA)'"},
+      {"stroke", "fill='none' stroke='url(#patB) #20a040' stroke-width='2'",
+       "fill='none' stroke='url(#patB)' stroke-width='2'"},
+  };
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    ExpectSceneMatches(
+        std::string(kPatterns) + "<text x='10' y='40' " + std::string(testCase.textPaint) + " " +
+            std::string(kDecorated) + ";text-decoration-line:underline'>XX</text>",
+        std::string(kPatterns) + Band(10, kUnderlineTop, 20, testCase.referencePaint) +
+            Glyphs(10, 2, testCase.referencePaint),
+        "pattern_with_fallback_" + std::string(testCase.label));
+  }
+}
+
+TEST(TextDecorationPaintServer, UnresolvedPaintServerUsesFallbackColor) {
+  constexpr std::string_view kDegenerateDefs =
+      "<defs>"
+      "<pattern id='emptyPat' width='0' height='0'/>"
+      "<linearGradient id='emptyGrad'/>"
+      "</defs>";
+  struct Case {
+    std::string_view label;
+    std::string_view paintAttr;
+    std::string_view expectedPaint;
+  };
+  constexpr Case kCases[] = {
+      {"missing_fill", "fill='url(#missing) #20a040'", "fill='#20a040'"},
+      {"missing_stroke", "fill='none' stroke='url(#missing) #20a040' stroke-width='2'",
+       "fill='none' stroke='#20a040' stroke-width='2'"},
+      {"empty_pattern_fill", "fill='url(#emptyPat) #20a040'", "fill='#20a040'"},
+      {"empty_pattern_stroke", "fill='none' stroke='url(#emptyPat) #20a040' stroke-width='2'",
+       "fill='none' stroke='#20a040' stroke-width='2'"},
+      {"empty_gradient_fill", "fill='url(#emptyGrad) #20a040'", "fill='#20a040'"},
+      {"empty_gradient_stroke", "fill='none' stroke='url(#emptyGrad) #20a040' stroke-width='2'",
+       "fill='none' stroke='#20a040' stroke-width='2'"},
+  };
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    ExpectSceneMatches(
+        std::string(kDegenerateDefs) + "<text x='10' y='40' " + std::string(testCase.paintAttr) +
+            " " + std::string(kDecorated) + ";text-decoration-line:underline'>XX</text>",
+        Band(10, kUnderlineTop, 20, testCase.expectedPaint) + Glyphs(10, 2, testCase.expectedPaint),
+        "text_" + std::string(testCase.label));
+    ExpectSceneMatches(std::string(kDegenerateDefs) +
+                           "<text x='10' y='40' font-size='20' fill='#101010'>XX<tspan " +
+                           std::string(testCase.paintAttr) +
+                           " style='text-decoration:underline;"
+                           "text-decoration-thickness:8px'>XX</tspan></text>",
+                       Glyphs(10, 2, "fill='#101010'") +
+                           Band(30, kUnderlineTop, 20, testCase.expectedPaint) +
+                           Glyphs(30, 2, testCase.expectedPaint),
+                       "tspan_" + std::string(testCase.label));
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
