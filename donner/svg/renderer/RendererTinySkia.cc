@@ -3485,6 +3485,59 @@ const RendererTinySkia::PatternPaintState* RendererTinySkia::spanPatternTile(
   return found != tiles.end() ? &found->second : nullptr;
 }
 
+const RendererTinySkia::PatternPaintState* RendererTinySkia::decorationPatternTile(
+    const components::TextDecorationOrigin& decoration, bool forStroke) const {
+  const std::optional<std::uint64_t>& slot =
+      forStroke ? decoration.strokePatternSlot : decoration.fillPatternSlot;
+  if (slot.has_value()) {
+    const auto& tiles = forStroke ? spanPatternTiles_.stroke : spanPatternTiles_.fill;
+    const auto found = tiles.find(*slot);
+    return found != tiles.end() ? &found->second : nullptr;
+  }
+  const std::optional<PatternPaintState>& element =
+      forStroke ? patternStrokePaint_ : patternFillPaint_;
+  if (!element.has_value()) {
+    return nullptr;
+  }
+  const bool matches = forStroke ? decoration.usesPreparedStroke(paint_.stroke)
+                                 : decoration.usesPreparedFill(paint_.fill);
+  return matches ? &*element : nullptr;
+}
+
+std::optional<tiny_skia::Paint> RendererTinySkia::resolveTextDecorationPaint(
+    const components::TextDecorationOrigin& decoration, bool forStroke, double spanOpacity,
+    const Box2d& textBounds) {
+  const components::ResolvedPaintServer& server = forStroke ? decoration.stroke : decoration.fill;
+  const double paintOpacity = forStroke ? decoration.strokeOpacity : decoration.fillOpacity;
+  const css::RGBA spanCurrentColor = paint_.currentColor;
+  const float combinedOpacity = NarrowToFloat(paintOpacity * spanOpacity);
+  const auto solidPaint = [&](const css::RGBA& rgba) {
+    tiny_skia::Paint paint = makeBasePaint(antialias_);
+    paint.shader = toTinyColor(rgba);
+    return paint;
+  };
+  if (const auto* solid = std::get_if<PaintServer::Solid>(&server)) {
+    return solidPaint(solid->color.resolve(spanCurrentColor, combinedOpacity));
+  }
+  const auto* ref = std::get_if<components::PaintResolvedReference>(&server);
+  if (!ref) {
+    return std::nullopt;
+  }
+  if (auto shader = instantiateGradientShader(*drawBudget_, *ref, textBounds, paint_.viewBox,
+                                              spanCurrentColor, combinedOpacity)) {
+    tiny_skia::Paint paint = makeBasePaint(antialias_);
+    paint.shader = std::move(*shader);
+    return paint;
+  }
+  if (const PatternPaintState* tile = decorationPatternTile(decoration, forStroke)) {
+    return patternTilePaint(*tile, combinedOpacity);
+  }
+  if (ref->fallback) {
+    return solidPaint(ref->fallback->resolve(spanCurrentColor, combinedOpacity));
+  }
+  return std::nullopt;
+}
+
 tiny_skia::Paint RendererTinySkia::patternTilePaint(const PatternPaintState& tile,
                                                     float opacity) const {
   tiny_skia::Paint paint = makeBasePaint(antialias_);
@@ -3690,55 +3743,12 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       ForEachEmittingOrigin(
           origins, emittedLines, [&](const components::TextDecorationOrigin& decoration) {
             // Resolve paint from the element that originated this decoration.
-            std::optional<tiny_skia::Paint> decoFillPaint;
-            if (const auto* solid = std::get_if<PaintServer::Solid>(&decoration.fill)) {
-              const css::RGBA spanCurrentColor = paint_.currentColor;
-              decoFillPaint = makeSolidPaint(solid->color.resolve(
-                  spanCurrentColor, spanPaintOpacity(decoration.fillOpacity, span.opacity)));
-            } else if (const auto* ref =
-                           std::get_if<components::PaintResolvedReference>(&decoration.fill)) {
-              const css::RGBA spanCurrentColor = paint_.currentColor;
-              const float combinedOpacity = spanPaintOpacity(decoration.fillOpacity, span.opacity);
-              if (auto shader =
-                      instantiateGradientShader(*drawBudget_, *ref, textBounds, paint_.viewBox,
-                                                spanCurrentColor, combinedOpacity)) {
-                tiny_skia::Paint paint = makeBasePaint(antialias_);
-                paint.shader = std::move(*shader);
-                decoFillPaint = paint;
-              } else if (patternFillPaint_ && decoration.usesPreparedFill(paint_.fill)) {
-                tiny_skia::Paint paint = makeBasePaint(antialias_);
-                paint.shader = tiny_skia::Pattern(
-                    patternFillPaint_->pixmap.view(), tiny_skia::SpreadMode::Repeat,
-                    tiny_skia::FilterQuality::Bilinear, combinedOpacity,
-                    toTinyTransform(patternFillPaint_->targetFromPattern));
-                decoFillPaint = paint;
-              } else if (ref->fallback) {
-                decoFillPaint =
-                    makeSolidPaint(ref->fallback->resolve(spanCurrentColor, combinedOpacity));
-              }
-            }
-            if (!span.decorations) {
-              decoFillPaint = spanFillPaint;
-            }
-
-            std::optional<tiny_skia::Paint> decoStrokePaint;
-            if (const auto* solid = std::get_if<PaintServer::Solid>(&decoration.stroke)) {
-              const css::RGBA spanCurrentColor = paint_.currentColor;
-              decoStrokePaint = makeSolidPaint(solid->color.resolve(
-                  spanCurrentColor, spanPaintOpacity(decoration.strokeOpacity, span.opacity)));
-            } else if (const auto* ref =
-                           std::get_if<components::PaintResolvedReference>(&decoration.stroke)) {
-              const css::RGBA spanCurrentColor = paint_.currentColor;
-              const float combinedOpacity =
-                  spanPaintOpacity(decoration.strokeOpacity, span.opacity);
-              if (auto shader =
-                      instantiateGradientShader(*drawBudget_, *ref, textBounds, paint_.viewBox,
-                                                spanCurrentColor, combinedOpacity)) {
-                tiny_skia::Paint paint = makeBasePaint(antialias_);
-                paint.shader = std::move(*shader);
-                decoStrokePaint = paint;
-              }
-            }
+            const std::optional<tiny_skia::Paint> decoFillPaint =
+                span.decorations ? resolveTextDecorationPaint(decoration, /*forStroke=*/false,
+                                                              span.opacity, textBounds)
+                                 : spanFillPaint;
+            const std::optional<tiny_skia::Paint> decoStrokePaint = resolveTextDecorationPaint(
+                decoration, /*forStroke=*/true, span.opacity, textBounds);
 
             auto drawDecoPath = [&](const Path& path) {
               const tiny_skia::Path tinyPath = toTinyPath(path);

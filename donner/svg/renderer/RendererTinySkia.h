@@ -594,6 +594,19 @@ private:
    */
   [[nodiscard]] const PatternPaintState* spanPatternTile(
       const components::ComputedTextComponent::TextSpan& span, bool forStroke) const;
+  /**
+   * The staged pattern tile that \p decoration's fill or stroke paints with: the tile in its
+   * origin pattern slot, or the text element's own staged pattern when the origin matches it.
+   *
+   * @param decoration The decoration origin being painted.
+   * @param forStroke True for the decoration's stroke, false for its fill.
+   */
+  [[nodiscard]] const PatternPaintState* decorationPatternTile(
+      const components::TextDecorationOrigin& decoration, bool forStroke) const;
+  /// Resolves the fill or stroke paint of \p decoration over a span of opacity \p spanOpacity.
+  [[nodiscard]] std::optional<tiny_skia::Paint> resolveTextDecorationPaint(
+      const components::TextDecorationOrigin& decoration, bool forStroke, double spanOpacity,
+      const Box2d& textBounds);
   /// A paint sampling \p tile at \p opacity.
   [[nodiscard]] tiny_skia::Paint patternTilePaint(const PatternPaintState& tile,
                                                   float opacity) const;
