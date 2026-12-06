@@ -1,10 +1,16 @@
 #include "donner/base/parser/NumberParser.h"
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <cassert>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
+#include <optional>
+#include <span>
 #include <string_view>
 
 #include "donner/base/MathUtils.h"
@@ -14,89 +20,322 @@ namespace donner::parser {
 
 namespace {
 
-/// Table of exact powers of 10 up to 22. Values are exactly representable in a double.
+/// Table of exact powers of 10 up to 22. Values are exactly representable in an IEEE-754 double.
 constexpr double kExactPowersOf10[] = {
     1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
     1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
 };
-constexpr int kMaxExactExp = 22;  ///< Do exact multiply/divide if |exp10| <= 22.
-/// 10^-307 is the smallest power of ten that is a normal double; below it, pow(10, exp10) is
-/// subnormal or zero, so the parser divides by 10^-exp10 instead of multiplying.
-constexpr int kMinNormalPowerOf10Exponent = 307;
+constexpr int kMaxExactExp = 22;
+constexpr uint64_t kMaxExactDoubleInt = (uint64_t{1} << 53) - 1;
+constexpr int kMinDecimalPoint = -324;  ///< Below 10^-325, every value rounds to 0.
+constexpr int kMaxDecimalPoint = 309;   ///< Above 10^309, every value overflows to infinity.
+constexpr int kMinSubnormalBinExp = -1074;
+constexpr int kMaxNormalBinExp = 971;  ///< 1023 - 52, LSB weight of DBL_MAX.
 
-/**
- * Divides \p value, a converted mantissa below 2^64, by 10^\p divisorExponent.
- *
- * Multiplying by 10^-divisorExponent instead would lose the value below 1e-307, where that factor
- * is subnormal or zero before the product is formed. Every divisor here is a normal double, so only
- * the last division rounds into the subnormal range.
- *
- * @param value The value to divide.
- * @param divisorExponent Decimal exponent of the divisor, greater than
- *   \ref kMinNormalPowerOf10Exponent.
- */
-double DivideByPowerOf10(double value, int divisorExponent) {
-  // A value below 2^64 divided by 10^400 is far below half the smallest subnormal.
-  constexpr int kZeroAboveExponent = 400;
-  constexpr int kMaxNormalPowerOf10 = 308;
-  if (divisorExponent > kZeroAboveExponent) {
-    return 0.0;
+/// Fixed-capacity unsigned big integer for exact decimal-to-binary64 rounding.
+/// 128 32-bit limbs (4096 bits) comfortably hold all intermediate products for up to 769
+/// significant decimal digits and exponents in [-324, 309].
+class BigInt {
+public:
+  static constexpr size_t kMaxLimbs = 128;
+
+  void setU32(uint32_t value) {
+    if (value == 0) {
+      size_ = 0;
+    } else {
+      limbs_[0] = value;
+      size_ = 1;
+    }
   }
-  while (divisorExponent > kMaxNormalPowerOf10) {
-    const int step = std::min(divisorExponent - kMaxNormalPowerOf10, kMaxExactExp);
-    value /= kExactPowersOf10[step];
-    divisorExponent -= step;
+
+  /// Parses decimal digits (values 0..9) in 9-digit chunks.
+  void fromDecimalDigits(std::span<const uint8_t> digits) {
+    size_ = 0;
+    size_t i = 0;
+    while (i < digits.size()) {
+      const size_t chunk = std::min<size_t>(9, digits.size() - i);
+      uint32_t mul = 1;
+      uint32_t val = 0;
+      for (size_t j = 0; j < chunk; ++j) {
+        mul *= 10;
+        val = val * 10 + digits[i + j];
+      }
+      mulAdd(mul, val);
+      i += chunk;
+    }
   }
-  return value / std::pow(10.0, static_cast<double>(divisorExponent));
+
+  /// Replaces `*this` with `*this * mul + add`.
+  void mulAdd(uint32_t mul, uint32_t add) {
+    uint64_t carry = add;
+    for (size_t i = 0; i < size_; ++i) {
+      const uint64_t prod = static_cast<uint64_t>(limbs_[i]) * mul + carry;
+      limbs_[i] = static_cast<uint32_t>(prod);
+      carry = prod >> 32;
+    }
+    if (carry != 0) {
+      assert(size_ < kMaxLimbs);
+      limbs_[size_++] = static_cast<uint32_t>(carry);
+    }
+  }
+
+  /// Multiplies `*this` by 5^exponent for exponent >= 0.
+  void mulPow5(int exponent) {
+    static constexpr uint32_t kSmallPow5[] = {
+        1,     5,      25,      125,     625,      3125,      15625,
+        78125, 390625, 1953125, 9765625, 48828125, 244140625, 1220703125,
+    };
+    while (exponent >= 13) {
+      mulAdd(kSmallPow5[13], 0);
+      exponent -= 13;
+    }
+    if (exponent > 0) {
+      mulAdd(kSmallPow5[exponent], 0);
+    }
+  }
+
+  /// Shifts `*this` left by `bits` bits (bits >= 0).
+  void shiftLeft(int bits) {
+    if (size_ == 0 || bits == 0) {
+      return;
+    }
+    const size_t wordShift = static_cast<size_t>(bits / 32);
+    const int bitShift = bits % 32;
+    if (bitShift == 0) {
+      assert(size_ + wordShift <= kMaxLimbs);
+      for (size_t i = size_; i > 0; --i) {
+        limbs_[i - 1 + wordShift] = limbs_[i - 1];
+      }
+      for (size_t i = 0; i < wordShift; ++i) {
+        limbs_[i] = 0;
+      }
+      size_ += wordShift;
+      return;
+    }
+    const uint32_t topCarry = limbs_[size_ - 1] >> (32 - bitShift);
+    const size_t newSize = size_ + wordShift + (topCarry != 0 ? 1 : 0);
+    assert(newSize <= kMaxLimbs);
+    if (topCarry != 0) {
+      limbs_[size_ + wordShift] = topCarry;
+    }
+    for (size_t i = size_ - 1; i > 0; --i) {
+      limbs_[i + wordShift] = (limbs_[i] << bitShift) | (limbs_[i - 1] >> (32 - bitShift));
+    }
+    limbs_[wordShift] = limbs_[0] << bitShift;
+    for (size_t i = 0; i < wordShift; ++i) {
+      limbs_[i] = 0;
+    }
+    size_ = newSize;
+  }
+
+  /// Shifts `*this` right by 1 bit.
+  void shiftRight1() {
+    uint32_t carry = 0;
+    for (size_t i = size_; i > 0; --i) {
+      const uint32_t nextCarry = limbs_[i - 1] << 31;
+      limbs_[i - 1] = (limbs_[i - 1] >> 1) | carry;
+      carry = nextCarry;
+    }
+    trim();
+  }
+
+  /// Returns the number of bits needed to represent `*this` (0 for zero).
+  int bitLength() const {
+    if (size_ == 0) {
+      return 0;
+    }
+    return static_cast<int>((size_ - 1) * 32) + std::bit_width(limbs_[size_ - 1]);
+  }
+
+  /// Three-way comparison: -1 if `*this < other`, 0 if equal, +1 if `*this > other`.
+  int compare(const BigInt& other) const {
+    if (size_ != other.size_) {
+      return size_ < other.size_ ? -1 : 1;
+    }
+    for (size_t i = size_; i > 0; --i) {
+      if (limbs_[i - 1] != other.limbs_[i - 1]) {
+        return limbs_[i - 1] < other.limbs_[i - 1] ? -1 : 1;
+      }
+    }
+    return 0;
+  }
+
+  /// Subtracts `other` from `*this` in place. Requires `*this >= other`.
+  void sub(const BigInt& other) {
+    uint64_t borrow = 0;
+    for (size_t i = 0; i < other.size_; ++i) {
+      const uint64_t diff =
+          static_cast<uint64_t>(limbs_[i]) - static_cast<uint64_t>(other.limbs_[i]) - borrow;
+      limbs_[i] = static_cast<uint32_t>(diff);
+      borrow = (diff >> 63) & 1ULL;
+    }
+    for (size_t i = other.size_; borrow != 0 && i < size_; ++i) {
+      const uint64_t diff = static_cast<uint64_t>(limbs_[i]) - borrow;
+      limbs_[i] = static_cast<uint32_t>(diff);
+      borrow = (diff >> 63) & 1ULL;
+    }
+    assert(borrow == 0);
+    trim();
+  }
+
+private:
+  void trim() {
+    while (size_ > 0 && limbs_[size_ - 1] == 0) {
+      --size_;
+    }
+  }
+
+  std::array<uint32_t, kMaxLimbs> limbs_{};
+  size_t size_ = 0;
+};
+
+/// Packs a rounded binary64 significand `sig` and LSB exponent `binExp` into an IEEE-754 double.
+double PackDouble(bool negative, int binExp, uint64_t sig) {
+  if (sig == 0) {
+    return negative ? -0.0 : 0.0;
+  }
+  if (binExp > kMaxNormalBinExp) {
+    return negative ? -std::numeric_limits<double>::infinity()
+                    : std::numeric_limits<double>::infinity();
+  }
+  const uint64_t signBit = negative ? (uint64_t{1} << 63) : 0;
+  uint64_t biasedExp = 0;
+  uint64_t mantissaBits = 0;
+  if (binExp == kMinSubnormalBinExp && sig < (uint64_t{1} << 52)) {
+    biasedExp = 0;
+    mantissaBits = sig;
+  } else {
+    biasedExp = static_cast<uint64_t>(binExp + 52 + 1023);
+    mantissaBits = sig & ((uint64_t{1} << 52) - 1);
+  }
+  const uint64_t bits = signBit | (biasedExp << 52) | mantissaBits;
+  double result = 0.0;
+  std::memcpy(&result, &bits, sizeof(result));
+  return result;
+}
+
+/// Computes the 53-bit quotient of `num / den` (requires `num < 2^53 * den`), rounds to nearest
+/// even, and packs the IEEE-754 double.
+double DivideAndRoundToDouble(BigInt& num, const BigInt& den, int binExp, bool negative) {
+  BigInt shiftedDen = den;
+  shiftedDen.shiftLeft(52);
+  if (binExp > kMinSubnormalBinExp && num.compare(shiftedDen) < 0) {
+    --binExp;
+    num.shiftLeft(1);
+  }
+
+  uint64_t sig = 0;
+  for (int bit = 52; bit >= 0; --bit) {
+    if (num.compare(shiftedDen) >= 0) {
+      num.sub(shiftedDen);
+      sig |= (uint64_t{1} << bit);
+    }
+    shiftedDen.shiftRight1();
+  }
+
+  // Round-to-nearest-even using exact remainder `num` vs `den / 2`.
+  num.shiftLeft(1);
+  const int cmp = num.compare(den);
+  if (cmp > 0 || (cmp == 0 && (sig & 1ULL) != 0)) {
+    ++sig;
+    if (sig == (uint64_t{1} << 53)) {
+      sig >>= 1;
+      ++binExp;
+    }
+  }
+  return PackDouble(negative, binExp, sig);
+}
+
+/// Exact multiprecision decimal-to-binary64 conversion for `digits * 10^(decimalPoint - len)`.
+double ConvertDecimalExact(std::span<const uint8_t> digits, int decimalPoint, bool negative) {
+  const int exp10 = decimalPoint - static_cast<int>(digits.size());
+  BigInt num;
+  BigInt den;
+  num.fromDecimalDigits(digits);
+  den.setU32(1);
+  if (exp10 >= 0) {
+    num.mulPow5(exp10);
+  } else {
+    den.mulPow5(-exp10);
+  }
+
+  const int estExp = (num.bitLength() - den.bitLength()) + exp10;
+  const int binExp = std::max(estExp - 52, kMinSubnormalBinExp);
+  const int shift = exp10 - binExp;
+  if (shift > 0) {
+    num.shiftLeft(shift);
+  } else if (shift < 0) {
+    den.shiftLeft(-shift);
+  }
+
+  return DivideAndRoundToDouble(num, den, binExp, negative);
 }
 
 /**
- * Converts a parsed mantissa (64-bit) and decimal exponent into a double with minimal drift.
+ * Decimal significand digits gathered from the input string.
  *
- * For small |exp10| (<=22), it uses exact multiplication or division by powers of 10
- * that are precisely representable in double, avoiding typical rounding issues like
- * 0.07900000000000001.
- *
- * If the exponent is extremely large, it falls back to std::pow(10.0, exp10) and
- * may produce small rounding differences or ±∞.
- *
- * @param mantissa the significand digits as an integer (e.g. 79 for ".79"); digits are kept while
- *   the value fits in uint64_t, so it holds up to 20 digits (any value up to 18446744073709551615)
- * @param exp10 decimal exponent, clamped to an `int`, so large values may produce inf or 0. (e.g.
- * -3 for ".79e-1")
- * @param negative whether the result should be negated
- * @return the double or ±∞ if out of representable range
+ * Leading zeros are excluded from `digits`. Up to 768 significant digits are retained (the longest
+ * exact IEEE-754 double midpoint has 752 significant digits); any non-zero digit past that sets
+ * `truncated`, which acts as a sticky trailing digit so rounding remains exact for inputs of
+ * arbitrary length.
  */
-double ConvertMantissaAndExponent(uint64_t mantissa, int exp10, bool negative) {
-  // If no digits, return ±0.0
-  if (mantissa == 0) {
+struct DecimalSignificand {
+  static constexpr size_t kMaxDigits = 768;
+
+  std::array<uint8_t, kMaxDigits + 1> digits{};
+  size_t numDigits = 0;
+  bool truncated = false;
+  size_t integerSignificantDigits = 0;
+  size_t leadingFractionZeros = 0;
+};
+
+/// Clinger's fast path: exact when the integer significand fits in 53 bits and |exp10| <= 22.
+std::optional<double> TryClingerFastPath(std::span<const uint8_t> digits, int exp10,
+                                         bool negative) {
+  if (digits.size() > 16 || exp10 < -kMaxExactExp || exp10 > kMaxExactExp) {
+    return std::nullopt;
+  }
+  uint64_t mantissa = 0;
+  for (const uint8_t d : digits) {
+    mantissa = mantissa * 10ULL + d;
+  }
+  if (mantissa > kMaxExactDoubleInt) {
+    return std::nullopt;
+  }
+  const double scaled = exp10 >= 0 ? static_cast<double>(mantissa) * kExactPowersOf10[exp10]
+                                   : static_cast<double>(mantissa) / kExactPowersOf10[-exp10];
+  return negative ? -scaled : scaled;
+}
+
+/**
+ * Converts a parsed decimal significand and adjusted decimal point into the exact correctly
+ * rounded IEEE-754 double matching C-locale `strtod`.
+ */
+double ConvertDecimalToDouble(DecimalSignificand& sig, int decimalPoint, bool negative) {
+  if (sig.numDigits == 0 || decimalPoint < kMinDecimalPoint) {
     return negative ? -0.0 : 0.0;
   }
-
-  // Convert 64-bit mantissa to double. This is exact if mantissa < 2^53.
-  // If mantissa >= 2^53, we might lose a tiny bit of integer precision.
-  double d = static_cast<double>(mantissa);
-
-  // For |exp10| <= 22, do an exact multiply or divide by 10^exp10.
-  // Otherwise, fallback to std::pow(10.0, exp10).
-  if (exp10 >= 0 && exp10 <= kMaxExactExp) {
-    d *= kExactPowersOf10[exp10];
-  } else if (exp10 < 0 && -exp10 <= kMaxExactExp) {
-    d /= kExactPowersOf10[-exp10];
-  } else if (exp10 < -kMinNormalPowerOf10Exponent) {
-    d = DivideByPowerOf10(d, -exp10);
-  } else {
-    // Large exponent => do standard pow. This should overflow to infinity if exp10 is huge.
-    d *= std::pow(10.0, static_cast<double>(exp10));
-  }
-
-  // If we ended up out-of-range => ±∞
-  if (!std::isfinite(d)) {
+  if (decimalPoint > kMaxDecimalPoint) {
     return negative ? -std::numeric_limits<double>::infinity()
                     : std::numeric_limits<double>::infinity();
   }
 
-  return negative ? -d : d;
+  if (sig.truncated) {
+    // Preserve strict inequality past the 768th significant digit without altering any midpoint.
+    sig.digits[sig.numDigits++] = 1;
+  } else {
+    while (sig.numDigits > 0 && sig.digits[sig.numDigits - 1] == 0) {
+      --sig.numDigits;
+    }
+  }
+
+  const std::span<const uint8_t> digits(sig.digits.data(), sig.numDigits);
+  const int exp10 = decimalPoint - static_cast<int>(sig.numDigits);
+  if (const std::optional<double> fast = TryClingerFastPath(digits, exp10, negative)) {
+    return *fast;
+  }
+
+  return ConvertDecimalExact(digits, decimalPoint, negative);
 }
 
 /**
@@ -154,18 +393,6 @@ ParseDigitsResult ParseDigitsSaturating(std::string_view str) {
 }
 
 /**
- * Decimal significand digits gathered into a 64-bit mantissa. Once a digit does not fit, it and
- * every later digit are dropped: a dropped integer digit multiplies the value by ten, and a dropped
- * fraction digit only loses precision, so the magnitude is preserved.
- */
-struct Significand {
-  uint64_t mantissa = 0;            ///< The digits kept so far.
-  bool full = false;                ///< A digit did not fit, so later digits are dropped.
-  size_t droppedIntegerDigits = 0;  ///< Integer digits past capacity, each a factor of ten.
-  size_t keptFractionDigits = 0;    ///< Fraction digits in the mantissa, each a factor of 1/10.
-};
-
-/**
  * Appends the run of decimal digits at the start of \p str to \p significand.
  *
  * @param str The string to parse.
@@ -173,20 +400,22 @@ struct Significand {
  * @param significand The significand to extend.
  * @return The number of characters consumed.
  */
-size_t AppendDigits(std::string_view str, bool fraction, Significand& significand) {
-  static constexpr uint64_t kMax = std::numeric_limits<uint64_t>::max();
+size_t AppendDigits(std::string_view str, bool fraction, DecimalSignificand& significand) {
   size_t consumed = 0;
   while (consumed < str.size() && std::isdigit(static_cast<unsigned char>(str[consumed]))) {
-    const uint64_t digit = static_cast<uint64_t>(str[consumed] - '0');
-    if (!significand.full && significand.mantissa <= (kMax - digit) / 10ULL) {
-      significand.mantissa = significand.mantissa * 10ULL + digit;
+    const uint8_t digit = static_cast<uint8_t>(str[consumed] - '0');
+    if (significand.numDigits == 0 && digit == 0) {
       if (fraction) {
-        ++significand.keptFractionDigits;
+        ++significand.leadingFractionZeros;
       }
     } else {
-      significand.full = true;
       if (!fraction) {
-        ++significand.droppedIntegerDigits;
+        ++significand.integerSignificantDigits;
+      }
+      if (significand.numDigits < DecimalSignificand::kMaxDigits) {
+        significand.digits[significand.numDigits++] = digit;
+      } else if (digit != 0) {
+        significand.truncated = true;
       }
     }
     ++consumed;
@@ -194,17 +423,18 @@ size_t AppendDigits(std::string_view str, bool fraction, Significand& significan
   return consumed;
 }
 
-/// Combines decimal scales before clamping, retaining cancellation for long integer inputs.
+/// Combines decimal scales before clamping, retaining cancellation for long integer/fraction
+/// inputs.
 int AdjustExponent(uint64_t magnitude, bool negative, bool overflow, size_t integerDigits,
-                   size_t fractionDigits) {
+                   size_t fractionZeros) {
   constexpr uint64_t kLimit = 20000;
   // An exponent beyond uint64_t dominates the digit count of an addressable input string.
   if (overflow) {
     return negative ? -static_cast<int>(kLimit) : static_cast<int>(kLimit);
   }
-  const bool adjustmentNegative = fractionDigits > integerDigits;
+  const bool adjustmentNegative = fractionZeros > integerDigits;
   const uint64_t adjustment =
-      adjustmentNegative ? fractionDigits - integerDigits : integerDigits - fractionDigits;
+      adjustmentNegative ? fractionZeros - integerDigits : integerDigits - fractionZeros;
   if (negative != adjustmentNegative) {
     if (magnitude < adjustment) {
       magnitude = adjustment - magnitude;
@@ -293,7 +523,7 @@ ParseResult<NumberParser::Result> NumberParser::Parse(std::string_view str, Opti
   size_t totalConsumed = signChars;
 
   // Digits before decimal
-  Significand significand;
+  DecimalSignificand significand;
   const size_t integerChars = AppendDigits(str, /*fraction=*/false, significand);
   str.remove_prefix(integerChars);
   totalConsumed += integerChars;
@@ -368,12 +598,12 @@ ParseResult<NumberParser::Result> NumberParser::Parse(std::string_view str, Opti
     // else "1e" => partial parse => ignore
   }
 
-  const int exponentVal =
+  const int decimalPoint =
       AdjustExponent(exponentMagnitude, exponentNegative, exponentOverflow,
-                     significand.droppedIntegerDigits, significand.keptFractionDigits);
+                     significand.integerSignificantDigits, significand.leadingFractionZeros);
 
   // Do the final double computation
-  const double finalVal = ConvertMantissaAndExponent(significand.mantissa, exponentVal, negative);
+  const double finalVal = ConvertDecimalToDouble(significand, decimalPoint, negative);
 
   assert(!std::isnan(finalVal) && "Final value should not be NaN");
 
