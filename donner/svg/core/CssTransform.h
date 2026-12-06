@@ -114,7 +114,9 @@ public:
   void appendTransform(const Transform2d& transform) {
     if (!elements_.empty()) {
       if (Simple* s = std::get_if<Simple>(&elements_.back())) {
-        s->transform = s->transform * transform;
+        // Match compute(), which left-multiplies each appended step so earlier functions apply
+        // after later ones (left-to-right column-matrix product per CSS Transforms 1 section 7).
+        s->transform = transform * s->transform;
         isFinite_ = isFinite_ && IsFinite(s->transform);
         return;
       }
