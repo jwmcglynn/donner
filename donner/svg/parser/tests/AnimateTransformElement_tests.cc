@@ -2,6 +2,7 @@
 
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/ScopedCommaDecimalGlobalLocale.h"
+#include "donner/svg/SVGAnimateTransformElement.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/components/animation/AnimateTransformComponent.h"

@@ -10,6 +10,7 @@
 #include "donner/editor/EditorShell.h"
 #include "donner/editor/EditorTheme.h"
 #include "donner/editor/ImGuiInternalIncludes.h"
+#include "donner/editor/LockState.h"
 #include "donner/svg/SVGAnimateTransformElement.h"
 #include "donner/svg/SVGSVGElement.h"
 
@@ -163,16 +164,6 @@ std::optional<Keys> ReadKeys(const svg::SVGElement& track) {
   }
   return DecodeKeys(Attribute(track, "values"), Attribute(track, "keyTimes"),
                     Attribute(track, "keySplines"));
-}
-
-bool IsLocked(const svg::SVGElement& element) {
-  for (std::optional<svg::SVGElement> current = element; current;
-       current = current->parentElement()) {
-    if (Attribute(*current, "data-donner-locked") == "true") {
-      return true;
-    }
-  }
-  return false;
 }
 
 void WriteKeys(EditorApp& app, const svg::SVGElement& target, std::optional<svg::SVGElement> track,

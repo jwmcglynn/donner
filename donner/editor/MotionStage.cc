@@ -283,18 +283,23 @@ void EditorShell::beginMotionGesture(Vector2d point) {
 
 void EditorShell::publishMotionGesture(const Vector2d& point) {
   const auto& gesture = *motionGesture_;
-  const auto& doc = app_.document().document();
   const Entity entity = gesture.handle.entity;
+  const auto frame = renderCoordinator_.framePresentation();
+  const PresentationIdentity contentIdentity =
+      frame ? frame->identity()
+            : PresentationIdentity{
+                  .documentGeneration = app_.document().documentGeneration(),
+                  .version = app_.document().currentFrameVersion(),
+              };
   SelectTool::ActiveDragPreview preview{
-      .entities = {entity},
+      .entity = entity,
+      .extraEntities = {},
       .translation = point - gesture.press,
-      .interactionKind = SelectTool::ActiveDragPreview::InteractionKind::Translate,
+      .pointerDocumentPoint = point,
+      .mouseDown = gesture.held,
+      .documentFromCachedDocument = gesture.documentFromCapturedDocument,
       .dragGeneration = gesture.generation,
-      .documentGeneration = app_.document().documentGeneration(),
-      .documentVersion = app_.document().currentFrameVersion(),
-      .sourceVersion = doc.sourceVersion(),
-      .styleRevision = doc.styleRevision(),
-      .fontResourceRevision = doc.fontResourceRevision(),
+      .contentIdentity = contentIdentity,
       .poses = {{.entity = entity,
                  .documentFromElement = gesture.handle.capturedDocumentFromElement *
                                         gesture.documentFromCapturedDocument}},
