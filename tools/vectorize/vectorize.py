@@ -24,14 +24,16 @@ See AGENT-LOOP.md for the full agent workflow.
 from __future__ import annotations
 
 import argparse
+from html.parser import HTMLParser
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
 import zlib
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 # ---------------------------------------------------------------------------
 # Pure-Python PNG codec (no PIL / numpy dependency).
@@ -471,6 +473,11 @@ def main(argv: List[str]) -> int:
     parser.add_argument(
         "--height", type=int, default=0, help="Render height override (default: reference height)."
     )
+    parser.add_argument(
+        "--strict-vector",
+        action="store_true",
+        help="Fail with exit code 2 if the candidate SVG embeds raster <image> or data:image/ data.",
+    )
     args = parser.parse_args(argv)
 
     repo_root = find_repo_root(os.path.dirname(os.path.abspath(__file__)))
@@ -506,6 +513,8 @@ def main(argv: List[str]) -> int:
     )
     encode_png(result.diff_image, diff_png)
 
+    vector_audit = audit_svg_structure(args.svg)
+
     score = {
         "reference": report_path(args.reference, repo_root),
         "candidate_svg": report_path(args.svg, repo_root),
@@ -521,6 +530,7 @@ def main(argv: List[str]) -> int:
         "diff_threshold": result.diff_threshold,
         "quality_score": result.quality_score,
         "grid": list(result.grid),
+        "vector_audit": vector_audit,
         "worst_tiles": [
             {
                 "tile": [t.tx, t.ty],
@@ -555,7 +565,54 @@ def main(argv: List[str]) -> int:
             "worst tile [%d,%d] at (%d,%d %dx%d) rmse=%.2f"
             % (w0.tx, w0.ty, w0.x, w0.y, w0.w, w0.h, w0.rmse)
         )
+    if args.strict_vector and not vector_audit["clean_vector"]:
+        print("ERROR: candidate SVG embeds raster data (--strict-vector)", file=sys.stderr)
+        return 2
     return 0
+
+
+class _SvgAuditParser(HTMLParser):
+    """Entity-safe SVG structural counter (never expands DTDs or external entities)."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.element_count = 0
+        self.path_count = 0
+        self.named_group_count = 0
+        self.embedded_raster_count = 0
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        self.element_count += 1
+        local_tag = tag.split(":", 1)[-1].lower()
+        attr_map = {k.split(":", 1)[-1].lower(): (v or "") for k, v in attrs}
+        if local_tag == "image":
+            self.embedded_raster_count += 1
+        if local_tag == "g" and attr_map.get("id"):
+            self.named_group_count += 1
+        if local_tag == "path":
+            self.path_count += 1
+        for attr_name in ("href", "src"):
+            if "data:image/" in attr_map.get(attr_name, "").lower():
+                self.embedded_raster_count += 1
+
+
+def audit_svg_structure(svg_path: str) -> Dict[str, object]:
+    """Audit an SVG file for structural vector cleanliness without executing DTD/entities."""
+    with open(svg_path, "r", encoding="utf-8") as f:
+        text = f.read()
+    if re.search(r"<!\s*(DOCTYPE|ENTITY)\b", text, re.IGNORECASE):
+        raise ValueError(f"{svg_path}: XML DOCTYPE/ENTITY declarations are disallowed")
+    parser = _SvgAuditParser()
+    parser.feed(text)
+    parser.close()
+    return {
+        "element_count": parser.element_count,
+        "path_count": parser.path_count,
+        "named_group_count": parser.named_group_count,
+        "embedded_raster_count": parser.embedded_raster_count,
+        "has_embedded_raster": parser.embedded_raster_count > 0,
+        "clean_vector": parser.embedded_raster_count == 0,
+    }
 
 
 if __name__ == "__main__":

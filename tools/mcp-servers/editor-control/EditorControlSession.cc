@@ -74,12 +74,178 @@ json ElementJson(const svg::SVGElement& element) {
 
 }  // namespace
 
-EditorControlSession::EditorControlSession() : selectTool_(std::make_unique<SelectTool>()) {}
+EditorControlSession::EditorControlSession(EditorControlSessionOptions options)
+    : selectTool_(std::make_unique<SelectTool>()), options_(options) {}
 
 EditorControlSession::~EditorControlSession() = default;
 
-json EditorControlSession::toolList() {
+namespace {
+
+json AgentToolList() {
   return json::array({
+      {
+          {"name", "document"},
+          {"description",
+           "Load, save, read, revision-guarded patch, undo, or redo the live SVG document."},
+          {"inputSchema",
+           {
+               {"type", "object"},
+               {"properties",
+                {
+                    {"op",
+                     {{"type", "string"},
+                      {"enum", json::array({"load_file", "load_svg", "save", "get_source",
+                                            "patch_source", "undo", "redo"})}}},
+                    {"path", {{"type", "string"}}},
+                    {"svg_source", {{"type", "string"}}},
+                    {"expected_source_revision", {{"type", "integer"}, {"minimum", 0}}},
+                    {"replace_source", {{"type", "string"}}},
+                    {"edits",
+                     {{"type", "array"},
+                      {"items",
+                       {{"type", "object"},
+                        {"properties",
+                         {
+                             {"offset", {{"type", "integer"}, {"minimum", 0}}},
+                             {"delete_count", {{"type", "integer"}, {"minimum", 0}}},
+                             {"insert", {{"type", "string"}}},
+                         }},
+                        {"required", json::array({"offset"})}}}}},
+                    {"offset", {{"type", "integer"}, {"minimum", 0}}},
+                    {"length", {{"type", "integer"}, {"minimum", 0}}},
+                    {"canvas_width", {{"type", "integer"}, {"minimum", 1}}},
+                    {"canvas_height", {{"type", "integer"}, {"minimum", 1}}},
+                    {"render_after_load", {{"type", "boolean"}}},
+                }},
+               {"required", json::array({"op"})},
+           }},
+      },
+      {
+          {"name", "inspect"},
+          {"description",
+           "Inspect DOM summary, CSS selector matches, point hit-test stack, or vector "
+           "cleanliness."},
+          {"inputSchema",
+           {
+               {"type", "object"},
+               {"properties",
+                {
+                    {"op",
+                     {{"type", "string"},
+                      {"enum", json::array({"summary", "selector", "pick", "cleanliness"})}}},
+                    {"selector", {{"type", "string"}}},
+                    {"x", {{"type", "number"}}},
+                    {"y", {{"type", "number"}}},
+                    {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 256}}},
+                }},
+               {"required", json::array({"op"})},
+           }},
+      },
+      {
+          {"name", "mutate"},
+          {"description",
+           "Apply an atomic revision-guarded batch of DOM edits (select, set_attrs, set_styles, "
+           "insert, delete, transform, group, ungroup, reorder, pathfinder) as one undo step."},
+          {"inputSchema",
+           {
+               {"type", "object"},
+               {"properties",
+                {
+                    {"expected_source_revision", {{"type", "integer"}, {"minimum", 0}}},
+                    {"label", {{"type", "string"}}},
+                    {"ops",
+                     {{"type", "array"},
+                      {"minItems", 1},
+                      {"maxItems", 128},
+                      {"items",
+                       {{"type", "object"},
+                        {"properties",
+                         {
+                             {"op",
+                              {{"type", "string"},
+                               {"enum", json::array({"select", "set_attrs", "set_styles", "insert",
+                                                     "delete", "transform", "group", "ungroup",
+                                                     "reorder", "pathfinder"})}}},
+                         }},
+                        {"required", json::array({"op"})}}}}},
+                }},
+               {"required", json::array({"ops"})},
+           }},
+      },
+      {
+          {"name", "animate"},
+          {"description",
+           "Inspect or author SMIL keyframes, discrete cel tracks, portable bone rigs, artwork "
+           "binding, and skeletal IK poses."},
+          {"inputSchema",
+           {
+               {"type", "object"},
+               {"properties",
+                {
+                    {"op",
+                     {{"type", "string"},
+                      {"enum", json::array({"inspect", "seek", "set_keyframe", "rig_bone",
+                                            "bind_artwork", "pose_ik"})}}},
+                    {"selector", {{"type", "string"}}},
+                    {"frame", {{"type", "integer"}, {"minimum", 0}, {"maximum", 48}}},
+                    {"time_seconds", {{"type", "number"}, {"minimum", 0}}},
+                    {"channel",
+                     {{"type", "string"},
+                      {"enum", json::array({"position", "rotation", "drawing"})}}},
+                    {"x", {{"type", "number"}}},
+                    {"y", {{"type", "number"}}},
+                    {"angle_deg", {{"type", "number"}}},
+                    {"drawing_ref", {{"type", "string"}}},
+                    {"curve", {{"description", "Preset name or [x1,y1,x2,y2]."}}},
+                    {"start_x", {{"type", "number"}}},
+                    {"start_y", {{"type", "number"}}},
+                    {"end_x", {{"type", "number"}}},
+                    {"end_y", {{"type", "number"}}},
+                    {"parent_bone", {{"type", "string"}}},
+                    {"bind_selectors", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+                    {"bone_selector", {{"type", "string"}}},
+                    {"target_x", {{"type", "number"}}},
+                    {"target_y", {{"type", "number"}}},
+                }},
+               {"required", json::array({"op"})},
+           }},
+      },
+      {
+          {"name", "render"},
+          {"description",
+           "Render one frame or a multi-timestamp strip, optionally saving PNGs and computing "
+           "pixelmatch reference diffs with worst-tile SVG element attribution."},
+          {"inputSchema",
+           {
+               {"type", "object"},
+               {"properties",
+                {
+                    {"time_seconds", {{"type", "number"}, {"minimum", 0}}},
+                    {"times_seconds",
+                     {{"type", "array"}, {"maxItems", 64}, {"items", {{"type", "number"}}}}},
+                    {"canvas_width", {{"type", "integer"}, {"minimum", 1}}},
+                    {"canvas_height", {{"type", "integer"}, {"minimum", 1}}},
+                    {"include_image", {{"type", "boolean"}}},
+                    {"output_png_path", {{"type", "string"}}},
+                    {"reference_png_path", {{"type", "string"}}},
+                    {"diff_png_path", {{"type", "string"}}},
+                    {"tile_size", {{"type", "integer"}, {"minimum", 8}, {"maximum", 512}}},
+                    {"top_tiles", {{"type", "integer"}, {"minimum", 1}, {"maximum", 32}}},
+                    {"threshold", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
+                }},
+           }},
+      },
+  });
+}
+
+}  // namespace
+
+json EditorControlSession::toolList(ToolProfile profile) {
+  json tools = AgentToolList();
+  if (profile == ToolProfile::Agent) {
+    return tools;
+  }
+  json legacy = json::array({
       {
           {"name", "load_document"},
           {"description", "Load an SVG file into the headless Donner editor session."},
@@ -537,15 +703,28 @@ json EditorControlSession::toolList() {
            }},
       },
   });
+  for (auto& tool : legacy) {
+    tools.push_back(std::move(tool));
+  }
+  return tools;
 }
 
 ToolCallResult EditorControlSession::handleToolCall(std::string_view name, const json& arguments) {
   if (!arguments.is_object()) {
     return MakeErrorResult("tool arguments must be a JSON object");
   }
+  if (!options_.allowFilesystemIo && (name == "load_document" || name == "start_rnr_recording" ||
+                                      name == "stop_rnr_recording" || name == "replay_rnr")) {
+    return MakeErrorResult("filesystem I/O is disabled in this session");
+  }
 
   using Handler = ToolCallResult (*)(EditorControlSession&, const json&);
   static constexpr auto kHandlers = std::to_array<std::pair<std::string_view, Handler>>({
+      {"document", [](EditorControlSession& s, const json& a) { return s.documentTool(a); }},
+      {"inspect", [](EditorControlSession& s, const json& a) { return s.inspectTool(a); }},
+      {"mutate", [](EditorControlSession& s, const json& a) { return s.mutateTool(a); }},
+      {"animate", [](EditorControlSession& s, const json& a) { return s.animateTool(a); }},
+      {"render", [](EditorControlSession& s, const json& a) { return s.renderTool(a); }},
       {"load_document", [](EditorControlSession& s, const json& a) { return s.loadDocument(a); }},
       {"load_svg", [](EditorControlSession& s, const json& a) { return s.loadSvg(a); }},
       {"get_svg_source", [](EditorControlSession& s, const json& a) { return s.getSvgSource(a); }},
@@ -634,6 +813,33 @@ std::optional<svg::SVGElement> EditorControlSession::querySelector(std::string_v
     }
   }
   return document.querySelector(selector);
+}
+
+std::vector<svg::SVGElement> EditorControlSession::querySelectorAll(std::string_view selector,
+                                                                    std::size_t limit) {
+  std::vector<svg::SVGElement> matches;
+  if (limit == 0u || !app_.hasDocument()) {
+    return matches;
+  }
+  const std::optional<css::Selector> parsed = css::CSS::ParseSelector(selector);
+  if (!parsed.has_value()) {
+    return matches;
+  }
+  svg::SVGDocument& document = app_.document().document();
+  document.withReadAccess([&](svg::DocumentReadAccess&) {
+    std::vector<svg::SVGElement> stack{document.svgElement()};
+    while (!stack.empty() && matches.size() < limit) {
+      svg::SVGElement current = stack.back();
+      stack.pop_back();
+      if (parsed->matches(current).matched) {
+        matches.push_back(current);
+      }
+      for (auto child = current.lastChild(); child; child = child->previousSibling()) {
+        stack.push_back(*child);
+      }
+    }
+  });
+  return matches;
 }
 
 std::optional<Box2d> EditorControlSession::elementWorldBounds(

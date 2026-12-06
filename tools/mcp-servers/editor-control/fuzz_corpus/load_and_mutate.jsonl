@@ -1,0 +1,3 @@
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"document","arguments":{"op":"load_svg","svg_source":"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect id='r' x='4' y='4' width='56' height='56' fill='#2563eb'/></svg>","render_after_load":false}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspect","arguments":{"op":"cleanliness"}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mutate","arguments":{"ops":[{"op":"set_attrs","selector":"#r","attrs":{"fill":"#16a34a"}}]}}}

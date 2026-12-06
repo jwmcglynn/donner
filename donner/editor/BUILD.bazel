@@ -1316,6 +1316,22 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "motion_authoring",
+    srcs = ["MotionAuthoring.cc"],
+    hdrs = [
+        "MotionAuthoring.h",
+        "MotionTrack.h",
+    ],
+    deps = [
+        ":editor_app",
+        ":lock_state",
+        ":motion_kinematics",
+        "//donner/base",
+        "//donner/svg",
+    ],
+)
+
+donner_cc_library(
     name = "editor_shell",
     srcs = [
         "EditorShell.cc",
@@ -1329,7 +1345,6 @@ donner_cc_library(
         "EditorShell.h",
         "EditorShellInternal.h",
         "FillStrokeWidget.h",
-        "MotionTrack.h",
         "SessionUiShapes.h",
     ],
     defines = select({
@@ -1358,6 +1373,7 @@ donner_cc_library(
         ":editor_input_bridge",
         ":editor_parse_options",
         ":editor_sample_catalog",
+        ":motion_authoring",
         ":motion_kinematics",
         ":editor_shell_layout",
         ":editor_shell_presentation",
