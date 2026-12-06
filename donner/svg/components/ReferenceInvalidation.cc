@@ -19,6 +19,7 @@
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
+#include "donner/svg/components/paint/MarkerComponent.h"
 #include "donner/svg/components/paint/MaskComponent.h"
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
@@ -116,8 +117,8 @@ bool OnlyAncestorTransform(uint16_t flags) {
   return (flags & DirtyFlagsComponent::WorldTransform) != 0 && (flags & ~kInheritedTransform) == 0;
 }
 
-/// Whether a `<use>` lies inside a `<clipPath>`, `<mask>`, or `<pattern>`, so referenced content
-/// may draw a copy.
+/// Whether a `<use>` lies inside a `<clipPath>`, `<mask>`, `<pattern>`, or `<marker>`, so
+/// referenced content may draw a copy.
 bool ReferencedContentHoldsUse(Registry& registry) {
   bool found = false;
   const auto searchContent = [&](Entity resource) {
@@ -145,15 +146,21 @@ bool ReferencedContentHoldsUse(Registry& registry) {
       return true;
     }
   }
+  for (const Entity marker : registry.view<const MarkerComponent>()) {
+    searchContent(marker);
+    if (found) {
+      return true;
+    }
+  }
   return false;
 }
 
 /**
- * The `<use>` copies a clip path, mask or pattern can draw: for each element, the `<use>` elements
- * that copy it, or nothing when no `<use>` lies inside a `<clipPath>`, `<mask>`, or `<pattern>`.
- * Kept in the registry context and reused until the document is rebuilt as a whole. Every edit that
- * can change it (a tree mutation, an `id` change, an in-document `href` retarget) takes that
- * rebuild.
+ * The `<use>` copies a clip path, mask, pattern, or marker can draw: for each element, the `<use>`
+ * elements that copy it, or nothing when no `<use>` lies inside a `<clipPath>`, `<mask>`,
+ * `<pattern>`, or `<marker>`. Kept in the registry context and reused until the document is rebuilt
+ * as a whole. Every edit that can change it (a tree mutation, an `id` change, an in-document `href`
+ * retarget) takes that rebuild.
  */
 struct UseCopyRelation {
   /// \ref RenderTreeState::Counters::fullRebuilds when built. Not a sufficient key alone: a scoped
@@ -250,8 +257,9 @@ public:
    * @param tracksAncestorMoves Whether to remember the elements moved only by an ancestor, for
    *   \ref drawnWithAncestorsChanged.
    */
-  ChangedContent(Registry& registry, bool hasClipOrMask, bool tracksAncestorMoves)
-      : registry_(registry), hasClipOrMask_(hasClipOrMask) {
+  ChangedContent(Registry& registry, bool hasClipOrMask, bool tracksUseCopies,
+                 bool tracksAncestorMoves)
+      : registry_(registry), hasClipOrMask_(hasClipOrMask), tracksUseCopies_(tracksUseCopies) {
     for (const auto& [entity, dirty] : registry.view<const DirtyFlagsComponent>().each()) {
       structureChanged_ = structureChanged_ || dirty.test(DirtyFlagsComponent::ShadowTree);
     }
@@ -325,7 +333,7 @@ private:
   /// Queue the `<use>` copies of \p entity and, for a clip path or mask, the elements that use it.
   void addReferrers(Entity entity) {
     // Only an element with an `id` can be a `<use>` target.
-    if (hasClipOrMask_ && registry_.all_of<IdComponent>(entity)) {
+    if (tracksUseCopies_ && registry_.all_of<IdComponent>(entity)) {
       if (useCopies_ == nullptr) {
         useCopies_ = &CurrentUseCopies(registry_, structureChanged_);
       }
@@ -363,6 +371,9 @@ private:
   Registry& registry_;
   /// Whether the document has a `<clipPath>` or `<mask>`.
   const bool hasClipOrMask_;
+  /// Whether the document has a `<clipPath>`, `<mask>`, `<pattern>`, or `<marker>` that may
+  /// contain a `<use>` copy.
+  const bool tracksUseCopies_;
   /// Whether an edit this frame retargets a `<use>`, so a cached \ref UseCopyRelation is stale.
   bool structureChanged_ = false;
   /// Elements whose drawing changed, with their ancestors.
@@ -739,22 +750,80 @@ bool InvalidatePaintServerHosts(
   return progressed;
 }
 
-/// Propagates referenced paint-server and `feImage` host invalidations to a fixed point.
+/// Markers in \p registry whose own attributes or content changed in \p changes and have not yet
+/// been visited in \p visited.
+std::vector<Entity> ChangedMarkers(Registry& registry, const ChangedContent& changes,
+                                   std::unordered_set<Entity>& visited) {
+  std::vector<Entity> reached;
+  for (const Entity entity : registry.view<const MarkerComponent>()) {
+    if (changes.contains(entity) && visited.insert(entity).second) {
+      reached.push_back(entity);
+    }
+  }
+  return reached;
+}
+
+bool InstanceUsesAnyMarker(const RenderingInstanceComponent& instance,
+                           const std::unordered_set<Entity>& markers) {
+  for (const auto* marker : {&instance.markerStart, &instance.markerMid, &instance.markerEnd}) {
+    if (marker->has_value() && (*marker)->valid() &&
+        markers.contains((*marker)->reference.handle.entity())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::vector<Entity> MarkerHosts(Registry& registry, const std::unordered_set<Entity>& markers) {
+  std::vector<Entity> hosts;
+  for (const auto& [entity, instance] : registry.view<const RenderingInstanceComponent>().each()) {
+    if (InstanceUsesAnyMarker(instance, markers)) {
+      hosts.push_back(entity);
+    }
+  }
+  return hosts;
+}
+
+/**
+ * An element painting with a `<marker>` whose content changed redraws its referenced markers. A
+ * redrawn host can itself sit inside another marker, paint server, clip path, mask, or `feImage`,
+ * so this repeats until no new marker is reached.
+ */
+bool InvalidateMarkerHosts(Registry& registry, ChangedContent& changes,
+                           std::unordered_set<Entity>& visited) {
+  bool progressed = false;
+  for (std::vector<Entity> reached = ChangedMarkers(registry, changes, visited); !reached.empty();
+       reached = ChangedMarkers(registry, changes, visited)) {
+    progressed = true;
+    const std::unordered_set<Entity> markers(reached.begin(), reached.end());
+    for (const Entity host : MarkerHosts(registry, markers)) {
+      changes.markHost(host);
+    }
+  }
+  return progressed;
+}
+
+/// Propagates referenced paint-server, marker, and `feImage` host invalidations to a fixed point.
 void InvalidateReferencedResourcesLoop(Registry& registry, bool hasClipOrMask, bool hasFeImage,
-                                       bool hasPaintServers) {
-  ChangedContent changes(registry, hasClipOrMask || hasPaintServers, hasFeImage);
+                                       bool hasPaintServers, bool hasMarkers) {
+  ChangedContent changes(registry, hasClipOrMask, hasClipOrMask || hasPaintServers || hasMarkers,
+                         hasFeImage);
   const std::vector<FeImageReference> feImageReferences =
       hasFeImage ? FeImageReferences(registry) : std::vector<FeImageReference>{};
   std::optional<std::unordered_map<Entity, std::vector<Entity>>> filterInheritors;
   std::unordered_set<Entity> visitedFilters;
   std::optional<std::unordered_map<Entity, std::vector<Entity>>> paintInheritors;
   std::unordered_set<Entity> visitedPaintServers;
+  std::unordered_set<Entity> visitedMarkers;
   for (bool progressed = true; progressed;) {
     progressed = false;
     if (hasPaintServers) {
       progressed =
           InvalidatePaintServerHosts(registry, changes, paintInheritors, visitedPaintServers) ||
           progressed;
+    }
+    if (hasMarkers) {
+      progressed = InvalidateMarkerHosts(registry, changes, visitedMarkers) || progressed;
     }
     if (hasFeImage) {
       progressed = InvalidateFeImageHosts(registry, changes, feImageReferences, filterInheritors,
@@ -764,15 +833,18 @@ void InvalidateReferencedResourcesLoop(Registry& registry, bool hasClipOrMask, b
   }
 }
 
-/// Invalidates hosts of `<clipPath>`, `<mask>`, `<feImage>`, and paint-server references.
+/// Invalidates hosts of `<clipPath>`, `<mask>`, `<marker>`, `<feImage>`, and paint-server
+/// references.
 void InvalidateReferencedResources(Registry& registry) {
   const bool hasFeImage = !registry.view<const FEImageComponent>().empty();
   const bool hasClipOrMask = !registry.view<const ClipPathComponent>().empty() ||
                              !registry.view<const MaskComponent>().empty();
   const bool hasPaintServers = !registry.view<const PatternComponent>().empty() ||
                                !registry.view<const GradientComponent>().empty();
-  if (hasFeImage || hasClipOrMask || hasPaintServers) {
-    InvalidateReferencedResourcesLoop(registry, hasClipOrMask, hasFeImage, hasPaintServers);
+  const bool hasMarkers = !registry.view<const MarkerComponent>().empty();
+  if (hasFeImage || hasClipOrMask || hasPaintServers || hasMarkers) {
+    InvalidateReferencedResourcesLoop(registry, hasClipOrMask, hasFeImage, hasPaintServers,
+                                      hasMarkers);
   }
 }
 

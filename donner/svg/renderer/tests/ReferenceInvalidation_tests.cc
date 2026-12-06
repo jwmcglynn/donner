@@ -706,5 +706,32 @@ TEST(ReferenceInvalidationTest, RetargetOfATextPathNoLongerLaidOutInvalidatesOnc
   }
 }
 
+TEST(ReferenceInvalidationTest, UseTargetEditRedrawsMarkerHosts) {
+  SVGDocument document = DrawnDocument(R"svg(
+    <defs>
+      <marker id="mk" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="24"
+              overflow="visible">
+        <use href="#target"/>
+      </marker>
+    </defs>
+    <path id="start_host" d="M 0 10 L 40 10" fill="none" marker-start="url(#mk)"/>
+    <path id="mid_host" d="M 0 20 L 20 20 L 40 20" fill="none" marker-mid="url(#mk)"/>
+    <path id="end_host" d="M 0 30 L 40 30" fill="none" marker-end="url(#mk)"/>
+    <rect id="unrelated" x="0" y="40" width="10" height="10" fill="gray"/>
+    <circle id="target" cx="8" cy="8" r="6" fill="blue"/>)svg");
+
+  document.querySelector("#target")->cast<SVGGraphicsElement>().setTransform(
+      Transform2d::Translate(6.0, 0.0));
+  InvalidateReferenceDependents(document.unsafeRegistry());
+
+  EXPECT_THAT(DirtyFlagsOf(document, "#start_host"),
+              Optional(HasDirtyFlags(DirtyFlagsComponent::ReferencedContent)));
+  EXPECT_THAT(DirtyFlagsOf(document, "#mid_host"),
+              Optional(HasDirtyFlags(DirtyFlagsComponent::ReferencedContent)));
+  EXPECT_THAT(DirtyFlagsOf(document, "#end_host"),
+              Optional(HasDirtyFlags(DirtyFlagsComponent::ReferencedContent)));
+  EXPECT_THAT(DirtyFlagsOf(document, "#unrelated"), Eq(std::nullopt));
+}
+
 }  // namespace
 }  // namespace donner::svg::components
