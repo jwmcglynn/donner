@@ -7541,6 +7541,110 @@ TEST(CompositorElementContentTest, ExternalUseMatchesInlineContent) {
   }
 }
 
+TEST(CompositorElementContentTest, ExternalUseInPatternMarkerAndMaskMatchesInlineContent) {
+  struct Case {
+    const char* name;
+    std::string_view externalDocument;
+    std::string_view inlineDocument;
+  };
+
+  constexpr std::array<Case, 3> cases = {{
+      {"pattern",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+           <defs>
+             <pattern id="p" patternUnits="userSpaceOnUse" width="24" height="16">
+               <use href="sprites.svg#sprite"/>
+             </pattern>
+           </defs>
+           <rect width="96" height="96" fill="#eee"/>
+           <rect x="8" y="8" width="80" height="80" fill="url(#p)"/>
+         </svg>)svg",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+           <defs>
+             <pattern id="p" patternUnits="userSpaceOnUse" width="24" height="16">
+               <rect x="2" y="2" width="12" height="8" fill="#c33"/>
+             </pattern>
+           </defs>
+           <rect width="96" height="96" fill="#eee"/>
+           <rect x="8" y="8" width="80" height="80" fill="url(#p)"/>
+         </svg>)svg"},
+      {"marker",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+           <defs>
+             <marker id="mk" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="16"
+                     overflow="visible">
+               <use href="sprites.svg#sprite"/>
+             </marker>
+           </defs>
+           <rect width="96" height="96" fill="#eee"/>
+           <path d="M 16 24 L 56 24 L 56 64" fill="none" stroke="#333" stroke-width="2"
+                 marker-start="url(#mk)" marker-mid="url(#mk)" marker-end="url(#mk)"/>
+         </svg>)svg",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+           <defs>
+             <marker id="mk" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="16"
+                     overflow="visible">
+               <rect x="2" y="2" width="12" height="8" fill="#c33"/>
+             </marker>
+           </defs>
+           <rect width="96" height="96" fill="#eee"/>
+           <path d="M 16 24 L 56 24 L 56 64" fill="none" stroke="#333" stroke-width="2"
+                 marker-start="url(#mk)" marker-mid="url(#mk)" marker-end="url(#mk)"/>
+         </svg>)svg"},
+      {"mask",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+           <defs>
+             <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="96">
+               <use x="10" y="20" href="sprites.svg#sprite"/>
+             </mask>
+           </defs>
+           <rect width="96" height="96" fill="#eee"/>
+           <rect x="0" y="0" width="96" height="96" fill="#06c" mask="url(#m)"/>
+         </svg>)svg",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+           <defs>
+             <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="96">
+               <rect x="12" y="22" width="12" height="8" fill="#c33"/>
+             </mask>
+           </defs>
+           <rect width="96" height="96" fill="#eee"/>
+           <rect x="0" y="0" width="96" height="96" fill="#06c" mask="url(#m)"/>
+         </svg>)svg"},
+  }};
+
+  const RenderViewport viewport{Vector2d(96, 96)};
+  for (const Case& item : cases) {
+    SCOPED_TRACE(item.name);
+    SVGDocument external = ParseWithSprites(item.externalDocument);
+    SVGDocument inlined = ParseWithSprites(item.inlineDocument);
+    svg::Renderer inlineRenderer;
+    RendererDriver(inlineRenderer).draw(inlined, viewport, Transform2d());
+    const RendererBitmap expected = inlineRenderer.takeSnapshot();
+
+    svg::Renderer externalRenderer;
+    RendererDriver(externalRenderer).draw(external, viewport, Transform2d());
+    editor::tests::CompareBitmapToBitmap(externalRenderer.takeSnapshot(), expected,
+                                         std::string("external_use_") + item.name + "_fresh",
+                                         editor::tests::PixelmatchIdentityParams());
+
+    svg::Renderer compositorRenderer;
+    CompositorController compositor(external, compositorRenderer);
+    for (int frame = 0; frame < 2; ++frame) {
+      compositor.renderFrame(viewport);
+      editor::tests::CompareBitmapToBitmap(
+          compositorRenderer.takeSnapshot(), expected,
+          std::string("external_use_") + item.name + "_composed" + std::to_string(frame),
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 // A dragged group draws content the range bounds do not model whole: the content reaches past
 // the group's own shapes, so a layer sized to those shapes alone would cut it off. Such a group has
 // no complete interaction tile and stays in its owning tiles.
