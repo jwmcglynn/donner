@@ -128,8 +128,17 @@ public:
   Transform2d getEntityFromParentTransform(EntityHandle entity);
 
   /**
+   * Get the root `<svg>` element's viewBox-to-viewport transform before applying any `transform`
+   * attribute/property on the root `<svg>` itself.
+   *
+   * @param registry ECS registry
+   */
+  Transform2d getRootViewBoxTransform(Registry& registry);
+
+  /**
    * Get the transform that maps viewBox-space points to canvas-scaled output
-   * space, baking in the root `preserveAspectRatio` fit. Despite the previous
+   * space, baking in the root `preserveAspectRatio` fit followed by the root
+   * `<svg>` element's own `transform` (SVG 2 section 8.6). Despite the previous
    * `getDocumentFromCanvasTransform` name, this is a `canvasFromDocument`
    * transform (input = document/viewBox, output = canvas).
    *

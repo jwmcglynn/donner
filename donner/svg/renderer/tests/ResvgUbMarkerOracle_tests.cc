@@ -1059,5 +1059,125 @@ TEST_F(ResvgUbMarkerOracleTests, FilterFillAndStrokePaint) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(ResvgUbMarkerOracleTests, TransformOnRootAndNestedSvgWithViewBoxAndClip) {
+  const std::string anchorPath = "structure/svg/transform.svg";
+  const Vector2i kSize200{200, 200};
+
+  // 1. Root `<svg>` with `viewBox` + `transform`: transform applies outside the viewBox mapping
+  // (SVG 2 section 8.6), so `translate(20, 10)` shifts by 20x10 viewport px, not 40x20.
+  {
+    const RendererBitmap actual = renderInlineWithResvgEnv(
+        R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 100 100"
+             transform="translate(20, 10)">
+          <rect x="0" y="0" width="50" height="50" fill="green"/>
+        </svg>)svg",
+        anchorPath, kSize200);
+    const RendererBitmap expected = renderInlineWithResvgEnv(
+        R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+          <g transform="translate(20, 10)">
+            <rect x="0" y="0" width="100" height="100" fill="green"/>
+          </g>
+        </svg>)svg",
+        anchorPath, kSize200);
+    const RendererBitmap wrongInnerOrder = renderInlineWithResvgEnv(
+        R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+          <rect x="40" y="20" width="100" height="100" fill="green"/>
+        </svg>)svg",
+        anchorPath, kSize200);
+    ExpectBitmapsDiffer(actual, wrongInnerOrder, "root_svg_transform_differs_from_viewbox_space");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "root_svg_transform_with_viewbox",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // 2. Root `<svg>` with non-zero `viewBox` + `transform` + `transform-origin` (both default
+  // 50% 50% and explicit CSS `transform-origin`).
+  {
+    const RendererBitmap actual = renderInlineWithResvgEnv(
+        R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="50 60 100 100"
+             style="transform-origin: 50% 50%; transform: rotate(90deg)">
+          <rect x="50" y="60" width="40" height="20" fill="navy"/>
+        </svg>)svg",
+        anchorPath, kSize200);
+    const RendererBitmap expected = renderInlineWithResvgEnv(
+        R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+          <g transform="translate(100, 100) rotate(90) translate(-100, -100)">
+            <rect x="0" y="0" width="80" height="40" fill="navy"/>
+          </g>
+        </svg>)svg",
+        anchorPath, kSize200);
+    editor::tests::CompareBitmapToBitmap(actual, expected, "root_svg_transform_origin_with_viewbox",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // 3. Nested `<svg>` with `transform`, `viewBox`, and default `overflow: hidden` clip:
+  // transform applies outside the nested `<svg>`'s viewport clip and viewBox mapping, matching
+  // an equivalent wrapper `<g transform="...">`.
+  for (const char* transform : {"translate(30, 10) scale(0.5)", "translate(100, 20) rotate(30)"}) {
+    SCOPED_TRACE(transform);
+    const std::string actualSvg = std::string(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+          <rect width="200" height="200" fill="white"/>
+          <svg x="20" y="20" width="100" height="80" viewBox="0 0 50 40" transform=")svg") +
+                                  transform + R"svg(">
+            <rect x="-20" y="-20" width="90" height="80" fill="green"/>
+            <circle cx="25" cy="20" r="15" fill="orange"/>
+          </svg>
+        </svg>)svg";
+    const std::string expectedSvg = std::string(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+          <rect width="200" height="200" fill="white"/>
+          <g transform=")svg") + transform +
+                                    R"svg(">
+            <svg x="20" y="20" width="100" height="80" viewBox="0 0 50 40">
+              <rect x="-20" y="-20" width="90" height="80" fill="green"/>
+              <circle cx="25" cy="20" r="15" fill="orange"/>
+            </svg>
+          </g>
+        </svg>)svg";
+    editor::tests::CompareBitmapToBitmap(
+        renderInlineWithResvgEnv(actualSvg, anchorPath, kSize200),
+        renderInlineWithResvgEnv(expectedSvg, anchorPath, kSize200),
+        "nested_svg_with_transform_and_clip", editor::tests::PixelmatchIdentityParams());
+  }
+
+  // 4. Nested `<svg>` without `viewBox`, with `x`/`y`/`width`/`height`, `transform`, and default
+  // `overflow: hidden` clip, plus root `<svg>` with explicit `overflow="hidden"` + `transform`.
+  {
+    const RendererBitmap actual = renderInlineWithResvgEnv(
+        R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 100 100"
+             transform="translate(20, 10)" overflow="hidden">
+          <rect x="-10" y="-10" width="120" height="120" fill="#eee"/>
+          <svg x="10" y="10" width="50" height="40" transform="translate(15, 5) scale(0.5)">
+            <rect x="-20" y="-20" width="100" height="100" fill="teal"/>
+          </svg>
+        </svg>)svg",
+        anchorPath, kSize200);
+    const RendererBitmap expected = renderInlineWithResvgEnv(
+        R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+          <g transform="translate(20, 10)">
+            <svg x="0" y="0" width="200" height="200" viewBox="0 0 100 100" overflow="hidden">
+              <rect x="-10" y="-10" width="120" height="120" fill="#eee"/>
+              <g transform="translate(15, 5) scale(0.5)">
+                <svg x="10" y="10" width="50" height="40">
+                  <rect x="-20" y="-20" width="100" height="100" fill="teal"/>
+                </svg>
+              </g>
+            </svg>
+          </g>
+        </svg>)svg",
+        anchorPath, kSize200);
+    editor::tests::CompareBitmapToBitmap(actual, expected,
+                                         "root_and_nested_svg_transform_overflow_clip",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
