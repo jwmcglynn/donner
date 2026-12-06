@@ -16,16 +16,16 @@ constexpr double kRadiansToDegrees = 180.0 / MathConstants<double>::kPi;
 constexpr int kMaxFabrikIterations = 16;
 constexpr double kFabrikTolerance = 1e-3;
 
+bool IsFinitePoint(const Vector2d& point) {
+  return std::isfinite(point.x) && std::isfinite(point.y);
+}
+
 double NormalizeAngleRadians(double angle) {
-  constexpr double kPi = MathConstants<double>::kPi;
-  constexpr double kTwoPi = 2.0 * kPi;
-  while (angle > kPi) {
-    angle -= kTwoPi;
+  if (!std::isfinite(angle)) {
+    return 0.0;
   }
-  while (angle <= -kPi) {
-    angle += kTwoPi;
-  }
-  return angle;
+  constexpr double kTwoPi = 2.0 * MathConstants<double>::kPi;
+  return std::remainder(angle, kTwoPi);
 }
 
 LegacyBoneScreenGeometry::Layer BuildBoneLayer(const Vector2d& startScreen,
@@ -172,11 +172,15 @@ LegacyBoneScreenGeometry BuildLegacyBoneGeometry(const Vector2d& startScreen,
 TwoBoneIkSolution SolveTwoBoneIk(const Vector2d& rootPos, const Vector2d& restJointPos,
                                  const Vector2d& restTipPos, const Vector2d& targetGoalPos,
                                  int preferredBendSign) {
+  TwoBoneIkSolution result;
+  if (!IsFinitePoint(rootPos) || !IsFinitePoint(restJointPos) || !IsFinitePoint(restTipPos) ||
+      !IsFinitePoint(targetGoalPos)) {
+    return result;
+  }
   const Vector2d upper = restJointPos - rootPos;
   const Vector2d lower = restTipPos - restJointPos;
   const double len1 = upper.length();
   const double len2 = lower.length();
-  TwoBoneIkSolution result;
   result.solvedJointPosition = restJointPos;
   result.solvedTipPosition = restTipPos;
   if (len1 < 1e-6 || len2 < 1e-6) {
@@ -215,7 +219,8 @@ TwoBoneIkSolution SolveTwoBoneIk(const Vector2d& rootPos, const Vector2d& restJo
 
 std::vector<double> SolveChainIk(std::span<const Vector2d> restJointPositions,
                                  const Vector2d& targetGoalPos, int preferredBendSign) {
-  if (restJointPositions.size() < 2u) {
+  if (restJointPositions.size() < 2u || !IsFinitePoint(targetGoalPos) ||
+      !std::all_of(restJointPositions.begin(), restJointPositions.end(), IsFinitePoint)) {
     return {};
   }
   const std::size_t boneCount = restJointPositions.size() - 1u;

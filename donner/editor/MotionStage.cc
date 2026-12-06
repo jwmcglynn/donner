@@ -387,14 +387,15 @@ MotionStageGesture CreateMotionGestureState(const MotionHandle& handle, const Mo
       !isIkTip && previous && previous->handle.target == handle.target && previous->moved;
   const MotionPose start =
       continuing ? previous->value : SampleMotionPose(*active.keys, motionFrame);
-  const Transform2d initial = continuing ? previous->documentFromCapturedDocument : Transform2d();
+  const Transform2d initialDocumentFromCapturedDocument =
+      continuing ? previous->documentFromCapturedDocument : Transform2d();
   return MotionStageGesture{
       .handle = handle,
       .start = start,
       .value = start,
       .press = point,
-      .initialDocumentFromCapturedDocument = initial,
-      .documentFromCapturedDocument = initial,
+      .initialDocumentFromCapturedDocument = initialDocumentFromCapturedDocument,
+      .documentFromCapturedDocument = initialDocumentFromCapturedDocument,
       .generation = generation,
       .sourceVersion = sourceVersion,
       .held = true,
@@ -505,7 +506,9 @@ void EditorShell::rebuildMotionHandles() {
     }
   }
   KeepTargetRig(motionHandles_, motionTarget_);
-  SetHandleBounds(motionHandles_, *motionHits_);
+  if (motionHits_) {
+    SetHandleBounds(motionHandles_, *motionHits_);
+  }
   LinkJoints(motionHandles_);
 }
 
@@ -634,18 +637,19 @@ void EditorShell::updateMotionGesture(const Vector2d& point) {
       gesture.ikRestJoints.size() == gesture.ikChain.size() + 1u) {
     const std::vector<double> solvedDegrees =
         SolveChainIk(gesture.ikRestJoints, point, gesture.ikBendSign);
-    Transform2d cumulativeTransform;
+    Transform2d cumulativeDocumentFromCapturedDocument;
     for (std::size_t i = 0; i < gesture.ikChain.size() && i < solvedDegrees.size(); ++i) {
       auto& entry = gesture.ikChain[i];
       entry.currentPose.x = static_cast<float>(solvedDegrees[i]);
       const double deltaRad =
           (solvedDegrees[i] - static_cast<double>(entry.startPose.x)) * kDegreesToRadians;
       const Transform2d documentFromElement =
-          entry.handle.capturedDocumentFromElement * cumulativeTransform;
-      const Transform2d localRot =
+          entry.handle.capturedDocumentFromElement * cumulativeDocumentFromCapturedDocument;
+      const Transform2d rotatedDocumentFromDocument =
           documentFromElement.inverse() * Transform2d::Rotate(deltaRad) * documentFromElement;
-      cumulativeTransform = cumulativeTransform * localRot;
-      entry.documentFromCapturedDocument = cumulativeTransform;
+      cumulativeDocumentFromCapturedDocument =
+          cumulativeDocumentFromCapturedDocument * rotatedDocumentFromDocument;
+      entry.documentFromCapturedDocument = cumulativeDocumentFromCapturedDocument;
     }
     gesture.value = gesture.ikChain.back().currentPose;
     gesture.documentFromCapturedDocument = gesture.ikChain.back().documentFromCapturedDocument;

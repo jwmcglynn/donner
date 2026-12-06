@@ -259,7 +259,7 @@ std::string DefaultDrawingRef(const svg::SVGElement& target) {
     const auto xlink = target.getAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
     href = xlink ? xlink->str() : std::string();
   }
-  return href;
+  return !href.empty() && href.front() == '#' ? href : std::string();
 }
 
 std::vector<std::string> CollectDefsDrawings(svg::SVGDocument& doc) {
@@ -915,7 +915,7 @@ MotionLayer SnapshotMotionLayer(const svg::SVGElement& target) {
       .channel = channel,
       .availableDrawings = {},
       .ikBendSign = ReadIkBendSign(target),
-      .locked = LockState::IsLocked(target) || (track && LockState::IsLocked(*track)),
+      .locked = IsLocked(target) || (track && IsLocked(*track)),
       .authored = track.has_value(),
   };
 }
@@ -1305,8 +1305,14 @@ bool EditorShell::renderMotionEase(const MotionLayer& layer, const MotionPose& p
 }
 
 void EditorShell::commitMotionPose(const MotionLayer& layer, MotionPose pose, bool ease) {
+  if (!layer.keys || layer.locked) {
+    return;
+  }
   if (!layer.isDrawing() &&
       (!std::isfinite(motionOffset_[0]) || !std::isfinite(motionOffset_[1]))) {
+    return;
+  }
+  if (layer.isDrawing() && (pose.ref.empty() || pose.ref.front() != '#')) {
     return;
   }
   if (ease) {
@@ -1327,13 +1333,21 @@ void EditorShell::commitMotionPose(const MotionLayer& layer, MotionPose pose, bo
 }
 
 void EditorShell::commitMotionBatch(std::vector<std::pair<MotionLayer, MotionPose>> updates) {
-  if (updates.empty()) {
+  std::vector<std::pair<MotionLayer, MotionPose>> validUpdates;
+  validUpdates.reserve(updates.size());
+  for (auto& [layer, pose] : updates) {
+    if (!layer.keys || layer.locked || !std::isfinite(pose.x) || !std::isfinite(pose.y)) {
+      continue;
+    }
+    validUpdates.emplace_back(std::move(layer), std::move(pose));
+  }
+  if (validUpdates.empty()) {
     return;
   }
   pendingMotionKey_ = PendingMotionKey{
-      .layer = updates.back().first,
-      .pose = updates.back().second,
-      .batchUpdates = std::move(updates),
+      .layer = validUpdates.back().first,
+      .pose = validUpdates.back().second,
+      .batchUpdates = std::move(validUpdates),
       .frame = motionFrame_,
       .generation = app_.document().documentGeneration(),
       .sourceVersion = motionSourceVersion_,

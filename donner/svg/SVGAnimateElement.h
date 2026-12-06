@@ -97,6 +97,7 @@ public:
    * Create a new \ref xml_animate element.
    *
    * @param document Containing document.
+   * @return Newly created animate element.
    */
   static SVGAnimateElement Create(SVGDocument& document) {
     DocumentMutationBatch mutation = CreateElementMutationBatch(document);
