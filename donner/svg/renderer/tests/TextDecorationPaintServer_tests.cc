@@ -489,5 +489,48 @@ TEST(TextDecorationPaintServer, UnresolvedPaintServerUsesFallbackColor) {
   }
 }
 
+TEST(TextDecorationPaintServer, ContextPaintThroughUsePaintsDecorationAndGlyphs) {
+  // A `<use>` with an objectBoundingBox gradient fill or stroke instantiating `<text>` with
+  // `fill="context-fill"` / `stroke="context-stroke"` must compute non-empty context bounds from
+  // the `<text>` subtree so the decoration's gradient maps across the text box.
+  ExpectSceneMatches(
+      HorizontalGradients(30) + "<defs><text id='t' x='10' y='40' fill='context-fill' " +
+          std::string(kDecorated) +
+          ";text-decoration-line:underline'><tspan fill='black'>XX</tspan></text></defs>"
+          "<use href='#t' fill='url(#box)'/>",
+      HorizontalGradients(30) + Band(10, kUnderlineTop, 20, "fill='url(#user)'") +
+          Glyphs(10, 2, "fill='black'"),
+      "use_context_fill_gradient_underline");
+
+  ExpectSceneMatches(
+      HorizontalGradients(30) +
+          "<defs><text id='t' x='10' y='40' fill='none' stroke='context-stroke' stroke-width='2' " +
+          std::string(kDecorated) +
+          ";text-decoration-line:underline'><tspan fill='black' stroke='none'>XX</tspan>"
+          "</text></defs><use href='#t' stroke='url(#box)'/>",
+      HorizontalGradients(30) +
+          Band(10, kUnderlineTop, 20, "fill='none' stroke='url(#user)' stroke-width='2'") +
+          Glyphs(10, 2, "fill='black'"),
+      "use_context_stroke_gradient_underline");
+
+  ExpectSceneMatches(
+      HorizontalGradients(30) + "<defs><text id='t' x='10' y='40' fill='context-fill' " +
+          std::string(kDecorated) +
+          ";text-decoration-line:underline'><tspan fill='black'>XX</tspan></text></defs>"
+          "<use x='10' y='4' href='#t' fill='url(#box)'/>",
+      HorizontalGradients(30) + "<g transform='translate(10 4)'>" +
+          Band(10, kUnderlineTop, 20, "fill='url(#user)'") + Glyphs(10, 2, "fill='black'") + "</g>",
+      "use_translated_context_fill_gradient_underline");
+
+  ExpectSceneMatches(
+      std::string(kObjectBoundingBoxPatterns) +
+          "<defs><text id='t' x='10' y='40' fill='context-fill' " + std::string(kDecorated) +
+          ";text-decoration-line:underline'><tspan fill='black'>XX</tspan></text></defs>"
+          "<use href='#t' fill='url(#boxPat)'/>",
+      std::string(kObjectBoundingBoxPatterns) +
+          Band(10, kUnderlineTop, 20, "fill='url(#userPat)'") + Glyphs(10, 2, "fill='black'"),
+      "use_context_fill_obb_pattern_underline");
+}
+
 }  // namespace
 }  // namespace donner::svg

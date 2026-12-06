@@ -1442,6 +1442,39 @@ public:
     return subtreeBoundsInLocalSpace(rootEntity).value_or(Box2d());
   }
 
+  /// Object bounding box of a `<text>` element (light or shadow occurrence) in its local space,
+  /// or `std::nullopt` when @p dataHandle is not a text root or has empty bounds.
+  std::optional<Box2d> textObjectBoundsInLocalSpace(Entity entity, EntityHandle dataHandle) {
+#ifdef DONNER_TEXT_ENABLED
+    if (!dataHandle.all_of<TextRootComponent>()) {
+      return std::nullopt;
+    }
+    const auto* textEngine = registry_.ctx().find<TextEngine>();
+    if (textEngine == nullptr) {
+      return std::nullopt;
+    }
+    Box2d textBox;
+    if (registry_.all_of<ShadowEntityComponent>(entity)) {
+      const auto* text = dataHandle.try_get<ComputedTextComponent>();
+      if (text == nullptr) {
+        return std::nullopt;
+      }
+      const auto styleContext = BuildShadowTextStyleContext(registry_, entity, *text);
+      if (!styleContext) {
+        return std::nullopt;
+      }
+      textBox = textEngine->occurrenceGeometry(dataHandle, *styleContext).emBoxBounds;
+    } else {
+      textBox = textEngine->computedObjectBoundingBox(dataHandle);
+    }
+    return textBox.isEmpty() ? std::nullopt : std::optional(textBox);
+#else
+    (void)entity;
+    (void)dataHandle;
+    return std::nullopt;
+#endif
+  }
+
   /**
    * Bounds of @p entity's own geometry plus its descendants, in the coordinate space established
    * by @p entity (i.e. the space its children live in). See \ref computeSubtreeContextBounds.
@@ -1468,6 +1501,11 @@ public:
                                  .try_get<ComputedPathComponent>();
           path && !path->spline.empty()) {
         addBox(path->localBounds());
+      }
+      if (const std::optional<Box2d> textBounds =
+              textObjectBoundsInLocalSpace(entity, dataHandle)) {
+        addBox(*textBounds);
+        return bounds;
       }
       if (RendersWithoutChildren(dataHandle.try_get<RenderingBehaviorComponent>())) {
         return bounds;
