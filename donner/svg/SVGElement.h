@@ -881,7 +881,8 @@ private:
   void setStyleWithRouter(std::string_view style, StyleEditRouter route);
   ParseResult<bool> trySetPresentationAttributeWithRouter(std::string_view name,
                                                           std::string_view value,
-                                                          StyleEditRouter route);
+                                                          StyleEditRouter route,
+                                                          bool syncSource = false);
   std::optional<ParseDiagnostic> setAttributeWithRouter(const xml::XMLQualifiedNameRef& name,
                                                         std::string_view value, bool* consumed,
                                                         StyleEditRouter route);

@@ -9,8 +9,11 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/StringUtils.h"
 #include "donner/base/parser/LengthParser.h"
+#include "donner/base/xml/XMLDocument.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/css/parser/SelectorParser.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
 #include "donner/svg/SVGDocument.h"
@@ -890,7 +893,7 @@ void SVGElement::updateStyle(std::string_view style) {
 
 ParseResult<bool> SVGElement::trySetPresentationAttribute(std::string_view name,
                                                           std::string_view value) {
-  return trySetPresentationAttributeWithRouter(name, value, RouteStyleEdit);
+  return trySetPresentationAttributeWithRouter(name, value, RouteStyleEdit, /*syncSource=*/true);
 }
 
 namespace {
@@ -917,11 +920,34 @@ void MarkPresentationVariableReplacement(const ElementAnchor& handle, DocumentWr
   }
 }
 
+void StorePresentationAttribute(const ElementAnchor& handle, DocumentWriteAccess& access,
+                                std::string_view name, std::string_view value, bool syncSource) {
+  if (syncSource) {
+    const std::shared_ptr<Registry> registry = access.documentState().sharedRegistry();
+    if (registry->ctx().contains<xml::components::XMLDocumentContext>()) {
+      xml::XMLDocument xmlDocument = xml::XMLDocument::CreateFromRegistry(registry);
+      if (xmlDocument.hasSourceStore()) {
+        if (std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(handle.resolve())) {
+          const xml::ApplySourceEditResult sourceEdit =
+              xmlDocument.setAttribute(*xmlNode, xml::XMLQualifiedNameRef(name), value);
+          if (sourceEdit.applied) {
+            return;
+          }
+        }
+      }
+    }
+  }
+
+  handle.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
+      *handle.registry(), xml::XMLQualifiedName(RcString(name)), RcString(value));
+}
+
 }  // namespace
 
 ParseResult<bool> SVGElement::trySetPresentationAttributeWithRouter(std::string_view name,
                                                                     std::string_view value,
-                                                                    StyleEditRouter route) {
+                                                                    StyleEditRouter route,
+                                                                    bool syncSource) {
   if (IsTimingFill(name, *this)) {
     return false;
   }
@@ -962,9 +988,8 @@ ParseResult<bool> SVGElement::trySetPresentationAttributeWithRouter(std::string_
   }
 
   if (trySetResult.hasResult() && trySetResult.result()) {
-    // Set succeeded, so store the attribute value.
-    handle_.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
-        *handle_.registry(), xml::XMLQualifiedName(RcString(name)), RcString(value));
+    // Set succeeded, so store the attribute value (and sync the XML source when called directly).
+    StorePresentationAttribute(handle_, access, name, value, syncSource);
 
     MarkPresentationVariableReplacement(handle_, access, actualName, commonProperty,
                                         previouslyVariableTransform);
