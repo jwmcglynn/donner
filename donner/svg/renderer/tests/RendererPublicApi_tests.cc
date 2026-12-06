@@ -10113,5 +10113,33 @@ TEST(RendererPublicApiTest, ChildDeclaredValuePrecedesHigherSpecificityParent) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererPublicApiTest, RenderElementResolvesUnitBearingStrokeWidth) {
+  const auto renderTarget = [](std::string_view svg) {
+    SVGDocument document = ParseDocument(svg);
+    const std::optional<SVGElement> target = document.querySelector("#target");
+    EXPECT_TRUE(target.has_value());
+    Renderer renderer;
+    return NormalizeSnapshot(renderer.renderElement(*target, Vector2i(80, 80)).bitmap());
+  };
+
+  const RendererBitmap emBitmap = renderTarget(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <rect id="target" x="30" y="30" width="40" height="40"
+              fill="none" stroke="red" font-size="10" stroke-width="2em"/>
+      </svg>
+    )svg");
+  const RendererBitmap pxBitmap = renderTarget(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <rect id="target" x="30" y="30" width="40" height="40"
+              fill="none" stroke="red" font-size="10" stroke-width="20px"/>
+      </svg>
+    )svg");
+
+  ASSERT_FALSE(emBitmap.empty());
+  editor::tests::CompareBitmapToBitmap(emBitmap, pxBitmap,
+                                       "render_element_stroke_width_em_matches_px",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

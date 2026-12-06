@@ -1031,5 +1031,56 @@ TEST(SelectionAabbTest, ImageElementContributesSelectionAndPostTransformWorldBou
               testing::ElementsAre(BoxFromXYWHIs(32.0, 20.0, 48.0, 48.0)));
 }
 
+TEST(SelectionAabbTest, UnitBearingStrokeWidthContributesToSelectionBounds) {
+  constexpr std::string_view kEmSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+      <rect id="rect" x="30" y="30" width="40" height="40" fill="none" stroke="black"
+            font-size="10" stroke-width="2em"/>
+      <text id="label" x="20" y="90" font-size="20" fill="none" stroke="black"
+            stroke-width="1em">T</text>
+    </svg>
+  )svg";
+  constexpr std::string_view kPxSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+      <rect id="rect" x="30" y="30" width="40" height="40" fill="none" stroke="black"
+            font-size="10" stroke-width="20px"/>
+      <text id="label" x="20" y="90" font-size="20" fill="none" stroke="black"
+            stroke-width="20px">T</text>
+    </svg>
+  )svg";
+
+  EditorApp emApp;
+  EditorApp pxApp;
+  ASSERT_TRUE(emApp.loadFromString(kEmSvg));
+  ASSERT_TRUE(pxApp.loadFromString(kPxSvg));
+
+  auto emRect = emApp.document().document().querySelector("#rect");
+  auto pxRect = pxApp.document().document().querySelector("#rect");
+  ASSERT_TRUE(emRect.has_value());
+  ASSERT_TRUE(pxRect.has_value());
+  const std::vector<svg::SVGElement> emRectSel = {*emRect};
+  const std::vector<svg::SVGElement> pxRectSel = {*pxRect};
+  // 2em at font-size 10 = 20px stroke (10px half-width on each side of [30, 30, 40, 40]).
+  EXPECT_THAT(SnapshotSelectionWorldBounds(emRectSel),
+              testing::ElementsAre(BoxFromXYWHIs(20.0, 20.0, 60.0, 60.0)));
+  EXPECT_THAT(SnapshotSelectionWorldBounds(emRectSel),
+              testing::Eq(SnapshotSelectionWorldBounds(pxRectSel)));
+
+  const Transform2d scale = Transform2d::Scale(1.5, 1.5);
+  EXPECT_THAT(SnapshotSelectionWorldBoundsTransformed(emRectSel, scale),
+              testing::Eq(SnapshotSelectionWorldBoundsTransformed(pxRectSel, scale)));
+
+  auto emText = emApp.document().document().querySelector("#label");
+  auto pxText = pxApp.document().document().querySelector("#label");
+  ASSERT_TRUE(emText.has_value());
+  ASSERT_TRUE(pxText.has_value());
+  const std::vector<svg::SVGElement> emTextSel = {*emText};
+  const std::vector<svg::SVGElement> pxTextSel = {*pxText};
+  EXPECT_THAT(SnapshotSelectionWorldBounds(emTextSel),
+              testing::Eq(SnapshotSelectionWorldBounds(pxTextSel)));
+  EXPECT_THAT(SnapshotSelectionWorldBoundsTransformed(emTextSel, scale),
+              testing::Eq(SnapshotSelectionWorldBoundsTransformed(pxTextSel, scale)));
+}
+
 }  // namespace
 }  // namespace donner::editor

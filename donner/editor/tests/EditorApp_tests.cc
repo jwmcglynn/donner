@@ -2042,6 +2042,22 @@ TEST(EditorAppTest, MiterClipMarqueeIncludesTheClippedTip) {
   EXPECT_THAT(app.hitTestRect(Box2d::FromXYWH(31, 12, 2, 1)), testing::IsEmpty());
 }
 
+TEST(EditorAppTest, MarqueeResolvesUnitBearingStrokeWidth) {
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+      <rect id="stroke" x="30" y="30" width="20" height="20" fill="none" stroke="black"
+            font-size="10" stroke-width="2em"/>
+    </svg>)svg"),
+              testing::IsTrue());
+  // 2em at font-size 10 resolves to 20px (10px half-width), so the left stroke's outer edge is at
+  // x = 20. A marquee crossing x = 20 hits the 20px stroke, whereas raw numeric value 2 would only
+  // reach x = 29 and miss [18, 22].
+  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(18, 35, 4, 10))),
+              testing::ElementsAre("stroke"));
+  EXPECT_THAT(app.hitTestRect(Box2d::FromXYWH(14, 35, 4, 10)), testing::IsEmpty());
+}
+
 TEST(EditorAppTest, HitTestRectUsesFilledShapeIntersectionNotAabb) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(

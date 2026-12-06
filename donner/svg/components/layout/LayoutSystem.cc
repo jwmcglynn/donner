@@ -718,6 +718,30 @@ FontMetrics LayoutSystem::resolveFontMetrics(Registry& registry, Entity entity,
   return metrics;
 }
 
+double LayoutSystem::resolveStrokeWidth(EntityHandle dataHandle, EntityHandle styleHandle,
+                                        const Lengthd& strokeWidth) {
+  const auto clampFiniteNonNegative = [](double resolved) {
+    return (std::isfinite(resolved) && resolved < 0.0) ? 0.0 : resolved;
+  };
+  if (!strokeWidth.hasMathExpr()) {
+    if (strokeWidth.unit == Lengthd::Unit::None || strokeWidth.unit == Lengthd::Unit::Px) {
+      return clampFiniteNonNegative(strokeWidth.value);
+    }
+    if (strokeWidth.isAbsoluteSize()) {
+      return clampFiniteNonNegative(
+          strokeWidth.toPixels(Box2d(), FontMetrics{}, Lengthd::Extent::Mixed));
+    }
+  }
+  const Box2d viewBox = LayoutSystem().getViewBox(dataHandle);
+  if (!strokeWidth.hasMathExpr() && strokeWidth.unit == Lengthd::Unit::Percent) {
+    return clampFiniteNonNegative(
+        strokeWidth.toPixels(viewBox, FontMetrics{}, Lengthd::Extent::Mixed));
+  }
+  const FontMetrics fontMetrics = resolveFontMetrics(*styleHandle.registry(), styleHandle.entity(),
+                                                     viewBox, strokeWidth.usesFontMetricUnit());
+  return clampFiniteNonNegative(strokeWidth.toPixels(viewBox, fontMetrics, Lengthd::Extent::Mixed));
+}
+
 void LayoutSystem::preparePendingLayoutForPublicQuery(Registry& registry) {
   StyleSystem::preparePendingStylesForPublicQuery(registry);
   auto* state = registry.ctx().find<RenderTreeState>();

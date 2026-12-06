@@ -2235,28 +2235,17 @@ bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* 
 }
 
 namespace {
-double ResolveHitStrokeWidth(Registry& registry, Entity entity, const Lengthd& strokeWidth) {
-  if (!strokeWidth.hasMathExpr() &&
-      (strokeWidth.unit == Lengthd::Unit::None || strokeWidth.unit == Lengthd::Unit::Px)) {
-    return strokeWidth.value;
-  }
-  LayoutSystem layoutSystem;
-  const Box2d viewBox = layoutSystem.getViewBox(EntityHandle(registry, entity));
-  const FontMetrics fontMetrics =
-      LayoutSystem::resolveFontMetrics(registry, entity, viewBox, strokeWidth.usesFontMetricUnit());
-  return strokeWidth.toPixels(viewBox, fontMetrics, Lengthd::Extent::Mixed);
-}
-
 void ConfigureHitPaint(Registry& registry, Entity entity, const ComputedStyleComponent& style,
                        const HitTestConfig& config, RenderingContext::HitGeometry& geometry) {
   const bool fillPainted = style.properties()->fill.get().value() != PaintServer::None();
   const bool strokePainted = style.properties()->stroke.get().value() != PaintServer::None();
-  geometry.strokeWidth =
-      strokePainted
-          ? ResolveHitStrokeWidth(registry, entity, style.properties()->strokeWidth.get().value())
-          : 0.0;
   geometry.testFill = config.testFill && (!config.requirePaintedFill || fillPainted);
   geometry.testStroke = config.testStroke && (!config.requirePaintedStroke || strokePainted);
+  const EntityHandle handle(registry, entity);
+  geometry.strokeWidth = geometry.testStroke
+                             ? LayoutSystem::resolveStrokeWidth(
+                                   handle, handle, style.properties()->strokeWidth.get().value())
+                             : 0.0;
   geometry.fillRule = style.properties()->fillRule.get().value();
 }
 

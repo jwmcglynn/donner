@@ -698,13 +698,9 @@ private:
 double ResolvedStrokeWidth(Registry& registry,
                            const components::RenderingInstanceComponent& instance,
                            const PropertyRegistry& properties) {
-  const Lengthd width = properties.strokeWidth.get().value();
-  if (!width.hasMathExpr() &&
-      (width.unit == Lengthd::Unit::None || width.unit == Lengthd::Unit::Px)) {
-    return width.value;
-  }
-  const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
-  return StrokeLengthResolver(instance.styleHandle(registry), viewBox)(width);
+  return components::LayoutSystem::resolveStrokeWidth(instance.dataHandle(registry),
+                                                      instance.styleHandle(registry),
+                                                      properties.strokeWidth.get().value());
 }
 
 /// Builds the decoration that \p declaringProperties declare, painted with the style of

@@ -587,4 +587,27 @@ TEST_F(DonnerControllerTest, FindIntersectingHitsImageInDefaultAndEditorModes) {
               Optional(broken));
 }
 
+/// @test Hit testing resolves unit-bearing `stroke-width` values (such as `em`) rather than
+/// using the raw numeric value.
+TEST_F(DonnerControllerTest, HitTestResolvesUnitBearingStrokeWidth) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+      <rect id="target" x="30" y="30" width="40" height="40"
+            fill="none" stroke="black" font-size="10" stroke-width="2em"/>
+    </svg>
+  )svg";
+  SVGDocument document = ParseSVG(kSvg);
+  DonnerController controller(document);
+  const SVGElement target = *document.querySelector("#target");
+
+  // 2em at font-size 10px resolves to 20px, whereas raw numeric value 2 only reaches x = 28.
+  EXPECT_THAT(controller.findIntersecting(Vector2d(22, 50)), Optional(target));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(8, 50)), Eq(std::nullopt));
+
+  const auto snapshot = controller.captureHitTest();
+  ASSERT_TRUE(snapshot->complete());
+  EXPECT_THAT(snapshot->findIntersecting(Vector2d(22, 50)), Optional(target));
+  EXPECT_THAT(snapshot->findIntersecting(Vector2d(8, 50)), Eq(std::nullopt));
+}
+
 }  // namespace donner::svg
