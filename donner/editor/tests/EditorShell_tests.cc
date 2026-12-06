@@ -13190,4 +13190,179 @@ TEST(EditorShellTest, TwoKeyPositionWorkflowScrubsPlaysUndoesSavesAndReopens) {
   RunIdleFramesToQuiescence(window, reopened, 4);
   EXPECT_THAT(EditorShellTestAccess::MotionTimelineOpen(reopened), testing::IsTrue());
 }
+
+TEST(EditorShellTest, SkeletalIkChainDragsWristCommitsKeysUndoesSavesAndReopens) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Donner EditorShell skeletal IK workflow",
+      .initialWidth = 1280,
+      .initialHeight = 800,
+      .enableFramebufferReadback = true,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  constexpr std::string_view kTwoBoneRigSvg = R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="180" viewBox="0 0 240 180">
+  <rect width="240" height="180" fill="#eef3f7"/>
+  <rect x="60" y="60" width="36" height="72" rx="8" fill="#22a559"/>
+  <g transform="translate(96 80)">
+    <g id="Shoulder" data-donner-bone-end="44 8">
+      <animateTransform data-donner-motion="rotation" attributeName="transform" type="rotate"
+                        additive="sum" dur="2s" calcMode="spline" fill="freeze"
+                        values="0;0" keyTimes="0;1" keySplines="0.333333 0 0.666667 1"/>
+      <g transform="translate(-96 -80)">
+        <rect x="92" y="74" width="52" height="16" rx="6" fill="#f0c8a0"/>
+        <g transform="translate(140 88)">
+          <g id="Elbow" data-donner-bone-end="36 -16" data-donner-ik-bend="positive">
+            <animateTransform data-donner-motion="rotation" attributeName="transform" type="rotate"
+                              additive="sum" dur="2s" calcMode="spline" fill="freeze"
+                              values="0;0" keyTimes="0;1" keySplines="0.333333 0 0.666667 1"/>
+            <g transform="translate(-140 -88)">
+              <rect x="136" y="72" width="44" height="14" rx="6" fill="#e2b488"/>
+              <circle cx="176" cy="72" r="9" fill="#3b82f6"/>
+            </g>
+          </g>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>)svg";
+
+  std::string savedSvg;
+  {
+    auto options = OptionsWithSource(kTwoBoneRigSvg, "two-bone-ik.svg");
+    options.showTimeline = true;
+    EditorShell shell(window, std::move(options));
+    ASSERT_THAT(shell.valid(), testing::IsTrue());
+    RunIdleFramesToQuiescence(window, shell, 6);
+
+    auto elbow = EditorShellTestAccess::App(shell).document().document().querySelector("#Elbow");
+    ASSERT_THAT(elbow, testing::Ne(std::nullopt));
+    EditorShellTestAccess::App(shell).setSelection(*elbow);
+    RunIdleFramesToQuiescence(window, shell, 4);
+
+    const Box2d actionRect = EditorShellTestAccess::MotionActionRect(shell);
+    ASSERT_THAT(actionRect.width(), testing::Gt(0.0));
+    ClickScreenPoint(
+        window, shell,
+        ImVec2(static_cast<float>((actionRect.topLeft.x + actionRect.bottomRight.x) * 0.5),
+               static_cast<float>((actionRect.topLeft.y + actionRect.bottomRight.y) * 0.5)));
+    ASSERT_THAT(EditorShellTestAccess::PosingMotionTarget(shell), testing::IsTrue());
+    EditorShellTestAccess::SetMotionRecording(shell, true);
+
+    EditorShellTestAccess::SeekMotionFrame(shell, 24);
+    RunIdleFramesToQuiescence(window, shell, 6);
+
+    const auto& handles = EditorShellTestAccess::StageHandles(shell);
+    ASSERT_THAT(handles, testing::SizeIs(2u));
+    const auto elbowHandle = std::find_if(handles.begin(), handles.end(),
+                                          [&](const auto& h) { return h.target.id() == "Elbow"; });
+    ASSERT_THAT(elbowHandle, testing::Ne(handles.end()));
+
+    // Drag the green wrist IK endpoint upward/leftward to bend both Shoulder and Elbow.
+    const Vector2d startTip = elbowHandle->tip;
+    const Vector2d targetGoal(154.0, 44.0);
+    DragStageDocumentPoints(window, shell, startTip, targetGoal);
+    RunIdleFramesToQuiescence(window, shell, 6);
+    WriteMotionScreenshotIfRequested(CaptureShellFrame(window, shell), "skeleton-ik-posed.png");
+
+    const auto& posedHandles = EditorShellTestAccess::StageHandles(shell);
+    const auto posedElbow = std::find_if(posedHandles.begin(), posedHandles.end(),
+                                         [&](const auto& h) { return h.target.id() == "Elbow"; });
+    ASSERT_THAT(posedElbow, testing::Ne(posedHandles.end()));
+    EXPECT_THAT(posedElbow->tip.x, testing::DoubleNear(targetGoal.x, 3.0));
+    EXPECT_THAT(posedElbow->tip.y, testing::DoubleNear(targetGoal.y, 3.0));
+
+    // Verify both Shoulder and Elbow received keyed rotation values at keyTime 0.5.
+    auto shoulderTrack = EditorShellTestAccess::App(shell).document().document().querySelector(
+        "#Shoulder > animateTransform");
+    auto elbowTrack = EditorShellTestAccess::App(shell).document().document().querySelector(
+        "#Elbow > animateTransform");
+    ASSERT_THAT(shoulderTrack, testing::Ne(std::nullopt));
+    ASSERT_THAT(elbowTrack, testing::Ne(std::nullopt));
+    EXPECT_THAT(shoulderTrack->getAttribute("keyTimes"),
+                testing::Optional(testing::Eq(RcString("0;0.5;1"))));
+    EXPECT_THAT(elbowTrack->getAttribute("keyTimes"),
+                testing::Optional(testing::Eq(RcString("0;0.5;1"))));
+
+    // Single Undo reverts both bones in the IK chain cleanly.
+    EditorShellTestAccess::RequestUndo(shell);
+    RunIdleFramesToQuiescence(window, shell, 6);
+    auto undoneElbowTrack = EditorShellTestAccess::App(shell).document().document().querySelector(
+        "#Elbow > animateTransform");
+    ASSERT_THAT(undoneElbowTrack, testing::Ne(std::nullopt));
+    EXPECT_THAT(undoneElbowTrack->getAttribute("keyTimes"),
+                testing::Optional(testing::Eq(RcString("0;1"))));
+
+    EditorShellTestAccess::RequestRedo(shell);
+    RunIdleFramesToQuiescence(window, shell, 6);
+    savedSvg = std::string(EditorShellTestAccess::App(shell).document().document().source());
+  }
+
+  auto reopenOptions = OptionsWithSource(savedSvg, "two-bone-ik-reopened.svg");
+  reopenOptions.showTimeline = true;
+  EditorShell reopened(window, std::move(reopenOptions));
+  ASSERT_THAT(reopened.valid(), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, reopened, 6);
+  auto reopenedElbow =
+      EditorShellTestAccess::App(reopened).document().document().querySelector("#Elbow");
+  ASSERT_THAT(reopenedElbow, testing::Ne(std::nullopt));
+  EditorShellTestAccess::App(reopened).setSelection(*reopenedElbow);
+  RunIdleFramesToQuiescence(window, reopened, 4);
+  const Box2d reopenedAction = EditorShellTestAccess::MotionActionRect(reopened);
+  ASSERT_THAT(reopenedAction.width(), testing::Gt(0.0));
+  ClickScreenPoint(
+      window, reopened,
+      ImVec2(static_cast<float>((reopenedAction.topLeft.x + reopenedAction.bottomRight.x) * 0.5),
+             static_cast<float>((reopenedAction.topLeft.y + reopenedAction.bottomRight.y) * 0.5)));
+  EditorShellTestAccess::SeekMotionFrame(reopened, 24);
+  RunIdleFramesToQuiescence(window, reopened, 6);
+  const auto& reopenedHandles = EditorShellTestAccess::StageHandles(reopened);
+  const auto reopenedElbowHandle =
+      std::find_if(reopenedHandles.begin(), reopenedHandles.end(),
+                   [&](const auto& h) { return h.target.id() == "Elbow"; });
+  ASSERT_THAT(reopenedElbowHandle, testing::Ne(reopenedHandles.end()));
+  EXPECT_THAT(reopenedElbowHandle->tip.x, testing::DoubleNear(154.0, 3.0));
+  EXPECT_THAT(reopenedElbowHandle->tip.y, testing::DoubleNear(44.0, 3.0));
+}
+
+TEST(EditorShellTest, DrawingCelTrackSnapshotsAndSamplesDiscreteUseHref) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Donner EditorShell drawing cel track",
+      .initialWidth = 1280,
+      .initialHeight = 800,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  constexpr std::string_view kCelSvg = R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120" viewBox="0 0 160 120">
+  <defs>
+    <g id="cel-idle"><circle cx="80" cy="60" r="24" fill="#facc15"/></g>
+    <g id="cel-attack"><rect x="52" y="36" width="56" height="48" rx="8" fill="#ef4444"/></g>
+  </defs>
+  <use id="character" href="#cel-idle">
+    <animate data-donner-motion="drawing" attributeName="href" calcMode="discrete"
+             dur="2s" fill="freeze" values="#cel-idle;#cel-attack;#cel-idle" keyTimes="0;0.25;0.75"/>
+  </use>
+</svg>)svg";
+
+  auto options = OptionsWithSource(kCelSvg, "cel-track.svg");
+  options.showTimeline = true;
+  EditorShell shell(window, std::move(options));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, shell, 4);
+
+  auto character =
+      EditorShellTestAccess::App(shell).document().document().querySelector("#character");
+  ASSERT_THAT(character, testing::Ne(std::nullopt));
+  const MotionLayer layer = SnapshotMotionLayer(*character);
+  EXPECT_THAT(layer.isDrawing(), testing::IsTrue());
+  ASSERT_THAT(layer.keys, testing::Ne(std::nullopt));
+  EXPECT_THAT(SampleMotionPose(*layer.keys, 0).ref, testing::StrEq("#cel-idle"));
+  EXPECT_THAT(SampleMotionPose(*layer.keys, 12).ref, testing::StrEq("#cel-attack"));
+  EXPECT_THAT(SampleMotionPose(*layer.keys, 36).ref, testing::StrEq("#cel-idle"));
+}
 }  // namespace donner::editor

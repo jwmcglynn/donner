@@ -11,6 +11,7 @@
 #include "donner/editor/EditorTheme.h"
 #include "donner/editor/ImGuiInternalIncludes.h"
 #include "donner/editor/LockState.h"
+#include "donner/svg/SVGAnimateElement.h"
 #include "donner/svg/SVGAnimateTransformElement.h"
 #include "donner/svg/SVGSVGElement.h"
 
@@ -21,13 +22,21 @@ constexpr int kFrameRate = 24;
 constexpr int kLastFrame = 48;
 constexpr std::string_view kChannelAttr = "data-donner-motion";
 constexpr std::string_view kPositionChannel = "position";
+constexpr std::string_view kRotationChannel = "rotation";
+constexpr std::string_view kDrawingChannel = "drawing";
+constexpr std::string_view kIkBendAttr = "data-donner-ik-bend";
+
 using Curve = std::array<double, 4>;
+constexpr Curve kHold{1.0, 0.0, 1.0, 0.0};
 constexpr Curve kLinear{0.0, 0.0, 1.0, 1.0};
 constexpr Curve kSmooth{0.333333, 0.0, 0.666667, 1.0};
 constexpr Curve kEaseIn{0.42, 0.0, 1.0, 1.0};
 constexpr Curve kEaseOut{0.0, 0.0, 0.58, 1.0};
 
 const char* CurveName(const Curve& curve) {
+  if (curve == kHold) {
+    return "Hold";
+  }
   if (curve == kSmooth) {
     return "Smooth";
   }
@@ -53,8 +62,9 @@ std::string Attribute(const svg::SVGElement& element, std::string_view name) {
 
 std::optional<svg::SVGElement> MotionTrack(const svg::SVGElement& target) {
   for (auto child = target.firstChild(); child; child = child->nextSibling()) {
-    if (child->type() == svg::ElementType::AnimateTransform &&
-        child->getAttribute(kChannelAttr).has_value()) {
+    const bool isTransformTrack = child->type() == svg::ElementType::AnimateTransform;
+    const bool isDrawingTrack = child->type() == svg::ElementType::Animate;
+    if ((isTransformTrack || isDrawingTrack) && child->getAttribute(kChannelAttr).has_value()) {
       return child;
     }
   }
@@ -70,27 +80,40 @@ bool AtEnd(std::istringstream& input) {
   return input.eof();
 }
 
-bool IsSupportedPositionTrack(const svg::SVGElement& track) {
-  if (Attribute(track, kChannelAttr) != kPositionChannel) {
-    return false;
+bool HasDisallowedTimingAttrs(const svg::SVGElement& track) {
+  for (const auto* name :
+       {"begin", "end", "repeatCount", "repeatDur", "href", "from", "to", "by", "min", "max"}) {
+    if (track.getAttribute(name)) {
+      return true;
+    }
   }
+  return track.getAttribute(xml::XMLQualifiedNameRef("xlink", "href")).has_value();
+}
+
+bool IsSupportedTransformTrack(const svg::SVGElement& track, bool rotation) {
   for (const auto& [name, expected] : {std::pair{"dur", "2s"},
                                        {"calcMode", "spline"},
                                        {"additive", "sum"},
                                        {"fill", "freeze"},
                                        {"attributeName", "transform"},
-                                       {"type", "translate"}}) {
+                                       {"type", rotation ? "rotate" : "translate"}}) {
     if (Attribute(track, name) != expected) {
       return false;
     }
   }
-  for (const auto* name :
-       {"begin", "end", "repeatCount", "repeatDur", "href", "from", "to", "by", "min", "max"}) {
-    if (track.getAttribute(name)) {
+  return !HasDisallowedTimingAttrs(track);
+}
+
+bool IsSupportedDrawingTrack(const svg::SVGElement& track) {
+  for (const auto& [name, expected] : {std::pair{"dur", "2s"},
+                                       {"calcMode", "discrete"},
+                                       {"fill", "freeze"},
+                                       {"attributeName", "href"}}) {
+    if (Attribute(track, name) != expected) {
       return false;
     }
   }
-  return !track.getAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+  return !HasDisallowedTimingAttrs(track);
 }
 
 std::optional<int> KeyFrame(std::string_view text) {
@@ -101,16 +124,16 @@ std::optional<int> KeyFrame(std::string_view text) {
     return std::nullopt;
   }
   const int frame = static_cast<int>(std::round(t * kLastFrame));
-  if (std::abs(t * kLastFrame - frame) > 0.001f) {
+  if (std::abs(t * kLastFrame - static_cast<float>(frame)) > 0.001f) {
     return std::nullopt;
   }
   return frame;
 }
 
-bool ReadPose(std::string_view value, Pose& pose) {
+bool ReadTransformPose(std::string_view value, bool rotation, Pose& pose) {
   std::istringstream point{std::string(value)};
   point.imbue(std::locale::classic());
-  return ReadNumber(point, pose.x) && ReadNumber(point, pose.y) && AtEnd(point);
+  return ReadNumber(point, pose.x) && (rotation || ReadNumber(point, pose.y)) && AtEnd(point);
 }
 
 bool ReadCurve(std::string_view text, Curve& curve) {
@@ -124,31 +147,33 @@ bool ReadCurve(std::string_view text, Curve& curve) {
   return AtEnd(input);
 }
 
-bool ReadKey(Keys& keys, std::string_view time, std::string_view value, std::string_view ease) {
+bool ReadTransformKey(Keys& keys, std::string_view time, std::string_view value, bool rotation,
+                      std::string_view ease) {
   const auto frame = KeyFrame(time);
   if (!frame || (!keys.empty() && keys.rbegin()->first >= *frame)) {
     return false;
   }
   Pose pose;
-  if (!ReadPose(value, pose) || (!ease.empty() && !ReadCurve(ease, pose.ease))) {
+  if (!ReadTransformPose(value, rotation, pose) || (!ease.empty() && !ReadCurve(ease, pose.ease))) {
     return false;
   }
-  keys.emplace(*frame, pose);
+  keys.emplace(*frame, std::move(pose));
   return true;
 }
 
-std::optional<Keys> DecodeKeys(const std::string& values, const std::string& times,
-                               const std::string& splines) {
+std::optional<Keys> DecodeTransformKeys(const std::string& values, const std::string& times,
+                                        const std::string& splines, bool rotation) {
   const auto points = StringUtils::Split(values, ';');
   const auto offsets = StringUtils::Split(times, ';');
   const auto eases = StringUtils::Split(splines, ';');
-  if (points.size() < 2 || points.size() > kLastFrame + 1 || offsets.size() != points.size() ||
-      eases.size() + 1 != points.size()) {
+  if (points.size() < 2u || points.size() > kLastFrame + 1u || offsets.size() != points.size() ||
+      eases.size() + 1u != points.size()) {
     return std::nullopt;
   }
   Keys keys;
   for (std::size_t i = 0; i < points.size(); ++i) {
-    if (!ReadKey(keys, offsets[i], points[i], i < eases.size() ? eases[i] : std::string_view())) {
+    if (!ReadTransformKey(keys, offsets[i], points[i], rotation,
+                          i < eases.size() ? eases[i] : std::string_view())) {
       return std::nullopt;
     }
   }
@@ -158,56 +183,135 @@ std::optional<Keys> DecodeKeys(const std::string& values, const std::string& tim
   return keys;
 }
 
-std::optional<Keys> ReadKeys(const svg::SVGElement& track) {
-  if (!IsSupportedPositionTrack(track)) {
+std::optional<Keys> DecodeDrawingKeys(const std::string& values, const std::string& times) {
+  const auto refs = StringUtils::Split(values, ';');
+  const auto offsets = StringUtils::Split(times, ';');
+  if (refs.empty() || refs.size() > kLastFrame + 1u || offsets.size() != refs.size()) {
     return std::nullopt;
   }
-  return DecodeKeys(Attribute(track, "values"), Attribute(track, "keyTimes"),
-                    Attribute(track, "keySplines"));
+  Keys keys;
+  for (std::size_t i = 0; i < refs.size(); ++i) {
+    const auto frame = KeyFrame(offsets[i]);
+    const std::string ref(refs[i]);
+    if (!frame || ref.empty() || ref.front() != '#' ||
+        (!keys.empty() && keys.rbegin()->first >= *frame)) {
+      return std::nullopt;
+    }
+    Pose pose;
+    pose.ref = ref;
+    pose.ease = kHold;
+    keys.emplace(*frame, std::move(pose));
+  }
+  if (!keys.contains(0)) {
+    return std::nullopt;
+  }
+  return keys;
 }
 
-void WriteKeys(EditorApp& app, const svg::SVGElement& target, std::optional<svg::SVGElement> track,
-               const Keys& keys) {
+std::optional<Keys> ReadKeys(const svg::SVGElement& track, MotionChannelKind channel) {
+  const std::string values = Attribute(track, "values");
+  const std::string times = Attribute(track, "keyTimes");
+  const std::string splines = Attribute(track, "keySplines");
+  if (values.size() > 4096u || times.size() > 2048u || splines.size() > 4096u) {
+    return std::nullopt;
+  }
+  if (channel == MotionChannelKind::Drawing) {
+    return IsSupportedDrawingTrack(track) ? DecodeDrawingKeys(values, times) : std::nullopt;
+  }
+  const bool rotation = channel == MotionChannelKind::Rotation;
+  return IsSupportedTransformTrack(track, rotation)
+             ? DecodeTransformKeys(values, times, splines, rotation)
+             : std::nullopt;
+}
+
+MotionChannelKind ChannelForElement(const svg::SVGElement& target,
+                                    const std::optional<svg::SVGElement>& track) {
+  if (track) {
+    const std::string kind = Attribute(*track, kChannelAttr);
+    if (kind == kRotationChannel) {
+      return MotionChannelKind::Rotation;
+    }
+    if (kind == kDrawingChannel) {
+      return MotionChannelKind::Drawing;
+    }
+    return MotionChannelKind::Position;
+  }
+  if (target.type() == svg::ElementType::Use) {
+    return MotionChannelKind::Drawing;
+  }
+  return MotionChannelKind::Position;
+}
+
+int ReadIkBendSign(const svg::SVGElement& target) {
+  const std::string bend = Attribute(target, kIkBendAttr);
+  if (bend == "positive") {
+    return 1;
+  }
+  if (bend == "negative") {
+    return -1;
+  }
+  return 0;
+}
+
+std::string DefaultDrawingRef(const svg::SVGElement& target) {
+  std::string href = Attribute(target, "href");
+  if (href.empty()) {
+    const auto xlink = target.getAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+    href = xlink ? xlink->str() : std::string();
+  }
+  return !href.empty() && href.front() == '#' ? href : std::string();
+}
+
+std::vector<std::string> CollectDefsDrawings(svg::SVGDocument& doc) {
+  std::vector<std::string> drawings;
+  std::vector<svg::SVGElement> stack{doc.svgElement()};
+  while (!stack.empty()) {
+    auto current = stack.back();
+    stack.pop_back();
+    if (current.type() == svg::ElementType::Defs) {
+      for (auto child = current.firstChild(); child; child = child->nextSibling()) {
+        if ((child->type() == svg::ElementType::G || child->type() == svg::ElementType::Symbol) &&
+            !child->id().empty()) {
+          drawings.push_back("#" + child->id().str());
+        }
+      }
+      continue;
+    }
+    for (auto child = current.lastChild(); child; child = child->previousSibling()) {
+      stack.push_back(*child);
+    }
+  }
+  return drawings;
+}
+
+void WriteDrawingTrackKeys(EditorApp& app, const svg::SVGElement& target,
+                           std::optional<svg::SVGElement> track, const Keys& keys) {
   auto& document = app.document().document();
   std::ostringstream values;
   std::ostringstream times;
-  std::ostringstream eases;
-  values.imbue(std::locale::classic());
   times.imbue(std::locale::classic());
-  eases.imbue(std::locale::classic());
-  values.precision(9);
-  eases.precision(9);
   times.precision(9);
+  bool first = true;
   for (const auto& [frame, pose] : keys) {
-    if (frame != 0) {
+    if (!first) {
       values << ';';
       times << ';';
     }
-    values << pose.x << ' ' << pose.y;
+    first = false;
+    values << pose.ref;
     times << static_cast<double>(frame) / kLastFrame;
-    if (frame != kLastFrame) {
-      if (frame != 0) {
-        eases << ';';
-      }
-      eases << pose.ease[0] << ' ' << pose.ease[1] << ' ' << pose.ease[2] << ' ' << pose.ease[3];
-    }
   }
-  app.recordDocumentSourceUndoOnNextFlush("Edit motion keys", target,
-                                          std::string(document.source()), true);
   const bool create = !track;
   if (create) {
-    track = svg::SVGAnimateTransformElement::Create(document);
-    track->setAttribute(kChannelAttr, kPositionChannel);
-    track->setAttribute("attributeName", "transform");
-    track->setAttribute("type", "translate");
-    track->setAttribute("additive", "sum");
+    track = svg::SVGAnimateElement::Create(document);
+    track->setAttribute(kChannelAttr, kDrawingChannel);
+    track->setAttribute("attributeName", "href");
+    track->setAttribute("calcMode", "discrete");
     track->setAttribute("dur", "2s");
-    track->setAttribute("calcMode", "spline");
     track->setAttribute("fill", "freeze");
   }
-  for (const auto& [name, value] : {std::pair{"values", values.str()},
-                                    {"keyTimes", times.str()},
-                                    {"keySplines", eases.str()}}) {
+  for (const auto& [name, value] :
+       {std::pair{"values", values.str()}, std::pair{"keyTimes", times.str()}}) {
     if (create) {
       track->setAttribute(name, value);
     } else {
@@ -219,8 +323,100 @@ void WriteKeys(EditorApp& app, const svg::SVGElement& target, std::optional<svg:
   }
 }
 
+struct SerializedTransformTrack {
+  std::string values;
+  std::string keyTimes;
+  std::string keySplines;
+};
+
+SerializedTransformTrack SerializeTransformKeys(const Keys& keys, bool rotation) {
+  std::ostringstream values;
+  std::ostringstream times;
+  std::ostringstream eases;
+  values.imbue(std::locale::classic());
+  times.imbue(std::locale::classic());
+  eases.imbue(std::locale::classic());
+  values.precision(9);
+  times.precision(9);
+  eases.precision(9);
+  for (const auto& [frame, pose] : keys) {
+    if (frame != 0) {
+      values << ';';
+      times << ';';
+    }
+    values << pose.x;
+    if (!rotation) {
+      values << ' ' << pose.y;
+    }
+    times << static_cast<double>(frame) / kLastFrame;
+    if (frame != kLastFrame) {
+      if (frame != 0) {
+        eases << ';';
+      }
+      eases << pose.ease[0] << ' ' << pose.ease[1] << ' ' << pose.ease[2] << ' ' << pose.ease[3];
+    }
+  }
+  return {values.str(), times.str(), eases.str()};
+}
+
+void WriteTransformTrackKeys(EditorApp& app, const svg::SVGElement& target,
+                             std::optional<svg::SVGElement> track, MotionChannelKind channel,
+                             const Keys& keys) {
+  auto& document = app.document().document();
+  const bool rotation = channel == MotionChannelKind::Rotation;
+  const SerializedTransformTrack serialized = SerializeTransformKeys(keys, rotation);
+  const bool create = !track;
+  if (create) {
+    track = svg::SVGAnimateTransformElement::Create(document);
+    track->setAttribute(kChannelAttr, rotation ? kRotationChannel : kPositionChannel);
+    track->setAttribute("attributeName", "transform");
+    track->setAttribute("type", rotation ? "rotate" : "translate");
+    track->setAttribute("additive", "sum");
+    track->setAttribute("dur", "2s");
+    track->setAttribute("calcMode", "spline");
+    track->setAttribute("fill", "freeze");
+  }
+  for (const auto& [name, value] :
+       {std::pair{"values", serialized.values}, std::pair{"keyTimes", serialized.keyTimes},
+        std::pair{"keySplines", serialized.keySplines}}) {
+    if (create) {
+      track->setAttribute(name, value);
+    } else {
+      app.applyMutation(EditorCommand::SetAttributeCommand(*track, name, value));
+    }
+  }
+  if (create) {
+    app.applyMutation(EditorCommand::InsertElementCommand(target, *track));
+  }
+}
+
+void WriteTrackKeys(EditorApp& app, const MotionLayer& layer, const Keys& keys) {
+  const auto track = MotionTrack(layer.target);
+  if (layer.isDrawing()) {
+    WriteDrawingTrackKeys(app, layer.target, track, keys);
+  } else {
+    WriteTransformTrackKeys(app, layer.target, track, layer.channel, keys);
+  }
+}
+
+MotionLayer SnapshotLayerWithDrawings(const svg::SVGElement& target,
+                                      const std::vector<std::string>& drawings) {
+  MotionLayer row = SnapshotMotionLayer(target);
+  if (row.isDrawing()) {
+    row.availableDrawings = drawings;
+  }
+  return row;
+}
+
+bool IsAuthoredMotionTrackElement(const svg::SVGElement& element) {
+  return (element.type() == svg::ElementType::AnimateTransform ||
+          element.type() == svg::ElementType::Animate) &&
+         element.getAttribute(kChannelAttr).has_value();
+}
+
 std::vector<MotionLayer> CollectLayers(svg::SVGDocument& doc,
                                        const std::optional<svg::SVGElement>& selected) {
+  const std::vector<std::string> drawings = CollectDefsDrawings(doc);
   std::vector<MotionLayer> layers;
   std::vector<svg::SVGElement> stack{doc.svgElement()};
   bool selectionAttached = false;
@@ -228,11 +424,10 @@ std::vector<MotionLayer> CollectLayers(svg::SVGDocument& doc,
     auto current = stack.back();
     stack.pop_back();
     selectionAttached |= current == selected;
-    if (current.type() == svg::ElementType::AnimateTransform &&
-        current.getAttribute(kChannelAttr)) {
+    if (IsAuthoredMotionTrackElement(current)) {
       const auto parent = current.parentElement();
       if (parent && MotionTrack(*parent) == current) {
-        layers.push_back(SnapshotMotionLayer(*parent));
+        layers.push_back(SnapshotLayerWithDrawings(*parent, drawings));
       }
     }
     for (auto child = current.lastChild(); child; child = child->previousSibling()) {
@@ -241,7 +436,7 @@ std::vector<MotionLayer> CollectLayers(svg::SVGDocument& doc,
   }
   if (selectionAttached && std::none_of(layers.begin(), layers.end(),
                                         [&](const auto& row) { return row.target == *selected; })) {
-    layers.insert(layers.begin(), SnapshotMotionLayer(*selected));
+    layers.insert(layers.begin(), SnapshotLayerWithDrawings(*selected, drawings));
   }
   return layers;
 }
@@ -285,11 +480,14 @@ bool Transport(Control control, const char* label, float x, float y) {
   const auto& theme = EditorTheme::Active();
   auto* draw = ImGui::GetWindowDrawList();
   const bool pressed = Hit(label, x, y, 32.0f, 28.0f);
+  const bool primary = control == Control::Play || control == Control::Pause;
   const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
-  if (hot) {
-    draw->AddRectFilled({x, y}, {x + 32.0f, y + 28.0f}, theme.surfaceHover, 5.0f);
+  const ImU32 ink = primary ? theme.accentInk : (hot ? theme.textPrimary : theme.textMuted);
+  if (primary || hot) {
+    draw->AddRectFilled(
+        {x, y}, {x + 32.0f, y + 28.0f},
+        primary ? (hot ? theme.accentHover : theme.accentDefault) : theme.surfaceHover, 5.0f);
   }
-  const ImU32 ink = hot ? theme.textPrimary : theme.textMuted;
   DrawTransportGlyph(draw, control, {x + 16.0f, y + 14.0f}, ink);
   if (hot) {
     ImGui::SetTooltip("%s", label);
@@ -349,26 +547,53 @@ void DrawAutoKey(float x, float y, bool& recording) {
   }
 }
 
+void DrawRigToggle(float x, float y, bool& showRig) {
+  const auto& theme = EditorTheme::Active();
+  auto* draw = ImGui::GetWindowDrawList();
+  if (Hit("Toggle skeleton overlay", x, y, 32.0f, 28.0f)) {
+    showRig = !showRig;
+  }
+  const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+  if (showRig || hot) {
+    draw->AddRectFilled({x, y}, {x + 32.0f, y + 28.0f},
+                        showRig ? WithAlpha(theme.accentDefault, 36) : theme.surfaceHover, 5.0f);
+  }
+  const ImU32 ink = showRig ? theme.accentDefault : theme.textMuted;
+  const ImVec2 a{x + 9.0f, y + 20.0f};
+  const ImVec2 b{x + 23.0f, y + 8.0f};
+  draw->AddLine(a, b, ink, 2.5f);
+  draw->AddCircleFilled(a, 3.5f, ink);
+  draw->AddCircleFilled(b, 2.5f, ink);
+  if (hot) {
+    ImGui::SetTooltip("%s", showRig ? "Hide rig overlay" : "Show rig overlay");
+  }
+}
+
 void DrawCurvePresets(Curve& curve, float left, float strip) {
   const auto& theme = EditorTheme::Active();
   auto* draw = ImGui::GetWindowDrawList();
   int index = 0;
-  for (const auto& preset : {kLinear, kEaseIn, kEaseOut, kSmooth}) {
-    const float x = left + 58.0f * static_cast<float>(index++);
+  for (const auto& preset : {kHold, kLinear, kEaseIn, kEaseOut, kSmooth}) {
+    const float x = left + 46.0f * static_cast<float>(index++);
     const char* name = CurveName(preset);
-    if (Hit(name, x, strip, 54.0f, 24.0f)) {
+    if (Hit(name, x, strip, 42.0f, 24.0f)) {
       curve = preset;
     }
-    draw->AddRectFilled({x, strip}, {x + 54.0f, strip + 24.0f},
+    draw->AddRectFilled({x, strip}, {x + 42.0f, strip + 24.0f},
                         preset == curve ? theme.surfaceActive : theme.surfaceRaised, 4.0f);
-    const ImVec2 start{x + 12.0f, strip + 18.0f};
-    const ImVec2 end{x + 42.0f, strip + 5.0f};
-    const auto point = [&](std::size_t i) {
-      return ImVec2(start.x + 30.0f * static_cast<float>(preset[i]),
-                    start.y - 13.0f * static_cast<float>(preset[i + 1]));
-    };
-    draw->AddBezierCubic(start, point(0), point(2), end,
-                         preset == curve ? theme.accentHover : theme.textMuted, 2.0f);
+    const ImVec2 start{x + 8.0f, strip + 18.0f};
+    const ImVec2 end{x + 34.0f, strip + 5.0f};
+    const ImU32 ink = preset == curve ? theme.accentHover : theme.textMuted;
+    if (preset == kHold) {
+      draw->AddLine(start, {end.x, start.y}, ink, 2.0f);
+      draw->AddLine({end.x, start.y}, end, ink, 2.0f);
+    } else {
+      const auto point = [&](std::size_t i) {
+        return ImVec2(start.x + 26.0f * static_cast<float>(preset[i]),
+                      start.y - 13.0f * static_cast<float>(preset[i + 1]));
+      };
+      draw->AddBezierCubic(start, point(0), point(2), end, ink, 2.0f);
+    }
     if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) {
       ImGui::SetTooltip("%s", name);
     }
@@ -382,7 +607,7 @@ bool EditCurve(Curve& curve) {
   constexpr float kWidth = 228.0f;
   constexpr float kHeight = 110.0f;
   constexpr float kPad = 12.0f;
-  const auto pointAt = [&](double x, double y) {
+  const auto plot = [&](double x, double y) {
     return ImVec2(origin.x + kPad + (kWidth - 2.0f * kPad) * static_cast<float>(x),
                   origin.y + kHeight - kPad - (kHeight - 2.0f * kPad) * static_cast<float>(y));
   };
@@ -390,24 +615,24 @@ bool EditCurve(Curve& curve) {
   draw->AddRectFilled(origin, {origin.x + kWidth, origin.y + kHeight}, theme.surfaceSunken, 5.0f);
   for (int i = 0; i <= 4; ++i) {
     const double v = static_cast<double>(i) / 4.0;
-    draw->AddLine(pointAt(v, 0.0), pointAt(v, 1.0), theme.borderSubtle);
-    draw->AddLine(pointAt(0.0, v), pointAt(1.0, v), theme.borderSubtle);
+    draw->AddLine(plot(v, 0.0), plot(v, 1.0), theme.borderSubtle);
+    draw->AddLine(plot(0.0, v), plot(1.0, v), theme.borderSubtle);
   }
-  const ImVec2 a = pointAt(0.0, 0.0);
-  const ImVec2 b = pointAt(1.0, 1.0);
-  for (int i : {0, 2}) {
-    const ImVec2 knob = pointAt(curve[i], curve[i + 1]);
+  const ImVec2 a = plot(0.0, 0.0);
+  const ImVec2 b = plot(1.0, 1.0);
+  for (const int i : {0, 2}) {
+    const ImVec2 knob = plot(curve[i], curve[i + 1]);
     Hit(i == 0 ? "Outgoing handle" : "Incoming handle", knob.x - 8.0f, knob.y - 8.0f, 16.0f, 16.0f);
     if (ImGui::IsItemActive() && ImGui::IsMouseDragging(0, 0.0f)) {
       const ImVec2 mouse = ImGui::GetMousePos();
       curve[i] = std::clamp((mouse.x - a.x) / (b.x - a.x), 0.0f, 1.0f);
       curve[i + 1] = std::clamp((mouse.y - a.y) / (b.y - a.y), 0.0f, 1.0f);
     }
-    const ImVec2 at = pointAt(curve[i], curve[i + 1]);
+    const ImVec2 at = plot(curve[i], curve[i + 1]);
     draw->AddLine(i == 0 ? a : b, at, theme.textMuted);
     draw->AddCircleFilled(at, 4.0f, theme.textPrimary);
   }
-  draw->AddBezierCubic(a, pointAt(curve[0], curve[1]), pointAt(curve[2], curve[3]), b,
+  draw->AddBezierCubic(a, plot(curve[0], curve[1]), plot(curve[2], curve[3]), b,
                        theme.accentDefault, 2.5f);
   const float strip = origin.y + kHeight + 6.0f;
   DrawCurvePresets(curve, origin.x, strip);
@@ -421,20 +646,202 @@ bool EditCurve(Curve& curve) {
   return false;
 }
 
+}  // namespace
+
+struct MotionSheetGeometry {
+  float width;
+  float gutter;
+  float rulerY;
+  float bottom;
+
+  float first() const { return gutter + 12.0f; }
+  float last() const { return width - 16.0f; }
+  float x(int frame) const {
+    return first() + (last() - first()) * static_cast<float>(frame) / kLastFrame;
+  }
+  int at(float px) const {
+    return std::clamp(static_cast<int>(std::round((px - first()) * kLastFrame /
+                                                  std::max(1.0f, last() - first()))),
+                      0, kLastFrame);
+  }
+};
+
+namespace {
+
+void DrawRuler(const MotionSheetGeometry& geometry, int frame) {
+  const auto& theme = EditorTheme::Active();
+  auto* draw = ImGui::GetWindowDrawList();
+  draw->AddRectFilled({0.0f, geometry.rulerY}, {geometry.width, geometry.rulerY + 28.0f},
+                      theme.surfaceRaised);
+  Caption(16.0f, geometry.rulerY + 6.0f, "Tracks", theme.textMuted);
+  const int major = geometry.width < 640.0f ? 12 : 6;
+  for (int f = 0; f <= kLastFrame; ++f) {
+    const float x = geometry.x(f);
+    const bool label = f % major == 0;
+    if ((f / major) % 2 == 0 && label && f < kLastFrame) {
+      draw->AddRectFilled({x, geometry.rulerY + 28.0f},
+                          {geometry.x(std::min(kLastFrame, f + major)), geometry.bottom},
+                          theme.surfaceBase);
+    }
+    draw->AddLine({x, geometry.rulerY + (label ? 19.0f : 24.0f)}, {x, geometry.rulerY + 28.0f},
+                  label ? theme.borderStrong : theme.borderSubtle);
+    if (label && std::abs(f - frame) > 1) {
+      Caption(x - 4.0f, geometry.rulerY + 2.0f, std::to_string(f + 1), theme.textMuted);
+    }
+  }
+}
+
+void DrawPlayhead(const MotionSheetGeometry& geometry, int frame) {
+  const auto& theme = EditorTheme::Active();
+  auto* draw = ImGui::GetWindowDrawList();
+  const float x = geometry.x(frame);
+  const float y = geometry.rulerY;
+  draw->AddLine({x, y + 17.0f}, {x, geometry.bottom}, theme.accentDefault, 1.5f);
+  draw->AddRectFilled({x - 11.0f, y + 1.0f}, {x + 11.0f, y + 17.0f}, theme.accentDefault, 3.0f);
+  draw->AddTriangleFilled({x - 5.0f, y + 16.0f}, {x + 5.0f, y + 16.0f}, {x, y + 21.0f},
+                          theme.accentDefault);
+  const std::string label = std::to_string(frame + 1);
+  Caption(x - ImGui::CalcTextSize(label.c_str()).x * 0.5f, y, label, theme.accentInk);
+}
+
+void DrawMotionRow(const MotionSheetGeometry& geometry, const MotionLayer& row, bool active,
+                   bool hover, float y, int frame) {
+  const auto& theme = EditorTheme::Active();
+  auto* draw = ImGui::GetWindowDrawList();
+  const float width = geometry.width;
+  if (active || hover) {
+    draw->AddRectFilled(
+        {0.0f, y}, {width, y + 30.0f},
+        active ? WithAlpha(theme.accentDefault, 24) : WithAlpha(theme.surfaceHover, 150));
+  }
+  if (active) {
+    draw->AddRectFilled({0.0f, y}, {3.0f, y + 30.0f}, theme.accentDefault);
+  }
+  const ImU32 keyColor = active ? theme.accentDefault : theme.textMuted;
+  Diamond(16.0f, y + 15.0f, 3.0f, keyColor);
+  draw->PushClipRect({25.0f, y}, {geometry.gutter - 4.0f, y + 30.0f}, true);
+  Caption(28.0f, y + 7.0f, row.name, theme.textPrimary);
+  draw->PopClipRect();
+  if (row.keys) {
+    draw->AddRectFilled({geometry.first(), y + 9.0f}, {geometry.last(), y + 21.0f},
+                        WithAlpha(theme.accentDefault, active ? 62 : 24), 3.0f);
+    for (const auto& [f, pose] : *row.keys) {
+      Diamond(geometry.x(f), y + 15.0f, f == frame && active ? 6.0f : 4.0f, keyColor);
+    }
+  }
+  draw->AddLine({0.0f, y + 30.0f}, {width, y + 30.0f}, theme.borderSubtle);
+}
+
 bool DrawAxisInput(const char* axis, float& value, float& x, float fieldY, float width) {
   auto* draw = ImGui::GetWindowDrawList();
   const auto& theme = EditorTheme::Active();
   draw->AddRectFilled({x, fieldY}, {x + width, fieldY + 28.0f}, theme.surfaceRaised, 4.0f);
-  Caption(x + 8.0f, fieldY + 6.0f, axis, theme.textMuted);
-  ImGui::SetCursorScreenPos({x + 22.0f, fieldY + 3.0f});
-  ImGui::SetNextItemWidth(width - 28.0f);
-  ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-  const std::string id = std::string("##motion_") + axis;
-  ImGui::InputFloat(id.c_str(), &value, 0.0f, 0.0f, "%.1f");
+  Caption(x + 6.0f, fieldY + 6.0f, axis, theme.textMuted);
+  ImGui::SetCursorScreenPos({x + 19.0f, fieldY + 2.0f});
+  ImGui::SetNextItemWidth(width - 20.0f);
+  ImGui::PushStyleColor(ImGuiCol_FrameBg, theme.surfaceRaised);
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {3.0f, 4.0f});
+  ImGui::PushID(axis);
+  ImGui::InputFloat("##pose", &value, 0.0f, 0.0f, "%.1f", ImGuiInputTextFlags_AutoSelectAll);
+  const bool finished = ImGui::IsItemDeactivatedAfterEdit();
+  ImGui::PopID();
+  ImGui::PopStyleVar();
   ImGui::PopStyleColor();
-  const bool committed = ImGui::IsItemDeactivatedAfterEdit();
-  x += width + 8.0f;
-  return committed;
+  x += width + 5.0f;
+  return finished;
+}
+
+bool ShouldRecordPose(bool armed, bool finished, const Keys& keys, int frame,
+                      const float (&offset)[2]) {
+  if (!armed || !finished) {
+    return false;
+  }
+  const Pose pose = SampleMotionPose(keys, frame);
+  return pose.x != offset[0] || pose.y != offset[1];
+}
+
+bool EditableEase(const MotionLayer& layer, int frame) {
+  return !layer.isDrawing() && layer.authored && layer.keys->contains(frame) && frame < kLastFrame;
+}
+
+void DrawMotionFrameStatus(float width, float cursorX, float head, int motionFrame) {
+  const auto& theme = EditorTheme::Active();
+  if (width > 440.0f) {
+    Caption(cursorX, head + 5.0f, "Frame " + std::to_string(motionFrame + 1), theme.textPrimary);
+    cursorX += 82.0f;
+  }
+  if (width > 560.0f) {
+    Caption(cursorX, head + 5.0f, "24 fps", theme.textMuted);
+  }
+}
+
+std::optional<MotionPose> RenderDrawingCelCombo(const MotionLayer& layer, int motionFrame,
+                                                float fieldY, bool compact, float& x) {
+  const auto& theme = EditorTheme::Active();
+  if (!compact) {
+    Caption(x, fieldY + 6.0f, "Drawing", theme.textMuted);
+    x += 66.0f;
+  }
+  const Pose current = SampleMotionPose(*layer.keys, motionFrame);
+  ImGui::SetCursorScreenPos({x, fieldY + 2.0f});
+  ImGui::SetNextItemWidth(compact ? 120.0f : 170.0f);
+  std::optional<MotionPose> selectedPose;
+  if (ImGui::BeginCombo("##drawing_cel", current.ref.c_str())) {
+    for (const std::string& candidate : layer.availableDrawings) {
+      if (ImGui::Selectable(candidate.c_str(), candidate == current.ref)) {
+        Pose nextPose = current;
+        nextPose.ref = candidate;
+        selectedPose = std::move(nextPose);
+      }
+    }
+    ImGui::EndCombo();
+  }
+  x += compact ? 128.0f : 178.0f;
+  return selectedPose;
+}
+
+void ApplyPendingMotionUpdates(EditorApp& app, const PendingMotionKey& edit) {
+  if (!edit.batchUpdates.empty()) {
+    for (const auto& [layer, pose] : edit.batchUpdates) {
+      if (!layer.keys) {
+        continue;
+      }
+      auto keys = *layer.keys;
+      keys[edit.frame] = pose;
+      WriteTrackKeys(app, layer, keys);
+    }
+    return;
+  }
+  if (edit.layer.keys) {
+    auto keys = *edit.layer.keys;
+    keys[edit.frame] = edit.pose;
+    WriteTrackKeys(app, edit.layer, keys);
+  }
+}
+
+std::vector<std::pair<MotionLayer, MotionPose>> CollectActiveIkBatch(
+    const std::optional<MotionStageGesture>& gesture) {
+  if (!gesture || !gesture->isIk || gesture->ikChain.empty()) {
+    return {};
+  }
+  std::vector<std::pair<MotionLayer, MotionPose>> batch;
+  batch.reserve(gesture->ikChain.size());
+  for (const auto& entry : gesture->ikChain) {
+    batch.emplace_back(entry.layer, entry.currentPose);
+  }
+  return batch;
+}
+
+bool RenderUnavailableMotionNotice(const MotionLayer* active, float fieldY) {
+  if (!active) {
+    return true;
+  }
+  if (!active->keys || active->locked) {
+    Caption(16.0f, fieldY + 6.0f, active->locked ? "Layer locked" : "Unsupported motion track",
+            EditorTheme::Active().textMuted);
+    return true;
+  }
+  return false;
 }
 
 void DrawAnimateSelectionDiamond(ImVec2 lo, ImVec2 hi, bool selected) {
@@ -460,125 +867,62 @@ void DrawAnimateSelectionDiamond(ImVec2 lo, ImVec2 hi, bool selected) {
 
 }  // namespace
 
-struct MotionSheetGeometry {
-  float width = 0.0f;
-  float gutter = 0.0f;
-  float rulerY = 0.0f;
-  float bottom = 0.0f;
-
-  float first() const { return gutter + 12.0f; }
-  float last() const { return std::max(first() + 1.0f, width - 16.0f); }
-  float x(int frame) const {
-    return first() +
-           (last() - first()) * static_cast<float>(frame) / static_cast<float>(kLastFrame);
-  }
-  int at(float px) const {
-    const float ratio = std::clamp((px - first()) / (last() - first()), 0.0f, 1.0f);
-    return static_cast<int>(std::round(ratio * static_cast<float>(kLastFrame)));
-  }
-};
-
-namespace {
-
-void DrawRuler(const MotionSheetGeometry& geometry, int activeFrame) {
-  const auto& theme = EditorTheme::Active();
-  auto* draw = ImGui::GetWindowDrawList();
-  draw->AddRectFilled({0.0f, geometry.rulerY}, {geometry.width, geometry.rulerY + 28.0f},
-                      theme.surfaceBase);
-  draw->AddLine({0.0f, geometry.rulerY}, {geometry.width, geometry.rulerY}, theme.borderStrong);
-  draw->AddLine({0.0f, geometry.rulerY + 28.0f}, {geometry.width, geometry.rulerY + 28.0f},
-                theme.borderSubtle);
-  Caption(16.0f, geometry.rulerY + 6.0f, "Tracks", theme.textMuted);
-  for (int frame = 0; frame <= kLastFrame; ++frame) {
-    const float x = geometry.x(frame);
-    const bool major = frame % 12 == 0;
-    const bool medium = frame % 6 == 0;
-    const float tickTop = major ? 17.0f : (medium ? 20.0f : 23.0f);
-    draw->AddLine({x, geometry.rulerY + tickTop}, {x, geometry.rulerY + 28.0f},
-                  major ? theme.borderStrong : theme.borderSubtle);
-    if (major && std::abs(frame - activeFrame) > 1) {
-      Caption(x - 4.0f, geometry.rulerY + 2.0f, std::to_string(frame + 1), theme.textMuted);
-    }
-  }
-}
-
-void DrawPlayhead(const MotionSheetGeometry& geometry, int frame) {
-  const auto& theme = EditorTheme::Active();
-  auto* draw = ImGui::GetWindowDrawList();
-  const float x = geometry.x(frame);
-  const float y = geometry.rulerY;
-  draw->AddLine({x, y + 17.0f}, {x, geometry.bottom}, theme.accentDefault, 1.5f);
-  draw->AddRectFilled({x - 11.0f, y + 1.0f}, {x + 11.0f, y + 17.0f}, theme.accentDefault, 3.0f);
-  draw->AddTriangleFilled({x - 5.0f, y + 16.0f}, {x + 5.0f, y + 16.0f}, {x, y + 21.0f},
-                          theme.accentDefault);
-  const std::string label = std::to_string(frame + 1);
-  Caption(x - ImGui::CalcTextSize(label.c_str()).x * 0.5f, y, label, theme.accentInk);
-}
-
-void DrawMotionRow(const MotionSheetGeometry& geometry, const MotionLayer& row, bool active,
-                   bool hover, float y, int frame) {
-  const auto& theme = EditorTheme::Active();
-  auto* rows = ImGui::GetWindowDrawList();
-  const float width = geometry.width;
-  if (active || hover) {
-    rows->AddRectFilled(
-        {0.0f, y}, {width, y + 30.0f},
-        active ? WithAlpha(theme.accentDefault, 24) : WithAlpha(theme.surfaceHover, 150));
-  }
-  if (active) {
-    rows->AddRectFilled({0.0f, y}, {3.0f, y + 30.0f}, theme.accentDefault);
-  }
-  const ImU32 keyColor = active ? theme.accentDefault : theme.textMuted;
-  Diamond(16.0f, y + 15.0f, 3.0f, keyColor);
-  rows->PushClipRect({25.0f, y}, {geometry.gutter - 4.0f, y + 30.0f}, true);
-  Caption(28.0f, y + 7.0f, row.name, theme.textPrimary);
-  rows->PopClipRect();
-  if (row.keys) {
-    rows->AddRectFilled({geometry.first(), y + 9.0f}, {geometry.last(), y + 21.0f},
-                        WithAlpha(theme.accentDefault, active ? 62 : 24), 3.0f);
-    for (const auto& [keyFrame, pose] : *row.keys) {
-      Diamond(geometry.x(keyFrame), y + 15.0f, keyFrame == frame && active ? 6.0f : 4.0f, keyColor);
-    }
-  }
-  rows->AddLine({0.0f, y + 30.0f}, {width, y + 30.0f}, theme.borderSubtle);
-}
-
-}  // namespace
-
 MotionPose SampleMotionPose(const std::map<int, MotionPose>& keys, int frame) {
-  if (keys.empty()) {
-    return {};
-  }
-  const auto exact = keys.find(frame);
-  if (exact != keys.end()) {
-    return exact->second;
-  }
-  const auto next = keys.upper_bound(frame);
-  if (next == keys.begin()) {
+  const auto next = keys.lower_bound(frame);
+  if (next != keys.end() && next->first == frame) {
     return next->second;
   }
-  if (next == keys.end()) {
-    return std::prev(next)->second;
+  if (next == keys.begin()) {
+    return next != keys.end() ? next->second : MotionPose{};
   }
   const auto prev = std::prev(next);
-  const double local =
+  if (next == keys.end() || !prev->second.ref.empty()) {
+    return prev->second;
+  }
+  double t =
       static_cast<double>(frame - prev->first) / static_cast<double>(next->first - prev->first);
-  const float t = static_cast<float>(SampleTimingBezier(local, prev->second.ease));
-  Pose sampled = prev->second;
-  sampled.x = prev->second.x + (next->second.x - prev->second.x) * t;
-  sampled.y = prev->second.y + (next->second.y - prev->second.y) * t;
-  return sampled;
+  if (prev->second.ease == kHold) {
+    t = 0.0;
+  } else {
+    t = SampleTimingBezier(t, prev->second.ease);
+  }
+  return {std::lerp(prev->second.x, next->second.x, static_cast<float>(t)),
+          std::lerp(prev->second.y, next->second.y, static_cast<float>(t)), prev->second.ease,
+          prev->second.ref};
 }
 
 MotionLayer SnapshotMotionLayer(const svg::SVGElement& target) {
   const auto track = MotionTrack(target);
-  return {
+  const MotionChannelKind channel = ChannelForElement(target, track);
+  std::optional<Keys> keys;
+  if (track) {
+    keys = ReadKeys(*track, channel);
+  } else if (channel == MotionChannelKind::Drawing) {
+    const std::string ref = DefaultDrawingRef(target);
+    if (!ref.empty()) {
+      Pose rest;
+      rest.ref = ref;
+      rest.ease = kHold;
+      keys = Keys{{0, std::move(rest)}};
+    }
+  } else {
+    keys = Keys{{0, Pose{}}, {kLastFrame, Pose{}}};
+  }
+  return MotionLayer{
       .target = target,
       .name = target.id().empty() ? target.tagName().name.str() : target.id().str(),
-      .keys = track ? ReadKeys(*track) : std::optional<Keys>({{0, Pose{}}, {kLastFrame, Pose{}}}),
+      .keys = std::move(keys),
+      .channel = channel,
+      .availableDrawings = {},
+      .ikBendSign = ReadIkBendSign(target),
       .locked = IsLocked(target) || (track && IsLocked(*track)),
       .authored = track.has_value(),
   };
+}
+
+bool EditorShell::hasMotionSkeleton() const {
+  return std::any_of(motionLayers_.begin(), motionLayers_.end(),
+                     [](const MotionLayer& layer) { return layer.isRotation(); });
 }
 
 void EditorShell::seekMotionFrame(int frame) {
@@ -792,13 +1136,12 @@ void EditorShell::renderMotionTransport(float width, float top, const MotionLaye
     stepMotionKey(active, true);
   }
   renderMotionRecordControl(active, transport + 102.0f, head);
-  if (width > 400.0f) {
-    Caption(transport + 146.0f, head + 5.0f, "Frame " + std::to_string(motionFrame_ + 1),
-            theme.textPrimary);
+  float cursorX = transport + 142.0f;
+  if (hasMotionSkeleton()) {
+    DrawRigToggle(cursorX, head, showMotionRig_);
+    cursorX += 38.0f;
   }
-  if (width > 525.0f) {
-    Caption(transport + 228.0f, head + 5.0f, "24 fps", theme.textMuted);
-  }
+  DrawMotionFrameStatus(width, cursorX, head, motionFrame_);
 }
 
 void EditorShell::handleMotionRowPress(const MotionLayer& row, bool active,
@@ -871,98 +1214,181 @@ void EditorShell::renderMotionSheet(const MotionSheetGeometry& geometry) {
   DrawPlayhead(geometry, motionFrame_);
 }
 
-bool EditorShell::renderMotionPoseFields(const MotionLayer& /*layer*/, float fieldY, bool compact,
-                                         float& x) {
-  const float inputWidth = compact ? 74.0f : 92.0f;
-  bool apply = DrawAxisInput("X", motionOffset_[0], x, fieldY, inputWidth);
-  apply |= DrawAxisInput("Y", motionOffset_[1], x, fieldY, inputWidth);
-  const bool setKey = KeyActionButton(KeyAction::SetKey, x, fieldY, compact ? 36.0f : 44.0f);
-  x += (compact ? 36.0f : 44.0f) + 8.0f;
-  return apply || setKey || stageSetKeyShortcut();
+bool EditorShell::stageSetKeyShortcut() const {
+  return motionPaused_ &&
+         (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) || motionGesture_) &&
+         !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F6, false);
 }
 
-bool EditorShell::renderMotionEase(const MotionLayer& /*layer*/, const MotionPose& pose,
-                                   float width, float x, float fieldY) {
-  if (motionFrame_ >= kLastFrame || x + 92.0f > width) {
+void EditorShell::discardStaleMotionGesture(std::uint64_t version) {
+  if (motionGesture_ && motionGesture_->sourceVersion != version) {
+    clearMotionGesture();
+  }
+}
+
+bool EditorShell::renderMotionPoseFields(const MotionLayer& layer, float fieldY, bool compact,
+                                         float& x) {
+  const auto& theme = EditorTheme::Active();
+  if (layer.isDrawing()) {
+    if (auto nextPose = RenderDrawingCelCombo(layer, motionFrame_, fieldY, compact, x)) {
+      commitMotionPose(layer, std::move(*nextPose), false);
+      return true;
+    }
     return false;
   }
+
+  if (!compact) {
+    Caption(x, fieldY + 6.0f, layer.isRotation() ? "Rotation" : "Position", theme.textMuted);
+    x += 72.0f;
+  }
+  const float fieldWidth = compact ? 53.0f : 82.0f;
+  bool finishedEdit =
+      DrawAxisInput(layer.isRotation() ? "deg" : "X", motionOffset_[0], x, fieldY, fieldWidth);
+  if (!layer.isRotation()) {
+    finishedEdit |= DrawAxisInput("Y", motionOffset_[1], x, fieldY, fieldWidth);
+  }
+  const bool apply =
+      KeyActionButton(KeyAction::SetKey, x + 4.0f, fieldY, 40.0f) || stageSetKeyShortcut();
+  x += 82.0f;
+  return apply ||
+         ShouldRecordPose(motionRecording_, finishedEdit, *layer.keys, motionFrame_, motionOffset_);
+}
+
+bool EditorShell::renderMotionEase(const MotionLayer& layer, const MotionPose& pose, float width,
+                                   float x, float fieldY) {
+  if (layer.isDrawing()) {
+    return false;
+  }
+  const bool compact = width < 640.0f;
   const auto& theme = EditorTheme::Active();
   auto* draw = ImGui::GetWindowDrawList();
-  const char* name = CurveName(pose.ease);
-  const float buttonWidth = std::max(72.0f, ImGui::CalcTextSize(name).x + 20.0f);
-  if (Hit("Edit outgoing ease", x, fieldY, buttonWidth, 28.0f)) {
-    motionCurveDraft_ = pose.ease;
-    ImGui::OpenPopup("##motion_ease_popup");
+  const bool canEase = EditableEase(layer, motionFrame_);
+  const float easeX = compact ? x : std::max(x + 70.0f, width - 151.0f);
+  if (!compact) {
+    Caption(easeX - 52.0f, fieldY + 6.0f, "Tween", theme.textMuted);
   }
-  draw->AddRectFilled({x, fieldY}, {x + buttonWidth, fieldY + 28.0f},
-                      ImGui::IsItemHovered() ? theme.surfaceHover : theme.surfaceRaised, 4.0f);
-  Caption(x + 10.0f, fieldY + 6.0f, name, theme.textPrimary);
   bool applied = false;
-  if (ImGui::BeginPopup("##motion_ease_popup")) {
-    applied = EditCurve(motionCurveDraft_);
-    ImGui::EndPopup();
+  if (easeX + 88.0f <= width) {
+    ImGui::BeginDisabled(!canEase);
+    const float buttonWidth = compact ? 86.0f : 133.0f;
+    if (Hit("Outgoing ease", easeX, fieldY, buttonWidth, 28.0f)) {
+      motionCurveDraft_ = pose.ease;
+      ImGui::OpenPopup("Tween curve");
+    }
+    const ImU32 ink = canEase ? theme.accentDefault : theme.textMuted;
+    draw->AddRectFilled({easeX, fieldY}, {easeX + buttonWidth, fieldY + 28.0f}, theme.surfaceRaised,
+                        4.0f);
+    const ImVec2 a{easeX + 9.0f, fieldY + 20.0f};
+    const ImVec2 b{easeX + 31.0f, fieldY + 7.0f};
+    const auto point = [&](int i) {
+      return ImVec2(a.x + (b.x - a.x) * static_cast<float>(pose.ease[i]),
+                    a.y + (b.y - a.y) * static_cast<float>(pose.ease[i + 1]));
+    };
+    draw->AddBezierCubic(a, point(0), point(2), b, ink, 2.0f);
+    Caption(easeX + 38.0f, fieldY + 6.0f, CurveName(pose.ease),
+            canEase ? theme.textPrimary : theme.textMuted);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Change the outgoing tween");
+    }
+    ImGui::EndDisabled();
+    ImGui::SetNextWindowPos(
+        {std::clamp(easeX, 4.0f, std::max(4.0f, width - 264.0f)), fieldY - 8.0f},
+        ImGuiCond_Appearing, {0.0f, 1.0f});
+    ImGui::SetNextWindowSize({248.0f, 208.0f});
+    if (ImGui::BeginPopup("Tween curve",
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+      applied = EditCurve(motionCurveDraft_);
+      ImGui::EndPopup();
+    }
   }
   return applied;
 }
 
 void EditorShell::commitMotionPose(const MotionLayer& layer, MotionPose pose, bool ease) {
-  if (!layer.keys || layer.locked || !std::isfinite(motionOffset_[0]) ||
-      !std::isfinite(motionOffset_[1])) {
+  if (!layer.keys || layer.locked) {
     return;
   }
-  pose.x = motionOffset_[0];
-  pose.y = motionOffset_[1];
+  if (!layer.isDrawing() &&
+      (!std::isfinite(motionOffset_[0]) || !std::isfinite(motionOffset_[1]))) {
+    return;
+  }
+  if (layer.isDrawing() && (pose.ref.empty() || pose.ref.front() != '#')) {
+    return;
+  }
   if (ease) {
     pose.ease = motionCurveDraft_;
+  } else if (!layer.isDrawing()) {
+    pose.x = motionOffset_[0];
+    pose.y = motionOffset_[1];
+  }
+  pendingMotionKey_ = PendingMotionKey{
+      .layer = layer,
+      .pose = std::move(pose),
+      .batchUpdates = {},
+      .frame = motionFrame_,
+      .generation = app_.document().documentGeneration(),
+      .sourceVersion = motionSourceVersion_,
+  };
+  applyPendingMotionKey();
+}
+
+void EditorShell::commitMotionBatch(std::vector<std::pair<MotionLayer, MotionPose>> updates) {
+  std::vector<std::pair<MotionLayer, MotionPose>> validUpdates;
+  validUpdates.reserve(updates.size());
+  for (auto& [layer, pose] : updates) {
+    if (!layer.keys || layer.locked || !std::isfinite(pose.x) || !std::isfinite(pose.y)) {
+      continue;
+    }
+    validUpdates.emplace_back(std::move(layer), std::move(pose));
+  }
+  if (validUpdates.empty()) {
+    return;
+  }
+  pendingMotionKey_ = PendingMotionKey{
+      .layer = validUpdates.back().first,
+      .pose = validUpdates.back().second,
+      .batchUpdates = std::move(validUpdates),
+      .frame = motionFrame_,
+      .generation = app_.document().documentGeneration(),
+      .sourceVersion = motionSourceVersion_,
+  };
+  applyPendingMotionKey();
+}
+
+void EditorShell::applyPendingMotionKey() {
+  if (!pendingMotionKey_) {
+    return;
+  }
+  if (!app_.hasDocument() ||
+      app_.document().documentGeneration() != pendingMotionKey_->generation) {
+    pendingMotionKey_.reset();
+    return;
   }
   auto& doc = app_.document().document();
-  if (auto access = doc.tryWriteAccess(); !access || renderCoordinator_.renderWorker().isBusy() ||
-                                          app_.document().hasPendingMutations()) {
-    pendingMotionKey_ = {
-        .layer = layer,
-        .pose = pose,
-        .frame = motionFrame_,
-        .generation = app_.document().documentGeneration(),
-        .sourceVersion = doc.sourceVersion(),
-    };
+  auto access = doc.tryWriteAccess();
+  if (!access) {
     window_.wakeEventLoop();
     return;
   }
-  Keys updated = *layer.keys;
-  updated[motionFrame_] = pose;
-  WriteKeys(app_, layer.target, MotionTrack(layer.target), updated);
-  if (selectTool_.activeDragPreview().has_value()) {
-    const std::uint64_t nextVersion =
-        app_.document().currentFrameVersion() + (app_.document().hasPendingMutations() ? 1u : 0u);
+  auto edit = std::move(*pendingMotionKey_);
+  pendingMotionKey_.reset();
+  if (doc.sourceVersion() != edit.sourceVersion) {
+    motionEditNotice_ = "Artwork changed. Select the pose again.";
+    clearMotionGesture();
+    return;
+  }
+  app_.recordDocumentSourceUndoOnNextFlush("Edit motion keys", edit.layer.target,
+                                           std::string(doc.source()), true);
+  ApplyPendingMotionUpdates(app_, edit);
+  if (motionGesture_ && motionGesture_->moved) {
+    const auto version = PostReleaseSettleTargetVersion(app_.document().currentFrameVersion(),
+                                                        app_.document().hasPendingMutations());
     renderCoordinator_.compositedPresentation().beginSettling(selectTool_.activeDragPreview(),
-                                                              nextVersion);
+                                                              version);
   }
   motionTracksDirty_ = true;
   motionEditNotice_.clear();
   seekMotionFrame(motionFrame_);
-}
-
-void EditorShell::applyPendingMotionKey() {
-  if (!pendingMotionKey_ || !app_.hasDocument()) {
-    return;
-  }
-  const auto pending = *pendingMotionKey_;
-  auto& doc = app_.document().document();
-  if (app_.document().documentGeneration() != pending.generation ||
-      doc.sourceVersion() != pending.sourceVersion) {
-    pendingMotionKey_.reset();
-    return;
-  }
-  if (renderCoordinator_.renderWorker().isBusy() || app_.document().hasPendingMutations()) {
-    window_.wakeEventLoop();
-    return;
-  }
-  pendingMotionKey_.reset();
-  motionFrame_ = pending.frame;
-  motionOffset_[0] = pending.pose.x;
-  motionOffset_[1] = pending.pose.y;
-  motionCurveDraft_ = pending.pose.ease;
-  commitMotionPose(pending.layer, pending.pose, true);
 }
 
 void EditorShell::renderMotionInspector(const MotionLayer* active, float width, float bottom) {
@@ -971,15 +1397,10 @@ void EditorShell::renderMotionInspector(const MotionLayer* active, float width, 
   draw->AddRectFilled({0.0f, bottom}, {width, bottom + 49.0f}, theme.surfaceBase);
   draw->AddLine({0.0f, bottom}, {width, bottom}, theme.borderStrong);
   const float fieldY = bottom + 10.0f;
-  if (!active) {
+  if (RenderUnavailableMotionNotice(active, fieldY)) {
     return;
   }
-  if (!active->keys || active->locked) {
-    Caption(16.0f, fieldY + 6.0f, active->locked ? "Layer locked" : "Unsupported motion track",
-            theme.textMuted);
-    return;
-  }
-  Pose pose = SampleMotionPose(*active->keys, motionFrame_);
+  const Pose pose = SampleMotionPose(*active->keys, motionFrame_);
   if (motionDraftFrame_ != motionFrame_) {
     motionOffset_[0] = pose.x;
     motionOffset_[1] = pose.y;
@@ -991,8 +1412,14 @@ void EditorShell::renderMotionInspector(const MotionLayer* active, float width, 
   const bool apply = renderMotionPoseFields(*active, fieldY, compact, x);
   const bool ease = renderMotionEase(*active, pose, width, x, fieldY);
   ImGui::EndDisabled();
-  if (apply || ease) {
-    commitMotionPose(*active, pose, ease);
+  if (ease) {
+    commitMotionPose(*active, pose, true);
+  } else if (apply && !active->isDrawing()) {
+    if (auto batch = CollectActiveIkBatch(motionGesture_); !batch.empty()) {
+      commitMotionBatch(std::move(batch));
+    } else {
+      commitMotionPose(*active, pose, false);
+    }
   }
   if (!compact && !motionEditNotice_.empty()) {
     Caption(x + 12.0f, fieldY + 6.0f, motionEditNotice_, theme.warning);
@@ -1068,11 +1495,8 @@ void EditorShell::renderMotionTimeline() {
   renderMotionTransport(width, top, active);
   const bool close = Transport(Control::Close, "Close timeline", width - 44.0f, top + 10.0f);
   const MotionSheetGeometry geometry{
-      .width = width,
-      .gutter = std::clamp(width * 0.20f, 108.0f, 220.0f),
-      .rulerY = top + 46.0f,
-      .bottom = static_cast<float>(size.y) - (posingMotionTarget() ? 49.0f : 1.0f),
-  };
+      width, std::clamp(width * 0.20f, 108.0f, 220.0f), top + 46.0f,
+      static_cast<float>(size.y) - (posingMotionTarget() ? 49.0f : 1.0f)};
   renderMotionSheet(geometry);
   if (posingMotionTarget()) {
     renderMotionInspector(activeMotionLayer(), width, geometry.bottom);

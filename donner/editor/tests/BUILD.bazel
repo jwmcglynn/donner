@@ -286,6 +286,16 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "motion_kinematics_tests",
+    srcs = ["MotionKinematics_tests.cc"],
+    deps = [
+        "//donner/base",
+        "//donner/editor:motion_kinematics",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "menu_bar_presenter_tests",
     srcs = ["MenuBarPresenter_tests.cc"],
     deps = [

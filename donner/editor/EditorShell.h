@@ -877,6 +877,8 @@ private:
                         float fieldY);
   void renderMotionInspector(const MotionLayer* active, float width, float bottom);
   void commitMotionPose(const MotionLayer& layer, MotionPose pose, bool ease);
+  void commitMotionBatch(std::vector<std::pair<MotionLayer, MotionPose>> updates);
+  bool hasMotionSkeleton() const;
   void toggleMotionPlayback();
   void seekMotionFrame(int frame);
   void openMotionTimeline();
@@ -954,6 +956,7 @@ private:
   Box2d motionActionRect_;
   bool motionPaused_ = false;
   bool motionRecording_ = false;
+  bool showMotionRig_ = true;
   std::optional<double> motionSeek_;
   std::optional<svg::SVGElement> motionTarget_;
   int motionFrame_ = 0;

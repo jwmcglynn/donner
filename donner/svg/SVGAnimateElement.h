@@ -92,6 +92,18 @@ public:
   static constexpr ElementType Type = ElementType::Animate;
   /// XML tag name, \ref xml_animate.
   static constexpr std::string_view Tag{"animate"};
+
+  /**
+   * Create a new \ref xml_animate element.
+   *
+   * @param document Containing document.
+   * @return Newly created animate element.
+   */
+  static SVGAnimateElement Create(SVGDocument& document) {
+    DocumentMutationBatch mutation = CreateElementMutationBatch(document);
+    DocumentWriteAccess& access = mutation.access();
+    return CreateOn(CreateEmptyEntity(access));
+  }
 };
 
 }  // namespace donner::svg

@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "donner/base/Box.h"
@@ -14,40 +15,71 @@
 
 namespace donner::editor {
 
-/// An additive local-space translation offset with an outgoing cubic timing curve.
+/// Kind of authored motion channel on a timeline layer.
+enum class MotionChannelKind : std::uint8_t {
+  Position,  ///< Additive translation track (`data-donner-motion="position"`).
+  Rotation,  ///< Additive joint rotation track (`data-donner-motion="rotation"`).
+  Drawing,   ///< Discrete cel/drawing swap track (`data-donner-motion="drawing"`).
+};
+
+/// An authored keyframe value (translation, rotation degrees, or drawing href) with outgoing ease.
 struct MotionPose {
   float x = 0.0f;
   float y = 0.0f;
   std::array<double, 4> ease{0.333333, 0.0, 0.666667, 1.0};
+  std::string ref;  ///< Target fragment reference for `MotionChannelKind::Drawing` (e.g. `#cel1`).
 };
 
-/// Display snapshot of an editable position track kept while the render worker owns the document.
+/// Display snapshot of an editable motion track kept while the render worker owns the document.
 struct MotionLayer {
   svg::SVGElement target;
   std::string name;
   std::optional<std::map<int, MotionPose>> keys;
+  MotionChannelKind channel = MotionChannelKind::Position;
+  std::vector<std::string> availableDrawings;
+  int ikBendSign = 0;  ///< `+1` positive bend, `-1` negative bend, `0` infer from rest pose.
   bool locked = false;
   bool authored = false;
+
+  /// True when this layer drives a skeletal rotation joint.
+  bool isRotation() const { return channel == MotionChannelKind::Rotation; }
+  /// True when this layer drives discrete drawing/cel swaps.
+  bool isDrawing() const { return channel == MotionChannelKind::Drawing; }
 };
 
-/// Sample the editable position pose in local SVG coordinates at @p frame on the 24 fps grid.
+/// Sample the editable pose in local SVG coordinates at @p frame on the 24 fps grid.
 /// @param keys Authored keyframe map keyed by frame index in `[0, 48]`.
 /// @param frame Frame index to sample.
 /// @return Evaluated pose at @p frame.
 MotionPose SampleMotionPose(const std::map<int, MotionPose>& keys, int frame);
 
-/// Read the authored position motion channel for a stage or timeline target.
+/// Read the authored motion channel for a stage or timeline target.
 /// @param target Target SVG element.
 /// @return Snapshot of the target's editable motion layer.
 MotionLayer SnapshotMotionLayer(const svg::SVGElement& target);
 
-/// Stage-space geometry of an editable position channel at the presented pose.
+/// Stage-space geometry of an editable motion channel at the presented pose.
 struct MotionHandle {
   svg::SVGElement target;
   Entity entity = entt::null;
   Transform2d capturedDocumentFromElement;
   std::optional<Box2d> bounds;
+  Vector2d tip = Vector2d::Zero();
+  MotionChannelKind channel = MotionChannelKind::Position;
+  int ikBendSign = 0;
   std::vector<svg::SVGElement> ancestors;
+
+  /// True when this handle represents a rotational bone joint.
+  bool isRotation() const { return channel == MotionChannelKind::Rotation; }
+};
+
+/// One bone participating in an active multi-bone inverse-kinematics drag gesture.
+struct MotionIkChainEntry {
+  MotionHandle handle;
+  MotionLayer layer;
+  MotionPose startPose;
+  MotionPose currentPose;
+  Transform2d documentFromCapturedDocument;
 };
 
 /// A stage drag gesture retains its starting pose until the author commits or cancels the key.
@@ -62,12 +94,17 @@ struct MotionStageGesture {
   std::uint64_t sourceVersion = 0;
   bool held = true;
   bool moved = false;
+  bool isIk = false;
+  std::vector<MotionIkChainEntry> ikChain;
+  std::vector<Vector2d> ikRestJoints;
+  int ikBendSign = 0;
 };
 
-/// One explicit key edit retained when the rendering worker holds document access.
+/// One explicit key edit (or atomic multi-bone IK batch) retained while the render worker runs.
 struct PendingMotionKey {
   MotionLayer layer;
   MotionPose pose;
+  std::vector<std::pair<MotionLayer, MotionPose>> batchUpdates;
   int frame = 0;
   std::uint64_t generation = 0;
   std::uint64_t sourceVersion = 0;

@@ -1307,6 +1307,15 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "motion_kinematics",
+    srcs = ["MotionKinematics.cc"],
+    hdrs = ["MotionKinematics.h"],
+    deps = [
+        "//donner/base",
+    ],
+)
+
+donner_cc_library(
     name = "editor_shell",
     srcs = [
         "EditorShell.cc",
@@ -1348,6 +1357,7 @@ donner_cc_library(
         ":editor_input_bridge",
         ":editor_parse_options",
         ":editor_sample_catalog",
+        ":motion_kinematics",
         ":editor_shell_layout",
         ":editor_shell_presentation",
         ":editor_symbol_glyphs",
