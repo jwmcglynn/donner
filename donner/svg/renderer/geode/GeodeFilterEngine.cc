@@ -1837,18 +1837,17 @@ struct FilterSamplingHalo {
     return true;
   }
 
-  /// A displaced pixel reads its input around its position plus `(channel - 0.5) * scale`, and the
-  /// program clamps each map channel to [0, 1], so the displacement is at most half the scale. The
-  /// program's scale is this same value rounded to `f32`, which cannot pass the next whole pixel.
-  /// It reads bilinearly at the rounded-down position and the pixel after it, which carries weight
-  /// only when the position is not whole, so no weighted read passes the position rounded up: half
-  /// the scale, rounded up.
+  /// A displaced pixel reads its input around its position plus `M * (channels - 0.5)`, and the
+  /// program clamps each map channel to [0, 1], so the per-axis displacement is at most
+  /// `0.5 * (|xx| + |xy|)` in X and `0.5 * (|yx| + |yy|)` in Y. The program's matrix entries are
+  /// these same values rounded to `f32`, which cannot pass the next whole pixel. It reads
+  /// bilinearly at the rounded-down position and the pixel after it, which carries weight only
+  /// when the position is not whole, so no weighted read passes the position rounded up.
   bool add(const fp::DisplacementMap& value) {
-    const double pixels = std::abs(svg::BoundedSignedFilterPixels(
-        value.scale * (objectBounds ? std::sqrt(bounds.x * bounds.y) : 1.0) *
-        std::sqrt(scale.x * scale.y)));
-    const double reach = std::ceil(pixels * 0.5);
-    halo += Vector2d(reach, reach);
+    const svg::DisplacementScaleMatrix matrix =
+        svg::DisplacementScaleInPixels(value.scale, bounds, objectBounds, transform);
+    halo += Vector2d(std::ceil(0.5 * (std::abs(matrix.xx) + std::abs(matrix.xy))),
+                     std::ceil(0.5 * (std::abs(matrix.yx) + std::abs(matrix.yy))));
     return true;
   }
 
@@ -2573,12 +2572,12 @@ FilterTexture FilterNodeExecution::apply(const fp::Turbulence& primitive) {
 }
 
 FilterTexture FilterNodeExecution::apply(const fp::DisplacementMap& primitive) {
-  const double scale = svg::DisplacementScaleInPixels(
+  const svg::DisplacementScaleMatrix matrix = svg::DisplacementScaleInPixels(
       primitive.scale, Vector2d(coordinates.boundingBoxWidth, coordinates.boundingBoxHeight),
-      coordinates.isObjectBoundingBox, coordinates.scaleX, coordinates.scaleY);
+      coordinates.isObjectBoundingBox, coordinates.deviceFromFilter);
   FilterTexture second;
   return convertBinaryInputs(second) ? engine.applyDisplacementMap(arena, input, second, primitive,
-                                                                   scale, execution.tileOrigin)
+                                                                   matrix, execution.tileOrigin)
                                      : FilterTexture();
 }
 
@@ -3334,8 +3333,8 @@ FilterTexture GeodeFilterEngine::applyTurbulence(
 
 FilterTexture GeodeFilterEngine::applyDisplacementMap(
     FilterResourceArena& arena, FilterTexture in1, FilterTexture in2,
-    const svg::components::filter_primitive::DisplacementMap& primitive, double pixelScale,
-    Vector2d deviceOrigin) {
+    const svg::components::filter_primitive::DisplacementMap& primitive,
+    const svg::DisplacementScaleMatrix& pixelScale, Vector2d deviceOrigin) {
   if (!in1 || !in2) {
     return {};
   }
@@ -3360,12 +3359,14 @@ FilterTexture GeodeFilterEngine::applyDisplacementMap(
   };
 
   DisplacementParams params{};
-  params.scale = static_cast<float>(pixelScale);
+  params.scaleXX = static_cast<float>(pixelScale.xx);
+  params.scaleXY = static_cast<float>(pixelScale.xy);
   params.xChannel = toIndex(primitive.xChannelSelector);
   params.yChannel = toIndex(primitive.yChannelSelector);
-  params.padding = 0;
   params.deviceOriginX = static_cast<int32_t>(deviceOrigin.x);
   params.deviceOriginY = static_cast<int32_t>(deviceOrigin.y);
+  params.scaleYX = static_cast<float>(pixelScale.yx);
+  params.scaleYY = static_cast<float>(pixelScale.yy);
 
   if (!dispatchRuntimeTwoInput(arena, displacementMapProgram_, in1, in2, output, extent,
                                UniformBytes(params), "FilterDisplacementMapPass")) {

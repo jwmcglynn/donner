@@ -171,7 +171,7 @@ struct Turbulence {
 
 /// Parameters for feDisplacementMap.
 struct DisplacementMap {
-  double scale = 0.0;
+  DisplacementScaleMatrix scale;
   DisplacementChannel xChannel = DisplacementChannel::A;
   DisplacementChannel yChannel = DisplacementChannel::A;
 };

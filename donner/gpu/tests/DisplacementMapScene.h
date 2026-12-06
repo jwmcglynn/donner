@@ -161,7 +161,7 @@ void CheckDisplacementMapStorage(DeviceType& device, const shader::CompiledShade
     ASSERT_THAT(outputView, HasResult());
 
     const shader::programs::DisplacementMapParams params{
-        scenario.scale, scenario.xChannel, scenario.yChannel, 0, 0, 0, 0, 0};
+        scenario.scale, 0.0f, scenario.xChannel, scenario.yChannel, 0, 0, 0.0f, scenario.scale};
     auto uniform = device.createBuffer(BufferDescriptor{
         "displacement parameters", sizeof(params), BufferUsage::Uniform | BufferUsage::CopyDst});
     ASSERT_THAT(uniform, HasResult());
