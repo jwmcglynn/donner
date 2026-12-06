@@ -8340,5 +8340,139 @@ TEST_F(RendererRegressionTests, GifImageUncoveredFirstFramePixelsRemainTranspare
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// SVG 2 section 9.6.2: `path-length` CSS property overrides `pathLength` by cascade (including
+// `none`), percentage dash lengths are unaffected by pathLength, `pathLength="0"` stays distinct
+// from `none`, and `<textPath>` calibrates non-percentage `startOffset` against `path-length`.
+TEST_F(RendererRegressionTests, PathLengthCssCascadePercentageDashZeroAndTextPath) {
+  struct PairCase {
+    const char* name;
+    std::string_view actualSvg;
+    std::string_view expectedSvg;
+    bool loadFonts = false;
+  };
+
+  const PairCase kCases[] = {
+      {
+          "css_path_length_100_overrides_attr_50",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">
+            <rect width="120" height="40" fill="white"/>
+            <style>path { path-length: 100; }</style>
+            <path d="M 10 20 L 110 20" pathLength="50" fill="none" stroke="black"
+                  stroke-width="8" stroke-dasharray="10 10"/>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">
+            <rect width="120" height="40" fill="white"/>
+            <path d="M 10 20 L 110 20" fill="none" stroke="black"
+                  stroke-width="8" stroke-dasharray="10 10"/>
+          </svg>)svg",
+      },
+      {
+          "css_path_length_none_overrides_attr_50",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">
+            <rect width="120" height="40" fill="white"/>
+            <path d="M 10 20 L 110 20" pathLength="50" style="path-length: none" fill="none"
+                  stroke="black" stroke-width="8" stroke-dasharray="10 10"/>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">
+            <rect width="120" height="40" fill="white"/>
+            <path d="M 10 20 L 110 20" fill="none" stroke="black"
+                  stroke-width="8" stroke-dasharray="10 10"/>
+          </svg>)svg",
+      },
+      {
+          "percentage_dash_unaffected_by_path_length",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">
+            <rect width="120" height="40" fill="white"/>
+            <path d="M 10 20 L 110 20" pathLength="50" fill="none" stroke="black"
+                  stroke-width="8" stroke-dasharray="25% 25%" stroke-dashoffset="10%"/>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">
+            <rect width="120" height="40" fill="white"/>
+            <path d="M 10 20 L 110 20" fill="none" stroke="black"
+                  stroke-width="8" stroke-dasharray="25% 25%" stroke-dashoffset="10%"/>
+          </svg>)svg",
+      },
+      {
+          "path_length_zero_distinct_from_none",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">
+            <rect width="120" height="40" fill="white"/>
+            <path d="M 10 20 L 110 20" pathLength="0" fill="none" stroke="black"
+                  stroke-width="8" stroke-dasharray="10 10"/>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">
+            <rect width="120" height="40" fill="white"/>
+            <path d="M 10 20 L 110 20" fill="none" stroke="black" stroke-width="8"/>
+          </svg>)svg",
+      },
+      {
+          "textpath_scales_start_offset_with_attr_path_length",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40" pathLength="50"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="25">Hi</textPath></text>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="50">Hi</textPath></text>
+          </svg>)svg",
+          true,
+      },
+      {
+          "textpath_css_path_length_none_overrides_attr",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs>
+              <path id="p" d="M 10 40 L 110 40" pathLength="50" style="path-length: none"/>
+            </defs>
+            <text fill="black"><textPath href="#p" startOffset="25">Hi</textPath></text>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="25">Hi</textPath></text>
+          </svg>)svg",
+          true,
+      },
+      {
+          "textpath_percentage_start_offset_unaffected_by_path_length",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40" pathLength="50"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="25%">Hi</textPath></text>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="25%">Hi</textPath></text>
+          </svg>)svg",
+          true,
+      },
+  };
+
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const PairCase& testCase : kCases) {
+      SCOPED_TRACE(std::string(testCase.name) +
+                   " backend=" + (backend == RendererBackend::TinySkia ? "TinySkia" : "Active"));
+      SVGDocument actualDoc = ParseSvg(testCase.actualSvg);
+      SVGDocument expectedDoc = ParseSvg(testCase.expectedSvg);
+      if (testCase.loadFonts) {
+        RegisterFontsFromDirectoryForTesting(actualDoc, ResvgResourceRoot() / "fonts");
+        RegisterFontsFromDirectoryForTesting(expectedDoc, ResvgResourceRoot() / "fonts");
+      }
+      const RendererBitmap actual = RenderDocumentWithBackend(actualDoc, backend);
+      const RendererBitmap expected = RenderDocumentWithBackend(expectedDoc, backend);
+      editor::tests::CompareBitmapToBitmap(actual, expected, testCase.name,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

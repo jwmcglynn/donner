@@ -4199,4 +4199,57 @@ TEST(PropertyRegistry, StrokeMiterlimitRejectsNegativeValues) {
   }
 }
 
+TEST(PropertyRegistry, PathLengthProperty) {
+  {
+    PropertyRegistry registry;
+    EXPECT_FALSE(registry.pathLength.isSpecified());
+    EXPECT_EQ(registry.pathLength.get(), std::nullopt);
+  }
+
+  for (const std::string_view invalid : {"-1", "-0.5", "10px", "50%", "auto"}) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute(std::string("path-length: ") + std::string(invalid)).at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, css::Specificity::StyleAttribute()),
+                Optional(ParseErrorIs("Invalid path-length")));
+    EXPECT_FALSE(registry.pathLength.isSpecified());
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("path-length: 0");
+    EXPECT_TRUE(registry.pathLength.isSpecified());
+    EXPECT_THAT(registry.pathLength.get(), Optional(testing::DoubleNear(0.0, 1e-6)));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("path-length: 100");
+    EXPECT_TRUE(registry.pathLength.isSpecified());
+    EXPECT_THAT(registry.pathLength.get(), Optional(testing::DoubleNear(100.0, 1e-6)));
+
+    // `path-length: none` explicitly sets std::nullopt and overrides a prior number.
+    registry.parseStyle("path-length: none");
+    EXPECT_TRUE(registry.pathLength.isSpecified());
+    EXPECT_EQ(registry.pathLength.get(), std::nullopt);
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("path-length: calc(25 * 2)");
+    EXPECT_TRUE(registry.pathLength.isSpecified());
+    EXPECT_THAT(registry.pathLength.get(), Optional(testing::DoubleNear(50.0, 1e-6)));
+  }
+
+  // `path-length` is not inherited by default.
+  {
+    PropertyRegistry parent;
+    parent.parseStyle("path-length: 50");
+    PropertyRegistry child;
+    const PropertyRegistry resolved = child.inheritFrom(parent);
+    EXPECT_EQ(resolved.pathLength.get(), std::nullopt);
+  }
+}
+
 }  // namespace donner::svg

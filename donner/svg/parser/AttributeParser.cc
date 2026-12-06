@@ -493,12 +493,14 @@ std::optional<ParseDiagnostic> ParseCommonAttribute(SVGParserContext& context,
   // `pathLength` is specific to geometry elements, so a runtime edit re-derives it like the
   // attributes that each element type parses itself.
   if (name == XMLQualifiedNameRef("pathLength")) {
-    // A value that is not a number leaves the path length unset, as if the attribute were absent.
+    // A value that is not a non-negative number leaves the path length unset, as if the attribute
+    // were absent.
     std::optional<double> maybeNumber = ParseNumberNoSuffix(value);
-    if (!maybeNumber) {
+    if (!maybeNumber || *maybeNumber < 0.0) {
       ParseDiagnostic err;
       err.reason = "Invalid pathLength value '" + std::string(value) + "'";
       context.addSubparserWarning(std::move(err), context.parserOriginFrom(value));
+      maybeNumber.reset();
     }
     element.setPathLength(maybeNumber);
 
