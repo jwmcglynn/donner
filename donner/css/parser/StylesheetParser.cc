@@ -470,16 +470,71 @@ void ApplyFontFaceMatchingDescriptor(FontFaceDescriptor descriptor, const Declar
   }
 }
 
+bool IsReservedFontFaceFamilyIdent(const RcString& ident) {
+  constexpr std::array<std::string_view, 6> kReserved = {"inherit", "initial",      "unset",
+                                                         "revert",  "revert-layer", "default"};
+  return std::ranges::any_of(
+      kReserved, [&](std::string_view keyword) { return ident.equalsLowercase(keyword); });
+}
+
+bool IsGenericFontFamilyKeyword(std::string_view ident) {
+  constexpr std::array<std::string_view, 13> kGenerics = {
+      "serif",     "sans-serif", "cursive",       "fantasy",      "monospace",
+      "system-ui", "ui-serif",   "ui-sans-serif", "ui-monospace", "ui-rounded",
+      "math",      "emoji",      "fangsong"};
+  return std::ranges::any_of(kGenerics, [&](std::string_view keyword) {
+    return StringUtils::EqualsLowercase(ident, keyword);
+  });
+}
+
+std::optional<RcString> ParseUnquotedFontFaceFamilyName(std::span<const ComponentValue> values) {
+  std::string name;
+  std::size_t identCount = 0;
+  for (const ComponentValue& value : values) {
+    if (value.isToken<Token::Whitespace>()) {
+      continue;
+    }
+    const auto* ident = value.tryGetToken<Token::Ident>();
+    if (!ident || IsReservedFontFaceFamilyIdent(ident->value)) {
+      return std::nullopt;
+    }
+    if (!name.empty()) {
+      name.push_back(' ');
+    }
+    name.append(ident->value);
+    ++identCount;
+  }
+  if (identCount == 0 || (identCount == 1 && IsGenericFontFamilyKeyword(name))) {
+    return std::nullopt;
+  }
+  return RcString(name);
+}
+
+std::optional<RcString> ParseFontFaceFamilyName(std::span<const ComponentValue> values) {
+  while (!values.empty() && values.front().isToken<Token::Whitespace>()) {
+    values = values.subspan(1);
+  }
+  while (!values.empty() && values.back().isToken<Token::Whitespace>()) {
+    values = values.first(values.size() - 1);
+  }
+  if (values.empty()) {
+    return std::nullopt;
+  }
+  if (const auto* quoted = values.front().tryGetToken<Token::String>()) {
+    return (values.size() == 1 && !quoted->value.empty()) ? std::optional<RcString>(quoted->value)
+                                                          : std::nullopt;
+  }
+  return ParseUnquotedFontFaceFamilyName(values);
+}
+
 std::optional<FontFace> BuildFontFace(std::span<const Declaration> declarations) {
   FontFace fontFace;
   for (const Declaration& declaration : declarations) {
     const auto descriptor = IdentifyFontFaceDescriptor(declaration.name);
-    if (descriptor == FontFaceDescriptor::Family && !declaration.values.empty()) {
-      if (const Token* token = std::get_if<Token>(&declaration.values.front().value)) {
-        if (token->is<Token::Ident>()) {
-          fontFace.familyName = token->get<Token::Ident>().value;
-        } else if (token->is<Token::String>()) {
-          fontFace.familyName = token->get<Token::String>().value;
+    if (descriptor == FontFaceDescriptor::Family) {
+      if (!declaration.important) {
+        if (auto family = ParseFontFaceFamilyName(declaration.values)) {
+          fontFace.familyName = std::move(*family);
         }
       }
     } else if (descriptor == FontFaceDescriptor::Source) {
