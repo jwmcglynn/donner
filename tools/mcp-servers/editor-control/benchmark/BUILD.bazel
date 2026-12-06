@@ -1,0 +1,20 @@
+load("@rules_python//python:defs.bzl", "py_test")
+load("//build_defs:rules.bzl", "ci_darwin_targets")
+
+package(default_visibility = ["//visibility:public"])
+
+py_test(
+    name = "benchmark_tests",
+    size = "medium",
+    srcs = [
+        "benchmark_tests.py",
+        "run_benchmark.py",
+    ],
+    data = [
+        "//tools/mcp-servers/editor-control:editor_control_mcp_server",
+    ],
+    imports = ["."],
+    main = "benchmark_tests.py",
+)
+
+ci_darwin_targets()

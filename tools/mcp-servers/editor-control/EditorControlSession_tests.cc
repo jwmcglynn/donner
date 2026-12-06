@@ -24,6 +24,7 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "nlohmann/json.hpp"
+#include "tools/mcp-servers/editor-control/EditorControlMcpProtocol.h"
 #include "tools/mcp-servers/editor-control/EditorControlSessionGlReadback.h"
 #include "tools/mcp-servers/editor-control/EditorControlSessionInternal.h"
 
@@ -2693,6 +2694,247 @@ TEST(EditorControlSessionInternalTest, ContentHashesIgnoreTheGlobalLocale) {
   // FNV-1a 64 of the empty string is its offset basis.
   EXPECT_EQ(ReproContentHash(""), "fnv1a64:cbf29ce484222325");
   EXPECT_THAT(BitmapContentHash(bitmap), ::testing::Optional(::testing::Eq(*expectedBitmapHash)));
+}
+
+TEST(EditorControlMcpProtocolTest, SupportsJsonLinesAndContentLengthFramingAndLimits) {
+  EditorControlSessionOptions opts;
+  opts.allowFilesystemIo = false;
+  EditorControlSession session(opts);
+
+  // 1. JSON-lines framing (MCP stdio spec).
+  const std::string jsonLinesIn =
+      R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}})"
+      "\n"
+      R"({"jsonrpc":"2.0","method":"notifications/initialized"})"
+      "\n"
+      R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})"
+      "\n";
+  std::istringstream inLines(jsonLinesIn);
+  std::ostringstream outLines;
+  ProcessMcpStream(inLines, outLines, session, McpServerConfig{.profile = ToolProfile::Agent});
+
+  std::istringstream parseLines(outLines.str());
+  std::string line1;
+  std::string line2;
+  ASSERT_TRUE(std::getline(parseLines, line1));
+  ASSERT_TRUE(std::getline(parseLines, line2));
+  const json initResp = json::parse(line1);
+  const json listResp = json::parse(line2);
+  EXPECT_EQ(initResp.at("result").at("protocolVersion"), "2025-03-26");
+  EXPECT_EQ(initResp.at("result").at("serverInfo").at("version"), "0.9.0");
+  ASSERT_EQ(listResp.at("result").at("tools").size(), 5u);
+
+  // 2. Content-Length framing (legacy LSP-style).
+  const std::string pingBody = R"({"jsonrpc":"2.0","id":3,"method":"ping"})";
+  const std::string clIn =
+      "Content-Length: " + std::to_string(pingBody.size()) + "\r\n\r\n" + pingBody;
+  std::istringstream inCl(clIn);
+  std::ostringstream outCl;
+  ProcessMcpStream(inCl, outCl, session);
+  EXPECT_THAT(outCl.str(), ::testing::StartsWith("Content-Length: "));
+  EXPECT_THAT(outCl.str(), ::testing::HasSubstr(R"("id":3)"));
+
+  // 3. Excessive JSON nesting depth rejected safely.
+  std::string deep(80, '[');
+  deep += std::string(80, ']');
+  std::istringstream inDeep(deep + "\n");
+  EXPECT_FALSE(ReadMcpMessage(inDeep, 65536, 32).has_value());
+}
+
+TEST(EditorControlAgentToolsTest, DocumentInspectMutatePathfinderAndUndo) {
+  EditorControlSession session;
+  const std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+    <g id="parts">
+      <rect id="plate" x="10" y="10" width="100" height="100" fill="#2563eb"/>
+      <circle id="bore" cx="60" cy="60" r="24" fill="#ef4444"/>
+    </g>
+  </svg>)svg";
+
+  const ToolCallResult loaded = session.handleToolCall(
+      "document", json{{"op", "load_svg"}, {"svg_source", svg}, {"render_after_load", false}});
+  ASSERT_FALSE(loaded.isError) << loaded.body.dump(2);
+  const std::uint64_t rev0 = loaded.body.at("source").at("source_revision").get<std::uint64_t>();
+
+  const ToolCallResult clean = session.handleToolCall("inspect", json{{"op", "cleanliness"}});
+  ASSERT_FALSE(clean.isError) << clean.body.dump(2);
+  EXPECT_TRUE(clean.body.value("clean", false));
+  EXPECT_EQ(clean.body.value("named_group_count", 0), 1);
+  EXPECT_EQ(clean.body.value("embedded_raster_count", 1), 0);
+
+  // Revision conflict must fail closed.
+  const ToolCallResult conflict = session.handleToolCall(
+      "mutate", json{{"expected_source_revision", rev0 + 99},
+                     {"ops", json::array({{{"op", "set_attrs"},
+                                           {"selector", "#plate"},
+                                           {"attrs", {{"fill", "#000000"}}}}})}});
+  EXPECT_TRUE(conflict.isError);
+
+  // Unsafe onclick attribute must fail closed and roll back cleanly.
+  const ToolCallResult unsafe = session.handleToolCall(
+      "mutate", json{{"ops", json::array({{{"op", "set_attrs"},
+                                           {"selector", "#plate"},
+                                           {"attrs", {{"onclick", "alert(1)"}}}}})}});
+  EXPECT_TRUE(unsafe.isError);
+
+  // Pathfinder subtract_front (bore punched out of plate) + id assignment.
+  const ToolCallResult punched = session.handleToolCall(
+      "mutate", json{{"expected_source_revision", rev0},
+                     {"label", "Punch center bore"},
+                     {"ops", json::array({{{"op", "pathfinder"},
+                                           {"selectors", json::array({"#plate", "#bore"})},
+                                           {"kind", "subtract_front"},
+                                           {"id", "flange"}}})}});
+  ASSERT_FALSE(punched.isError) << punched.body.dump(2);
+
+  const ToolCallResult foundFlange =
+      session.handleToolCall("inspect", json{{"op", "selector"}, {"selector", "#flange"}});
+  ASSERT_FALSE(foundFlange.isError) << foundFlange.body.dump(2);
+  EXPECT_EQ(foundFlange.body.value("match_count", 0), 1);
+
+  // Single undo restores the original unpunched plate + bore.
+  const ToolCallResult undone =
+      session.handleToolCall("document", json{{"op", "undo"}, {"render_after", false}});
+  ASSERT_FALSE(undone.isError) << undone.body.dump(2);
+  const ToolCallResult plateBack =
+      session.handleToolCall("inspect", json{{"op", "selector"}, {"selector", "#plate"}});
+  EXPECT_EQ(plateBack.body.value("match_count", 0), 1);
+}
+
+TEST(EditorControlAgentToolsTest, CleanlinessFlagsEmbeddedBase64Raster) {
+  EditorControlSession session;
+  const std::string dirtySvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+        <image id="raster" width="32" height="32" href="data:image/png;base64,AAAA"/>
+      </svg>)svg";
+  ASSERT_FALSE(session
+                   .handleToolCall("document", json{{"op", "load_svg"},
+                                                    {"svg_source", dirtySvg},
+                                                    {"render_after_load", false}})
+                   .isError);
+  const ToolCallResult clean = session.handleToolCall("inspect", json{{"op", "cleanliness"}});
+  ASSERT_FALSE(clean.isError);
+  EXPECT_FALSE(clean.body.value("clean", true));
+  EXPECT_GE(clean.body.value("embedded_raster_count", 0), 1);
+}
+
+TEST(EditorControlAgentToolsTest, AnimateRigBoneSolveIkKeyframesAndMultiFrameRender) {
+  EditorControlSession session;
+  const std::string unrigged = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+    <rect id="bg" x="0" y="0" width="200" height="200" fill="#0f172a"/>
+    <rect id="upper_arm" x="80" y="92" width="40" height="16" rx="8" fill="#60a5fa"/>
+    <rect id="forearm" x="120" y="92" width="40" height="16" rx="8" fill="#93c5fd"/>
+  </svg>)svg";
+
+  ASSERT_FALSE(session
+                   .handleToolCall("document", json{{"op", "load_svg"},
+                                                    {"svg_source", unrigged},
+                                                    {"canvas_width", 100},
+                                                    {"canvas_height", 100},
+                                                    {"render_after_load", false}})
+                   .isError);
+
+  const ToolCallResult bone1 =
+      session.handleToolCall("animate", json{{"op", "rig_bone"},
+                                             {"start_x", 80.0},
+                                             {"start_y", 100.0},
+                                             {"end_x", 120.0},
+                                             {"end_y", 100.0},
+                                             {"bind_selectors", json::array({"#upper_arm"})}});
+  ASSERT_FALSE(bone1.isError) << bone1.body.dump(2);
+  const std::string bone1Id = bone1.body.at("bone_id").get<std::string>();
+
+  const ToolCallResult bone2 =
+      session.handleToolCall("animate", json{{"op", "rig_bone"},
+                                             {"start_x", 120.0},
+                                             {"start_y", 100.0},
+                                             {"end_x", 160.0},
+                                             {"end_y", 100.0},
+                                             {"parent_bone", "#" + bone1Id},
+                                             {"bind_selectors", json::array({"#forearm"})}});
+  ASSERT_FALSE(bone2.isError) << bone2.body.dump(2);
+  const std::string bone2Id = bone2.body.at("bone_id").get<std::string>();
+
+  // Solve 2-bone IK at frame 24 (t = 1.0s) to raise the arm upward.
+  const ToolCallResult ik = session.handleToolCall("animate", json{{"op", "pose_ik"},
+                                                                   {"bone_selector", "#" + bone2Id},
+                                                                   {"frame", 24},
+                                                                   {"target_x", 115.0},
+                                                                   {"target_y", 45.0}});
+  ASSERT_FALSE(ik.isError) << ik.body.dump(2);
+  EXPECT_EQ(ik.body.at("bone_angles_deg").size(), 2u);
+
+  // Render two timestamps (t=0s rest, t=1s waved) and verify distinct pixel hashes.
+  const ToolCallResult strip = session.handleToolCall(
+      "render", json{{"times_seconds", json::array({0.0, 1.0})}, {"include_image", false}});
+  ASSERT_FALSE(strip.isError) << strip.body.dump(2);
+  ASSERT_EQ(strip.body.at("frames").size(), 2u);
+  const std::string hash0 = strip.body.at("frames")[0].at("bitmap").value("content_hash", "");
+  const std::string hash1 = strip.body.at("frames")[1].at("bitmap").value("content_hash", "");
+  EXPECT_FALSE(hash0.empty());
+  EXPECT_NE(hash0, hash1);
+}
+
+TEST(EditorControlAgentToolsTest, RenderPixelmatchDiffAttributesWorstTileContributors) {
+  const std::filesystem::path tempDir =
+      std::filesystem::temp_directory_path() / "donner_mcp_render_diff_test";
+  std::filesystem::create_directories(tempDir);
+  const std::filesystem::path refPath = tempDir / "ref.png";
+
+  EditorControlSession session;
+  const std::string referenceSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+    <rect id="bg" x="0" y="0" width="128" height="128" fill="#ffffff"/>
+    <rect id="badge" x="8" y="8" width="48" height="48" fill="#16a34a"/>
+  </svg>)svg";
+  ASSERT_FALSE(session
+                   .handleToolCall("document", json{{"op", "load_svg"},
+                                                    {"svg_source", referenceSvg},
+                                                    {"canvas_width", 128},
+                                                    {"canvas_height", 128},
+                                                    {"render_after_load", false}})
+                   .isError);
+  ASSERT_FALSE(session
+                   .handleToolCall("render", json{{"output_png_path", refPath.string()},
+                                                  {"include_image", false}})
+                   .isError);
+
+  // Now mutate #badge to the wrong color and compare against ref.png.
+  ASSERT_FALSE(session
+                   .handleToolCall("mutate",
+                                   json{{"ops", json::array({{{"op", "set_attrs"},
+                                                              {"selector", "#badge"},
+                                                              {"attrs", {{"fill", "#dc2626"}}}}})}})
+                   .isError);
+
+  const ToolCallResult diffRes =
+      session.handleToolCall("render", json{{"reference_png_path", refPath.string()},
+                                            {"tile_size", 64},
+                                            {"top_tiles", 3},
+                                            {"include_image", false}});
+  ASSERT_FALSE(diffRes.isError) << diffRes.body.dump(2);
+  const json& comp = diffRes.body.at("frames")[0].at("comparison");
+  EXPECT_GT(comp.value("differing_pixels", 0), 1000);
+  ASSERT_FALSE(comp.at("worst_tiles").empty());
+  const json& worst = comp.at("worst_tiles")[0];
+  EXPECT_EQ(worst.value("tx", -1), 0);
+  EXPECT_EQ(worst.value("ty", -1), 0);
+  bool foundBadge = false;
+  for (const json& c : worst.at("contributors")) {
+    if (c.get<std::string>() == "#badge") {
+      foundBadge = true;
+    }
+  }
+  EXPECT_TRUE(foundBadge) << worst.dump(2);
+
+  // Verify allowFilesystemIo=false refuses file writes/reads.
+  EditorControlSessionOptions restrictedOpts;
+  restrictedOpts.allowFilesystemIo = false;
+  EditorControlSession restricted(restrictedOpts);
+  EXPECT_TRUE(
+      restricted.handleToolCall("document", json{{"op", "load_file"}, {"path", refPath.string()}})
+          .isError);
+
+  std::filesystem::remove_all(tempDir);
 }
 
 }  // namespace

@@ -1,5 +1,6 @@
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//build_defs:packaged_resources.bzl", "packaged_resource_bundle")
+load("//build_defs:rules.bzl", "donner_cc_fuzzer")
 load("@rules_python//python:defs.bzl", "py_test")
 load("//donner/editor:editor_product_config.bzl", "EDITOR_RENDERER_BACKEND", "editor_cc_binary", donner_cc_test = "editor_cc_test")
 
@@ -15,12 +16,15 @@ cc_library(
     name = "editor_control_session",
     srcs = [
         "EditorControlSession.cc",
+        "EditorControlSessionAnimation.cc",
         "EditorControlSessionDocument.cc",
         "EditorControlSessionGestures.cc",
         "EditorControlSessionGlReadback.cc",
         "EditorControlSessionGlReadback.h",
+        "EditorControlSessionInspect.cc",
         "EditorControlSessionInternal.cc",
         "EditorControlSessionInternal.h",
+        "EditorControlSessionMutate.cc",
         "EditorControlSessionRender.cc",
         "EditorControlSessionRnr.cc",
     ],
@@ -33,6 +37,8 @@ cc_library(
         "//donner/editor:composited_presentation",
         "//donner/editor:editor_app",
         "//donner/editor:layers_panel",
+        "//donner/editor:lock_state",
+        "//donner/editor:motion_authoring",
         "//donner/editor:pen_tool",
         "//donner/editor:presentation_render_scheduler",
         "//donner/editor:presented_frame_composer",
@@ -57,6 +63,19 @@ cc_library(
         "//donner/svg/resources:font_manager",
         "@nlohmann_json//:json",
         "@pixelmatch-cpp17",
+        "@stb//:image",
+    ],
+)
+
+cc_library(
+    name = "editor_control_mcp_protocol",
+    srcs = ["EditorControlMcpProtocol.cc"],
+    hdrs = ["EditorControlMcpProtocol.h"],
+    target_compatible_with = EDITOR_CONTROL_COMPATIBLE_WITH,
+    deps = [
+        ":editor_control_session",
+        "//donner/base",
+        "@nlohmann_json//:json",
     ],
 )
 
@@ -70,11 +89,22 @@ editor_cc_binary(
     ],
     target_compatible_with = EDITOR_CONTROL_COMPATIBLE_WITH,
     deps = [
+        ":editor_control_mcp_protocol",
         ":editor_control_session",
         "//donner/base",
         "//donner/base:packaged_resource",
         "//donner/svg/text:text_tier",
         "@nlohmann_json//:json",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "editor_control_mcp_fuzzer",
+    srcs = ["EditorControlMcp_fuzzer.cc"],
+    corpus = "fuzz_corpus",
+    deps = [
+        ":editor_control_mcp_protocol",
+        ":editor_control_session",
     ],
 )
 
@@ -87,6 +117,7 @@ donner_cc_test(
     ],
     target_compatible_with = EDITOR_CONTROL_COMPATIBLE_WITH,
     deps = [
+        ":editor_control_mcp_protocol",
         ":editor_control_session",
         "//donner/base:base_test_utils",
         "//donner/editor/repro:repro_file",
