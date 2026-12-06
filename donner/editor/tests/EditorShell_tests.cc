@@ -13375,6 +13375,7 @@ TEST(EditorShellTest, BoneToolRigsUnriggedSvgPosesWithIkSavesAndReopens) {
       .title = "Donner EditorShell bone tool rig new svg",
       .initialWidth = 1280,
       .initialHeight = 800,
+      .enableFramebufferReadback = true,
   }));
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
