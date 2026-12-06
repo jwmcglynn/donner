@@ -5699,10 +5699,7 @@ TEST_F(RendererRegressionTests, ImageNearestUnderTransformsMatchesSoftwareRender
                                        editor::tests::PixelmatchIdentityParams());
 }
 
-// The feImage oracles are `<image>` drawn by tiny-skia, whose sampling resvg shares. Both
-// backends' feImage samplers evaluate the kernels exactly, while Geode's own `<image>` blit
-// differs from tiny-skia by one 8-bit step in places (hardware bilinear subtexel precision, and
-// the blit's cubic under rotation), so it is not an identity oracle.
+// The feImage oracles compare against `<image>` drawn by tiny-skia, whose sampling resvg shares.
 TEST_F(RendererRegressionTests, FeImageSamplesLikeImageForEachRendering) {
   for (std::string_view imageRendering : kImageRenderingValues) {
     SCOPED_TRACE(testing::Message() << "image-rendering=\"" << imageRendering << "\"");

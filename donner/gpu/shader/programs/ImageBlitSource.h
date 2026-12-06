@@ -241,9 +241,8 @@ fn cubic_far(t: f32) -> f32 {
   return (t * t) * (7.0 / 18.0 * t - 6.0 / 18.0);
 }
 
-fn cubic_texel(coord: vec2i, source_origin: vec2i, source_size: vec2i) -> vec4f {
-  return textureLoad(imageTexture,
-                     source_origin + clamp(coord, vec2i(0), source_size - vec2i(1)), 0);
+fn cubic_texel(coord: vec2i, source_origin: vec2i, source_last: vec2i) -> vec4f {
+  return textureLoad(imageTexture, clamp(source_origin + coord, source_origin, source_last), 0);
 }
 
 // Edge-clamped 4x4 Mitchell sample of the source rectangle at `pixel_center`, matching
@@ -255,6 +254,7 @@ fn sample_cubic(pixel_center: vec2f) -> vec4f {
   let source_origin = clamp(vec2i(floor(source_min + vec2f(0.5))), vec2i(0),
                             texture_size - vec2i(1));
   let source_size = max(vec2i(floor(source_max - source_min + vec2f(0.5))), vec2i(1));
+  let source_last = min(source_origin + source_size, texture_size) - vec2i(1);
   let row_x = uniforms.texelFromTargetX;
   let row_y = uniforms.texelFromTargetY;
   let coord = vec2f(pixel_center.x * row_x.x + (pixel_center.y * row_x.y + row_x.z),
@@ -271,22 +271,22 @@ fn sample_cubic(pixel_center: vec2f) -> vec4f {
   let ys = vec4i(i32(floor(coord.y - 1.5)), i32(floor(coord.y - 0.5)),
                  i32(floor(coord.y + 0.5)), i32(floor(coord.y + 1.5)));
   var result = vec4f(0.0);
-  result = result + cubic_texel(vec2i(xs.x, ys.x), source_origin, source_size) * (wx.x * wy.x);
-  result = result + cubic_texel(vec2i(xs.y, ys.x), source_origin, source_size) * (wx.y * wy.x);
-  result = result + cubic_texel(vec2i(xs.z, ys.x), source_origin, source_size) * (wx.z * wy.x);
-  result = result + cubic_texel(vec2i(xs.w, ys.x), source_origin, source_size) * (wx.w * wy.x);
-  result = result + cubic_texel(vec2i(xs.x, ys.y), source_origin, source_size) * (wx.x * wy.y);
-  result = result + cubic_texel(vec2i(xs.y, ys.y), source_origin, source_size) * (wx.y * wy.y);
-  result = result + cubic_texel(vec2i(xs.z, ys.y), source_origin, source_size) * (wx.z * wy.y);
-  result = result + cubic_texel(vec2i(xs.w, ys.y), source_origin, source_size) * (wx.w * wy.y);
-  result = result + cubic_texel(vec2i(xs.x, ys.z), source_origin, source_size) * (wx.x * wy.z);
-  result = result + cubic_texel(vec2i(xs.y, ys.z), source_origin, source_size) * (wx.y * wy.z);
-  result = result + cubic_texel(vec2i(xs.z, ys.z), source_origin, source_size) * (wx.z * wy.z);
-  result = result + cubic_texel(vec2i(xs.w, ys.z), source_origin, source_size) * (wx.w * wy.z);
-  result = result + cubic_texel(vec2i(xs.x, ys.w), source_origin, source_size) * (wx.x * wy.w);
-  result = result + cubic_texel(vec2i(xs.y, ys.w), source_origin, source_size) * (wx.y * wy.w);
-  result = result + cubic_texel(vec2i(xs.z, ys.w), source_origin, source_size) * (wx.z * wy.w);
-  result = result + cubic_texel(vec2i(xs.w, ys.w), source_origin, source_size) * (wx.w * wy.w);
+  result = result + cubic_texel(vec2i(xs.x, ys.x), source_origin, source_last) * (wx.x * wy.x);
+  result = result + cubic_texel(vec2i(xs.y, ys.x), source_origin, source_last) * (wx.y * wy.x);
+  result = result + cubic_texel(vec2i(xs.z, ys.x), source_origin, source_last) * (wx.z * wy.x);
+  result = result + cubic_texel(vec2i(xs.w, ys.x), source_origin, source_last) * (wx.w * wy.x);
+  result = result + cubic_texel(vec2i(xs.x, ys.y), source_origin, source_last) * (wx.x * wy.y);
+  result = result + cubic_texel(vec2i(xs.y, ys.y), source_origin, source_last) * (wx.y * wy.y);
+  result = result + cubic_texel(vec2i(xs.z, ys.y), source_origin, source_last) * (wx.z * wy.y);
+  result = result + cubic_texel(vec2i(xs.w, ys.y), source_origin, source_last) * (wx.w * wy.y);
+  result = result + cubic_texel(vec2i(xs.x, ys.z), source_origin, source_last) * (wx.x * wy.z);
+  result = result + cubic_texel(vec2i(xs.y, ys.z), source_origin, source_last) * (wx.y * wy.z);
+  result = result + cubic_texel(vec2i(xs.z, ys.z), source_origin, source_last) * (wx.z * wy.z);
+  result = result + cubic_texel(vec2i(xs.w, ys.z), source_origin, source_last) * (wx.w * wy.z);
+  result = result + cubic_texel(vec2i(xs.x, ys.w), source_origin, source_last) * (wx.x * wy.w);
+  result = result + cubic_texel(vec2i(xs.y, ys.w), source_origin, source_last) * (wx.y * wy.w);
+  result = result + cubic_texel(vec2i(xs.z, ys.w), source_origin, source_last) * (wx.z * wy.w);
+  result = result + cubic_texel(vec2i(xs.w, ys.w), source_origin, source_last) * (wx.w * wy.w);
   return result;
 }
 
