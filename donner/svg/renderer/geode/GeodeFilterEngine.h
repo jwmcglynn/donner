@@ -709,6 +709,16 @@ private:
   FilterTexture applyTile(FilterResourceArena& arena, FilterTexture input, int32_t srcX,
                           int32_t srcY, int32_t srcW, int32_t srcH);
 
+  /// Tile a filter-space subregion under a rotated or skewed filter-to-device transform.
+  /// @param arena Filter resource arena owning intermediate textures.
+  /// @param input Source texture in the node's color interpolation space.
+  /// @param deviceFromFilter Affine transform mapping filter coordinates to device pixels.
+  /// @param sourceSubregion Input tile subregion in filter coordinates.
+  /// @return The tiled texture, or a transparent texture if the transform or subregion is invalid.
+  FilterTexture applyTransformedTile(FilterResourceArena& arena, FilterTexture input,
+                                     const Transform2d& deviceFromFilter,
+                                     const Box2d& sourceSubregion);
+
   /// Clip a primitive's output to its user-space subregion via the inverse CTM.
   /// Pixels whose center maps outside the subregion are zeroed.
   /// @param input The primitive's output texture.

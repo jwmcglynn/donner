@@ -432,6 +432,12 @@ bool executeFilterGraph(Pixmap& sourceGraphic, const FilterGraph& graph) {
       strokePaint != nullptr ? computeNonTransparentBounds(strokePaint->spaceAgnostic())
                              : std::nullopt;
   std::map<std::string, Box> namedSubregions;
+  const std::optional<Box> userFilterRegionBox =
+      graph.userSpaceFilterRegion.has_value()
+          ? std::make_optional(Box::fromPixelRect(*graph.userSpaceFilterRegion))
+          : std::nullopt;
+  std::optional<Box> previousOutputUserSubregion = userFilterRegionBox;
+  std::map<std::string, Box> namedUserSubregions;
 
   auto getTransparentPaintInput = [&]() -> SpacedPixmap* {
     if (!transparentPaintInput.has_value()) {
@@ -539,6 +545,87 @@ bool executeFilterGraph(Pixmap& sourceGraphic, const FilterGraph& graph) {
         input.value);
   };
 
+  auto resolveInputUserSubregion = [&](const NodeInput& input) -> std::optional<Box> {
+    return std::visit(
+        [&](const auto& v) -> std::optional<Box> {
+          using V = std::decay_t<decltype(v)>;
+          if constexpr (std::is_same_v<V, NodeInput::Previous>) {
+            return previousOutputUserSubregion;
+          } else if constexpr (std::is_same_v<V, NodeInput::Named>) {
+            auto it = namedUserSubregions.find(v.name);
+            if (it != namedUserSubregions.end()) {
+              return it->second;
+            }
+            return previousOutputUserSubregion;
+          } else {
+            return userFilterRegionBox;
+          }
+        },
+        input.value);
+  };
+
+  auto defaultNodeUserSubregion = [&](const GraphNode& node) -> std::optional<Box> {
+    const bool isSourceGenerator =
+        std::holds_alternative<graph_primitive::Flood>(node.primitive) ||
+        std::holds_alternative<graph_primitive::Turbulence>(node.primitive) ||
+        std::holds_alternative<graph_primitive::Image>(node.primitive) ||
+        std::holds_alternative<graph_primitive::Tile>(node.primitive);
+
+    if (node.userSpaceSubregion.has_value()) {
+      const Box explicitBox = Box::fromPixelRect(*node.userSpaceSubregion);
+      return userFilterRegionBox ? explicitBox.intersect(*userFilterRegionBox) : explicitBox;
+    }
+
+    const std::size_t slots = inputSlotCount(node);
+    if (slots == 0 || isSourceGenerator) {
+      return userFilterRegionBox;
+    }
+
+    std::optional<Box> bounds = resolveInputUserSubregion(inputOrDefault(node, 0));
+    for (std::size_t i = 1; i < slots; ++i) {
+      const auto other = resolveInputUserSubregion(inputOrDefault(node, i));
+      if (other.has_value()) {
+        bounds = bounds.has_value() ? bounds->unite(*other) : other;
+      }
+    }
+    if (!bounds.has_value()) {
+      return std::nullopt;
+    }
+    if (graph.filterFromDevice.has_value()) {
+      const auto& t = *graph.filterFromDevice;
+      const double scaleX = std::abs(t.a) + std::abs(t.c);
+      const double scaleY = std::abs(t.b) + std::abs(t.d);
+      bounds = std::visit(
+          [&](const auto& primitive) -> Box {
+            using T = std::decay_t<decltype(primitive)>;
+            if constexpr (std::is_same_v<T, graph_primitive::GaussianBlur>) {
+              const double expandX = std::ceil(primitive.sigmaX * 3.0) * scaleX;
+              const double expandY = std::ceil(primitive.sigmaY * 3.0) * scaleY;
+              return bounds->outset(expandX, expandY);
+            } else if constexpr (std::is_same_v<T, graph_primitive::DropShadow>) {
+              const double expandX = std::ceil(primitive.sigmaX * 3.0) * scaleX;
+              const double expandY = std::ceil(primitive.sigmaY * 3.0) * scaleY;
+              const double dxUser = t.a * primitive.dx + t.c * primitive.dy;
+              const double dyUser = t.b * primitive.dx + t.d * primitive.dy;
+              return bounds->unite(bounds->translate(dxUser, dyUser).outset(expandX, expandY));
+            } else if constexpr (std::is_same_v<T, graph_primitive::Morphology>) {
+              if (primitive.op == MorphologyOp::Dilate) {
+                return bounds->outset(static_cast<double>(primitive.radiusX) * scaleX,
+                                      static_cast<double>(primitive.radiusY) * scaleY);
+              }
+              return *bounds;
+            } else {
+              return *bounds;
+            }
+          },
+          node.primitive);
+    }
+    if (userFilterRegionBox.has_value()) {
+      return bounds->intersect(*userFilterRegionBox);
+    }
+    return bounds;
+  };
+
   auto defaultNodeSubregion = [&](const GraphNode& node) -> Box {
     const bool isSourceGenerator =
         std::holds_alternative<graph_primitive::Flood>(node.primitive) ||
@@ -575,9 +662,8 @@ bool executeFilterGraph(Pixmap& sourceGraphic, const FilterGraph& graph) {
                  } else if constexpr (std::is_same_v<T, graph_primitive::DropShadow>) {
                    const double expandX = std::ceil(primitive.sigmaX * 3.0);
                    const double expandY = std::ceil(primitive.sigmaY * 3.0);
-                   const Box shadowBounds = inputBounds
-                                                .translate(primitive.dx, primitive.dy)
-                                                .outset(expandX, expandY);
+                   const Box shadowBounds =
+                       inputBounds.translate(primitive.dx, primitive.dy).outset(expandX, expandY);
                    return inputBounds.unite(shadowBounds);
                  } else if constexpr (std::is_same_v<T, graph_primitive::Morphology>) {
                    if (primitive.op == MorphologyOp::Dilate) {
@@ -739,19 +825,65 @@ bool executeFilterGraph(Pixmap& sourceGraphic, const FilterGraph& graph) {
             }
 
           } else if constexpr (std::is_same_v<T, graph_primitive::Tile>) {
-            // Pure pixel mover, so the result stays in the input's space with no conversion.
             auto fpOut = createTransparentFloat(w, h);
-            const Box inputSubregion = resolveInputSubregion(inputOrDefault(node, 0));
-            const int tileX = std::max(0, static_cast<int>(std::floor(inputSubregion.x0)));
-            const int tileY = std::max(0, static_cast<int>(std::floor(inputSubregion.y0)));
-            const int tileR = std::min(w, static_cast<int>(std::ceil(inputSubregion.x1)));
-            const int tileB = std::min(h, static_cast<int>(std::ceil(inputSubregion.y1)));
-            const int tileW = tileR - tileX;
-            const int tileH = tileB - tileY;
-            if (tileW > 0 && tileH > 0) {
-              tile(input->spaceAgnostic(), fpOut, tileX, tileY, tileW, tileH);
+            if (primitive.singularTransform) {
+              output = input->describe(std::move(fpOut));
+            } else if (graph.filterFromDevice.has_value()) {
+              // Transformed feTile performs bilinear blending, so evaluate in the node's
+              // color-interpolation-filters space (matching fractional feOffset and Geode).
+              const std::optional<Box> inputUserSubregion =
+                  resolveInputUserSubregion(inputOrDefault(node, 0));
+              if (inputUserSubregion.has_value()) {
+                const auto& t = *graph.filterFromDevice;
+                const double det = t.a * t.d - t.b * t.c;
+                const double userW = inputUserSubregion->x1 - inputUserSubregion->x0;
+                const double userH = inputUserSubregion->y1 - inputUserSubregion->y0;
+                const bool finite = std::isfinite(t.a) && std::isfinite(t.b) &&
+                                    std::isfinite(t.c) && std::isfinite(t.d) &&
+                                    std::isfinite(t.e) && std::isfinite(t.f) &&
+                                    std::isfinite(det) && std::isfinite(inputUserSubregion->x0) &&
+                                    std::isfinite(inputUserSubregion->y0) &&
+                                    std::isfinite(inputUserSubregion->x1) &&
+                                    std::isfinite(inputUserSubregion->y1) && std::isfinite(userW) &&
+                                    std::isfinite(userH);
+                if (finite && std::abs(det) >= 1e-12 && userW > 0.0 && userH > 0.0) {
+                  const double devA = t.d / det;
+                  const double devB = -t.b / det;
+                  const double devC = -t.c / det;
+                  const double devD = t.a / det;
+                  TransformedTileParams params;
+                  params.invA = t.a;
+                  params.invB = t.b;
+                  params.invC = t.c;
+                  params.invD = t.d;
+                  params.invE = t.e;
+                  params.invF = t.f;
+                  params.stepXX = devA * userW;
+                  params.stepXY = devB * userW;
+                  params.stepYX = devC * userH;
+                  params.stepYY = devD * userH;
+                  params.userX0 = inputUserSubregion->x0;
+                  params.userY0 = inputUserSubregion->y0;
+                  params.userW = userW;
+                  params.userH = userH;
+                  tileTransformed(input->in(nodeLinearRGB), fpOut, params);
+                }
+              }
+              output = NodeOutput{std::move(fpOut), nodeLinearRGB};
+            } else {
+              // Pure pixel mover, so the result stays in the input's space with no conversion.
+              const Box inputSubregion = resolveInputSubregion(inputOrDefault(node, 0));
+              const int tileX = std::max(0, static_cast<int>(std::floor(inputSubregion.x0)));
+              const int tileY = std::max(0, static_cast<int>(std::floor(inputSubregion.y0)));
+              const int tileR = std::min(w, static_cast<int>(std::ceil(inputSubregion.x1)));
+              const int tileB = std::min(h, static_cast<int>(std::ceil(inputSubregion.y1)));
+              const int tileW = tileR - tileX;
+              const int tileH = tileB - tileY;
+              if (tileW > 0 && tileH > 0) {
+                tile(input->spaceAgnostic(), fpOut, tileX, tileY, tileW, tileH);
+              }
+              output = input->describe(std::move(fpOut));
             }
-            output = input->describe(std::move(fpOut));
 
           } else if constexpr (std::is_same_v<T, graph_primitive::Turbulence>) {
             // Turbulence generates noise directly in the node's interpolation space.
@@ -1026,12 +1158,18 @@ bool executeFilterGraph(Pixmap& sourceGraphic, const FilterGraph& graph) {
       applySubregionClipping(output->pixmap, clipRect, w, h, xform, usrSub);
 
       auto produced = std::make_shared<SpacedPixmap>(std::move(*output));
+      const std::optional<Box> nodeUserSubregion =
+          graph.filterFromDevice.has_value() ? defaultNodeUserSubregion(node) : std::nullopt;
       if (node.result.has_value()) {
         namedBuffers[*node.result] = produced;
         namedSubregions[*node.result] = nodeSubregion;
+        if (nodeUserSubregion.has_value()) {
+          namedUserSubregions[*node.result] = *nodeUserSubregion;
+        }
       }
       previousOutput = std::move(produced);
       previousOutputSubregion = nodeSubregion;
+      previousOutputUserSubregion = nodeUserSubregion;
     }
   }
 

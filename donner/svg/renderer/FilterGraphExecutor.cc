@@ -466,8 +466,10 @@ tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::ConvolveMatrix& pri
 }
 
 tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::Tile&,
-                                                   const PrimitiveConversionState&) {
-  return gp::Tile{};
+                                                   const PrimitiveConversionState& state) {
+  gp::Tile tile;
+  tile.singularTransform = NearZero(state.context.deviceFromFilter.determinant(), 1e-12);
+  return tile;
 }
 
 tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::Turbulence& primitive,

@@ -56,10 +56,10 @@ void CheckTileStorage(DeviceType& device, const shader::CompiledShaderView& shad
     std::memcpy(upload.data() + y * 256, values.data() + y * 16, 16 * sizeof(float));
   }
   ASSERT_THAT(device.writeTexture(input.result(), upload, {0, 256, 2}, {4, 2}), IsOk());
-  auto uniform = device.createBuffer(
-      BufferDescriptor{"tile parameters", 16, BufferUsage::Uniform | BufferUsage::CopyDst});
+  const std::array<int32_t, 20> params{1, -1, 3, 3};
+  auto uniform = device.createBuffer(BufferDescriptor{"tile parameters", sizeof(params),
+                                                      BufferUsage::Uniform | BufferUsage::CopyDst});
   ASSERT_THAT(uniform, HasResult());
-  const std::array<int32_t, 4> params{1, -1, 3, 3};
   ASSERT_THAT(
       device.writeBuffer(uniform.result(), 0,
                          std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(params.data()),
@@ -70,7 +70,7 @@ void CheckTileStorage(DeviceType& device, const shader::CompiledShaderView& shad
       compute.layout,
       {{ReflectedBinding(shader, "inputTexture"), TextureViewBinding{inputView.result()}},
        {ReflectedBinding(shader, "outputTexture"), TextureViewBinding{outputView.result()}},
-       {ReflectedBinding(shader, "params"), BufferBinding{uniform.result(), 0, 16}}}});
+       {ReflectedBinding(shader, "params"), BufferBinding{uniform.result(), 0, sizeof(params)}}}});
   ASSERT_THAT(group, HasResult());
   auto readback = device.createBuffer(
       BufferDescriptor{"tile readback", 768, BufferUsage::CopyDst | BufferUsage::MapRead});

@@ -24,4 +24,16 @@ void tile(const Pixmap& src, Pixmap& dst, int tileX, int tileY, int tileW, int t
 /// Float-precision version of tile.
 void tile(const FloatPixmap& src, FloatPixmap& dst, int tileX, int tileY, int tileW, int tileH);
 
+/// Parameters for tiling a filter-space subregion under a non-axis-aligned transform.
+struct TransformedTileParams {
+  double invA = 1.0, invB = 0.0, invC = 0.0, invD = 1.0, invE = 0.0, invF = 0.0;
+  double stepXX = 0.0, stepXY = 0.0;
+  double stepYX = 0.0, stepYY = 0.0;
+  double userX0 = 0.0, userY0 = 0.0, userW = 0.0, userH = 0.0;
+};
+
+/// Tile a filter-space subregion across \p dst using subregion-aware bilinear sampling so rotated
+/// and skewed tiles repeat seamlessly along the transformed filter axes.
+void tileTransformed(const FloatPixmap& src, FloatPixmap& dst, const TransformedTileParams& params);
+
 }  // namespace tiny_skia::filter
