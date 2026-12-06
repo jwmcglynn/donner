@@ -6,6 +6,7 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/css/parser/ValueParser.h"
+#include "donner/svg/parser/TransformParser.h"
 
 namespace donner::svg::parser {
 
@@ -615,8 +616,50 @@ TEST(TransformParserCss, CompositeCaseSensitivity) {
       ParseResultIs(TransformIs(2 * kInvSqrt2, 2 * kInvSqrt2, -2 * kInvSqrt2, 2 * kInvSqrt2, 4, 0)))
       << "Function names are case-insensitive";
   EXPECT_THAT(parseAsCss("sKeW(45deg) sKeWx(45deg) sKeWy(45deg)"),
-              ParseResultIs(TransformIs(1, 1, 2, 3, 0, 0)))
+              ParseResultIs(TransformIs(3, 1, 2, 1, 0, 0)))
       << "Function names are case-insensitive";
+}
+
+TEST(TransformParserCss, AdjacentFunctionsComposeLeftToRight) {
+  // Per CSS Transforms 1 section 7, a transform function list is the left-to-right matrix product.
+  // For `rotate(90deg) scale(2, 1)`, scale is applied to the point first, then rotate:
+  // (1, 0) -> (2, 0) -> (0, 2).
+  {
+    auto cssResult = parseAsCss("rotate(90deg) scale(2, 1)");
+    ASSERT_THAT(cssResult, ParseResultIs(TransformIs(0, 2, -1, 0, 0, 0)));
+    EXPECT_THAT(cssResult.result().transformPosition({1, 0}), Vector2Near(0, 2));
+
+    auto svgResult = TransformParser::Parse("rotate(90) scale(2, 1)");
+    ASSERT_THAT(svgResult, NoParseError());
+    EXPECT_THAT(cssResult.result(), TransformEq(svgResult.result()));
+  }
+
+  // Reversing the order gives the opposite product: (1, 0) -> (0, 1) -> (0, 1).
+  {
+    auto cssResult = parseAsCss("scale(2, 1) rotate(90deg)");
+    ASSERT_THAT(cssResult, ParseResultIs(TransformIs(0, 1, -2, 0, 0, 0)));
+    EXPECT_THAT(cssResult.result().transformPosition({1, 0}), Vector2Near(0, 1));
+
+    auto svgResult = TransformParser::Parse("scale(2, 1) rotate(90)");
+    ASSERT_THAT(svgResult, NoParseError());
+    EXPECT_THAT(cssResult.result(), TransformEq(svgResult.result()));
+  }
+
+  // Adjacent matrix() + scale() and skewX() + skewY() must also match SVG transform attribute
+  // order.
+  for (const auto& [cssText, svgText] :
+       std::array<std::pair<std::string_view, std::string_view>, 3>{{
+           {"matrix(1, 0, 0, 1, 10, 20) scale(2, 3)", "matrix(1, 0, 0, 1, 10, 20) scale(2, 3)"},
+           {"scale(2, 3) matrix(1, 0, 0, 1, 10, 20)", "scale(2, 3) matrix(1, 0, 0, 1, 10, 20)"},
+           {"skewX(45deg) skewY(45deg)", "skewX(45) skewY(45)"},
+       }}) {
+    SCOPED_TRACE(cssText);
+    auto cssResult = parseAsCss(cssText);
+    auto svgResult = TransformParser::Parse(svgText);
+    ASSERT_THAT(cssResult, NoParseError());
+    ASSERT_THAT(svgResult, NoParseError());
+    EXPECT_THAT(cssResult.result(), TransformEq(svgResult.result()));
+  }
 }
 
 /**
