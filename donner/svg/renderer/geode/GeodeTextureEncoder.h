@@ -129,8 +129,9 @@ public:
     Box2d destRect;
     /// Source UV rectangle in [0,1] × [0,1]. Default = entire texture.
     Box2d srcRect = Box2d({0.0, 0.0}, {1.0, 1.0});
-    /// Maps `destRect`'s space to target pixels; the MVP must apply the same mapping. Nearest
-    /// sampling inverts it to find the source texel under each pixel center.
+    /// Maps `destRect`'s space to target pixels; the MVP must apply the same mapping. Linear,
+    /// nearest, cubic, and anchored sampling invert it to find the source texel under each pixel
+    /// center.
     Transform2d targetFromLocal;
     /// Overall opacity multiplier in [0, 1]. Combined with the sampled
     /// alpha inside the fragment shader.

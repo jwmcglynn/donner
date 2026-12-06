@@ -330,18 +330,19 @@ void GeodeTextureEncoder::BuildClipFromLocal(const Transform2d& targetFromLocal,
 
 namespace {
 
-/// Fills the texel mapping that nearest and anchored sampling read from the uniforms. Returns
-/// false when the mapping cannot be built, and true without changes for the other filters.
+/// Fills the texel mapping that linear, nearest, cubic, and anchored sampling read from the
+/// uniforms. Returns false when the mapping cannot be built, and true without changes for
+/// pixelated sampling.
 bool FillTexelMapping(gpu::Device& device, const gpu::Texture& texture, const float mvp[16],
                       uint32_t targetWidth, uint32_t targetHeight,
                       const GeodeTextureEncoder::QuadParams& params, Uniforms& u) {
   using Filter = GeodeTextureEncoder::Filter;
-  if (params.filter != Filter::Nearest && params.filter != Filter::Anchored) {
+  if (params.filter == Filter::Pixelated) {
     return true;
   }
 #ifndef NDEBUG
-  // Nearest and anchored sampling map pixels back through targetFromLocal, which must be the
-  // mapping the MVP rasterizes the quad with.
+  // Linear, nearest, cubic, and anchored sampling map pixels back through targetFromLocal, which
+  // must be the mapping the MVP rasterizes the quad with.
   float expectedMvp[16];
   GeodeTextureEncoder::BuildClipFromLocal(params.targetFromLocal, targetWidth, targetHeight,
                                           expectedMvp);
@@ -358,9 +359,9 @@ bool FillTexelMapping(gpu::Device& device, const gpu::Texture& texture, const fl
   if (descriptor.hasError()) {
     return false;
   }
-  return params.filter == Filter::Nearest
-             ? FillNearestTexelRows(params, descriptor.result().size, u)
-             : FillAnchoredTexelRows(params, descriptor.result().size, u);
+  return params.filter == Filter::Anchored
+             ? FillAnchoredTexelRows(params, descriptor.result().size, u)
+             : FillNearestTexelRows(params, descriptor.result().size, u);
 }
 
 /// The sampler a quad with \p params samples its source through.

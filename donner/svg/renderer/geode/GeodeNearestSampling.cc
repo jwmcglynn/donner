@@ -35,10 +35,11 @@ std::optional<FloatAffine> InvertScaleTranslate(const FloatAffine& ts) {
   }
   const float invX = 1.0f / ts.sx;
   const float invY = 1.0f / ts.sy;
-  if (!std::isfinite(invX) || !std::isfinite(invY)) {
+  const FloatAffine inverse{invX, 0.0f, 0.0f, invY, -ts.tx * invX, -ts.ty * invY};
+  if (!inverse.isFinite()) {
     return std::nullopt;
   }
-  return FloatAffine{invX, 0.0f, 0.0f, invY, -ts.tx * invX, -ts.ty * invY};
+  return inverse;
 }
 
 /// The inverse of a skewed transform, as tiny-skia's `Transform::invert` computes it: a double
