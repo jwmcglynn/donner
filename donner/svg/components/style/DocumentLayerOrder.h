@@ -13,7 +13,8 @@ namespace donner::svg::components {
 /// Frozen author layer ranks for one cascade pass.
 class DocumentLayerOrder {
 public:
-  /// Creates a pass-owned order. Returns null when no CSS author sheet carries layer syntax.
+  /// Creates a pass-owned order. Returns null when no CSS author sheet carries layer syntax and
+  /// there is at most one stylesheet.
   static std::unique_ptr<DocumentLayerOrder> Build(const Registry& registry);
   ~DocumentLayerOrder();
 
@@ -43,7 +44,7 @@ public:
   /// Attached sheets in source order, including on the frame after the last layer is removed.
   static std::vector<Entity> StylesheetsInDocumentOrder(const Registry& registry);
 
-  /// Author and UA sheets in live tree order when layering is active.
+  /// Author and UA sheets in live tree order when layering is active or multiple sheets exist.
   std::span<const Entity> stylesheets() const UTILS_LIFETIME_BOUND;
 
   /// Reports a bounded diagnostic when a layer or import exceeded a document limit.

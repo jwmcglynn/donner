@@ -324,22 +324,88 @@ TEST(RendererAnimationPathValue, FrozenPartialToOnlyRebuildsInactivePathLayer) {
 }
 
 TEST(RendererAnimationPathValue, InvalidCssPathRemainsUnavailableToMotion) {
-  for (bool animate : {false, true}) {
-    SCOPED_TRACE(animate);
+  auto makeBody = [](bool animate) {
     const std::string animation =
         animate ? "<animate attributeName='d' to='M0 0L24 0' dur='2s'/>" : "";
-    auto document = instantiateSubtree(
-        "<style>#route {d:invalid;}</style><path id='route' d='M0 0L16 0' stroke='red'>" +
-            animation +
-            "</path><rect width='4' height='4'><animateMotion dur='2s'>"
-            "<mpath href='#route'/></animateMotion></rect>",
-        parser::SVGParser::Options(), Vector2i(32, 16));
-    auto expected = instantiateSubtree("<rect width='4' height='4'/>", parser::SVGParser::Options(),
-                                       Vector2i(32, 16));
-    document.setTime(1);
-    editor::tests::CompareBitmapToBitmap(
-        RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
-        "invalid-css-motion-parity", editor::tests::PixelmatchIdentityParams());
+    return "<path id='route' d='M0 0L16 0' stroke='red'>" + animation +
+           "</path><rect width='4' height='4'><animateMotion dur='2s'>"
+           "<mpath href='#route'/></animateMotion></rect>";
+  };
+
+  // Normal later-stage invalid CSS path values override the presentation attribute: unavailable
+  // when unanimated or before a discrete to-animation midpoint, and matching `d: none` once the
+  // animation origin (`Specificity::Animation`) takes effect.
+  for (const std::string_view styleRule :
+       {"#route {d:\"invalid\";}", "#route {--bad:invalid;d:var(--bad);}"}) {
+    {
+      SCOPED_TRACE(std::string(styleRule) + " animate=false");
+      auto document =
+          instantiateSubtree("<style>" + std::string(styleRule) + "</style>" + makeBody(false),
+                             parser::SVGParser::Options(), Vector2i(32, 16));
+      auto expected = instantiateSubtree("<rect width='4' height='4'/>",
+                                         parser::SVGParser::Options(), Vector2i(32, 16));
+      document.setTime(1);
+      editor::tests::CompareBitmapToBitmap(
+          RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
+          "invalid-css-motion-parity", editor::tests::PixelmatchIdentityParams());
+    }
+
+    {
+      SCOPED_TRACE(std::string(styleRule) + " animate=true");
+      auto document =
+          instantiateSubtree("<style>" + std::string(styleRule) + "</style>" + makeBody(true),
+                             parser::SVGParser::Options(), Vector2i(32, 16));
+      auto expectedEmpty = instantiateSubtree("<rect width='4' height='4'/>",
+                                              parser::SVGParser::Options(), Vector2i(32, 16));
+      document.setTime(0.5);
+      editor::tests::CompareBitmapToBitmap(
+          RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expectedEmpty),
+          "invalid-css-motion-pre-midpoint", editor::tests::PixelmatchIdentityParams());
+
+      auto expectedNone = instantiateSubtree("<style>#route {d:none;}</style>" + makeBody(true),
+                                             parser::SVGParser::Options(), Vector2i(32, 16));
+      document.setTime(1);
+      expectedNone.setTime(1);
+      editor::tests::CompareBitmapToBitmap(
+          RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expectedNone),
+          "invalid-css-motion-post-midpoint", editor::tests::PixelmatchIdentityParams());
+    }
+  }
+
+  // `!important` later-stage invalid CSS path values outrank `Specificity::Animation`, keeping
+  // `#route` unavailable to both rendering and `<mpath>` even with `<animate attributeName='d'>`.
+  for (const std::string_view styleRule :
+       {"#route {d:\"invalid\" !important;}", "#route {--bad:invalid;d:var(--bad) !important;}"}) {
+    for (bool animate : {false, true}) {
+      SCOPED_TRACE(std::string(styleRule) + " animate=" + (animate ? "true" : "false"));
+      auto document =
+          instantiateSubtree("<style>" + std::string(styleRule) + "</style>" + makeBody(animate),
+                             parser::SVGParser::Options(), Vector2i(32, 16));
+      auto expected = instantiateSubtree("<rect width='4' height='4'/>",
+                                         parser::SVGParser::Options(), Vector2i(32, 16));
+      document.setTime(1);
+      editor::tests::CompareBitmapToBitmap(
+          RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
+          "important-invalid-css-motion-parity", editor::tests::PixelmatchIdentityParams());
+    }
+  }
+
+  // Parse-time invalid CSS `d` is discarded before cascade selection, so rendering and `<mpath>`
+  // both fall back cleanly to the presentation attribute.
+  for (const std::string_view styleRule :
+       {"#route {d:invalid;}", "#route {d:invalid !important;}"}) {
+    for (bool animate : {false, true}) {
+      SCOPED_TRACE(std::string(styleRule) + " animate=" + (animate ? "true" : "false"));
+      const std::string body = makeBody(animate);
+      auto document = instantiateSubtree("<style>" + std::string(styleRule) + "</style>" + body,
+                                         parser::SVGParser::Options(), Vector2i(32, 16));
+      auto expected = instantiateSubtree(body, parser::SVGParser::Options(), Vector2i(32, 16));
+      document.setTime(1);
+      expected.setTime(1);
+      editor::tests::CompareBitmapToBitmap(
+          RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
+          "discarded-invalid-css-d-motion-fallback", editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 

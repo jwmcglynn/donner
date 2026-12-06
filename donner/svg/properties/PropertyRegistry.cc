@@ -3489,6 +3489,13 @@ bool PropertyRegistry::operator==(const PropertyRegistry& other) const {
       return false;
     }
   }
+  const bool lhsEmpty = !inlineDeferredDiagnostics_ || inlineDeferredDiagnostics_->empty();
+  const bool rhsEmpty =
+      !other.inlineDeferredDiagnostics_ || other.inlineDeferredDiagnostics_->empty();
+  if (lhsEmpty != rhsEmpty ||
+      (!lhsEmpty && *inlineDeferredDiagnostics_ != *other.inlineDeferredDiagnostics_)) {
+    return false;
+  }
   return true;
 }
 
@@ -3758,6 +3765,11 @@ std::size_t PropertyRegistry::complexPropertyBytes() const {
   if (hasSharedDeclarations) {
     SaturatingAdd(result, PendingDeclarationBytes(unparsedProperties));
   }
+  if (inlineDeferredDiagnostics_) {
+    for (const auto& diagnostic : *inlineDeferredDiagnostics_) {
+      SaturatingAdd(result, sizeof(ParseDiagnostic) + diagnostic.reason.size());
+    }
+  }
   return result;
 }
 
@@ -4017,14 +4029,98 @@ namespace {
 
 bool ParseExpandedVariable(PropertyRegistry& properties, const css::Declaration& declaration,
                            const parser::UnparsedProperty& winner) {
-  if (winner.variableFromPresentation && RequiresCssLengthUnits(declaration.name)) {
-    const auto* parse = kProperties.find(declaration.name);
-    UTILS_RELEASE_ASSERT(parse);
-    return !(*parse)(properties, parser::PropertyParseFnParams::Create(
-                                     declaration, winner.specificity,
-                                     parser::PropertyParseBehavior::AllowUserUnits));
+  if (winner.variableFromPresentation) {
+    if (const auto* parse = kProperties.find(declaration.name)) {
+      if (RequiresCssLengthUnits(declaration.name)) {
+        return !(*parse)(properties, parser::PropertyParseFnParams::Create(
+                                         declaration, winner.specificity,
+                                         parser::PropertyParseBehavior::AllowUserUnits));
+      }
+    } else if (declaration.name != "flood-color" && declaration.name != "stop-color" &&
+               declaration.name != "lighting-color" &&
+               kValidPresentationAttributes.contains(declaration.name)) {
+      return true;
+    }
   }
   return !properties.parseProperty(declaration, winner.specificity);
+}
+
+using DeferredPropertyValidateFn =
+    std::optional<ParseDiagnostic> (*)(const parser::PropertyParseFnParams& params);
+
+template <typename ResultT>
+std::optional<ParseDiagnostic> DiagnosticIfError(ParseResult<ResultT>&& result) {
+  return result.hasError() ? std::optional(std::move(result.error())) : std::nullopt;
+}
+
+std::optional<ParseDiagnostic> ValidateDeferredUserUnitLength(
+    const parser::PropertyParseFnParams& params) {
+  return DiagnosticIfError(parser::ParseLengthPercentage(params.components(), true));
+}
+
+std::optional<ParseDiagnostic> ValidateDeferredUserUnitLengthOrAuto(
+    const parser::PropertyParseFnParams& params) {
+  return DiagnosticIfError(parser::ParseLengthPercentageOrAuto(params.components(), true));
+}
+
+std::optional<ParseDiagnostic> ValidateDeferredAlpha(const parser::PropertyParseFnParams& params) {
+  return DiagnosticIfError(parser::ParseAlphaValue(params.components()));
+}
+
+constexpr std::array<std::pair<std::string_view, DeferredPropertyValidateFn>, 13>
+    kDeferredPropertyValidators{{
+        {"d",
+         [](const parser::PropertyParseFnParams& params) {
+           return DiagnosticIfError(parser::ParsePathDataProperty(params.components()));
+         }},
+        {"transform",
+         [](const parser::PropertyParseFnParams& params) {
+           return DiagnosticIfError(parser::CssTransformParser::Parse(params.components()));
+         }},
+        {"flood-opacity", ValidateDeferredAlpha},
+        {"stop-opacity", ValidateDeferredAlpha},
+        {"x", ValidateDeferredUserUnitLength},
+        {"y", ValidateDeferredUserUnitLength},
+        {"width", ValidateDeferredUserUnitLength},
+        {"height", ValidateDeferredUserUnitLength},
+        {"cx", ValidateDeferredUserUnitLength},
+        {"cy", ValidateDeferredUserUnitLength},
+        {"r", ValidateDeferredUserUnitLength},
+        {"rx", ValidateDeferredUserUnitLengthOrAuto},
+        {"ry", ValidateDeferredUserUnitLengthOrAuto},
+    }};
+
+DONNER_CONSTEXPR_MAP auto kDeferredValidators = makeCompileTimeMap(kDeferredPropertyValidators);
+
+std::optional<ParseDiagnostic> ValidateDeferredProperty(const css::Declaration& declaration) {
+  const auto params = parser::PropertyParseFnParams::Create(declaration, css::Specificity(),
+                                                            parser::PropertyParseBehavior::Default);
+  if (params.explicitState != PropertyState::NotSet) {
+    return std::nullopt;
+  }
+  const DeferredPropertyValidateFn* validate = kDeferredValidators.find(declaration.name);
+  return validate ? (*validate)(params) : std::nullopt;
+}
+
+void RecordInlineDeferredDiagnostic(
+    std::shared_ptr<const std::vector<ParseDiagnostic>>& diagnostics, std::string_view name,
+    std::optional<ParseDiagnostic> error) {
+  if (!error || kDeferredValidators.find(name) == nullptr) {
+    return;
+  }
+  constexpr std::size_t kMaximumInlineDeferredDiagnostics = 64;
+  constexpr std::size_t kMaximumStyleDiagnosticBytes = 4096;
+  if (diagnostics && diagnostics->size() >= kMaximumInlineDeferredDiagnostics) {
+    return;
+  }
+  if (error->reason.size() > kMaximumStyleDiagnosticBytes) {
+    error->reason =
+        RcString(std::string_view(error->reason).substr(0, kMaximumStyleDiagnosticBytes));
+  }
+  auto next = diagnostics ? std::make_shared<std::vector<ParseDiagnostic>>(*diagnostics)
+                          : std::make_shared<std::vector<ParseDiagnostic>>();
+  next->push_back(std::move(*error));
+  diagnostics = std::move(next);
 }
 
 }  // namespace
@@ -4120,16 +4216,23 @@ void PropertyRegistry::applyResolvedVariableGroup(const parser::UnparsedProperty
 #pragma clang attribute pop
 #endif
 
-void PropertyRegistry::storeDeferredProperty(const css::Declaration& declaration,
-                                             css::Specificity specificity) {
+std::optional<ParseDiagnostic> PropertyRegistry::storeDeferredProperty(
+    const css::Declaration& declaration, css::Specificity specificity) {
+  if (auto error = ValidateDeferredProperty(declaration)) {
+    return error;
+  }
   const auto effective =
       declaration.important ? css::Specificity::Important(specificity) : specificity;
   const auto [previous, inserted] = unparsedProperties.try_emplace(
       declaration.name, parser::UnparsedProperty{declaration, effective});
-  if (!inserted && IsPendingVariable(previous->second) &&
-      previous->second.specificity <= effective) {
-    writeVariableAwareDeclaration(declaration.name, declaration, effective, false, true);
+  if (!inserted && previous->second.specificity <= effective) {
+    if (IsPendingVariable(previous->second) || previous->second.presentationVariable) {
+      writeVariableAwareDeclaration(declaration.name, declaration, effective, false, true);
+    } else {
+      previous->second = parser::UnparsedProperty{declaration, effective};
+    }
   }
+  return std::nullopt;
 }
 
 #if defined(DONNER_APPLE_PENDING_PROPERTY_MINSIZE)
@@ -4180,7 +4283,7 @@ std::optional<ParseDiagnostic> PropertyRegistry::parseProperty(const css::Declar
 
   // Only store unparsed properties if they are valid presentation attribute names.
   if (kValidPresentationAttributes.contains(name)) {
-    storeDeferredProperty(declaration, specificity);
+    return storeDeferredProperty(declaration, specificity);
   } else if (!storeCustomProperty(declaration, specificity)) {
     ParseDiagnostic err;
     err.reason = "Unknown property '" + declaration.name + "'";
@@ -4282,13 +4385,16 @@ bool PropertyRegistry::parseStyle(std::string_view str) {
   }
   for (const auto& declaration : declarations) {
     if (!parseInlineResourceColor(declaration, selectedColors)) {
-      std::ignore = parseProperty(declaration, css::Specificity::StyleAttribute());
+      RecordInlineDeferredDiagnostic(
+          inlineDeferredDiagnostics_, declaration.name,
+          parseProperty(declaration, css::Specificity::StyleAttribute()));
     }
   }
   return true;
 }
 
 void PropertyRegistry::clearStyleAttributeProperties() {
+  inlineDeferredDiagnostics_.reset();
   for (std::size_t index = 0; index < inlineResourceColors_.size(); ++index) {
     reconcileResourceColorMutation(index);
     if (inlineResourceColors_[index]) {
@@ -4548,6 +4654,12 @@ void PropertyRegistry::resolveElementColors(ParseWarningSink& warningSink) {
     if (it != unparsedProperties.end()) {
       unparsedProperties.erase(it);
     }
+  }
+  if (inlineDeferredDiagnostics_) {
+    for (const auto& diagnostic : *inlineDeferredDiagnostics_) {
+      warningSink.add(ParseDiagnostic(diagnostic));
+    }
+    inlineDeferredDiagnostics_.reset();
   }
 }
 

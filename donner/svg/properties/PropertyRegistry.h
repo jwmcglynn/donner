@@ -4,10 +4,12 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <ostream>
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "donner/base/EcsRegistry.h"  // For EntityHandle
 #include "donner/base/FillRule.h"
@@ -930,7 +932,8 @@ public:
   friend std::ostream& operator<<(std::ostream& os, const PropertyRegistry& registry);
 
 private:
-  void storeDeferredProperty(const css::Declaration& declaration, css::Specificity specificity);
+  std::optional<ParseDiagnostic> storeDeferredProperty(const css::Declaration& declaration,
+                                                       css::Specificity specificity);
   void discardSupersededVariableDeclarations();
   void applyResolvedVariableGroup(const parser::UnparsedProperty& original,
                                   const css::Declaration& declaration, PropertyRegistry& resolved,
@@ -968,6 +971,10 @@ private:
 
   /// Inline-origin state is fixed size and independent of the number of declarations.
   std::array<std::optional<InlineResourceColor>, kResourceColorCount> inlineResourceColors_;
+
+  /// Diagnostics from invalid deferred declarations in inline `style=""` attributes, emitted during
+  /// style computation without retaining the invalid declaration in `unparsedProperties`.
+  std::shared_ptr<const std::vector<ParseDiagnostic>> inlineDeferredDiagnostics_;
 
   // Sticky across edits. Variable declarations enter through the parser; removing a declaration
   // may leave this true, which only selects the regular exact check.

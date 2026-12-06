@@ -226,4 +226,17 @@ TEST(SVGRectElementTests, ExplicitAutoRadiiUseOtherAxis) {
   }
 }
 
+TEST(SVGRectElementTests, InvalidAutoWidthHeightPreservesEarlierValidCssLength) {
+  auto fragment = instantiateSubtreeElementAs<SVGRectElement>(R"(
+      <rect width="10" height="20" />
+      <style>
+        rect { width: 50px; height: 60px; }
+        rect { width: auto; height: auto; }
+      </style>
+    )");
+
+  EXPECT_THAT(fragment->computedWidth(), LengthIs(50, Lengthd::Unit::Px));
+  EXPECT_THAT(fragment->computedHeight(), LengthIs(60, Lengthd::Unit::Px));
+}
+
 }  // namespace donner::svg

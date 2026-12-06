@@ -520,9 +520,9 @@ TEST_F(StyleSystemTest, StylesheetSourceIndexCachesEverySheetAcrossElementAnnota
     return AuthoredMatchedRuleSummaries(document.source(), authored);
   };
   const auto expected = ElementsAre(
+      AuthoredMatchedRuleIs(0u, css::Specificity::FromABC(0, 1, 0), ".hit", ".hit { fill: red; }"),
       AuthoredMatchedRuleIs(0u, css::Specificity::FromABC(0, 1, 0), ".hit",
-                            ".hit { stroke: blue; }"),
-      AuthoredMatchedRuleIs(0u, css::Specificity::FromABC(0, 1, 0), ".hit", ".hit { fill: red; }"));
+                            ".hit { stroke: blue; }"));
 
   EXPECT_THAT(authoredMatches(*first), expected);
   EXPECT_EQ(StyleSystem::StylesheetSourceIndexBuildsForTesting(), starts + 2);
@@ -4238,6 +4238,63 @@ TEST_F(StyleSystemTest, ReplacingAndUpdatingStylePreservesPresentationAttributes
                 testing::Optional(testing::DoubleEq(0.4)));
     EXPECT_EQ(target->getComputedStyle(), freshTarget->getComputedStyle());
   }
+}
+
+TEST_F(StyleSystemTest, MultipleStyleElementsCascadeInDocumentOrder) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>rect { fill: red; }</style>
+      <style>rect { fill: green; }</style>
+      <rect id="target" width="10" height="10"/>
+    </svg>
+  )svg");
+
+  const auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 128, 0)));
+}
+
+TEST_F(StyleSystemTest, StyleElementInsertionAndRemovalPreserveDocumentOrder) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style id="s1">rect { fill: red; }</style>
+      <style id="s2">rect { fill: green; }</style>
+      <style id="s3">rect { fill: blue; }</style>
+      <rect id="target" width="10" height="10"/>
+    </svg>
+  )svg");
+
+  const auto target = document.querySelector("#target");
+  auto s1 = document.querySelector("#s1");
+  auto s2 = document.querySelector("#s2");
+  auto s3 = document.querySelector("#s3");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  ASSERT_THAT(s1, testing::Optional(testing::_));
+  ASSERT_THAT(s2, testing::Optional(testing::_));
+  ASSERT_THAT(s3, testing::Optional(testing::_));
+
+  // Initial document order: s1 < s2 < s3 => blue wins.
+  EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 0, 255)));
+
+  // Removing s3 leaves s1 < s2 => green wins.
+  s3->remove();
+  EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 128, 0)));
+
+  // Removing s1 leaves only s2 => green still wins.
+  s1->remove();
+  EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 128, 0)));
+
+  // Inserting a new sheet BEFORE s2 must NOT override s2.
+  auto earlier = SVGStyleElement::Create(document);
+  document.svgElement().insertBefore(earlier, *s2);
+  earlier.setContents("rect { fill: yellow; }");
+  EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 128, 0)));
+
+  // Appending a new sheet AFTER s2 MUST override s2.
+  auto later = SVGStyleElement::Create(document);
+  document.svgElement().appendChild(later);
+  later.setContents("rect { fill: purple; }");
+  EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(128, 0, 128)));
 }
 
 }  // namespace donner::svg::components
