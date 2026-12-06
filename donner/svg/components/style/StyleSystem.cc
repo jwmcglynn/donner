@@ -742,46 +742,6 @@ void ApplyContextualFontSize(const Registry& registry, AnimationResourceBudget* 
   }
 }
 
-/// Properties whose set or explicitly initial local value is kept when the parent's declaration
-/// is more specific.
-constexpr auto kPreservedLocalProperties = std::make_tuple(
-    &PropertyRegistry::fontSize, &PropertyRegistry::fontSizeAdjust, &PropertyRegistry::lineHeight,
-    &PropertyRegistry::textIndent, &PropertyRegistry::color, &PropertyRegistry::fill,
-    &PropertyRegistry::stroke, &PropertyRegistry::colorInterpolation, &PropertyRegistry::opacity,
-    &PropertyRegistry::fillOpacity, &PropertyRegistry::strokeOpacity,
-    &PropertyRegistry::strokeMiterlimit);
-
-template <typename PropertyType>
-std::optional<PropertyType> PreservedLocalValue(const PropertyType& local) {
-  if (local.state == PropertyState::Set || local.state == PropertyState::ExplicitInitial) {
-    return local;
-  }
-  return std::nullopt;
-}
-
-/// Inherit \p parent into \p properties in place, keeping the preserved local values.
-void InheritPreservingLocalValues(PropertyRegistry& properties, const PropertyRegistry& parent,
-                                  PropertyInheritOptions options) {
-  const bool preservesLocalTextIndent =
-      properties.textIndent.state == PropertyState::Set ||
-      properties.textIndent.state == PropertyState::ExplicitInitial;
-  const uint16_t localTextIndentAncestorHops = properties.textIndentAncestorHops;
-  std::apply(
-      [&](auto... members) {
-        auto preserved = std::make_tuple(PreservedLocalValue(properties.*members)...);
-        properties.inherit(parent, options);
-        std::apply(
-            [&](auto&... values) {
-              ((values ? void(properties.*members = std::move(*values)) : void()), ...);
-            },
-            preserved);
-      },
-      kPreservedLocalProperties);
-  if (preservesLocalTextIndent) {
-    properties.textIndentAncestorHops = localTextIndentAncestorHops;
-  }
-}
-
 struct ShadowedElementAdapter {
   ShadowedElementAdapter(const Registry& registry, Entity treeEntity, Entity dataEntity,
                          bool* subjectOnly = nullptr, bool* tagOnly = nullptr)
@@ -3382,7 +3342,7 @@ void StyleSystem::inheritProperties(const Registry& registry, Entity parent,
   const PropertyInheritOptions inheritOptions = registry.all_of<DoNotInheritFillOrStrokeTag>(parent)
                                                     ? PropertyInheritOptions::NoPaint
                                                     : PropertyInheritOptions::All;
-  InheritPreservingLocalValues(properties, *parentStyleComponent.properties(), inheritOptions);
+  properties.inherit(*parentStyleComponent.properties(), inheritOptions);
 }
 
 void StyleSystem::resolveRelativeFontProperties(const Registry& registry, Entity parent,
