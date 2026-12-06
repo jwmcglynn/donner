@@ -502,6 +502,44 @@ test("native overlay pixelmatch retains a one-pixel artwork regression", () => {
   assert.equal(rejected.matched, false, rejected.detail);
   assert.ok([rejected.failureActual, rejected.failureExpected, rejected.diff].every(existsSync));
 
+  const greenPolygon = PNG.sync.read(baseline);
+  const greenOffset = (90 * greenPolygon.width + 500) * 4 + 1;
+  greenPolygon.data[greenOffset] += 1;
+  const greenAccepted = compareOverlayBitmap(
+    PNG.sync.write(greenPolygon),
+    kOverlayGolden,
+    outputDir,
+    hostileEnvironment,
+  );
+  assert.equal(greenAccepted.matched, true, greenAccepted.detail);
+
+  const oppositeChannels = PNG.sync.read(baseline);
+  const oppositeOffset = (39 * oppositeChannels.width + 288) * 4;
+  oppositeChannels.data[oppositeOffset + 1] += 1;
+  oppositeChannels.data[oppositeOffset + 2] -= 1;
+  const oppositeAccepted = compareOverlayBitmap(
+    PNG.sync.write(oppositeChannels),
+    kOverlayGolden,
+    outputDir,
+    hostileEnvironment,
+  );
+  assert.equal(oppositeAccepted.matched, true, oppositeAccepted.detail);
+
+  greenPolygon.data[greenOffset] += 1;
+  const greenRejectedDir = path.join(outputDir, "green-2lsb");
+  const greenRejected = compareOverlayBitmap(
+    PNG.sync.write(greenPolygon),
+    kOverlayGolden,
+    greenRejectedDir,
+    hostileEnvironment,
+  );
+  assert.equal(greenRejected.matched, false, greenRejected.detail);
+  assert.ok(
+    [greenRejected.failureActual, greenRejected.failureExpected, greenRejected.diff].every(
+      existsSync,
+    ),
+  );
+
   const changed = PNG.sync.read(baseline);
   const artworkOffset = (80 * changed.width + 100) * 4;
   changed.data.set([255, 0, 0, 255], artworkOffset);
