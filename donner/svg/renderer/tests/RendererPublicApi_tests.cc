@@ -9804,5 +9804,151 @@ TEST(RendererPublicApiTest, StrokeOnPath) {
   EXPECT_THAT(farAway, IsTransparent());
 }
 
+// A warm renderer that has already drawn a document must reflect edits to a context element's
+// stroke or fill paint (pattern, gradient, or solid) inside shared markers using `context-stroke`
+// or `context-fill`.
+TEST(RendererPublicApiTest, WarmRendererUpdatesSharedMarkerContextPaintAfterEdit) {
+  struct ContextPaintEditCase {
+    std::string_view name;
+    std::string_view markerFillAttr;
+    std::string_view editedAttr;
+    std::string_view initialPaint;
+    std::string_view secondPaint;
+    std::string_view updatedPaint;
+  };
+  const std::array<ContextPaintEditCase, 6> cases = {{
+      {"context_stroke_pattern_to_pattern", "context-stroke", "stroke", "url(#p)", "url(#q)",
+       "url(#q)"},
+      {"context_stroke_pattern_to_gradient", "context-stroke", "stroke", "url(#p)", "url(#q)",
+       "url(#g)"},
+      {"context_stroke_pattern_to_solid", "context-stroke", "stroke", "url(#p)", "url(#q)",
+       "#20a040"},
+      {"context_stroke_solid_to_pattern", "context-stroke", "stroke", "#d02020", "url(#q)",
+       "url(#q)"},
+      {"context_fill_pattern_to_pattern", "context-fill", "fill", "url(#p)", "url(#q)", "url(#q)"},
+      {"context_fill_gradient_to_pattern", "context-fill", "fill", "url(#g)", "url(#q)", "url(#q)"},
+  }};
+
+  const auto buildSvg = [](const ContextPaintEditCase& testCase, std::string_view firstPaint) {
+    std::string svg;
+    svg.append(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">
+        <defs>
+          <pattern id="p" width="8" height="8" patternUnits="userSpaceOnUse">
+            <rect width="8" height="8" fill="#d02020"/>
+            <rect width="4" height="4" fill="#ffe040"/>
+          </pattern>
+          <pattern id="q" width="8" height="8" patternUnits="userSpaceOnUse">
+            <rect width="8" height="8" fill="#2040d0"/>
+            <rect x="4" y="4" width="4" height="4" fill="#40e0ff"/>
+          </pattern>
+          <linearGradient id="g" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0" stop-color="#20c060"/>
+            <stop offset="1" stop-color="#9020c0"/>
+          </linearGradient>
+          <marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5"
+                  markerUnits="userSpaceOnUse">
+            <rect width="10" height="10" fill=")svg");
+    svg.append(testCase.markerFillAttr);
+    svg.append(R"svg("/>
+          </marker>
+        </defs>
+        <path id="first" d="M 16 14 L 88 24" stroke-width="6" )svg");
+    svg.append(testCase.editedAttr);
+    svg.append("=\"");
+    svg.append(firstPaint);
+    svg.append(R"svg(" marker-end="url(#m)"/>
+        <path id="second" d="M 16 46 L 88 56" stroke-width="6" )svg");
+    svg.append(testCase.editedAttr);
+    svg.append("=\"");
+    svg.append(testCase.secondPaint);
+    svg.append(R"svg(" marker-end="url(#m)"/>
+      </svg>)svg");
+    return svg;
+  };
+
+  for (const ContextPaintEditCase& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument warmDoc = ParseDocument(buildSvg(testCase, testCase.initialPaint));
+    Renderer warmRenderer;
+    warmRenderer.draw(warmDoc);
+    warmRenderer.draw(warmDoc);
+    const RendererBitmap beforeEdit = NormalizeSnapshot(warmRenderer.takeSnapshot());
+
+    auto first = warmDoc.querySelector("#first");
+    ASSERT_THAT(first, testing::Optional(_));
+    first->setAttribute(testCase.editedAttr, testCase.updatedPaint);
+    warmRenderer.draw(warmDoc);
+    const RendererBitmap afterEdit = NormalizeSnapshot(warmRenderer.takeSnapshot());
+
+    EXPECT_THAT(PixelAt(beforeEdit, 88, 24), testing::Not(IsTransparent()));
+    EXPECT_THAT(PixelAt(afterEdit, 88, 24), testing::Not(IsTransparent()));
+    EXPECT_THAT(PixelAt(afterEdit, 88, 24), testing::Ne(PixelAt(beforeEdit, 88, 24)));
+
+    SVGDocument freshDoc = ParseDocument(buildSvg(testCase, testCase.updatedPaint));
+    Renderer freshRenderer;
+    freshRenderer.draw(freshDoc);
+
+    std::string caseName = "warm_marker_";
+    caseName.append(testCase.name);
+    editor::tests::CompareBitmapToBitmap(afterEdit, freshRenderer.takeSnapshot(), caseName,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // Also cover `<line>` with default `markerUnits="strokeWidth"` and `objectBoundingBox`
+  // patterns across shared `context-stroke` markers.
+  {
+    const auto buildLineSvg = [](std::string_view firstStroke) {
+      std::string svg;
+      svg.append(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">
+          <defs>
+            <pattern id="p" width="0.5" height="0.5" patternUnits="objectBoundingBox">
+              <rect width="64" height="64" fill="#d02020"/>
+              <rect width="4" height="4" fill="#ffe040"/>
+            </pattern>
+            <pattern id="q" width="0.5" height="0.5" patternUnits="objectBoundingBox">
+              <rect width="64" height="64" fill="#2040d0"/>
+              <rect x="4" y="4" width="4" height="4" fill="#40e0ff"/>
+            </pattern>
+            <marker id="m" markerWidth="4" markerHeight="4" refX="2" refY="2">
+              <rect width="4" height="4" fill="context-stroke"/>
+            </marker>
+          </defs>
+          <line id="first" x1="16" y1="14" x2="88" y2="24" stroke=")svg");
+      svg.append(firstStroke);
+      svg.append(R"svg(" stroke-width="4" marker-end="url(#m)"/>
+          <line id="second" x1="16" y1="46" x2="88" y2="56" stroke="url(#q)"
+                stroke-width="4" marker-end="url(#m)"/>
+        </svg>)svg");
+      return svg;
+    };
+
+    SVGDocument warmDoc = ParseDocument(buildLineSvg("url(#p)"));
+    Renderer warmRenderer;
+    warmRenderer.draw(warmDoc);
+    warmRenderer.draw(warmDoc);
+    const RendererBitmap beforeEdit = NormalizeSnapshot(warmRenderer.takeSnapshot());
+
+    auto first = warmDoc.querySelector("#first");
+    ASSERT_THAT(first, testing::Optional(_));
+    first->setAttribute("stroke", "url(#q)");
+    warmRenderer.draw(warmDoc);
+    const RendererBitmap afterEdit = NormalizeSnapshot(warmRenderer.takeSnapshot());
+
+    EXPECT_THAT(PixelAt(beforeEdit, 88, 24), testing::Not(IsTransparent()));
+    EXPECT_THAT(PixelAt(afterEdit, 88, 24), testing::Not(IsTransparent()));
+    EXPECT_THAT(PixelAt(afterEdit, 88, 24), testing::Ne(PixelAt(beforeEdit, 88, 24)));
+
+    SVGDocument freshDoc = ParseDocument(buildLineSvg("url(#q)"));
+    Renderer freshRenderer;
+    freshRenderer.draw(freshDoc);
+
+    editor::tests::CompareBitmapToBitmap(afterEdit, freshRenderer.takeSnapshot(),
+                                         "warm_marker_line_stroke_width_obb_pattern",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
