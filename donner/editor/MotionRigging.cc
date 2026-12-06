@@ -120,6 +120,17 @@ std::vector<svg::SVGElement> CollectBindableSiblings(const std::vector<svg::SVGE
   return result;
 }
 
+void UpdateBoneRigHover(const std::optional<std::pair<svg::SVGElement, Vector2d>>& snap,
+                        std::optional<svg::SVGElement>& hoverParent, Vector2d& hoverTipDoc) {
+  if (snap) {
+    hoverParent = snap->first;
+    hoverTipDoc = snap->second;
+  } else {
+    hoverParent.reset();
+    hoverTipDoc = Vector2d::Zero();
+  }
+}
+
 }  // namespace
 
 void EditorShell::clearBoneRigDraft() {
@@ -133,15 +144,17 @@ bool EditorShell::handleBoneRigPointer(bool eligible) {
     return false;
   }
   refreshMotionHandles();
+  if (eligible) {
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+  }
   const auto& view = interactionController_.viewport();
   const Vector2d mouseDoc = view.screenToDocument({ImGui::GetMousePos().x, ImGui::GetMousePos().y});
-  const auto snap = FindSnapBoneTip(motionHandles_, view, mouseDoc);
-  boneRigHoverParent_ = snap ? std::optional<svg::SVGElement>(snap->first) : std::nullopt;
-  boneRigHoverTipDoc_ = snap ? snap->second : Vector2d::Zero();
+  UpdateBoneRigHover(FindSnapBoneTip(motionHandles_, view, mouseDoc), boneRigHoverParent_,
+                     boneRigHoverTipDoc_);
 
   if (IsPlainLeftPress(eligible)) {
     boneRigDraft_ = BoneRigDraft{
-        .startDoc = snap ? snap->second : mouseDoc,
+        .startDoc = boneRigHoverParent_ ? boneRigHoverTipDoc_ : mouseDoc,
         .endDoc = mouseDoc,
         .parentBone = boneRigHoverParent_,
         .active = true,
@@ -155,8 +168,9 @@ bool EditorShell::handleBoneRigPointer(bool eligible) {
   if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
     const BoneRigDraft finished = *boneRigDraft_;
     boneRigDraft_.reset();
-    if (view.documentToScreen(finished.startDoc).distance(view.documentToScreen(finished.endDoc)) >=
-        kMinBoneLengthScreenPx) {
+    const double dragLen =
+        view.documentToScreen(finished.startDoc).distance(view.documentToScreen(finished.endDoc));
+    if (dragLen >= kMinBoneLengthScreenPx) {
       (void)commitNewBone(finished.startDoc, finished.endDoc, finished.parentBone);
     }
   }
@@ -208,6 +222,7 @@ bool EditorShell::commitNewBone(const Vector2d& startDoc, const Vector2d& endDoc
   motionHandleVersion_ = 0;
   motionTarget_ = *result.boneElement;
   motionPoseActive_ = true;
+  motionRecording_ = true;
   motionSelectionToSync_ = false;
   window_.wakeEventLoop();
   return true;
