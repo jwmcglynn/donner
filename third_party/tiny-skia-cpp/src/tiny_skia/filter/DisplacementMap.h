@@ -10,6 +10,14 @@ namespace tiny_skia::filter {
 /// Channel selector for feDisplacementMap.
 enum class DisplacementChannel : std::uint8_t { R, G, B, A };
 
+/// 2x2 linear mapping from normalized channel deltas `(xCh - 0.5, yCh - 0.5)` to pixel offsets.
+struct DisplacementScaleMatrix {
+  double xx = 0.0;  ///< Output x pixel offset per unit x-channel delta.
+  double xy = 0.0;  ///< Output x pixel offset per unit y-channel delta.
+  double yx = 0.0;  ///< Output y pixel offset per unit x-channel delta.
+  double yy = 0.0;  ///< Output y pixel offset per unit y-channel delta.
+};
+
 /**
  * Apply displacement mapping: displaces pixels from \p src using channel values from \p map.
  *
@@ -27,14 +35,6 @@ enum class DisplacementChannel : std::uint8_t { R, G, B, A };
  * @param xCh Channel from map to use for X displacement.
  * @param yCh Channel from map to use for Y displacement.
  */
-/// 2x2 linear mapping from normalized channel deltas `(xCh - 0.5, yCh - 0.5)` to pixel offsets.
-struct DisplacementScaleMatrix {
-  double xx = 0.0;  ///< Output x pixel offset per unit x-channel delta.
-  double xy = 0.0;  ///< Output x pixel offset per unit y-channel delta.
-  double yx = 0.0;  ///< Output y pixel offset per unit x-channel delta.
-  double yy = 0.0;  ///< Output y pixel offset per unit y-channel delta.
-};
-
 void displacementMap(const Pixmap& src, const Pixmap& map, Pixmap& dst, double scale,
                      DisplacementChannel xCh, DisplacementChannel yCh);
 
