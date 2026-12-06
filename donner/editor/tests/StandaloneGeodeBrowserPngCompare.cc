@@ -76,10 +76,11 @@ TEST(StandaloneGeodeBrowserPngCompare, CanvasMatchesGolden) {
 
   const char* goldenPath = std::getenv("DONNER_GOLDEN_PNG");
   ASSERT_NE(goldenPath, nullptr) << "DONNER_GOLDEN_PNG must name the committed reference";
-  // In overlay mode, one channel differs by one in a retained browser overlay capture across
-  // runners. Keep zero mismatched pixels and include every edge pixel.
+  // In overlay mode, per-channel 1-LSB rounding differs across Metal/WebGPU runners (up to
+  // ~0.0051 in toe-corrected OKLab HyAB on mid-tone green/blue/dark overlay pixels, while a
+  // 2-LSB step exceeds 0.0058). Keep zero mismatched pixels and include every edge pixel.
   const BitmapGoldenCompareParams params = mode == "overlay"
-                                               ? ApprovedPixelToleranceParams(0.004f, 0, true)
+                                               ? ApprovedPixelToleranceParams(0.0055f, 0, true)
                                                : PixelmatchIdentityParams();
   CompareBitmapToGolden(*actual, goldenPath, "browser_pixel_golden", params);
 }
