@@ -8,9 +8,11 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/OwnerMeasuredViewportContext.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/core/FontMetricsProvider.h"
@@ -1135,6 +1137,48 @@ TEST_F(LayoutSystemTest, CreateShadowSizedElementComponentReturnsFalseWhenNotMai
       registry, shadowEntity, document.querySelector("#u")->entityHandle(),
       document.querySelector("#sym")->unsafeEntityHandle().entity(),
       ShadowBranchType::OffscreenFill, warningSink));
+}
+
+TEST_F(LayoutSystemTest, ShadowSymbolViewBoxUsesComputedShadowSizedBounds) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <defs>
+        <symbol id="sym-no-vb"/>
+        <symbol id="sym-with-vb" viewBox="0 0 40 20"/>
+      </defs>
+      <use id="u1" href="#sym-no-vb" width="150" height="100"/>
+      <use id="u2" href="#sym-with-vb" width="150" height="100"/>
+    </svg>
+  )");
+
+  auto& registry = document.registry();
+  ParseWarningSink warningSink;
+
+  const Entity use1 = document.querySelector("#u1")->unsafeEntityHandle().entity();
+  const Entity symNoVb = document.querySelector("#sym-no-vb")->unsafeEntityHandle().entity();
+  const Entity shadowNoVb = registry.create();
+  registry.emplace<::donner::components::TreeComponent>(shadowNoVb,
+                                                        xml::XMLQualifiedNameRef("symbol"));
+  registry.emplace<ShadowEntityComponent>(shadowNoVb, symNoVb);
+  registry.get<::donner::components::TreeComponent>(use1).appendChild(registry, shadowNoVb);
+  ASSERT_TRUE(layoutSystem.createShadowSizedElementComponent(registry, shadowNoVb,
+                                                             EntityHandle(registry, use1), symNoVb,
+                                                             ShadowBranchType::Main, warningSink));
+  EXPECT_THAT(layoutSystem.getViewBox(EntityHandle(registry, shadowNoVb)),
+              BoxEq(Vector2d(0, 0), Vector2d(150, 100)));
+
+  const Entity use2 = document.querySelector("#u2")->unsafeEntityHandle().entity();
+  const Entity symWithVb = document.querySelector("#sym-with-vb")->unsafeEntityHandle().entity();
+  const Entity shadowWithVb = registry.create();
+  registry.emplace<::donner::components::TreeComponent>(shadowWithVb,
+                                                        xml::XMLQualifiedNameRef("symbol"));
+  registry.emplace<ShadowEntityComponent>(shadowWithVb, symWithVb);
+  registry.get<::donner::components::TreeComponent>(use2).appendChild(registry, shadowWithVb);
+  ASSERT_TRUE(layoutSystem.createShadowSizedElementComponent(
+      registry, shadowWithVb, EntityHandle(registry, use2), symWithVb, ShadowBranchType::Main,
+      warningSink));
+  EXPECT_THAT(layoutSystem.getViewBox(EntityHandle(registry, shadowWithVb)),
+              BoxEq(Vector2d(0, 0), Vector2d(40, 20)));
 }
 
 // --- transform-origin with keywords ---

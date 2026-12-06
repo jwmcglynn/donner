@@ -122,6 +122,23 @@ bool IsInstanceCopy(const Registry& registry, Entity entity) {
   return entity == ExternalUseInstanceRoot(registry) && type && type->type() == ElementType::Symbol;
 }
 
+bool IsSizedElementEmpty(const Registry& registry, Entity treeEntity, EntityHandle dataHandle) {
+  if (const auto* shadowSizedElement =
+          registry.try_get<ComputedShadowSizedElementComponent>(treeEntity)) {
+    return shadowSizedElement->bounds.isEmpty();
+  }
+  if (const auto* sizedElement = registry.try_get<ComputedSizedElementComponent>(treeEntity)) {
+    return sizedElement->bounds.isEmpty();
+  }
+  if (const auto* shadowSizedElement = dataHandle.try_get<ComputedShadowSizedElementComponent>()) {
+    return shadowSizedElement->bounds.isEmpty();
+  }
+  if (const auto* sizedElement = dataHandle.try_get<ComputedSizedElementComponent>()) {
+    return sizedElement->bounds.isEmpty();
+  }
+  return false;
+}
+
 /**
  * Creates a ShadowTreeSystem with a handler for shadow sized element components.
  * This allows LayoutSystem to process shadow sized elements without creating a circular dependency.
@@ -472,19 +489,7 @@ public:
       return std::nullopt;
     }
 
-    bool isEmpty = false;
-
-    // Check for regular sized element component
-    if (const auto* sizedElement = dataHandle.try_get<ComputedSizedElementComponent>()) {
-      isEmpty = sizedElement->bounds.isEmpty();
-    }
-    // Check for shadow sized element component if regular one doesn't exist or is empty
-    else if (const auto* shadowSizedElement =
-                 dataHandle.try_get<ComputedShadowSizedElementComponent>()) {
-      isEmpty = shadowSizedElement->bounds.isEmpty();
-    }
-
-    if (isEmpty) {
+    if (IsSizedElementEmpty(registry_, treeEntity, dataHandle)) {
       return std::nullopt;
     }
 

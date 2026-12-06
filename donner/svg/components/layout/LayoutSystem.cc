@@ -250,36 +250,44 @@ Box2d GetViewBoxInternal(Registry& registry, Entity rootEntity, std::optional<Bo
                          Entity currentEntity) {
   if (const auto* viewBoxComponent = registry.try_get<ComputedViewBoxComponent>(currentEntity)) {
     return viewBoxComponent->viewBox;
-  } else {
-    if (const auto* newViewBox = registry.try_get<ViewBoxComponent>(currentEntity)) {
-      if (newViewBox->viewBox) {
-        return newViewBox->viewBox.value();
-      } else if (currentEntity != rootEntity &&
-                 registry.all_of<SizedElementComponent>(currentEntity)) {
-        const EntityHandle handle(registry, currentEntity);
-        ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-        const ComputedStyleComponent& computedStyle =
-            StyleSystem().computeStyle(handle, disabledSink);
-
-        const ComputedSizedElementComponent& computedSizedElement =
-            LayoutSystem().createComputedSizedElementComponentWithStyle(
-                handle, computedStyle,
-                LayoutSystem::resolveFontMetrics(registry, currentEntity,
-                                                 parentViewBox.value_or(Box2d())),
-                disabledSink);
-        return computedSizedElement.bounds;
-      }
-    }
-
-    if (parentViewBox) {
-      return parentViewBox.value();
-    } else {
-      // No viewBox found, use the document size.
-      const Vector2i documentSize = LayoutSystem().calculateCanvasScaledDocumentSize(
-          registry, LayoutSystem::InvalidSizeBehavior::ZeroSize);
-      return Box2d(Vector2d::Zero(), documentSize);
-    }
   }
+
+  const auto* shadow = registry.try_get<ShadowEntityComponent>(currentEntity);
+  const Entity lightEntity = shadow ? shadow->lightEntity : currentEntity;
+  const auto* newViewBox = registry.try_get<ViewBoxComponent>(lightEntity);
+
+  if (newViewBox && newViewBox->viewBox) {
+    return newViewBox->viewBox.value();
+  }
+
+  if (const auto* shadowSized =
+          registry.try_get<ComputedShadowSizedElementComponent>(currentEntity)) {
+    return Box2d::WithSize(shadowSized->bounds.size());
+  }
+
+  if (newViewBox && lightEntity != rootEntity &&
+      registry.all_of<SizedElementComponent>(lightEntity)) {
+    const EntityHandle handle(registry, currentEntity);
+    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+    const ComputedStyleComponent& computedStyle = StyleSystem().computeStyle(handle, disabledSink);
+
+    const ComputedSizedElementComponent& computedSizedElement =
+        LayoutSystem().createComputedSizedElementComponentWithStyle(
+            handle, computedStyle,
+            LayoutSystem::resolveFontMetrics(registry, currentEntity,
+                                             parentViewBox.value_or(Box2d())),
+            disabledSink);
+    return computedSizedElement.bounds;
+  }
+
+  if (parentViewBox) {
+    return parentViewBox.value();
+  }
+
+  // No viewBox found, use the document size.
+  const Vector2i documentSize = LayoutSystem().calculateCanvasScaledDocumentSize(
+      registry, LayoutSystem::InvalidSizeBehavior::ZeroSize);
+  return Box2d(Vector2d::Zero(), documentSize);
 }
 
 bool IsElementType(EntityHandle entity, ElementType type) {
@@ -815,6 +823,26 @@ Transform2d LayoutSystem::getCanvasFromDocumentTransform(Registry& registry) {
   }
 }
 
+namespace {
+
+Transform2d ComputeShadowEntityContentTransform(LayoutSystem& layoutSystem, EntityHandle entity,
+                                                const ShadowEntityComponent& shadow) {
+  const EntityHandle lightEntity(*entity.registry(), shadow.lightEntity);
+  if (const auto* shadowComputed = entity.try_get<ComputedSizedElementComponent>();
+      shadowComputed && lightEntity.all_of<SizedElementComponent>() &&
+      lightEntity.entity() != entity.registry()->ctx().get<SVGDocumentContext>().rootEntity) {
+    if (lightEntity.get<SizedElementComponent>().applyTranslationForUseElement) {
+      return Transform2d::Translate(shadowComputed->bounds.topLeft);
+    }
+    return layoutSystem.elementContentFromViewBoxTransform(lightEntity, *shadowComputed);
+  }
+  // Descendants of a use instance carry their SVG geometry on the source element.
+  // A nested svg still contributes its own viewport transform inside a referenced group.
+  return layoutSystem.getEntityContentFromEntityTransform(lightEntity);
+}
+
+}  // namespace
+
 Transform2d LayoutSystem::getEntityContentFromEntityTransform(EntityHandle entity) {
   // A `<use>` instance root may carry a ComputedShadowSizedElementComponent, the viewport the use
   // establishes for a referenced <symbol> or <svg>. Same-document instances are shadow tree roots;
@@ -857,10 +885,7 @@ Transform2d LayoutSystem::getEntityContentFromEntityTransform(EntityHandle entit
       return elementContentFromViewBox;
     }
   } else if (const auto* shadow = entity.try_get<ShadowEntityComponent>()) {
-    // Descendants of a use instance carry their SVG geometry on the source element.
-    // A nested svg still contributes its own viewport transform inside a referenced group.
-    return getEntityContentFromEntityTransform(
-        EntityHandle(*entity.registry(), shadow->lightEntity));
+    return ComputeShadowEntityContentTransform(*this, entity, *shadow);
   } else if (entity.all_of<SizedElementComponent>() &&
              entity.registry()->ctx().get<SVGDocumentContext>().rootEntity != entity.entity()) {
     const SizedElementComponent& sizedElement = entity.get<SizedElementComponent>();
@@ -1116,6 +1141,29 @@ bool TransformUsesFontMetrics(const TransformComponent& transform,
   return origin.x.usesFontMetricUnit() || origin.y.usesFontMetricUnit();
 }
 
+void InstantiateShadowSizedElements(LayoutSystem& layoutSystem, Registry& registry,
+                                    ParseWarningSink& warningSink) {
+  for (auto view = registry.view<ShadowEntityComponent, ComputedStyleComponent>();
+       auto entity : view) {
+    if (registry.all_of<ComputedShadowSizedElementComponent>(entity)) {
+      continue;
+    }
+    auto [shadow, style] = view.get(entity);
+    if (!style.properties()) {
+      continue;
+    }
+    const auto* component = registry.try_get<SizedElementComponent>(shadow.lightEntity);
+    if (!component) {
+      continue;
+    }
+    const EntityHandle handle(registry, entity);
+    const FontMetrics fontMetrics = LayoutSystem::resolveFontMetrics(
+        registry, entity, Box2d(), SizedElementUsesFontMetrics(*component, style));
+    layoutSystem.createComputedSizedElementComponentWithStyle(handle, style, fontMetrics,
+                                                              warningSink);
+  }
+}
+
 }  // namespace
 
 void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
@@ -1145,6 +1193,8 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
         registry, entity, Box2d(), SizedElementUsesFontMetrics(component, style));
     createComputedSizedElementComponentWithStyle(handle, style, fontMetrics, warningSink);
   }
+
+  InstantiateShadowSizedElements(*this, registry, warningSink);
 
   for (auto view = registry.view<TransformComponent, ComputedStyleComponent>();
        auto entity : view) {
@@ -1218,15 +1268,28 @@ Box2d LayoutSystem::computeSizeProperties(
 const ComputedSizedElementComponent& LayoutSystem::createComputedSizedElementComponentWithStyle(
     EntityHandle entity, const ComputedStyleComponent& style, FontMetrics fontMetrics,
     ParseWarningSink& warningSink) {
-  SizedElementComponent& sizedElement = entity.get<SizedElementComponent>();
+  EntityHandle lightEntity = entity;
+  if (const auto* shadow = entity.try_get<ShadowEntityComponent>()) {
+    lightEntity = EntityHandle(*entity.registry(), shadow->lightEntity);
+  }
+  SizedElementComponent& sizedElement = lightEntity.get<SizedElementComponent>();
 
+  const Entity rootEntity = entity.registry()->ctx().get<SVGDocumentContext>().rootEntity;
   const Entity parent = entity.get<donner::components::TreeComponent>().parent();
-  const Box2d viewBox = parent != entt::null ? getViewBox(EntityHandle(*entity.registry(), parent))
-                                             : getViewBox(entity);
+  Box2d viewBox;
+  if (parent != entt::null) {
+    viewBox = getViewBox(EntityHandle(*entity.registry(), parent));
+  } else if (entity.entity() != rootEntity) {
+    // Detached shadow roots (such as offscreen <feImage> branches) have no TreeComponent parent;
+    // resolve against the document viewport instead of recursing back into getViewBox(entity).
+    viewBox = getViewBox(EntityHandle(*entity.registry(), rootEntity));
+  } else {
+    viewBox = getViewBox(entity);
+  }
 
-  const Box2d bounds =
-      computeSizeProperties(entity, sizedElement.properties, style.properties()->unparsedProperties,
-                            viewBox, fontMetrics, warningSink);
+  const Box2d bounds = computeSizeProperties(lightEntity, sizedElement.properties,
+                                             style.properties()->unparsedProperties, viewBox,
+                                             fontMetrics, warningSink);
   return entity.emplace_or_replace<ComputedSizedElementComponent>(bounds, viewBox);
 }
 
@@ -1311,6 +1374,11 @@ std::optional<Box2d> LayoutSystem::clipRect(EntityHandle handle) const {
   }
 
   if (const auto* shadow = handle.try_get<ShadowEntityComponent>()) {
+    if (handle.registry()->all_of<ViewBoxComponent>(shadow->lightEntity)) {
+      if (const auto* sizedElement = handle.try_get<ComputedSizedElementComponent>()) {
+        return sizedElement->bounds;
+      }
+    }
     return clipRect(EntityHandle(*handle.registry(), shadow->lightEntity));
   }
 

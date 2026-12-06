@@ -565,7 +565,7 @@ private:
                            const components::LoadedSVGImageComponent& svgImage);
   /// Draw a raster `<image>` placed in, and clipped to, its viewport.
   void drawElementImage(Registry& registry, const components::RenderingInstanceComponent& instance,
-                        const components::ComputedStyleComponent& style,
+                        Entity entity, const components::ComputedStyleComponent& style,
                         const components::LoadedImageComponent& image);
 
   /**
@@ -574,7 +574,7 @@ private:
    * frame is bound. A GPU frame paints nothing and is counted.
    */
   void drawRenderTarget(Registry& registry, const components::RenderingInstanceComponent& instance,
-                        const components::ComputedStyleComponent& style);
+                        Entity entity, const components::ComputedStyleComponent& style);
 
   void drawExternalUse(SVGDocument& subDocument, std::string_view fragment,
                        const components::RenderingInstanceComponent& instance,
