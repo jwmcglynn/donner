@@ -662,7 +662,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     // `color` is already premultiplied; multiplying the whole texel
     // by a scalar mask value keeps that invariant and matches
     // tinyskia's `applyMask` (which uses premultiplied blend-in).
-    return color * maskValue;
+    // Quantize to 8-bit UNORM before blending so direct whole-frame
+    // blends and compositor segment/layer blits (which store the masked
+    // result in an RGBA8Unorm intermediate texture) match on GPUs whose
+    // blend unit retains sub-8-bit source precision.
+    return floor(clamp(color * maskValue, vec4f(0.0), vec4f(1.0)) * 255.0 + 0.5) / 255.0;
   }
 
   return color;
