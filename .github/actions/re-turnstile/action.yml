@@ -4,8 +4,8 @@ description: >-
   runs. This action must run in a separate hosted prerequisite job: running the
   wait on the constrained self-hosted pool can let newer runs occupy every
   runner while the oldest lane job remains queued, deadlocking the FIFO. Waits
-  (oldest run first) until the pool has a free slot, then returns so the
-  dependent self-hosted job can be scheduled. Read-only: it lists this
+  (by priority, oldest first) until the pool has a free slot, then lets the
+  dependent self-hosted job be scheduled. Read-only: it lists this
   repository's own workflow runs via the Actions API and mutates nothing.
 
 
@@ -25,6 +25,22 @@ description: >-
   observe free capacity within one poll interval and over-admit. The window
   before a freshly created run's job list materializes is covered by treating
   an older run with no pool job yet as holding a slot.
+
+
+  Optionally, admission is by demand class. Given heavy-capacity, at most
+  capacity runs hold slots and at most heavy-capacity of them are heavy. A run
+  is light only when the planner says so (no full-graph fallback and a small
+  affected selection, see `admission.py classify`); every other run, and any
+  run whose class cannot be read, is heavy. Each run declares its class in the
+  name of a step of its turnstile job (turnstile-job), which the Actions API
+  lists for every job, as "RE admission class: light" or "heavy". The older
+  runs still waiting at their turnstiles are admitted first, oldest first, into
+  the slots left; a waiter that fits takes its slots, one that does not fit
+  takes none. So an older run that fits is never passed by a younger one, an
+  older heavy run blocked only by the heavy cap does not hold back younger light
+  runs, and when a heavy run releases its slot the oldest heavy waiter takes it
+  before any younger light run. Without heavy-capacity every run takes one of
+  capacity slots, unchanged.
 
 
   The admission rules live in admission.py, which reads fabricated Actions API
@@ -76,6 +92,27 @@ inputs:
       original strictly serialized behavior for any single-lane caller.
     required: false
     default: "1"
+  heavy-capacity:
+    description: >-
+      How many heavy runs may be admitted at once, within capacity. Empty (the
+      default) disables admission by class.
+    required: false
+    default: ""
+  class:
+    description: >-
+      This run's demand class, "light" or "heavy", with heavy-capacity. The
+      caller must also put "RE admission class: <class>" in the name of a step
+      of its turnstile job so other runs can read it. Anything but "light" is
+      heavy.
+    required: false
+    default: "heavy"
+  turnstile-job:
+    description: >-
+      With heavy-capacity, the name of the job that runs this action, whose
+      status and step names tell other runs whether this run is still waiting
+      and what its class is. Defaults to the lane followed by "-turnstile".
+    required: false
+    default: ""
   token:
     description: Token with actions:read on this repository (github.token).
     required: true
@@ -156,6 +193,9 @@ runs:
         TURNSTILE_POOL_UPSTREAM: ${{ inputs.pool-upstream }}
         TURNSTILE_UPSTREAM_GRACE_MINUTES: ${{ inputs.upstream-grace-minutes }}
         TURNSTILE_CAPACITY: ${{ inputs.capacity }}
+        TURNSTILE_HEAVY_CAPACITY: ${{ inputs.heavy-capacity }}
+        TURNSTILE_CLASS: ${{ inputs.class }}
+        TURNSTILE_JOB: ${{ inputs.turnstile-job }}
         TURNSTILE_TOKEN: ${{ inputs.token }}
         TURNSTILE_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
         TURNSTILE_TIMEOUT_RESULT: ${{ inputs.timeout-result }}

@@ -101,6 +101,21 @@ def confirm_seconds(value: str | None, base: float) -> float:
     return min(seconds, base)
 
 
+def class_settings(environ: Mapping[str, str], lane: str) -> tuple[int | None, str, str]:
+    """(heavy capacity, own class, turnstile job name) for admission by demand class.
+
+    Admission is by class (admission.decide_by_class) only when a heavy cap is given; otherwise
+    the heavy capacity is None and every run takes one of `capacity` slots, as before. Anything
+    but "light" is heavy, and the turnstile job defaults to the lane followed by "-turnstile".
+    """
+    heavy = (environ.get("TURNSTILE_HEAVY_CAPACITY") or "").strip()
+    own = environ.get("TURNSTILE_CLASS")
+    job = (environ.get("TURNSTILE_JOB") or "").strip()
+    return (int(heavy) if heavy else None,
+            admission.LIGHT if own == admission.LIGHT else admission.HEAVY,
+            job or lane + "-turnstile")
+
+
 class Turnstile:
     def __init__(self, environ: Mapping[str, str], client, *,
                  sleep: Callable[[float], None] = time.sleep,
@@ -119,6 +134,8 @@ class Turnstile:
         self.upstream = (environ.get("TURNSTILE_POOL_UPSTREAM") or "").split()
         self.grace = float(environ.get("TURNSTILE_UPSTREAM_GRACE_MINUTES") or "5") * 60
         self.capacity = int(environ.get("TURNSTILE_CAPACITY") or "1")
+        self.heavy_capacity, self.run_class, self.turnstile_job = class_settings(environ,
+                                                                                self.lane)
         self.base = float(environ.get("TURNSTILE_POLL_SECONDS") or "60")
         self.maximum = max(self.base, float(environ.get("TURNSTILE_MAX_POLL_SECONDS") or "300"))
         self.confirm = confirm_seconds(environ.get("TURNSTILE_CONFIRM_SECONDS"), self.base)
@@ -344,6 +361,15 @@ class Turnstile:
                 result[run_id] = priority
         return result
 
+    def _attach_priorities(self, entries: list[dict]) -> int:
+        """Mark each entry with its priority when it has one; returns this run's priority."""
+        priorities = self._priorities([self.me] + [entry["id"] for entry in entries])
+        for entry in entries:
+            priority = priorities.get(entry["id"], 0)
+            if priority:
+                entry["priority"] = priority
+        return max(self.explicit_priority, priorities.get(self.me, 0))
+
     def request(self, runs: dict[int, int]) -> dict:
         """The admission request, fetching job lists only for runs that may hold a slot."""
         entries = []
@@ -364,22 +390,20 @@ class Turnstile:
                 self.finished[run_id] = attempt
                 continue
             entries.append({"id": run_id, "jobs": jobs})
-        priorities = self._priorities([self.me] + [entry["id"] for entry in entries])
-        for entry in entries:
-            priority = priorities.get(entry["id"], 0)
-            if priority:
-                entry["priority"] = priority
-        my_priority = max(self.explicit_priority, priorities.get(self.me, 0))
-        return {
+        request = {
             "capacity": self.capacity,
             "me": self.me,
-            "my_priority": my_priority,
+            "my_priority": self._attach_priorities(entries),
             "pool": self.pool,
             "runs": entries,
             "upstream": self.upstream,
             "grace_seconds": self.grace,
             "now": self.now(),
         }
+        if self.heavy_capacity is not None:
+            request.update({"heavy_capacity": self.heavy_capacity, "class": self.run_class,
+                            "turnstile_job": self.turnstile_job})
+        return request
 
     def now(self) -> float:
         """GitHub's time, from the last response's Date header, which the upstream grace compares
@@ -391,8 +415,10 @@ class Turnstile:
         workflow_ids = self._resolve()
         if workflow_ids is None:
             return 0
-        self.log(f"turnstile: lane='{self.lane}' pool={self.pool} capacity={self.capacity} "
-                 f"run {self.me}")
+        classes = ("" if self.heavy_capacity is None else
+                   f" heavy-capacity={self.heavy_capacity} class={self.run_class}")
+        self.log(f"turnstile: lane='{self.lane}' pool={self.pool} capacity={self.capacity}"
+                 f"{classes} run {self.me}")
         state = _WaitState()
         while True:
             outcome = self._step(workflow_ids, state)
@@ -458,7 +484,7 @@ class Turnstile:
         if self._expired():
             return self._fail_open(state.last_blockers)
         occupancy = decision["occupancy"]
-        deficit = occupancy - self.capacity + 1
+        deficit = decision.get("deficit", occupancy - self.capacity + 1)
         delay = poll_interval(self.base, self.maximum, deficit)
         self.log(f"turnstile: {occupancy}/{self.capacity} pool slots held by "
                  f"{state.last_blockers}; {deficit} must release first; re-checking in "
