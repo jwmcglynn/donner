@@ -192,6 +192,52 @@ public:
     return valueBytes + attributeCount * kBytesPerAttribute;
   }
 
+  /// Estimate dynamic bytes retained for projected text or stylesheet source content.
+  static std::optional<std::size_t> estimateProjectedContentBytes(std::size_t contentBytes,
+                                                                  std::size_t chunkCount) {
+    constexpr std::size_t kEstimatedBytesPerChunk = 64;
+    constexpr std::size_t kMaximum = std::numeric_limits<std::size_t>::max();
+    if (chunkCount > kMaximum / kEstimatedBytesPerChunk) {
+      return std::nullopt;
+    }
+    const std::size_t chunkBytes = chunkCount * kEstimatedBytesPerChunk;
+    if (contentBytes > kMaximum - chunkBytes) {
+      return std::nullopt;
+    }
+    return contentBytes + chunkBytes;
+  }
+
+  /// Estimate total retained payload bytes for a parsed stylesheet and its selector caches.
+  static std::optional<std::size_t> estimateStylesheetBytes(std::size_t projectedSourceBytes,
+                                                            std::size_t componentValues,
+                                                            std::size_t declarations,
+                                                            std::size_t rules,
+                                                            std::size_t selectorCacheBytes) {
+    constexpr std::size_t kEstimatedBytesPerComponentValue = 64;
+    constexpr std::size_t kEstimatedBytesPerDeclaration = 128;
+    constexpr std::size_t kEstimatedBytesPerRule = 128;
+    constexpr std::size_t kMaximum = std::numeric_limits<std::size_t>::max();
+    if (componentValues > kMaximum / kEstimatedBytesPerComponentValue ||
+        declarations > kMaximum / kEstimatedBytesPerDeclaration ||
+        rules > kMaximum / kEstimatedBytesPerRule) {
+      return std::nullopt;
+    }
+    std::size_t total = projectedSourceBytes;
+    const auto addChecked = [&](std::size_t value) {
+      if (value > kMaximum - total) {
+        return false;
+      }
+      total += value;
+      return true;
+    };
+    if (!addChecked(componentValues * kEstimatedBytesPerComponentValue) ||
+        !addChecked(declarations * kEstimatedBytesPerDeclaration) ||
+        !addChecked(rules * kEstimatedBytesPerRule) || !addChecked(selectorCacheBytes)) {
+      return std::nullopt;
+    }
+    return total;
+  }
+
   /// Conservative pre-parse bound for raw CSS plus all parser-retained representations.
   static std::optional<std::size_t> estimateStylesheetPreflightBytes(
       std::size_t sourceBytes, std::size_t projectedSourceBytes) {

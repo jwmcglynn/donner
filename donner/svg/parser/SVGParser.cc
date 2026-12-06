@@ -305,23 +305,16 @@ std::optional<ParseDiagnostic> ParseNodeContents<SVGStyleElement>(SVGParserConte
                                   std::move(sourceMap));
 
       const auto& stats = stylesheetComponent.stylesheet.securityStats();
-      constexpr std::size_t kEstimatedBytesPerComponentValue = 64;
-      constexpr std::size_t kEstimatedBytesPerDeclaration = 128;
-      constexpr std::size_t kEstimatedBytesPerRule = 128;
-      std::size_t retainedBytes = projectedSourceBytes;
-      const bool estimateValid =
-          stats.componentValues <=
-              std::numeric_limits<std::size_t>::max() / kEstimatedBytesPerComponentValue &&
-          stats.declarations <=
-              std::numeric_limits<std::size_t>::max() / kEstimatedBytesPerDeclaration &&
-          stats.rules <= std::numeric_limits<std::size_t>::max() / kEstimatedBytesPerRule &&
-          CheckedAdd(retainedBytes, stats.componentValues * kEstimatedBytesPerComponentValue) &&
-          CheckedAdd(retainedBytes, stats.declarations * kEstimatedBytesPerDeclaration) &&
-          CheckedAdd(retainedBytes, stats.rules * kEstimatedBytesPerRule) &&
-          CheckedAdd(retainedBytes, stylesheetComponent.selectorCacheBytes());
-      if (!estimateValid ||
-          !payloadBudget.reserve(element.entityHandle().entity(), retainedBytes,
+      const std::optional<std::size_t> retainedBytes =
+          components::ParsedPayloadResourceBudget::estimateStylesheetBytes(
+              projectedSourceBytes, stats.componentValues, stats.declarations, stats.rules,
+              stylesheetComponent.selectorCacheBytes());
+      if (!retainedBytes.has_value() ||
+          !payloadBudget.reserve(element.entityHandle().entity(), *retainedBytes,
                                  components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
+        if (!retainedBytes.has_value()) {
+          payloadBudget.recordRejection();
+        }
         stylesheetComponent = components::StylesheetComponent{};
         ParseDiagnostic warning;
         warning.reason = "Stylesheet exceeds the document parsed-payload budget";

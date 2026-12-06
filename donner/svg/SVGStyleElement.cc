@@ -1,11 +1,51 @@
 #include "donner/svg/SVGStyleElement.h"
 
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/style/SelectorContent.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
+
+namespace {
+
+bool PreflightStylesheetBudget(components::ParsedPayloadResourceBudget& budget, Entity entity,
+                               std::size_t sourceBytes,
+                               std::optional<std::size_t> projectedSourceBytes) {
+  const std::optional<std::size_t> preflightBytes =
+      projectedSourceBytes.has_value()
+          ? components::ParsedPayloadResourceBudget::estimateStylesheetPreflightBytes(
+                sourceBytes, *projectedSourceBytes)
+          : std::nullopt;
+  if (!preflightBytes.has_value() ||
+      !budget.canReserve(entity, *preflightBytes,
+                         components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
+    budget.recordRejection();
+    return false;
+  }
+  return true;
+}
+
+bool ReserveStylesheetBudget(components::ParsedPayloadResourceBudget& budget, Entity entity,
+                             std::optional<std::size_t> projectedSourceBytes,
+                             const components::StylesheetComponent& projected) {
+  const auto& stats = projected.stylesheet.securityStats();
+  const std::optional<std::size_t> retainedBytes =
+      projectedSourceBytes.has_value()
+          ? components::ParsedPayloadResourceBudget::estimateStylesheetBytes(
+                *projectedSourceBytes, stats.componentValues, stats.declarations, stats.rules,
+                projected.selectorCacheBytes())
+          : std::nullopt;
+  if (!retainedBytes.has_value()) {
+    budget.recordRejection();
+    return false;
+  }
+  return budget.reserve(entity, *retainedBytes,
+                        components::ParsedPayloadResourceBudget::Category::Stylesheet);
+}
+
+}  // namespace
 
 SVGStyleElement SVGStyleElement::CreateOn(EntityHandle handle) {
   CreateEntityOn(handle, Tag, Type);
@@ -30,8 +70,40 @@ void SVGStyleElement::setContents(std::string_view style) {
     return;
   }
 
+  auto* budget = handle_.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
+  if (style.empty()) {
+    components::ResetSelectorTextContent(unsafeEntityHandle());
+    stylesheetComponent.parseStylesheet(style);
+    if (budget != nullptr) {
+      (void)budget->reserve(handle_.entity(), 0,
+                            components::ParsedPayloadResourceBudget::Category::Stylesheet);
+    }
+    components::RenderingContext(*handle_.registry()).invalidateRenderTree();
+    return;
+  }
+
+  const std::optional<std::size_t> projectedSourceBytes =
+      components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(style.size(), 1);
+  if (budget != nullptr &&
+      !PreflightStylesheetBudget(*budget, handle_.entity(), style.size(), projectedSourceBytes)) {
+    mutation.cancel();
+    return;
+  }
+
+  components::StylesheetComponent projected;
+  projected.type = stylesheetComponent.type;
+  projected.isUserAgentStylesheet = stylesheetComponent.isUserAgentStylesheet;
+  projected.fontFaceRevision = stylesheetComponent.fontFaceRevision;
+  projected.parseStylesheet(style);
+
+  if (budget != nullptr &&
+      !ReserveStylesheetBudget(*budget, handle_.entity(), projectedSourceBytes, projected)) {
+    mutation.cancel();
+    return;
+  }
+
   components::ResetSelectorTextContent(unsafeEntityHandle());
-  stylesheetComponent.parseStylesheet(style);
+  stylesheetComponent = std::move(projected);
   components::RenderingContext(*handle_.registry()).invalidateRenderTree();
 }
 
