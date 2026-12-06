@@ -61,24 +61,105 @@ T boundedFinite(T value, T magnitude) {
   return std::clamp(value, -magnitude, magnitude);
 }
 
-template <typename T>
-int boundedStitchExtent(T value) {
-  constexpr int kMaximumExtent = std::numeric_limits<int>::max() - kPerlinN;
-  if (!std::isfinite(value) || value >= static_cast<T>(kMaximumExtent)) {
+struct StitchInfo {
+  int64_t width = 0;
+  int64_t height = 0;
+  int64_t wrapX = 0;
+  int64_t wrapY = 0;
+
+  void advanceOctave() {
+    constexpr int64_t kLimit = static_cast<int64_t>(std::numeric_limits<int>::max() / 2);
+    if (width <= kLimit) {
+      width *= 2;
+    }
+    if (height <= kLimit) {
+      height *= 2;
+    }
+    if (wrapX >= -kLimit && wrapX <= kLimit) {
+      wrapX = 2 * wrapX - kPerlinN;
+    }
+    if (wrapY >= -kLimit && wrapY <= kLimit) {
+      wrapY = 2 * wrapY - kPerlinN;
+    }
+  }
+};
+
+int64_t boundedStitchDimension(double value) {
+  constexpr int64_t kMaximumExtent =
+      static_cast<int64_t>(std::numeric_limits<int>::max() - kPerlinN);
+  if (!std::isfinite(value) || value <= 0.0) {
+    return 0;
+  }
+  const double rounded = std::floor(value + 0.5);
+  if (rounded >= static_cast<double>(kMaximumExtent)) {
     return kMaximumExtent;
   }
-  if (value <= 1) {
-    return 1;
-  }
-  return static_cast<int>(value);
+  return static_cast<int64_t>(rounded);
 }
 
-struct StitchInfo {
-  int width = 0;
-  int height = 0;
-  int wrapX = 0;
-  int wrapY = 0;
+int64_t boundedStitchOrigin(double value) {
+  constexpr int64_t kLimit = static_cast<int64_t>(std::numeric_limits<int>::max() / 4);
+  if (!std::isfinite(value)) {
+    return 0;
+  }
+  const double floored = std::floor(value);
+  if (floored <= static_cast<double>(-kLimit)) {
+    return -kLimit;
+  }
+  if (floored >= static_cast<double>(kLimit)) {
+    return kLimit;
+  }
+  return static_cast<int64_t>(floored);
+}
+
+struct StitchSetup {
+  double freqX = 0.0;
+  double freqY = 0.0;
+  bool active = false;
+  StitchInfo initial;
 };
+
+double adjustStitchFrequency(double freq, double extent) {
+  if (!(freq > 0.0) || !std::isfinite(extent) || !(extent > 0.0)) {
+    return freq;
+  }
+  const double product = extent * freq;
+  if (!std::isfinite(product)) {
+    return freq;
+  }
+  const double loFreq = std::floor(product) / extent;
+  const double hiFreq = std::ceil(product) / extent;
+  if (!std::isfinite(hiFreq)) {
+    return freq;
+  }
+  return (std::isfinite(loFreq) && loFreq > 0.0 && freq / loFreq < hiFreq / freq) ? loFreq : hiFreq;
+}
+
+int64_t boundedStitchWrap(double originCoord, int64_t stitchDim) {
+  const int64_t wrap = boundedStitchOrigin(originCoord) + kPerlinN + stitchDim;
+  const int64_t minI32 = std::numeric_limits<int32_t>::min();
+  const int64_t maxI32 = std::numeric_limits<int32_t>::max();
+  return std::clamp(wrap, minI32, maxI32);
+}
+
+StitchSetup computeStitchSetup(const TurbulenceParams& params) {
+  StitchSetup setup;
+  setup.freqX = boundedFinite(params.baseFrequencyX, kMaximumBaseFrequency);
+  setup.freqY = boundedFinite(params.baseFrequencyY, kMaximumBaseFrequency);
+  if (!params.stitchTiles) {
+    return setup;
+  }
+  // Filter Effects Level 1 section 9.21: adjust base frequencies so an integer number of lattice
+  // cells span the tile rectangle.
+  setup.freqX = adjustStitchFrequency(setup.freqX, params.tileWidth);
+  setup.freqY = adjustStitchFrequency(setup.freqY, params.tileHeight);
+  setup.active = true;
+  setup.initial.width = boundedStitchDimension(params.tileWidth * setup.freqX);
+  setup.initial.wrapX = boundedStitchWrap(params.tileX * setup.freqX, setup.initial.width);
+  setup.initial.height = boundedStitchDimension(params.tileHeight * setup.freqY);
+  setup.initial.wrapY = boundedStitchWrap(params.tileY * setup.freqY, setup.initial.height);
+  return setup;
+}
 
 class TurbulenceGenerator {
  public:
@@ -87,14 +168,14 @@ class TurbulenceGenerator {
   // Compute noise at (x, y) for a given color channel (0=R, 1=G, 2=B, 3=A).
   double noise2(int channel, double x, double y, const StitchInfo* stitch) const {
     const auto splitX = splitNoiseCoordinate(x + static_cast<double>(kPerlinN));
-    int bx0 = splitX.base;
-    int bx1 = bx0 + 1;
+    int64_t bx0 = splitX.base;
+    int64_t bx1 = bx0 + 1;
     double rx0 = splitX.fraction;
     double rx1 = rx0 - 1.0;
 
     const auto splitY = splitNoiseCoordinate(y + static_cast<double>(kPerlinN));
-    int by0 = splitY.base;
-    int by1 = by0 + 1;
+    int64_t by0 = splitY.base;
+    int64_t by1 = by0 + 1;
     double ry0 = splitY.fraction;
     double ry1 = ry0 - 1.0;
 
@@ -115,19 +196,19 @@ class TurbulenceGenerator {
     }
 
     // Mask to table range AFTER stitching.
-    bx0 &= 0xFF;
-    bx1 &= 0xFF;
-    by0 &= 0xFF;
-    by1 &= 0xFF;
+    const int bx0Idx = static_cast<int>(bx0 & 0xFF);
+    const int bx1Idx = static_cast<int>(bx1 & 0xFF);
+    const int by0Idx = static_cast<int>(by0 & 0xFF);
+    const int by1Idx = static_cast<int>(by1 & 0xFF);
 
     // Two-level permutation lookup (shared table, per-channel gradients).
-    const int i = latticeSelector_[bx0];
-    const int j = latticeSelector_[bx1];
+    const int i = latticeSelector_[bx0Idx];
+    const int j = latticeSelector_[bx1Idx];
 
-    const int b00 = latticeSelector_[i + by0];
-    const int b10 = latticeSelector_[j + by0];
-    const int b01 = latticeSelector_[i + by1];
-    const int b11 = latticeSelector_[j + by1];
+    const int b00 = latticeSelector_[i + by0Idx];
+    const int b10 = latticeSelector_[j + by0Idx];
+    const int b01 = latticeSelector_[i + by1Idx];
+    const int b11 = latticeSelector_[j + by1Idx];
 
     const double sx = sCurve(rx0);
     const double sy = sCurve(ry0);
@@ -147,14 +228,14 @@ class TurbulenceGenerator {
   // Shares lattice lookups and s-curve computation across channels.
   void noise2_4ch(double x, double y, const StitchInfo* stitch, double out[4]) const {
     const auto splitX = splitNoiseCoordinate(x + static_cast<double>(kPerlinN));
-    int bx0 = splitX.base;
-    int bx1 = bx0 + 1;
+    int64_t bx0 = splitX.base;
+    int64_t bx1 = bx0 + 1;
     double rx0 = splitX.fraction;
     double rx1 = rx0 - 1.0;
 
     const auto splitY = splitNoiseCoordinate(y + static_cast<double>(kPerlinN));
-    int by0 = splitY.base;
-    int by1 = by0 + 1;
+    int64_t by0 = splitY.base;
+    int64_t by1 = by0 + 1;
     double ry0 = splitY.fraction;
     double ry1 = ry0 - 1.0;
 
@@ -167,18 +248,18 @@ class TurbulenceGenerator {
     }
 
     // Mask to table range AFTER stitching.
-    bx0 &= 0xFF;
-    bx1 &= 0xFF;
-    by0 &= 0xFF;
-    by1 &= 0xFF;
+    const int bx0Idx = static_cast<int>(bx0 & 0xFF);
+    const int bx1Idx = static_cast<int>(bx1 & 0xFF);
+    const int by0Idx = static_cast<int>(by0 & 0xFF);
+    const int by1Idx = static_cast<int>(by1 & 0xFF);
 
     // Two-level permutation lookup (shared across all channels).
-    const int i = latticeSelector_[bx0];
-    const int j = latticeSelector_[bx1];
-    const int b00 = latticeSelector_[i + by0];
-    const int b10 = latticeSelector_[j + by0];
-    const int b01 = latticeSelector_[i + by1];
-    const int b11 = latticeSelector_[j + by1];
+    const int i = latticeSelector_[bx0Idx];
+    const int j = latticeSelector_[bx1Idx];
+    const int b00 = latticeSelector_[i + by0Idx];
+    const int b10 = latticeSelector_[j + by0Idx];
+    const int b01 = latticeSelector_[i + by1Idx];
+    const int b11 = latticeSelector_[j + by1Idx];
 
     // Shared s-curve values.
     const double sx = sCurve(rx0);
@@ -202,14 +283,14 @@ class TurbulenceGenerator {
   // Uses SOA gradient tables for cache-friendly 4-channel SIMD loads.
   void noise2_4ch_f(float x, float y, const StitchInfo* stitch, float out[4]) const {
     const auto splitX = splitNoiseCoordinate(x + static_cast<float>(kPerlinN));
-    int bx0 = splitX.base;
-    int bx1 = bx0 + 1;
+    int64_t bx0 = splitX.base;
+    int64_t bx1 = bx0 + 1;
     float rx0 = splitX.fraction;
     float rx1 = rx0 - 1.0f;
 
     const auto splitY = splitNoiseCoordinate(y + static_cast<float>(kPerlinN));
-    int by0 = splitY.base;
-    int by1 = by0 + 1;
+    int64_t by0 = splitY.base;
+    int64_t by1 = by0 + 1;
     float ry0 = splitY.fraction;
     float ry1 = ry0 - 1.0f;
 
@@ -220,17 +301,17 @@ class TurbulenceGenerator {
       if (by1 >= stitch->wrapY) by1 -= stitch->height;
     }
 
-    bx0 &= 0xFF;
-    bx1 &= 0xFF;
-    by0 &= 0xFF;
-    by1 &= 0xFF;
+    const int bx0Idx = static_cast<int>(bx0 & 0xFF);
+    const int bx1Idx = static_cast<int>(bx1 & 0xFF);
+    const int by0Idx = static_cast<int>(by0 & 0xFF);
+    const int by1Idx = static_cast<int>(by1 & 0xFF);
 
-    const int i = latticeSelector_[bx0];
-    const int j = latticeSelector_[bx1];
-    const int b00 = latticeSelector_[i + by0];
-    const int b10 = latticeSelector_[j + by0];
-    const int b01 = latticeSelector_[i + by1];
-    const int b11 = latticeSelector_[j + by1];
+    const int i = latticeSelector_[bx0Idx];
+    const int j = latticeSelector_[bx1Idx];
+    const int b00 = latticeSelector_[i + by0Idx];
+    const int b10 = latticeSelector_[j + by0Idx];
+    const int b01 = latticeSelector_[i + by1Idx];
+    const int b11 = latticeSelector_[j + by1Idx];
 
     const float sx = sCurveF(rx0);
     const float sy = sCurveF(ry0);
@@ -367,6 +448,7 @@ void turbulence(Pixmap& dst, const TurbulenceParams& params) {
   TurbulenceGenerator gen(params.seed);
 
   const int numOctaves = std::min(params.numOctaves, 24);
+  const StitchSetup stitchSetup = computeStitchSetup(params);
 
   auto data = dst.data();
 
@@ -385,23 +467,15 @@ void turbulence(Pixmap& dst, const TurbulenceParams& params) {
                         boundedFinite(params.filterFromDeviceD, kMaximumTransformCoefficient) * py +
                         boundedFinite(params.filterFromDeviceF, kMaximumTransformCoefficient);
 
-      double freqX = boundedFinite(params.baseFrequencyX, kMaximumBaseFrequency);
-      double freqY = boundedFinite(params.baseFrequencyY, kMaximumBaseFrequency);
+      double freqX = stitchSetup.freqX;
+      double freqY = stitchSetup.freqY;
       double ratio = 1.0;
+      StitchInfo stitch = stitchSetup.initial;
+      const StitchInfo* stitchPtr = stitchSetup.active ? &stitch : nullptr;
 
       for (int octave = 0; octave < numOctaves; octave++) {
         const double nx = ux * freqX;
         const double ny = uy * freqY;
-
-        StitchInfo stitch;
-        StitchInfo* stitchPtr = nullptr;
-        if (params.stitchTiles) {
-          stitch.width = boundedStitchExtent(static_cast<double>(params.tileWidth) * freqX);
-          stitch.height = boundedStitchExtent(static_cast<double>(params.tileHeight) * freqY);
-          stitch.wrapX = stitch.width + kPerlinN;
-          stitch.wrapY = stitch.height + kPerlinN;
-          stitchPtr = &stitch;
-        }
 
         double noise[4];
         gen.noise2_4ch(nx, ny, stitchPtr, noise);
@@ -420,6 +494,9 @@ void turbulence(Pixmap& dst, const TurbulenceParams& params) {
         freqX *= 2.0;
         freqY *= 2.0;
         ratio *= 2.0;
+        if (stitchSetup.active) {
+          stitch.advanceOctave();
+        }
       }
 
       // Map noise to pixel values matching resvg:
@@ -504,10 +581,9 @@ void turbulence(FloatPixmap& dst, const TurbulenceParams& params) {
       static_cast<float>(boundedFinite(params.filterFromDeviceE, kMaximumTransformCoefficient));
   const float fF =
       static_cast<float>(boundedFinite(params.filterFromDeviceF, kMaximumTransformCoefficient));
-  const float baseFreqXf =
-      static_cast<float>(boundedFinite(params.baseFrequencyX, kMaximumBaseFrequency));
-  const float baseFreqYf =
-      static_cast<float>(boundedFinite(params.baseFrequencyY, kMaximumBaseFrequency));
+  const StitchSetup stitchSetup = computeStitchSetup(params);
+  const float baseFreqXf = static_cast<float>(stitchSetup.freqX);
+  const float baseFreqYf = static_cast<float>(stitchSetup.freqY);
 
   auto data = dst.data();
 
@@ -523,20 +599,12 @@ void turbulence(FloatPixmap& dst, const TurbulenceParams& params) {
       float freqX = baseFreqXf;
       float freqY = baseFreqYf;
       float invRatio = 1.0f;
+      StitchInfo stitch = stitchSetup.initial;
+      const StitchInfo* stitchPtr = stitchSetup.active ? &stitch : nullptr;
 
       for (int octave = 0; octave < numOctaves; octave++) {
         const float nx = ux * freqX;
         const float ny = uy * freqY;
-
-        StitchInfo stitch;
-        StitchInfo* stitchPtr = nullptr;
-        if (params.stitchTiles) {
-          stitch.width = boundedStitchExtent(static_cast<float>(params.tileWidth) * freqX);
-          stitch.height = boundedStitchExtent(static_cast<float>(params.tileHeight) * freqY);
-          stitch.wrapX = stitch.width + kPerlinN;
-          stitch.wrapY = stitch.height + kPerlinN;
-          stitchPtr = &stitch;
-        }
 
         float noise[4];
         gen.noise2_4ch_f(nx, ny, stitchPtr, noise);
@@ -554,6 +622,9 @@ void turbulence(FloatPixmap& dst, const TurbulenceParams& params) {
         freqX *= 2.0f;
         freqY *= 2.0f;
         invRatio *= 0.5f;
+        if (stitchSetup.active) {
+          stitch.advanceOctave();
+        }
       }
 
       // Map noise to [0,1] values:

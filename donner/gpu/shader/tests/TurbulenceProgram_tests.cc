@@ -4,7 +4,9 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cmath>
 
+#include "donner/gpu/shader/programs/Turbulence.h"
 #include "donner/gpu/shader/programs/TurbulenceSource.h"
 #include "donner/gpu/shader/tests/CompiledTurbulence.h"
 #include "donner/gpu/shader/tests/ShaderTestUtils.h"
@@ -14,12 +16,14 @@ TEST(TurbulenceProgramTests, StorageLayoutsMatchHostParameterAndTableBytes) {
   const auto& shader = tests::TurbulenceAllProjections();
   ASSERT_NE(shader.resource("params"), nullptr);
   ASSERT_NE(shader.resource("tables"), nullptr);
-  EXPECT_EQ(shader.resource("params")->minSizeBytes, 64u);
-  // Filter-from-device affine translation and tile origin follow the linear coefficients.
+  EXPECT_EQ(shader.resource("params")->minSizeBytes, 72u);
+  // Filter-from-device affine translation, tile origin, and stitch wrap thresholds.
   EXPECT_THAT(shader, HasShaderMember("params", "filterFromDeviceE", 48, 4, ShaderScalarType::F32));
   EXPECT_THAT(shader, HasShaderMember("params", "filterFromDeviceF", 52, 4, ShaderScalarType::F32));
   EXPECT_THAT(shader, HasShaderMember("params", "deviceOriginX", 56, 4, ShaderScalarType::I32));
   EXPECT_THAT(shader, HasShaderMember("params", "deviceOriginY", 60, 4, ShaderScalarType::I32));
+  EXPECT_THAT(shader, HasShaderMember("params", "stitchWrapX", 64, 4, ShaderScalarType::I32));
+  EXPECT_THAT(shader, HasShaderMember("params", "stitchWrapY", 68, 4, ShaderScalarType::I32));
   EXPECT_EQ(shader.resource("tables")->minSizeBytes, 18504u);
   EXPECT_TRUE(shader.matchesMember("tables", "lattice", 0, 2056, ShaderScalarType::I32, 1, 514, 4));
   EXPECT_TRUE(
@@ -68,6 +72,25 @@ TEST(TurbulenceProgramTests, MutationPropagatesThroughDescriptorAndBindingLayout
   ASSERT_TRUE(descriptor.bufferBindings.has_value());
   ASSERT_THAT(*descriptor.bufferBindings, testing::SizeIs(2));
   EXPECT_EQ(descriptor.bufferBindings->front().binding, 7u);
+}
+
+TEST(TurbulenceProgramTests, StitchSetupHandlesZeroFrequencyAndExtremeExtents) {
+  const auto zeroFreq =
+      programs::ComputeTurbulenceStitchSetup(0.0, 0.0, true, 40.0, 25.0, 120.0, 120.0);
+  EXPECT_EQ(zeroFreq.freqX, 0.0);
+  EXPECT_EQ(zeroFreq.freqY, 0.0);
+  EXPECT_EQ(zeroFreq.stitchWidth, 0);
+  EXPECT_EQ(zeroFreq.stitchHeight, 0);
+
+  const auto tinyExtent =
+      programs::ComputeTurbulenceStitchSetup(0.03, 0.03, true, 0.0, 0.0, 1e-320, 1e-320);
+  EXPECT_TRUE(std::isfinite(tinyExtent.freqX));
+  EXPECT_TRUE(std::isfinite(tinyExtent.freqY));
+
+  const auto hugeExtent =
+      programs::ComputeTurbulenceStitchSetup(1024.0, 1024.0, true, 1e308, 1e308, 1e308, 1e308);
+  EXPECT_TRUE(std::isfinite(hugeExtent.freqX));
+  EXPECT_TRUE(std::isfinite(hugeExtent.freqY));
 }
 }  // namespace
 }  // namespace donner::gpu::shader

@@ -530,8 +530,10 @@ INSTANTIATE_TEST_SUITE_P(
             "filters/feTurbulence",
             {
                 {"stitchTiles=stitch.svg",
-                 UbMarker("Bug #2583: Donner's stitching lacks the base-frequency adjustment and "
-                          "tile origin of the Filter Effects 1 section 9.21 reference code")},
+                 UbMarker("Filter Effects 1 section 9.21 defines stitchTiles=stitch via reference "
+                          "C code; the resvg corpus carries a UB marker instead of a golden, and "
+                          "RendererRegressionTests.FeTurbulenceStitchTilesMatchesFilterEffects"
+                          "Reference verifies both backends against the reference algorithm")},
             })),
         ValuesIn(ActiveComparisonModes())),
     TestNameFromFilename);
