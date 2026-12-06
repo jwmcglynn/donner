@@ -293,9 +293,12 @@ jobs:
   # run on the constrained self-hosted pool itself: newer runs could occupy
   # every runner while the oldest lane job remains queued, creating a
   # head-of-line deadlock. This lightweight prerequisite waits off-pool and
-  # releases dependent self-hosted jobs in priority order (FIFO within each
-  # priority). The pool caps concurrent unified jobs at three to avoid macOS
-  # remote-execution saturation.
+  # releases dependent self-hosted jobs in priority order, oldest first within
+  # each priority. Admission is bounded in total and, separately, for heavy
+  # runs: more concurrent heavy runs saturate the shared cross-platform
+  # remote-execution pool and slow every heavy run. Runs with a small affected
+  # selection and no extra suites finish in minutes, so they use the remaining
+  # slots instead of queueing behind heavy runs.
   linux-self-hosted-turnstile:
     runs-on: ubuntu-26.04
     needs: [gatekeeper, determine-targets]
@@ -307,7 +310,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Wait for Linux self-hosted lane
+      # Light or heavy, from the planner's selection; other runs read it from
+      # the name of the wait step below.
+      - name: Classify remote-execution demand
+        id: classify
+        shell: bash
+        env:
+          PLANNER_FALLBACK: ${{ needs.determine-targets.outputs.fallback }}
+          PLANNER_AFFECTED: ${{ needs.determine-targets.outputs.affected }}
+          WGPU_REFERENCE: ${{ needs.determine-targets.outputs.wgpu_reference }}
+          METAL_AFFECTED: ${{ needs.determine-targets.outputs.metal_affected }}
+          BROWSER_AFFECTED: ${{ needs.determine-targets.outputs.browser_affected }}
+          WORKER_QUALIFICATION: ${{ contains(github.event.pull_request.labels.*.name, 'ci:vm-qualification') }}
+          BROWSER_DIAGNOSTIC: ${{ contains(github.event.pull_request.labels.*.name, 'ci:browser-context-probe') }}
+        run: echo "class=$(python3 .github/actions/re-turnstile/admission.py classify)" >> "$GITHUB_OUTPUT"
+
+      - name: "Wait for Linux self-hosted lane (RE admission class: ${{ steps.classify.outputs.class }})"
         uses: ./.github/actions/re-turnstile
         with:
           lane: linux-self-hosted
@@ -315,7 +333,10 @@ jobs:
           # pr_base_change.yml runs this workflow as a reusable workflow call
           # after a base-branch change, so its runs share the pool.
           pool-workflows: main.yml pr_base_change.yml
-          capacity: "3"
+          capacity: "4"
+          heavy-capacity: "2"
+          class: ${{ steps.classify.outputs.class }}
+          turnstile-job: linux-self-hosted-turnstile
           priority-label: ci:priority
           auto-priority-prefixes: >-
             .github/ tools/ci/ ci.bazelrc tools/turnstile_ tools/ci_
@@ -353,10 +374,12 @@ jobs:
     # A concurrency group caps the queue at one pending run and cancels any
     # older pending run when a third concurrent run arrives, so a parallel-PR
     # burst drops pending PR runs. The turnstile instead holds each run until
-    # its turn in priority order (FIFO within each priority), so N concurrent
-    # runs all execute without cancellation. Bounding CI's demand on the backend
-    # also protects the interactive host's latency. The bound caps concurrent
-    # match the shared cross-platform remote-execution pool.
+    # its turn in priority order (oldest first within each priority and demand
+    # class), so N concurrent runs all execute without cancellation. Bounding
+    # CI's demand on the backend also protects the interactive host's latency.
+    # The bound caps concurrent heavy unified runs to match the shared
+    # cross-platform remote-execution pool; runs with a small affected
+    # selection use the remaining slots.
     env:
       # Every self-hosted run uploads its diagnostics report, Bazel profiles
       # and any stall note so slow runs can be attributed to targets/actions

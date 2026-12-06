@@ -527,6 +527,102 @@ class ShadowUpstreamWaitTests(unittest.TestCase):
         self.assertIn("100 (absent), 200 (absent)", "".join(self.logged))
 
 
+_TURNSTILE_JOB = _LANE + "-turnstile"
+
+
+def _turnstile_job(status, cls, step_status):
+    """A turnstile job as the jobs API lists it, its wait step naming the run's class."""
+    marker = turnstile.admission.CLASS_MARKER
+    return {"name": _TURNSTILE_JOB, "status": status, "steps": [
+        {"name": "Set up job", "status": "completed"},
+        {"name": f"Wait for Linux self-hosted lane ({marker} {cls})", "status": step_status}]}
+
+
+class ClassWaitTests(unittest.TestCase):
+    """The loop hands the class inputs to admission and paces polls by the releases it needs."""
+
+    def setUp(self):
+        self.clock = FakeClock()
+        self.logged = []
+
+    def _api(self, payloads):
+        """A fake API listing `payloads` (run id -> jobs) as the in-progress runs."""
+        api = FakeActions(self.clock, {run: (1, None) for run in payloads})
+        original = api.get_json
+
+        def get_json(url):
+            jobs = re.search(r"actions/runs/(\d+)/jobs\?per_page=100$", url)
+            if jobs:
+                original(url)
+                return {"jobs": payloads[int(jobs.group(1))]}
+            return original(url)
+        api.get_json = get_json
+        return api
+
+    def _turnstile(self, api, **environ):
+        return turnstile.Turnstile(_environ(**environ), api, sleep=self.clock.sleep,
+                                   clock=self.clock, jitter=lambda: 0, log=self.logged.append)
+
+    @staticmethod
+    def _holding(cls):
+        return [_turnstile_job("completed", cls, "completed"), {"name": _LANE,
+                                                                 "status": "in_progress"}]
+
+    def test_a_light_run_is_admitted_while_two_heavy_runs_hold(self):
+        payloads = {100: self._holding("heavy"), 101: self._holding("heavy"),
+                    _ME: [_turnstile_job("in_progress", "light", "in_progress")]}
+        waiter = self._turnstile(self._api(payloads), TURNSTILE_HEAVY_CAPACITY="2",
+                                 TURNSTILE_CLASS="light")
+        self.assertEqual(waiter.run(), 0)
+        self.assertEqual(self.clock.slept, [10])
+        self.assertIn("capacity=4 heavy-capacity=2 class=light run 500", self.logged[0])
+        self.assertIn("2/4 pool slots held, proceeding", self.logged[-2])
+
+    def test_a_heavy_run_waits_for_heavy_releases(self):
+        # Three heavy runs hold three of four slots under a heavy cap of one: three heavy
+        # releases, not one slot release, come before ours.
+        payloads = {100 + i: self._holding("heavy") for i in range(3)}
+        payloads[_ME] = [_turnstile_job("in_progress", "heavy", "in_progress")]
+        waiter = self._turnstile(self._api(payloads), TURNSTILE_HEAVY_CAPACITY="1",
+                                 TURNSTILE_CLASS="heavy", TURNSTILE_TIMEOUT_MINUTES="4")
+        self.assertEqual(waiter.run(), 0)
+        self.assertEqual(self.clock.slept[0], 180)
+        self.assertIn("3 must release first", self.logged[1])
+        self.assertIn("100 (active, heavy), 101 (active, heavy), 102 (active, heavy)",
+                      self.logged[1])
+        self.assertIn("safety timeout reached", "".join(self.logged))
+
+    def test_the_request_carries_the_class_only_with_a_heavy_cap(self):
+        api = self._api({})
+        for environ in ({}, {"TURNSTILE_HEAVY_CAPACITY": ""},
+                        {"TURNSTILE_HEAVY_CAPACITY": " ", "TURNSTILE_CLASS": "light"}):
+            with self.subTest(environ=environ):
+                request = self._turnstile(api, **environ).request({})
+                for key in ("heavy_capacity", "class", "turnstile_job"):
+                    self.assertNotIn(key, request)
+        request = self._turnstile(api, TURNSTILE_HEAVY_CAPACITY="2").request({})
+        self.assertEqual((2, "heavy", _TURNSTILE_JOB),
+                         (request["heavy_capacity"], request["class"], request["turnstile_job"]))
+        request = self._turnstile(api, TURNSTILE_HEAVY_CAPACITY="2", TURNSTILE_CLASS="light",
+                                  TURNSTILE_JOB="other-turnstile").request({})
+        self.assertEqual(("light", "other-turnstile"), (request["class"], request["turnstile_job"]))
+        for value in ("", "medium", "Light"):
+            with self.subTest(value=value):
+                request = self._turnstile(api, TURNSTILE_HEAVY_CAPACITY="2",
+                                          TURNSTILE_CLASS=value).request({})
+                self.assertEqual("heavy", request["class"])
+
+    def test_without_a_heavy_cap_the_class_does_not_change_admission(self):
+        # The same world as the light admission above, decided by capacity alone.
+        payloads = {100: self._holding("heavy"), 101: self._holding("heavy"),
+                    _ME: [_turnstile_job("in_progress", "light", "in_progress")]}
+        waiter = self._turnstile(self._api(payloads), TURNSTILE_CAPACITY="2",
+                                 TURNSTILE_CLASS="light", TURNSTILE_TIMEOUT_MINUTES="1")
+        self.assertEqual(waiter.run(), 0)
+        self.assertIn("2/2 pool slots held by 100 (active), 101 (active)", self.logged[1])
+        self.assertIn("safety timeout reached", "".join(self.logged))
+
+
 class WiringTests(unittest.TestCase):
     def test_action_runs_the_tested_loop(self):
         path = runfiles.Create().Rlocation("donner/.github/actions/re-turnstile/action.yml")
@@ -534,6 +630,7 @@ class WiringTests(unittest.TestCase):
         self.assertIn('run: python3 "${TURNSTILE_ACTION_PATH}/turnstile.py"', action)
         self.assertNotIn("curl", action)
         for name in ("TURNSTILE_POLL_SECONDS", "TURNSTILE_MAX_POLL_SECONDS",
+                     "TURNSTILE_HEAVY_CAPACITY: ${{ inputs.heavy-capacity }}",
                      "TURNSTILE_CONFIRM_SECONDS: ${{ inputs.confirm-seconds }}"):
             self.assertIn(name, action)
         self.assertRegex(action, r'confirm-seconds:\n(?:.*\n)*?\s+default: "10"')
