@@ -5,6 +5,7 @@
 #include <locale>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -142,13 +143,31 @@ double ComputeCanvasArea(const svg::SVGSVGElement& rootSvg) {
   return 0.0;
 }
 
-bool IsAutoBindCandidate(const svg::SVGElement& child, double canvasArea) {
+std::unordered_map<Entity, Box2d> CollectDirectChildWorldBounds(
+    const svg::DonnerController::HitTestSnapshot& snapshot,
+    const svg::SVGElement& searchContainer) {
+  std::unordered_map<Entity, Box2d> boundsByChild;
+  snapshot.visitTargetBounds([&](const svg::SVGElement& element, const Box2d& box) {
+    for (std::optional<svg::SVGElement> current = element; current;
+         current = current->parentElement()) {
+      if (current->parentElement() == searchContainer) {
+        const Entity entity = current->entityHandle().entity();
+        if (auto it = boundsByChild.find(entity); it != boundsByChild.end()) {
+          it->second.addBox(box);
+        } else {
+          boundsByChild.emplace(entity, box);
+        }
+        break;
+      }
+    }
+  });
+  return boundsByChild;
+}
+
+bool IsAutoBindCandidate(const svg::SVGElement& child, const std::optional<Box2d>& bounds,
+                         double canvasArea) {
   if (!child.isa<svg::SVGGraphicsElement>() || child.type() == svg::ElementType::Defs ||
-      IsLocked(child) || ContainsBoneSubtree(child)) {
-    return false;
-  }
-  const auto bounds = child.cast<svg::SVGGraphicsElement>().worldBounds();
-  if (!bounds) {
+      IsLocked(child) || ContainsBoneSubtree(child) || !bounds) {
     return false;
   }
   if (canvasArea > 0.0) {
@@ -173,17 +192,20 @@ std::vector<svg::SVGElement> CollectSelectedBindTargets(
   return result;
 }
 
-std::vector<svg::SVGElement> CollectSegmentBindTargets(const svg::SVGElement& searchContainer,
-                                                       const svg::SVGElement& parentContainer,
-                                                       const Vector2d& startDoc,
-                                                       const Vector2d& endDoc, double canvasArea) {
+std::vector<svg::SVGElement> CollectSegmentBindTargets(
+    const svg::DonnerController::HitTestSnapshot& snapshot, const svg::SVGElement& searchContainer,
+    const svg::SVGElement& parentContainer, const Vector2d& startDoc, const Vector2d& endDoc,
+    double canvasArea) {
+  const auto boundsByChild = CollectDirectChildWorldBounds(snapshot, searchContainer);
   std::vector<svg::SVGElement> result;
   for (auto child = searchContainer.firstChild(); child; child = child->nextSibling()) {
-    if (!IsAutoBindCandidate(*child, canvasArea) || IsAncestorOf(*child, parentContainer)) {
+    const auto it = boundsByChild.find(child->entityHandle().entity());
+    const std::optional<Box2d> bounds =
+        it != boundsByChild.end() ? std::optional<Box2d>(it->second) : std::nullopt;
+    if (!IsAutoBindCandidate(*child, bounds, canvasArea) || IsAncestorOf(*child, parentContainer)) {
       continue;
     }
-    const auto bounds = child->cast<svg::SVGGraphicsElement>().worldBounds();
-    if (bounds && SegmentIntersectsBox(startDoc, endDoc, *bounds)) {
+    if (SegmentIntersectsBox(startDoc, endDoc, *bounds)) {
       result.push_back(*child);
     }
   }
@@ -418,8 +440,9 @@ bool EditorShell::commitNewBone(const Vector2d& startDoc, const Vector2d& endDoc
   std::vector<svg::SVGElement> boundTargets =
       CollectSelectedBindTargets(app_.selectedElements(), searchContainer, parentContainer);
   if (boundTargets.empty()) {
-    boundTargets = CollectSegmentBindTargets(searchContainer, parentContainer, startDoc, endDoc,
-                                             ComputeCanvasArea(doc.svgElement()));
+    const auto snapshot = svg::DonnerController(doc).captureHitTest();
+    boundTargets = CollectSegmentBindTargets(*snapshot, searchContainer, parentContainer, startDoc,
+                                             endDoc, ComputeCanvasArea(doc.svgElement()));
   }
   const std::optional<svg::SVGElement> referenceBefore =
       (!boundTargets.empty() && boundTargets.front().parentElement() == parentContainer)
