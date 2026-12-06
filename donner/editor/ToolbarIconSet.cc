@@ -22,6 +22,7 @@ ResourceLease ToolbarIconSvg(ToolbarIcon icon) {
     case ToolbarIcon::Pen: return embedded::kToolPenIconSvg;
     case ToolbarIcon::Text: return embedded::kToolTextIconSvg;
     case ToolbarIcon::Eyedropper: return embedded::kToolEyedropperIconSvg;
+    case ToolbarIcon::Bone: return embedded::kToolBoneIconSvg;
   }
   return embedded::kToolSelectIconSvg;
 }
@@ -34,6 +35,7 @@ std::uint64_t ToolbarIconTextureKey(ToolbarIcon icon) {
     case ToolbarIcon::Pen: return kIconTextureKeyBase + 2u;
     case ToolbarIcon::Text: return kIconTextureKeyBase + 3u;
     case ToolbarIcon::Eyedropper: return kIconTextureKeyBase + 4u;
+    case ToolbarIcon::Bone: return kIconTextureKeyBase + 6u;
   }
   return kIconTextureKeyBase;
 }
@@ -46,6 +48,7 @@ std::vector<EmbeddedSvgIconRequest> ToolbarIconPrewarmRequests() {
       {ToolbarIconSvg(ToolbarIcon::Text), kToolbarIconRasterSizePx, /*tintableMask=*/false},
       {ToolbarIconSvg(ToolbarIcon::Eyedropper), kToolbarIconRasterSizePx,
        /*tintableMask=*/false},
+      {ToolbarIconSvg(ToolbarIcon::Bone), kToolbarIconRasterSizePx, /*tintableMask=*/false},
   };
 }
 
@@ -74,6 +77,11 @@ const std::optional<svg::RendererBitmap>& CachedToolbarIconBitmap(ToolbarIcon ic
     case ToolbarIcon::Eyedropper: {
       static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgArtwork(
           ToolbarIconSvg(ToolbarIcon::Eyedropper), kToolbarIconRasterSizePx);
+      return bitmap;
+    }
+    case ToolbarIcon::Bone: {
+      static const std::optional<svg::RendererBitmap> bitmap =
+          RenderEmbeddedSvgArtwork(ToolbarIconSvg(ToolbarIcon::Bone), kToolbarIconRasterSizePx);
       return bitmap;
     }
   }

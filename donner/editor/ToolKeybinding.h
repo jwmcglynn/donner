@@ -21,6 +21,7 @@ enum class ToolId : std::uint8_t {
   Pen,           ///< Pen (path) tool.
   Text,          ///< Type / Text tool.
   Eyedropper,    ///< Document pixel picker.
+  Bone,          ///< Bone rigging tool.
 };
 
 /// Display label and single-key shortcut for a tool. `key` is the binding
@@ -32,11 +33,8 @@ struct ToolKeybinding {
 };
 
 /// Top-level palette slots. Selection also hosts X-ray Selection in its flyout.
-inline constexpr std::array<ToolId, 4> kToolbarTools = {
-    ToolId::Select,
-    ToolId::Pen,
-    ToolId::Text,
-    ToolId::Eyedropper,
+inline constexpr std::array<ToolId, 5> kToolbarTools = {
+    ToolId::Select, ToolId::Pen, ToolId::Text, ToolId::Eyedropper, ToolId::Bone,
 };
 
 /// Map a tool to its display label and standard shortcut key.
@@ -47,6 +45,7 @@ inline constexpr std::array<ToolId, 4> kToolbarTools = {
     case ToolId::Pen: return ToolKeybinding{"Pen", 'P'};
     case ToolId::Text: return ToolKeybinding{"Type", 'T'};
     case ToolId::Eyedropper: return ToolKeybinding{"Eyedropper", 'I'};
+    case ToolId::Bone: return ToolKeybinding{"Bone", 'B'};
   }
   return ToolKeybinding{"", '\0'};
 }

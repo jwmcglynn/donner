@@ -27,13 +27,14 @@ enum class ToolbarIcon : std::uint8_t {
   Pen,           ///< Pen (path) tool.
   Text,          ///< Type / text tool.
   Eyedropper,    ///< Document pixel picker.
+  Bone,          ///< Bone rigging tool.
 };
 
 /// Every toolbar icon, in palette order. The single source of truth for the
 /// icon registry and its coverage test.
-inline constexpr std::array<ToolbarIcon, 5> kToolbarIcons = {
+inline constexpr std::array<ToolbarIcon, 6> kToolbarIcons = {
     ToolbarIcon::Select, ToolbarIcon::DirectSelect, ToolbarIcon::Pen,
-    ToolbarIcon::Text,   ToolbarIcon::Eyedropper,
+    ToolbarIcon::Text,   ToolbarIcon::Eyedropper,   ToolbarIcon::Bone,
 };
 
 /// An uploaded icon texture plus the valid payload UV range (icon bitmaps may

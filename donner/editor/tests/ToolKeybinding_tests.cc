@@ -24,11 +24,14 @@ TEST(ToolKeybinding, MapsEachToolToItsStandardKey) {
 
   EXPECT_EQ(KeybindingForTool(ToolId::Eyedropper).label, "Eyedropper");
   EXPECT_EQ(KeybindingForTool(ToolId::Eyedropper).key, 'I');
+
+  EXPECT_EQ(KeybindingForTool(ToolId::Bone).label, "Bone");
+  EXPECT_EQ(KeybindingForTool(ToolId::Bone).key, 'B');
 }
 
 TEST(ToolKeybinding, ToolbarIncludesEyedropperAfterText) {
-  EXPECT_THAT(kToolbarTools,
-              ElementsAre(ToolId::Select, ToolId::Pen, ToolId::Text, ToolId::Eyedropper));
+  EXPECT_THAT(kToolbarTools, ElementsAre(ToolId::Select, ToolId::Pen, ToolId::Text,
+                                         ToolId::Eyedropper, ToolId::Bone));
 }
 
 }  // namespace

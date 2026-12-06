@@ -100,6 +100,14 @@ struct MotionStageGesture {
   int ikBendSign = 0;
 };
 
+/// In-progress interactive bone creation drag on the stage.
+struct BoneRigDraft {
+  Vector2d startDoc = Vector2d::Zero();
+  Vector2d endDoc = Vector2d::Zero();
+  std::optional<svg::SVGElement> parentBone;
+  bool active = false;
+};
+
 /// One explicit key edit (or atomic multi-bone IK batch) retained while the render worker runs.
 struct PendingMotionKey {
   MotionLayer layer;
