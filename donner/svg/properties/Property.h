@@ -173,13 +173,8 @@ struct Property {
   }
 
   /**
-   * Inherit the property from the parent element, if the parent has the property set at a higher
-   * specificity.
-   *
-   * Note that this typically inherits "backwards", taking a local property which may already have a
-   * value and then overriding it if the parent has a more specific one.  This is not required, but
-   * doing so is more efficient since we don't need to keep setting the property as the child
-   * overrides each parent.
+   * Inherit the property from the parent element when the element has no cascaded value (or
+   * explicitly requests inheritance via `inherit` or `unset`), per CSS Cascade 4.
    *
    * @param parent Parent property to inherit into this one.
    * @param options Options to control how inheritance is performed, to conditionally disable
@@ -192,12 +187,6 @@ struct Property {
     Property<T, kCascade> result = *this;
     result.inherit(parent, options);
     return result;
-  }
-
-  /// Whether the legacy unlayered cascade allows a parent to replace an explicit value.
-  bool shouldPreserveLegacyInheritance(const Property<T, kCascade>& parent) const {
-    return !parent.specificity.hasLayerRank() && !specificity.hasLayerRank() &&
-           parent.specificity > specificity;
   }
 
   /**
@@ -217,20 +206,13 @@ struct Property {
       const bool canInherit = options == PropertyInheritOptions::All ||
                               (options == PropertyInheritOptions::NoPaint && !isPaint);
 
-      if (parent.isSpecified() && canInherit) {
-        if (state == PropertyState::NotSet || state == PropertyState::Inherit ||
-            state == PropertyState::ExplicitUnset) {
-          // Inherit from parent.
-          value = parent.get();
-          // Keep current specificity.
-          state = PropertyState::Set;
-        } else if (shouldPreserveLegacyInheritance(parent)) {
-          // Preserve the legacy overwrite rule for styles without document-layer ranks.
-          // A ranked declaration only competes with other declarations on this element.
-          value = parent.get();
-          specificity = parent.specificity;
-          state = PropertyState::Set;
-        }
+      if (parent.isSpecified() && canInherit &&
+          (state == PropertyState::NotSet || state == PropertyState::Inherit ||
+           state == PropertyState::ExplicitUnset)) {
+        // Inherit from parent.
+        value = parent.get();
+        // Keep current specificity.
+        state = PropertyState::Set;
       }
     } else {
       // Inherit only if the state is Inherit.
