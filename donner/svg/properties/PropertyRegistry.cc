@@ -3542,8 +3542,7 @@ template <typename PropType>
 bool InheritsSpecifiedProperty(const PropType& self, const PropType& parent) {
   return parent.isSpecified() &&
          (self.state == PropertyState::NotSet || self.state == PropertyState::Inherit ||
-          self.state == PropertyState::ExplicitUnset ||
-          self.shouldPreserveLegacyInheritance(parent));
+          self.state == PropertyState::ExplicitUnset);
 }
 
 uint16_t IncrementAncestorHops(uint16_t parentHops) {

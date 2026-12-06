@@ -305,8 +305,17 @@ TEST(Property, InheritFromCoversStateAndSpecificityBranches) {
     InheritingProperty child("integer");
     child.set(1, Specificity::FromABC(0, 1, 0));
     const InheritingProperty inherited = child.inheritFrom(parent);
-    EXPECT_EQ(inherited.get(), 10);
-    EXPECT_EQ(inherited.specificity, Specificity::FromABC(0, 2, 0));
+    EXPECT_EQ(inherited.get(), 1);
+    EXPECT_EQ(inherited.specificity, Specificity::FromABC(0, 1, 0));
+  }
+
+  {
+    InheritingProperty child("integer", []() -> std::optional<int> { return 5; });
+    child.set(PropertyState::ExplicitInitial, Specificity::FromABC(0, 1, 0));
+    const InheritingProperty inherited = child.inheritFrom(parent);
+    EXPECT_EQ(inherited.get(), 5);
+    EXPECT_EQ(inherited.state, PropertyState::ExplicitInitial);
+    EXPECT_EQ(inherited.specificity, Specificity::FromABC(0, 1, 0));
   }
 
   {

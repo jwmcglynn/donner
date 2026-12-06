@@ -1873,7 +1873,7 @@ painting_properties	feat:svg2/painting-presentation-attribute-comments-and-white
 painting_properties	feat:svg2/painting-presentation-attribute-important	conformant	-	-	yes
 painting_properties	feat:svg2/painting-presentation-attribute-invalid-value	divergent	low	S	yes
 painting_properties	feat:svg2/painting-presentation-attribute-specificity	conformant	-	-	yes
-painting_properties	feat:svg2/painting-inherited-value-vs-declared-value	divergent	high	S	yes
+painting_properties	feat:svg2/painting-inherited-value-vs-declared-value	conformant	-	-	yes
 painting_properties	feat:svg2/painting-css-wide-keywords	conformant	-	-	yes
 painting_properties	feat:svg2/painting-presentation-attribute-svg-namespace-only	partial	low	S	no
 painting_properties	feat:svg2/painting-fill-attribute-on-animation-elements	conformant-untested	low	S	no
@@ -2802,7 +2802,7 @@ styling_properties	feat:css-cascade-4/specificity-order	conformant	-	-	yes
 styling_properties	feat:css-cascade-4/order-of-appearance	conformant	-	-	yes
 styling_properties	feat:css-cascade-4/important-with-specificity	conformant	-	-	yes
 styling_properties	feat:css-cascade-4/invalid-declaration-ignored	conformant	-	-	yes
-styling_properties	feat:css-cascade-4/inheritance-ignores-specificity	divergent	high	S	yes
+styling_properties	feat:css-cascade-4/inheritance-ignores-specificity	conformant	-	-	yes
 styling_properties	feat:css-cascade-4/keyword-initial	conformant	-	-	yes
 styling_properties	feat:css-cascade-4/keyword-inherit	conformant	-	-	yes
 styling_properties	feat:css-cascade-4/keyword-unset	conformant	-	-	yes
@@ -3319,7 +3319,7 @@ selectors_cascade	feat:css-cascade-4/property-aliasing	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/all-property	missing	low	S	no
 selectors_cascade	feat:css-cascade-4/value-stage-declared	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/value-stage-cascaded	partial	medium	S	yes
-selectors_cascade	feat:css-cascade-4/value-stage-specified	partial	high	S	yes
+selectors_cascade	feat:css-cascade-4/value-stage-specified	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/value-stage-computed	partial	low	M	yes
 selectors_cascade	feat:css-cascade-4/value-stage-used-and-actual	partial	low	L	no
 selectors_cascade	feat:css-cascade-4/applicable-properties	conformant-untested	-	-	no
@@ -3341,7 +3341,7 @@ selectors_cascade	feat:css-cascade-4/presentation-attributes	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/style-attribute	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/initial-values	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/inheritance	conformant	-	-	yes
-selectors_cascade	feat:css-cascade-4/inheritance-parent-priority-overrides-child	divergent	high	S	yes
+selectors_cascade	feat:css-cascade-4/inheritance-parent-priority-overrides-child	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/inheritance-root-element	conformant-untested	-	-	no
 selectors_cascade	feat:css-cascade-4/inheritance-through-use-shadow-tree	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/inheritance-through-non-rendered-parent	conformant	-	-	yes
