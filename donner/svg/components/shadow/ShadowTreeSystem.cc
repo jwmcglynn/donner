@@ -18,10 +18,43 @@
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/DoNotInheritFillOrStrokeTag.h"
+#include "donner/svg/graph/Reference.h"
 
 namespace donner::svg::components {
 
 namespace {
+
+bool IsExternalNestedShadow(const ShadowTreeComponent& nestedShadow) {
+  const std::optional<RcString> href = nestedShadow.mainHref();
+  return href.has_value() && Reference(*href).isExternal();
+}
+
+enum class NestedShadowPreflight : uint8_t {
+  None,
+  Skip,
+  ExternalLeaf,
+  SameDocumentTarget,
+};
+
+NestedShadowPreflight ClassifyNestedShadow(Registry& registry, Entity entity,
+                                           const std::set<Entity>& shadowHostParents,
+                                           const std::unordered_set<Entity>& activeReferences,
+                                           std::optional<ResolvedReference>& outTarget) {
+  const auto* nestedShadow = registry.try_get<ShadowTreeComponent>(entity);
+  if (nestedShadow == nullptr) {
+    return NestedShadowPreflight::None;
+  }
+  outTarget = nestedShadow->mainTargetEntity(registry);
+  if (!outTarget.has_value()) {
+    return IsExternalNestedShadow(*nestedShadow) ? NestedShadowPreflight::ExternalLeaf
+                                                 : NestedShadowPreflight::Skip;
+  }
+  if (shadowHostParents.count(outTarget->handle) != 0 ||
+      activeReferences.count(outTarget->handle) != 0) {
+    return NestedShadowPreflight::Skip;
+  }
+  return NestedShadowPreflight::SameDocumentTarget;
+}
 
 // A null copy marks a source copied into an offscreen or otherwise unsupported branch.
 struct StyleOccurrence {
@@ -121,14 +154,11 @@ std::optional<ShadowExpansionCost> PreflightShadowExpansion(
       return std::nullopt;
     }
 
-    const auto* nestedShadow = registry.try_get<ShadowTreeComponent>(work.entity);
     std::optional<ResolvedReference> nestedTarget;
-    if (nestedShadow != nullptr) {
-      nestedTarget = nestedShadow->mainTargetEntity(registry);
-      if (!nestedTarget.has_value() || shadowHostParents.count(nestedTarget->handle) != 0 ||
-          activeReferences.count(nestedTarget->handle) != 0) {
-        continue;
-      }
+    const NestedShadowPreflight nestedKind = ClassifyNestedShadow(
+        registry, work.entity, shadowHostParents, activeReferences, nestedTarget);
+    if (nestedKind == NestedShadowPreflight::Skip) {
+      continue;
     }
 
     if (cost.generatedEntities >= ShadowTreeResourceBudget::kMaximumGeneratedEntities) {
@@ -137,6 +167,10 @@ std::optional<ShadowExpansionCost> PreflightShadowExpansion(
     ++cost.generatedEntities;
     cost.maximumReferenceDepth = std::max(cost.maximumReferenceDepth, work.referenceDepth);
     cost.maximumTraversalDepth = std::max(cost.maximumTraversalDepth, work.traversalDepth);
+
+    if (nestedKind == NestedShadowPreflight::ExternalLeaf) {
+      continue;
+    }
 
     if (nestedTarget.has_value()) {
       const std::size_t nextReferenceDepth = work.referenceDepth + 1;
@@ -572,6 +606,11 @@ Entity ShadowTreeSystem::createShadowAndChildren(
       }
 
       return shadow;
+    } else if (IsExternalNestedShadow(*nestedShadow)) {
+      // An external `<use>` resolves against an external sub-document rather than a same-document
+      // shadow target; create a shadow leaf referencing the light `<use>` so rendering dispatches
+      // its `ExternalUseComponent`.
+      return createShadowEntity(registry, branchType, storage, lightTarget, shadowParent);
     } else {
       ParseDiagnostic err;
       err.reason = std::string("Failed to find target entity for nested shadow tree '") +
