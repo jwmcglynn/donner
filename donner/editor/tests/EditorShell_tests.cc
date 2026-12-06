@@ -1860,6 +1860,10 @@ public:
     return shell.activeTool_ == EditorShell::ActiveTool::Eyedropper;
   }
 
+  static bool ActiveToolIsBone(const EditorShell& shell) {
+    return shell.activeTool_ == EditorShell::ActiveTool::Bone;
+  }
+
   static bool ArmEyedropper(EditorShell& shell, bool stroke) {
     return shell.armEyedropper(stroke ? EditorShell::PaintTarget::Stroke
                                       : EditorShell::PaintTarget::Fill);
@@ -13364,5 +13368,157 @@ TEST(EditorShellTest, DrawingCelTrackSnapshotsAndSamplesDiscreteUseHref) {
   EXPECT_THAT(SampleMotionPose(*layer.keys, 0).ref, testing::StrEq("#cel-idle"));
   EXPECT_THAT(SampleMotionPose(*layer.keys, 12).ref, testing::StrEq("#cel-attack"));
   EXPECT_THAT(SampleMotionPose(*layer.keys, 36).ref, testing::StrEq("#cel-idle"));
+}
+
+TEST(EditorShellTest, BoneToolRigsUnriggedSvgPosesWithIkSavesAndReopens) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Donner EditorShell bone tool rig new svg",
+      .initialWidth = 1280,
+      .initialHeight = 800,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  // Plain unrigged SVG with zero animation or bone attributes.
+  constexpr std::string_view kUnriggedSvg = R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="200" viewBox="0 0 240 200">
+  <rect id="bg" width="240" height="200" fill="#f1f5f9"/>
+  <rect id="torso" x="56" y="76" width="38" height="72" rx="10" fill="#16a34a"/>
+  <rect id="upper-arm" x="92" y="78" width="20" height="50" rx="10" fill="#f4b689"/>
+  <rect id="forearm" x="93" y="132" width="18" height="48" rx="9" fill="#eab38f"/>
+</svg>)svg";
+
+  std::string savedSvg;
+  {
+    auto options = OptionsWithSource(kUnriggedSvg, "unrigged-character.svg");
+    options.showTimeline = true;
+    EditorShell shell(window, std::move(options));
+    ASSERT_THAT(shell.valid(), testing::IsTrue());
+    RunIdleFramesToQuiescence(window, shell, 6);
+
+    // Press 'B' to activate the Bone tool and open the Timeline at frame 1.
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiKey_B, true);
+    RunShellFrame(window, shell);
+    io.AddKeyEvent(ImGuiKey_B, false);
+    RunIdleFramesToQuiescence(window, shell, 4);
+    EXPECT_THAT(EditorShellTestAccess::ActiveToolIsBone(shell), testing::IsTrue());
+    EXPECT_THAT(EditorShellTestAccess::MotionTimelineOpen(shell), testing::IsTrue());
+    EXPECT_THAT(EditorShellTestAccess::MotionFrame(shell), testing::Eq(0));
+
+    // Drag Bone1 across the upper arm.
+    DragStageDocumentPoints(window, shell, Vector2d(102.0, 86.0), Vector2d(102.0, 130.0));
+    RunIdleFramesToQuiescence(window, shell, 6);
+    ASSERT_THAT(EditorShellTestAccess::App(shell).document().document().querySelector("#Bone1"),
+                testing::Ne(std::nullopt));
+
+    // Drag Bone2 starting near Bone1's tip so it snaps and chains as a child bone across forearm.
+    DragStageDocumentPoints(window, shell, Vector2d(103.0, 131.0), Vector2d(102.0, 174.0));
+    RunIdleFramesToQuiescence(window, shell, 6);
+    ASSERT_THAT(
+        EditorShellTestAccess::App(shell).document().document().querySelector("#Bone1 #Bone2"),
+        testing::Ne(std::nullopt));
+    ASSERT_THAT(
+        EditorShellTestAccess::App(shell).document().document().querySelector("#Bone1 #upper-arm"),
+        testing::Ne(std::nullopt));
+    ASSERT_THAT(
+        EditorShellTestAccess::App(shell).document().document().querySelector("#Bone2 #forearm"),
+        testing::Ne(std::nullopt));
+    // Background and torso remain unrigged top-level siblings.
+    ASSERT_THAT(EditorShellTestAccess::App(shell).document().document().querySelector("svg > #bg"),
+                testing::Ne(std::nullopt));
+    ASSERT_THAT(
+        EditorShellTestAccess::App(shell).document().document().querySelector("svg > #torso"),
+        testing::Ne(std::nullopt));
+
+    // Switch back to Select tool ('V') to pose the newly rigged 2-bone chain via IK.
+    io.AddKeyEvent(ImGuiKey_V, true);
+    RunShellFrame(window, shell);
+    io.AddKeyEvent(ImGuiKey_V, false);
+    RunIdleFramesToQuiescence(window, shell, 4);
+    EXPECT_THAT(EditorShellTestAccess::ActiveToolIsSelect(shell), testing::IsTrue());
+
+    // Seek to frame 25 (t = 1.0s), enable Record, and drag Bone2's IK tip.
+    EditorShellTestAccess::SeekMotionFrame(shell, 24);
+    EditorShellTestAccess::SetMotionRecording(shell, true);
+    RunIdleFramesToQuiescence(window, shell, 6);
+
+    const auto& initialHandles = EditorShellTestAccess::StageHandles(shell);
+    const auto bone2Handle = std::find_if(initialHandles.begin(), initialHandles.end(),
+                                          [&](const auto& h) { return h.target.id() == "Bone2"; });
+    ASSERT_THAT(bone2Handle, testing::Ne(initialHandles.end()));
+    const Vector2d wristStart = bone2Handle->tip;
+    const Vector2d wristGoal(154.0, 126.0);
+    DragStageDocumentPoints(window, shell, wristStart, wristGoal);
+    RunIdleFramesToQuiescence(window, shell, 8);
+    WriteMotionScreenshotIfRequested(window.captureFramebuffer(), "bone-tool-rigged-new-svg.png");
+
+    const auto& posedHandles = EditorShellTestAccess::StageHandles(shell);
+    const auto posedBone2 = std::find_if(posedHandles.begin(), posedHandles.end(),
+                                         [&](const auto& h) { return h.target.id() == "Bone2"; });
+    ASSERT_THAT(posedBone2, testing::Ne(posedHandles.end()));
+    EXPECT_THAT(posedBone2->tip.x, testing::DoubleNear(wristGoal.x, 3.0));
+    EXPECT_THAT(posedBone2->tip.y, testing::DoubleNear(wristGoal.y, 3.0));
+
+    // Verify both Bone1 and Bone2 received keyed rotations at keyTime 0.5.
+    auto bone1Track = EditorShellTestAccess::App(shell).document().document().querySelector(
+        "#Bone1 > animateTransform");
+    auto bone2Track = EditorShellTestAccess::App(shell).document().document().querySelector(
+        "#Bone2 > animateTransform");
+    ASSERT_THAT(bone1Track, testing::Ne(std::nullopt));
+    ASSERT_THAT(bone2Track, testing::Ne(std::nullopt));
+    EXPECT_THAT(bone1Track->getAttribute("keyTimes"),
+                testing::Optional(testing::Eq(RcString("0;0.5;1"))));
+    EXPECT_THAT(bone2Track->getAttribute("keyTimes"),
+                testing::Optional(testing::Eq(RcString("0;0.5;1"))));
+
+    // Undo IK pose, then Undo Bone2 creation, then Redo both cleanly.
+    EditorShellTestAccess::RequestUndo(shell);
+    RunIdleFramesToQuiescence(window, shell, 6);
+    EXPECT_THAT(EditorShellTestAccess::App(shell)
+                    .document()
+                    .document()
+                    .querySelector("#Bone2 > animateTransform")
+                    ->getAttribute("keyTimes"),
+                testing::Optional(testing::Eq(RcString("0;1"))));
+    EditorShellTestAccess::RequestUndo(shell);
+    RunIdleFramesToQuiescence(window, shell, 6);
+    EXPECT_THAT(EditorShellTestAccess::App(shell).document().document().querySelector("#Bone2"),
+                testing::Eq(std::nullopt));
+    EditorShellTestAccess::RequestRedo(shell);
+    RunIdleFramesToQuiescence(window, shell, 6);
+    EditorShellTestAccess::RequestRedo(shell);
+    RunIdleFramesToQuiescence(window, shell, 6);
+
+    savedSvg = std::string(EditorShellTestAccess::App(shell).document().document().source());
+  }
+
+  // Reopen the newly rigged & animated SVG and confirm the IK pose persists at frame 25.
+  auto reopenOptions = OptionsWithSource(savedSvg, "rigged-character-reopened.svg");
+  reopenOptions.showTimeline = true;
+  EditorShell reopened(window, std::move(reopenOptions));
+  ASSERT_THAT(reopened.valid(), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, reopened, 6);
+  auto reopenedBone2 =
+      EditorShellTestAccess::App(reopened).document().document().querySelector("#Bone2");
+  ASSERT_THAT(reopenedBone2, testing::Ne(std::nullopt));
+  EditorShellTestAccess::App(reopened).setSelection(*reopenedBone2);
+  RunIdleFramesToQuiescence(window, reopened, 4);
+  const Box2d reopenedAction = EditorShellTestAccess::MotionActionRect(reopened);
+  ASSERT_THAT(reopenedAction.width(), testing::Gt(0.0));
+  ClickScreenPoint(
+      window, reopened,
+      ImVec2(static_cast<float>((reopenedAction.topLeft.x + reopenedAction.bottomRight.x) * 0.5),
+             static_cast<float>((reopenedAction.topLeft.y + reopenedAction.bottomRight.y) * 0.5)));
+  EditorShellTestAccess::SeekMotionFrame(reopened, 24);
+  RunIdleFramesToQuiescence(window, reopened, 6);
+  const auto& reopenedHandles = EditorShellTestAccess::StageHandles(reopened);
+  const auto reopenedBone2Handle =
+      std::find_if(reopenedHandles.begin(), reopenedHandles.end(),
+                   [&](const auto& h) { return h.target.id() == "Bone2"; });
+  ASSERT_THAT(reopenedBone2Handle, testing::Ne(reopenedHandles.end()));
+  EXPECT_THAT(reopenedBone2Handle->tip.x, testing::DoubleNear(154.0, 3.0));
+  EXPECT_THAT(reopenedBone2Handle->tip.y, testing::DoubleNear(126.0, 3.0));
 }
 }  // namespace donner::editor
