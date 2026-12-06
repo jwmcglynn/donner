@@ -294,7 +294,7 @@ jobs:
   # occupy every runner while the oldest lane job remains queued, creating a
   # head-of-line deadlock. This lightweight prerequisite waits off-pool and
   # releases dependent self-hosted jobs in submission order. The pool caps
-  # concurrent unified jobs at two to avoid macOS remote-execution saturation.
+  # concurrent unified jobs at three to avoid macOS remote-execution saturation.
   linux-self-hosted-turnstile:
     runs-on: ubuntu-26.04
     needs: [gatekeeper, determine-targets]
@@ -314,7 +314,7 @@ jobs:
           # pr_base_change.yml runs this workflow as a reusable workflow call
           # after a base-branch change, so its runs share the pool.
           pool-workflows: main.yml pr_base_change.yml
-          capacity: "2"
+          capacity: "3"
           token: ${{ github.token }}
           timeout-minutes: "150"
 
@@ -448,7 +448,7 @@ jobs:
           if [[ "$TARGETS_AFFECTED" != //tools/ci:no_affected_targets ]]; then
             python3 tools/ci/darwin_selection.py query > "$ordinary.query"
             bazelisk query --nokeep_going --output=streamed_jsonproto --proto:rule_inputs_and_outputs=false \
-              --proto:output_rule_attrs=tags --noproto:default_values --query_file="$ordinary.query" > "$linux.jsonl"
+              --proto:output_rule_attrs=tags,target_compatible_with --noproto:default_values --query_file="$ordinary.query" > "$linux.jsonl"
             python3 tools/ci_remote_gpu_targets.py --native-linux-patterns < "$linux.jsonl" > "$linux"
             python3 tools/ci/darwin_selection.py variants < "$linux.jsonl" > "$ordinary"
           fi
@@ -470,7 +470,7 @@ jobs:
           bep="$DIAG_DIR/test/bep.json"
           policy='flag_policies {flag_name:"remote_executor" commands:"test" disallow_values {disallowed_values:""}} flag_policies {flag_name:"experimental_remote_scrubbing_config" commands:"test" use_default {}}'
           env -u DONNER_CI_XCODE_IDENTITY tools/ci/bazel_watchdog.sh "$DIAG_DIR/test/console.log" bazelisk --invocation_policy="$policy" test \
-            --config=ci --config=ci-platforms --jobs=96 --repo_env=CC="$coordinator_cc" --test_output=errors \
+            --config=ci --config=ci-platforms --jobs=48 --repo_env=CC="$coordinator_cc" --test_output=errors \
             --aspects=//tools/ci:linux_test_venue.bzl%linux_test_venue --experimental_google_legacy_api --noexperimental_merged_skyframe_analysis_execution \
             --strategy=TestRunner=remote,local --remote_local_fallback=false --incompatible_remote_local_fallback_for_remote_cache=false \
             --remote_timeout=60s --remote_download_outputs=minimal --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \

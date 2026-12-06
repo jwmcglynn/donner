@@ -130,7 +130,7 @@
         },
         "native": {
           "when": "always",
-          "description": "The selected tests, run by the self-hosted fast lane.",
+          "description": "Incremental PRs run selected Darwin GPU, browser, Wasm, and macOS-specific tests (full Darwin tests on fallback/main), while portable CPU-only cc_test targets execute on ARM64 Linux in the same unified invocation and on hosted main.",
           "counterparts": [
             {
               "job": "linux-self-hosted",
