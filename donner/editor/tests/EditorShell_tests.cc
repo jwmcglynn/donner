@@ -8283,6 +8283,55 @@ TEST(EditorShellTest, AnimationPreviewDefersSidebarWorkUntilEditIsRestored) {
   EXPECT_EQ(document.document().source(), source);
 }
 
+TEST(EditorShellTest, ActiveDragDefersSidebarRefreshWakesUntilRelease) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(
+                                R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <rect id="box" x="8" y="8" width="24" height="24" fill="red"/>
+      </svg>)"));
+  ASSERT_TRUE(shell.valid());
+  ASSERT_FALSE(EditorShellTestAccess::RendererBusy(shell));
+
+  auto rect = EditorShellTestAccess::App(shell).document().document().querySelector("#box");
+  ASSERT_TRUE(rect.has_value());
+  EditorShellTestAccess::App(shell).setSelection(*rect);
+
+  window.beginFrame();
+  EditorShellTestAccess::RenderSidebars(shell);
+  window.endFrame();
+  const auto inspections = EditorShellTestAccess::LayerThumbnailCacheInspections(shell);
+  ASSERT_GT(inspections, 0u);
+  const auto refreshCount = EditorShellTestAccess::LayerThumbnailRefreshCount(shell);
+
+  ASSERT_TRUE(EditorShellTestAccess::BeginSelectedShapeDrag(shell, Vector2d(16.0, 16.0),
+                                                            Box2d::FromXYWH(8.0, 8.0, 24.0, 24.0)));
+  ASSERT_TRUE(EditorShellTestAccess::SelectToolIsDragging(shell));
+  EditorShellTestAccess::SetSidebarSnapshotRefreshPending(shell, true);
+
+  for (int frame = 0; frame < 3; ++frame) {
+    SCOPED_TRACE(frame);
+    window.beginFrame();
+    const auto wakeSerial = window.wakeEventLoopRequestSerialForTesting();
+    EditorShellTestAccess::RenderSidebars(shell);
+    EXPECT_EQ(window.wakeEventLoopRequestSerialForTesting(), wakeSerial);
+    EXPECT_EQ(EditorShellTestAccess::LayerThumbnailCacheInspections(shell), inspections);
+    EXPECT_EQ(EditorShellTestAccess::LayerThumbnailRefreshCount(shell), refreshCount);
+    EXPECT_TRUE(EditorShellTestAccess::SidebarSnapshotRefreshPending(shell));
+    window.endFrame();
+  }
+
+  ASSERT_TRUE(EditorShellTestAccess::MoveSelectedShapeDrag(shell, Vector2d(20.0, 20.0)));
+  EditorShellTestAccess::EndSelectedShapeDrag(shell, Vector2d(20.0, 20.0));
+  ASSERT_FALSE(EditorShellTestAccess::SelectToolIsDragging(shell));
+
+  window.beginFrame();
+  EditorShellTestAccess::RenderSidebars(shell);
+  EXPECT_GT(EditorShellTestAccess::LayerThumbnailCacheInspections(shell), inspections);
+  EXPECT_GT(EditorShellTestAccess::LayerThumbnailRefreshCount(shell), refreshCount);
+  window.endFrame();
+}
+
 TEST(EditorShellTest, AnimationPreviewDefersFontPreviewWorkUntilEditIsRestored) {
   gui::EditorWindow window = MakeHiddenWindow();
   ASSERT_TRUE(window.valid());

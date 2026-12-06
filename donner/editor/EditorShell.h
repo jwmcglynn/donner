@@ -1035,9 +1035,11 @@ private:
    * Keep an owed sidebar snapshot refresh scheduled on a frame that cannot take it.
    *
    * @param rendererBusy Whether the render worker was busy when the sidebars began drawing.
+   * @param interactionActive Whether an active canvas drag/edit gesture defers sidebar refreshes.
    * @param compactSheet Whether the compact sheet, which renders no raster rows, is showing.
    */
-  void keepOwedSidebarRefreshScheduled(bool rendererBusy, bool compactSheet);
+  void keepOwedSidebarRefreshScheduled(bool rendererBusy, bool interactionActive,
+                                       bool compactSheet);
   void trimFontPreviewMemory();
   [[nodiscard]] FormatBarFontPreview fontPreviewForFamily(std::string_view family);
   void renderSamplePicker(const ImVec2& paneOrigin, const ImVec2& contentRegion);

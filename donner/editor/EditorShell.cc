@@ -6718,10 +6718,14 @@ void EditorShell::noteSidebarPreviewDemand(bool foregroundAcknowledged, bool com
   }
 }
 
-void EditorShell::keepOwedSidebarRefreshScheduled(bool rendererBusy, bool compactSheet) {
-  if (showSamplePicker_ || !sidebarSnapshotRefreshPending_ || auxiliaryPreviewWorkPaused()) {
+void EditorShell::keepOwedSidebarRefreshScheduled(bool rendererBusy, bool interactionActive,
+                                                  bool compactSheet) {
+  if (showSamplePicker_ || interactionActive || !sidebarSnapshotRefreshPending_ ||
+      auxiliaryPreviewWorkPaused()) {
     return;
   }
+  // INVARIANT: Active drag/edit gestures defer sidebar refreshes until release, so waking here
+  // would spin idle redraws; pointer release wakes on its own input frame before renderSidebars().
   // Preserve the refresh obligation across a renderer-busy frame or a trickled mouse transition.
   // This is bounded: the flag is cleared by the first idle refresh. A busy renderer wakes the loop
   // when its gate opens; requesting a frame instead would redraw every frame of the render and, in
@@ -9713,7 +9717,7 @@ void EditorShell::renderSidebars() {
                              layersPanel_.hasThumbnailRenderDemand(),
                              sidebarSnapshotRefreshPending_, /*rendererWakeArmed=*/false);
   } else {
-    keepOwedSidebarRefreshScheduled(rendererBusy, compactSheet);
+    keepOwedSidebarRefreshScheduled(rendererBusy, interactionActive, compactSheet);
   }
   EditorApp* liveAppForClicks = rendererBusy ? nullptr : &app_;
 
