@@ -1520,6 +1520,61 @@ TEST_F(RenderingContextTest, ShadowTreeRootIsTheOnlyElementOfItsTree) {
   expectRootRule("retained update");
 }
 
+TEST_F(RenderingContextTest, PatternOffscreenShadowRootStructuralPseudoClasses) {
+  constexpr std::string_view kSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+      <style>
+        pattern:root { opacity: 0.1; }
+        pattern:nth-child(1) { opacity: 0.5; }
+        pattern:nth-child(2) { opacity: 0.2; }
+        pattern:nth-last-child(1) { flood-color: green; }
+        pattern:nth-last-child(2) { flood-color: red; }
+        pattern:nth-of-type(1) { stop-color: green; }
+        pattern:nth-of-type(2) { stop-color: red; }
+        pattern:nth-last-of-type(1) { lighting-color: green; }
+        pattern:nth-last-of-type(2) { lighting-color: red; }
+        pattern:first-child:last-child:only-child:first-of-type:last-of-type:only-of-type {
+          text-decoration-color: green;
+        }
+        defs pattern { stroke: red; }
+      </style>
+      <defs>
+        <rect id="unused" width="1" height="1"/>
+        <pattern id="pat" width="4" height="4" patternUnits="userSpaceOnUse">
+          <rect width="4" height="4" fill="blue"/>
+        </pattern>
+      </defs>
+      <rect width="16" height="16" fill="url(#pat)"/>
+    </svg>
+  )svg";
+
+  auto document = ParseSVG(kSource);
+  Registry& registry = document.registry();
+  const Entity pat = document.querySelector("#pat")->entityHandle().entity();
+
+  RenderingContext ctx(registry);
+  ctx.instantiateRenderTree(false, warningSink_);
+
+  int roots = 0;
+  for (const auto& [entity, shadow] : registry.view<components::ShadowEntityComponent>().each()) {
+    if (!registry.all_of<components::ShadowTreeRootComponent>(entity) ||
+        shadow.lightEntity != pat) {
+      continue;
+    }
+    ++roots;
+    const PropertyRegistry& root =
+        *registry.get<components::ComputedStyleComponent>(entity).properties();
+    const css::Color green(css::RGBA(0, 0x80, 0, 0xFF));
+    EXPECT_THAT(root.opacity.get(), Optional(0.5));
+    EXPECT_THAT(root.floodColor.get(), Optional(green));
+    EXPECT_THAT(root.stopColor.get(), Optional(green));
+    EXPECT_THAT(root.lightingColor.get(), Optional(green));
+    EXPECT_THAT(root.textDecorationColor.get(), Optional(green));
+    EXPECT_EQ(root.stroke.get(), PaintServer(PaintServer::None()));
+  }
+  EXPECT_EQ(roots, 1);
+}
+
 // --- context-fill / context-stroke resolution ---
 
 /// Matches a ResolvedPaintServer holding a solid color equal to @p expectedColor.

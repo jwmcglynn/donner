@@ -187,7 +187,7 @@ TEST(StyleAncestorFilter, AnyVisitOrderEqualsAFreshFilter) {
   }
 }
 
-TEST(StyleAncestorFilter, ShadowCloneChainRunsThroughTheHostAsMatchingWalksIt) {
+TEST(StyleAncestorFilter, ShadowCloneChainStopsAtShadowRootAsMatchingWalksIt) {
   SVGDocument document =
       Parse(R"(<defs><g id="tpl" class="inner"><rect id="leaf" class="leafc"/></g></defs>)"
             R"(<g id="hostparent" class="outer"><use id="host" class="u" href="#tpl"/></g>)");
@@ -208,16 +208,17 @@ TEST(StyleAncestorFilter, ShadowCloneChainRunsThroughTheHostAsMatchingWalksIt) {
 
   StyleAncestorFilter filter(registry);
   filter.synchronizeTo(cloneLeaf);
-  // The clone of the `<g>`, which reads its id and classes from the `<g>`, then the host and
-  // its ancestors; not the `<defs>` above the cloned `<g>`.
-  EXPECT_EQ(filter.depth(), 4u);
+  // SPEC: SVG 2 section 5.5.3: selector ancestor matching stops at the `<use>` shadow tree root,
+  // so only the cloned `<g>` ancestor is in the filter, not the host or its ancestors or `<defs>`.
+  EXPECT_EQ(filter.depth(), 1u);
   EXPECT_TRUE(Has(filter, Kind::Class, "inner"));
   EXPECT_TRUE(Has(filter, Kind::Id, "tpl"));
-  EXPECT_TRUE(Has(filter, Kind::Class, "u"));
-  EXPECT_TRUE(Has(filter, Kind::Id, "host"));
-  EXPECT_TRUE(Has(filter, Kind::Type, "use"));
-  EXPECT_TRUE(Has(filter, Kind::Class, "outer"));
-  EXPECT_TRUE(Has(filter, Kind::Class, "top"));
+  EXPECT_TRUE(Has(filter, Kind::Type, "g"));
+  EXPECT_FALSE(Has(filter, Kind::Class, "u"));
+  EXPECT_FALSE(Has(filter, Kind::Id, "host"));
+  EXPECT_FALSE(Has(filter, Kind::Type, "use"));
+  EXPECT_FALSE(Has(filter, Kind::Class, "outer"));
+  EXPECT_FALSE(Has(filter, Kind::Class, "top"));
   EXPECT_FALSE(Has(filter, Kind::Type, "defs"));
   EXPECT_FALSE(Has(filter, Kind::Class, "leafc"));
 }

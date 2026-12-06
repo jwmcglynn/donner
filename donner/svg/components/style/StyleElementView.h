@@ -26,13 +26,16 @@ inline Entity StyleDataEntity(const Registry& registry, Entity treeEntity) {
 
 /**
  * The parent of \p treeEntity as selector matching walks to it, or `entt::null` where the walk
- * stops: at a parent that is not an SVG element. Shadow entities carry no
+ * stops: at a shadow tree root or at a parent that is not an SVG element. Shadow entities carry no
  * \ref ElementTypeComponent themselves, so a parent is checked through its data entity; otherwise
- * a shadow entity whose parent is also a shadow entity would appear parentless. A `<use>` main
- * shadow root is a tree child of its host, so a clone's walk continues into the host and its
- * ancestors.
+ * a shadow entity whose parent is also a shadow entity would appear parentless. Stopping at a
+ * \ref ShadowTreeRootComponent keeps document selectors from crossing from a `<use>` host or its
+ * ancestors into cloned shadow content.
  */
 inline Entity StyleParentElement(const Registry& registry, Entity treeEntity) {
+  if (registry.all_of<ShadowTreeRootComponent>(treeEntity)) {
+    return entt::null;
+  }
   const Entity parent = registry.get<donner::components::TreeComponent>(treeEntity).parent();
   if (parent == entt::null ||
       !registry.all_of<ElementTypeComponent>(StyleDataEntity(registry, parent))) {

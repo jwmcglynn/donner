@@ -1869,14 +1869,15 @@ TEST_P(StyleFilterEdgeCaseTest, FilteredCascadeMatchesUnfilteredCascade) {
 INSTANTIATE_TEST_SUITE_P(
     Ancestors, StyleFilterEdgeCaseTest,
     ::testing::Values(
-        // A shadow element's chain runs through its `<use>` host: the clone under `g.host`
-        // rejects only `.other rect`, while its source under `<defs>` rejects all three rules.
+        // SPEC: SVG 2 section 5.5.3: a `<use>` shadow root's selector ancestor chain stops at the
+        // shadow root, so both the clone under `g.host` and its source under `<defs>` reject all
+        // three ancestor rules.
         FilterEdgeCase{"UseShadowAncestors",
                        "<style>.host rect { fill: red } .other rect { stroke: red }"
                        " g rect { opacity: 0.5 }</style>"
                        R"(<defs><rect id="src" width="1" height="1"/></defs>)"
                        R"(<g class="host"><use href="#src"/></g>)",
-                       4, 0},
+                       6, 0},
         FilterEdgeCase{"AttributeAncestor",
                        "<style>[data-k] rect { fill: red } [data-q] rect { stroke: red }</style>"
                        R"(<g data-k="1"><rect width="1" height="1"/></g>)",
