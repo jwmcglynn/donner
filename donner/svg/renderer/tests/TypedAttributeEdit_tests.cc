@@ -861,6 +861,50 @@ TEST(TypedAttributeEditProgrammaticTest, ProgrammaticDocumentAppliesTypedAttribu
   }
 }
 
+TEST_P(TypedAttributeEditScopeTest, RemoveUseGeometryAttributeAllowsStylesheetRule) {
+  struct AttrCase {
+    const char* name;
+    const char* remainingAttrs;
+  };
+  const std::array<AttrCase, 4> cases = {{
+      {"x", "y='1' width='4' height='4'"},
+      {"y", "x='1' width='4' height='4'"},
+      {"width", "x='1' y='1' height='4'"},
+      {"height", "x='1' y='1' width='4'"},
+  }};
+
+  const auto makeBody = [](std::string_view useAttrs) {
+    return "<style>use { x: 5px; y: 6px; width: 10px; height: 8px; }</style>"
+           "<defs><symbol id='sym' viewBox='0 0 10 10'>"
+           "<rect width='10' height='10' fill='green'/></symbol></defs>"
+           "<use id='p' href='#sym' " +
+           std::string(useAttrs) + "/>";
+  };
+
+  for (const AttrCase& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    auto edited = Parse(makeBody("x='1' y='1' width='4' height='4'"), GetParam());
+    auto fresh = Parse(makeBody(testCase.remainingAttrs), GetParam());
+    ASSERT_THAT(edited, Optional(testing::_));
+    ASSERT_THAT(fresh, Optional(testing::_));
+
+    std::unique_ptr<RendererInterface> warm = CreateActiveRendererInstance();
+    warm->draw(*edited);
+    auto useElement = edited->querySelector("#p");
+    ASSERT_THAT(useElement, Optional(testing::_));
+    useElement->removeAttribute(AttributeName(testCase.name));
+    warm->draw(*edited);
+
+    const RendererBitmap expected = RenderDocumentWithActiveBackend(*fresh);
+
+    std::string label = "remove_use_";
+    label += testCase.name;
+    label += "_allows_stylesheet";
+    editor::tests::CompareBitmapToBitmap(warm->takeSnapshot(), expected, label,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(Sources, TypedAttributeEditScopeTest,
                          testing::Values(Source::Store, Source::NoStore),
                          [](const testing::TestParamInfo<Source>& info) {

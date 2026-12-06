@@ -2456,6 +2456,16 @@ std::optional<ParseDiagnostic> EditDiagnostic(const SVGParserContext& context,
   return warning;
 }
 
+bool IsRemovedUseGeometryAttribute(const SVGElement& element, const XMLQualifiedNameRef& editedName,
+                                   const std::optional<RcString>& editedValue) {
+  if (editedValue.has_value() || element.type() != ElementType::Use ||
+      !editedName.namespacePrefix.empty()) {
+    return false;
+  }
+  return editedName.name == "x" || editedName.name == "y" || editedName.name == "width" ||
+         editedName.name == "height";
+}
+
 }  // namespace
 
 components::TypedAttributeEdit AttributeParser::ReapplyTypedAttribute(
@@ -2473,6 +2483,13 @@ components::TypedAttributeEdit AttributeParser::ReapplyTypedAttribute(
   // the state a fresh parse would and leaves every other value alone, including values set through
   // the typed setters, which do not write attributes.
   const std::optional<RcString> editedValue = element.getAttribute(editedName);
+  if (IsRemovedUseGeometryAttribute(element, editedName, editedValue)) {
+    // Removing a `<use>` geometry attribute already cleared its SizedElementComponent property
+    // back to NotSet; re-parsing an empty string through the typed setter would re-stamp
+    // Override specificity and block matching stylesheet rules.
+    context.setTypedAttributesOnly(wasTypedOnly);
+    return components::TypedAttributeEdit{.typed = true};
+  }
   const std::size_t warningsBefore = context.warnings().size();
   std::optional<ParseDiagnostic> diagnostic =
       ParseAndSetAttribute(context, element, editedName,

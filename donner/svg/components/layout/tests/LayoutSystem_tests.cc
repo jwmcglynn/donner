@@ -1834,4 +1834,49 @@ TEST_F(LayoutSystemTest, CanvasSizeComputesRootStyleForEmDimensionsBeforeRender)
   EXPECT_THAT(document.canvasSize(), Vector2Eq(200, 100));
 }
 
+TEST_F(LayoutSystemTest, RemoveUseGeometryAttributeAllowsStylesheetRule) {
+  struct AttrCase {
+    std::string_view name;
+    std::string_view remainingAttrs;
+  };
+  const std::array<AttrCase, 4> cases = {{
+      {"x", "y=\"2\" width=\"10\" height=\"12\""},
+      {"y", "x=\"1\" width=\"10\" height=\"12\""},
+      {"width", "x=\"1\" y=\"2\" height=\"12\""},
+      {"height", "x=\"1\" y=\"2\" width=\"10\""},
+  }};
+
+  const auto makeSvg = [](std::string_view useAttrs) {
+    return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <style>use { x: 25px; y: 30px; width: 40px; height: 50px; }</style>
+      <defs><symbol id="sym" viewBox="0 0 10 10"><rect width="10" height="10"/></symbol></defs>
+      <use id="u" href="#sym" )svg" +
+           std::string(useAttrs) + R"svg(/>
+    </svg>)svg";
+  };
+
+  const auto computeUseBounds = [&](SVGDocument& doc) {
+    ParseWarningSink warnings;
+    StyleSystem().computeAllStyles(doc.registry(), warnings);
+    layoutSystem.instantiateAllComputedComponents(doc.registry(), warnings);
+    const Entity entity = doc.querySelector("#u")->unsafeEntityHandle().entity();
+    return doc.registry().get<ComputedSizedElementComponent>(entity).bounds;
+  };
+
+  for (const AttrCase& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument edited = ParseSVG(makeSvg(R"(x="1" y="2" width="10" height="12")"));
+    std::ignore = computeUseBounds(edited);
+
+    auto useElement = edited.querySelector("#u");
+    ASSERT_THAT(useElement, testing::Optional(testing::_));
+    useElement->removeAttribute(xml::XMLQualifiedNameRef(testCase.name));
+    const Box2d editedBounds = computeUseBounds(edited);
+
+    SVGDocument fresh = ParseSVG(makeSvg(testCase.remainingAttrs));
+    const Box2d freshBounds = computeUseBounds(fresh);
+    EXPECT_EQ(editedBounds, freshBounds);
+  }
+}
+
 }  // namespace donner::svg::components

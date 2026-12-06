@@ -369,6 +369,21 @@ Vector2d ResolveIntrinsicImageExtent(EntityHandle entity, const SizedElementProp
   return size;
 }
 
+bool ClearSizedElementProperty(SizedElementProperties& properties, std::string_view name) {
+  if (name == "x") {
+    properties.x.clear();
+  } else if (name == "y") {
+    properties.y.clear();
+  } else if (name == "width") {
+    properties.width.clear();
+  } else if (name == "height") {
+    properties.height.clear();
+  } else {
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 ParseResult<bool> ParseSizedElementPresentationAttribute(
@@ -376,6 +391,13 @@ ParseResult<bool> ParseSizedElementPresentationAttribute(
   const SizedElementPresentationAttributeParseFn* parseFn = kProperties.find(name);
   if (parseFn != nullptr) {
     SizedElementProperties& properties = handle.get_or_emplace<SizedElementComponent>().properties;
+    // Resetting an override-precedence geometry attribute (such as when `removeAttribute` clears
+    // `x`, `y`, `width`, or `height` from `<use>`) clears the property back to NotSet at default
+    // specificity so matching stylesheet rules can apply, matching a fresh parse without it.
+    if (params.explicitState == PropertyState::ExplicitInitial &&
+        params.specificity == css::Specificity::Override()) {
+      return ClearSizedElementProperty(properties, name);
+    }
     auto maybeError = (*parseFn)(properties, params);
     if (maybeError) {
       return std::move(maybeError).value();
