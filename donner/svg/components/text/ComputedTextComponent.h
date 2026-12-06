@@ -57,11 +57,19 @@ struct TextDecorationOrigin {
   PaintOrder paintOrder;  ///< Origin's `paint-order`, which orders the decoration's fill/stroke.
   TextDecorationStyle style = TextDecorationStyle::Solid;  ///< Declaring element's line style.
   TextDecorationThickness thickness;  ///< Explicit dimensions are resolved to pixels.
+  /// Staged span pattern slot for this origin's fill, or nullopt when it uses the element's own
+  /// pattern or has no pattern fill.
+  std::optional<std::uint64_t> fillPatternSlot;
+  /// Staged span pattern slot for this origin's stroke, or nullopt when it uses the element's own
+  /// pattern or has no pattern stroke.
+  std::optional<std::uint64_t> strokePatternSlot;
 
-  /// Whether prepared paint names this origin's resource in the same coordinate context.
+  /// Whether prepared paint names \p originPaint's resource in the same coordinate context.
+  /// @param originPaint This origin's resolved fill or stroke paint.
   /// @param prepared Paint whose backend resource is available for reuse.
-  bool usesPreparedFill(const ResolvedPaintServer& prepared) const {
-    const auto* origin = std::get_if<PaintResolvedReference>(&fill);
+  static bool usesPreparedPaint(const ResolvedPaintServer& originPaint,
+                                const ResolvedPaintServer& prepared) {
+    const auto* origin = std::get_if<PaintResolvedReference>(&originPaint);
     const auto* candidate = std::get_if<PaintResolvedReference>(&prepared);
     if (!origin || !candidate || !origin->reference.valid() ||
         origin->reference.handle != candidate->reference.handle ||
@@ -76,6 +84,18 @@ struct TextDecorationOrigin {
     return a.contextBounds == b.contextBounds &&
            a.entityFromContextTransform == b.entityFromContextTransform &&
            a.resolveAtDrawTime == b.resolveAtDrawTime && a.seededFromStroke == b.seededFromStroke;
+  }
+
+  /// Whether prepared paint names this origin's fill resource in the same coordinate context.
+  /// @param prepared Paint whose backend resource is available for reuse.
+  bool usesPreparedFill(const ResolvedPaintServer& prepared) const {
+    return usesPreparedPaint(fill, prepared);
+  }
+
+  /// Whether prepared paint names this origin's stroke resource in the same coordinate context.
+  /// @param prepared Paint whose backend resource is available for reuse.
+  bool usesPreparedStroke(const ResolvedPaintServer& prepared) const {
+    return usesPreparedPaint(stroke, prepared);
   }
 };
 

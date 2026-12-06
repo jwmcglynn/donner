@@ -3043,6 +3043,27 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return found != tiles.end() ? &found->second : nullptr;
   }
 
+  /// The staged pattern tile that \p decoration's fill or stroke paints with: the tile in its
+  /// origin pattern slot, or the text element's own staged pattern when the origin matches it.
+  const PatternPaintSlot* decorationPatternTile(const components::TextDecorationOrigin& decoration,
+                                                bool forStroke) const {
+    const std::optional<std::uint64_t>& slot =
+        forStroke ? decoration.strokePatternSlot : decoration.fillPatternSlot;
+    if (slot.has_value()) {
+      const auto& tiles = forStroke ? spanPatternPaints.stroke : spanPatternPaints.fill;
+      const auto* found = tiles.find(*slot);
+      return found != tiles.end() ? &found->second : nullptr;
+    }
+    const std::optional<PatternPaintSlot>& element =
+        forStroke ? patternStrokePaint : patternFillPaint;
+    if (!element.has_value()) {
+      return nullptr;
+    }
+    const bool matches = forStroke ? decoration.usesPreparedStroke(paint.stroke)
+                                   : decoration.usesPreparedFill(paint.fill);
+    return matches ? &*element : nullptr;
+  }
+
   /// Hand a pattern paint's tile back to the pool and empty the slot.
   ///
   /// The tile was drawn into by this frame's encoders, so it goes back at the frame boundary
@@ -6062,7 +6083,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     css::RGBA solid = css::RGBA(0, 0, 0, 0);  //!< Solid fill, transparent when not a solid.
     /// Gradient fill server, or null when the run's fill is not a gradient.
     const components::ResolvedPaintServer* gradient = nullptr;
-    bool pattern = false;  //!< Whether the run fills with the staged element pattern.
+    bool pattern = false;  //!< Whether the run fills with \ref patternTile.
+    /// Staged pattern tile for the run's fill, or null when none was staged.
+    const PatternPaintSlot* patternTile = nullptr;
     double opacity = 1.0;  //!< Opacity of a gradient or pattern fill.
   };
 
@@ -6072,12 +6095,15 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     css::RGBA solidFill = css::RGBA(0, 0, 0, 0);  //!< Solid fill, transparent for none.
     /// Gradient fill server, or null when the fill is not a gradient.
     const components::ResolvedPaintServer* gradientFill = nullptr;
-    bool patternFill = false;              //!< Whether the fill samples the staged element pattern.
+    /// Staged pattern tile for the fill, or null when the fill is not a pattern.
+    const PatternPaintSlot* patternFill = nullptr;
     double fillOpacity = 1.0;              //!< Opacity of a gradient or pattern fill.
     std::optional<css::RGBA> solidStroke;  //!< Solid stroke color, when stroked with one.
     /// Gradient stroke server, or null when the stroke is not a gradient.
     const components::ResolvedPaintServer* gradientStroke = nullptr;
-    double strokeOpacity = 1.0;              //!< Opacity of a gradient stroke.
+    /// Staged pattern tile for the stroke, or null when the stroke is not a pattern.
+    const PatternPaintSlot* patternStroke = nullptr;
+    double strokeOpacity = 1.0;              //!< Opacity of a gradient or pattern stroke.
     std::optional<StrokeStyle> strokeStyle;  //!< Set when the decoration is stroked.
     PaintOrder paintOrder;                   //!< Order of the decoration's fill and stroke.
   };
@@ -6115,15 +6141,16 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (runFill != nullptr) {
       result.solidFill = runFill->solid;
       result.gradientFill = runFill->gradient;
-      result.patternFill = runFill->pattern && patternFillPaint.has_value();
+      result.patternFill = runFill->pattern ? runFill->patternTile : nullptr;
       result.fillOpacity = runFill->opacity;
       return;
     }
     result.fillOpacity = decoration.fillOpacity * spanOpacity;
     if (paintReferenceIsGradient(decoration.fill)) {
       result.gradientFill = &decoration.fill;
-    } else if (patternFillPaint.has_value() && decoration.usesPreparedFill(paint.fill)) {
-      result.patternFill = true;
+    } else if (const PatternPaintSlot* tile =
+                   decorationPatternTile(decoration, /*forStroke=*/false)) {
+      result.patternFill = tile;
     } else if (const std::optional<css::RGBA> color =
                    resolveSolidPaint(decoration.fill, result.fillOpacity)) {
       result.solidFill = *color;
@@ -6146,6 +6173,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     result.strokeOpacity = decoration.strokeOpacity * spanOpacity;
     if (paintReferenceIsGradient(decoration.stroke)) {
       result.gradientStroke = &decoration.stroke;
+    } else if (const PatternPaintSlot* tile =
+                   decorationPatternTile(decoration, /*forStroke=*/true)) {
+      result.patternStroke = tile;
     } else {
       result.solidStroke = resolveSolidPaint(decoration.stroke, result.strokeOpacity);
       if (!result.solidStroke.has_value() || result.solidStroke->a == 0) {
@@ -6180,13 +6210,14 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         drawPaintedPathAgainst(textBoundsPath, path, *decorationPaint.gradientFill,
                                decorationPaint.fillOpacity, FillRule::NonZero, shape.encoded,
                                shape.slot, shape.gradientSlot);
-      } else if (decorationPaint.patternFill) {
+      } else if (decorationPaint.patternFill != nullptr) {
         const TextShape shape = textShape(shapes, path);
         releaseGradientRamp(shape.gradientSlot);
         syncTransform();
-        emitPatternFill(path, FillRule::NonZero,
-                        buildPatternPaint(*patternFillPaint, decorationPaint.fillOpacity),
-                        shape.encoded, shape.slot);
+        emitPatternFill(
+            path, FillRule::NonZero,
+            buildPatternPaint(*decorationPaint.patternFill, decorationPaint.fillOpacity),
+            shape.encoded, shape.slot);
       } else if (decorationPaint.solidFill.a != 0) {
         const TextShape shape = textShape(shapes, path);
         releaseGradientRamp(shape.gradientSlot);
@@ -6210,6 +6241,13 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         drawPaintedPathAgainst(textBoundsPath, stroked, *decorationPaint.gradientStroke,
                                decorationPaint.strokeOpacity, FillRule::NonZero, shape.encoded,
                                shape.slot, shape.gradientSlot);
+      } else if (decorationPaint.patternStroke != nullptr) {
+        releaseGradientRamp(shape.gradientSlot);
+        syncTransform();
+        emitPatternFill(
+            stroked, FillRule::NonZero,
+            buildPatternPaint(*decorationPaint.patternStroke, decorationPaint.strokeOpacity),
+            shape.encoded, shape.slot);
       } else {
         releaseGradientRamp(shape.gradientSlot);
         emitSolidFill(stroked, *decorationPaint.solidStroke, FillRule::NonZero, shape.encoded,
@@ -11435,7 +11473,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
                                ? span.decorations->origins()
                                : std::span<const components::TextDecorationOrigin>(&fallback, 1);
       const Impl::TextRunFillPaint runFill{spanFill, fillIsGradient ? &fillServer : nullptr,
-                                           usePatternFill, fillOpacity};
+                                           usePatternFill, fillTile, fillOpacity};
       // Origins with no line in this pass are skipped before their paint is resolved.
       ForEachEmittingOrigin(
           origins, emittedLines, [&](const components::TextDecorationOrigin& decoration) {

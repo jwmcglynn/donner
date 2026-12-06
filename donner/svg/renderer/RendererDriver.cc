@@ -710,10 +710,48 @@ double ResolvedStrokeWidth(Registry& registry,
 /// \p provider. Its stroke width resolves as the text root's does (\ref StrokeLengthResolver),
 /// against the provider's own font size, then multiplied by \p strokeScale, the text's
 /// `non-scaling-stroke` adjustment.
+/// Origin of a span's local paint for matching against staged span pattern slots.
+components::SpanPatternSource SpanPatternSourceForPaint(const PaintServer& paint) {
+  if (paint.is<PaintServer::ContextFill>()) {
+    return components::SpanPatternSource::ContextFill;
+  }
+  if (paint.is<PaintServer::ContextStroke>()) {
+    return components::SpanPatternSource::ContextStroke;
+  }
+  return components::SpanPatternSource::OwnReference;
+}
+
+/// The span pattern slot of the pattern \p paint references among \p slots, if any.
+std::optional<std::uint64_t> SpanPatternSlot(
+    const std::unordered_map<std::uint64_t, std::uint64_t>& slots,
+    const components::ResolvedPaintServer& paint, bool forStroke,
+    components::SpanPatternSource source) {
+  const auto* reference = std::get_if<components::PaintResolvedReference>(&paint);
+  if (reference == nullptr) {
+    return std::nullopt;
+  }
+  const auto found = slots.find(
+      components::SpanPatternKey(reference->reference.handle.entity(), forStroke, source));
+  return found != slots.end() ? std::optional(found->second) : std::nullopt;
+}
+
+/// Resolves the staged span pattern slot for one decoration origin paint, or nullopt when none
+/// applies.
+std::optional<std::uint64_t> ResolveDecorationPatternSlot(
+    const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
+    const components::ResolvedPaintServer& resolved, const PaintServer& localPaint,
+    bool externalHost, bool forStroke) {
+  if (externalHost || patternSlots.empty()) {
+    return std::nullopt;
+  }
+  return SpanPatternSlot(patternSlots, resolved, forStroke, SpanPatternSourceForPaint(localPaint));
+}
+
 template <typename ResolvePaint>
 std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
     Registry& registry, Entity provider, const PropertyRegistry& declaringProperties,
     const Box2d& viewBox, const FontMetrics& baseFm, double strokeScale,
+    const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
     const ResolvePaint& resolveSpanPaint) {
   const auto* providerStyle = registry.try_get<components::ComputedStyleComponent>(provider);
   if (!providerStyle || !providerStyle->properties()) {
@@ -721,11 +759,12 @@ std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
   }
   {
     const auto& props = *providerStyle->properties();
+    const PaintServer fillPaint = props.fill.get().value();
+    const PaintServer strokePaint = props.stroke.get().value();
     components::TextDecorationOrigin origin;
     origin.lines = declaringProperties.textDecoration.get().value();
-    origin.fill = resolveSpanPaint(props.fill.get().value(), providerStyle->externalFill, false);
-    origin.stroke =
-        resolveSpanPaint(props.stroke.get().value(), providerStyle->externalStroke, true);
+    origin.fill = resolveSpanPaint(fillPaint, providerStyle->externalFill, false);
+    origin.stroke = resolveSpanPaint(strokePaint, providerStyle->externalStroke, true);
     origin.fillOpacity = props.fillOpacity.get().value();
     origin.strokeOpacity = props.strokeOpacity.get().value();
     origin.strokeWidth = StrokeLengthResolver(EntityHandle(registry, provider), viewBox,
@@ -742,6 +781,11 @@ std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
                                          .resolve(css::RGBA(0, 0, 0, 0xFF), 1.0f);
       origin.fill = PaintServer::Solid(css::Color(color->resolve(currentColor, 1.0f)));
     }
+    origin.fillPatternSlot = ResolveDecorationPatternSlot(
+        patternSlots, origin.fill, fillPaint, providerStyle->externalFill, /*forStroke=*/false);
+    origin.strokePatternSlot =
+        ResolveDecorationPatternSlot(patternSlots, origin.stroke, strokePaint,
+                                     providerStyle->externalStroke, /*forStroke=*/true);
     origin.font = ResolveDecorationFont(registry, provider, viewBox, baseFm);
     origin.thickness = declaringProperties.textDecorationThickness.get().value();
     if (origin.thickness.kind == TextDecorationThickness::Kind::Length) {
@@ -797,6 +841,7 @@ template <typename ResolvePaint>
 void ResolveSpanDecorations(Registry& registry, Entity styleEntity,
                             components::ComputedTextComponent::TextSpan& span, const Box2d& viewBox,
                             const FontMetrics& baseFm, double strokeScale,
+                            const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
                             const ResolvePaint& resolveSpanPaint) {
   span.textDecoration = TextDecoration::None;
   span.decorations.reset();
@@ -820,7 +865,7 @@ void ResolveSpanDecorations(Registry& registry, Entity styleEntity,
       const Entity provider = DecorationProvider(registry, walkEntity, nearestTextStyleEntity);
       if (const auto origin =
               BuildDecorationOrigin(registry, provider, *walkStyle->properties(), viewBox, baseFm,
-                                    strokeScale, resolveSpanPaint)) {
+                                    strokeScale, patternSlots, resolveSpanPaint)) {
         origins[count++] = *origin;
       }
     }
@@ -955,31 +1000,6 @@ std::pair<Entity, const components::ComputedStyleComponent*> SpanStyleSource(
     style = registry.try_get<components::ComputedStyleComponent>(styleEntity);
   }
   return {styleEntity, style};
-}
-
-/// Origin of a span's local paint for matching against staged span pattern slots.
-components::SpanPatternSource SpanPatternSourceForPaint(const PaintServer& paint) {
-  if (paint.is<PaintServer::ContextFill>()) {
-    return components::SpanPatternSource::ContextFill;
-  }
-  if (paint.is<PaintServer::ContextStroke>()) {
-    return components::SpanPatternSource::ContextStroke;
-  }
-  return components::SpanPatternSource::OwnReference;
-}
-
-/// The span pattern slot of the pattern \p paint references among \p slots, if any.
-std::optional<std::uint64_t> SpanPatternSlot(
-    const std::unordered_map<std::uint64_t, std::uint64_t>& slots,
-    const components::ResolvedPaintServer& paint, bool forStroke,
-    components::SpanPatternSource source) {
-  const auto* reference = std::get_if<components::PaintResolvedReference>(&paint);
-  if (reference == nullptr) {
-    return std::nullopt;
-  }
-  const auto found = slots.find(
-      components::SpanPatternKey(reference->reference.handle.entity(), forStroke, source));
-  return found != slots.end() ? std::optional(found->second) : std::nullopt;
 }
 
 /// Builds the lookup table mapping each staged span pattern's (pattern, source, kind) key to its
@@ -1129,7 +1149,7 @@ void resolvePerSpanStyles(Registry& registry, components::ComputedTextComponent&
     const auto [styleEntity, style] = SpanStyleSource(registry, styleContext, span.sourceEntity);
     ApplySpanComputedStyle(span, styleEntity, style, viewBox, strokeScale, strokeLengths,
                            updatePatternSlots, patternSlots, resolveSpanPaint);
-    ResolveSpanDecorations(registry, styleEntity, span, viewBox, baseFm, strokeScale,
+    ResolveSpanDecorations(registry, styleEntity, span, viewBox, baseFm, strokeScale, patternSlots,
                            resolveSpanPaint);
   }
   if (updatePatternSlots) {
