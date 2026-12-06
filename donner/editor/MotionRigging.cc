@@ -11,6 +11,7 @@
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/EditorShell.h"
 #include "donner/editor/ImGuiInternalIncludes.h"
+#include "donner/editor/LockState.h"
 #include "donner/svg/SVGAnimateTransformElement.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -57,17 +58,6 @@ bool ContainsBoneSubtree(const svg::SVGElement& element) {
   }
   for (auto child = element.firstChild(); child; child = child->nextSibling()) {
     if (ContainsBoneSubtree(*child)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-bool IsElementOrAncestorLocked(const svg::SVGElement& element) {
-  for (std::optional<svg::SVGElement> current = element; current;
-       current = current->parentElement()) {
-    const auto locked = current->getAttribute("data-donner-locked");
-    if (locked && *locked == "true") {
       return true;
     }
   }
@@ -154,7 +144,7 @@ double ComputeCanvasArea(const svg::SVGSVGElement& rootSvg) {
 
 bool IsAutoBindCandidate(const svg::SVGElement& child, double canvasArea) {
   if (!child.isa<svg::SVGGraphicsElement>() || child.type() == svg::ElementType::Defs ||
-      IsElementOrAncestorLocked(child) || ContainsBoneSubtree(child)) {
+      IsLocked(child) || ContainsBoneSubtree(child)) {
     return false;
   }
   const auto bounds = child.cast<svg::SVGGraphicsElement>().worldBounds();
@@ -176,8 +166,7 @@ std::vector<svg::SVGElement> CollectSelectedBindTargets(
   std::vector<svg::SVGElement> result;
   for (const auto& elem : selection) {
     if (elem.parentElement() == searchContainer && elem.isa<svg::SVGGraphicsElement>() &&
-        !IsElementOrAncestorLocked(elem) && !IsAncestorOf(elem, parentContainer) &&
-        !ContainsBoneSubtree(elem)) {
+        !IsLocked(elem) && !IsAncestorOf(elem, parentContainer) && !ContainsBoneSubtree(elem)) {
       result.push_back(elem);
     }
   }
@@ -201,7 +190,7 @@ std::vector<svg::SVGElement> CollectSegmentBindTargets(const svg::SVGElement& se
   return result;
 }
 
-std::optional<Transform2d> ContainerWorldTransform(const svg::SVGElement& container) {
+std::optional<Transform2d> DocumentFromContainer(const svg::SVGElement& container) {
   if (container.type() == svg::ElementType::SVG) {
     return Transform2d();
   }
@@ -223,7 +212,7 @@ std::optional<std::pair<svg::SVGElement, Vector2d>> FindSnapBoneTip(
   double bestDistance = kBoneTipSnapRadiusPx;
   std::optional<std::pair<svg::SVGElement, Vector2d>> best;
   for (const auto& handle : handles) {
-    if (!handle.isRotation() || IsElementOrAncestorLocked(handle.target)) {
+    if (!handle.isRotation() || IsLocked(handle.target)) {
       continue;
     }
     const Vector2d tipScreen = view.documentToScreen(handle.tip);
@@ -274,8 +263,8 @@ bool AreFinitePoints(const Vector2d& a, const Vector2d& b) {
 bool IsEligibleSiblingBindElement(const svg::SVGElement& elem, const svg::SVGElement& container,
                                   const svg::SVGElement& bone) {
   return elem.parentElement() == container && elem.isa<svg::SVGGraphicsElement>() &&
-         !IsElementOrAncestorLocked(elem) && !IsAncestorOf(elem, bone) &&
-         !IsAncestorOf(bone, elem) && !ContainsBoneSubtree(elem);
+         !IsLocked(elem) && !IsAncestorOf(elem, bone) && !IsAncestorOf(bone, elem) &&
+         !ContainsBoneSubtree(elem);
 }
 
 std::vector<svg::SVGElement> CollectBindableSiblings(const std::vector<svg::SVGElement>& selection,
@@ -303,18 +292,17 @@ svg::SVGElement ResolveBoneParentContainer(svg::SVGDocument& doc,
   return editingScope.value_or(svg::SVGElement(doc.svgElement()));
 }
 
-void QueueBoneRigCommands(EditorApp& app, svg::SVGDocument& doc,
-                          const svg::SVGElement& parentContainer,
-                          const std::optional<svg::SVGElement>& referenceBefore,
-                          const Vector2d& startLocal, const Vector2d& deltaLocal,
-                          const std::vector<svg::SVGElement>& boundTargets,
-                          svg::SVGGElement& boneGroupOut) {
+svg::SVGGElement QueueBoneRigCommands(EditorApp& app, svg::SVGDocument& doc,
+                                      const svg::SVGElement& parentContainer,
+                                      const std::optional<svg::SVGElement>& referenceBefore,
+                                      const Vector2d& startLocal, const Vector2d& deltaLocal,
+                                      const std::vector<svg::SVGElement>& boundTargets) {
   const std::string boneId = AllocateBoneId(doc.svgElement());
   auto outerGroup = svg::SVGGElement::Create(doc);
   outerGroup.setAttribute("transform", FormatTranslate(startLocal.x, startLocal.y));
-  boneGroupOut = svg::SVGGElement::Create(doc);
-  boneGroupOut.setAttribute("id", boneId);
-  boneGroupOut.setAttribute("data-donner-bone-end", FormatPair(deltaLocal.x, deltaLocal.y));
+  auto boneGroup = svg::SVGGElement::Create(doc);
+  boneGroup.setAttribute("id", boneId);
+  boneGroup.setAttribute("data-donner-bone-end", FormatPair(deltaLocal.x, deltaLocal.y));
   auto track = CreateBoneRotationTrack(doc);
   auto innerOffsetGroup = svg::SVGGElement::Create(doc);
   innerOffsetGroup.setAttribute("transform", FormatTranslate(-startLocal.x, -startLocal.y));
@@ -323,12 +311,13 @@ void QueueBoneRigCommands(EditorApp& app, svg::SVGDocument& doc,
                                           false);
   app.applyMutation(
       EditorCommand::InsertElementCommand(parentContainer, outerGroup, referenceBefore));
-  app.applyMutation(EditorCommand::InsertElementCommand(outerGroup, boneGroupOut));
-  app.applyMutation(EditorCommand::InsertElementCommand(boneGroupOut, track));
-  app.applyMutation(EditorCommand::InsertElementCommand(boneGroupOut, innerOffsetGroup));
+  app.applyMutation(EditorCommand::InsertElementCommand(outerGroup, boneGroup));
+  app.applyMutation(EditorCommand::InsertElementCommand(boneGroup, track));
+  app.applyMutation(EditorCommand::InsertElementCommand(boneGroup, innerOffsetGroup));
   for (const auto& elem : boundTargets) {
     app.applyMutation(EditorCommand::InsertElementCommand(innerOffsetGroup, elem));
   }
+  return boneGroup;
 }
 
 }  // namespace
@@ -413,8 +402,8 @@ bool EditorShell::commitNewBone(const Vector2d& startDoc, const Vector2d& endDoc
   }
   const svg::SVGElement parentContainer =
       ResolveBoneParentContainer(doc, parentBone, app_.editingScope());
-  const auto documentFromContainer = ContainerWorldTransform(parentContainer);
-  if (IsElementOrAncestorLocked(parentContainer) || !documentFromContainer) {
+  const auto documentFromContainer = DocumentFromContainer(parentContainer);
+  if (IsLocked(parentContainer) || !documentFromContainer) {
     return false;
   }
   const Transform2d containerFromDocument = documentFromContainer->inverse();
@@ -437,9 +426,8 @@ bool EditorShell::commitNewBone(const Vector2d& startDoc, const Vector2d& endDoc
           ? std::optional<svg::SVGElement>(boundTargets.front())
           : std::nullopt;
 
-  auto boneGroup = svg::SVGGElement::Create(doc);
-  QueueBoneRigCommands(app_, doc, parentContainer, referenceBefore, startLocal, deltaLocal,
-                       boundTargets, boneGroup);
+  const svg::SVGGElement boneGroup = QueueBoneRigCommands(
+      app_, doc, parentContainer, referenceBefore, startLocal, deltaLocal, boundTargets);
   motionTracksDirty_ = true;
   motionHandleVersion_ = 0;
   motionTarget_ = boneGroup;
@@ -450,14 +438,14 @@ bool EditorShell::commitNewBone(const Vector2d& startDoc, const Vector2d& endDoc
 }
 
 bool EditorShell::canBindSelectionToBone(const svg::SVGElement& bone) const {
-  if (!app_.hasDocument() || IsElementOrAncestorLocked(bone)) {
+  if (!app_.hasDocument() || IsLocked(bone)) {
     return false;
   }
   return !CollectBindableSiblings(app_.selectedElements(), bone).empty();
 }
 
 bool EditorShell::bindSelectionToBone(const svg::SVGElement& bone) {
-  if (!app_.hasDocument() || IsElementOrAncestorLocked(bone)) {
+  if (!app_.hasDocument() || IsLocked(bone)) {
     return false;
   }
   auto& doc = app_.document().document();

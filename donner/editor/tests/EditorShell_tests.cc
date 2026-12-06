@@ -13452,7 +13452,8 @@ TEST(EditorShellTest, BoneToolRigsUnriggedSvgPosesWithIkSavesAndReopens) {
     const Vector2d wristGoal(154.0, 126.0);
     DragStageDocumentPoints(window, shell, wristStart, wristGoal);
     RunIdleFramesToQuiescence(window, shell, 8);
-    WriteMotionScreenshotIfRequested(window.captureFramebuffer(), "bone-tool-rigged-new-svg.png");
+    WriteMotionScreenshotIfRequested(CaptureShellFrame(window, shell),
+                                     "bone-tool-rigged-new-svg.png");
 
     const auto& posedHandles = EditorShellTestAccess::StageHandles(shell);
     const auto posedBone2 = std::find_if(posedHandles.begin(), posedHandles.end(),
