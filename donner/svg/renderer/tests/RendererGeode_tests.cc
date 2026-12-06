@@ -1816,6 +1816,269 @@ TEST_F(RendererGeodeTest, ClipStackFoldsOncePerPushedPolygon) {
   }
 }
 
+// Stacked turned clips whose intersection has more than four edges (a 45-degree marker inside a
+// 30-degree nested svg, three 36x36 turned clips at 20/50/80 degrees, an enclosing clipPath
+// combined with an octagon clip, and a clipPath directly on the overflowing inner svg) must clip
+// to the exact intersection with zero CPU readbacks and match an explicit polygon clipPath
+// reference on Geode with zero pixel diff.
+TEST_F(RendererGeodeTest, StackedTurnedClipsWithMoreThanFourEdgesMatchReference) {
+  auto rotatedRectCorners = [](double x, double y, double w, double h, double deg, double cx,
+                               double cy) -> std::vector<Vector2d> {
+    const double rad = deg * MathConstants<double>::kPi / 180.0;
+    const Transform2d t = Transform2d::Translate(-cx, -cy) * Transform2d::Rotate(rad) *
+                          Transform2d::Translate(cx, cy);
+    return {t.transformPosition({x, y}), t.transformPosition({x + w, y}),
+            t.transformPosition({x + w, y + h}), t.transformPosition({x, y + h})};
+  };
+  auto intersectPolygons = [](std::vector<Vector2d> subject,
+                              const std::vector<Vector2d>& clip) -> std::vector<Vector2d> {
+    for (std::size_t i = 0; i < clip.size() && !subject.empty(); ++i) {
+      const Vector2d a = clip[i];
+      const Vector2d b = clip[(i + 1) % clip.size()];
+      const Vector2d edge = b - a;
+      auto inside = [&](const Vector2d& p) { return edge.cross(p - a) >= 0.0; };
+      std::vector<Vector2d> out;
+      for (std::size_t j = 0; j < subject.size(); ++j) {
+        const Vector2d prev = subject[(j + subject.size() - 1) % subject.size()];
+        const Vector2d curr = subject[j];
+        const bool prevIn = inside(prev);
+        const bool currIn = inside(curr);
+        if (prevIn != currIn) {
+          const double dPrev = edge.cross(prev - a);
+          const double dCurr = edge.cross(curr - a);
+          out.push_back(prev + (curr - prev) * (dPrev / (dPrev - dCurr)));
+        }
+        if (currIn) {
+          out.push_back(curr);
+        }
+      }
+      subject = std::move(out);
+    }
+    return subject;
+  };
+  auto toPointsAttr = [](const std::vector<Vector2d>& pts) -> std::string {
+    std::ostringstream oss;
+    oss.precision(15);
+    for (std::size_t i = 0; i < pts.size(); ++i) {
+      if (i > 0) {
+        oss << ' ';
+      }
+      oss << pts[i].x << ',' << pts[i].y;
+    }
+    return oss.str();
+  };
+
+  const std::string octagonPoints =
+      toPointsAttr(intersectPolygons(rotatedRectCorners(12, 12, 40, 40, 30, 32, 32),
+                                     rotatedRectCorners(14, 14, 36, 36, 75, 32, 32)));
+  const std::string octagon12Points =
+      toPointsAttr(intersectPolygons(rotatedRectCorners(14, 14, 36, 36, 20, 32, 32),
+                                     rotatedRectCorners(14, 14, 36, 36, 50, 32, 32)));
+
+  struct Probe {
+    Vector2i point;
+    bool inside = false;
+  };
+  struct Case {
+    std::string_view name;
+    std::string source;
+    std::string reference;
+    std::vector<Probe> probes;
+  };
+  const std::vector<Case> cases = {
+      {
+          "turned_marker_in_turned_svg",
+          R"svg(
+            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+              <g transform="rotate(30 32 32)">
+                <svg x="12" y="12" width="40" height="40">
+                  <marker id="m" markerUnits="userSpaceOnUse" markerWidth="36" markerHeight="36"
+                          refX="18" refY="18" orient="45">
+                    <rect x="-20" y="-20" width="100" height="100" fill="blue"/>
+                  </marker>
+                  <path d="M 20 20 L 30 20" fill="none" marker-start="url(#m)"/>
+                </svg>
+              </g>
+            </svg>)svg",
+          "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'><defs>"
+          "<clipPath id='oct'><polygon points='" +
+              octagonPoints +
+              "'/></clipPath></defs>"
+              "<rect x='0' y='0' width='64' height='64' fill='blue' clip-path='url(#oct)'/></svg>",
+          {{{11, 34}, false}, {{12, 20}, false}, {{32, 32}, true}},
+      },
+      {
+          "three_stacked_turned_clips",
+          R"svg(
+            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+              <g transform="rotate(20 32 32)">
+                <svg x="14" y="14" width="36" height="36">
+                  <g transform="rotate(30 18 18)">
+                    <svg x="0" y="0" width="36" height="36">
+                      <marker id="m" markerUnits="userSpaceOnUse" markerWidth="36" markerHeight="36"
+                              refX="18" refY="18" orient="30">
+                        <rect x="-20" y="-20" width="100" height="100" fill="blue"/>
+                      </marker>
+                      <path d="M 18 18 L 28 18" fill="none" marker-start="url(#m)"/>
+                    </svg>
+                  </g>
+                </svg>
+              </g>
+            </svg>)svg",
+          "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'><defs>"
+          "<clipPath id='oct12'><polygon points='" +
+              octagon12Points +
+              "'/></clipPath></defs>"
+              "<g clip-path='url(#oct12)'><g transform='rotate(80 32 32)'>"
+              "<svg x='14' y='14' width='36' height='36'>"
+              "<rect x='-20' y='-20' width='100' height='100' fill='blue'/>"
+              "</svg></g></g></svg>",
+          // (51, 39) is inside clips 2 & 3 but outside clip 1; (35, 51) is inside clips 1 & 2 but
+          // outside clip 3.
+          {{{51, 39}, false}, {{35, 51}, false}, {{32, 32}, true}},
+      },
+      {
+          "turned_marker_in_turned_svg_with_ancestor_clip_path",
+          R"svg(
+            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+              <defs>
+                <clipPath id="c"><circle cx="26" cy="32" r="16"/></clipPath>
+              </defs>
+              <g clip-path="url(#c)">
+                <g transform="rotate(30 32 32)">
+                  <svg x="12" y="12" width="40" height="40">
+                    <marker id="m" markerUnits="userSpaceOnUse" markerWidth="36" markerHeight="36"
+                            refX="18" refY="18" orient="45">
+                      <rect x="-20" y="-20" width="100" height="100" fill="blue"/>
+                    </marker>
+                    <path d="M 20 20 L 30 20" fill="none" marker-start="url(#m)"/>
+                  </svg>
+                </g>
+              </g>
+            </svg>)svg",
+          "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'><defs>"
+          "<clipPath id='c'><circle cx='26' cy='32' r='16'/></clipPath>"
+          "<clipPath id='oct'><polygon points='" +
+              octagonPoints +
+              "'/></clipPath></defs>"
+              "<g clip-path='url(#c)'><g clip-path='url(#oct)'>"
+              "<rect x='0' y='0' width='64' height='64' fill='blue'/>"
+              "</g></g></svg>",
+          // (11, 34) is inside circle & outer svg, outside inner marker; (45, 32) is inside the
+          // octagon, outside the circle.
+          {{{11, 34}, false}, {{45, 32}, false}, {{32, 32}, true}},
+      },
+      {
+          "same_entry_clip_path_and_overflow_octagon",
+          R"svg(
+            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+              <defs>
+                <clipPath id="c"><circle cx="24" cy="18" r="14"/></clipPath>
+              </defs>
+              <g transform="rotate(30 32 32)">
+                <svg x="12" y="12" width="40" height="40">
+                  <g transform="rotate(45 20 20)">
+                    <svg x="2" y="2" width="36" height="36" clip-path="url(#c)">
+                      <rect x="-20" y="-20" width="100" height="100" fill="blue"/>
+                    </svg>
+                  </g>
+                </svg>
+              </g>
+            </svg>)svg",
+          "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'><defs>"
+          "<clipPath id='c'><circle cx='24' cy='18' r='14'/></clipPath>"
+          "<clipPath id='oct'><polygon points='" +
+              octagonPoints +
+              "'/></clipPath></defs>"
+              "<g clip-path='url(#oct)'><g transform='rotate(30 32 32)'>"
+              "<g transform='translate(12 12)'><g transform='rotate(45 20 20)'>"
+              "<g transform='translate(2 2)' clip-path='url(#c)'>"
+              "<rect x='-20' y='-20' width='100' height='100' fill='blue'/>"
+              "</g></g></g></g></g></svg>",
+          // (11, 34) is outside inner svg; (20, 20) is inside octagon but outside shifted circle.
+          {{{11, 34}, false}, {{20, 20}, false}, {{32, 32}, true}},
+      },
+  };
+
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    std::optional<SVGDocument> geodeDoc = ParseFilterDocument(testCase.source);
+    std::optional<SVGDocument> refDoc = ParseFilterDocument(testCase.reference);
+    std::optional<SVGDocument> cpuDoc = ParseFilterDocument(testCase.source);
+    ASSERT_THAT(geodeDoc, testing::Optional(testing::_));
+    ASSERT_THAT(refDoc, testing::Optional(testing::_));
+    ASSERT_THAT(cpuDoc, testing::Optional(testing::_));
+
+    RendererGeode geodeRenderer(sharedDevice());
+    (void)sharedDevice()->consumeReadbackStats();
+    geodeRenderer.draw(*geodeDoc);
+    const int frameReadbacks = sharedDevice()->consumeReadbackStats().count;
+    const RendererBitmap geodeBitmap = geodeRenderer.takeSnapshot();
+    ASSERT_THAT(geodeBitmap.empty(), testing::IsFalse());
+    EXPECT_THAT(frameReadbacks, testing::Eq(0))
+        << "stacked turned clip must remain GPU-resident with zero CPU readbacks";
+
+    // Frame 2 must reuse the pooled clip mask texture without creating new textures.
+    geodeRenderer.draw(*geodeDoc);
+    EXPECT_THAT(geodeRenderer.lastFrameTimings().counters.textureCreates, testing::Eq(0u));
+
+    RendererGeode refRenderer(sharedDevice());
+    refRenderer.draw(*refDoc);
+    const RendererBitmap refBitmap = refRenderer.takeSnapshot();
+    ASSERT_THAT(refBitmap.empty(), testing::IsFalse());
+
+    RendererTinySkia cpuRenderer;
+    cpuRenderer.draw(*cpuDoc);
+    const RendererBitmap cpuBitmap = cpuRenderer.takeSnapshot();
+    ASSERT_THAT(cpuBitmap.empty(), testing::IsFalse());
+
+    for (const Probe& probe : testCase.probes) {
+      if (probe.inside) {
+        EXPECT_THAT(test::PixelAt(geodeBitmap, probe.point.x, probe.point.y),
+                    RgbaEq(0, 0, 255, 255));
+        EXPECT_THAT(test::PixelAt(cpuBitmap, probe.point.x, probe.point.y), RgbaEq(0, 0, 255, 255));
+      } else {
+        EXPECT_THAT(test::PixelAt(geodeBitmap, probe.point.x, probe.point.y), IsTransparent());
+        EXPECT_THAT(test::PixelAt(cpuBitmap, probe.point.x, probe.point.y), IsTransparent());
+      }
+    }
+
+    editor::tests::CompareBitmapToBitmap(geodeBitmap, refBitmap, std::string(testCase.name),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// When the surface budget refuses the GPU clip mask for an overflowing (>4-edge) stacked clip
+// polygon, the clip fails closed (draws nothing inside) while a subsequent unclipped sibling
+// still renders after popClip.
+TEST_F(RendererGeodeTest, OverflowClipPolygonMaskFailsClosedOnSurfaceBudgetExhaustion) {
+  std::optional<SVGDocument> document = ParseFilterDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <g transform="rotate(30 32 32)">
+        <svg x="12" y="12" width="40" height="40">
+          <marker id="m" markerUnits="userSpaceOnUse" markerWidth="36" markerHeight="36"
+                  refX="18" refY="18" orient="45">
+            <rect x="-20" y="-20" width="100" height="100" fill="blue"/>
+          </marker>
+          <path d="M 20 20 L 30 20" fill="none" marker-start="url(#m)"/>
+        </svg>
+      </g>
+      <rect x="52" y="52" width="8" height="8" fill="#00ff00"/>
+    </svg>)svg");
+  ASSERT_THAT(document, testing::Optional(testing::_));
+
+  RendererGeode renderer(sharedDevice());
+  // Admit the main target (1 surface) while refusing the overflow clip mask texture.
+  renderer.setSurfaceBudgetForTesting(1, RendererSurfaceBudget::kMaximumBytes);
+  renderer.draw(*document);
+  const RendererBitmap bitmap = renderer.takeSnapshot();
+  ASSERT_THAT(bitmap.empty(), testing::IsFalse());
+
+  EXPECT_THAT(renderer.resourceStats().surfaceBudgetRejected, testing::IsTrue());
+  EXPECT_THAT(test::PixelAt(bitmap, 32, 32), IsTransparent());
+  EXPECT_THAT(test::PixelAt(bitmap, 56, 56), RgbaEq(0, 255, 0, 255));
+}
+
 // Filter passes reuse their parameter slots across frames and skip uploading bytes a slot already
 // holds. A document whose filter has the same passes with other parameters lands in the same slots
 // and binds the same textures, so its passes reuse every bind group; each changed parameter still

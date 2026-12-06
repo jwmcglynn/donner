@@ -4387,6 +4387,132 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     encoder->setTransform(savedDeviceFromLocal);
   }
 
+  struct OverflowPolygonMaskEntry {
+    ClipVertices polygon;
+    geode::EncodedPath encoded;
+    geode::GeodeResidentSlot slot;
+    uint64_t lastUsedFrame = 0;
+  };
+  static constexpr std::size_t kMaxCachedOverflowPolygonMasks = 32;
+  std::vector<OverflowPolygonMaskEntry> overflowPolygonMaskCache;
+
+  /// Returns whether two device-space clip polygons have identical vertex sequences.
+  static bool polygonsEqual(const ClipVertices& a, const ClipVertices& b) {
+    if (a.size() != b.size()) {
+      return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+      if (a[i] != b[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Builds a closed polygon path from device-space \p polygon vertices.
+  static Path buildPolygonPath(const ClipVertices& polygon) {
+    PathBuilder builder;
+    builder.moveTo(polygon[0]);
+    for (std::size_t i = 1; i < polygon.size(); ++i) {
+      builder.lineTo(polygon[i]);
+    }
+    builder.closePath();
+    return builder.build();
+  }
+
+  /// Fills \p polygon into the open mask pass, reusing a resident mask slot across steady frames
+  /// when drawing a live document so unchanged overflow clip polygons perform zero buffer writes.
+  void fillOverflowPolygonMask(const ClipVertices& polygon) {
+    if (frameDocument == nullptr) {
+      encoder->fillPathIntoMask(buildPolygonPath(polygon), FillRule::NonZero);
+      return;
+    }
+    std::shared_ptr<geode::GeodeResidentSlab> slab = residentSlab(*frameDocument);
+    if (!overflowPolygonMaskCache.empty() &&
+        overflowPolygonMaskCache.front().slot.slab.get() != slab.get()) {
+      for (OverflowPolygonMaskEntry& cached : overflowPolygonMaskCache) {
+        cached.slot.reset();
+      }
+      overflowPolygonMaskCache.clear();
+    }
+    for (OverflowPolygonMaskEntry& cached : overflowPolygonMaskCache) {
+      if (polygonsEqual(cached.polygon, polygon)) {
+        cached.lastUsedFrame = currentFrameIndex;
+        encoder->fillPathIntoMaskResident(cached.slot, cached.encoded, FillRule::NonZero,
+                                          currentFrameIndex);
+        return;
+      }
+    }
+    const Path path = buildPolygonPath(polygon);
+    geode::EncodedPath encoded =
+        geode::GeodePathEncoder::encode(path, FillRule::NonZero, 0.25, pathEncoderLimits);
+    if (encoded.rejected()) {
+      encoder->fillPathIntoMask(path, FillRule::NonZero);
+      return;
+    }
+    if (overflowPolygonMaskCache.size() >= kMaxCachedOverflowPolygonMasks) {
+      auto oldest = std::min_element(
+          overflowPolygonMaskCache.begin(), overflowPolygonMaskCache.end(),
+          [](const OverflowPolygonMaskEntry& a, const OverflowPolygonMaskEntry& b) {
+            return a.lastUsedFrame < b.lastUsedFrame;
+          });
+      oldest->slot.reset();
+      overflowPolygonMaskCache.erase(oldest);
+    }
+    OverflowPolygonMaskEntry& inserted = overflowPolygonMaskCache.emplace_back();
+    inserted.polygon = polygon;
+    inserted.encoded = std::move(encoded);
+    inserted.slot.slab = std::move(slab);
+    inserted.lastUsedFrame = currentFrameIndex;
+    encoder->fillPathIntoMaskResident(inserted.slot, inserted.encoded, FillRule::NonZero,
+                                      currentFrameIndex);
+  }
+
+  /// Rasterizes a convex clip polygon with more than four edges into a GPU clip mask texture,
+  /// intersecting it with any mask already on \p entry or on the enclosing clip stack.
+  void buildPolygonClipMask(const ClipVertices& polygon, ClipStackEntry& entry) {
+    const gpu::TextureDescriptor descriptor{
+        RcString("RendererGeodeClipMask"), targetExtent(), gpu::TextureFormat::RGBA8Unorm,
+        gpu::TextureUsage::RenderAttachment | gpu::TextureUsage::Sampled};
+    gpu::Texture mask = acquireTexture(descriptor);
+    if (!mask.isValid()) {
+      entry.allocationRejected = true;
+      entry.maskResolveTextureHandle = nullptr;
+      entry.maskResolveViewHandle = nullptr;
+      return;
+    }
+    const gpu::Texture* ancestorMask = entry.maskResolveTextureHandle != nullptr
+                                           ? entry.maskResolveTextureHandle
+                                           : clipStackFold().maskTexture;
+    entry.maskLayerTextures.push_back({std::move(mask), descriptor});
+    const gpu::Texture& destination = entry.maskLayerTextures.back().texture;
+
+    const Transform2d savedDeviceFromLocal = deviceFromLocalTransform;
+    encoder->clearClipPolygon();
+    encoder->clearScissorRect();
+    if (!bindNestedClipMask(ancestorMask) ||
+        !encoder->beginMaskPass(destination, gpu::LoadOp::Clear)) {
+      entry.allocationRejected = true;
+      entry.maskResolveTextureHandle = nullptr;
+      entry.maskResolveViewHandle = nullptr;
+      encoder->clearClipMask();
+      encoder->setTransform(savedDeviceFromLocal);
+      return;
+    }
+    encoder->setTransform(Transform2d());
+    fillOverflowPolygonMask(polygon);
+    encoder->endMaskPass();
+
+    entry.maskResolveTextureHandle = &destination;
+    entry.maskResolveViewHandle = clipMaskView(destination);
+    if (entry.maskResolveViewHandle == nullptr) {
+      entry.allocationRejected = true;
+      entry.maskResolveTextureHandle = nullptr;
+    }
+    encoder->clearClipMask();
+    encoder->setTransform(savedDeviceFromLocal);
+  }
+
   struct SimpleClipHull {
     Box2d bounds;
     double margin = 0.0;
@@ -5118,13 +5244,13 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
 
   /// Folds \p entry into \p active. The shader tests one polygon of at most four edges. Each
   /// polygon entry is intersected with the polygon already active; an intersection of at most four
-  /// edges is exact and becomes the active polygon. A larger one cannot be carried: an entry marked
-  /// boundsFallbackWhenStacked then keeps the enclosing polygon and clips only through its
-  /// device-space bounds in the scissor, and any other entry replaces the active polygon. Carrying
-  /// the full intersection is tracked in #2627.
+  /// edges is exact and becomes the active polygon. When the intersection has more than four edges
+  /// and \p overflowPolygon is provided, the full convex polygon is returned there so the caller
+  /// can rasterize it into a GPU clip mask; otherwise an entry marked boundsFallbackWhenStacked
+  /// keeps the enclosing polygon and any other entry replaces it.
   /// @param intersections Counts the polygon intersection this performs, at most one.
   static void FoldClipPolygon(ActiveClipPolygon& active, const ClipStackEntry& entry,
-                              uint64_t& intersections) {
+                              uint64_t& intersections, ClipVertices* overflowPolygon = nullptr) {
     if (!entry.hasPolygon || active.empty) {
       return;
     }
@@ -5144,6 +5270,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         active.corners[i] = intersection[i];
       }
       active.count = intersection.size();
+    } else if (overflowPolygon != nullptr) {
+      *overflowPolygon = intersection;
     } else if (!entry.boundsFallbackWhenStacked) {
       std::copy(quad.begin(), quad.end(), active.corners.begin());
       active.count = quad.size();
@@ -5154,7 +5282,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// scissor rectangles intersected, the polygon folded by FoldClipPolygon, the topmost mask.
   /// @param intersections Counts the polygon intersections performed, at most one.
   static ClipFold FoldClipEntry(const ClipFold& below, const ClipStackEntry& entry,
-                                uint64_t& intersections) {
+                                uint64_t& intersections, ClipVertices* overflowPolygon = nullptr) {
     ClipFold fold = below;
     if (entry.maskResolveViewHandle != nullptr) {
       // Only the topmost path-clip mask is bound; nested path-clip intersections are a TODO
@@ -5187,7 +5315,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         fold.scissor = Box2d(Vector2d(x0, y0), Vector2d(std::max(x0, x1), std::max(y0, y1)));
       }
     }
-    FoldClipPolygon(fold.polygon, entry, intersections);
+    FoldClipPolygon(fold.polygon, entry, intersections, overflowPolygon);
     if (fold.polygon.empty) {
       // The stacked polygons do not overlap, so nothing under them draws.
       fold.drawsNothing = true;
@@ -5200,7 +5328,20 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// described the stack it was pushed onto before. Restoring a whole saved stack keeps each
   /// entry over the entries it was folded with, so their folds stay valid.
   void pushClipEntry(ClipStackEntry&& entry) {
-    entry.fold = FoldClipEntry(clipStackFold(), entry, counters.clipPolygonIntersections);
+    ClipVertices overflowPolygon;
+    const bool canRasterizeOverflow = device && encoder && pixelWidth > 0 && pixelHeight > 0;
+    entry.fold = FoldClipEntry(clipStackFold(), entry, counters.clipPolygonIntersections,
+                               canRasterizeOverflow ? &overflowPolygon : nullptr);
+    if (!entry.fold.drawsNothing && overflowPolygon.size() > entry.fold.polygon.corners.size()) {
+      buildPolygonClipMask(overflowPolygon, entry);
+      if (entry.allocationRejected) {
+        entry.fold.drawsNothing = true;
+      } else {
+        entry.fold.maskTexture = entry.maskResolveTextureHandle;
+        entry.fold.maskView = entry.maskResolveViewHandle;
+        entry.fold.polygon = ActiveClipPolygon{};
+      }
+    }
     clipStack.push_back(std::move(entry));
   }
 
