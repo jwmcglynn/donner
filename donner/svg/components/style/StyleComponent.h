@@ -2,7 +2,9 @@
 
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <utility>
 /// @file
 
 #include "donner/base/EcsRegistry.h"
@@ -18,6 +20,34 @@ namespace donner::svg::components {
 struct StyleComponent {
   /// Limit initial storage for this large component while retaining paged pointer stability.
   static constexpr std::size_t page_size = 64;
+
+  StyleComponent() = default;
+  StyleComponent(const StyleComponent& other)
+      : styleParseRejected(other.styleParseRejected),
+        properties_(other.properties_),
+        presentationProperties_(other.presentationProperties_ ? std::make_unique<PropertyRegistry>(
+                                                                    *other.presentationProperties_)
+                                                              : nullptr),
+        declarationHash_(other.declarationHash_),
+        empty_(other.empty_),
+        hasStyleAttribute_(other.hasStyleAttribute_) {}
+  StyleComponent& operator=(const StyleComponent& other) {
+    if (this != &other) {
+      styleParseRejected = other.styleParseRejected;
+      properties_ = other.properties_;
+      presentationProperties_ =
+          other.presentationProperties_
+              ? std::make_unique<PropertyRegistry>(*other.presentationProperties_)
+              : nullptr;
+      declarationHash_ = other.declarationHash_;
+      empty_ = other.empty_;
+      hasStyleAttribute_ = other.hasStyleAttribute_;
+    }
+    return *this;
+  }
+  StyleComponent(StyleComponent&&) noexcept = default;
+  StyleComponent& operator=(StyleComponent&&) noexcept = default;
+  ~StyleComponent() = default;
 
   /// Parsed local declarations, including presentation attributes.
   const PropertyRegistry& properties() const { return properties_; }
@@ -37,14 +67,26 @@ struct StyleComponent {
 
   /// Remove one presentation declaration and update the lookup hash when it changes.
   PropertyRegistry::PresentationAttributeClear clearPresentationAttribute(std::string_view name) {
-    const auto result = properties_.clearPresentationAttribute(name);
-    if (result == PropertyRegistry::PresentationAttributeClear::Cleared) {
-      refreshDeclarationHash();
+    using Clear = PropertyRegistry::PresentationAttributeClear;
+    const Clear propertiesResult = properties_.clearPresentationAttribute(name);
+    Clear presentationResult = Clear::NotSet;
+    if (presentationProperties_) {
+      presentationResult = presentationProperties_->clearPresentationAttribute(name);
     }
-    return result;
+    if (propertiesResult == Clear::Cleared) {
+      refreshDeclarationHash();
+      return Clear::Cleared;
+    }
+    if (presentationResult == Clear::Cleared) {
+      return Clear::Cleared;
+    }
+    return propertiesResult;
   }
   /// Remove the prior variable when a typed presentation setter replaces it.
   void discardPendingPresentationVariable(std::string_view name) {
+    if (presentationProperties_) {
+      presentationProperties_->discardPendingPresentationVariable(name);
+    }
     if (properties_.discardPendingPresentationVariable(name)) {
       refreshDeclarationHash();
     }
@@ -69,6 +111,42 @@ struct StyleComponent {
    * @param style The value of the `style` attribute.
    */
   bool setStyle(std::string_view style) {
+    if (presentationProperties_) {
+      PropertyRegistry candidate = *presentationProperties_;
+      if (!style.empty() && !candidate.parseStyle(style)) {
+        styleParseRejected = true;
+        return false;
+      }
+      properties_ = std::move(candidate);
+      if (style.empty()) {
+        presentationProperties_.reset();
+        hasStyleAttribute_ = false;
+      } else {
+        hasStyleAttribute_ = true;
+      }
+      refreshDeclarationHash();
+      styleParseRejected = false;
+      return true;
+    }
+
+    if (!hasStyleAttribute_ && !empty_) {
+      if (style.empty()) {
+        styleParseRejected = false;
+        return true;
+      }
+      PropertyRegistry candidate = properties_;
+      if (!candidate.parseStyle(style)) {
+        styleParseRejected = true;
+        return false;
+      }
+      presentationProperties_ = std::make_unique<PropertyRegistry>(std::move(properties_));
+      properties_ = std::move(candidate);
+      hasStyleAttribute_ = true;
+      refreshDeclarationHash();
+      styleParseRejected = false;
+      return true;
+    }
+
     PropertyRegistry candidate = properties_;
     candidate.clearStyleAttributeProperties();
     if (!candidate.parseStyle(style)) {
@@ -76,6 +154,7 @@ struct StyleComponent {
       return false;
     }
     properties_ = std::move(candidate);
+    hasStyleAttribute_ = !style.empty();
     refreshDeclarationHash();
     styleParseRejected = false;
     return true;
@@ -89,7 +168,26 @@ struct StyleComponent {
    * @param style The update style to apply, as a CSS style string (e.g. "fill:red;").
    */
   bool updateStyle(std::string_view style) {
+    if (!presentationProperties_ && !hasStyleAttribute_ && !empty_) {
+      PropertyRegistry candidate = properties_;
+      if (!candidate.parseStyle(style)) {
+        styleParseRejected = true;
+        return false;
+      }
+      if (!style.empty()) {
+        presentationProperties_ = std::make_unique<PropertyRegistry>(std::move(properties_));
+        properties_ = std::move(candidate);
+        hasStyleAttribute_ = true;
+      }
+      refreshDeclarationHash();
+      styleParseRejected = false;
+      return true;
+    }
+
     const bool accepted = properties_.parseStyle(style);
+    if (accepted && !style.empty()) {
+      hasStyleAttribute_ = true;
+    }
     refreshDeclarationHash();
     styleParseRejected = !accepted;
     return accepted;
@@ -108,7 +206,31 @@ struct StyleComponent {
    */
   ParseResult<bool> trySetPresentationAttribute(EntityHandle handle, std::string_view name,
                                                 std::string_view value) {
+    if (hasStyleAttribute_ && PropertyRegistry::isPresentationAttributeName(name)) {
+      PropertyRegistry* target = presentationProperties_.get();
+      std::unique_ptr<PropertyRegistry> staged;
+      if (target == nullptr) {
+        staged = std::make_unique<PropertyRegistry>();
+        target = staged.get();
+      }
+      auto presentationResult = target->parsePresentationAttribute(name, value, EntityHandle());
+      if (presentationResult.hasError()) {
+        return presentationResult;
+      }
+      if (presentationResult.result()) {
+        if (staged) {
+          presentationProperties_ = std::move(staged);
+        }
+        std::ignore = properties_.parsePresentationAttribute(name, value, handle);
+        refreshDeclarationHash();
+        return true;
+      }
+    }
+
     auto result = properties_.parsePresentationAttribute(name, value, handle);
+    if (presentationProperties_ && result.hasResult() && result.result()) {
+      presentationProperties_->discardPendingPresentationVariable(name);
+    }
     refreshDeclarationHash();
     return result;
   }
@@ -121,8 +243,10 @@ private:
   }
 
   PropertyRegistry properties_;
+  std::unique_ptr<PropertyRegistry> presentationProperties_;
   std::optional<std::size_t> declarationHash_{std::hash<std::string_view>{}("")};
   bool empty_ = true;
+  bool hasStyleAttribute_ = false;
 };
 
 }  // namespace donner::svg::components
