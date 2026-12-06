@@ -228,7 +228,7 @@ OwnerChannel& Channel() {
 
 /// Calls this thread has deferred since its last owner round trip. At thread exit its destructor
 /// drops what is still held without a round trip, and marks a refusal on each live device whose
-/// write or bind group construction it dropped, so that device fails closed if used again.
+/// write or resource creation it dropped, so that device fails closed if used again.
 thread_local BrowserDeferredCalls tDeferredCalls(Channel());
 
 /// Prints what a round trip's held calls reported, after the owner callback: owner callbacks must
@@ -635,32 +635,43 @@ BridgeStatus EmscriptenBrowserBridge::registerSharedTexture(BrowserObjectId id,
 
 BridgeStatus EmscriptenBrowserBridge::createBuffer(BrowserObjectId id, uint64_t byteSize,
                                                    uint32_t usageBits) {
-  return StatusFromBrowser(
-      CallBrowserGpu<donner_gpu_create_buffer, BrowserGpuOperationKind::ResourceCreation>(
-          logicalDevice_, id, static_cast<double>(byteSize), usageBits));
+  const unsigned int device = logicalDevice_;
+  const auto create = [device, id, byteSize, usageBits] {
+    return StatusFromBrowser(
+        donner_gpu_create_buffer(device, id, static_cast<double>(byteSize), usageBits));
+  };
+  return deferCall(BrowserDeferredOperation::CreateBuffer, id, create, [&] { return create; });
 }
 
 BridgeStatus EmscriptenBrowserBridge::createTexture(BrowserObjectId id, uint32_t width,
                                                     uint32_t height, uint32_t formatCode,
                                                     uint32_t usageBits) {
-  return StatusFromBrowser(
-      CallBrowserGpu<donner_gpu_create_texture, BrowserGpuOperationKind::ResourceCreation>(
-          logicalDevice_, id, width, height, formatCode, usageBits));
+  const unsigned int device = logicalDevice_;
+  const auto create = [device, id, width, height, formatCode, usageBits] {
+    return StatusFromBrowser(
+        donner_gpu_create_texture(device, id, width, height, formatCode, usageBits));
+  };
+  return deferCall(BrowserDeferredOperation::CreateTexture, id, create, [&] { return create; });
 }
 
 BridgeStatus EmscriptenBrowserBridge::createTextureView(BrowserObjectId id,
                                                         BrowserObjectId textureId) {
-  return StatusFromBrowser(
-      CallBrowserGpu<donner_gpu_create_texture_view, BrowserGpuOperationKind::ResourceCreation>(
-          logicalDevice_, id, textureId));
+  const unsigned int device = logicalDevice_;
+  const auto create = [device, id, textureId] {
+    return StatusFromBrowser(donner_gpu_create_texture_view(device, id, textureId));
+  };
+  return deferCall(BrowserDeferredOperation::CreateTextureView, id, create, [&] { return create; });
 }
 
 BridgeStatus EmscriptenBrowserBridge::createSampler(BrowserObjectId id, uint32_t magFilterCode,
                                                     uint32_t minFilterCode, uint32_t addressUCode,
                                                     uint32_t addressVCode) {
-  return StatusFromBrowser(
-      CallBrowserGpu<donner_gpu_create_sampler, BrowserGpuOperationKind::ResourceCreation>(
-          logicalDevice_, id, magFilterCode, minFilterCode, addressUCode, addressVCode));
+  const unsigned int device = logicalDevice_;
+  const auto create = [device, id, magFilterCode, minFilterCode, addressUCode, addressVCode] {
+    return StatusFromBrowser(donner_gpu_create_sampler(device, id, magFilterCode, minFilterCode,
+                                                       addressUCode, addressVCode));
+  };
+  return deferCall(BrowserDeferredOperation::CreateSampler, id, create, [&] { return create; });
 }
 
 namespace {

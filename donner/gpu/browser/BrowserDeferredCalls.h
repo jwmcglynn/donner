@@ -22,14 +22,19 @@ namespace donner::gpu::browser {
 /// these to defer a call; anything else is a direct round trip.
 enum class BrowserDeferredOperation : uint8_t {
   WriteBuffer,            //!< `writeBuffer`.
+  CreateBuffer,           //!< `createBuffer`.
+  CreateTexture,          //!< `createTexture`.
+  CreateTextureView,      //!< `createTextureView`.
+  CreateSampler,          //!< `createSampler`.
   CreateBindGroup,        //!< `createBindGroup`.
   CreateBindGroupLayout,  //!< `createBindGroupLayout`.
   DestroyObject,          //!< `destroyObject`.
 };
 
 /// Bridge method name of each \ref BrowserDeferredOperation, in enumerator order.
-inline constexpr std::array<std::string_view, 4> kBrowserDeferredOperationNames = {
-    "writeBuffer", "createBindGroup", "createBindGroupLayout", "destroyObject"};
+inline constexpr std::array<std::string_view, 8> kBrowserDeferredOperationNames = {
+    "writeBuffer",   "createBuffer",    "createTexture",         "createTextureView",
+    "createSampler", "createBindGroup", "createBindGroupLayout", "destroyObject"};
 
 /// Bridge method name of \p operation. @param operation Deferred operation.
 constexpr std::string_view BrowserDeferredOperationName(BrowserDeferredOperation operation) {
@@ -73,16 +78,16 @@ public:
  *   The copy is made only when the call is held, never for a call that runs at once.
  * - **Liveness:** a held call whose device has begun releasing does not run; its copies are freed
  *   with the queue.
- * - **Refusals:** a refused write or bind group construction is stored into its own device's
- *   origin, which that device reads as a loss. A refused destruction is counted there for
- *   diagnostics only. A round trip whose own call belongs to a device with a call refused in the
- *   same trip does not run that call, so a submission cannot go ahead over a write that failed.
+ * - **Refusals:** a refused write or resource creation is stored into its own device's origin,
+ *   which that device reads as a loss. A refused destruction is counted there for diagnostics
+ *   only. A round trip whose own call belongs to a device with a call refused in the same trip
+ *   does not run that call, so a submission cannot go ahead over a write or creation that failed.
  * - **Thread exit:** a thread flushes before it exits. Calls still held when its queue is
  *   destroyed are dropped, never sent: a thread-exit round trip could wait on an owner that is
- *   itself waiting for this thread to be joined. The drop is printed. A dropped write or bind
- *   group construction of a live device stores a refusal in its origin, so that device fails
- *   closed if it is used again; a dropped destruction only waits for its device's release, which
- *   frees all of its objects.
+ *   itself waiting for this thread to be joined. The drop is printed. A dropped write or resource
+ *   creation of a live device stores a refusal in its origin, so that device fails closed if it is
+ *   used again; a dropped destruction only waits for its device's release, which frees all of its
+ *   objects.
  */
 class BrowserDeferredCalls {
 public:
