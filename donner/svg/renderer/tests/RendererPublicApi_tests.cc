@@ -10052,5 +10052,67 @@ TEST(RendererPublicApiTests, CssTransformFunctionListMatchesSvgAttributeOrder) {
   }
 }
 
+TEST(RendererPublicApiTest, ChildDeclaredValuePrecedesHigherSpecificityParent) {
+  const auto renderSvg = [](std::string_view svg) {
+    SVGDocument document = ParseDocument(svg);
+    Renderer renderer;
+    renderer.draw(document);
+    return NormalizeSnapshot(renderer.takeSnapshot());
+  };
+
+  // Unrepaired inherited property (stroke-width): child presentation attribute beats parent inline
+  // style.
+  const RendererBitmap actualStroke = renderSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <g style="stroke-width:10">
+          <rect x="20" y="20" width="60" height="60" fill="none" stroke="black" stroke-width="2"/>
+        </g>
+      </svg>
+    )svg");
+  const RendererBitmap expectedStroke = renderSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <rect x="20" y="20" width="60" height="60" fill="none" stroke="black" stroke-width="2"/>
+      </svg>
+    )svg");
+  editor::tests::CompareBitmapToBitmap(actualStroke, expectedStroke,
+                                       "child_stroke_width_beats_parent_style",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // Unrepaired inherited property (visibility): child presentation attribute beats parent inline
+  // style.
+  const RendererBitmap actualVisibility = renderSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <g style="visibility:hidden">
+          <rect x="20" y="20" width="60" height="60" fill="red" visibility="visible"/>
+        </g>
+      </svg>
+    )svg");
+  const RendererBitmap expectedVisibility = renderSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <rect x="20" y="20" width="60" height="60" fill="red" visibility="visible"/>
+      </svg>
+    )svg");
+  editor::tests::CompareBitmapToBitmap(actualVisibility, expectedVisibility,
+                                       "child_visibility_beats_parent_style",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // Previously repaired inherited property (fill): continues to keep child value over parent
+  // inline style without per-property repair.
+  const RendererBitmap actualFill = renderSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <g style="fill:blue">
+          <rect x="20" y="20" width="60" height="60" fill="green"/>
+        </g>
+      </svg>
+    )svg");
+  const RendererBitmap expectedFill = renderSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <rect x="20" y="20" width="60" height="60" fill="green"/>
+      </svg>
+    )svg");
+  editor::tests::CompareBitmapToBitmap(actualFill, expectedFill, "child_fill_beats_parent_style",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

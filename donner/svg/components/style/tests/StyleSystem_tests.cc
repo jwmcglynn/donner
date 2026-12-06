@@ -3959,4 +3959,75 @@ TEST_F(StyleSystemTest, NegativeStrokeMiterlimitIsIgnoredWhileSubOneIsAccepted) 
   }
 }
 
+TEST_F(StyleSystemTest, ChildDeclaredValuePrecedesHigherSpecificityParent) {
+  {
+    auto document = ParseAndComputeStyles(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <g style="stroke-width:10; visibility:hidden; fill:blue">
+          <rect id="target" stroke="black" stroke-width="2" visibility="visible" fill="green"
+                width="10" height="10"/>
+        </g>
+      </svg>)svg");
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    const auto& style = target->getComputedStyle();
+    EXPECT_THAT(style.strokeWidth.get(), testing::Optional(Lengthd(2, Lengthd::Unit::None)));
+    EXPECT_THAT(style.visibility.get(), testing::Optional(Visibility::Visible));
+    EXPECT_THAT(style.fill.get(), testing::Eq(Solid(css::RGBA::RGB(0, 128, 0))));
+  }
+
+  {
+    // Explicit `initial` on the child must not be replaced by a higher-specificity parent.
+    auto document = ParseAndComputeStyles(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <g style="stroke-width:10">
+          <rect id="target" stroke="black" stroke-width="initial" width="10" height="10"/>
+        </g>
+      </svg>)svg");
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EXPECT_THAT(target->getComputedStyle().strokeWidth.get(),
+                testing::Optional(Lengthd(1, Lengthd::Unit::None)));
+  }
+
+  {
+    // Shadow-tree child instantiated under a `<use>` host with a higher-specificity inline style
+    // keeps its own declared presentation attributes.
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <rect id="src" stroke="black" stroke-width="2" visibility="visible" width="10"
+                height="10"/>
+        </defs>
+        <use id="inst" href="#src" style="stroke-width:10; visibility:hidden"/>
+      </svg>)svg");
+
+    const auto useElement = document.querySelector("#inst");
+    ASSERT_THAT(useElement, testing::Optional(testing::_));
+    auto& shadowTree = document.registry().get_or_emplace<ComputedShadowTreeComponent>(
+        useElement->unsafeEntityHandle().entity());
+    const auto target = document.registry()
+                            .get<ShadowTreeComponent>(useElement->unsafeEntityHandle().entity())
+                            .mainTargetEntity(document.registry());
+    ASSERT_THAT(target, testing::Optional(testing::_));
+
+    ParseWarningSink warnings;
+    ShadowTreeSystem().populateInstance(useElement->entityHandle(), shadowTree,
+                                        ShadowBranchType::Main, target->handle.entity(),
+                                        RcString("#src"), warnings);
+    styleSystem.computeAllStyles(document.registry(), warnings);
+
+    ASSERT_THAT(shadowTree.mainBranch, testing::Optional(testing::_));
+    ASSERT_EQ(shadowTree.mainBranch->shadowEntities.size(), 1u);
+    const Entity shadowRect = shadowTree.mainBranch->shadowEntities.front();
+    const auto& rectStyle = document.registry().get<ComputedStyleComponent>(shadowRect);
+    ASSERT_THAT(rectStyle.properties(), NotNull());
+    EXPECT_THAT(rectStyle.properties()->strokeWidth.get(),
+                testing::Optional(Lengthd(2, Lengthd::Unit::None)));
+    EXPECT_THAT(rectStyle.properties()->visibility.get(), testing::Optional(Visibility::Visible));
+  }
+}
+
 }  // namespace donner::svg::components
