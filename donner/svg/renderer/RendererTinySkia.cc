@@ -2239,10 +2239,11 @@ std::optional<RendererTinySkia::FilterAdmission> RendererTinySkia::admitFilterLa
                                      static_cast<std::uint64_t>(usesStrokePaint) +
                                      static_cast<std::uint64_t>(readsBackdrop);
 
-  // Prefer a raster with the graph's input margin, but never let the margin turn an admissible
-  // filter into a frame-wide rejection: fall back to the viewport layout when the larger raster
-  // would not fit.
-  const FilterInputBuffer expanded = ComputeFilterInputBuffer(
+  // Prefer a raster over the part of the filter region the viewport can show, with the graph's
+  // input margin, but never let the margin turn an admissible filter into a frame-wide rejection:
+  // fall back to the viewport layout when that raster is larger than the viewport and would not
+  // fit.
+  const FilterInputBuffer expanded = ComputeRegionFilterInputBuffer(
       filterGraph, filterRegion, deviceFromFilter, viewportWidth, viewportHeight);
   std::optional<TinySkiaFilterPlan> plan =
       PlanTinySkiaFilter(filterGraph, filterRegion, deviceFromFilter, expanded, surfaceCount);
@@ -2252,7 +2253,11 @@ std::optional<RendererTinySkia::FilterAdmission> RendererTinySkia::admitFilterLa
                                               components::FilterMemoryModel::CpuFloatNamedResults,
                                               candidate->captureBytes);
   };
-  if (expanded.exceedsViewport(viewportWidth, viewportHeight) && !fits(plan)) {
+  const bool largerThanViewport = static_cast<std::uint64_t>(std::max(expanded.width, 0)) *
+                                      static_cast<std::uint64_t>(std::max(expanded.height, 0)) >
+                                  static_cast<std::uint64_t>(std::max(viewportWidth, 0)) *
+                                      static_cast<std::uint64_t>(std::max(viewportHeight, 0));
+  if (largerThanViewport && !fits(plan)) {
     plan = PlanTinySkiaFilter(filterGraph, filterRegion, deviceFromFilter,
                               FilterInputBuffer{viewportWidth, viewportHeight, 0, 0}, surfaceCount);
   }
