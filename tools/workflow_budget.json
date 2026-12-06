@@ -1,6 +1,6 @@
 {
   "tree": {
-    "lines": 5188,
+    "lines": 5214,
     "comment_lines": 536,
     "multiline_runs": 66,
     "longest_run": 194,
@@ -97,7 +97,7 @@
       "longest_if": 166
     },
     ".github/workflows/main.yml": {
-      "lines": 865,
+      "lines": 869,
       "comment_lines": 138,
       "multiline_runs": 7,
       "longest_run": 47,
@@ -225,7 +225,7 @@
       "longest_if": 21
     },
     ".github/actions/re-turnstile/action.yml": {
-      "lines": 147,
+      "lines": 169,
       "comment_lines": 0,
       "multiline_runs": 0,
       "longest_run": 0,
