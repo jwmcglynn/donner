@@ -167,6 +167,19 @@ public:
   CssTransformParserImpl(std::span<const css::ComponentValue> components) : parser_(components) {}
 
   ParseResult<CssTransform> parse() {
+    const FileOffset startOffset = parser_.sourceOffset();
+    if (const auto* ident = parser_.tryConsumeToken<css::Token::Ident>()) {
+      if (ident->value.equalsLowercase("none")) {
+        parser_.skipWhitespace();
+        if (!parser_.isEOF()) {
+          return TransformErrorAt("Unexpected tokens after 'none'", parser_.sourceOffset());
+        }
+        return CssTransform();
+      }
+
+      return TransformErrorAt("Expected a function, found unexpected token", startOffset);
+    }
+
     while (!parser_.isEOF()) {
       const FileOffset functionStart = parser_.sourceOffset();
       if (auto error = parseFunction()) {

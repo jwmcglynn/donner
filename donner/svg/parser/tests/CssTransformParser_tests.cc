@@ -32,6 +32,20 @@ TEST(TransformParserCss, Empty) {
   EXPECT_THAT(parseAsCss(" \t\r\n "), ParseResultIs(TransformIsIdentity()));
 }
 
+TEST(TransformParserCss, None) {
+  EXPECT_THAT(parseAsCss("none"), ParseResultIs(TransformIsIdentity()));
+  EXPECT_THAT(parseAsCss(" \t none \r\n "), ParseResultIs(TransformIsIdentity()));
+  EXPECT_THAT(parseAsCss("NONE"), ParseResultIs(TransformIsIdentity()));
+  EXPECT_THAT(parseAsCss("NoNe"), ParseResultIs(TransformIsIdentity()));
+
+  EXPECT_THAT(parseAsCss("none rotate(45deg)"), ParseErrorIs("Unexpected tokens after 'none'"));
+  EXPECT_THAT(parseAsCss("none none"), ParseErrorIs("Unexpected tokens after 'none'"));
+  EXPECT_THAT(parseAsCss("none, "), ParseErrorIs("Unexpected tokens after 'none'"));
+  EXPECT_THAT(parseAsCss("rotate(45deg) none"),
+              ParseErrorIs("Expected a function, found unexpected token"));
+  EXPECT_THAT(parseAsCss("none()"), ParseErrorIs("Unexpected function 'none'"));
+}
+
 TEST(TransformParserCss, ParseErrors) {
   EXPECT_THAT(parseAsCss("("), ParseErrorIs("Expected a function, found unexpected token"));
   EXPECT_THAT(parseAsCss(")"), ParseErrorIs("Expected a function, found unexpected token"));
