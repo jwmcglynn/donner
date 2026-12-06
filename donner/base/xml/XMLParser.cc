@@ -402,6 +402,8 @@ public:
     // Detect and skip the BOM, if it exists
     parseBOM();
 
+    bool allowXmlDeclaration = true;
+
     // Parse top-level nodes
     while (true) {
       skipWhitespace(remaining_);
@@ -412,7 +414,8 @@ public:
       const FileOffset startOffset = currentOffset(remaining_);
 
       if (tryConsume(remaining_, "<")) {
-        auto maybeNode = parseNode(startOffset);
+        auto maybeNode = parseNode(startOffset, allowXmlDeclaration);
+        allowXmlDeclaration = false;
         if (maybeNode.hasError()) {
           return std::move(maybeNode.error());
         }
@@ -422,6 +425,7 @@ public:
       } else {
         // Try to parse PCData, but only accept if the first result is a node.
         auto maybeData = consumePCDataOnce();
+        allowXmlDeclaration = false;
         if (maybeData.hasError()) {
           return std::move(maybeData.error());
         }
@@ -1323,6 +1327,10 @@ private:
       return createParseError("PI target does not begin with a name, e.g. '<?tag'");
     }
 
+    if (isReservedXmlTarget(piName)) {
+      return createParseError("Reserved PI target 'xml' is not allowed", startOffset);
+    }
+
     // Skip whitespace after the PI name.
     skipWhitespace(remaining_);
     const FileOffset valueStartOffset = currentOffset(remaining_);
@@ -1604,10 +1612,36 @@ private:
     return std::nullopt;
   }
 
+  static bool isAsciiXmlTriple(char c0, char c1, char c2) {
+    return (c0 == 'x' || c0 == 'X') && (c1 == 'm' || c1 == 'M') && (c2 == 'l' || c2 == 'L');
+  }
+
+  /// Returns true if \p name is the 3-character ASCII target `"xml"` in any letter case,
+  /// which is reserved by XML 1.0 production [17] (`PITarget`).
+  static bool isReservedXmlTarget(const ChunkedString& name) {
+    return name.size() == 3 && isAsciiXmlTriple(name[0], name[1], name[2]);
+  }
+
+  /// Returns true if \p source starts with `"xml"` (any ASCII case) followed by XML whitespace
+  /// or `?>`. Targets that merely begin with `"xml"` (such as `xml-stylesheet` or `xmlfoo`)
+  /// are ordinary processing instructions.
+  bool startsWithXmlDeclarationTarget(const ChunkedString& source) const {
+    if (source.size() < 4 || !isAsciiXmlTriple(source[0], source[1], source[2])) {
+      return false;
+    }
+
+    const char next = source[3];
+    if (isWhitespace(next)) {
+      return true;
+    }
+
+    return next == '?' && source.size() >= 5 && source[4] == '>';
+  }
+
   /**
    * Parse a node, dispatch on what comes after `<`
    */
-  ParseResult<std::optional<XMLNode>> parseNode(FileOffset startOffset) {
+  ParseResult<std::optional<XMLNode>> parseNode(FileOffset startOffset, bool allowXmlDeclaration) {
     // Parse proper node type
     switch (peek(remaining_).value_or('\0')) {
       default:
@@ -1618,8 +1652,13 @@ private:
 
       case '?':
         remaining_.remove_prefix(1);  // Skip '?'
-        if (tryConsume(remaining_, "xml")) {
-          // '<?xml ' - XML declaration
+        if (startsWithXmlDeclarationTarget(remaining_)) {
+          if (!allowXmlDeclaration) {
+            return createParseError("XML declaration is only allowed at the start of the document",
+                                    startOffset);
+          }
+          remaining_.remove_prefix(3);  // Skip 'xml' (any ASCII case)
+          // '<?xml ...?>' - XML declaration
           return parseXMLDeclaration(startOffset)
               .template map<std::optional<XMLNode>>(
                   [](auto result) { return std::make_optional(result); });
@@ -1734,7 +1773,7 @@ private:
           // Child node
           remaining_.remove_prefix(1);  // Skip '<'
 
-          auto maybeNode = parseNode(startOffset);
+          auto maybeNode = parseNode(startOffset, /*allowXmlDeclaration=*/false);
           if (maybeNode.hasError()) {
             return maybeNode.error();  // Propagate error
           }
