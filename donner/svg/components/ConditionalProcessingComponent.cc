@@ -112,12 +112,16 @@ std::vector<RcString> NormalizeSupportedExtensions(std::vector<RcString> extensi
 
 bool RequiredExtensionsSupported(std::string_view requiredExtensions,
                                  std::span<const RcString> supportedExtensions) {
+  // Per SVG 2 section 5.6.4, a present `requiredExtensions` attribute with an empty (or
+  // whitespace-only) list evaluates to false.
+  bool hasTokens = false;
   size_t position = 0;
   while (position < requiredExtensions.size()) {
     if (StringUtils::IsAsciiWhitespace(requiredExtensions[position])) {
       ++position;
       continue;
     }
+    hasTokens = true;
     const size_t start = position;
     while (position < requiredExtensions.size() &&
            !StringUtils::IsAsciiWhitespace(requiredExtensions[position])) {
@@ -130,7 +134,7 @@ bool RequiredExtensionsSupported(std::string_view requiredExtensions,
       return false;
     }
   }
-  return true;
+  return hasTokens;
 }
 
 bool NonLanguageConditionalProcessingPasses(const ConditionalProcessingComponent& conditional,
