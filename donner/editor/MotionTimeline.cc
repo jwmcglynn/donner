@@ -633,10 +633,14 @@ void EditorShell::closeMotionTimeline() {
 
 void EditorShell::resetMotionDocument() {
   const bool resume = editingMotionTimeline() && app_.hasDocument() && !showSamplePicker_;
+  const bool posing = posingMotionTarget();
   const int frame = motionFrame_;
   clearMotionTimeline();
   if (resume) {
     openMotionTimeline();
+    if (posing && motionTarget_) {
+      selectMotionTarget(*motionTarget_);
+    }
     seekMotionFrame(frame);
   }
 }

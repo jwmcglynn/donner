@@ -13081,20 +13081,20 @@ TEST(EditorShellTest, TwoKeyPositionWorkflowScrubsPlaysUndoesSavesAndReopens) {
     RunIdleFramesToQuiescence(window, shell, 6);
     EditorShellTestAccess::SeekMotionFrame(shell, 48);
     RunIdleFramesToQuiescence(window, shell, 6);
-    EXPECT_THAT(EditorShellTestAccess::StageHandles(shell)
-                    .front()
-                    .capturedDocumentFromElement.translation()
-                    .y,
+    ASSERT_THAT(EditorShellTestAccess::PosingMotionTarget(shell), testing::IsTrue());
+    const auto& undoneHandles = EditorShellTestAccess::StageHandles(shell);
+    ASSERT_THAT(undoneHandles, testing::SizeIs(1u));
+    EXPECT_THAT(undoneHandles.front().capturedDocumentFromElement.translation().y,
                 testing::DoubleNear(52.0, 2.0));
 
     EditorShellTestAccess::RequestRedo(shell);
     RunIdleFramesToQuiescence(window, shell, 6);
     EditorShellTestAccess::SeekMotionFrame(shell, 48);
     RunIdleFramesToQuiescence(window, shell, 6);
-    EXPECT_THAT(EditorShellTestAccess::StageHandles(shell)
-                    .front()
-                    .capturedDocumentFromElement.translation()
-                    .y,
+    ASSERT_THAT(EditorShellTestAccess::PosingMotionTarget(shell), testing::IsTrue());
+    const auto& redoneHandles = EditorShellTestAccess::StageHandles(shell);
+    ASSERT_THAT(redoneHandles, testing::SizeIs(1u));
+    EXPECT_THAT(redoneHandles.front().capturedDocumentFromElement.translation().y,
                 testing::DoubleNear(72.0, 2.0));
 
     // Save current SVG source and confirm original artwork is preserved alongside portable SMIL.
