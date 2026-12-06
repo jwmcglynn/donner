@@ -170,32 +170,47 @@ def upstream_state(jobs_payload, upstream, now, grace_seconds):
     return RELEASED
 
 
+def _turnstile_passed(jobs_payload, pool):
+    """Whether a run's turnstile prerequisite job has already succeeded."""
+    if not isinstance(jobs_payload, dict):
+        return False
+    turnstile_jobs = [f"{name}-turnstile" for name in pool]
+    return any(
+        is_pool_job(job.get("name"), turnstile_jobs)
+        and job.get("status") == "completed"
+        and job.get("conclusion") == "success"
+        for job in jobs_payload.get("jobs") or []
+    )
+
+
+def _holds_slot(state, priority, my_priority, run_id, me, jobs_payload, pool):
+    """Whether another run currently holds a slot against us."""
+    if (-priority, run_id) < (-my_priority, me):
+        return state not in _FREE
+    if state == ACTIVE:
+        return True
+    return state in (PENDING, ABSENT) and _turnstile_passed(jobs_payload, pool)
+
+
 def decide(request):
     """Decide whether the requesting run may take a pool slot.
 
-    A run occupies a slot when either:
+    Runs are ordered by `(-priority, run_id)` (higher priority first, FIFO by
+    workflow run id within the same priority). A run occupies a slot when:
 
-      * it is OLDER than us and holds the pool in any non-clear state, whether
-        it is executing, admitted but not yet scheduled, or still
-        initializing; or
-      * it is NEWER than us and is already executing.
+      * it outranks us (`(-priority, run_id) < (-my_priority, me)`) and holds
+        the pool in any non-free state;
+      * it has the same priority and a newer run id, and is already executing;
+      * it has a lower priority than us and is either already executing or has
+        already passed its turnstile and committed a queued pool job.
 
-    Newer runs that are only waiting are deliberately not counted. They must
-    yield to us, and because they see us in a non-clear state they already
-    count us, so no newer run can be admitted without leaving room for us.
-    Counting newer runs that are already executing keeps the total honest if
-    one slipped past under API skew, and cannot deadlock because an executing
-    run finishes. Waiting runs are never ACTIVE, so no two waiting runs block
-    each other and the oldest waiter is blocked by nobody: strict
-    first in, first out, no cycles, no starvation.
-
-    Runs are ordered by workflow run id. A pool spans several workflows and
-    run_number only counts within one workflow, so run_number cannot order two
-    runs from different workflows. Run ids increase across the whole
-    repository and give the strict total order the queue needs.
+    Waiting lower-priority runs whose turnstile has not passed yield immediately
+    to higher-priority runs while already-committed slots remain counted so the
+    pool cannot over-admit.
     """
     capacity = int(request["capacity"])
     me = int(request["me"])
+    my_priority = int(request.get("my_priority") or 0)
     pool = list(request["pool"])
     upstream = list(request.get("upstream") or [])
     now = request.get("now")
@@ -206,19 +221,20 @@ def decide(request):
         run_id = int(run["id"])
         if run_id == me:
             continue
-        state = pool_state(run.get("jobs"), pool, upstream, now, grace_seconds)
-        if run_id < me:
-            holds = state not in _FREE
-        else:
-            holds = state == ACTIVE
-        if holds:
-            blockers.append((run_id, state))
+        priority = int(run.get("priority") or 0)
+        jobs_payload = run.get("jobs")
+        state = pool_state(jobs_payload, pool, upstream, now, grace_seconds)
+        if _holds_slot(state, priority, my_priority, run_id, me, jobs_payload, pool):
+            blockers.append((-priority, run_id, state, priority))
 
     blockers.sort()
     return {
         "occupancy": len(blockers),
         "admit": len(blockers) < capacity,
-        "blockers": ["{0} ({1})".format(run_id, state) for run_id, state in blockers],
+        "blockers": [
+            f"{run_id} ({state})" if priority == 0 else f"{run_id} ({state}, priority={priority})"
+            for _, run_id, state, priority in blockers
+        ],
     }
 
 

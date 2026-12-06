@@ -289,12 +289,13 @@ jobs:
           namespace: native
           mode: save
 
-  # Admit the operator's ARM64 Linux job from a hosted runner. The FIFO wait
-  # cannot run on the constrained self-hosted pool itself: newer runs could
-  # occupy every runner while the oldest lane job remains queued, creating a
+  # Admit the operator's ARM64 Linux job from a hosted runner. The wait cannot
+  # run on the constrained self-hosted pool itself: newer runs could occupy
+  # every runner while the oldest lane job remains queued, creating a
   # head-of-line deadlock. This lightweight prerequisite waits off-pool and
-  # releases dependent self-hosted jobs in submission order. The pool caps
-  # concurrent unified jobs at three to avoid macOS remote-execution saturation.
+  # releases dependent self-hosted jobs in priority order (FIFO within each
+  # priority). The pool caps concurrent unified jobs at three to avoid macOS
+  # remote-execution saturation.
   linux-self-hosted-turnstile:
     runs-on: ubuntu-26.04
     needs: [gatekeeper, determine-targets]
@@ -315,6 +316,10 @@ jobs:
           # after a base-branch change, so its runs share the pool.
           pool-workflows: main.yml pr_base_change.yml
           capacity: "3"
+          priority-label: ci:priority
+          auto-priority-prefixes: >-
+            .github/ tools/ci/ ci.bazelrc tools/turnstile_ tools/ci_
+            tools/security_workflow_policy_tests.py
           token: ${{ github.token }}
           timeout-minutes: "150"
 
@@ -348,10 +353,9 @@ jobs:
     # A concurrency group caps the queue at one pending run and cancels any
     # older pending run when a third concurrent run arrives, so a parallel-PR
     # burst drops pending PR runs. The turnstile instead holds each run until
-    # its turn, FIFO,
-    # so N concurrent runs all execute in submission order and none are
-    # cancelled. Bounding CI's demand on the backend also protects the
-    # interactive host's latency. The bound caps concurrent unified runs to
+    # its turn in priority order (FIFO within each priority), so N concurrent
+    # runs all execute without cancellation. Bounding CI's demand on the backend
+    # also protects the interactive host's latency. The bound caps concurrent
     # match the shared cross-platform remote-execution pool.
     env:
       # Every self-hosted run uploads its diagnostics report, Bazel profiles
