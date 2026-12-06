@@ -14633,6 +14633,138 @@ TEST_F(RendererGeodeTest, TileExtentLeavesAnFeImageGraphWhole) {
   }
 }
 
+/// On large canvases where both a fragment `feImage` and an external-SVG `feImage` would exceed
+/// `RendererFilterPreparationBudget::kMaximumImageBytes` (4 MiB), both prepare within the 4 MiB
+/// budget, stay GPU-resident on Geode, paint the filtered element (not just the background), match
+/// the CPU backend at 1600 x 1600 (within TinySkia's per-graph CPU work limit), and also render on
+/// Geode at 2048 x 2048.
+TEST_F(RendererGeodeTest, LargeCanvasFeImageFragmentAndExternalSvgStayWithinBudgetAndMatchCpu) {
+  struct Case {
+    std::string_view name;
+    std::string source;
+    Vector2i canvas;
+    Vector2i filteredSample;
+    std::array<uint8_t, 4> expectedFilteredPixel;
+    Vector2i backgroundSample;
+    std::array<uint8_t, 4> expectedBackgroundPixel;
+    bool compareCpu = false;
+  };
+  const std::string fragmentSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+      <rect width="128" height="128" fill="#eeeeee"/>
+      <defs>
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+          <feImage href="#source"/>
+        </filter>
+        <rect id="source" x="32" y="32" width="64" height="64" fill="#008000"/>
+      </defs>
+      <rect x="16" y="16" width="96" height="96" fill="#ff0000" filter="url(#f)"/>
+    </svg>)svg";
+  const std::string externalSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+      <rect width="128" height="128" fill="#eeeeee"/>
+      <defs>
+        <filter id="f" x="0" y="0" width="100%" height="100%"
+                filterUnits="objectBoundingBox" primitiveUnits="userSpaceOnUse">
+          <feImage href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect x=%2216%22 y=%2216%22 width=%2232%22 height=%2232%22 fill=%22%232244cc%22/%3E%3C/svg%3E"
+                   x="16" y="16" width="96" height="96"
+                   preserveAspectRatio="xMidYMid meet" result="extSvg"/>
+          <feComposite in="extSvg" in2="SourceGraphic" operator="over"/>
+        </filter>
+      </defs>
+      <rect x="16" y="16" width="96" height="96" fill="#44cc88" filter="url(#f)"/>
+    </svg>)svg";
+
+  const std::array<Case, 4> cases = {{
+      {"fragment_1600",
+       fragmentSvg,
+       {1600, 1600},
+       {800, 800},
+       {0, 128, 0, 255},
+       {80, 80},
+       {0xee, 0xee, 0xee, 255},
+       /*compareCpu=*/true},
+      {"external_svg_1600",
+       externalSvg,
+       {1600, 1600},
+       {800, 800},
+       {0x22, 0x44, 0xcc, 255},
+       {80, 80},
+       {0xee, 0xee, 0xee, 255},
+       /*compareCpu=*/true},
+      {"fragment_2048",
+       fragmentSvg,
+       {2048, 2048},
+       {1024, 1024},
+       {0, 128, 0, 255},
+       {100, 100},
+       {0xee, 0xee, 0xee, 255},
+       /*compareCpu=*/false},
+      {"external_svg_2048",
+       externalSvg,
+       {2048, 2048},
+       {1024, 1024},
+       {0x22, 0x44, 0xcc, 255},
+       {100, 100},
+       {0xee, 0xee, 0xee, 255},
+       /*compareCpu=*/false},
+  }};
+
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    std::optional<SVGDocument> geodeDoc = ParseFilterDocument(testCase.source);
+    ASSERT_THAT(geodeDoc, testing::Optional(testing::_));
+    geodeDoc->setCanvasSize(testCase.canvas.x, testCase.canvas.y);
+
+    RendererGeode geodeRenderer(sharedDevice());
+    (void)sharedDevice()->consumeReadbackStats();
+    geodeRenderer.draw(*geodeDoc);
+    const int frameReadbacks = sharedDevice()->consumeReadbackStats().count;
+    const RendererBitmap geodeBitmap = geodeRenderer.takeSnapshot();
+    ASSERT_THAT(geodeBitmap.empty(), testing::IsFalse());
+    ASSERT_THAT(geodeBitmap.dimensions, testing::Eq(testCase.canvas));
+
+    const RendererFilterPreparationBudget* geodeBudget = geodeRenderer.filterPreparationBudget();
+    ASSERT_THAT(geodeBudget, testing::NotNull());
+    EXPECT_THAT(geodeBudget->rejected(), testing::IsFalse());
+    EXPECT_THAT(geodeBudget->imageBytes(), testing::Gt(0u));
+    EXPECT_THAT(geodeBudget->imageBytes(),
+                testing::Le(RendererFilterPreparationBudget::kMaximumImageBytes));
+    EXPECT_THAT(frameReadbacks, testing::Eq(0))
+        << "large feImage raster must remain GPU-resident on Geode";
+
+    EXPECT_THAT(test::PixelAt(geodeBitmap, testCase.filteredSample.x, testCase.filteredSample.y),
+                testing::ElementsAreArray(testCase.expectedFilteredPixel));
+    EXPECT_THAT(
+        test::PixelAt(geodeBitmap, testCase.backgroundSample.x, testCase.backgroundSample.y),
+        testing::ElementsAreArray(testCase.expectedBackgroundPixel));
+
+    if (!testCase.compareCpu) {
+      continue;
+    }
+
+    std::optional<SVGDocument> cpuDoc = ParseFilterDocument(testCase.source);
+    ASSERT_THAT(cpuDoc, testing::Optional(testing::_));
+    cpuDoc->setCanvasSize(testCase.canvas.x, testCase.canvas.y);
+
+    RendererTinySkia cpuRenderer;
+    cpuRenderer.draw(*cpuDoc);
+    const RendererBitmap cpuBitmap = cpuRenderer.takeSnapshot();
+    ASSERT_THAT(cpuBitmap.empty(), testing::IsFalse());
+    ASSERT_THAT(cpuBitmap.dimensions, testing::Eq(testCase.canvas));
+
+    const RendererFilterPreparationBudget* cpuBudget = cpuRenderer.filterPreparationBudget();
+    ASSERT_THAT(cpuBudget, testing::NotNull());
+    EXPECT_THAT(cpuBudget->rejected(), testing::IsFalse());
+    EXPECT_THAT(cpuBudget->imageBytes(),
+                testing::Le(RendererFilterPreparationBudget::kMaximumImageBytes));
+
+    editor::tests::CompareBitmapToBitmap(geodeBitmap, cpuBitmap,
+                                         "large_feimage_" + std::string(testCase.name),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 /// The texture of one offscreen frame of \p host's device, \p size pixels square, in which \p draw
 /// paints.
 std::shared_ptr<const RendererTextureSnapshot> RenderOffscreenTexture(
