@@ -32,6 +32,7 @@
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/MaskComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/SelectorDependencySummary.h"
@@ -3381,29 +3382,100 @@ void CompositorController::markAllSegmentsDirty() {
   staticSegmentDirty_.assign(layers_.size() + 1, true);
 }
 
+namespace {
+
+bool HasPromotedLayerAssignmentOrAncestor(Registry& registry, Entity entity) {
+  using TreeComponent = donner::components::TreeComponent;
+  for (Entity cur = entity; cur != entt::null && registry.valid(cur);) {
+    const auto* assignment = registry.try_get<ComputedLayerAssignmentComponent>(cur);
+    if (assignment != nullptr && assignment->layerId != 0) {
+      return true;
+    }
+    const auto* tree = registry.try_get<TreeComponent>(cur);
+    cur = tree != nullptr ? tree->parent() : entt::null;
+  }
+  return false;
+}
+
+bool IsDrawOrderInsideLayer(Registry& registry, const CompositorLayer& layer, int entityDrawOrder) {
+  if (!registry.valid(layer.firstEntity()) || !registry.valid(layer.lastEntity())) {
+    return false;
+  }
+  const auto* first = registry.try_get<components::RenderingInstanceComponent>(layer.firstEntity());
+  const auto* last = registry.try_get<components::RenderingInstanceComponent>(layer.lastEntity());
+  return first != nullptr && last != nullptr && first->drawOrder <= entityDrawOrder &&
+         entityDrawOrder <= last->drawOrder;
+}
+
+bool IsEntityInsidePromotedLayer(Registry& registry, std::span<const CompositorLayer> layers,
+                                 Entity entity) {
+  if (HasPromotedLayerAssignmentOrAncestor(registry, entity)) {
+    return true;
+  }
+  const auto* instance = registry.try_get<components::RenderingInstanceComponent>(entity);
+  if (instance == nullptr) {
+    return false;
+  }
+  const int entityDrawOrder = instance->drawOrder;
+  return std::any_of(layers.begin(), layers.end(), [&](const CompositorLayer& layer) {
+    return IsDrawOrderInsideLayer(registry, layer, entityDrawOrder);
+  });
+}
+
+size_t FindStaticSegmentIndex(Registry& registry, std::span<const CompositorLayer> layers,
+                              Entity entity) {
+  if (!registry.valid(entity) || !registry.all_of<components::RenderingInstanceComponent>(entity)) {
+    return layers.size();
+  }
+  const int entityDrawOrder =
+      registry.get<components::RenderingInstanceComponent>(entity).drawOrder;
+  for (size_t i = 0; i < layers.size(); ++i) {
+    const Entity layerFirst = layers[i].firstEntity();
+    if (!registry.valid(layerFirst) ||
+        !registry.all_of<components::RenderingInstanceComponent>(layerFirst)) {
+      continue;
+    }
+    if (entityDrawOrder <
+        registry.get<components::RenderingInstanceComponent>(layerFirst).drawOrder) {
+      return i;
+    }
+  }
+  return layers.size();
+}
+
+void MarkExternalShadowCopySegmentsDirty(Registry& registry,
+                                         std::span<const CompositorLayer> layers, Entity target,
+                                         std::vector<bool>& staticSegmentDirty) {
+  for (const auto& [shadowEntity, shadow] :
+       registry.view<components::ShadowEntityComponent>().each()) {
+    if (shadow.lightEntity != target && !IsDomDescendantOf(registry, shadow.lightEntity, target)) {
+      continue;
+    }
+    if (!registry.all_of<components::RenderingInstanceComponent>(shadowEntity) ||
+        IsEntityInsidePromotedLayer(registry, layers, shadowEntity)) {
+      continue;
+    }
+    const size_t segIdx = FindStaticSegmentIndex(registry, layers, shadowEntity);
+    if (segIdx < staticSegmentDirty.size()) {
+      staticSegmentDirty[segIdx] = true;
+    }
+  }
+}
+
+}  // namespace
+
 void CompositorController::cascadeTransformDirtyToDescendantSegments(
     const std::vector<Entity>& transformDirtyEntities) {
   Registry& registry = document().registry();
   using TreeComponent = donner::components::TreeComponent;
   for (const Entity entity : transformDirtyEntities) {
-    // Also dirty the segment containing `entity` itself - the baseline
-    // `consumeDirtyFlags` path may have dirtied a layer instead, but if
-    // we're here the entity had a transform flag and re-rasterizing its
-    // own segment is needed when the entity is in a layer that doesn't
-    // re-raster (composition-transform path).
-    //
-    // EXCEPTION: if the entity is a promoted layer ROOT (non-zero
-    // `ComputedLayerAssignmentComponent::layerId` and the layer is
-    // rooted at this entity), its whole subtree lives in the layer's
-    // cached bitmap - NOT in any static segment. The layer's bitmap is
-    // either reused via a compose-transform (fast path) or re-rasterized
-    // via `rasterizeLayer` (slow path). Marking the root or descendants'
-    // segments dirty just forces unnecessary static-segment rasterize +
-    // bg/fg recomposition on every drag frame.
-    const auto* selfAssignment = registry.try_get<ComputedLayerAssignmentComponent>(entity);
-    const bool entityIsPromotedLayerRoot =
-        selfAssignment != nullptr && selfAssignment->layerId != 0;
-    if (entityIsPromotedLayerRoot) {
+    MarkExternalShadowCopySegmentsDirty(registry, layers_, entity, staticSegmentDirty_);
+    // Any entity inside a promoted layer's subtree or paint-order range (either the
+    // layer root or a descendant of a promoted ancestor) renders into that layer's
+    // retained tile rather than a static segment. Calling `findSegmentForEntity` on
+    // such an entity would match the unrelated static segment after the owning layer
+    // and force unnecessary re-rasterization on every drag frame.
+    if (IsEntityInsidePromotedLayer(registry, layers_, entity)) {
       continue;
     }
     if (registry.all_of<components::RenderingInstanceComponent>(entity)) {
