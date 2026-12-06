@@ -3622,6 +3622,204 @@ TEST_F(StyleSystemTest, SelectorListCascadeUsesHighestMatchingSpecificity) {
   const auto target = document.querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
   EXPECT_THAT(target->getComputedStyle().fill.get(), testing::Eq(Solid(css::RGBA::RGB(0, 128, 0))));
+  EXPECT_EQ(target->getComputedStyle().fill.specificity, css::Specificity::FromABC(1, 0, 0));
+}
+
+TEST_F(StyleSystemTest, SelectorListCascadeUsesHighestMatchingSpecificityInUserAgentStylesheet) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="target" class="cls" width="10" height="10"/>
+    </svg>)svg");
+
+  const Entity rootEntity = document.svgElement().entityHandle().entity();
+  auto& uaSheet = document.registry().get<StylesheetComponent>(rootEntity);
+  ASSERT_TRUE(uaSheet.isUserAgentStylesheet);
+  uaSheet.parseStylesheet("rect, #target { fill: rgb(0, 128, 0); } .cls { fill: rgb(0, 0, 255); }");
+
+  ParseWarningSink warnings;
+  styleSystem.computeAllStyles(document.registry(), warnings);
+
+  const auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  const css::Specificity expectedSpecificity =
+      css::Specificity::FromABC(1, 0, 0).toUserAgentSpecificity();
+  EXPECT_THAT(target->getComputedStyle().fill.get(), testing::Eq(Solid(css::RGBA::RGB(0, 128, 0))));
+  EXPECT_EQ(target->getComputedStyle().fill.specificity, expectedSpecificity);
+
+  const std::vector<SVGMatchedStyleRule> matches = CollectMatchedStyleRules(*target);
+  ASSERT_THAT(matches, testing::SizeIs(2));
+  EXPECT_TRUE(matches[0].isUserAgentStylesheet);
+  EXPECT_EQ(matches[0].ruleIndex, 0u);
+  EXPECT_EQ(matches[0].selectorEntryIndex, 1u);
+  EXPECT_EQ(matches[0].specificity, expectedSpecificity);
+}
+
+TEST_F(StyleSystemTest, SelectorListCascadeUsesHighestMatchingSpecificityInShadowTree) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        rect, #target { fill: rgb(0, 128, 0); }
+        .cls { fill: rgb(0, 0, 255); }
+      </style>
+      <defs>
+        <rect id="target" class="cls" width="10" height="10"/>
+      </defs>
+      <use id="inst" href="#target"/>
+    </svg>)svg");
+
+  const auto useElement = document.querySelector("#inst");
+  ASSERT_THAT(useElement, testing::Optional(testing::_));
+  auto& shadowTree = document.registry().get_or_emplace<ComputedShadowTreeComponent>(
+      useElement->unsafeEntityHandle().entity());
+  const auto target = document.registry()
+                          .get<ShadowTreeComponent>(useElement->unsafeEntityHandle().entity())
+                          .mainTargetEntity(document.registry());
+  ASSERT_THAT(target, testing::Optional(testing::_));
+
+  ParseWarningSink warnings;
+  ShadowTreeSystem().populateInstance(useElement->entityHandle(), shadowTree,
+                                      ShadowBranchType::Main, target->handle.entity(),
+                                      RcString("#target"), warnings);
+  styleSystem.computeAllStyles(document.registry(), warnings);
+
+  ASSERT_THAT(shadowTree.mainBranch, testing::Optional(testing::_));
+  ASSERT_EQ(shadowTree.mainBranch->shadowEntities.size(), 1u);
+  const Entity shadowRect = shadowTree.mainBranch->shadowEntities.front();
+  const auto& rectStyle = document.registry().get<ComputedStyleComponent>(shadowRect);
+  ASSERT_THAT(rectStyle.properties(), NotNull());
+  EXPECT_THAT(rectStyle.properties()->fill.get(), testing::Eq(Solid(css::RGBA::RGB(0, 128, 0))));
+  EXPECT_EQ(rectStyle.properties()->fill.specificity, css::Specificity::FromABC(1, 0, 0));
+
+  std::vector<MatchedStyleRule> authoredMatches;
+  for (const MatchedStyleRule& match :
+       styleSystem.collectMatchedStyleRules(EntityHandle(document.registry(), shadowRect))) {
+    if (!match.isUserAgentStylesheet) {
+      authoredMatches.push_back(match);
+    }
+  }
+  EXPECT_THAT(authoredMatches, testing::SizeIs(2));
+  EXPECT_THAT(AuthoredMatchedRuleSummaries(document.source(), authoredMatches),
+              ElementsAre(AuthoredMatchedRuleIs(1u, css::Specificity::FromABC(1, 0, 0), "#target",
+                                                "rect, #target { fill: rgb(0, 128, 0); }"),
+                          AuthoredMatchedRuleIs(0u, css::Specificity::FromABC(0, 1, 0), ".cls",
+                                                ".cls { fill: rgb(0, 0, 255); }")));
+}
+
+TEST_F(StyleSystemTest, CollectMatchedStyleRulesReportsHighestSpecificitySelectorEntry) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        rect, .cls, #target { fill: rgb(0, 128, 0); }
+        .cls, [data-k] { stroke: rgb(0, 0, 255); }
+      </style>
+      <rect id="target" class="cls" data-k="1" width="10" height="10"/>
+    </svg>)svg");
+
+  const auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+
+  std::vector<SVGMatchedStyleRule> authoredMatches = CollectMatchedStyleRules(*target);
+  std::erase_if(authoredMatches, [](const auto& match) { return match.isUserAgentStylesheet; });
+  ASSERT_THAT(authoredMatches, testing::SizeIs(2));
+
+  EXPECT_EQ(authoredMatches[0].ruleIndex, 0u);
+  EXPECT_EQ(authoredMatches[0].selectorEntryIndex, 2u);
+  EXPECT_EQ(authoredMatches[0].specificity, css::Specificity::FromABC(1, 0, 0));
+  ASSERT_THAT(authoredMatches[0].selectorSourceRange, testing::Optional(testing::_));
+  EXPECT_EQ(SourceSlice(document.source(), *authoredMatches[0].selectorSourceRange), "#target");
+
+  EXPECT_EQ(authoredMatches[1].ruleIndex, 1u);
+  EXPECT_EQ(authoredMatches[1].selectorEntryIndex, 0u);
+  EXPECT_EQ(authoredMatches[1].specificity, css::Specificity::FromABC(0, 1, 0));
+  ASSERT_THAT(authoredMatches[1].selectorSourceRange, testing::Optional(testing::_));
+  EXPECT_EQ(SourceSlice(document.source(), *authoredMatches[1].selectorSourceRange), ".cls");
+}
+
+TEST_F(StyleSystemTest, SelectorListEvaluationRespectsTraversalAndRuleElementBudgets) {
+  constexpr std::string_view kSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        rect, .a .b .c .d rect, #target { fill: rgb(0, 128, 0); }
+        .cls { fill: rgb(0, 0, 255); stroke: rgb(0, 0, 255); }
+      </style>
+      <g><g><g><g><rect id="target" class="cls" width="10" height="10"/></g></g></g></g>
+    </svg>)svg";
+
+  const auto removeUserAgentSheets = [](SVGDocument& document) {
+    std::vector<Entity> userAgentSheets;
+    for (const Entity entity : document.registry().view<StylesheetComponent>()) {
+      if (document.registry().get<StylesheetComponent>(entity).isUserAgentStylesheet) {
+        userAgentSheets.push_back(entity);
+      }
+    }
+    for (const Entity entity : userAgentSheets) {
+      document.registry().remove<StylesheetComponent>(entity);
+    }
+  };
+
+  // Mid-list traversal budget exhaustion fails closed without applying the earlier match.
+  {
+    auto document = ParseSVG(kSource);
+    removeUserAgentSheets(document);
+    StyleResourceBudget::Limits limits;
+    limits.selectorTraversalSteps = 2;
+    limits.ruleElementMatches = 16;
+    auto& budget = document.registry().ctx().emplace<StyleResourceBudget>(limits);
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    ParseWarningSink warnings;
+    styleSystem.computeStyle(target->entityHandle(), warnings);
+
+    EXPECT_TRUE(budget.selectorTraversal().rejected());
+    EXPECT_LE(budget.selectorTraversal().steps(), limits.selectorTraversalSteps);
+    EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 0, 0)));
+    EXPECT_EQ(target->getComputedStyle().stroke.get(), PaintServer(PaintServer::None()));
+  }
+
+  // Rule-element budget stops before the second rule while the 3-entry list consumes one match.
+  {
+    auto document = ParseSVG(kSource);
+    removeUserAgentSheets(document);
+    StyleResourceBudget::Limits limits;
+    limits.selectorTraversalSteps = 64;
+    limits.ruleElementMatches = 1;
+    auto& budget = document.registry().ctx().emplace<StyleResourceBudget>(limits);
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    ParseWarningSink warnings;
+    styleSystem.computeStyle(target->entityHandle(), warnings);
+
+    EXPECT_TRUE(budget.rejected());
+    EXPECT_FALSE(budget.selectorTraversal().rejected());
+    EXPECT_EQ(budget.ruleElementMatches(), 1u);
+    EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 128, 0)));
+    EXPECT_EQ(target->getComputedStyle().fill.specificity, css::Specificity::FromABC(1, 0, 0));
+    EXPECT_EQ(target->getComputedStyle().stroke.get(), PaintServer(PaintServer::None()));
+  }
+
+  // With sufficient budgets, all entries are evaluated and the highest-specificity entry wins.
+  {
+    auto document = ParseSVG(kSource);
+    removeUserAgentSheets(document);
+    StyleResourceBudget::Limits limits;
+    limits.selectorTraversalSteps = 64;
+    limits.ruleElementMatches = 16;
+    auto& budget = document.registry().ctx().emplace<StyleResourceBudget>(limits);
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    ParseWarningSink warnings;
+    styleSystem.computeStyle(target->entityHandle(), warnings);
+
+    EXPECT_FALSE(budget.rejected());
+    EXPECT_EQ(budget.ruleElementMatches(), 2u);
+    EXPECT_LE(budget.selectorTraversal().steps(), limits.selectorTraversalSteps);
+    EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 128, 0)));
+    EXPECT_EQ(target->getComputedStyle().fill.specificity, css::Specificity::FromABC(1, 0, 0));
+    EXPECT_EQ(target->getComputedStyle().stroke.get(), Solid(css::RGBA::RGB(0, 0, 255)));
+  }
 }
 
 }  // namespace donner::svg::components
