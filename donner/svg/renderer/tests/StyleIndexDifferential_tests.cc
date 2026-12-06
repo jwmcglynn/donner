@@ -1282,7 +1282,16 @@ INSTANTIATE_TEST_SUITE_P(
                     R"(<svg viewBox="0 0 1 1"/><rect id="i" width="1" height="1"/>)"
                     R"(<defs><linearGradient/></defs>)",
                     {{"i", "\ta"}},
-                    17}),
+                    17},
+        // A selector list applies its highest-specificity matching entry in both indexed and
+        // unindexed cascades, including across shadow-tree instances.
+        KeyEdgeCase{"SelectorListHighestSpecificity",
+                    "<style>rect, .c, #target { fill: rgb(0, 128, 0) }"
+                    " .c { fill: rgb(0, 0, 255) }</style>"
+                    R"(<defs><rect id="target" class="c" width="1" height="1"/></defs>)"
+                    R"(<rect class="c" width="1" height="1"/><use href="#target"/>)",
+                    {},
+                    13}),
     [](const ::testing::TestParamInfo<KeyEdgeCase>& info) { return info.param.name; });
 
 TEST(StyleIndexDifferential, StylesheetEditsRebuildTheIndex) {
@@ -1908,7 +1917,15 @@ INSTANTIATE_TEST_SUITE_P(
         FilterEdgeCase{"EveryKeyOfAnEntry",
                        "<style>.x .nope rect { stroke: red } .x g rect { fill: red }</style>"
                        R"(<g class="x"><g><rect width="1" height="1"/></g></g>)",
-                       1, 0}),
+                       1, 0},
+        // A selector list with a later higher-specificity ancestor-qualified entry matches
+        // identically with and without the ancestor filter.
+        FilterEdgeCase{
+            "SelectorListHighestSpecificity",
+            "<style>g rect, #outer #target { fill: rgb(0, 128, 0) }"
+            " .outer .cls { fill: rgb(0, 0, 255) }</style>"
+            R"(<g id="outer" class="outer"><rect id="target" class="cls" width="1" height="1"/></g>)",
+            0, 0}),
     [](const ::testing::TestParamInfo<FilterEdgeCase>& info) { return info.param.name; });
 
 }  // namespace
