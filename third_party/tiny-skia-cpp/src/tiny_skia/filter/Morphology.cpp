@@ -28,8 +28,8 @@ namespace {
 ///                  4 for vertical).
 /// @param radius    Morphology radius.
 /// @param isMax     true for dilate (max), false for erode (min).
-void vanHerkPass(const std::uint8_t* src, std::uint8_t* dst, int length, int count,
-                 int pixStride, int rowStride, int radius, bool isMax) {
+void vanHerkPass(const std::uint8_t* src, std::uint8_t* dst, int length, int count, int pixStride,
+                 int rowStride, int radius, bool isMax) {
   if (radius <= 0) {
     // Just copy.
     for (int row = 0; row < count; ++row) {
@@ -44,6 +44,7 @@ void vanHerkPass(const std::uint8_t* src, std::uint8_t* dst, int length, int cou
   }
 
   const int windowSize = 2 * radius + 1;
+  const int lastBlockStart = ((length - 1) / windowSize) * windowSize;
   // Auxiliary buffers for forward and backward scans.
   std::vector<Vec4u8> fwd(static_cast<std::size_t>(length));
   std::vector<Vec4u8> bwd(static_cast<std::size_t>(length));
@@ -65,8 +66,7 @@ void vanHerkPass(const std::uint8_t* src, std::uint8_t* dst, int length, int cou
       const int blockEnd = std::min(blockStart + windowSize, length);
       fwd[static_cast<std::size_t>(blockStart)] = loadPixel(blockStart);
       for (int x = blockStart + 1; x < blockEnd; ++x) {
-        fwd[static_cast<std::size_t>(x)] =
-            op(fwd[static_cast<std::size_t>(x - 1)], loadPixel(x));
+        fwd[static_cast<std::size_t>(x)] = op(fwd[static_cast<std::size_t>(x - 1)], loadPixel(x));
       }
     }
 
@@ -76,8 +76,7 @@ void vanHerkPass(const std::uint8_t* src, std::uint8_t* dst, int length, int cou
       const int lastX = blockEnd - 1;
       bwd[static_cast<std::size_t>(lastX)] = loadPixel(lastX);
       for (int x = lastX - 1; x >= blockStart; --x) {
-        bwd[static_cast<std::size_t>(x)] =
-            op(bwd[static_cast<std::size_t>(x + 1)], loadPixel(x));
+        bwd[static_cast<std::size_t>(x)] = op(bwd[static_cast<std::size_t>(x + 1)], loadPixel(x));
       }
     }
 
@@ -92,7 +91,12 @@ void vanHerkPass(const std::uint8_t* src, std::uint8_t* dst, int length, int cou
       } else if (left < 0) {
         result = fwd[static_cast<std::size_t>(right)];
       } else if (right >= length) {
-        result = bwd[static_cast<std::size_t>(left)];
+        if (left < lastBlockStart) {
+          result =
+              op(bwd[static_cast<std::size_t>(left)], fwd[static_cast<std::size_t>(length - 1)]);
+        } else {
+          result = bwd[static_cast<std::size_t>(left)];
+        }
       } else {
         result = op(fwd[static_cast<std::size_t>(right)], bwd[static_cast<std::size_t>(left)]);
       }
@@ -115,6 +119,7 @@ void vanHerkHorizontalFloat(const float* src, float* dst, int width, int height,
   }
 
   const int windowSize = 2 * radius + 1;
+  const int lastBlockStart = ((width - 1) / windowSize) * windowSize;
   std::vector<float> fwd(static_cast<std::size_t>(width) * 4);
   std::vector<float> bwd(static_cast<std::size_t>(width) * 4);
 
@@ -179,10 +184,18 @@ void vanHerkHorizontalFloat(const float* src, float* dst, int width, int height,
         out[oi + 3] = fwd[fi + 3];
       } else if (right >= width) {
         const std::size_t bi = static_cast<std::size_t>(left) * 4;
-        out[oi + 0] = bwd[bi + 0];
-        out[oi + 1] = bwd[bi + 1];
-        out[oi + 2] = bwd[bi + 2];
-        out[oi + 3] = bwd[bi + 3];
+        if (left < lastBlockStart) {
+          const std::size_t fi = static_cast<std::size_t>(width - 1) * 4;
+          out[oi + 0] = op(bwd[bi + 0], fwd[fi + 0]);
+          out[oi + 1] = op(bwd[bi + 1], fwd[fi + 1]);
+          out[oi + 2] = op(bwd[bi + 2], fwd[fi + 2]);
+          out[oi + 3] = op(bwd[bi + 3], fwd[fi + 3]);
+        } else {
+          out[oi + 0] = bwd[bi + 0];
+          out[oi + 1] = bwd[bi + 1];
+          out[oi + 2] = bwd[bi + 2];
+          out[oi + 3] = bwd[bi + 3];
+        }
       } else {
         const std::size_t fi = static_cast<std::size_t>(right) * 4;
         const std::size_t bi = static_cast<std::size_t>(left) * 4;
