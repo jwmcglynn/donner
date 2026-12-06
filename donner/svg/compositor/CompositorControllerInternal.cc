@@ -245,6 +245,38 @@ bool PaddedLayerBoundsCrossCanvas(const Box2d& unclippedBounds, const RenderView
          unclippedBounds.bottomRight.y + kLayerEdgePaddingPx > viewport.size.y;
 }
 
+namespace {
+
+uint8_t ClippedCanvasEdgesForBounds(const Box2d& tightBoundsCanvas,
+                                    const RenderViewport& viewport) {
+  uint8_t edges = CompositorLayer::kClipEdgeNone;
+  if (tightBoundsCanvas.topLeft.x - kLayerEdgePaddingPx < 0.0) {
+    edges |= CompositorLayer::kClipEdgeLeft;
+  }
+  if (tightBoundsCanvas.topLeft.y - kLayerEdgePaddingPx < 0.0) {
+    edges |= CompositorLayer::kClipEdgeTop;
+  }
+  if (tightBoundsCanvas.bottomRight.x + kLayerEdgePaddingPx > viewport.size.x) {
+    edges |= CompositorLayer::kClipEdgeRight;
+  }
+  if (tightBoundsCanvas.bottomRight.y + kLayerEdgePaddingPx > viewport.size.y) {
+    edges |= CompositorLayer::kClipEdgeBottom;
+  }
+  return edges;
+}
+
+uint8_t NonInteractionGeometryClippedEdges(const Box2d& tightBoundsCanvas,
+                                           const RenderViewport& viewport, bool tight,
+                                           bool retainFullInteractionBounds) {
+  if (retainFullInteractionBounds) {
+    return CompositorLayer::kClipEdgeNone;
+  }
+  const uint8_t edges = ClippedCanvasEdgesForBounds(tightBoundsCanvas, viewport);
+  return tight ? edges : static_cast<uint8_t>(edges | CompositorLayer::kClipEdgeAll);
+}
+
+}  // namespace
+
 LayerRasterGeometry ComputeLayerRasterGeometry(RendererInterface& renderer, Registry& registry,
                                                Entity firstEntity, Entity lastEntity,
                                                const RenderViewport& viewport,
@@ -268,6 +300,7 @@ LayerRasterGeometry ComputeLayerRasterGeometry(RendererInterface& renderer, Regi
     result.interactionBoundsRejected = false;
     result.interactionBoundsUnavailable = retainFullInteractionBounds;
     result.offCanvas = query.offCanvas;
+    result.clippedCanvasEdges = CompositorLayer::kClipEdgeAll;
     return result;
   }
   const Box2d& tightBoundsCanvas = *query.bounds;
@@ -280,6 +313,7 @@ LayerRasterGeometry ComputeLayerRasterGeometry(RendererInterface& renderer, Regi
   if (!finiteBounds) {
     result.interactionBoundsRejected = retainFullInteractionBounds;
     result.interactionBoundsUnavailable = retainFullInteractionBounds;
+    result.clippedCanvasEdges = CompositorLayer::kClipEdgeAll;
     return result;
   }
   const Vector2d padding(kLayerEdgePaddingPx, kLayerEdgePaddingPx);
@@ -309,6 +343,8 @@ LayerRasterGeometry ComputeLayerRasterGeometry(RendererInterface& renderer, Regi
                      tightBoundsSnapped.height() < viewport.size.y;
     }
   }
+  result.clippedCanvasEdges = NonInteractionGeometryClippedEdges(
+      tightBoundsCanvas, viewport, result.tight, retainFullInteractionBounds);
 
   if (result.tight) {
     result.viewport.size = tightBoundsSnapped.size();
