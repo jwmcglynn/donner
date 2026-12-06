@@ -543,7 +543,6 @@ Properties (as opposed to attributes) are animated through the presentation attr
 - `feat:svg-animations/conditional-processing` (https://w3c.github.io/svgwg/specs/animations/#ConditionalProcessing): `<animate systemLanguage="zz" .../>` should never apply.
 - `val:href/mpath-shape-element` (https://w3c.github.io/svgwg/specs/animations/#MPathElementHrefAttribute): `<mpath href="#c"/>` where c is a circle; the target should travel the circle's equivalent path.
 - `val:values/motion-coordinate-pairs` (https://w3c.github.io/svgwg/specs/animations/#AnimateMotionElement): `<animateMotion values="10mm,20mm;30mm,20mm" dur="2s"/>`.
-- `val:to/to-overrides-by` (https://www.w3.org/TR/2001/REC-smil-animation-20010904/#AnimFuncValues): `<animateTransform type="translate" to="100" by="10" dur="2s"/>` should behave as a to-animation.
 - `val:to/discrete-to-animation` (https://w3c.github.io/svgwg/specs/animations/#ValueAttributes): `<animate attributeName="width" to="100" calcMode="discrete" dur="2s"/>` sampled at 0.5s (base value) and 1.5s (100), and again with keyTimes="0;0.25".
 - `attr:keySplines` (https://w3c.github.io/svgwg/specs/animations/#KeySplinesAttribute): `values="0;1;2" calcMode="spline" keySplines="0 0; 1 1 0 0 1 1"` should be rejected; a malformed keySplines with calcMode="linear" should be ignored.
 - `attr:values` (https://w3c.github.io/svgwg/specs/animations/#ValuesAttribute): `values="0;;100"` should be an invalid list, `values="0;100;"` should be two values.
