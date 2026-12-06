@@ -64,6 +64,13 @@ bool IsAlwaysGenericAttribute(const XMLQualifiedNameRef& name) {
          name == XMLQualifiedNameRef("style");
 }
 
+/// Per SVG 2 section 16.1.3, when both `href` and `xlink:href` are specified on an element,
+/// `href` takes precedence and `xlink:href` is ignored.
+bool IsOverriddenXLinkHref(const SVGElement& element, const XMLQualifiedNameRef& name) {
+  return name == XMLQualifiedNameRef("xlink", "href") &&
+         element.hasAttribute(XMLQualifiedNameRef("href"));
+}
+
 std::optional<double> ParseNumberNoSuffix(std::string_view str) {
   const auto maybeResult = donner::parser::NumberParser::Parse(str);
   if (maybeResult.hasResult()) {
@@ -654,9 +661,11 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFilterElement>(SVGParserContext
       filter.colorInterpolationFilters = ColorInterpolationFilters::LinearRGB;
     }
   } else if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
-    auto& filter = element.entityHandle().get<components::FilterComponent>();
-    filter.href =
-        value.empty() ? std::nullopt : std::optional<Reference>(Reference(RcString(value)));
+    if (!IsOverriddenXLinkHref(element, name)) {
+      auto& filter = element.entityHandle().get<components::FilterComponent>();
+      filter.href =
+          value.empty() ? std::nullopt : std::optional<Reference>(Reference(RcString(value)));
+    }
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }
@@ -1161,13 +1170,15 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEImageElement>(SVGParserContex
   } else if (ParseFilterPrimitiveAttributes(element, name, value)) {
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
-    auto& comp = element.entityHandle().get<components::FEImageComponent>();
-    comp.href = RcString(value);
-    // Also set on ImageComponent so ResourceManagerContext loads the image.
-    if (value.empty()) {
-      element.entityHandle().remove<components::ImageComponent>();
-    } else {
-      element.entityHandle().get_or_emplace<components::ImageComponent>().href = RcString(value);
+    if (!IsOverriddenXLinkHref(element, name)) {
+      auto& comp = element.entityHandle().get<components::FEImageComponent>();
+      comp.href = RcString(value);
+      // Also set on ImageComponent so ResourceManagerContext loads the image.
+      if (value.empty()) {
+        element.entityHandle().remove<components::ImageComponent>();
+      } else {
+        element.entityHandle().get_or_emplace<components::ImageComponent>().href = RcString(value);
+      }
     }
   } else if (name == XMLQualifiedNameRef("preserveAspectRatio")) {
     auto& comp = element.entityHandle().get<components::FEImageComponent>();
@@ -1544,7 +1555,9 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGImageElement>(SVGParserContext&
                                                                const XMLQualifiedNameRef& name,
                                                                std::string_view value) {
   if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
-    element.setHref(value);
+    if (!IsOverriddenXLinkHref(element, name)) {
+      element.setHref(value);
+    }
   } else if (name == XMLQualifiedNameRef("preserveAspectRatio")) {
     auto maybeAspectRatio = PreserveAspectRatioParser::Parse(value);
     if (maybeAspectRatio.hasError()) {
@@ -2073,7 +2086,9 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGAElement>(SVGParserContext& con
                                                            const XMLQualifiedNameRef& name,
                                                            std::string_view value) {
   if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
-    element.setHref(RcString(value));
+    if (!IsOverriddenXLinkHref(element, name)) {
+      element.setHref(RcString(value));
+    }
   } else if (name == XMLQualifiedNameRef("x")) {
     SmallVector<Lengthd, 1> list;
     if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
@@ -2231,7 +2246,9 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGTextPathElement>(SVGParserConte
                                                                   const XMLQualifiedNameRef& name,
                                                                   std::string_view value) {
   if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
-    element.setHref(RcStringOrRef(value));
+    if (!IsOverriddenXLinkHref(element, name)) {
+      element.setHref(RcStringOrRef(value));
+    }
   } else if (name == XMLQualifiedNameRef("path")) {
     // A `path` that yields no geometry is ignored so that `href` still applies, per SVG 2
     // textPath: the referenced path is the fallback when `path` is absent or in error.

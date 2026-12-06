@@ -2307,4 +2307,112 @@ TEST(AttributeParserTest, TransferFunctionsParseCommonIdentityAttributes) {
   }
 }
 
+TEST(AttributeParserTest, AElementHrefPrecedesXLinkHrefInBothOrders) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+      <a id="href-first" href="https://example.test/href" xlink:href="https://example.test/xlink"/>
+      <a id="xlink-first" xlink:href="https://example.test/xlink" href="https://example.test/href"/>
+      <a id="xlink-only" xlink:href="https://example.test/xlink"/>
+      <a id="empty-href" href="" xlink:href="https://example.test/xlink"/>
+    </svg>
+  )");
+
+  EXPECT_EQ(QueryElement<SVGAElement>(document, "#href-first").href(), "https://example.test/href");
+  EXPECT_EQ(QueryElement<SVGAElement>(document, "#xlink-first").href(),
+            "https://example.test/href");
+  EXPECT_EQ(QueryElement<SVGAElement>(document, "#xlink-only").href(),
+            "https://example.test/xlink");
+  EXPECT_EQ(QueryElement<SVGAElement>(document, "#empty-href").href(), std::nullopt);
+}
+
+TEST(AttributeParserTest, ImageElementHrefPrecedesXLinkHrefInBothOrders) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+      <image id="href-first" href="href.png" xlink:href="xlink.png"/>
+      <image id="xlink-first" xlink:href="xlink.png" href="href.png"/>
+      <image id="xlink-only" xlink:href="xlink.png"/>
+      <image id="empty-href" href="" xlink:href="xlink.png"/>
+    </svg>
+  )");
+
+  EXPECT_EQ(QueryElement<SVGImageElement>(document, "#href-first").href(), "href.png");
+  EXPECT_EQ(QueryElement<SVGImageElement>(document, "#xlink-first").href(), "href.png");
+  EXPECT_EQ(QueryElement<SVGImageElement>(document, "#xlink-only").href(), "xlink.png");
+  EXPECT_EQ(QueryElement<SVGImageElement>(document, "#empty-href").href(), "");
+}
+
+TEST(AttributeParserTest, FEImageElementHrefPrecedesXLinkHrefInBothOrders) {
+  auto document = ParseSVGExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+      <filter>
+        <feImage id="href-first" href="#href-target" xlink:href="#xlink-target"/>
+        <feImage id="xlink-first" xlink:href="#xlink-target" href="#href-target"/>
+        <feImage id="xlink-only" xlink:href="#xlink-target"/>
+        <feImage id="empty-href" href="" xlink:href="#xlink-target"/>
+      </filter>
+    </svg>
+  )");
+
+  EXPECT_EQ(QueryComponent<components::FEImageComponent>(document, "#href-first").href,
+            "#href-target");
+  EXPECT_EQ(QueryComponent<components::ImageComponent>(document, "#href-first").href,
+            "#href-target");
+  EXPECT_EQ(QueryComponent<components::FEImageComponent>(document, "#xlink-first").href,
+            "#href-target");
+  EXPECT_EQ(QueryComponent<components::ImageComponent>(document, "#xlink-first").href,
+            "#href-target");
+  EXPECT_EQ(QueryComponent<components::FEImageComponent>(document, "#xlink-only").href,
+            "#xlink-target");
+  EXPECT_EQ(QueryComponent<components::ImageComponent>(document, "#xlink-only").href,
+            "#xlink-target");
+  EXPECT_EQ(QueryComponent<components::FEImageComponent>(document, "#empty-href").href, "");
+  auto emptyEl = document.querySelector("#empty-href");
+  ASSERT_TRUE(emptyEl.has_value());
+  EXPECT_FALSE(emptyEl->entityHandle().all_of<components::ImageComponent>());
+}
+
+TEST(AttributeParserTest, TextPathElementHrefPrecedesXLinkHrefInBothOrders) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+      <defs>
+        <path id="href-path" d="M 0 0 L 10 0"/>
+        <path id="xlink-path" d="M 0 10 L 10 10"/>
+      </defs>
+      <text>
+        <textPath id="href-first" href="#href-path" xlink:href="#xlink-path">a</textPath>
+        <textPath id="xlink-first" xlink:href="#xlink-path" href="#href-path">b</textPath>
+        <textPath id="xlink-only" xlink:href="#xlink-path">c</textPath>
+        <textPath id="empty-href" href="" xlink:href="#xlink-path">d</textPath>
+      </text>
+    </svg>
+  )");
+
+  EXPECT_EQ(QueryElement<SVGTextPathElement>(document, "#href-first").href(), "#href-path");
+  EXPECT_EQ(QueryElement<SVGTextPathElement>(document, "#xlink-first").href(), "#href-path");
+  EXPECT_EQ(QueryElement<SVGTextPathElement>(document, "#xlink-only").href(), "#xlink-path");
+  EXPECT_EQ(QueryElement<SVGTextPathElement>(document, "#empty-href").href(), std::nullopt);
+}
+
+TEST(AttributeParserTest, FilterElementHrefPrecedesXLinkHrefInBothOrders) {
+  auto document = ParseSVGExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+      <defs>
+        <filter id="href-first" href="#href-filter" xlink:href="#xlink-filter"/>
+        <filter id="xlink-first" xlink:href="#xlink-filter" href="#href-filter"/>
+        <filter id="xlink-only" xlink:href="#xlink-filter"/>
+        <filter id="empty-href" href="" xlink:href="#xlink-filter"/>
+      </defs>
+    </svg>
+  )");
+
+  const auto hrefOf = [&](const char* selector) -> std::optional<RcString> {
+    const auto& filter = QueryComponent<components::FilterComponent>(document, selector);
+    return filter.href ? std::optional<RcString>(filter.href->href) : std::nullopt;
+  };
+  EXPECT_EQ(hrefOf("#href-first"), RcString("#href-filter"));
+  EXPECT_EQ(hrefOf("#xlink-first"), RcString("#href-filter"));
+  EXPECT_EQ(hrefOf("#xlink-only"), RcString("#xlink-filter"));
+  EXPECT_EQ(hrefOf("#empty-href"), std::nullopt);
+}
+
 }  // namespace donner::svg::parser
