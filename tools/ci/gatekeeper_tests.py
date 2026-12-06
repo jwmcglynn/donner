@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import shlex
+import shutil
 import textwrap
 from pathlib import Path
 import subprocess
@@ -34,8 +35,8 @@ def _commit(repo, paths, message):
         target = Path(repo) / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(message + "\n", encoding="utf-8")
-        # Forced: a fixture may itself commit a .gitignore whose content ignores later paths.
-        _git(repo, "add", "-f", "--", path)
+    # Forced: a fixture may itself commit a .gitignore whose content ignores later paths.
+    _git(repo, "add", "-f", "--", *paths)
     _git(repo, "commit", "-q", "-m", message)
     return _git(repo, "rev-parse", "HEAD")
 
@@ -70,17 +71,21 @@ class GatekeeperTest(unittest.TestCase):
         )
         cls.executables.write_python_entry("gh", fake_gh)
         cls.executables.write_python3()
+        template = tempfile.TemporaryDirectory(prefix="gatekeeper-template ")
+        cls.addClassCleanup(template.cleanup)
+        cls.repository_template = Path(template.name)
+        _git(cls.repository_template, "init", "-q", "-b", "main")
+        _git(cls.repository_template, "config", "user.name", "Fixture")
+        _git(cls.repository_template, "config", "user.email", "fixture@example.com")
+        _git(cls.repository_template, "config", "maintenance.auto", "false")
+        cls.root = _commit(cls.repository_template, ["README.md"], "root")
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="gatekeeper ")
         self.addCleanup(temporary.cleanup)
         self.work = Path(temporary.name)
         self.repo = self.work / "repo"
-        self.repo.mkdir()
-        _git(self.repo, "init", "-q", "-b", "main")
-        _git(self.repo, "config", "user.name", "Fixture")
-        _git(self.repo, "config", "user.email", "fixture@example.com")
-        self.root = _commit(self.repo, ["README.md"], "root")
+        shutil.copytree(self.repository_template, self.repo)
 
     def _run(self, decision, gh_stdout="0\n", gh_status=0, args=(), cwd=None,
              workflow_step=None, **context):
