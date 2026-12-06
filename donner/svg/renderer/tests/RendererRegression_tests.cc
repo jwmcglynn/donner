@@ -8474,5 +8474,314 @@ TEST_F(RendererRegressionTests, PathLengthCssCascadePercentageDashZeroAndTextPat
   }
 }
 
+// SVG 2 sections 14.1.1 and 16.1.3: gradient and pattern templates inherit `gradientTransform` /
+// `patternTransform` through `href` chains when unset on the referencing element, and `href` takes
+// precedence over `xlink:href` regardless of attribute order.
+TEST_F(RendererRegressionTests, PaintServerTemplateTransformInheritanceAndHrefPrecedence) {
+  struct PairCase {
+    const char* name;
+    std::string_view actualSvg;
+    std::string_view expectedSvg;
+  };
+
+  const PairCase kCases[] = {
+      {
+          "linear_gradient_inherits_transform_via_href",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+            <defs>
+              <linearGradient id="base" gradientTransform="rotate(90 0.5 0.5)">
+                <stop offset="0" stop-color="red"/>
+                <stop offset="1" stop-color="blue"/>
+              </linearGradient>
+              <linearGradient id="derived" href="#base"/>
+            </defs>
+            <rect width="80" height="80" fill="url(#derived)"/>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+            <defs>
+              <linearGradient id="direct" gradientTransform="rotate(90 0.5 0.5)">
+                <stop offset="0" stop-color="red"/>
+                <stop offset="1" stop-color="blue"/>
+              </linearGradient>
+            </defs>
+            <rect width="80" height="80" fill="url(#direct)"/>
+          </svg>)svg",
+      },
+      {
+          "linear_gradient_own_transform_overrides_template",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+            <defs>
+              <linearGradient id="base" gradientTransform="rotate(90 0.5 0.5)">
+                <stop offset="0" stop-color="red"/>
+                <stop offset="1" stop-color="blue"/>
+              </linearGradient>
+              <linearGradient id="derived" href="#base" gradientTransform="rotate(180 0.5 0.5)"/>
+            </defs>
+            <rect width="80" height="80" fill="url(#derived)"/>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+            <defs>
+              <linearGradient id="direct" gradientTransform="rotate(180 0.5 0.5)">
+                <stop offset="0" stop-color="red"/>
+                <stop offset="1" stop-color="blue"/>
+              </linearGradient>
+            </defs>
+            <rect width="80" height="80" fill="url(#direct)"/>
+          </svg>)svg",
+      },
+      {
+          "radial_gradient_inherits_transform_via_href",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+            <defs>
+              <radialGradient id="base" gradientTransform="translate(0.25 0) scale(0.5 1)">
+                <stop offset="0" stop-color="yellow"/>
+                <stop offset="1" stop-color="navy"/>
+              </radialGradient>
+              <radialGradient id="derived" href="#base"/>
+            </defs>
+            <rect width="80" height="80" fill="url(#derived)"/>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+            <defs>
+              <radialGradient id="direct" gradientTransform="translate(0.25 0) scale(0.5 1)">
+                <stop offset="0" stop-color="yellow"/>
+                <stop offset="1" stop-color="navy"/>
+              </radialGradient>
+            </defs>
+            <rect width="80" height="80" fill="url(#direct)"/>
+          </svg>)svg",
+      },
+      {
+          "pattern_inherits_transform_via_href",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+            <defs>
+              <pattern id="base" patternUnits="userSpaceOnUse" width="20" height="20"
+                       patternTransform="translate(10 0)">
+                <rect x="0" y="0" width="10" height="20" fill="green"/>
+                <rect x="10" y="0" width="10" height="20" fill="orange"/>
+              </pattern>
+              <pattern id="derived" href="#base"/>
+            </defs>
+            <rect width="80" height="80" fill="url(#derived)"/>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+            <defs>
+              <pattern id="direct" patternUnits="userSpaceOnUse" width="20" height="20"
+                       patternTransform="translate(10 0)">
+                <rect x="0" y="0" width="10" height="20" fill="green"/>
+                <rect x="10" y="0" width="10" height="20" fill="orange"/>
+              </pattern>
+            </defs>
+            <rect width="80" height="80" fill="url(#direct)"/>
+          </svg>)svg",
+      },
+      {
+          "linear_gradient_href_before_xlink_href",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg"
+                     xmlns:xlink="http://www.w3.org/1999/xlink" width="40" height="40">
+            <defs>
+              <linearGradient id="a"><stop offset="0" stop-color="green"/></linearGradient>
+              <linearGradient id="b"><stop offset="0" stop-color="red"/></linearGradient>
+              <linearGradient id="g" href="#a" xlink:href="#b"/>
+            </defs>
+            <rect width="40" height="40" fill="url(#g)"/>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+            <rect width="40" height="40" fill="green"/>
+          </svg>)svg",
+      },
+      {
+          "linear_gradient_xlink_href_before_href",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg"
+                     xmlns:xlink="http://www.w3.org/1999/xlink" width="40" height="40">
+            <defs>
+              <linearGradient id="a"><stop offset="0" stop-color="green"/></linearGradient>
+              <linearGradient id="b"><stop offset="0" stop-color="red"/></linearGradient>
+              <linearGradient id="g" xlink:href="#b" href="#a"/>
+            </defs>
+            <rect width="40" height="40" fill="url(#g)"/>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+            <rect width="40" height="40" fill="green"/>
+          </svg>)svg",
+      },
+      {
+          "radial_gradient_href_precedence_both_orders",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg"
+                     xmlns:xlink="http://www.w3.org/1999/xlink" width="80" height="40">
+            <defs>
+              <radialGradient id="a"><stop offset="0" stop-color="blue"/></radialGradient>
+              <radialGradient id="b"><stop offset="0" stop-color="red"/></radialGradient>
+              <radialGradient id="g1" href="#a" xlink:href="#b"/>
+              <radialGradient id="g2" xlink:href="#b" href="#a"/>
+            </defs>
+            <rect x="0" y="0" width="40" height="40" fill="url(#g1)"/>
+            <rect x="40" y="0" width="40" height="40" fill="url(#g2)"/>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
+            <rect width="80" height="40" fill="blue"/>
+          </svg>)svg",
+      },
+      {
+          "linear_gradient_explicit_identity_overrides_template",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+            <defs>
+              <linearGradient id="base" gradientTransform="rotate(90 0.5 0.5)">
+                <stop offset="0" stop-color="red"/>
+                <stop offset="1" stop-color="blue"/>
+              </linearGradient>
+              <linearGradient id="derived" href="#base" gradientTransform="matrix(1 0 0 1 0 0)"/>
+            </defs>
+            <rect width="80" height="80" fill="url(#derived)"/>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+            <defs>
+              <linearGradient id="direct">
+                <stop offset="0" stop-color="red"/>
+                <stop offset="1" stop-color="blue"/>
+              </linearGradient>
+            </defs>
+            <rect width="80" height="80" fill="url(#direct)"/>
+          </svg>)svg",
+      },
+      {
+          "linear_gradient_multihop_chain_inherits_transform",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+            <defs>
+              <linearGradient id="a" gradientTransform="rotate(90 0.5 0.5)">
+                <stop offset="0" stop-color="red"/>
+                <stop offset="1" stop-color="blue"/>
+              </linearGradient>
+              <linearGradient id="b" href="#a"/>
+              <linearGradient id="c" href="#b"/>
+            </defs>
+            <rect width="80" height="80" fill="url(#c)"/>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+            <defs>
+              <linearGradient id="direct" gradientTransform="rotate(90 0.5 0.5)">
+                <stop offset="0" stop-color="red"/>
+                <stop offset="1" stop-color="blue"/>
+              </linearGradient>
+            </defs>
+            <rect width="80" height="80" fill="url(#direct)"/>
+          </svg>)svg",
+      },
+      {
+          "linear_gradient_css_transform_and_var_preserved",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+            <style>
+              svg { --t: rotate(90deg); }
+              #g1 { transform: rotate(90deg); transform-origin: 0.5px 0.5px; }
+              #g2 { transform: var(--t); transform-origin: 0.5px 0.5px; }
+            </style>
+            <defs>
+              <linearGradient id="g1">
+                <stop offset="0" stop-color="red"/>
+                <stop offset="1" stop-color="blue"/>
+              </linearGradient>
+              <linearGradient id="g2" href="#g1"/>
+            </defs>
+            <rect x="0" y="0" width="40" height="80" fill="url(#g1)"/>
+            <rect x="40" y="0" width="40" height="80" fill="url(#g2)"/>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+            <defs>
+              <linearGradient id="direct" gradientTransform="rotate(90 0.5 0.5)">
+                <stop offset="0" stop-color="red"/>
+                <stop offset="1" stop-color="blue"/>
+              </linearGradient>
+            </defs>
+            <rect x="0" y="0" width="40" height="80" fill="url(#direct)"/>
+            <rect x="40" y="0" width="40" height="80" fill="url(#direct)"/>
+          </svg>)svg",
+      },
+      {
+          "linear_gradient_empty_href_overrides_xlink_href",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg"
+                     xmlns:xlink="http://www.w3.org/1999/xlink" width="40" height="40">
+            <rect width="40" height="40" fill="white"/>
+            <defs>
+              <linearGradient id="b"><stop offset="0" stop-color="red"/></linearGradient>
+              <linearGradient id="g" href="" xlink:href="#b"/>
+            </defs>
+            <rect width="40" height="40" fill="url(#g)"/>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+            <rect width="40" height="40" fill="white"/>
+          </svg>)svg",
+      },
+      {
+          "pattern_href_precedence_both_orders",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg"
+                     xmlns:xlink="http://www.w3.org/1999/xlink" width="80" height="40">
+            <defs>
+              <pattern id="a" patternUnits="userSpaceOnUse" width="20" height="20">
+                <rect width="20" height="20" fill="purple"/>
+              </pattern>
+              <pattern id="b" patternUnits="userSpaceOnUse" width="20" height="20">
+                <rect width="20" height="20" fill="red"/>
+              </pattern>
+              <pattern id="p1" href="#a" xlink:href="#b"/>
+              <pattern id="p2" xlink:href="#b" href="#a"/>
+            </defs>
+            <rect x="0" y="0" width="40" height="40" fill="url(#p1)"/>
+            <rect x="40" y="0" width="40" height="40" fill="url(#p2)"/>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
+            <rect width="80" height="40" fill="purple"/>
+          </svg>)svg",
+      },
+  };
+
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const PairCase& testCase : kCases) {
+      SCOPED_TRACE(std::string(testCase.name) +
+                   " backend=" + (backend == RendererBackend::TinySkia ? "TinySkia" : "Active"));
+      SVGDocument actualDoc = ParseSvg(testCase.actualSvg);
+      SVGDocument expectedDoc = ParseSvg(testCase.expectedSvg);
+      const RendererBitmap actual = RenderDocumentWithBackend(actualDoc, backend);
+      const RendererBitmap expected = RenderDocumentWithBackend(expectedDoc, backend);
+      editor::tests::CompareBitmapToBitmap(actual, expected, testCase.name,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+
+    // Runtime `removeAttribute("gradientTransform")` restores template inheritance.
+    SVGDocument dynamicDoc = ParseSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+        <defs>
+          <linearGradient id="base" gradientTransform="rotate(90 0.5 0.5)">
+            <stop offset="0" stop-color="red"/>
+            <stop offset="1" stop-color="blue"/>
+          </linearGradient>
+          <linearGradient id="derived" href="#base" gradientTransform="rotate(180 0.5 0.5)"/>
+        </defs>
+        <rect width="80" height="80" fill="url(#derived)"/>
+      </svg>
+    )svg");
+    ASSERT_THAT(RenderDocumentWithBackend(dynamicDoc, backend).empty(), testing::IsFalse());
+    auto derived = dynamicDoc.querySelector("#derived");
+    ASSERT_THAT(derived, testing::Ne(std::nullopt));
+    derived->removeAttribute(xml::XMLQualifiedNameRef("gradientTransform"));
+    const RendererBitmap afterRemove = RenderDocumentWithBackend(dynamicDoc, backend);
+
+    SVGDocument expectedDoc = ParseSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+        <defs>
+          <linearGradient id="direct" gradientTransform="rotate(90 0.5 0.5)">
+            <stop offset="0" stop-color="red"/>
+            <stop offset="1" stop-color="blue"/>
+          </linearGradient>
+        </defs>
+        <rect width="80" height="80" fill="url(#direct)"/>
+      </svg>
+    )svg");
+    const RendererBitmap expected = RenderDocumentWithBackend(expectedDoc, backend);
+    editor::tests::CompareBitmapToBitmap(afterRemove, expected,
+                                         "linear_gradient_remove_transform_restores_inheritance",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

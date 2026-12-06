@@ -517,6 +517,20 @@ std::optional<ParseDiagnostic> ParseCommonAttribute(SVGParserContext& context,
   return ParseCommonAttribute(context, static_cast<SVGElement&>(element), name, value);
 }
 
+/// SVG 2 sections 14.1.1 / 16.1.3: `href` takes precedence over `xlink:href` regardless of
+/// attribute order.
+bool IsSupersededXlinkHref(const SVGElement& element, const XMLQualifiedNameRef& name) {
+  return name == XMLQualifiedNameRef("xlink", "href") &&
+         element.getAttribute(XMLQualifiedNameRef("href")).has_value();
+}
+
+void ApplyGradientHref(SVGGradientElement& element, const XMLQualifiedNameRef& name,
+                       std::string_view value) {
+  if (!IsSupersededXlinkHref(element, name)) {
+    element.setHref(value.empty() ? std::nullopt : std::optional<RcString>(RcString(value)));
+  }
+}
+
 std::optional<ParseDiagnostic> ParseGradientCommonAttribute(SVGParserContext& context,
                                                             SVGGradientElement& element,
                                                             const XMLQualifiedNameRef& name,
@@ -546,7 +560,7 @@ std::optional<ParseDiagnostic> ParseGradientCommonAttribute(SVGParserContext& co
       element.setSpreadMethod(GradientSpreadMethod::Default);
     }
   } else if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
-    element.setHref(value.empty() ? std::nullopt : std::optional<RcString>(RcString(value)));
+    ApplyGradientHref(element, name, value);
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }
@@ -1653,6 +1667,9 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGPatternElement>(SVGParserContex
       element.setPatternContentUnits(PatternContentUnits::Default);
     }
   } else if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
+    if (IsSupersededXlinkHref(element, name)) {
+      return std::nullopt;
+    }
     if (value.empty()) {
       element.setHref(std::nullopt);
     } else {
