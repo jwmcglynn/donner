@@ -827,6 +827,9 @@ private:
   void renderAnimationPreviewControl();
   void openRequestedMotionTimeline();
   bool holdMotionPlayhead(double nowSeconds);
+  bool resetAnimationClockIfStale();
+  std::optional<float> nextActiveAnimationWakeSeconds();
+  float motionTimelineDockHeight(float workspaceHeight) const;
   bool editingMotionTimeline() const { return motionTimelineOpen_ && !animationPreview_; }
   bool animationClockActive() const { return animationPreview_ || motionTimelineOpen_; }
   bool canToggleMotionTimeline() const;

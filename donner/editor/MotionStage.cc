@@ -252,37 +252,33 @@ void EditorShell::beginMotionGesture(Vector2d point) {
   if (motionGesture_ && motionGesture_->held) {
     return;
   }
+  motionPress_.reset();
   const auto picked = pickMotionHandle(point);
-  if (!picked) {
-    motionPress_.reset();
-    return;
-  }
   const auto* layer = activeMotionLayer();
-  if (!layer || layer->target != picked->target || !layer->keys) {
-    motionPress_.reset();
+  if (!picked || !layer || layer->target != picked->target || !layer->keys) {
     return;
   }
   const bool resumeDraft =
       motionGesture_ && !motionGesture_->held && motionGesture_->handle.target == picked->target;
-  const MotionPose startPose =
-      resumeDraft ? motionGesture_->value : SampleMotionPose(*layer->keys, motionFrame_);
-  const Transform2d initialDocumentFromCaptured =
-      resumeDraft ? motionGesture_->documentFromCapturedDocument : Transform2d{};
-  const std::uint64_t generation =
-      resumeDraft ? motionGesture_->generation : selectTool_.reserveMotionGesture();
-  motionGesture_ = MotionStageGesture{
+  MotionStageGesture gesture{
       .handle = *picked,
-      .start = startPose,
-      .value = startPose,
+      .start = SampleMotionPose(*layer->keys, motionFrame_),
+      .value = {},
       .press = point,
-      .initialDocumentFromCapturedDocument = initialDocumentFromCaptured,
-      .documentFromCapturedDocument = initialDocumentFromCaptured,
-      .generation = generation,
+      .generation = selectTool_.reserveMotionGesture(),
       .sourceVersion = app_.document().document().sourceVersion(),
       .held = true,
-      .moved = resumeDraft && motionGesture_->moved,
+      .moved = false,
   };
-  motionPress_.reset();
+  if (resumeDraft) {
+    gesture.start = motionGesture_->value;
+    gesture.initialDocumentFromCapturedDocument = motionGesture_->documentFromCapturedDocument;
+    gesture.documentFromCapturedDocument = motionGesture_->documentFromCapturedDocument;
+    gesture.generation = motionGesture_->generation;
+    gesture.moved = motionGesture_->moved;
+  }
+  gesture.value = gesture.start;
+  motionGesture_ = std::move(gesture);
 }
 
 void EditorShell::publishMotionGesture(const Vector2d& point) {

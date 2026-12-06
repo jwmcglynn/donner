@@ -9000,7 +9000,7 @@ bool EditorShell::holdMotionPlayhead(double nowSeconds) {
   return motionPaused_;
 }
 
-void EditorShell::advanceAnimationPreview(double nowSeconds, EditorFrameKind frameKind) {
+bool EditorShell::resetAnimationClockIfStale() {
   if (!app_.hasDocument() ||
       app_.document().documentGeneration() != animationPreviewDocumentGeneration_) {
     animationPreview_ = false;
@@ -9008,16 +9008,17 @@ void EditorShell::advanceAnimationPreview(double nowSeconds, EditorFrameKind fra
     animationResetPending_ = false;
     renderCoordinator_.setPointerTargetCaptureEnabled(false);
     resetPreviewPointer();
-    return;
+    return true;
   }
   if (showSamplePicker_) {
     closeMotionTimeline();
     setAnimationPreview(false);
   }
-  if (!animationClockActive() && !animationResetPending_) {
-    return;
-  }
-  if (renderCoordinator_.renderWorker().isBusy()) {
+  return !animationClockActive() && !animationResetPending_;
+}
+
+void EditorShell::advanceAnimationPreview(double nowSeconds, EditorFrameKind frameKind) {
+  if (resetAnimationClockIfStale() || renderCoordinator_.renderWorker().isBusy()) {
     TracePreviewAdvance(0);
     return;
   }
@@ -9025,10 +9026,7 @@ void EditorShell::advanceAnimationPreview(double nowSeconds, EditorFrameKind fra
     restartPreviewClock(nowSeconds);
     return;
   }
-  if (animationPreview_ && holdPreviewTransport(nowSeconds)) {
-    return;
-  }
-  if (holdMotionPlayhead(nowSeconds)) {
+  if ((animationPreview_ && holdPreviewTransport(nowSeconds)) || holdMotionPlayhead(nowSeconds)) {
     return;
   }
   if (frameKind == EditorFrameKind::Event || !animationFramePresented()) {
@@ -9107,20 +9105,7 @@ AsyncSVGDocument::AnimationFrameSchedule EditorShell::previewFrameSchedule() {
   return previewSchedule_;
 }
 
-std::optional<float> EditorShell::nextAnimationPreviewWakeSeconds() {
-  if (!app_.hasDocument() || (!animationClockActive() && !animationResetPending_) ||
-      renderCoordinator_.renderWorker().isBusyWithIdleWake()) {
-    return std::nullopt;
-  }
-  if (animationResetPending_ || motionSeek_) {
-    return 0.0f;
-  }
-  if (editingMotionTimeline() && motionPaused_) {
-    return std::nullopt;
-  }
-  if (pendingPreviewSeek_) {
-    return 0.0f;
-  }
+std::optional<float> EditorShell::nextActiveAnimationWakeSeconds() {
   if (!animationFramePresented()) {
     return UnpresentedAnimationWakeSeconds(
         viewportInitialized_, renderCoordinator_.nextNothingToPresentRetryWakeSeconds().has_value(),
@@ -9130,6 +9115,20 @@ std::optional<float> EditorShell::nextAnimationPreviewWakeSeconds() {
     return std::nullopt;
   }
   return nextPlayingWakeSeconds();
+}
+
+std::optional<float> EditorShell::nextAnimationPreviewWakeSeconds() {
+  if (!app_.hasDocument() || (!animationClockActive() && !animationResetPending_) ||
+      renderCoordinator_.renderWorker().isBusyWithIdleWake()) {
+    return std::nullopt;
+  }
+  if (animationResetPending_ || motionSeek_ || pendingPreviewSeek_) {
+    return 0.0f;
+  }
+  if (editingMotionTimeline() && motionPaused_) {
+    return std::nullopt;
+  }
+  return nextActiveAnimationWakeSeconds();
 }
 
 std::optional<float> EditorShell::nextPlayingWakeSeconds() {
@@ -11964,6 +11963,12 @@ void EditorShell::refreshDocumentViewBoxCache() {
   }
 }
 
+float EditorShell::motionTimelineDockHeight(float workspaceHeight) const {
+  return editingMotionTimeline() && !contentOnlyCaptureThisFrame_
+             ? std::min(motionDockHeight_, workspaceHeight * 0.47f)
+             : 0.0f;
+}
+
 EditorShell::FramePaneLayout EditorShell::computeFramePaneLayout(const Vector2i& windowSize) {
 #ifdef __EMSCRIPTEN__
   // clang-format off
@@ -11995,10 +12000,7 @@ EditorShell::FramePaneLayout EditorShell::computeFramePaneLayout(const Vector2i&
           : 0.0f;
   const float paneOriginY = menuBarHeight + recordingToolbarHeight;
   const float workspaceHeight = std::max(0.0f, static_cast<float>(windowSize.y) - paneOriginY);
-  const float bottomHeight = editingMotionTimeline() && !contentOnlyCaptureThisFrame_
-                                 ? std::min(motionDockHeight_, workspaceHeight * 0.47f)
-                                 : 0.0f;
-  const float paneHeight = workspaceHeight - bottomHeight;
+  const float paneHeight = workspaceHeight - motionTimelineDockHeight(workspaceHeight);
   motionDockTop_ = paneOriginY + paneHeight;
   const EditorMainPaneLayout mainPaneLayout = ComputeEditorMainPaneLayout({
       .windowWidth = static_cast<float>(windowSize.x),

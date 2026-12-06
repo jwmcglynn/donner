@@ -37,18 +37,12 @@ void ApplyMenuBarCommand(bool activated, MenuBarCommand command, const MenuBarSt
     case MenuBarCommand::Group: actions->group = true; return;
     case MenuBarCommand::Ungroup: actions->ungroup = true; return;
     case MenuBarCommand::SelectAll:
-      if (state.sourcePaneFocused) {
-        actions->selectAll = true;
-      } else {
-        actions->selectAllCanvas = true;
-      }
+      actions->selectAll |= state.sourcePaneFocused;
+      actions->selectAllCanvas |= !state.sourcePaneFocused;
       return;
     case MenuBarCommand::DeselectAll:
-      if (state.sourcePaneFocused) {
-        actions->deselectAll = true;
-      } else {
-        actions->deselectAllCanvas = true;
-      }
+      actions->deselectAll |= state.sourcePaneFocused;
+      actions->deselectAllCanvas |= !state.sourcePaneFocused;
       return;
     case MenuBarCommand::ZoomIn: actions->zoomIn = true; return;
     case MenuBarCommand::ZoomOut: actions->zoomOut = true; return;
