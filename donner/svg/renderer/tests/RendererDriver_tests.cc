@@ -1746,6 +1746,188 @@ TEST_F(RendererDriverTest, TextureCompositingHostLeavesAnUnusableCaptureEmpty) {
   }
 }
 
+TEST_F(RendererDriverTest, LargeFeImageFragmentScalesRasterToFitPreparationBudget) {
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <filter id="filter" filterUnits="userSpaceOnUse" x="0" y="0" width="2048" height="2048">
+        <feImage href="#source"/>
+      </filter>
+      <rect id="source" x="0" y="0" width="2048" height="2048" fill="green"/>
+    </defs>
+    <rect width="2048" height="2048" filter="url(#filter)"/>
+  )svg",
+                                      Vector2i(2048, 2048));
+
+  Vector2d offscreenViewportSize = Vector2d::Zero();
+  ON_CALL(renderer, createOffscreenInstance()).WillByDefault([&]() {
+    auto offscreen = std::make_unique<::testing::NiceMock<MockRendererInterface>>();
+    ON_CALL(*offscreen, beginFrame(_)).WillByDefault([&](const RenderViewport& viewport) {
+      offscreenViewportSize = viewport.size;
+    });
+    ON_CALL(*offscreen, takeSnapshot()).WillByDefault([&]() {
+      const Vector2i dims(static_cast<int>(offscreenViewportSize.x),
+                          static_cast<int>(offscreenViewportSize.y));
+      RendererBitmap bitmap;
+      bitmap.dimensions = dims;
+      bitmap.rowBytes = static_cast<std::size_t>(dims.x) * 4u;
+      bitmap.pixels.assign(bitmap.rowBytes * static_cast<std::size_t>(dims.y), 0xff);
+      return bitmap;
+    });
+    return offscreen;
+  });
+
+  EXPECT_CALL(renderer, pushFilterLayer(_, _))
+      .WillOnce([](const components::FilterGraph& graph, const std::optional<Box2d>&) {
+        const components::filter_primitive::Image* image = SingleImagePrimitive(graph);
+        ASSERT_THAT(image, testing::NotNull());
+        EXPECT_THAT(image->imageWidth, Eq(1024));
+        EXPECT_THAT(image->imageHeight, Eq(1024));
+        ASSERT_THAT(image->fragmentUserFromPixel, testing::Optional(testing::_));
+        const Vector2d mappedCorner =
+            image->fragmentUserFromPixel->transformPosition(Vector2d(1024.0, 1024.0));
+        EXPECT_THAT(mappedCorner.x, testing::DoubleNear(2048.0, 1e-3));
+        EXPECT_THAT(mappedCorner.y, testing::DoubleNear(2048.0, 1e-3));
+      });
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(renderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_THAT(stats.filterPreparationRejected, testing::IsFalse());
+  EXPECT_THAT(stats.preparedFilterImageBytes,
+              Eq(RendererFilterPreparationBudget::kMaximumImageBytes));
+}
+
+TEST_F(RendererDriverTest, LargeFeImageExternalSvgScalesRasterToFitPreparationBudget) {
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <filter id="filter" filterUnits="userSpaceOnUse" x="0" y="0" width="2048" height="2048">
+        <feImage href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Crect width=%22100%22 height=%22100%22 fill=%22blue%22/%3E%3C/svg%3E"
+                 x="0" y="0" width="2048" height="2048"/>
+      </filter>
+    </defs>
+    <rect width="2048" height="2048" filter="url(#filter)"/>
+  )svg",
+                                      Vector2i(2048, 2048));
+
+  Vector2d offscreenViewportSize = Vector2d::Zero();
+  ON_CALL(renderer, createOffscreenInstance()).WillByDefault([&]() {
+    auto offscreen = std::make_unique<::testing::NiceMock<MockRendererInterface>>();
+    ON_CALL(*offscreen, beginFrame(_)).WillByDefault([&](const RenderViewport& viewport) {
+      offscreenViewportSize = viewport.size;
+    });
+    ON_CALL(*offscreen, takeSnapshot()).WillByDefault([&]() {
+      const Vector2i dims(static_cast<int>(offscreenViewportSize.x),
+                          static_cast<int>(offscreenViewportSize.y));
+      RendererBitmap bitmap;
+      bitmap.dimensions = dims;
+      bitmap.rowBytes = static_cast<std::size_t>(dims.x) * 4u;
+      bitmap.pixels.assign(bitmap.rowBytes * static_cast<std::size_t>(dims.y), 0xff);
+      return bitmap;
+    });
+    return offscreen;
+  });
+
+  EXPECT_CALL(renderer, pushFilterLayer(_, _))
+      .WillOnce([](const components::FilterGraph& graph, const std::optional<Box2d>&) {
+        const components::filter_primitive::Image* image = SingleImagePrimitive(graph);
+        ASSERT_THAT(image, testing::NotNull());
+        EXPECT_THAT(image->imageWidth, Eq(1024));
+        EXPECT_THAT(image->imageHeight, Eq(1024));
+      });
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(renderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_THAT(stats.filterPreparationRejected, testing::IsFalse());
+  EXPECT_THAT(stats.preparedFilterImageBytes,
+              Eq(RendererFilterPreparationBudget::kMaximumImageBytes));
+}
+
+TEST_F(RendererDriverTest, MultipleLargeFeImagesSharePreparationBudgetWithoutStarvation) {
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <filter id="filter" filterUnits="userSpaceOnUse" x="0" y="0" width="2048" height="2048">
+        <feImage href="#source" result="a"/>
+        <feImage href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Crect width=%22100%22 height=%22100%22 fill=%22blue%22/%3E%3C/svg%3E"
+                 x="0" y="0" width="2048" height="2048" result="b"/>
+        <feComposite in="b" in2="a" operator="over"/>
+      </filter>
+      <rect id="source" x="0" y="0" width="2048" height="2048" fill="green"/>
+    </defs>
+    <rect width="2048" height="2048" filter="url(#filter)"/>
+  )svg",
+                                      Vector2i(2048, 2048));
+
+  ON_CALL(renderer, createOffscreenInstance()).WillByDefault([]() {
+    auto offscreen = std::make_unique<::testing::NiceMock<MockRendererInterface>>();
+    auto viewportSize = std::make_shared<Vector2d>(Vector2d::Zero());
+    ON_CALL(*offscreen, beginFrame(_)).WillByDefault([viewportSize](const RenderViewport& vp) {
+      *viewportSize = vp.size;
+    });
+    ON_CALL(*offscreen, takeSnapshot()).WillByDefault([viewportSize]() {
+      const Vector2i dims(static_cast<int>(viewportSize->x), static_cast<int>(viewportSize->y));
+      RendererBitmap bitmap;
+      bitmap.dimensions = dims;
+      bitmap.rowBytes = static_cast<std::size_t>(dims.x) * 4u;
+      bitmap.pixels.assign(bitmap.rowBytes * static_cast<std::size_t>(dims.y), 0xff);
+      return bitmap;
+    });
+    return offscreen;
+  });
+
+  EXPECT_CALL(renderer, pushFilterLayer(_, _))
+      .WillOnce([](const components::FilterGraph& graph, const std::optional<Box2d>&) {
+        ASSERT_THAT(graph.nodes, SizeIs(3));
+        const auto* first =
+            std::get_if<components::filter_primitive::Image>(&graph.nodes[0].primitive);
+        const auto* second =
+            std::get_if<components::filter_primitive::Image>(&graph.nodes[1].primitive);
+        ASSERT_THAT(first, testing::NotNull());
+        ASSERT_THAT(second, testing::NotNull());
+        EXPECT_THAT(first->hasPreparedImage(), testing::IsTrue());
+        EXPECT_THAT(second->hasPreparedImage(), testing::IsTrue());
+        EXPECT_THAT(first->preparedImageBytes() + second->preparedImageBytes(),
+                    testing::Le(RendererFilterPreparationBudget::kMaximumImageBytes));
+      });
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(renderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_THAT(stats.filterPreparationRejected, testing::IsFalse());
+  EXPECT_THAT(stats.preparedFilterImageBytes, testing::Gt(0u));
+  EXPECT_THAT(stats.preparedFilterImageBytes,
+              testing::Le(RendererFilterPreparationBudget::kMaximumImageBytes));
+}
+
+TEST_F(RendererDriverTest, DegenerateZeroSizeExternalSvgFeImageDoesNotPoisonFrameBudget) {
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <filter id="zero" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+        <feImage href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%220%22 height=%220%22/%3E"
+                 x="0" y="0" width="0" height="0"/>
+      </filter>
+      <filter id="valid" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+        <feFlood flood-color="green"/>
+      </filter>
+    </defs>
+    <rect width="16" height="16" filter="url(#zero)"/>
+    <rect width="16" height="16" filter="url(#valid)"/>
+  )svg",
+                                      Vector2i(16, 16));
+
+  EXPECT_CALL(renderer, pushFilterLayer(_, _)).Times(2);
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(renderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_THAT(stats.filterPreparationRejected, testing::IsFalse());
+  EXPECT_THAT(stats.preparedFilterImageBytes, Eq(0u));
+}
+
 TEST_F(RendererDriverTest, DrawEntityRangeConvertsCssFilterFunctionsToFilterGraph) {
   SVGDocument document = makeDocument(R"svg(
     <rect x="10" y="20" width="40" height="10" fill="red" />

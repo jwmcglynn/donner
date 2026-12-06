@@ -5900,6 +5900,85 @@ TEST_F(RendererRegressionTests, FeImageFragmentRedrawIsIdempotent) {
   ExpectBitmapsIdentical(second, first, "feimage_fragment_redraw");
 }
 
+// On a large canvas where a fragment feImage raster would exceed
+// RendererFilterPreparationBudget::kMaximumImageBytes (4 MiB; 1600x1600 RGBA8 is ~10 MiB while
+// staying within TinySkia's per-graph CPU work limit), the fragment is rasterized at a bounded
+// reduced resolution and scaled into place instead of hiding the filtered element.
+TEST_F(RendererRegressionTests, FeImageFragmentAboveImageBudgetRendersOnLargeCanvas) {
+  SVGDocument document = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1600" viewBox="0 0 200 200">
+      <rect width="200" height="200" fill="#eeeeee"/>
+      <defs>
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="200" height="200">
+          <feImage href="#source"/>
+        </filter>
+        <rect id="source" x="40" y="40" width="120" height="120" fill="#008000"/>
+      </defs>
+      <rect x="20" y="20" width="160" height="160" fill="#ff0000" filter="url(#f)"/>
+    </svg>)svg");
+
+  RendererTinySkia renderer;
+  renderer.draw(document);
+  const RendererBitmap bitmap = renderer.takeSnapshot();
+  ASSERT_THAT(bitmap.empty(), testing::IsFalse());
+  ASSERT_THAT(bitmap.dimensions, testing::Eq(Vector2i(1600, 1600)));
+
+  const RendererFilterPreparationBudget* budget = renderer.filterPreparationBudget();
+  ASSERT_THAT(budget, testing::NotNull());
+  EXPECT_THAT(budget->rejected(), testing::IsFalse());
+  EXPECT_THAT(budget->imageBytes(), testing::Gt(0u));
+  EXPECT_THAT(budget->imageBytes(),
+              testing::Le(RendererFilterPreparationBudget::kMaximumImageBytes));
+
+  // Interior of #source (user [40, 160] -> device [320, 1280]) must paint green, not the gray
+  // background from a dropped filter.
+  EXPECT_THAT(PixelAt(bitmap, 800, 800), testing::ElementsAre(0, 128, 0, 255));
+  // Outside #source on the gray background.
+  EXPECT_THAT(PixelAt(bitmap, 80, 80), testing::ElementsAre(0xee, 0xee, 0xee, 255));
+}
+
+// On a large canvas where an external SVG feImage raster would exceed
+// RendererFilterPreparationBudget::kMaximumImageBytes (4 MiB; 1200x1200 RGBA8 is ~5.5 MiB), the
+// sub-document is rasterized at a bounded reduced resolution and scaled into place instead of
+// hiding the filtered element.
+TEST_F(RendererRegressionTests, FeImageExternalSvgAboveImageBudgetRendersOnLargeCanvas) {
+  SVGDocument document = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1600" viewBox="0 0 200 200">
+      <rect width="200" height="200" fill="#eeeeee"/>
+      <defs>
+        <filter id="f" x="0" y="0" width="100%" height="100%"
+                filterUnits="objectBoundingBox" primitiveUnits="userSpaceOnUse">
+          <feImage href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Crect x=%2220%22 y=%2220%22 width=%2260%22 height=%2260%22 fill=%22%232244cc%22/%3E%3C/svg%3E"
+                   x="25" y="25" width="150" height="150"
+                   preserveAspectRatio="xMidYMid meet" result="extSvg"/>
+          <feComposite in="extSvg" in2="SourceGraphic" operator="over"/>
+        </filter>
+      </defs>
+      <rect x="25" y="25" width="150" height="150" fill="#44cc88" filter="url(#f)"/>
+    </svg>)svg");
+
+  RendererTinySkia renderer;
+  renderer.draw(document);
+  const RendererBitmap bitmap = renderer.takeSnapshot();
+  ASSERT_THAT(bitmap.empty(), testing::IsFalse());
+  ASSERT_THAT(bitmap.dimensions, testing::Eq(Vector2i(1600, 1600)));
+
+  const RendererFilterPreparationBudget* budget = renderer.filterPreparationBudget();
+  ASSERT_THAT(budget, testing::NotNull());
+  EXPECT_THAT(budget->rejected(), testing::IsFalse());
+  EXPECT_THAT(budget->imageBytes(), testing::Gt(0u));
+  EXPECT_THAT(budget->imageBytes(),
+              testing::Le(RendererFilterPreparationBudget::kMaximumImageBytes));
+
+  // Center of the external SVG's blue square (user [55, 145] -> device [440, 1160]).
+  EXPECT_THAT(PixelAt(bitmap, 800, 800), testing::ElementsAre(0x22, 0x44, 0xcc, 255));
+  // Filtered green rect margin outside the external SVG's blue square (user (35, 35) -> device
+  // (280, 280)).
+  EXPECT_THAT(PixelAt(bitmap, 280, 280), testing::ElementsAre(0x44, 0xcc, 0x88, 255));
+  // Unfiltered gray background.
+  EXPECT_THAT(PixelAt(bitmap, 80, 80), testing::ElementsAre(0xee, 0xee, 0xee, 255));
+}
+
 // vector-effect: non-scaling-stroke keeps the stroke a constant device width under a scaled
 // viewBox and an additional transform. The golden captures the correct rendering: thin (2px) blue
 // non-scaling strokes next to thick (8px / 16px) red strokes that scale with the transform.

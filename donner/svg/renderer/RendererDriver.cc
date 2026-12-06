@@ -1861,27 +1861,101 @@ std::optional<Vector2d> resolveFeImageSubregionSize(const components::FilterGrap
   return Vector2d(widthUser, heightUser);
 }
 
-std::optional<Vector2i> resolveFeImageRenderSize(const components::FilterGraph& filterGraph,
-                                                 const components::FilterNode& node) {
+/// Computes a uniform scale factor (<= 1.0) so \p desiredSize fits within
+/// \ref components::kMaximumFilterSurfaceDimension and \p maxPixels.
+double ComputeFilterImageBudgetScale(Vector2d desiredSize, std::uint64_t maxPixels) {
+  const double maxDim = static_cast<double>(components::kMaximumFilterSurfaceDimension);
+  double scale = std::min({1.0, maxDim / desiredSize.x, maxDim / desiredSize.y});
+  const double scaledPixels = (desiredSize.x * scale) * (desiredSize.y * scale);
+  const double maxPixelsDouble = static_cast<double>(maxPixels);
+  if (scaledPixels > maxPixelsDouble) {
+    scale *= std::sqrt(maxPixelsDouble / scaledPixels);
+  }
+  return scale;
+}
+
+/// Trims \p size down so `size.x * size.y <= maxPixels` after rounding or extreme aspect-ratio
+/// clamping, preserving positive dimensions.
+Vector2i ClampFilterImageExtentToPixels(Vector2i size, std::uint64_t maxPixels) {
+  while (static_cast<std::uint64_t>(size.x) * static_cast<std::uint64_t>(size.y) > maxPixels) {
+    if (size.x >= size.y && size.x > 1) {
+      size.x = std::max(1, static_cast<int>(std::min<std::uint64_t>(
+                               static_cast<std::uint64_t>(size.x - 1),
+                               maxPixels / static_cast<std::uint64_t>(size.y))));
+    } else {
+      size.y = std::max(1, static_cast<int>(std::min<std::uint64_t>(
+                               static_cast<std::uint64_t>(size.y - 1),
+                               maxPixels / static_cast<std::uint64_t>(size.x))));
+    }
+  }
+  return size;
+}
+
+/// Returns whether \p size has finite, strictly positive width and height.
+bool IsPositiveFiniteSize(Vector2d size) {
+  return std::isfinite(size.x) && std::isfinite(size.y) && size.x > 0.0 && size.y > 0.0;
+}
+
+/// Scales positive pixel dimensions \p desiredSize down uniformly to the largest integer extent
+/// whose RGBA8 footprint fits within \p maxBytes and the filter surface limits. Returns
+/// `std::nullopt` when \p desiredSize is non-positive/non-finite or \p maxBytes cannot hold a 1x1
+/// pixel.
+std::optional<Vector2i> FitFilterImageSizeToBudget(Vector2d desiredSize, std::uint64_t maxBytes) {
+  const std::uint64_t maxPixels =
+      std::min<std::uint64_t>(maxBytes / 4u, components::kMaximumFilterSurfacePixels);
+  if (!IsPositiveFiniteSize(desiredSize) || maxPixels == 0) {
+    return std::nullopt;
+  }
+
+  const double scale = ComputeFilterImageBudgetScale(desiredSize, maxPixels);
+  const int rawWidth = scale >= 1.0 ? static_cast<int>(std::ceil(desiredSize.x))
+                                    : static_cast<int>(std::floor(desiredSize.x * scale));
+  const int rawHeight = scale >= 1.0 ? static_cast<int>(std::ceil(desiredSize.y))
+                                     : static_cast<int>(std::floor(desiredSize.y * scale));
+  const Vector2i clamped(std::clamp(rawWidth, 1, components::kMaximumFilterSurfaceDimension),
+                         std::clamp(rawHeight, 1, components::kMaximumFilterSurfaceDimension));
+  return ClampFilterImageExtentToPixels(clamped, maxPixels);
+}
+
+/// Counts unprepared `feImage` nodes (external SVG sub-documents and same-document fragments) in
+/// \p filterGraph so a multi-`feImage` graph can split its remaining frame image budget without
+/// the first large image starving later images.
+std::size_t CountUnpreparedFeImages(const components::FilterGraph& filterGraph) {
+  std::size_t count = 0;
+  for (const components::FilterNode& node : filterGraph.nodes) {
+    const auto* image = std::get_if<components::filter_primitive::Image>(&node.primitive);
+    if (image && !image->hasPreparedImage() &&
+        (image->svgSubDocument || !image->fragmentId.empty())) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+/// Share of remaining frame image bytes available for the next unprepared `feImage` in
+/// \p filterGraph.
+std::uint64_t AffordableFeImageBytes(const components::FilterGraph& filterGraph,
+                                     const RendererFilterPreparationBudget& budget) {
+  const std::size_t remainingImages =
+      std::max<std::size_t>(1, CountUnpreparedFeImages(filterGraph));
+  return budget.remainingImageBytes() / remainingImages;
+}
+
+std::optional<Vector2d> resolveFeImageDesiredPixelSize(const components::FilterGraph& filterGraph,
+                                                       const components::FilterNode& node) {
   const std::optional<Vector2d> userSize = resolveFeImageSubregionSize(filterGraph, node);
   if (!userSize.has_value()) {
     return std::nullopt;
   }
-  const double widthUser = userSize->x;
-  const double heightUser = userSize->y;
-
   const double scaleX = filterGraph.userToPixelScale.x > 0.0 ? filterGraph.userToPixelScale.x : 1.0;
   const double scaleY = filterGraph.userToPixelScale.y > 0.0 ? filterGraph.userToPixelScale.y : 1.0;
-  const double pixelWidth = widthUser * scaleX;
-  const double pixelHeight = heightUser * scaleY;
+  const double pixelWidth = userSize->x * scaleX;
+  const double pixelHeight = userSize->y * scaleY;
   if (!std::isfinite(pixelWidth) || !std::isfinite(pixelHeight) || pixelWidth <= 0.0 ||
-      pixelHeight <= 0.0 || pixelWidth > components::kMaximumFilterSurfaceDimension ||
-      pixelHeight > components::kMaximumFilterSurfaceDimension ||
-      pixelWidth * pixelHeight > components::kMaximumFilterSurfacePixels) {
+      pixelHeight <= 0.0) {
     return std::nullopt;
   }
-  return Vector2i(std::max(1, static_cast<int>(std::ceil(pixelWidth))),
-                  std::max(1, static_cast<int>(std::ceil(pixelHeight))));
+  return Vector2d(pixelWidth, pixelHeight);
 }
 
 std::optional<std::uint64_t> BoundedRgbaBytes(Vector2i size) {
@@ -1897,10 +1971,13 @@ std::optional<std::uint64_t> BoundedRgbaBytes(Vector2i size) {
   return pixels * 4u;
 }
 
-/// Canvas-pixel window that a same-document feImage reference is rasterized into.
+/// Canvas-pixel window that a same-document feImage reference is rasterized into, together with
+/// the actual raster pixel extent (which may be scaled down from \ref size to stay within the
+/// frame's filter preparation image-byte budget).
 struct FragmentRasterWindow {
-  Vector2i offset;  ///< Canvas pixel at the window's top-left corner.
-  Vector2i size;    ///< Window size in pixels.
+  Vector2i offset;      ///< Canvas pixel at the window's top-left corner.
+  Vector2i size;        ///< Window extent in canvas pixels.
+  Vector2i rasterSize;  ///< Offscreen raster size in pixels (<= size when scaled down).
 };
 
 /// Whether a raster window corner, in whole canvas pixels, fits comfortably in an `int`.
@@ -1930,8 +2007,8 @@ std::optional<FragmentRasterWindow> fragmentWindowFor(const Box2d& fragmentRegio
   if (!isRepresentableRasterOrigin(left, top) || !fitsFilterSurface(width, height)) {
     return std::nullopt;
   }
-  return FragmentRasterWindow{Vector2i(static_cast<int>(left), static_cast<int>(top)),
-                              Vector2i(static_cast<int>(width), static_cast<int>(height))};
+  const Vector2i size(static_cast<int>(width), static_cast<int>(height));
+  return FragmentRasterWindow{Vector2i(static_cast<int>(left), static_cast<int>(top)), size, size};
 }
 
 /// Whether a raster window's RGBA bytes fit within \p affordableBytes.
@@ -1978,39 +2055,77 @@ std::optional<Box2d> visibleFragmentRegion(const components::FilterGraph& filter
   return clipped;
 }
 
-/// The window over the part of \p subregion that can land on \p visibleUser, when it fits
-/// \p byteLimit.
-std::optional<FragmentRasterWindow> visibleFragmentWindow(
-    const components::FilterGraph& filterGraph, const components::FilterNode& node,
-    const Box2d& subregion, const std::optional<Box2d>& visibleUser,
-    const Transform2d& canvasFromDocument, std::uint64_t byteLimit) {
-  const std::optional<Box2d> visible =
-      visibleFragmentRegion(filterGraph, node, subregion, visibleUser);
-  if (!visible.has_value()) {
-    return std::nullopt;
+/// Scales \p candidate's raster extent down to fit within \p affordableBytes when needed.
+FragmentRasterWindow FitFragmentWindowToBudget(FragmentRasterWindow candidate,
+                                               std::uint64_t affordableBytes) {
+  if (const std::optional<Vector2i> fitted = FitFilterImageSizeToBudget(
+          Vector2d(candidate.size.x, candidate.size.y), affordableBytes)) {
+    candidate.rasterSize = *fitted;
   }
-  std::optional<FragmentRasterWindow> window = fragmentWindowFor(*visible, canvasFromDocument);
-  return isAffordableWindow(window, byteLimit) ? window : std::nullopt;
+  return candidate;
 }
 
-/// Choose the canvas-pixel window for an feImage element reference. The referenced content is
-/// placed with its user-space origin at the primitive subregion's origin and the result is clipped
-/// to that subregion, so only user-space points from the origin to the subregion size can reach
-/// the output. Rasterize that rectangle rather than the canvas: the filtered element's transform
-/// can bring content into view that lies outside the canvas in document coordinates. A chosen
-/// window never needs more bytes than the canvas window: no frame whose canvas-sized rasters fit
-/// the filter preparation budget can be pushed over it. When the whole subregion is larger, keep
-/// the part that can land on the visible surface after the graph's sampling reach, then without
-/// it, and otherwise fall back to the canvas. The reach covers this filter stage only: a later
-/// stage or an enclosing filter layer that pulls content into view is not included. An animated
-/// subregion size is only known at execution, so it also uses the canvas.
+/// Finds the first visible fragment window (widened by sampling reach, then plain), returning it
+/// immediately if it fits \p byteLimit, or recording the first valid window in \p bestVisible.
+std::optional<FragmentRasterWindow> FindAffordableVisibleFragmentWindow(
+    const components::FilterGraph& filterGraph, const components::FilterNode& node,
+    const Box2d& subregion, const FragmentWindowRequest& request, std::uint64_t byteLimit,
+    std::optional<FragmentRasterWindow>& bestVisible) {
+  for (const std::optional<Box2d>& visibleUser :
+       {request.widenedVisibleUser, request.visibleUser}) {
+    const std::optional<Box2d> visible =
+        visibleFragmentRegion(filterGraph, node, subregion, visibleUser);
+    if (!visible.has_value()) {
+      continue;
+    }
+    const std::optional<FragmentRasterWindow> window =
+        fragmentWindowFor(*visible, request.canvasFromDocument);
+    if (isAffordableWindow(window, byteLimit)) {
+      return *window;
+    }
+    if (!bestVisible.has_value() && window.has_value()) {
+      bestVisible = window;
+    }
+  }
+  return std::nullopt;
+}
+
+/// Chooses the tightest fallback window when no full-resolution candidate fits \p affordableBytes.
+FragmentRasterWindow ChooseScaledFragmentWindow(
+    const std::optional<FragmentRasterWindow>& bestVisible,
+    const std::optional<FragmentRasterWindow>& whole, const FragmentRasterWindow& canvasWindow,
+    std::uint64_t affordableBytes) {
+  if (bestVisible.has_value()) {
+    return FitFragmentWindowToBudget(*bestVisible, affordableBytes);
+  }
+  const std::optional<std::uint64_t> wholeBytes =
+      whole.has_value() ? BoundedRgbaBytes(whole->size) : std::nullopt;
+  const std::optional<std::uint64_t> canvasBytes = BoundedRgbaBytes(canvasWindow.size);
+  if (wholeBytes.has_value() && canvasBytes.has_value() && *wholeBytes <= *canvasBytes) {
+    return FitFragmentWindowToBudget(*whole, affordableBytes);
+  }
+  return FitFragmentWindowToBudget(canvasWindow, affordableBytes);
+}
+
+/// Choose the canvas-pixel window and raster extent for an feImage element reference. The
+/// referenced content is placed with its user-space origin at the primitive subregion's origin and
+/// the result is clipped to that subregion, so only user-space points from the origin to the
+/// subregion size can reach the output. Rasterize that rectangle rather than the canvas: the
+/// filtered element's transform can bring content into view that lies outside the canvas in
+/// document coordinates. A chosen window never needs more bytes than the canvas window: no frame
+/// whose canvas-sized rasters fit the filter preparation budget can be pushed over it. When the
+/// whole subregion is larger, keep the part that can land on the visible surface after the graph's
+/// sampling reach, then without it, and otherwise fall back to the canvas. When even the chosen
+/// window exceeds the remaining image-byte budget, scale \ref FragmentRasterWindow::rasterSize
+/// down uniformly to the largest extent that fits the budget so the filtered element still renders
+/// within the 4 MiB preparation ceiling.
 FragmentRasterWindow resolveFragmentRasterWindow(const components::FilterGraph& filterGraph,
                                                  const components::FilterNode& node,
                                                  const FragmentWindowRequest& request) {
-  const FragmentRasterWindow canvasWindow{Vector2i(0, 0), request.canvasSize};
+  const FragmentRasterWindow canvasWindow{Vector2i(0, 0), request.canvasSize, request.canvasSize};
   const std::optional<Vector2d> userSize = resolveFeImageSubregionSize(filterGraph, node);
   if (!userSize.has_value() || node.animatedRegion[2] || node.animatedRegion[3]) {
-    return canvasWindow;
+    return FitFragmentWindowToBudget(canvasWindow, request.affordableBytes);
   }
 
   const std::uint64_t byteLimit =
@@ -2022,14 +2137,15 @@ FragmentRasterWindow resolveFragmentRasterWindow(const components::FilterGraph& 
   if (isAffordableWindow(whole, byteLimit)) {
     return *whole;
   }
-  for (const std::optional<Box2d>& visibleUser :
-       {request.widenedVisibleUser, request.visibleUser}) {
-    if (const std::optional<FragmentRasterWindow> window = visibleFragmentWindow(
-            filterGraph, node, subregion, visibleUser, request.canvasFromDocument, byteLimit)) {
-      return *window;
-    }
+  std::optional<FragmentRasterWindow> bestVisible;
+  if (const std::optional<FragmentRasterWindow> visible = FindAffordableVisibleFragmentWindow(
+          filterGraph, node, subregion, request, byteLimit, bestVisible)) {
+    return *visible;
   }
-  return canvasWindow;
+  if (isAffordableWindow(canvasWindow, request.affordableBytes)) {
+    return canvasWindow;
+  }
+  return ChooseScaledFragmentWindow(bestVisible, whole, canvasWindow, request.affordableBytes);
 }
 
 /// The visible draw surface, widened by \p reach device pixels on each side, mapped back into the
@@ -6437,15 +6553,29 @@ void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, 
 
     SamplePreparedImageDimensions(filterGraph, node, registry);
     SVGDocument subDoc = SVGDocument::CreateFromHandle(imageNode->svgSubDocument);
-    const std::optional<Vector2i> renderSize = resolveFeImageRenderSize(filterGraph, node);
-    const Vector2i targetSize = renderSize.value_or(subDoc.canvasSize());
-    const std::optional<std::uint64_t> imageBytes = reservePreparedFilterImage(targetSize);
+    const std::optional<Vector2d> desiredSize = resolveFeImageDesiredPixelSize(filterGraph, node);
+    if (!desiredSize.has_value()) {
+      imageNode->svgSubDocument.reset();
+      continue;
+    }
+    const std::uint64_t affordableBytes =
+        AffordableFeImageBytes(filterGraph, *filterPreparationBudget_);
+    const std::optional<Vector2i> fittedSize =
+        FitFilterImageSizeToBudget(*desiredSize, affordableBytes);
+    std::optional<std::uint64_t> imageBytes;
+    if (fittedSize.has_value()) {
+      imageBytes = reservePreparedFilterImage(*fittedSize);
+    } else {
+      (void)filterPreparationBudget_->reserveImageBytes(kMaximumPreparedFilterImageBytes + 1u);
+      syncFilterPreparationStats();
+    }
     if (!imageBytes.has_value()) {
       auto& paint = registry.get_or_emplace<components::FontPaintDependenciesComponent>(hostEntity);
       paint.resourceLimit = true;
       imageNode->svgSubDocument.reset();
       continue;
     }
+    const Vector2i targetSize = *fittedSize;
 
     // Create an independent offscreen renderer to render the sub-document.
     auto offscreen = renderer_.createOffscreenInstance();
@@ -6555,8 +6685,8 @@ void RendererDriver::preRenderFeImageFragments(components::FilterGraph& filterGr
         filterGraph, node,
         FragmentWindowRequest{canvasFromDocument, renderingSize_, hostVisible.visible,
                               hostVisible.widened,
-                              filterPreparationBudget_->remainingImageBytes()});
-    const std::optional<std::uint64_t> imageBytes = reservePreparedFilterImage(window.size);
+                              AffordableFeImageBytes(filterGraph, *filterPreparationBudget_)});
+    const std::optional<std::uint64_t> imageBytes = reservePreparedFilterImage(window.rasterSize);
     if (!imageBytes.has_value()) {
       imageNode->fragmentId = RcString();
       continue;
@@ -6610,9 +6740,9 @@ void RendererDriver::preRenderFeImageFragments(components::FilterGraph& filterGr
       continue;
     }
 
-    // Begin a frame covering the raster window.
+    // Begin a frame covering the fragment's raster extent.
     RenderViewport viewport;
-    viewport.size = Vector2d(window.size.x, window.size.y);
+    viewport.size = Vector2d(window.rasterSize.x, window.rasterSize.y);
     viewport.devicePixelRatio = 1.0;
     offscreen->beginFrame(viewport);
 
@@ -6629,15 +6759,24 @@ void RendererDriver::preRenderFeImageFragments(components::FilterGraph& filterGr
     (void)fontCollectionCache();
     subDriver.fontCollectionCache_ = fontCollectionCache_;
 
-    // The sub-driver draws in canvas coordinates; shift the raster window's corner to the origin.
+    // The sub-driver draws in canvas coordinates; shift the raster window's corner to the origin
+    // and apply the window-to-raster scale (1:1 at full resolution, or reduced to fit the frame's
+    // filter source-image budget).
+    const double rasterScaleX =
+        static_cast<double>(window.rasterSize.x) / static_cast<double>(window.size.x);
+    const double rasterScaleY =
+        static_cast<double>(window.rasterSize.y) / static_cast<double>(window.size.y);
     subDriver.surfaceFromCanvasTransform_ =
-        Transform2d::Translate(-window.offset.x, -window.offset.y);
-    subDriver.drawSurfaceSize_ = window.size;
+        Transform2d::Translate(-window.offset.x, -window.offset.y) *
+        Transform2d::Scale(rasterScaleX, rasterScaleY);
+    subDriver.drawSurfaceSize_ = window.rasterSize;
 
-    // Fragment pixels map back to document coordinates through the window; filter execution then
-    // applies the primitive origin and the filtered element's transform.
-    imageNode->fragmentUserFromPixel =
-        Transform2d::Translate(window.offset.x, window.offset.y) * canvasFromDocument.inverse();
+    // Fragment pixels map back to document coordinates through the window and inverse raster
+    // scale; filter execution then applies the primitive origin and the filtered element's
+    // transform.
+    imageNode->fragmentUserFromPixel = Transform2d::Scale(1.0 / rasterScaleX, 1.0 / rasterScaleY) *
+                                       Transform2d::Translate(window.offset.x, window.offset.y) *
+                                       canvasFromDocument.inverse();
     if (filterRegion.has_value()) {
       imageNode->fragmentRegionTopLeft = Vector2d(filterRegion->topLeft.x, filterRegion->topLeft.y);
     }

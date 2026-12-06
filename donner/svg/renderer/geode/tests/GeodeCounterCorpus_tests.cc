@@ -260,7 +260,7 @@ struct InertScene {
   std::string_view reason;
 };
 
-constexpr std::array<InertScene, 3> kDeliberatelyInert = {{
+constexpr std::array<InertScene, 2> kDeliberatelyInert = {{
     {
         /*scene=*/"external_context_paint",
         /*onlyIn=*/nullptr,
@@ -275,14 +275,6 @@ constexpr std::array<InertScene, 3> kDeliberatelyInert = {{
         /*reason=*/
         "declares a 100000 px width, which the shared canvas clamp scales down until every "
         "stroke is sub-pixel, so this scene is measured blank by construction",
-    },
-    {
-        /*scene=*/"feimage_fragment_idempotency",
-        /*onlyIn=*/&kLargeCanvasPass,
-        /*reason=*/
-        "its feImage fragment raster exceeds the renderer driver's per-frame filter source-image "
-        "budget on a canvas this large, so the filter is not prepared and the element is hidden, "
-        "on every backend (#2662)",
     },
 }};
 
