@@ -133,6 +133,7 @@ static DONNER_CONSTEXPR_MAP auto kColors =
         {"plum"sv, RgbHex(0xDDA0DD)},
         {"powderblue"sv, RgbHex(0xB0E0E6)},
         {"purple"sv, RgbHex(0x800080)},
+        {"rebeccapurple"sv, RgbHex(0x663399)},
         {"red"sv, RgbHex(0xFF0000)},
         {"rosybrown"sv, RgbHex(0xBC8F8F)},
         {"royalblue"sv, RgbHex(0x4169E1)},
