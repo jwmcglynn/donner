@@ -24,7 +24,7 @@ namespace {
 constexpr double kMinBoneLengthScreenPx = 5.0;
 constexpr double kBoneTipSnapRadiusPx = 12.0;
 constexpr double kBackgroundCoverageThreshold = 0.85;
-constexpr double kSegmentHitPaddingDoc = 2.0;
+constexpr double kMinSegmentOverlapFraction = 0.15;
 constexpr ImU32 kBoneSnapRingColor = IM_COL32(0, 210, 80, 255);
 
 std::string FormatPair(double x, double y) {
@@ -105,15 +105,13 @@ std::string AllocateBoneId(const svg::SVGElement& root) {
 }
 
 bool SegmentIntersectsBox(const Vector2d& a, const Vector2d& b, const Box2d& box) {
-  const Box2d expanded(box.topLeft - Vector2d(kSegmentHitPaddingDoc, kSegmentHitPaddingDoc),
-                       box.bottomRight + Vector2d(kSegmentHitPaddingDoc, kSegmentHitPaddingDoc));
   double tMin = 0.0;
   double tMax = 1.0;
   const Vector2d delta = b - a;
   const double origins[2] = {a.x, a.y};
   const double dirs[2] = {delta.x, delta.y};
-  const double mins[2] = {expanded.topLeft.x, expanded.topLeft.y};
-  const double maxs[2] = {expanded.bottomRight.x, expanded.bottomRight.y};
+  const double mins[2] = {box.topLeft.x, box.topLeft.y};
+  const double maxs[2] = {box.bottomRight.x, box.bottomRight.y};
   for (int axis = 0; axis < 2; ++axis) {
     if (std::abs(dirs[axis]) < 1e-9) {
       if (origins[axis] < mins[axis] || origins[axis] > maxs[axis]) {
@@ -132,7 +130,7 @@ bool SegmentIntersectsBox(const Vector2d& a, const Vector2d& b, const Box2d& box
       return false;
     }
   }
-  return true;
+  return (tMax - tMin) >= kMinSegmentOverlapFraction;
 }
 
 double ComputeCanvasArea(const svg::SVGSVGElement& rootSvg) {
