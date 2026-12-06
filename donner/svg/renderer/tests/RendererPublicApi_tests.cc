@@ -10006,5 +10006,51 @@ TEST(RendererPublicApiTest, NegativeStrokeWidthPresentationAttributeRendersAsIni
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererPublicApiTests, CssTransformFunctionListMatchesSvgAttributeOrder) {
+  struct Case {
+    std::string_view label;
+    std::string_view cssTransform;
+    std::string_view svgTransform;
+    int probeX;
+    int probeY;
+  };
+  // Use a translated group so the transformed shape stays cleanly inside the 64x64 viewport.
+  constexpr std::array<Case, 3> kCases = {{
+      {"rotate_scale", "rotate(90deg) scale(2, 1)", "rotate(90) scale(2, 1)", 26, 48},
+      {"matrix_scale", "matrix(1, 0, 0, 1, 10, 0) scale(2, 1)",
+       "matrix(1, 0, 0, 1, 10, 0) scale(2, 1)", 44, 34},
+      {"skewx_skewy", "skewX(45deg) skewY(45deg)", "skewX(45) skewY(45)", 48, 42},
+  }};
+
+  const auto renderSvg = [](std::string_view attrText) {
+    std::string source =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+          <rect width="64" height="64" fill="#ffffff"/>
+          <g transform="translate(32, 32)">
+            <rect x="0" y="0" width="10" height="8" fill="#2050d0" )svg";
+    source.append(attrText);
+    source.append(R"svg(/>
+          </g>
+        </svg>)svg");
+    SVGDocument document = ParseDocument(source);
+    Renderer renderer;
+    renderer.draw(document);
+    return NormalizeSnapshot(renderer.takeSnapshot());
+  };
+
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    const RendererBitmap cssBitmap =
+        renderSvg("style=\"transform: " + std::string(testCase.cssTransform) + "\"");
+    const RendererBitmap attrBitmap =
+        renderSvg("transform=\"" + std::string(testCase.svgTransform) + "\"");
+    EXPECT_THAT(PixelAt(cssBitmap, testCase.probeX, testCase.probeY),
+                testing::Eq(std::array<uint8_t, 4>{0x20, 0x50, 0xd0, 0xff}));
+    editor::tests::CompareBitmapToBitmap(cssBitmap, attrBitmap,
+                                         "css_transform_list_order_" + std::string(testCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
