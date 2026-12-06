@@ -1729,6 +1729,122 @@ TEST_F(CompositorGoldenTest, PaintServerContentAndStopEditsRedrawReferencingElem
   }
 }
 
+TEST_F(CompositorGoldenTest, UseInsidePatternOrMarkerPrecedingTargetLayerRedrawsOnMove) {
+  struct Case {
+    const char* name;
+    std::string_view document;
+    const char* promoteSelector;
+  };
+
+  constexpr std::array<Case, 3> cases = {{
+      {"pattern_preceding_masked_layer",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+           <defs>
+             <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="48">
+               <rect width="96" height="48" fill="white"/>
+             </mask>
+             <pattern id="pat" patternUnits="userSpaceOnUse" width="96" height="96">
+               <use href="#target"/>
+             </pattern>
+           </defs>
+           <rect width="96" height="48" fill="url(#pat)" transform="translate(0 48)"/>
+           <g id="holder" mask="url(#m)">
+             <rect x="4" y="4" width="88" height="40" fill="#ddd"/>
+             <g id="group"><circle id="target" cx="20" cy="24" r="14" fill="#8cf"/></g>
+           </g>
+         </svg>)svg",
+       nullptr},
+      {"marker_start_preceding_masked_layer",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+           <defs>
+             <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="48">
+               <rect width="96" height="48" fill="white"/>
+             </mask>
+             <marker id="mk" markerUnits="userSpaceOnUse" markerWidth="96" markerHeight="48"
+                     overflow="visible">
+               <use href="#target"/>
+             </marker>
+           </defs>
+           <path d="M 0 48 L 96 48" fill="none" marker-start="url(#mk)"/>
+           <g id="holder" mask="url(#m)">
+             <rect x="4" y="4" width="88" height="40" fill="#ddd"/>
+             <g id="group"><circle id="target" cx="20" cy="24" r="14" fill="#8cf"/></g>
+           </g>
+         </svg>)svg",
+       nullptr},
+      {"marker_mid_and_end_preceding_promoted_layer",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+           <defs>
+             <marker id="mk" markerUnits="userSpaceOnUse" markerWidth="96" markerHeight="48"
+                     overflow="visible">
+               <use href="#target"/>
+             </marker>
+           </defs>
+           <path d="M 0 48 L 24 48 L 48 48" fill="none" marker-mid="url(#mk)"
+                 marker-end="url(#mk)"/>
+           <g id="holder">
+             <rect x="4" y="4" width="88" height="40" fill="#ddd"/>
+             <g id="group"><circle id="target" cx="20" cy="24" r="14" fill="#8cf"/></g>
+           </g>
+         </svg>)svg",
+       "#holder"},
+  }};
+
+  RenderViewport squareViewport;
+  squareViewport.size = Vector2d(96, 96);
+  squareViewport.devicePixelRatio = 1.0;
+
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = parseDocument(testCase.document);
+    CompositorController compositor(document, renderer_);
+    if (testCase.promoteSelector != nullptr) {
+      auto promoted = document.querySelector(testCase.promoteSelector);
+      ASSERT_THAT(promoted, testing::Optional(testing::_));
+      ASSERT_EQ(compositor.promoteEntity(promoted->unsafeEntityHandle().entity()),
+                CompositorController::PromoteResult::PromotedLayer);
+    }
+    compositor.renderFrame(squareViewport);
+    ASSERT_THAT(compositor.layerCount(), testing::Ge(1u));
+    const RendererBitmap initial = renderer_.takeSnapshot();
+
+    auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    const auto* state = document.unsafeRegistry().ctx().find<components::RenderTreeState>();
+    ASSERT_THAT(state, testing::NotNull());
+
+    for (const double dx : {6.0, 12.0}) {
+      SCOPED_TRACE(testing::Message() << "dx=" << dx);
+      target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(dx, 0.0));
+      EXPECT_FALSE(state->needsFullRebuild);
+
+      compositor.renderFrame(squareViewport);
+      const RendererBitmap composited = renderer_.takeSnapshot();
+
+      RendererDriver driver(renderer_);
+      driver.draw(document);
+      const RendererBitmap reference = renderer_.takeSnapshot();
+
+      int changed = -1;
+      {
+        testing::TestPartResultArray ignored;
+        testing::ScopedFakeTestPartResultReporter capture(
+            testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
+        editor::tests::CompareBitmapToBitmap(initial, reference,
+                                             std::string("use_paint_premise_") + testCase.name,
+                                             editor::tests::PixelmatchIdentityParams(), &changed);
+      }
+      ASSERT_THAT(changed, testing::Gt(0)) << "translating #target must change the rendered output";
+      editor::tests::CompareBitmapToBitmap(composited, reference,
+                                           std::string("use_paint_") + testCase.name,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
   constexpr std::string_view kInitialSource = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
