@@ -907,6 +907,24 @@ TEST_F(LayoutSystemTest, ImageCssWideDimensionKeepsIntrinsicAspectRatio) {
               BoxEq(Vector2d(5, 6), Vector2d(17, 18)));
 }
 
+TEST_F(LayoutSystemTest, ImageWithoutHrefKeepsIdentityContentTransform) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+      <image id="image" x="4" y="3" width="8" height="6"/>
+    </svg>
+  )svg");
+
+  auto& registry = document.registry();
+  ParseWarningSink warningSink;
+  StyleSystem().computeAllStyles(registry, warningSink);
+  layoutSystem.instantiateAllComputedComponents(registry, warningSink);
+
+  const auto image = document.querySelector("#image")->entityHandle();
+  EXPECT_THAT(image.get<ComputedSizedElementComponent>().bounds,
+              BoxEq(Vector2d(4, 3), Vector2d(12, 9)));
+  EXPECT_THAT(layoutSystem.getEntityContentFromEntityTransform(image), TransformEq(Transform2d()));
+}
+
 TEST_F(LayoutSystemTest, CreateShadowSizedElementComponent) {
   auto document = ParseSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">

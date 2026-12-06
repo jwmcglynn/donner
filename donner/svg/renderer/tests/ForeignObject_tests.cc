@@ -186,8 +186,14 @@ TEST(ForeignObjectTests, OwnClipPathUsesTheRectangle) {
 TEST(ForeignObjectTests, OwnMaskAppliesToFilterOutput) {
   // The mask applies to the filter output over the rectangle, as for an empty shape.
   constexpr std::string_view kHalf =
+      "<defs>"
       "<mask id='half' maskContentUnits='objectBoundingBox'>"
-      "<rect width='.5' height='1' fill='white'/></mask>";
+      "<rect width='.5' height='1' fill='white'/></mask>"
+      "<mask id='left' maskUnits='userSpaceOnUse' x='0' y='0' width='16' height='16'>"
+      "<rect width='8' height='16' fill='white'/></mask>"
+      "<filter id='imgFilter'><feImage href='#swatch'/></filter>"
+      "<rect id='swatch' x='0' y='0' width='16' height='16' fill='#e06020'/>"
+      "</defs>";
   const RendererBitmap expected =
       Render(std::string(kHalf) +
              "<rect x='4' y='3' width='8' height='6' fill='none' filter='url(#box)' "
@@ -197,6 +203,24 @@ TEST(ForeignObjectTests, OwnMaskAppliesToFilterOutput) {
                                "<foreignObject x='4' y='3' width='8' height='6' filter='url(#box)' "
                                "mask='url(#half)'/>"),
                         expected, "foreign_object_own_mask", PixelmatchIdentityParams());
+
+  CompareBitmapToBitmap(
+      Render(std::string(kHalf) +
+             "<foreignObject x='4' y='3' width='8' height='6' filter='url(#imgFilter)' "
+             "mask='url(#half)'/>"),
+      Render(std::string(kHalf) +
+             "<rect x='4' y='3' width='8' height='6' fill='none' filter='url(#imgFilter)' "
+             "mask='url(#half)'/>"),
+      "foreign_object_feimage_obb_mask", PixelmatchIdentityParams());
+
+  CompareBitmapToBitmap(
+      Render(std::string(kHalf) +
+             "<foreignObject x='4' y='3' width='8' height='6' filter='url(#box)' "
+             "mask='url(#left)'/>"),
+      Render(std::string(kHalf) +
+             "<rect x='4' y='3' width='8' height='6' fill='none' filter='url(#box)' "
+             "mask='url(#left)'/>"),
+      "foreign_object_flood_userspace_mask", PixelmatchIdentityParams());
 }
 
 TEST(ForeignObjectTests, UseInstanceKeepsRectangleAndSkipsChildren) {

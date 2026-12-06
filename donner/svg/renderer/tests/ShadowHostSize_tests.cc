@@ -7,9 +7,11 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
@@ -133,6 +135,67 @@ TEST(ShadowHostSizeTests, UseWithMissingTargetKeepsItsAuthoredSize) {
                           .try_get<components::ComputedSizedElementComponent>();
   ASSERT_THAT(sized, NotNull());
   EXPECT_THAT(sized->bounds, Eq(Box2d(Vector2d(2, 2), Vector2d(7, 6))));
+}
+
+TEST(ShadowHostSizeTests, ImageWithoutPixelsFilterMatchesEmptyRect) {
+  constexpr std::string_view kFilter =
+      "<defs><filter id='box'><feFlood flood-color='#20c040'/></filter></defs>";
+  const RendererBitmap expected =
+      Render(std::string(kFilter) +
+             "<rect x='4' y='3' width='8' height='6' fill='none' filter='url(#box)'/>");
+
+  for (const auto& [label, attrs] : std::array<std::pair<std::string_view, std::string_view>, 3>{{
+           {"image_no_href_filter", ""},
+           {"image_empty_href_filter", " href=''"},
+           {"image_missing_href_filter", " href='missing.png'"},
+       }}) {
+    SCOPED_TRACE(label);
+    CompareBitmapToBitmap(Render(std::string(kFilter) + "<image x='4' y='3' width='8' height='6'" +
+                                 std::string(attrs) + " filter='url(#box)'/>"),
+                          expected, label, PixelmatchIdentityParams());
+  }
+}
+
+TEST(ShadowHostSizeTests, ImageWithoutPixelsFilterAndMaskMatchesEmptyRect) {
+  constexpr std::string_view kDefs =
+      "<defs>"
+      "<filter id='box'><feFlood flood-color='#20c040'/></filter>"
+      "<filter id='imgFilter'><feImage href='#swatch'/></filter>"
+      "<rect id='swatch' x='0' y='0' width='16' height='16' fill='#e06020'/>"
+      "<mask id='half' maskContentUnits='objectBoundingBox'>"
+      "<rect width='.5' height='1' fill='white'/></mask>"
+      "<clipPath id='clip' clipPathUnits='objectBoundingBox'>"
+      "<rect width='.5' height='1'/></clipPath>"
+      "</defs>";
+
+  struct Case {
+    std::string_view label;
+    std::string_view effects;
+  };
+  const std::array<Case, 4> cases = {{
+      {"image_no_pixels_flood_obb_mask", "filter='url(#box)' mask='url(#half)'"},
+      {"image_no_pixels_flood_userspace_mask", "filter='url(#box)' mask='url(#m)'"},
+      {"image_no_pixels_feimage_obb_mask", "filter='url(#imgFilter)' mask='url(#half)'"},
+      {"image_no_pixels_flood_obb_clip", "filter='url(#box)' clip-path='url(#clip)'"},
+  }};
+
+  for (const Case& testCase : cases) {
+    const RendererBitmap expected =
+        Render(std::string(kDefs) + "<rect x='4' y='3' width='8' height='6' fill='none' " +
+               std::string(testCase.effects) + "/>");
+    for (const auto& [suffix, hrefAttr] :
+         std::array<std::pair<std::string_view, std::string_view>, 2>{{
+             {"_no_href", ""},
+             {"_missing_href", " href='missing.png'"},
+         }}) {
+      const std::string label = std::string(testCase.label) + std::string(suffix);
+      SCOPED_TRACE(label);
+      CompareBitmapToBitmap(
+          Render(std::string(kDefs) + "<image x='4' y='3' width='8' height='6'" +
+                 std::string(hrefAttr) + " " + std::string(testCase.effects) + "/>"),
+          expected, label, PixelmatchIdentityParams());
+    }
+  }
 }
 
 }  // namespace
