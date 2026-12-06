@@ -5,12 +5,14 @@
 
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/svg/SVGEllipseElement.h"  // For a negative cast test.
+#include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::AllOf;
 using testing::Eq;
 using testing::Ne;
+using testing::Optional;
 
 namespace donner::svg {
 
@@ -123,8 +125,8 @@ TEST(SVGCircleElementTests, ComputedValuesOverrideAttributes) {
       <circle cx="20" cy="30" r="40" />
       <style>
         circle {
-          cx: 100;
-          r: 200;
+          cx: 100px;
+          r: 200px;
         }
       </style>
     )");
@@ -135,10 +137,10 @@ TEST(SVGCircleElementTests, ComputedValuesOverrideAttributes) {
   EXPECT_THAT(result.element.r(), LengthIs(40, Lengthd::Unit::None));
 
   // The computed values use the presentation values where provided.
-  EXPECT_THAT(result.element.computedCx(), LengthIs(100, Lengthd::Unit::None));
+  EXPECT_THAT(result.element.computedCx(), LengthIs(100, Lengthd::Unit::Px));
   EXPECT_THAT(result.element.computedCy(),
               LengthIs(30, Lengthd::Unit::None));  // No override for cy.
-  EXPECT_THAT(result.element.computedR(), LengthIs(200, Lengthd::Unit::None));
+  EXPECT_THAT(result.element.computedR(), LengthIs(200, Lengthd::Unit::Px));
 }
 
 /**
@@ -198,6 +200,40 @@ TEST(SVGCircleElementTests, RenderingStroke) {
       ................
       ................
   )"));
+}
+
+TEST(SVGCircleElementTests, CssUnitlessLengthsRejectedForInlineAndStylesheet) {
+  for (const bool useStylesheet : {false, true}) {
+    SCOPED_TRACE(useStylesheet ? "stylesheet" : "inline");
+    const auto makeSvg = [&](std::string_view declarations) {
+      if (useStylesheet) {
+        return std::string(R"(<circle cx="20" cy="30" r="40" /><style>circle { )") +
+               std::string(declarations) + R"( }</style>)";
+      }
+      return std::string(R"(<circle cx="20" cy="30" r="40" style=")") + std::string(declarations) +
+             R"(" />)";
+    };
+
+    // Nonzero unitless CSS geometry lengths are invalid and preserve presentation attributes,
+    // while unitless stroke-width remains valid as a control.
+    {
+      auto result = instantiateSubtreeElementAs<SVGCircleElement>(
+          makeSvg("cx: 100; cy: 110; r: 120; stroke-width: 5"));
+      EXPECT_THAT(result.element.computedCx(), LengthIs(20, Lengthd::Unit::None));
+      EXPECT_THAT(result.element.computedCy(), LengthIs(30, Lengthd::Unit::None));
+      EXPECT_THAT(result.element.computedR(), LengthIs(40, Lengthd::Unit::None));
+      EXPECT_THAT(result.element.getComputedStyle().strokeWidth.get(),
+                  Optional(LengthIs(5, Lengthd::Unit::None)));
+    }
+
+    // Unitless zero remains valid in CSS for every circle geometry property.
+    {
+      auto result = instantiateSubtreeElementAs<SVGCircleElement>(makeSvg("cx: 0; cy: +0; r: 0"));
+      EXPECT_THAT(result.element.computedCx(), LengthIs(0, Lengthd::Unit::None));
+      EXPECT_THAT(result.element.computedCy(), LengthIs(0, Lengthd::Unit::None));
+      EXPECT_THAT(result.element.computedR(), LengthIs(0, Lengthd::Unit::None));
+    }
+  }
 }
 
 }  // namespace donner::svg
