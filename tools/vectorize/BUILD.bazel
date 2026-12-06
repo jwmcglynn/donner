@@ -1,0 +1,17 @@
+load("@rules_python//python:defs.bzl", "py_test")
+load("//build_defs:rules.bzl", "ci_darwin_targets")
+
+package(default_visibility = ["//visibility:public"])
+
+py_test(
+    name = "vectorize_tests",
+    size = "small",
+    srcs = [
+        "vectorize.py",
+        "vectorize_tests.py",
+    ],
+    imports = ["."],
+    main = "vectorize_tests.py",
+)
+
+ci_darwin_targets()

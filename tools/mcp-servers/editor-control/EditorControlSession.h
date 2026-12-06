@@ -52,10 +52,24 @@ struct ToolCallResult {
   bool captureBudgetExceeded = false;
 };
 
+/// Tool-schema profile advertised by `tools/list`.
+enum class ToolProfile : std::uint8_t {
+  /// Compact 5-tool agent profile (`document`, `inspect`, `mutate`, `animate`, `render`).
+  Agent,
+  /// Full 25-tool profile including granular editor and RNR replay diagnostics.
+  Full,
+};
+
+/// Session construction options.
+struct EditorControlSessionOptions {
+  /// Permit reading/writing files on the local filesystem. Set false in fuzzers.
+  bool allowFilesystemIo = true;
+};
+
 /// Headless editor session exposed through the editor-control MCP server.
 class EditorControlSession final {
 public:
-  EditorControlSession();
+  explicit EditorControlSession(EditorControlSessionOptions options = {});
   ~EditorControlSession();
 
   EditorControlSession(const EditorControlSession&) = delete;
@@ -63,8 +77,8 @@ public:
   EditorControlSession(EditorControlSession&&) = delete;
   EditorControlSession& operator=(EditorControlSession&&) = delete;
 
-  /// Return MCP tool definitions supported by this server.
-  static nlohmann::json toolList();
+  /// Return MCP tool definitions supported by this server for @p profile.
+  static nlohmann::json toolList(ToolProfile profile = ToolProfile::Full);
 
   /**
    * Dispatch one MCP tool call into the instrumented editor session.
@@ -135,6 +149,11 @@ public:
 
 private:
   friend struct EditorControlSessionTestAccess;
+  ToolCallResult documentTool(const nlohmann::json& arguments);
+  ToolCallResult inspectTool(const nlohmann::json& arguments);
+  ToolCallResult mutateTool(const nlohmann::json& arguments);
+  ToolCallResult animateTool(const nlohmann::json& arguments);
+  ToolCallResult renderTool(const nlohmann::json& arguments);
   ToolCallResult loadDocument(const nlohmann::json& arguments);
   ToolCallResult loadSvg(const nlohmann::json& arguments);
   ToolCallResult getSvgSource(const nlohmann::json& arguments);
@@ -246,6 +265,8 @@ private:
   void replayMouseMove(const Vector2d& documentPoint, bool buttonHeld, MouseModifiers modifiers);
   void replayMouseUp(const Vector2d& documentPoint);
   [[nodiscard]] std::optional<svg::SVGElement> querySelector(std::string_view selector);
+  [[nodiscard]] std::vector<svg::SVGElement> querySelectorAll(std::string_view selector,
+                                                              std::size_t limit);
   [[nodiscard]] std::optional<Box2d> elementWorldBounds(const svg::SVGElement& element) const;
   [[nodiscard]] nlohmann::json selectedElementJson() const;
   /// Text format bar state for a single selected `<text>`, read from its computed style (computing
@@ -286,6 +307,8 @@ private:
 
   RnrRecordingState rnrRecording_;
   [[nodiscard]] bool recordingCanAppendFrames(std::size_t frameCount) const;
+  EditorControlSessionOptions options_;
+  double currentTimeSeconds_ = 0.0;
   std::string currentSourcePath_;
   std::string currentSourceText_;
   std::uint64_t sourceRevision_ = 0;
