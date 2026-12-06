@@ -215,15 +215,24 @@ public:
   /// Record the deferred root opacity applied when compositing this layer's cached payload.
   void setOpacity(double opacity) { opacity_ = opacity; }
 
+  /// Bitmask of canvas edges that clipped a cached payload when it was rasterized.
+  static constexpr uint8_t kClipEdgeNone = 0;
+  static constexpr uint8_t kClipEdgeLeft = 1u << 0;
+  static constexpr uint8_t kClipEdgeTop = 1u << 1;
+  static constexpr uint8_t kClipEdgeRight = 1u << 2;
+  static constexpr uint8_t kClipEdgeBottom = 1u << 3;
+  static constexpr uint8_t kClipEdgeAll =
+      kClipEdgeLeft | kClipEdgeTop | kClipEdgeRight | kClipEdgeBottom;
+
   /// Raster a payload was drawn under.
   struct PayloadRaster {
     Vector2i canvasSize = Vector2i::Zero();  //!< Canvas size in device pixels.
     Transform2d surfaceFromCanvas;           //!< The frame's canvas-to-surface transform.
     /// Style work was refused while producing this retained payload. Survives cache reuse.
     bool styleWorkIncomplete = false;
-    /// True when this payload was clipped to the canvas (or replaced by an off-canvas placeholder)
-    /// when rasterized, so translating it into view requires re-rasterization.
-    bool clippedToCanvas = false;
+    /// Bitmask of canvas edges (`kClipEdge*`) that clipped this payload when rasterized (or
+    /// `kClipEdgeAll` for off-canvas placeholders and unbounded fallback tiles).
+    uint8_t clippedCanvasEdges = kClipEdgeNone;
   };
 
   /// Raster an interaction promotion's memory admission was measured on: the retained total of
