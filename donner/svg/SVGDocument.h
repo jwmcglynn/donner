@@ -636,10 +636,12 @@ public:
    * Declare the extension IRIs this host supports, used to evaluate the `requiredExtensions`
    * conditional processing attribute (on \ref xml_switch children and on renderable elements).
    *
-   * A `requiredExtensions` value evaluates to true when every whitespace-separated IRI in it
-   * equals, byte for byte, a declared IRI; a blank value evaluates to true. Donner declares no
-   * extension itself, so by default any non-blank value evaluates to false. Declare \ref
-   * kRenderTargetExtension only when the host binds content to `foreignObject` elements.
+   * A present `requiredExtensions` value evaluates to true when it contains at least one
+   * whitespace-separated IRI and every IRI equals, byte for byte, a declared IRI; an empty or
+   * whitespace-only value evaluates to false per SVG 2 section 5.6.4, while an absent attribute
+   * evaluates to true. Donner declares no extension itself, so by default any present value
+   * evaluates to false. Declare \ref kRenderTargetExtension only when the host binds content to
+   * `foreignObject` elements.
    *
    * Changing the set rebuilds the render tree, as \ref setUserLanguages does, without reparsing
    * the document. The set belongs to this document only: SVG sub-documents loaded through
