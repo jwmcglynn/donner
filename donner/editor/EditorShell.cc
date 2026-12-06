@@ -12134,6 +12134,7 @@ void EditorShell::runFrame() {
   applyPendingMotionKey();
   flushIdleDocumentMutations();
   processPendingSampleLoad();
+  resetAnimationClockIfStale();
   const bool documentUiSnapshotRendererBusy = renderCoordinator_.renderWorker().isBusy();
   cachedCanvasHasSelectableElements_ = internal::ResolveCachedDocumentBoolForFrame(
       documentUiSnapshotRendererBusy, cachedCanvasHasSelectableElements_,

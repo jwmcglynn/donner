@@ -519,14 +519,19 @@ TEST(SVGAnimateTransformElement, SetAttributeFillFreezeWritesTimingAttribute) {
   ASSERT_THAT(target, testing::Ne(std::nullopt));
 
   auto track = SVGAnimateTransformElement::Create(document);
+  const auto presentationResult = track.trySetPresentationAttribute("fill", "freeze");
+  ASSERT_THAT(presentationResult.hasResult(), testing::IsTrue());
+  EXPECT_THAT(presentationResult.result(), testing::IsFalse());
+
   track.setAttribute("attributeName", "transform");
   track.setAttribute("type", "translate");
   track.setAttribute("from", "0 0");
   track.setAttribute("to", "20 10");
   track.setAttribute("dur", "2s");
-  track.setAttribute("fill", "freeze");
   target->appendChild(track);
+  EXPECT_THAT(getAnimatedTransform(document, "#r", 3.0), testing::Eq(std::nullopt));
 
+  track.setAttribute("fill", "freeze");
   EXPECT_THAT(track.getAttribute("fill"), testing::Optional(testing::Eq(RcString("freeze"))));
   EXPECT_THAT(getAnimatedTransform(document, "#r", 3.0),
               testing::Optional(testing::StrEq("translate(20, 10)")));
