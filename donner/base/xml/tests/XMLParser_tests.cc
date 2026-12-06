@@ -2270,6 +2270,106 @@ TEST_F(XMLParserTests, ParseXMLDeclaration) {
   EXPECT_THAT(node.getAttribute("version"), Eq("1.0"));
 }
 
+TEST_F(XMLParserTests, ParseXMLDeclarationMatchesExactXmlTargetCaseInsensitively) {
+  for (const std::string_view input : {
+           R"(<?xml version="1.0"?><root/>)",
+           R"(<?XML version="1.0"?><root/>)",
+           R"(<?XmL version="1.0"?><root/>)",
+           "<?xMl\tversion=\"1.0\"?><root/>",
+       }) {
+    SCOPED_TRACE(input);
+    ParseResult<XMLDocument> result = XMLParser::Parse(input, XMLParser::Options::ParseAll());
+    ASSERT_THAT(result, NoParseError());
+    XMLNode decl = result.result().root().firstChild().value();
+    EXPECT_EQ(decl.type(), XMLNode::Type::XMLDeclaration);
+    EXPECT_THAT(decl.getAttribute("version"), Eq("1.0"));
+    XMLNode root = decl.nextSibling().value();
+    EXPECT_EQ(root.type(), XMLNode::Type::Element);
+    EXPECT_THAT(root.tagName(), Eq("root"));
+  }
+
+  for (const std::string_view input : {"<?xml?><root/>", "<?XML?><root/>", "<?XmL?><root/>"}) {
+    SCOPED_TRACE(input);
+    ParseResult<XMLDocument> result = XMLParser::Parse(input, XMLParser::Options::ParseAll());
+    ASSERT_THAT(result, NoParseError());
+    XMLNode decl = result.result().root().firstChild().value();
+    EXPECT_EQ(decl.type(), XMLNode::Type::XMLDeclaration);
+  }
+}
+
+TEST_F(XMLParserTests, ParseProcessingInstructionWithXmlPrefixTarget) {
+  {
+    constexpr std::string_view kInput =
+        R"(<?xml version="1.0"?><?xml-stylesheet type="text/css" href="style.css"?><root><?xmlfoo bar?></root>)";
+    // Default options ignore PIs without failing the document.
+    ParseResult<XMLDocument> defaultResult = XMLParser::Parse(kInput);
+    ASSERT_THAT(defaultResult, NoParseError());
+    XMLNode decl = defaultResult.result().root().firstChild().value();
+    EXPECT_EQ(decl.type(), XMLNode::Type::XMLDeclaration);
+    XMLNode root = decl.nextSibling().value();
+    EXPECT_EQ(root.type(), XMLNode::Type::Element);
+    EXPECT_THAT(root.tagName(), Eq("root"));
+    EXPECT_EQ(root.firstChild(), std::nullopt);
+
+    // With PI parsing enabled, xml-prefixed targets are parsed as ordinary PIs.
+    ParseResult<XMLDocument> fullResult = XMLParser::Parse(kInput, XMLParser::Options::ParseAll());
+    ASSERT_THAT(fullResult, NoParseError());
+    XMLNode fullDecl = fullResult.result().root().firstChild().value();
+    EXPECT_EQ(fullDecl.type(), XMLNode::Type::XMLDeclaration);
+    XMLNode stylesheetPi = fullDecl.nextSibling().value();
+    EXPECT_EQ(stylesheetPi.type(), XMLNode::Type::ProcessingInstruction);
+    EXPECT_THAT(stylesheetPi.tagName(), Eq("xml-stylesheet"));
+    EXPECT_THAT(stylesheetPi.value(), Eq(R"(type="text/css" href="style.css")"));
+    XMLNode fullRoot = stylesheetPi.nextSibling().value();
+    EXPECT_EQ(fullRoot.type(), XMLNode::Type::Element);
+    XMLNode childPi = fullRoot.firstChild().value();
+    EXPECT_EQ(childPi.type(), XMLNode::Type::ProcessingInstruction);
+    EXPECT_THAT(childPi.tagName(), Eq("xmlfoo"));
+    EXPECT_THAT(childPi.value(), Eq("bar"));
+  }
+
+  for (const auto& [input, expectedTarget, expectedValue] :
+       std::array<std::tuple<std::string_view, std::string_view, std::string_view>, 5>{{
+           {"<?xmlfoo?><root/>", "xmlfoo", ""},
+           {"<?XMLfoo data?><root/>", "XMLfoo", "data"},
+           {"<?xml-model href=\"a.rng\"?><root/>", "xml-model", "href=\"a.rng\""},
+           {"<?xml:target value?><root/>", "xml:target", "value"},
+           {"<?xml1 value?><root/>", "xml1", "value"},
+       }}) {
+    SCOPED_TRACE(input);
+    ParseResult<XMLDocument> result = XMLParser::Parse(input, XMLParser::Options::ParseAll());
+    ASSERT_THAT(result, NoParseError());
+    XMLNode pi = result.result().root().firstChild().value();
+    EXPECT_EQ(pi.type(), XMLNode::Type::ProcessingInstruction);
+    EXPECT_THAT(pi.tagName(), Eq(expectedTarget));
+    EXPECT_THAT(pi.value(), Eq(expectedValue));
+  }
+}
+
+TEST_F(XMLParserTests, RejectsMisplacedXMLDeclarationAndReservedXmlPiTarget) {
+  for (const std::string_view input : {
+           R"(<?xml version="1.0"?><?xml version="1.0"?><root/>)",
+           R"(<!-- comment --><?xml version="1.0"?><root/>)",
+           R"(<?xml-stylesheet href="a.css"?><?xml version="1.0"?><root/>)",
+           R"(<!DOCTYPE root><?xml version="1.0"?><root/>)",
+           R"(<root/><?xml version="1.0"?>)",
+           R"(<root><?xml version="1.0"?></root>)",
+           R"(<root><?XML version="1.0"?></root>)",
+           R"(<root><?XmL?></root>)",
+       }) {
+    SCOPED_TRACE(input);
+    EXPECT_THAT(XMLParser::Parse(input),
+                ParseErrorIs("XML declaration is only allowed at the start of the document"));
+    EXPECT_THAT(XMLParser::Parse(input, XMLParser::Options::ParseAll()),
+                ParseErrorIs("XML declaration is only allowed at the start of the document"));
+  }
+
+  for (const std::string_view input : {"<?xml=1?><root/>", "<?XML!?><root/>"}) {
+    SCOPED_TRACE(input);
+    EXPECT_THAT(XMLParser::Parse(input), ParseErrorIs("Reserved PI target 'xml' is not allowed"));
+  }
+}
+
 TEST_F(XMLParserTests, RawInputRejectsMalformedUtf8AcrossContexts) {
   const std::array<std::string_view, 8> malformed{
       "\x80",     "\xC0\xAF",     "\xE0\x80\xAF", "\xF0\x80\x80\xAF",

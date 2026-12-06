@@ -214,11 +214,18 @@ TEST(XMLTokenizer, DoctypeWithInternalSubset) {
 TEST(XMLTokenizer, XmlDeclaration) {
   EXPECT_THAT(TokenizeWithText(R"(<?xml version="1.0"?>)"),
               ElementsAre(Tok(T::XmlDeclaration, R"(<?xml version="1.0"?>)")));
+  EXPECT_THAT(TokenizeWithText(R"(<?XML version="1.0"?>)"),
+              ElementsAre(Tok(T::XmlDeclaration, R"(<?XML version="1.0"?>)")));
+  EXPECT_THAT(TokenizeWithText("<?xml?>"), ElementsAre(Tok(T::XmlDeclaration, "<?xml?>")));
 }
 
 TEST(XMLTokenizer, ProcessingInstruction) {
   EXPECT_THAT(TokenizeWithText("<?php echo 1; ?>"),
               ElementsAre(Tok(T::ProcessingInstruction, "<?php echo 1; ?>")));
+  EXPECT_THAT(TokenizeWithText(R"(<?xml-stylesheet href="style.css"?>)"),
+              ElementsAre(Tok(T::ProcessingInstruction, R"(<?xml-stylesheet href="style.css"?>)")));
+  EXPECT_THAT(TokenizeWithText("<?xmlfoo bar?>"),
+              ElementsAre(Tok(T::ProcessingInstruction, "<?xmlfoo bar?>")));
 }
 
 TEST(XMLTokenizer, UnterminatedSpecialMarkupUsesErrorRecovery) {

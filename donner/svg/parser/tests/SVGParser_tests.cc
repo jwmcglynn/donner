@@ -751,13 +751,30 @@ TEST(SVGParser, BrowserActiveMarkupIsInertInProjectionButRetainedInSource) {
   EXPECT_THAT(document.source(), testing::HasSubstr("onload="));
 }
 
-TEST(SVGParser, XmlStylesheetInstructionIsRejectedBeforeSvgProjection) {
+TEST(SVGParser, XmlStylesheetInstructionIsParsedAsProcessingInstruction) {
   ParseWarningSink warnings;
-  EXPECT_THAT(SVGParser::ParseSVG("<?xml version='1.0' encoding='UTF-8'?>"
-                                  "<?xml-stylesheet type='text/xsl' href='data:text/xsl,marker'?>"
+  auto result = SVGParser::ParseSVG(
+      "<?xml version='1.0' encoding='UTF-8'?>"
+      "<?xml-stylesheet type='text/xsl' href='data:text/xsl,marker'?>"
+      "<svg xmlns='http://www.w3.org/2000/svg'/>",
+      warnings);
+  ASSERT_THAT(result, NoParseError());
+  EXPECT_EQ(result.result().svgElement().type(), ElementType::SVG);
+  EXPECT_TRUE(warnings.warnings().empty());
+}
+
+TEST(SVGParser, MisplacedXmlDeclarationIsRejectedBeforeSvgProjection) {
+  ParseWarningSink warnings;
+  EXPECT_THAT(SVGParser::ParseSVG("<?xml-stylesheet type='text/css' href='style.css'?>"
+                                  "<?xml version='1.0' encoding='UTF-8'?>"
                                   "<svg xmlns='http://www.w3.org/2000/svg'/>",
                                   warnings),
-              ParseErrorIs(testing::HasSubstr("XML declaration missing closing")));
+              ParseErrorIs("XML declaration is only allowed at the start of the document"));
+  EXPECT_THAT(SVGParser::ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'>"
+                                  "<?xml version='1.0'?>"
+                                  "</svg>",
+                                  warnings),
+              ParseErrorIs("XML declaration is only allowed at the start of the document"));
 }
 
 TEST(SVGParser, ForeignNamespaceSubtreeWarnsOnceAndCountsTowardCaps) {

@@ -170,6 +170,24 @@ private:
     return false;
   }
 
+  bool isXmlDeclarationStart() const {
+    if (pos_ + 5 >= size_ || source_[pos_] != '<' || source_[pos_ + 1] != '?') {
+      return false;
+    }
+    const auto isAsciiChar = [](char ch, char lower, char upper) {
+      return ch == lower || ch == upper;
+    };
+    if (!isAsciiChar(source_[pos_ + 2], 'x', 'X') || !isAsciiChar(source_[pos_ + 3], 'm', 'M') ||
+        !isAsciiChar(source_[pos_ + 4], 'l', 'L')) {
+      return false;
+    }
+    const char next = source_[pos_ + 5];
+    if (isWs(next)) {
+      return true;
+    }
+    return next == '?' && pos_ + 6 < size_ && source_[pos_ + 6] == '>';
+  }
+
   /// Scan forward from pos_ looking for a terminator string (e.g. "-->").
   /// Returns true if found (pos_ is past the terminator), false if not found
   /// (pos_ is at end of input).
@@ -247,8 +265,8 @@ private:
       return;
     }
 
-    // XML declaration: <?xml
-    if (pos_ + 4 < size_ && source_.substr(pos_, 5) == "<?xml") {
+    // XML declaration: <?xml (any ASCII case) followed by XML whitespace or ?>
+    if (isXmlDeclarationStart()) {
       pos_ += 5;
       emit(fn, scanUntil("?>") ? T::XmlDeclaration : T::ErrorRecovery, tagStart, pos_);
       return;
