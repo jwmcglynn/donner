@@ -245,6 +245,19 @@ bool PaddedLayerBoundsCrossCanvas(const Box2d& unclippedBounds, const RenderView
          unclippedBounds.bottomRight.y + kLayerEdgePaddingPx > viewport.size.y;
 }
 
+namespace {
+
+bool NonInteractionGeometryClippedToCanvas(const Box2d& tightBoundsCanvas,
+                                           const RenderViewport& viewport, bool tight,
+                                           bool retainFullInteractionBounds) {
+  if (retainFullInteractionBounds) {
+    return false;
+  }
+  return !tight || PaddedLayerBoundsCrossCanvas(tightBoundsCanvas, viewport);
+}
+
+}  // namespace
+
 LayerRasterGeometry ComputeLayerRasterGeometry(RendererInterface& renderer, Registry& registry,
                                                Entity firstEntity, Entity lastEntity,
                                                const RenderViewport& viewport,
@@ -268,6 +281,7 @@ LayerRasterGeometry ComputeLayerRasterGeometry(RendererInterface& renderer, Regi
     result.interactionBoundsRejected = false;
     result.interactionBoundsUnavailable = retainFullInteractionBounds;
     result.offCanvas = query.offCanvas;
+    result.clippedToCanvas = true;
     return result;
   }
   const Box2d& tightBoundsCanvas = *query.bounds;
@@ -280,6 +294,7 @@ LayerRasterGeometry ComputeLayerRasterGeometry(RendererInterface& renderer, Regi
   if (!finiteBounds) {
     result.interactionBoundsRejected = retainFullInteractionBounds;
     result.interactionBoundsUnavailable = retainFullInteractionBounds;
+    result.clippedToCanvas = true;
     return result;
   }
   const Vector2d padding(kLayerEdgePaddingPx, kLayerEdgePaddingPx);
@@ -309,6 +324,8 @@ LayerRasterGeometry ComputeLayerRasterGeometry(RendererInterface& renderer, Regi
                      tightBoundsSnapped.height() < viewport.size.y;
     }
   }
+  result.clippedToCanvas = NonInteractionGeometryClippedToCanvas(
+      tightBoundsCanvas, viewport, result.tight, retainFullInteractionBounds);
 
   if (result.tight) {
     result.viewport.size = tightBoundsSnapped.size();

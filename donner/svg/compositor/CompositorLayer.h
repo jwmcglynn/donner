@@ -221,6 +221,9 @@ public:
     Transform2d surfaceFromCanvas;           //!< The frame's canvas-to-surface transform.
     /// Style work was refused while producing this retained payload. Survives cache reuse.
     bool styleWorkIncomplete = false;
+    /// True when this payload was clipped to the canvas (or replaced by an off-canvas placeholder)
+    /// when rasterized, so translating it into view requires re-rasterization.
+    bool clippedToCanvas = false;
   };
 
   /// Raster an interaction promotion's memory admission was measured on: the retained total of

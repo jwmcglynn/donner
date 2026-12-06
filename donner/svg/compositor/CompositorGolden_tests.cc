@@ -1845,6 +1845,78 @@ TEST_F(CompositorGoldenTest, UseInsidePatternOrMarkerPrecedingTargetLayerRedraws
   }
 }
 
+TEST_F(CompositorGoldenTest, MovingAncestorRevealsClippedDescendantLayer) {
+  struct Case {
+    const char* name;
+    std::string_view document;
+    bool promoteAncestor;
+    double dx;
+  };
+
+  constexpr std::string_view kPartlyOffCanvas = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+      <rect width="96" height="96" fill="white"/>
+      <g id="anc">
+        <rect x="64" y="16" width="16" height="16" fill="#444"/>
+        <g id="child" opacity="0.5">
+          <rect x="-20" y="16" width="40" height="40" fill="#e44"/>
+        </g>
+      </g>
+    </svg>)svg";
+
+  constexpr std::string_view kWhollyOffCanvas = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+      <rect width="96" height="96" fill="white"/>
+      <g id="anc">
+        <rect x="64" y="16" width="16" height="16" fill="#444"/>
+        <g id="child" opacity="0.5">
+          <rect x="-60" y="16" width="40" height="40" fill="#2a8"/>
+        </g>
+      </g>
+    </svg>)svg";
+
+  constexpr std::array<Case, 4> cases = {{
+      {"partly_off_canvas_unpromoted_ancestor", kPartlyOffCanvas, false, 30.0},
+      {"wholly_off_canvas_unpromoted_ancestor", kWhollyOffCanvas, false, 80.0},
+      {"partly_off_canvas_promoted_ancestor", kPartlyOffCanvas, true, 30.0},
+      {"wholly_off_canvas_promoted_ancestor", kWhollyOffCanvas, true, 80.0},
+  }};
+
+  RenderViewport squareViewport;
+  squareViewport.size = Vector2d(96, 96);
+  squareViewport.devicePixelRatio = 1.0;
+
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = parseDocument(testCase.document);
+    CompositorController compositor(document, renderer_);
+    auto ancestor = document.querySelector("#anc");
+    ASSERT_THAT(ancestor, testing::Optional(testing::_));
+    if (testCase.promoteAncestor) {
+      ASSERT_EQ(compositor.promoteEntity(ancestor->unsafeEntityHandle().entity(),
+                                         InteractionHint::ActiveDrag),
+                CompositorController::PromoteResult::PromotedLayer);
+    }
+    compositor.renderFrame(squareViewport);
+    auto child = document.querySelector("#child");
+    ASSERT_THAT(child, testing::Optional(testing::_));
+    ASSERT_NE(compositor.findLayerForTest(child->unsafeEntityHandle().entity()), nullptr)
+        << "#child must be a mandatory promoted descendant layer";
+
+    ancestor->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(testCase.dx, 0.0));
+    compositor.renderFrame(squareViewport);
+    const RendererBitmap composited = renderer_.takeSnapshot();
+
+    RendererDriver driver(renderer_);
+    driver.draw(document);
+    const RendererBitmap reference = renderer_.takeSnapshot();
+
+    editor::tests::CompareBitmapToBitmap(composited, reference,
+                                         std::string("reveal_clipped_") + testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
   constexpr std::string_view kInitialSource = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">

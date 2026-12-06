@@ -38,6 +38,9 @@ struct LayerRasterGeometry {
   /// The content is provably empty or bounded wholly outside the canvas, so it has no pixels to
   /// retain.
   bool offCanvas = false;
+  /// True when the rasterized region was clipped to the canvas (including off-canvas placeholders
+  /// and unbounded fallback tiles), so sliding it into view would miss clipped-away pixels.
+  bool clippedToCanvas = false;
 };
 
 inline constexpr std::uint64_t kMaximumInteractionTilePixels = 4ULL * 1024 * 1024;
