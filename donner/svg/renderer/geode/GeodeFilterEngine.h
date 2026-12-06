@@ -25,7 +25,10 @@
 #include "donner/gpu/Device.h"
 #include "donner/gpu/shader/CompiledShader.h"
 
-namespace donner::svg::components {
+namespace donner::svg {
+struct DisplacementScaleMatrix;
+
+namespace components {
 class FilterExecutionBudget;
 struct FilterGraph;
 struct FilterNode;
@@ -48,7 +51,8 @@ struct DropShadow;
 struct Image;
 struct Tile;
 }  // namespace filter_primitive
-}  // namespace donner::svg::components
+}  // namespace components
+}  // namespace donner::svg
 
 namespace donner::geode {
 
@@ -579,12 +583,13 @@ private:
   /// @param in1 Source image texture.
   /// @param in2 Displacement map texture.
   /// @param primitive The feDisplacementMap parameters.
-  /// @param pixelScale Displacement scale in pixels.
+  /// @param pixelScale 2x2 displacement scale matrix mapping filter-space `(scale, 0)` and
+  ///   `(0, scale)` into device pixels.
   /// @return The displaced texture.
   FilterTexture applyDisplacementMap(
       FilterResourceArena& arena, FilterTexture in1, FilterTexture in2,
-      const svg::components::filter_primitive::DisplacementMap& primitive, double pixelScale,
-      Vector2d deviceOrigin = Vector2d::Zero());
+      const svg::components::filter_primitive::DisplacementMap& primitive,
+      const svg::DisplacementScaleMatrix& pixelScale, Vector2d deviceOrigin = Vector2d::Zero());
 
   /// Lambertian diffuse lighting (feDiffuseLighting).
   /// @param input The input texture (alpha = height map).
