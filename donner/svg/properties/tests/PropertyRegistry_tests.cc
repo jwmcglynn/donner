@@ -4138,4 +4138,56 @@ TEST(PropertyRegistry, ParsesDirectionAndUnicodeBidi) {
   }
 }
 
+TEST(PropertyRegistry, StrokeWidthRejectsNegativeValues) {
+  for (const std::string_view invalid : {"-20", "-5px", "-10%", "-0.5em"}) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute(std::string("stroke-width: ") + std::string(invalid)).at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, css::Specificity::StyleAttribute()),
+                Optional(ParseErrorIs("Invalid stroke-width")));
+    EXPECT_FALSE(registry.strokeWidth.isSpecified());
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("stroke-width: 0");
+    EXPECT_THAT(registry.strokeWidth.get(), Optional(Lengthd(0, Lengthd::Unit::None)));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("stroke-width: calc(-10px)");
+    EXPECT_TRUE(registry.strokeWidth.isSpecified());
+    EXPECT_THAT(registry.strokeWidth.get(), Optional(Lengthd(0, Lengthd::Unit::Px)));
+  }
+}
+
+TEST(PropertyRegistry, StrokeMiterlimitRejectsNegativeValues) {
+  for (const std::string_view invalid : {"-2", "-0.5"}) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute(std::string("stroke-miterlimit: ") + std::string(invalid))
+            .at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, css::Specificity::StyleAttribute()),
+                Optional(ParseErrorIs("Invalid stroke-miterlimit")));
+    EXPECT_FALSE(registry.strokeMiterlimit.isSpecified());
+  }
+
+  for (const double valid : {0.0, 0.5, 1.0}) {
+    SCOPED_TRACE(valid);
+    PropertyRegistry registry;
+    registry.parseStyle("stroke-miterlimit: " + std::to_string(valid));
+    EXPECT_THAT(registry.strokeMiterlimit.get(), Optional(testing::DoubleNear(valid, 1e-6)));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("stroke-miterlimit: calc(-2)");
+    EXPECT_TRUE(registry.strokeMiterlimit.isSpecified());
+    EXPECT_THAT(registry.strokeMiterlimit.get(), Optional(testing::DoubleNear(0.0, 1e-6)));
+  }
+}
+
 }  // namespace donner::svg

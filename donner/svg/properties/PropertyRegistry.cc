@@ -101,11 +101,26 @@ bool SkipWhitespace(std::span<const css::ComponentValue>& components) {
   return foundWhitespace;
 }
 
-ParseResult<double> ParseNumber(std::span<const css::ComponentValue> components) {
+ParseResult<Lengthd> ParseStrokeWidth(std::span<const css::ComponentValue> components,
+                                      bool allowUserUnits) {
+  auto result = parser::ParseLengthPercentage(components, allowUserUnits, /*allowPercentage=*/true,
+                                              /*minClamp=*/0.0);
+  if (!result.hasError() && !result.result().hasMathExpr() &&
+      (!std::isfinite(result.result().value) || result.result().value < 0.0)) {
+    ParseDiagnostic err;
+    err.reason = "Invalid stroke-width";
+    err.range.start =
+        !components.empty() ? components.front().sourceOffset() : FileOffset::Offset(0);
+    return err;
+  }
+  return result;
+}
+
+ParseResult<double> ParseStrokeMiterlimit(std::span<const css::ComponentValue> components) {
   if (components.size() == 1) {
     const css::ComponentValue& component = components.front();
     if (css::parser::IsMathFunction(component)) {
-      auto parsed = css::parser::ParseMathNumber(component);
+      auto parsed = css::parser::ParseMathNumber(component, /*minClamp=*/0.0);
       if (parsed.hasError()) {
         return std::move(parsed.error());
       }
@@ -113,7 +128,13 @@ ParseResult<double> ParseNumber(std::span<const css::ComponentValue> components)
         return parsed.result().constantValue;
       }
     } else if (const auto* number = component.tryGetToken<css::Token::Number>()) {
-      return number->value;
+      if (std::isfinite(number->value) && number->value >= 0.0) {
+        return number->value;
+      }
+      ParseDiagnostic err;
+      err.reason = "Invalid stroke-miterlimit";
+      err.range.start = component.sourceOffset();
+      return err;
     }
   }
 
@@ -3122,8 +3143,7 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                    return Parse(
                        params,
                        [](const parser::PropertyParseFnParams& params) {
-                         return parser::ParseLengthPercentage(params.components(),
-                                                              params.allowUserUnits());
+                         return ParseStrokeWidth(params.components(), params.allowUserUnits());
                        },
                        &registry.strokeWidth);
                  }},  //
@@ -3150,7 +3170,7 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                    return Parse(
                        params,
                        [](const parser::PropertyParseFnParams& params) {
-                         return ParseNumber(params.components());
+                         return ParseStrokeMiterlimit(params.components());
                        },
                        &registry.strokeMiterlimit);
                  }},  //
