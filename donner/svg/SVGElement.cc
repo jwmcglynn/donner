@@ -819,6 +819,10 @@ RcString SVGElement::id() const {
 void SVGElement::setId(std::string_view id) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
+  RcString previousId;
+  if (const auto* existing = handle_.try_get<components::IdComponent>()) {
+    previousId = existing->id();
+  }
   // Explicitly remove and re-create, so that SVGDocumentContext can update its
   // id-to-entity map.
   handle_.remove<components::IdComponent>(access);
@@ -829,7 +833,16 @@ void SVGElement::setId(std::string_view id) {
   handle_.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
       *handle_.registry(), xml::XMLQualifiedName("id"), RcString(id));
   markNeedsFullStyleRecompute(handle_);
-  getRenderTreeState(handle_).idsChanged = true;
+  if (previousId != id) {
+    auto& state = getRenderTreeState(handle_);
+    if (!previousId.empty()) {
+      state.changedIds.insert(std::move(previousId));
+    }
+    if (!id.empty()) {
+      state.changedIds.insert(RcString(id));
+    }
+    state.changedIdEntities.insert(handle_.entity());
+  }
 }
 
 RcString SVGElement::className() const {

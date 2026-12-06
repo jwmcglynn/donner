@@ -13,6 +13,7 @@
 
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/compositor/ComputedLayerAssignmentComponent.h"
 #include "donner/svg/renderer/RendererInterface.h"
@@ -351,6 +352,25 @@ TEST_F(CompositorControllerTest, GeometryDebugFlatRenderStopsBeforeTraversalWhen
   EXPECT_CALL(renderer_, beginFrame(_)).Times(0);
   EXPECT_FALSE(compositor.renderFrame(RenderViewport{kTestSvgDefaultSize}, token));
   EXPECT_FALSE(compositor.hasPendingFirstFrameWarmup());
+}
+
+TEST_F(CompositorControllerTest, GeometryDebugOverlayClearsPendingIdEdits) {
+  SVGDocument document = makeDocument(R"svg(
+    <rect id="target" width="10" height="10" fill="red" />
+  )svg");
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+
+  document.querySelector("#target")->setId("renamed");
+  const auto& renderState = document.unsafeRegistry().ctx().get<components::RenderTreeState>();
+  ASSERT_TRUE(renderState.hasChangedIds());
+
+  ON_CALL(renderer_, debugGeometryOverlay()).WillByDefault(::testing::Return(true));
+  compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+  EXPECT_FALSE(renderState.hasChangedIds())
+      << "debugGeometryOverlay() early return must clear pending id edits";
+  EXPECT_TRUE(renderState.changedIds.empty());
+  EXPECT_TRUE(renderState.changedIdEntities.empty());
 }
 
 TEST_F(CompositorControllerTest, ConcurrentFlatDrawCancelsBetweenEntitiesAndRedraws) {

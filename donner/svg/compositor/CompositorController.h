@@ -1532,8 +1532,14 @@ private:
   /// `DragGroupWithClipPathSiblingAndGradient`.
   void cascadeTransformDirtyToDescendantSegments(const std::vector<Entity>& dirtyEntities);
 
-  /// Consume a pending `id` edit (`RenderTreeState::idsChanged`): rebuild the whole composition
-  /// and rescan the layer detectors after the next prepare. Returns whether there was one.
+  /// Translate pending `id` edits (`RenderTreeState::changedIds`) into precise dirty flags (or
+  /// `rootDirty_` when non-subject CSS selectors or SMIL animations may be affected) before
+  /// `renderFrameImpl` runs `InvalidateReferenceDependents` and snapshots dirty entities.
+  void prepareIdEditsBeforeFrame(Registry& registry);
+
+  /// Consume pending `id` edits (`RenderTreeState::changedIds`): clear the pending id-edit record
+  /// and rescan the layer detectors after the next prepare. Returns whether any id edit was
+  /// pending.
   bool consumeIdEdits(Registry& registry);
 
   /// Mark every segment dirty (structural rebuilds, layer set changes,

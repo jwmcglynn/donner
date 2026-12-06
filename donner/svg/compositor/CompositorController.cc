@@ -26,6 +26,7 @@
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/ReferenceInvalidation.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
@@ -33,6 +34,7 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/components/style/SelectorDependencySummary.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/compositor/CompositorControllerInternal.h"
@@ -2094,11 +2096,91 @@ bool CompositorController::renderFrame(const RenderViewport& viewport, Cancellat
   return renderFrame(viewport, token, Transform2d());
 }
 
+namespace {
+
+std::uint8_t IdEditSelectorDependencies(const Registry& registry,
+                                        const std::unordered_set<RcString>& changedIds) {
+  std::uint8_t relations = 0;
+  for (auto view = registry.view<const components::StylesheetComponent>(); auto entity : view) {
+    const auto& sheet = view.get<const components::StylesheetComponent>(entity);
+    if (!sheet.isCssType()) {
+      continue;
+    }
+    const auto& summary = sheet.dependencySummary;
+    if (summary.usesHas() || summary.usesAnyAttributeName()) {
+      return components::SelectorDependency::kAll;
+    }
+    relations |= summary.attributeDependency("id");
+    for (const RcString& id : changedIds) {
+      relations |= summary.idDependency(id);
+    }
+  }
+  return relations;
+}
+
+bool DocumentHasAnimationElements(const Registry& registry) {
+  for (const auto& [entity, type] :
+       registry.view<const components::ElementTypeComponent>().each()) {
+    const ElementType elementType = type.type();
+    if (elementType == ElementType::Animate || elementType == ElementType::AnimateMotion ||
+        elementType == ElementType::AnimateTransform || elementType == ElementType::MPath ||
+        elementType == ElementType::Set) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void MarkChangedIdEntitiesForCompositor(Registry& registry,
+                                        const std::unordered_set<Entity>& changedIdEntities,
+                                        bool subjectStyleDependsOnId) {
+  for (const Entity entity : changedIdEntities) {
+    if (!registry.valid(entity)) {
+      continue;
+    }
+    if (registry.all_of<components::RenderingInstanceComponent>(entity) ||
+        subjectStyleDependsOnId) {
+      registry.get_or_emplace<components::DirtyFlagsComponent>(entity).mark(
+          components::DirtyFlagsComponent::Style | components::DirtyFlagsComponent::RenderInstance);
+    }
+  }
+}
+
+}  // namespace
+
+void CompositorController::prepareIdEditsBeforeFrame(Registry& registry) {
+  auto* state = registry.ctx().find<components::RenderTreeState>();
+  if (state == nullptr || !state->hasChangedIds()) {
+    return;
+  }
+  if (renderer().debugGeometryOverlay()) {
+    // The debug geometry overlay renders one flat full-document frame and returns before
+    // `consumeIdEdits`; clear pending id edits here so they do not leak into a later normal frame.
+    state->changedIds.clear();
+    state->changedIdEntities.clear();
+    return;
+  }
+  if (!state->hasBeenBuilt) {
+    return;
+  }
+  const std::uint8_t selectorDeps = IdEditSelectorDependencies(registry, state->changedIds);
+  if ((selectorDeps & ~components::SelectorDependency::Subject) != 0 ||
+      DocumentHasAnimationElements(registry)) {
+    rootDirty_ = true;
+    return;
+  }
+  components::InvalidateIdRetargetedReferences(registry, state->changedIds);
+  const bool subjectStyleDependsOnId =
+      (selectorDeps & components::SelectorDependency::Subject) != 0;
+  MarkChangedIdEntitiesForCompositor(registry, state->changedIdEntities, subjectStyleDependsOnId);
+}
+
 bool CompositorController::renderFrame(const RenderViewport& viewport, CancellationToken& token,
                                        const Transform2d& surfaceFromCanvas) {
   // Stash the token where the rasterize loops can poll it via
   // `isCancelled()`. The reference is active only for this render attempt.
   cancelToken_.emplace(token);
+  prepareIdEditsBeforeFrame(document().registry());
   renderFrameImpl(viewport, surfaceFromCanvas);
   if (!token.isCancelled()) {
     recoverFailedExclusivePromotion();
@@ -2114,12 +2196,14 @@ bool CompositorController::renderFrame(const RenderViewport& viewport, Cancellat
 }
 
 void CompositorController::renderFrame(const RenderViewport& viewport) {
+  prepareIdEditsBeforeFrame(document().registry());
   renderFrameImpl(viewport, Transform2d());
   recoverFailedExclusivePromotion();
 }
 
 void CompositorController::renderFrame(const RenderViewport& viewport,
                                        const Transform2d& surfaceFromCanvas) {
+  prepareIdEditsBeforeFrame(document().registry());
   renderFrameImpl(viewport, surfaceFromCanvas);
   recoverFailedExclusivePromotion();
 }
@@ -3275,18 +3359,21 @@ size_t CompositorController::findSegmentForEntity(Entity entity) const {
 
 bool CompositorController::consumeIdEdits(Registry& registry) {
   auto* state = registry.ctx().find<components::RenderTreeState>();
-  if (state == nullptr || !state->idsChanged) {
+  if (state == nullptr || !state->hasChangedIds()) {
     return false;
   }
-  // An `id` edit marks no entity dirty, but it can retarget any paint, `<use>`, clip, mask, filter
-  // or marker reference to either id. No cached tile or layer can be trusted to still show what its
-  // references resolve to, so the composition is rebuilt; `rootDirty_` persists until a frame does
-  // that, so the edit is not lost if this frame ends early. The layer detectors must also see the
-  // restyled render tree, which rescanning them after the next prepare does; it also keeps a drag
-  // in the same frame off the transform-only fast path, which skips both.
-  rootDirty_ = true;
+  // `prepareIdEditsBeforeFrame` already marked the elements whose fragment references name a
+  // changed id (and rendered elements whose own id changed, or `rootDirty_` for non-subject
+  // selectors / SMIL animations) before `InvalidateReferenceDependents` and the dirty snapshot
+  // ran. Clear the pending id-edit record now and rescan layer detectors after the next prepare so
+  // restyled or newly-filtered layers reconcile; clearing `hintsScanned_` also keeps a drag in the
+  // same frame off the transform-only fast path.
+  if (!state->hasBeenBuilt) {
+    rootDirty_ = true;
+  }
   hintsScanned_ = false;
-  state->idsChanged = false;
+  state->changedIds.clear();
+  state->changedIdEntities.clear();
   return true;
 }
 
