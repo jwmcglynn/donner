@@ -290,7 +290,8 @@ bool IsElementType(EntityHandle entity, ElementType type) {
 /// Whether \p entity is an `image` or `foreignObject`, whose rectangle positions content in the
 /// element's own user space instead of establishing a viewBox mapping for its children.
 bool PlacesContentInUserSpace(EntityHandle entity) {
-  return entity.all_of<ImageComponent>() || IsElementType(entity, ElementType::ForeignObject);
+  return IsElementType(entity, ElementType::Image) ||
+         IsElementType(entity, ElementType::ForeignObject);
 }
 
 /// Whether \p handle uses a CSS layout box as its transform reference box (the outermost `<svg>`).
