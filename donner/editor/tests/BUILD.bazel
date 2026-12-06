@@ -42,7 +42,10 @@ exports_files(
 )
 
 exports_files(
-    ["testdata/browser/standalone_geode_browser_renderer.png"],
+    [
+        "svg_suite_animation/smil-matrix.svg",
+        "testdata/browser/standalone_geode_browser_renderer.png",
+    ],
     visibility = ["//donner/editor/wasm/tests:__pkg__"],
 )
 
