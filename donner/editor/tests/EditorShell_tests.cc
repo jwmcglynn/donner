@@ -1241,15 +1241,6 @@ public:
   static void SetMotionRecording(EditorShell& shell, bool recording) {
     shell.motionRecording_ = recording;
   }
-  static void SetAnimationPreview(EditorShell& shell, bool enabled) {
-    shell.setAnimationPreview(enabled);
-  }
-  static void RequestUndo(EditorShell& shell) {
-    shell.requestHistoryAction(EditorShell::HistoryAction::Undo);
-  }
-  static void RequestRedo(EditorShell& shell) {
-    shell.requestHistoryAction(EditorShell::HistoryAction::Redo);
-  }
 
   static void SetSidebarSnapshotRefreshPending(EditorShell& shell, bool pending) {
     shell.sidebarSnapshotRefreshPending_ = pending;
