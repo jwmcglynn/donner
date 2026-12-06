@@ -39,11 +39,12 @@ const EditorMenuNode* FindCommand(MenuBarCommand command) {
 
 TEST(EditorMenuModelTest, EverySemanticCommandAppearsOnceWithDistinctAccelerator) {
   const std::span<const EditorMenu> menus = EditorMenuModel();
-  ASSERT_EQ(menus.size(), 4u);
+  ASSERT_EQ(menus.size(), 5u);
   EXPECT_EQ(menus[0].title, "DONNER");
   EXPECT_EQ(menus[1].title, "File");
   EXPECT_EQ(menus[2].title, "Edit");
   EXPECT_EQ(menus[3].title, "View");
+  EXPECT_EQ(menus[4].title, "Window");
 
   std::vector<const EditorMenuNode*> commands;
   for (const EditorMenu& menu : menus) {

@@ -2392,6 +2392,14 @@ void SidebarPresenter::finishStrokeScalarEdit(EditorApp& liveApp, StrokeScalarFi
                                               /*preserveSelection=*/true);
 }
 
+void SidebarPresenter::renderTransformHeading(bool editable) const {
+  ImGui::Separator();
+  ImGui::TextUnformatted("Transform");
+  if (editable && animationAction_) {
+    animationAction_();
+  }
+}
+
 bool SidebarPresenter::renderTransformPanel(EditorApp* liveApp) {
   completedTransformBaseline_.reset();
   if (!inspectorSnapshot_.transform.has_value()) {
@@ -2437,8 +2445,7 @@ bool SidebarPresenter::renderTransformPanel(EditorApp* liveApp) {
       liveApp != nullptr ? liveEditable : inspectorSnapshot_.transformEditable;
   const bool decomposable = snapshotDecomposed.has_value();
 
-  ImGui::Separator();
-  ImGui::TextUnformatted("Transform");
+  renderTransformHeading(visuallyEditable);
 
   const bool canEditPosition = visuallyEditable && decomposable && bounds.has_value();
   const bool canEditWidth =

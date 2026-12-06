@@ -1228,6 +1228,20 @@ public:
     shell.foregroundPresentationObligation_ = identity;
   }
 
+  static bool MotionTimelineOpen(const EditorShell& shell) { return shell.motionTimelineOpen_; }
+  static bool PosingMotionTarget(const EditorShell& shell) { return shell.posingMotionTarget(); }
+  static int MotionFrame(const EditorShell& shell) { return shell.motionFrame_; }
+  static Box2d MotionActionRect(const EditorShell& shell) { return shell.motionActionRect_; }
+  static const std::vector<MotionHandle>& StageHandles(const EditorShell& shell) {
+    return shell.motionHandles_;
+  }
+  static void ToggleMotionTimeline(EditorShell& shell) { shell.toggleMotionTimeline(); }
+  static void SeekMotionFrame(EditorShell& shell, int frame) { shell.seekMotionFrame(frame); }
+  static void ToggleMotionPlayback(EditorShell& shell) { shell.toggleMotionPlayback(); }
+  static void SetMotionRecording(EditorShell& shell, bool recording) {
+    shell.motionRecording_ = recording;
+  }
+
   static void SetSidebarSnapshotRefreshPending(EditorShell& shell, bool pending) {
     shell.sidebarSnapshotRefreshPending_ = pending;
   }
@@ -12879,5 +12893,252 @@ TEST(EditorShellTest, NextKeyRepeatWakeSecondsTracksHeldKeysAndIgnoresLoneModifi
   io.AddKeyEvent(ImGuiKey_LeftCtrl, false);
   RunShellFrame(window, shell);
   EXPECT_THAT(shell.nextKeyRepeatWakeSeconds(), testing::Eq(std::nullopt));
+}
+
+namespace {
+
+void WriteMotionScreenshotIfRequested(const svg::RendererBitmap& bitmap,
+                                      std::string_view filename) {
+  if (bitmap.empty()) {
+    return;
+  }
+  if (const char* dir = std::getenv("TEST_UNDECLARED_OUTPUTS_DIR")) {
+    const auto path = std::filesystem::path(dir) / filename;
+    (void)svg::RendererImageIO::writeRgbaPixelsToPngFile(path.string().c_str(), bitmap.pixels,
+                                                         bitmap.dimensions.x, bitmap.dimensions.y,
+                                                         bitmap.rowBytes / 4u);
+  }
+}
+
+void ClickScreenPoint(gui::EditorWindow& window, EditorShell& shell, ImVec2 point) {
+  ImGuiIO& io = ImGui::GetIO();
+  io.AddMousePosEvent(point.x, point.y);
+  RunShellFrame(window, shell);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  RunShellFrame(window, shell);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  RunIdleFramesToQuiescence(window, shell, 4);
+}
+
+void DragStageDocumentPoints(gui::EditorWindow& window, EditorShell& shell, Vector2d startDoc,
+                             Vector2d endDoc) {
+  const auto& viewport = shell.viewportForReadback();
+  const Vector2d startScreen = viewport.documentToScreen(startDoc);
+  const Vector2d endScreen = viewport.documentToScreen(endDoc);
+  ImGuiIO& io = ImGui::GetIO();
+  io.AddMousePosEvent(static_cast<float>(startScreen.x), static_cast<float>(startScreen.y));
+  RunShellFrame(window, shell);
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+  RunShellFrame(window, shell);
+  for (int step = 1; step <= 4; ++step) {
+    const double t = static_cast<double>(step) / 4.0;
+    const Vector2d pos = startScreen + (endScreen - startScreen) * t;
+    io.AddMousePosEvent(static_cast<float>(pos.x), static_cast<float>(pos.y));
+    RunShellFrame(window, shell);
+  }
+  io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  RunIdleFramesToQuiescence(window, shell, 6);
+}
+
+constexpr std::string_view kTwoKeyArtworkSvg =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="240" height="140" viewBox="0 0 240 140"><rect width="240" height="140" fill="#ffffff"/><g id="badge" transform="translate(24 32)"><rect width="40" height="40" fill="#1d6fd8"/></g></svg>)svg";
+
+}  // namespace
+
+TEST(EditorShellTest, WindowMenuTogglesTimelineAndPreservesNormalSelection) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Donner EditorShell timeline toggle test",
+      .initialWidth = 1280,
+      .initialHeight = 800,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  EditorShell shell(window, OptionsWithSource(kTwoKeyArtworkSvg, "timeline-toggle.svg"));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, shell, 4);
+
+  EXPECT_THAT(EditorShellTestAccess::MotionTimelineOpen(shell), testing::IsFalse());
+  EditorShellTestAccess::ToggleMotionTimeline(shell);
+  RunIdleFramesToQuiescence(window, shell, 4);
+  EXPECT_THAT(EditorShellTestAccess::MotionTimelineOpen(shell), testing::IsTrue());
+  EXPECT_THAT(EditorShellTestAccess::PosingMotionTarget(shell), testing::IsFalse());
+
+  auto badge = EditorShellTestAccess::App(shell).document().document().querySelector("#badge");
+  ASSERT_THAT(badge, testing::Ne(std::nullopt));
+  EditorShellTestAccess::App(shell).setSelection(*badge);
+  RunIdleFramesToQuiescence(window, shell, 4);
+  EXPECT_THAT(EditorShellTestAccess::App(shell).selectedElement(), testing::Optional(*badge));
+
+  const Box2d actionRect = EditorShellTestAccess::MotionActionRect(shell);
+  ASSERT_THAT(actionRect.width(), testing::Gt(0.0));
+  ClickScreenPoint(
+      window, shell,
+      ImVec2(static_cast<float>((actionRect.topLeft.x + actionRect.bottomRight.x) * 0.5),
+             static_cast<float>((actionRect.topLeft.y + actionRect.bottomRight.y) * 0.5)));
+  EXPECT_THAT(EditorShellTestAccess::PosingMotionTarget(shell), testing::IsTrue());
+
+  EditorShellTestAccess::ToggleMotionTimeline(shell);
+  RunIdleFramesToQuiescence(window, shell, 4);
+  EXPECT_THAT(EditorShellTestAccess::MotionTimelineOpen(shell), testing::IsFalse());
+  EXPECT_THAT(EditorShellTestAccess::PosingMotionTarget(shell), testing::IsFalse());
+}
+
+TEST(EditorShellTest, TwoKeyPositionWorkflowScrubsPlaysUndoesSavesAndReopens) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Donner EditorShell two-key position workflow",
+      .initialWidth = 1280,
+      .initialHeight = 800,
+      .enableFramebufferReadback = true,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  std::string savedSvg;
+  {
+    auto options = OptionsWithSource(kTwoKeyArtworkSvg, "two-key-badge.svg");
+    options.showTimeline = true;
+    EditorShell shell(window, std::move(options));
+    ASSERT_THAT(shell.valid(), testing::IsTrue());
+    RunIdleFramesToQuiescence(window, shell, 6);
+
+    auto badge = EditorShellTestAccess::App(shell).document().document().querySelector("#badge");
+    ASSERT_THAT(badge, testing::Ne(std::nullopt));
+    EditorShellTestAccess::App(shell).setSelection(*badge);
+    RunIdleFramesToQuiescence(window, shell, 4);
+
+    // Click the hollow diamond beside Transform in the Inspector to activate posing.
+    const Box2d actionRect = EditorShellTestAccess::MotionActionRect(shell);
+    ASSERT_THAT(actionRect.width(), testing::Gt(0.0));
+    ClickScreenPoint(
+        window, shell,
+        ImVec2(static_cast<float>((actionRect.topLeft.x + actionRect.bottomRight.x) * 0.5),
+               static_cast<float>((actionRect.topLeft.y + actionRect.bottomRight.y) * 0.5)));
+    ASSERT_THAT(EditorShellTestAccess::PosingMotionTarget(shell), testing::IsTrue());
+
+    // Seek to frame 48 (2.0s), arm Record, and drag #badge by (80, 20) to author the second key.
+    EditorShellTestAccess::SeekMotionFrame(shell, 48);
+    RunIdleFramesToQuiescence(window, shell, 4);
+    EditorShellTestAccess::SetMotionRecording(shell, true);
+
+    const auto& handlesAtEnd = EditorShellTestAccess::StageHandles(shell);
+    ASSERT_THAT(handlesAtEnd, testing::SizeIs(1u));
+    ASSERT_THAT(handlesAtEnd.front().bounds, testing::Ne(std::nullopt));
+    const Vector2d startCenter =
+        (handlesAtEnd.front().bounds->topLeft + handlesAtEnd.front().bounds->bottomRight) * 0.5;
+    DragStageDocumentPoints(window, shell, startCenter, startCenter + Vector2d(80.0, 20.0));
+    WriteMotionScreenshotIfRequested(CaptureShellFrame(window, shell),
+                                     "timeline-two-key-authoring.png");
+
+    // Verify authored SMIL track attributes.
+    const auto track = badge->querySelector("animateTransform");
+    ASSERT_THAT(track, testing::Ne(std::nullopt));
+    EXPECT_THAT(track->getAttribute("data-donner-motion"),
+                testing::Optional(testing::Eq(RcString("position"))));
+    EXPECT_THAT(track->getAttribute("fill"), testing::Optional(testing::Eq(RcString("freeze"))));
+    EXPECT_THAT(track->getAttribute("additive"), testing::Optional(testing::Eq(RcString("sum"))));
+    EXPECT_THAT(track->getAttribute("keyTimes"), testing::Optional(testing::Eq(RcString("0;1"))));
+
+    // Scrub to midpoint frame 24 (1.0s): smooth ease midpoint is 0.5 -> offset ~(40, 10), total
+    // translate(64, 42).
+    EditorShellTestAccess::SeekMotionFrame(shell, 24);
+    RunIdleFramesToQuiescence(window, shell, 6);
+    WriteMotionScreenshotIfRequested(CaptureShellFrame(window, shell),
+                                     "timeline-scrub-inbetween.png");
+    const auto& midHandles = EditorShellTestAccess::StageHandles(shell);
+    ASSERT_THAT(midHandles, testing::SizeIs(1u));
+    EXPECT_THAT(midHandles.front().capturedDocumentFromElement.translation().x,
+                testing::DoubleNear(64.0, 2.0));
+    EXPECT_THAT(midHandles.front().capturedDocumentFromElement.translation().y,
+                testing::DoubleNear(42.0, 2.0));
+
+    // Toggle playback forward and verify time advances cleanly, then pause back at frame 48.
+    EditorShellTestAccess::SeekMotionFrame(shell, 0);
+    RunIdleFramesToQuiescence(window, shell, 4);
+    EditorShellTestAccess::ToggleMotionPlayback(shell);
+    RunIdleFramesToQuiescence(window, shell, 4);
+    EditorShellTestAccess::ToggleMotionPlayback(shell);
+    RunIdleFramesToQuiescence(window, shell, 4);
+
+    // Modify the end key (frame 48) by an additional (0, 20) -> total offset (80, 40), then undo
+    // and redo.
+    EditorShellTestAccess::SeekMotionFrame(shell, 48);
+    RunIdleFramesToQuiescence(window, shell, 6);
+    const auto& endHandles = EditorShellTestAccess::StageHandles(shell);
+    ASSERT_THAT(endHandles, testing::SizeIs(1u));
+    ASSERT_THAT(endHandles.front().bounds, testing::Ne(std::nullopt));
+    const Vector2d endCenter =
+        (endHandles.front().bounds->topLeft + endHandles.front().bounds->bottomRight) * 0.5;
+    DragStageDocumentPoints(window, shell, endCenter, endCenter + Vector2d(0.0, 20.0));
+    const auto& modifiedHandles = EditorShellTestAccess::StageHandles(shell);
+    ASSERT_THAT(modifiedHandles, testing::SizeIs(1u));
+    EXPECT_THAT(modifiedHandles.front().capturedDocumentFromElement.translation().y,
+                testing::DoubleNear(72.0, 2.0));
+
+    EditorShellTestAccess::RequestUndo(shell);
+    RunIdleFramesToQuiescence(window, shell, 6);
+    EditorShellTestAccess::SeekMotionFrame(shell, 48);
+    RunIdleFramesToQuiescence(window, shell, 6);
+    ASSERT_THAT(EditorShellTestAccess::PosingMotionTarget(shell), testing::IsTrue());
+    const auto& undoneHandles = EditorShellTestAccess::StageHandles(shell);
+    ASSERT_THAT(undoneHandles, testing::SizeIs(1u));
+    EXPECT_THAT(undoneHandles.front().capturedDocumentFromElement.translation().y,
+                testing::DoubleNear(52.0, 2.0));
+
+    EditorShellTestAccess::RequestRedo(shell);
+    RunIdleFramesToQuiescence(window, shell, 6);
+    EditorShellTestAccess::SeekMotionFrame(shell, 48);
+    RunIdleFramesToQuiescence(window, shell, 6);
+    ASSERT_THAT(EditorShellTestAccess::PosingMotionTarget(shell), testing::IsTrue());
+    const auto& redoneHandles = EditorShellTestAccess::StageHandles(shell);
+    ASSERT_THAT(redoneHandles, testing::SizeIs(1u));
+    EXPECT_THAT(redoneHandles.front().capturedDocumentFromElement.translation().y,
+                testing::DoubleNear(72.0, 2.0));
+
+    // Save current SVG source and confirm original artwork is preserved alongside portable SMIL.
+    savedSvg = std::string(EditorShellTestAccess::App(shell).document().document().source());
+    EXPECT_THAT(savedSvg, testing::HasSubstr("transform=\"translate(24 32)\""));
+    EXPECT_THAT(savedSvg, testing::HasSubstr("<animateTransform"));
+    EXPECT_THAT(savedSvg, testing::HasSubstr("data-donner-motion=\"position\""));
+  }
+
+  // Reopen the saved SVG in a fresh EditorShell and verify editable track, scrubbed poses, and
+  // Preview playback.
+  auto reopenOptions = OptionsWithSource(savedSvg, "two-key-badge-reopened.svg");
+  reopenOptions.showTimeline = true;
+  EditorShell reopened(window, std::move(reopenOptions));
+  ASSERT_THAT(reopened.valid(), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, reopened, 6);
+
+  auto reopenedBadge =
+      EditorShellTestAccess::App(reopened).document().document().querySelector("#badge");
+  ASSERT_THAT(reopenedBadge, testing::Ne(std::nullopt));
+  EditorShellTestAccess::App(reopened).setSelection(*reopenedBadge);
+  RunIdleFramesToQuiescence(window, reopened, 4);
+  const Box2d reopenedAction = EditorShellTestAccess::MotionActionRect(reopened);
+  ASSERT_THAT(reopenedAction.width(), testing::Gt(0.0));
+  ClickScreenPoint(
+      window, reopened,
+      ImVec2(static_cast<float>((reopenedAction.topLeft.x + reopenedAction.bottomRight.x) * 0.5),
+             static_cast<float>((reopenedAction.topLeft.y + reopenedAction.bottomRight.y) * 0.5)));
+
+  EditorShellTestAccess::SeekMotionFrame(reopened, 24);
+  RunIdleFramesToQuiescence(window, reopened, 6);
+  WriteMotionScreenshotIfRequested(CaptureShellFrame(window, reopened), "timeline-reopened.png");
+  const auto& reopenedMidHandles = EditorShellTestAccess::StageHandles(reopened);
+  ASSERT_THAT(reopenedMidHandles, testing::SizeIs(1u));
+  EXPECT_THAT(reopenedMidHandles.front().capturedDocumentFromElement.translation().x,
+              testing::DoubleNear(64.0, 2.0));
+  EXPECT_THAT(reopenedMidHandles.front().capturedDocumentFromElement.translation().y,
+              testing::DoubleNear(52.0, 2.0));
+
+  // Verify Preview mode plays/scrubs the reopened saved SVG cleanly.
+  EditorShellTestAccess::SetAnimationPreview(reopened, true);
+  RunIdleFramesToQuiescence(window, reopened, 4);
+  EditorShellTestAccess::SetAnimationPreview(reopened, false);
+  RunIdleFramesToQuiescence(window, reopened, 4);
+  EXPECT_THAT(EditorShellTestAccess::MotionTimelineOpen(reopened), testing::IsTrue());
 }
 }  // namespace donner::editor

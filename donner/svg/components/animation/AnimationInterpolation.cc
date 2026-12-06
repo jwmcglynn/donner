@@ -4,6 +4,8 @@
 #include <cmath>
 #include <numeric>
 
+#include "donner/base/BezierUtils.h"
+
 namespace donner::svg::components {
 namespace {
 
@@ -32,26 +34,6 @@ bool ValidSplines(std::size_t count, const AnimationInterpolation& options) {
   }
   return std::all_of(options.keySplines.begin(), options.keySplines.end(),
                      [](double value) { return std::isfinite(value) && value >= 0 && value <= 1; });
-}
-
-double Bezier(double t, double first, double second) {
-  const double inverse = 1 - t;
-  return 3 * inverse * inverse * t * first + 3 * inverse * t * t * second + t * t * t;
-}
-
-double SplineProgress(double progress, std::span<const double> controls) {
-  double low = 0;
-  double high = 1;
-  // Bisection handles flat derivatives at either endpoint without a Newton fallback.
-  for (int iteration = 0; iteration < 48; ++iteration) {
-    const double middle = (low + high) * 0.5;
-    if (Bezier(middle, controls[0], controls[2]) < progress) {
-      low = middle;
-    } else {
-      high = middle;
-    }
-  }
-  return Bezier((low + high) * 0.5, controls[1], controls[3]);
 }
 
 std::optional<AnimationSegment> PacedSegment(double progress, std::size_t count,
@@ -104,7 +86,8 @@ IntervalProgress SelectIntervalProgress(double progress, std::size_t count,
 double ApplySplineProgress(double local, std::size_t interval,
                            const AnimationInterpolation& options) {
   return options.calcMode == CalcMode::Spline
-             ? SplineProgress(local, std::span(options.keySplines).subspan(interval * 4, 4))
+             ? SampleTimingBezier(local,
+                                  std::span(options.keySplines).subspan(interval * 4).first<4>())
              : local;
 }
 

@@ -48,6 +48,7 @@
 #include "donner/editor/LayerInspectorDiagnostics.h"
 #include "donner/editor/LayersPanel.h"
 #include "donner/editor/MenuBarPresenter.h"
+#include "donner/editor/MotionTrack.h"
 #include "donner/editor/NativeDialogCoordinator.h"
 #include "donner/editor/PenTool.h"
 #include "donner/editor/RenderCoordinator.h"
@@ -139,6 +140,8 @@ struct EditorShellOptions {
   bool allowHostClipboardAccess = true;
   /// Show the in-workspace welcome and sample picker on the first frame.
   bool showWelcome = false;
+  /// Open the bottom motion dock when the initial document is ready.
+  bool showTimeline = false;
   std::string editorNoticeText;  //!< Host-provided notice displayed in the editor.
 
   /// Open a document larger than the canvas fitted to it, rather than at 100%. Replays of
@@ -565,6 +568,7 @@ private:
   void requestHistoryAction(HistoryAction action);
   void applyPendingHistoryActions();
   void applyMenuActions(const MenuBarActions& menuActions);
+  void applyWorkspacePanelActions(const MenuBarActions& menuActions);
   /// Apply canvas zoom and source font size commands from menus or keyboard shortcuts.
   /// @param actions Commands to apply.
   void applyZoomActions(const MenuBarActions& actions);
@@ -821,6 +825,61 @@ private:
   [[nodiscard]] bool previewAllowsEditing(bool allowed) const;
   void applyPreviewMenuState(MenuBarState& state) const;
   void renderAnimationPreviewControl();
+  void openRequestedMotionTimeline();
+  bool holdMotionPlayhead(double nowSeconds);
+  bool resetAnimationClockIfStale();
+  std::optional<float> nextActiveAnimationWakeSeconds();
+  float motionTimelineDockHeight(float workspaceHeight) const;
+  bool editingMotionTimeline() const { return motionTimelineOpen_ && !animationPreview_; }
+  bool animationClockActive() const { return animationPreview_ || motionTimelineOpen_; }
+  bool canToggleMotionTimeline() const;
+  void toggleMotionTimeline();
+  void clearMotionTimeline();
+  void closeMotionTimeline();
+  void resetMotionDocument();
+  void renderMotionTimeline();
+  bool stageSetKeyShortcut() const;
+  void discardStaleMotionGesture(std::uint64_t version);
+  bool ordinaryCanvasPress(bool eligible, bool selectToolActive);
+  bool showStandardCanvasChrome() const;
+  bool handleMotionStagePointer(bool eligible);
+  void drawMotionStageHandles();
+  void refreshMotionHandles();
+  void rebuildMotionHandles();
+  void beginMotionGesture(Vector2d point);
+  void updateMotionGesture(const Vector2d& point);
+  void finishMotionGesture();
+  void clearMotionGesture();
+  void applyPendingMotionKey();
+  void selectMotionTarget(svg::SVGElement target);
+  std::optional<MotionHandle> pickMotionHandle(const Vector2d& point);
+  void publishMotionGesture(const Vector2d& point);
+  void renderFrameSidebars();
+  void renderAnimateSelectionAction();
+  void updateMotionTransportFrame();
+  void handleMotionRowPress(const MotionLayer& row, bool active,
+                            const struct MotionSheetGeometry& geometry);
+  bool acceptsMotionStageInput() const;
+  void toggleSelectedMotionTarget(svg::SVGElement target, bool selected);
+  void leaveMotionTarget();
+  void syncMotionSelection();
+  bool posingMotionTarget() const { return editingMotionTimeline() && motionPoseActive_; }
+  bool hitActiveMotionTarget(const Vector2d& point) const;
+  void beginMotionDock(float width, float top, float height);
+  const MotionLayer* activeMotionLayer();
+  void stepMotionKey(const MotionLayer* active, bool forward);
+  void renderMotionRecordControl(const MotionLayer* active, float x, float y);
+  void renderMotionTransport(float width, float top, const MotionLayer* active);
+  void renderMotionLayer(std::size_t index, const struct MotionSheetGeometry& geometry);
+  void renderMotionSheet(const struct MotionSheetGeometry& geometry);
+  bool renderMotionPoseFields(const MotionLayer& layer, float fieldY, bool compact, float& x);
+  bool renderMotionEase(const MotionLayer& layer, const MotionPose& pose, float width, float x,
+                        float fieldY);
+  void renderMotionInspector(const MotionLayer* active, float width, float bottom);
+  void commitMotionPose(const MotionLayer& layer, MotionPose pose, bool ease);
+  void toggleMotionPlayback();
+  void seekMotionFrame(int frame);
+  void openMotionTimeline();
   void renderAnimationModeSegment(bool preview, const ImVec2& position, float width);
   void renderAnimationModePanel();
   [[nodiscard]] bool animationFramePresented() const;
@@ -874,6 +933,33 @@ private:
   /// One-shot host context; every frame consumes it before any early return.
   EditorFrameKind nextFrameKind_ = EditorFrameKind::Scheduled;
   bool animationPreview_ = false;
+  float motionDockHeight_ = 204.0f;
+  float motionDockTop_ = 0.0f;
+  bool motionTracksDirty_ = true;
+  std::uint64_t motionSourceVersion_ = 0;
+  std::optional<svg::SVGElement> motionCanvasSelection_;
+  std::vector<MotionLayer> motionLayers_;
+  std::vector<MotionHandle> motionHandles_;
+  std::optional<svg::SVGElement> motionHandleTarget_;
+  std::uint64_t motionHandleVersion_ = 0;
+  std::uint64_t motionHandleCapture_ = 0;
+  std::optional<MotionStageGesture> motionGesture_;
+  std::optional<Vector2d> motionPress_;
+  std::optional<PendingMotionKey> pendingMotionKey_;
+  std::shared_ptr<const svg::DonnerController::HitTestSnapshot> motionHits_;
+  std::string motionEditNotice_;
+  bool motionTimelineOpen_ = false;
+  bool motionPoseActive_ = false;
+  bool motionSelectionToSync_ = false;
+  Box2d motionActionRect_;
+  bool motionPaused_ = false;
+  bool motionRecording_ = false;
+  std::optional<double> motionSeek_;
+  std::optional<svg::SVGElement> motionTarget_;
+  int motionFrame_ = 0;
+  int motionDraftFrame_ = -1;
+  float motionOffset_[2] = {};
+  std::array<double, 4> motionCurveDraft_{};
   bool animationResetPending_ = false;
   double animationPreviewStartSeconds_ = 0.0;
   bool previewPaused_ = false;
@@ -1290,7 +1376,8 @@ private:
   std::optional<svg::SVGElement> formatBarSnapshotSelection_;
   /// Document-derived fields only; font previews and live UI handles are rebuilt per frame.
   FormatBarState formatBarSelectionSnapshot_;
-  SidebarPresenter sidebarPresenter_{[this] { renderStructuredCssInspector(); }};
+  SidebarPresenter sidebarPresenter_{[this] { renderStructuredCssInspector(); },
+                                     [this] { renderAnimateSelectionAction(); }};
   /// A loaded sample has replaced the welcome document, but Layers and Inspector have not yet
   /// captured an idle snapshot of it. Kept until refresh succeeds so a busy renderer or a
   /// trickled input transition cannot consume the only follow-up frame.

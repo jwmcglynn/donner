@@ -157,6 +157,16 @@ bool DonnerController::HitTestSnapshot::complete() const {
   return impl_->records.has_value();
 }
 
+void DonnerController::HitTestSnapshot::visitTargetBounds(
+    const std::function<void(const SVGGraphicsElement&, const Box2d&)>& visitor) const {
+  if (!impl_->records || !visitor) {
+    return;
+  }
+  for (std::size_t i = 0; i < impl_->records->size(); ++i) {
+    visitor(impl_->targets[i].element, (*impl_->records)[i].geometry.documentBounds);
+  }
+}
+
 std::optional<SVGGraphicsElement> DonnerController::HitTestSnapshot::findIntersecting(
     const Vector2d& point) const {
   if (const auto target = pointerTargetAt(point)) {

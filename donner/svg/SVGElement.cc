@@ -79,6 +79,17 @@ ParseResult<bool> TrySetCommonPresentationAttribute(const ElementAnchor& handle,
       handle, name, value);
 }
 
+/// SMIL timing attributes share the `fill` name with the paint property; route them to XML
+/// storage instead of presentation-attribute parsing on animation elements.
+bool IsTimingFill(std::string_view name, const SVGElement& element) {
+  if (name != "fill") {
+    return false;
+  }
+  const auto type = element.type();
+  return type == ElementType::Animate || type == ElementType::Set ||
+         type == ElementType::AnimateMotion || type == ElementType::AnimateTransform;
+}
+
 /// Resource colors support explicit inheritance despite their non-inherited defaults.
 bool ShouldInvalidateDescendantStyles(std::string_view name) {
   return PropertyRegistry::isPresentationAttributeInherited(name) || name == "flood-color" ||
@@ -911,6 +922,9 @@ void MarkPresentationVariableReplacement(const ElementAnchor& handle, DocumentWr
 ParseResult<bool> SVGElement::trySetPresentationAttributeWithRouter(std::string_view name,
                                                                     std::string_view value,
                                                                     StyleEditRouter route) {
+  if (IsTimingFill(name, *this)) {
+    return false;
+  }
   // A rejected probe must leave the currently presented animation untouched.
   DocumentWriteAccess probeAccess = handle_.writeAccess();
   DocumentMutationBatch mutation(probeAccess.documentState(), true);

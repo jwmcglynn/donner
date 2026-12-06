@@ -95,11 +95,12 @@ constexpr std::array kViewItems = {
     Submenu("Performance Overlay", kPerformanceItems),
 };
 
+constexpr std::array kWindowItems = {Item("Timeline", "", MenuBarCommand::ToggleTimeline)};
+
 constexpr std::array kMenus = {
-    EditorMenu{"DONNER", kDonnerItems},
-    EditorMenu{"File", kFileItems},
-    EditorMenu{"Edit", kEditItems},
-    EditorMenu{"View", kViewItems},
+    EditorMenu{"DONNER", kDonnerItems}, EditorMenu{"File", kFileItems},
+    EditorMenu{"Edit", kEditItems},     EditorMenu{"View", kViewItems},
+    EditorMenu{"Window", kWindowItems},
 };
 
 bool NativeTextCaptureDisables(MenuBarCommand command) {
@@ -155,6 +156,7 @@ std::optional<bool> ClipboardEnabled(MenuBarCommand command, const MenuBarState&
 std::optional<bool> SelectionEnabled(MenuBarCommand command, const MenuBarState& state) {
   switch (command) {
     case MenuBarCommand::ConvertTextToOutlines: return state.hasTextSelection;
+    case MenuBarCommand::ToggleTimeline: return state.canToggleTimeline;
     case MenuBarCommand::Group: return state.canGroup;
     case MenuBarCommand::Ungroup: return state.canUngroup;
     case MenuBarCommand::SelectAll: return state.sourcePaneFocused || state.hasSelectableElements;
@@ -181,6 +183,7 @@ bool CommandEnabled(MenuBarCommand command, const MenuBarState& state) {
 
 std::optional<bool> ViewCommandChecked(MenuBarCommand command, const MenuBarState& state) {
   switch (command) {
+    case MenuBarCommand::ToggleTimeline: return state.timelineOpen;
     case MenuBarCommand::ToggleSourceFocusMode: return state.sourceFocusMode;
     case MenuBarCommand::ToggleCompositorDebugPanel: return state.showCompositorDebugPanel;
     case MenuBarCommand::ToggleCompositorTileOverlay: return state.compositorTileOverlay;

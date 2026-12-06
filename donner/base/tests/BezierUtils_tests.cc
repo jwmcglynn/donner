@@ -629,4 +629,25 @@ TEST(BezierUtils, QuadraticBoundsContainsAllEvaluatedPoints) {
   }
 }
 
+TEST(BezierUtils, SampleTimingBezierHandlesLinearSmoothAndFlatEndpoints) {
+  constexpr std::array<double, 4> kLinear{0.0, 0.0, 1.0, 1.0};
+  constexpr std::array<double, 4> kSmooth{0.333333, 0.0, 0.666667, 1.0};
+  constexpr std::array<double, 4> kFlatStart{0.0, 0.0, 0.0, 1.0};
+
+  EXPECT_THAT(SampleTimingBezier(0.0, kLinear), DoubleNear(0.0, 1e-9));
+  EXPECT_THAT(SampleTimingBezier(0.25, kLinear), DoubleNear(0.25, 1e-9));
+  EXPECT_THAT(SampleTimingBezier(0.5, kLinear), DoubleNear(0.5, 1e-9));
+  EXPECT_THAT(SampleTimingBezier(1.0, kLinear), DoubleNear(1.0, 1e-9));
+
+  EXPECT_THAT(SampleTimingBezier(0.0, kSmooth), DoubleNear(0.0, 1e-9));
+  EXPECT_THAT(SampleTimingBezier(0.5, kSmooth), DoubleNear(0.5, 1e-6));
+  EXPECT_THAT(SampleTimingBezier(1.0, kSmooth), DoubleNear(1.0, 1e-9));
+  EXPECT_LT(SampleTimingBezier(0.25, kSmooth), 0.25);
+  EXPECT_GT(SampleTimingBezier(0.75, kSmooth), 0.75);
+
+  EXPECT_THAT(SampleTimingBezier(0.0, kFlatStart), DoubleNear(0.0, 1e-9));
+  EXPECT_THAT(SampleTimingBezier(1.0, kFlatStart), DoubleNear(1.0, 1e-9));
+  EXPECT_GT(SampleTimingBezier(0.5, kFlatStart), 0.5);
+}
+
 }  // namespace donner

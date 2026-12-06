@@ -1310,14 +1310,17 @@ donner_cc_library(
     name = "editor_shell",
     srcs = [
         "EditorShell.cc",
-        "SessionUiShapes.cc",
         "FillStrokeWidget.cc",
+        "MotionStage.cc",
+        "MotionTimeline.cc",
+        "SessionUiShapes.cc",
     ],
     hdrs = [
         "EditorShell.h",
-        "SessionUiShapes.h",
         "EditorShellInternal.h",
         "FillStrokeWidget.h",
+        "MotionTrack.h",
+        "SessionUiShapes.h",
     ],
     defines = select({
         ":wasm_geode_enabled": ["DONNER_EDITOR_WGPU"],

@@ -56,6 +56,10 @@ struct MenuBarState {
   /// True when the document has at least one selectable element. Enables the canvas "Select All"
   /// when the source pane is not focused.
   bool hasSelectableElements = false;
+  /// Whether the bottom motion timeline panel can be toggled in the current workspace state.
+  bool canToggleTimeline = false;
+  /// Whether the bottom motion timeline panel is currently open.
+  bool timelineOpen = false;
   /// Current visibility of the Compositor Debug Info panel (drives the View-menu
   /// checkmark). Off by default.
   bool showCompositorDebugPanel = false;
@@ -144,6 +148,8 @@ struct MenuBarActions {
   bool resetSourceFontSize = false;
   /// Request toggling source-focused editing mode.
   bool toggleSourceFocusMode = false;
+  /// Request toggling the bottom motion timeline panel via the Window menu.
+  bool toggleTimeline = false;
   /// Set when the user toggles the Compositor Debug Info panel via the View menu.
   bool toggleCompositorDebugPanel = false;
   /// Set when the user toggles compositor tile boundaries over the canvas.
@@ -199,6 +205,7 @@ enum class MenuBarCommand {
   DecreaseSourceFontSize,
   ResetSourceFontSize,
   ToggleSourceFocusMode,
+  ToggleTimeline,
   ToggleCompositorDebugPanel,
   ToggleCompositorTileOverlay,
   ToggleGeometryDebugOverlay,
