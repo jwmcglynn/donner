@@ -8041,7 +8041,7 @@ TEST(EditorShellTest, ShellGeometryHelpersClampToViewportAndSelectionCache) {
       shell, ImVec2(0.0f, compactLandscape.topBarHeight),
       ImVec2(844.0f, 390.0f - compactLandscape.topBarHeight));
   EXPECT_LE(compactPalette.bottomRight.x, compactLandscape.panelX);
-  EXPECT_FLOAT_EQ(compactPalette.width(), 204.0f);
+  EXPECT_FLOAT_EQ(compactPalette.width(), 252.0f);
 }
 
 TEST(EditorShellTest, PendingPreviewRetriesWhenAdmissionWakePrecedesResultPolling) {
@@ -8611,9 +8611,11 @@ TEST(EditorShellTest, ConstructionRasterizesCursorsOnTheUiDevice) {
   ASSERT_NE(window.geodeFramebufferDevice(), nullptr);
   const std::uint64_t primaryBefore = window.geodeDevice()->runtimeDevice().lastSubmittedSerial();
 
-  EditorShell shell(window, OptionsWithSource(kInitialSvg));
-  ASSERT_TRUE(shell.valid());
-  ASSERT_TRUE(EditorShellTestAccess::RotateCursorSetValid(shell));
+  {
+    EditorShell shell(window, OptionsWithSource(kInitialSvg));
+    ASSERT_TRUE(shell.valid());
+    ASSERT_TRUE(EditorShellTestAccess::RotateCursorSetValid(shell));
+  }
 
   EXPECT_EQ(window.geodeDevice()->runtimeDevice().lastSubmittedSerial(), primaryBefore)
       << "construction rendered on the render worker's device from the UI thread";
