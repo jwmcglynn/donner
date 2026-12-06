@@ -164,10 +164,16 @@ TEST(FilterReferenceStages, CpuLaterStagesPreserveOriginalFillAndStrokePaint) {
         std::string(stroke ? "StrokePaint" : "FillPaint") + "'/></filter>";
     auto actualDocument = instantiateSubtree(
         definitions + shape + " filter='opacity(0) url(#paint)'/>", {}, Vector2i(64, 64));
-    auto expectedDocument = instantiateSubtree(shape + "/>", {}, Vector2i(64, 64));
+    const std::string expectedFill = stroke ? "blue" : "red";
+    auto expectedDocument = instantiateSubtree(
+        "<rect x='-20' y='-10' width='100' height='84' fill='" + expectedFill + "'/>", {},
+        Vector2i(64, 64));
     ExpectBitmapsIdentical(RenderDocumentWithBackend(actualDocument, RendererBackend::TinySkia),
                            RenderDocumentWithBackend(expectedDocument, RendererBackend::TinySkia),
                            stroke ? "cpu_stage_stroke_paint" : "cpu_stage_fill_paint");
+    ExpectBitmapsIdentical(RenderDocumentWithBackend(actualDocument, ActiveRendererBackend()),
+                           RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend()),
+                           stroke ? "active_stage_stroke_paint" : "active_stage_fill_paint");
   }
 }
 

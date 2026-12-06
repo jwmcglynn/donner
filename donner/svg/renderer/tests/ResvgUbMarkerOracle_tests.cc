@@ -585,5 +585,226 @@ TEST_F(ResvgUbMarkerOracleTests, TextPathAndVerticalRotateContracts) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// ---------------------------------------------------------------------------
+// 13. Filter FillPaint and StrokePaint inputs (Filter Effects 1 section 9.2)
+// ---------------------------------------------------------------------------
+
+TEST_F(ResvgUbMarkerOracleTests, FilterFillAndStrokePaint) {
+  // 1. Solid FillPaint fills the default filter region (28, 28, 144x144 for circle r=60 at 100,100)
+  // rather than rasterizing the target circle geometry.
+  const std::string fillPath = "filters/filter/in=FillPaint.svg";
+  const RendererBitmap fillActual = renderCorpusFile(fillPath);
+  const RendererBitmap fillExpected = renderInlineWithResvgEnv(
+      R"svg(
+      <svg id="svg1" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+        <filter id="filter1" filterUnits="userSpaceOnUse" x="28" y="28" width="144" height="144">
+          <feGaussianBlur stdDeviation="4"/>
+        </filter>
+        <rect x="28" y="28" width="144" height="144" fill="seagreen" filter="url(#filter1)"/>
+        <rect id="frame" x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
+      </svg>)svg",
+      fillPath);
+  const RendererBitmap fillSourceGraphic = renderInlineWithResvgEnv(
+      ReplaceAll(readCorpusText(fillPath), R"(in="FillPaint")", R"(in="SourceGraphic")"), fillPath);
+  ExpectBitmapsDiffer(fillActual, fillSourceGraphic, "fill_paint_differs_from_source_graphic");
+  editor::tests::CompareBitmapToBitmap(fillActual, fillExpected, "fill_paint_matches_filter_region",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // 2. Solid StrokePaint fills the default filter region with the target element's stroke paint.
+  const std::string strokePath = "filters/filter/in=StrokePaint.svg";
+  const RendererBitmap strokeActual = renderCorpusFile(strokePath);
+  const RendererBitmap strokeExpected = renderInlineWithResvgEnv(
+      R"svg(
+      <svg id="svg1" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+        <filter id="filter1" filterUnits="userSpaceOnUse" x="28" y="28" width="144" height="144">
+          <feGaussianBlur stdDeviation="2"/>
+        </filter>
+        <rect x="28" y="28" width="144" height="144" fill="seagreen" filter="url(#filter1)"/>
+        <rect id="frame" x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
+      </svg>)svg",
+      strokePath);
+  const RendererBitmap strokeSourceGraphic = renderInlineWithResvgEnv(
+      ReplaceAll(readCorpusText(strokePath), R"(in="StrokePaint")", R"(in="SourceGraphic")"),
+      strokePath);
+  ExpectBitmapsDiffer(strokeActual, strokeSourceGraphic,
+                      "stroke_paint_differs_from_source_graphic");
+  editor::tests::CompareBitmapToBitmap(strokeActual, strokeExpected,
+                                       "stroke_paint_matches_filter_region",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // 3. FillPaint with objectBoundingBox linearGradient resolves gradient coordinates against the
+  // target circle's bounding box (40..160) while filling the filter region (28..172).
+  const std::string gradPath = "filters/filter/in=FillPaint-with-gradient.svg";
+  const RendererBitmap gradActual = renderCorpusFile(gradPath);
+  const RendererBitmap gradExpected = renderInlineWithResvgEnv(
+      R"svg(
+      <svg id="svg1" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+        <linearGradient id="lg1" gradientUnits="userSpaceOnUse" x1="40" y1="40" x2="160" y2="40">
+          <stop offset="0" stop-color="white"/>
+          <stop offset="1" stop-color="seagreen"/>
+        </linearGradient>
+        <filter id="filter1" filterUnits="userSpaceOnUse" x="28" y="28" width="144" height="144">
+          <feGaussianBlur stdDeviation="4"/>
+        </filter>
+        <rect x="28" y="28" width="144" height="144" fill="url(#lg1)" filter="url(#filter1)"/>
+        <rect id="frame" x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
+      </svg>)svg",
+      gradPath);
+  const RendererBitmap gradSourceGraphic = renderInlineWithResvgEnv(
+      ReplaceAll(readCorpusText(gradPath), R"(in="FillPaint")", R"(in="SourceGraphic")"), gradPath);
+  ExpectBitmapsDiffer(gradActual, gradSourceGraphic,
+                      "fill_paint_gradient_differs_from_source_graphic");
+  // WORKAROUND: #2937 objectBoundingBox maps [0, 1] through Scale(120) * Translate(40) whose
+  // 32-bit float inverse (-40.0f / 120.0f) differs from userSpaceOnUse (x - 40.0f) / 120.0f by
+  // <= 1e-7, flipping exact .5 blue-channel rounding boundaries (168 / 120 = 7 / 5) by <= 2 LSB
+  // after linearRGB Gaussian blur. Subcase 8 verifies exact bit identity without Gaussian blur.
+  editor::tests::CompareBitmapToBitmap(gradActual, gradExpected,
+                                       "fill_paint_gradient_matches_filter_region",
+                                       editor::tests::ApprovedPixelToleranceParams(0.01f, 0, true));
+
+  // 4. FillPaint with pattern fills the filter region with the target's pattern.
+  const std::string patPath = "filters/filter/in=FillPaint-with-pattern.svg";
+  const RendererBitmap patActual = renderCorpusFile(patPath);
+  const RendererBitmap patExpected = renderInlineWithResvgEnv(
+      R"svg(
+      <svg id="svg1" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+        <pattern id="patt1" patternUnits="userSpaceOnUse" width="20" height="20">
+          <rect id="rect1" x="0" y="0" width="10" height="10" fill="grey"/>
+          <rect id="rect2" x="10" y="10" width="10" height="10" fill="seagreen"/>
+        </pattern>
+        <filter id="filter1" filterUnits="userSpaceOnUse" x="28" y="28" width="144" height="144">
+          <feGaussianBlur stdDeviation="1"/>
+        </filter>
+        <rect x="28" y="28" width="144" height="144" fill="url(#patt1)" filter="url(#filter1)"/>
+        <rect id="frame" x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
+      </svg>)svg",
+      patPath);
+  editor::tests::CompareBitmapToBitmap(patActual, patExpected,
+                                       "fill_paint_pattern_matches_filter_region",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // 5. FillPaint with target on <g> resolves the group's own fill across the group's filter region.
+  const std::string targetOnGPath = "filters/filter/in=FillPaint-with-target-on-g.svg";
+  editor::tests::CompareBitmapToBitmap(renderCorpusFile(targetOnGPath), patExpected,
+                                       "fill_paint_target_on_g_matches_pattern_region",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // 6. FillPaint on <g> without children resolves the group's pattern across its userSpaceOnUse
+  // filter region (20, 20, 160x160).
+  const std::string emptyGPath = "filters/filter/in=FillPaint-on-g-without-children.svg";
+  const RendererBitmap emptyGActual = renderCorpusFile(emptyGPath);
+  const RendererBitmap emptyGExpected = renderInlineWithResvgEnv(
+      R"svg(
+      <svg id="svg1" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+        <pattern id="patt1" patternUnits="userSpaceOnUse" width="20" height="20">
+          <rect id="rect1" x="0" y="0" width="10" height="10" fill="grey"/>
+          <rect id="rect2" x="10" y="10" width="10" height="10" fill="green"/>
+        </pattern>
+        <filter id="filter1" filterUnits="userSpaceOnUse" x="20" y="20" width="160" height="160">
+          <feGaussianBlur stdDeviation="1"/>
+        </filter>
+        <rect x="20" y="20" width="160" height="160" fill="url(#patt1)" filter="url(#filter1)"/>
+        <rect id="frame" x="1" y="1" width="198" height="198" fill="none" stroke="black"/>
+      </svg>)svg",
+      emptyGPath);
+  const RendererBitmap emptyFrame = renderInlineWithResvgEnv(kEmptyFrame200, emptyGPath);
+  ExpectBitmapsDiffer(emptyGActual, emptyFrame, "fill_paint_empty_g_is_not_blank");
+  editor::tests::CompareBitmapToBitmap(emptyGActual, emptyGExpected,
+                                       "fill_paint_empty_g_matches_filter_region",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // 7. Pattern resolved on a filtered <g> for FillPaint must not leak onto a child with solid fill.
+  const RendererBitmap groupChildActual = renderInlineWithResvgEnv(
+      R"svg(
+      <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+        <pattern id="patt1" patternUnits="userSpaceOnUse" width="20" height="20">
+          <rect x="0" y="0" width="20" height="20" fill="blue"/>
+        </pattern>
+        <filter id="filter1" filterUnits="userSpaceOnUse" x="20" y="20" width="160" height="160">
+          <feMerge>
+            <feMergeNode in="FillPaint"/>
+            <feMergeNode in="SourceGraphic"/>
+          </feMerge>
+        </filter>
+        <g fill="url(#patt1)" filter="url(#filter1)">
+          <rect x="60" y="60" width="80" height="80" fill="red"/>
+        </g>
+      </svg>)svg",
+      targetOnGPath);
+  const RendererBitmap groupChildExpected = renderInlineWithResvgEnv(
+      R"svg(
+      <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+        <rect x="20" y="20" width="160" height="160" fill="blue"/>
+        <rect x="60" y="60" width="80" height="80" fill="red"/>
+      </svg>)svg",
+      targetOnGPath);
+  editor::tests::CompareBitmapToBitmap(groupChildActual, groupChildExpected,
+                                       "fill_paint_group_pattern_does_not_leak_to_child",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // 8. objectBoundingBox gradient in FillPaint still resolves against the target element's
+  // bounding box when both filterUnits and primitiveUnits are userSpaceOnUse.
+  const RendererBitmap userSpaceGradActual = renderInlineWithResvgEnv(
+      R"svg(
+      <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+        <linearGradient id="lg1">
+          <stop offset="0" stop-color="white"/>
+          <stop offset="1" stop-color="seagreen"/>
+        </linearGradient>
+        <filter id="filter1" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse"
+                x="20" y="20" width="160" height="160">
+          <feOffset in="FillPaint"/>
+        </filter>
+        <rect x="60" y="60" width="80" height="80" fill="url(#lg1)" filter="url(#filter1)"/>
+      </svg>)svg",
+      gradPath);
+  const RendererBitmap userSpaceGradExpected = renderInlineWithResvgEnv(
+      R"svg(
+      <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+        <linearGradient id="lg1" gradientUnits="userSpaceOnUse" x1="60" y1="60" x2="140" y2="60">
+          <stop offset="0" stop-color="white"/>
+          <stop offset="1" stop-color="seagreen"/>
+        </linearGradient>
+        <rect x="20" y="20" width="160" height="160" fill="url(#lg1)"/>
+      </svg>)svg",
+      gradPath);
+  editor::tests::CompareBitmapToBitmap(userSpaceGradActual, userSpaceGradExpected,
+                                       "fill_paint_obb_gradient_with_userspace_filter_units",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // 9. Degenerate (width=0) child pattern must not inherit a filtered ancestor <g>'s staged
+  // pattern tile.
+  const RendererBitmap degenerateChildActual = renderInlineWithResvgEnv(
+      R"svg(
+      <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+        <pattern id="patt1" patternUnits="userSpaceOnUse" width="20" height="20">
+          <rect x="0" y="0" width="20" height="20" fill="blue"/>
+        </pattern>
+        <pattern id="patt2" patternUnits="userSpaceOnUse" width="0" height="20">
+          <rect x="0" y="0" width="20" height="20" fill="red"/>
+        </pattern>
+        <filter id="filter1" filterUnits="userSpaceOnUse" x="20" y="20" width="160" height="160">
+          <feMerge>
+            <feMergeNode in="FillPaint"/>
+            <feMergeNode in="SourceGraphic"/>
+          </feMerge>
+        </filter>
+        <g fill="url(#patt1)" filter="url(#filter1)">
+          <rect x="60" y="60" width="80" height="80" fill="url(#patt2) green"/>
+        </g>
+      </svg>)svg",
+      targetOnGPath);
+  const RendererBitmap degenerateChildExpected = renderInlineWithResvgEnv(
+      R"svg(
+      <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+        <rect x="20" y="20" width="160" height="160" fill="blue"/>
+        <rect x="60" y="60" width="80" height="80" fill="green"/>
+      </svg>)svg",
+      targetOnGPath);
+  editor::tests::CompareBitmapToBitmap(degenerateChildActual, degenerateChildExpected,
+                                       "fill_paint_degenerate_child_pattern_does_not_inherit_group",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

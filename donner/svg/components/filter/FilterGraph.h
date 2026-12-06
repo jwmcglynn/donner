@@ -740,6 +740,10 @@ struct FilterGraph {
   /// Set by the renderer driver before passing to the renderer.
   std::optional<Box2d> elementBoundingBox;
 
+  /// Bounding box of the referencing element for `FillPaint` and `StrokePaint` paint-server
+  /// coordinate resolution (`objectBoundingBox` gradients), independent of `primitiveUnits`.
+  std::optional<Box2d> paintBoundingBox;
+
   /// The filter region in user-space coordinates.
   std::optional<Box2d> filterRegion;
 
@@ -814,19 +818,43 @@ inline std::uint64_t GpuConvolveKernelBytes(const FilterPrimitive& primitive) {
   return values <= kMaximumFilterKernelValues ? values * sizeof(float) : 0;
 }
 
-/// Float textures the backdrop inputs of \p graph may hold: BackgroundImage and the
-/// BackgroundAlpha derived from it, each possibly in both color representations.
-inline std::uint64_t GpuBackdropFloatTextures(const FilterGraph& graph) {
-  bool image = false;
-  bool alpha = false;
+/// Standard filter inputs that a graph reads, other than SourceGraphic.
+struct FilterStandardInputUsage {
+  bool sourceAlpha = false;      //!< Some node reads SourceAlpha.
+  bool fillPaint = false;        //!< Some node reads FillPaint.
+  bool strokePaint = false;      //!< Some node reads StrokePaint.
+  bool backgroundImage = false;  //!< Some node reads BackgroundImage.
+  bool backgroundAlpha = false;  //!< Some node reads BackgroundAlpha.
+
+  /// Whether the graph reads the backdrop in either form, which needs a backdrop capture.
+  [[nodiscard]] bool readsBackdrop() const { return backgroundImage || backgroundAlpha; }
+};
+
+/// Collects the standard inputs retained by a filter execution.
+inline FilterStandardInputUsage StandardInputUsage(const FilterGraph& graph) {
+  FilterStandardInputUsage result;
   for (const FilterNode& node : graph.nodes) {
     for (const FilterInput& input : node.inputs) {
-      const auto* standard = std::get_if<FilterStandardInput>(&input.value);
-      image |= standard && *standard == FilterStandardInput::BackgroundImage;
-      alpha |= standard && *standard == FilterStandardInput::BackgroundAlpha;
+      if (const auto* standard = std::get_if<FilterStandardInput>(&input.value)) {
+        result.sourceAlpha |= *standard == FilterStandardInput::SourceAlpha;
+        result.fillPaint |= *standard == FilterStandardInput::FillPaint;
+        result.strokePaint |= *standard == FilterStandardInput::StrokePaint;
+        result.backgroundImage |= *standard == FilterStandardInput::BackgroundImage;
+        result.backgroundAlpha |= *standard == FilterStandardInput::BackgroundAlpha;
+      }
     }
   }
-  return 2 * static_cast<std::uint64_t>(image || alpha) + 2 * static_cast<std::uint64_t>(alpha);
+  return result;
+}
+
+/// Float textures the auxiliary standard inputs of \p graph may hold: BackgroundImage,
+/// BackgroundAlpha, FillPaint, and StrokePaint, each possibly in both color representations.
+inline std::uint64_t GpuBackdropFloatTextures(const FilterGraph& graph) {
+  const FilterStandardInputUsage usage = StandardInputUsage(graph);
+  return 2 * static_cast<std::uint64_t>(usage.readsBackdrop()) +
+         2 * static_cast<std::uint64_t>(usage.backgroundAlpha) +
+         2 * static_cast<std::uint64_t>(usage.fillPaint) +
+         2 * static_cast<std::uint64_t>(usage.strokePaint);
 }
 
 /// Derives a byte-format-aware bound without allocating or changing the CPU filter model.
@@ -1067,35 +1095,6 @@ inline bool InitializeFilterWork(const FilterGraph& graph, std::uint64_t pixelCo
   }
   workUnits = pixelCount * 2;
   return true;
-}
-
-/// Standard filter inputs that a graph reads, other than SourceGraphic.
-struct FilterStandardInputUsage {
-  bool sourceAlpha = false;      //!< Some node reads SourceAlpha.
-  bool fillPaint = false;        //!< Some node reads FillPaint.
-  bool strokePaint = false;      //!< Some node reads StrokePaint.
-  bool backgroundImage = false;  //!< Some node reads BackgroundImage.
-  bool backgroundAlpha = false;  //!< Some node reads BackgroundAlpha.
-
-  /// Whether the graph reads the backdrop in either form, which needs a backdrop capture.
-  [[nodiscard]] bool readsBackdrop() const { return backgroundImage || backgroundAlpha; }
-};
-
-/// Collects the standard inputs retained by a CPU filter execution.
-inline FilterStandardInputUsage StandardInputUsage(const FilterGraph& graph) {
-  FilterStandardInputUsage result;
-  for (const FilterNode& node : graph.nodes) {
-    for (const FilterInput& input : node.inputs) {
-      if (const auto* standard = std::get_if<FilterStandardInput>(&input.value)) {
-        result.sourceAlpha |= *standard == FilterStandardInput::SourceAlpha;
-        result.fillPaint |= *standard == FilterStandardInput::FillPaint;
-        result.strokePaint |= *standard == FilterStandardInput::StrokePaint;
-        result.backgroundImage |= *standard == FilterStandardInput::BackgroundImage;
-        result.backgroundAlpha |= *standard == FilterStandardInput::BackgroundAlpha;
-      }
-    }
-  }
-  return result;
 }
 
 /// Computes one CPU primitive's transient float-buffer demand.

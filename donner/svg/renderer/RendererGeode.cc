@@ -1457,17 +1457,22 @@ struct GeodeBackdropCapture {
   uint64_t surfaces = 0;  ///< Surfaces those textures occupy.
 };
 
-/// Plans the backdrop copy with the capture's layout, and the tile buffer a tiled execution
-/// copies each tile of it into, when \p filterGraph reads the backdrop.
+/// Plans the auxiliary capture copies (backdrop, FillPaint, StrokePaint) with the capture's layout,
+/// and the tile buffers a tiled execution copies each tile of them into.
 GeodeBackdropCapture PlanGeodeBackdropCapture(const components::FilterGraph& filterGraph,
                                               const geode::FilterTilePlan& plan) {
-  if (!components::StandardInputUsage(filterGraph).readsBackdrop()) {
+  const components::FilterStandardInputUsage usage = components::StandardInputUsage(filterGraph);
+  const uint32_t auxiliaryCount = static_cast<uint32_t>(usage.readsBackdrop()) +
+                                  static_cast<uint32_t>(usage.fillPaint) +
+                                  static_cast<uint32_t>(usage.strokePaint);
+  if (auxiliaryCount == 0) {
     return {};
   }
-  GeodeBackdropCapture capture{uint64_t{plan.width} * plan.height * 4, 1};
+  GeodeBackdropCapture capture{uint64_t{plan.width} * plan.height * 4 * auxiliaryCount,
+                               auxiliaryCount};
   if (plan.tiles > 1) {
-    capture.bytes += plan.pixels() * 4;
-    ++capture.surfaces;
+    capture.bytes += plan.pixels() * 4 * auxiliaryCount;
+    capture.surfaces += auxiliaryCount;
   }
   return capture;
 }
@@ -1499,7 +1504,13 @@ GeodeFilterPlan PlanGeodeFilter(const components::FilterGraph& filterGraph,
       result.localPlan ? uint64_t{result.localPlan->width} * result.localPlan->height : 0;
   const uint64_t bufferPixels =
       static_cast<std::uint64_t>(buffer.width) * static_cast<std::uint64_t>(buffer.height);
-  const GeodeBackdropCapture backdrop = PlanGeodeBackdropCapture(filterGraph, result.plan);
+  GeodeBackdropCapture backdrop = PlanGeodeBackdropCapture(filterGraph, result.plan);
+  if (result.localPlan) {
+    const GeodeBackdropCapture localBackdrop =
+        PlanGeodeBackdropCapture(filterGraph, *result.localPlan);
+    backdrop.bytes = std::max(backdrop.bytes, localBackdrop.bytes);
+    backdrop.surfaces = std::max(backdrop.surfaces, localBackdrop.surfaces);
+  }
   result.captureBytes =
       bufferPixels * 4 + localPixels * 4 + result.bounds.additionalTextureBytes + backdrop.bytes;
   uint64_t graphWork = 0;
@@ -2878,6 +2889,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     gpu::TextureViewRef tileView;
     Vector2d rasterTileSize;
     Transform2d targetFromRaster;
+    bool boundToPaint = false;
+    Entity boundPatternEntity = entt::null;
   };
   static_assert(!std::is_copy_constructible_v<PatternPaintSlot>,
                 "A copyable pattern paint slot would let a container copy its tile handle.");
@@ -2975,7 +2988,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// Start a frame's bookkeeping of retained views: views the finished frame did not use are
   /// dropped.
   void beginFrameRetainedViews() {
-    patternTileViews.beginFrame([](const gpu::ResourceIdentity&) {});
+    patternTileViews.beginFrame([this](const gpu::ResourceIdentity& view) {
+      filterPaintInputs.releaseBindingsOfPatternView(view);
+    });
     clipMaskViews.beginFrame([this](const gpu::ResourceIdentity& view) {
       releaseCompositeBindingsOfClipMaskView(view);
     });
@@ -3724,6 +3739,81 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// Composites of the `<mask>` contents a frame draws through their masks, in the order the frame
   /// pops the masks. Both textures of such a composite are drawn by the frame that composites them.
   RetainedCompositeSequence maskComposites;
+
+  /// Retained encodes and GPU-resident slots for `FillPaint` / `StrokePaint` filter-region quads
+  /// recorded in frame order, so unchanged frames reuse their geometry and bind groups without
+  /// re-encoding or uploading per frame.
+  struct RetainedFilterPaintInputSequence {
+    /// Most entries kept across frames; draws past this cap fall back to per-frame arena uploads.
+    static constexpr size_t kMaxEntries = RendererSurfaceBudget::kMaximumSurfaces;
+
+    struct Entry {
+      Box2d filterRegion;
+      uint64_t toleranceBits = 0;
+      Path regionPath;
+      geode::EncodedPath encoded;
+      geode::GeodeResidentSlot slot;
+      geode::GeodeResidentGradientSlot gradientSlot;
+    };
+
+    std::vector<std::unique_ptr<Entry>> entries;
+    std::shared_ptr<geode::GeodeResidentSlab> slab;
+    size_t claimedThisFrame = 0;
+
+    static void releaseEntryPatternBinding(Entry& entry) {
+      // INVARIANT: Drop the bind group before its pattern TextureView/Texture is destroyed.
+      entry.slot.bindGroup = gpu::BindGroup();
+      entry.slot.boundPatternView = gpu::TextureViewRef();
+    }
+
+    void dropUnclaimed() {
+      while (entries.size() > claimedThisFrame) {
+        if (entries.back()) {
+          releaseGradientRamp(&entries.back()->gradientSlot);
+        }
+        entries.pop_back();
+      }
+    }
+
+    void beginFrame() {
+      dropUnclaimed();
+      claimedThisFrame = 0;
+    }
+
+    void clear() {
+      for (std::unique_ptr<Entry>& entry : entries) {
+        if (entry) {
+          releaseGradientRamp(&entry->gradientSlot);
+        }
+      }
+      entries.clear();
+      slab.reset();
+      claimedThisFrame = 0;
+    }
+
+    void releaseBindingsOfPatternView(const gpu::ResourceIdentity& view) {
+      for (std::unique_ptr<Entry>& entry : entries) {
+        if (!entry || !entry->slot.boundPatternView.isValid()) {
+          continue;
+        }
+        const gpu::ResourceIdentity bound{entry->slot.boundPatternView.slotIndex(),
+                                          entry->slot.boundPatternView.generation()};
+        if (bound == view) {
+          releaseEntryPatternBinding(*entry);
+        }
+      }
+    }
+
+    void releasePatternBindings() {
+      for (std::unique_ptr<Entry>& entry : entries) {
+        if (entry && entry->slot.boundPatternView.isValid()) {
+          releaseEntryPatternBinding(*entry);
+        }
+      }
+    }
+  };
+  /// Resident filter-region quads for `FillPaint` and `StrokePaint` inputs, in frame order.
+  RetainedFilterPaintInputSequence filterPaintInputs;
   /// Set by a pool trim to nothing while a frame records; the frame's end then releases every
   /// retained composite entry.
   bool releaseRetainedCompositesAtFrameEnd = false;
@@ -3738,6 +3828,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     for (RetainedCompositeSequence* sequence : retainedCompositeSequences()) {
       sequence->clear();
     }
+    filterPaintInputs.clear();
   }
 
   /// Start counting a new frame's entries in every sequence, dropping any the last frame did not
@@ -3745,6 +3836,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   void beginFrameRetainedComposites() {
     for (RetainedCompositeSequence* sequence : retainedCompositeSequences()) {
       sequence->beginFrame();
+    }
+    filterPaintInputs.beginFrame();
+    if (filterPaintInputs.slab && device &&
+        device->oldestOpenFrameGeneration() >= currentFrameIndex) {
+      filterPaintInputs.slab->beginFrame(currentFrameIndex);
     }
   }
 
@@ -3771,6 +3867,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     for (RetainedCompositeSequence* sequence : retainedCompositeSequences()) {
       sequence->dropUnclaimed();
     }
+    filterPaintInputs.dropUnclaimed();
   }
 
   /// Release the bind group of every retained composite that names the clip-mask view \p view,
@@ -3795,7 +3892,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     for (RetainedCompositeSequence* sequence : retainedCompositeSequences()) {
       sequence->releaseViewsOf(texture);
     }
-    patternTileViews.forget(texture, [](const gpu::ResourceIdentity&) {});
+    patternTileViews.forget(texture, [this](const gpu::ResourceIdentity& view) {
+      filterPaintInputs.releaseBindingsOfPatternView(view);
+    });
     clipMaskViews.forget(texture, [this](const gpu::ResourceIdentity& view) {
       releaseCompositeBindingsOfClipMaskView(view);
     });
@@ -3808,6 +3907,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     for (RetainedCompositeSequence* sequence : retainedCompositeSequences()) {
       sequence->releaseAllViews();
     }
+    filterPaintInputs.releasePatternBindings();
     patternTileViews.clear();
     clipMaskViews.clear();
   }
@@ -3978,6 +4078,12 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     /// BackgroundImage input in the capture's texel layout, when the graph reads the backdrop.
     gpu::Texture backdropTexture;
     gpu::TextureDescriptor backdropDesc = {};
+    /// Pre-rasterized FillPaint input in the capture's texel layout, when the graph reads it.
+    gpu::Texture fillPaintTexture;
+    gpu::TextureDescriptor fillPaintDesc = {};
+    /// Pre-rasterized StrokePaint input in the capture's texel layout, when the graph reads it.
+    gpu::Texture strokePaintTexture;
+    gpu::TextureDescriptor strokePaintDesc = {};
     std::vector<ClipStackEntry> savedClipStack;
     bool allocationRejected = false;
   };
@@ -4679,6 +4785,206 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     ++rejectedFilterDepth;
   }
 
+  /// Returns the referenced pattern entity when \p server points to a valid pattern, else null.
+  static Entity patternEntityOf(const components::ResolvedPaintServer& server) {
+    const auto* ref = std::get_if<components::PaintResolvedReference>(&server);
+    if (ref != nullptr && ref->reference.handle.valid() &&
+        ref->reference.handle.all_of<components::ComputedPatternComponent>()) {
+      return ref->reference.handle.entity();
+    }
+    return entt::null;
+  }
+
+  /// Ensures the retained filter-paint slab exists and merges deferred frees when safe.
+  void ensureFilterPaintInputSlab() {
+    if (!filterPaintInputs.slab) {
+      filterPaintInputs.slab = std::make_shared<geode::GeodeResidentSlab>(
+          device->deviceId(), device->handleRetirement());
+    }
+    if (device->oldestOpenFrameGeneration() >= currentFrameIndex) {
+      filterPaintInputs.slab->beginFrame(currentFrameIndex);
+    }
+  }
+
+  /// Releases any gradient ramp held by \p slot before replacing or clearing it.
+  static void clearFilterPaintEntry(
+      std::unique_ptr<RetainedFilterPaintInputSequence::Entry>& slot) {
+    if (slot) {
+      releaseGradientRamp(&slot->gradientSlot);
+      slot.reset();
+    }
+  }
+
+  /// Claims a retained filter-region quad entry for `recordFilterPaintInput`, encoding on miss.
+  /// Sets \p rejected when the geometry budget or path encoder refuses the quad.
+  RetainedFilterPaintInputSequence::Entry* claimFilterPaintInput(const Box2d& filterRegion,
+                                                                 bool& rejected) {
+    if (geometryBudget->rejected()) {
+      rejected = true;
+      return nullptr;
+    }
+    if (filterPaintInputs.claimedThisFrame >= RetainedFilterPaintInputSequence::kMaxEntries) {
+      return nullptr;
+    }
+    ensureFilterPaintInputSlab();
+    const size_t index = filterPaintInputs.claimedThisFrame++;
+    if (index >= filterPaintInputs.entries.size()) {
+      filterPaintInputs.entries.resize(index + 1u);
+    }
+    const uint64_t toleranceBits =
+        geode::GlyphGeometryKey::bits(geode::FillCubicToleranceFor(deviceFromLocalTransform));
+    std::unique_ptr<RetainedFilterPaintInputSequence::Entry>& slot =
+        filterPaintInputs.entries[index];
+    if (slot && slot->filterRegion == filterRegion && slot->toleranceBits == toleranceBits) {
+      return slot.get();
+    }
+    Path regionPath = PathBuilder().addRect(filterRegion).build();
+    geode::EncodedPath encoded = encodeAtDeviceTolerance(regionPath, FillRule::NonZero);
+    clearFilterPaintEntry(slot);
+    if (encoded.rejected()) {
+      geometryBudget->reject();
+      rejected = true;
+      return nullptr;
+    }
+    slot = std::make_unique<RetainedFilterPaintInputSequence::Entry>();
+    slot->filterRegion = filterRegion;
+    slot->toleranceBits = toleranceBits;
+    slot->regionPath = std::move(regionPath);
+    slot->encoded = std::move(encoded);
+    slot->slot.slab = filterPaintInputs.slab;
+    slot->gradientSlot.slab = filterPaintInputs.slab;
+    return slot.get();
+  }
+
+  struct FilterPaintSource {
+    const std::optional<PatternPaintSlot>& patternSlot;
+    const components::ResolvedPaintServer& server;
+    double opacity = 1.0;
+  };
+
+  FilterPaintSource selectFilterPaintSource(bool forStroke) const {
+    if (forStroke) {
+      return {patternStrokePaint, paint.stroke, paint.strokeOpacity};
+    }
+    return {patternFillPaint, paint.fill, paint.fillOpacity};
+  }
+
+  /// Emits the fill or stroke paint across \p filterRegion using \p entry when resident.
+  void drawFilterPaintRegion(const Box2d& filterRegion, const Box2d& objectBounds, bool forStroke,
+                             RetainedFilterPaintInputSequence::Entry* entry) {
+    Path fallbackRegionPath;
+    const Path* regionPath = &fallbackRegionPath;
+    const geode::EncodedPath* encoded = nullptr;
+    geode::GeodeResidentSlot* residentSlot = nullptr;
+    geode::GeodeResidentGradientSlot* gradientSlot = nullptr;
+    if (entry != nullptr) {
+      regionPath = &entry->regionPath;
+      encoded = &entry->encoded;
+      residentSlot = &entry->slot;
+      gradientSlot = &entry->gradientSlot;
+    } else {
+      fallbackRegionPath = PathBuilder().addRect(filterRegion).build();
+    }
+    const FilterPaintSource source = selectFilterPaintSource(forStroke);
+    if (source.patternSlot.has_value() && patternEntityOf(source.server) != entt::null) {
+      releaseGradientRamp(gradientSlot);
+      syncTransform();
+      emitPatternFill(*regionPath, FillRule::NonZero,
+                      buildPatternPaint(*source.patternSlot, source.opacity), encoded,
+                      residentSlot);
+      return;
+    }
+    const bool isPaintRef =
+        std::holds_alternative<components::PaintResolvedReference>(source.server);
+    if (!isPaintRef) {
+      releaseGradientRamp(gradientSlot);
+    }
+    Path boundsPath;
+    if (!objectBounds.isEmpty() && isPaintRef) {
+      boundsPath = PathBuilder().addRect(objectBounds).build();
+    }
+    drawPaintedPathAgainst(boundsPath, *regionPath, source.server, source.opacity,
+                           FillRule::NonZero, encoded, residentSlot, gradientSlot);
+  }
+
+  /// Rasterizes the target element's fill or stroke paint across \p filterRegion into \p paintTex
+  /// on the GPU without consuming any staged pattern tile slot.
+  void recordFilterPaintInput(const gpu::Texture& paintTex, const gpu::Extent2d& extent,
+                              const Box2d& filterRegion, const Box2d& objectBounds,
+                              const Transform2d& captureFromFilter, bool forStroke) {
+    auto paintEncoder = std::make_unique<geode::GeoEncoder>(
+        *device, *pipeline, *gradientPipeline, *imagePipeline, paintTex, extent, *frameGpuEncoder);
+    configurePathEncoder(*paintEncoder, /*collectGeometry=*/false);
+    paintEncoder->clear(css::RGBA(0, 0, 0, 0));
+
+    const gpu::Texture savedTarget = aliasOf(target);
+    const Transform2d savedTransform = deviceFromLocalTransform;
+    std::vector<ClipStackEntry> savedClips = std::move(clipStack);
+    clipStack.clear();
+
+    target = aliasOf(paintTex);
+    deviceFromLocalTransform = captureFromFilter;
+    encoder = std::move(paintEncoder);
+
+    bool rejected = false;
+    RetainedFilterPaintInputSequence::Entry* entry = claimFilterPaintInput(filterRegion, rejected);
+    if (!rejected) {
+      drawFilterPaintRegion(filterRegion, objectBounds, forStroke, entry);
+    }
+
+    encoder->finish();
+    retireFinishedEncoder(std::move(encoder));
+    target = aliasOf(savedTarget);
+    deviceFromLocalTransform = savedTransform;
+    clipStack = std::move(savedClips);
+  }
+
+  /// Acquires an optional auxiliary filter input texture when \p needed is true.
+  bool acquireOptionalFilterInput(bool needed, const char* label, const gpu::Extent2d& size,
+                                  gpu::Texture& outTexture, gpu::TextureDescriptor& outDesc) {
+    if (!needed) {
+      return true;
+    }
+    outDesc = {label, size, gpuTextureFormat(),
+               gpu::TextureUsage::RenderAttachment | gpu::TextureUsage::Sampled |
+                   gpu::TextureUsage::CopySrc | gpu::TextureUsage::CopyDst};
+    outTexture = acquireTexture(outDesc);
+    return outTexture.isValid();
+  }
+
+  /// Acquires all optional auxiliary filter inputs (backdrop, FillPaint, StrokePaint) for \p frame.
+  bool acquireFilterAuxiliaryInputs(const components::FilterStandardInputUsage& usage,
+                                    const gpu::Extent2d& size, FilterStackFrame& frame) {
+    if (acquireOptionalFilterInput(usage.readsBackdrop(), "RendererGeodeFilterBackdrop", size,
+                                   frame.backdropTexture, frame.backdropDesc) &&
+        acquireOptionalFilterInput(usage.fillPaint, "RendererGeodeFilterFillPaint", size,
+                                   frame.fillPaintTexture, frame.fillPaintDesc) &&
+        acquireOptionalFilterInput(usage.strokePaint, "RendererGeodeFilterStrokePaint", size,
+                                   frame.strokePaintTexture, frame.strokePaintDesc)) {
+      return true;
+    }
+    releaseTextureAtFrameEnd(std::move(frame.strokePaintTexture), frame.strokePaintDesc);
+    releaseTextureAtFrameEnd(std::move(frame.fillPaintTexture), frame.fillPaintDesc);
+    releaseTextureAtFrameEnd(std::move(frame.backdropTexture), frame.backdropDesc);
+    return false;
+  }
+
+  /// Populates any acquired `FillPaint` / `StrokePaint` textures on \p frame on the GPU.
+  void populateFilterPaintInputs(const FilterStackFrame& frame) {
+    const Transform2d paintCaptureFromFilter = frame.deviceFromFilter * captureFromParent(frame);
+    const Box2d objectBounds = frame.filterGraph.paintBoundingBox.value_or(
+        frame.filterGraph.elementBoundingBox.value_or(Box2d()));
+    if (frame.fillPaintTexture.isValid()) {
+      recordFilterPaintInput(frame.fillPaintTexture, frame.fillPaintDesc.size, frame.filterRegion,
+                             objectBounds, paintCaptureFromFilter, /*forStroke=*/false);
+    }
+    if (frame.strokePaintTexture.isValid()) {
+      recordFilterPaintInput(frame.strokePaintTexture, frame.strokePaintDesc.size,
+                             frame.filterRegion, objectBounds, paintCaptureFromFilter,
+                             /*forStroke=*/true);
+    }
+  }
+
   bool beginFilterCapture(const components::FilterGraph& filterGraph,
                           const GeodeFilterAdmission& admission,
                           const Transform2d& deviceFromFilter) {
@@ -4699,22 +5005,18 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (!layerTexture.isValid()) {
       return false;
     }
-    const bool readsBackdrop = components::StandardInputUsage(filterGraph).readsBackdrop();
-    const gpu::TextureDescriptor backdropDesc{
-        "RendererGeodeFilterBackdrop", textureDesc.size, gpuTextureFormat(),
-        gpu::TextureUsage::RenderAttachment | gpu::TextureUsage::Sampled |
-            gpu::TextureUsage::CopySrc | gpu::TextureUsage::CopyDst};
-    gpu::Texture backdropTexture = readsBackdrop ? acquireTexture(backdropDesc) : gpu::Texture();
-    if (readsBackdrop && !backdropTexture.isValid()) {
+    FilterStackFrame frame;
+    const components::FilterStandardInputUsage inputUsage =
+        components::StandardInputUsage(filterGraph);
+    if (!acquireFilterAuxiliaryInputs(inputUsage, captureSize, frame)) {
       releaseTextureAtFrameEnd(std::move(layerTexture), textureDesc);
       return false;
     }
 
     encoder->finish();
-    if (readsBackdrop) {
-      recordFilterBackdrop(filterGraph, admission, backdropTexture, backdropDesc.size);
+    if (frame.backdropTexture.isValid()) {
+      recordFilterBackdrop(filterGraph, admission, frame.backdropTexture, frame.backdropDesc.size);
     }
-    FilterStackFrame frame;
     frame.savedEncoder = std::move(encoder);
     frame.savedTarget = aliasOf(target);
     frame.layerDesc = textureDesc;
@@ -4735,10 +5037,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       frame.filterBufferOffsetX = admission.bufferOffsetX;
       frame.filterBufferOffsetY = admission.bufferOffsetY;
     }
-    if (readsBackdrop) {
-      frame.backdropTexture = std::move(backdropTexture);
-      frame.backdropDesc = backdropDesc;
-    }
+    populateFilterPaintInputs(frame);
     frame.savedClipStack = std::move(clipStack);
     clipStack.clear();
 
@@ -4766,6 +5065,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       const FilterStackFrame& frame) const {
     if (!frame.transformedCaptureReserved || !frame.localFilterPlan || !filterEngine ||
         frame.filterGraph.empty()) {
+      return std::nullopt;
+    }
+    if (!frame.localCaptureFromParent &&
+        (frame.fillPaintTexture.isValid() || frame.strokePaintTexture.isValid())) {
       return std::nullopt;
     }
     return ComputeGeodeLocalRasterGeometry(frame.filterGraph, frame.filterRegion,
@@ -5038,6 +5341,19 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return {resampled, resampledDesc};
   }
 
+  static geode::FilterAuxiliaryInputs filterAuxiliaryInputs(const FilterStackFrame& frame) {
+    geode::FilterAuxiliaryInputs inputs;
+    if (frame.fillPaintTexture.isValid()) {
+      inputs.fillPaint = &frame.fillPaintTexture;
+      inputs.fillPaintDesc = &frame.fillPaintDesc;
+    }
+    if (frame.strokePaintTexture.isValid()) {
+      inputs.strokePaint = &frame.strokePaintTexture;
+      inputs.strokePaintDesc = &frame.strokePaintDesc;
+    }
+    return inputs;
+  }
+
   geode::FilterExecutionResult evaluateTransformedFilter(const FilterStackFrame& frame,
                                                          const gpu::Texture& localTexture,
                                                          const gpu::TextureDescriptor& localDesc,
@@ -5047,7 +5363,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (!sharp) {
       return filterEngine->execute(frame.filterGraph, localTexture, localDesc, localFilterRegion,
                                    localFromFilter, *this, nullptr, frame.localFilterPlan, this,
-                                   nullptr, nullptr, nullptr, this);
+                                   nullptr, nullptr, nullptr, this, filterAuxiliaryInputs(frame));
     }
     // The source resample already uses the authored clip. An explicit drop shadow can work over
     // the padding so its blur crosses the authored region until the offset has moved it.
@@ -5217,7 +5533,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
           frame.filterGraph, frame.layerTexture, frame.layerDesc, frame.filterRegion,
           bufferDeviceFromFilter, *this, nullptr, frame.fullFilterPlan, this,
           frame.backdropTexture.isValid() ? &frame.backdropTexture : nullptr, &frame.backdropDesc,
-          nullptr, this);
+          nullptr, this, filterAuxiliaryInputs(frame));
     }
     if (frameGpuEncoder == nullptr && !restoreFrameAfterFilter()) {
       device->markDeviceLost("frame encoder could not be restored after filter execution");
@@ -9034,6 +9350,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       }
       releaseTextureAtFrameEnd(std::move(frame.layerTexture), frame.layerDesc);
       releaseTextureAtFrameEnd(std::move(frame.backdropTexture), frame.backdropDesc);
+      releaseTextureAtFrameEnd(std::move(frame.fillPaintTexture), frame.fillPaintDesc);
+      releaseTextureAtFrameEnd(std::move(frame.strokePaintTexture), frame.strokePaintDesc);
       releaseClipStackTexturesAtFrameEnd(frame.savedClipStack);
       filterExecutionBudget->release(frame.filterReservation);
     }
@@ -9328,6 +9646,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     for (FilterStackFrame& frame : filterStack) {
       releaseRuntimeTexture(frame.layerTexture);
       releaseRuntimeTexture(frame.backdropTexture);
+      releaseRuntimeTexture(frame.fillPaintTexture);
+      releaseRuntimeTexture(frame.strokePaintTexture);
       releaseClipStackTextures(frame.savedClipStack);
     }
     filterStack.clear();
@@ -10322,6 +10642,8 @@ void RendererGeode::popFilterLayer() {
     Impl::FilterStackFrame& frame;
     ~BackdropRelease() {
       impl.releaseTextureAtFrameEnd(std::move(frame.backdropTexture), frame.backdropDesc);
+      impl.releaseTextureAtFrameEnd(std::move(frame.fillPaintTexture), frame.fillPaintDesc);
+      impl.releaseTextureAtFrameEnd(std::move(frame.strokePaintTexture), frame.strokePaintDesc);
     }
   } backdropRelease{*impl_, frame};
   impl_->clipStack = std::move(frame.savedClipStack);
@@ -10792,6 +11114,21 @@ void RendererGeode::endPatternTile(bool forStroke, std::optional<std::uint64_t> 
 }
 
 void RendererGeode::setPaint(const PaintParams& paint) {
+  const auto reconcilePatternSlot = [&](std::optional<Impl::PatternPaintSlot>& slot,
+                                        const components::ResolvedPaintServer& server) {
+    if (!slot.has_value()) {
+      return;
+    }
+    const Entity entity = Impl::patternEntityOf(server);
+    if (slot->boundToPaint && (entity == entt::null || entity != slot->boundPatternEntity)) {
+      impl_->releasePatternPaintSlot(slot);
+    } else {
+      slot->boundToPaint = true;
+      slot->boundPatternEntity = entity;
+    }
+  };
+  reconcilePatternSlot(impl_->patternFillPaint, paint.fill);
+  reconcilePatternSlot(impl_->patternStrokePaint, paint.stroke);
   impl_->paint = paint;
 }
 

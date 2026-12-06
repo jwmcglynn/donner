@@ -925,6 +925,40 @@ public:
   }
 #endif
 
+  /// Resolves fill and stroke paint servers for filtered elements (such as `<g>`) whose own
+  /// geometry did not trigger paint resolution in `prepareTraversalNode`, so `FillPaint` and
+  /// `StrokePaint` filter inputs have their resolved paints and pattern subtrees ready.
+  void resolveFilterPaintInputsIfNeeded(Entity treeEntity, Entity styleEntity) {
+    const auto& initialInstance = registry_.get<RenderingInstanceComponent>(styleEntity);
+    if (!initialInstance.resolvedFilter.has_value()) {
+      return;
+    }
+    const auto* shadowEntityComponent = registry_.try_get<ShadowEntityComponent>(treeEntity);
+    const EntityHandle dataHandle(
+        registry_, shadowEntityComponent ? shadowEntityComponent->lightEntity : treeEntity);
+    const auto& styleComponent = registry_.get<ComputedStyleComponent>(styleEntity);
+    const PropertyRegistry& properties = *styleComponent.properties();
+    const Transform2d worldFromEntity = initialInstance.worldFromEntityTransform;
+
+    if (std::holds_alternative<PaintServer::None>(initialInstance.resolvedFill)) {
+      if (auto fill = properties.fill.get()) {
+        ResolvedPaintServer resolved =
+            resolvePaint(ShadowBranchType::OffscreenFill, dataHandle, fill.value(), worldFromEntity,
+                         styleComponent.externalFill);
+        registry_.get<RenderingInstanceComponent>(styleEntity).resolvedFill = std::move(resolved);
+      }
+    }
+    if (std::holds_alternative<PaintServer::None>(
+            registry_.get<RenderingInstanceComponent>(styleEntity).resolvedStroke)) {
+      if (auto stroke = properties.stroke.get()) {
+        ResolvedPaintServer resolved =
+            resolvePaint(ShadowBranchType::OffscreenStroke, dataHandle, stroke.value(),
+                         worldFromEntity, styleComponent.externalStroke);
+        registry_.get<RenderingInstanceComponent>(styleEntity).resolvedStroke = std::move(resolved);
+      }
+    }
+  }
+
   /**
    * Traverse a tree, instantiating each entity in the tree.
    *
@@ -937,6 +971,7 @@ public:
     if (!prepared.has_value()) {
       return;
     }
+    resolveFilterPaintInputsIfNeeded(treeEntity, prepared->styleEntity);
 
 #ifdef DONNER_TEXT_ENABLED
     traverseTextSpans(treeEntity);

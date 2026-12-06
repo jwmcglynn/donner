@@ -241,8 +241,8 @@ ImageComparisonParams UbMarker(std::string_view reason) {
 /// vendored reference is the resvg UB marker image.
 ImageComparisonParams UbMarkerForFillOrStrokePaintInput() {
   return Params::UndefinedBehavior(
-      "Bug #2937: Filter Effects 1 section 9.2 defines FillPaint and StrokePaint across the "
-      "filter region; Donner rasterizes the target geometry");
+      "Filter Effects 1 section 9.2 defines FillPaint and StrokePaint across the filter region "
+      "(ResvgUbMarkerOracleTests.FilterFillAndStrokePaint)");
 }
 
 /// Params for a feConvolveMatrix bias row: bias is defined and implemented, but the vendored

@@ -383,6 +383,8 @@ private:
   struct PatternPaintState {
     tiny_skia::Pixmap pixmap;
     Transform2d targetFromPattern;
+    bool boundToPaint = false;
+    Entity boundPatternEntity = entt::null;
   };
 
   /// Pattern tiles staged for the text spans of the next text draw that paint with their own
@@ -509,11 +511,10 @@ private:
   [[nodiscard]] tiny_skia::Pixmap& currentPixmap();
   [[nodiscard]] const tiny_skia::Pixmap& currentPixmap() const;
   [[nodiscard]] tiny_skia::MutablePixmapView currentPixmapView();
-  /// Strokes \p path into the current surface and, when given, \p strokePaintPixmap, each pass
-  /// within \ref frameStrokeLimits (see \ref strokeIntoWithinLimits).
+  /// Strokes \p path into the current surface within \ref frameStrokeLimits (see
+  /// \ref strokeIntoWithinLimits).
   void strokeWithinLimits(const tiny_skia::Path& path, const tiny_skia::Paint& paint,
-                          const tiny_skia::Stroke& stroke, const tiny_skia::Mask* mask,
-                          tiny_skia::Pixmap* strokePaintPixmap);
+                          const tiny_skia::Stroke& stroke, const tiny_skia::Mask* mask);
   /// Strokes \p path into \p target within \ref frameStrokeLimits and charges what it took
   /// (\ref chargeStroke); a stroke past a limit draws nothing and rejects the draw budget, and
   /// nothing is stroked once the budget is rejected.
@@ -539,15 +540,17 @@ private:
   void prepareRetainedClipEpochBudget(int pixelWidth, int pixelHeight);
   [[nodiscard]] bool applyPathLengthAdjustment(const Path& path, StrokeParams& stroke);
   void drawPathFill(const PathShape& path, const std::function<const tiny_skia::Path&()>& tinyPath,
-                    const RetainedTarget& retained, tiny_skia::Pixmap* fillPaintPixmap);
-  void drawRectFill(const Box2d& rect, const tiny_skia::Rect& tinyRect,
-                    tiny_skia::Pixmap* fillPaintPixmap);
+                    const RetainedTarget& retained);
+  void drawRectFill(const Box2d& rect, const tiny_skia::Rect& tinyRect);
   [[nodiscard]] std::optional<tiny_skia::Rect> rectangularAaClip(
       const tiny_skia::Paint& paint) const;
   [[nodiscard]] std::optional<Box2d> intersectRectangularFill(const Box2d& bounds) const;
   [[nodiscard]] const tiny_skia::Mask* currentClipCoverage() const;
   [[nodiscard]] std::optional<tiny_skia::Mask> buildClipMask(const ResolvedClip& clip);
-  /// Include parent paint captures in this stage's bounded surface reservation.
+  /// Rasterize `FillPaint` and `StrokePaint` inputs across the filter region from the target
+  /// element's resolved fill/stroke paint.
+  void populateFilterPaintInputs(SurfaceFrame& frame, const FilterAdmission& admission);
+  /// Standard filter inputs this stage must allocate.
   components::FilterStandardInputUsage filterCaptureInputs(
       const components::FilterGraph& graph) const;
   [[nodiscard]] std::optional<FilterAdmission> admitFilterLayer(
@@ -564,8 +567,6 @@ private:
                                  const Box2d& localFilterRegion);
   bool compositeTransformedFilter(SurfaceFrame& frame);
   void compositeDeviceFilter(SurfaceFrame& frame);
-  /// Forward unfiltered paint captures to containing stages before executing this stage.
-  void propagateFilterPaintInputs(const SurfaceFrame& frame);
   tiny_skia::Pixmap extractFilterViewport(const SurfaceFrame& frame, int width, int height);
   bool admitTextGlyphBatch(const std::vector<TextRun>& runs, bool stroked);
   bool admitGlyphPredecode(const FontManager& fontManager, FontHandle font, int glyphIndex,
