@@ -2,7 +2,10 @@
 /// @file
 /// Invalidation of elements that draw another element through a reference.
 
+#include <unordered_set>
+
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/RcString.h"
 
 namespace donner::svg::components {
 
@@ -51,5 +54,21 @@ void InvalidateReferenceDependents(Registry& registry);
 /// Whether any entity in \p registry carries \ref DirtyFlagsComponent::ContentFrame.
 /// @param registry Document registry.
 bool HasContentFrameMarks(const Registry& registry);
+
+/**
+ * Mark the elements whose same-document fragment reference names any id in \p changedIds, so the
+ * next frame redraws only those elements (and any elements that draw them through references, once
+ * \ref InvalidateReferenceDependents runs).
+ *
+ * Covers `fill` and `stroke` paint servers (including gradient/pattern `href` inheritance),
+ * `<use>`, `clip-path`, `mask`, `filter` (including filter `href` inheritance), `marker-start`,
+ * `marker-mid`, `marker-end`, `<textPath>`, and `<feImage>`, whether or not the reference resolved
+ * before the edit.
+ *
+ * @param registry Document registry.
+ * @param changedIds Non-empty element ids added, removed, or renamed.
+ */
+void InvalidateIdRetargetedReferences(Registry& registry,
+                                      const std::unordered_set<RcString>& changedIds);
 
 }  // namespace donner::svg::components

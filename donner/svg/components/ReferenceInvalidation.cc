@@ -848,7 +848,191 @@ void InvalidateReferencedResources(Registry& registry) {
   }
 }
 
+bool ReferencesChangedId(const Reference& reference,
+                         const std::unordered_set<RcString>& changedIds) {
+  if (reference.isExternal()) {
+    return false;
+  }
+  const std::string_view fragment = reference.fragment();
+  return !fragment.empty() && changedIds.contains(RcString(fragment));
+}
+
+bool OptionalReferencesChangedId(const std::optional<Reference>& reference,
+                                 const std::unordered_set<RcString>& changedIds) {
+  return reference.has_value() && ReferencesChangedId(*reference, changedIds);
+}
+
+bool HrefReferencesChangedId(const RcString& href, const std::unordered_set<RcString>& changedIds) {
+  return !href.empty() && ReferencesChangedId(Reference(href), changedIds);
+}
+
+bool PaintServerReferencesChangedId(const std::optional<PaintServer>& paint,
+                                    const std::unordered_set<RcString>& changedIds) {
+  return paint.has_value() && paint->is<PaintServer::ElementReference>() &&
+         ReferencesChangedId(paint->get<PaintServer::ElementReference>().reference, changedIds);
+}
+
+bool FilterListReferencesChangedId(const std::optional<std::vector<FilterEffect>>& filters,
+                                   const std::unordered_set<RcString>& changedIds) {
+  if (!filters.has_value()) {
+    return false;
+  }
+  return std::any_of(filters->begin(), filters->end(), [&](const FilterEffect& effect) {
+    return effect.is<FilterEffect::ElementReference>() &&
+           ReferencesChangedId(effect.get<FilterEffect::ElementReference>().reference, changedIds);
+  });
+}
+
+bool StyleReferencesChangedId(const PropertyRegistry& properties,
+                              const std::unordered_set<RcString>& changedIds) {
+  if (PaintServerReferencesChangedId(properties.fill.get(), changedIds) ||
+      PaintServerReferencesChangedId(properties.stroke.get(), changedIds)) {
+    return true;
+  }
+  if (const ClipPath* clip = properties.clipPath.getStoredValue()) {
+    if (const auto* reference = std::get_if<Reference>(&clip->value);
+        reference != nullptr && ReferencesChangedId(*reference, changedIds)) {
+      return true;
+    }
+  }
+  return OptionalReferencesChangedId(properties.mask.get(), changedIds) ||
+         FilterListReferencesChangedId(properties.filter.get(), changedIds) ||
+         OptionalReferencesChangedId(properties.markerStart.get(), changedIds) ||
+         OptionalReferencesChangedId(properties.markerMid.get(), changedIds) ||
+         OptionalReferencesChangedId(properties.markerEnd.get(), changedIds);
+}
+
+bool IsInsideResourceContainer(const Registry& registry, Entity entity) {
+  for (Entity current = entity; current != entt::null; current = ParentOf(registry, current)) {
+    const auto* type = registry.try_get<ElementTypeComponent>(current);
+    if (type == nullptr) {
+      continue;
+    }
+    const ElementType elementType = type->type();
+    if (elementType == ElementType::Defs || elementType == ElementType::ClipPath ||
+        elementType == ElementType::Mask || elementType == ElementType::Pattern ||
+        elementType == ElementType::Marker || elementType == ElementType::Filter ||
+        elementType == ElementType::Symbol) {
+      return true;
+    }
+  }
+  return false;
+}
+
+Entity EnclosingTextRoot(const Registry& registry, Entity entity) {
+  for (Entity current = entity; current != entt::null; current = ParentOf(registry, current)) {
+    if (registry.all_of<TextRootComponent>(current)) {
+      return current;
+    }
+  }
+  return entt::null;
+}
+
+/// Mark \p entity for redraw after an `id` edit retargeted one of its references. Resource-subtree
+/// and shadow-copy entities receive \ref DirtyFlagsComponent::ContentFrame so
+/// \ref InvalidateReferenceDependents carries the change to drawn hosts and drops undrawn marks;
+/// main-tree elements receive \ref kReferencedContentFlags so previously-unresolved targets (which
+/// lack a \ref RenderingInstanceComponent before prepare) survive into the compositor's dirty set.
+void MarkRetargetedEntity(Registry& registry, Entity entity) {
+  if (const auto* shadow = registry.try_get<ShadowEntityComponent>(entity)) {
+    if (registry.valid(shadow->lightEntity)) {
+      registry.get_or_emplace<DirtyFlagsComponent>(shadow->lightEntity)
+          .mark(DirtyFlagsComponent::ContentFrame);
+    }
+    return;
+  }
+  if (IsInsideResourceContainer(registry, entity)) {
+    registry.get_or_emplace<DirtyFlagsComponent>(entity).mark(DirtyFlagsComponent::ContentFrame);
+    return;
+  }
+  if (!registry.all_of<RenderingInstanceComponent>(entity)) {
+    if (const Entity textRoot = EnclosingTextRoot(registry, entity); textRoot != entt::null) {
+      registry.get_or_emplace<DirtyFlagsComponent>(textRoot).mark(kReferencedContentFlags);
+      return;
+    }
+  }
+  registry.get_or_emplace<DirtyFlagsComponent>(entity).mark(kReferencedContentFlags);
+}
+
+void MarkRetargetedFilterHosts(Registry& registry, const std::unordered_set<RcString>& changedIds) {
+  std::unordered_set<Entity> visited;
+  std::vector<Entity> filters;
+  for (const auto& [entity, filter] : registry.view<const FilterComponent>().each()) {
+    if (OptionalReferencesChangedId(filter.href, changedIds) && visited.insert(entity).second) {
+      filters.push_back(entity);
+    }
+  }
+  for (const auto& [entity, image] : registry.view<const FEImageComponent>().each()) {
+    if (!HrefReferencesChangedId(image.href, changedIds)) {
+      continue;
+    }
+    if (const Entity filter = OwningFilter(registry, entity);
+        filter != entt::null && visited.insert(filter).second) {
+      filters.push_back(filter);
+    }
+  }
+  if (filters.empty()) {
+    return;
+  }
+  const std::unordered_map<Entity, std::vector<Entity>> inheritors = FilterInheritors(registry);
+  AddInheritingFilters(inheritors, visited, filters);
+  const std::unordered_set<Entity> filterSet(filters.begin(), filters.end());
+  for (const Entity host : FilterHosts(registry, filterSet)) {
+    MarkRetargetedEntity(registry, host);
+  }
+}
+
+void MarkRetargetedPaintServerInheritors(Registry& registry,
+                                         const std::unordered_set<RcString>& changedIds) {
+  for (const auto& [entity, pattern] : registry.view<const PatternComponent>().each()) {
+    if (OptionalReferencesChangedId(pattern.href, changedIds)) {
+      registry.get_or_emplace<DirtyFlagsComponent>(entity).mark(DirtyFlagsComponent::ContentFrame);
+    }
+  }
+  for (const auto& [entity, gradient] : registry.view<const GradientComponent>().each()) {
+    if (OptionalReferencesChangedId(gradient.href, changedIds)) {
+      registry.get_or_emplace<DirtyFlagsComponent>(entity).mark(DirtyFlagsComponent::ContentFrame);
+    }
+  }
+}
+
+void MarkRetargetedStyleHolders(Registry& registry,
+                                const std::unordered_set<RcString>& changedIds) {
+  for (const auto& [entity, style] : registry.view<const ComputedStyleComponent>().each()) {
+    if (style.properties() && StyleReferencesChangedId(*style.properties(), changedIds)) {
+      MarkRetargetedEntity(registry, entity);
+    }
+  }
+}
+
+void MarkRetargetedUseAndTextPathHolders(Registry& registry,
+                                         const std::unordered_set<RcString>& changedIds) {
+  for (const auto& [entity, shadowTree] : registry.view<const ShadowTreeComponent>().each()) {
+    const std::optional<RcString> href = shadowTree.mainHref();
+    if (href.has_value() && HrefReferencesChangedId(*href, changedIds)) {
+      MarkRetargetedEntity(registry, entity);
+    }
+  }
+  for (const auto& [entity, textPath] : registry.view<const TextPathComponent>().each()) {
+    if ((!textPath.inlinePath.has_value() || textPath.inlinePath->empty()) &&
+        HrefReferencesChangedId(textPath.href, changedIds)) {
+      (void)InvalidateTextLayout(EntityHandle(registry, entity));
+    }
+  }
+}
+
 }  // namespace
+
+void InvalidateIdRetargetedReferences(Registry& registry,
+                                      const std::unordered_set<RcString>& changedIds) {
+  if (changedIds.empty()) {
+    return;
+  }
+  MarkRetargetedStyleHolders(registry, changedIds);
+  MarkRetargetedUseAndTextPathHolders(registry, changedIds);
+  MarkRetargetedPaintServerInheritors(registry, changedIds);
+  MarkRetargetedFilterHosts(registry, changedIds);
+}
 
 void InvalidateReferenceDependents(Registry& registry) {
   // An `id` edit marks no element dirty, only a document-wide restyle, but it can retarget a text

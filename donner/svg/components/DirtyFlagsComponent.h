@@ -3,8 +3,10 @@
 
 #include <cstdint>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "donner/base/EcsRegistry_fwd.h"
+#include "donner/base/RcString.h"
 
 namespace donner {
 class ParseWarningSink;
@@ -145,13 +147,21 @@ struct RenderTreeState {
   /// True if the render tree has been built at least once.
   bool hasBeenBuilt = false;
 
-  /// True after an element's `id` changed, until a compositor that caches drawn content consumes
-  /// it. A fragment reference to either id (paint, `<use>`, clip, mask, filter, marker) may resolve
-  /// to a different element, and the elements that hold those references are not marked dirty.
-  /// One compositor consumes it; a second compositor on the same document would miss the edit. The
-  /// parser clears it on the document it returns: the ids it assigned are part of the document,
-  /// not edits of it.
-  bool idsChanged = false;
+  /// Element `id` values added, removed, or renamed since the last compositor frame that consumed
+  /// them. Each `setId` records both the previous and new non-empty ids, so a compositor can
+  /// invalidate only the elements whose fragment reference names a changed id instead of
+  /// rebuilding the whole composition. One compositor consumes this set; a second compositor on
+  /// the same document would miss the edit. The parser clears it on the document it returns: the
+  /// ids it assigned are part of the document, not edits of it.
+  std::unordered_set<RcString> changedIds;
+
+  /// Elements whose `id` changed since the last compositor frame that consumed them. Kept
+  /// alongside \ref changedIds so a rendered element whose own `#id` selector changed is still
+  /// redrawn without invalidating unrelated tiles or layers.
+  std::unordered_set<Entity> changedIdEntities;
+
+  /// Returns true if any element `id` changed since the last compositor frame consumed them.
+  bool hasChangedIds() const { return !changedIds.empty() || !changedIdEntities.empty(); }
 
   /// True if only the rendering instances must be rebuilt from the current computed components,
   /// for example after the context paint an external `<use>` supplies changes.
