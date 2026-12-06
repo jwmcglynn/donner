@@ -14381,11 +14381,13 @@ constexpr std::array<ReducedFilterCase, 20> kTileableFilters = {{
                       width="33.3" height="30.9" result="t"/>
         <feDisplacementMap in="SourceGraphic" in2="t" scale="6.3" xChannelSelector="A"
                            yChannelSelector="B" x="5.5" y="3.3" width="51.1" height="49.7"/>)"},
+    // Keep the combined blur + two-stage per-axis displacement halo below half of the 333 px
+    // tile extent under scale(1.25 0.75) on a 900x900 canvas so tiled exactness runs in tiles.
     {"displacement_chain",
      R"(<feGaussianBlur in="SourceGraphic" stdDeviation="1.1" result="b"/>
-        <feDisplacementMap in="SourceGraphic" in2="b" scale="5.9" xChannelSelector="G"
+        <feDisplacementMap in="SourceGraphic" in2="b" scale="5.1" xChannelSelector="G"
                            yChannelSelector="R" result="d1"/>
-        <feDisplacementMap in="d1" in2="d1" scale="-4.3" xChannelSelector="B"
+        <feDisplacementMap in="d1" in2="d1" scale="-3.7" xChannelSelector="B"
                            yChannelSelector="G"/>)"},
 }};
 
