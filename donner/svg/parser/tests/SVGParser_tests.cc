@@ -667,6 +667,76 @@ TEST(SVGParser, UnsupportedDeclaredEncodingFollowsRawByteValidation) {
               ParseErrorIs("Invalid UTF-8 sequence"));
 }
 
+namespace {
+
+std::string EncodeSvgAsciiAsUtf16(std::string_view ascii, bool littleEndian, bool withBom) {
+  std::string bytes;
+  bytes.reserve((ascii.size() + (withBom ? 1u : 0u)) * 2u);
+  const auto appendUnit = [&](uint16_t unit) {
+    if (littleEndian) {
+      bytes.push_back(static_cast<char>(unit & 0xFFu));
+      bytes.push_back(static_cast<char>((unit >> 8) & 0xFFu));
+    } else {
+      bytes.push_back(static_cast<char>((unit >> 8) & 0xFFu));
+      bytes.push_back(static_cast<char>(unit & 0xFFu));
+    }
+  };
+  if (withBom) {
+    appendUnit(0xFEFFu);
+  }
+  for (unsigned char ch : ascii) {
+    appendUnit(static_cast<uint16_t>(ch));
+  }
+  return bytes;
+}
+
+}  // namespace
+
+TEST(SVGParser, ParsesUtf16LeAndBeSvgWithBom) {
+  for (const bool littleEndian : {true, false}) {
+    SCOPED_TRACE(littleEndian ? "LE" : "BE");
+    const std::string svg = EncodeSvgAsciiAsUtf16(
+        "<?xml version='1.0' encoding='UTF-16'?>"
+        "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r' width='10' height='20'/></svg>",
+        littleEndian, /*withBom=*/true);
+
+    ParseWarningSink warnings;
+    auto result = SVGParser::ParseSVG(svg, warnings);
+    ASSERT_THAT(result, NoParseError());
+    EXPECT_EQ(result.result().svgElement().type(), ElementType::SVG);
+    auto rect = result.result().querySelector("#r");
+    ASSERT_TRUE(rect.has_value());
+    EXPECT_EQ(rect->type(), ElementType::Rect);
+  }
+}
+
+TEST(SVGParser, RejectsMalformedAndMismatchedUtf16Svg) {
+  ParseWarningSink warnings;
+
+  // Mismatched encoding declaration (UTF-16LE bytes declaring UTF-8).
+  const std::string mismatched = EncodeSvgAsciiAsUtf16(
+      "<?xml version='1.0' encoding='UTF-8'?><svg xmlns='http://www.w3.org/2000/svg'/>",
+      /*littleEndian=*/true, /*withBom=*/true);
+  EXPECT_THAT(SVGParser::ParseSVG(mismatched, warnings),
+              ParseErrorIs(testing::HasSubstr("Unsupported XML encoding")));
+
+  // Unpaired high surrogate in UTF-16BE SVG.
+  std::string unpaired = EncodeSvgAsciiAsUtf16("<svg xmlns='http://www.w3.org/2000/svg'><title>",
+                                               /*littleEndian=*/false, /*withBom=*/true);
+  unpaired.push_back(static_cast<char>(0xD8));
+  unpaired.push_back(static_cast<char>(0x00));
+  unpaired += EncodeSvgAsciiAsUtf16("</title></svg>", /*littleEndian=*/false, /*withBom=*/false);
+  EXPECT_THAT(SVGParser::ParseSVG(unpaired, warnings),
+              ParseErrorIs(testing::HasSubstr("unpaired high surrogate")));
+
+  // Odd byte count in UTF-16LE SVG.
+  std::string truncated = EncodeSvgAsciiAsUtf16("<svg xmlns='http://www.w3.org/2000/svg'/>",
+                                                /*littleEndian=*/true, /*withBom=*/true);
+  truncated.pop_back();
+  EXPECT_THAT(SVGParser::ParseSVG(truncated, warnings),
+              ParseErrorIs(testing::HasSubstr("odd byte count")));
+}
+
 TEST(SVGParser, UnknownElementInSvgNamespace) {
   ParseWarningSink warnings;
   auto result = SVGParser::ParseSVG(
