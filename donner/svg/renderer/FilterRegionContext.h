@@ -938,15 +938,14 @@ inline std::optional<Box2d> FilterInputRasterBox(const FilterInputMargin& margin
   return IntersectFilterBoxes(needed, region);
 }
 
-/// The pixel-aligned raster over \p box, its size rounded up to the layout granularity unless
-/// \p exactEdges, or `std::nullopt` past the surface limits.
-inline std::optional<FilterInputBuffer> PixelAlignedFilterRaster(const Box2d& box,
-                                                                 bool exactEdges) {
+/// The pixel-aligned raster over \p box, its size rounded up to \p granularity unless
+/// \p exactEdges (or `granularity <= 1`), or `std::nullopt` past the surface limits.
+inline std::optional<FilterInputBuffer> PixelAlignedFilterRaster(
+    const Box2d& box, bool exactEdges, int granularity = kFilterInputBufferGranularity) {
   const auto extent = [&](double from, double to) {
     const double pixels = std::ceil(to) - std::floor(from);
-    return exactEdges
-               ? pixels
-               : std::ceil(pixels / kFilterInputBufferGranularity) * kFilterInputBufferGranularity;
+    return (exactEdges || granularity <= 1) ? pixels
+                                            : std::ceil(pixels / granularity) * granularity;
   };
   const double left = std::floor(box.topLeft.x);
   const double top = std::floor(box.topLeft.y);
@@ -979,10 +978,10 @@ inline std::optional<FilterInputBuffer> PixelAlignedFilterRaster(const Box2d& bo
  * depend on the capture raster extent), a missing region, and a layout past the surface limits use
  * \ref ComputeFilterInputBuffer instead.
  */
-inline FilterInputBuffer ComputeRegionFilterInputBuffer(const components::FilterGraph& graph,
-                                                        const std::optional<Box2d>& filterRegion,
-                                                        const Transform2d& deviceFromFilter,
-                                                        int viewportWidth, int viewportHeight) {
+inline FilterInputBuffer ComputeRegionFilterInputBuffer(
+    const components::FilterGraph& graph, const std::optional<Box2d>& filterRegion,
+    const Transform2d& deviceFromFilter, int viewportWidth, int viewportHeight,
+    int granularity = kFilterInputBufferGranularity) {
   const auto viewportLayout = [&] {
     return ComputeFilterInputBuffer(graph, filterRegion, deviceFromFilter, viewportWidth,
                                     viewportHeight);
@@ -1005,7 +1004,7 @@ inline FilterInputBuffer ComputeRegionFilterInputBuffer(const components::Filter
     return FilterInputBuffer{1, 1, 0, 0};
   }
   const std::optional<FilterInputBuffer> layout =
-      PixelAlignedFilterRaster(*raster, FilterGraphReadsRasterEdges(graph));
+      PixelAlignedFilterRaster(*raster, FilterGraphReadsRasterEdges(graph), granularity);
   return layout ? *layout : viewportLayout();
 }
 

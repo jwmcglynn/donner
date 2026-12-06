@@ -2242,9 +2242,11 @@ std::optional<RendererTinySkia::FilterAdmission> RendererTinySkia::admitFilterLa
   // Prefer a raster over the part of the filter region the viewport can show, with the graph's
   // input margin, but never let the margin turn an admissible filter into a frame-wide rejection:
   // fall back to the viewport layout when that raster is larger than the viewport and would not
-  // fit.
+  // fit. TinySkia allocates a fresh CPU pixmap per filter layer (no GPU texture pool), so keep
+  // tight 1-pixel granularity rather than padding small regions up to 64x64.
   const FilterInputBuffer expanded = ComputeRegionFilterInputBuffer(
-      filterGraph, filterRegion, deviceFromFilter, viewportWidth, viewportHeight);
+      filterGraph, filterRegion, deviceFromFilter, viewportWidth, viewportHeight,
+      /*granularity=*/1);
   std::optional<TinySkiaFilterPlan> plan =
       PlanTinySkiaFilter(filterGraph, filterRegion, deviceFromFilter, expanded, surfaceCount);
   const auto fits = [&](const std::optional<TinySkiaFilterPlan>& candidate) {
