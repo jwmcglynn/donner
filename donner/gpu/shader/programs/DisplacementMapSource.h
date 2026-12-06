@@ -5,14 +5,14 @@
 namespace donner::gpu::shader::programs {
 /// Authoritative WGSL for feDisplacementMap.
 inline constexpr wgsl::SourceText kDisplacementMapSource{R"wgsl(struct DisplacementParams {
-  scale: f32,
+  scaleXX: f32,
+  scaleXY: f32,
   xChannel: u32,
   yChannel: u32,
-  padding: u32,
   deviceOriginX: i32,
   deviceOriginY: i32,
-  padding1: u32,
-  padding2: u32,
+  scaleYX: f32,
+  scaleYY: f32,
 }
 
 @group(0) @binding(0) var sourceTexture: texture_2d<f32>;
@@ -56,7 +56,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let map = textureLoad(mapTexture, coord, 0i);
   let origin = vec2<i32>(params.deviceOriginX, params.deviceOriginY);
-  let position = (vec2<f32>((coord + origin)) + ((vec2<f32>(channel(map, params.xChannel), channel(map, params.yChannel)) - vec2<f32>(0.5f)) * params.scale));
+  let delta = (vec2<f32>(channel(map, params.xChannel), channel(map, params.yChannel)) - vec2<f32>(0.5f));
+  let offset = vec2<f32>(((params.scaleXX * delta.x) + (params.scaleXY * delta.y)), ((params.scaleYX * delta.x) + (params.scaleYY * delta.y)));
+  let position = (vec2<f32>((coord + origin)) + offset);
   let rasterBase = vec2<i32>(floor(position));
   let fraction = (position - vec2<f32>(rasterBase));
   let base = (rasterBase - origin);

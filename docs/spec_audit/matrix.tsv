@@ -991,7 +991,7 @@ filters_core	attr:order@feConvolveMatrix	conformant	-	-	yes
 filters_core	attr:preserveAlpha@feConvolveMatrix	conformant	-	-	yes
 filters_core	attr:primitiveUnits@filter	conformant	-	-	yes
 filters_core	attr:result@feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDropShadow, feFlood, feGaussianBlur, feImage, feMerge, feMorphology, feOffset, feSpecularLighting, feTile, feTurbulence	conformant	-	-	yes
-filters_core	attr:scale@feDisplacementMap	partial	medium	S	yes
+filters_core	attr:scale@feDisplacementMap	conformant	-	-	yes
 filters_core	attr:slope@feFuncA, feFuncB, feFuncG, feFuncR	conformant	-	-	yes
 filters_core	attr:stdDeviation@feDropShadow	conformant	-	-	yes
 filters_core	attr:tableValues@feFuncA, feFuncB, feFuncG, feFuncR	conformant	-	-	yes

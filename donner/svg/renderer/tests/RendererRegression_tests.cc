@@ -1056,6 +1056,74 @@ TEST_F(RendererRegressionTests, DisplacementMapScaleFollowsTheDeviceScale) {
   }
 }
 
+TEST_F(RendererRegressionTests, DisplacementMapFollowsAnisotropicScaleAndRotation) {
+  struct Case {
+    std::string_view name;
+    std::string_view filterAttrs;
+    std::string_view displacementScale;
+    std::string_view offsetAttrs;
+    std::string_view body;
+  };
+  const std::array<Case, 4> cases = {{
+      {
+          "anisotropic_scale_4_1",
+          R"svg(x="-1" y="-1" width="3" height="3")svg",
+          "8",
+          R"svg(dx="-4" dy="4")svg",
+          R"svg(<g transform="scale(4 1)"><rect x="6" y="20" width="8" height="8" fill="seagreen" filter="url(#f)"/></g>)svg",
+      },
+      {
+          "rotate_90",
+          R"svg(x="-1" y="-1" width="3" height="3")svg",
+          "8",
+          R"svg(dx="-4" dy="4")svg",
+          R"svg(<g transform="rotate(90 32 32)"><rect x="20" y="20" width="12" height="12" fill="seagreen" filter="url(#f)"/></g>)svg",
+      },
+      {
+          "anisotropic_scale_and_rotate_30",
+          R"svg(x="-1" y="-1" width="3" height="3")svg",
+          "8",
+          R"svg(dx="-4" dy="4")svg",
+          R"svg(<g transform="rotate(30 64 32) scale(2 1)"><rect x="24" y="20" width="12" height="12" fill="seagreen" filter="url(#f)"/></g>)svg",
+      },
+      {
+          "obb_anisotropic_bounds",
+          R"svg(x="-1" y="-1" width="3" height="3" primitiveUnits="objectBoundingBox")svg",
+          "0.5",
+          R"svg(dx="-0.25" dy="0.25")svg",
+          R"svg(<rect x="32" y="24" width="32" height="16" fill="seagreen" filter="url(#f)"/>)svg",
+      },
+  }};
+
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const Case& testCase : cases) {
+      SCOPED_TRACE(testing::Message() << RendererBackendName(backend) << " " << testCase.name);
+      const auto render = [&](std::string_view filterPrimitives) {
+        SVGDocument document = ParseSvg(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"128\" height=\"64\">"
+            "<filter id=\"f\" " +
+            std::string(testCase.filterAttrs) + ">" + std::string(filterPrimitives) + "</filter>" +
+            std::string(testCase.body) + "</svg>");
+        return RenderDocumentWithBackend(document, backend);
+      };
+
+      const RendererBitmap expected =
+          render("<feOffset " + std::string(testCase.offsetAttrs) + "/>");
+      AssertVisibleFixture(expected,
+                           "displacement_anisotropic_expected_" + std::string(testCase.name));
+      const RendererBitmap actual = render(
+          "<feFlood flood-color=\"red\" result=\"map\"/>"
+          "<feDisplacementMap in=\"SourceGraphic\" in2=\"map\" scale=\"" +
+          std::string(testCase.displacementScale) +
+          "\" xChannelSelector=\"R\" yChannelSelector=\"G\"/>");
+
+      editor::tests::CompareBitmapToBitmap(actual, expected,
+                                           "displacement_" + std::string(testCase.name),
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 TEST_F(RendererRegressionTests, CssFilterContractColorAmountsMatchIndependentEndpoints) {
   for (const auto& [function, color] : std::array<std::pair<std::string_view, std::string_view>, 7>{
            {{"brightness", "black"},

@@ -94,22 +94,14 @@ inline double FilterLengthInPixels(double value, double bound, double scale, boo
   return std::abs(objectBounds ? value * bound : value) * scale;
 }
 
-/**
- * Resolve an feDisplacementMap `scale` in device pixels. The scale is authored in the primitive
- * coordinate system, so it follows the primitive units and the filter's device transform; a
- * transform that scales its axes differently is approximated by its area scale.
- *
- * @param scale Authored scale.
- * @param bounds Object extents, used in object-bounding-box units.
- * @param objectBounds Whether the primitive units are object-bounding-box units.
- * @param scaleX Device scale of the filter X axis.
- * @param scaleY Device scale of the filter Y axis.
- */
-inline double DisplacementScaleInPixels(double scale, Vector2d bounds, bool objectBounds,
-                                        double scaleX, double scaleY) {
-  const double userScale = objectBounds ? scale * std::sqrt(bounds.x * bounds.y) : scale;
-  return BoundedSignedFilterPixels(userScale * std::sqrt(scaleX * scaleY));
-}
+/// 2x2 linear mapping from normalized channel deltas `(XC - 0.5, YC - 0.5)` in the primitive
+/// coordinate system to device-pixel displacement `(dx, dy)`.
+struct DisplacementScaleMatrix {
+  double xx = 0.0;  ///< Device x displacement per unit x-channel delta.
+  double xy = 0.0;  ///< Device x displacement per unit y-channel delta.
+  double yx = 0.0;  ///< Device y displacement per unit x-channel delta.
+  double yy = 0.0;  ///< Device y displacement per unit y-channel delta.
+};
 
 /// Resolve a filter offset vector in device coordinates.
 /// @param offset User offset. @param bounds Object extents. @param objectBounds Unit mode.
@@ -119,6 +111,33 @@ inline Vector2d FilterOffsetInPixels(Vector2d offset, Vector2d bounds, bool obje
   const Vector2d userOffset =
       objectBounds ? Vector2d(offset.x * bounds.x, offset.y * bounds.y) : offset;
   return transform.transformVector(userOffset);
+}
+
+/**
+ * Resolve an feDisplacementMap `scale` into a 2x2 device-pixel displacement matrix.
+ *
+ * Filter Effects 1 defines `scale` in the primitive coordinate system, so the authored displacement
+ * vector `(scaleU * (XC - 0.5), scaleV * (YC - 0.5))` transforms through the linear part of
+ * \p transform as a whole (preserving anisotropic axis scaling, rotation, and skew).
+ *
+ * @param scale Authored scale.
+ * @param bounds Object extents, used in object-bounding-box units.
+ * @param objectBounds Whether the primitive units are object-bounding-box units.
+ * @param transform Filter-to-device transform.
+ */
+inline DisplacementScaleMatrix DisplacementScaleInPixels(double scale, Vector2d bounds,
+                                                         bool objectBounds,
+                                                         const Transform2d& transform) {
+  const Vector2d xAxis =
+      FilterOffsetInPixels(Vector2d(scale, 0.0), bounds, objectBounds, transform);
+  const Vector2d yAxis =
+      FilterOffsetInPixels(Vector2d(0.0, scale), bounds, objectBounds, transform);
+  return DisplacementScaleMatrix{
+      .xx = BoundedSignedFilterPixels(xAxis.x),
+      .xy = BoundedSignedFilterPixels(yAxis.x),
+      .yx = BoundedSignedFilterPixels(xAxis.y),
+      .yy = BoundedSignedFilterPixels(yAxis.y),
+  };
 }
 
 /// Input a filter layer's capture must include beyond each output pixel, in device pixels.
@@ -256,14 +275,15 @@ struct FilterInputMarginBuilder {
         wholePixels(Vector2d(length(morphology.radiusX, 0), length(morphology.radiusY, 1))));
   }
 
-  /// A map channel lies in [0, 1], so a displacement reads at most half the device scale away.
-  /// Both backends sample bilinearly, reading one pixel past the rounded-down displaced position.
+  /// A map channel lies in [0, 1], so each normalized delta lies in [-0.5, 0.5] and the per-axis
+  /// displacement reach is half the L1 norm of that row of the displacement matrix. Both backends
+  /// sample bilinearly, reading one pixel past the rounded-down displaced position.
   void add(const components::filter_primitive::DisplacementMap& displacement) {
-    const double half = std::abs(DisplacementScaleInPixels(displacement.scale, bounds, objectBounds,
-                                                           scale.x, scale.y)) *
-                        0.5;
-    const double bounded = std::ceil(half) + 1.0;
-    margin.pixels += Vector2d(bounded, bounded);
+    const DisplacementScaleMatrix matrix =
+        DisplacementScaleInPixels(displacement.scale, bounds, objectBounds, deviceFromFilter);
+    const double halfX = 0.5 * (std::abs(matrix.xx) + std::abs(matrix.xy));
+    const double halfY = 0.5 * (std::abs(matrix.yx) + std::abs(matrix.yy));
+    margin.pixels += Vector2d(std::ceil(halfX) + 1.0, std::ceil(halfY) + 1.0);
   }
 
   /// Wrapping edges read the opposite side of the input, which may lie anywhere in the region.
