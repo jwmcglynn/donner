@@ -1049,9 +1049,10 @@ INSTANTIATE_TEST_SUITE_P(
                 "painting/stroke-width",
                 {
                     {"negative.svg",
-                     UbMarker("Bug #2581: SVG 2 makes a negative stroke-width invalid, so the "
-                              "presentation attribute falls back to the initial 1 px, but Donner "
-                              "keeps the negative value and draws no stroke")},
+                     UbMarker("SVG 2 makes a negative stroke-width invalid, so the presentation "
+                              "attribute falls back to the initial 1 px "
+                              "(RendererPublicApiTest."
+                              "NegativeStrokeWidthPresentationAttributeRendersAsInitialOnePx)")},
                 })),
             ValuesIn(ActiveComparisonModes())),
     TestNameFromFilename);

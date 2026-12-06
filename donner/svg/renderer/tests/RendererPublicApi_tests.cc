@@ -9950,5 +9950,61 @@ TEST(RendererPublicApiTest, WarmRendererUpdatesSharedMarkerContextPaintAfterEdit
   }
 }
 
+TEST(RendererPublicApiTest, NegativeStrokeWidthPresentationAttributeRendersAsInitialOnePx) {
+  const auto renderSvg = [](std::string_view svg) {
+    SVGDocument document = ParseDocument(svg);
+    Renderer renderer;
+    renderer.draw(document);
+    return NormalizeSnapshot(renderer.takeSnapshot());
+  };
+
+  // Negative presentation attribute without an ancestor stroke-width renders identically to
+  // stroke-width="1" (not suppressed).
+  const RendererBitmap negativeAttr = renderSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <rect x="20" y="20" width="60" height="60" fill="none" stroke="red" stroke-width="-20"/>
+      </svg>
+    )svg");
+  const RendererBitmap initialOnePx = renderSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <rect x="20" y="20" width="60" height="60" fill="none" stroke="red" stroke-width="1"/>
+      </svg>
+    )svg");
+  const RendererBitmap inheritedAttrFivePx = renderSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <g stroke-width="5">
+          <rect x="20" y="20" width="60" height="60" fill="none" stroke="red" stroke-width="-20"/>
+        </g>
+      </svg>
+    )svg");
+  const RendererBitmap inheritedCssFivePx = renderSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <g stroke-width="5">
+          <rect x="20" y="20" width="60" height="60" fill="none" stroke="red" style="stroke-width: -20"/>
+        </g>
+      </svg>
+    )svg");
+  const RendererBitmap explicitFivePx = renderSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <g stroke-width="5">
+          <rect x="20" y="20" width="60" height="60" fill="none" stroke="red" stroke-width="5"/>
+        </g>
+      </svg>
+    )svg");
+
+  ASSERT_FALSE(negativeAttr.empty());
+  // A 1px stroke centered on integer y=20 covers half of pixel row 20 (alpha ~128).
+  EXPECT_THAT(PixelAt(negativeAttr, 50, 20), Rgba(Gt(200), Lt(50), Lt(50), Gt(100)));
+  editor::tests::CompareBitmapToBitmap(negativeAttr, initialOnePx,
+                                       "negative_stroke_width_attr_matches_initial_1px",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(inheritedAttrFivePx, explicitFivePx,
+                                       "negative_stroke_width_attr_inherits_parent_5px",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(inheritedCssFivePx, explicitFivePx,
+                                       "negative_stroke_width_css_inherits_parent_5px",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

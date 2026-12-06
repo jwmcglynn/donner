@@ -3822,4 +3822,141 @@ TEST_F(StyleSystemTest, SelectorListEvaluationRespectsTraversalAndRuleElementBud
   }
 }
 
+TEST_F(StyleSystemTest, NegativeStrokeWidthPresentationAttributeFallsBackToInitialValue) {
+  {
+    // Standalone presentation attribute: invalid negative stroke-width is ignored, so the
+    // property resolves to its initial 1px width instead of suppressing the stroke.
+    auto document = ParseAndComputeStyles(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <rect id="target" stroke="red" stroke-width="-20" width="10" height="10"/>
+      </svg>)svg");
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EXPECT_THAT(target->getComputedStyle().strokeWidth.get(),
+                testing::Optional(Lengthd(1, Lengthd::Unit::None)));
+  }
+
+  {
+    // Presentation attribute inside an ancestor with stroke-width="5": invalid declaration is
+    // ignored so inheritance supplies 5.
+    auto document = ParseAndComputeStyles(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <g stroke-width="5">
+          <rect id="target" stroke="red" stroke-width="-20" width="10" height="10"/>
+        </g>
+      </svg>)svg");
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EXPECT_THAT(target->getComputedStyle().strokeWidth.get(),
+                testing::Optional(Lengthd(5, Lengthd::Unit::None)));
+  }
+
+  {
+    // A valid inline CSS declaration overrides the invalid presentation attribute.
+    auto document = ParseAndComputeStyles(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <g stroke-width="5">
+          <rect id="target" stroke="red" stroke-width="-20" style="stroke-width: 8px"
+                width="10" height="10"/>
+        </g>
+      </svg>)svg");
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EXPECT_THAT(target->getComputedStyle().strokeWidth.get(),
+                testing::Optional(Lengthd(8, Lengthd::Unit::Px)));
+  }
+
+  {
+    // A valid stylesheet rule overrides the invalid presentation attribute.
+    auto document = ParseAndComputeStyles(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <style>rect { stroke-width: 8px; }</style>
+        <g stroke-width="5">
+          <rect id="target" stroke="red" stroke-width="-20" width="10" height="10"/>
+        </g>
+      </svg>)svg");
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EXPECT_THAT(target->getComputedStyle().strokeWidth.get(),
+                testing::Optional(Lengthd(8, Lengthd::Unit::Px)));
+  }
+
+  {
+    // Inline CSS declaration: invalid negative stroke-width is ignored, so inheritance supplies 5.
+    auto document = ParseAndComputeStyles(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <g stroke-width="5">
+          <rect id="target" stroke="red" style="stroke-width: -20" width="10" height="10"/>
+        </g>
+      </svg>)svg");
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EXPECT_THAT(target->getComputedStyle().strokeWidth.get(),
+                testing::Optional(Lengthd(5, Lengthd::Unit::None)));
+  }
+
+  {
+    // Stylesheet declaration: invalid negative stroke-width is ignored, so inheritance supplies 5.
+    auto document = ParseAndComputeStyles(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <style>rect { stroke-width: -20px; }</style>
+        <g stroke-width="5">
+          <rect id="target" stroke="red" width="10" height="10"/>
+        </g>
+      </svg>)svg");
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EXPECT_THAT(target->getComputedStyle().strokeWidth.get(),
+                testing::Optional(Lengthd(5, Lengthd::Unit::None)));
+  }
+}
+
+TEST_F(StyleSystemTest, NegativeStrokeMiterlimitIsIgnoredWhileSubOneIsAccepted) {
+  {
+    auto document = ParseAndComputeStyles(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <rect id="target" stroke="red" stroke-miterlimit="-2" width="10" height="10"/>
+      </svg>)svg");
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EXPECT_THAT(target->getComputedStyle().strokeMiterlimit.get(),
+                testing::Optional(testing::DoubleNear(4.0, 1e-6)));
+  }
+
+  {
+    auto document = ParseAndComputeStyles(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <g stroke-miterlimit="10">
+          <rect id="target" stroke="red" stroke-miterlimit="0.5" width="10" height="10"/>
+        </g>
+      </svg>)svg");
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EXPECT_THAT(target->getComputedStyle().strokeMiterlimit.get(),
+                testing::Optional(testing::DoubleNear(0.5, 1e-6)));
+  }
+
+  {
+    auto document = ParseAndComputeStyles(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <g stroke-miterlimit="10">
+          <rect id="target" stroke="red" style="stroke-miterlimit: -2" width="10" height="10"/>
+        </g>
+      </svg>)svg");
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EXPECT_THAT(target->getComputedStyle().strokeMiterlimit.get(),
+                testing::Optional(testing::DoubleNear(10.0, 1e-6)));
+  }
+}
+
 }  // namespace donner::svg::components
