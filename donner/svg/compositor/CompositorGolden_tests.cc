@@ -7247,6 +7247,24 @@ constexpr std::string_view kFilteredMarkerLeaf = R"svg(
     <rect x="8" y="8" width="20" height="20" fill="#06c"/>
   </svg>)svg";
 
+/// A filtered path whose filter region cuts through its end marker at x=80.
+constexpr std::string_view kFilteredMarkerCutLeaf = R"svg(
+  <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+    <defs>
+      <marker id="mk" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="24" refX="12"
+              refY="12" overflow="visible">
+        <circle cx="12" cy="12" r="10" fill="#c60"/>
+      </marker>
+      <filter id="f" filterUnits="userSpaceOnUse" x="4" y="44" width="76" height="32">
+        <feOffset dx="0" dy="0"/>
+      </filter>
+    </defs>
+    <rect width="96" height="96" fill="#eee"/>
+    <path id="target" d="M 20 60 L 76 60" stroke="#333" stroke-width="2" fill="none"
+          marker-start="url(#mk)" marker-end="url(#mk)" filter="url(#f)"/>
+    <rect x="8" y="8" width="20" height="20" fill="#06c"/>
+  </svg>)svg";
+
 /// A filtered text element with an identity `feOffset`, between two plain rects.
 constexpr std::string_view kFilteredTextLeaf = R"svg(
   <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
@@ -7661,6 +7679,9 @@ INSTANTIATE_TEST_SUITE_P(
         DrawnContentCase{"translucent_pattern_leaf", kTranslucentPatternLeaf, nullptr},
         DrawnContentCase{"promoted_filtered_marker_leaf", kFilteredMarkerLeaf, "#target", "#target",
                          false, CompositorController::PromoteResult::PromotedLayer, true},
+        DrawnContentCase{"promoted_filtered_marker_cut_leaf", kFilteredMarkerCutLeaf, "#target",
+                         "#target", false, CompositorController::PromoteResult::PromotedLayer,
+                         true},
         DrawnContentCase{"filtered_text_leaf", kFilteredTextLeaf, nullptr, "#target", false,
                          CompositorController::PromoteResult::PromotedLayer, true},
         DrawnContentCase{"filtered_text_leaf_entering_canvas", kFilteredTextLeafEnteringCanvas,
