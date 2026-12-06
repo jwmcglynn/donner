@@ -82,7 +82,7 @@ struct Uniforms {
   // Anchored bilinear sampling: whole texel coordinate of the anchor pixel.
   texelWholeX: i32,
   texelWholeY: i32,
-  // Nearest sampling maps target pixel position p to source texel coordinates:
+  // Bilinear, nearest, and cubic sampling map target pixel position p to source texel coordinates:
   // x = p.x * texelFromTargetX.x + (p.y * texelFromTargetX.y + texelFromTargetX.z), likewise y.
   // Anchored bilinear sampling maps it relative to the anchor pixel a = (anchorX, anchorY), with
   // q = p - a: x = q.x * texelFromTargetX.x + (q.y * texelFromTargetX.y + texelFromTargetX.z) +
@@ -152,6 +152,33 @@ fn sample_pixelated(uv: vec2f) -> vec4f {
   return mix(top, bottom, fraction.y);
 }
 
+// Bilinear sampling evaluated in single-precision float using tiny-skia's inverse texel mapping
+// and 4-tap weight accumulation, avoiding hardware bilinear sampler subtexel quantization.
+fn sample_bilinear(pixel_center: vec2f) -> vec4f {
+  let texture_size = vec2i(textureDimensions(imageTexture));
+  let last = texture_size - vec2i(1);
+  let row_x = uniforms.texelFromTargetX;
+  let row_y = uniforms.texelFromTargetY;
+  let coord = vec2f(pixel_center.x * row_x.x + (pixel_center.y * row_x.y + row_x.z),
+                    pixel_center.x * row_y.x + (pixel_center.y * row_y.y + row_y.z));
+  let fx = (coord.x + 0.5) - floor(coord.x + 0.5);
+  let fy = (coord.y + 0.5) - floor(coord.y + 0.5);
+  let wx0 = 1.0 - fx;
+  let wx1 = fx;
+  let wy0 = 1.0 - fy;
+  let wy1 = fy;
+  let x0 = i32(floor(coord.x - 0.5));
+  let y0 = i32(floor(coord.y - 0.5));
+  let x1 = i32(floor(coord.x + 0.5));
+  let y1 = i32(floor(coord.y + 0.5));
+  var result = vec4f(0.0);
+  result = result + textureLoad(imageTexture, clamp(vec2i(x0, y0), vec2i(0), last), 0) * (wx0 * wy0);
+  result = result + textureLoad(imageTexture, clamp(vec2i(x1, y0), vec2i(0), last), 0) * (wx1 * wy0);
+  result = result + textureLoad(imageTexture, clamp(vec2i(x0, y1), vec2i(0), last), 0) * (wx0 * wy1);
+  result = result + textureLoad(imageTexture, clamp(vec2i(x1, y1), vec2i(0), last), 0) * (wx1 * wy1);
+  return result;
+}
+
 // The texel of the source rectangle containing the pixel center under the inverse image
 // transform, evaluated in the order tiny-skia's gather uses. Where a texel boundary passes
 // through a pixel center, an interpolated texture coordinate can land on either side of it.
@@ -219,33 +246,48 @@ fn cubic_texel(coord: vec2i, source_origin: vec2i, source_size: vec2i) -> vec4f 
                      source_origin + clamp(coord, vec2i(0), source_size - vec2i(1)), 0);
 }
 
-fn cubic_row(y: i32, base_x: i32, weights: vec4f, source_origin: vec2i,
-             source_size: vec2i) -> vec4f {
-  return cubic_texel(vec2i(base_x - 1, y), source_origin, source_size) * weights.x
-       + cubic_texel(vec2i(base_x, y), source_origin, source_size) * weights.y
-       + cubic_texel(vec2i(base_x + 1, y), source_origin, source_size) * weights.z
-       + cubic_texel(vec2i(base_x + 2, y), source_origin, source_size) * weights.w;
-}
-
-// Edge-clamped 4x4 Mitchell sample of the source rectangle at `uv`.
-fn sample_cubic(uv: vec2f) -> vec4f {
+// Edge-clamped 4x4 Mitchell sample of the source rectangle at `pixel_center`, matching
+// tiny-skia's inverse texel mapping and 16-tap weight accumulation.
+fn sample_cubic(pixel_center: vec2f) -> vec4f {
   let texture_size = vec2i(textureDimensions(imageTexture));
   let source_min = uniforms.srcRect.xy * vec2f(texture_size);
   let source_max = uniforms.srcRect.zw * vec2f(texture_size);
   let source_origin = clamp(vec2i(floor(source_min + vec2f(0.5))), vec2i(0),
                             texture_size - vec2i(1));
   let source_size = max(vec2i(floor(source_max - source_min + vec2f(0.5))), vec2i(1));
-  let position = uv * vec2f(texture_size) - vec2f(source_origin) - vec2f(0.5);
-  let base = vec2i(floor(position));
-  let fraction = position - floor(position);
-  let wx = vec4f(cubic_far(1.0 - fraction.x), cubic_near(1.0 - fraction.x),
-                 cubic_near(fraction.x), cubic_far(fraction.x));
-  let wy = vec4f(cubic_far(1.0 - fraction.y), cubic_near(1.0 - fraction.y),
-                 cubic_near(fraction.y), cubic_far(fraction.y));
-  return cubic_row(base.y - 1, base.x, wx, source_origin, source_size) * wy.x
-       + cubic_row(base.y, base.x, wx, source_origin, source_size) * wy.y
-       + cubic_row(base.y + 1, base.x, wx, source_origin, source_size) * wy.z
-       + cubic_row(base.y + 2, base.x, wx, source_origin, source_size) * wy.w;
+  let row_x = uniforms.texelFromTargetX;
+  let row_y = uniforms.texelFromTargetY;
+  let coord = vec2f(pixel_center.x * row_x.x + (pixel_center.y * row_x.y + row_x.z),
+                    pixel_center.x * row_y.x + (pixel_center.y * row_y.y + row_y.z)) -
+              vec2f(source_origin);
+  let fx = (coord.x + 0.5) - floor(coord.x + 0.5);
+  let fy = (coord.y + 0.5) - floor(coord.y + 0.5);
+  let wx = vec4f(cubic_far(1.0 - fx), cubic_near(1.0 - fx),
+                 cubic_near(fx), cubic_far(fx));
+  let wy = vec4f(cubic_far(1.0 - fy), cubic_near(1.0 - fy),
+                 cubic_near(fy), cubic_far(fy));
+  let xs = vec4i(i32(floor(coord.x - 1.5)), i32(floor(coord.x - 0.5)),
+                 i32(floor(coord.x + 0.5)), i32(floor(coord.x + 1.5)));
+  let ys = vec4i(i32(floor(coord.y - 1.5)), i32(floor(coord.y - 0.5)),
+                 i32(floor(coord.y + 0.5)), i32(floor(coord.y + 1.5)));
+  var result = vec4f(0.0);
+  result = result + cubic_texel(vec2i(xs.x, ys.x), source_origin, source_size) * (wx.x * wy.x);
+  result = result + cubic_texel(vec2i(xs.y, ys.x), source_origin, source_size) * (wx.y * wy.x);
+  result = result + cubic_texel(vec2i(xs.z, ys.x), source_origin, source_size) * (wx.z * wy.x);
+  result = result + cubic_texel(vec2i(xs.w, ys.x), source_origin, source_size) * (wx.w * wy.x);
+  result = result + cubic_texel(vec2i(xs.x, ys.y), source_origin, source_size) * (wx.x * wy.y);
+  result = result + cubic_texel(vec2i(xs.y, ys.y), source_origin, source_size) * (wx.y * wy.y);
+  result = result + cubic_texel(vec2i(xs.z, ys.y), source_origin, source_size) * (wx.z * wy.y);
+  result = result + cubic_texel(vec2i(xs.w, ys.y), source_origin, source_size) * (wx.w * wy.y);
+  result = result + cubic_texel(vec2i(xs.x, ys.z), source_origin, source_size) * (wx.x * wy.z);
+  result = result + cubic_texel(vec2i(xs.y, ys.z), source_origin, source_size) * (wx.y * wy.z);
+  result = result + cubic_texel(vec2i(xs.z, ys.z), source_origin, source_size) * (wx.z * wy.z);
+  result = result + cubic_texel(vec2i(xs.w, ys.z), source_origin, source_size) * (wx.w * wy.z);
+  result = result + cubic_texel(vec2i(xs.x, ys.w), source_origin, source_size) * (wx.x * wy.w);
+  result = result + cubic_texel(vec2i(xs.y, ys.w), source_origin, source_size) * (wx.y * wy.w);
+  result = result + cubic_texel(vec2i(xs.z, ys.w), source_origin, source_size) * (wx.z * wy.w);
+  result = result + cubic_texel(vec2i(xs.w, ys.w), source_origin, source_size) * (wx.w * wy.w);
+  return result;
 }
 
 // The vertex shader uses `@builtin(vertex_index)` to pick one of the six
@@ -534,20 +576,19 @@ fn mask_srgb_to_linear(srgb: vec3f) -> vec3f {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
-  var sampled = textureSample(imageTexture, imageSampler, in.uv);
+  var sampled: vec4f;
   if (uniforms.samplingMode == 2u) {
     sampled = sample_pixelated(in.uv);
-  }
-  if (uniforms.samplingMode == 1u) {
+  } else if (uniforms.samplingMode == 1u) {
     sampled = sample_nearest(in.clip_pos.xy);
-  }
-  if (uniforms.samplingMode == 4u) {
+  } else if (uniforms.samplingMode == 4u) {
     sampled = sample_anchored(in.clip_pos.xy);
-  }
-  if (uniforms.samplingMode == 3u) {
+  } else if (uniforms.samplingMode == 3u) {
     // Cubic lobes leave [0, 1]. Like tiny-skia, clamp each channel only, so premultiplied color
     // may exceed alpha.
-    sampled = clamp(sample_cubic(in.uv), vec4f(0.0), vec4f(1.0));
+    sampled = clamp(sample_cubic(in.clip_pos.xy), vec4f(0.0), vec4f(1.0));
+  } else {
+    sampled = sample_bilinear(in.clip_pos.xy);
   }
 
   // Base colour - premultiplied by the pipeline's blend expectations.

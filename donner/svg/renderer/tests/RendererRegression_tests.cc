@@ -5373,12 +5373,20 @@ TEST_F(RendererRegressionTests, ImageSmoothRenderingUsesBilinearSampling) {
 }
 
 TEST_F(RendererRegressionTests, ImageCubicClampsChannelsOnlyToOne) {
+  // Translucent source-over compositing onto an RGBA8Unorm target quantizes fragment output to
+  // 8-bit before blending on Vulkan fixed-function blend units, differing by at most 1/255 from
+  // float source-over (Metal matches by identity). Require zero pixels beyond that 1-step
+  // tolerance on Geode and exact identity on TinySkia.
+  const editor::tests::BitmapGoldenCompareParams params =
+      ActiveRendererBackend() == RendererBackend::Geode
+          ? editor::tests::ApprovedPixelToleranceParams(0.02f, 0, /*includeAntiAliasing=*/true)
+          : editor::tests::PixelmatchIdentityParams();
   editor::tests::CompareBitmapToBitmap(
       RenderImageOverGray(R"svg(<image x="8" y="8" width="48" height="48" href=")svg" +
                           std::string(kTranslucentCheckerDataUri) + "\"/>"),
       TinySkiaImageReference(TranslucentCheckerPixels(), 4, 4, Box2d::FromXYWH(8, 8, 48, 48),
                              tiny_skia::FilterQuality::Bicubic),
-      "image_cubic_translucent", editor::tests::PixelmatchIdentityParams());
+      "image_cubic_translucent", params);
 }
 
 TEST_F(RendererRegressionTests, ImageRotatedBilinearAndCubicMatchSoftwareRenderer) {
