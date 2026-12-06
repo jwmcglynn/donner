@@ -681,9 +681,9 @@ TEST_F(ShadowTreeSystemTest, PopulateInstanceOffscreenPaintTargetParentKeepsElem
   EXPECT_THAT(warnings.warnings(), SizeIs(0));
 }
 
-/// Other offscreen branches still drop a cloned element whose own reference of the branch's kind
-/// points at a host parent.
-TEST_F(ShadowTreeSystemTest, PopulateInstanceOffscreenMaskTargetParentRecursionWarns) {
+/// Offscreen mask branches keep cloned elements even when their mask references a host parent,
+/// leaving cycle-closing link suppression to RenderingContext's active mask stack.
+TEST_F(ShadowTreeSystemTest, PopulateInstanceOffscreenMaskTargetParentReferenceKeepsElement) {
   auto document = ParseSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
       <g id="parent">
@@ -708,8 +708,8 @@ TEST_F(ShadowTreeSystemTest, PopulateInstanceOffscreenMaskTargetParentRecursionW
 
   EXPECT_THAT(result, Optional(0u));
   EXPECT_EQ(shadow.offscreenShadowCount(), 1u);
-  EXPECT_THAT(shadow.offscreenShadowRoot(0), Eq(Entity(entt::null)));
-  EXPECT_THAT(warnings.warnings(), SizeIs(1));
+  EXPECT_THAT(shadow.offscreenShadowRoot(0), Ne(Entity(entt::null)));
+  EXPECT_THAT(warnings.warnings(), SizeIs(0));
 }
 
 }  // namespace donner::svg::components

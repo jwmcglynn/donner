@@ -10,8 +10,10 @@
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
+#include "donner/svg/components/paint/LinearGradientComponent.h"
 #include "donner/svg/components/paint/MaskComponent.h"
 #include "donner/svg/components/paint/PatternComponent.h"
+#include "donner/svg/components/paint/RadialGradientComponent.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
@@ -109,6 +111,139 @@ void InheritPaintTransform(EntityHandle handle, const std::vector<Entity>& inher
   handle.remove<ComputedLocalTransformComponent>();
 }
 
+void ApplyLinearGradientAttributes(EntityHandle source, EntityHandle target) {
+  if (!target.all_of<LinearGradientComponent>()) {
+    return;
+  }
+  const auto* linear = source.try_get<LinearGradientComponent>();
+  if (linear == nullptr) {
+    return;
+  }
+  auto& computed = target.get_or_emplace<ComputedLinearGradientComponent>();
+  if (linear->x1) {
+    computed.x1 = linear->x1.value();
+  }
+  if (linear->y1) {
+    computed.y1 = linear->y1.value();
+  }
+  if (linear->x2) {
+    computed.x2 = linear->x2.value();
+  }
+  if (linear->y2) {
+    computed.y2 = linear->y2.value();
+  }
+}
+
+void ApplyRadialGradientAttributes(EntityHandle source, EntityHandle target) {
+  if (!target.all_of<RadialGradientComponent>()) {
+    return;
+  }
+  const auto* radial = source.try_get<RadialGradientComponent>();
+  if (radial == nullptr) {
+    return;
+  }
+  auto& computed = target.get_or_emplace<ComputedRadialGradientComponent>();
+  if (radial->cx) {
+    computed.cx = radial->cx.value();
+  }
+  if (radial->cy) {
+    computed.cy = radial->cy.value();
+  }
+  if (radial->r) {
+    computed.r = radial->r.value();
+  }
+  if (radial->fx) {
+    computed.fx = radial->fx.value();
+  }
+  if (radial->fy) {
+    computed.fy = radial->fy.value();
+  }
+  if (radial->fr) {
+    computed.fr = radial->fr.value();
+  }
+}
+
+void ApplyGradientAttributes(EntityHandle source, EntityHandle target,
+                             ComputedGradientComponent& computedGradient) {
+  const GradientComponent& gradient = source.get<GradientComponent>();
+  if (gradient.gradientUnits) {
+    computedGradient.gradientUnits = gradient.gradientUnits.value();
+  }
+  if (gradient.spreadMethod) {
+    computedGradient.spreadMethod = gradient.spreadMethod.value();
+  }
+  ApplyLinearGradientAttributes(source, target);
+  ApplyRadialGradientAttributes(source, target);
+}
+
+void ApplyPatternAttributes(EntityHandle source, ComputedPatternComponent& computedPattern) {
+  const PatternComponent& pattern = source.get<PatternComponent>();
+  if (pattern.patternUnits) {
+    computedPattern.patternUnits = pattern.patternUnits.value();
+  }
+  if (pattern.patternContentUnits) {
+    computedPattern.patternContentUnits = pattern.patternContentUnits.value();
+  }
+  if (pattern.sizeProperties.x.isSpecified()) {
+    computedPattern.sizeProperties.x = pattern.sizeProperties.x;
+  }
+  if (pattern.sizeProperties.y.isSpecified()) {
+    computedPattern.sizeProperties.y = pattern.sizeProperties.y;
+  }
+  if (pattern.sizeProperties.width.isSpecified()) {
+    computedPattern.sizeProperties.width = pattern.sizeProperties.width;
+  }
+  if (pattern.sizeProperties.height.isSpecified()) {
+    computedPattern.sizeProperties.height = pattern.sizeProperties.height;
+  }
+  if (const auto& viewBox = source.get<ViewBoxComponent>(); viewBox.viewBox) {
+    if (const auto* component = source.try_get<PreserveAspectRatioComponent>()) {
+      computedPattern.preserveAspectRatio = component->preserveAspectRatio;
+    }
+    computedPattern.viewBox = viewBox.viewBox.value();
+  }
+}
+
+EntityHandle ResolveGradientStopSource(Registry& registry, EntityHandle handle,
+                                       const std::vector<Entity>& inheritanceChain) {
+  EntityHandle treeEntity = handle;
+  RecursionGuard shadowGuard;
+  shadowGuard.add(treeEntity);
+  bool shadowChainComplete = true;
+
+  while (auto* shadow = treeEntity.try_get<ComputedShadowTreeComponent>()) {
+    if (shadow->mainLightRoot() == entt::null) {
+      shadowChainComplete = false;
+      break;
+    }
+    treeEntity = EntityHandle(registry, shadow->mainLightRoot());
+    if (shadowGuard.hasRecursion(treeEntity)) {
+      shadowChainComplete = false;
+      break;
+    }
+    shadowGuard.add(treeEntity);
+  }
+
+  if (shadowChainComplete) {
+    if (!HasNoStructuralChildren(treeEntity)) {
+      return treeEntity;
+    }
+  } else if (inheritanceChain.size() <= 1) {
+    // A standalone gradient with an invalid/recursive shadow root has no valid stop source.
+    return EntityHandle();
+  }
+
+  // When a circular href chain prevented shadow-tree construction, fall back to the first gradient
+  // in the pre-cycle inheritance chain that carries structural children.
+  for (Entity entity : inheritanceChain) {
+    const EntityHandle candidate(registry, entity);
+    if (!HasNoStructuralChildren(candidate)) {
+      return candidate;
+    }
+  }
+  return EntityHandle();
+}
+
 }  // namespace
 
 const ComputedStopComponent& PaintSystem::createComputedStop(EntityHandle handle,
@@ -188,45 +323,27 @@ void PaintSystem::initializeComputedGradient(EntityHandle handle,
   //
   // 1. Inherit attributes following the `href` attribute inheritance chain.
   //
-  {
-    std::vector<Entity> inheritanceChain = getInheritanceChain(handle, warningSink);
-
-    // Iterate over the inheritance chain backwards to propagate attributes from base -> current.
-    EntityHandle base;
-    for (auto it = inheritanceChain.rbegin(); it != inheritanceChain.rend(); ++it) {
-      EntityHandle cur = EntityHandle(registry, *it);
-
-      auto& curComputed = cur.get_or_emplace<ComputedGradientComponent>();
-      initializeComputedGradient(cur, curComputed, warningSink);
-
-      computedGradient.inheritAttributesFrom(cur, base);
-
-      base = cur;
-    }
-    InheritPaintTransform(handle, inheritanceChain);
+  // Apply each ancestor's own explicit attributes from the end of the pre-cycle chain back to
+  // `handle` so cyclic chains (e.g. lg1 -> ... -> lg7 -> lg3) keep every attribute discovered
+  // before the loop closes and never read half-initialized computed state from another node.
+  const std::vector<Entity> inheritanceChain = getInheritanceChain(handle, warningSink);
+  if (handle.all_of<LinearGradientComponent>()) {
+    handle.emplace_or_replace<ComputedLinearGradientComponent>();
   }
+  if (handle.all_of<RadialGradientComponent>()) {
+    handle.emplace_or_replace<ComputedRadialGradientComponent>();
+  }
+  for (auto it = inheritanceChain.rbegin(); it != inheritanceChain.rend(); ++it) {
+    ApplyGradientAttributes(EntityHandle(registry, *it), handle, computedGradient);
+  }
+  InheritPaintTransform(handle, inheritanceChain);
 
   //
-  // 2. Find the tree containing the `<stop>` elements by following the shadow tree hierarchy.
+  // 2. Find the tree containing the `<stop>` elements.
   //
-  EntityHandle treeEntity = handle;
-  {
-    RecursionGuard shadowGuard;
-    shadowGuard.add(treeEntity);
-
-    while (auto* shadow = treeEntity.try_get<ComputedShadowTreeComponent>()) {
-      if (shadow->mainLightRoot() == entt::null) {
-        return;
-      }
-
-      treeEntity = EntityHandle(registry, shadow->mainLightRoot());
-
-      if (shadowGuard.hasRecursion(treeEntity)) {
-        return;
-      }
-
-      shadowGuard.add(treeEntity);
-    }
+  const EntityHandle treeEntity = ResolveGradientStopSource(registry, handle, inheritanceChain);
+  if (!treeEntity) {
+    return;
   }
 
   //
@@ -258,19 +375,9 @@ void PaintSystem::initializeComputedPattern(EntityHandle handle,
   //
   // 1. Inherit attributes following the `href` attribute inheritance chain.
   //
-  std::vector<Entity> inheritanceChain = getInheritanceChain(handle, warningSink);
-
-  // Iterate over the inheritance chain backwards to propagate attributes from base -> current.
-  EntityHandle base;
+  const std::vector<Entity> inheritanceChain = getInheritanceChain(handle, warningSink);
   for (auto it = inheritanceChain.rbegin(); it != inheritanceChain.rend(); ++it) {
-    EntityHandle cur = EntityHandle(registry, *it);
-
-    auto& curComputed = cur.get_or_emplace<ComputedPatternComponent>();
-    initializeComputedPattern(cur, curComputed, warningSink);
-
-    computedPattern.inheritAttributesFrom(cur, base);
-
-    base = cur;
+    ApplyPatternAttributes(EntityHandle(registry, *it), computedPattern);
   }
   InheritPaintTransform(handle, inheritanceChain);
 
@@ -288,18 +395,6 @@ void PaintSystem::initializeComputedPattern(EntityHandle handle,
   computedPattern.tileRect = LayoutSystem().computeSizeProperties(
       handle, computedPattern.sizeProperties, style.properties()->unparsedProperties, tileViewBox,
       FontMetrics(), warningSink);
-
-  //
-  // 3. Apply viewBox transform
-  //
-  // To disambiguate the inherited viewBox, check to see if this pattern has an explicitly-provided
-  // viewBox before inheriting from the computed viewBox.
-  if (const auto& viewBox = handle.get<ViewBoxComponent>(); viewBox.viewBox) {
-    if (const auto* component = handle.try_get<PreserveAspectRatioComponent>()) {
-      computedPattern.preserveAspectRatio = component->preserveAspectRatio;
-    }
-    computedPattern.viewBox = viewBox.viewBox.value();
-  }
 }
 
 std::vector<Entity> PaintSystem::getInheritanceChain(EntityHandle handle,
@@ -310,6 +405,7 @@ std::vector<Entity> PaintSystem::getInheritanceChain(EntityHandle handle,
   // If there's an href, first fill the computed component with defaults from that.
   {
     RecursionGuard guard;
+    guard.add(handle);
     auto& budget = GetReferenceResolutionBudget(*handle.registry());
     const ReferenceResolutionBudget::Kind kind = handle.all_of<PatternComponent>()
                                                      ? ReferenceResolutionBudget::Kind::Pattern

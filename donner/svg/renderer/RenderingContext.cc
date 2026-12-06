@@ -114,8 +114,8 @@ struct ContextPaintServers {
 /// Whether \p entity is a `<use>` instance's copy whose shadow-only children render: a shadow
 /// entity of a same-document use, or a `<symbol>` an external use is instantiating. An external use
 /// of another shadow-only container (mask, pattern, marker) renders nothing, per SVG 2.
-bool IsInstanceCopy(const Registry& registry, Entity entity) {
-  if (registry.all_of<ShadowEntityComponent>(entity)) {
+bool IsInstanceRoot(const Registry& registry, Entity entity) {
+  if (registry.all_of<ShadowTreeRootComponent>(entity)) {
     return true;
   }
   const auto* type = registry.try_get<ElementTypeComponent>(entity);
@@ -477,7 +477,7 @@ public:
       } else if (behavior->behavior == RenderingBehavior::NoTraverseChildren) {
         traverseChildren = false;
       } else if (behavior->behavior == RenderingBehavior::ShadowOnlyChildren) {
-        if (!IsInstanceCopy(registry_, treeEntity)) {
+        if (!IsInstanceRoot(registry_, treeEntity)) {
           traverseChildren = false;
           isShadowOnlyInLightTree = true;
         }
@@ -1364,6 +1364,21 @@ public:
                      PaintServer(PaintServer::ContextStroke()), instance.worldFromEntityTransform);
   }
 
+  ResolvedPaintServer resolvePatternReference(ShadowBranchType branchType, EntityHandle dataHandle,
+                                              const PaintServer::ElementReference& ref,
+                                              const ResolvedReference& resolvedRef) {
+    const Entity patternElement = resolvedRef.handle.entity();
+    if (activePatternElements_.count(patternElement) ||
+        activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth) {
+      return ref.fallback ? ResolvedPaintServer(PaintServer::Solid(ref.fallback.value()))
+                          : ResolvedPaintServer(PaintServer::None());
+    }
+    activePatternElements_.insert(patternElement);
+    auto subtree = instantiateOffscreenSubtree(dataHandle, branchType);
+    activePatternElements_.erase(patternElement);
+    return PaintResolvedReference{resolvedRef, ref.fallback, std::move(subtree), std::nullopt};
+  }
+
   ResolvedPaintServer resolvePaint(ShadowBranchType branchType, EntityHandle dataHandle,
                                    const PaintServer& paint, const Transform2d& worldFromEntity,
                                    bool externalHost = false) {
@@ -1372,31 +1387,30 @@ public:
     }
     if (paint.is<PaintServer::Solid>()) {
       return paint.get<PaintServer::Solid>();
-    } else if (paint.is<PaintServer::ElementReference>()) {
+    }
+    if (paint.is<PaintServer::ElementReference>()) {
       const PaintServer::ElementReference& ref = paint.get<PaintServer::ElementReference>();
-
-      // Only resolve paints if the paint server references a supported <pattern> or gradient
-      // element, and the shadow tree was instantiated. If the shadow tree is not instantiated, that
-      // indicates there was recursion and we treat the reference as invalid.
       if (auto resolvedRef = ref.reference.resolve(*dataHandle.registry());
           resolvedRef && IsValidPaintServer(resolvedRef->handle)) {
+        if (resolvedRef->handle.all_of<ComputedPatternComponent>()) {
+          return resolvePatternReference(branchType, dataHandle, ref, resolvedRef.value());
+        }
         return PaintResolvedReference{resolvedRef.value(), ref.fallback,
                                       instantiateOffscreenSubtree(dataHandle, branchType),
                                       std::nullopt};
-      } else if (ref.fallback) {
-        return PaintServer::Solid(ref.fallback.value());
-      } else {
-        return PaintServer::None();
       }
-    } else if (paint.is<PaintServer::ContextFill>()) {
+      return ref.fallback ? ResolvedPaintServer(PaintServer::Solid(ref.fallback.value()))
+                          : ResolvedPaintServer(PaintServer::None());
+    }
+    if (paint.is<PaintServer::ContextFill>()) {
       return resolveContextPaint(contextPaintServers_.contextFill, /*seededFromStroke=*/false,
                                  worldFromEntity);
-    } else if (paint.is<PaintServer::ContextStroke>()) {
+    }
+    if (paint.is<PaintServer::ContextStroke>()) {
       return resolveContextPaint(contextPaintServers_.contextStroke, /*seededFromStroke=*/true,
                                  worldFromEntity);
-    } else {
-      return PaintServer::None();
     }
+    return PaintServer::None();
   }
 
   /**
@@ -1618,57 +1632,54 @@ public:
     return ResolvedClipPath{ResolvedReference{EntityHandle()}, ClipPathUnits::Default};
   }
 
+  bool maskHasDirectCycle(EntityHandle maskHandle) const {
+    const Entity maskElement = maskHandle.entity();
+    if (activeMaskElements_.count(maskElement) ||
+        activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth) {
+      return true;
+    }
+    // One-step lookahead for direct <mask mask="url(#...)"> mutual recursion.
+    const auto* maskStyle = maskHandle.try_get<ComputedStyleComponent>();
+    if (!maskStyle || !maskStyle->properties()) {
+      return false;
+    }
+    const auto nestedMask = maskStyle->properties()->mask.get();
+    if (!nestedMask) {
+      return false;
+    }
+    const auto nestedRef = nestedMask->resolve(*maskHandle.registry());
+    return nestedRef && activeMaskElements_.count(nestedRef->handle.entity()) != 0;
+  }
+
+  EntityHandle resolveOffscreenShadowHost(EntityHandle styleHandle) const {
+    if (const auto* shadowEntity = styleHandle.try_get<ShadowEntityComponent>()) {
+      return EntityHandle(*styleHandle.registry(), shadowEntity->lightEntity);
+    }
+    return styleHandle;
+  }
+
   ResolvedMask resolveMask(EntityHandle styleHandle, const Reference& reference) {
-    // Only resolve paints if the paint server references a supported <mask> element, and the
-    // shadow tree was instantiated. If the shadow tree is not instantiated, that indicates
-    // there was recursion and we treat the reference as invalid.
-    if (auto resolvedRef = reference.resolve(*styleHandle.registry());
-        resolvedRef && IsValidMask(resolvedRef->handle)) {
-      // Check for mutual recursion: if the referenced mask element is already being rendered
-      // as mask content higher up the call stack (e.g., mask1→mask2→mask1), break the cycle.
-      const Entity maskElement = resolvedRef->handle.entity();
-      if (activeMaskElements_.count(maskElement)) {
-        return ResolvedMask{ResolvedReference{EntityHandle()}, std::nullopt,
-                            MaskContentUnits::Default};
-      }
-
-      // One-step lookahead: if the referenced mask element itself has a mask property that
-      // references an already-active mask element, applying this mask would create a cycle
-      // one level deeper. Break the cycle now to match SVG spec behavior where all masks
-      // in a mutual recursion cycle have their mask attributes treated as "none".
-      if (const auto* maskStyle = resolvedRef->handle.try_get<ComputedStyleComponent>()) {
-        if (maskStyle->properties()) {
-          if (auto nestedMask = maskStyle->properties()->mask.get()) {
-            if (auto nestedRef = nestedMask->resolve(*styleHandle.registry());
-                nestedRef && activeMaskElements_.count(nestedRef->handle.entity())) {
-              return ResolvedMask{ResolvedReference{EntityHandle()}, std::nullopt,
-                                  MaskContentUnits::Default};
-            }
-          }
-        }
-      }
-
-      // When the style entity is a shadow entity (e.g. a child inside a mask's shadow tree),
-      // the ComputedShadowTreeComponent lives on the corresponding light entity, not on the
-      // shadow entity itself. Fall back to the light entity for lookup.
-      EntityHandle shadowTreeHost = styleHandle;
-      if (const auto* shadowEntity = styleHandle.try_get<ShadowEntityComponent>()) {
-        shadowTreeHost = EntityHandle(*styleHandle.registry(), shadowEntity->lightEntity);
-      }
-
-      if (const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
-          computedShadow &&
-          computedShadow->findOffscreenShadow(ShadowBranchType::OffscreenMask).has_value()) {
-        activeMaskElements_.insert(maskElement);
-        auto subtree = instantiateOffscreenSubtree(shadowTreeHost, ShadowBranchType::OffscreenMask);
-        activeMaskElements_.erase(maskElement);
-
-        return ResolvedMask{resolvedRef.value(), std::move(subtree),
-                            resolvedRef->handle.get<MaskComponent>().maskContentUnits};
-      }
+    auto resolvedRef = reference.resolve(*styleHandle.registry());
+    if (!resolvedRef || !IsValidMask(resolvedRef->handle) ||
+        maskHasDirectCycle(resolvedRef->handle)) {
+      return ResolvedMask{ResolvedReference{EntityHandle()}, std::nullopt,
+                          MaskContentUnits::Default};
     }
 
-    return ResolvedMask{ResolvedReference{EntityHandle()}, std::nullopt, MaskContentUnits::Default};
+    const EntityHandle shadowTreeHost = resolveOffscreenShadowHost(styleHandle);
+    const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
+    if (!computedShadow ||
+        !computedShadow->findOffscreenShadow(ShadowBranchType::OffscreenMask).has_value()) {
+      return ResolvedMask{ResolvedReference{EntityHandle()}, std::nullopt,
+                          MaskContentUnits::Default};
+    }
+
+    const Entity maskElement = resolvedRef->handle.entity();
+    activeMaskElements_.insert(maskElement);
+    auto subtree = instantiateOffscreenSubtree(shadowTreeHost, ShadowBranchType::OffscreenMask);
+    activeMaskElements_.erase(maskElement);
+    return ResolvedMask{resolvedRef.value(), std::move(subtree),
+                        resolvedRef->handle.get<MaskComponent>().maskContentUnits};
   }
 
   std::optional<ResolvedMarkerLengths> resolveMarkerLengths(EntityHandle dataHandle,
@@ -1700,46 +1711,45 @@ public:
     return ResolvedMarkerLengths{resolved[0], resolved[1], resolved[2], resolved[3]};
   }
 
+  bool isMarkerReferenceBlocked(Entity markerElement) {
+    if (!activeMarkerStack_.empty() &&
+        cyclicMarkerReferences_.count({activeMarkerStack_.back(), markerElement})) {
+      return true;
+    }
+    if (activeMarkerElements_.count(markerElement)) {
+      if (!activeMarkerStack_.empty()) {
+        cyclicMarkerReferences_.insert({activeMarkerStack_.back(), markerElement});
+      }
+      return true;
+    }
+    return activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth;
+  }
+
   ResolvedMarker resolveMarker(EntityHandle dataHandle, EntityHandle styleHandle,
                                const Reference& reference, ShadowBranchType branchType) {
-    if (auto resolvedRef = reference.resolve(*styleHandle.registry());
-        resolvedRef && IsValidMarker(resolvedRef->handle)) {
-      const Entity markerElement = resolvedRef->handle.entity();
-      if (!activeMarkerStack_.empty() &&
-          cyclicMarkerReferences_.count({activeMarkerStack_.back(), markerElement})) {
-        return ResolvedMarker{ResolvedReference{EntityHandle()}, std::nullopt,
-                              MarkerUnits::Default};
-      }
-
-      if (activeMarkerElements_.count(markerElement)) {
-        assert(!activeMarkerStack_.empty());
-        cyclicMarkerReferences_.insert({activeMarkerStack_.back(), markerElement});
-        return ResolvedMarker{ResolvedReference{EntityHandle()}, std::nullopt,
-                              MarkerUnits::Default};
-      }
-
-      // When the style entity is a shadow entity (e.g. a shape instantiated through <use>), the
-      // ComputedShadowTreeComponent holding the offscreen marker branches lives on the
-      // corresponding light entity, not on the shadow entity itself.
-      EntityHandle shadowTreeHost = styleHandle;
-      if (const auto* shadowEntity = styleHandle.try_get<ShadowEntityComponent>()) {
-        shadowTreeHost = EntityHandle(*styleHandle.registry(), shadowEntity->lightEntity);
-      }
-
-      if (const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
-          computedShadow && computedShadow->findOffscreenShadow(branchType).has_value()) {
-        activeMarkerElements_.insert(markerElement);
-        activeMarkerStack_.push_back(markerElement);
-        auto subtree = instantiateOffscreenSubtree(shadowTreeHost, branchType);
-        activeMarkerStack_.pop_back();
-        activeMarkerElements_.erase(markerElement);
-
-        return ResolvedMarker{resolvedRef.value(), std::move(subtree),
-                              resolvedRef->handle.get<MarkerComponent>().markerUnits,
-                              resolveMarkerLengths(dataHandle, resolvedRef->handle)};
-      }
+    auto resolvedRef = reference.resolve(*styleHandle.registry());
+    if (!resolvedRef || !IsValidMarker(resolvedRef->handle)) {
+      return ResolvedMarker{ResolvedReference{EntityHandle()}, std::nullopt, MarkerUnits::Default};
     }
-    return ResolvedMarker{ResolvedReference{EntityHandle()}, std::nullopt, MarkerUnits::Default};
+    const Entity markerElement = resolvedRef->handle.entity();
+    if (isMarkerReferenceBlocked(markerElement)) {
+      return ResolvedMarker{ResolvedReference{EntityHandle()}, std::nullopt, MarkerUnits::Default};
+    }
+
+    const EntityHandle shadowTreeHost = resolveOffscreenShadowHost(styleHandle);
+    const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
+    if (!computedShadow || !computedShadow->findOffscreenShadow(branchType).has_value()) {
+      return ResolvedMarker{ResolvedReference{EntityHandle()}, std::nullopt, MarkerUnits::Default};
+    }
+
+    activeMarkerElements_.insert(markerElement);
+    activeMarkerStack_.push_back(markerElement);
+    auto subtree = instantiateOffscreenSubtree(shadowTreeHost, branchType);
+    activeMarkerStack_.pop_back();
+    activeMarkerElements_.erase(markerElement);
+    return ResolvedMarker{resolvedRef.value(), std::move(subtree),
+                          resolvedRef->handle.get<MarkerComponent>().markerUnits,
+                          resolveMarkerLengths(dataHandle, resolvedRef->handle)};
   }
 
   ResolvedFilterEffect resolveFilter(EntityHandle dataHandle,
@@ -1801,10 +1811,21 @@ private:
                                         .supportedExtensions = supportedExtensions_};
   }
 
+  static constexpr std::size_t kMaximumOffscreenReferenceDepth = 64;
+
+  std::size_t activeOffscreenReferenceDepth() const {
+    return activeMaskElements_.size() + activeMarkerElements_.size() +
+           activePatternElements_.size();
+  }
+
   /// Tracks mask elements currently being rendered to detect mutual recursion
   /// (e.g., mask1→mask2→mask1). When a mask reference resolves to an element already in this
   /// set, the cycle is broken by treating the mask attribute as "none".
   std::set<Entity> activeMaskElements_;
+
+  /// Tracks pattern elements currently being instantiated so recursive pattern fill/stroke
+  /// references drop only the cycle-closing paint layer while keeping the element's other layers.
+  std::set<Entity> activePatternElements_;
 
   /// Tracks marker elements currently being instantiated so recursive marker references stop
   /// after the first level instead of repeatedly expanding the same cycle.

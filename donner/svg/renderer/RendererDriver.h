@@ -675,6 +675,12 @@ private:
                             Entity hostEntity);
   void preRenderFeImageFragments(components::FilterGraph& filterGraph, Registry& registry,
                                  Entity hostEntity, const std::optional<Box2d>& filterRegion);
+  void renderFeImageFragmentNode(components::FilterGraph& filterGraph, components::FilterNode& node,
+                                 components::filter_primitive::Image& imageNode, Registry& registry,
+                                 Entity hostEntity, Entity targetEntity,
+                                 const std::optional<Box2d>& hostVisible,
+                                 const std::optional<Box2d>& hostWidened,
+                                 const std::optional<Box2d>& filterRegion);
   void setSubDocumentContextPaint(SVGDocument& subDocument,
                                   const components::ResolvedPaintServer& contextFill,
                                   const components::ResolvedPaintServer& contextStroke);

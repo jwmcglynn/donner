@@ -3439,6 +3439,18 @@ bool CanShareDeclarationValues(bool streamedOrVariable, const StyleComponent* lo
   return !streamedOrVariable && !HasInlineVariableInputs(local);
 }
 
+Entity ResolveStyleInheritanceParent(const Registry& registry,
+                                     entt::basic_handle<const Registry> handle, Entity dataEntity,
+                                     const ShadowEntityComponent* shadowComponent) {
+  const Entity treeParent = handle.get<donner::components::TreeComponent>().parent();
+  if (treeParent == entt::null && shadowComponent != nullptr) {
+    // Detached offscreen shadow roots (patterns, masks, markers) inherit CSS properties from
+    // their light element's DOM parent.
+    return registry.get<donner::components::TreeComponent>(dataEntity).parent();
+  }
+  return treeParent;
+}
+
 }  // namespace
 
 void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
@@ -3458,7 +3470,8 @@ void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
 
   const auto* shadowComponent = handle.try_get<ShadowEntityComponent>();
   const Entity dataEntity = shadowComponent ? shadowComponent->lightEntity : handle.entity();
-  const Entity parent = handle.get<donner::components::TreeComponent>().parent();
+  const Entity parent =
+      ResolveStyleInheritanceParent(registry, handle, dataEntity, shadowComponent);
   const auto* occurrence = ExternalRootContext(registry, handle.entity());
   const auto* styleComponent = registry.try_get<StyleComponent>(dataEntity);
   auto diagnostics = RuleTrace::diagnosticsFor(replay, warningSink, workerAfter);

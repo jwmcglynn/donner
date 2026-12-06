@@ -8,7 +8,6 @@
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
-#include "donner/svg/components/style/DoNotInheritFillOrStrokeTag.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
@@ -34,7 +33,6 @@ SVGPatternElement SVGPatternElement::CreateOn(EntityHandle handle) {
   renderingBehavior.appliesSelfTransform = false;
 
   handle.emplace<components::PatternComponent>();
-  handle.emplace<components::DoNotInheritFillOrStrokeTag>();
   handle.emplace<components::ViewBoxComponent>();
   handle.emplace<components::PreserveAspectRatioComponent>();
   return SVGPatternElement(handle);

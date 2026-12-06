@@ -8919,5 +8919,314 @@ TEST_F(RendererRegressionTests, MarkerStrokeWidthUnitsMatchPixelEquivalent) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// Nested mask referencing its enclosing parent mask resolves that parent to empty rather than
+// dropping the mask attribute and leaking the masked-out red rectangle.
+TEST_F(RendererRegressionTests, NestedMaskReferencingParentResolvesToEmptyMask) {
+  const auto actual = RenderReferenceContract(R"svg(
+    <mask id="mask1">
+      <mask id="mask2">
+        <rect id="rect1" x="0" y="0" width="64" height="64" fill="white" mask="url(#mask1)"/>
+      </mask>
+    </mask>
+    <rect x="8" y="8" width="48" height="48" fill="green"/>
+    <rect x="8" y="8" width="48" height="48" fill="red" mask="url(#mask2)"/>
+  )svg");
+  const auto expected = RenderReferenceContract(R"svg(
+    <rect x="8" y="8" width="48" height="48" fill="green"/>
+  )svg");
+  ExpectVisibleBitmap(expected, "nested_mask_parent_expected_visible");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "nested_mask_parent_empty",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// A shape inside a mask that inherits a recursive marker referencing the mask drops only the
+// cycle-closing link while keeping the non-recursive stroke and mask content.
+TEST_F(RendererRegressionTests, MaskRecursiveOnInheritedMarkerDropsOnlyClosingLink) {
+  const auto actual = RenderReferenceContract(R"svg(
+    <marker id="m1" markerWidth="16" markerHeight="16" refX="8" refY="8" markerUnits="userSpaceOnUse">
+      <rect x="0" y="0" width="16" height="16" fill="white" mask="url(#mask1)"/>
+    </marker>
+    <g marker-mid="url(#m1)">
+      <mask id="mask1">
+        <path d="M 8 32 L 32 32 L 56 32" fill="none" stroke="white" stroke-width="8"/>
+      </mask>
+    </g>
+    <rect x="0" y="0" width="64" height="64" fill="green" mask="url(#mask1)"/>
+  )svg");
+  const auto expected = RenderReferenceContract(R"svg(
+    <marker id="m1" markerWidth="16" markerHeight="16" refX="8" refY="8" markerUnits="userSpaceOnUse">
+      <rect x="0" y="0" width="16" height="16" fill="white"/>
+    </marker>
+    <mask id="mask1">
+      <path d="M 8 32 L 32 32 L 56 32" fill="none" stroke="white" stroke-width="8"
+            marker-mid="url(#m1)"/>
+    </mask>
+    <rect x="0" y="0" width="64" height="64" fill="green" mask="url(#mask1)"/>
+  )svg");
+  ExpectVisibleBitmap(expected, "mask_recursive_inherited_marker_visible");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "mask_recursive_inherited_marker",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// Nested marker referencing its enclosing parent marker renders the parent marker's direct
+// content while skipping the non-renderable nested marker element.
+TEST_F(RendererRegressionTests, NestedMarkerReferencingParentRendersParentContent) {
+  const auto actual = RenderReferenceContract(R"svg(
+    <marker id="m1" markerWidth="20" markerHeight="20" refX="10" refY="10" markerUnits="userSpaceOnUse">
+      <marker id="m2" markerWidth="20" markerHeight="20" refX="10" refY="10" markerUnits="userSpaceOnUse">
+        <path d="M 0 10 L 10 10 L 20 10" fill="none" stroke="none" marker-mid="url(#m1)"/>
+      </marker>
+      <rect x="2" y="2" width="16" height="16" fill="green"/>
+    </marker>
+    <path d="M 8 32 L 32 32 L 56 32" fill="none" stroke="none" marker-mid="url(#m2)"/>
+  )svg");
+  const auto expected = RenderReferenceContract(R"svg(
+    <rect x="24" y="24" width="16" height="16" fill="green"/>
+  )svg");
+  ExpectVisibleBitmap(expected, "nested_marker_parent_expected_visible");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "nested_marker_parent",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// Cross-type marker <-> mask and marker <-> pattern recursion drops only the cycle-closing link.
+TEST_F(RendererRegressionTests, MarkerRecursiveViaMaskAndPatternDropsOnlyClosingLink) {
+  {
+    const auto actual = RenderReferenceContract(R"svg(
+      <mask id="mask1">
+        <path d="M 0 32 L 32 32 L 64 32" fill="none" stroke="white" stroke-width="20"
+              marker-mid="url(#m1)"/>
+      </mask>
+      <marker id="m1" markerWidth="32" markerHeight="32" refX="16" refY="16" markerUnits="userSpaceOnUse">
+        <rect x="0" y="0" width="32" height="32" fill="green" mask="url(#mask1)"/>
+      </marker>
+      <path d="M 8 32 L 32 32 L 56 32" fill="none" stroke="none" marker-mid="url(#m1)"/>
+    )svg");
+    const auto expected = RenderReferenceContract(R"svg(
+      <mask id="mask1">
+        <path d="M 0 32 L 32 32 L 64 32" fill="none" stroke="white" stroke-width="20"/>
+      </mask>
+      <marker id="m1" markerWidth="32" markerHeight="32" refX="16" refY="16" markerUnits="userSpaceOnUse">
+        <rect x="0" y="0" width="32" height="32" fill="green" mask="url(#mask1)"/>
+      </marker>
+      <path d="M 8 32 L 32 32 L 56 32" fill="none" stroke="none" marker-mid="url(#m1)"/>
+    )svg");
+    ExpectVisibleBitmap(expected, "marker_recursive_via_mask_visible");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "marker_recursive_via_mask",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  {
+    const auto actual = RenderReferenceContract(R"svg(
+      <pattern id="p1" patternUnits="userSpaceOnUse" width="16" height="16">
+        <path d="M 0 8 L 8 8 L 16 8" fill="none" stroke="green" stroke-width="4"
+              marker-mid="url(#m1)"/>
+      </pattern>
+      <marker id="m1" markerWidth="32" markerHeight="32" refX="16" refY="16" markerUnits="userSpaceOnUse">
+        <rect x="0" y="0" width="32" height="32" fill="url(#p1)"/>
+      </marker>
+      <path d="M 8 32 L 32 32 L 56 32" fill="none" stroke="none" marker-mid="url(#m1)"/>
+    )svg");
+    const auto expected = RenderReferenceContract(R"svg(
+      <pattern id="p1" patternUnits="userSpaceOnUse" width="16" height="16">
+        <path d="M 0 8 L 8 8 L 16 8" fill="none" stroke="green" stroke-width="4"/>
+      </pattern>
+      <marker id="m1" markerWidth="32" markerHeight="32" refX="16" refY="16" markerUnits="userSpaceOnUse">
+        <rect x="0" y="0" width="32" height="32" fill="url(#p1)"/>
+      </marker>
+      <path d="M 8 32 L 32 32 L 56 32" fill="none" stroke="none" marker-mid="url(#m1)"/>
+    )svg");
+    ExpectVisibleBitmap(expected, "marker_recursive_via_pattern_visible");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "marker_recursive_via_pattern",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// Pattern recursion through inherited fill/stroke, nested patterns, and indirect chains drops only
+// the cycle-closing paint layer and preserves the remaining strokes/fills and tiling.
+TEST_F(RendererRegressionTests, PatternCircularReferencesDropOnlyClosingPaintLayer) {
+  // 1. Recursive on inherited fill: inner rect keeps its stroke and tiles.
+  {
+    const auto actual = RenderReferenceContract(R"svg(
+      <g fill="url(#patt1)">
+        <pattern id="patt1" patternUnits="userSpaceOnUse" width="16" height="16">
+          <rect x="2" y="2" width="12" height="12" stroke="green" stroke-width="2"/>
+        </pattern>
+        <rect x="8" y="8" width="48" height="48"/>
+      </g>
+    )svg");
+    const auto expected = RenderReferenceContract(R"svg(
+      <pattern id="patt1" patternUnits="userSpaceOnUse" width="16" height="16">
+        <rect x="2" y="2" width="12" height="12" fill="none" stroke="green" stroke-width="2"/>
+      </pattern>
+      <rect x="8" y="8" width="48" height="48" fill="url(#patt1)"/>
+    )svg");
+    ExpectVisibleBitmap(expected, "pattern_recursive_inherited_fill_visible");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "pattern_recursive_inherited_fill",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  // 2. Recursive on inherited stroke: inner rect keeps its fill and tiles.
+  {
+    const auto actual = RenderReferenceContract(R"svg(
+      <g stroke="url(#patt1)">
+        <pattern id="patt1" patternUnits="userSpaceOnUse" width="16" height="16">
+          <rect x="2" y="2" width="12" height="12" fill="green"/>
+        </pattern>
+        <rect x="8" y="8" width="48" height="48" fill="none" stroke-width="8"/>
+      </g>
+    )svg");
+    const auto expected = RenderReferenceContract(R"svg(
+      <pattern id="patt1" patternUnits="userSpaceOnUse" width="16" height="16">
+        <rect x="2" y="2" width="12" height="12" fill="green" stroke="none"/>
+      </pattern>
+      <rect x="8" y="8" width="48" height="48" fill="none" stroke="url(#patt1)" stroke-width="8"/>
+    )svg");
+    ExpectVisibleBitmap(expected, "pattern_recursive_inherited_stroke_visible");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "pattern_recursive_inherited_stroke",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  // 3. Nested pattern inheriting recursive fill from enclosing parent pattern.
+  {
+    const auto actual = RenderReferenceContract(R"svg(
+      <pattern id="patt1" patternUnits="userSpaceOnUse" width="16" height="16" fill="url(#patt1)">
+        <pattern id="patt2" patternUnits="userSpaceOnUse" width="16" height="16">
+          <rect x="2" y="2" width="12" height="12" stroke="green" stroke-width="2"/>
+        </pattern>
+        <rect x="4" y="4" width="8" height="8" fill="blue"/>
+      </pattern>
+      <rect x="8" y="8" width="48" height="48" fill="url(#patt2)"/>
+    )svg");
+    const auto expected = RenderReferenceContract(R"svg(
+      <pattern id="patt1" patternUnits="userSpaceOnUse" width="16" height="16">
+        <rect x="4" y="4" width="8" height="8" fill="blue"/>
+      </pattern>
+      <pattern id="patt2" patternUnits="userSpaceOnUse" width="16" height="16">
+        <rect x="2" y="2" width="12" height="12" fill="url(#patt1)" stroke="green" stroke-width="2"/>
+      </pattern>
+      <rect x="8" y="8" width="48" height="48" fill="url(#patt2)"/>
+    )svg");
+    ExpectVisibleBitmap(expected, "nested_pattern_inheriting_recursive_fill_visible");
+    editor::tests::CompareBitmapToBitmap(actual, expected,
+                                         "nested_pattern_inheriting_recursive_fill",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  // 4. Indirect 3-hop pattern cycle: patt1 -> patt2 -> patt3 -> patt1 drops only patt3 -> patt1.
+  {
+    const auto actual = RenderReferenceContract(R"svg(
+      <pattern id="patt1" patternUnits="userSpaceOnUse" width="16" height="16">
+        <rect x="1" y="1" width="14" height="14" fill="url(#patt2)" stroke="red" stroke-width="2"/>
+      </pattern>
+      <pattern id="patt2" patternUnits="userSpaceOnUse" width="16" height="16">
+        <rect x="3" y="3" width="10" height="10" fill="url(#patt3)" stroke="green" stroke-width="2"/>
+      </pattern>
+      <pattern id="patt3" patternUnits="userSpaceOnUse" width="16" height="16">
+        <rect x="5" y="5" width="6" height="6" fill="url(#patt1)" stroke="blue" stroke-width="2"/>
+      </pattern>
+      <rect x="8" y="8" width="48" height="48" fill="url(#patt1)"/>
+    )svg");
+    const auto expected = RenderReferenceContract(R"svg(
+      <pattern id="patt1" patternUnits="userSpaceOnUse" width="16" height="16">
+        <rect x="1" y="1" width="14" height="14" fill="url(#patt2)" stroke="red" stroke-width="2"/>
+      </pattern>
+      <pattern id="patt2" patternUnits="userSpaceOnUse" width="16" height="16">
+        <rect x="3" y="3" width="10" height="10" fill="url(#patt3)" stroke="green" stroke-width="2"/>
+      </pattern>
+      <pattern id="patt3" patternUnits="userSpaceOnUse" width="16" height="16">
+        <rect x="5" y="5" width="6" height="6" fill="none" stroke="blue" stroke-width="2"/>
+      </pattern>
+      <rect x="8" y="8" width="48" height="48" fill="url(#patt1)"/>
+    )svg");
+    ExpectVisibleBitmap(expected, "pattern_recursive_indirect_on_child_visible");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "pattern_recursive_indirect_on_child",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// A 3-hop feImage recursion chain (rect1 -> f1 -> rect2 -> f2 -> rect3 -> f3 -> rect1) drops only
+// the cycle-closing feImage link back to rect1 while preserving the preceding feFlood/feMerge
+// output.
+TEST_F(RendererRegressionTests, FeImageThreeHopCycleDropsOnlyClosingLink) {
+  const auto actual = RenderReferenceContract(R"svg(
+    <defs>
+      <filter id="f1" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+        <feImage href="#rect2" result="img"/>
+      </filter>
+      <filter id="f2" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+        <feImage href="#rect3" result="img"/>
+      </filter>
+      <filter id="f3" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+        <feFlood flood-color="green" result="bg"/>
+        <feImage href="#rect1" result="loop"/>
+        <feMerge>
+          <feMergeNode in="bg"/>
+          <feMergeNode in="loop"/>
+        </feMerge>
+      </filter>
+      <rect id="rect2" x="8" y="8" width="48" height="48" fill="red" filter="url(#f2)"/>
+      <rect id="rect3" x="8" y="8" width="48" height="48" fill="red" filter="url(#f3)"/>
+    </defs>
+    <rect id="rect1" x="8" y="8" width="48" height="48" fill="red" filter="url(#f1)"/>
+  )svg");
+  const auto expected = RenderReferenceContract(R"svg(
+    <rect x="0" y="0" width="64" height="64" fill="green"/>
+  )svg");
+  ExpectVisibleBitmap(expected, "feimage_three_hop_cycle_visible");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "feimage_three_hop_cycle",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// A long linearGradient href chain ending in a loop (lg1 -> lg2 -> ... -> lg7 -> lg3) keeps all
+// attributes and stops collected before the back-edge closes, including spreadMethod="reflect"
+// from lg7.
+TEST_F(RendererRegressionTests, LinearGradientLongHrefChainIntoLoopKeepsPreCycleAttributes) {
+  const auto actual = RenderReferenceContract(R"svg(
+    <defs>
+      <linearGradient id="lg1" href="#lg2"/>
+      <linearGradient id="lg2" href="#lg3" x1="0" y1="0" x2="0.5" y2="0"/>
+      <linearGradient id="lg3" href="#lg4">
+        <stop offset="0" stop-color="#ff0000"/>
+        <stop offset="1" stop-color="#0000ff"/>
+      </linearGradient>
+      <linearGradient id="lg4" href="#lg5"/>
+      <linearGradient id="lg5" href="#lg6"/>
+      <linearGradient id="lg6" href="#lg7"/>
+      <linearGradient id="lg7" href="#lg3" spreadMethod="reflect"/>
+    </defs>
+    <rect x="0" y="0" width="64" height="64" fill="url(#lg1)"/>
+  )svg");
+  const auto expected = RenderReferenceContract(R"svg(
+    <defs>
+      <linearGradient id="lgRef" x1="0" y1="0" x2="0.5" y2="0" spreadMethod="reflect">
+        <stop offset="0" stop-color="#ff0000"/>
+        <stop offset="1" stop-color="#0000ff"/>
+      </linearGradient>
+    </defs>
+    <rect x="0" y="0" width="64" height="64" fill="url(#lgRef)"/>
+  )svg");
+  ExpectVisibleBitmap(expected, "linear_gradient_long_loop_visible");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "linear_gradient_long_loop",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// Deeply nested acyclic pattern/mask reference chains stay strictly bounded without stack
+// overflow or exponential blowup.
+TEST_F(RendererRegressionTests, DeeplyNestedOffscreenReferenceChainTerminatesBoundedly) {
+  std::ostringstream body;
+  constexpr int kDepth = 72;
+  for (int i = 0; i < kDepth; ++i) {
+    body << R"svg(<pattern id="p)svg" << i
+         << R"svg(" patternUnits="userSpaceOnUse" width="16" height="16">)svg";
+    if (i + 1 < kDepth) {
+      body << R"svg(<rect width="16" height="16" fill="url(#p)svg" << (i + 1) << R"svg()"/>)svg";
+    } else {
+      body << R"svg(<rect width="16" height="16" fill="green"/>)svg";
+    }
+    body << R"svg(</pattern>)svg";
+  }
+  body << R"svg(<rect width="64" height="64" fill="url(#p0)"/>)svg";
+  const RendererBitmap actual = RenderReferenceContract(body.str());
+  const RendererBitmap expected = RenderReferenceContract("");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "deeply_nested_offscreen_reference_chain",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

@@ -14925,8 +14925,14 @@ TEST_F(RendererGeodeTest, FeImageRastersStayOnTheGpuAndPaintWhatReadBackPixelsPa
     SCOPED_TRACE(scene.name);
     const CountedRender readBack = RenderCountingReadbacks(sharedDevice(), scene.source, {128, 128},
                                                            ThreadingMode::ConcurrentDom);
-    EXPECT_THAT(readBack.readbacks, testing::Gt(0))
-        << "Premise: the reference reads its feImage raster back";
+    if (scene.name == "recursive_reference") {
+      // SPEC: Filter Effects 1 / SVG 2 circular references: a direct self-referencing feImage
+      // drops the cycle-closing link immediately without rasterizing an offscreen fragment.
+      EXPECT_THAT(readBack.readbacks, testing::Eq(0));
+    } else {
+      EXPECT_THAT(readBack.readbacks, testing::Gt(0))
+          << "Premise: the reference reads its feImage raster back";
+    }
     EXPECT_THAT(test::CountNonTransparentPixels(readBack.bitmap), testing::Gt(0u))
         << "Premise: the scene paints";
     const CountedRender resident = RenderCountingReadbacks(sharedDevice(), scene.source, {128, 128},
