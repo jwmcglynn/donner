@@ -125,6 +125,9 @@ void EditorControlSession::installFontCatalogOnDocument() {
 }
 
 ToolCallResult EditorControlSession::loadDocument(const json& arguments) {
+  if (!options_.allowFilesystemIo) {
+    return MakeErrorResult("filesystem I/O is disabled in this session");
+  }
   std::string error;
   std::string svgPath;
   if (!ReadRequiredString(arguments, "svg_path", &svgPath, &error)) {
@@ -531,6 +534,88 @@ ToolCallResult EditorControlSession::editSvgSource(const json& arguments) {
   }
   out.body["attached_image_count"] = out.images.size();
   return out;
+}
+
+namespace {
+
+ToolCallResult HandleSaveDocument(EditorApp& app, const json& arguments,
+                                  std::string* currentSourcePath,
+                                  const std::string& currentSourceText, const json& sourceState) {
+  std::string error;
+  std::string savePath;
+  if (!ReadOptionalString(arguments, "path", *currentSourcePath, &savePath, &error)) {
+    return MakeErrorResult(error);
+  }
+  if (savePath.empty() || savePath == "<memory>") {
+    return MakeErrorResult("save requires a non-empty destination path");
+  }
+  std::ofstream outFile(savePath, std::ios::binary | std::ios::trunc);
+  if (!outFile.is_open()) {
+    return MakeErrorResult("failed to open output SVG path for writing: " + savePath);
+  }
+  outFile.write(currentSourceText.data(), static_cast<std::streamsize>(currentSourceText.size()));
+  outFile.flush();
+  if (!outFile.good()) {
+    return MakeErrorResult("failed while writing SVG file: " + savePath);
+  }
+  *currentSourcePath = savePath;
+  app.setCurrentFilePath(savePath);
+  app.setCleanSourceText(currentSourceText);
+  ToolCallResult out;
+  out.body = json{
+      {"ok", true},
+      {"saved_path", savePath},
+      {"bytes_written", currentSourceText.size()},
+      {"source", sourceState},
+  };
+  return out;
+}
+
+json ForwardLoadFileArgs(const json& arguments) {
+  json forwarded = arguments;
+  if (arguments.contains("path") && !arguments.contains("svg_path")) {
+    forwarded["svg_path"] = arguments["path"];
+  }
+  return forwarded;
+}
+
+}  // namespace
+
+ToolCallResult EditorControlSession::documentTool(const json& arguments) {
+  std::string error;
+  std::string op;
+  if (!ReadRequiredString(arguments, "op", &op, &error)) {
+    return MakeErrorResult(error);
+  }
+  if (op == "load_file") {
+    return loadDocument(ForwardLoadFileArgs(arguments));
+  }
+  if (op == "load_svg") {
+    return loadSvg(arguments);
+  }
+  if (op == "get_source") {
+    return getSvgSource(arguments);
+  }
+  if (op == "patch_source") {
+    return editSvgSource(arguments);
+  }
+  if (op == "undo" || op == "redo") {
+    json forwarded = arguments;
+    forwarded["action"] = op;
+    return historyAction(forwarded);
+  }
+  if (op != "save") {
+    return MakeErrorResult("unknown document op: " + op);
+  }
+  if (!options_.allowFilesystemIo) {
+    return MakeErrorResult("filesystem I/O is disabled in this session");
+  }
+  if (!ensureDocumentLoaded(&error)) {
+    return MakeErrorResult(error);
+  }
+  (void)drainPendingWritebacks();
+  return HandleSaveDocument(app_, arguments, &currentSourcePath_, currentSourceText_,
+                            sourceStateJson());
 }
 
 }  // namespace donner::editor::mcp
