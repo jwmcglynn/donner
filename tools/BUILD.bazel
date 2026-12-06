@@ -579,7 +579,10 @@ py_library(
     name = "test_timing",
     testonly = 1,
     srcs = ["test_timing.py"],
-    visibility = ["//tools:__subpackages__"],
+    visibility = [
+        "//donner/svg/renderer/tests:__pkg__",
+        "//tools:__subpackages__",
+    ],
 )
 
 py_test(

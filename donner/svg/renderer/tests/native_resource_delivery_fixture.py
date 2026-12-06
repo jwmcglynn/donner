@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from python.runfiles import runfiles
+from tools import test_timing
 
 
 class NativeResourceFixture(unittest.TestCase):
@@ -48,7 +49,8 @@ class NativeResourceFixture(unittest.TestCase):
                 env.pop(name, None)
         binary = self.launcher if public_wrapper else self.executable
         return subprocess.run([str(binary), *map(str, args)], input=input, cwd=self.cwd, env=env,
-                              capture_output=True, text=True, timeout=20)
+                              capture_output=True, text=True,
+                              timeout=test_timing.STALL_GUARD_SECONDS)
 
     def svg(self, name, text):
         path = self.cwd / (name + ".svg")
@@ -83,7 +85,8 @@ class NativeResourceFixture(unittest.TestCase):
         text = self.render(self.svg("text", True), "text.png")
         compare = self.resolver.Rlocation("donner/donner/svg/renderer/tests/svg2_image_compare")
         result = subprocess.run([compare, "--expected", str(fontless), "--actual", str(text)],
-                                capture_output=True, text=True, timeout=10)
+                                capture_output=True, text=True,
+                                timeout=test_timing.STALL_GUARD_SECONDS)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         report = json.loads(result.stdout)
         self.assertEqual(report["status"], "ok", report)

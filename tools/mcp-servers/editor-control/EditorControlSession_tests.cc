@@ -2741,6 +2741,33 @@ TEST(EditorControlMcpProtocolTest, SupportsJsonLinesAndContentLengthFramingAndLi
   EXPECT_FALSE(ReadMcpMessage(inDeep, 65536, 32).has_value());
 }
 
+TEST(EditorControlMcpProtocolTest, DefersSessionConstructionUntilToolCall) {
+  std::optional<EditorControlSession> session;
+
+  // Immediate EOF, initialize, ping, and tools/list must not construct an EditorControlSession.
+  const std::string metadataIn =
+      R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}})"
+      "\n"
+      R"({"jsonrpc":"2.0","id":2,"method":"ping"})"
+      "\n"
+      R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"
+      "\n";
+  std::istringstream inMeta(metadataIn);
+  std::ostringstream outMeta;
+  ProcessMcpStream(inMeta, outMeta, session, McpServerConfig{.profile = ToolProfile::Agent});
+  EXPECT_FALSE(session.has_value());
+
+  // A tools/call request lazily constructs the session and serves the call.
+  const std::string toolCallIn =
+      R"({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"inspect","arguments":{"op":"cleanliness"}}})"
+      "\n";
+  std::istringstream inCall(toolCallIn);
+  std::ostringstream outCall;
+  ProcessMcpStream(inCall, outCall, session, McpServerConfig{.profile = ToolProfile::Agent});
+  EXPECT_TRUE(session.has_value());
+  EXPECT_THAT(outCall.str(), ::testing::HasSubstr(R"("id":4)"));
+}
+
 TEST(EditorControlAgentToolsTest, DocumentInspectMutatePathfinderAndUndo) {
   EditorControlSession session;
   const std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">

@@ -237,6 +237,56 @@ json HandleToolCallRequest(EditorControlSession& session, const json& id, const 
   };
 }
 
+template <typename GetSession>
+json HandleMcpRequestImpl(GetSession&& getSession, const json& request, ToolProfile profile) {
+  json id = nullptr;
+  if (const json* requestId = FindMember(request, "id")) {
+    id = *requestId;
+  }
+
+  std::string method;
+  if (!ReadStringMember(request, "method", &method)) {
+    return ErrorResponse(id, -32600, "request must contain a string method");
+  }
+  if (method == "initialize") {
+    return HandleInitialize(id, request);
+  }
+  if (method == "ping") {
+    return json{{"jsonrpc", "2.0"}, {"id", id}, {"result", json::object()}};
+  }
+  if (method == "tools/list") {
+    return json{
+        {"jsonrpc", "2.0"},
+        {"id", id},
+        {"result", {{"tools", EditorControlSession::toolList(profile)}}},
+    };
+  }
+  if (method == "tools/call") {
+    return HandleToolCallRequest(getSession(), id, request);
+  }
+  return ErrorResponse(id, -32601, "method not found: " + method);
+}
+
+template <typename SessionArg>
+void ProcessMcpStreamImpl(std::istream& in, std::ostream& out, SessionArg& session,
+                          const McpServerConfig& config) {
+  while (true) {
+    auto message = ReadMcpMessage(in, config.maxMessageBytes, config.maxJsonDepth);
+    if (!message.has_value()) {
+      break;
+    }
+    const json& request = message->first;
+    const FramingMode framing = message->second;
+    const bool hasId = request.is_object() && request.contains("id");
+    std::string method;
+    (void)ReadStringMember(request, "method", &method);
+    if (method.rfind("notifications/", 0) == 0 || !hasId) {
+      continue;
+    }
+    WriteMcpMessage(out, HandleMcpRequest(session, request, config.profile), framing);
+  }
+}
+
 }  // namespace
 
 std::optional<std::pair<json, FramingMode>> ReadMcpMessage(std::istream& in,
@@ -274,51 +324,30 @@ void WriteMcpMessage(std::ostream& out, const json& message, FramingMode framing
 }
 
 json HandleMcpRequest(EditorControlSession& session, const json& request, ToolProfile profile) {
-  json id = nullptr;
-  if (const json* requestId = FindMember(request, "id")) {
-    id = *requestId;
-  }
+  return HandleMcpRequestImpl([&session]() -> EditorControlSession& { return session; }, request,
+                              profile);
+}
 
-  std::string method;
-  if (!ReadStringMember(request, "method", &method)) {
-    return ErrorResponse(id, -32600, "request must contain a string method");
-  }
-  if (method == "initialize") {
-    return HandleInitialize(id, request);
-  }
-  if (method == "ping") {
-    return json{{"jsonrpc", "2.0"}, {"id", id}, {"result", json::object()}};
-  }
-  if (method == "tools/list") {
-    return json{
-        {"jsonrpc", "2.0"},
-        {"id", id},
-        {"result", {{"tools", EditorControlSession::toolList(profile)}}},
-    };
-  }
-  if (method == "tools/call") {
-    return HandleToolCallRequest(session, id, request);
-  }
-  return ErrorResponse(id, -32601, "method not found: " + method);
+json HandleMcpRequest(std::optional<EditorControlSession>& session, const json& request,
+                      ToolProfile profile) {
+  return HandleMcpRequestImpl(
+      [&session]() -> EditorControlSession& {
+        if (!session.has_value()) {
+          session.emplace();
+        }
+        return *session;
+      },
+      request, profile);
 }
 
 void ProcessMcpStream(std::istream& in, std::ostream& out, EditorControlSession& session,
                       const McpServerConfig& config) {
-  while (true) {
-    auto message = ReadMcpMessage(in, config.maxMessageBytes, config.maxJsonDepth);
-    if (!message.has_value()) {
-      break;
-    }
-    const json& request = message->first;
-    const FramingMode framing = message->second;
-    const bool hasId = request.is_object() && request.contains("id");
-    std::string method;
-    (void)ReadStringMember(request, "method", &method);
-    if (method.rfind("notifications/", 0) == 0 || !hasId) {
-      continue;
-    }
-    WriteMcpMessage(out, HandleMcpRequest(session, request, config.profile), framing);
-  }
+  ProcessMcpStreamImpl(in, out, session, config);
+}
+
+void ProcessMcpStream(std::istream& in, std::ostream& out,
+                      std::optional<EditorControlSession>& session, const McpServerConfig& config) {
+  ProcessMcpStreamImpl(in, out, session, config);
 }
 
 }  // namespace donner::editor::mcp

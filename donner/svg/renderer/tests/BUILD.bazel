@@ -2811,7 +2811,10 @@ py_library(
         "//donner/editor/tests:__pkg__",
         "//donner/svg/renderer/benchmarks:__pkg__",
     ],
-    deps = ["@rules_python//python/runfiles"],
+    deps = [
+        "//tools:test_timing",
+        "@rules_python//python/runfiles",
+    ],
 )
 
 py_test(

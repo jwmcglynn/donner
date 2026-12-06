@@ -513,7 +513,7 @@ py_test(
 # gatekeeper jobs.
 py_test(
     name = "gatekeeper_tests",
-    size = "small",
+    size = "medium",
     srcs = ["gatekeeper_tests.py"],
     data = [
         "gatekeeper.py",

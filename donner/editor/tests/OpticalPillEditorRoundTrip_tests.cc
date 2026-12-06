@@ -2,11 +2,13 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <numbers>
 #include <sstream>
 #include <string>
+#include <system_error>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/editor/DocumentSave.h"
@@ -21,6 +23,23 @@
 
 namespace donner::editor {
 namespace {
+
+struct TempFileGuard {
+  std::filesystem::path path;
+
+  ~TempFileGuard() {
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+  }
+};
+
+std::filesystem::path WritableTempDir() {
+  if (const char* testTmpDir = std::getenv("TEST_TMPDIR");
+      testTmpDir != nullptr && testTmpDir[0] != '\0') {
+    return std::filesystem::path(testTmpDir);
+  }
+  return std::filesystem::temp_directory_path();
+}
 
 std::string LoadOpticalPillFixture() {
   std::ifstream file("donner/svg/renderer/testdata/regressions/optical_pill_button.svg");
@@ -147,8 +166,8 @@ TEST(OpticalPillEditorRoundTripTest, EditUndoRedoSaveAndReopenPreservesCssMathAn
   EXPECT_EQ(app.document().document().canvasSize(), finalSize);
 
   // 6. Save to disk and verify authored CSS math & custom properties survive unflattened.
-  const std::filesystem::path tempPath =
-      std::filesystem::temp_directory_path() / "optical_pill_round_trip_saved.svg";
+  const TempFileGuard tempFile{WritableTempDir() / "optical_pill_round_trip_saved.svg"};
+  const std::filesystem::path& tempPath = tempFile.path;
   const DocumentSaveResult saved = SaveSourceToPath(tempPath, finalSource);
   ASSERT_TRUE(saved.ok()) << saved.message;
 
@@ -183,9 +202,6 @@ TEST(OpticalPillEditorRoundTripTest, EditUndoRedoSaveAndReopenPreservesCssMathAn
   EXPECT_EQ(reopenedDoc.canvasSize(), finalSize);
   tests::CompareBitmapToBitmap(afterBitmap, beforeBitmap, "optical_pill_editor_round_trip",
                                tests::PixelmatchIdentityParams());
-
-  std::error_code ec;
-  std::filesystem::remove(tempPath, ec);
 }
 
 }  // namespace

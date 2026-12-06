@@ -1,6 +1,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -65,7 +66,7 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  donner::editor::mcp::EditorControlSession session;
+  std::optional<donner::editor::mcp::EditorControlSession> session;
   donner::editor::mcp::ProcessMcpStream(std::cin, std::cout, session, config);
   return 0;
 }

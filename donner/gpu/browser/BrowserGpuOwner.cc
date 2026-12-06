@@ -182,12 +182,14 @@ void RecordRequestPhases(const OwnerRequest& request, double requestStartedMs, d
 }
 
 void WaitForRequest(OwnerRequest& request, double requestStartedMs) {
-  const double deadlineMs = emscripten_get_now() + 10000.0;
+  constexpr double kDispatchDeadlineMs = 30000.0;
+  constexpr double kDispatchDeadlineUs = kDispatchDeadlineMs * 1000.0;
+  const double deadlineMs = emscripten_get_now() + kDispatchDeadlineMs;
   bool wokeBeforeCompletion = false;
   while (request.complete.load(std::memory_order_acquire) == 0) {
     const double remainingMs = deadlineMs - emscripten_get_now();
-    const uint32_t waitedUs =
-        static_cast<uint32_t>(std::clamp((10000.0 - remainingMs) * 1000.0, 0.0, 10000000.0));
+    const uint32_t waitedUs = static_cast<uint32_t>(
+        std::clamp((kDispatchDeadlineMs - remainingMs) * 1000.0, 0.0, kDispatchDeadlineUs));
     auto& maximumWait = gOwnerWaitStats[kMaximumDispatchWaitUs];
     uint32_t previous = maximumWait.load(std::memory_order_relaxed);
     while (previous < waitedUs &&

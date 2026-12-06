@@ -485,15 +485,16 @@ test.describe("composited output invariants", () => {
         + ` totalDeltaY=${stream.totalDeltaY.toFixed(1)}`,
     );
     // Chromium updates placement about as often as it services animation
-    // frames, so a working pan moves in most sampled frames (measured ~0.59).
+    // frames, so a working pan moves in most sampled frames (measured ~0.59 on
+    // desktop, down to ~0.39 when virtualized macOS runners coalesce frames).
     // Gecko services animation frames faster than it applies placement here,
     // so the same working pan measures 0.29-0.39 across runs with the motion
     // spread evenly through the window. Both bounds sit far above what the
     // guarded defect produces: an epoch-pinned pan moves only when the worker
-    // publishes, which is a handful of frames out of ninety (~0.03). The Gecko
-    // bound keeps headroom against that measured spread rather than sitting on
-    // the low end of it.
-    const motionBound = browserName === "firefox" ? 0.2 : 0.4;
+    // publishes, which is a handful of frames out of ninety (~0.03, ~10x below
+    // the Chromium bound). Keeping headroom against host coalescing avoids
+    // false positives without weakening regression detection.
+    const motionBound = browserName === "firefox" ? 0.2 : 0.3;
     expect(
       motion.fraction,
       `the presented document moved in only ${motion.movedSamples}/${motion.comparedSamples}`

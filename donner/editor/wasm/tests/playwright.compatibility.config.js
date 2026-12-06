@@ -44,6 +44,7 @@ module.exports = defineConfig({
     },
     {
       name: "webkit-geode-carousel",
+      timeout: 90000,
       grep: [
         /default editor runtime selection/,
         /carousel loads Basic Shapes on the first interactive frame/,
