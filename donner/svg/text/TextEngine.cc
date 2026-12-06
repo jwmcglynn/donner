@@ -4938,6 +4938,7 @@ public:
     }
     pathOnly_ = std::any_of(text.spans.begin(), text.spans.end(),
                             [](const TextSpan& span) { return span.pathSpline.has_value(); });
+    vertical_ = isVertical(params.writingMode);
     const auto input = scanInputs(text);
     if (!input) {
       return reject();
@@ -5074,6 +5075,7 @@ private:
 
   /// Each path is a separate bidi scope. Flat spans keep their existing continuation pen.
   bool pathOnly_ = false;
+  bool vertical_ = false;
 
   bool spanInScope(const TextSpan& span) const { return !pathOnly_ || span.pathSpline.has_value(); }
 
@@ -5091,8 +5093,7 @@ private:
     return params.inlineSizePx <= 0 &&
            std::none_of(text.spans.begin(), text.spans.end(), [&](const TextSpan& span) {
              const std::string_view value(span.text.data() + span.start, span.end - span.start);
-             return (!vertical && span.pathSpline) ||
-                    (vertical && span.textOrientation == TextOrientation::Upright) ||
+             return (vertical && span.textOrientation == TextOrientation::Upright) ||
                     (PreservesSegmentBreaks(span.whiteSpace) &&
                      value.find_first_of("\n\t") != std::string_view::npos);
            });
@@ -5405,9 +5406,10 @@ private:
     return first;
   }
 
-  static bool hasAbsolutePosition(const TextSpan& span, size_t index) {
+  bool hasAbsolutePosition(const TextSpan& span, size_t index) const {
     const bool x = index < span.xList.size() && span.xList[index].has_value();
-    const bool y = index < span.yList.size() && span.yList[index].has_value();
+    const bool y = !(span.pathSpline && !vertical_) && index < span.yList.size() &&
+                   span.yList[index].has_value();
     return x || y;
   }
 
@@ -8578,11 +8580,35 @@ private:
                      clusterBytes);
   }
 
+  /// Accumulates perpendicular path `dy` shifts in logical character order before visual
+  /// reordering, so a shift on a later logical character never leaks onto earlier logical
+  /// characters in right-to-left runs.
+  static void resolveBidiPathBaselineOffsets(std::vector<TextPathCluster>& clusters) {
+    const auto logicalOrder = [](const TextPathCluster& a, const TextPathCluster& b) {
+      return std::tuple(a.bidi->character, a.runIndex, a.glyphStart) <
+             std::tuple(b.bidi->character, b.runIndex, b.glyphStart);
+    };
+    if (!std::is_sorted(clusters.begin(), clusters.end(), logicalOrder)) {
+      donner::CompactSort(clusters.begin(), clusters.end(), logicalOrder);
+    }
+    double normal = 0.0;
+    std::optional<size_t> previousCharacter;
+    for (auto& cluster : clusters) {
+      const auto& placement = *cluster.bidi;
+      if (previousCharacter != placement.character) {
+        normal += placement.normalDisplacement;
+        previousCharacter = placement.character;
+      }
+      cluster.baselineOffset = normal + placement.baseline;
+    }
+  }
+
   void applyBidiPathOrder() {
     if (!normalBidi_.enabled || normalBidi_.budget.rejected || pathStaging_.clusters.empty()) {
       return;
     }
     auto& clusters = pathStaging_.clusters;
+    resolveBidiPathBaselineOffsets(clusters);
     const auto rank = [&](const TextPathCluster& cluster) {
       const auto& source = normalBidi_.characters[cluster.bidi->character];
       return std::tuple(source.paragraph, source.rank, cluster.runIndex, cluster.glyphStart);
@@ -8595,7 +8621,6 @@ private:
     }
     // Even an already visual run needs the logical origin attached to its first visual cluster.
     double advance = 0.0;
-    double normal = 0.0;
     const TextPathCluster* previous = nullptr;
     std::optional<uint32_t> paragraph;
     std::optional<BidiPathOrigin> origin;
@@ -8612,9 +8637,7 @@ private:
         // The absolute reset already includes the logical origin's dx.
         advance -= origin->dx;
       }
-      normal += placement.normalDisplacement;
       cluster.pathOffset = advance;
-      cluster.baselineOffset = normal + placement.baseline;
       advance += cluster.advance + placement.trailingSpacing;
       previous = &cluster;
     }
