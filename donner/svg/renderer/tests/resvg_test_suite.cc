@@ -263,8 +263,8 @@ ImageComparisonParams UbMarkerForSingularPaintTransform() {
 /// implemented, but the vendored reference is the resvg UB marker image.
 ImageComparisonParams UbMarkerForAutoSizedSvgImage() {
   return Params::UndefinedBehavior(
-      "Bug #2938: SVG 2 sizes an image with an omitted width or height from the referenced "
-      "SVG's intrinsic size and aspect ratio");
+      "SVG 2 sizes an image with an omitted width or height from the referenced SVG's intrinsic "
+      "size and aspect ratio (ResvgUbMarkerOracleTests.AutoSizedSvgImage)");
 }
 
 }  // namespace

@@ -344,29 +344,148 @@ Vector2d ApplySpecifiedDimensions(EntityHandle entity, const SizedElementPropert
   return size;
 }
 
-/// Retain the existing intrinsic-image sizing algorithm after authored dimensions resolve.
+constexpr double kDefaultImageWidth = 300.0;
+constexpr double kDefaultImageHeight = 150.0;
+
+struct IntrinsicImageDimensions {
+  std::optional<double> width;
+  std::optional<double> height;
+  std::optional<double> aspectRatio;
+};
+
+std::optional<double> ResolveIntrinsicRootLength(const Property<Lengthd>& property,
+                                                 Lengthd::Extent extent) {
+  if (!IsDefiniteRootSize(property)) {
+    return std::nullopt;
+  }
+  const double px = property.get()->toPixels(
+      Box2d::WithSize(Vector2d(kDefaultImageWidth, kDefaultImageHeight)), FontMetrics(), extent);
+  if (!std::isfinite(px) || px < 0.0) {
+    return std::nullopt;
+  }
+  return px;
+}
+
+std::optional<double> ValidAspectRatio(double width, double height) {
+  if (width <= 0.0 || height <= 0.0) {
+    return std::nullopt;
+  }
+  const double ratio = width / height;
+  if (!std::isfinite(ratio) || ratio <= 0.0) {
+    return std::nullopt;
+  }
+  return ratio;
+}
+
+std::optional<double> ResolveSvgIntrinsicAspectRatio(EntityHandle root,
+                                                     const IntrinsicImageDimensions& intrinsic) {
+  if (intrinsic.width.has_value() && intrinsic.height.has_value()) {
+    if (const std::optional<double> ratio = ValidAspectRatio(*intrinsic.width, *intrinsic.height)) {
+      return ratio;
+    }
+  }
+  if (const auto* viewBox = root.try_get<ViewBoxComponent>(); viewBox && viewBox->viewBox) {
+    return ValidAspectRatio(viewBox->viewBox->width(), viewBox->viewBox->height());
+  }
+  return std::nullopt;
+}
+
+IntrinsicImageDimensions GetIntrinsicSvgImageDimensions(const SVGDocumentHandle& subDocument) {
+  IntrinsicImageDimensions intrinsic;
+  const DocumentReadAccess readAccess(*subDocument);
+  Registry& subRegistry = subDocument->registry();
+  const auto* docCtx = subRegistry.ctx().find<SVGDocumentContext>();
+  if (docCtx == nullptr || !subRegistry.valid(docCtx->rootEntity)) {
+    return intrinsic;
+  }
+  const EntityHandle root(subRegistry, docCtx->rootEntity);
+  if (root.all_of<SizedElementComponent>()) {
+    const SizedElementProperties properties =
+        EffectiveRootSizeProperties(subRegistry, root, /*allowMutation=*/false);
+    intrinsic.width = ResolveIntrinsicRootLength(properties.width, Lengthd::Extent::X);
+    intrinsic.height = ResolveIntrinsicRootLength(properties.height, Lengthd::Extent::Y);
+  }
+  intrinsic.aspectRatio = ResolveSvgIntrinsicAspectRatio(root, intrinsic);
+  return intrinsic;
+}
+
+std::optional<IntrinsicImageDimensions> GetIntrinsicImageDimensions(EntityHandle entity) {
+  if (const auto maybeImageSize =
+          entity.registry()->ctx().get<ResourceManagerContext>().getImageSize(entity)) {
+    IntrinsicImageDimensions intrinsic;
+    if (maybeImageSize->x > 0 && maybeImageSize->y > 0) {
+      intrinsic.width = static_cast<double>(maybeImageSize->x);
+      intrinsic.height = static_cast<double>(maybeImageSize->y);
+      intrinsic.aspectRatio = *intrinsic.width / *intrinsic.height;
+    }
+    return intrinsic;
+  }
+  if (const auto* svgImage = entity.try_get<LoadedSVGImageComponent>();
+      svgImage && svgImage->subDocument) {
+    return GetIntrinsicSvgImageDimensions(svgImage->subDocument);
+  }
+  return std::nullopt;
+}
+
+/// Apply CSS Images 3 section 5.3.1 Default Sizing Algorithm when both `width` and `height` are
+/// omitted on `<image>`.
+Vector2d ResolveAutoImageExtent(const IntrinsicImageDimensions& intrinsic) {
+  if (intrinsic.width.has_value() && intrinsic.height.has_value()) {
+    return Vector2d(*intrinsic.width, *intrinsic.height);
+  }
+  if (intrinsic.width.has_value()) {
+    const double height = intrinsic.aspectRatio.has_value()
+                              ? (*intrinsic.width / *intrinsic.aspectRatio)
+                              : kDefaultImageHeight;
+    return Vector2d(*intrinsic.width, height);
+  }
+  if (intrinsic.height.has_value()) {
+    const double width = intrinsic.aspectRatio.has_value()
+                             ? (*intrinsic.height * *intrinsic.aspectRatio)
+                             : kDefaultImageWidth;
+    return Vector2d(width, *intrinsic.height);
+  }
+  if (intrinsic.aspectRatio.has_value()) {
+    const double ratio = *intrinsic.aspectRatio;
+    if (ratio >= kDefaultImageWidth / kDefaultImageHeight) {
+      return Vector2d(kDefaultImageWidth, kDefaultImageWidth / ratio);
+    }
+    return Vector2d(kDefaultImageHeight * ratio, kDefaultImageHeight);
+  }
+  return Vector2d(kDefaultImageWidth, kDefaultImageHeight);
+}
+
+/// Apply SVG 2 sections 7.8 & 12.2 and CSS Images 3 Default Sizing Algorithm for `<image>`.
 Vector2d ResolveIntrinsicImageExtent(EntityHandle entity, const SizedElementProperties& properties,
                                      const Box2d& inheritedViewBox, FontMetrics fontMetrics,
                                      Vector2d size) {
-  if (auto maybeImageSize =
-          entity.registry()->ctx().get<ResourceManagerContext>().getImageSize(entity)) {
-    const Vector2i imageSize = *maybeImageSize;
-    const std::optional<Lengthd> width = properties.width.get();
-    const std::optional<Lengthd> height = properties.height.get();
-    if (width && height) {
-      return size;
-    } else if (!width && !height) {
-      size = Vector2d(imageSize);
-    } else {
-      const float aspectRatio = static_cast<float>(imageSize.x) / static_cast<float>(imageSize.y);
-      if (!width) {
-        size.x = height->toPixels(inheritedViewBox, fontMetrics, Lengthd::Extent::X) * aspectRatio;
-      } else if (!height) {
-        size.y = width->toPixels(inheritedViewBox, fontMetrics, Lengthd::Extent::Y) / aspectRatio;
-      }
-    }
+  const std::optional<IntrinsicImageDimensions> maybeIntrinsic =
+      GetIntrinsicImageDimensions(entity);
+  if (!maybeIntrinsic.has_value()) {
+    return size;
   }
-  return size;
+  const IntrinsicImageDimensions& intrinsic = *maybeIntrinsic;
+  const std::optional<Lengthd> width = properties.width.get();
+  const std::optional<Lengthd> height = properties.height.get();
+  if (width && height) {
+    return size;
+  }
+  if (!width && !height) {
+    return ResolveAutoImageExtent(intrinsic);
+  }
+  if (!width) {
+    const double specifiedHeight =
+        height->toPixels(inheritedViewBox, fontMetrics, Lengthd::Extent::Y);
+    const double resolvedWidth = intrinsic.aspectRatio.has_value()
+                                     ? (specifiedHeight * *intrinsic.aspectRatio)
+                                     : intrinsic.width.value_or(kDefaultImageWidth);
+    return Vector2d(resolvedWidth, specifiedHeight);
+  }
+  const double specifiedWidth = width->toPixels(inheritedViewBox, fontMetrics, Lengthd::Extent::X);
+  const double resolvedHeight = intrinsic.aspectRatio.has_value()
+                                    ? (specifiedWidth / *intrinsic.aspectRatio)
+                                    : intrinsic.height.value_or(kDefaultImageHeight);
+  return Vector2d(specifiedWidth, resolvedHeight);
 }
 
 bool ClearSizedElementProperty(SizedElementProperties& properties, std::string_view name) {
