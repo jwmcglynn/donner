@@ -18,6 +18,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "donner/base/ParseWarningSink.h"
 #include "donner/base/ThreadingConfig.h"
 #include "donner/base/Transform.h"
 #include "donner/base/tasks/DefaultTaskScheduler.h"
@@ -44,6 +45,7 @@
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/internal/RenderingDiagnostics.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/tests/MockRendererInterface.h"
@@ -83,6 +85,18 @@ using tests::PollUntil;
 using tests::WaitForIdle;
 using tests::WaitForNoRenderInFlight;
 using tests::WaitUntil;
+
+svg::SVGDocument ParseFullSvgDocument(std::string_view source) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  svg::parser::SVGParser::Options options;
+  options.disableUserAttributes = false;
+  auto parsed = svg::parser::SVGParser::ParseSVG(source, warnings, options);
+  if (parsed.hasError()) {
+    ADD_FAILURE() << "Failed to parse SVG document: " << parsed.error();
+    return svg::SVGDocument();
+  }
+  return std::move(parsed.result());
+}
 
 class RenderWorkerModeTest : public ::testing::TestWithParam<RenderThreadMode> {
 protected:
@@ -373,10 +387,10 @@ TEST_P(GeodeSplashReplacementTest, PublishesTilesAfterDocumentReplacement) {
   const donner::tests::RequiredRunfile source =
       donner::tests::ReadRequiredRunfile("geode_splash.svg");
   DONNER_REQUIRE_RUNFILE(source);
-  svg::SVGDocument welcome = svg::instantiateSubtree(
+  svg::SVGDocument welcome = ParseFullSvgDocument(
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"><rect width="640" height="400"/></svg>)");
   welcome.setCanvasSize(640, 400);
-  svg::SVGDocument splash = svg::instantiateSubtree(source.contents);
+  svg::SVGDocument splash = ParseFullSvgDocument(source.contents);
   splash.setCanvasSize(1536, 1024);
 
   RenderWorker renderWorker;
@@ -818,7 +832,7 @@ TEST(RenderWorkerE2ETest, FilterOnlyPublishesSplashBlurGroupsAsSeparateLayers) {
       donner::tests::ReadRequiredRunfile("donner_splash.svg");
   DONNER_REQUIRE_RUNFILE(splashFile);
 
-  svg::SVGDocument document = svg::instantiateSubtree(splashFile.contents);
+  svg::SVGDocument document = ParseFullSvgDocument(splashFile.contents);
   document.setCanvasSize(892, 512);
   const std::array<std::string_view, 3> filterSelectors = {
       "#Lightning_glow_dark",
@@ -4457,7 +4471,7 @@ TEST(RenderWorkerTest, SelectedSplashStylesheetSourceEditMatchesFreshCompositorP
       << app.document().document().hasPendingRenderInvalidation();
 
   svg::Renderer freshRenderer;
-  svg::SVGDocument referenceDocument = svg::instantiateSubtree(app.document().document().source());
+  svg::SVGDocument referenceDocument = ParseFullSvgDocument(app.document().document().source());
   referenceDocument.setCanvasSize(892, 512);
   const auto referenceSelected = referenceDocument.querySelector("#Donner_D");
   ASSERT_TRUE(referenceSelected.has_value());
@@ -5112,7 +5126,7 @@ TEST(RenderWorkerTest, MaskedChildHeldDragResultsReportTheirCompositorCounters) 
   const donner::tests::RequiredRunfile source =
       donner::tests::ReadRequiredRunfile("geode_splash.svg");
   DONNER_REQUIRE_RUNFILE(source);
-  svg::SVGDocument document = svg::instantiateSubtree(source.contents);
+  svg::SVGDocument document = ParseFullSvgDocument(source.contents);
   document.setCanvasSize(1536, 1024);
   // The masked crown face the browser drag test selects. It stays inside its masked owner tile.
   const std::optional<svg::SVGElement> target = document.querySelector("#central-crown-face-3");
