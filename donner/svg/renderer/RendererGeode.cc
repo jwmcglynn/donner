@@ -4387,6 +4387,87 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     encoder->setTransform(savedDeviceFromLocal);
   }
 
+  struct OverflowPolygonMaskEntry {
+    ClipVertices polygon;
+    geode::EncodedPath encoded;
+    geode::GeodeResidentSlot slot;
+    uint64_t lastUsedFrame = 0;
+  };
+  static constexpr std::size_t kMaxCachedOverflowPolygonMasks = 32;
+  std::vector<OverflowPolygonMaskEntry> overflowPolygonMaskCache;
+
+  /// Returns whether two device-space clip polygons have identical vertex sequences.
+  static bool polygonsEqual(const ClipVertices& a, const ClipVertices& b) {
+    if (a.size() != b.size()) {
+      return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+      if (a[i] != b[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Builds a closed polygon path from device-space \p polygon vertices.
+  static Path buildPolygonPath(const ClipVertices& polygon) {
+    PathBuilder builder;
+    builder.moveTo(polygon[0]);
+    for (std::size_t i = 1; i < polygon.size(); ++i) {
+      builder.lineTo(polygon[i]);
+    }
+    builder.closePath();
+    return builder.build();
+  }
+
+  /// Fills \p polygon into the open mask pass, reusing a resident mask slot across steady frames
+  /// when drawing a live document so unchanged overflow clip polygons perform zero buffer writes.
+  void fillOverflowPolygonMask(const ClipVertices& polygon) {
+    if (frameDocument == nullptr) {
+      encoder->fillPathIntoMask(buildPolygonPath(polygon), FillRule::NonZero);
+      return;
+    }
+    std::shared_ptr<geode::GeodeResidentSlab> slab = residentSlab(*frameDocument);
+    if (!overflowPolygonMaskCache.empty() &&
+        overflowPolygonMaskCache.front().slot.slab.get() != slab.get()) {
+      for (OverflowPolygonMaskEntry& cached : overflowPolygonMaskCache) {
+        cached.slot.reset();
+      }
+      overflowPolygonMaskCache.clear();
+    }
+    for (OverflowPolygonMaskEntry& cached : overflowPolygonMaskCache) {
+      if (polygonsEqual(cached.polygon, polygon)) {
+        cached.lastUsedFrame = currentFrameIndex;
+        encoder->fillPathIntoMaskResident(cached.slot, cached.encoded, FillRule::NonZero,
+                                          currentFrameIndex);
+        return;
+      }
+    }
+    const Path path = buildPolygonPath(polygon);
+    geode::EncodedPath encoded =
+        geode::GeodePathEncoder::encode(path, FillRule::NonZero, 0.25, pathEncoderLimits);
+    if (encoded.rejected()) {
+      encoder->fillPathIntoMask(path, FillRule::NonZero);
+      return;
+    }
+    if (overflowPolygonMaskCache.size() >= kMaxCachedOverflowPolygonMasks) {
+      auto oldest = std::min_element(
+          overflowPolygonMaskCache.begin(), overflowPolygonMaskCache.end(),
+          [](const OverflowPolygonMaskEntry& a, const OverflowPolygonMaskEntry& b) {
+            return a.lastUsedFrame < b.lastUsedFrame;
+          });
+      oldest->slot.reset();
+      overflowPolygonMaskCache.erase(oldest);
+    }
+    OverflowPolygonMaskEntry& inserted = overflowPolygonMaskCache.emplace_back();
+    inserted.polygon = polygon;
+    inserted.encoded = std::move(encoded);
+    inserted.slot.slab = std::move(slab);
+    inserted.lastUsedFrame = currentFrameIndex;
+    encoder->fillPathIntoMaskResident(inserted.slot, inserted.encoded, FillRule::NonZero,
+                                      currentFrameIndex);
+  }
+
   /// Rasterizes a convex clip polygon with more than four edges into a GPU clip mask texture,
   /// intersecting it with any mask already on \p entry or on the enclosing clip stack.
   void buildPolygonClipMask(const ClipVertices& polygon, ClipStackEntry& entry) {
@@ -4418,14 +4499,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       encoder->setTransform(savedDeviceFromLocal);
       return;
     }
-    PathBuilder builder;
-    builder.moveTo(polygon[0]);
-    for (std::size_t i = 1; i < polygon.size(); ++i) {
-      builder.lineTo(polygon[i]);
-    }
-    builder.closePath();
     encoder->setTransform(Transform2d());
-    encoder->fillPathIntoMask(builder.build(), FillRule::NonZero);
+    fillOverflowPolygonMask(polygon);
     encoder->endMaskPass();
 
     entry.maskResolveTextureHandle = &destination;
