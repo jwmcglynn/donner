@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstddef>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -22,6 +23,15 @@ namespace donner {
  *
  * @{
  */
+
+/**
+ * Sample a unit cubic timing curve by elapsed time, inverting its horizontal coordinate.
+ *
+ * @param progress Elapsed fraction in [0, 1].
+ * @param controls Two control points in x1, y1, x2, y2 order, all in [0, 1].
+ * @return Eased fraction at the requested time.
+ */
+double SampleTimingBezier(double progress, std::span<const double, 4> controls);
 
 /**
  * Evaluate a quadratic Bezier curve at parameter \p t using the standard basis expansion.

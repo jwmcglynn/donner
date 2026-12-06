@@ -81,6 +81,21 @@ Open `report.html` in the test outputs to inspect the full-resolution Firefox an
 `comparison.tsv` gives the exact pixelmatch count at each timestamp. A difference fails the test
 and retains a diff image. Differences can include renderer antialiasing.
 
+## Motion timeline
+
+Choose **Window → Timeline** to open the bottom motion dock while staying in Edit mode. The
+Layers tree, Inspector, and canvas tools remain active until you choose an object to pose. Select
+an element and click the hollow diamond beside **Transform** in the Inspector (or select an
+authored track row) to activate posing for that object; click the filled diamond or click outside
+the target on the canvas to resume ordinary editing.
+
+While posing a target, scrub the 24 fps ruler (`0` to `2s`), drag the target on the stage or edit
+its X/Y offset fields, and commit keys with **Set key (`F6`)** or the **Record** auto-key toggle.
+Keys are stored directly in the DOM as standard portable `<animateTransform attributeName="transform"
+type="translate" data-donner-motion="position" additive="sum" dur="2s" calcMode="spline"
+fill="freeze">` elements, preserving the authored artwork and undo/redo history through Save and
+Reopen.
+
 ## Record an editing session
 
 Choose **File → Session Recording...** to open the controls above the canvas. Click **Record** to start the 3–2–1 countdown. Press **Esc** to cancel during the countdown.

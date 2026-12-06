@@ -79,6 +79,17 @@ ParseResult<bool> TrySetCommonPresentationAttribute(const ElementAnchor& handle,
       handle, name, value);
 }
 
+/// SMIL timing attributes share the `fill` name with the paint property; route them to XML
+/// storage instead of presentation-attribute parsing on animation elements.
+bool IsTimingFill(std::string_view name, const SVGElement& element) {
+  if (name != "fill") {
+    return false;
+  }
+  const auto type = element.type();
+  return type == ElementType::Animate || type == ElementType::Set ||
+         type == ElementType::AnimateMotion || type == ElementType::AnimateTransform;
+}
+
 /// Resource colors support explicit inheritance despite their non-inherited defaults.
 bool ShouldInvalidateDescendantStyles(std::string_view name) {
   return PropertyRegistry::isPresentationAttributeInherited(name) || name == "flood-color" ||
@@ -915,6 +926,9 @@ ParseResult<bool> SVGElement::trySetPresentationAttributeWithRouter(std::string_
   DocumentWriteAccess probeAccess = handle_.writeAccess();
   DocumentMutationBatch mutation(probeAccess.documentState(), true);
   DocumentWriteAccess& access = mutation.access();
+  if (IsTimingFill(name, *this)) {
+    return false;
+  }
   std::string_view actualName = name;
 
   // The element's type is read several times below, and each read is an ECS component lookup.

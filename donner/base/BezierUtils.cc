@@ -75,7 +75,27 @@ bool approximateCubicWithQuadraticsImpl(const Vector2d& p0, const Vector2d& p1, 
                                             maximumOutputPoints, out, depth + 1);
 }
 
+double Bezier(double t, double first, double second) {
+  const double inverse = 1 - t;
+  return 3 * inverse * inverse * t * first + 3 * inverse * t * t * second + t * t * t;
+}
+
 }  // namespace
+
+double SampleTimingBezier(double progress, std::span<const double, 4> controls) {
+  double low = 0;
+  double high = 1;
+  // Bisection handles flat derivatives at either endpoint without a Newton fallback.
+  for (int iteration = 0; iteration < 48; ++iteration) {
+    const double middle = (low + high) * 0.5;
+    if (Bezier(middle, controls[0], controls[2]) < progress) {
+      low = middle;
+    } else {
+      high = middle;
+    }
+  }
+  return Bezier((low + high) * 0.5, controls[1], controls[3]);
+}
 
 SmallVector<double, 1> QuadraticXExtrema(const Vector2d& p0, const Vector2d& p1,
                                          const Vector2d& p2) {

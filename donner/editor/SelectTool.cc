@@ -825,7 +825,7 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
 
 std::optional<SelectTool::ActiveDragPreview> SelectTool::activeDragPreview() const {
   if (!dragState_.has_value()) {
-    return std::nullopt;
+    return motionPosePreview_;
   }
 
   // The entities were captured when the gesture started. The preview is read every frame on the UI

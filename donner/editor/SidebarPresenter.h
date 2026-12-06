@@ -101,8 +101,11 @@ class SidebarPresenter {
 public:
   /// Create the inspector presenter.
   /// @param sourceCssActions Optional editor-owned structured source controls.
-  explicit SidebarPresenter(std::function<void()> sourceCssActions = {})
-      : sourceCssActions_(std::move(sourceCssActions)) {}
+  /// @param animationAction Optional editor-owned control rendered beside the Transform heading.
+  explicit SidebarPresenter(std::function<void()> sourceCssActions = {},
+                            std::function<void()> animationAction = {})
+      : sourceCssActions_(std::move(sourceCssActions)),
+        animationAction_(std::move(animationAction)) {}
 
   /// Which inspector transform widget owns the in-progress edit.
   enum class TransformField : std::uint8_t {
@@ -369,6 +372,7 @@ public:
 
 private:
   std::function<void()> sourceCssActions_;
+  std::function<void()> animationAction_;
   void renderSourceCssActions(EditorApp* liveApp);
   struct TreeNodeSnapshot {
     /// Captured element reference. Valid for as long as the underlying
@@ -499,6 +503,7 @@ private:
   /// Render the editable transform section (decomposed fields plus the raw
   /// matrix disclosure). Returns true if a mutation was queued.
   bool renderTransformPanel(EditorApp* liveApp);
+  void renderTransformHeading(bool editable) const;
 
   /// Render SVG stroke controls from the captured selection, queuing style mutations when idle.
   bool renderStrokeControlsPanel(EditorApp* liveApp,

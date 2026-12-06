@@ -229,6 +229,16 @@ public:
   /// Returns the current drag preview, if a drag is in progress.
   [[nodiscard]] std::optional<ActiveDragPreview> activeDragPreview() const;
 
+  /// Preview an uncommitted timeline pose through the existing canvas composition path.
+  /// @param pose Active drag preview pose, or `std::nullopt` to clear.
+  void setMotionPosePreview(std::optional<ActiveDragPreview> pose) {
+    motionPosePreview_ = std::move(pose);
+  }
+
+  /// Reserve one gesture identity shared by all samples of a timeline drag.
+  /// @return Monotonic drag generation identifier.
+  std::uint64_t reserveMotionGesture() { return nextDragGeneration_++; }
+
   /// Returns the drag transform currently committed to the DOM.
   ///
   /// Pointer input can advance activeDragPreview() while its transform command remains queued
@@ -407,6 +417,7 @@ private:
   std::optional<DragState> dragState_;
   std::optional<MarqueeState> marqueeState_;
   std::optional<CompletedDragWriteback> completedDragWriteback_;
+  std::optional<ActiveDragPreview> motionPosePreview_;
   std::uint64_t nextDragGeneration_ = 1;
   /// Element whose selection was rejected for being locked, flashed red.
   std::optional<svg::SVGElement> lockedFlashElement_;

@@ -511,4 +511,24 @@ TEST(SVGAnimateTransformElement, ToOverridesByWhenFromIsAbsent) {
               testing::Optional(testing::StrEq("translate(16, 8)")));
 }
 
+TEST(SVGAnimateTransformElement, SetAttributeFillFreezeWritesTimingAttribute) {
+  auto document = parseSVGWithExperimental(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="10" height="10"/></svg>)svg");
+  auto target = document.querySelector("#r");
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+
+  auto track = SVGAnimateTransformElement::Create(document);
+  track.setAttribute("attributeName", "transform");
+  track.setAttribute("type", "translate");
+  track.setAttribute("from", "0 0");
+  track.setAttribute("to", "20 10");
+  track.setAttribute("dur", "2s");
+  track.setAttribute("fill", "freeze");
+  target->appendChild(track);
+
+  EXPECT_THAT(track.getAttribute("fill"), testing::Optional(testing::Eq(RcString("freeze"))));
+  EXPECT_THAT(getAnimatedTransform(document, "#r", 3.0),
+              testing::Optional(testing::StrEq("translate(20, 10)")));
+}
+
 }  // namespace donner::svg

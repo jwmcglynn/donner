@@ -2827,6 +2827,7 @@ void EditorShell::resetPresentationForLoadedDocument(std::string_view canonicalS
   textTool_.cancel();
   resetFileDialogInput();
   animationPreview_ = false;
+  clearMotionTimeline();
   animationResetPending_ = false;
   renderCoordinator_.setPointerTargetCaptureEnabled(false);
   resetPreviewPointer();
@@ -4109,9 +4110,7 @@ void EditorShell::applyMenuActions(const MenuBarActions& menuActions) {
     app_.clearSelection();
   }
   applyZoomActions(menuActions);
-  if (menuActions.toggleSourceFocusMode) {
-    toggleSourceFocusMode();
-  }
+  applyWorkspacePanelActions(menuActions);
   const bool showCompositorDebugPanelBeforeMenu = showCompositorDebugPanel_;
   const bool compositorTileOverlayBeforeMenu = compositorTileOverlay_;
   const PerfOverlayMode perfOverlayModeBeforeMenu = perfOverlayMode_;
@@ -6620,13 +6619,14 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
   // Double-click while drafting commits the in-progress open path (no trailing
   // Z) as one undoable command, matching Enter. Checked before the click is
   // buffered so the double-click doesn't also place a stray anchor.
+  const bool canvasPress = ordinaryCanvasPress(toolEligible, selectToolActive);
   if (eyedropperToolActive) {
     handleEyedropperCanvasClick(toolEligible, spaceHeld, overCanvasScrollbar);
   } else if (penToolActive && toolEligible && penTool_.isDrafting() &&
              ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
     penTool_.commitOpenPath(app_);
     flushQueuedMutationAndRefreshOverlay();
-  } else if (toolEligible && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+  } else if (canvasPress) {
     preserveSourceEditFocusCursor_ = false;
     MouseModifiers modifiers;
     modifiers.shift = ImGui::GetIO().KeyShift;
@@ -6669,6 +6669,7 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
   renderRenderPanePresentation(contentRegion, paneOriginImGui, paneRect, toolPaletteRect,
                                hoverTransformIntent, rotateCursorLocked, penToolActive,
                                textToolActive);
+  drawMotionStageHandles();
   renderEyedropperLoupe(Vector2d(ImGui::GetMousePos().x, ImGui::GetMousePos().y), paneRect);
   ImGui::End();
 }
@@ -6811,14 +6812,11 @@ void EditorShell::renderRenderPanePresentation(
       .pointerPosition = Vector2d(io.MousePos.x, io.MousePos.y),
       .mouseDown = io.MouseDown[0],
   };
-  const auto frame =
-      showSamplePicker_
-          ? nullptr
-          : renderCoordinator_.buildFramePresentation(
-                app_, selectTool_, presentedDocumentViewport, paneRect,
-                selectionChromeDetailForActiveTool(),
-                previewAllowsEditing(!contentOnlyCaptureThisFrame_ && !showSamplePicker_), admit,
-                inputIdentity);
+  const auto frame = showSamplePicker_ ? nullptr
+                                       : renderCoordinator_.buildFramePresentation(
+                                             app_, selectTool_, presentedDocumentViewport, paneRect,
+                                             selectionChromeDetailForActiveTool(),
+                                             showStandardCanvasChrome(), admit, inputIdentity);
   const auto chipGesturePreview = frame != nullptr ? activeGesturePreview : std::nullopt;
 #ifndef DONNER_EDITOR_WGPU
   if (documentPresentationCompositor_ != nullptr && frame != nullptr) {
@@ -7339,7 +7337,7 @@ void EditorShell::suspendAuxiliaryPreviewGeneration() {
 }
 
 bool EditorShell::auxiliaryPreviewWorkPaused() const {
-  return animationPreview_ || animationResetPending_;
+  return animationPreview_ || (editingMotionTimeline() && !motionPaused_) || animationResetPending_;
 }
 
 void EditorShell::advanceVisiblePreviews() {
@@ -8953,6 +8951,11 @@ void EditorShell::setAnimationPreview(bool enabled) {
   previewRange_.reset();
   previewSchedule_ = {};
   animationPreview_ = enabled;
+  motionRecording_ = false;
+  motionSeek_.reset();
+  if (!enabled && motionTimelineOpen_) {
+    seekMotionFrame(motionFrame_);
+  }
   if (enabled) {
     suspendAuxiliaryPreviewGeneration();
   }
@@ -8983,19 +8986,35 @@ bool EditorShell::holdPreviewTransport(double nowSeconds) {
   return servicePreviewSeek(nowSeconds) || previewPaused_ || previewDragging_;
 }
 
+bool EditorShell::holdMotionPlayhead(double nowSeconds) {
+  if (!editingMotionTimeline()) {
+    return false;
+  }
+  if (motionSeek_) {
+    if (applyAnimationPreviewTime(*motionSeek_)) {
+      rebasePreviewClock(nowSeconds, *motionSeek_);
+      motionSeek_.reset();
+    }
+    return true;
+  }
+  return motionPaused_;
+}
+
 void EditorShell::advanceAnimationPreview(double nowSeconds, EditorFrameKind frameKind) {
   if (!app_.hasDocument() ||
       app_.document().documentGeneration() != animationPreviewDocumentGeneration_) {
     animationPreview_ = false;
+    resetMotionDocument();
     animationResetPending_ = false;
     renderCoordinator_.setPointerTargetCaptureEnabled(false);
     resetPreviewPointer();
     return;
   }
   if (showSamplePicker_) {
+    closeMotionTimeline();
     setAnimationPreview(false);
   }
-  if (!animationPreview_ && !animationResetPending_) {
+  if (!animationClockActive() && !animationResetPending_) {
     return;
   }
   if (renderCoordinator_.renderWorker().isBusy()) {
@@ -9006,7 +9025,10 @@ void EditorShell::advanceAnimationPreview(double nowSeconds, EditorFrameKind fra
     restartPreviewClock(nowSeconds);
     return;
   }
-  if (holdPreviewTransport(nowSeconds)) {
+  if (animationPreview_ && holdPreviewTransport(nowSeconds)) {
+    return;
+  }
+  if (holdMotionPlayhead(nowSeconds)) {
     return;
   }
   if (frameKind == EditorFrameKind::Event || !animationFramePresented()) {
@@ -9086,12 +9108,15 @@ AsyncSVGDocument::AnimationFrameSchedule EditorShell::previewFrameSchedule() {
 }
 
 std::optional<float> EditorShell::nextAnimationPreviewWakeSeconds() {
-  if (!app_.hasDocument() || (!animationPreview_ && !animationResetPending_) ||
+  if (!app_.hasDocument() || (!animationClockActive() && !animationResetPending_) ||
       renderCoordinator_.renderWorker().isBusyWithIdleWake()) {
     return std::nullopt;
   }
-  if (animationResetPending_) {
+  if (animationResetPending_ || motionSeek_) {
     return 0.0f;
+  }
+  if (editingMotionTimeline() && motionPaused_) {
+    return std::nullopt;
   }
   if (pendingPreviewSeek_) {
     return 0.0f;
@@ -9101,7 +9126,7 @@ std::optional<float> EditorShell::nextAnimationPreviewWakeSeconds() {
         viewportInitialized_, renderCoordinator_.nextNothingToPresentRetryWakeSeconds().has_value(),
         requestRenderAtEndOfFrame_ || app_.document().hasPendingMutations());
   }
-  if (previewPaused_ || previewDragging_) {
+  if (animationPreview_ && (previewPaused_ || previewDragging_)) {
     return std::nullopt;
   }
   return nextPlayingWakeSeconds();
@@ -11557,6 +11582,8 @@ MenuBarState EditorShell::buildMenuBarState(bool compactUi) {
       .canGroup = rendererIdle && app_.groupSelectionAvailability().canApply,
       .canUngroup = rendererIdle && app_.ungroupSelectionAvailability().canApply,
       .hasSelectableElements = cachedCanvasHasSelectableElements_,
+      .canToggleTimeline = canToggleMotionTimeline(),
+      .timelineOpen = editingMotionTimeline(),
       .showCompositorDebugPanel = showCompositorDebugPanel_,
       .compositorTileOverlay = compositorTileOverlay_,
       .geometryDebugOverlay = geometryDebugOverlay_,
@@ -11967,7 +11994,12 @@ EditorShell::FramePaneLayout EditorShell::computeFramePaneLayout(const Vector2i&
           ? kSessionRecordingToolbarHeight
           : 0.0f;
   const float paneOriginY = menuBarHeight + recordingToolbarHeight;
-  const float paneHeight = std::max(0.0f, static_cast<float>(windowSize.y) - paneOriginY);
+  const float workspaceHeight = std::max(0.0f, static_cast<float>(windowSize.y) - paneOriginY);
+  const float bottomHeight = editingMotionTimeline() && !contentOnlyCaptureThisFrame_
+                                 ? std::min(motionDockHeight_, workspaceHeight * 0.47f)
+                                 : 0.0f;
+  const float paneHeight = workspaceHeight - bottomHeight;
+  motionDockTop_ = paneOriginY + paneHeight;
   const EditorMainPaneLayout mainPaneLayout = ComputeEditorMainPaneLayout({
       .windowWidth = static_cast<float>(windowSize.x),
       .sourcePaneVisible = !compactUi && sourcePaneVisible_,
@@ -12022,6 +12054,22 @@ void EditorShell::layoutDockViewport(const FramePaneLayout& layout, const Vector
           : std::nullopt;
   interactionController_.updatePaneLayout(renderPaneOrigin, renderPaneSize, documentViewBox,
                                           /*preservePaneCenterDocumentPoint=*/true);
+}
+
+void EditorShell::openRequestedMotionTimeline() {
+  if (options_.showTimeline && app_.hasDocument() && !showSamplePicker_) {
+    openMotionTimeline();
+    options_.showTimeline = false;
+  }
+}
+
+void EditorShell::applyWorkspacePanelActions(const MenuBarActions& menuActions) {
+  if (menuActions.toggleTimeline) {
+    toggleMotionTimeline();
+  }
+  if (menuActions.toggleSourceFocusMode) {
+    toggleSourceFocusMode();
+  }
 }
 
 void EditorShell::runFrame() {
@@ -12081,6 +12129,7 @@ void EditorShell::runFrame() {
   adoptPresentedSample();
   markPhase(mainFrameCost.renderPollMs);
 
+  applyPendingMotionKey();
   flushIdleDocumentMutations();
   processPendingSampleLoad();
   const bool documentUiSnapshotRendererBusy = renderCoordinator_.renderWorker().isBusy();
@@ -12101,6 +12150,7 @@ void EditorShell::runFrame() {
   refreshDocumentViewBoxCache();
   const Vector2i windowSize = window_.windowSize();
   lastFullFrameWindowSize_ = windowSize;
+  openRequestedMotionTimeline();
   const FramePaneLayout frameLayout = computeFramePaneLayout(windowSize);
   const auto& mainPaneLayout = frameLayout.panes;
   const bool compactUi = frameLayout.compact;
@@ -12136,9 +12186,8 @@ void EditorShell::runFrame() {
   markPhase(mainFrameCost.renderPaneMs);
   renderAnimationModePanel();
   renderPreviewTransport();
-  ImGui::BeginDisabled(animationPreview_);
-  renderSidebars();
-  ImGui::EndDisabled();
+  renderMotionTimeline();
+  renderFrameSidebars();
   if (highlightSelectionSourceIfNeeded()) {
     window_.wakeEventLoop();
   }

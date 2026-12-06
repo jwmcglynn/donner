@@ -79,6 +79,14 @@ protected:
   static SVGAnimateTransformElement CreateOn(EntityHandle handle);
 
 public:
+  /// Create a detached transform animation element in the given document.
+  /// @param document Document that owns the new element.
+  /// @return Newly created `<animateTransform>` element.
+  static SVGAnimateTransformElement Create(SVGDocument& document) {
+    auto mutation = CreateElementMutationBatch(document);
+    return CreateOn(CreateEmptyEntity(mutation.access()));
+  }
+
   /// Element type.
   static constexpr ElementType Type = ElementType::AnimateTransform;
   /// XML tag name, \ref xml_animateTransform.

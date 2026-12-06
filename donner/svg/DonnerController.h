@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <functional>
 #include <optional>
 #include <span>
 #include <vector>
@@ -91,6 +92,13 @@ public:
 
     /// False when capture exceeded its resource budget; queries then fail closed.
     bool complete() const;
+
+    /// Visit the immutable document-space hit bounds of each rendered occurrence. A `<use>`
+    /// instance can contribute several boxes with the same public target. An incomplete capture
+    /// yields no boxes.
+    /// @param visitor Callback invoked with each rendered target and its document-space bounds.
+    void visitTargetBounds(
+        const std::function<void(const SVGGraphicsElement&, const Box2d&)>& visitor) const;
 
   private:
     friend class DonnerController;
