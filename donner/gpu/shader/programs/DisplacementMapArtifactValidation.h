@@ -26,29 +26,30 @@ consteval bool ValidateDisplacementMapArtifact() {
                 shader.resource("params")->type == BindingType::UniformBuffer);
   static_assert(shader.resource("params")->minSizeBytes == sizeof(DisplacementMapParams));
   static_assert(shader.resource("params")->alignmentBytes == alignof(DisplacementMapParams));
-  static_assert(shader.matchesMember("params", "scale", offsetof(DisplacementMapParams, scale),
-                                     sizeof(DisplacementMapParams::scale), ShaderScalarType::F32));
+  static_assert(shader.matchesMember("params", "scaleXX", offsetof(DisplacementMapParams, scaleXX),
+                                     sizeof(DisplacementMapParams::scaleXX),
+                                     ShaderScalarType::F32));
+  static_assert(shader.matchesMember("params", "scaleXY", offsetof(DisplacementMapParams, scaleXY),
+                                     sizeof(DisplacementMapParams::scaleXY),
+                                     ShaderScalarType::F32));
   static_assert(
       shader.matchesMember("params", "xChannel", offsetof(DisplacementMapParams, xChannel),
                            sizeof(DisplacementMapParams::xChannel), ShaderScalarType::U32));
   static_assert(
       shader.matchesMember("params", "yChannel", offsetof(DisplacementMapParams, yChannel),
                            sizeof(DisplacementMapParams::yChannel), ShaderScalarType::U32));
-  static_assert(shader.matchesMember("params", "padding", offsetof(DisplacementMapParams, padding),
-                                     sizeof(DisplacementMapParams::padding),
-                                     ShaderScalarType::U32));
   static_assert(shader.matchesMember(
       "params", "deviceOriginX", offsetof(DisplacementMapParams, deviceOriginX),
       sizeof(DisplacementMapParams::deviceOriginX), ShaderScalarType::I32));
   static_assert(shader.matchesMember(
       "params", "deviceOriginY", offsetof(DisplacementMapParams, deviceOriginY),
       sizeof(DisplacementMapParams::deviceOriginY), ShaderScalarType::I32));
-  static_assert(
-      shader.matchesMember("params", "padding1", offsetof(DisplacementMapParams, padding1),
-                           sizeof(DisplacementMapParams::padding1), ShaderScalarType::U32));
-  static_assert(
-      shader.matchesMember("params", "padding2", offsetof(DisplacementMapParams, padding2),
-                           sizeof(DisplacementMapParams::padding2), ShaderScalarType::U32));
+  static_assert(shader.matchesMember("params", "scaleYX", offsetof(DisplacementMapParams, scaleYX),
+                                     sizeof(DisplacementMapParams::scaleYX),
+                                     ShaderScalarType::F32));
+  static_assert(shader.matchesMember("params", "scaleYY", offsetof(DisplacementMapParams, scaleYY),
+                                     sizeof(DisplacementMapParams::scaleYY),
+                                     ShaderScalarType::F32));
   return true;
 }
 }  // namespace donner::gpu::shader::programs

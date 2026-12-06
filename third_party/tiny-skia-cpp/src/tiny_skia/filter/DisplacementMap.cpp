@@ -74,6 +74,12 @@ void sampleBilinear(const Pixmap& src, double fx, double fy, uint8_t* out) {
 
 void displacementMap(const Pixmap& src, const Pixmap& map, Pixmap& dst, double scale,
                      DisplacementChannel xCh, DisplacementChannel yCh) {
+  displacementMap(src, map, dst, DisplacementScaleMatrix{scale, 0.0, 0.0, scale}, xCh, yCh);
+}
+
+void displacementMap(const Pixmap& src, const Pixmap& map, Pixmap& dst,
+                     const DisplacementScaleMatrix& scale, DisplacementChannel xCh,
+                     DisplacementChannel yCh) {
   const int w = dst.width();
   const int h = dst.height();
 
@@ -82,7 +88,7 @@ void displacementMap(const Pixmap& src, const Pixmap& map, Pixmap& dst, double s
   }
 
   // If scale is 0, the output is just the source image.
-  if (scale == 0.0) {
+  if (scale.xx == 0.0 && scale.xy == 0.0 && scale.yx == 0.0 && scale.yy == 0.0) {
     std::memcpy(dst.data().data(), src.data().data(), dst.data().size());
     return;
   }
@@ -96,8 +102,10 @@ void displacementMap(const Pixmap& src, const Pixmap& map, Pixmap& dst, double s
       const uint8_t* mapPixel = mapData.data() + mapOff;
 
       // Get displacement from the map's selected channels (unpremultiplied).
-      const double dx = scale * (getChannelUnpremultiplied(mapPixel, xCh) - 0.5);
-      const double dy = scale * (getChannelUnpremultiplied(mapPixel, yCh) - 0.5);
+      const double cx = getChannelUnpremultiplied(mapPixel, xCh) - 0.5;
+      const double cy = getChannelUnpremultiplied(mapPixel, yCh) - 0.5;
+      const double dx = scale.xx * cx + scale.xy * cy;
+      const double dy = scale.yx * cx + scale.yy * cy;
 
       // Sample the source image at the displaced position.
       const double srcX = static_cast<double>(x) + dx;
@@ -111,37 +119,23 @@ void displacementMap(const Pixmap& src, const Pixmap& map, Pixmap& dst, double s
 
 void displacementMap(const FloatPixmap& src, const FloatPixmap& map, FloatPixmap& dst, double scale,
                      DisplacementChannel xCh, DisplacementChannel yCh) {
-  const int w = dst.width();
-  const int h = dst.height();
+  displacementMap(src, map, dst, DisplacementScaleMatrix{scale, 0.0, 0.0, scale}, xCh, yCh);
+}
 
-  if (w <= 0 || h <= 0) {
-    return;
-  }
+namespace {
 
-  if (scale == 0.0) {
-    std::memcpy(dst.data().data(), src.data().data(), dst.data().size() * sizeof(float));
-    return;
-  }
+bool isZeroScale(const DisplacementScaleMatrix& scale) {
+  return scale.xx == 0.0 && scale.xy == 0.0 && scale.yx == 0.0 && scale.yy == 0.0;
+}
 
-  const float* mapPtr = map.data().data();
-  const float* srcPtr = src.data().data();
-  float* dstPtr = dst.data().data();
-  const int srcW = src.width();
-  const int srcH = src.height();
-  const float fscale = static_cast<float>(scale);
+void extractDisplacementChannels(const float* mapPtr, std::size_t pixelCount,
+                                 DisplacementChannel xCh, DisplacementChannel yCh,
+                                 std::vector<float>& dxValues, std::vector<float>& dyValues) {
   const int xIdx = static_cast<int>(xCh);
   const int yIdx = static_cast<int>(yCh);
   const bool xIsAlpha = (xCh == DisplacementChannel::A);
   const bool yIsAlpha = (yCh == DisplacementChannel::A);
 
-  // Precompute displacement values to avoid per-pixel division for unpremultiply.
-  const std::size_t pixelCount = static_cast<std::size_t>(w) * h;
-  constexpr std::size_t kMaxPixels = 64 * 1024 * 1024 / sizeof(float);
-  if (pixelCount > kMaxPixels) {
-    return;  // Allocation too large, skip displacement.
-  }
-  std::vector<float> dxValues(pixelCount);
-  std::vector<float> dyValues(pixelCount);
   for (std::size_t i = 0; i < pixelCount; ++i) {
     const float* mp = mapPtr + i * 4;
     const float alpha = mp[3];
@@ -150,55 +144,87 @@ void displacementMap(const FloatPixmap& src, const FloatPixmap& map, FloatPixmap
     dxValues[i] = xIsAlpha ? alpha : std::min(1.0f, mp[xIdx] * invAlpha);
     dyValues[i] = yIsAlpha ? alpha : std::min(1.0f, mp[yIdx] * invAlpha);
   }
+}
 
-  // Transparent pixel constant for out-of-bounds fetches.
-  static const float kTransparent[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+void interpolateFloatRgba(const float* p00, const float* p10, const float* p01, const float* p11,
+                          float fracX, float fracY, float* out) {
+  for (int c = 0; c < 4; ++c) {
+    const float top = p00[c] + fracX * (p10[c] - p00[c]);
+    const float bot = p01[c] + fracX * (p11[c] - p01[c]);
+    out[c] = std::clamp(top + fracY * (bot - top), 0.0f, 1.0f);
+  }
+}
 
-  for (int y = 0; y < h; y++) {
-    for (int x = 0; x < w; x++) {
+void sampleFloatBilinear(const float* srcPtr, int srcW, int srcH, float fx, float fy, float* out) {
+  static constexpr float kTransparent[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  const int x0 = static_cast<int>(std::floor(fx));
+  const int y0 = static_cast<int>(std::floor(fy));
+  const float fracX = fx - static_cast<float>(x0);
+  const float fracY = fy - static_cast<float>(y0);
+
+  if (x0 >= 0 && x0 + 1 < srcW && y0 >= 0 && y0 + 1 < srcH) {
+    const float* p00 = srcPtr + static_cast<std::size_t>(y0 * srcW + x0) * 4;
+    const float* p10 = p00 + 4;
+    const float* p01 = p00 + static_cast<std::size_t>(srcW) * 4;
+    const float* p11 = p01 + 4;
+    interpolateFloatRgba(p00, p10, p01, p11, fracX, fracY, out);
+    return;
+  }
+
+  auto fetch = [&](int px, int py) -> const float* {
+    if (px < 0 || px >= srcW || py < 0 || py >= srcH) {
+      return kTransparent;
+    }
+    return srcPtr + static_cast<std::size_t>(py * srcW + px) * 4;
+  };
+  interpolateFloatRgba(fetch(x0, y0), fetch(x0 + 1, y0), fetch(x0, y0 + 1), fetch(x0 + 1, y0 + 1),
+                       fracX, fracY, out);
+}
+
+}  // namespace
+
+void displacementMap(const FloatPixmap& src, const FloatPixmap& map, FloatPixmap& dst,
+                     const DisplacementScaleMatrix& scale, DisplacementChannel xCh,
+                     DisplacementChannel yCh) {
+  const int w = dst.width();
+  const int h = dst.height();
+
+  if (w <= 0 || h <= 0) {
+    return;
+  }
+
+  if (isZeroScale(scale)) {
+    std::memcpy(dst.data().data(), src.data().data(), dst.data().size() * sizeof(float));
+    return;
+  }
+
+  const std::size_t pixelCount = static_cast<std::size_t>(w) * h;
+  constexpr std::size_t kMaxPixels = 64 * 1024 * 1024 / sizeof(float);
+  if (pixelCount > kMaxPixels) {
+    return;  // Allocation too large, skip displacement.
+  }
+
+  std::vector<float> dxValues(pixelCount);
+  std::vector<float> dyValues(pixelCount);
+  extractDisplacementChannels(map.data().data(), pixelCount, xCh, yCh, dxValues, dyValues);
+
+  const float* srcPtr = src.data().data();
+  float* dstPtr = dst.data().data();
+  const int srcW = src.width();
+  const int srcH = src.height();
+  const float fxx = static_cast<float>(scale.xx);
+  const float fxy = static_cast<float>(scale.xy);
+  const float fyx = static_cast<float>(scale.yx);
+  const float fyy = static_cast<float>(scale.yy);
+
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
       const std::size_t pixIdx = static_cast<std::size_t>(y * w + x);
-      const float fx = static_cast<float>(x) + fscale * (dxValues[pixIdx] - 0.5f);
-      const float fy = static_cast<float>(y) + fscale * (dyValues[pixIdx] - 0.5f);
-
-      // Inline bilinear sampling with float math.
-      const int x0 = static_cast<int>(std::floor(fx));
-      const int y0 = static_cast<int>(std::floor(fy));
-      const float fracX = fx - static_cast<float>(x0);
-      const float fracY = fy - static_cast<float>(y0);
-
-      // Fast path: all 4 samples are in bounds.
-      const std::size_t dstOff = pixIdx * 4;
-      if (x0 >= 0 && x0 + 1 < srcW && y0 >= 0 && y0 + 1 < srcH) {
-        const float* p00 = srcPtr + static_cast<std::size_t>((y0 * srcW + x0)) * 4;
-        const float* p10 = p00 + 4;
-        const float* p01 = p00 + static_cast<std::size_t>(srcW) * 4;
-        const float* p11 = p01 + 4;
-
-        for (int c = 0; c < 4; c++) {
-          const float top = p00[c] + fracX * (p10[c] - p00[c]);
-          const float bot = p01[c] + fracX * (p11[c] - p01[c]);
-          dstPtr[dstOff + c] = std::clamp(top + fracY * (bot - top), 0.0f, 1.0f);
-        }
-      } else {
-        // Slow path: bounds checking per sample.
-        auto fetch = [&](int px, int py) -> const float* {
-          if (px < 0 || px >= srcW || py < 0 || py >= srcH) {
-            return kTransparent;
-          }
-          return srcPtr + static_cast<std::size_t>((py * srcW + px)) * 4;
-        };
-
-        const float* p00 = fetch(x0, y0);
-        const float* p10 = fetch(x0 + 1, y0);
-        const float* p01 = fetch(x0, y0 + 1);
-        const float* p11 = fetch(x0 + 1, y0 + 1);
-
-        for (int c = 0; c < 4; c++) {
-          const float top = p00[c] + fracX * (p10[c] - p00[c]);
-          const float bot = p01[c] + fracX * (p11[c] - p01[c]);
-          dstPtr[dstOff + c] = std::clamp(top + fracY * (bot - top), 0.0f, 1.0f);
-        }
-      }
+      const float cx = dxValues[pixIdx] - 0.5f;
+      const float cy = dyValues[pixIdx] - 0.5f;
+      const float fx = static_cast<float>(x) + fxx * cx + fxy * cy;
+      const float fy = static_cast<float>(y) + fyx * cx + fyy * cy;
+      sampleFloatBilinear(srcPtr, srcW, srcH, fx, fy, dstPtr + pixIdx * 4);
     }
   }
 }
