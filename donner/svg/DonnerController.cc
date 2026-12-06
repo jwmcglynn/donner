@@ -159,7 +159,7 @@ bool DonnerController::HitTestSnapshot::complete() const {
 
 void DonnerController::HitTestSnapshot::visitTargetBounds(
     const std::function<void(const SVGGraphicsElement&, const Box2d&)>& visitor) const {
-  if (!impl_->records) {
+  if (!impl_->records || !visitor) {
     return;
   }
   for (std::size_t i = 0; i < impl_->records->size(); ++i) {

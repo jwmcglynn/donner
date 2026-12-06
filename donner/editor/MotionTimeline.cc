@@ -1,6 +1,7 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include <algorithm>
 #include <cmath>
+#include <locale>
 #include <map>
 #include <sstream>
 
@@ -93,6 +94,7 @@ bool IsSupportedPositionTrack(const svg::SVGElement& track) {
 
 std::optional<int> KeyFrame(std::string_view text) {
   std::istringstream input{std::string(text)};
+  input.imbue(std::locale::classic());
   float t = 0.0f;
   if (!ReadNumber(input, t) || !AtEnd(input) || t < 0.0f || t > 1.0f) {
     return std::nullopt;
@@ -106,11 +108,13 @@ std::optional<int> KeyFrame(std::string_view text) {
 
 bool ReadPose(std::string_view value, Pose& pose) {
   std::istringstream point{std::string(value)};
+  point.imbue(std::locale::classic());
   return ReadNumber(point, pose.x) && ReadNumber(point, pose.y) && AtEnd(point);
 }
 
 bool ReadCurve(std::string_view text, Curve& curve) {
   std::istringstream input{std::string(text)};
+  input.imbue(std::locale::classic());
   for (double& v : curve) {
     if (!(input >> v) || !std::isfinite(v) || v < 0.0 || v > 1.0) {
       return false;
@@ -177,6 +181,9 @@ void WriteKeys(EditorApp& app, const svg::SVGElement& target, std::optional<svg:
   std::ostringstream values;
   std::ostringstream times;
   std::ostringstream eases;
+  values.imbue(std::locale::classic());
+  times.imbue(std::locale::classic());
+  eases.imbue(std::locale::classic());
   values.precision(9);
   eases.precision(9);
   times.precision(9);

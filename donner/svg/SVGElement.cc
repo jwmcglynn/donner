@@ -922,13 +922,13 @@ void MarkPresentationVariableReplacement(const ElementAnchor& handle, DocumentWr
 ParseResult<bool> SVGElement::trySetPresentationAttributeWithRouter(std::string_view name,
                                                                     std::string_view value,
                                                                     StyleEditRouter route) {
+  if (IsTimingFill(name, *this)) {
+    return false;
+  }
   // A rejected probe must leave the currently presented animation untouched.
   DocumentWriteAccess probeAccess = handle_.writeAccess();
   DocumentMutationBatch mutation(probeAccess.documentState(), true);
   DocumentWriteAccess& access = mutation.access();
-  if (IsTimingFill(name, *this)) {
-    return false;
-  }
   std::string_view actualName = name;
 
   // The element's type is read several times below, and each read is an ECS component lookup.
