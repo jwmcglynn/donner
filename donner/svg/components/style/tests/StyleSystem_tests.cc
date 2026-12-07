@@ -4030,4 +4030,214 @@ TEST_F(StyleSystemTest, ChildDeclaredValuePrecedesHigherSpecificityParent) {
   }
 }
 
+TEST_F(StyleSystemTest, RemovingStyleAttributeRestoresPresentationAttributesMatchingFreshParse) {
+  constexpr std::string_view kFreshSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+      <g id="parent" fill="blue" stroke="red" opacity="0.4">
+        <rect id="child" width="8" height="8"/>
+      </g>
+      <rect id="t" width="8" height="8" fill="blue" stroke="red" opacity="0.4"/>
+    </svg>
+  )svg";
+  auto freshDoc = ParseSVG(kFreshSource);
+  const auto freshParent = freshDoc.querySelector("#parent");
+  const auto freshChild = freshDoc.querySelector("#child");
+  const auto freshTarget = freshDoc.querySelector("#t");
+  ASSERT_THAT(freshParent, testing::Optional(testing::_));
+  ASSERT_THAT(freshChild, testing::Optional(testing::_));
+  ASSERT_THAT(freshTarget, testing::Optional(testing::_));
+
+  for (const bool styleFirst : {false, true}) {
+    for (const bool useRemoveAttribute : {true, false}) {
+      SCOPED_TRACE(std::string(styleFirst ? "style-first " : "attr-first ") +
+                   (useRemoveAttribute ? "removeAttribute" : "setStyle-empty"));
+      const std::string_view source = styleFirst ? R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+          <g id="parent" style="fill: green; stroke: yellow; opacity: 0.9"
+             fill="blue" stroke="red" opacity="0.4">
+            <rect id="child" width="8" height="8"/>
+          </g>
+          <rect id="t" width="8" height="8" style="fill: green; stroke: yellow; opacity: 0.9"
+                fill="blue" stroke="red" opacity="0.4"/>
+        </svg>
+      )svg"
+                                                 : R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+          <g id="parent" fill="blue" stroke="red" opacity="0.4"
+             style="fill: green; stroke: yellow; opacity: 0.9">
+            <rect id="child" width="8" height="8"/>
+          </g>
+          <rect id="t" width="8" height="8" fill="blue" stroke="red" opacity="0.4"
+                style="fill: green; stroke: yellow; opacity: 0.9"/>
+        </svg>
+      )svg";
+
+      auto document = ParseSVG(source);
+      auto parent = document.querySelector("#parent");
+      auto child = document.querySelector("#child");
+      auto target = document.querySelector("#t");
+      ASSERT_THAT(parent, testing::Optional(testing::_));
+      ASSERT_THAT(child, testing::Optional(testing::_));
+      ASSERT_THAT(target, testing::Optional(testing::_));
+
+      // Before removal, inline style overrides presentation attributes.
+      EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 128, 0)));
+      EXPECT_EQ(target->getComputedStyle().stroke.get(), Solid(css::RGBA::RGB(255, 255, 0)));
+      EXPECT_THAT(target->getComputedStyle().opacity.get(),
+                  testing::Optional(testing::DoubleEq(0.9)));
+      EXPECT_EQ(child->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 128, 0)));
+      EXPECT_THAT(child->getComputedStyle().opacity.get(),
+                  testing::Optional(testing::DoubleEq(1.0)));
+
+      if (useRemoveAttribute) {
+        parent->removeAttribute("style");
+        target->removeAttribute("style");
+      } else {
+        parent->setStyle("");
+        target->setStyle("");
+      }
+
+      EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 0, 255)));
+      EXPECT_EQ(target->getComputedStyle().stroke.get(), Solid(css::RGBA::RGB(255, 0, 0)));
+      EXPECT_THAT(target->getComputedStyle().opacity.get(),
+                  testing::Optional(testing::DoubleEq(0.4)));
+      EXPECT_EQ(target->getComputedStyle(), freshTarget->getComputedStyle());
+      EXPECT_EQ(parent->getComputedStyle(), freshParent->getComputedStyle());
+      EXPECT_EQ(child->getComputedStyle(), freshChild->getComputedStyle());
+    }
+  }
+}
+
+TEST_F(StyleSystemTest, ReplacingAndUpdatingStylePreservesPresentationAttributes) {
+  // Replacing style with a different property restores the previously overridden presentation
+  // attributes for both inherited and non-inherited properties.
+  {
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+        <rect id="t" width="8" height="8" fill="blue" stroke="red" opacity="0.4"
+              style="fill: green; opacity: 0.9"/>
+      </svg>
+    )svg");
+    auto freshDoc = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+        <rect id="t" width="8" height="8" fill="blue" stroke="red" opacity="0.4"
+              style="stroke: purple"/>
+      </svg>
+    )svg");
+
+    auto target = document.querySelector("#t");
+    const auto freshTarget = freshDoc.querySelector("#t");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    ASSERT_THAT(freshTarget, testing::Optional(testing::_));
+
+    EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 128, 0)));
+    EXPECT_THAT(target->getComputedStyle().opacity.get(),
+                testing::Optional(testing::DoubleEq(0.9)));
+
+    target->setStyle("stroke: purple");
+    EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 0, 255)));
+    EXPECT_EQ(target->getComputedStyle().stroke.get(), Solid(css::RGBA::RGB(128, 0, 128)));
+    EXPECT_THAT(target->getComputedStyle().opacity.get(),
+                testing::Optional(testing::DoubleEq(0.4)));
+    EXPECT_EQ(target->getComputedStyle(), freshTarget->getComputedStyle());
+  }
+
+  // updateStyle on an element with presentation attributes preserves them when style is cleared.
+  {
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+        <rect id="t" width="8" height="8" fill="blue" stroke="red" opacity="0.4"/>
+      </svg>
+    )svg");
+    auto freshDoc = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+        <rect id="t" width="8" height="8" fill="blue" stroke="red" opacity="0.4"/>
+      </svg>
+    )svg");
+
+    auto target = document.querySelector("#t");
+    const auto freshTarget = freshDoc.querySelector("#t");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    ASSERT_THAT(freshTarget, testing::Optional(testing::_));
+
+    target->updateStyle("fill: green; opacity: 0.9");
+    EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 128, 0)));
+    EXPECT_THAT(target->getComputedStyle().opacity.get(),
+                testing::Optional(testing::DoubleEq(0.9)));
+
+    target->setStyle("");
+    EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 0, 255)));
+    EXPECT_EQ(target->getComputedStyle().stroke.get(), Solid(css::RGBA::RGB(255, 0, 0)));
+    EXPECT_THAT(target->getComputedStyle().opacity.get(),
+                testing::Optional(testing::DoubleEq(0.4)));
+    EXPECT_EQ(target->getComputedStyle(), freshTarget->getComputedStyle());
+  }
+
+  // updateStyle on an element that already has a style attribute preserves presentation attributes
+  // when the style attribute is subsequently removed.
+  {
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+        <rect id="t" width="8" height="8" fill="blue" stroke="red" opacity="0.4"
+              style="fill: green"/>
+      </svg>
+    )svg");
+    auto freshDoc = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+        <rect id="t" width="8" height="8" fill="blue" stroke="red" opacity="0.4"/>
+      </svg>
+    )svg");
+
+    auto target = document.querySelector("#t");
+    const auto freshTarget = freshDoc.querySelector("#t");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    ASSERT_THAT(freshTarget, testing::Optional(testing::_));
+
+    target->updateStyle("opacity: 0.9");
+    EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 128, 0)));
+    EXPECT_THAT(target->getComputedStyle().opacity.get(),
+                testing::Optional(testing::DoubleEq(0.9)));
+
+    target->removeAttribute("style");
+    EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 0, 255)));
+    EXPECT_EQ(target->getComputedStyle().stroke.get(), Solid(css::RGBA::RGB(255, 0, 0)));
+    EXPECT_THAT(target->getComputedStyle().opacity.get(),
+                testing::Optional(testing::DoubleEq(0.4)));
+    EXPECT_EQ(target->getComputedStyle(), freshTarget->getComputedStyle());
+  }
+
+  // Editing or removing presentation attributes while inline style overrides them takes effect
+  // once inline style is removed.
+  {
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+        <rect id="t" width="8" height="8" fill="blue" stroke="red" opacity="0.4"
+              style="fill: green; stroke: yellow; opacity: 0.9"/>
+      </svg>
+    )svg");
+    auto freshDoc = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+        <rect id="t" width="8" height="8" fill="purple" opacity="0.4"/>
+      </svg>
+    )svg");
+
+    auto target = document.querySelector("#t");
+    const auto freshTarget = freshDoc.querySelector("#t");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    ASSERT_THAT(freshTarget, testing::Optional(testing::_));
+
+    target->setAttribute("fill", "purple");
+    target->removeAttribute("stroke");
+    EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(0, 128, 0)));
+    EXPECT_EQ(target->getComputedStyle().stroke.get(), Solid(css::RGBA::RGB(255, 255, 0)));
+
+    target->removeAttribute("style");
+    EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(128, 0, 128)));
+    EXPECT_EQ(target->getComputedStyle().stroke.get(), PaintServer(PaintServer::None()));
+    EXPECT_THAT(target->getComputedStyle().opacity.get(),
+                testing::Optional(testing::DoubleEq(0.4)));
+    EXPECT_EQ(target->getComputedStyle(), freshTarget->getComputedStyle());
+  }
+}
+
 }  // namespace donner::svg::components
