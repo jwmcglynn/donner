@@ -198,26 +198,6 @@ std::optional<ShadowExpansionCost> PreflightShadowExpansion(
 }
 
 /**
- * Get the target entity of \p lightTarget's reference of the given offscreen branch kind.
- *
- * @param registry The registry to use.
- * @param lightTarget The element in the style tree to read properties from.
- * @param branchType The specific branch of the offscreen shadow tree to access.
- * @return std::tuple<Entity, RcString>
- */
-inline std::tuple<Entity, RcString> GetPaintTarget(Registry& registry, Entity lightTarget,
-                                                   ShadowBranchType branchType) {
-  if (const auto* offscreenShadow = registry.try_get<OffscreenShadowTreeComponent>(lightTarget)) {
-    if (std::optional<ResolvedReference> target =
-            offscreenShadow->branchTargetEntity(registry, branchType)) {
-      return std::make_tuple(target->handle, offscreenShadow->branchHref(branchType).value());
-    }
-  }
-
-  return std::make_tuple(entt::null, "");
-}
-
-/**
  * Check that following a reference to \p targetEntity does not recurse into a shadow host parent or
  * a reference already followed, and warn when it would.
  *
@@ -244,28 +224,6 @@ bool ValidateNoRecursion(const RcString& href, Entity targetEntity, const Recurs
   return true;
 }
 
-/**
- * True when a cloned element must be dropped because its own reference of \p branchType's kind
- * points back at a host parent and would recurse.
- *
- * Fill and stroke branches never drop an element for this: there only that paint layer is invalid
- * (SVG 2 Painting, "Specifying paint"), so the element is cloned and keeps its other layers, and
- * the renderer stops the reference when its pattern is already on the active render chain. The
- * element's own paint branch is still rejected by ShadowTreeSystem::populateInstance when it
- * references itself or a host parent.
- */
-bool BranchReferenceRecurses(Registry& registry, Entity lightTarget, ShadowBranchType branchType,
-                             const RecursionGuard& guard, const std::set<Entity>& shadowHostParents,
-                             ParseWarningSink& warningSink) {
-  if (branchType == ShadowBranchType::Main || branchType == ShadowBranchType::OffscreenFill ||
-      branchType == ShadowBranchType::OffscreenStroke) {
-    return false;
-  }
-  const auto [targetEntity, href] = GetPaintTarget(registry, lightTarget, branchType);
-  return targetEntity != entt::null &&
-         !ValidateNoRecursion(href, targetEntity, guard, shadowHostParents, warningSink);
-}
-
 std::set<Entity> CollectShadowHostParents(EntityHandle entity) {
   std::set<Entity> parents;
   for (Entity current = entity.get<donner::components::TreeComponent>().parent();
@@ -287,6 +245,30 @@ bool AdmitShadowExpansion(Registry& registry, Entity lightTarget,
   if (!resourceBudget.reserve(cost->generatedEntities, cost->maximumReferenceDepth,
                               cost->maximumTraversalDepth)) {
     resourceBudget.reject();
+    return false;
+  }
+  return true;
+}
+
+bool PrepareShadowHostParents(EntityHandle entity, ShadowBranchType branchType, Entity lightTarget,
+                              const RcString& href, std::set<Entity>& shadowHostParents,
+                              ParseWarningSink& warningSink) {
+  if (lightTarget == entity) {
+    ParseDiagnostic err;
+    err.reason =
+        std::string("Shadow tree recursion detected, element references itself: '" + href + '"');
+    warningSink.add(std::move(err));
+    return false;
+  }
+  if (branchType != ShadowBranchType::Main) {
+    return true;
+  }
+  shadowHostParents = CollectShadowHostParents(entity);
+  if (shadowHostParents.count(lightTarget)) {
+    ParseDiagnostic err;
+    err.reason = std::string(
+        "Shadow tree recursion detected, element directly references parent: '" + href + '"');
+    warningSink.add(std::move(err));
     return false;
   }
   return true;
@@ -480,23 +462,9 @@ std::optional<size_t> ShadowTreeSystem::populateInstance(EntityHandle entity,
   storage.branchType = branchType;
   storage.lightTarget = lightTarget;
 
-  if (lightTarget == entity) {
-    ParseDiagnostic err;
-    err.reason =
-        std::string("Shadow tree recursion detected, element references itself: '" + href + '"');
-    warningSink.add(std::move(err));
-
-    return std::nullopt;
-  }
-
-  const std::set<Entity> shadowHostParents = CollectShadowHostParents(entity);
-
-  if (shadowHostParents.count(lightTarget)) {
-    ParseDiagnostic err;
-    err.reason = std::string(
-        "Shadow tree recursion detected, element directly references parent: '" + href + '"');
-    warningSink.add(std::move(err));
-
+  std::set<Entity> shadowHostParents;
+  if (!PrepareShadowHostParents(entity, branchType, lightTarget, href, shadowHostParents,
+                                warningSink)) {
     return std::nullopt;
   }
 
@@ -514,6 +482,9 @@ std::optional<size_t> ShadowTreeSystem::populateInstance(EntityHandle entity,
 
   InvalidateStyleOccurrenceIndex(registry);
   RecursionGuard guard;
+  if (branchType != ShadowBranchType::Main) {
+    guard.add(lightTarget);
+  }
   Entity shadowEntity = createShadowAndChildren(registry, branchType, storage, guard, entity,
                                                 lightTarget, shadowHostParents, warningSink);
 
@@ -568,11 +539,6 @@ Entity ShadowTreeSystem::createShadowAndChildren(
     Registry& registry, ShadowBranchType branchType,
     ComputedShadowTreeComponent::BranchStorage& storage, RecursionGuard& guard, Entity shadowParent,
     Entity lightTarget, const std::set<Entity>& shadowHostParents, ParseWarningSink& warningSink) {
-  if (BranchReferenceRecurses(registry, lightTarget, branchType, guard, shadowHostParents,
-                              warningSink)) {
-    return entt::null;
-  }
-
   // Iterate over all children and create Entities and ShadowEntityComponents for each of them for
   // the main shadow tree.
   if (const auto* nestedShadow = registry.try_get<ShadowTreeComponent>(lightTarget)) {

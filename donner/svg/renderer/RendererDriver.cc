@@ -5249,10 +5249,6 @@ void RendererDriver::renderMaskContents(RenderingInstanceView& view, Registry& r
 int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
                                const components::RenderingInstanceComponent& instance,
                                const components::ResolvedMask& mask) {
-  if (!mask.subtreeInfo) {
-    return 0;
-  }
-
   const EntityHandle maskHandle = mask.reference.handle;
   if (!maskHandle.valid()) {
     return 0;
@@ -5272,7 +5268,7 @@ int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
   const Box2d shapeLocalBounds = maskObjectBounds(registry, instance, *maskComponent);
 
   for (const auto* m : chain) {
-    if (!m->subtreeInfo || !m->reference.handle.valid()) {
+    if (!m->reference.handle.valid()) {
       continue;
     }
 
@@ -5306,7 +5302,9 @@ int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
       surfaceFromCanvasTransform_ = userSpaceFromMaskContent * surfaceFromCanvasTransform_;
     }
 
-    renderMaskContents(view, registry, instance, *m, shapeLocalBounds);
+    if (m->subtreeInfo.has_value()) {
+      renderMaskContents(view, registry, instance, *m, shapeLocalBounds);
+    }
 
     surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
     renderer_.transitionMaskToContent();
@@ -6733,40 +6731,202 @@ void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, 
   }
 }
 
+namespace {
+
+/// RAII scope guarding a filtered host entity (and its light entity when shadowed) in the active
+/// feImage recursion stack so cycles returning to the host drop only the cycle-closing link.
+class ScopedFeImageHostGuard {
+public:
+  ScopedFeImageHostGuard(std::vector<entt::id_type>* guard, const Registry& registry,
+                         Entity hostEntity)
+      : guard_(guard) {
+    if (guard_ == nullptr || hostEntity == entt::null) {
+      return;
+    }
+    insertId(entt::to_integral(hostEntity));
+    if (const auto* shadow = registry.try_get<components::ShadowEntityComponent>(hostEntity);
+        shadow && shadow->lightEntity != entt::null) {
+      insertId(entt::to_integral(shadow->lightEntity));
+    }
+  }
+
+  ScopedFeImageHostGuard(const ScopedFeImageHostGuard&) = delete;
+  ScopedFeImageHostGuard& operator=(const ScopedFeImageHostGuard&) = delete;
+  ScopedFeImageHostGuard(ScopedFeImageHostGuard&&) = delete;
+  ScopedFeImageHostGuard& operator=(ScopedFeImageHostGuard&&) = delete;
+
+  ~ScopedFeImageHostGuard() {
+    for (auto it = inserted_.rbegin(); it != inserted_.rend(); ++it) {
+      VectorEraseValue(*guard_, *it);
+    }
+  }
+
+private:
+  void insertId(entt::id_type id) {
+    if (!VectorContains(*guard_, id)) {
+      guard_->push_back(id);
+      inserted_.push_back(id);
+    }
+  }
+
+  std::vector<entt::id_type>* guard_ = nullptr;
+  std::vector<entt::id_type> inserted_;
+};
+
+void ClearUnpreparedFeImageFragments(components::FilterGraph& filterGraph) {
+  for (auto& node : filterGraph.nodes) {
+    if (auto* imageNode = std::get_if<components::filter_primitive::Image>(&node.primitive);
+        imageNode && !imageNode->fragmentId.empty() && !imageNode->hasPreparedImage()) {
+      imageNode->fragmentId = RcString();
+    }
+  }
+}
+
+std::vector<Entity> CollectRenderingSlice(Registry& registry, Entity firstEntity,
+                                          Entity lastEntity) {
+  std::vector<Entity> subEntities;
+  RenderingInstanceView scanView(registry);
+  while (!scanView.done() && scanView.currentEntity() != firstEntity) {
+    scanView.advance();
+  }
+  bool reachedLast = false;
+  while (!scanView.done() && !reachedLast) {
+    reachedLast = (scanView.currentEntity() == lastEntity);
+    subEntities.push_back(scanView.currentEntity());
+    scanView.advance();
+  }
+  return subEntities;
+}
+
+std::optional<std::pair<Entity, Entity>> ResolveFeImageSliceRange(
+    Registry& registry, Entity hostEntity, Entity targetEntity, bool verbose,
+    const std::function<bool(Registry&, Entity)>& reserveShadowTree) {
+  if (const auto* targetInstance =
+          registry.try_get<components::RenderingInstanceComponent>(targetEntity)) {
+    const Entity lastEntity = targetInstance->subtreeInfo
+                                  ? targetInstance->subtreeInfo->lastRenderedEntity
+                                  : targetEntity;
+    return std::make_pair(targetEntity, lastEntity);
+  }
+  if (!reserveShadowTree(registry, targetEntity)) {
+    return std::nullopt;
+  }
+  if (!registry.ctx().contains<components::RenderingContext>()) {
+    registry.ctx().emplace<components::RenderingContext>(registry);
+  }
+  auto& renderCtx = registry.ctx().get<components::RenderingContext>();
+  if (auto shadowResult = renderCtx.createFeImageShadowTree(hostEntity, targetEntity, verbose)) {
+    return std::make_pair(shadowResult->firstEntity, shadowResult->lastEntity);
+  }
+  return std::nullopt;
+}
+
+}  // namespace
+
+void RendererDriver::renderFeImageFragmentNode(
+    components::FilterGraph& filterGraph, components::FilterNode& node,
+    components::filter_primitive::Image& imageNode, Registry& registry, Entity hostEntity,
+    Entity targetEntity, const std::optional<Box2d>& hostVisible,
+    const std::optional<Box2d>& hostWidened, const std::optional<Box2d>& filterRegion) {
+  const Transform2d canvasFromDocument =
+      components::LayoutSystem().getCanvasFromDocumentTransform(registry);
+  const FragmentRasterWindow window = resolveFragmentRasterWindow(
+      filterGraph, node,
+      FragmentWindowRequest{canvasFromDocument, renderingSize_, hostVisible, hostWidened,
+                            AffordableFeImageBytes(filterGraph, *filterPreparationBudget_)});
+  const std::optional<std::uint64_t> imageBytes = reservePreparedFilterImage(window.rasterSize);
+  if (!imageBytes.has_value()) {
+    imageNode.fragmentId = RcString();
+    return;
+  }
+
+  auto offscreen = renderer_.createOffscreenInstance();
+  if (!offscreen) {
+    return;
+  }
+
+  const auto entityId = entt::to_integral(targetEntity);
+  VectorInsertUnique(*feImageFragmentGuard_, entityId);
+
+  const auto sliceRange = ResolveFeImageSliceRange(
+      registry, hostEntity, targetEntity, verbose_, [this](Registry& reg, Entity target) {
+        return reservePreparedFilterShadowTree(reg, target);
+      });
+  if (!sliceRange.has_value()) {
+    VectorEraseValue(*feImageFragmentGuard_, entityId);
+    imageNode.fragmentId = RcString();
+    return;
+  }
+
+  RenderViewport viewport;
+  viewport.size = Vector2d(window.rasterSize.x, window.rasterSize.y);
+  viewport.devicePixelRatio = 1.0;
+  offscreen->beginFrame(viewport);
+
+  RendererDriver subDriver(*offscreen, verbose_, nullptr, externalUseStyleWork_, warningSink_);
+  subDriver.renderingSize_ = renderingSize_;
+  subDriver.feImageFragmentGuard_ = feImageFragmentGuard_;
+  subDriver.feImageFragmentDepth_ = feImageFragmentDepth_ + 1;
+  subDriver.filterPreparationBudget_ = filterPreparationBudget_;
+  subDriver.clipGeometryCopyBudget_ = clipGeometryCopyBudget_;
+  subDriver.securityStats_ = securityStats_;
+  (void)fontCollectionCache();
+  subDriver.fontCollectionCache_ = fontCollectionCache_;
+
+  const double rasterScaleX =
+      static_cast<double>(window.rasterSize.x) / static_cast<double>(window.size.x);
+  const double rasterScaleY =
+      static_cast<double>(window.rasterSize.y) / static_cast<double>(window.size.y);
+  subDriver.surfaceFromCanvasTransform_ =
+      Transform2d::Translate(-window.offset.x, -window.offset.y) *
+      Transform2d::Scale(rasterScaleX, rasterScaleY);
+  subDriver.drawSurfaceSize_ = window.rasterSize;
+
+  imageNode.fragmentUserFromPixel = Transform2d::Scale(1.0 / rasterScaleX, 1.0 / rasterScaleY) *
+                                    Transform2d::Translate(window.offset.x, window.offset.y) *
+                                    canvasFromDocument.inverse();
+  if (filterRegion.has_value()) {
+    imageNode.fragmentRegionTopLeft = Vector2d(filterRegion->topLeft.x, filterRegion->topLeft.y);
+  }
+
+  const std::vector<Entity> subEntities =
+      CollectRenderingSlice(registry, sliceRange->first, sliceRange->second);
+  subDriver.prepareFilterGraphs(registry, subEntities);
+  {
+    RenderingInstanceView subView(registry, subEntities);
+    subDriver.traverseRange(subView, registry, sliceRange->first, sliceRange->second);
+  }
+
+  offscreen->endFrame();
+  adoptPreparedFilterRaster(*offscreen, imageNode, *imageBytes, registry);
+  VectorEraseValue(*feImageFragmentGuard_, entityId);
+  imageNode.fragmentId = RcString();
+}
+
 void RendererDriver::preRenderFeImageFragments(components::FilterGraph& filterGraph,
                                                Registry& registry, Entity hostEntity,
                                                const std::optional<Box2d>& filterRegion) {
-  // Lazily create the recursion guard set if needed.
   std::vector<entt::id_type> localGuard;
   const bool ownsGuard = (feImageFragmentGuard_ == nullptr);
   if (ownsGuard) {
     feImageFragmentGuard_ = &localGuard;
   }
-
-  // Depth cap: a long acyclic chain of feImage fragment references would recurse once per link
-  // (each level standing up a GPU offscreen instance) and can exhaust the native stack on some
-  // drivers (issue #552). Beyond the cap, leave each unresolved fragment as empty (its `imageData`
-  // stays empty and `applyImage` paints transparent) rather than recursing further. We still clear
-  // `fragmentId` so the renderer treats it as a resolved-but-empty image instead of retrying.
-  if (feImageFragmentDepth_ >= kMaxFeImageFragmentDepth) {
-    if (verbose_) {
-      std::cerr << "[preRenderFeImageFragments] feImage fragment nesting exceeded "
-                << kMaxFeImageFragmentDepth << "; rendering deeper fragments as empty\n";
-    }
-    for (auto& node : filterGraph.nodes) {
-      if (auto* imageNode = std::get_if<components::filter_primitive::Image>(&node.primitive);
-          imageNode && !imageNode->fragmentId.empty() && !imageNode->hasPreparedImage()) {
-        imageNode->fragmentId = RcString();
+  struct OwnedGuardReset {
+    std::vector<entt::id_type>*& slot;
+    bool owns;
+    ~OwnedGuardReset() {
+      if (owns) {
+        slot = nullptr;
       }
     }
-    if (ownsGuard) {
-      feImageFragmentGuard_ = nullptr;
-    }
+  } ownedGuardReset{feImageFragmentGuard_, ownsGuard};
+
+  if (feImageFragmentDepth_ >= kMaxFeImageFragmentDepth) {
+    ClearUnpreparedFeImageFragments(filterGraph);
     return;
   }
 
-  // Read the visible surface in the filtered element's user space before shadow-tree creation can
-  // reorder rendering instance storage.
+  const ScopedFeImageHostGuard hostGuard(feImageFragmentGuard_, registry, hostEntity);
   const HostVisibleRegions hostVisible = hostVisibleUserRegions(
       registry, hostEntity, filterGraph, surfaceFromCanvasTransform_, cullingSurfaceSize());
 
@@ -6775,170 +6935,14 @@ void RendererDriver::preRenderFeImageFragments(components::FilterGraph& filterGr
     if (!imageNode || imageNode->fragmentId.empty() || imageNode->hasPreparedImage()) {
       continue;
     }
-
-    // Look up the referenced element by ID.
     const Entity targetEntity = components::FindAttachedEntityById(registry, imageNode->fragmentId);
-    if (targetEntity == entt::null) {
-      if (verbose_) {
-        std::cerr << "[preRenderFeImageFragments] Fragment '" << imageNode->fragmentId
-                  << "' not found\n";
-      }
+    if (targetEntity == entt::null ||
+        VectorContains(*feImageFragmentGuard_, entt::to_integral(targetEntity))) {
       imageNode->fragmentId = RcString();
       continue;
     }
-
-    // Recursion guard: skip if this entity is already being rendered as an feImage fragment.
-    const auto entityId = entt::to_integral(targetEntity);
-    if (VectorContains(*feImageFragmentGuard_, entityId)) {
-      if (verbose_) {
-        std::cerr << "[preRenderFeImageFragments] Skipping recursive reference to '"
-                  << imageNode->fragmentId << "'\n";
-      }
-      imageNode->fragmentId = RcString();
-      continue;
-    }
-
-    const Transform2d canvasFromDocument =
-        components::LayoutSystem().getCanvasFromDocumentTransform(registry);
-    const FragmentRasterWindow window = resolveFragmentRasterWindow(
-        filterGraph, node,
-        FragmentWindowRequest{canvasFromDocument, renderingSize_, hostVisible.visible,
-                              hostVisible.widened,
-                              AffordableFeImageBytes(filterGraph, *filterPreparationBudget_)});
-    const std::optional<std::uint64_t> imageBytes = reservePreparedFilterImage(window.rasterSize);
-    if (!imageBytes.has_value()) {
-      imageNode->fragmentId = RcString();
-      continue;
-    }
-
-    // Create an offscreen renderer for the fragment's raster window.
-    auto offscreen = renderer_.createOffscreenInstance();
-    if (!offscreen) {
-      if (verbose_) {
-        std::cerr << "[preRenderFeImageFragments] Backend does not support offscreen rendering\n";
-      }
-      continue;
-    }
-
-    // Add to recursion guard before rendering.
-    VectorInsertUnique(*feImageFragmentGuard_, entityId);
-
-    // Check if the element is in the normal render tree.
-    const auto* targetInstance =
-        registry.try_get<components::RenderingInstanceComponent>(targetEntity);
-
-    // For elements NOT in the render tree (e.g., inside <defs>), create a shadow tree
-    // to render the target subtree offscreen.
-    std::optional<components::RenderingContext::FeImageSubtreeResult> shadowResult;
-    if (targetInstance == nullptr) {
-      if (!reservePreparedFilterShadowTree(registry, targetEntity)) {
-        VectorEraseValue(*feImageFragmentGuard_, entityId);
-        imageNode->fragmentId = RcString();
-        continue;
-      }
-      if (!registry.ctx().contains<components::RenderingContext>()) {
-        registry.ctx().emplace<components::RenderingContext>(registry);
-      }
-      auto& renderCtx = registry.ctx().get<components::RenderingContext>();
-      shadowResult = renderCtx.createFeImageShadowTree(hostEntity, targetEntity, verbose_);
-    }
-
-    // Determine the first and last entities for traverseRange.
-    Entity firstEntity;
-    Entity lastEntity;
-    if (shadowResult) {
-      firstEntity = shadowResult->firstEntity;
-      lastEntity = shadowResult->lastEntity;
-    } else if (targetInstance) {
-      firstEntity = targetEntity;
-      lastEntity = targetInstance->subtreeInfo ? targetInstance->subtreeInfo->lastRenderedEntity
-                                               : targetEntity;
-    } else {
-      VectorEraseValue(*feImageFragmentGuard_, entityId);
-      imageNode->fragmentId = RcString();
-      continue;
-    }
-
-    // Begin a frame covering the fragment's raster extent.
-    RenderViewport viewport;
-    viewport.size = Vector2d(window.rasterSize.x, window.rasterSize.y);
-    viewport.devicePixelRatio = 1.0;
-    offscreen->beginFrame(viewport);
-
-    // Create a sub-driver for offscreen rendering and share the recursion guard. The depth is
-    // carried into the sub-driver (one level deeper) so the chain-length cap above accumulates
-    // across the whole nested-fragment recursion, not just within a single driver instance.
-    RendererDriver subDriver(*offscreen, verbose_, nullptr, externalUseStyleWork_, warningSink_);
-    subDriver.renderingSize_ = renderingSize_;
-    subDriver.feImageFragmentGuard_ = feImageFragmentGuard_;
-    subDriver.feImageFragmentDepth_ = feImageFragmentDepth_ + 1;
-    subDriver.filterPreparationBudget_ = filterPreparationBudget_;
-    subDriver.clipGeometryCopyBudget_ = clipGeometryCopyBudget_;
-    subDriver.securityStats_ = securityStats_;
-    (void)fontCollectionCache();
-    subDriver.fontCollectionCache_ = fontCollectionCache_;
-
-    // The sub-driver draws in canvas coordinates; shift the raster window's corner to the origin
-    // and apply the window-to-raster scale (1:1 at full resolution, or reduced to fit the frame's
-    // filter source-image budget).
-    const double rasterScaleX =
-        static_cast<double>(window.rasterSize.x) / static_cast<double>(window.size.x);
-    const double rasterScaleY =
-        static_cast<double>(window.rasterSize.y) / static_cast<double>(window.size.y);
-    subDriver.surfaceFromCanvasTransform_ =
-        Transform2d::Translate(-window.offset.x, -window.offset.y) *
-        Transform2d::Scale(rasterScaleX, rasterScaleY);
-    subDriver.drawSurfaceSize_ = window.rasterSize;
-
-    // Fragment pixels map back to document coordinates through the window and inverse raster
-    // scale; filter execution then applies the primitive origin and the filtered element's
-    // transform.
-    imageNode->fragmentUserFromPixel = Transform2d::Scale(1.0 / rasterScaleX, 1.0 / rasterScaleY) *
-                                       Transform2d::Translate(window.offset.x, window.offset.y) *
-                                       canvasFromDocument.inverse();
-    if (filterRegion.has_value()) {
-      imageNode->fragmentRegionTopLeft = Vector2d(filterRegion->topLeft.x, filterRegion->topLeft.y);
-    }
-
-    // Snapshot the entity slice [firstEntity, lastEntity] that the sub-driver is about to render,
-    // then pre-resolve + pre-render any nested filter graphs on those entities before handing the
-    // slice to traverseRange. This prevents the sub-driver from mutating storage mid-iteration
-    // (which could happen for chained feImage references - a shadow entity whose own filter also
-    // references another fragment).
-    std::vector<Entity> subEntities;
-    {
-      RenderingInstanceView scanView(registry);
-      while (!scanView.done() && scanView.currentEntity() != firstEntity) {
-        scanView.advance();
-      }
-      bool reachedLast = false;
-      while (!scanView.done() && !reachedLast) {
-        reachedLast = (scanView.currentEntity() == lastEntity);
-        subEntities.push_back(scanView.currentEntity());
-        scanView.advance();
-      }
-    }
-
-    subDriver.prepareFilterGraphs(registry, subEntities);
-
-    {
-      RenderingInstanceView subView(registry, subEntities);
-      subDriver.traverseRange(subView, registry, firstEntity, lastEntity);
-    }
-
-    offscreen->endFrame();
-    adoptPreparedFilterRaster(*offscreen, *imageNode, *imageBytes, registry);
-
-    // Remove from recursion guard after rendering.
-    VectorEraseValue(*feImageFragmentGuard_, entityId);
-
-    // Clear fragmentId since we've rendered to pixels.
-    imageNode->fragmentId = RcString();
-  }
-
-  // Clean up owned guard.
-  if (ownsGuard) {
-    feImageFragmentGuard_ = nullptr;
+    renderFeImageFragmentNode(filterGraph, node, *imageNode, registry, hostEntity, targetEntity,
+                              hostVisible.visible, hostVisible.widened, filterRegion);
   }
 }
 
