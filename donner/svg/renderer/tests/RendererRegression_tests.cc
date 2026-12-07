@@ -634,6 +634,110 @@ TEST_F(RendererRegressionTests, ReferenceContractRadialSingleStopNegativeRadiiDo
   EXPECT_THAT(PixelAt(valid, 32, 32), testing::ElementsAre(0, 0, 255, 255));
 }
 
+/// Builds a flat 64x64 unpremultiplied RGBA analytic reference bitmap filled with one color.
+RendererBitmap MakeFlatAnalyticBitmap(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+  constexpr int kSize = 64;
+  RendererBitmap expected;
+  expected.dimensions = Vector2i(kSize, kSize);
+  expected.rowBytes = static_cast<std::size_t>(kSize) * 4u;
+  expected.alphaType = AlphaType::Unpremultiplied;
+  expected.pixels.reserve(expected.rowBytes * kSize);
+  for (int i = 0; i < kSize * kSize; ++i) {
+    expected.pixels.push_back(r);
+    expected.pixels.push_back(g);
+    expected.pixels.push_back(b);
+    expected.pixels.push_back(a);
+  }
+  return expected;
+}
+
+// Per SVG 2 section 14.2.2.2, a linear gradient whose start and end points coincide paints the
+// last stop's color and opacity for every spreadMethod (pad, reflect, repeat) on both renderers.
+TEST_F(RendererRegressionTests, ZeroLengthLinearGradientPaintsLastStopForAllSpreadMethods) {
+  const RendererBitmap expectedLastStop = MakeFlatAnalyticBitmap(0, 0, 255, 255);
+  constexpr std::string_view kThreeStops = R"svg(<stop offset="0" stop-color="#ff0000"/>)svg"
+                                           R"svg(<stop offset="0.5" stop-color="#00ff00"/>)svg"
+                                           R"svg(<stop offset="1" stop-color="#0000ff"/>)svg";
+
+  // Build an 18-stop ramp (> 16 inline stops) so Geode exercises its dedicated gradient stop-ramp
+  // pipeline in addition to the batched fill gradient path.
+  std::ostringstream manyStops;
+  for (int i = 0; i < 17; ++i) {
+    manyStops << R"svg(<stop offset=")svg" << (static_cast<double>(i) / 17.0)
+              << R"svg(" stop-color="#ff0000"/>)svg";
+  }
+  manyStops << R"svg(<stop offset="1" stop-color="#0000ff"/>)svg";
+  const std::string manyStopsStr = manyStops.str();
+
+  for (std::string_view spreadMethod : {"pad", "reflect", "repeat"}) {
+    SCOPED_TRACE(spreadMethod);
+    // Coincident endpoints in objectBoundingBox units (batched <= 16 stops on Geode).
+    {
+      std::ostringstream body;
+      body << R"svg(<linearGradient id="g" x1="0.5" y1="0.5" x2="0.5" y2="0.5" spreadMethod=")svg"
+           << spreadMethod << R"svg(">)svg" << kThreeStops
+           << R"svg(</linearGradient><rect width="64" height="64" fill="url(#g)"/>)svg";
+      editor::tests::CompareBitmapToBitmap(RenderReferenceContract(body.str()), expectedLastStop,
+                                           "zero_length_linear_obb",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+    // Coincident endpoints in userSpaceOnUse units.
+    {
+      std::ostringstream body;
+      body << R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" )svg"
+           << R"svg(x1="32" y1="32" x2="32" y2="32" spreadMethod=")svg" << spreadMethod
+           << R"svg(">)svg" << kThreeStops
+           << R"svg(</linearGradient><rect width="64" height="64" fill="url(#g)"/>)svg";
+      editor::tests::CompareBitmapToBitmap(RenderReferenceContract(body.str()), expectedLastStop,
+                                           "zero_length_linear_userspace",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+    // Coincident endpoints with > 16 stops (dedicated gradient ramp shader on Geode).
+    {
+      std::ostringstream body;
+      body << R"svg(<linearGradient id="g" x1="0.5" y1="0.5" x2="0.5" y2="0.5" spreadMethod=")svg"
+           << spreadMethod << R"svg(">)svg" << manyStopsStr
+           << R"svg(</linearGradient><rect width="64" height="64" fill="url(#g)"/>)svg";
+      editor::tests::CompareBitmapToBitmap(RenderReferenceContract(body.str()), expectedLastStop,
+                                           "zero_length_linear_many_stops",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+
+  // Control: a non-degenerate linear gradient with the same stops is not flat blue.
+  const auto control = RenderReferenceContract(
+      R"svg(<linearGradient id="g" x1="0" y1="0" x2="1" y2="0">)svg"
+      R"svg(<stop offset="0" stop-color="#ff0000"/>)svg"
+      R"svg(<stop offset="0.5" stop-color="#00ff00"/>)svg"
+      R"svg(<stop offset="1" stop-color="#0000ff"/>)svg"
+      R"svg(</linearGradient><rect width="64" height="64" fill="url(#g)"/>)svg");
+  ExpectBitmapsDiffer(control, expectedLastStop, "non_degenerate_linear_control");
+  EXPECT_GT(PixelAt(control, 0, 32)[0], 240);
+  EXPECT_LT(PixelAt(control, 0, 32)[2], 15);
+  EXPECT_LT(PixelAt(control, 63, 32)[0], 15);
+  EXPECT_GT(PixelAt(control, 63, 32)[2], 240);
+}
+
+TEST_F(RendererRegressionTests, ZeroLengthLinearGradientHonorsLastStopOpacityForAllSpreadMethods) {
+  // Blue (#0000ff) at stop-opacity="0.4" (102/255) over opaque white (#ffffff) composites
+  // exactly to (153, 153, 255, 255) with no rounding ambiguity across backends.
+  const RendererBitmap expectedComposited = MakeFlatAnalyticBitmap(153, 153, 255, 255);
+  for (std::string_view spreadMethod : {"pad", "reflect", "repeat"}) {
+    SCOPED_TRACE(spreadMethod);
+    std::ostringstream body;
+    body << R"svg(<linearGradient id="g" x1="0.25" y1="0.75" x2="0.25" y2="0.75" spreadMethod=")svg"
+         << spreadMethod << R"svg(">)svg"
+         << R"svg(<stop offset="0" stop-color="#ff0000" stop-opacity="1"/>)svg"
+         << R"svg(<stop offset="1" stop-color="#0000ff" stop-opacity="0.4"/>)svg"
+         << R"svg(</linearGradient>)svg"
+         << R"svg(<rect width="64" height="64" fill="#ffffff"/>)svg"
+         << R"svg(<rect width="64" height="64" fill="url(#g)"/>)svg";
+    editor::tests::CompareBitmapToBitmap(RenderReferenceContract(body.str()), expectedComposited,
+                                         "zero_length_linear_last_stop_opacity",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 /// Fills the 64x64 canvas with a userSpaceOnUse radial gradient whose start circle is
 /// (\p fx, 32, \p fr) and end circle (\p cx, 32, \p r), plus \p stops and \p spreadMethod.
 RendererBitmap RenderUserSpaceRadial(double fx, double fr, double cx, double r,

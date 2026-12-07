@@ -711,6 +711,23 @@ fn sample_stops(paint: PaintParams, t: f32) -> vec4f {
   return paintData[paint.paintBase + kPaintStopColorRow + count - 1u];
 }
 
+fn is_degenerate_linear_gradient(paint: PaintParams) -> bool {
+  if (paint.paintMode != kPaintLinearGradient) {
+    return false;
+  }
+  let ends = paintData[paint.paintBase + 2u];
+  let axis = ends.zw - ends.xy;
+  return dot(axis, axis) <= 1e-12;
+}
+
+fn sample_last_stop(paint: PaintParams) -> vec4f {
+  let count = min(paint.gradientStopCount, kMaxStops);
+  if (count == 0u) {
+    return vec4f(0.0, 0.0, 0.0, 0.0);
+  }
+  return paintData[paint.paintBase + kPaintStopColorRow + count - 1u];
+}
+
 fn load_h_curve(paint: PaintParams, index: u32) -> Quadratic {
   let base = paint.curveBase + index * 6u;
   var q: Quadratic;
@@ -1139,15 +1156,22 @@ fn shade_pattern(paint: PaintParams, sample: vec2f, coverage: f32) -> vec4f {
 }
 
 fn shade_gradient(paint: PaintParams, sample: vec2f, coverage: f32) -> vec4f {
-  let raw_t = gradient_t(paint, sample);
-  if (raw_t < -1e20) {
-    discard;
+  var straight: vec4f;
+  if (is_degenerate_linear_gradient(paint)) {
+    // SVG 2 section 14.2.2.2: coinciding start/end points fill with the last stop's color
+    // and opacity for every spreadMethod.
+    straight = sample_last_stop(paint);
+  } else {
+    let raw_t = gradient_t(paint, sample);
+    if (raw_t < -1e20) {
+      discard;
+    }
+    let t = apply_spread(raw_t, paint.gradientSpread);
+    // Stops interpolate in straight alpha and premultiply at output, which is
+    // what the CPU renderer does and what the stop-opacity conformance cases
+    // expect.
+    straight = sample_stops(paint, t);
   }
-  let t = apply_spread(raw_t, paint.gradientSpread);
-  // Stops interpolate in straight alpha and premultiply at output, which is
-  // what the CPU renderer does and what the stop-opacity conformance cases
-  // expect.
-  let straight = sample_stops(paint, t);
   return vec4f(straight.rgb * straight.a, straight.a) * coverage;
 }
 

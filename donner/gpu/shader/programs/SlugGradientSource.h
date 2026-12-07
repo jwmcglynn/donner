@@ -706,6 +706,17 @@ fn sample_stops(t: f32) -> vec4f {
   return uniforms.stopColors[count - 1u];
 }
 
+fn sample_last_stop() -> vec4f {
+  let count = uniforms.stopCount;
+  if (count == 0u) {
+    return vec4f(0.0, 0.0, 0.0, 0.0);
+  }
+  if (count > kMaxStops) {
+    return ramp_texel(count - 1u, 0u);
+  }
+  return uniforms.stopColors[count - 1u];
+}
+
 fn gradient_space(path_pos: vec2f) -> vec2f {
   let gx = uniforms.row0.x * path_pos.x + uniforms.row0.y * path_pos.y + uniforms.row0.z;
   let gy = uniforms.row1.x * path_pos.x + uniforms.row1.y * path_pos.y + uniforms.row1.z;
@@ -837,12 +848,21 @@ fn fs_main(in: VertexOutput) -> FragOutput {
     discard;
   }
 
-  let raw_t = gradient_t(sample);
-  if (raw_t < -1e20) {
-    discard;
+  var straight: vec4f;
+  let linear_axis = uniforms.endGrad - uniforms.startGrad;
+  if (uniforms.gradientKind == kGradientLinear &&
+      dot(linear_axis, linear_axis) <= 1e-12) {
+    // SVG 2 section 14.2.2.2: coinciding start/end points fill with the last stop's color
+    // and opacity for every spreadMethod.
+    straight = sample_last_stop();
+  } else {
+    let raw_t = gradient_t(sample);
+    if (raw_t < -1e20) {
+      discard;
+    }
+    let t = apply_spread(raw_t, uniforms.spreadMode);
+    straight = sample_stops(t);
   }
-  let t = apply_spread(raw_t, uniforms.spreadMode);
-  let straight = sample_stops(t);
 
   var out: FragOutput;
   out.color =

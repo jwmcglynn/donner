@@ -1151,23 +1151,9 @@ Transform2d resolveGradientTransform(
   return Transform2d::Translate(-origin) * parentFromEntity * Transform2d::Translate(origin);
 }
 
-std::optional<tiny_skia::Shader> instantiateGradientShader(
-    RendererDrawBudget& drawBudget, const components::PaintResolvedReference& ref,
-    const Box2d& pathBounds, const Box2d& viewBox, const css::RGBA& currentColor, float opacity) {
-  const EntityHandle handle = ref.reference.handle;
-  if (!handle) {
-    return std::nullopt;
-  }
-
-  const auto* computedGradient = handle.try_get<components::ComputedGradientComponent>();
-  if (computedGradient == nullptr || !computedGradient->initialized) {
-    return std::nullopt;
-  }
-
-  const bool objectBoundingBox =
-      computedGradient->gradientUnits == GradientUnits::ObjectBoundingBox;
-  const bool numbersArePercent = objectBoundingBox;
-
+std::optional<Transform2d> resolveGradientPathTransform(
+    EntityHandle handle, const components::PaintResolvedReference& ref, bool objectBoundingBox,
+    const Box2d& pathBounds, const Box2d& viewBox) {
   // Paints inherited through `context-fill` / `context-stroke` are evaluated in the context
   // element's space: objectBoundingBox units resolve against the context element's bounding box,
   // and the gradient is remapped from the context element's user space into path-local space.
@@ -1198,7 +1184,94 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
     pathFromGradientUnits = pathFromGradientUnits * ref.contextRemap->entityFromContextTransform;
   }
 
-  const Box2d& bounds = objectBoundingBox ? kUnitPathBounds : viewBox;
+  return pathFromGradientUnits;
+}
+
+std::optional<tiny_skia::Shader> instantiateLinearGradientShader(
+    const components::ComputedLinearGradientComponent& linear,
+    const components::ComputedGradientComponent& computedGradient, const Box2d& bounds,
+    bool numbersArePercent, std::vector<tiny_skia::GradientStop> stops,
+    const tiny_skia::Transform& shaderTransform) {
+  const Vector2d start = resolveGradientCoords(linear.x1, linear.y1, bounds, numbersArePercent);
+  const Vector2d end = resolveGradientCoords(linear.x2, linear.y2, bounds, numbersArePercent);
+  const tiny_skia::Point tinyStart = toTinyPoint(start);
+  const tiny_skia::Point tinyEnd = toTinyPoint(end);
+  const float length = (tinyEnd - tinyStart).length();
+  if (!std::isfinite(length)) {
+    return std::nullopt;
+  }
+  if (length <= tiny_skia::kDegenerateThreshold) {
+    // SVG 2 section 14.2.2.2: coinciding start/end points fill with the last stop's color and
+    // opacity for every spreadMethod (tiny-skia returns an average color for reflect/repeat).
+    return tiny_skia::Shader(stops.back().color);
+  }
+  const auto shader = tiny_skia::LinearGradient::create(
+      tinyStart, tinyEnd, std::move(stops), toTinySpreadMode(computedGradient.spreadMethod),
+      shaderTransform);
+  if (!shader.has_value()) {
+    return std::nullopt;
+  }
+
+  return std::visit(
+      [](auto&& value) -> tiny_skia::Shader {
+        return tiny_skia::Shader(std::forward<decltype(value)>(value));
+      },
+      std::move(*shader));
+}
+
+std::optional<tiny_skia::Shader> instantiateRadialGradientShader(
+    const components::ComputedRadialGradientComponent& radial,
+    const components::ComputedGradientComponent& computedGradient, const Box2d& bounds,
+    bool numbersArePercent, std::vector<tiny_skia::GradientStop> stops,
+    const tiny_skia::Transform& shaderTransform) {
+  const double radius = resolveGradientCoord(radial.r, bounds, numbersArePercent);
+  const Vector2d center = resolveGradientCoords(radial.cx, radial.cy, bounds, numbersArePercent);
+  const double focalRadius = resolveGradientCoord(radial.fr, bounds, numbersArePercent);
+  const Vector2d focalCenter = resolveGradientCoords(
+      radial.fx.value_or(radial.cx), radial.fy.value_or(radial.cy), bounds, numbersArePercent);
+
+  if (NearZero(radius)) {
+    return tiny_skia::Shader(stops.back().color);
+  }
+
+  // A start circle that contains the end circle still paints the whole plane, which tiny-skia's
+  // two-point conical shader evaluates; only identical circles paint nothing.
+  if (radialCirclesCoincide(center, radius, focalCenter, focalRadius)) {
+    return std::nullopt;
+  }
+
+  const auto shader = tiny_skia::RadialGradient::create(
+      toTinyPoint(focalCenter), NarrowToFloat(focalRadius), toTinyPoint(center),
+      NarrowToFloat(radius), std::move(stops), toTinySpreadMode(computedGradient.spreadMethod),
+      shaderTransform);
+  if (!shader.has_value()) {
+    return std::nullopt;
+  }
+
+  return std::visit(
+      [](auto&& value) -> tiny_skia::Shader {
+        return tiny_skia::Shader(std::forward<decltype(value)>(value));
+      },
+      std::move(*shader));
+}
+
+std::optional<tiny_skia::Shader> instantiateGradientShader(
+    RendererDrawBudget& drawBudget, const components::PaintResolvedReference& ref,
+    const Box2d& pathBounds, const Box2d& viewBox, const css::RGBA& currentColor, float opacity) {
+  const EntityHandle handle = ref.reference.handle;
+  const auto* computedGradient =
+      handle ? handle.try_get<components::ComputedGradientComponent>() : nullptr;
+  if (computedGradient == nullptr || !computedGradient->initialized) {
+    return std::nullopt;
+  }
+
+  const bool objectBoundingBox =
+      computedGradient->gradientUnits == GradientUnits::ObjectBoundingBox;
+  const std::optional<Transform2d> pathFromGradientUnits =
+      resolveGradientPathTransform(handle, ref, objectBoundingBox, pathBounds, viewBox);
+  if (!pathFromGradientUnits.has_value()) {
+    return std::nullopt;
+  }
 
   // Invalid radial radii must not reach the single-stop or near-zero solid-color shortcuts.
   // All supported length units preserve the sign, so validate the computed lengths directly.
@@ -1207,7 +1280,8 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
     return std::nullopt;
   }
 
-  if (!drawBudget.reserve({.gradientStops = computedGradient->stops.size()})) {
+  if (computedGradient->stops.empty() ||
+      !drawBudget.reserve({.gradientStops = computedGradient->stops.size()})) {
     return std::nullopt;
   }
   std::vector<tiny_skia::GradientStop> stops;
@@ -1217,67 +1291,21 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
         stop.offset, toTinyColor(stop.color.resolve(currentColor, stop.opacity * opacity))));
   }
 
-  if (stops.empty()) {
-    return std::nullopt;
-  }
-
   if (stops.size() == 1) {
     return tiny_skia::Shader(stops.front().color);
   }
 
-  const tiny_skia::Transform shaderTransform = toTinyTransform(pathFromGradientUnits);
+  const Box2d& bounds = objectBoundingBox ? kUnitPathBounds : viewBox;
+  const tiny_skia::Transform shaderTransform = toTinyTransform(*pathFromGradientUnits);
 
   if (const auto* linear = handle.try_get<components::ComputedLinearGradientComponent>()) {
-    const Vector2d start = resolveGradientCoords(linear->x1, linear->y1, bounds, numbersArePercent);
-    const Vector2d end = resolveGradientCoords(linear->x2, linear->y2, bounds, numbersArePercent);
-    const auto shader = tiny_skia::LinearGradient::create(
-        toTinyPoint(start), toTinyPoint(end), std::move(stops),
-        toTinySpreadMode(computedGradient->spreadMethod), shaderTransform);
-    if (!shader.has_value()) {
-      return std::nullopt;
-    }
-
-    return std::visit(
-        [](auto&& value) -> tiny_skia::Shader {
-          return tiny_skia::Shader(std::forward<decltype(value)>(value));
-        },
-        std::move(*shader));
+    return instantiateLinearGradientShader(*linear, *computedGradient, bounds, objectBoundingBox,
+                                           std::move(stops), shaderTransform);
   }
-
   if (const auto* radial = handle.try_get<components::ComputedRadialGradientComponent>()) {
-    const double radius = resolveGradientCoord(radial->r, bounds, numbersArePercent);
-    const Vector2d center =
-        resolveGradientCoords(radial->cx, radial->cy, bounds, numbersArePercent);
-    const double focalRadius = resolveGradientCoord(radial->fr, bounds, numbersArePercent);
-    const Vector2d focalCenter =
-        resolveGradientCoords(radial->fx.value_or(radial->cx), radial->fy.value_or(radial->cy),
-                              bounds, numbersArePercent);
-
-    if (NearZero(radius)) {
-      return tiny_skia::Shader(stops.back().color);
-    }
-
-    // A start circle that contains the end circle still paints the whole plane, which tiny-skia's
-    // two-point conical shader evaluates; only identical circles paint nothing.
-    if (radialCirclesCoincide(center, radius, focalCenter, focalRadius)) {
-      return std::nullopt;
-    }
-
-    const auto shader = tiny_skia::RadialGradient::create(
-        toTinyPoint(focalCenter), NarrowToFloat(focalRadius), toTinyPoint(center),
-        NarrowToFloat(radius), std::move(stops), toTinySpreadMode(computedGradient->spreadMethod),
-        shaderTransform);
-    if (!shader.has_value()) {
-      return std::nullopt;
-    }
-
-    return std::visit(
-        [](auto&& value) -> tiny_skia::Shader {
-          return tiny_skia::Shader(std::forward<decltype(value)>(value));
-        },
-        std::move(*shader));
+    return instantiateRadialGradientShader(*radial, *computedGradient, bounds, objectBoundingBox,
+                                           std::move(stops), shaderTransform);
   }
-
   return std::nullopt;
 }
 

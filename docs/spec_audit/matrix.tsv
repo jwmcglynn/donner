@@ -655,7 +655,7 @@ paint_servers_markers_images	feat:svg2/gradient-zero-size-bbox	partial	low	S	no
 paint_servers_markers_images	feat:svg2/gradientTransform-is-presentation-attribute	conformant-untested	low	S	no
 paint_servers_markers_images	feat:svg2/patternTransform-is-presentation-attribute	conformant-untested	low	S	no
 paint_servers_markers_images	feat:svg2/gradient-geometry-not-presentation-attributes	conformant-untested	low	S	no
-paint_servers_markers_images	feat:svg2/linear-gradient-zero-length-vector	divergent	low	S	no
+paint_servers_markers_images	feat:svg2/linear-gradient-zero-length-vector	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/radial-fx-fy-default	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/radial-fr	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/radial-focal-outside-end-circle	conformant	-	-	yes
