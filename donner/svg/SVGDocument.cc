@@ -93,14 +93,8 @@ bool CheckedAddProjectionSize(std::size_t& total, std::size_t value) {
 }
 
 std::optional<std::size_t> ProjectedContentBytes(std::size_t contentBytes, std::size_t chunkCount) {
-  constexpr std::size_t kEstimatedBytesPerChunk = 64;
-  if (chunkCount > std::numeric_limits<std::size_t>::max() / kEstimatedBytesPerChunk) {
-    return std::nullopt;
-  }
-  if (!CheckedAddProjectionSize(contentBytes, chunkCount * kEstimatedBytesPerChunk)) {
-    return std::nullopt;
-  }
-  return contentBytes;
+  return components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(contentBytes,
+                                                                                chunkCount);
 }
 
 std::optional<std::size_t> AttributePayloadBytes(const xml::XMLNode& node) {
@@ -138,22 +132,9 @@ std::optional<ParseDiagnostic> ReserveProjectedAttributes(EntityHandle handle,
 std::optional<std::size_t> StylesheetPayloadBytes(std::size_t projectedSourceBytes,
                                                   const css::Stylesheet::SecurityStats& stats,
                                                   std::size_t selectorCacheBytes) {
-  constexpr std::size_t kEstimatedBytesPerComponentValue = 64;
-  constexpr std::size_t kEstimatedBytesPerDeclaration = 128;
-  constexpr std::size_t kEstimatedBytesPerRule = 128;
-  constexpr std::size_t kMaximum = std::numeric_limits<std::size_t>::max();
-  if (stats.componentValues > kMaximum / kEstimatedBytesPerComponentValue ||
-      stats.declarations > kMaximum / kEstimatedBytesPerDeclaration ||
-      stats.rules > kMaximum / kEstimatedBytesPerRule ||
-      !CheckedAddProjectionSize(projectedSourceBytes,
-                                stats.componentValues * kEstimatedBytesPerComponentValue) ||
-      !CheckedAddProjectionSize(projectedSourceBytes,
-                                stats.declarations * kEstimatedBytesPerDeclaration) ||
-      !CheckedAddProjectionSize(projectedSourceBytes, stats.rules * kEstimatedBytesPerRule) ||
-      !CheckedAddProjectionSize(projectedSourceBytes, selectorCacheBytes)) {
-    return std::nullopt;
-  }
-  return projectedSourceBytes;
+  return components::ParsedPayloadResourceBudget::estimateStylesheetBytes(
+      projectedSourceBytes, stats.componentValues, stats.declarations, stats.rules,
+      selectorCacheBytes);
 }
 
 void MarkStylesheetChanged(EntityHandle handle);
