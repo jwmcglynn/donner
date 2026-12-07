@@ -183,7 +183,7 @@ donner_cc_library(
     name = "geode_resource_budget",
     hdrs = ["GeodeResourceBudget.h"],
     visibility = ["//donner/svg/renderer:__subpackages__"],
-    deps = ["//donner/svg/components"],
+    deps = ["//donner/svg/components:document_resource_family_budget"],
 )
 
 # Header-only count of per-entity fill encode variants, shared by the encode cache and the GPU

@@ -14,6 +14,7 @@ cc_library(
     ],
     visibility = [
         "//donner/svg:__pkg__",
+        "//donner/svg/renderer:__pkg__",
         "//donner/svg/text:__pkg__",
     ],
     deps = [
