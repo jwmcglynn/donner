@@ -1,3 +1,4 @@
+import ast
 import json
 import os
 import subprocess
@@ -196,6 +197,24 @@ class DarwinSelectionTests(unittest.TestCase):
     def test_the_tag_matches_the_darwin_finalizer(self):
         bzl = Path(os.environ["TEST_SRCDIR"], os.environ["TEST_WORKSPACE"], "build_defs/ci_darwin.bzl")
         self.assertIn('LINUX_ONLY_TAG = "%s"' % LINUX_ONLY_TAG, bzl.read_text())
+
+    def test_darwin_variants_copy_shard_counts_unless_tagged_unsharded(self):
+        bzl = Path(os.environ["TEST_SRCDIR"], os.environ["TEST_WORKSPACE"], "build_defs/ci_darwin.bzl")
+        tree = ast.parse(bzl.read_text(), filename=str(bzl))
+        kept = [node for node in tree.body
+                if (isinstance(node, ast.FunctionDef) and node.name == "_test_options")
+                or (isinstance(node, ast.Assign) and node.targets[0].id == "DARWIN_UNSHARDED_TAG")]
+        scope = {}
+        exec(compile(ast.Module(body=kept, type_ignores=[]), str(bzl), "exec"), scope)  # noqa: S102
+        test_options = scope["_test_options"]
+
+        self.assertEqual(test_options({"size": "large", "shard_count": 8, "tags": []}),
+                         {"size": "large", "shard_count": 8})
+        self.assertEqual(test_options({"size": "large", "shard_count": 0}),
+                         {"size": "large", "shard_count": 0})
+        self.assertEqual(test_options({"size": "large", "shard_count": 8,
+                                       "tags": [scope["DARWIN_UNSHARDED_TAG"]]}),
+                         {"size": "large"})
 
     def test_empty_or_external_selection_fails_closed(self):
         with self.assertRaises(ValueError):

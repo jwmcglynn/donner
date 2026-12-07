@@ -4,6 +4,10 @@
 # when it maps the Linux selection to Darwin labels, and the two must agree.
 LINUX_ONLY_TAG = "ci-linux-only"
 
+# Tag of a sharded test whose Darwin variant runs in one process. Each shard repeats the suite's
+# device setup, and the Darwin GPU executors are too few to run the shards side by side.
+DARWIN_UNSHARDED_TAG = "ci-darwin-unsharded"
+
 # Fixed suites that need another profile or fresh execution in the mixed graph.
 _SPECIAL = {
     "donner/base": {
@@ -41,7 +45,7 @@ _SPECIAL = {
 
 def _test_options(source):
     options = {key: source[key] for key in ["args", "data", "size", "timeout", "flaky"] if key in source}
-    if source.get("shard_count", -1) >= 0:
+    if source.get("shard_count", -1) >= 0 and DARWIN_UNSHARDED_TAG not in source.get("tags", []):
         options["shard_count"] = source["shard_count"]
     return options
 
