@@ -581,6 +581,80 @@ TEST(StylesheetParser, FontFace) {
               ElementsAre(FontFaceIs("test", ElementsAre(UrlFontSourceIs("test.woff")))));
 }
 
+TEST(StylesheetParser, FontFaceMultiWordAndQuotedFamilyNames) {
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  const Stylesheet sheet = StylesheetParser::Parse(R"(
+    @font-face {
+      font-family: Noto Sans;
+      src: url(noto-sans.woff);
+    }
+    @font-face {
+      font-family:   My   Custom	Font  ;
+      src: url(custom.woff);
+    }
+    @font-face {
+      font-family: "Quoted  Family  Name";
+      src: url(quoted.woff);
+    }
+    @font-face {
+      font-family: My Serif;
+      src: url(my-serif.woff);
+    }
+    @font-face {
+      font-family: Noto/*comment*/Sans;
+      src: url(comment.woff);
+    }
+    @font-face {
+      font-family: "serif";
+      src: url(quoted-serif.woff);
+    }
+    @font-face {
+      font-family: Valid Name;
+      font-family: Invalid, List;
+      font-family: "";
+      font-family: Ignored Important !important;
+      src: url(fallback.woff);
+    }
+  )",
+                                                   disabled);
+
+  EXPECT_THAT(
+      sheet.fontFaces(),
+      ElementsAre(FontFaceIs("Noto Sans", ElementsAre(UrlFontSourceIs("noto-sans.woff"))),
+                  FontFaceIs("My Custom Font", ElementsAre(UrlFontSourceIs("custom.woff"))),
+                  FontFaceIs("Quoted  Family  Name", ElementsAre(UrlFontSourceIs("quoted.woff"))),
+                  FontFaceIs("My Serif", ElementsAre(UrlFontSourceIs("my-serif.woff"))),
+                  FontFaceIs("Noto Sans", ElementsAre(UrlFontSourceIs("comment.woff"))),
+                  FontFaceIs("serif", ElementsAre(UrlFontSourceIs("quoted-serif.woff"))),
+                  FontFaceIs("Valid Name", ElementsAre(UrlFontSourceIs("fallback.woff")))));
+}
+
+TEST(StylesheetParser, FontFaceInvalidFamilyNamesRejected) {
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  const Stylesheet sheet = StylesheetParser::Parse(R"(
+    @font-face { font-family: Noto Sans, serif; src: url(a.woff); }
+    @font-face { font-family: "Noto" Sans; src: url(b.woff); }
+    @font-face { font-family: "Noto", "Sans"; src: url(c.woff); }
+    @font-face { font-family: Noto 2; src: url(d.woff); }
+    @font-face { font-family: 123; src: url(e.woff); }
+    @font-face { font-family: inherit; src: url(f.woff); }
+    @font-face { font-family: initial; src: url(g.woff); }
+    @font-face { font-family: unset; src: url(h.woff); }
+    @font-face { font-family: revert; src: url(i.woff); }
+    @font-face { font-family: revert-layer; src: url(j.woff); }
+    @font-face { font-family: default; src: url(k.woff); }
+    @font-face { font-family: Noto inherit; src: url(l.woff); }
+    @font-face { font-family: serif; src: url(m.woff); }
+    @font-face { font-family: sans-serif; src: url(n.woff); }
+    @font-face { font-family: emoji; src: url(q.woff); }
+    @font-face { font-family: Noto Sans !important; src: url(o.woff); }
+    @font-face { font-family: ""; src: url(p.woff); }
+  )",
+                                                   disabled);
+
+  EXPECT_THAT(sheet.fontFaces(), testing::IsEmpty());
+}
+
 TEST(StylesheetParser, FontFaceMatchingDescriptors) {
   ParseWarningSink disabled = ParseWarningSink::Disabled();
   const Stylesheet sheet = StylesheetParser::Parse(R"(

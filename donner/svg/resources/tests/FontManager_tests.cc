@@ -1086,6 +1086,29 @@ TEST(FontManagerTest, ParsedDescriptorsSelectFacesInsteadOfDeclarationOrder) {
   EXPECT_EQ(manager.findFont("TestFont", 400, 0, 5), handles[3]);
 }
 
+TEST(FontManagerTest, UnquotedMultiWordFontFaceSelectsDocumentFont) {
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  const css::Stylesheet sheet = css::parser::StylesheetParser::Parse(R"(
+    @font-face { font-family: Noto Sans; src: url(noto.otf); }
+  )",
+                                                                     disabled);
+  ASSERT_THAT(sheet.fontFaces(), testing::SizeIs(1));
+  EXPECT_EQ(sheet.fontFaces()[0].familyName, "Noto Sans");
+
+  Registry registry;
+  FontManager manager(registry);
+  css::FontFace face = sheet.fontFaces()[0];
+  face.sources = MakeEmbeddedFace("Noto Sans").sources;
+  manager.addFontFace(face);
+
+  const FontHandle fallback = manager.fallbackFont();
+  const FontHandle selected = manager.findFont("Noto Sans");
+  ASSERT_TRUE(static_cast<bool>(selected));
+  EXPECT_NE(selected, fallback);
+  const FontHandle firstWordOnly = manager.findFont("Noto");
+  EXPECT_EQ(firstWordOnly, fallback);
+}
+
 /// A declaration that differs only in a matching descriptor selects a different face, so it must
 /// take its own entity rather than colliding with the family's existing one.
 TEST(FontManagerTest, ParsedWeightRangesSelectInclusiveFacesAndKeepIdentities) {
