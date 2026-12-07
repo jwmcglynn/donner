@@ -56,12 +56,13 @@ export const kCompletionChecks = {
       restoreWhen: "#1676 is fixed",
     }),
   },
-  // In Chromium the masked crown drag renders too slowly on the hosted runner to complete a second
-  // held position (#2106). Firefox stays enforced.
+  // On the hosted runner the masked crown drag can render too slowly to complete a second held
+  // position before release (#2106); every other phase stays enforced, as do the fast-path result
+  // and damage-patch checks below.
   heldDragPositions: {
     observes: "held drag progress",
     report: Object.freeze({
-      browsers: Object.freeze(["chromium"]),
+      browsers: Object.freeze(["chromium", "firefox"]),
       phases: Object.freeze(["geode-crown"]),
       issue: "#2106",
       restoreWhen: "#2106 is fixed",

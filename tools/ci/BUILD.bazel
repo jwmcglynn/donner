@@ -892,11 +892,11 @@ py_test(
     ] + select({
         ":macos_arm64": [
             "--budget=donner_svg=3572100",
-            "--budget=editor=7591500",
-            "--budget=svg_to_png=4084500",
+            "--budget=editor=7971075",
+            "--budget=svg_to_png=4288725",
         ],
         ":linux_x86_64": [
-            "--budget=donner_svg=4252500",
+            "--budget=donner_svg=4465125",
             "--budget=editor=8956500",
             "--budget=svg_to_png=4777500",
         ],

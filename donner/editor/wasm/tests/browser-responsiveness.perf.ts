@@ -582,9 +582,8 @@ async function continuousDrag(
     const heldDetail = options.scorePhysicalHold
       ? `${heldPositions} represented positions completed before release (${stampedHeldPositions} stamped held)`
       : `${heldPositions} held positions completed`;
-    // The hosted macOS Perf job reports, rather than fails, a miss in Chromium in the masked crown
-    // drag (#2106); it enforces Firefox and every other phase, as does every run that does not set
-    // report mode.
+    // The hosted macOS Perf job reports, rather than fails, a miss in the masked crown drag
+    // (#2106); it enforces every other phase, as does every run that does not set report mode.
     await completionCheck(
       "heldDragPositions",
       phase,
