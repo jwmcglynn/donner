@@ -1056,7 +1056,7 @@ public:
 
   struct ClipPathCollection {
     std::vector<ComputedClipPathsComponent::ClipPath>& paths;
-    RecursionGuard guard;
+    RecursionGuard& guard;
     Transform2d rootClipFromReference;
     int layer;
     bool hasAnyChildren = false;
@@ -1144,10 +1144,13 @@ public:
     const Transform2d rootClipFromEntity = referenceFromEntity * collection.rootClipFromReference;
     const auto rootClipFromNestedReference =
         nestedClipReferenceTransform(resolved.units, clipPathData, rootClipFromEntity);
-    return rootClipFromNestedReference &&
-           collectClipPathsInReference(resolved.reference.handle, collection.paths,
-                                       collection.guard.with(resolved.reference.handle),
-                                       collection.layer + 1, *rootClipFromNestedReference);
+    if (!rootClipFromNestedReference) {
+      return false;
+    }
+    const auto guardEntry = collection.guard.scoped(resolved.reference.handle);
+    return collectClipPathsInReference(resolved.reference.handle, collection.paths,
+                                       collection.guard, collection.layer + 1,
+                                       *rootClipFromNestedReference);
   }
 
   static bool clipChildIsVisible(const PropertyRegistry& style, bool enforceVisibility) {
@@ -1260,10 +1263,10 @@ public:
 
   bool collectClipPathsInReference(EntityHandle clipPathHandle,
                                    std::vector<ComputedClipPathsComponent::ClipPath>& clipPaths,
-                                   RecursionGuard guard, int layer,
+                                   RecursionGuard& guard, int layer,
                                    const Transform2d& rootClipFromReference) {
     const std::size_t pathCount = clipPaths.size();
-    ClipPathCollection collection{clipPaths, std::move(guard), rootClipFromReference, layer};
+    ClipPathCollection collection{clipPaths, guard, rootClipFromReference, layer};
     collection.valid = collectNestedClipForEntity(clipPathHandle, nullptr, collection);
     const std::size_t childBegin = clipPaths.size();
     const bool hasGroupClip = childBegin != pathCount;
@@ -1284,9 +1287,8 @@ public:
 
   bool collectClipPaths(EntityHandle clipPathHandle,
                         std::vector<ComputedClipPathsComponent::ClipPath>& clipPaths,
-                        RecursionGuard guard, int layer = 0) {
-    return collectClipPathsInReference(clipPathHandle, clipPaths, std::move(guard), layer,
-                                       Transform2d());
+                        RecursionGuard& guard, int layer = 0) {
+    return collectClipPathsInReference(clipPathHandle, clipPaths, guard, layer, Transform2d());
   }
 
   std::optional<SubtreeInfo> instantiateOffscreenSubtree(EntityHandle shadowHostHandle,

@@ -42,6 +42,7 @@
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
+#include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/RendererTinySkia.h"
@@ -9312,6 +9313,72 @@ TEST(RendererPublicApiTest, NestedClipSelfOverflowingReferenceRemainsEmptyWithVa
   EXPECT_THAT(PixelAt(actual, 22, 8), IsTransparent());
   editor::tests::CompareBitmapToBitmap(actual, RenderNestedClipEmptyReference(),
                                        "nested_clip_self_overflowing_reference",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererPublicApiTest, NestedClipPathChainRendersIntersectionCorrectly) {
+  std::string defs =
+      R"svg(<clipPath id="c0"><rect x="2" y="4" width="6" height="8"/></clipPath>)svg";
+  constexpr std::size_t kDepth = 24;
+  for (std::size_t i = 1; i < kDepth; ++i) {
+    defs += "<clipPath id=\"c" + std::to_string(i) + "\" clip-path=\"url(#c" +
+            std::to_string(i - 1) +
+            ")\"><rect x=\"0\" y=\"0\" width=\"32\" height=\"16\"/></clipPath>";
+  }
+  RecursionGuard::ScopedStatsForTesting stats;
+  const RendererBitmap actual =
+      RenderNestedClipSiblingFixture(defs, R"svg(<rect x="0" y="0" width="32" height="16"/>)svg",
+                                     R"svg(clip-path="url(#c23)")svg");
+  EXPECT_EQ(stats.stats().copiedEntries, 0u);
+  editor::tests::CompareBitmapToBitmap(actual, RenderNestedClipSiblingReference(),
+                                       "nested_clip_chain_intersection",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererPublicApiTest, NestedClipPathDiamondDagRendersBothBranches) {
+  RecursionGuard::ScopedStatsForTesting stats;
+  const RendererBitmap actual = RenderNestedClipSiblingFixture(
+      R"svg(<clipPath id="shared"><rect x="0" y="4" width="32" height="8"/></clipPath>)svg",
+      R"svg(<rect x="2" y="0" width="6" height="16" clip-path="url(#shared)"/>
+             <rect x="20" y="0" width="6" height="16" clip-path="url(#shared)"/>)svg");
+  EXPECT_EQ(stats.stats().copiedEntries, 0u);
+
+  SVGDocument expectedDoc = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="32" height="16">
+      <rect x="2" y="4" width="6" height="8" fill="#204060"/>
+      <rect x="20" y="4" width="6" height="8" fill="#204060"/>
+    </svg>
+  )svg");
+  Renderer expectedRenderer;
+  expectedRenderer.draw(expectedDoc);
+  const RendererBitmap expected = NormalizeSnapshot(expectedRenderer.takeSnapshot());
+  editor::tests::CompareBitmapToBitmap(actual, expected, "nested_clip_diamond_dag",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererPublicApiTest, NestedClipPathLongChainFailsClosedWithoutQuadraticCopies) {
+  std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16"><defs>)svg";
+  source += R"svg(<clipPath id="c0"><rect width="32" height="16"/></clipPath>)svg";
+  constexpr std::size_t kDepth = 1000;
+  for (std::size_t i = 1; i < kDepth; ++i) {
+    source += "<clipPath id=\"c" + std::to_string(i) + "\" clip-path=\"url(#c" +
+              std::to_string(i - 1) + ")\"><rect width=\"32\" height=\"16\"/></clipPath>";
+  }
+  source +=
+      R"svg(</defs><rect width="32" height="16" fill="#204060" clip-path="url(#c999)"/></svg>)svg";
+
+  SVGDocument document = ParseDocument(source);
+  RecursionGuard::ScopedStatsForTesting stats;
+  Renderer renderer;
+  renderer.draw(document);
+  EXPECT_EQ(stats.stats().copiedEntries, 0u);
+  EXPECT_EQ(stats.stats().addCount, kDepth);
+  EXPECT_EQ(stats.stats().removeCount, kDepth - 1);
+
+  const RendererBitmap actual = NormalizeSnapshot(renderer.takeSnapshot());
+  editor::tests::CompareBitmapToBitmap(actual, RenderNestedClipEmptyReference(),
+                                       "nested_clip_long_chain_surface_cap",
                                        editor::tests::PixelmatchIdentityParams());
 }
 
