@@ -1070,7 +1070,7 @@ TEST(CompositorGeodeSplashTest, MaskedChildDragSkipsPiecesWhenSplitWouldChangeCo
                  </g>
                </g>
              </svg>)svg"),
-            false},
+            true},
            // A clip-path on a group between the owner and the target stays put while the target
            // moves, like the geode splash's crystal faces inside their clipped crystals.
            {std::string_view(R"svg(
@@ -1090,7 +1090,7 @@ TEST(CompositorGeodeSplashTest, MaskedChildDragSkipsPiecesWhenSplitWouldChangeCo
                  </g>
                </g>
              </svg>)svg"),
-            false},
+            true},
            // An owner with a clip-path, a filter or a blend mode composites its whole content.
            {std::string_view(R"svg(
              <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">

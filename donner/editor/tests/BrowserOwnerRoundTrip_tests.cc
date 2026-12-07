@@ -44,14 +44,14 @@ struct HeldFrame {
 /// explain why. Ownership, loss and completion queries are absent: the browser side publishes
 /// that state, so a held frame reads it without a round trip. Buffer, texture, texture-view and
 /// sampler creation, buffer writes, bind group construction and destruction are absent too: they
-/// ride along with the next round trip, and the 10 still held after a frame's last round trip go
+/// ride along with the next round trip, and the 9 still held after a frame's last round trip go
 /// in one more batch when the worker parks.
 constexpr HeldFrame kHeldFrames[] = {
     // Disjoint clip paths need no mask texture. The first crop also lies entirely inside the
     // owner's opaque mask. A later crop first allocates the mask resources it still needs.
-    {12.0, {.resourceCreation = 0, .resourceSharing = 2, .commandBatch = 4}, 10},
-    {24.0, {.resourceCreation = 0, .resourceSharing = 2, .commandBatch = 6}, 10},
-    {36.0, {.resourceCreation = 0, .resourceSharing = 2, .commandBatch = 6}, 10},
+    {12.0, {.resourceCreation = 0, .resourceSharing = 2, .commandBatch = 4}, 9},
+    {24.0, {.resourceCreation = 0, .resourceSharing = 2, .commandBatch = 6}, 9},
+    {36.0, {.resourceCreation = 0, .resourceSharing = 2, .commandBatch = 6}, 9},
 };
 
 TEST(BrowserOwnerRoundTripTest, MaskedChildHeldDragFrameMatchesTheRecordedBaseline) {
