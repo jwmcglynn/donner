@@ -2,6 +2,7 @@
 # cc_wrapper.sh), so a library edit that keeps its exported symbols does not relink every test.
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 load("@rules_cc//cc/toolchains:feature.bzl", "cc_feature")
+load("//build_defs:rules.bzl", "ci_darwin_targets")
 load(":interface_libraries_tests.bzl", "interface_libraries_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -43,3 +44,5 @@ cc_test(
 )
 
 interface_libraries_test(name = "interface_libraries_test")
+
+ci_darwin_targets()
