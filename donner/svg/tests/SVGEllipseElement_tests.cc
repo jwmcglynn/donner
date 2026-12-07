@@ -8,6 +8,7 @@
 
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/svg/SVGRadialGradientElement.h"  // used for a negative cast test
+#include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
@@ -168,8 +169,8 @@ TEST(SVGEllipseElementTests, ComputedValuesOverrideAttributes) {
       <ellipse cx="20" cy="30" rx="40" ry="50" />
       <style>
         ellipse {
-          cx: 100;
-          ry: 200;
+          cx: 100px;
+          ry: 200px;
         }
       </style>
     )");
@@ -181,11 +182,11 @@ TEST(SVGEllipseElementTests, ComputedValuesOverrideAttributes) {
   EXPECT_THAT(result.element.ry(), Optional(LengthIs(50, Lengthd::Unit::None)));
 
   // The computed values use the presentation values where provided.
-  EXPECT_THAT(result.element.computedCx(), LengthIs(100, Lengthd::Unit::None));
+  EXPECT_THAT(result.element.computedCx(), LengthIs(100, Lengthd::Unit::Px));
   EXPECT_THAT(result.element.computedCy(),
               LengthIs(30, Lengthd::Unit::None));  // cy falls back to the raw value.
   EXPECT_THAT(result.element.computedRx(), LengthIs(40, Lengthd::Unit::None));
-  EXPECT_THAT(result.element.computedRy(), LengthIs(200, Lengthd::Unit::None));
+  EXPECT_THAT(result.element.computedRy(), LengthIs(200, Lengthd::Unit::Px));
 }
 
 /// Verify that an ellipse element is rendered as expected.
@@ -332,6 +333,43 @@ TEST(SVGEllipseElementTests, ExplicitAutoRadiiWithoutLengthDoNotRender) {
     EXPECT_THAT(fragment->computedRy(), LengthIs(0, Lengthd::Unit::None));
     EXPECT_THAT(fragment->computedSpline(), Eq(std::nullopt));
     EXPECT_THAT(RendererTestUtils::renderToAsciiImage(fragment.document).generated, Eq(blankImage));
+  }
+}
+
+TEST(SVGEllipseElementTests, CssUnitlessLengthsRejectedForInlineAndStylesheet) {
+  for (const bool useStylesheet : {false, true}) {
+    SCOPED_TRACE(useStylesheet ? "stylesheet" : "inline");
+    const auto makeSvg = [&](std::string_view declarations) {
+      if (useStylesheet) {
+        return std::string(R"(<ellipse cx="20" cy="30" rx="40" ry="50" /><style>ellipse { )") +
+               std::string(declarations) + R"( }</style>)";
+      }
+      return std::string(R"(<ellipse cx="20" cy="30" rx="40" ry="50" style=")") +
+             std::string(declarations) + R"(" />)";
+    };
+
+    // Nonzero unitless CSS geometry lengths are invalid and preserve presentation attributes,
+    // while unitless stroke-width remains valid as a control.
+    {
+      auto result = instantiateSubtreeElementAs<SVGEllipseElement>(
+          makeSvg("cx: 100; cy: 110; rx: 120; ry: 130; stroke-width: 5"));
+      EXPECT_THAT(result.element.computedCx(), LengthIs(20, Lengthd::Unit::None));
+      EXPECT_THAT(result.element.computedCy(), LengthIs(30, Lengthd::Unit::None));
+      EXPECT_THAT(result.element.computedRx(), LengthIs(40, Lengthd::Unit::None));
+      EXPECT_THAT(result.element.computedRy(), LengthIs(50, Lengthd::Unit::None));
+      EXPECT_THAT(result.element.getComputedStyle().strokeWidth.get(),
+                  Optional(LengthIs(5, Lengthd::Unit::None)));
+    }
+
+    // Unitless zero remains valid in CSS for every ellipse geometry property.
+    {
+      auto result =
+          instantiateSubtreeElementAs<SVGEllipseElement>(makeSvg("cx: 0; cy: +0; rx: 0; ry: +0"));
+      EXPECT_THAT(result.element.computedCx(), LengthIs(0, Lengthd::Unit::None));
+      EXPECT_THAT(result.element.computedCy(), LengthIs(0, Lengthd::Unit::None));
+      EXPECT_THAT(result.element.computedRx(), LengthIs(0, Lengthd::Unit::None));
+      EXPECT_THAT(result.element.computedRy(), LengthIs(0, Lengthd::Unit::None));
+    }
   }
 }
 

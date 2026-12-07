@@ -1,7 +1,11 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <map>
+#include <string>
+#include <string_view>
+#include <utility>
 
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/css/CSS.h"
@@ -30,13 +34,44 @@ std::map<RcString, parser::UnparsedProperty> ParseUnparsedProperties(std::string
 
 TEST(CircleComponent, ComputedCircleComponentAppliesUnparsedProperties) {
   ParseWarningSink warningSink;
-  const auto unparsedProperties = ParseUnparsedProperties("cx: 15; r: 12%");
+  const auto unparsedProperties = ParseUnparsedProperties("cx: 15px; r: 12%");
 
   ComputedCircleComponent computed(CircleProperties(), unparsedProperties, warningSink);
 
   EXPECT_FALSE(warningSink.hasWarnings());
-  EXPECT_THAT(computed.properties.cx.get(), Optional(Lengthd(15, Lengthd::Unit::None)));
+  EXPECT_THAT(computed.properties.cx.get(), Optional(Lengthd(15, Lengthd::Unit::Px)));
   EXPECT_THAT(computed.properties.r.get(), Optional(Lengthd(12, Lengthd::Unit::Percent)));
+}
+
+TEST(CircleComponent, CssLengthGrammarForAllCircleProperties) {
+  const std::array<std::pair<std::string_view, Property<Lengthd> CircleProperties::*>, 3>
+      properties{{
+          {"cx", &CircleProperties::cx},
+          {"cy", &CircleProperties::cy},
+          {"r", &CircleProperties::r},
+      }};
+  for (const auto& [name, member] : properties) {
+    SCOPED_TRACE(name);
+    CircleProperties input;
+    (input.*member).set(Lengthd(4, Lengthd::Unit::None), css::Specificity::FromABC(0, 0, 0));
+    for (const std::string_view value : {"8", "0", "+0", "8px"}) {
+      SCOPED_TRACE(value);
+      ParseWarningSink warnings;
+      const auto declarations =
+          ParseUnparsedProperties(std::string(name) + ":" + std::string(value));
+      const ComputedCircleComponent computed(input, declarations, warnings);
+      if (value == "8") {
+        EXPECT_THAT(warnings.warnings(),
+                    testing::ElementsAre(ParseErrorIs("Invalid length or percentage")));
+        EXPECT_THAT((computed.properties.*member).get(), Optional(Lengthd(4, Lengthd::Unit::None)));
+      } else {
+        EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+        const Lengthd expected =
+            value == "8px" ? Lengthd(8, Lengthd::Unit::Px) : Lengthd(0, Lengthd::Unit::None);
+        EXPECT_THAT((computed.properties.*member).get(), Optional(expected));
+      }
+    }
+  }
 }
 
 TEST(CircleComponent, ComputedCircleComponentReportsInvalidUnparsedProperty) {
@@ -90,14 +125,46 @@ TEST(CircleComponent, ParseCirclePresentationAttributeReturnsFalseForUnknownAttr
 
 TEST(EllipseComponent, ComputedEllipseComponentAppliesUnparsedProperties) {
   ParseWarningSink warningSink;
-  const auto unparsedProperties = ParseUnparsedProperties("cx: 15; ry: auto");
+  const auto unparsedProperties = ParseUnparsedProperties("cx: 15px; ry: auto");
 
   ComputedEllipseComponent computed(EllipseProperties(), unparsedProperties, warningSink);
 
   EXPECT_FALSE(warningSink.hasWarnings());
-  EXPECT_THAT(computed.properties.cx.get(), Optional(Lengthd(15, Lengthd::Unit::None)));
+  EXPECT_THAT(computed.properties.cx.get(), Optional(Lengthd(15, Lengthd::Unit::Px)));
   EXPECT_TRUE(computed.properties.ry.isSpecified());
   EXPECT_THAT(computed.properties.ry.get(), Eq(std::nullopt));
+}
+
+TEST(EllipseComponent, CssLengthGrammarForAllEllipseProperties) {
+  const std::array<std::pair<std::string_view, Property<Lengthd> EllipseProperties::*>, 4>
+      properties{{
+          {"cx", &EllipseProperties::cx},
+          {"cy", &EllipseProperties::cy},
+          {"rx", &EllipseProperties::rx},
+          {"ry", &EllipseProperties::ry},
+      }};
+  for (const auto& [name, member] : properties) {
+    SCOPED_TRACE(name);
+    EllipseProperties input;
+    (input.*member).set(Lengthd(4, Lengthd::Unit::None), css::Specificity::FromABC(0, 0, 0));
+    for (const std::string_view value : {"8", "0", "+0", "8px"}) {
+      SCOPED_TRACE(value);
+      ParseWarningSink warnings;
+      const auto declarations =
+          ParseUnparsedProperties(std::string(name) + ":" + std::string(value));
+      const ComputedEllipseComponent computed(input, declarations, warnings);
+      if (value == "8") {
+        EXPECT_THAT(warnings.warnings(),
+                    testing::ElementsAre(ParseErrorIs("Invalid length or percentage")));
+        EXPECT_THAT((computed.properties.*member).get(), Optional(Lengthd(4, Lengthd::Unit::None)));
+      } else {
+        EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+        const Lengthd expected =
+            value == "8px" ? Lengthd(8, Lengthd::Unit::Px) : Lengthd(0, Lengthd::Unit::None);
+        EXPECT_THAT((computed.properties.*member).get(), Optional(expected));
+      }
+    }
+  }
 }
 
 TEST(EllipseComponent, ComputedEllipseComponentReportsInvalidUnparsedProperty) {
