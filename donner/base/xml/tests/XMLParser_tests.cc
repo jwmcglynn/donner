@@ -2566,6 +2566,171 @@ TEST_F(XMLParserTests, EncodingLikeContentDoesNotDeclareDocumentEncoding) {
   EXPECT_THAT(XMLParser::Parse("<root encoding='Windows-1251'/>"), NoParseError());
 }
 
+namespace {
+
+std::string EncodeUtf16Units(std::initializer_list<uint16_t> units, bool littleEndian,
+                             bool withBom) {
+  std::string bytes;
+  bytes.reserve((units.size() + (withBom ? 1u : 0u)) * 2u);
+  const auto appendUnit = [&](uint16_t unit) {
+    if (littleEndian) {
+      bytes.push_back(static_cast<char>(unit & 0xFFu));
+      bytes.push_back(static_cast<char>((unit >> 8) & 0xFFu));
+    } else {
+      bytes.push_back(static_cast<char>((unit >> 8) & 0xFFu));
+      bytes.push_back(static_cast<char>(unit & 0xFFu));
+    }
+  };
+  if (withBom) {
+    appendUnit(0xFEFFu);
+  }
+  for (uint16_t unit : units) {
+    appendUnit(unit);
+  }
+  return bytes;
+}
+
+std::string EncodeAsciiAsUtf16(std::string_view ascii, bool littleEndian, bool withBom) {
+  std::string bytes;
+  bytes.reserve((ascii.size() + (withBom ? 1u : 0u)) * 2u);
+  const auto appendUnit = [&](uint16_t unit) {
+    if (littleEndian) {
+      bytes.push_back(static_cast<char>(unit & 0xFFu));
+      bytes.push_back(static_cast<char>((unit >> 8) & 0xFFu));
+    } else {
+      bytes.push_back(static_cast<char>((unit >> 8) & 0xFFu));
+      bytes.push_back(static_cast<char>(unit & 0xFFu));
+    }
+  };
+  if (withBom) {
+    appendUnit(0xFEFFu);
+  }
+  for (unsigned char ch : ascii) {
+    appendUnit(static_cast<uint16_t>(ch));
+  }
+  return bytes;
+}
+
+}  // namespace
+
+TEST_F(XMLParserTests, Utf16LeAndBeWithBomTranscodeAndPreserveUnicode) {
+  for (const bool littleEndian : {true, false}) {
+    const std::string_view specificEncoding = littleEndian ? "UTF-16LE" : "UTF-16BE";
+    for (const std::string_view declaration :
+         {std::string_view(""), std::string_view("<?xml version='1.0' encoding='UTF-16'?>"),
+          std::string_view("<?xml version='1.0' encoding='uTf-16'?>")}) {
+      SCOPED_TRACE(testing::Message() << (littleEndian ? "LE" : "BE") << ":" << declaration);
+      // <root> with U+00E9 (LATIN SMALL LETTER E WITH ACUTE) and U+1F642 (0xD83D 0xDE42).
+      std::string encoded =
+          EncodeAsciiAsUtf16(std::string(declaration) + "<root>", littleEndian, /*withBom=*/true);
+      encoded += EncodeUtf16Units({0x00E9u, 0xD83Du, 0xDE42u}, littleEndian, /*withBom=*/false);
+      encoded += EncodeAsciiAsUtf16("</root>", littleEndian, /*withBom=*/false);
+
+      auto result = XMLParser::Parse(encoded);
+      ASSERT_THAT(result, NoParseError());
+      const XMLNode root = result.result().root().lastChild().value();
+      EXPECT_THAT(root.value(), testing::Optional(RcString("\xC3\xA9\xF0\x9F\x99\x82")));
+    }
+
+    // Matching endianness-specific encoding declaration is also accepted.
+    const std::string specific = EncodeAsciiAsUtf16(
+        "<?xml version='1.0' encoding='" + std::string(specificEncoding) + "'?><root>ok</root>",
+        littleEndian, /*withBom=*/true);
+    auto specificResult = XMLParser::Parse(specific);
+    ASSERT_THAT(specificResult, NoParseError());
+    EXPECT_THAT(specificResult.result().root().lastChild()->value(),
+                testing::Optional(RcString("ok")));
+
+    // Diagnostics on transcoded UTF-16 input report meaningful line and column numbers.
+    const std::string broken =
+        EncodeAsciiAsUtf16("<root>\n  <child></wrong></root>", littleEndian, /*withBom=*/true);
+    auto brokenResult = XMLParser::Parse(broken);
+    ASSERT_THAT(brokenResult, ParseErrorIs("Mismatched closing tag"));
+    EXPECT_THAT(brokenResult, ParseErrorPos(2, 11));
+  }
+}
+
+TEST_F(XMLParserTests, Utf16WithoutBomWithXmlDeclarationTranscodes) {
+  for (const bool littleEndian : {true, false}) {
+    SCOPED_TRACE(littleEndian ? "LE" : "BE");
+    const std::string encoded = EncodeAsciiAsUtf16(
+        "<?xml version='1.0' encoding='UTF-16'?><root>hi</root>", littleEndian, /*withBom=*/false);
+    auto result = XMLParser::Parse(encoded);
+    ASSERT_THAT(result, NoParseError());
+    EXPECT_THAT(result.result().root().lastChild()->value(), testing::Optional(RcString("hi")));
+  }
+}
+
+TEST_F(XMLParserTests, Utf16RejectsMismatchedEncodingDeclarations) {
+  for (const bool littleEndian : {true, false}) {
+    const std::string_view wrongEndian = littleEndian ? "UTF-16BE" : "UTF-16LE";
+    for (const std::string_view encoding :
+         {std::string_view("UTF-8"), wrongEndian, std::string_view("Windows-1251"),
+          std::string_view("ISO-8859-1")}) {
+      SCOPED_TRACE(testing::Message() << (littleEndian ? "LE" : "BE") << ":" << encoding);
+      const std::string encoded = EncodeAsciiAsUtf16(
+          "<?xml version='1.0' encoding='" + std::string(encoding) + "'?><root/>", littleEndian,
+          /*withBom=*/true);
+      EXPECT_THAT(XMLParser::Parse(encoded),
+                  ParseErrorIs(testing::HasSubstr("Unsupported XML encoding")));
+    }
+  }
+}
+
+TEST_F(XMLParserTests, Utf16RejectsUnpairedSurrogatesOddLengthAndSizeOverflow) {
+  for (const bool littleEndian : {true, false}) {
+    SCOPED_TRACE(littleEndian ? "LE" : "BE");
+
+    // Odd byte count (truncated trailing byte).
+    std::string oddBytes = EncodeAsciiAsUtf16("<root/>", littleEndian, /*withBom=*/true);
+    oddBytes.push_back('\x20');
+    EXPECT_THAT(XMLParser::Parse(oddBytes),
+                ParseErrorIs(testing::HasSubstr("Invalid UTF-16 sequence: odd byte count")));
+
+    // Unpaired high surrogate followed by non-surrogate.
+    std::string highThenAscii = EncodeAsciiAsUtf16("<root>", littleEndian, /*withBom=*/true);
+    highThenAscii += EncodeUtf16Units({0xD83Du, 0x0041u}, littleEndian, /*withBom=*/false);
+    highThenAscii += EncodeAsciiAsUtf16("</root>", littleEndian, /*withBom=*/false);
+    EXPECT_THAT(XMLParser::Parse(highThenAscii),
+                ParseErrorIs(testing::HasSubstr("unpaired high surrogate")));
+
+    // Unpaired high surrogate at EOF.
+    std::string highAtEof = EncodeAsciiAsUtf16("<root>", littleEndian, /*withBom=*/true);
+    highAtEof += EncodeUtf16Units({0xD800u}, littleEndian, /*withBom=*/false);
+    EXPECT_THAT(XMLParser::Parse(highAtEof),
+                ParseErrorIs(testing::HasSubstr("unpaired high surrogate")));
+
+    // Unpaired low surrogate.
+    std::string unpairedLow = EncodeAsciiAsUtf16("<root>", littleEndian, /*withBom=*/true);
+    unpairedLow += EncodeUtf16Units({0xDC00u}, littleEndian, /*withBom=*/false);
+    unpairedLow += EncodeAsciiAsUtf16("</root>", littleEndian, /*withBom=*/false);
+    EXPECT_THAT(XMLParser::Parse(unpairedLow),
+                ParseErrorIs(testing::HasSubstr("unpaired low surrogate")));
+
+    // Forbidden XML character (NUL) inside UTF-16.
+    std::string embeddedNull = EncodeAsciiAsUtf16("<root>", littleEndian, /*withBom=*/true);
+    embeddedNull += EncodeUtf16Units({0x0000u}, littleEndian, /*withBom=*/false);
+    embeddedNull += EncodeAsciiAsUtf16("</root>", littleEndian, /*withBom=*/false);
+    EXPECT_THAT(XMLParser::Parse(embeddedNull), ParseErrorIs("Invalid XML character"));
+
+    // Transcoded UTF-8 expansion (3 bytes per 2-byte BMP U+4E2D) respects maximumInputSize even
+    // when the raw UTF-16 input itself fits within the ceiling.
+    std::string cjk = EncodeAsciiAsUtf16("<r>", littleEndian, /*withBom=*/true);
+    cjk += EncodeUtf16Units(
+        {0x4E2Du, 0x4E2Du, 0x4E2Du, 0x4E2Du, 0x4E2Du, 0x4E2Du, 0x4E2Du, 0x4E2Du, 0x4E2Du, 0x4E2Du},
+        littleEndian, /*withBom=*/false);
+    cjk += EncodeAsciiAsUtf16("</r>", littleEndian, /*withBom=*/false);
+    // Input is 2 + 6 + 20 + 8 = 36 bytes; transcoded UTF-8 is 3 + 30 + 4 = 37 bytes.
+    ASSERT_EQ(cjk.size(), 36u);
+    XMLParser::Options tightOptions;
+    tightOptions.maximumInputSize = 36;
+    EXPECT_THAT(XMLParser::Parse(cjk, tightOptions),
+                ParseErrorIs("XML source exceeds maximum input size"));
+    tightOptions.maximumInputSize = 37;
+    EXPECT_THAT(XMLParser::Parse(cjk, tightOptions), NoParseError());
+  }
+}
+
 TEST_F(XMLParserTests, ParseXMLDeclarationErrors) {
   EXPECT_THAT(XMLParser::Parse(R"(<?xml version="1.0")"),
               ParseErrorIs("XML declaration missing closing '?>'"));

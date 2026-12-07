@@ -13,14 +13,17 @@
 namespace donner::xml {
 
 /**
- * Parses an XML document from UTF-8 bytes.
+ * Parses an XML document from UTF-8 or UTF-16 bytes.
  *
- * This byte API does not transcode other encodings. An encoding declaration, when present, must
- * name UTF-8 (case-insensitively); other declared encodings return an unsupported-input error.
- * Transcode legacy input and update or remove its encoding declaration before calling Parse.
- * Raw UTF-8 and XML character validation precedes declaration parsing, so invalid bytes report
- * that error before an unsupported encoding declaration. Malformed UTF-8 is rejected in every
- * context, including names; a correctly encoded Unicode replacement character remains valid.
+ * UTF-16LE and UTF-16BE inputs (with a BOM, or BOM-less starting with a UTF-16 XML declaration)
+ * are detected and transcoded to UTF-8 before parsing, while enforcing the input-size limit and
+ * rejecting odd byte counts, unpaired surrogates, and invalid XML characters. An encoding
+ * declaration, when present, must match the detected wire encoding (UTF-8 for UTF-8 inputs;
+ * UTF-16 or the matching UTF-16LE/UTF-16BE label for UTF-16 inputs); mismatched or other legacy
+ * declared encodings return an unsupported-input error. Raw character decoding and XML character
+ * validation precede declaration parsing, so invalid bytes report that error before an unsupported
+ * encoding declaration. Malformed UTF-8 is rejected in every context, including names; a correctly
+ * encoded Unicode replacement character remains valid.
  *
  * The document tree will remain valid as long as the returned \ref XMLDocument is alive.
  */
@@ -145,9 +148,10 @@ public:
    * instructions. To change which of these nodes are parsed, configure the flags within
    * \ref Options.
    *
-   * The input-size limit is checked first, then raw UTF-8 and XML characters are validated
-   * before allocating parser-owned source and tree state. Ignored comments and processing
-   * instructions are validated too. Invalid input returns an error without a document.
+   * The input-size limit is checked first, then UTF-16 inputs are detected and transcoded to
+   * UTF-8 (or raw UTF-8 bytes are validated directly) and XML characters are validated before
+   * allocating parser-owned source and tree state. Ignored comments and processing instructions
+   * are validated too. Invalid input returns an error without a document.
    *
    * The document tree will remain valid as long as the returned \ref XMLDocument is alive.
    *
