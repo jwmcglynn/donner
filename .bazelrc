@@ -358,11 +358,8 @@ common:ci --//build_defs:enable_tracy=false
 common:ci-test-lane --//build_defs:release_source_commit=0000000000000000000000000000000000000000
 common:ci --config=ci-test-lane
 
-# Linux tests link each library as a shared object. With interface libraries, executables link
-# against stubs of the libraries' dynamic symbol tables, so a library change that keeps its
-# exported symbols relinks that library alone instead of every test above it
-# (build_defs/interface_libraries). Only the worker LLVM toolchain declares the feature; other
-# toolchains ignore it. Static links, such as cc_binary, Wasm and size targets, are unchanged.
+# Test links take stubs of their shared libraries, so an edit that keeps a library's exported
+# symbols relinks only that library (build_defs/interface_libraries). Other toolchains ignore it.
 build:interface-shared-libs --features=interface_shared_libraries
 build:ci --config=interface-shared-libs
 
