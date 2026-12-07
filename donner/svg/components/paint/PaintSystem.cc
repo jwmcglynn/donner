@@ -7,6 +7,7 @@
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/ReferenceResolutionBudget.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
+#include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/MaskComponent.h"
@@ -70,6 +71,42 @@ bool HasNoStructuralChildren(EntityHandle handle) {
   }
 
   return true;
+}
+
+bool HasAuthoredPaintTransform(EntityHandle source) {
+  if (const auto* transform = source.try_get<TransformComponent>();
+      transform && transform->transform.getStoredValue() != nullptr) {
+    return true;
+  }
+  if (const auto* style = source.try_get<ComputedStyleComponent>();
+      style && style->properties() &&
+      style->properties()->unparsedProperties.contains(RcString("transform"))) {
+    return true;
+  }
+  return false;
+}
+
+/// Inherits `gradientTransform` / `patternTransform` along \p inheritanceChain when \p handle does
+/// not specify its own transform.
+void InheritPaintTransform(EntityHandle handle, const std::vector<Entity>& inheritanceChain) {
+  Registry& registry = *handle.registry();
+  for (const Entity entity : inheritanceChain) {
+    const EntityHandle source(registry, entity);
+    if (!HasAuthoredPaintTransform(source)) {
+      continue;
+    }
+    if (source == handle) {
+      return;
+    }
+    if (const auto* computed = source.try_get<ComputedLocalTransformComponent>()) {
+      const ComputedLocalTransformComponent inherited = *computed;
+      handle.emplace_or_replace<ComputedLocalTransformComponent>(inherited);
+    } else {
+      handle.remove<ComputedLocalTransformComponent>();
+    }
+    return;
+  }
+  handle.remove<ComputedLocalTransformComponent>();
 }
 
 }  // namespace
@@ -166,6 +203,7 @@ void PaintSystem::initializeComputedGradient(EntityHandle handle,
 
       base = cur;
     }
+    InheritPaintTransform(handle, inheritanceChain);
   }
 
   //
@@ -234,6 +272,7 @@ void PaintSystem::initializeComputedPattern(EntityHandle handle,
 
     base = cur;
   }
+  InheritPaintTransform(handle, inheritanceChain);
 
   //
   // 2. Resolve the pattern size attributes

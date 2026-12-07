@@ -77,8 +77,8 @@ public:
    * \endhtmlonly
    *
    * The attributes that can be inherited are:
-   * - `gradientUnits` and `spreadMethod`. `gradientTransform` is not inherited; each gradient
-   *   uses only its own.
+   * - `gradientUnits`, `spreadMethod`, and `gradientTransform` (when unset on the referencing
+   *   gradient).
    * - For \ref SVGLinearGradientElement, `x1`, `y1`, `x2`, and `y2`.
    * - For \ref SVGRadialGradientElement, `cx`, `cy`, `r`, `fx`, `fy`, and `fr`.
    * - \ref xml_stop child elements, if this element has none itself.

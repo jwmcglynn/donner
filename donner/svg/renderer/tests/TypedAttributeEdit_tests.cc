@@ -684,18 +684,16 @@ TEST_P(TypedAttributeEditScopeTest, HrefTakesPrecedenceOverXlinkHref) {
   EXPECT_THAT(gradient.href(), Eq(std::nullopt));
 }
 
-// Loading and runtime edits disagree on a gradient that carries both links. The parser applies
-// attributes in order and `xlink:href` ends up winning, while a runtime edit applies the SVG 2 rule
-// that `href` takes precedence. This pins both behaviors until the load side follows the rule
-// (issues 2637 and 2685), at which point the loaded value below becomes `#q` as well.
-TEST_P(TypedAttributeEditScopeTest, LoadAndRuntimeHrefPrecedenceDifferUntilLoadFollowsTheSpec) {
+// Loading and runtime edits both follow the SVG 2 rule that `href` takes precedence over
+// `xlink:href` on a gradient that carries both links.
+TEST_P(TypedAttributeEditScopeTest, LoadAndRuntimeHrefPrecedenceMatchSpec) {
   std::optional<SVGDocument> document = Parse(TemplateOf("href='#q' xlink:href='#r'"), GetParam());
   ASSERT_THAT(document, Optional(testing::_));
   SVGLinearGradientElement gradient =
       document->querySelector("#p")->cast<SVGLinearGradientElement>();
-  EXPECT_THAT(gradient.href(), Optional(RcString("#r")));
+  EXPECT_THAT(gradient.href(), Optional(RcString("#q")));
 
-  gradient.setAttribute(AttributeName("href"), "#q");
+  gradient.setAttribute(AttributeName("xlink:href"), "#other");
   EXPECT_THAT(gradient.href(), Optional(RcString("#q")));
 }
 
