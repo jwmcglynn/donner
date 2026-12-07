@@ -5,7 +5,6 @@
 
 #include "donner/base/tests/Runfiles.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
-#include "donner/svg/text/TextTier.h"
 
 namespace donner::svg {
 namespace {
@@ -33,11 +32,8 @@ TEST_F(TextPathGeodeTest, RelativeOffsets) {
 }
 
 TEST_F(TextPathGeodeTest, TinyRelativeOffsets) {
-  // Preserve the corpus budget for the remaining full-text small-font placement residual.
-  const int pixelBudget = IsFullTextBuiltIn() ? 1100 : kDefaultMismatchedPixels;
   compareTextPath("third_party/resvg-test-suite/tests/text/textPath/dy-with-tiny-coordinates.svg",
-                  "donner/svg/renderer/testdata/golden/resvg-dy-with-tiny-coordinates.png",
-                  pixelBudget);
+                  "donner/svg/renderer/testdata/golden/resvg-dy-with-tiny-coordinates.png");
 }
 
 TEST_F(TextPathGeodeTest, LengthPlacement) {
