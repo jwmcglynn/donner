@@ -104,7 +104,8 @@ def declare_darwin_variants(ci):
             _variant(ci, name, source, "ordinary", True, True, "ci_darwin_diagnostic_", ["external", "no-cache"])
         if name in special.get("remote_performance", []):
             # The hosted target stays exclusive; remote TestRunner gives each manual wrapper an isolated GPU worker.
-            _variant(ci, name, source, "desktop", True, True, "ci_darwin_perf_", ["external", "no-cache"], ["exclusive"])
+            # Drop "perf" so tag-filtered hosted perf runs do not schedule non-exclusive remote wrappers.
+            _variant(ci, name, source, "desktop", True, True, "ci_darwin_perf_", ["external", "no-cache"], ["exclusive", "perf"])
         if "manual" in tags or source["kind"] in ["test_suite", "package_group", "toolchain_type"]:
             continue
         if LINUX_ONLY_TAG in tags:

@@ -580,8 +580,8 @@ test("Bazel owns hermetic browser regression and manual performance lanes", () =
   }
   assert.match(
     ciDarwin,
-    /if name in special\.get\("remote_performance", \[\]\):[\s\S]*?_variant\(ci, name, source, "desktop", True, True, "ci_darwin_perf_", \["external", "no-cache"\], \["exclusive"\]\)/,
-    "remote Firefox perf wrappers must require a desktop GPU runner without inheriting the local-only exclusive tag",
+    /if name in special\.get\("remote_performance", \[\]\):[\s\S]*?_variant\(ci, name, source, "desktop", True, True, "ci_darwin_perf_", \["external", "no-cache"\], \["exclusive", "perf"\]\)/,
+    "remote Firefox perf wrappers must require a desktop GPU runner without inheriting the local-only exclusive or perf tags",
   );
   assert.match(
     ciDarwin,
@@ -1762,7 +1762,7 @@ test("completion checks enforce by default and report only tracked misses", asyn
       coldZoomPresents: { browsers: ["chromium"], issue: "#1675", restoreWhen: "#1675 is fixed" },
       dragInputsComplete: { browsers: ["firefox"], issue: "#1676", restoreWhen: "#1676 is fixed" },
       heldDragPositions: {
-        browsers: ["chromium"],
+        browsers: ["chromium", "firefox"],
         phases: ["geode-crown"],
         issue: "#2106",
         restoreWhen: "#2106 is fixed",
@@ -1818,23 +1818,27 @@ test("completion checks enforce by default and report only tracked misses", asyn
       log: () => {},
     }).then((result) => ({ result }), (error) => ({ error }));
   assert.equal((await runHeld("chromium", "geode-crown")).result?.mode, "report");
-  const enforcedHeld = await gates.runCompletionCheck(
-    "heldDragPositions",
-    () => Promise.reject(heldMiss),
-    {
-      browserName: "chromium",
-      project: "chromium",
-      phase: "geode-crown",
-      detail: "1 held positions completed",
-      mode: "enforce",
-      log: () => {},
-    },
-  ).then((result) => ({ result }), (error) => ({ error }));
-  assert.equal(enforcedHeld.error, heldMiss, "an enforcing run rethrows a tracked miss");
+  assert.equal((await runHeld("firefox", "geode-crown")).result?.mode, "report");
+  for (const browserName of ["chromium", "firefox"]) {
+    const enforcedHeld = await gates.runCompletionCheck(
+      "heldDragPositions",
+      () => Promise.reject(heldMiss),
+      {
+        browserName,
+        project: browserName,
+        phase: "geode-crown",
+        detail: "1 held positions completed",
+        mode: "enforce",
+        log: () => {},
+      },
+    ).then((result) => ({ result }), (error) => ({ error }));
+    assert.equal(enforcedHeld.error, heldMiss, `an enforcing run rethrows a tracked miss in ${browserName}`);
+  }
   const enforcedPhases = [
     ["chromium", "first-drag-193"],
     ["chromium", "second-drag-193"],
-    ["firefox", "geode-crown"],
+    ["firefox", "first-drag-193"],
+    ["firefox", "second-drag-193"],
   ];
   for (const [browserName, phase] of enforcedPhases) {
     assert.equal(
@@ -1845,7 +1849,8 @@ test("completion checks enforce by default and report only tracked misses", asyn
   }
   assert.equal(gates.completionCheckTracks("dragInputsComplete", "firefox", "any-phase"), true);
   assert.equal(gates.completionCheckTracks("heldDragPositions", "chromium", "geode-crown"), true);
-  assert.equal(gates.completionCheckTracks("heldDragPositions", "firefox", "geode-crown"), false);
+  assert.equal(gates.completionCheckTracks("heldDragPositions", "firefox", "geode-crown"), true);
+  assert.equal(gates.completionCheckTracks("heldDragPositions", "firefox", "first-drag-193"), false);
   for (const browserName of ["chromium", "firefox"]) {
     for (const check of ["heldDragFastPathResults", "heldMaskedDragDamagePatch"]) {
       assert.equal(
