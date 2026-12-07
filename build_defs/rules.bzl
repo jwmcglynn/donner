@@ -1121,7 +1121,11 @@ def donner_cc_library(name, srcs = [], hdrs = [], copts = [], tags = [], visibil
             if not matcher.startswith("//experimental"):
                 fail("Invalid visibility, must be under //experimental: " + matcher)
 
-    include_prefix = "/".join(package_path)
+    # Headers resolve from the workspace and output roots by their repository path. A prefix equal
+    # to the package path only adds a `_virtual_includes` -I flag and symlink inputs per library, in
+    # dependency order, so variant-only deps split every compile above them. External builds of the
+    # module keep it so downstream include paths are unchanged.
+    include_prefix = None if native.repository_name() in ["@", "@@"] else "/".join(package_path)
     threading_copts = DONNER_THREADING_COPTS if srcs else []
     library_srcs = srcs
     if variant_neutral == None:
