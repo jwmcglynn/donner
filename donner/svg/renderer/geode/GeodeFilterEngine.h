@@ -162,6 +162,22 @@ public:
 };
 
 /**
+ * Optional pre-rasterized standard filter paint inputs (`FillPaint` and `StrokePaint`) with the
+ * same extent and texel layout as the source graphic, borrowed for one \ref
+ * GeodeFilterEngine::execute call.
+ */
+struct FilterAuxiliaryInputs {
+  /// Pre-rasterized `FillPaint` texture, or null to read transparent black.
+  const gpu::Texture* fillPaint = nullptr;
+  /// Descriptor \ref fillPaint was allocated with; ignored when \ref fillPaint is null.
+  const gpu::TextureDescriptor* fillPaintDesc = nullptr;
+  /// Pre-rasterized `StrokePaint` texture, or null to read transparent black.
+  const gpu::Texture* strokePaint = nullptr;
+  /// Descriptor \ref strokePaint was allocated with; ignored when \ref strokePaint is null.
+  const gpu::TextureDescriptor* strokePaintDesc = nullptr;
+};
+
+/**
  * Caller-side resolution of the GPU raster an `feImage` primitive holds in
  * `filter_primitive::Image::imageTexture`, for a renderer whose texture snapshot type this engine
  * does not know.
@@ -365,6 +381,8 @@ public:
    *   A renderer may use a wider working region for intermediate primitives of a single effect.
    * @param imageTextures Resolves `feImage` rasters held as GPU textures, or null when the caller
    *   holds none; an unresolved one paints transparent.
+   * @param auxiliaryInputs Optional `FillPaint` and `StrokePaint` inputs with \p sourceGraphic's
+   *   extent and texel layout. Absent inputs read transparent black.
    * @return The outcome of the execution; see \ref FilterExecutionResult.
    */
   FilterExecutionResult execute(
@@ -375,7 +393,8 @@ public:
       std::optional<FilterTilePlan> admittedPlan = std::nullopt,
       FrameCommandBufferSink* frameSink = nullptr, const gpu::Texture* backdrop = nullptr,
       const gpu::TextureDescriptor* backdropDesc = nullptr, const Box2d* outputClipRegion = nullptr,
-      FilterImageTextureSource* imageTextures = nullptr);
+      FilterImageTextureSource* imageTextures = nullptr,
+      FilterAuxiliaryInputs auxiliaryInputs = {});
 
   /**
    * Begin a new frame for this engine: rewind the parameter scratch cursor and destroy the cached

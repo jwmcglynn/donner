@@ -2592,8 +2592,9 @@ std::optional<std::vector<components::ResolvedFilterEffect>> collectFilterStages
   return stages;
 }
 
-/// Whether any referenced filter of @p filter sizes its region or primitives from the element's
-/// object bounding box.
+/// Whether any referenced filter of @p filter needs the element's object bounding box:
+/// for `objectBoundingBox` filter/primitive units, or for `FillPaint`/`StrokePaint`
+/// `objectBoundingBox` gradient resolution.
 bool FilterResolvesAgainstObjectBounds(Registry& registry,
                                        const components::ResolvedFilterEffect& filter) {
   const auto stages = collectFilterStages(registry, filter);
@@ -2602,9 +2603,14 @@ bool FilterResolvesAgainstObjectBounds(Registry& registry,
            const auto* computed =
                reference ? registry.try_get<components::ComputedFilterComponent>(*reference)
                          : nullptr;
-           return computed != nullptr &&
-                  (computed->filterUnits == FilterUnits::ObjectBoundingBox ||
-                   computed->primitiveUnits == PrimitiveUnits::ObjectBoundingBox);
+           if (computed == nullptr) {
+             return false;
+           }
+           const components::FilterStandardInputUsage usage =
+               components::StandardInputUsage(computed->filterGraph);
+           return computed->filterUnits == FilterUnits::ObjectBoundingBox ||
+                  computed->primitiveUnits == PrimitiveUnits::ObjectBoundingBox ||
+                  usage.fillPaint || usage.strokePaint;
          });
 }
 
@@ -3674,15 +3680,16 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
       renderer_.pushClip(entityClip);
     }
 
-    pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
-                                 static_cast<std::uint32_t>(maskDepth));
-
     const bool drawsElement = instance.visible && !filterHidesElement;
     renderPaintPatterns(view, registry, instance, drawsElement);
 
     PaintParams paint = toPaintParams(registry, instance, style);
     applyDrawTimeContextRemaps(paint, instance);
+    renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
     renderer_.setPaint(paint);
+
+    pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
+                                 static_cast<std::uint32_t>(maskDepth));
 
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, /*cullDraw=*/false);
     if (drawsElement) {
@@ -4235,6 +4242,7 @@ bool RendererDriver::configureFilterStages(std::vector<components::FilterGraph>&
       return false;
     }
     graph.primitiveViewport = viewBox;
+    graph.paintBoundingBox = elementBounds;
     if (graph.primitiveUnits == PrimitiveUnits::ObjectBoundingBox) {
       graph.elementBoundingBox = elementBounds;
     }
@@ -4566,9 +4574,6 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
       renderer_.pushClip(entityClip);
     }
 
-    pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
-                                 static_cast<std::uint32_t>(maskDepth));
-
     // Viewport + too-small culling. Safe to skip the draw when (a) we're not
     // inside a filter layer (a filter can pull pixels from outside the
     // original geometry back into view via blur / displacement, so culling
@@ -4591,13 +4596,19 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
       }
     }
 
-    // Render pattern subtrees before drawing so the pattern shader is available.
+    // Render pattern subtrees and set paint before pushing filter stages so
+    // `FillPaint` and `StrokePaint` inputs can rasterize the target element's
+    // resolved fill/stroke paint across the filter region.
     const bool drawsElement = instance.visible && !filterHidesElement && !cullDraw;
     renderPaintPatterns(view, registry, instance, drawsElement);
 
     PaintParams paint = toPaintParams(registry, instance, style);
     applyDrawTimeContextRemaps(paint, instance);
+    renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
     renderer_.setPaint(paint);
+
+    pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
+                                 static_cast<std::uint32_t>(maskDepth));
 
     components::ScopedFontResourceRender::recordDraw(registry, entity, cullDraw);
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
@@ -4721,9 +4732,6 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
       renderer_.pushClip(entityClip);
     }
 
-    pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
-                                 static_cast<std::uint32_t>(maskDepth));
-
     // Viewport + too-small culling. Safe to skip the draw when (a) we're not
     // inside a filter layer (a filter can pull pixels from outside the
     // original geometry back into view via blur / displacement, so culling
@@ -4746,13 +4754,19 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
       }
     }
 
-    // Render pattern subtrees before drawing so the pattern shader is available.
+    // Render pattern subtrees and set paint before pushing filter stages so
+    // `FillPaint` and `StrokePaint` inputs can rasterize the target element's
+    // resolved fill/stroke paint across the filter region.
     const bool drawsElement = instance.visible && !filterHidesElement && !cullDraw;
     renderPaintPatterns(view, registry, instance, drawsElement);
 
     PaintParams paint = toPaintParams(registry, instance, style);
     applyDrawTimeContextRemaps(paint, instance);
+    renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
     renderer_.setPaint(paint);
+
+    pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
+                                 static_cast<std::uint32_t>(maskDepth));
 
     components::ScopedFontResourceRender::recordDraw(registry, entity, cullDraw);
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);

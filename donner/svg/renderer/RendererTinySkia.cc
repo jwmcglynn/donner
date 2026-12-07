@@ -2155,25 +2155,11 @@ void RendererTinySkia::pushIsolatedLayer(double opacity, MixBlendMode blendMode)
   }
   const int width = static_cast<int>(currentPixmap().width());
   const int height = static_cast<int>(currentPixmap().height());
-  std::size_t surfaceCount = 1;
-  if (!surfaceStack_.empty()) {
-    surfaceCount += surfaceStack_.back().fillPaintPixmap.has_value() ? 1u : 0u;
-    surfaceCount += surfaceStack_.back().strokePaintPixmap.has_value() ? 1u : 0u;
-  }
-  if (!surfaceBudget_->reserve(width, height, surfaceCount)) {
+  if (!surfaceBudget_->reserve(width, height, /*surfaceCount=*/1u)) {
     surfaceStack_.push_back(std::move(frame));
     return;
   }
   frame.pixmap = createTransparentPixmap(width, height);
-  if (!surfaceStack_.empty()) {
-    const SurfaceFrame& parent = surfaceStack_.back();
-    if (parent.fillPaintPixmap.has_value()) {
-      frame.fillPaintPixmap = createTransparentPixmap(width, height);
-    }
-    if (parent.strokePaintPixmap.has_value()) {
-      frame.strokePaintPixmap = createTransparentPixmap(width, height);
-    }
-  }
   surfaceStack_.push_back(std::move(frame));
 }
 
@@ -2191,26 +2177,12 @@ void RendererTinySkia::popIsolatedLayer() {
     return;
   }
   compositePixmap(frame.pixmap, frame.opacity, frame.blendMode);
-  if (!surfaceStack_.empty()) {
-    SurfaceFrame& parent = surfaceStack_.back();
-    if (frame.fillPaintPixmap.has_value() && parent.fillPaintPixmap.has_value()) {
-      compositePixmapInto(*parent.fillPaintPixmap, *frame.fillPaintPixmap, frame.opacity);
-    }
-    if (frame.strokePaintPixmap.has_value() && parent.strokePaintPixmap.has_value()) {
-      compositePixmapInto(*parent.strokePaintPixmap, *frame.strokePaintPixmap, frame.opacity);
-    }
-  }
 }
 
 #ifdef DONNER_FILTERS_ENABLED
 components::FilterStandardInputUsage RendererTinySkia::filterCaptureInputs(
     const components::FilterGraph& graph) const {
-  components::FilterStandardInputUsage usage = components::StandardInputUsage(graph);
-  if (!surfaceStack_.empty()) {
-    usage.fillPaint |= surfaceStack_.back().fillPaintPixmap.has_value();
-    usage.strokePaint |= surfaceStack_.back().strokePaintPixmap.has_value();
-  }
-  return usage;
+  return components::StandardInputUsage(graph);
 }
 
 /// Execution and capture sizes for one candidate filter input layout.
@@ -2439,6 +2411,7 @@ void RendererTinySkia::pushFilterLayer(const components::FilterGraph& filterGrap
     ++rejectedFilterDepth_;
     return;
   }
+  populateFilterPaintInputs(frame, *admission);
   if (admission->readsBackdrop) {
     // The backdrop is copied while the frame is not yet on the stack, so the copy sees only the
     // targets beneath this layer.
@@ -2522,9 +2495,11 @@ bool RendererTinySkia::filterLocalCapture(const SurfaceFrame& frame, tiny_skia::
                                           const Transform2d& localFromFilter,
                                           const Box2d& localFilterRegion) {
   // SourceGraphic is cropped before the blur reads from the padded local raster.
-  const bool filtered =
-      ApplyFilterGraphToPixmap(localPixmap, frame.filterGraph, localFromFilter, localFilterRegion,
-                               /*clipSourceToFilterRegion=*/true);
+  const bool filtered = ApplyFilterGraphToPixmap(
+      localPixmap, frame.filterGraph, localFromFilter, localFilterRegion,
+      /*clipSourceToFilterRegion=*/true,
+      frame.fillPaintPixmap.has_value() ? &*frame.fillPaintPixmap : nullptr,
+      frame.strokePaintPixmap.has_value() ? &*frame.strokePaintPixmap : nullptr);
   if (!filtered && frame.capturedLocally) {
     // A direct capture has no device raster to fall back to.
     return false;
@@ -2533,10 +2508,21 @@ bool RendererTinySkia::filterLocalCapture(const SurfaceFrame& frame, tiny_skia::
   return true;
 }
 
+namespace {
+
+bool CanUseTransformedFilter(bool localRasterReserved, bool capturedLocally, bool hasFillPaint,
+                             bool hasStrokePaint) {
+  return localRasterReserved && (capturedLocally || (!hasFillPaint && !hasStrokePaint));
+}
+
+}  // namespace
+
 bool RendererTinySkia::compositeTransformedFilter(SurfaceFrame& frame) {
   // Admission planned and budgeted the local raster only when it fits; otherwise the filter runs
   // on the device raster it reserved, as it does on Geode.
-  if (!frame.localRasterReserved) {
+  if (!CanUseTransformedFilter(frame.localRasterReserved, frame.capturedLocally,
+                               frame.fillPaintPixmap.has_value(),
+                               frame.strokePaintPixmap.has_value())) {
     return false;
   }
   const std::optional<LocalFilterRasterGeometry> geometry =
@@ -2671,26 +2657,55 @@ void RendererTinySkia::drawFilterCapture(const SurfaceFrame& frame) {
   tiny_skia::Painter::drawPixmap(pixmapView, 0, 0, frame.pixmap.view(), paint,
                                  tiny_skia::Transform::identity(), mask);
 }
-void RendererTinySkia::propagateFilterPaintInputs(const SurfaceFrame& frame) {
-  if (surfaceStack_.empty()) {
+namespace {
+
+std::optional<Box2d> ResolveFilterPaintRegion(const std::optional<Box2d>& filterRegion,
+                                              const Transform2d& captureFromLocal, int width,
+                                              int height) {
+  if (filterRegion.has_value()) {
+    return filterRegion;
+  }
+  if (NearZero(captureFromLocal.determinant())) {
+    return std::nullopt;
+  }
+  const Box2d captureBounds(Vector2d::Zero(), Vector2d(width, height));
+  return captureFromLocal.inverse().transformBox(captureBounds);
+}
+
+}  // namespace
+
+void RendererTinySkia::populateFilterPaintInputs(SurfaceFrame& frame,
+                                                 const FilterAdmission& admission) {
+  if (!admission.usesFillPaint && !admission.usesStrokePaint) {
     return;
   }
-  SurfaceFrame& parent = surfaceStack_.back();
-  const auto compositeInput = [&](const std::optional<tiny_skia::Pixmap>& source,
-                                  std::optional<tiny_skia::Pixmap>& destination) {
-    if (!source || !destination) {
-      return;
+  const Transform2d captureFromLocal = frame.deviceFromFilter * frame.captureFromParent;
+  const std::optional<Box2d> paintRegion = ResolveFilterPaintRegion(
+      frame.filterRegion, captureFromLocal, admission.width, admission.height);
+  if (!paintRegion.has_value()) {
+    return;
+  }
+  const std::optional<tiny_skia::Rect> tinyRegion = toTinyRect(*paintRegion);
+  if (!tinyRegion.has_value()) {
+    return;
+  }
+  const Box2d objectBounds = frame.filterGraph.paintBoundingBox.value_or(
+      frame.filterGraph.elementBoundingBox.value_or(Box2d()));
+  const tiny_skia::Transform transform = toTinyTransform(captureFromLocal);
+  if (admission.usesFillPaint && frame.fillPaintPixmap.has_value()) {
+    if (std::optional<tiny_skia::Paint> fillPaint = makeFillPaint(objectBounds)) {
+      auto fillView = frame.fillPaintPixmap->mutableView();
+      tiny_skia::Painter::fillRect(fillView, *tinyRegion, *fillPaint, transform, nullptr);
     }
-    tiny_skia::PixmapPaint paint = makePixmapPaint(*destination, tiny_skia::FilterQuality::Nearest);
-    paint.opacity = 1.0f;
-    paint.blendMode = tiny_skia::BlendMode::SourceOver;
-    auto view = destination->mutableView();
-    const tiny_skia::Mask* mask = currentClipCoverage();
-    tiny_skia::Painter::drawPixmap(view, -frame.filterBufferOffsetX, -frame.filterBufferOffsetY,
-                                   source->view(), paint, tiny_skia::Transform::identity(), mask);
-  };
-  compositeInput(frame.fillPaintPixmap, parent.fillPaintPixmap);
-  compositeInput(frame.strokePaintPixmap, parent.strokePaintPixmap);
+  }
+  if (admission.usesStrokePaint && frame.strokePaintPixmap.has_value()) {
+    StrokeParams paintStroke;
+    paintStroke.strokeWidth = 1.0;
+    if (std::optional<tiny_skia::Paint> strokePaint = makeStrokePaint(objectBounds, paintStroke)) {
+      auto strokeView = frame.strokePaintPixmap->mutableView();
+      tiny_skia::Painter::fillRect(strokeView, *tinyRegion, *strokePaint, transform, nullptr);
+    }
+  }
 }
 
 #endif  // DONNER_FILTERS_ENABLED
@@ -2727,7 +2742,6 @@ void RendererTinySkia::popFilterLayer() {
   clipEpoch_ = frame.savedClipEpoch;
   clipEpochStack_ = std::move(frame.savedClipEpochStack);
 
-  propagateFilterPaintInputs(frame);
   if (frame.capturedLocally) {
     deviceFromLocalTransform_ = deviceFromLocalTransform_ * frame.captureFromParent.inverse();
   }
@@ -2769,11 +2783,7 @@ void RendererTinySkia::pushMask(const std::optional<Box2d>& maskBounds, MaskType
   }
   const int width = static_cast<int>(currentPixmap().width());
   const int height = static_cast<int>(currentPixmap().height());
-  std::size_t surfaceCount = 2u + (maskBounds.has_value() ? 1u : 0u);
-  if (!surfaceStack_.empty()) {
-    surfaceCount += surfaceStack_.back().fillPaintPixmap.has_value() ? 1u : 0u;
-    surfaceCount += surfaceStack_.back().strokePaintPixmap.has_value() ? 1u : 0u;
-  }
+  const std::size_t surfaceCount = 2u + (maskBounds.has_value() ? 1u : 0u);
   if (!surfaceBudget_->reserve(width, height, surfaceCount)) {
     frame.allocationRejected = true;
     surfaceStack_.push_back(std::move(frame));
@@ -2819,17 +2829,6 @@ void RendererTinySkia::transitionMaskToContent() {
   const int width = static_cast<int>(frame.pixmap.width());
   const int height = static_cast<int>(frame.pixmap.height());
   frame.pixmap = createTransparentPixmap(width, height);
-  frame.fillPaintPixmap.reset();
-  frame.strokePaintPixmap.reset();
-  if (surfaceStack_.size() >= 2u) {
-    const SurfaceFrame& parent = surfaceStack_[surfaceStack_.size() - 2u];
-    if (parent.fillPaintPixmap.has_value()) {
-      frame.fillPaintPixmap = createTransparentPixmap(width, height);
-    }
-    if (parent.strokePaintPixmap.has_value()) {
-      frame.strokePaintPixmap = createTransparentPixmap(width, height);
-    }
-  }
 }
 
 void RendererTinySkia::restoreMaskClipAndApplyCoverage(SurfaceFrame& frame) {
@@ -2847,14 +2846,6 @@ void RendererTinySkia::restoreMaskClipAndApplyCoverage(SurfaceFrame& frame) {
   }
   auto pixmapView = frame.pixmap.mutableView();
   tiny_skia::Painter::applyMask(pixmapView, *coverage);
-  if (frame.fillPaintPixmap.has_value()) {
-    auto fillView = frame.fillPaintPixmap->mutableView();
-    tiny_skia::Painter::applyMask(fillView, *coverage);
-  }
-  if (frame.strokePaintPixmap.has_value()) {
-    auto strokeView = frame.strokePaintPixmap->mutableView();
-    tiny_skia::Painter::applyMask(strokeView, *coverage);
-  }
 }
 
 void RendererTinySkia::popMask() {
@@ -2872,15 +2863,6 @@ void RendererTinySkia::popMask() {
   }
   restoreMaskClipAndApplyCoverage(frame);
   compositePixmap(frame.pixmap, 1.0);
-  if (!surfaceStack_.empty()) {
-    SurfaceFrame& parent = surfaceStack_.back();
-    if (frame.fillPaintPixmap.has_value() && parent.fillPaintPixmap.has_value()) {
-      compositePixmapInto(*parent.fillPaintPixmap, *frame.fillPaintPixmap, 1.0);
-    }
-    if (frame.strokePaintPixmap.has_value() && parent.strokePaintPixmap.has_value()) {
-      compositePixmapInto(*parent.strokePaintPixmap, *frame.strokePaintPixmap, 1.0);
-    }
-  }
 }
 
 bool RendererTinySkia::beginPatternTile(const Box2d& tileRect,
@@ -2974,6 +2956,29 @@ void RendererTinySkia::endPatternTile(bool forStroke, std::optional<std::uint64_
 }
 
 void RendererTinySkia::setPaint(const PaintParams& paint) {
+  const auto patternEntityOf = [](const components::ResolvedPaintServer& server) -> Entity {
+    const auto* ref = std::get_if<components::PaintResolvedReference>(&server);
+    if (ref != nullptr && ref->reference.handle.valid() &&
+        ref->reference.handle.all_of<components::ComputedPatternComponent>()) {
+      return ref->reference.handle.entity();
+    }
+    return entt::null;
+  };
+  const auto reconcilePatternSlot = [&](std::optional<PatternPaintState>& slot,
+                                        const components::ResolvedPaintServer& server) {
+    if (!slot.has_value()) {
+      return;
+    }
+    const Entity entity = patternEntityOf(server);
+    if (slot->boundToPaint && (entity == entt::null || entity != slot->boundPatternEntity)) {
+      slot.reset();
+    } else {
+      slot->boundToPaint = true;
+      slot->boundPatternEntity = entity;
+    }
+  };
+  reconcilePatternSlot(patternFillPaint_, paint.fill);
+  reconcilePatternSlot(patternStrokePaint_, paint.stroke);
   paint_ = paint;
 }
 
@@ -3003,8 +3008,7 @@ bool RendererTinySkia::applyPathLengthAdjustment(const Path& path, StrokeParams&
 
 void RendererTinySkia::drawPathFill(const PathShape& path,
                                     const std::function<const tiny_skia::Path&()>& tinyPath,
-                                    const RetainedTarget& retained,
-                                    tiny_skia::Pixmap* fillPaintPixmap) {
+                                    const RetainedTarget& retained) {
   const bool usedPatternFill = patternFillPaint_.has_value();
   std::optional<tiny_skia::Paint> fillPaint =
       paint_.drawFillComponent ? makeFillPaint(path.pathOrEmpty().bounds()) : std::nullopt;
@@ -3036,12 +3040,6 @@ void RendererTinySkia::drawPathFill(const PathShape& path,
                                   toTinyTransform(deviceFromLocalTransform_), fillMask);
         });
 
-    if (fillPaintPixmap != nullptr) {
-      auto fillPaintView = fillPaintPixmap->mutableView();
-      tiny_skia::Painter::fillPath(
-          fillPaintView, tinyPath(), *fillPaint, toTinyFillRule(path.fillRule),
-          toTinyTransform(deviceFromLocalTransform_), fillMask, nullptr, aaClip);
-    }
     if (usedPatternFill) {
       patternFillPaint_.reset();
     }
@@ -3057,14 +3055,6 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
   }
 
   const tiny_skia::Mask* mask = currentClipCoverage();
-  tiny_skia::Pixmap* fillPaintPixmap =
-      !surfaceStack_.empty() && surfaceStack_.back().fillPaintPixmap.has_value()
-          ? &*surfaceStack_.back().fillPaintPixmap
-          : nullptr;
-  tiny_skia::Pixmap* strokePaintPixmap =
-      !surfaceStack_.empty() && surfaceStack_.back().strokePaintPixmap.has_value()
-          ? &*surfaceStack_.back().strokePaintPixmap
-          : nullptr;
 
   // The tiny-skia outline is resolved on demand, through the per-entity conversion cache: a
   // draw served from retained coverage needs no outline at all, and one that does need it takes
@@ -3081,13 +3071,9 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
     return *resolvedPath;
   };
 
-  // A draw that also paints a context-paint capture surface is two draws sharing one outline,
-  // which one retained entry cannot describe, so it rasterizes.
-  const RetainedTarget retained = (fillPaintPixmap == nullptr && strokePaintPixmap == nullptr)
-                                      ? retainedTargetFor(path.sourceEntity)
-                                      : RetainedTarget();
+  const RetainedTarget retained = retainedTargetFor(path.sourceEntity);
 
-  drawPathFill(path, tinyPath, retained, fillPaintPixmap);
+  drawPathFill(path, tinyPath, retained);
 
   StrokeParams adjustedStroke = stroke;
   if (!applyPathLengthAdjustment(pathGeometry, adjustedStroke)) {
@@ -3127,9 +3113,8 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
       return *resolvedDashSeamPath;
     };
 
-    const std::size_t targetCount = 1u + static_cast<std::size_t>(strokePaintPixmap != nullptr);
     ReserveEstimatedDashWork(
-        tinyStroke.dash, targetCount, strokePath,
+        tinyStroke.dash, /*targetCount=*/1u, strokePath,
         [&](std::size_t work) { return dashedPathWorkBudget_->reserve(work); }, *drawBudget_);
     if (drawBudget_->rejected()) {
       return;
@@ -3155,10 +3140,6 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
                                            tinyStroke, mask);
         });
 
-    if (strokePaintPixmap != nullptr) {
-      auto strokePaintView = strokePaintPixmap->mutableView();
-      strokeIntoWithinLimits(strokePaintView, strokePath(), *strokePaint, tinyStroke, mask);
-    }
     if (usedPatternStroke) {
       patternStrokePaint_.reset();
     }
@@ -3183,8 +3164,7 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
   }
 }
 
-void RendererTinySkia::drawRectFill(const Box2d& rect, const tiny_skia::Rect& tinyRect,
-                                    tiny_skia::Pixmap* fillPaintPixmap) {
+void RendererTinySkia::drawRectFill(const Box2d& rect, const tiny_skia::Rect& tinyRect) {
   const bool usedPatternFill = patternFillPaint_.has_value();
   std::optional<tiny_skia::Paint> fillPaint =
       paint_.drawFillComponent ? makeFillPaint(rect) : std::nullopt;
@@ -3193,14 +3173,9 @@ void RendererTinySkia::drawRectFill(const Box2d& rect, const tiny_skia::Rect& ti
     const auto fillRect = intersection ? toTinyRect(*intersection) : std::optional(tinyRect);
     if (fillRect) {
       const tiny_skia::Mask* fillMask = intersection ? nullptr : currentClipCoverage();
-      const auto draw = [&](tiny_skia::MutablePixmapView view) {
-        tiny_skia::Painter::fillRect(view, *fillRect, *fillPaint,
-                                     toTinyTransform(deviceFromLocalTransform_), fillMask);
-      };
-      draw(currentPixmapView());
-      if (fillPaintPixmap) {
-        draw(fillPaintPixmap->mutableView());
-      }
+      auto pixmapView = currentPixmapView();
+      tiny_skia::Painter::fillRect(pixmapView, *fillRect, *fillPaint,
+                                   toTinyTransform(deviceFromLocalTransform_), fillMask);
     }
     if (usedPatternFill) {
       patternFillPaint_.reset();
@@ -3220,16 +3195,7 @@ void RendererTinySkia::drawRect(const Box2d& rect, const StrokeParams& stroke) {
     return;
   }
 
-  tiny_skia::Pixmap* fillPaintPixmap =
-      !surfaceStack_.empty() && surfaceStack_.back().fillPaintPixmap.has_value()
-          ? &*surfaceStack_.back().fillPaintPixmap
-          : nullptr;
-  tiny_skia::Pixmap* strokePaintPixmap =
-      !surfaceStack_.empty() && surfaceStack_.back().strokePaintPixmap.has_value()
-          ? &*surfaceStack_.back().strokePaintPixmap
-          : nullptr;
-
-  drawRectFill(rect, *tinyRect, fillPaintPixmap);
+  drawRectFill(rect, *tinyRect);
 
   const bool usedPatternStroke = patternStrokePaint_.has_value();
   std::optional<tiny_skia::Paint> strokePaint =
@@ -3242,7 +3208,7 @@ void RendererTinySkia::drawRect(const Box2d& rect, const StrokeParams& stroke) {
     tinyStroke.lineCap = toTinyLineCap(stroke.lineCap);
     tinyStroke.lineJoin = toTinyLineJoin(stroke.lineJoin);
 
-    strokeWithinLimits(path, *strokePaint, tinyStroke, mask, strokePaintPixmap);
+    strokeWithinLimits(path, *strokePaint, tinyStroke, mask);
     if (usedPatternStroke) {
       patternStrokePaint_.reset();
     }
@@ -3264,14 +3230,6 @@ void RendererTinySkia::drawEllipse(const Box2d& bounds, const StrokeParams& stro
   }
 
   const tiny_skia::Mask* mask = currentClipCoverage();
-  tiny_skia::Pixmap* fillPaintPixmap =
-      !surfaceStack_.empty() && surfaceStack_.back().fillPaintPixmap.has_value()
-          ? &*surfaceStack_.back().fillPaintPixmap
-          : nullptr;
-  tiny_skia::Pixmap* strokePaintPixmap =
-      !surfaceStack_.empty() && surfaceStack_.back().strokePaintPixmap.has_value()
-          ? &*surfaceStack_.back().strokePaintPixmap
-          : nullptr;
 
   const bool usedPatternFill = patternFillPaint_.has_value();
   std::optional<tiny_skia::Paint> fillPaint =
@@ -3280,11 +3238,6 @@ void RendererTinySkia::drawEllipse(const Box2d& bounds, const StrokeParams& stro
     auto pixmapView = currentPixmapView();
     tiny_skia::Painter::fillPath(pixmapView, path, *fillPaint, tiny_skia::FillRule::Winding,
                                  toTinyTransform(deviceFromLocalTransform_), mask);
-    if (fillPaintPixmap != nullptr) {
-      auto fillPaintView = fillPaintPixmap->mutableView();
-      tiny_skia::Painter::fillPath(fillPaintView, path, *fillPaint, tiny_skia::FillRule::Winding,
-                                   toTinyTransform(deviceFromLocalTransform_), mask);
-    }
     if (usedPatternFill) {
       patternFillPaint_.reset();
     }
@@ -3300,7 +3253,7 @@ void RendererTinySkia::drawEllipse(const Box2d& bounds, const StrokeParams& stro
     tinyStroke.lineCap = toTinyLineCap(stroke.lineCap);
     tinyStroke.lineJoin = toTinyLineJoin(stroke.lineJoin);
 
-    strokeWithinLimits(path, *strokePaint, tinyStroke, mask, strokePaintPixmap);
+    strokeWithinLimits(path, *strokePaint, tinyStroke, mask);
     if (usedPatternStroke) {
       patternStrokePaint_.reset();
     }
@@ -4010,14 +3963,9 @@ RendererFilterPreparationBudget* RendererTinySkia::filterPreparationBudget() {
 void RendererTinySkia::strokeWithinLimits(const tiny_skia::Path& path,
                                           const tiny_skia::Paint& paint,
                                           const tiny_skia::Stroke& stroke,
-                                          const tiny_skia::Mask* mask,
-                                          tiny_skia::Pixmap* strokePaintPixmap) {
+                                          const tiny_skia::Mask* mask) {
   auto pixmapView = currentPixmapView();
   strokeIntoWithinLimits(pixmapView, path, paint, stroke, mask);
-  if (strokePaintPixmap != nullptr) {
-    auto strokePaintView = strokePaintPixmap->mutableView();
-    strokeIntoWithinLimits(strokePaintView, path, paint, stroke, mask);
-  }
 }
 
 void RendererTinySkia::strokeIntoWithinLimits(tiny_skia::MutablePixmapView& target,

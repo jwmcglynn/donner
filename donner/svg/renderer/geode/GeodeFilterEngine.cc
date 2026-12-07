@@ -1268,6 +1268,8 @@ struct StandardInputTextures {
   const FilterTexture* sourceAlpha = nullptr;    //!< SourceAlpha, when prepared.
   const FilterTexture* backdrop = nullptr;       //!< BackgroundImage, when prepared.
   const FilterTexture* backdropAlpha = nullptr;  //!< BackgroundAlpha, when prepared.
+  const FilterTexture* fillPaint = nullptr;      //!< FillPaint, when prepared.
+  const FilterTexture* strokePaint = nullptr;    //!< StrokePaint, when prepared.
 };
 
 /// Resolve a standard input keyword to a texture.
@@ -1275,12 +1277,13 @@ FilterTexture resolveStandardInput(svg::components::FilterStandardInput input,
                                    const StandardInputTextures& textures) {
   using svg::components::FilterStandardInput;
   const FilterTexture* prepared = nullptr;
-  if (input == FilterStandardInput::SourceAlpha) {
-    prepared = textures.sourceAlpha;
-  } else if (input == FilterStandardInput::BackgroundImage) {
-    prepared = textures.backdrop;
-  } else if (input == FilterStandardInput::BackgroundAlpha) {
-    prepared = textures.backdropAlpha;
+  switch (input) {
+    case FilterStandardInput::SourceGraphic: break;
+    case FilterStandardInput::SourceAlpha: prepared = textures.sourceAlpha; break;
+    case FilterStandardInput::BackgroundImage: prepared = textures.backdrop; break;
+    case FilterStandardInput::BackgroundAlpha: prepared = textures.backdropAlpha; break;
+    case FilterStandardInput::FillPaint: prepared = textures.fillPaint; break;
+    case FilterStandardInput::StrokePaint: prepared = textures.strokePaint; break;
   }
   return prepared != nullptr ? *prepared : textures.sourceGraphic;
 }
@@ -1579,13 +1582,17 @@ struct FilterGraphExecution {
                        svg::components::FilterExecutionBudget* executionBudget,
                        std::optional<FilterTilePlan> admittedPlan,
                        FrameCommandBufferSink* frameSink,
-                       std::optional<FilterTexture> backdropSource, const Box2d* outputClipRegion,
-                       FilterImageTextureSource* imageTextures)
+                       std::optional<FilterTexture> backdropSource,
+                       std::optional<FilterTexture> fillPaintSource,
+                       std::optional<FilterTexture> strokePaintSource,
+                       const Box2d* outputClipRegion, FilterImageTextureSource* imageTextures)
       : engine(engine),
         graph(graph),
         imageTextures(imageTextures),
         sourceGraphic(sourceGraphic),
         backdropSource(backdropSource),
+        fillPaintSource(fillPaintSource),
+        strokePaintSource(strokePaintSource),
         executionBudget(executionBudget),
         admittedPlan(admittedPlan),
         arena(engine.device_, textureAllocator, *engine.resourceCache_,
@@ -1600,7 +1607,12 @@ struct FilterGraphExecution {
   FilterTexture run();
   FilterTexture runNodes();
   FilterTexture runTiled(const FilterTilePlan& plan);
+  bool prepareStandardInputs();
   bool prepareBackdrop();
+  bool preparePaintInput(svg::components::FilterStandardInput input,
+                         const std::optional<FilterTexture>& source,
+                         std::optional<FilterTexture>& prepared, const char* fallbackLabel);
+  bool preparePaintInputs();
 
   /// A full texture and the tile buffer one tile of it is copied into.
   template <typename Texture>
@@ -1610,11 +1622,19 @@ struct FilterGraphExecution {
   };
   using TileCopy = TileCopyOf<FilterTexture>;
   using OptionalTileCopy = TileCopyOf<std::optional<FilterTexture>>;
+  bool createOptionalTileBuffer(const FilterTilePlan& plan, const char* label,
+                                const std::optional<FilterTexture>& full,
+                                std::optional<FilterTexture>& tile);
   bool createTileBuffers(const FilterTilePlan& plan, FilterTexture fullSource,
-                         const std::optional<FilterTexture>& fullBackdrop, FilterTexture& tileInput,
-                         std::optional<FilterTexture>& tileBackdrop);
+                         const std::optional<FilterTexture>& fullBackdrop,
+                         const std::optional<FilterTexture>& fullFillPaint,
+                         const std::optional<FilterTexture>& fullStrokePaint,
+                         FilterTexture& tileInput, std::optional<FilterTexture>& tileBackdrop,
+                         std::optional<FilterTexture>& tileFillPaint,
+                         std::optional<FilterTexture>& tileStrokePaint);
   bool loadTile(const FilterTilePlan& plan, gpu::Origin2d origin, TileCopy source,
-                OptionalTileCopy backdropCopy);
+                OptionalTileCopy backdropCopy, OptionalTileCopy fillPaintCopy,
+                OptionalTileCopy strokePaintCopy);
   /// Texture for input slot \p slot of the node at \p nodeIndex.
   FilterTexture inputFor(size_t nodeIndex, size_t slot) const;
   /// Clears \p input outside \p region. A \p transformed clip keeps pixels whose centers map
@@ -1640,6 +1660,10 @@ struct FilterGraphExecution {
   FilterTexture sourceGraphic;
   /// Unclipped BackgroundImage input for the current tile, when the caller supplied one.
   std::optional<FilterTexture> backdropSource;
+  /// FillPaint input for the current tile, when the caller supplied one.
+  std::optional<FilterTexture> fillPaintSource;
+  /// StrokePaint input for the current tile, when the caller supplied one.
+  std::optional<FilterTexture> strokePaintSource;
   Vector2d tileOrigin = Vector2d::Zero();
   /// Size of the whole raster the graph runs over, which a tile is part of.
   gpu::Extent2d rasterExtent;
@@ -1652,6 +1676,8 @@ struct FilterGraphExecution {
   std::optional<FilterTexture> sourceAlpha;
   std::optional<FilterTexture> backdrop;       //!< BackgroundImage, clipped to the filter region.
   std::optional<FilterTexture> backdropAlpha;  //!< BackgroundAlpha derived from \ref backdrop.
+  std::optional<FilterTexture> fillPaint;      //!< FillPaint, clipped to the filter region.
+  std::optional<FilterTexture> strokePaint;    //!< StrokePaint, clipped to the filter region.
   /// For every input of every node, in graph order, the index of the latest earlier node whose
   /// result the input names, or \ref kNoNode when it names none. Filled by \ref indexNamedResults
   /// once the graph is admitted, so a lookup during execution compares no names.
@@ -2087,7 +2113,8 @@ FilterExecutionResult GeodeFilterEngine::execute(
     svg::components::FilterExecutionBudget* executionBudget,
     std::optional<FilterTilePlan> admittedPlan, FrameCommandBufferSink* frameSink,
     const gpu::Texture* backdrop, const gpu::TextureDescriptor* backdropDesc,
-    const Box2d* outputClipRegion, FilterImageTextureSource* imageTextures) {
+    const Box2d* outputClipRegion, FilterImageTextureSource* imageTextures,
+    FilterAuxiliaryInputs auxiliaryInputs) {
   // Loss is terminal for this runtime. Refuse before the graph can allocate textures or record
   // another chunk, which also bounds backing retained by an earlier uncertain execution.
   if (device_.isDeviceLost()) {
@@ -2096,16 +2123,26 @@ FilterExecutionResult GeodeFilterEngine::execute(
   // Borrowed for the call: the caller owns the source graphic and its descriptor, and both
   // outlive the execution.
   const FilterTexture source{&sourceGraphic, &sourceGraphicDesc};
-  // A backdrop that does not share the source's extent cannot be placed in its raster.
-  std::optional<FilterTexture> backdropSource;
-  if (backdrop != nullptr && backdropDesc != nullptr && backdrop->isValid() &&
-      backdropDesc->size.width == sourceGraphicDesc.size.width &&
-      backdropDesc->size.height == sourceGraphicDesc.size.height) {
-    backdropSource = FilterTexture{backdrop, backdropDesc};
-  }
+  const auto matchSourceExtent =
+      [&](const gpu::Texture* texture,
+          const gpu::TextureDescriptor* desc) -> std::optional<FilterTexture> {
+    if (texture != nullptr && desc != nullptr && texture->isValid() &&
+        desc->size.width == sourceGraphicDesc.size.width &&
+        desc->size.height == sourceGraphicDesc.size.height) {
+      return FilterTexture{texture, desc};
+    }
+    return std::nullopt;
+  };
+  // An auxiliary input that does not share the source's extent cannot be placed in its raster.
+  const std::optional<FilterTexture> backdropSource = matchSourceExtent(backdrop, backdropDesc);
+  const std::optional<FilterTexture> fillPaintSource =
+      matchSourceExtent(auxiliaryInputs.fillPaint, auxiliaryInputs.fillPaintDesc);
+  const std::optional<FilterTexture> strokePaintSource =
+      matchSourceExtent(auxiliaryInputs.strokePaint, auxiliaryInputs.strokePaintDesc);
   FilterGraphExecution execution(*this, graph, source, filterRegion, deviceFromFilter,
                                  textureAllocator, executionBudget, admittedPlan, frameSink,
-                                 backdropSource, outputClipRegion, imageTextures);
+                                 backdropSource, fillPaintSource, strokePaintSource,
+                                 outputClipRegion, imageTextures);
   const FilterTexture output = execution.run();
   lastExecutionMemory_ = execution.arena.memory();
   lastExecutionMemory_.persistentBuffers = retainedBufferBytes();
@@ -2142,8 +2179,12 @@ FilterTexture FilterGraphExecution::inputFor(size_t nodeIndex, size_t slot) cons
       return namedOutputs[producer];
     }
   }
-  const StandardInputTextures standard{sourceGraphic, OptionalTexture(sourceAlpha),
-                                       OptionalTexture(backdrop), OptionalTexture(backdropAlpha)};
+  const StandardInputTextures standard{sourceGraphic,
+                                       OptionalTexture(sourceAlpha),
+                                       OptionalTexture(backdrop),
+                                       OptionalTexture(backdropAlpha),
+                                       OptionalTexture(fillPaint),
+                                       OptionalTexture(strokePaint)};
   return resolveUnnamedInput(svg::FilterInputOrDefault(node, slot), currentBuffer, standard);
 }
 
@@ -2220,7 +2261,8 @@ void FilterGraphExecution::retainLiveValues(size_t nodeIndex) {
   if (sourceAlpha) {
     live.push_back(*sourceAlpha);
   }
-  for (const auto* value : {&backdropSource, &backdrop, &backdropAlpha}) {
+  for (const auto* value : {&backdropSource, &backdrop, &backdropAlpha, &fillPaintSource,
+                            &strokePaintSource, &fillPaint, &strokePaint}) {
     if (*value) {
       live.push_back(**value);
     }
@@ -2287,11 +2329,16 @@ FilterTexture FilterGraphExecution::runTiled(const FilterTilePlan& plan) {
   if (!output) {
     return {};
   }
-  // A backdrop is tiled alongside the source graphic.
+  // Backdrop and paint inputs are tiled alongside the source graphic.
   const std::optional<FilterTexture> fullBackdrop = backdropSource;
+  const std::optional<FilterTexture> fullFillPaint = fillPaintSource;
+  const std::optional<FilterTexture> fullStrokePaint = strokePaintSource;
   FilterTexture tileInput;
   std::optional<FilterTexture> tileBackdrop;
-  if (!createTileBuffers(plan, fullSource, fullBackdrop, tileInput, tileBackdrop)) {
+  std::optional<FilterTexture> tileFillPaint;
+  std::optional<FilterTexture> tileStrokePaint;
+  if (!createTileBuffers(plan, fullSource, fullBackdrop, fullFillPaint, fullStrokePaint, tileInput,
+                         tileBackdrop, tileFillPaint, tileStrokePaint)) {
     return {};
   }
   const uint32_t haloX = (plan.tileWidth - plan.coreWidth) / 2;
@@ -2300,14 +2347,16 @@ FilterTexture FilterGraphExecution::runTiled(const FilterTilePlan& plan) {
     for (uint32_t x = 0; x < plan.width; x += plan.coreWidth) {
       const uint32_t originX = std::min(x > haloX ? x - haloX : 0, plan.width - plan.tileWidth);
       const uint32_t originY = std::min(y > haloY ? y - haloY : 0, plan.height - plan.tileHeight);
-      if (!loadTile(plan, {originX, originY}, {fullSource, tileInput},
-                    {fullBackdrop, tileBackdrop})) {
+      if (!loadTile(plan, {originX, originY}, {fullSource, tileInput}, {fullBackdrop, tileBackdrop},
+                    {fullFillPaint, tileFillPaint}, {fullStrokePaint, tileStrokePaint})) {
         return {};
       }
       arena.resetLogicalValues();
       sourceGraphic = currentBuffer = tileInput;
       sourceAlpha.reset();
       backdropSource = tileBackdrop;
+      fillPaintSource = tileFillPaint;
+      strokePaintSource = tileStrokePaint;
       for (FilterTexture& texture : namedOutputs) {
         texture = {};
       }
@@ -2325,36 +2374,77 @@ FilterTexture FilterGraphExecution::runTiled(const FilterTilePlan& plan) {
   return output;
 }
 
-/// Creates the tile buffers a tiled execution copies the source, and any backdrop, into. A copy
-/// requires one format on both sides, so each buffer takes its full texture's format: an embedder
-/// surface can be BGRA.
-bool FilterGraphExecution::createTileBuffers(const FilterTilePlan& plan, FilterTexture fullSource,
-                                             const std::optional<FilterTexture>& fullBackdrop,
-                                             FilterTexture& tileInput,
-                                             std::optional<FilterTexture>& tileBackdrop) {
-  const auto create = [&](const char* label, FilterTexture full) {
-    return arena.createRuntimeTexture({label,
-                                       {plan.tileWidth, plan.tileHeight},
-                                       full.format(),
-                                       gpu::TextureUsage::Sampled | gpu::TextureUsage::CopyDst});
-  };
-  tileInput = create("FilterTileInput", fullSource);
-  if (fullBackdrop) {
-    tileBackdrop = create("FilterTileBackdrop", *fullBackdrop);
-    return tileInput && *tileBackdrop;
+bool FilterGraphExecution::createOptionalTileBuffer(const FilterTilePlan& plan, const char* label,
+                                                    const std::optional<FilterTexture>& full,
+                                                    std::optional<FilterTexture>& tile) {
+  if (!full) {
+    return true;
   }
-  return static_cast<bool>(tileInput);
+  tile = arena.createRuntimeTexture({label,
+                                     {plan.tileWidth, plan.tileHeight},
+                                     full->format(),
+                                     gpu::TextureUsage::Sampled | gpu::TextureUsage::CopyDst});
+  return static_cast<bool>(*tile);
 }
 
-/// Copies one tile of the source, and of any backdrop, from \p origin into the tile buffers.
+/// Creates the tile buffers a tiled execution copies the source, backdrop, and paint inputs into.
+/// A copy requires one format on both sides, so each buffer takes its full texture's format: an
+/// embedder surface can be BGRA.
+bool FilterGraphExecution::createTileBuffers(const FilterTilePlan& plan, FilterTexture fullSource,
+                                             const std::optional<FilterTexture>& fullBackdrop,
+                                             const std::optional<FilterTexture>& fullFillPaint,
+                                             const std::optional<FilterTexture>& fullStrokePaint,
+                                             FilterTexture& tileInput,
+                                             std::optional<FilterTexture>& tileBackdrop,
+                                             std::optional<FilterTexture>& tileFillPaint,
+                                             std::optional<FilterTexture>& tileStrokePaint) {
+  tileInput = arena.createRuntimeTexture({"FilterTileInput",
+                                          {plan.tileWidth, plan.tileHeight},
+                                          fullSource.format(),
+                                          gpu::TextureUsage::Sampled | gpu::TextureUsage::CopyDst});
+  return tileInput &&
+         createOptionalTileBuffer(plan, "FilterTileBackdrop", fullBackdrop, tileBackdrop) &&
+         createOptionalTileBuffer(plan, "FilterTileFillPaint", fullFillPaint, tileFillPaint) &&
+         createOptionalTileBuffer(plan, "FilterTileStrokePaint", fullStrokePaint, tileStrokePaint);
+}
+
+/// Copies one tile of the source, backdrop, and paint inputs from \p origin into the tile buffers.
 bool FilterGraphExecution::loadTile(const FilterTilePlan& plan, gpu::Origin2d origin,
-                                    TileCopy source, OptionalTileCopy backdropCopy) {
+                                    TileCopy source, OptionalTileCopy backdropCopy,
+                                    OptionalTileCopy fillPaintCopy,
+                                    OptionalTileCopy strokePaintCopy) {
   const gpu::Extent2d extent{plan.tileWidth, plan.tileHeight};
   if (!arena.copyTexture(source.full, source.tile, extent, origin, {})) {
     return false;
   }
-  return !backdropCopy.full ||
-         arena.copyTexture(*backdropCopy.full, *backdropCopy.tile, extent, origin, {});
+  for (const OptionalTileCopy& copy : {backdropCopy, fillPaintCopy, strokePaintCopy}) {
+    if (copy.full && !arena.copyTexture(*copy.full, *copy.tile, extent, origin, {})) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool FilterGraphExecution::preparePaintInput(svg::components::FilterStandardInput input,
+                                             const std::optional<FilterTexture>& source,
+                                             std::optional<FilterTexture>& prepared,
+                                             const char* fallbackLabel) {
+  prepared.reset();
+  if (!graphUsesStandardInput(graph, input)) {
+    return true;
+  }
+  prepared = source ? clip(*source, coordinates.filterRegion, !axisAligned)
+                    : createTransparentIntermediateTexture(arena, sourceGraphic.width(),
+                                                           sourceGraphic.height(), fallbackLabel);
+  return static_cast<bool>(*prepared);
+}
+
+bool FilterGraphExecution::preparePaintInputs() {
+  using svg::components::FilterStandardInput;
+  return preparePaintInput(FilterStandardInput::FillPaint, fillPaintSource, fillPaint,
+                           "FilterTransparentFillPaint") &&
+         preparePaintInput(FilterStandardInput::StrokePaint, strokePaintSource, strokePaint,
+                           "FilterTransparentStrokePaint");
 }
 
 /// Clips the current tile's backdrop to the filter region and derives its alpha, when the graph
@@ -2381,16 +2471,21 @@ bool FilterGraphExecution::prepareBackdrop() {
   return true;
 }
 
-FilterTexture FilterGraphExecution::runNodes() {
-  using namespace svg::components;
-  ++executedTiles;
+bool FilterGraphExecution::prepareStandardInputs() {
+  using svg::components::FilterStandardInput;
   if (graphUsesStandardInput(graph, FilterStandardInput::SourceAlpha)) {
     sourceAlpha = engine.applySourceAlpha(arena, sourceGraphic);
     if (!*sourceAlpha) {
-      return {};
+      return false;
     }
   }
-  if (!prepareBackdrop()) {
+  return prepareBackdrop() && preparePaintInputs();
+}
+
+FilterTexture FilterGraphExecution::runNodes() {
+  using namespace svg::components;
+  ++executedTiles;
+  if (!prepareStandardInputs()) {
     return {};
   }
   for (size_t index = 0; index < graph.nodes.size(); ++index) {

@@ -5105,9 +5105,8 @@ TEST(RendererTinySkiaSecurityTest, DashedPathStopsAtTheDashMeasureLimit) {
 }
 
 TEST(RendererTinySkiaSecurityTest, StrokePaintPassSharesTheStrokeLimits) {
-  // A filter that reads StrokePaint strokes the element a second time into the stroke paint
-  // surface. That pass is charged to the same frame limits, which hold exactly for both passes
-  // together.
+  // FillPaint and StrokePaint fill the filter region with the target's paint rather than
+  // re-stroking descendant geometry, so the child circle is only stroked once for SourceGraphic.
   const std::string filtered =
       R"svg(<defs><filter id="f" x="0" y="0" width="100" height="100" filterUnits="userSpaceOnUse">
               <feMerge><feMergeNode in="StrokePaint"/><feMergeNode in="SourceGraphic"/></feMerge>
@@ -5116,7 +5115,7 @@ TEST(RendererTinySkiaSecurityTest, StrokePaintPassSharesTheStrokeLimits) {
   for (const TinyStrokeLimit limit :
        {TinyStrokeLimit::FrameDashMeasureSteps, TinyStrokeLimit::FrameStrokeOutputPoints}) {
     EXPECT_EQ(TinyStrokeLimitUse(filtered, limit),
-              2 * TinyStrokeLimitUse(DashedMagnifiedCircle(), limit));
+              TinyStrokeLimitUse(DashedMagnifiedCircle(), limit));
     ExpectTinyStrokeLimitIsExact(filtered, limit);
   }
 }
