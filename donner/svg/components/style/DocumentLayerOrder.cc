@@ -53,6 +53,18 @@ Entity NextTreeNode(const Registry& registry, Entity root, Entity current) {
   return current == root ? Entity(entt::null) : node->nextSibling();
 }
 
+Entity TopmostTreeAncestor(const Registry& registry, Entity entity) {
+  Entity current = entity;
+  while (const auto* node = registry.try_get<donner::components::TreeComponent>(current)) {
+    if (node->parent() == entt::null ||
+        !registry.all_of<donner::components::TreeComponent>(node->parent())) {
+      break;
+    }
+    current = node->parent();
+  }
+  return current;
+}
+
 std::vector<Entity> SheetOrder(const Registry& registry) {
   const auto view = registry.view<const StylesheetComponent>();
   const auto* context = registry.ctx().find<SVGDocumentContext>();
@@ -60,7 +72,7 @@ std::vector<Entity> SheetOrder(const Registry& registry) {
     return std::vector<Entity>(view.begin(), view.end());
   }
   std::vector<Entity> result;
-  const Entity root = context->rootEntity;
+  const Entity root = TopmostTreeAncestor(registry, context->rootEntity);
   for (Entity current = root; current != entt::null && result.size() != view.size();
        current = NextTreeNode(registry, root, current)) {
     if (view.contains(current)) {
@@ -397,16 +409,18 @@ std::unique_ptr<DocumentLayerOrder> DocumentLayerOrder::Build(const Registry& re
     return !sheet.isUserAgentStylesheet && sheet.isCssType() && HasSvgNamespace(registry, entity) &&
            HasAuthorLayers(sheet);
   };
-  if (std::ranges::none_of(view, usesLayers)) {
+  const bool hasAnyLayers = std::ranges::any_of(view, usesLayers);
+  if (!hasAnyLayers && view.size() <= 1) {
     return nullptr;
   }
   std::unique_ptr<DocumentLayerOrder> order(new DocumentLayerOrder());
   auto& sheets = order->data_->orderedSheets;
   sheets = SheetOrder(registry);
+  if (!hasAnyLayers) {
+    return order;
+  }
   if (std::ranges::none_of(sheets, usesLayers)) {
-    // Only detached sheets use layers. Preserve ordinary sheet traversal and skip those sheets.
-    sheets.clear();
-    std::ranges::remove_copy_if(view, std::back_inserter(sheets), usesLayers);
+    // Only detached sheets use layers. Preserve connected sheets in document order.
     return order;
   }
   for (Entity entity : sheets) {

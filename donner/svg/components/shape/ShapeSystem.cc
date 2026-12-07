@@ -1498,7 +1498,7 @@ ComputedPathComponent* PrepareShapePath(EntityHandle handle, const LineComponent
   return output.set(handle, std::move(path));
 }
 
-bool ApplyStyledPathData(const ComputedStyleComponent& style, Property<RcString>& actualD,
+void ApplyStyledPathData(const ComputedStyleComponent& style, Property<RcString>& actualD,
                          ParseWarningSink& warningSink) {
   const auto& properties = style.properties()->unparsedProperties;
   if (auto it = properties.find("d"); it != properties.end()) {
@@ -1511,10 +1511,8 @@ bool ApplyStyledPathData(const ComputedStyleComponent& style, Property<RcString>
         &actualD);
     if (maybeError) {
       warningSink.add(std::move(maybeError.value()));
-      return false;
     }
   }
-  return true;
 }
 
 template <typename Output>
@@ -1523,9 +1521,7 @@ ComputedPathComponent* PrepareShapePath(EntityHandle handle, const PathComponent
                                         const FontMetrics& fontMetrics,
                                         ParseWarningSink& warningSink, Output& output) {
   Property<RcString> actualD = path.d;
-  if (!ApplyStyledPathData(style, actualD, warningSink)) {
-    return nullptr;
-  }
+  ApplyStyledPathData(style, actualD, warningSink);
 
   if (path.splineOverride) {
     return output.set(handle, path.splineOverride.value());

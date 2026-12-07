@@ -155,4 +155,98 @@ TEST(SVGPathElementTests, WorldBounds) {
   EXPECT_EQ(bounds.bottomRight, Vector2d(5, 8));
 }
 
+TEST(SVGPathElementTests, CssPathDataCascadeOrderAndInvalidFallback) {
+  // Invalid CSS `d` falls back to the presentation attribute.
+  EXPECT_THAT(instantiateSubtreeElementAs<SVGPathElement>(R"(
+      <path d="M 0 0 L 5 5" />
+      <style>
+        path { d: invalid; }
+      </style>
+    )"),
+              ComputedSplineIs(PointsAndCommandsAre(
+                  ElementsAre(Vector2d(0, 0), Vector2d(5, 5)),
+                  ElementsAre(Command{CommandType::MoveTo, 0}, Command{CommandType::LineTo, 1}))));
+
+  // Valid then invalid CSS `d`: invalid declaration is discarded so earlier valid CSS `d` wins.
+  EXPECT_THAT(instantiateSubtreeElementAs<SVGPathElement>(R"(
+      <path d="M 0 0 L 5 5" />
+      <style>
+        path { d: "M 1 1 L 2 3"; }
+        path { d: invalid; }
+      </style>
+    )"),
+              ComputedSplineIs(PointsAndCommandsAre(
+                  ElementsAre(Vector2d(1, 1), Vector2d(2, 3)),
+                  ElementsAre(Command{CommandType::MoveTo, 0}, Command{CommandType::LineTo, 1}))));
+
+  // Invalid then valid CSS `d`: valid declaration wins.
+  EXPECT_THAT(instantiateSubtreeElementAs<SVGPathElement>(R"(
+      <path d="M 0 0 L 5 5" />
+      <style>
+        path { d: invalid; }
+        path { d: "M 1 1 L 2 3"; }
+      </style>
+    )"),
+              ComputedSplineIs(PointsAndCommandsAre(
+                  ElementsAre(Vector2d(1, 1), Vector2d(2, 3)),
+                  ElementsAre(Command{CommandType::MoveTo, 0}, Command{CommandType::LineTo, 1}))));
+
+  // Later valid CSS `d` across two <style> elements overrides earlier valid CSS `d`.
+  EXPECT_THAT(instantiateSubtreeElementAs<SVGPathElement>(R"(
+      <path d="M 0 0 L 5 5" />
+      <style>path { d: "M 1 1 L 2 3"; }</style>
+      <style>path { d: "M 4 4 L 8 8"; }</style>
+    )"),
+              ComputedSplineIs(PointsAndCommandsAre(
+                  ElementsAre(Vector2d(4, 4), Vector2d(8, 8)),
+                  ElementsAre(Command{CommandType::MoveTo, 0}, Command{CommandType::LineTo, 1}))));
+
+  // Invalid CSS `d` in a later <style> element falls back to a valid CSS `d` in an earlier sheet.
+  EXPECT_THAT(instantiateSubtreeElementAs<SVGPathElement>(R"(
+      <path d="M 0 0 L 5 5" />
+      <style>path { d: "M 1 1 L 2 3"; }</style>
+      <style>path { d: invalid; }</style>
+    )"),
+              ComputedSplineIs(PointsAndCommandsAre(
+                  ElementsAre(Vector2d(1, 1), Vector2d(2, 3)),
+                  ElementsAre(Command{CommandType::MoveTo, 0}, Command{CommandType::LineTo, 1}))));
+
+  // Inline `style` beats a normal stylesheet rule, while an invalid inline `style` falls back to
+  // the stylesheet rule, and an `!important` stylesheet rule beats normal inline `style`.
+  EXPECT_THAT(instantiateSubtreeElementAs<SVGPathElement>(R"(
+      <path d="M 0 0 L 5 5" style="d: 'M 7 7 L 9 9'" />
+      <style>path { d: "M 1 1 L 2 3"; }</style>
+    )"),
+              ComputedSplineIs(PointsAndCommandsAre(
+                  ElementsAre(Vector2d(7, 7), Vector2d(9, 9)),
+                  ElementsAre(Command{CommandType::MoveTo, 0}, Command{CommandType::LineTo, 1}))));
+
+  EXPECT_THAT(instantiateSubtreeElementAs<SVGPathElement>(R"(
+      <path d="M 0 0 L 5 5" style="d: invalid" />
+      <style>path { d: "M 1 1 L 2 3"; }</style>
+    )"),
+              ComputedSplineIs(PointsAndCommandsAre(
+                  ElementsAre(Vector2d(1, 1), Vector2d(2, 3)),
+                  ElementsAre(Command{CommandType::MoveTo, 0}, Command{CommandType::LineTo, 1}))));
+
+  EXPECT_THAT(instantiateSubtreeElementAs<SVGPathElement>(R"(
+      <path d="M 0 0 L 5 5" style="d: 'M 7 7 L 9 9'" />
+      <style>path { d: "M 1 1 L 2 3" !important; }</style>
+    )"),
+              ComputedSplineIs(PointsAndCommandsAre(
+                  ElementsAre(Vector2d(1, 1), Vector2d(2, 3)),
+                  ElementsAre(Command{CommandType::MoveTo, 0}, Command{CommandType::LineTo, 1}))));
+
+  // A var() substitution that fails at computed-value time (IACVT) must NOT fall back to an
+  // earlier stylesheet rule or presentation attribute.
+  EXPECT_THAT(instantiateSubtreeElementAs<SVGPathElement>(R"(
+      <path d="M 0 0 L 5 5" />
+      <style>
+        path { --bad: invalid; d: "M 1 1 L 2 3"; }
+        path { d: var(--bad); }
+      </style>
+    )"),
+              ComputedSplineIsEmpty());
+}
+
 }  // namespace donner::svg

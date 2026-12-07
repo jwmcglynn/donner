@@ -246,9 +246,27 @@ private:
   bool oversize_ = false;
 };
 
+void AppendInlineDeferredDiagnostics(
+    DeclarationKeyWriter& key,
+    const std::shared_ptr<const std::vector<ParseDiagnostic>>& diagnostics) {
+  if (!diagnostics) {
+    return;
+  }
+  for (const auto& diagnostic : *diagnostics) {
+    if (key.oversize()) {
+      break;
+    }
+    key.fields(std::uint8_t{253}, static_cast<std::uint8_t>(diagnostic.severity), diagnostic.reason,
+               diagnostic.range);
+  }
+}
+
 }  // namespace
 
 std::optional<std::string> PropertyRegistry::localDeclarationKey() const {
+  if (inlineDeferredDiagnostics_ && !inlineDeferredDiagnostics_->empty()) {
+    return std::nullopt;
+  }
   return encodeDeclarationKey(2048);
 }
 
@@ -294,6 +312,7 @@ std::optional<std::string> PropertyRegistry::encodeDeclarationKey(std::size_t ma
       key.fields(std::uint8_t{254}, std::uint8_t{2}, name);
     }
   }
+  AppendInlineDeferredDiagnostics(key, inlineDeferredDiagnostics_);
   return std::move(key).finish();
 }
 
