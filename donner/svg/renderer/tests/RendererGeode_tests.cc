@@ -15577,5 +15577,95 @@ TEST_F(RendererGeodeTest, ViewBoxOriginAndUseTransformReferenceBoxMatchFoldedGeo
   }
 }
 
+TEST_F(RendererGeodeTest, CssTransformNoneCancelsAttributeTransformOnBothRenderers) {
+  const auto renderBoth = [&](std::string_view source, bool expectNoWarnings) {
+    ParseWarningSink geodeWarnings;
+    auto geodeParsed = parser::SVGParser::ParseSVG(source, geodeWarnings);
+    EXPECT_THAT(geodeParsed, NoParseError());
+    ParseWarningSink cpuWarnings;
+    auto cpuParsed = parser::SVGParser::ParseSVG(source, cpuWarnings);
+    EXPECT_THAT(cpuParsed, NoParseError());
+    if (geodeParsed.hasError() || cpuParsed.hasError()) {
+      return std::pair<RendererBitmap, RendererBitmap>{};
+    }
+
+    SVGDocument geodeDoc = std::move(geodeParsed.result());
+    geodeDoc.setCanvasSize(100, 100);
+    RendererGeode geodeRenderer(sharedDevice());
+    geodeRenderer.draw(geodeDoc);
+
+    SVGDocument cpuDoc = std::move(cpuParsed.result());
+    cpuDoc.setCanvasSize(100, 100);
+    RendererTinySkia cpuRenderer;
+    cpuRenderer.draw(cpuDoc);
+
+    if (expectNoWarnings) {
+      EXPECT_FALSE(geodeWarnings.hasWarnings());
+      EXPECT_FALSE(cpuWarnings.hasWarnings());
+    }
+    return std::pair<RendererBitmap, RendererBitmap>{geodeRenderer.takeSnapshot(),
+                                                     cpuRenderer.takeSnapshot()};
+  };
+
+  constexpr std::string_view kUnrotatedSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <rect x="20" y="20" width="40" height="40" fill="crimson"/>
+    </svg>
+  )svg";
+  constexpr std::string_view kRotatedSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <rect x="20" y="20" width="40" height="40" fill="crimson" transform="rotate(45)"/>
+    </svg>
+  )svg";
+  constexpr std::string_view kCssNoneSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <style>rect { transform: none; }</style>
+      <rect x="20" y="20" width="40" height="40" fill="crimson" transform="rotate(45)"/>
+    </svg>
+  )svg";
+  constexpr std::string_view kInlineNoneUpperSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <rect x="20" y="20" width="40" height="40" fill="crimson" transform="rotate(45)"
+            style="transform: NONE"/>
+    </svg>
+  )svg";
+  constexpr std::string_view kInvalidTrailingNoneSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <style>rect { transform: none rotate(45deg); }</style>
+      <rect x="20" y="20" width="40" height="40" fill="crimson" transform="rotate(45)"/>
+    </svg>
+  )svg";
+
+  const auto [unrotatedGeode, unrotatedCpu] = renderBoth(kUnrotatedSvg, true);
+  const auto [rotatedGeode, rotatedCpu] = renderBoth(kRotatedSvg, true);
+  const auto [cssNoneGeode, cssNoneCpu] = renderBoth(kCssNoneSvg, true);
+  const auto [inlineNoneGeode, inlineNoneCpu] = renderBoth(kInlineNoneUpperSvg, true);
+  const auto [invalidGeode, invalidCpu] = renderBoth(kInvalidTrailingNoneSvg, false);
+
+  ASSERT_FALSE(unrotatedGeode.empty());
+  ASSERT_FALSE(unrotatedCpu.empty());
+  ASSERT_FALSE(rotatedGeode.empty());
+  ASSERT_FALSE(rotatedCpu.empty());
+
+  editor::tests::CompareBitmapToBitmap(cssNoneGeode, unrotatedGeode,
+                                       "geode_css_transform_none_cancels_attr",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(cssNoneCpu, unrotatedCpu,
+                                       "cpu_css_transform_none_cancels_attr",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(inlineNoneGeode, unrotatedGeode,
+                                       "geode_inline_transform_none_cancels_attr",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(inlineNoneCpu, unrotatedCpu,
+                                       "cpu_inline_transform_none_cancels_attr",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(invalidGeode, rotatedGeode,
+                                       "geode_invalid_transform_none_trailing_keeps_attr",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(invalidCpu, rotatedCpu,
+                                       "cpu_invalid_transform_none_trailing_keeps_attr",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg
