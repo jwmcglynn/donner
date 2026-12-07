@@ -641,21 +641,25 @@ private:
         RcString("Unexpected token when parsing function '" + functionName + "'"), token.offset());
   }
 
+  /// Converts HWB (hue in [0, 360), white and black in [0, 1]) to sRGB, per
+  /// https://www.w3.org/TR/css-color-4/#hwb-to-rgb.
   static RGBA hwbToRgb(double hue, double white, double black) {
-    if (white + black >= 1) {
-      const uint8_t gray = numberToChannel(white / (white + black));
+    if (white + black >= 1.0) {
+      const uint8_t gray = numberToChannel((white / (white + black)) * 255.0);
       return RGBA::RGB(gray, gray, gray);
     }
 
-    HSLA hsl = HSLA::HSL(static_cast<float>(hue), 1.0f, 0.5f);
-    float* hslComponents[3] = {&hsl.hDeg, &hsl.s, &hsl.l};
+    auto pureHueChannel = [&](double n) {
+      const double k = std::fmod(n + hue / 30.0, 12.0);
+      return 0.5 - 0.5 * Max(-1.0, Min(k - 3.0, 9.0 - k, 1.0));
+    };
 
-    for (int i = 0; i < 3; i++) {
-      *hslComponents[i] *= static_cast<float>(1 - white - black);
-      *hslComponents[i] += static_cast<float>(white);
-    }
-
-    return hsl.toRGBA();
+    const double scale = 1.0 - white - black;
+    const double r = pureHueChannel(0.0) * scale + white;
+    const double g = pureHueChannel(8.0) * scale + white;
+    const double b = pureHueChannel(4.0) * scale + white;
+    return RGBA::RGB(numberToChannel(r * 255.0), numberToChannel(g * 255.0),
+                     numberToChannel(b * 255.0));
   }
 
   static double normalizeAngleDegrees(double angleDegrees) {

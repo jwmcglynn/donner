@@ -81,6 +81,12 @@ TEST(Color, ByName) {
   EXPECT_TRUE(maybeRed->hasRGBA());
   EXPECT_EQ(maybeRed->rgba(), RGBA(255, 0, 0, 255));
 
+  // CSS Color 4 named color rebeccapurple (#663399)
+  auto maybeRebeccaPurple = Color::ByName("rebeccapurple");
+  ASSERT_TRUE(maybeRebeccaPurple.has_value());
+  EXPECT_TRUE(maybeRebeccaPurple->hasRGBA());
+  EXPECT_EQ(maybeRebeccaPurple->rgba(), RGBA(102, 51, 153, 255));
+
   // currentcolor should parse
   auto maybeCurrent = Color::ByName("currentcolor");
   ASSERT_TRUE(maybeCurrent.has_value());

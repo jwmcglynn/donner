@@ -43,6 +43,10 @@ TEST(ColorParser, ByName) {
   EXPECT_THAT(ColorParser::ParseString("Transparent"), ParseResultIs(Color(RGBA(0, 0, 0, 0))));
   EXPECT_THAT(ColorParser::ParseString("CornflowerBlue"),
               ParseResultIs(Color(RGBA(100, 149, 237, 255))));
+  EXPECT_THAT(ColorParser::ParseString("rebeccapurple"),
+              ParseResultIs(Color(RGBA(102, 51, 153, 255))));
+  EXPECT_THAT(ColorParser::ParseString("RebeccaPurple"),
+              ParseResultIs(Color(RGBA(102, 51, 153, 255))));
 
   // Invalid colors generate a parse error.
   EXPECT_THAT(ColorParser::Parse(std::initializer_list<ComponentValue>{
@@ -296,10 +300,24 @@ TEST(ColorParser, Hwb) {
   EXPECT_THAT(ColorParser::ParseString("hwb(120 0% 0% / 25%)"),
               ParseResultIs(Color(RGBA(0, 255, 0, 64))));
 
-  // HWB with percentages
-  EXPECT_THAT(ColorParser::ParseString("hwb(0 50% 50%)"), ParseResultIs(Color(RGBA(1, 1, 1, 255))));
+  // HWB with percentages (CSS Color 4 hwbToRgb conversion)
+  EXPECT_THAT(ColorParser::ParseString("hwb(0 50% 50%)"),
+              ParseResultIs(Color(RGBA(128, 128, 128, 255))));
   EXPECT_THAT(ColorParser::ParseString("hwb(240 30% 30% / 80%)"),
-              ParseResultIs(Color(RGBA(109, 217, 38, 204))));
+              ParseResultIs(Color(RGBA(77, 77, 179, 204))));
+  EXPECT_THAT(ColorParser::ParseString("hwb(0 80% 40%)"),
+              ParseResultIs(Color(RGBA(170, 170, 170, 255))));
+  EXPECT_THAT(ColorParser::ParseString("hwb(0 100% 0%)"),
+              ParseResultIs(Color(RGBA(255, 255, 255, 255))));
+  EXPECT_THAT(ColorParser::ParseString("hwb(0 0% 100%)"), ParseResultIs(Color(RGBA(0, 0, 0, 255))));
+  EXPECT_THAT(ColorParser::ParseString("hwb(30 20% 40%)"),
+              ParseResultIs(Color(RGBA(153, 102, 51, 255))));
+  EXPECT_THAT(ColorParser::ParseString("hwb(194 0% 0%)"),
+              ParseResultIs(Color(RGBA(0, 195, 255, 255))));
+  EXPECT_THAT(ColorParser::ParseString("hwb(-120 20% 20%)"),
+              ParseResultIs(Color(RGBA(51, 51, 204, 255))));
+  EXPECT_THAT(ColorParser::ParseString("hwb(480 20% 20%)"),
+              ParseResultIs(Color(RGBA(51, 204, 51, 255))));
 
   // Errors
   EXPECT_THAT(ColorParser::ParseString("hwb(0 0% 0% / invalid)"),
