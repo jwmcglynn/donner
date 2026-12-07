@@ -27,15 +27,16 @@ namespace donner::gpu::vulkan {
  * queue is still finishing work, not by a budget for the whole backlog, and not by its own
  * device's completions alone, which a sibling's long work ahead of it would hold back.
  *
- * Each command buffer a runtime device submits ends by setting an event taken from here, and an
- * event seen set is a command buffer finished. The queue last made progress when an event was
- * last seen set, or when work was submitted while none of the tracked work was outstanding,
- * which starts the clock. That includes work that sets no event, such as a texture upload or a
- * swapchain's frame handover, so a wait for it is not judged by progress from long before it was
- * submitted. A single command buffer that runs longer than a wait's bound is therefore
- * indistinguishable from a hang. Work that sets no event never counts as outstanding, though:
- * each submission made while only such work is outstanding starts the clock again, so a hang in
- * it is caught up to one bound after the last such submission rather than after the hang began.
+ * Each ordinary command buffer and staged texture upload a runtime device submits ends by setting
+ * an event taken from here, and an event seen set is a command buffer finished. The queue last
+ * made progress when an event was last seen set, or when work was submitted while none of the
+ * tracked work was outstanding, which starts the clock. That includes work that sets no event,
+ * such as a swapchain's frame handover, so a wait for it is not judged by progress from long
+ * before it was submitted. A single command buffer that runs longer than a wait's bound is
+ * therefore indistinguishable from a hang. Work that sets no event never counts as outstanding,
+ * though: each submission made while only such work is outstanding starts the clock again, so a
+ * hang in it is caught up to one bound after the last such submission rather than after the hang
+ * began.
  *
  * Progress is timed when it is seen, not when it happened: an event is seen when a wait or
  * \ref observe looks, or when its submission completes and its device gives it back. Command

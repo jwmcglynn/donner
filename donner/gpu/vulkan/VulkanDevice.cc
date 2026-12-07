@@ -1411,9 +1411,15 @@ struct VulkanDevice::Impl {
   std::shared_ptr<VulkanSharedRoot> nativeRoot;
   std::mutex* executionMutex = nullptr;  //!< Shared image-state order, null for fake test owners.
   std::mutex* queueMutex = nullptr;  //!< Shared queue call lock, null only for fake test owners.
-  /// Progress of the shared queue, owned by \ref nativeRoot; null for fake test owners, whose
-  /// command buffers then set no events and whose waits bound their whole duration.
+  /// Progress of the shared queue, owned by \ref nativeRoot; null for fake test owners without
+  /// event entry points, whose command buffers then set no events and whose waits bound their
+  /// whole duration.
   VulkanQueueProgress* queueProgress = nullptr;
+  /// Queue progress owned directly by a fake teardown-test device when its fake API exposes event
+  /// entry points; destroyed before \ref device.
+  std::unique_ptr<VulkanQueueProgress> ownedTestQueueProgress;
+  /// Stall bound used by teardown fence waits; overridable in deterministic teardown tests.
+  std::chrono::milliseconds teardownStallTimeout = kTeardownStallTimeout;
 
   /// Holds image-state order through command encoding, native submit and commit or rollback.
   /// The native queue lock is taken only inside this lock, never the reverse.
@@ -1656,6 +1662,8 @@ struct VulkanDevice::Impl {
     BufferRecord staging;                            //!< Host-visible upload memory.
     uint32_t textureSlot = 0;  //!< Destination slot, until its texture is retired.
     std::optional<TextureRecord> retiredTexture;  //!< Destination released by the caller.
+    /// Event the upload's command buffer sets as it finishes; see \ref queueProgress.
+    VkEvent progressEvent = VK_NULL_HANDLE;
   };
 
   std::vector<PendingUpload> pendingUploads;  //!< Uploads awaiting fence-confirmed cleanup.
@@ -1667,6 +1675,7 @@ struct VulkanDevice::Impl {
 
   /// Releases one completed upload and its optional retired destination.
   void releaseUpload(PendingUpload& upload) {
+    releaseUploadProgressEvent(upload.progressEvent, /*submitted=*/true);
     destroyUploadObjects(upload.fence, upload.commandBuffer, upload.staging);
     if (upload.retiredTexture) {
       destroyTextureRecord(*upload.retiredTexture);
@@ -2139,7 +2148,7 @@ struct VulkanDevice::Impl {
     const VkResult result =
         WaitForFencesWhileQueueProgresses(*api, device, std::span(&fence, 1),
                                           executionUncertain ? nullptr : queueProgress,
-                                          /*rootLoss=*/nullptr, kTeardownStallTimeout)
+                                          /*rootLoss=*/nullptr, teardownStallTimeout)
             .result;
     if (result == VK_ERROR_DEVICE_LOST) {
       recordDeviceLoss("teardown fence wait reported device loss");
@@ -2282,6 +2291,8 @@ struct VulkanDevice::Impl {
       destroyDebugMessenger();
       nativeRoot.reset();
     } else {
+      ownedTestQueueProgress.reset();
+      queueProgress = nullptr;
       if (device != VK_NULL_HANDLE) {
         api->vkDestroyDevice(device, nullptr);
       }
@@ -2646,19 +2657,44 @@ struct VulkanDevice::Impl {
                                const TexelCopyBufferLayout& dataLayout, const Extent2d& writeSize,
                                const Origin2d& destinationOrigin);
 
+  /// Begins, records (including its queue-progress event), and ends a staged upload command buffer.
+  /// @param commandBuffer Allocated upload command buffer.
+  /// @param textureSlot Slot of the destination texture.
+  /// @param texture Destination texture record.
+  /// @param stagingBuffer Buffer holding the upload bytes.
+  /// @param dataLayout Row layout of the upload bytes.
+  /// @param writeSize Destination extent in texels.
+  /// @param destinationOrigin Top-left destination texel the copy writes to.
+  /// @param progressEvent Receives the acquired queue-progress event, or null.
+  Status recordTextureUploadCommandBuffer(VkCommandBuffer commandBuffer, uint32_t textureSlot,
+                                          const TextureRecord& texture, VkBuffer stagingBuffer,
+                                          const TexelCopyBufferLayout& dataLayout,
+                                          const Extent2d& writeSize,
+                                          const Origin2d& destinationOrigin,
+                                          VkEvent& progressEvent);
+
+  /// Returns an upload's queue-progress event to \ref queueProgress, retiring it if submitted or
+  /// releasing it unsubmitted otherwise.
+  /// @param progressEvent Event handle to release; cleared to `VK_NULL_HANDLE`.
+  /// @param submitted Whether the queue accepted the upload submission.
+  void releaseUploadProgressEvent(VkEvent& progressEvent, bool submitted);
+
   /// Retains accepted upload objects on an unproven wait, otherwise releases them.
   /// @param slotIndex Destination texture slot. @param commandBuffer Recorded upload.
   /// @param fence Receives the upload fence. @param staging Upload staging allocation.
+  /// @param progressEvent Queue-progress event recorded in \p commandBuffer, or null.
   /// @param reachedQueue Receives whether committed image transitions must be preserved.
   Status finishTextureUpload(uint32_t slotIndex, VkCommandBuffer commandBuffer, VkFence& fence,
-                             BufferRecord& staging, bool& reachedQueue);
+                             BufferRecord& staging, VkEvent progressEvent, bool& reachedQueue);
 
   /// Creates \p fence, submits \p commandBuffer on it, and waits for completion.
   /// @param commandBuffer Recorded upload command buffer. @param fence Receives the created fence.
+  /// @param progressEvent Queue-progress event recorded in \p commandBuffer, or null.
   /// @param objectsStillInUse Receives whether upload objects must remain alive.
   /// @param reachedQueue Receives whether the queue accepted the upload.
   Status submitAndWaitTextureUpload(VkCommandBuffer commandBuffer, VkFence& fence,
-                                    bool& objectsStillInUse, bool& reachedQueue);
+                                    VkEvent progressEvent, bool& objectsStillInUse,
+                                    bool& reachedQueue);
 
   /// Waits for the upload fence \p fence. The wait ends early when a device over the root
   /// declares the root lost, and anything but a signalled fence leaves the upload's objects owned.
@@ -3021,6 +3057,20 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateForTeardownTest(
   std::memcpy(&result->impl_->instance, &instanceHandle, sizeof(instanceHandle));
   std::memcpy(&result->impl_->device, &deviceHandle, sizeof(deviceHandle));
   std::memcpy(&result->impl_->commandPool, &commandPoolHandle, sizeof(commandPoolHandle));
+  result->impl_->memoryProperties.memoryTypeCount = 1;
+  result->impl_->memoryProperties.memoryTypes[0].propertyFlags =
+      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  result->impl_->bufferAllocator =
+      std::make_unique<DedicatedBufferAllocator>(result->impl_->memoryProperties);
+  if (result->impl_->api->vkCreateEvent != nullptr &&
+      result->impl_->api->vkDestroyEvent != nullptr &&
+      result->impl_->api->vkResetEvent != nullptr &&
+      result->impl_->api->vkGetEventStatus != nullptr) {
+    result->impl_->ownedTestQueueProgress =
+        std::make_unique<VulkanQueueProgress>(*result->impl_->api, result->impl_->device);
+    result->impl_->queueProgress = result->impl_->ownedTestQueueProgress.get();
+  }
   return result;
 }
 
@@ -3061,6 +3111,10 @@ bool VulkanDevice::CreateNativeObjectsForPresentationTest(
 
 void VulkanDevice::attachSurfaceForTeardownTest(std::unique_ptr<VulkanSwapchain> surface) {
   impl_->surfaces.push_back(std::move(surface));
+}
+
+void VulkanDevice::setTeardownStallTimeoutForTest(std::chrono::milliseconds timeout) {
+  impl_->teardownStallTimeout = timeout;
 }
 
 void VulkanDevice::attachWorkForTeardownTest(bool upload, uint64_t fenceHandle,
@@ -4341,7 +4395,52 @@ void VulkanDevice::Impl::recordTextureUploadCopy(VkCommandBuffer commandBuffer,
   }
 }
 
+void VulkanDevice::Impl::releaseUploadProgressEvent(VkEvent& progressEvent, bool submitted) {
+  if (queueProgress == nullptr || progressEvent == VK_NULL_HANDLE) {
+    return;
+  }
+  if (submitted) {
+    queueProgress->retire(std::span(&progressEvent, 1));
+  } else {
+    queueProgress->releaseUnsubmitted(std::span(&progressEvent, 1));
+  }
+  progressEvent = VK_NULL_HANDLE;
+}
+
+Status VulkanDevice::Impl::recordTextureUploadCommandBuffer(
+    VkCommandBuffer commandBuffer, uint32_t textureSlot, const TextureRecord& texture,
+    VkBuffer stagingBuffer, const TexelCopyBufferLayout& dataLayout, const Extent2d& writeSize,
+    const Origin2d& destinationOrigin, VkEvent& progressEvent) {
+  VkCommandBufferBeginInfo beginInfo = {};
+  beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+  beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  if (const VkResult result = api->vkBeginCommandBuffer(commandBuffer, &beginInfo);
+      result != VK_SUCCESS) {
+    return VkError("vkBeginCommandBuffer", result);
+  }
+
+  recordTextureUploadCopy(commandBuffer, textureSlot, texture, stagingBuffer, dataLayout, writeSize,
+                          destinationOrigin);
+
+  if (queueProgress != nullptr) {
+    // Set once the staged copy finishes, so waits behind this upload and sequential upload-fence
+    // waits at teardown see the queue advance.
+    Result<VkEvent> eventResult = queueProgress->acquire();
+    if (eventResult.hasError()) {
+      return std::move(eventResult).error();
+    }
+    progressEvent = eventResult.result();
+    api->vkCmdSetEvent(commandBuffer, progressEvent, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+  }
+
+  if (const VkResult result = api->vkEndCommandBuffer(commandBuffer); result != VK_SUCCESS) {
+    return VkError("vkEndCommandBuffer", result);
+  }
+  return OkStatus();
+}
+
 Status VulkanDevice::Impl::submitAndWaitTextureUpload(VkCommandBuffer commandBuffer, VkFence& fence,
+                                                      VkEvent progressEvent,
                                                       bool& objectsStillInUse, bool& reachedQueue) {
   VkFenceCreateInfo fenceInfo = {};
   fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
@@ -4350,7 +4449,11 @@ Status VulkanDevice::Impl::submitAndWaitTextureUpload(VkCommandBuffer commandBuf
     return VkError("vkCreateFence", result);
   }
 
-  if (const VkResult result = submitToQueue({&commandBuffer, 1}, fence); result != VK_SUCCESS) {
+  const std::span<const VkEvent> progressEvents = progressEvent != VK_NULL_HANDLE
+                                                      ? std::span<const VkEvent>(&progressEvent, 1)
+                                                      : std::span<const VkEvent>{};
+  if (const VkResult result = submitToQueue({&commandBuffer, 1}, fence, {}, progressEvents);
+      result != VK_SUCCESS) {
     if (!SubmissionWasRejected(result) &&
         !drainAfterDeviceLoss(result, "vkQueueSubmit (writeTexture)")) {
       objectsStillInUse = true;
@@ -4399,14 +4502,18 @@ Status VulkanDevice::Impl::waitForTextureUpload(VkFence fence, bool& objectsStil
 
 Status VulkanDevice::Impl::finishTextureUpload(uint32_t slotIndex, VkCommandBuffer commandBuffer,
                                                VkFence& fence, BufferRecord& staging,
-                                               bool& reachedQueue) {
-  const auto cleanup = [&] { destroyUploadObjects(fence, commandBuffer, staging); };
+                                               VkEvent progressEvent, bool& reachedQueue) {
+  const auto cleanup = [&] {
+    releaseUploadProgressEvent(progressEvent, reachedQueue);
+    destroyUploadObjects(fence, commandBuffer, staging);
+  };
   bool objectsStillInUse = false;
-  const Status submitStatus =
-      submitAndWaitTextureUpload(commandBuffer, fence, objectsStillInUse, reachedQueue);
+  const Status submitStatus = submitAndWaitTextureUpload(commandBuffer, fence, progressEvent,
+                                                         objectsStillInUse, reachedQueue);
   if (submitStatus.hasError()) {
     if (objectsStillInUse) {
-      pendingUploads.push_back({fence, commandBuffer, staging, slotIndex, std::nullopt});
+      pendingUploads.push_back(
+          {fence, commandBuffer, staging, slotIndex, std::nullopt, progressEvent});
     } else {
       cleanup();
     }
@@ -4462,7 +4569,11 @@ Status VulkanDevice::onWriteTexture(uint32_t slotIndex, std::span<const uint8_t>
   // Fail-closed cleanup for every early return below.
   VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
   VkFence fence = VK_NULL_HANDLE;
-  const auto cleanup = [&]() { impl.destroyUploadObjects(fence, commandBuffer, staging); };
+  VkEvent progressEvent = VK_NULL_HANDLE;
+  const auto cleanup = [&]() {
+    impl.releaseUploadProgressEvent(progressEvent, /*submitted=*/false);
+    impl.destroyUploadObjects(fence, commandBuffer, staging);
+  };
 
   Result<VkCommandBuffer> commandBufferResult = impl.allocateCommandBuffer();
   if (commandBufferResult.hasError()) {
@@ -4470,15 +4581,6 @@ Status VulkanDevice::onWriteTexture(uint32_t slotIndex, std::span<const uint8_t>
     return std::move(commandBufferResult).error();
   }
   commandBuffer = commandBufferResult.result();
-
-  VkCommandBufferBeginInfo beginInfo = {};
-  beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-  beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  if (const VkResult result = impl_->api->vkBeginCommandBuffer(commandBuffer, &beginInfo);
-      result != VK_SUCCESS) {
-    cleanup();
-    return VkError("vkBeginCommandBuffer", result);
-  }
 
   // Accepted submissions retain their transitions even if the wait fails. Unsubmitted work is
   // discarded. Device loss makes layouts undefined and blocks later use through the error latch.
@@ -4495,12 +4597,12 @@ Status VulkanDevice::onWriteTexture(uint32_t slotIndex, std::span<const uint8_t>
     }
   } stagedUploadGuard{&impl, false};
 
-  impl.recordTextureUploadCopy(commandBuffer, slotIndex, *texture, staging.buffer, dataLayout,
-                               writeSize, destinationOrigin);
-
-  if (const VkResult result = impl_->api->vkEndCommandBuffer(commandBuffer); result != VK_SUCCESS) {
+  if (Status status = impl.recordTextureUploadCommandBuffer(commandBuffer, slotIndex, *texture,
+                                                            staging.buffer, dataLayout, writeSize,
+                                                            destinationOrigin, progressEvent);
+      status.hasError()) {
     cleanup();
-    return VkError("vkEndCommandBuffer", result);
+    return status;
   }
 
   if (impl.uploadFailureMode == UploadFailureModeForTest::BeforeSubmit) {
@@ -4511,7 +4613,7 @@ Status VulkanDevice::onWriteTexture(uint32_t slotIndex, std::span<const uint8_t>
     return GpuError{GpuErrorType::InvalidState, "writeTexture: injected pre-submit failure"};
   }
 
-  return impl.finishTextureUpload(slotIndex, commandBuffer, fence, staging,
+  return impl.finishTextureUpload(slotIndex, commandBuffer, fence, staging, progressEvent,
                                   stagedUploadGuard.reachedQueue);
 }
 
