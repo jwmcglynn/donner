@@ -597,6 +597,265 @@ TEST_F(RendererRegressionTests, MarkerWithZeroSizeViewBoxDrawsNothing) {
   }
 }
 
+TEST_F(RendererRegressionTests, FeTurbulenceStitchTilesMatchesFilterEffectsReference) {
+  // Independent implementation of the W3C Filter Effects Level 1 section 9.21 reference C code.
+  struct ReferenceTurbulence {
+    enum : int { kB = 0x100, kN = 0x1000 };
+    int lattice[kB + kB + 2]{};
+    double grad[4][kB + kB + 2][2]{};
+
+    static int64_t nextRand(int64_t seed) {
+      constexpr int64_t kM = 2147483647;
+      constexpr int64_t kA = 16807;
+      constexpr int64_t kQ = 127773;
+      constexpr int64_t kR = 2836;
+      const int64_t r = kA * (seed % kQ) - kR * (seed / kQ);
+      return r <= 0 ? r + kM : r;
+    }
+
+    explicit ReferenceTurbulence(int64_t seed) {
+      if (seed <= 0) {
+        seed = -(seed % (2147483647LL - 1)) + 1;
+      }
+      for (int ch = 0; ch < 4; ++ch) {
+        for (int k = 0; k < kB; ++k) {
+          lattice[k] = k;
+          seed = nextRand(seed);
+          grad[ch][k][0] = static_cast<double>((seed % (kB + kB)) - kB) / static_cast<double>(kB);
+          seed = nextRand(seed);
+          grad[ch][k][1] = static_cast<double>((seed % (kB + kB)) - kB) / static_cast<double>(kB);
+          const double s =
+              std::sqrt(grad[ch][k][0] * grad[ch][k][0] + grad[ch][k][1] * grad[ch][k][1]);
+          if (s > 1e-10) {
+            grad[ch][k][0] /= s;
+            grad[ch][k][1] /= s;
+          }
+        }
+      }
+      for (int i = kB - 1; i > 0; --i) {
+        seed = nextRand(seed);
+        std::swap(lattice[i], lattice[static_cast<int>(seed % kB)]);
+      }
+      for (int i = 0; i < kB + 2; ++i) {
+        lattice[kB + i] = lattice[i];
+        for (int ch = 0; ch < 4; ++ch) {
+          grad[ch][kB + i][0] = grad[ch][i][0];
+          grad[ch][kB + i][1] = grad[ch][i][1];
+        }
+      }
+    }
+
+    double noise2(int ch, double x, double y, int sw, int sh, int wx, int wy) const {
+      const double tx = x + static_cast<double>(kN);
+      int bx0 = static_cast<int>(std::floor(tx));
+      int bx1 = bx0 + 1;
+      const double rx0 = tx - bx0;
+      const double rx1 = rx0 - 1.0;
+
+      const double ty = y + static_cast<double>(kN);
+      int by0 = static_cast<int>(std::floor(ty));
+      int by1 = by0 + 1;
+      const double ry0 = ty - by0;
+      const double ry1 = ry0 - 1.0;
+
+      if (bx0 >= wx) {
+        bx0 -= sw;
+      }
+      if (bx1 >= wx) {
+        bx1 -= sw;
+      }
+      if (by0 >= wy) {
+        by0 -= sh;
+      }
+      if (by1 >= wy) {
+        by1 -= sh;
+      }
+      bx0 &= 0xFF;
+      bx1 &= 0xFF;
+      by0 &= 0xFF;
+      by1 &= 0xFF;
+
+      const int i = lattice[bx0];
+      const int j = lattice[bx1];
+      const int b00 = lattice[i + by0];
+      const int b10 = lattice[j + by0];
+      const int b01 = lattice[i + by1];
+      const int b11 = lattice[j + by1];
+
+      const double sx = rx0 * rx0 * (3.0 - 2.0 * rx0);
+      const double sy = ry0 * ry0 * (3.0 - 2.0 * ry0);
+      const double u0 = grad[ch][b00][0] * rx0 + grad[ch][b00][1] * ry0;
+      const double v0 = grad[ch][b10][0] * rx1 + grad[ch][b10][1] * ry0;
+      const double a = u0 + sx * (v0 - u0);
+      const double u1 = grad[ch][b01][0] * rx0 + grad[ch][b01][1] * ry1;
+      const double v1 = grad[ch][b11][0] * rx1 + grad[ch][b11][1] * ry1;
+      const double b = u1 + sx * (v1 - u1);
+      return a + sy * (b - a);
+    }
+
+    std::array<uint8_t, 4> evalStitched(double x, double y, double baseFreqX, double baseFreqY,
+                                        int octaves, double tileX, double tileY, double tileW,
+                                        double tileH) const {
+      const auto adjust = [](double f, double extent) {
+        const double lo = std::floor(extent * f) / extent;
+        const double hi = std::ceil(extent * f) / extent;
+        return (lo > 0.0 && f / lo < hi / f) ? lo : hi;
+      };
+      double fx = adjust(baseFreqX, tileW);
+      double fy = adjust(baseFreqY, tileH);
+      int sw = static_cast<int>(tileW * fx + 0.5);
+      int wx = static_cast<int>(std::floor(tileX * fx)) + kN + sw;
+      int sh = static_cast<int>(tileH * fy + 0.5);
+      int wy = static_cast<int>(std::floor(tileY * fy)) + kN + sh;
+
+      double sum[4] = {0, 0, 0, 0};
+      double ratio = 1.0;
+      for (int oct = 0; oct < octaves; ++oct) {
+        for (int ch = 0; ch < 4; ++ch) {
+          sum[ch] += std::abs(noise2(ch, x * fx, y * fy, sw, sh, wx, wy)) / ratio;
+        }
+        fx *= 2.0;
+        fy *= 2.0;
+        ratio *= 2.0;
+        sw *= 2;
+        wx = 2 * wx - kN;
+        sh *= 2;
+        wy = 2 * wy - kN;
+      }
+      std::array<uint8_t, 4> rgba{};
+      for (int ch = 0; ch < 4; ++ch) {
+        const double clamped = std::clamp(sum[ch] * 255.0, 0.0, 255.0);
+        rgba[ch] = static_cast<uint8_t>(clamped + 0.5);
+      }
+      return rgba;
+    }
+  };
+
+  // Same geometry and frequency as filters/feTurbulence/stitchTiles=stitch.svg: rect at (50, 50)
+  // size 100x100 gives default filter region (40, 40) size 120x120. With baseFrequency=0.03,
+  // 120 * 0.03 = 3.6 adjusts to 4/120 = 1/30 and tile origin x=40 shifts wrapX by floor(40/30)=1.
+  SVGDocument doc = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+      <filter id="f" color-interpolation-filters="sRGB">
+        <feTurbulence baseFrequency="0.03" numOctaves="3" seed="0" stitchTiles="stitch"/>
+      </filter>
+      <rect x="50" y="50" width="100" height="100" filter="url(#f)"/>
+    </svg>
+  )svg");
+
+  const RendererBitmap rendered = RenderDocumentWithBackend(doc, ActiveRendererBackend());
+  ASSERT_EQ(rendered.dimensions, Vector2i(200, 200));
+
+  const ReferenceTurbulence ref(0);
+  // Reference periodicity check: opposite tile edges (x=40 vs x=160, y=40 vs y=160) are identical.
+  EXPECT_EQ(ref.evalStitched(40.0, 77.0, 0.03, 0.03, 3, 40.0, 40.0, 120.0, 120.0),
+            ref.evalStitched(160.0, 77.0, 0.03, 0.03, 3, 40.0, 40.0, 120.0, 120.0));
+  EXPECT_EQ(ref.evalStitched(83.0, 40.0, 0.03, 0.03, 3, 40.0, 40.0, 120.0, 120.0),
+            ref.evalStitched(83.0, 160.0, 0.03, 0.03, 3, 40.0, 40.0, 120.0, 120.0));
+
+  // Build the full 200x200 reference bitmap (straight alpha, matching takeSnapshot) and compare
+  // the entire frame with CompareBitmapToBitmap so any divergence produces an inspectable diff PNG.
+  RendererBitmap expected;
+  expected.dimensions = Vector2i(200, 200);
+  expected.rowBytes = 200u * 4u;
+  expected.pixels.assign(200u * 200u * 4u, 0u);
+  for (int py = 40; py < 160; ++py) {
+    for (int px = 40; px < 160; ++px) {
+      const std::array<uint8_t, 4> rgba =
+          ref.evalStitched(static_cast<double>(px), static_cast<double>(py), 0.03, 0.03, 3, 40.0,
+                           40.0, 120.0, 120.0);
+      const size_t off = static_cast<size_t>(py) * expected.rowBytes + static_cast<size_t>(px) * 4u;
+      expected.pixels[off + 0] = rgba[0];
+      expected.pixels[off + 1] = rgba[1];
+      expected.pixels[off + 2] = rgba[2];
+      expected.pixels[off + 3] = rgba[3];
+    }
+  }
+  // Allow +/-1 rounding between double-precision reference and f32/premultiplied render paths,
+  // with zero mismatched pixels beyond that threshold.
+  editor::tests::CompareBitmapToBitmap(rendered, expected, "fe_turbulence_stitch_tiles_reference",
+                                       editor::tests::ApprovedPixelToleranceParams(0.02f, 0, true));
+
+  // Left/right and top/bottom tile seams are continuous (adjacent pixels across the wrap boundary
+  // differ smoothly rather than jumping discontinuously).
+  for (int y = 50; y <= 140; y += 30) {
+    const auto rightPx = PixelAt(rendered, 159, y);
+    EXPECT_THAT(PixelAt(rendered, 40, y),
+                test::Rgba(test::Near(rightPx[0], 16), test::Near(rightPx[1], 16),
+                           test::Near(rightPx[2], 16), test::Near(rightPx[3], 16)))
+        << "Horizontal tile seam discontinuity at y=" << y;
+  }
+  for (int x = 50; x <= 140; x += 30) {
+    const auto bottomPx = PixelAt(rendered, x, 159);
+    EXPECT_THAT(PixelAt(rendered, x, 40),
+                test::Rgba(test::Near(bottomPx[0], 16), test::Near(bottomPx[1], 16),
+                           test::Near(bottomPx[2], 16), test::Near(bottomPx[3], 16)))
+        << "Vertical tile seam discontinuity at x=" << x;
+  }
+}
+
+TEST_F(RendererRegressionTests, FeTurbulenceStitchTilesEdgeCasesAndRotated) {
+  // baseFrequency=0 with stitchTiles="stitch" must match stitchTiles="noStitch".
+  SVGDocument zeroFreqStitch = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <filter id="f" color-interpolation-filters="sRGB">
+        <feTurbulence baseFrequency="0" numOctaves="2" seed="3" stitchTiles="stitch"/>
+      </filter>
+      <rect x="8" y="8" width="48" height="48" filter="url(#f)"/>
+    </svg>
+  )svg");
+  SVGDocument zeroFreqNoStitch = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <filter id="f" color-interpolation-filters="sRGB">
+        <feTurbulence baseFrequency="0" numOctaves="2" seed="3" stitchTiles="noStitch"/>
+      </filter>
+      <rect x="8" y="8" width="48" height="48" filter="url(#f)"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithBackend(zeroFreqStitch, ActiveRendererBackend()),
+      RenderDocumentWithBackend(zeroFreqNoStitch, ActiveRendererBackend()),
+      "fe_turbulence_zero_freq_stitch_matches_no_stitch",
+      editor::tests::PixelmatchIdentityParams());
+
+  // High-octave + high-frequency stitching must not overflow or fail on either backend.
+  SVGDocument highOctave = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+      <filter id="f" color-interpolation-filters="sRGB">
+        <feTurbulence baseFrequency="1024" numOctaves="16" seed="1" stitchTiles="stitch"/>
+      </filter>
+      <rect x="4" y="4" width="24" height="24" filter="url(#f)"/>
+    </svg>
+  )svg");
+  const RendererBitmap highOctaveBitmap =
+      RenderDocumentWithBackend(highOctave, ActiveRendererBackend());
+  EXPECT_EQ(highOctaveBitmap.dimensions, Vector2i(32, 32));
+  EXPECT_GT(test::CountNonTransparentPixels(highOctaveBitmap), 0u);
+
+  // Rotated + scaled stitchTiles="stitch" uses user-space filterRegion on both CPU and Geode,
+  // producing matching output across backends.
+  constexpr std::string_view kRotatedSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120">
+      <filter id="f" color-interpolation-filters="sRGB">
+        <feTurbulence baseFrequency="0.05" numOctaves="2" seed="5" stitchTiles="stitch"/>
+      </filter>
+      <g transform="rotate(25 60 60) scale(1.2 0.8)">
+        <rect x="25" y="25" width="70" height="70" filter="url(#f)"/>
+      </g>
+    </svg>
+  )svg";
+  SVGDocument rotated = ParseSvg(kRotatedSvg);
+  const RendererBitmap rotatedBitmap = RenderDocumentWithBackend(rotated, ActiveRendererBackend());
+  ASSERT_EQ(rotatedBitmap.dimensions, Vector2i(120, 120));
+  if (ActiveRendererBackend() != RendererBackend::TinySkia) {
+    SVGDocument rotatedCpu = ParseSvg(kRotatedSvg);
+    editor::tests::CompareBitmapToBitmap(
+        rotatedBitmap, RenderDocumentWithBackend(rotatedCpu, RendererBackend::TinySkia),
+        "fe_turbulence_rotated_stitch_parity",
+        editor::tests::ApprovedPixelToleranceParams(0.05f, 32, true));
+  }
+}
+
 RendererBitmap RenderReferenceRadial(std::string_view attributes, bool singleStop = false) {
   return RenderReferenceContract(
       std::string(R"svg(<radialGradient id="g" )svg") + std::string(attributes) +

@@ -100,9 +100,11 @@ struct Scenario {
   double seed;
   bool stitchTiles;
   std::array<double, 6> filterFromDevice;
+  double tileX = 0.0;
+  double tileY = 0.0;
 };
 
-inline const std::array<Scenario, 5> kScenarios{{
+inline const std::array<Scenario, 6> kScenarios{{
     {"turbulence_seed_1_octave_1",
      tiny_skia::filter::TurbulenceType::Turbulence,
      0.125,
@@ -143,6 +145,16 @@ inline const std::array<Scenario, 5> kScenarios{{
      5,
      false,
      {1, 0, 0, 1, -24.0, -18.0}},
+    {"turbulence_stitched_nonzero_origin",
+     tiny_skia::filter::TurbulenceType::Turbulence,
+     0.13,
+     0.09,
+     3,
+     7,
+     true,
+     {1, 0, 0, 1, 40.0, 25.0},
+     40.0,
+     25.0},
 }};
 
 }  // namespace turbulence_details
@@ -197,14 +209,17 @@ void CheckTurbulenceStorage(DeviceType& device, const shader::CompiledShaderView
     auto outputView = device.createTextureView(output.result(), TextureViewDescriptor{"output"});
     ASSERT_THAT(outputView, HasResult());
 
-    const Params params{static_cast<float>(scenario.baseFrequencyX),
-                        static_cast<float>(scenario.baseFrequencyY),
+    const auto stitchSetup = shader::programs::ComputeTurbulenceStitchSetup(
+        scenario.baseFrequencyX, scenario.baseFrequencyY, scenario.stitchTiles, scenario.tileX,
+        scenario.tileY, static_cast<double>(kWidth), static_cast<double>(kHeight));
+    const Params params{static_cast<float>(stitchSetup.freqX),
+                        static_cast<float>(stitchSetup.freqY),
                         scenario.numOctaves,
                         static_cast<int32_t>(std::round(scenario.seed)),
                         scenario.stitchTiles ? 1u : 0u,
                         scenario.type == tiny_skia::filter::TurbulenceType::Turbulence ? 1u : 0u,
-                        static_cast<float>(kWidth),
-                        static_cast<float>(kHeight),
+                        stitchSetup.stitchWidth,
+                        stitchSetup.stitchHeight,
                         static_cast<float>(scenario.filterFromDevice[0]),
                         static_cast<float>(scenario.filterFromDevice[1]),
                         static_cast<float>(scenario.filterFromDevice[2]),
@@ -212,7 +227,9 @@ void CheckTurbulenceStorage(DeviceType& device, const shader::CompiledShaderView
                         static_cast<float>(scenario.filterFromDevice[4]),
                         static_cast<float>(scenario.filterFromDevice[5]),
                         0,
-                        0};
+                        0,
+                        stitchSetup.stitchWrapX,
+                        stitchSetup.stitchWrapY};
     const Tables tables = BuildTables(scenario.seed);
     auto paramsBuffer = device.createBuffer(BufferDescriptor{
         "turbulence params", sizeof(params), BufferUsage::Storage | BufferUsage::CopyDst});
@@ -278,8 +295,10 @@ void CheckTurbulenceStorage(DeviceType& device, const shader::CompiledShaderView
     cpuParams.numOctaves = scenario.numOctaves;
     cpuParams.seed = scenario.seed;
     cpuParams.stitchTiles = scenario.stitchTiles;
-    cpuParams.tileWidth = kWidth;
-    cpuParams.tileHeight = kHeight;
+    cpuParams.tileX = scenario.tileX;
+    cpuParams.tileY = scenario.tileY;
+    cpuParams.tileWidth = static_cast<double>(kWidth);
+    cpuParams.tileHeight = static_cast<double>(kHeight);
     cpuParams.filterFromDeviceA = scenario.filterFromDevice[0];
     cpuParams.filterFromDeviceB = scenario.filterFromDevice[1];
     cpuParams.filterFromDeviceC = scenario.filterFromDevice[2];

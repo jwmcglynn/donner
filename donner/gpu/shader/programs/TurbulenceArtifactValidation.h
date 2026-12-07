@@ -37,10 +37,12 @@ consteval bool ValidateTurbulenceArtifact() {
                                      sizeof(TurbulenceParams::stitchTiles), ShaderScalarType::U32));
   static_assert(shader.matchesMember("params", "typeFlag", offsetof(TurbulenceParams, typeFlag),
                                      sizeof(TurbulenceParams::typeFlag), ShaderScalarType::U32));
-  static_assert(shader.matchesMember("params", "tileWidth", offsetof(TurbulenceParams, tileWidth),
-                                     sizeof(TurbulenceParams::tileWidth), ShaderScalarType::F32));
-  static_assert(shader.matchesMember("params", "tileHeight", offsetof(TurbulenceParams, tileHeight),
-                                     sizeof(TurbulenceParams::tileHeight), ShaderScalarType::F32));
+  static_assert(shader.matchesMember("params", "stitchWidth",
+                                     offsetof(TurbulenceParams, stitchWidth),
+                                     sizeof(TurbulenceParams::stitchWidth), ShaderScalarType::I32));
+  static_assert(
+      shader.matchesMember("params", "stitchHeight", offsetof(TurbulenceParams, stitchHeight),
+                           sizeof(TurbulenceParams::stitchHeight), ShaderScalarType::I32));
   static_assert(shader.matchesMember(
       "params", "filterFromDeviceA", offsetof(TurbulenceParams, filterFromDeviceA),
       sizeof(TurbulenceParams::filterFromDeviceA), ShaderScalarType::F32));
@@ -65,6 +67,12 @@ consteval bool ValidateTurbulenceArtifact() {
   static_assert(
       shader.matchesMember("params", "deviceOriginY", offsetof(TurbulenceParams, deviceOriginY),
                            sizeof(TurbulenceParams::deviceOriginY), ShaderScalarType::I32));
+  static_assert(shader.matchesMember("params", "stitchWrapX",
+                                     offsetof(TurbulenceParams, stitchWrapX),
+                                     sizeof(TurbulenceParams::stitchWrapX), ShaderScalarType::I32));
+  static_assert(shader.matchesMember("params", "stitchWrapY",
+                                     offsetof(TurbulenceParams, stitchWrapY),
+                                     sizeof(TurbulenceParams::stitchWrapY), ShaderScalarType::I32));
   static_assert(shader.matchesMember("tables", "lattice", offsetof(TurbulenceTables, lattice),
                                      sizeof(TurbulenceTables::lattice), ShaderScalarType::I32, 1,
                                      kTurbulenceTableSize, 4));

@@ -11,8 +11,8 @@ inline constexpr wgsl::SourceText kTurbulenceSource{R"wgsl(struct TurbulencePara
   seed: i32,
   stitchTiles: u32,
   typeFlag: u32,
-  tileWidth: f32,
-  tileHeight: f32,
+  stitchWidth: i32,
+  stitchHeight: i32,
   filterFromDeviceA: f32,
   filterFromDeviceB: f32,
   filterFromDeviceC: f32,
@@ -21,6 +21,8 @@ inline constexpr wgsl::SourceText kTurbulenceSource{R"wgsl(struct TurbulencePara
   filterFromDeviceF: f32,
   deviceOriginX: i32,
   deviceOriginY: i32,
+  stitchWrapX: i32,
+  stitchWrapY: i32,
 }
 
 struct TurbulenceTables {
@@ -39,6 +41,20 @@ fn s_curve(t: f32) -> f32 {
 
 fn lerp_f(t: f32, a: f32, b: f32) -> f32 {
   return (a + (t * (b - a)));
+}
+
+fn advance_stitch_dim(dim: i32) -> i32 {
+  if ((dim <= 1073741823i)) {
+    return (dim * 2i);
+  }
+  return dim;
+}
+
+fn advance_stitch_wrap(wrap: i32) -> i32 {
+  if (((wrap >= -1073739776i) && (wrap <= 1073741823i))) {
+    return ((2i * wrap) - 4096i);
+  }
+  return wrap;
 }
 
 fn noise2(channel: i32, x: f32, y: f32, stitchWidth: i32, stitchHeight: i32, wrapX: i32, wrapY: i32, stitchTiles: u32) -> f32 {
@@ -103,19 +119,13 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
   var frequencyX: f32 = params.baseFreqX;
   var frequencyY: f32 = params.baseFreqY;
   var inverseRatio: f32 = 1f;
+  var stitchWidth: i32 = params.stitchWidth;
+  var stitchHeight: i32 = params.stitchHeight;
+  var wrapX: i32 = params.stitchWrapX;
+  var wrapY: i32 = params.stitchWrapY;
   for (var octave: i32 = 0i; (octave < params.numOctaves); octave = (octave + 1i)) {
     let nx = (ux * frequencyX);
     let ny = (uy * frequencyY);
-    var stitchWidth: i32 = i32((params.tileWidth * frequencyX));
-    var stitchHeight: i32 = i32((params.tileHeight * frequencyY));
-    if ((stitchWidth < 1i)) {
-      stitchWidth = 1i;
-    }
-    if ((stitchHeight < 1i)) {
-      stitchHeight = 1i;
-    }
-    let wrapX = (stitchWidth + 4096i);
-    let wrapY = (stitchHeight + 4096i);
     var noise: vec4<f32> = vec4<f32>(noise2(0i, nx, ny, stitchWidth, stitchHeight, wrapX, wrapY, params.stitchTiles), noise2(1i, nx, ny, stitchWidth, stitchHeight, wrapX, wrapY, params.stitchTiles), noise2(2i, nx, ny, stitchWidth, stitchHeight, wrapX, wrapY, params.stitchTiles), noise2(3i, nx, ny, stitchWidth, stitchHeight, wrapX, wrapY, params.stitchTiles));
     if ((params.typeFlag == 1u)) {
       noise = abs(noise);
@@ -124,6 +134,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     frequencyX = (frequencyX * 2f);
     frequencyY = (frequencyY * 2f);
     inverseRatio = (inverseRatio * 0.5f);
+    if ((params.stitchTiles == 1u)) {
+      stitchWidth = advance_stitch_dim(stitchWidth);
+      wrapX = advance_stitch_wrap(wrapX);
+      stitchHeight = advance_stitch_dim(stitchHeight);
+      wrapY = advance_stitch_wrap(wrapY);
+    }
   }
   var rgba: vec4<f32> = vec4<f32>(0f);
   if ((params.typeFlag == 0u)) {

@@ -481,8 +481,25 @@ tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::Turbulence& primiti
   turbulence.params.numOctaves = primitive.numOctaves;
   turbulence.params.seed = primitive.seed;
   turbulence.params.stitchTiles = primitive.stitchTiles;
-  turbulence.params.tileWidth = state.context.outputWidth;
-  turbulence.params.tileHeight = state.context.outputHeight;
+  if (state.node.userSpaceSubregion.has_value()) {
+    turbulence.params.tileX = state.node.userSpaceSubregion->x;
+    turbulence.params.tileY = state.node.userSpaceSubregion->y;
+    turbulence.params.tileWidth = state.node.userSpaceSubregion->w;
+    turbulence.params.tileHeight = state.node.userSpaceSubregion->h;
+  } else {
+    const Box2d tileRect = state.context.filterRegion.value_or(state.context.primitiveUnitsBounds);
+    if (tileRect.width() > 0.0 && tileRect.height() > 0.0) {
+      turbulence.params.tileX = tileRect.topLeft.x;
+      turbulence.params.tileY = tileRect.topLeft.y;
+      turbulence.params.tileWidth = tileRect.width();
+      turbulence.params.tileHeight = tileRect.height();
+    } else {
+      turbulence.params.tileX = 0.0;
+      turbulence.params.tileY = 0.0;
+      turbulence.params.tileWidth = static_cast<double>(state.context.outputWidth);
+      turbulence.params.tileHeight = static_cast<double>(state.context.outputHeight);
+    }
+  }
 
   const double a = state.context.deviceFromFilter.data[0];
   const double b = state.context.deviceFromFilter.data[1];

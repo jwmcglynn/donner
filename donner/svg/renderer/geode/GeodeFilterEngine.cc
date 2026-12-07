@@ -880,23 +880,28 @@ void generateTurbulenceTables(double seedVal, TurbulenceTables& tables) {
 }
 
 TurbulenceParams makeTurbulenceParams(
-    gpu::Extent2d stitchExtent, Vector2d deviceOrigin,
+    const Box2d& stitchTileRect, Vector2d deviceOrigin,
     const svg::components::filter_primitive::Turbulence& primitive,
     const Transform2d& deviceFromFilter, double baseFrequencyX, double baseFrequencyY,
     double seed) {
+  const auto stitchSetup = gpu::shader::programs::ComputeTurbulenceStitchSetup(
+      baseFrequencyX, baseFrequencyY, primitive.stitchTiles, stitchTileRect.topLeft.x,
+      stitchTileRect.topLeft.y, stitchTileRect.width(), stitchTileRect.height());
   TurbulenceParams params{};
-  params.baseFreqX = static_cast<float>(baseFrequencyX);
-  params.baseFreqY = static_cast<float>(baseFrequencyY);
-  params.numOctaves = primitive.numOctaves;
+  params.baseFreqX = static_cast<float>(stitchSetup.freqX);
+  params.baseFreqY = static_cast<float>(stitchSetup.freqY);
+  params.numOctaves = std::clamp(primitive.numOctaves, 0, 24);
   params.seed = boundedRoundedInt32(seed, std::numeric_limits<int32_t>::min(),
                                     std::numeric_limits<int32_t>::max());
   params.stitchTiles = primitive.stitchTiles ? 1u : 0u;
   params.typeFlag =
       primitive.type == svg::components::filter_primitive::Turbulence::Type::Turbulence ? 1u : 0u;
-  params.tileWidth = static_cast<float>(stitchExtent.width);
-  params.tileHeight = static_cast<float>(stitchExtent.height);
+  params.stitchWidth = stitchSetup.stitchWidth;
+  params.stitchHeight = stitchSetup.stitchHeight;
   params.deviceOriginX = static_cast<int32_t>(deviceOrigin.x);
   params.deviceOriginY = static_cast<int32_t>(deviceOrigin.y);
+  params.stitchWrapX = stitchSetup.stitchWrapX;
+  params.stitchWrapY = stitchSetup.stitchWrapY;
 
   static constexpr double kMaximumTransformCoefficient = 1.0e6;
   const auto boundedCoefficient = [](double value) -> float {
@@ -2661,9 +2666,13 @@ FilterTexture FilterNodeExecution::apply(const fp::ConvolveMatrix& primitive) {
 }
 
 FilterTexture FilterNodeExecution::apply(const fp::Turbulence& primitive) {
+  const Box2d stitchTileRect =
+      (subregion.width() > 0.0 && subregion.height() > 0.0)
+          ? subregion
+          : Box2d::FromXYWH(0.0, 0.0, static_cast<double>(execution.rasterExtent.width),
+                            static_cast<double>(execution.rasterExtent.height));
   return engine.applyTurbulence(arena, input.width(), input.height(), primitive,
-                                coordinates.deviceFromFilter, execution.tileOrigin,
-                                execution.rasterExtent);
+                                coordinates.deviceFromFilter, execution.tileOrigin, stitchTileRect);
 }
 
 FilterTexture FilterNodeExecution::apply(const fp::DisplacementMap& primitive) {
@@ -3364,7 +3373,7 @@ FilterTexture GeodeFilterEngine::applyConvolveMatrix(
 FilterTexture GeodeFilterEngine::applyTurbulence(
     FilterResourceArena& arena, uint32_t width, uint32_t height,
     const svg::components::filter_primitive::Turbulence& primitive,
-    const Transform2d& deviceFromFilter, Vector2d deviceOrigin, gpu::Extent2d stitchExtent) {
+    const Transform2d& deviceFromFilter, Vector2d deviceOrigin, const Box2d& stitchTileRect) {
   const double baseFrequencyX = boundedTurbulenceFrequency(primitive.baseFrequencyX);
   const double baseFrequencyY = boundedTurbulenceFrequency(primitive.baseFrequencyY);
   const double seed = boundedTurbulenceSeed(primitive.seed);
@@ -3386,8 +3395,8 @@ FilterTexture GeodeFilterEngine::applyTurbulence(
   }
 
   const TurbulenceParams params =
-      makeTurbulenceParams(stitchExtent, deviceOrigin, primitive, deviceFromFilter, baseFrequencyX,
-                           baseFrequencyY, seed);
+      makeTurbulenceParams(stitchTileRect, deviceOrigin, primitive, deviceFromFilter,
+                           baseFrequencyX, baseFrequencyY, seed);
 
   // Generate permutation + gradient tables from the seed.
   TurbulenceTables tables{};

@@ -994,9 +994,8 @@ inline std::optional<FilterInputBuffer> PixelAlignedFilterRaster(
  * reads the raster edge (\ref FilterGraphReadsRasterEdges). A region that shows nothing gets a
  * single-pixel raster.
  *
- * Graphs whose capture must stay aligned with the viewport (feTurbulence stitchTiles dimensions
- * depend on the capture raster extent), a missing region, and a layout past the surface limits use
- * \ref ComputeFilterInputBuffer instead.
+ * Graphs whose capture must stay aligned with the viewport (such as feTurbulence), a missing
+ * region, and a layout past the surface limits use \ref ComputeFilterInputBuffer instead.
  */
 inline FilterInputBuffer ComputeRegionFilterInputBuffer(
     const components::FilterGraph& graph, const std::optional<Box2d>& filterRegion,

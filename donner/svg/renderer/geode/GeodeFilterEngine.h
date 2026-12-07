@@ -591,12 +591,12 @@ private:
   /// @param deviceFromFilter Transform from filter/user space into device space.
   /// @param deviceOrigin Device position of the output texture's pixel (0, 0): a tile's origin
   ///   in its raster, or zero.
-  /// @param stitchExtent Raster size whose edges `stitchTiles` wraps the noise at.
+  /// @param stitchTileRect Filter-space primitive subregion whose edges `stitchTiles` wraps at.
   /// @return The noise texture.
   FilterTexture applyTurbulence(FilterResourceArena& arena, uint32_t width, uint32_t height,
                                 const svg::components::filter_primitive::Turbulence& primitive,
                                 const Transform2d& deviceFromFilter, Vector2d deviceOrigin,
-                                gpu::Extent2d stitchExtent);
+                                const Box2d& stitchTileRect);
 
   /// Per-pixel channel-driven displacement (feDisplacementMap).
   /// @param in1 Source image texture.

@@ -19,8 +19,10 @@ struct TurbulenceParams {
   int numOctaves = 1;
   double seed = 0.0;
   bool stitchTiles = false;
-  int tileWidth = 0;   ///< Tile width for stitching (in user-space pixels).
-  int tileHeight = 0;  ///< Tile height for stitching (in user-space pixels).
+  double tileX = 0.0;       ///< Tile origin x for stitching (in filter user space).
+  double tileY = 0.0;       ///< Tile origin y for stitching (in filter user space).
+  double tileWidth = 0.0;   ///< Tile width for stitching (in filter user space).
+  double tileHeight = 0.0;  ///< Tile height for stitching (in filter user space).
 
   // Inverse affine transform from pixel (device) space to filter (user) space.
   // User-space coordinate = filterFromDevice * pixel_coordinate:
