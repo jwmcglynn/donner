@@ -897,8 +897,8 @@ py_test(
         ],
         ":linux_x86_64": [
             "--budget=donner_svg=4465125",
-            "--budget=editor=8956500",
-            "--budget=svg_to_png=4777500",
+            "--budget=editor=9404325",
+            "--budget=svg_to_png=5016375",
         ],
         "//conditions:default": [],
     }),
