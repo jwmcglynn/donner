@@ -80,6 +80,7 @@ COLLECTOR = "./.github/actions/upload-bazel-test-artifacts"
 FAILURE_UPLOAD_IF = "${{ !cancelled() && steps.shadow.outcome == 'failure' }}"
 # Flags of `--config=ci` the lane leaves out, with why.
 CI_OMISSIONS = {
+    "--features=interface_shared_libraries": "Only the Linux worker toolchain declares the feature.",
     "--repository_cache=~/.cache/bazel-repo": "A runner path; the runner's rc can set its own.",
 }
 
