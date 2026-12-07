@@ -925,7 +925,7 @@ Transform2d LayoutSystem::getEntityFromParentTransform(EntityHandle entity) {
          Transform2d::Translate(computedTransform.transformOrigin);
 }
 
-Transform2d LayoutSystem::getCanvasFromDocumentTransform(Registry& registry) {
+Transform2d LayoutSystem::getRootViewBoxTransform(Registry& registry) {
   EntityHandle rootEntity(registry, registry.ctx().get<SVGDocumentContext>().rootEntity);
   if (rootEntity.all_of<SizedElementComponent>()) {
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
@@ -937,9 +937,20 @@ Transform2d LayoutSystem::getCanvasFromDocumentTransform(Registry& registry) {
         createComputedSizedElementComponentWithStyle(rootEntity, computedStyle, fontMetrics,
                                                      disabledSink);
     return elementContentFromViewBoxTransform(rootEntity, computedSizedElement);
-  } else {
-    return Transform2d();
   }
+  return Transform2d();
+}
+
+Transform2d LayoutSystem::getCanvasFromDocumentTransform(Registry& registry) {
+  EntityHandle rootEntity(registry, registry.ctx().get<SVGDocumentContext>().rootEntity);
+  const Transform2d viewBoxTransform = getRootViewBoxTransform(registry);
+  if (rootEntity.all_of<TransformComponent>()) {
+    // SVG 2 section 8.6: `transform` on the outermost `<svg>` applies conceptually outside the
+    // element, after its `viewBox` mapping. In left-first multiplication, `viewBoxTransform` runs
+    // first and the root element's own transform runs second.
+    return viewBoxTransform * getEntityFromParentTransform(rootEntity);
+  }
+  return viewBoxTransform;
 }
 
 namespace {
@@ -1048,6 +1059,22 @@ void LayoutSystem::setRawEntityFromParentTransform(EntityHandle entity,
   invalidate(entity);
 }
 
+namespace {
+
+bool CanWalkTransformParent(const Registry& registry, Entity parent, Entity rootEntity) {
+  return parent != entt::null && parent != rootEntity &&
+         registry.any_of<components::TransformComponent, components::ShadowEntityComponent>(parent);
+}
+
+Entity ResolveTransformLightEntity(const Registry& registry, Entity entity) {
+  while (const auto* shadowEntity = registry.try_get<ShadowEntityComponent>(entity)) {
+    entity = shadowEntity->lightEntity;
+  }
+  return entity;
+}
+
+}  // namespace
+
 const ComputedAbsoluteTransformComponent& LayoutSystem::getAbsoluteTransformComponent(
     EntityHandle entity) {
   if (const auto* computedAbsoluteTransform =
@@ -1062,9 +1089,11 @@ const ComputedAbsoluteTransformComponent& LayoutSystem::getAbsoluteTransformComp
   bool worldIsCanvas = true;
 
   // Traverse up through the parent list until we find the root or a previously computed viewBox.
-  for (Entity parent = entity;
-       parent != entt::null &&
-       registry.any_of<components::TransformComponent, components::ShadowEntityComponent>(parent);
+  // The outermost root `<svg>`'s own `transform` applies outside its `viewBox` mapping (SVG 2
+  // section 8.6) and is folded into `getCanvasFromDocumentTransform`, so document/viewBox-space
+  // absolute transforms stop before the root.
+  const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
+  for (Entity parent = entity; CanWalkTransformParent(registry, parent, rootEntity);
        parent = registry.get<donner::components::TreeComponent>(parent).parent()) {
     if (const auto* computedAbsoluteTransform =
             registry.try_get<ComputedAbsoluteTransformComponent>(parent)) {
@@ -1073,10 +1102,7 @@ const ComputedAbsoluteTransformComponent& LayoutSystem::getAbsoluteTransformComp
       break;
     }
 
-    Entity lightEntity = parent;
-    while (const auto* shadowEntity = registry.try_get<ShadowEntityComponent>(lightEntity)) {
-      lightEntity = shadowEntity->lightEntity;
-    }
+    const Entity lightEntity = ResolveTransformLightEntity(registry, parent);
 
     if (const auto* renderingBehavior = registry.try_get<RenderingBehaviorComponent>(lightEntity);
         renderingBehavior && !renderingBehavior->inheritsParentTransform) {

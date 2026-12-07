@@ -301,6 +301,8 @@ public:
       layoutSystem = registry_.ctx().get<LayoutSystem*>();
     }
 
+    rootViewBoxTransform_ = layoutSystem ? layoutSystem->getRootViewBoxTransform(registry)
+                                         : LayoutSystem().getRootViewBoxTransform(registry);
     canvasFromDocumentWorldTransform_ =
         layoutSystem ? layoutSystem->getCanvasFromDocumentTransform(registry)
                      : LayoutSystem().getCanvasFromDocumentTransform(registry);
@@ -419,7 +421,7 @@ public:
     // viewport's own user space so each renderer can use its actual surface transform.
     const Transform2d viewportFromContent =
         treeEntity == registry_.ctx().get<SVGDocumentContext>().rootEntity
-            ? canvasFromDocumentWorldTransform_
+            ? rootViewBoxTransform_
             : LayoutSystem().getEntityContentFromEntityTransform(
                   EntityHandle(registry_, treeEntity));
     return viewportFromContent.determinant() != 0.0
@@ -1779,7 +1781,10 @@ private:
   /// values.
   ContextPaintServers contextPaintServers_;
 
-  /// Transform from the canvas to the SVG document root, for the current canvas scale.
+  /// Root `<svg>` viewBox-to-viewport transform (without any root `<svg>` `transform`).
+  Transform2d rootViewBoxTransform_;
+
+  /// Transform from the SVG document viewBox space to the canvas (viewBox fit * root transform).
   Transform2d canvasFromDocumentWorldTransform_;
 
   /// User's preferred languages for evaluating the `systemLanguage` conditional processing
