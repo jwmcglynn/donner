@@ -268,7 +268,11 @@ TEST(NumberParser, Exponents) {
     std::string number = "1e" + std::to_string(i);
     SCOPED_TRACE(testing::Message() << "Parsing: " << number);
 
-    ASSERT_THAT(NumberParser::Parse(number), ParseResultIs(Result{std::pow(10, i), number.size()}));
+    const auto maybeResult = NumberParser::Parse(number);
+    ASSERT_THAT(maybeResult, NoParseError());
+    ASSERT_EQ(maybeResult.result().consumedChars, number.size());
+    ASSERT_THAT(maybeResult.result().number,
+                testing::DoubleEq(std::strtod(number.c_str(), nullptr)));
   }
 }
 
@@ -279,14 +283,12 @@ TEST(NumberParser, OverflowedDigits) {
       number += "0";
     }
 
-    const double expected = std::pow(10, i);
+    const double expected = std::strtod(number.c_str(), nullptr);
 
     SCOPED_TRACE(testing::Message() << "Parsing: " << number);
     auto maybeResult = NumberParser::Parse(number);
     ASSERT_THAT(maybeResult, NoParseError());
 
-    // Validate the result with the DoubleEq matcher which has a more forgiving error margin, as
-    // std::pow can be imprecise for large numbers.
     const Result result = maybeResult.result();
     ASSERT_THAT(result.number, testing::DoubleEq(expected));
     ASSERT_EQ(result.consumedChars, number.size());
@@ -300,7 +302,8 @@ TEST(NumberParser, DigitAddOverflow) {
 
   const auto maybeResult = NumberParser::Parse(toParse);
   ASSERT_THAT(maybeResult, NoParseError());
-  EXPECT_THAT(maybeResult.result().number, WithinOneUlpOf(18446744073709551619.0));
+  EXPECT_THAT(maybeResult.result().number,
+              testing::DoubleEq(std::strtod(toParse.c_str(), nullptr)));
   EXPECT_EQ(maybeResult.result().consumedChars, toParse.size());
 }
 
@@ -369,13 +372,14 @@ int64_t UlpDistance(double lhs, double rhs) {
   return distance < 0 ? -distance : distance;
 }
 
-/// Matches a parse result within two ULPs of the C library's correctly rounded `strtod`.
-MATCHER_P(NearStrtodOf, input, "is within two ULPs of strtod(\"" + std::string(input) + "\")") {
+/// Matches a parse result bit-identical (0 ULPs) to C-locale `strtod`.
+MATCHER_P(BitIdenticalToStrtodOf, input,
+          "is bit-identical to strtod(\"" + std::string(input) + "\")") {
   const double oracle = std::strtod(std::string(input).c_str(), nullptr);
   const int64_t distance = UlpDistance(arg, oracle);
   *result_listener << "strtod gives " << testing::PrintToString(oracle) << ", " << distance
                    << " ULPs away";
-  return distance <= 2;
+  return distance == 0 && std::signbit(arg) == std::signbit(oracle);
 }
 
 /// Parses \p input, which must be fully consumed, and returns the number.
@@ -391,42 +395,35 @@ MATCHER_P(BitIdenticalTo, expected, "is bit-identical to " + testing::PrintToStr
   return UlpDistance(arg, expected) == 0 && std::signbit(arg) == std::signbit(expected);
 }
 
-// Below 1e-307, 10^exponent is not a normal double, so values there used to lose most or all of
-// their precision; each of these parsed to 0 or was off by many ULPs and is now exact.
+// Below 1e-307, 10^exponent is not a normal double; verify exact 0-ULP rounding into subnormals.
 TEST(NumberParser, TinyExponentsAreExact) {
   for (const std::string_view input : {
            "2.2250738585072014e-308",  // DBL_MIN
+           "2.2250738585072011e-308",  // Rounds up from max subnormal to DBL_MIN
+           "4.4501477170144023e-308",
+           "1.2345678901234567e-300",
            "1.23456789e-315",
            "6.631236846766476e-316",
            "3.4e-317",
            "7.0e-323",
            "9.8813129168249309e-324",
            "4.9406564584124654e-324",  // Smallest subnormal.
+           "2.4703282292062328e-324",  // Just above half the smallest subnormal -> rounds up.
+           "-2.4703282292062328e-324",
+           "2.4703282292062327e-324",  // Just below half the smallest subnormal -> rounds to 0.
+           "-2.4703282292062327e-324",
            "5e-324",
            "123456789012345678e-330",
            "18446744073709551615e-340",
            "-1.2345678901234567e-310",
        }) {
     SCOPED_TRACE(testing::Message() << "Parsing: " << input);
-    EXPECT_THAT(ParseWhole(input),
-                BitIdenticalTo(std::strtod(std::string(input).c_str(), nullptr)));
-  }
-}
-
-// These used to parse to 0 or about 1.2e8 ULPs off; they are now within one or two ULPs.
-TEST(NumberParser, TinyExponentsNearStrtod) {
-  for (const std::string_view input : {
-           "2.2250738585072011e-308",
-           "4.4501477170144023e-308",
-           "1.2345678901234567e-300",
-       }) {
-    SCOPED_TRACE(testing::Message() << "Parsing: " << input);
-    EXPECT_THAT(ParseWhole(input), NearStrtodOf(input));
+    EXPECT_THAT(ParseWhole(input), BitIdenticalToStrtodOf(input));
   }
 }
 
 // A deterministic sample of long significands whose exponents put 10^exponent below the normal
-// range while the result stays far above the smallest subnormal, so two ULPs is a tight bound.
+// range: every result must be bit-identical (0 ULPs) to strtod.
 TEST(NumberParser, TinyExponentSweepMatchesStrtod) {
   std::mt19937_64 random(20261114);
   for (int i = 0; i < 2000; ++i) {
@@ -438,40 +435,97 @@ TEST(NumberParser, TinyExponentSweepMatchesStrtod) {
     input += "e" + std::to_string(-326 + static_cast<int>(random() % 18));
 
     SCOPED_TRACE(testing::Message() << "Parsing: " << input);
-    ASSERT_THAT(ParseWhole(input), NearStrtodOf(input));
+    ASSERT_THAT(ParseWhole(input), BitIdenticalToStrtodOf(input));
   }
 }
 
-// Where 10^exponent is a normal double, the value is the mantissa times pow(10, exponent), so these
-// results are unchanged by the subnormal-range handling.
-TEST(NumberParser, NormalRangeExponentsAreExact) {
+// Verify exact 0-ULP rounding across known hard cases, power-of-10 edge cases, and DBL_MAX.
+TEST(NumberParser, ExactRoundingAndDblMaxBoundaries) {
   for (const std::string_view input : {
            "1e-23",
+           "1e23",
+           "1e210",
            "0.00000000000000000000001",
            "1e-305",
            "1e-307",
            "7.761314664591695623e-11",
+           "2.6900626571617834e-8",
+           "3.575336580101138165e-6",
+           "9812417723648715677e-302",
+           "831462859679879873e178",
+           "609278379941368656e14",
+           "1.7e-100",
+           // Values that round down to DBL_MAX must succeed rather than reporting out of range.
+           "1.7976931348623157e308",
+           "1.7976931348623158e308",
+           "-1.7976931348623158e308",
+           "179769313486231570000e288",
+           "1.797693134862315807937289714053e308",
        }) {
     SCOPED_TRACE(testing::Message() << "Parsing: " << input);
-    EXPECT_THAT(ParseWhole(input),
-                BitIdenticalTo(std::strtod(std::string(input).c_str(), nullptr)));
+    EXPECT_THAT(ParseWhole(input), BitIdenticalToStrtodOf(input));
+  }
+
+  // Exact midpoint 1 + 2^-53 = 1.00000000000000011102230246251565404236316680908203125 rounds
+  // to even (1.0), whereas a sticky non-zero digit past 768 significant digits breaks the tie up.
+  const std::string exactTie = "1.00000000000000011102230246251565404236316680908203125";
+  EXPECT_THAT(ParseWhole(exactTie), BitIdenticalTo(1.0));
+  const std::string aboveTiePast768 = exactTie + std::string(750, '0') + "1";
+  EXPECT_THAT(ParseWhole(aboveTiePast768), BitIdenticalTo(std::nextafter(1.0, 2.0)));
+  EXPECT_THAT(ParseWhole(aboveTiePast768), BitIdenticalToStrtodOf(aboveTiePast768));
+
+  // Exact DBL_MAX overflow midpoint ((2^53 - 0.5) * 2^971
+  // = 1.797693134862315807937289714053034...e308) and above must report Out of range.
+  NumberParser::Options permissive;
+  permissive.forbidOutOfRange = false;
+  for (const std::string_view input : {
+           "1.7976931348623159e308",
+           "1.7976931348623158079372897140531e308",
+           "-1.7976931348623159e308",
+       }) {
+    SCOPED_TRACE(testing::Message() << "Parsing overflow: " << input);
+    EXPECT_THAT(NumberParser::Parse(input), ParseErrorIs("Failed to parse number: Out of range"));
+    const double expectedInf = input.front() == '-' ? -std::numeric_limits<double>::infinity()
+                                                    : std::numeric_limits<double>::infinity();
+    EXPECT_THAT(NumberParser::Parse(input, permissive),
+                ParseResultIs(Result{expectedInf, input.size()}));
   }
 }
 
-TEST(NumberParser, NormalRangeExponentSweepMultipliesByPowerOfTen) {
-  std::mt19937_64 random(20261115);
-  for (int i = 0; i < 4000; ++i) {
-    const int digits = 1 + static_cast<int>(random() % 19);
-    uint64_t mantissa = 1 + random() % 9;
-    for (int digit = 1; digit < digits; ++digit) {
-      mantissa = mantissa * 10 + random() % 10;
-    }
-    const int exponent = -307 + static_cast<int>(random() % 285);  // [-307, -23]
-    const std::string input = std::to_string(mantissa) + "e" + std::to_string(exponent);
+// Verify exact 0-ULP agreement with C-locale strtod across all exponent bands.
+TEST(NumberParser, AllExponentBandsMatchStrtodBitIdentically) {
+  std::mt19937_64 random(20261206);
+  struct Band {
+    int minExp;
+    int maxExp;
+    int count;
+  };
+  const Band kBands[] = {
+      {-324, -308, 1500}, {-307, -23, 2500}, {-22, 22, 2500}, {23, 307, 2500}, {308, 308, 500},
+  };
+  for (const Band& band : kBands) {
+    for (int i = 0; i < band.count; ++i) {
+      const bool neg = (random() & 1ULL) != 0;
+      const int digits = 1 + static_cast<int>(random() % 22);
+      const int expRange = band.maxExp - band.minExp + 1;
+      const int scientificExp = band.minExp + static_cast<int>(random() % expRange);
+      std::string input = neg ? "-" : "";
+      // Keep scientificExp == 308 below the DBL_MAX overflow midpoint so strtod stays finite.
+      const int firstDigit = scientificExp == 308 ? 1 : 1 + static_cast<int>(random() % 9);
+      input += static_cast<char>('0' + firstDigit);
+      if (digits > 1) {
+        input += '.';
+        for (int d = 1; d < digits; ++d) {
+          const int nextDigit = (scientificExp == 308 && d == 1) ? static_cast<int>(random() % 7)
+                                                                 : static_cast<int>(random() % 10);
+          input += static_cast<char>('0' + nextDigit);
+        }
+      }
+      input += "e" + std::to_string(scientificExp);
 
-    SCOPED_TRACE(testing::Message() << "Parsing: " << input);
-    ASSERT_THAT(ParseWhole(input), BitIdenticalTo(static_cast<double>(mantissa) *
-                                                  std::pow(10.0, static_cast<double>(exponent))));
+      SCOPED_TRACE(testing::Message() << "Parsing: " << input);
+      ASSERT_THAT(ParseWhole(input), BitIdenticalToStrtodOf(input));
+    }
   }
 }
 
