@@ -1,5 +1,6 @@
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "string_flag")
 load("@donner_config//:config.bzl", "DONNER_CONFIG")
+load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//build_defs:dep_audit.bzl", "configured_dependency_audit_test", "forbidden_transitive_dep_test")
 load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_library", "donner_multi_transitioned_test", "donner_perf_sensitive_cc_library")
 load("//donner/gpu/shader:shader_families.bzl", "GEODE_SHADER_FAMILIES", "PRODUCTION_SHADER_FAMILIES", "shader_artifacts")
@@ -263,7 +264,10 @@ donner_perf_sensitive_cc_library(
     ],
 )
 
-donner_cc_library(
+# A plain header-only cc_library: its header is found through the workspace root, so it adds no
+# include directory. Only the text tiers depend on it, and an include directory would make every
+# compile above it differ between the text tiers and text=false.
+cc_library(
     name = "decoration_work_budget",
     hdrs = ["DecorationWorkBudget.h"],
     visibility = ["//donner/svg/renderer:__subpackages__"],
