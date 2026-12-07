@@ -16,6 +16,9 @@
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/renderer/geode/GeodeCounters.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/geode/GeodeNativeRoot.h"
+#include "donner/svg/renderer/geode/GeodeRuntimeDeviceSource.h"
+#include "donner/svg/renderer/geode/tests/GeodeTestContexts.h"
 
 namespace donner::geode {
 namespace {
@@ -648,8 +651,8 @@ TEST_F(GeodeFilterEngineTest, StandaloneExecutionSubmitsEveryChunkOnItsOwn) {
 }
 
 TEST_F(GeodeFilterEngineTest, StandaloneChunkBoundaryStillForcesTheCompletionWait) {
-  if (!device_->isVulkan()) {
-    GTEST_SKIP() << "requires the Vulkan cross-submit completion wait";
+  if (!device_->requiresChunkBoundaryFilterSync()) {
+    GTEST_SKIP() << "requires the cross-submit completion wait";
   }
   device_->setQueueWaitResultForTesting(GpuWaitResult::TimedOut);
   RefusingTextureAllocator allocator(device_->runtimeDevice(), "");
@@ -663,8 +666,8 @@ TEST_F(GeodeFilterEngineTest, StandaloneChunkBoundaryStillForcesTheCompletionWai
 }
 
 TEST_F(GeodeFilterEngineTest, VulkanFinalChunkTimeoutRetainsEveryAcceptedTexture) {
-  if (!device_->isVulkan()) {
-    GTEST_SKIP() << "requires the Vulkan cross-submit completion wait";
+  if (!device_->requiresChunkBoundaryFilterSync()) {
+    GTEST_SKIP() << "requires the cross-submit completion wait";
   }
   device_->setQueueWaitResultForTesting(GpuWaitResult::TimedOut);
   const uint64_t before = device_->runtimeDevice().lastSubmittedSerial();
@@ -685,6 +688,197 @@ TEST_F(GeodeFilterEngineTest, VulkanFinalChunkTimeoutRetainsEveryAcceptedTexture
       gpu::TextureUsage::StorageBinding | gpu::TextureUsage::Sampled | gpu::TextureUsage::CopySrc});
   EXPECT_THAT(probe.isValid(), testing::IsFalse());
   EXPECT_THAT(allocator.reissued, testing::IsEmpty());
+}
+
+/// Forwards runtime-device creation from a selected native root so tests can exercise adopted
+/// external roots over the real GPU backend.
+class ForwardingRuntimeDeviceSource final : public GeodeRuntimeDeviceSource {
+public:
+  explicit ForwardingRuntimeDeviceSource(std::shared_ptr<GeodeGpuRoot> innerRoot)
+      : innerRoot_(std::move(innerRoot)) {}
+
+  std::unique_ptr<gpu::Device> openRuntimeDevice() override {
+    return CreateGpuDeviceOver(innerRoot_).device;
+  }
+
+private:
+  std::shared_ptr<GeodeGpuRoot> innerRoot_;
+};
+
+std::unique_ptr<GeodeDevice> CreateExternalDeviceForTesting(
+    const GeodeGpuRootCapabilities& capabilities) {
+  std::shared_ptr<GeodeGpuRoot> innerRoot = SelectGpuRoot(GpuRootSelection{});
+  if (innerRoot == nullptr) {
+    return nullptr;
+  }
+  std::shared_ptr<GeodeGpuRoot> externalRoot =
+      AdoptRuntimeDeviceSource(std::make_shared<ForwardingRuntimeDeviceSource>(innerRoot),
+                               capabilities, innerRoot->lostState());
+  if (externalRoot == nullptr) {
+    return nullptr;
+  }
+  return GeodeDevice::CreateOverSelectedRoot(std::move(externalRoot),
+                                             gpu::TextureFormat::RGBA8Unorm);
+}
+
+TEST_F(GeodeFilterEngineTest, UnknownExternalBackendUsesConservativeChunkBoundaryWait) {
+  std::unique_ptr<GeodeDevice> externalDevice =
+      CreateExternalDeviceForTesting(GeodeGpuRootCapabilities{});
+  ASSERT_THAT(externalDevice, testing::NotNull());
+  EXPECT_THAT(externalDevice->requiresChunkBoundaryFilterSync(), testing::IsTrue());
+
+  GeodeFilterEngine externalEngine(*externalDevice);
+  RefusingTextureAllocator allocator(externalDevice->runtimeDevice(), "");
+  const uint64_t waitsBefore = externalDevice->queueIdleWaitCountForTesting();
+
+  EXPECT_THAT(externalEngine.recordPassesForTesting(65, allocator), testing::IsTrue());
+  EXPECT_THAT(externalDevice->queueIdleWaitCountForTesting() - waitsBefore, testing::Eq(2u));
+
+  externalDevice->setQueueWaitResultForTesting(GpuWaitResult::TimedOut);
+  EXPECT_THAT(externalEngine.recordPassesForTesting(65, allocator), testing::IsFalse());
+  EXPECT_THAT(externalDevice->isDeviceLost(), testing::IsTrue());
+}
+
+TEST_F(GeodeFilterEngineTest, PositivelyIdentifiedNonVulkanExternalBackendPreservesFastPath) {
+  GeodeGpuRootCapabilities capabilities;
+  capabilities.backendHint = GpuBackendHint::NonVulkan;
+  std::unique_ptr<GeodeDevice> externalDevice = CreateExternalDeviceForTesting(capabilities);
+  ASSERT_THAT(externalDevice, testing::NotNull());
+  EXPECT_THAT(externalDevice->requiresChunkBoundaryFilterSync(), testing::IsFalse());
+
+  GeodeFilterEngine externalEngine(*externalDevice);
+  RefusingTextureAllocator allocator(externalDevice->runtimeDevice(), "");
+  const uint64_t waitsBefore = externalDevice->queueIdleWaitCountForTesting();
+
+  EXPECT_THAT(externalEngine.recordPassesForTesting(65, allocator), testing::IsTrue());
+  EXPECT_THAT(externalDevice->queueIdleWaitCountForTesting() - waitsBefore, testing::Eq(0u));
+}
+
+TEST_F(GeodeFilterEngineTest, ChunkBoundaryFilterGraphProducesDeterministicOutputWithBoundedWaits) {
+  using namespace svg::components;
+
+  // Build a chain of 18 R<->B channel-swap feColorMatrix nodes (an even number of involutions)
+  // and tile a 32x32 source into 16x16 tiles (4 tiles * 18 passes = 72 passes > 64) so execution
+  // stays within the node budget, crosses the command-buffer chunk boundary, and deterministically
+  // restores the exact source pixels.
+  FilterGraph graph;
+  graph.colorInterpolationFilters = svg::ColorInterpolationFilters::SRGB;
+  for (int i = 0; i < 18; ++i) {
+    FilterNode node;
+    node.primitive = filter_primitive::ColorMatrix{
+        .type = filter_primitive::ColorMatrix::Type::Matrix, .values = {0.0, 0.0, 1.0, 0.0, 0.0,  //
+                                                                        0.0, 1.0, 0.0, 0.0, 0.0,  //
+                                                                        1.0, 0.0, 0.0, 0.0, 0.0,  //
+                                                                        0.0, 0.0, 0.0, 1.0, 0.0}};
+    node.inputs = {i == 0 ? FilterInput{FilterStandardInput::SourceGraphic}
+                          : FilterInput{FilterInput::Previous{}}};
+    graph.nodes.push_back(std::move(node));
+  }
+
+  constexpr uint32_t kExtent = 32;
+  constexpr uint32_t kRowBytes = kExtent * 4u;
+  constexpr uint32_t kPaddedRowBytes = AlignReadbackBytesPerRow(kRowBytes);
+  std::vector<uint8_t> sourcePixels(static_cast<size_t>(kRowBytes) * kExtent);
+  std::vector<uint8_t> paddedSourcePixels(static_cast<size_t>(kPaddedRowBytes) * kExtent, 0u);
+  for (uint32_t y = 0; y < kExtent; ++y) {
+    for (uint32_t x = 0; x < kExtent; ++x) {
+      const size_t i = static_cast<size_t>(y) * kExtent + x;
+      const uint8_t r = static_cast<uint8_t>(20u + i * 10u);
+      const uint8_t g = static_cast<uint8_t>(40u + i * 7u);
+      const uint8_t b = static_cast<uint8_t>(80u + i * 5u);
+      const uint8_t a = 255u;
+      sourcePixels[i * 4u + 0u] = r;
+      sourcePixels[i * 4u + 1u] = g;
+      sourcePixels[i * 4u + 2u] = b;
+      sourcePixels[i * 4u + 3u] = a;
+      const size_t paddedOffset = static_cast<size_t>(y) * kPaddedRowBytes + x * 4u;
+      paddedSourcePixels[paddedOffset + 0u] = r;
+      paddedSourcePixels[paddedOffset + 1u] = g;
+      paddedSourcePixels[paddedOffset + 2u] = b;
+      paddedSourcePixels[paddedOffset + 3u] = a;
+    }
+  }
+
+  auto runAndReadback = [&](const GeodeGpuRootCapabilities& capabilities, size_t& outChunkCount,
+                            uint64_t& outQueueIdleWaits) {
+    std::unique_ptr<GeodeDevice> externalDevice = CreateExternalDeviceForTesting(capabilities);
+    EXPECT_THAT(externalDevice, testing::NotNull());
+    if (!externalDevice) {
+      return std::vector<uint8_t>{};
+    }
+
+    const gpu::TextureDescriptor sourceDesc{
+        "chunk boundary source",
+        {kExtent, kExtent},
+        gpu::TextureFormat::RGBA8Unorm,
+        gpu::TextureUsage::Sampled | gpu::TextureUsage::CopySrc | gpu::TextureUsage::CopyDst};
+    gpu::Texture source =
+        gpu::GetResultOrFail(externalDevice->runtimeDevice().createTexture(sourceDesc));
+    EXPECT_THAT(externalDevice->runtimeDevice().writeTexture(
+                    source, paddedSourcePixels,
+                    gpu::TexelCopyBufferLayout{0, kPaddedRowBytes, kExtent}, {kExtent, kExtent}),
+                gpu::IsOk());
+
+    GeodeFilterEngine externalEngine(*externalDevice);
+    externalEngine.setMaximumTileExtentForTesting(16);
+    std::vector<size_t> acceptedChunks;
+    externalEngine.setChunkSubmittedHookForTesting(
+        [&](size_t chunk) { acceptedChunks.push_back(chunk); });
+    PoolingTextureAllocator allocator(externalDevice->runtimeDevice());
+    const uint64_t waitsBefore = externalDevice->queueIdleWaitCountForTesting();
+
+    FilterExecutionResult result = externalEngine.execute(
+        graph, source, sourceDesc,
+        Box2d({0.0, 0.0}, {static_cast<double>(kExtent), static_cast<double>(kExtent)}),
+        Transform2d(), allocator);
+    outChunkCount = acceptedChunks.size();
+    outQueueIdleWaits = externalDevice->queueIdleWaitCountForTesting() - waitsBefore;
+    EXPECT_THAT(result.kind, testing::Eq(FilterExecutionResult::Kind::Output));
+    if (result.kind != FilterExecutionResult::Kind::Output) {
+      return std::vector<uint8_t>{};
+    }
+
+    gpu::Result<std::vector<uint8_t>> pixels =
+        ReadTexturePixels(externalDevice->runtimeDevice(), result.texture, {kExtent, kExtent});
+    EXPECT_THAT(pixels, gpu::HasResult());
+    allocator.releaseFilterTextureAtFrameEnd(std::move(result.texture), result.desc);
+    allocator.endFrame();
+    return pixels.hasResult() ? std::move(pixels).result() : std::vector<uint8_t>{};
+  };
+
+  // Unknown external backend (no adapter / failed detection) takes conservative bounded waits at
+  // every chunk boundary and produces deterministic output matching the source pixels.
+  size_t firstChunks = 0;
+  uint64_t firstWaits = 0;
+  const std::vector<uint8_t> firstPixels =
+      runAndReadback(GeodeGpuRootCapabilities{}, firstChunks, firstWaits);
+  EXPECT_THAT(firstChunks, testing::Ge(2u));
+  EXPECT_THAT(firstWaits, testing::Eq(firstChunks));
+  EXPECT_THAT(firstPixels, testing::Eq(sourcePixels));
+
+  size_t secondChunks = 0;
+  uint64_t secondWaits = 0;
+  const std::vector<uint8_t> secondPixels =
+      runAndReadback(GeodeGpuRootCapabilities{}, secondChunks, secondWaits);
+  EXPECT_THAT(secondChunks, testing::Eq(firstChunks));
+  EXPECT_THAT(secondWaits, testing::Eq(secondChunks));
+  EXPECT_THAT(secondPixels, testing::Eq(firstPixels));
+
+  // Positively identified non-Vulkan external backend preserves the fast path with zero
+  // chunk-boundary waits. Only assert pixel equality when the underlying native root is not
+  // hardware Vulkan, where suppressing the chunk-boundary wait intentionally exposes the
+  // cross-submit race.
+  GeodeGpuRootCapabilities nonVulkanCapabilities;
+  nonVulkanCapabilities.backendHint = GpuBackendHint::NonVulkan;
+  size_t fastChunks = 0;
+  uint64_t fastWaits = 0;
+  const std::vector<uint8_t> fastPixels =
+      runAndReadback(nonVulkanCapabilities, fastChunks, fastWaits);
+  EXPECT_THAT(fastChunks, testing::Eq(firstChunks));
+  EXPECT_THAT(fastWaits, testing::Eq(0u));
+  if (!device_->isVulkan()) {
+    EXPECT_THAT(fastPixels, testing::Eq(firstPixels));
+  }
 }
 
 TEST_F(GeodeFilterEngineTest, RefusedMergeOutputStopsBeforeClipping) {

@@ -1207,4 +1207,87 @@ TEST(GeodeAdoptedRuntimeDeviceSource, RefusesAMissingSourceOrLossCondition) {
               IsNull());
 }
 
+TEST(GeodeAdoptedRuntimeDeviceSource, UnknownExternalBackendRequiresConservativeFilterSync) {
+  auto source = std::make_shared<RecordingDeviceSource>();
+  auto lostState = std::make_shared<gpu::DeviceLostState>();
+  // Default capabilities represent an external device with no adapter or failed backend detection.
+  std::shared_ptr<GeodeGpuRoot> root =
+      AdoptRuntimeDeviceSource(source, GeodeGpuRootCapabilities{}, lostState);
+  ASSERT_THAT(root, NotNull());
+  EXPECT_THAT(root->capabilities().backend, Eq(GpuBackendKind::External));
+  EXPECT_THAT(root->capabilities().backendHint, Eq(GpuBackendHint::Unknown));
+  EXPECT_THAT(root->capabilities().isVulkan, IsFalse());
+
+  std::unique_ptr<GeodeDevice> device =
+      GeodeDevice::CreateOverSelectedRoot(std::move(root), gpu::TextureFormat::RGBA8Unorm);
+  ASSERT_THAT(device, NotNull());
+  EXPECT_THAT(device->isVulkan(), IsFalse());
+  EXPECT_THAT(device->requiresChunkBoundaryFilterSync(), IsTrue());
+}
+
+TEST(GeodeAdoptedRuntimeDeviceSource, ExplicitVulkanExternalBackendRequiresFilterSync) {
+  auto source = std::make_shared<RecordingDeviceSource>();
+  auto lostState = std::make_shared<gpu::DeviceLostState>();
+  GeodeGpuRootCapabilities capabilities;
+  capabilities.backendHint = GpuBackendHint::Vulkan;
+  std::shared_ptr<GeodeGpuRoot> root = AdoptRuntimeDeviceSource(source, capabilities, lostState);
+  ASSERT_THAT(root, NotNull());
+  EXPECT_THAT(root->capabilities().backendHint, Eq(GpuBackendHint::Vulkan));
+  EXPECT_THAT(root->capabilities().isVulkan, IsTrue());
+
+  std::unique_ptr<GeodeDevice> device =
+      GeodeDevice::CreateOverSelectedRoot(std::move(root), gpu::TextureFormat::RGBA8Unorm);
+  ASSERT_THAT(device, NotNull());
+  EXPECT_THAT(device->isVulkan(), IsTrue());
+  EXPECT_THAT(device->requiresChunkBoundaryFilterSync(), IsTrue());
+}
+
+TEST(GeodeAdoptedRuntimeDeviceSource, ExplicitNonVulkanExternalBackendPreservesFastPath) {
+  auto source = std::make_shared<RecordingDeviceSource>();
+  auto lostState = std::make_shared<gpu::DeviceLostState>();
+  GeodeGpuRootCapabilities capabilities;
+  capabilities.backendHint = GpuBackendHint::NonVulkan;
+  std::shared_ptr<GeodeGpuRoot> root = AdoptRuntimeDeviceSource(source, capabilities, lostState);
+  ASSERT_THAT(root, NotNull());
+  EXPECT_THAT(root->capabilities().backendHint, Eq(GpuBackendHint::NonVulkan));
+  EXPECT_THAT(root->capabilities().isVulkan, IsFalse());
+
+  std::unique_ptr<GeodeDevice> device =
+      GeodeDevice::CreateOverSelectedRoot(std::move(root), gpu::TextureFormat::RGBA8Unorm);
+  ASSERT_THAT(device, NotNull());
+  EXPECT_THAT(device->isVulkan(), IsFalse());
+  EXPECT_THAT(device->requiresChunkBoundaryFilterSync(), IsFalse());
+}
+
+TEST(GeodeAdoptedRuntimeDeviceSource, ContradictoryVulkanFlagNormalizesFailClosed) {
+  auto source = std::make_shared<RecordingDeviceSource>();
+  auto lostState = std::make_shared<gpu::DeviceLostState>();
+  GeodeGpuRootCapabilities capabilities;
+  capabilities.isVulkan = true;
+  capabilities.backendHint = GpuBackendHint::NonVulkan;
+  std::shared_ptr<GeodeGpuRoot> root = AdoptRuntimeDeviceSource(source, capabilities, lostState);
+  ASSERT_THAT(root, NotNull());
+  EXPECT_THAT(root->capabilities().isVulkan, IsTrue());
+  EXPECT_THAT(root->capabilities().backendHint, Eq(GpuBackendHint::Vulkan));
+
+  std::unique_ptr<GeodeDevice> device =
+      GeodeDevice::CreateOverSelectedRoot(std::move(root), gpu::TextureFormat::RGBA8Unorm);
+  ASSERT_THAT(device, NotNull());
+  EXPECT_THAT(device->isVulkan(), IsTrue());
+  EXPECT_THAT(device->requiresChunkBoundaryFilterSync(), IsTrue());
+}
+
+TEST(GeodeDevice, NativeBackendFilterSyncMatchesBackendIdentity) {
+  std::unique_ptr<GeodeDevice> device = GeodeDevice::CreateHeadless();
+  if (!device) {
+    GTEST_SKIP() << "No GPU available";
+  }
+  const GpuBackendKind backend = device->physicalDeviceOwner()->root().capabilities().backend;
+  if (backend == GpuBackendKind::NativeMetal) {
+    EXPECT_THAT(device->requiresChunkBoundaryFilterSync(), IsFalse());
+  } else if (backend == GpuBackendKind::NativeVulkan) {
+    EXPECT_THAT(device->requiresChunkBoundaryFilterSync(), IsTrue());
+  }
+}
+
 }  // namespace donner::geode

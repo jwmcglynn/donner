@@ -158,6 +158,7 @@ std::shared_ptr<GeodeGpuRoot> SelectNativeMetalRoot(
   GeodeGpuRootCapabilities capabilities;
   capabilities.backend = GpuBackendKind::NativeMetal;
   capabilities.maxTextureDimension2D = metal->maxTextureDimension2D;
+  capabilities.backendHint = GpuBackendHint::NonVulkan;
   return std::make_shared<GeodeGpuRoot>(capabilities, std::move(lostState));
 #else
   (void)options;
@@ -213,6 +214,11 @@ GeodeGpuRoot::GeodeGpuRoot(GeodeGpuRootCapabilities capabilities,
       deviceSource_(std::move(deviceSource)) {
   UTILS_RELEASE_ASSERT(lostState_ != nullptr && deviceSource_ != nullptr);
   capabilities_.backend = GpuBackendKind::External;
+  if (capabilities_.isVulkan) {
+    capabilities_.backendHint = GpuBackendHint::Vulkan;
+  } else if (capabilities_.backendHint == GpuBackendHint::Vulkan) {
+    capabilities_.isVulkan = true;
+  }
 }
 
 bool GeodeGpuRoot::hasBackendDevice() const {
@@ -237,6 +243,19 @@ std::string_view GpuBackendKindName(GpuBackendKind kind) {
 
 std::ostream& operator<<(std::ostream& os, GpuBackendKind kind) {
   return os << GpuBackendKindName(kind);
+}
+
+std::string_view GpuBackendHintName(GpuBackendHint hint) {
+  switch (hint) {
+    case GpuBackendHint::Unknown: return "unknown";
+    case GpuBackendHint::Vulkan: return "Vulkan";
+    case GpuBackendHint::NonVulkan: return "non-Vulkan";
+  }
+  UTILS_UNREACHABLE();
+}
+
+std::ostream& operator<<(std::ostream& os, GpuBackendHint hint) {
+  return os << GpuBackendHintName(hint);
 }
 
 gpu::Result<GpuBackendKind> ProcessDefaultGpuBackendKind() {
@@ -300,6 +319,7 @@ std::shared_ptr<GeodeGpuRoot> AdoptNativeVulkanRoot(
   capabilities.backend = GpuBackendKind::NativeVulkan;
   capabilities.maxTextureDimension2D = nativeRoot->maxTextureDimension2D();
   capabilities.isVulkan = true;
+  capabilities.backendHint = GpuBackendHint::Vulkan;
   return std::make_shared<GeodeGpuRoot>(capabilities, std::move(lostState), std::move(nativeRoot));
 #else
   (void)nativeRoot;

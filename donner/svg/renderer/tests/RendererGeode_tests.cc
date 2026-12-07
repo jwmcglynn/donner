@@ -1028,8 +1028,8 @@ TEST_F(RendererGeodeTest, NativeMetalBoundsOutstandingFrameSubmissions) {
 TEST_F(RendererGeodeTest, AFrameSplitTakesTheCrossSubmitCompletionWait) {
   std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
   ASSERT_THAT(device, testing::NotNull());
-  if (!device->isVulkan()) {
-    GTEST_SKIP() << "requires the Vulkan cross-submit completion wait";
+  if (!device->requiresChunkBoundaryFilterSync()) {
+    GTEST_SKIP() << "requires the cross-submit completion wait";
   }
   device->filterEngine().setMaximumTileExtentForTesting(16);
   RendererGeode renderer(device);

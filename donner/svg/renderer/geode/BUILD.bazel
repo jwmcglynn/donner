@@ -1348,6 +1348,8 @@ donner_cc_test(
     target_compatible_with = _GEODE_ONLY,
     deps = [
         ":geode_device",
+        ":geode_runtime_device_source",
+        ":geode_test_contexts",
         "//donner/base:gtest_timeout_main",
         "//donner/gpu:gpu_test_utils",
         "//donner/svg/components/filter:components",

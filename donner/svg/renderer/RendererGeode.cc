@@ -2629,9 +2629,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   ///
   /// Splitting a frame is a cross-submit edge for whatever recorded the buffers on either side of
   /// it: a pass in the next submission may sample a storage texture the submitted one wrote, and
-  /// on hardware Vulkan the automatic barrier for that races the async queue and produces
-  /// nondeterministic large-area corruption. The wait is bounded, and a timeout is reported as a
-  /// failure so the frame is abandoned rather than recorded against unproven work.
+  /// on hardware Vulkan (and conservatively on external devices whose underlying backend could
+  /// not be positively identified as non-Vulkan) the automatic barrier for that can race the
+  /// async queue and produce nondeterministic large-area corruption. The wait is bounded, and a
+  /// timeout is reported as a failure so the frame is abandoned rather than recorded against
+  /// unproven work.
   [[nodiscard]] bool splitFrameSubmission() {
     if (frameArenaWriteFailed) {
       return false;
@@ -2642,7 +2644,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (!submitFrameCommandBuffers()) {
       return false;
     }
-    return !device->isVulkan() || device->waitForQueueIdle() == geode::GpuWaitResult::Complete;
+    return !device->requiresChunkBoundaryFilterSync() ||
+           device->waitForQueueIdle() == geode::GpuWaitResult::Complete;
   }
 
   /// Add \p commandBuffer to the frame, splitting the submission first when the frame has

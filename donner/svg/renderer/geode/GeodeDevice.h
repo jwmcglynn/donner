@@ -867,11 +867,18 @@ public:
     return residentBytesGauge_ ? residentBytesGauge_->load(std::memory_order_relaxed) : 0;
   }
 
-  /// True when the active native backend is Vulkan. GeodeFilterEngine uses this to force inter-pass
-  /// serialization that eliminates a nondeterministic cross-submit
-  /// storage-write -> sampled-read visibility race observed on Arc Vulkan.
-  /// Metal returns false and keeps the fast multi-submit path.
+  /// True when the active backend is positively identified as Vulkan.
   bool isVulkan() const;
+
+  /// True when cross-submission storage-write -> sampled-read edges (such as filter command-buffer
+  /// chunk boundaries and split frame submissions) must wait for the submitted work to complete
+  /// before recording continues.
+  ///
+  /// Returns true for Vulkan and conservatively for external devices whose underlying backend
+  /// cannot be identified (missing adapter, failed adapter query, or unspecified backend hint).
+  /// Positively identified non-Vulkan backends (native Metal, browser WebGPU, or external roots
+  /// with \ref GpuBackendHint::NonVulkan) return false and keep the fast multi-submit path.
+  bool requiresChunkBoundaryFilterSync() const;
 
   /// @name Shared dummy resources
   /// @{
