@@ -402,6 +402,259 @@ TEST_F(ResvgUbMarkerOracleTests, ImageFloatSizing) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(ResvgUbMarkerOracleTests, AutoSizedSvgImage) {
+  const Vector2i kSize80{80, 80};
+  struct Case {
+    const char* name;
+    const char* corpusPath;
+    const char* expectedAttrs;
+    const char* wrongFallbackAttrs;
+  };
+  constexpr std::array<Case, 3> kCases = {{
+      {"no_height_on_svg", "structure/image/no-height-on-svg.svg",
+       R"(x="8" y="8" width="64" height="64")", R"(x="8" y="8" width="64" height="80")"},
+      {"no_width_on_svg", "structure/image/no-width-on-svg.svg",
+       R"(x="8" y="8" width="64" height="64")", R"(x="8" y="8" width="80" height="64")"},
+      {"no_width_and_height_on_svg", "structure/image/no-width-and-height-on-svg.svg",
+       R"(x="8" y="8" width="150" height="150")", R"(x="8" y="8" width="80" height="80")"},
+  }};
+
+  for (const Case& item : kCases) {
+    SCOPED_TRACE(item.name);
+    const RendererBitmap actual = renderCorpusFile(item.corpusPath, kSize80);
+    const std::string expectedSvg = std::string(R"svg(
+          <svg id="svg1" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg"
+               xmlns:xlink="http://www.w3.org/1999/xlink">
+            <image id="image1" )svg") +
+                                    item.expectedAttrs +
+                                    R"svg( xlink:href="../../../resources/image.svg"/>
+            <rect id="frame" x="1" y="1" width="78" height="78" fill="none" stroke="black"/>
+          </svg>)svg";
+    const std::string wrongSvg = std::string(R"svg(
+          <svg id="svg1" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg"
+               xmlns:xlink="http://www.w3.org/1999/xlink">
+            <image id="image1" )svg") +
+                                 item.wrongFallbackAttrs +
+                                 R"svg( xlink:href="../../../resources/image.svg"/>
+            <rect id="frame" x="1" y="1" width="78" height="78" fill="none" stroke="black"/>
+          </svg>)svg";
+    const RendererBitmap expected = renderInlineWithResvgEnv(expectedSvg, item.corpusPath, kSize80);
+    const RendererBitmap wrong = renderInlineWithResvgEnv(wrongSvg, item.corpusPath, kSize80);
+
+    ExpectBitmapsDiffer(actual, wrong, std::string(item.name) + "_differs_from_viewport_fallback");
+    editor::tests::CompareBitmapToBitmap(actual, expected, std::string(item.name) + "_matches_spec",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(ResvgUbMarkerOracleTests, SvgAndRasterImageIntrinsicSizingContracts) {
+  const std::string anchorPath = "structure/image/external-svg.svg";
+  const Vector2i kCanvas{320, 200};
+  const auto dataUri = [](std::string_view svg) {
+    // Percent-encode minimal characters for a data:image/svg+xml URI.
+    std::string out = "data:image/svg+xml,";
+    for (char c : svg) {
+      if (c == '<') {
+        out += "%3C";
+      } else if (c == '>') {
+        out += "%3E";
+      } else if (c == '"') {
+        out += "%22";
+      } else if (c == '#') {
+        out += "%23";
+      } else if (c == '%') {
+        out += "%25";
+      } else if (c == ' ') {
+        out += "%20";
+      } else {
+        out += c;
+      }
+    }
+    return out;
+  };
+
+  const std::string childFixed60x40 = dataUri(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40" viewBox="0 0 60 40"><rect width="60" height="40" fill="#c33"/></svg>)");
+  const std::string childRatio1x1 = dataUri(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#c33"/></svg>)");
+  const std::string childRatio4x1 = dataUri(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100"><rect width="400" height="100" fill="#c33"/></svg>)");
+  const std::string childUnsized = dataUri(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="#c33"/></svg>)");
+  const std::string childWidthOnly80 = dataUri(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="80"><rect width="100%" height="100%" fill="#c33"/></svg>)");
+  const std::string childHeightOnly60 = dataUri(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" height="60"><rect width="100%" height="100%" fill="#c33"/></svg>)");
+  const std::string childPercentOnly = dataUri(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%"><rect width="100%" height="100%" fill="#c33"/></svg>)");
+
+  struct IntrinsicCase {
+    const char* name;
+    const std::string* href;
+    const char* imageAttrs;
+    double expectedW;
+    double expectedH;
+  };
+  const std::array<IntrinsicCase, 13> cases = {{
+      {"explicit_wh", &childFixed60x40, R"(width="90" height="60")", 90, 60},
+      {"fixed_omitted_both", &childFixed60x40, "", 60, 40},
+      {"fixed_width_only", &childFixed60x40, R"(width="120")", 120, 80},
+      {"fixed_height_only", &childFixed60x40, R"(height="80")", 120, 80},
+      {"ratio_1x1_omitted_both", &childRatio1x1, "", 150, 150},
+      {"ratio_4x1_omitted_both", &childRatio4x1, "", 300, 75},
+      {"ratio_1x1_width_only", &childRatio1x1, R"(width="70")", 70, 70},
+      {"ratio_1x1_height_only", &childRatio1x1, R"(height="70")", 70, 70},
+      {"unsized_omitted_both", &childUnsized, "", 300, 150},
+      {"unsized_width_only", &childUnsized, R"(width="100")", 100, 150},
+      {"unsized_height_only", &childUnsized, R"(height="80")", 300, 80},
+      {"child_width_only_omitted_both", &childWidthOnly80, "", 80, 150},
+      {"child_height_only_omitted_both", &childHeightOnly60, "", 300, 60},
+  }};
+
+  for (const IntrinsicCase& item : cases) {
+    SCOPED_TRACE(item.name);
+    const std::string actualSvg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200">
+          <rect width="320" height="200" fill="white"/>
+          <image x="10" y="10" )svg" +
+        std::string(item.imageAttrs) + R"( href=")" + *item.href + R"("/></svg>)";
+    const std::string expectedSvg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200">
+          <rect width="320" height="200" fill="white"/>
+          <rect x="10" y="10" width=")svg" +
+        std::to_string(item.expectedW) + R"(" height=")" + std::to_string(item.expectedH) +
+        R"(" fill="#c33"/></svg>)";
+    editor::tests::CompareBitmapToBitmap(renderInlineWithResvgEnv(actualSvg, anchorPath, kCanvas),
+                                         renderInlineWithResvgEnv(expectedSvg, anchorPath, kCanvas),
+                                         std::string("svg_intrinsic_") + item.name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // Percentage-only child root with omitted `<image>` width/height falls back to 300x150,
+  // percentage-only child with explicit non-square viewport fills it, degenerate zero-width
+  // viewBox falls back to 300x150, and huge `<image>` dimensions clamp without overflow UB.
+  {
+    const std::string actualSvg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200">
+          <rect width="320" height="200" fill="white"/>
+          <image x="10" y="10" href=")svg" +
+        childPercentOnly + R"("/></svg>)";
+    const std::string expectedSvg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200">
+          <rect width="320" height="200" fill="white"/>
+          <rect x="10" y="10" width="300" height="150" fill="#c33"/>
+        </svg>)svg";
+    editor::tests::CompareBitmapToBitmap(renderInlineWithResvgEnv(actualSvg, anchorPath, kCanvas),
+                                         renderInlineWithResvgEnv(expectedSvg, anchorPath, kCanvas),
+                                         "svg_intrinsic_percent_child_omitted_both",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  {
+    const std::string childDegenerateViewBox = dataUri(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 0 100"><rect width="100" height="100" fill="#c33"/></svg>)");
+    const std::string actualSvg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200">
+          <rect width="320" height="200" fill="white"/>
+          <image x="10" y="10" width="120" height="40" href=")svg" +
+        childPercentOnly + R"("/>
+          <image x="10" y="70" width="0" height="40" href=")" +
+        childFixed60x40 + R"("/>
+          <image x="10" y="120" href=")" +
+        childDegenerateViewBox + R"("/></svg>)";
+    const std::string expectedSvg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200">
+          <rect width="320" height="200" fill="white"/>
+          <rect x="10" y="10" width="120" height="40" fill="#c33"/>
+        </svg>)svg";
+    editor::tests::CompareBitmapToBitmap(renderInlineWithResvgEnv(actualSvg, anchorPath, kCanvas),
+                                         renderInlineWithResvgEnv(expectedSvg, anchorPath, kCanvas),
+                                         "svg_intrinsic_percent_child_zero_width_and_degenerate_vb",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  {
+    // Extreme viewport bounds must clamp safely without float-cast-overflow UB.
+    const std::string hugeSvg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+          <rect width="64" height="64" fill="white"/>
+          <image x="0" y="0" width="1e20" height="1e20" href=")svg" +
+        childUnsized + R"("/></svg>)";
+    const RendererBitmap rendered = renderInlineWithResvgEnv(hugeSvg, anchorPath, Vector2i(64, 64));
+    EXPECT_EQ(rendered.dimensions, Vector2i(64, 64));
+  }
+
+  // Shared cached SVG child rendered at two different non-square viewports in the same document.
+  {
+    const std::string actualSvg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200">
+          <rect width="320" height="200" fill="white"/>
+          <image x="10" y="10" width="120" height="40" href=")svg" +
+        childUnsized + R"("/>
+          <image x="160" y="10" width="40" height="120" href=")" +
+        childUnsized + R"("/></svg>)";
+    const std::string expectedSvg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200">
+          <rect width="320" height="200" fill="white"/>
+          <rect x="10" y="10" width="120" height="40" fill="#c33"/>
+          <rect x="160" y="10" width="40" height="120" fill="#c33"/>
+        </svg>)svg";
+    editor::tests::CompareBitmapToBitmap(renderInlineWithResvgEnv(actualSvg, anchorPath, kCanvas),
+                                         renderInlineWithResvgEnv(expectedSvg, anchorPath, kCanvas),
+                                         "svg_intrinsic_shared_child_per_occurrence_viewports",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // Non-square percentage-axis controls for both SVG and raster images on a 200x100 viewport:
+  // `height="50%"` resolves against Y (50px -> 50x50 for 1:1 image), `width="50%"` resolves
+  // against X (100px -> 100x100 for 1:1 image).
+  const Vector2i kNonSquare{200, 100};
+  {
+    const std::string actualSvg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">
+          <rect width="200" height="100" fill="white"/>
+          <image x="0" y="0" height="50%" href=")svg" +
+        childRatio1x1 + R"("/>
+          <image x="80" y="0" width="50%" href=")" +
+        childRatio1x1 + R"("/></svg>)";
+    const std::string expectedSvg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">
+          <rect width="200" height="100" fill="white"/>
+          <rect x="0" y="0" width="50" height="50" fill="#c33"/>
+          <rect x="80" y="0" width="100" height="100" fill="#c33"/>
+        </svg>)svg";
+    editor::tests::CompareBitmapToBitmap(
+        renderInlineWithResvgEnv(actualSvg, anchorPath, kNonSquare),
+        renderInlineWithResvgEnv(expectedSvg, anchorPath, kNonSquare),
+        "svg_percentage_axis_non_square", editor::tests::PixelmatchIdentityParams());
+  }
+  {
+    // 1x1 red PNG raster control (1:1 aspect ratio).
+    constexpr const char* kRed1x1Png =
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5Erk"
+        "Jggg==";
+    const std::string actualSvg =
+        std::string(
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">
+              <rect width="200" height="100" fill="white"/>
+              <image x="0" y="0" height="50%" href=")svg") +
+        kRed1x1Png + R"("/>
+              <image x="80" y="0" width="50%" href=")" +
+        kRed1x1Png + R"("/></svg>)";
+    const std::string expectedSvg =
+        std::string(
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">
+              <rect width="200" height="100" fill="white"/>
+              <image x="0" y="0" width="50" height="50" href=")svg") +
+        kRed1x1Png + R"("/>
+              <image x="80" y="0" width="100" height="100" href=")" +
+        kRed1x1Png + R"("/></svg>)";
+    editor::tests::CompareBitmapToBitmap(
+        renderInlineWithResvgEnv(actualSvg, anchorPath, kNonSquare),
+        renderInlineWithResvgEnv(expectedSvg, anchorPath, kNonSquare),
+        "raster_percentage_axis_non_square", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 9. References and IDs (SVG 2 section 5.11.2, CSS FuncIRI whitespace)
 // ---------------------------------------------------------------------------

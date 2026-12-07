@@ -46,6 +46,7 @@
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
+#include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/MarkerComponent.h"
 #include "donner/svg/components/paint/MaskComponent.h"
@@ -6249,10 +6250,59 @@ void RendererDriver::drawSubDocument(SVGDocument& subDocument, const Box2d& view
                           hostRegistry, hostEntity);
 }
 
+namespace {
+
+int ClampViewportDimension(double dimension) {
+  if (!std::isfinite(dimension) || dimension <= 1.0) {
+    return 1;
+  }
+  constexpr double kMaxInt = static_cast<double>(std::numeric_limits<int>::max());
+  if (dimension >= kMaxInt) {
+    return std::numeric_limits<int>::max();
+  }
+  return static_cast<int>(std::lround(dimension));
+}
+
+/// Sets an embedded SVG sub-document's viewport (`canvasSize`) to the referencing `<image>`
+/// element's concrete bounds when the sub-document has neither a `viewBox` nor an intrinsic
+/// aspect ratio from definite root `width` and `height` (SVG 2 sections 7.8 and 12.3).
+/// Leaves `canvasSize` in place across draws so equal-sized occurrences reuse the prepared
+/// render tree and font-resource graph while distinct `<image>` sizes re-prepare on demand.
+void EnsureSubDocumentOccurrenceViewport(SVGDocument& subDocument, const Box2d& viewportBounds) {
+  Registry& subRegistry = subDocument.registry();
+  const auto& ctx = subRegistry.ctx().get<components::SVGDocumentContext>();
+  if (!subRegistry.valid(ctx.rootEntity)) {
+    return;
+  }
+  if (const auto* viewBox = subRegistry.try_get<components::ViewBoxComponent>(ctx.rootEntity);
+      viewBox != nullptr && viewBox->viewBox.has_value()) {
+    return;
+  }
+  const std::optional<float> intrinsicRatio = components::LayoutSystem().intrinsicAspectRatio(
+      EntityHandle(subRegistry, ctx.rootEntity), /*allowMutation=*/false);
+  if (intrinsicRatio.has_value() && std::isfinite(*intrinsicRatio) && *intrinsicRatio > 0.0f) {
+    return;
+  }
+  const Vector2i occurrenceViewport(ClampViewportDimension(viewportBounds.width()),
+                                    ClampViewportDimension(viewportBounds.height()));
+  if (ctx.canvasSize != occurrenceViewport) {
+    subDocument.setCanvasSize(occurrenceViewport.x, occurrenceViewport.y);
+    subRegistry.clear<components::ComputedViewBoxComponent>();
+    subRegistry.clear<components::ComputedSizedElementComponent>();
+  }
+}
+
+}  // namespace
+
 void RendererDriver::drawAdmittedSubDocument(SVGDocument& subDocument, const Box2d& viewportBounds,
                                              const PreserveAspectRatio& aspectRatio,
                                              const Transform2d& parentAbsoluteTransform,
                                              Registry& hostRegistry, Entity hostEntity) {
+  if (!std::isfinite(viewportBounds.width()) || !std::isfinite(viewportBounds.height()) ||
+      viewportBounds.width() <= 0.0 || viewportBounds.height() <= 0.0) {
+    return;
+  }
+  EnsureSubDocumentOccurrenceViewport(subDocument, viewportBounds);
   // Prepare the sub-document's render tree (styles, layout, resources).
   prepareSubDocument(subDocument);
   components::ScopedFontResourceRender fontRenderScope(
