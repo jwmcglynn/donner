@@ -1683,8 +1683,8 @@ def _ci_data_platform(settings, attr):
     options.pop(_TEST_ENV)
     return options
 
-# The platform transition of a CI test variant, for a dependency of another rule: a rule that is not
-# a test has no test options to read or write.
+# The platform transition of a CI test variant, for a dependency of another rule. Test options are
+# trimmed below the top-level target, so this form neither reads nor writes them.
 _ci_data_transition = variant_transition(
     implementation = _ci_data_platform,
     inputs = [option for option in _CI_PLATFORM_OPTIONS if option != _TEST_ENV] + ["//command_line_option:xcode_version"],
