@@ -17,6 +17,8 @@
 ##   --config=tsan              - Build with thread sanitizer.
 ##   --config=clang-tidy        - Build with clang-tidy checks.
 ##   --config=dev               - Disable renderer backend test transitions.
+##   --config=interface-shared-libs - Link Linux tests against interface stubs of their shared
+##                                libraries (on in --config=ci; worker LLVM toolchain only).
 ##   --config=wasm              - Build for WebAssembly via Emscripten.
 ##   --config=remote-macos      - Build and test for macOS arm64 with every action on a remote
 ##                                macOS executor, from a Linux or macOS client.
