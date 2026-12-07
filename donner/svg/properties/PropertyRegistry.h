@@ -151,6 +151,7 @@ public:
  * | `stroke-miterlimit` | \ref strokeMiterlimit | `4.0` |
  * | `stroke-dasharray` | \ref strokeDasharray | `none` |
  * | `stroke-dashoffset` | \ref strokeDashoffset | `0` |
+ * | `path-length` | \ref pathLength | `none` |
  * | `clip-path` | \ref clipPath | `none` |
  * | `clip-rule` | \ref clipRule | `nonzero` |
  * | `mask` | \ref mask | `none` |
@@ -278,6 +279,11 @@ public:
   /// between line segments. Defaults to \ref StrokeLinejoin::Miter.
   Property<StrokeLinejoin, PropertyCascade::Inherit> strokeLinejoin{
       "stroke-linejoin", []() -> std::optional<StrokeLinejoin> { return StrokeLinejoin::Miter; }};
+
+  /// `path-length` property, which calibrates non-percentage distances along a geometry element's
+  /// path (`none` when unset, or a non-negative number).
+  Property<double, PropertyCascade::None> pathLength{
+      "path-length", []() -> std::optional<double> { return std::nullopt; }};
 
   /// `stroke-miterlimit` property, which determines the limit of the ratio of the miter length to
   /// the stroke width. Defaults to 4.0.
@@ -620,7 +626,7 @@ public:
         color, floodColor, stopColor, lightingColor, display, opacity, visibility, overflow,
         transformOrigin, fill, fillRule, fillOpacity, stroke, strokeOpacity, strokeWidth,
         strokeLinecap, strokeLinejoin, strokeMiterlimit, strokeDasharray, strokeDashoffset,
-        vectorEffect, clipPath, clipRule, mask, maskType, colorInterpolation, filter,
+        pathLength, vectorEffect, clipPath, clipRule, mask, maskType, colorInterpolation, filter,
         colorInterpolationFilters, pointerEvents, cursor, markerStart, markerMid, markerEnd,
         fontFamily, fontSize, lineHeight, fontWeight, fontStyle, fontStretch, fontVariant,
         fontSynthesisSmallCaps, fontSynthesisStyle, fontKerning, fontSizeAdjust, textTransform,

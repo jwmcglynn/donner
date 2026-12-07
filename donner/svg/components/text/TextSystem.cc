@@ -15,6 +15,7 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/PathLengthComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationValueSampler.h"
@@ -291,9 +292,44 @@ bool hasTextPathGeometrySource(const TextPathComponent& textPath) {
   return (textPath.inlinePath && !textPath.inlinePath->empty()) || !textPath.href.empty();
 }
 
+/// Resolves the effective authored `path-length` on a `<textPath>` target geometry element.
+std::optional<double> resolveTargetPathLength(EntityHandle targetHandle) {
+  if (!targetHandle) {
+    return std::nullopt;
+  }
+  if (const auto* style = targetHandle.try_get<ComputedStyleComponent>();
+      style && style->properties() && style->properties()->pathLength.isSpecified()) {
+    return style->properties()->pathLength.get();
+  }
+  if (const auto* pathLength = targetHandle.try_get<PathLengthComponent>()) {
+    if (pathLength->value >= 0.0) {
+      return pathLength->value;
+    }
+  }
+  return std::nullopt;
+}
+
+/// Scales a non-percentage `startOffset` by `actualLength / authoredPathLength` per SVG 2 §9.6.2.
+double applyPathLengthToStartOffset(double offsetPx, bool usesPercentage,
+                                    std::optional<double> authoredPathLength, double actualLength) {
+  if (!authoredPathLength.has_value() || usesPercentage || actualLength <= 0.0) {
+    return offsetPx;
+  }
+  if (*authoredPathLength > 0.0 && !NearZero(*authoredPathLength)) {
+    return offsetPx * (actualLength / *authoredPathLength);
+  }
+  if (offsetPx == 0.0) {
+    return 0.0;
+  }
+  const double beyondPath = actualLength * 2.0 + 1.0;
+  return offsetPx > 0.0 ? beyondPath : -beyondPath;
+}
+
 /// Resolves `startOffset` against the span's already-resolved path, where a percentage is a
-/// fraction of that path's total length.
+/// fraction of that path's total length and non-percentage lengths are calibrated by
+/// \p authoredPathLength.
 void applyStartOffset(Registry& registry, Entity textPathEntity, const TextPathComponent& textPath,
+                      std::optional<double> authoredPathLength,
                       ComputedTextComponent::TextSpan& span) {
   const auto recipe = ContextualLengthFor(registry, textPathEntity, "startOffset");
   auto* budget = registry.ctx().find<AnimationResourceBudget>();
@@ -306,7 +342,9 @@ void applyStartOffset(Registry& registry, Entity textPathEntity, const TextPathC
       const Lengthd offset =
           SampleContextualLengthRecipe(*recipe, textPath.startOffset.value_or(Lengthd()), context)
               .value_or(textPath.startOffset.value_or(Lengthd()));
-      span.pathStartOffset = offset.toPixels(context.viewBox, context.fontMetrics, context.extent);
+      const double rawPx = offset.toPixels(context.viewBox, context.fontMetrics, context.extent);
+      span.pathStartOffset = applyPathLengthToStartOffset(
+          rawPx, offset.usesPercentage(), authoredPathLength, measured.pathLength());
       return;
     }
   }
@@ -314,11 +352,15 @@ void applyStartOffset(Registry& registry, Entity textPathEntity, const TextPathC
     return;
   }
 
-  if (textPath.startOffset->unit == Lengthd::Unit::Percent) {
-    span.pathStartOffset = textPath.startOffset->value * span.pathSpline->pathLength() / 100.0;
+  const double actualLength = span.pathSpline->pathLength();
+  if (textPath.startOffset->usesPercentage()) {
+    span.pathStartOffset = textPath.startOffset->toPixels(
+        Box2d::FromXYWH(0, 0, actualLength, actualLength), FontMetrics(), Lengthd::Extent::X);
   } else {
-    span.pathStartOffset =
+    const double rawPx =
         textPath.startOffset->toPixels(Box2d({0, 0}, {0, 0}), FontMetrics(), Lengthd::Extent::X);
+    span.pathStartOffset = applyPathLengthToStartOffset(rawPx, /*usesPercentage=*/false,
+                                                        authoredPathLength, actualLength);
   }
 }
 
@@ -403,11 +445,15 @@ std::optional<Path> resolveTextPathGeometry(Registry& registry, const TextPathCo
 /// unchanged when no usable geometry exists.
 void resolveTextPath(Registry& registry, Entity textPathEntity, const TextPathComponent& textPath,
                      ComputedTextComponent::TextSpan& span) {
+  EntityHandle targetHandle;
   if (textPath.inlinePath && !textPath.inlinePath->empty()) {
     registry.remove<TextPathLaidOutTargetComponent>(textPathEntity);
   } else {
     const std::optional<ResolvedReference> target =
         textPath.href.empty() ? std::nullopt : Reference(textPath.href).resolve(registry);
+    if (target) {
+      targetHandle = target->handle;
+    }
     registry.emplace_or_replace<TextPathLaidOutTargetComponent>(
         textPathEntity, target ? target->handle.entity() : Entity(entt::null));
   }
@@ -421,7 +467,7 @@ void resolveTextPath(Registry& registry, Entity textPathEntity, const TextPathCo
   span.pathSpline =
       textPath.side == TextPathSide::Right ? geometry->reversed() : std::move(*geometry);
   span.textPathMethod = textPath.method;
-  applyStartOffset(registry, textPathEntity, textPath, span);
+  applyStartOffset(registry, textPathEntity, textPath, resolveTargetPathLength(targetHandle), span);
 }
 
 /// Find the textPath entity that applies to the given entity.

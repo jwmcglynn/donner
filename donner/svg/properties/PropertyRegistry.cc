@@ -116,6 +116,43 @@ ParseResult<Lengthd> ParseStrokeWidth(std::span<const css::ComponentValue> compo
   return result;
 }
 
+ParseResult<std::optional<double>> ParsePathLengthNumber(const css::ComponentValue& component) {
+  if (css::parser::IsMathFunction(component)) {
+    auto parsed = css::parser::ParseMathNumber(component, /*minClamp=*/0.0);
+    if (parsed.hasError()) {
+      return std::move(parsed.error());
+    }
+    if (parsed.result().isConstant() && std::isfinite(parsed.result().constantValue)) {
+      return std::optional<double>(parsed.result().constantValue);
+    }
+  } else if (const auto* number = component.tryGetToken<css::Token::Number>()) {
+    if (std::isfinite(number->value) && number->value >= 0.0) {
+      return std::optional<double>(number->value);
+    }
+  }
+
+  ParseDiagnostic err;
+  err.reason = "Invalid path-length";
+  err.range.start = component.sourceOffset();
+  return err;
+}
+
+ParseResult<std::optional<double>> ParsePathLength(
+    std::span<const css::ComponentValue> components) {
+  if (const auto ident = parser::TryGetSingleIdent(components);
+      ident && ident->equalsLowercase("none")) {
+    return std::optional<double>(std::nullopt);
+  }
+  if (components.size() == 1) {
+    return ParsePathLengthNumber(components.front());
+  }
+
+  ParseDiagnostic err;
+  err.reason = "Invalid path-length";
+  err.range.start = !components.empty() ? components.front().sourceOffset() : FileOffset::Offset(0);
+  return err;
+}
+
 ParseResult<double> ParseStrokeMiterlimit(std::span<const css::ComponentValue> components) {
   if (components.size() == 1) {
     const css::ComponentValue& component = components.front();
@@ -3192,6 +3229,15 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                                                               params.allowUserUnits());
                        },
                        &registry.strokeDashoffset);
+                 }},  //
+                {"path-length",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParsePathLength(params.components());
+                       },
+                       &registry.pathLength);
                  }},  //
                 {"vector-effect",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
