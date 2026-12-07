@@ -3175,16 +3175,26 @@ TEST_P(RenderWorkerModeTest, EmptyDocumentProducesTransparentCompositorSegment) 
 
 namespace {
 
-/// Canvas edge, in device pixels, past which one RGBA surface exceeds a frame's surface budget.
-/// Every frame target, compositor offscreen, and snapshot at this size is refused, so a render of
-/// it produces no pixels at all: the same state a failed GPU readback leaves on a backend whose
-/// compositor tiles are CPU bitmaps.
+/// Canvas edge, in device pixels, past which one RGBA surface exceeds the default surface budget.
+/// Every frame target, compositor offscreen, and snapshot at this size is refused before
+/// allocation, so a render of it produces no pixels at all: the same state a failed GPU readback
+/// leaves on a backend whose compositor tiles are CPU bitmaps.
 constexpr int kUnallocatableCanvasPx = 9000;
 static_assert(static_cast<std::uint64_t>(kUnallocatableCanvasPx) * kUnallocatableCanvasPx * 4u >
               svg::RendererSurfaceBudget::kMaximumBytes);
-constexpr int kPartialBudgetCanvasPx = 8192;
-static_assert(static_cast<std::uint64_t>(kPartialBudgetCanvasPx) * kPartialBudgetCanvasPx * 4u ==
-              svg::RendererSurfaceBudget::kMaximumBytes);
+/// Tightened per-frame budget used by partial-budget zoom tests (16 64x64 canvases == one 256x256
+/// RGBA surface), exercising the exact one-surface boundary without shading a 256 MiB framebuffer
+/// on software Vulkan runners.
+constexpr double kPartialBudgetIn64PxCanvases = 16.0;
+constexpr int kPartialBudgetCanvasPx = 256;
+constexpr std::uint64_t kPartialBudgetBytes =
+    static_cast<std::uint64_t>(kPartialBudgetCanvasPx) * kPartialBudgetCanvasPx * 4u;
+static_assert(kPartialBudgetBytes ==
+              static_cast<std::uint64_t>(kPartialBudgetIn64PxCanvases) * 64u * 64u * 4u);
+constexpr int kPartialOverBudgetCanvasPx = 300;
+static_assert(static_cast<std::uint64_t>(kPartialOverBudgetCanvasPx) * kPartialOverBudgetCanvasPx *
+                  4u >
+              kPartialBudgetBytes);
 
 constexpr std::string_view kFullCanvasTargetSvg = R"svg(
   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
@@ -3219,6 +3229,22 @@ EditorRasterViewport PartialBudgetRasterViewport() {
   raster.semanticCanvasSizePx = Vector2i(64, 64);
   raster.outputFromDocument = Transform2d::Scale(kPartialBudgetCanvasPx / 64.0);
   return raster;
+}
+
+EditorRasterViewport PartialOverBudgetRasterViewport() {
+  EditorRasterViewport raster;
+  raster.documentRect = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+  raster.outputSizePx = Vector2i(kPartialOverBudgetCanvasPx, kPartialOverBudgetCanvasPx);
+  raster.semanticCanvasSizePx = Vector2i(64, 64);
+  raster.outputFromDocument = Transform2d::Scale(kPartialOverBudgetCanvasPx / 64.0);
+  return raster;
+}
+
+/// Sets @p renderer's per-frame surface budget to @p canvasSurfaces 64x64 surfaces.
+void SetSurfaceBudgetIn64PxCanvases(svg::Renderer& renderer, double canvasSurfaces) {
+  renderer.replaceSurfaceBudgetLimitsForTesting(
+      {.bytes = static_cast<std::uint64_t>(canvasSurfaces * 64.0 * 64.0 * 4.0),
+       .surfaces = svg::RendererSurfaceBudget::kMaximumSurfaces});
 }
 
 /// What a result would put on screen, for failure messages.
@@ -3340,6 +3366,7 @@ TEST(RenderWorkerTest, PartialBudgetZoomKeepsPreviousCompletePresentation) {
   const Entity entity = target->entity();
 
   svg::Renderer renderer;
+  SetSurfaceBudgetIn64PxCanvases(renderer, kPartialBudgetIn64PxCanvases);
   RenderWorker renderWorker;
   const auto renderSelected = [&](std::uint64_t version,
                                   std::optional<EditorRasterViewport> rasterViewport) {
@@ -3399,7 +3426,7 @@ TEST(RenderWorkerTest, PartialBudgetZoomKeepsPreviousCompletePresentation) {
 
   for (std::uint64_t version = 4; version <= 7; ++version) {
     const std::optional<RenderResult> unallocatable =
-        renderSelected(version, UnallocatableRasterViewport());
+        renderSelected(version, PartialOverBudgetRasterViewport());
     ASSERT_TRUE(unallocatable.has_value());
     // The slots the budget refused are drawn directly into the main frame, but no frame target of
     // this raster can be allocated either, so no composed frame can stand in for the tiles.
@@ -3411,13 +3438,6 @@ TEST(RenderWorkerTest, PartialBudgetZoomKeepsPreviousCompletePresentation) {
     EXPECT_TRUE(unallocatable->workerTiming.nothingToPresent)
         << DescribePresentation(*unallocatable);
   }
-}
-
-/// Sets @p renderer's per-frame surface budget to @p canvasSurfaces 64x64 surfaces.
-void SetSurfaceBudgetIn64PxCanvases(svg::Renderer& renderer, double canvasSurfaces) {
-  renderer.replaceSurfaceBudgetLimitsForTesting(
-      {.bytes = static_cast<std::uint64_t>(canvasSurfaces * 64.0 * 64.0 * 4.0),
-       .surfaces = svg::RendererSurfaceBudget::kMaximumSurfaces});
 }
 
 // With no layers the worker's frame is a flat draw of the document followed by the root tile's
@@ -3482,6 +3502,7 @@ TEST(RenderWorkerTest, UnboundedStaticBudgetFallbackNeverPublishesLayerAlone) {
   const Entity entity = target->entity();
 
   svg::Renderer renderer;
+  SetSurfaceBudgetIn64PxCanvases(renderer, kPartialBudgetIn64PxCanvases);
   RenderWorker renderWorker;
   renderWorker.setTightBoundedSegmentsEnabled(false);
   const auto renderSelected = [&](std::uint64_t version,
@@ -3503,7 +3524,7 @@ TEST(RenderWorkerTest, UnboundedStaticBudgetFallbackNeverPublishesLayerAlone) {
 
   for (std::uint64_t version = 2; version <= 5; ++version) {
     const std::optional<RenderResult> zoomed =
-        renderSelected(version, UnallocatableRasterViewport());
+        renderSelected(version, PartialOverBudgetRasterViewport());
     ASSERT_TRUE(zoomed.has_value());
     const auto tiles = renderWorker.compositorCompositeTiles();
     using Kind = svg::compositor::CompositorController::CompositeTileSnapshot::Kind;
