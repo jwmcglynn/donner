@@ -4419,4 +4419,86 @@ TEST_F(StyleSystemTest, ExternalUseShadowRootStructuralPseudoClasses) {
   }
 }
 
+TEST_F(StyleSystemTest, NegativeStrokeDasharrayIsIgnoredInCascade) {
+  {
+    // Standalone negative presentation attribute is ignored, leaving initial `none`.
+    auto document = ParseAndComputeStyles(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <rect id="target" stroke="red" stroke-dasharray="10 -4" width="10" height="10"/>
+      </svg>)svg");
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EXPECT_FALSE(target->getComputedStyle().strokeDasharray.isSpecified());
+    EXPECT_FALSE(target->getComputedStyle().strokeDasharray.get().has_value());
+  }
+
+  {
+    // Invalid negative presentation attribute inside an ancestor with a valid dasharray
+    // preserves inheritance.
+    auto document = ParseAndComputeStyles(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <g stroke-dasharray="10 4">
+          <rect id="target" stroke="red" stroke-dasharray="10 -4" width="10" height="10"/>
+        </g>
+      </svg>)svg");
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EXPECT_THAT(target->getComputedStyle().strokeDasharray.get(),
+                testing::Optional(testing::ElementsAre(Lengthd(10, Lengthd::Unit::None),
+                                                       Lengthd(4, Lengthd::Unit::None))));
+  }
+
+  {
+    // Invalid negative inline CSS declaration does not override inherited dasharray.
+    auto document = ParseAndComputeStyles(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <g stroke-dasharray="10 4">
+          <rect id="target" stroke="red" style="stroke-dasharray: -5 5" width="10" height="10"/>
+        </g>
+      </svg>)svg");
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EXPECT_THAT(target->getComputedStyle().strokeDasharray.get(),
+                testing::Optional(testing::ElementsAre(Lengthd(10, Lengthd::Unit::None),
+                                                       Lengthd(4, Lengthd::Unit::None))));
+  }
+
+  {
+    // Higher-specificity stylesheet rule with a negative entry is ignored, preserving a
+    // lower-specificity valid rule.
+    auto document = ParseAndComputeStyles(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <style>
+          rect { stroke-dasharray: 10px 4px; }
+          #target { stroke-dasharray: 10px -4px; }
+        </style>
+        <rect id="target" stroke="red" width="10" height="10"/>
+      </svg>)svg");
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EXPECT_THAT(target->getComputedStyle().strokeDasharray.get(),
+                testing::Optional(testing::ElementsAre(Lengthd(10, Lengthd::Unit::Px),
+                                                       Lengthd(4, Lengthd::Unit::Px))));
+  }
+
+  {
+    // Invalid inline style does not override a lower-specificity valid stylesheet rule.
+    auto document = ParseAndComputeStyles(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <style>rect { stroke-dasharray: 10px 4px; }</style>
+        <rect id="target" stroke="red" style="stroke-dasharray: -5px" width="10" height="10"/>
+      </svg>)svg");
+
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    EXPECT_THAT(target->getComputedStyle().strokeDasharray.get(),
+                testing::Optional(testing::ElementsAre(Lengthd(10, Lengthd::Unit::Px),
+                                                       Lengthd(4, Lengthd::Unit::Px))));
+  }
+}
+
 }  // namespace donner::svg::components

@@ -10141,5 +10141,60 @@ TEST(RendererPublicApiTest, RenderElementResolvesUnitBearingStrokeWidth) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererPublicApiTest, NegativeStrokeDasharrayCssDoesNotOverwriteValidDashedStroke) {
+  const auto renderSvg = [](std::string_view svg) {
+    SVGDocument document = ParseDocument(svg);
+    Renderer renderer;
+    renderer.draw(document);
+    return NormalizeSnapshot(renderer.takeSnapshot());
+  };
+
+  const RendererBitmap validDashed = renderSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="40" viewBox="0 0 100 40">
+        <line x1="10" y1="20" x2="90" y2="20" stroke="red" stroke-width="6"
+              stroke-dasharray="10 10"/>
+      </svg>
+    )svg");
+  const RendererBitmap negativeInlineCss = renderSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="40" viewBox="0 0 100 40">
+        <style>line { stroke-dasharray: 10 10; }</style>
+        <line x1="10" y1="20" x2="90" y2="20" stroke="red" stroke-width="6"
+              style="stroke-dasharray: 10 -5"/>
+      </svg>
+    )svg");
+  const RendererBitmap negativeHigherSpecificityRule = renderSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="40" viewBox="0 0 100 40">
+        <style>
+          line { stroke-dasharray: 10 10; }
+          #target { stroke-dasharray: -5 10; }
+        </style>
+        <line id="target" x1="10" y1="20" x2="90" y2="20" stroke="red" stroke-width="6"/>
+      </svg>
+    )svg");
+  const RendererBitmap negativeInheritedAttr = renderSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="40" viewBox="0 0 100 40">
+        <g stroke-dasharray="10 10">
+          <line x1="10" y1="20" x2="90" y2="20" stroke="red" stroke-width="6"
+                stroke-dasharray="10 -5"/>
+        </g>
+      </svg>
+    )svg");
+
+  ASSERT_FALSE(validDashed.empty());
+  // Dash covers x in [10, 20), gap covers x in [20, 30).
+  EXPECT_THAT(PixelAt(negativeInlineCss, 15, 20), Rgba(Gt(200), Lt(50), Lt(50), Gt(200)));
+  EXPECT_THAT(PixelAt(negativeInlineCss, 25, 20), Rgba(Lt(5), Lt(5), Lt(5), Lt(5)));
+  editor::tests::CompareBitmapToBitmap(negativeInlineCss, validDashed,
+                                       "negative_stroke_dasharray_inline_css_preserves_rule",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      negativeHigherSpecificityRule, validDashed,
+      "negative_stroke_dasharray_higher_specificity_preserves_rule",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(negativeInheritedAttr, validDashed,
+                                       "negative_stroke_dasharray_attr_preserves_inherited",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

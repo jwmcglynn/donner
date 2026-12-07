@@ -4252,4 +4252,43 @@ TEST(PropertyRegistry, PathLengthProperty) {
   }
 }
 
+TEST(PropertyRegistry, StrokeDasharrayRejectsNegativeEntries) {
+  for (const std::string_view invalid : {"-5", "10 -5", "10, -2px", "10 -10%", "-0.5em 4"}) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute(std::string("stroke-dasharray: ") + std::string(invalid))
+            .at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, css::Specificity::StyleAttribute()),
+                Optional(ParseErrorIs("Invalid stroke-dasharray")));
+    EXPECT_FALSE(registry.strokeDasharray.isSpecified());
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("stroke-dasharray: calc(-5px) 4px");
+    ASSERT_TRUE(registry.strokeDasharray.isSpecified());
+    EXPECT_THAT(*registry.strokeDasharray.getStoredValue(),
+                StrokeDasharrayIs(std::vector<Lengthd>{Lengthd(0, Lengthd::Unit::Px),
+                                                       Lengthd(4, Lengthd::Unit::Px)}));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("stroke-dasharray: 0 5px, 10%");
+    ASSERT_TRUE(registry.strokeDasharray.isSpecified());
+    EXPECT_THAT(*registry.strokeDasharray.getStoredValue(),
+                StrokeDasharrayIs(std::vector<Lengthd>{Lengthd(0, Lengthd::Unit::None),
+                                                       Lengthd(5, Lengthd::Unit::Px),
+                                                       Lengthd(10, Lengthd::Unit::Percent)}));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("stroke-dasharray: none");
+    EXPECT_TRUE(registry.strokeDasharray.isSpecified());
+    EXPECT_THAT(registry.strokeDasharray.get(), Optional(testing::IsEmpty()));
+  }
+}
+
 }  // namespace donner::svg
