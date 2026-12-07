@@ -165,20 +165,35 @@ donner_cc_library(
     ],
 )
 
+# Unicode helpers that never test a text tier macro. They stay out of text_engine so its private
+# tier defines do not fork their compiles, and every text configuration shares one object.
 donner_cc_library(
-    name = "text_engine",
-    srcs = [
-        "GraphemeBreak.cc",
-        "TextEngine.cc",
-        "TextTransform.cc",
-    ],
+    name = "grapheme_break",
+    srcs = ["GraphemeBreak.cc"],
     hdrs = [
-        "FullWidthMapping.h",
         "GraphemeBreak.h",
         "GraphemeProperties.h",
+    ],
+    visibility = ["//donner/svg:__subpackages__"],
+)
+
+donner_cc_library(
+    name = "text_transform",
+    srcs = ["TextTransform.cc"],
+    hdrs = [
+        "FullWidthMapping.h",
+        "TextTransform.h",
+    ],
+    visibility = ["//donner/svg:__subpackages__"],
+    deps = ["//donner/base"],
+)
+
+donner_cc_library(
+    name = "text_engine",
+    srcs = ["TextEngine.cc"],
+    hdrs = [
         "TextEngineHelpers.h",
         "TextPathWarp.h",
-        "TextTransform.h",
     ],
     # The full backend and the bidi algorithm are implementation details of TextEngine.cc; keeping
     # them out of the public compilation context stops their include paths and defines from
@@ -203,10 +218,12 @@ donner_cc_library(
     ],
     deps = [
         ":bidi_types",
+        ":grapheme_break",
         ":text_backend",
         ":text_backend_simple",
         ":text_engine_headers",
         ":text_layout_params",
+        ":text_transform",
         ":text_types",
         "//donner/base",
         "//donner/base/xml/components",
@@ -396,7 +413,7 @@ donner_cc_test(
     name = "text_transform_tests",
     srcs = ["tests/TextTransform_tests.cc"],
     deps = [
-        ":text_engine",
+        ":text_transform",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -406,7 +423,7 @@ donner_cc_test(
     srcs = ["tests/GraphemeBreak_tests.cc"],
     data = ["tests/unicode/GraphemeBreakTest.txt"],
     deps = [
-        ":text_engine",
+        ":grapheme_break",
         "@com_google_gtest//:gtest_main",
     ],
 )
