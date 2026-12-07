@@ -57,6 +57,12 @@ public:
   static FontMetrics resolveFontMetrics(Registry& registry, Entity entity, const Box2d& viewBox,
                                         bool needsFontTableMetrics = true);
 
+  /// Resolve a `stroke-width` length to user units using \p dataHandle's viewport/viewBox and
+  /// \p styleHandle's font metrics, matching stroke rendering (`Lengthd::Extent::Mixed`).
+  /// Plain user-unit and `px` lengths without math expressions return their numeric value directly.
+  static double resolveStrokeWidth(EntityHandle dataHandle, EntityHandle styleHandle,
+                                   const Lengthd& strokeWidth);
+
   /// Resolve the host viewport for font-relative viewport units, including definite automatic
   /// root dimensions when no explicit canvas override exists.
   static std::optional<Vector2d> resolveViewportSizeForFontMetrics(Registry& registry,

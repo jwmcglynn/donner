@@ -4,11 +4,15 @@
 #include <cmath>
 #include <utility>
 
+#include "donner/base/ParseWarningSink.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
+#include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/core/FontMetricsProvider.h"
+#include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg {
 
@@ -130,6 +134,21 @@ Transform2d SVGGraphicsElement::elementFromWorld() const {
   restoreStandaloneState();
   components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
   return components::LayoutSystem().getEntityFromWorldTransform(handle_);
+}
+
+double SVGGraphicsElement::computedStrokeWidth() const {
+  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  restoreStandaloneState();
+  Registry& registry = *handle_.registry();
+  components::LayoutSystem::preparePendingLayoutForPublicQuery(registry);
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  const components::ComputedStyleComponent& computedStyle =
+      components::StyleSystem().computeStyle(handle_, disabledSink);
+  const Lengthd strokeWidth = computedStyle.properties()->strokeWidth.get().value();
+  if (strokeWidth.usesFontMetricUnit() && !registry.ctx().contains<FontMetricsProvider>()) {
+    TextEngine::ensureDocumentFontsPrepared(registry);
+  }
+  return components::LayoutSystem::resolveStrokeWidth(handle_, handle_, strokeWidth);
 }
 
 std::optional<Transform2d> SVGGraphicsElement::localTransformForDocumentPose(

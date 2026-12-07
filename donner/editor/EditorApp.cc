@@ -152,9 +152,9 @@ bool GeometryIntersectsRect(const svg::SVGGeometryElement& geometry, const Box2d
   }
 
   const auto style = geometry.getComputedStyle();
-  const double strokeWidth = style.strokeWidth.get().value().value;
-  const bool hasStroke =
-      strokeWidth > 0.0 && !style.stroke.get().value().is<svg::PaintServer::None>();
+  const bool strokePainted = !style.stroke.get().value().is<svg::PaintServer::None>();
+  const double strokeWidth = strokePainted ? geometry.computedStrokeWidth() : 0.0;
+  const bool hasStroke = std::isfinite(strokeWidth) && strokeWidth > 0.0;
   const Box2d interactionBounds =
       hasStroke ? bounds->inflatedBy(strokeWidth * style.strokeMiterlimit.get().value()) : *bounds;
   if (!BoxesIntersect(interactionBounds, documentRect)) {

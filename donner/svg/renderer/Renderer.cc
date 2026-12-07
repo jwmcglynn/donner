@@ -190,15 +190,8 @@ bool ResolvedPaintContributesBounds(const components::ResolvedPaintServer& paint
 double ResolveInstanceStrokeWidth(Registry& registry,
                                   const components::RenderingInstanceComponent& instance,
                                   const Lengthd& strokeWidth) {
-  if (!strokeWidth.hasMathExpr() &&
-      (strokeWidth.unit == Lengthd::Unit::None || strokeWidth.unit == Lengthd::Unit::Px)) {
-    return strokeWidth.value;
-  }
-  components::LayoutSystem layoutSystem;
-  const Box2d viewBox = layoutSystem.getViewBox(instance.dataHandle(registry));
-  const FontMetrics fontMetrics = components::LayoutSystem::resolveFontMetrics(
-      registry, instance.styleHandle(registry).entity(), viewBox, strokeWidth.usesFontMetricUnit());
-  return strokeWidth.toPixels(viewBox, fontMetrics, Lengthd::Extent::Mixed);
+  return components::LayoutSystem::resolveStrokeWidth(instance.dataHandle(registry),
+                                                      instance.styleHandle(registry), strokeWidth);
 }
 
 bool RenderingInstanceContributesBounds(Registry& registry,

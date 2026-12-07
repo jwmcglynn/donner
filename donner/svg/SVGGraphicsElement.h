@@ -56,6 +56,11 @@ public:
   /// world-from-element transform; invert it to map world points into element space.
   Transform2d elementFromWorld() const;
 
+  /// Return this element's computed `stroke-width` resolved to user units (including font-relative,
+  /// percentage, viewport, physical, and `calc()` lengths), before any `non-scaling-stroke`
+  /// adjustment.
+  [[nodiscard]] double computedStrokeWidth() const;
+
   /// Resolve the local transform needed for an absolute document pose while preserving any
   /// element viewport/content mapping. The resolved transform includes the origin adjustment,
   /// so apply it with a zero transform origin. The element is left untouched.

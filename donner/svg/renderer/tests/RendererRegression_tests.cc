@@ -8887,5 +8887,37 @@ TEST_F(RendererRegressionTests, PaintServerTemplateTransformInheritanceAndHrefPr
   }
 }
 
+TEST_F(RendererRegressionTests, MarkerStrokeWidthUnitsMatchPixelEquivalent) {
+  SVGDocument emDocument = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="120" height="100" viewBox="0 0 120 100">
+      <defs>
+        <marker id="dot" markerWidth="2" markerHeight="2" refX="1" refY="1"
+                markerUnits="strokeWidth" overflow="visible">
+          <rect width="2" height="2" fill="rgb(220, 40, 40)"/>
+        </marker>
+      </defs>
+      <path d="M 30 50 L 90 50" fill="none" stroke="rgb(20, 60, 180)"
+            font-size="10" stroke-width="2em" marker-start="url(#dot)" marker-end="url(#dot)"/>
+    </svg>
+  )svg");
+  SVGDocument pxDocument = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="120" height="100" viewBox="0 0 120 100">
+      <defs>
+        <marker id="dot" markerWidth="2" markerHeight="2" refX="1" refY="1"
+                markerUnits="strokeWidth" overflow="visible">
+          <rect width="2" height="2" fill="rgb(220, 40, 40)"/>
+        </marker>
+      </defs>
+      <path d="M 30 50 L 90 50" fill="none" stroke="rgb(20, 60, 180)"
+            font-size="10" stroke-width="20px" marker-start="url(#dot)" marker-end="url(#dot)"/>
+    </svg>
+  )svg");
+
+  const RendererBitmap actual = RenderDocumentWithBackend(emDocument, ActiveRendererBackend());
+  const RendererBitmap expected = RenderDocumentWithBackend(pxDocument, ActiveRendererBackend());
+  editor::tests::CompareBitmapToBitmap(actual, expected, "marker_stroke_width_em_matches_px",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

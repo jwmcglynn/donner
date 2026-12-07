@@ -430,8 +430,8 @@ std::optional<Box2d> GeometryWorldFrameBounds(const svg::SVGGeometryElement& geo
   const Transform2d documentFromGeometry = geometry.elementFromWorld();
   const svg::NonScalingStrokeMode strokeMode =
       ElementStrokeMode(style, geometry, documentFromGeometry, /*geometryMustStayLocal=*/false);
-  const double strokeWidth = svg::EffectiveStrokeWidth(style.strokeWidth.get().value().value,
-                                                       strokeMode, documentFromGeometry);
+  const double strokeWidth =
+      svg::EffectiveStrokeWidth(geometry.computedStrokeWidth(), strokeMode, documentFromGeometry);
   if (strokeWidth <= 0.0) {
     return result;
   }
@@ -542,7 +542,7 @@ std::optional<Box2d> TextWorldFrameBounds(const svg::SVGTextElement& text) {
     // A text stroke expands glyph outlines in local space, so it never reaches host space.
     const Transform2d documentFromText = text.elementFromWorld();
     const double strokeWidth = svg::EffectiveStrokeWidth(
-        style.strokeWidth.get().value().value,
+        text.computedStrokeWidth(),
         ElementStrokeMode(style, text, documentFromText, /*geometryMustStayLocal=*/true),
         documentFromText);
     if (strokeWidth > 0.0) {
@@ -628,14 +628,15 @@ struct ResolvedGeometryStroke {
 };
 
 ResolvedGeometryStroke ResolveGeometryStroke(
-    const svg::PropertyRegistry& style,
+    const svg::SVGGeometryElement& geometry, const svg::PropertyRegistry& style,
     const svg::DonnerController::OccurrenceComputedStyle* occurrence) {
   if (occurrence != nullptr) {
     return {occurrence->strokePainted, occurrence->strokeWidth,    occurrence->vectorEffect,
             occurrence->strokeLinecap, occurrence->strokeLinejoin, occurrence->strokeMiterlimit};
   }
-  return {!style.stroke.get().value().is<svg::PaintServer::None>(),
-          style.strokeWidth.get().value().value,
+  const bool strokePainted = !style.stroke.get().value().is<svg::PaintServer::None>();
+  return {strokePainted,
+          strokePainted ? geometry.computedStrokeWidth() : 0.0,
           style.vectorEffect.get().value(),
           style.strokeLinecap.get().value(),
           style.strokeLinejoin.get().value(),
@@ -685,7 +686,7 @@ std::optional<Leaf> CaptureGeometryResizeLeaf(
   }
   Leaf leaf{*captured.bounds, std::nullopt, std::nullopt, std::nullopt};
   const svg::PropertyRegistry& style = geometry.getComputedStyle();
-  const ResolvedGeometryStroke stroke = ResolveGeometryStroke(style, occurrenceStyle);
+  const ResolvedGeometryStroke stroke = ResolveGeometryStroke(geometry, style, occurrenceStyle);
   if (stroke.painted && stroke.vectorEffect == svg::VectorEffect::NonScalingStroke) {
     if (captured.spline.has_value() && !captured.spline->empty()) {
       StrokeStyle strokeStyle;
@@ -731,7 +732,7 @@ std::optional<Leaf> CaptureTextResizeLeaf(const svg::SVGTextElement& text,
         TextStroke{AuthoredTextBoxLocal(text).value_or(text.objectBoundingBox()),
                    text.inkBoundingBox(),
                    text.elementFromWorld(),
-                   hasStroke ? style.strokeWidth.get().value().value : 0.0,
+                   hasStroke ? text.computedStrokeWidth() : 0.0,
                    style.strokeLinecap.get().value(),
                    style.strokeLinejoin.get().value(),
                    style.strokeMiterlimit.get().value(),
