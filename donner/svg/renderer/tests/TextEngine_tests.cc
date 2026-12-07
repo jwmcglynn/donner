@@ -1474,6 +1474,147 @@ TEST(TextEngineTest, BidiNormalExcludedScopesKeepControlsOutOfPositionListIndice
   }
 }
 
+TEST(TextEngineTest, ArabicTextPathWithDyOrdersRunsVisuallyAndAppliesDyLogically) {
+  Registry registry;
+  FontManager fonts(registry);
+  ASSERT_THAT(static_cast<bool>(LoadResvgFont(fonts, "Amiri-Regular.ttf", "Amiri")),
+              testing::IsTrue());
+  const Path path = PathBuilder().moveTo({20.0, 100.0}).lineTo({180.0, 100.0}).build();
+  const Entity pathOwner = registry.create();
+
+  const auto makeSplitText = [&]() {
+    components::ComputedTextComponent text;
+    auto first = MakeSpan("مف");
+    first.pathSpline = path;
+    first.textPathSourceEntity = pathOwner;
+    text.spans.push_back(std::move(first));
+
+    auto second = MakeSpan("تاح");
+    second.startsNewChunk = false;
+    second.pathSpline = path;
+    second.textPathSourceEntity = pathOwner;
+    second.dyList = {Lengthd(40.0, Lengthd::Unit::None)};
+    text.spans.push_back(std::move(second));
+    return text;
+  };
+
+  auto params = MakeTextParams(32.0);
+  params.fontFamilies = {RcString("Amiri")};
+
+  const auto verifyBackend = [&](std::unique_ptr<TextBackend> backend, const char* label,
+                                 bool checkJoinedGlyphs) {
+    SCOPED_TRACE(label);
+    TextEngine engine(fonts, registry, std::move(backend));
+    const auto runs = engine.layout(makeSplitText(), params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(testing::Not(IsEmpty())),
+                                  RunGlyphsAre(testing::Not(IsEmpty()))));
+
+    EXPECT_THAT(runs[0].glyphs, testing::Each(GlyphYPositionIs(DoubleNear(100.0, 1e-6))));
+    EXPECT_THAT(runs[1].glyphs, testing::Each(GlyphYPositionIs(DoubleNear(140.0, 1e-6))));
+
+    double firstMinX = std::numeric_limits<double>::infinity();
+    for (const auto& glyph : runs[0].glyphs) {
+      firstMinX = std::min(firstMinX, glyph.xPosition);
+    }
+    double secondMaxX = -std::numeric_limits<double>::infinity();
+    for (const auto& glyph : runs[1].glyphs) {
+      secondMaxX = std::max(secondMaxX, glyph.xPosition);
+    }
+    // RTL visual order places "تاح" to the left of "مف" along M 20 100 H 180.
+    EXPECT_LT(secondMaxX, firstMinX);
+
+    if (checkJoinedGlyphs) {
+      components::ComputedTextComponent unsplit;
+      auto whole = MakeSpan("مفتاح");
+      whole.pathSpline = path;
+      whole.textPathSourceEntity = pathOwner;
+      unsplit.spans.push_back(std::move(whole));
+      const auto wholeRuns = engine.layout(unsplit, params);
+      ASSERT_THAT(wholeRuns, ElementsAre(RunGlyphsAre(testing::Not(IsEmpty()))));
+
+      std::vector<int> splitGlyphs;
+      for (const auto& glyph : runs[1].glyphs) {
+        splitGlyphs.push_back(glyph.glyphIndex);
+      }
+      for (const auto& glyph : runs[0].glyphs) {
+        splitGlyphs.push_back(glyph.glyphIndex);
+      }
+      std::vector<int> wholeGlyphs;
+      for (const auto& glyph : wholeRuns[0].glyphs) {
+        wholeGlyphs.push_back(glyph.glyphIndex);
+      }
+      EXPECT_THAT(splitGlyphs, testing::ContainerEq(wholeGlyphs));
+    }
+  };
+
+  verifyBackend(std::make_unique<TextBackendSimple>(fonts, registry), "simple", false);
+  verifyBackend(std::make_unique<TextBackendFull>(fonts, registry), "full", true);
+}
+
+TEST(TextEngineTest, HorizontalBidiTextPathIgnoresInnerTspanYForParagraphAndShaping) {
+  Registry registry;
+  FontManager fonts(registry);
+  ASSERT_THAT(static_cast<bool>(LoadResvgFont(fonts, "Amiri-Regular.ttf", "Amiri")),
+              testing::IsTrue());
+  const Path path = PathBuilder().moveTo({20.0, 100.0}).lineTo({180.0, 100.0}).build();
+  const Entity pathOwner = registry.create();
+
+  components::ComputedTextComponent split;
+  auto first = MakeSpan("مف");
+  first.pathSpline = path;
+  first.textPathSourceEntity = pathOwner;
+  split.spans.push_back(std::move(first));
+
+  auto second = MakeSpan("تاح");
+  second.startsNewChunk = false;
+  second.pathSpline = path;
+  second.textPathSourceEntity = pathOwner;
+  second.yList = {Lengthd(50.0, Lengthd::Unit::None)};
+  split.spans.push_back(std::move(second));
+
+  components::ComputedTextComponent unsplit;
+  auto whole = MakeSpan("مفتاح");
+  whole.pathSpline = path;
+  whole.textPathSourceEntity = pathOwner;
+  unsplit.spans.push_back(std::move(whole));
+
+  auto params = MakeTextParams(32.0);
+  params.fontFamilies = {RcString("Amiri")};
+
+  TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+  const auto runs = engine.layout(split, params);
+  ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(testing::Not(IsEmpty())),
+                                RunGlyphsAre(testing::Not(IsEmpty()))));
+
+  EXPECT_THAT(runs[0].glyphs, testing::Each(GlyphYPositionIs(DoubleNear(100.0, 1e-6))));
+  EXPECT_THAT(runs[1].glyphs, testing::Each(GlyphYPositionIs(DoubleNear(100.0, 1e-6))));
+
+  double firstMinX = std::numeric_limits<double>::infinity();
+  for (const auto& glyph : runs[0].glyphs) {
+    firstMinX = std::min(firstMinX, glyph.xPosition);
+  }
+  double secondMaxX = -std::numeric_limits<double>::infinity();
+  for (const auto& glyph : runs[1].glyphs) {
+    secondMaxX = std::max(secondMaxX, glyph.xPosition);
+  }
+  EXPECT_LT(secondMaxX, firstMinX);
+
+  const auto wholeRuns = engine.layout(unsplit, params);
+  ASSERT_THAT(wholeRuns, ElementsAre(RunGlyphsAre(testing::Not(IsEmpty()))));
+  std::vector<int> splitGlyphs;
+  for (const auto& glyph : runs[1].glyphs) {
+    splitGlyphs.push_back(glyph.glyphIndex);
+  }
+  for (const auto& glyph : runs[0].glyphs) {
+    splitGlyphs.push_back(glyph.glyphIndex);
+  }
+  std::vector<int> wholeGlyphs;
+  for (const auto& glyph : wholeRuns[0].glyphs) {
+    wholeGlyphs.push_back(glyph.glyphIndex);
+  }
+  EXPECT_THAT(splitGlyphs, testing::ContainerEq(wholeGlyphs));
+}
+
 std::vector<TextGlyph> LayoutFullWidthControlFixture(TextEngine& engine, const std::string& value,
                                                      bool vertical) {
   components::ComputedTextComponent text;

@@ -2182,6 +2182,100 @@ TEST(TextEngineScriptedTest, VerticalTextPathUsesOneBidiRunAcrossPaintSpans) {
                             RunGlyphsAre(ElementsAre(GlyphYPositionIs(DoubleNear(110, 1e-6))))));
   }
 }
+
+TEST(TextEngineScriptedTest, HorizontalBidiPathAppliesDyInLogicalOrder) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const bool reverseClusters : {false, true}) {
+    SCOPED_TRACE(reverseClusters ? "visual-shaper" : "logical-shaper");
+    Registry registry;
+    FontManager fontManager(registry);
+    TextEngine engine = MakeScriptedEngine(registry, fontManager, reverseClusters);
+    const Path path =
+        PathBuilder().moveTo(Vector2d(20.0, 100.0)).lineTo(Vector2d(180.0, 100.0)).build();
+    const Entity pathOwner = registry.create();
+
+    components::ComputedTextComponent text;
+    // "مف" followed by <tspan dy="40">تاح</tspan> on a horizontal textPath.
+    auto first = MakeSpan("\xD9\x85\xD9\x81");
+    first.pathSpline = path;
+    first.textPathSourceEntity = pathOwner;
+    first.fontKerning = FontKerning::None;
+    text.spans.push_back(std::move(first));
+
+    auto second = MakeSpan("\xD8\xAA\xD8\xA7\xD8\xAD");
+    second.startsNewChunk = false;
+    second.pathSpline = path;
+    second.textPathSourceEntity = pathOwner;
+    second.dyList = {Lengthd(40.0, Lengthd::Unit::None)};
+    second.fontKerning = FontKerning::None;
+    text.spans.push_back(std::move(second));
+
+    const auto runs = engine.layout(text, MakeTextParams(20.0));
+    ASSERT_THAT(runs, SizeIs(2));
+
+    // Visual order along M 20 100 H 180 is [ح, ا, ت, ف, م], each advance 10px:
+    // ح at x=20, ا at x=30, ت at x=40 (all dy=40 => y=140);
+    // ف at x=50, م at x=60 (both dy=0 => y=100).
+    if (reverseClusters) {
+      EXPECT_THAT(
+          runs,
+          ElementsAre(RunGlyphsAre(ElementsAre(AllOf(GlyphXPositionIs(DoubleNear(50.0, 1e-6)),
+                                                     GlyphYPositionIs(DoubleNear(100.0, 1e-6))),
+                                               AllOf(GlyphXPositionIs(DoubleNear(60.0, 1e-6)),
+                                                     GlyphYPositionIs(DoubleNear(100.0, 1e-6))))),
+                      RunGlyphsAre(ElementsAre(AllOf(GlyphXPositionIs(DoubleNear(20.0, 1e-6)),
+                                                     GlyphYPositionIs(DoubleNear(140.0, 1e-6))),
+                                               AllOf(GlyphXPositionIs(DoubleNear(30.0, 1e-6)),
+                                                     GlyphYPositionIs(DoubleNear(140.0, 1e-6))),
+                                               AllOf(GlyphXPositionIs(DoubleNear(40.0, 1e-6)),
+                                                     GlyphYPositionIs(DoubleNear(140.0, 1e-6)))))));
+    } else {
+      EXPECT_THAT(
+          runs,
+          ElementsAre(RunGlyphsAre(ElementsAre(AllOf(GlyphXPositionIs(DoubleNear(60.0, 1e-6)),
+                                                     GlyphYPositionIs(DoubleNear(100.0, 1e-6))),
+                                               AllOf(GlyphXPositionIs(DoubleNear(50.0, 1e-6)),
+                                                     GlyphYPositionIs(DoubleNear(100.0, 1e-6))))),
+                      RunGlyphsAre(ElementsAre(AllOf(GlyphXPositionIs(DoubleNear(40.0, 1e-6)),
+                                                     GlyphYPositionIs(DoubleNear(140.0, 1e-6))),
+                                               AllOf(GlyphXPositionIs(DoubleNear(30.0, 1e-6)),
+                                                     GlyphYPositionIs(DoubleNear(140.0, 1e-6))),
+                                               AllOf(GlyphXPositionIs(DoubleNear(20.0, 1e-6)),
+                                                     GlyphYPositionIs(DoubleNear(140.0, 1e-6)))))));
+    }
+  }
+}
+
+TEST(TextEngineScriptedTest, HorizontalBidiPathResetsDyBetweenConsecutivePaths) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  Registry registry;
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager, /*reverseClusters=*/true);
+  const Path path =
+      PathBuilder().moveTo(Vector2d(20.0, 100.0)).lineTo(Vector2d(180.0, 100.0)).build();
+
+  components::ComputedTextComponent text;
+  auto first = MakeSpan("\xD9\x85\xD9\x81");
+  first.pathSpline = path;
+  first.textPathSourceEntity = registry.create();
+  first.dyList = {Lengthd(40.0, Lengthd::Unit::None)};
+  first.fontKerning = FontKerning::None;
+  text.spans.push_back(std::move(first));
+
+  auto second = MakeSpan("\xD8\xAA\xD8\xA7");
+  second.pathSpline = path;
+  second.textPathSourceEntity = registry.create();
+  second.fontKerning = FontKerning::None;
+  text.spans.push_back(std::move(second));
+
+  const auto runs = engine.layout(text, MakeTextParams(20.0));
+  EXPECT_THAT(runs,
+              ElementsAre(RunGlyphsAre(ElementsAre(GlyphYPositionIs(DoubleNear(140.0, 1e-6)),
+                                                   GlyphYPositionIs(DoubleNear(140.0, 1e-6)))),
+                          RunGlyphsAre(ElementsAre(GlyphYPositionIs(DoubleNear(100.0, 1e-6)),
+                                                   GlyphYPositionIs(DoubleNear(100.0, 1e-6))))));
+}
+
 TEST(TextEngineScriptedTest, VerticalBidiPathKeepsInitialXOnTheVisualChunk) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   Registry registry;
