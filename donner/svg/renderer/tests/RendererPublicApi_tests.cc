@@ -10263,5 +10263,38 @@ TEST(RendererPublicApiTest, NegativeStrokeDasharrayCssDoesNotOverwriteValidDashe
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererPublicApiTest, CustomEntityNearStartOfLargeSvgRendersGreen) {
+  std::string largeSvg =
+      "<!DOCTYPE svg [\n"
+      "  <!ENTITY ns_svg \"http://www.w3.org/2000/svg\">\n"
+      "  <!ENTITY fill_color \"green\">\n"
+      "]>\n"
+      "<svg xmlns=\"&ns_svg;\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\">\n"
+      "  <rect width=\"16\" height=\"16\" fill=\"&fill_color;\"/>\n"
+      "  <!-- ";
+  largeSvg.append(100 * 1024, 'x');
+  largeSvg += " -->\n</svg>\n";
+
+  SVGDocument document = ParseDocument(largeSvg);
+  Renderer renderer;
+  renderer.draw(document);
+  const RendererBitmap bitmap = NormalizeSnapshot(renderer.takeSnapshot());
+  ASSERT_FALSE(bitmap.empty());
+
+  SVGDocument expectedDocument = ParseDocument(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+        <rect width="16" height="16" fill="green"/>
+      </svg>
+    )svg");
+  Renderer expectedRenderer;
+  expectedRenderer.draw(expectedDocument);
+  const RendererBitmap expectedBitmap = NormalizeSnapshot(expectedRenderer.takeSnapshot());
+  ASSERT_FALSE(expectedBitmap.empty());
+
+  editor::tests::CompareBitmapToBitmap(bitmap, expectedBitmap,
+                                       "custom_entity_near_start_of_large_svg_renders_green",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

@@ -34,7 +34,7 @@ public:
    */
   struct Options {
     /// Default tree-node envelope sized for downstream ECS/style allocation on desktop and Wasm.
-    static constexpr uint64_t kDefaultMaximumElements = 8'192;
+    static constexpr uint64_t kDefaultMaximumElements = 65'536;
     /// Default aggregate attribute envelope retained across one document.
     static constexpr uint64_t kDefaultMaximumTotalAttributes = 100'000;
     /// Default maximum element nesting depth.
@@ -100,17 +100,20 @@ public:
     int maxEntityDepth = 64;
 
     /**
-     * Maximum total entity substitutions allowed for a single document parse. Defaults to 1'000.
-     * Failing to stay under this limit will cause parsing to fail with a resource exhaustion
-     * error.
+     * Maximum total custom general and parameter entity substitutions allowed for a single
+     * document parse. Defaults to 1'000. Predefined XML entities (`&amp;`, `&lt;`, `&gt;`,
+     * `&apos;`, `&quot;`) and numeric character references (`&#...;`, `&#x...;`) cannot amplify
+     * input and do not count toward this limit. Failing to stay under this limit will cause
+     * parsing to fail with a resource exhaustion error.
      */
     uint64_t maxEntitySubstitutions = 1'000;
 
     /**
-     * Maximum total number of elements (and other tree-nodes) allowed in a single document
-     * parse. Defaults to 8'192, bounding downstream ECS and computed-style storage as well as the
-     * XML tree itself. Failing to stay under this limit causes parsing to fail with a resource
-     * exhaustion error.
+     * Maximum total number of elements (and other retained non-whitespace tree nodes) allowed in
+     * a single document parse. Defaults to 65'536, bounding downstream ECS and computed-style
+     * storage as well as the XML tree itself. Ignored comments/PIs and whitespace-only text nodes
+     * do not count toward this limit. Failing to stay under this limit causes parsing to fail
+     * with a resource exhaustion error.
      */
     uint64_t maxElements = kDefaultMaximumElements;
 

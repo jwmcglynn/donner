@@ -425,9 +425,22 @@ private:
   DetectedInputEncoding detectedEncoding_ = DetectedInputEncoding::Utf8;
   std::optional<parser::LineOffsets> lineOffsets_;
 
+  static constexpr uint64_t kTotalAllocatedNodesMultiplier = 3;
+
+  static uint64_t SaturatingMul(uint64_t value, uint64_t multiplier) {
+    if (multiplier == 0) {
+      return 0;
+    }
+    if (value > std::numeric_limits<uint64_t>::max() / multiplier) {
+      return std::numeric_limits<uint64_t>::max();
+    }
+    return value * multiplier;
+  }
+
   const int maxEntityDepth_;
   const uint64_t maxEntitySubstitutions_;
   const uint64_t maxElements_;
+  const uint64_t maxTotalAllocatedNodes_;
   const uint64_t maxAttributesPerElement_;
   const uint64_t maxTotalAttributes_;
   const uint64_t maxEntityDeclarations_;
@@ -435,6 +448,7 @@ private:
   const int maxNestingDepth_;
   uint64_t entitySubstitutionCount_ = 0;
   uint64_t elementCount_ = 0;
+  uint64_t totalAllocatedNodes_ = 0;
   uint64_t totalAttributeCount_ = 0;
   uint64_t entityDeclarationCount_ = 0;
   uint64_t entityDeclarationBytes_ = 0;
@@ -451,6 +465,7 @@ public:
         maxEntityDepth_(options.maxEntityDepth),
         maxEntitySubstitutions_(options.maxEntitySubstitutions),
         maxElements_(options.maxElements),
+        maxTotalAllocatedNodes_(SaturatingMul(options.maxElements, kTotalAllocatedNodesMultiplier)),
         maxAttributesPerElement_(options.maxAttributesPerElement),
         maxTotalAttributes_(options.maxTotalAttributes),
         maxEntityDeclarations_(options.maxEntityDeclarations),
@@ -1030,6 +1045,146 @@ private:
     return false;  // Not a built-in or numeric entity
   }
 
+  struct EntityExpansionState {
+    size_t previousPrependRemaining = 0;
+    size_t totalPrependRemaining = 0;
+    size_t expandedCustomEntityBytes = 0;
+    int depth = 0;
+
+    void consumeVerbatim(size_t consumedBytes) {
+      const size_t consumedFromTotalPrepend = Min(totalPrependRemaining, consumedBytes);
+      expandedCustomEntityBytes += consumedFromTotalPrepend;
+      totalPrependRemaining -= consumedFromTotalPrepend;
+      previousPrependRemaining -= Min(previousPrependRemaining, consumedBytes);
+    }
+
+    void consumeTransformed(size_t consumedBytes, size_t emittedBytes) {
+      const size_t consumedFromTotalPrepend = Min(totalPrependRemaining, consumedBytes);
+      if (consumedFromTotalPrepend > 0) {
+        expandedCustomEntityBytes += emittedBytes;
+        totalPrependRemaining -= consumedFromTotalPrepend;
+      }
+      previousPrependRemaining -= Min(previousPrependRemaining, consumedBytes);
+    }
+
+    [[nodiscard]] bool exceedsResolutionLimit(size_t consumedBytes, size_t replacementBytes) const {
+      const size_t remainingPrependAfterConsume =
+          totalPrependRemaining - Min(totalPrependRemaining, consumedBytes);
+      if (expandedCustomEntityBytes >= kMaxEntityResolutionLength) {
+        return true;
+      }
+      const size_t remainingBudget = kMaxEntityResolutionLength - expandedCustomEntityBytes;
+      if (remainingPrependAfterConsume >= remainingBudget) {
+        return true;
+      }
+      return replacementBytes >= remainingBudget - remainingPrependAfterConsume;
+    }
+  };
+
+  /// Matches one XML NameStartChar or NameChar (excluding ':') at \p pos, returning its UTF-8
+  /// byte length if matched or 0 otherwise.
+  static size_t matchEntityNameChar(const ChunkedString& sourceString, size_t pos,
+                                    bool isStartChar) {
+    const uint8_t byte = static_cast<uint8_t>(sourceString[pos]);
+    if (byte < 0x80) {
+      const char ch = static_cast<char>(byte);
+      const bool ok = isStartChar ? IsAsciiNameStartCharNoColon(ch) : IsAsciiNameCharNoColon(ch);
+      return ok ? 1 : 0;
+    }
+
+    auto [codepoint, seqLen] = decodeCodepointAt(sourceString, pos);
+    const bool ok = isStartChar ? IsNameStartChar(codepoint) : IsNameChar(codepoint);
+    return ok ? seqLen : 0;
+  }
+
+  /// Scans an entity name starting at index 1 of \p sourceString (after '&' or '%') and returns
+  /// the index of the terminating ';' if well-formed, or std::nullopt otherwise.
+  static std::optional<size_t> findCustomEntityEnd(const ChunkedString& sourceString) {
+    size_t entPos = 1;
+    if (entPos >= sourceString.size() || sourceString[entPos] == ';') {
+      return std::nullopt;
+    }
+
+    const size_t startLen = matchEntityNameChar(sourceString, entPos, /*isStartChar=*/true);
+    if (startLen == 0) {
+      return std::nullopt;
+    }
+    entPos += startLen;
+
+    while (entPos < sourceString.size() && sourceString[entPos] != ';') {
+      const size_t charLen = matchEntityNameChar(sourceString, entPos, /*isStartChar=*/false);
+      if (charLen == 0) {
+        break;
+      }
+      entPos += charLen;
+    }
+
+    if (entPos >= sourceString.size() || sourceString[entPos] != ';') {
+      return std::nullopt;
+    }
+    return entPos;
+  }
+
+  static void emitLiteralEntity(ChunkedString& sourceString, ChunkedString& decodedText,
+                                size_t length, EntityExpansionState& state) {
+    decodedText.append(sourceString.substr(0, length));
+    sourceString.remove_prefix(length);
+    state.consumeVerbatim(length);
+  }
+
+  [[nodiscard]] std::optional<ParseDiagnostic> expandCustomEntityAtCursor(
+      components::EntityType type, std::string_view entityPrefix, const FileOffset& entityOffset,
+      ChunkedString& sourceString, ChunkedString& decodedText, EntityExpansionState& state) {
+    const std::optional<size_t> maybeEnd = findCustomEntityEnd(sourceString);
+    if (!maybeEnd) {
+      // Not well-formed => treat '&' or '%' literally
+      sourceString.remove_prefix(1);
+      state.consumeVerbatim(1);
+      decodedText.append(entityPrefix);
+      return std::nullopt;
+    }
+
+    const size_t entPos = *maybeEnd;
+    const RcString entityNameStr = sourceString.substr(1, entPos - 1).toSingleRcString();
+    auto decl = entityCtx_.getEntityDeclaration(type, entityNameStr);
+    if (!decl || decl->second) {
+      // Unknown or external entity => not supported => literal
+      emitLiteralEntity(sourceString, decodedText, entPos + 1, state);
+      return std::nullopt;
+    }
+
+    int newDepth = state.depth;
+    if (state.previousPrependRemaining > 0) {
+      ++newDepth;
+    } else if (newDepth > 0) {
+      --newDepth;
+    }
+
+    if (newDepth >= maxEntityDepth_) {
+      emitLiteralEntity(sourceString, decodedText, entPos + 1, state);
+      return std::nullopt;
+    }
+
+    if (auto maybeErr = recordEntitySubstitution(entityOffset)) {
+      return maybeErr;
+    }
+
+    state.depth = newDepth;
+    if (state.exceedsResolutionLimit(entPos + 1, decl->first.size())) {
+      // Detect too long => literal
+      emitLiteralEntity(sourceString, decodedText, entPos + 1, state);
+      return std::nullopt;
+    }
+
+    const size_t remainingPrependAfterConsume =
+        state.totalPrependRemaining - Min(state.totalPrependRemaining, entPos + 1);
+    sourceString.remove_prefix(entPos + 1);  // Remove '&name;' or '%name;'
+    sourceString.prepend(decl->first);       // If e.g. <rect />
+    state.previousPrependRemaining = decl->first.size();
+    state.totalPrependRemaining = remainingPrependAfterConsume + decl->first.size();
+    return std::nullopt;
+  }
+
   template <typename MatchPredicate, typename MatchPredicateNoEntity>
   ParseResult<ChunkedString> consumeAndExpandEntities(components::EntityType type,
                                                       ChunkedString& sourceString) {
@@ -1043,149 +1198,47 @@ private:
 
     const std::string_view kEntityPrefix = type == components::EntityType::General ? "&"sv : "%"sv;
     ChunkedString decodedText;
-
-    size_t previousPrependRemaining = 0;
-    int depth = 0;
+    EntityExpansionState state;
 
     while (!sourceString.empty()) {
       // 1. Read as much raw text as possible until (no '&'/'%' or quote)
-      {
-        ChunkedString rawChunk = consumeMatching<MatchPredicateNoEntity>(sourceString);
-        if (!rawChunk.empty()) {
-          decodedText.append(rawChunk);
-          previousPrependRemaining -= Min(previousPrependRemaining, rawChunk.size());
-        }
+      ChunkedString rawChunk = consumeMatching<MatchPredicateNoEntity>(sourceString);
+      if (!rawChunk.empty()) {
+        decodedText.append(rawChunk);
+        state.consumeVerbatim(rawChunk.size());
       }
 
       // If we're at end-of-input or the predicate no longer matches (either a '<' or quote),
       // nothing more to decode
       const std::optional<char> nextChar = peek(sourceString);
-
       if (!nextChar || !MatchPredicate::test(nextChar.value())) {
         break;
       }
 
       // Otherwise, next char must be the expected entity prefix, '&' or '%'.
       assert(nextChar == kEntityPrefix[0]);
-
       const FileOffset entityOffset = currentOffset(sourceString);
 
       // 2. Try built-in or numeric
+      const size_t sizeBeforeBuiltIn = sourceString.size();
+      const size_t decodedSizeBeforeBuiltIn = decodedText.size();
       auto parseResult = tryParseBuiltInOrNumericEntity(entityOffset, sourceString, decodedText);
       if (parseResult.hasError()) {
         return parseResult.error();
       }
 
       if (parseResult.result()) {
-        if (auto maybeErr = recordEntitySubstitution(entityOffset)) {
-          return maybeErr.value();
-        }
-
-        // We consumed a built-in or numeric => success, loop again
+        // Predefined and numeric character references cannot amplify input (XML 1.0 section 4.4)
+        // and do not count toward maxEntitySubstitutions_.
+        state.consumeTransformed(sizeBeforeBuiltIn - sourceString.size(),
+                                 decodedText.size() - decodedSizeBeforeBuiltIn);
         continue;
       }
 
       // 3. If it's not built-in or numeric => custom entity => expand
-      {
-        // Index 0 is the entity prefix, '&' or '%'. Parse entity name starting at index 1.
-        size_t entPos = 1;
-        // Check NameStartChar for the first character of the entity name.
-        bool validEntityName = false;
-        if (entPos < sourceString.size() && sourceString[entPos] != ';') {
-          const uint8_t firstByte = static_cast<uint8_t>(sourceString[entPos]);
-          if (firstByte < 0x80) {
-            validEntityName = IsAsciiNameStartCharNoColon(static_cast<char>(firstByte));
-            if (validEntityName) {
-              ++entPos;
-            }
-          } else {
-            auto [codepoint, seqLen] = decodeCodepointAt(sourceString, entPos);
-            validEntityName = IsNameStartChar(codepoint);
-            if (validEntityName) {
-              entPos += seqLen;
-            }
-          }
-        }
-        // Consume NameChar* for subsequent characters.
-        if (validEntityName) {
-          while (entPos < sourceString.size() && sourceString[entPos] != ';') {
-            const uint8_t ub = static_cast<uint8_t>(sourceString[entPos]);
-            if (ub < 0x80) {
-              if (!IsAsciiNameCharNoColon(static_cast<char>(ub))) {
-                break;
-              }
-              ++entPos;
-            } else {
-              auto [codepoint, seqLen] = decodeCodepointAt(sourceString, entPos);
-              if (!IsNameChar(codepoint)) {
-                break;
-              }
-              entPos += seqLen;
-            }
-          }
-        }
-
-        if (entPos >= sourceString.size() || sourceString[entPos] != ';') {
-          // Not well-formed => treat '&' literally
-          sourceString.remove_prefix(1);  // Skip the entity prefix, '&' or '%'
-          previousPrependRemaining -= Min(previousPrependRemaining, size_t(1));
-          decodedText.append(kEntityPrefix);
-          continue;
-        } else {
-          const ChunkedString entityNameChunk = sourceString.substr(1, entPos - 1);
-          const RcString entityNameStr = entityNameChunk.toSingleRcString();
-
-          if (auto decl = entityCtx_.getEntityDeclaration(type, entityNameStr)) {
-            if (!decl->second) {
-              // A known custom entity => expand
-
-              int newDepth = depth;
-              if (previousPrependRemaining) {
-                ++newDepth;
-              } else if (newDepth > 0) {
-                --newDepth;
-              }
-
-              if (newDepth >= maxEntityDepth_) {
-                decodedText.append(sourceString.substr(0, entPos + 1));
-                sourceString.remove_prefix(entPos + 1);
-                previousPrependRemaining -= Min(previousPrependRemaining, entPos + 1);
-                continue;
-              }
-
-              if (auto maybeErr = recordEntitySubstitution(entityOffset)) {
-                return maybeErr.value();
-              }
-
-              depth = newDepth;
-
-              const size_t newTotalSize =
-                  decodedText.size() + decl->first.size() + sourceString.size() - entPos - 1;
-
-              if (newTotalSize >= kMaxEntityResolutionLength) {
-                // Detect too long => literal
-                decodedText.append(sourceString.substr(0, entPos + 1));
-                sourceString.remove_prefix(entPos + 1);  // Remove '&name;' or '%name;'
-                continue;
-              }
-
-              sourceString.remove_prefix(entPos + 1);  // Remove '&name;' or '%name;'
-              sourceString.prepend(decl->first);       // If e.g. <rect />
-              previousPrependRemaining = decl->first.size();
-
-            } else {
-              // External entity => not supported => literal
-              decodedText.append(sourceString.substr(0, entPos + 1));
-              sourceString.remove_prefix(entPos + 1);  // Remove '&name;' or '%name'
-              previousPrependRemaining -= Min(previousPrependRemaining, entPos + 1);
-            }
-          } else {
-            // Unknown => literal
-            decodedText.append(sourceString.substr(0, entPos + 1));
-            sourceString.remove_prefix(entPos + 1);  // Remove '&name;'
-            previousPrependRemaining -= Min(previousPrependRemaining, entPos + 1);
-          }
-        }
+      if (auto maybeErr = expandCustomEntityAtCursor(type, kEntityPrefix, entityOffset,
+                                                     sourceString, decodedText, state)) {
+        return std::move(maybeErr.value());
       }
     }
 
@@ -1494,6 +1547,17 @@ private:
     }
   }
 
+  bool isWhitespaceOnly(const ChunkedString& str) const {
+    const CharScanner chars(str);
+    const size_t len = str.size();
+    for (size_t i = 0; i < len; ++i) {
+      if (!isWhitespace(chars[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /**
    * Read raw text (PCDATA) until `<` or `\0`
    */
@@ -1509,7 +1573,11 @@ private:
     ChunkedString& dataStr = maybeData.result();
 
     if (!dataStr.empty()) {
-      if (auto maybeError = countTreeNode(startOffset)) {
+      if (!isWhitespaceOnly(dataStr)) {
+        if (auto maybeError = countTreeNode(startOffset)) {
+          return maybeError;
+        }
+      } else if (auto maybeError = countWhitespaceDataNode(startOffset)) {
         return maybeError;
       }
 
@@ -1682,8 +1750,7 @@ private:
    * Parsing an element of form `<tag ...>` or `<tag .../>`.
    */
   ParseResult<XMLNode> parseElement(FileOffset startOffset) {
-    // Enforce the element count cap. Every allocated tree node (including data, comments,
-    // doctype, PI, and CDATA) also counts via `countTreeNode`.
+    // Enforce the element/significant-node cap and the bounded total allocated node cap.
     if (auto maybeError = countTreeNode(startOffset)) {
       return std::move(maybeError.value());
     }
@@ -1732,14 +1799,28 @@ private:
     return element;
   }
 
-  /// Increment the element/tree-node counter and return an error if it would exceed
-  /// the configured cap. Called once per parsed element, data, comment, doctype,
-  /// CDATA, processing instruction, or XML declaration.
+  /// Increment the element/significant-node counter and total allocated tree-node counter,
+  /// returning an error if either configured cap would be exceeded. Called once per parsed
+  /// element, non-whitespace data node, retained comment, retained doctype, CDATA, retained
+  /// processing instruction, or XML declaration.
   [[nodiscard]] std::optional<ParseDiagnostic> countTreeNode(const FileOffset& where) {
-    if (elementCount_ >= maxElements_) {
+    if (elementCount_ >= maxElements_ || totalAllocatedNodes_ >= maxTotalAllocatedNodes_) {
       return createParseError("Maximum element count exceeded", where);
     }
     ++elementCount_;
+    ++totalAllocatedNodes_;
+    return std::nullopt;
+  }
+
+  /// Increment only the total allocated tree-node counter for whitespace-only Data nodes,
+  /// bounding total ECS entity allocations against floods of whitespace split by ignored
+  /// comments or processing instructions while keeping pretty-printed indentation outside
+  /// `elementCount_`.
+  [[nodiscard]] std::optional<ParseDiagnostic> countWhitespaceDataNode(const FileOffset& where) {
+    if (totalAllocatedNodes_ >= maxTotalAllocatedNodes_) {
+      return createParseError("Maximum element count exceeded", where);
+    }
+    ++totalAllocatedNodes_;
     return std::nullopt;
   }
 

@@ -86,6 +86,7 @@ donner_cc_test(
     srcs = [
         "tests/XMLDocument_tests.cc",
     ],
+    shard_count = 4,
     deps = [
         ":xml",
         "//donner/base:base_test_utils",
