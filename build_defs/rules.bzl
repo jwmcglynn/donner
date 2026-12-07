@@ -1676,6 +1676,35 @@ ci_platform_build = rule(
     },
 )
 
+_TEST_ENV = "//command_line_option:test_env"
+
+def _ci_data_platform(settings, attr):
+    options = _ci_test_platform(settings | {_TEST_ENV: []}, attr)
+    options.pop(_TEST_ENV)
+    return options
+
+# The platform transition of a CI test variant, for a dependency of another rule: a rule that is not
+# a test has no test options to read or write.
+_ci_data_transition = variant_transition(
+    implementation = _ci_data_platform,
+    inputs = [option for option in _CI_PLATFORM_OPTIONS if option != _TEST_ENV] + ["//command_line_option:xcode_version"],
+    outputs = [option for option in _CI_PLATFORM_OPTIONS if option != _TEST_ENV],
+)
+
+ci_platform_data = rule(
+    implementation = _ci_platform_build_impl,
+    cfg = _ci_data_transition,
+    attrs = {
+        "darwin": attr.bool(),
+        "darwin_profile": attr.string(values = ["ordinary", "desktop", "geode"]),
+        "dep": attr.label(mandatory = True, allow_files = True),
+        "metal_validation": attr.bool(),
+        "target_platform": attr.label(mandatory = True),
+        "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
+    },
+    doc = "Provides a dependency's files in the configuration of a CI platform test variant.",
+)
+
 def _ci_wasm_options(settings, attr):
     return wasm_profile_options(settings, attr.profile)
 

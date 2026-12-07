@@ -401,6 +401,12 @@ web_package(
 geode_browser_test_package(
     name = "_geode_browser_test_package_for_playwright",
     package = ":geode_browser_test_package",
+    # In the mixed CI graph only the Darwin browser test reads this page. Building the same Wasm
+    # module again as a Linux root would link it a second time on another host.
+    target_compatible_with = select({
+        "//tools/ci:on_mixed_ci_linux": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     visibility = [
         "//donner/editor/wasm/tests:__pkg__",
         "//donner/svg/renderer/tests:__pkg__",

@@ -997,6 +997,12 @@ config_setting(
     visibility = ["//visibility:public"],
 )
 
+config_setting(
+    name = "on_mixed_ci_darwin",
+    values = {"platforms": "//tools/ci:remote_macos_aarch64"},
+    visibility = ["//visibility:public"],
+)
+
 constraint_setting(name = "worker_cpp_toolchain")
 
 constraint_value(
