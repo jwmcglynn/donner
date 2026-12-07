@@ -1,6 +1,8 @@
 # Linux test links take address-free stubs of their shared libraries (llvm-ifs in the patched
 # cc_wrapper.sh), so a library edit that keeps its exported symbols does not relink every test.
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 load("@rules_cc//cc/toolchains:feature.bzl", "cc_feature")
+load(":interface_libraries_tests.bzl", "interface_libraries_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -23,3 +25,21 @@ cc_feature(
         ":supports_interface_shared_libraries",
     ],
 )
+
+cc_library(
+    name = "fixture_lib",
+    testonly = True,
+    srcs = ["fixture_lib.cc"],
+    hdrs = ["fixture_lib.h"],
+    visibility = ["//visibility:private"],
+)
+
+cc_test(
+    name = "fixture_test",
+    srcs = ["fixture_test.cc"],
+    tags = ["manual"],
+    visibility = ["//visibility:private"],
+    deps = [":fixture_lib"],
+)
+
+interface_libraries_test(name = "interface_libraries_test")
