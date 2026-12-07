@@ -421,6 +421,7 @@ single_version_override(
         "//third_party/patches:toolchains_llvm-libcxx-compile-headers.patch",
         "//third_party/patches:toolchains_llvm-extra-compiler-module-headers.patch",
         "//third_party/patches:toolchains_llvm-worker-paths.patch",
+        "//third_party/patches:toolchains_llvm-interface-shared-libraries.patch",
     ],
 )
 
@@ -457,6 +458,14 @@ llvm.toolchain(
     name = "llvm_worker_linux_aarch64",
     exec_arch = "aarch64",
     exec_os = "linux",
+    # Disabled until a config enables them (build_defs/interface_libraries). Only this toolchain
+    # declares them: its linker wrapper finds llvm-ifs in the worker's LLVM root, while the
+    # downloaded toolchains do not stage llvm-ifs into link actions.
+    extra_known_features = [
+        "//build_defs/interface_libraries:has_configured_linker_path",
+        "//build_defs/interface_libraries:interface_shared_libraries",
+        "//build_defs/interface_libraries:supports_interface_shared_libraries",
+    ],
     llvm_version = "23.1.5",
     worker_builtin_include_directories = {"linux-aarch64": [
         worker_root + "/llvm/include/aarch64-unknown-linux-gnu/c++/v1",

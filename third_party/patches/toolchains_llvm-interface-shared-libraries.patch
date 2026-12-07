@@ -1,0 +1,41 @@
+--- a/toolchain/cc_wrapper.sh.tpl
++++ b/toolchain/cc_wrapper.sh.tpl
+@@ -131,6 +131,26 @@
+   fi
+ }
+ 
++# With the supports_interface_shared_libraries and has_configured_linker_path features, rules_cc
++# passes dynamic library links leading arguments meant for its link_dynamic_library.sh: whether to
++# generate an interface library, the (unused) builder, the linked library, the interface library
++# to write, and, from its dynamic_library_linker_tool feature, a placeholder for the linker path.
++# The interface library is an ELF stub of the library's dynamic symbol table without addresses, so
++# it changes only when the library's interface does, and links against it stay cached across
++# changes that keep the interface.
++interface_library_input=
++interface_library_output=
++if [[ $# -ge 4 && ($1 == "yes" || $1 == "no") ]]; then
++  if [[ $1 == "yes" ]]; then
++    interface_library_input=$3
++    interface_library_output=$4
++  fi
++  shift 4
++  if [[ ${1-} == " + cppLinkDynamicLibraryToolPath + " ]]; then
++    shift
++  fi
++fi
++
+ cmd=()
+ for ((i = 0; i <= $#; i++)); do
+   if [[ ${!i} == @* && -r "${!i:1}" ]]; then
+@@ -159,6 +179,11 @@
+ # Call the C++ compiler.
+ "${cmd[@]}"
+ 
++if [[ -n ${interface_library_output} ]]; then
++  "${toolchain_path_prefix}bin/llvm-ifs" --input-format=ELF \
++    "--output-elf=${interface_library_output}" "${interface_library_input}"
++fi
++
+ # Generate an empty file if header processing succeeded.
+ if [[ "${OUTPUT}" == *.h.processed ]]; then
+   echo -n >"${OUTPUT}"

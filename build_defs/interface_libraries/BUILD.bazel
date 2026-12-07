@@ -1,0 +1,36 @@
+# Toolchain features that make Linux test links depend on library interfaces, not contents.
+#
+# cc_test links each cc_library dependency as a shared object. Without interface libraries every
+# library edit changes its shared object, and that relinks every test above it even when the edit
+# changes no exported symbol. These features make each library link also write an interface
+# library, an ELF stub of the library's dynamic symbol table without addresses (llvm-ifs, run by
+# the patched toolchains_llvm cc_wrapper.sh), and make executables link against the stubs. Tests
+# still load the real shared objects from their runfiles. Static links are unchanged.
+#
+# The worker LLVM toolchain in MODULE.bazel declares these features, disabled; `--config=ci`
+# enables them through `--config=interface-shared-libs` in .bazelrc.
+load("@rules_cc//cc/toolchains:feature.bzl", "cc_feature")
+
+package(default_visibility = ["//visibility:public"])
+
+# rules_cc declares the interface library outputs and passes them to the link command.
+cc_feature(
+    name = "supports_interface_shared_libraries",
+    feature_name = "supports_interface_shared_libraries",
+)
+
+# Run the toolchain's own linker wrapper for dynamic library links instead of rules_cc's
+# link_dynamic_library.sh, whose interface builder only copies the library.
+cc_feature(
+    name = "has_configured_linker_path",
+    feature_name = "has_configured_linker_path",
+)
+
+cc_feature(
+    name = "interface_shared_libraries",
+    feature_name = "interface_shared_libraries",
+    implies = [
+        ":has_configured_linker_path",
+        ":supports_interface_shared_libraries",
+    ],
+)
