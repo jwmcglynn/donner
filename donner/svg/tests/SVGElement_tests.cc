@@ -1369,6 +1369,72 @@ TEST_F(SVGElementTests, TrySetPresentationAttribute) {
   }
 }
 
+TEST_F(SVGElementTests, RemoveAttributeUndoesTrySetPresentationAttributeOnParsedDocument) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="t" fill="blue"/></g></svg>)",
+      warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  std::optional<SVGElement> maybeRect = document.querySelector("#t");
+  ASSERT_TRUE(maybeRect.has_value());
+  SVGElement rect = *maybeRect;
+
+  const auto computedFill = [&]() { return rect.getComputedStyle().fill.get(); };
+  const PaintServer kBlue(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))));
+  const PaintServer kRed(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))));
+
+  // Initial parsed fill is blue.
+  EXPECT_THAT(computedFill(), Optional(kBlue));
+  EXPECT_THAT(rect.getAttribute("fill"), Optional(RcString("blue")));
+
+  // 1) Remove initial fill -> inherits red from <g>.
+  rect.removeAttribute("fill");
+  EXPECT_THAT(computedFill(), Optional(kRed));
+  EXPECT_EQ(rect.getAttribute("fill"), std::nullopt);
+  EXPECT_EQ(document.source(),
+            R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="t"/></g></svg>)");
+
+  // 2) Re-set fill with trySetPresentationAttribute -> updates both computed style and source.
+  EXPECT_THAT(rect.trySetPresentationAttribute("fill", "blue"), ParseResultIs(true));
+  EXPECT_THAT(computedFill(), Optional(kBlue));
+  EXPECT_THAT(rect.getAttribute("fill"), Optional(RcString("blue")));
+  EXPECT_EQ(
+      document.source(),
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="t" fill="blue"/></g></svg>)");
+
+  // 3) Second removeAttribute must undo trySetPresentationAttribute and inherit red again.
+  rect.removeAttribute("fill");
+  EXPECT_THAT(computedFill(), Optional(kRed));
+  EXPECT_EQ(rect.getAttribute("fill"), std::nullopt);
+  EXPECT_EQ(document.source(),
+            R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="t"/></g></svg>)");
+
+  // 4) Setting a presentation attribute never present in source, updating it, rejecting an invalid
+  //    value cleanly, and removing it all keep source and DOM coherent.
+  EXPECT_THAT(rect.trySetPresentationAttribute("stroke", "lime"), ParseResultIs(true));
+  EXPECT_THAT(rect.getAttribute("stroke"), Optional(RcString("lime")));
+  EXPECT_THAT(document.source(), testing::HasSubstr(R"(stroke="lime")"));
+
+  EXPECT_THAT(rect.trySetPresentationAttribute("stroke", "green"), ParseResultIs(true));
+  EXPECT_THAT(rect.getAttribute("stroke"), Optional(RcString("green")));
+  EXPECT_THAT(document.source(), testing::HasSubstr(R"(stroke="green")"));
+
+  EXPECT_THAT(rect.trySetPresentationAttribute("stroke", "not-a-color"),
+              ParseErrorIs("Invalid paint server"));
+  EXPECT_THAT(rect.getAttribute("stroke"), Optional(RcString("green")));
+  EXPECT_THAT(document.source(), testing::HasSubstr(R"(stroke="green")"));
+
+  EXPECT_THAT(rect.trySetPresentationAttribute("unknown-attr", "12"), ParseResultIs(false));
+  EXPECT_EQ(rect.getAttribute("unknown-attr"), std::nullopt);
+  EXPECT_THAT(document.source(), testing::Not(testing::HasSubstr("unknown-attr")));
+
+  rect.removeAttribute("stroke");
+  EXPECT_EQ(rect.getAttribute("stroke"), std::nullopt);
+  EXPECT_EQ(document.source(),
+            R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="t"/></g></svg>)");
+}
+
 // Basic tests for each function, extensive coverage exists in tree_component_tests.cc
 TEST_F(SVGElementTests, TreeOperations) {
   auto root = create();
