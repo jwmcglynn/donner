@@ -758,9 +758,16 @@ struct ShadowedElementAdapter {
 
   Entity entity() const { return treeEntity_; }
 
+  bool isShadowTreeRoot() const {
+    observeOccurrence();
+    return isShadowTreeRoot(treeEntity_);
+  }
+
   std::optional<ShadowedElementAdapter> parentElement() const {
     observeOccurrence();
-    // A parentless element matches `:root`; see StyleParentElement for where the walk stops.
+    if (isShadowTreeRoot(treeEntity_)) {
+      return std::nullopt;
+    }
     const Entity target = StyleParentElement(registry_.get(), treeEntity_);
     return target != entt::null ? std::make_optional(create(target)) : std::nullopt;
   }
@@ -880,13 +887,14 @@ private:
   }
 
   /**
-   * Whether \p treeEntity is the root of an instantiated shadow tree. The main shadow root of a
-   * `<use>` is attached under its host while a frame is built, but instanced content is not part
-   * of the host's tree: a shadow root is never a child or sibling of the elements around it, and
-   * has no siblings of its own, so selectors match the same whether or not it is attached.
+   * Whether \p treeEntity is the root of an instantiated shadow tree (a `<use>` instance root, an
+   * offscreen `<pattern>`/`<mask>` shadow root, or an external-`<use>` shadow root). A shadow root
+   * is never a child or sibling of the elements around it, has no parent or siblings of its own,
+   * and never matches `:root`.
    */
   bool isShadowTreeRoot(Entity treeEntity) const {
-    return registry_.get().all_of<ShadowTreeRootComponent>(treeEntity);
+    return registry_.get().all_of<ShadowTreeRootComponent>(treeEntity) ||
+           ExternalRootContext(registry_.get(), treeEntity) != nullptr;
   }
 
   /// The first element at or after \p target in the given direction, skipping shadow roots.

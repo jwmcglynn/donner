@@ -799,7 +799,8 @@ TEST(RendererAnimationStyleBase, AnimatedParentKeepsRelativeSpanFontsAndBaseline
 TEST(RendererAnimationStyleBase, ShadowBaselineKeywordsDoNotLeakBetweenInstances) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   auto document = instantiateSubtree(
-      "<style>.sub .shift {baseline-shift:sub;}</style><defs><text id='label' y='30' "
+      "<style>.sub {--shift:sub;} .shift {baseline-shift:var(--shift, baseline);}</style>"
+      "<defs><text id='label' y='30' "
       "font-size='20'><tspan class='shift'>H</tspan></text></defs>"
       "<use href='#label' class='sub'/><use href='#label' x='40'/>"
       "<use href='#label' class='sub' x='80'/>",

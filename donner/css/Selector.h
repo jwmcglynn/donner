@@ -136,15 +136,30 @@ struct Selector {
 };
 
 template <ElementLike T>
+bool IsShadowRootElement(const T& element) {
+  if constexpr (requires {
+                  { element.isShadowTreeRoot() } -> std::same_as<bool>;
+                }) {
+    return element.isShadowTreeRoot();
+  }
+  return false;
+}
+
+template <ElementLike T>
+bool IsDocumentRootElement(const T& element) {
+  return !IsShadowRootElement(element) && !element.parentElement().has_value();
+}
+
+template <ElementLike T>
 std::optional<PseudoClassSelector::PseudoMatchResult> PseudoClassSelector::matchesSimpleState(
     const T& element, const SelectorMatchOptions<T>& options) const {
   const SelectorTraversalNavigation<T> navigation(options.traversalBudget);
   if (ident.equalsLowercase("root")) {
-    return !element.parentElement().has_value();
+    return IsDocumentRootElement(element);
   }
   if (ident.equalsLowercase("scope")) {
-    const bool matched = options.scopeElement ? element == *options.scopeElement
-                                              : !element.parentElement().has_value();
+    const bool matched =
+        options.scopeElement ? element == *options.scopeElement : IsDocumentRootElement(element);
     return PseudoMatchResult(matched, /* isPrimary */ false);
   }
   if (ident.equalsLowercase("empty")) {
@@ -231,8 +246,7 @@ PseudoClassSelector::PseudoMatchResult PseudoClassSelector::matchesHasFunction(
 template <ElementLike T>
 PseudoClassSelector::PseudoMatchResult PseudoClassSelector::matchesNthFunction(
     const T& element, const SelectorMatchOptions<T>& options) const {
-  const std::optional<T> maybeParent = element.parentElement();
-  if (!maybeParent || !anbValueIfAnb) {
+  if (!anbValueIfAnb || (!element.parentElement().has_value() && !IsShadowRootElement(element))) {
     return false;
   }
   if (ident.equalsLowercase("nth-child")) {

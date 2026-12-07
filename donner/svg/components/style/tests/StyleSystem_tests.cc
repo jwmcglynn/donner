@@ -4297,4 +4297,126 @@ TEST_F(StyleSystemTest, StyleElementInsertionAndRemovalPreserveDocumentOrder) {
   EXPECT_EQ(target->getComputedStyle().fill.get(), Solid(css::RGBA::RGB(128, 0, 128)));
 }
 
+TEST_F(StyleSystemTest, DocumentSelectorsDoNotCrossUseHostIntoShadowTree) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <style>
+        use > g { opacity: 0.1; }
+        use > rect { opacity: 0.2; }
+        .scope rect { fill: red; }
+        .scope g { stroke: red; }
+        g:root { opacity: 0.3; }
+        g:first-child { fill-opacity: 0.5; }
+        g:nth-child(1) { stroke-opacity: 0.5; }
+        g:nth-child(2) { stroke-opacity: 0.1; }
+        .internal > rect { stroke-width: 7px; }
+      </style>
+      <defs>
+        <g id="tpl" class="internal">
+          <rect id="r" width="10" height="10"/>
+        </g>
+      </defs>
+      <g class="scope" stroke="blue">
+        <use id="u" href="#tpl" fill="green"><desc/></use>
+      </g>
+    </svg>
+  )svg");
+
+  auto useElement = document.querySelector("#u");
+  ASSERT_THAT(useElement, testing::Optional(testing::_));
+  auto& shadowTree = document.registry().get_or_emplace<ComputedShadowTreeComponent>(
+      useElement->unsafeEntityHandle().entity());
+  auto target = document.registry()
+                    .get<ShadowTreeComponent>(useElement->unsafeEntityHandle().entity())
+                    .mainTargetEntity(document.registry());
+  ASSERT_TRUE(target.has_value());
+
+  ParseWarningSink warnings;
+  ShadowTreeSystem().populateInstance(useElement->entityHandle(), shadowTree,
+                                      ShadowBranchType::Main, target->handle.entity(),
+                                      RcString("#tpl"), warnings);
+  styleSystem.computeAllStyles(document.registry(), warnings);
+
+  ASSERT_TRUE(shadowTree.mainBranch.has_value());
+  ASSERT_EQ(shadowTree.mainBranch->shadowEntities.size(), 2u);
+  const Entity shadowGroup = shadowTree.mainBranch->shadowEntities[0];
+  const Entity shadowRect = shadowTree.mainBranch->shadowEntities[1];
+
+  const PropertyRegistry& groupProps =
+      *document.registry().get<ComputedStyleComponent>(shadowGroup).properties();
+  const PropertyRegistry& rectProps =
+      *document.registry().get<ComputedStyleComponent>(shadowRect).properties();
+
+  // Host and host-ancestor selectors must not cross into the shadow tree, and `:root` is false.
+  EXPECT_THAT(groupProps.opacity.get(), testing::Optional(1.0));
+  EXPECT_THAT(rectProps.opacity.get(), testing::Optional(1.0));
+  // CSS property inheritance from `<use>` and its ancestors remains intact.
+  EXPECT_EQ(rectProps.fill.get(), Solid(css::RGBA::RGB(0, 128, 0)));
+  EXPECT_EQ(groupProps.stroke.get(), Solid(css::RGBA::RGB(0, 0, 255)));
+  // Instance root is index 1 of 1 in its own shadow tree (not affected by `<use>`'s `<desc/>`).
+  EXPECT_THAT(groupProps.fillOpacity.get(), testing::Optional(0.5));
+  EXPECT_THAT(groupProps.strokeOpacity.get(), testing::Optional(0.5));
+  // Internal-group selector within the shadow tree matches as expected.
+  EXPECT_THAT(rectProps.strokeWidth.get(), testing::Optional(Lengthd(7, Lengthd::Unit::Px)));
+}
+
+TEST_F(StyleSystemTest, ExternalUseShadowRootStructuralPseudoClasses) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        g:root { opacity: 0.1; }
+        g:nth-child(1) { opacity: 0.5; }
+        g:nth-child(2) { opacity: 0.2; }
+        g:nth-last-child(1) { flood-color: green; }
+        g:nth-last-child(2) { flood-color: red; }
+        g:nth-of-type(1) { stop-color: green; }
+        g:nth-of-type(2) { stop-color: red; }
+        g:nth-last-of-type(1) { lighting-color: green; }
+        g:nth-last-of-type(2) { lighting-color: red; }
+        g:first-child:last-child:only-child:first-of-type:last-of-type:only-of-type {
+          text-decoration-color: green;
+        }
+        #before + #target { stroke: red; }
+        #before ~ #target { fill: red; }
+        svg > #target { visibility: hidden; }
+        #target > #inside { stroke-width: 6px; }
+        svg #inside { stroke-width: 2px; }
+      </style>
+      <rect id="before" width="1" height="1"/>
+      <g id="target"><rect id="inside" width="8" height="8"/></g>
+      <rect id="after" width="1" height="1"/>
+    </svg>
+  )svg");
+
+  const auto target = document.querySelector("#target");
+  const auto inside = document.querySelector("#inside");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  ASSERT_THAT(inside, testing::Optional(testing::_));
+
+  {
+    auto access = document.writeAccess();
+    access.registry().ctx().emplace<ExternalUseStyleContext>(
+        target->entityHandle().entity(), std::make_shared<const ComputedStyle>(),
+        ResolvedPaintServer(), ResolvedPaintServer(), nullptr);
+    styleSystem.invalidateComputed(target->entityHandle());
+    styleSystem.invalidateComputed(inside->entityHandle());
+
+    const PropertyRegistry& rootProps = target->getComputedStyle();
+    const css::Color green(css::RGBA(0, 0x80, 0, 0xFF));
+    EXPECT_THAT(rootProps.opacity.get(), testing::Optional(0.5));
+    EXPECT_THAT(rootProps.floodColor.get(), testing::Optional(green));
+    EXPECT_THAT(rootProps.stopColor.get(), testing::Optional(green));
+    EXPECT_THAT(rootProps.lightingColor.get(), testing::Optional(green));
+    EXPECT_THAT(rootProps.textDecorationColor.get(), testing::Optional(green));
+    EXPECT_EQ(rootProps.stroke.get(), PaintServer(PaintServer::None()));
+    EXPECT_EQ(rootProps.fill.get(), Solid(css::RGBA::RGB(0, 0, 0)));
+    EXPECT_EQ(rootProps.visibility.get(), Visibility::Visible);
+
+    const PropertyRegistry& insideProps = inside->getComputedStyle();
+    EXPECT_THAT(insideProps.strokeWidth.get(), testing::Optional(Lengthd(6, Lengthd::Unit::Px)));
+
+    access.registry().ctx().erase<ExternalUseStyleContext>();
+  }
+}
+
 }  // namespace donner::svg::components

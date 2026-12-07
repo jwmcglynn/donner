@@ -1022,14 +1022,15 @@ TEST(StyleParallel, FontDependentAutomaticViewportDeclinesPreparedRootWithoutPro
 
 TEST(StyleParallel, ShadowReuseHonorsNegativeAncestorQueriesAndCacheControl) {
   std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg">
-    <style>:not(.warm) > * > rect { fill: red }</style><defs><symbol id="tile">)";
+    <style>g:not(.warm > g) > rect { fill: red }</style>
+    <defs><g id="warm-tile" class="warm"><g id="cold-tile">)";
   for (int i = 0; i < 16; ++i) {
     source += "<rect width='1' height='1'/>";
   }
-  source += "</symbol></defs>";
+  source += "</g></g></defs>";
   for (int i = 0; i < 96; ++i) {
-    source +=
-        "<use href='#tile' id='u" + std::to_string(i) + (i % 2 == 0 ? "' class='warm'/>" : "'/>");
+    source += std::string("<use href='") + (i % 2 == 0 ? "#warm-tile" : "#cold-tile") + "' id='u" +
+              std::to_string(i) + "'/>";
   }
   source += "</svg>";
 
@@ -1057,7 +1058,7 @@ TEST(StyleParallel, ShadowReuseHonorsNegativeAncestorQueriesAndCacheControl) {
       ASSERT_THAT(shadow.mainBranch, ::testing::Optional(::testing::_));
       ASSERT_THAT(shadow.mainBranch->shadowEntities, ::testing::SizeIs(::testing::Gt(1u)));
       const auto& child =
-          registry.get<ComputedStyleComponent>(shadow.mainBranch->shadowEntities[1]);
+          registry.get<ComputedStyleComponent>(shadow.mainBranch->shadowEntities.back());
       ASSERT_THAT(child.style, ::testing::NotNull());
       EXPECT_THAT(child.properties()->fill.get(),
                   ::testing::Eq(PaintServer(PaintServer::Solid(css::Color(color)))));
