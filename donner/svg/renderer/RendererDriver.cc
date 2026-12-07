@@ -2953,7 +2953,16 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
   renderer.drawText(registry, *text, textParams);
 }
 
+const components::ComputedSizedElementComponent* ResolveInstanceSizedElement(
+    Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance) {
+  if (const auto* sized = registry.try_get<components::ComputedSizedElementComponent>(entity)) {
+    return sized;
+  }
+  return instance.dataHandle(registry).try_get<components::ComputedSizedElementComponent>();
+}
+
 std::optional<ImageParams> toImageParams(const components::RenderingInstanceComponent& instance,
+                                         Entity entity,
                                          const components::ComputedStyleComponent& style,
                                          const components::LoadedImageComponent& image,
                                          Registry& registry) {
@@ -2961,8 +2970,7 @@ std::optional<ImageParams> toImageParams(const components::RenderingInstanceComp
     return std::nullopt;
   }
 
-  const auto* sizedElement =
-      instance.dataHandle(registry).try_get<components::ComputedSizedElementComponent>();
+  const auto* sizedElement = ResolveInstanceSizedElement(registry, entity, instance);
   if (sizedElement == nullptr) {
     return std::nullopt;
   }
@@ -3492,9 +3500,9 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
       drawExternalUse(subDoc, externalUse->fragment, instance, style, registry, entity);
     }
   } else if (const auto* image = data.try_get<components::LoadedImageComponent>()) {
-    drawElementImage(registry, instance, style, *image);
+    drawElementImage(registry, instance, entity, style, *image);
   } else {
-    drawRenderTarget(registry, instance, style);
+    drawRenderTarget(registry, instance, entity, style);
   }
 }
 
@@ -3507,7 +3515,7 @@ void RendererDriver::drawElementSvgImage(Registry& registry,
     return;
   }
   const EntityHandle data = instance.dataHandle(registry);
-  const auto* sizedElement = data.try_get<components::ComputedSizedElementComponent>();
+  const auto* sizedElement = ResolveInstanceSizedElement(registry, entity, instance);
   if (verbose_) {
     std::cout << "[svg-image] sizedElement=" << (sizedElement != nullptr);
     if (sizedElement) {
@@ -3525,14 +3533,16 @@ void RendererDriver::drawElementSvgImage(Registry& registry,
 
 void RendererDriver::drawElementImage(Registry& registry,
                                       const components::RenderingInstanceComponent& instance,
+                                      Entity entity,
                                       const components::ComputedStyleComponent& style,
                                       const components::LoadedImageComponent& image) {
-  const std::optional<ImageParams> imageParams = toImageParams(instance, style, image, registry);
+  const std::optional<ImageParams> imageParams =
+      toImageParams(instance, entity, style, image, registry);
   if (!imageParams.has_value()) {
     return;
   }
   const EntityHandle data = instance.dataHandle(registry);
-  const auto* sizedElement = data.try_get<components::ComputedSizedElementComponent>();
+  const auto* sizedElement = ResolveInstanceSizedElement(registry, entity, instance);
   if (sizedElement == nullptr) {
     renderer_.drawImage(*image.image, *imageParams);
     return;
@@ -3853,7 +3863,11 @@ RangeBoundContribution BoundPathEntity(Registry& registry, Entity entity,
 /// render surface by \p finalTransform.
 RangeBoundContribution BoundRenderTarget(Entity entity, const EntityHandle& data,
                                          const Transform2d& finalTransform) {
-  const auto* sizedElement = data.try_get<components::ComputedSizedElementComponent>();
+  const auto* sizedElement =
+      data.registry()->try_get<components::ComputedSizedElementComponent>(entity);
+  if (sizedElement == nullptr) {
+    sizedElement = data.try_get<components::ComputedSizedElementComponent>();
+  }
   if (sizedElement == nullptr) {
     TraceBoundReason(entity, "render target without layout");
     return {.unknown = true};
@@ -6146,10 +6160,11 @@ std::shared_ptr<const FontManager::HostFontOverlay> RendererDriver::hostFontOver
 
 void RendererDriver::drawRenderTarget(Registry& registry,
                                       const components::RenderingInstanceComponent& instance,
+                                      Entity entity,
                                       const components::ComputedStyleComponent& style) {
   const EntityHandle data = instance.dataHandle(registry);
   const auto* target = data.try_get<components::RenderTargetComponent>();
-  const auto* sizedElement = data.try_get<components::ComputedSizedElementComponent>();
+  const auto* sizedElement = ResolveInstanceSizedElement(registry, entity, instance);
   if (target == nullptr || sizedElement == nullptr) {
     return;
   }

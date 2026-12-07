@@ -67,6 +67,32 @@ RendererBitmap Render(std::string_view body) {
   return renderer.takeSnapshot();
 }
 
+/// Parses a document of \p width by \p height around \p body.
+std::optional<SVGDocument> ParseCanvas(int width, int height, std::string_view body) {
+  const std::string source = "<svg xmlns='http://www.w3.org/2000/svg' width='" +
+                             std::to_string(width) + "' height='" + std::to_string(height) +
+                             "'><rect width='100%' height='100%' fill='#3070c0'/>" +
+                             std::string(body) + "</svg>";
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+  if (parsed.hasError()) {
+    ADD_FAILURE() << "Parse error: " << parsed.error();
+    return std::nullopt;
+  }
+  return std::move(parsed.result());
+}
+
+/// The rendered frame of \p body on a \p width by \p height canvas.
+RendererBitmap RenderCanvas(int width, int height, std::string_view body) {
+  std::optional<SVGDocument> document = ParseCanvas(width, height, body);
+  if (!document) {
+    return {};
+  }
+  Renderer renderer;
+  renderer.draw(*document);
+  return renderer.takeSnapshot();
+}
+
 /// \p element masked directly, compared with \p element masked through a parent group.
 void ExpectDirectMaskMatchesGroupMask(std::string_view element, std::string_view label) {
   const std::string open(element.substr(0, element.find(' ')));
@@ -196,6 +222,70 @@ TEST(ShadowHostSizeTests, ImageWithoutPixelsFilterAndMaskMatchesEmptyRect) {
           expected, label, PixelmatchIdentityParams());
     }
   }
+}
+
+TEST(ShadowHostSizeTests, SymbolPercentImageSizedByUseViewport) {
+  // An <image width="100%" height="100%"> inside a <symbol> instantiated by
+  // <use width="150" height="100"> resolves its percentages against the 150x100 viewport
+  // established by <use>, not the outer 200x200 <svg> viewport.
+  const std::string imageAttrs =
+      " width='100%' height='100%' image-rendering='pixelated' href='" + std::string(kPng) + "'";
+  const std::string expectedAttrs =
+      " x='25' y='50' width='150' height='100' image-rendering='pixelated' href='" +
+      std::string(kPng) + "'";
+  CompareBitmapToBitmap(RenderCanvas(200, 200,
+                                     "<symbol id='s'><image" + imageAttrs +
+                                         "/></symbol>"
+                                         "<use href='#s' x='25' y='50' width='150' height='100'/>"),
+                        RenderCanvas(200, 200, "<image" + expectedAttrs + "/>"),
+                        "symbol_percent_image_use_viewport", PixelmatchIdentityParams());
+}
+
+TEST(ShadowHostSizeTests, SymbolPercentRectSizedByUseViewport) {
+  CompareBitmapToBitmap(
+      RenderCanvas(200, 200,
+                   "<symbol id='s'><rect width='100%' height='100%' fill='green'/></symbol>"
+                   "<use href='#s' x='25' y='50' width='150' height='100'/>"),
+      RenderCanvas(200, 200, "<rect x='25' y='50' width='150' height='100' fill='green'/>"),
+      "symbol_percent_rect_use_viewport", PixelmatchIdentityParams());
+}
+
+TEST(ShadowHostSizeTests, SymbolPercentContentTwoUsesDifferentSizes) {
+  // Two <use> instances of the same <symbol> at different sizes must each size the symbol's
+  // percentage-based <image> and <rect> children against their own <use> viewport.
+  const std::string symbolContent =
+      "<image width='100%' height='100%' preserveAspectRatio='none' image-rendering='pixelated' "
+      "href='" +
+      std::string(kPng) + "'/><rect width='50%' height='50%' fill='orange'/>";
+  const std::string viaUse = "<symbol id='s'>" + symbolContent +
+                             "</symbol>"
+                             "<use href='#s' x='10' y='10' width='150' height='100'/>"
+                             "<use href='#s' x='10' y='130' width='60' height='40'/>";
+  const std::string direct =
+      "<image x='10' y='10' width='150' height='100' preserveAspectRatio='none' "
+      "image-rendering='pixelated' href='" +
+      std::string(kPng) +
+      "'/><rect x='10' y='10' width='75' height='50' fill='orange'/>"
+      "<image x='10' y='130' width='60' height='40' preserveAspectRatio='none' "
+      "image-rendering='pixelated' href='" +
+      std::string(kPng) + "'/><rect x='10' y='130' width='30' height='20' fill='orange'/>";
+  CompareBitmapToBitmap(RenderCanvas(200, 200, viaUse), RenderCanvas(200, 200, direct),
+                        "symbol_percent_two_uses", PixelmatchIdentityParams());
+}
+
+TEST(ShadowHostSizeTests, FeImageReferencingSymbolWithoutViewBoxDoesNotRecurse) {
+  // An offscreen <feImage href="#s"/> shadow root has no TreeComponent parent and no
+  // ComputedShadowSizedElementComponent. Computing its size and viewBox must fall back to the
+  // document viewport without recursing infinitely.
+  const RendererBitmap rendered = Render(
+      "<defs>"
+      "<symbol id='s'><rect width='50%' height='50%' fill='green'/></symbol>"
+      "<filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='16' height='16'>"
+      "<feImage href='#s' x='0' y='0' width='16' height='16'/>"
+      "</filter>"
+      "</defs>"
+      "<rect width='16' height='16' filter='url(#f)'/>");
+  EXPECT_EQ(rendered.dimensions, Vector2i(16, 16));
 }
 
 }  // namespace
