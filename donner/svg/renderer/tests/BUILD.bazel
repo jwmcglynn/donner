@@ -1916,6 +1916,9 @@ donner_multi_transitioned_test(
     opens_gpu_device = True,
     # No platform pin: see the note on renderer_geode_golden_tests above.
     renderer_backend = "geode",
+    # About 400 s in one process on software Vulkan. Each case sets up the device state it asserts
+    # on, so shards are independent; remote runners execute them in parallel.
+    shard_count = 8,
 )
 
 # Frame time, texture creations and peak surface bytes of about 180 small filtered elements on a
