@@ -2745,15 +2745,23 @@ FilterTexture FilterNodeExecution::apply(const fp::Image& primitive) {
 }
 
 FilterTexture FilterNodeExecution::apply(const fp::Tile&) {
-  outputLinear = arena.isLinearRgb(input);
   const Box2d source = coordinates.resolveInputSubregion(svg::FilterInputOrDefault(node, 0));
   // transformBox normalizes inverted rectangles, so reject empty user-space bounds first.
   if (source.width() <= 0.0 || source.height() <= 0.0) {
+    outputLinear = arena.isLinearRgb(input);
     return engine.applyTile(arena, input, 0, 0, 0, 0);
   }
+  const Transform2d& deviceFromFilter = coordinates.deviceFromFilter;
+  if (!NearZero(deviceFromFilter.data[1], 1e-6) || !NearZero(deviceFromFilter.data[2], 1e-6)) {
+    // Transformed feTile performs bilinear blending, so evaluate in the node's
+    // color-interpolation-filters space (matching fractional feOffset and the CPU backend).
+    outputLinear = linearRgb;
+    return engine.applyTransformedTile(arena, toNodeSpace(input), deviceFromFilter, source);
+  }
+  outputLinear = arena.isLinearRgb(input);
   // The tile is the block of whole pixels the input's subregion touches, so it repeats exactly the
   // pixels that subregion kept.
-  const Box2d pixels = coordinates.deviceFromFilter.transformBox(source);
+  const Box2d pixels = deviceFromFilter.transformBox(source);
   constexpr int32_t kMaximumExtent = svg::components::kMaximumFilterPixelOffset;
   const int32_t left = boundedFloorInt32(pixels.topLeft.x, -kMaximumExtent, kMaximumExtent);
   const int32_t top = boundedFloorInt32(pixels.topLeft.y, -kMaximumExtent, kMaximumExtent);
@@ -4039,7 +4047,90 @@ FilterTexture GeodeFilterEngine::applyTile(FilterResourceArena& arena, FilterTex
   if (!output) {
     return {};
   }
-  const TileParams params{srcX, srcY, srcW, srcH};
+  TileParams params{};
+  params.srcX = srcX;
+  params.srcY = srcY;
+  params.srcW = srcW;
+  params.srcH = srcH;
+  if (!dispatchRuntimeInputOutputParameters(arena, tileProgram_, input, output,
+                                            UniformBytes(params), "FilterTilePass")) {
+    return {};
+  }
+  return output;
+}
+
+namespace {
+
+bool AllTileParamFloatsFinite(const TileParams& p) {
+  const std::array<float, 16> values = {p.invA,
+                                        p.invB,
+                                        p.invC,
+                                        p.invD,
+                                        p.invE,
+                                        p.invF,
+                                        p.stepXX,
+                                        p.stepXY,
+                                        p.stepYX,
+                                        p.stepYY,
+                                        p.userX0,
+                                        p.userY0,
+                                        p.userW,
+                                        p.userH,
+                                        p.userX0 + p.userW,
+                                        p.userY0 + p.userH};
+  return p.userW > 0.0f && p.userH > 0.0f &&
+         std::ranges::all_of(values, [](float v) { return std::isfinite(v); });
+}
+
+TileParams BuildTransformedTileParams(const Transform2d& deviceFromFilter,
+                                      const Box2d& sourceSubregion) {
+  const double det = deviceFromFilter.determinant();
+  if (!std::isfinite(det) || NearZero(det, 1e-12) || sourceSubregion.width() <= 0.0 ||
+      sourceSubregion.height() <= 0.0) {
+    return TileParams{};
+  }
+  const Transform2d filterFromDevice = deviceFromFilter.inverse();
+  TileParams params{};
+  params.invA = static_cast<float>(filterFromDevice.data[0]);
+  params.invB = static_cast<float>(filterFromDevice.data[1]);
+  params.invC = static_cast<float>(filterFromDevice.data[2]);
+  params.invD = static_cast<float>(filterFromDevice.data[3]);
+  params.invE = static_cast<float>(filterFromDevice.data[4]);
+  params.invF = static_cast<float>(filterFromDevice.data[5]);
+  params.stepXX = static_cast<float>(deviceFromFilter.data[0] * sourceSubregion.width());
+  params.stepXY = static_cast<float>(deviceFromFilter.data[1] * sourceSubregion.width());
+  params.stepYX = static_cast<float>(deviceFromFilter.data[2] * sourceSubregion.height());
+  params.stepYY = static_cast<float>(deviceFromFilter.data[3] * sourceSubregion.height());
+  params.userX0 = static_cast<float>(sourceSubregion.topLeft.x);
+  params.userY0 = static_cast<float>(sourceSubregion.topLeft.y);
+  params.userW = static_cast<float>(sourceSubregion.width());
+  params.userH = static_cast<float>(sourceSubregion.height());
+  if (!AllTileParamFloatsFinite(params)) {
+    return TileParams{};
+  }
+  params.transformed = 1u;
+  return params;
+}
+
+}  // namespace
+
+FilterTexture GeodeFilterEngine::applyTransformedTile(FilterResourceArena& arena,
+                                                      FilterTexture input,
+                                                      const Transform2d& deviceFromFilter,
+                                                      const Box2d& sourceSubregion) {
+  if (!input) {
+    return {};
+  }
+
+  const FilterTexture output = arena.createRuntimeTexture(gpu::TextureDescriptor{
+      "FilterTileOutput", gpu::Extent2d{input.width(), input.height()},
+      gpu::TextureFormat::RGBA32Float,
+      gpu::TextureUsage::StorageBinding | gpu::TextureUsage::Sampled | gpu::TextureUsage::CopySrc});
+  if (!output) {
+    return {};
+  }
+
+  const TileParams params = BuildTransformedTileParams(deviceFromFilter, sourceSubregion);
   if (!dispatchRuntimeInputOutputParameters(arena, tileProgram_, input, output,
                                             UniformBytes(params), "FilterTilePass")) {
     return {};

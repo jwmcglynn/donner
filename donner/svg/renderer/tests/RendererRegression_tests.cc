@@ -1302,6 +1302,251 @@ TEST_F(RendererRegressionTests, CssFilterContractInvalidShadowStyleRejectsWholeC
                          "negative_shadow_presentation_ignored");
 }
 
+TEST_F(RendererRegressionTests, FeTileUnderRotationTilesFilterSpaceSubregion) {
+  // Tile a 20x20 filter-space cell containing a 10x10 seagreen square across an 80x80 filter
+  // region under rotate(30), and compare against the exact same 4x4 grid of rotated squares.
+  SVGDocument actualDocument = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="160" height="160">
+      <rect width="160" height="160" fill="#ffffff"/>
+      <defs>
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="80" height="80">
+          <feFlood flood-color="#2e8b57" x="0" y="0" width="10" height="10" result="sq"/>
+          <feComposite in="sq" in2="sq" operator="over" x="0" y="0" width="20" height="20"
+                       result="cell"/>
+          <feTile in="cell"/>
+        </filter>
+      </defs>
+      <rect x="0" y="0" width="80" height="80" transform="translate(60, 10) rotate(30)"
+            filter="url(#f)"/>
+    </svg>
+  )svg");
+
+  std::string explicitRects;
+  for (int row = 0; row < 4; ++row) {
+    for (int col = 0; col < 4; ++col) {
+      explicitRects += "<rect x='" + std::to_string(col * 20) + "' y='" + std::to_string(row * 20) +
+                       "' width='10' height='10' fill='#2e8b57'/>";
+    }
+  }
+  SVGDocument expectedDocument = ParseSvg(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'>"
+      "<rect width='160' height='160' fill='#ffffff'/>"
+      "<g transform='translate(60, 10) rotate(30)'>" +
+      explicitRects + "</g></svg>");
+
+  const RendererBitmap actual = RenderDocumentWithBackend(actualDocument, ActiveRendererBackend());
+  const RendererBitmap expected =
+      RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+  ASSERT_EQ(actual.dimensions, Vector2i(160, 160));
+  ASSERT_EQ(expected.dimensions, Vector2i(160, 160));
+
+  // Verify every tiled square center is seagreen and every empty quadrant center is white.
+  const Transform2d deviceFromFilter =
+      Transform2d::Rotate(30.0 * MathConstants<double>::kDegToRad) * Transform2d::Translate(60, 10);
+  auto checkFilterPoint = [&](Vector2d filterPt, uint8_t r, uint8_t g, uint8_t b,
+                              const char* label) {
+    const Vector2d dev = deviceFromFilter.transformPosition(filterPt);
+    const int px = static_cast<int>(std::floor(dev.x));
+    const int py = static_cast<int>(std::floor(dev.y));
+    ASSERT_GE(px, 0);
+    ASSERT_LT(px, actual.dimensions.x);
+    ASSERT_GE(py, 0);
+    ASSERT_LT(py, actual.dimensions.y);
+    EXPECT_THAT(PixelAt(actual, px, py), testing::ElementsAre(r, g, b, 255)) << label;
+  };
+  for (int row = 0; row < 4; ++row) {
+    for (int col = 0; col < 4; ++col) {
+      checkFilterPoint(Vector2d(col * 20 + 5.0, row * 20 + 5.0), 0x2e, 0x8b, 0x57, "filled tile");
+      checkFilterPoint(Vector2d(col * 20 + 15.0, row * 20 + 15.0), 0xff, 0xff, 0xff, "empty gap");
+    }
+  }
+
+  // Full-image comparison against the explicitly drawn grid. Perimeter pixels differ along the
+  // rotated edges because feFlood is hard-clipped by pixel-center subregion testing while the
+  // reference <rect> elements are antialiased.
+  editor::tests::CompareBitmapToBitmap(actual, expected, "fe_tile_rotate30_grid",
+                                       {.threshold = 0.2f, .maxMismatchedPixels = 250});
+
+  // Direct CPU-vs-Geode parity check: both backends implement the same transformed tile math.
+  const RendererBitmap cpuBitmap =
+      RenderDocumentWithBackend(actualDocument, RendererBackend::TinySkia);
+  editor::tests::CompareBitmapToBitmap(actual, cpuBitmap, "fe_tile_rotate30_cpu_geode_parity",
+                                       {.threshold = 0.05f, .maxMismatchedPixels = 20});
+}
+
+TEST_F(RendererRegressionTests, FeTileUnderSkewAndRotationTilesFilterSpaceSubregion) {
+  // Combine skewX(30) rotate(30) with feFlood -> feOffset -> feTile so feOffset inherits the
+  // user-space subregion of feFlood and feTile repeats the transformed 20x20 cell.
+  SVGDocument actualDocument = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <rect width="200" height="200" fill="#ffffff"/>
+      <defs>
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="80" height="80">
+          <feFlood flood-color="#2e8b57" x="0" y="0" width="20" height="20"/>
+          <feOffset dx="10" dy="10"/>
+          <feTile/>
+        </filter>
+      </defs>
+      <rect x="0" y="0" width="80" height="80"
+            transform="translate(50, 20) skewX(30) rotate(30)" filter="url(#f)"/>
+    </svg>
+  )svg");
+
+  std::string explicitRects;
+  for (int row = 0; row < 4; ++row) {
+    for (int col = 0; col < 4; ++col) {
+      explicitRects += "<rect x='" + std::to_string(col * 20 + 10) + "' y='" +
+                       std::to_string(row * 20 + 10) + "' width='10' height='10' fill='#2e8b57'/>";
+    }
+  }
+  SVGDocument expectedDocument = ParseSvg(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'>"
+      "<rect width='200' height='200' fill='#ffffff'/>"
+      "<g transform='translate(50, 20) skewX(30) rotate(30)'>" +
+      explicitRects + "</g></svg>");
+
+  const RendererBitmap actual = RenderDocumentWithBackend(actualDocument, ActiveRendererBackend());
+  const RendererBitmap expected =
+      RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+  ASSERT_EQ(actual.dimensions, Vector2i(200, 200));
+  ASSERT_EQ(expected.dimensions, Vector2i(200, 200));
+
+  const Transform2d deviceFromFilter =
+      Transform2d::Rotate(30.0 * MathConstants<double>::kDegToRad) *
+      Transform2d::SkewX(30.0 * MathConstants<double>::kDegToRad) * Transform2d::Translate(50, 20);
+  for (int row = 0; row < 4; ++row) {
+    for (int col = 0; col < 4; ++col) {
+      const Vector2d filledDev =
+          deviceFromFilter.transformPosition(Vector2d(col * 20 + 15.0, row * 20 + 15.0));
+      const int fx = static_cast<int>(std::floor(filledDev.x));
+      const int fy = static_cast<int>(std::floor(filledDev.y));
+      ASSERT_GE(fx, 0);
+      ASSERT_LT(fx, actual.dimensions.x);
+      ASSERT_GE(fy, 0);
+      ASSERT_LT(fy, actual.dimensions.y);
+      EXPECT_THAT(PixelAt(actual, fx, fy), testing::ElementsAre(0x2e, 0x8b, 0x57, 255))
+          << "Filled tile (" << col << ", " << row << ")";
+
+      const Vector2d emptyDev =
+          deviceFromFilter.transformPosition(Vector2d(col * 20 + 5.0, row * 20 + 5.0));
+      const int ex = static_cast<int>(std::floor(emptyDev.x));
+      const int ey = static_cast<int>(std::floor(emptyDev.y));
+      ASSERT_GE(ex, 0);
+      ASSERT_LT(ex, actual.dimensions.x);
+      ASSERT_GE(ey, 0);
+      ASSERT_LT(ey, actual.dimensions.y);
+      EXPECT_THAT(PixelAt(actual, ex, ey), testing::ElementsAre(0xff, 0xff, 0xff, 255))
+          << "Empty gap (" << col << ", " << row << ")";
+    }
+  }
+
+  // Perimeter pixels differ along the sheared/rotated edges because feFlood is hard-clipped by
+  // pixel-center subregion testing while the reference <rect> elements are antialiased.
+  editor::tests::CompareBitmapToBitmap(actual, expected, "fe_tile_skew30_rotate30_grid",
+                                       {.threshold = 0.2f, .maxMismatchedPixels = 300});
+
+  const RendererBitmap cpuBitmap =
+      RenderDocumentWithBackend(actualDocument, RendererBackend::TinySkia);
+  editor::tests::CompareBitmapToBitmap(actual, cpuBitmap,
+                                       "fe_tile_skew30_rotate30_cpu_geode_parity",
+                                       {.threshold = 0.05f, .maxMismatchedPixels = 20});
+}
+
+TEST_F(RendererRegressionTests, FeTileUnderRotationWithNonZeroOriginAndReflection) {
+  // Non-zero tile subregion origin (15, 25) under reflection + rotation (scale(-1, 1) rotate(30)).
+  SVGDocument actualDocument = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="160" height="160">
+      <rect width="160" height="160" fill="#ffffff"/>
+      <defs>
+        <filter id="f" filterUnits="userSpaceOnUse" x="15" y="25" width="60" height="60">
+          <feFlood flood-color="#2e8b57" x="15" y="25" width="10" height="10" result="sq"/>
+          <feComposite in="sq" in2="sq" operator="over" x="15" y="25" width="20" height="20"
+                       result="cell"/>
+          <feTile in="cell"/>
+        </filter>
+      </defs>
+      <rect x="15" y="25" width="60" height="60"
+            transform="translate(120, 10) scale(-1, 1) rotate(30)" filter="url(#f)"/>
+    </svg>
+  )svg");
+
+  const RendererBitmap actual = RenderDocumentWithBackend(actualDocument, ActiveRendererBackend());
+  ASSERT_EQ(actual.dimensions, Vector2i(160, 160));
+
+  const Transform2d deviceFromFilter =
+      Transform2d::Rotate(30.0 * MathConstants<double>::kDegToRad) * Transform2d::Scale(-1.0, 1.0) *
+      Transform2d::Translate(120, 10);
+  for (int row = 0; row < 3; ++row) {
+    for (int col = 0; col < 3; ++col) {
+      const Vector2d filledDev = deviceFromFilter.transformPosition(
+          Vector2d(15.0 + col * 20 + 5.0, 25.0 + row * 20 + 5.0));
+      const int fx = static_cast<int>(std::floor(filledDev.x));
+      const int fy = static_cast<int>(std::floor(filledDev.y));
+      ASSERT_GE(fx, 0);
+      ASSERT_LT(fx, actual.dimensions.x);
+      ASSERT_GE(fy, 0);
+      ASSERT_LT(fy, actual.dimensions.y);
+      EXPECT_THAT(PixelAt(actual, fx, fy), testing::ElementsAre(0x2e, 0x8b, 0x57, 255))
+          << "Filled reflected tile (" << col << ", " << row << ")";
+
+      const Vector2d emptyDev = deviceFromFilter.transformPosition(
+          Vector2d(15.0 + col * 20 + 15.0, 25.0 + row * 20 + 15.0));
+      const int ex = static_cast<int>(std::floor(emptyDev.x));
+      const int ey = static_cast<int>(std::floor(emptyDev.y));
+      ASSERT_GE(ex, 0);
+      ASSERT_LT(ex, actual.dimensions.x);
+      ASSERT_GE(ey, 0);
+      ASSERT_LT(ey, actual.dimensions.y);
+      EXPECT_THAT(PixelAt(actual, ex, ey), testing::ElementsAre(0xff, 0xff, 0xff, 255))
+          << "Empty reflected gap (" << col << ", " << row << ")";
+    }
+  }
+
+  const RendererBitmap cpuBitmap =
+      RenderDocumentWithBackend(actualDocument, RendererBackend::TinySkia);
+  editor::tests::CompareBitmapToBitmap(actual, cpuBitmap,
+                                       "fe_tile_nonzero_origin_reflection_cpu_geode_parity",
+                                       {.threshold = 0.05f, .maxMismatchedPixels = 20});
+}
+
+TEST_F(RendererRegressionTests,
+       FeTileWithDegenerateSubregionOrSingularTransformProducesTransparent) {
+  // Zero-width tile subregion under rotation and singular transform must produce transparent
+  // output without crashing or exhibiting undefined behavior.
+  SVGDocument zeroWidthDoc = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+      <defs>
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">
+          <feFlood flood-color="#2e8b57" x="4" y="4" width="0" height="10" result="empty"/>
+          <feTile in="empty"/>
+        </filter>
+      </defs>
+      <rect width="32" height="32" transform="rotate(30)" filter="url(#f)"/>
+    </svg>
+  )svg");
+  SVGDocument singularDoc = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+      <defs>
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">
+          <feFlood flood-color="#2e8b57" x="0" y="0" width="10" height="10" result="sq"/>
+          <feTile in="sq"/>
+        </filter>
+      </defs>
+      <rect width="32" height="32" transform="matrix(1 1 1 1 0 0)" filter="url(#f)"/>
+    </svg>
+  )svg");
+
+  for (SVGDocument* doc : {&zeroWidthDoc, &singularDoc}) {
+    const RendererBitmap bmp = RenderDocumentWithBackend(*doc, ActiveRendererBackend());
+    ASSERT_EQ(bmp.dimensions, Vector2i(32, 32));
+    for (int y = 0; y < 32; ++y) {
+      for (int x = 0; x < 32; ++x) {
+        ASSERT_THAT(PixelAt(bmp, x, y), testing::ElementsAre(0, 0, 0, 0));
+      }
+    }
+  }
+}
+
 TEST_F(RendererRegressionTests, CssFilterContractShadowUnitsColorsAndDefaultMatch) {
   const auto expected = RenderCssFilterContract("drop-shadow(blue 12px 6px 3px)", true);
   ExpectBitmapsDiffer(expected, RenderCssFilterContract("none"), "shadow_visible_control");

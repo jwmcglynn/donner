@@ -162,7 +162,10 @@ struct Morphology {
 };
 
 /// Parameters for feTile. Tile region is derived from the input's subregion.
-struct Tile {};
+struct Tile {
+  /// True when the filter-to-device transform is singular, so feTile outputs transparent black.
+  bool singularTransform = false;
+};
 
 /// Parameters for feTurbulence.
 struct Turbulence {

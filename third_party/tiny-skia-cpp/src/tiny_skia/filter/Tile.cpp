@@ -1,6 +1,7 @@
 #include "Tile.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace tiny_skia::filter {
@@ -74,7 +75,7 @@ void tile(const Pixmap& src, Pixmap& dst, int tileX, int tileY, int tileW, int t
       int copyLen = std::min(clampedW - offsetInTile, w - x);
       if (copyLen > 0) {
         std::memcpy(dstRow + x * 4, srcRow + (clampedTileX + offsetInTile) * 4,
-                     static_cast<std::size_t>(copyLen) * 4);
+                    static_cast<std::size_t>(copyLen) * 4);
         x += copyLen;
       }
       // Clear any transparent gap at end of tile.
@@ -158,6 +159,133 @@ void tile(const FloatPixmap& src, FloatPixmap& dst, int tileX, int tileY, int ti
       dstData[dstIdx + 1] = srcData[srcIdx + 1];
       dstData[dstIdx + 2] = srcData[srcIdx + 2];
       dstData[dstIdx + 3] = srcData[srcIdx + 3];
+    }
+  }
+}
+
+namespace {
+
+bool HasFiniteTransformedTileParams(const TransformedTileParams& params) {
+  return std::isfinite(params.invA) && std::isfinite(params.invB) && std::isfinite(params.invC) &&
+         std::isfinite(params.invD) && std::isfinite(params.invE) && std::isfinite(params.invF) &&
+         std::isfinite(params.stepXX) && std::isfinite(params.stepXY) &&
+         std::isfinite(params.stepYX) && std::isfinite(params.stepYY) &&
+         std::isfinite(params.userX0) && std::isfinite(params.userY0) &&
+         std::isfinite(params.userW) && std::isfinite(params.userH) && params.userW > 0.0 &&
+         params.userH > 0.0 && std::isfinite(params.userX0 + params.userW) &&
+         std::isfinite(params.userY0 + params.userH);
+}
+
+}  // namespace
+
+void tileTransformed(const FloatPixmap& src, FloatPixmap& dst,
+                     const TransformedTileParams& params) {
+  const int w = static_cast<int>(dst.width());
+  const int h = static_cast<int>(dst.height());
+  const int srcW = static_cast<int>(src.width());
+  const int srcH = static_cast<int>(src.height());
+
+  if (!HasFiniteTransformedTileParams(params) || w <= 0 || h <= 0 || srcW <= 0 || srcH <= 0) {
+    return;
+  }
+
+  const auto srcData = src.data();
+  auto dstData = dst.data();
+  const double userX1 = params.userX0 + params.userW;
+  const double userY1 = params.userY0 + params.userH;
+  const double maxBaseX = static_cast<double>(srcW);
+  const double maxBaseY = static_cast<double>(srcH);
+
+  auto isInsideUserSubregion = [&](int px, int py) -> bool {
+    const double cx = static_cast<double>(px) + 0.5;
+    const double cy = static_cast<double>(py) + 0.5;
+    const double ux = params.invA * cx + params.invC * cy + params.invE;
+    const double uy = params.invB * cx + params.invD * cy + params.invF;
+    return ux >= params.userX0 && ux < userX1 && uy >= params.userY0 && uy < userY1;
+  };
+
+  auto accumulateNeighbor = [&](int px, int py, double weight, double accum[4],
+                                double& totalWeight) {
+    if (!isInsideUserSubregion(px, py)) {
+      return;
+    }
+    totalWeight += weight;
+    if (px < 0 || py < 0 || px >= srcW || py >= srcH) {
+      return;
+    }
+    const std::size_t srcIdx =
+        (static_cast<std::size_t>(py) * static_cast<std::size_t>(srcW) + px) * 4;
+    accum[0] += static_cast<double>(srcData[srcIdx + 0]) * weight;
+    accum[1] += static_cast<double>(srcData[srcIdx + 1]) * weight;
+    accum[2] += static_cast<double>(srcData[srcIdx + 2]) * weight;
+    accum[3] += static_cast<double>(srcData[srcIdx + 3]) * weight;
+  };
+
+  for (int y = 0; y < h; ++y) {
+    const double centerY = static_cast<double>(y) + 0.5;
+    for (int x = 0; x < w; ++x) {
+      const double centerX = static_cast<double>(x) + 0.5;
+      const double userX = params.invA * centerX + params.invC * centerY + params.invE;
+      const double userY = params.invB * centerX + params.invD * centerY + params.invF;
+      const double tileCol = std::floor((userX - params.userX0) / params.userW);
+      const double tileRow = std::floor((userY - params.userY0) / params.userH);
+      const double sampleX = centerX - tileCol * params.stepXX - tileRow * params.stepYX;
+      const double sampleY = centerY - tileCol * params.stepXY - tileRow * params.stepYY;
+
+      const std::size_t dstIdx =
+          (static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + x) * 4;
+      const double baseX = std::floor(sampleX - 0.5);
+      const double baseY = std::floor(sampleY - 0.5);
+      if (!std::isfinite(sampleX) || !std::isfinite(sampleY) || !std::isfinite(baseX) ||
+          !std::isfinite(baseY) || baseX < -1.0 || baseX > maxBaseX || baseY < -1.0 ||
+          baseY > maxBaseY) {
+        dstData[dstIdx + 0] = 0.0f;
+        dstData[dstIdx + 1] = 0.0f;
+        dstData[dstIdx + 2] = 0.0f;
+        dstData[dstIdx + 3] = 0.0f;
+        continue;
+      }
+
+      const double fx = (sampleX - 0.5) - baseX;
+      const double fy = (sampleY - 0.5) - baseY;
+      const int ix0 = static_cast<int>(baseX);
+      const int iy0 = static_cast<int>(baseY);
+
+      double accum[4] = {0.0, 0.0, 0.0, 0.0};
+      double totalWeight = 0.0;
+      accumulateNeighbor(ix0, iy0, (1.0 - fx) * (1.0 - fy), accum, totalWeight);
+      accumulateNeighbor(ix0 + 1, iy0, fx * (1.0 - fy), accum, totalWeight);
+      accumulateNeighbor(ix0, iy0 + 1, (1.0 - fx) * fy, accum, totalWeight);
+      accumulateNeighbor(ix0 + 1, iy0 + 1, fx * fy, accum, totalWeight);
+
+      if (totalWeight > 0.0) {
+        const double invWeight = 1.0 / totalWeight;
+        dstData[dstIdx + 0] = static_cast<float>(accum[0] * invWeight);
+        dstData[dstIdx + 1] = static_cast<float>(accum[1] * invWeight);
+        dstData[dstIdx + 2] = static_cast<float>(accum[2] * invWeight);
+        dstData[dstIdx + 3] = static_cast<float>(accum[3] * invWeight);
+      } else {
+        const double nearestX = std::floor(sampleX);
+        const double nearestY = std::floor(sampleY);
+        if (std::isfinite(nearestX) && std::isfinite(nearestY) && nearestX >= 0.0 &&
+            nearestY >= 0.0 && nearestX < maxBaseX && nearestY < maxBaseY) {
+          const int nx = static_cast<int>(nearestX);
+          const int ny = static_cast<int>(nearestY);
+          if (isInsideUserSubregion(nx, ny)) {
+            const std::size_t srcIdx =
+                (static_cast<std::size_t>(ny) * static_cast<std::size_t>(srcW) + nx) * 4;
+            dstData[dstIdx + 0] = srcData[srcIdx + 0];
+            dstData[dstIdx + 1] = srcData[srcIdx + 1];
+            dstData[dstIdx + 2] = srcData[srcIdx + 2];
+            dstData[dstIdx + 3] = srcData[srcIdx + 3];
+            continue;
+          }
+        }
+        dstData[dstIdx + 0] = 0.0f;
+        dstData[dstIdx + 1] = 0.0f;
+        dstData[dstIdx + 2] = 0.0f;
+        dstData[dstIdx + 3] = 0.0f;
+      }
     }
   }
 }
