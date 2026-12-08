@@ -376,6 +376,18 @@ public:
    */
   void setScissorRect(int32_t x, int32_t y, int32_t w, int32_t h);
 
+  /**
+   * Set a scissor rectangle from floating-point target-pixel bounds.
+   *
+   * Rounds outward (`floor` on `topLeft`, `ceil` on `bottomRight`) and clamps
+   * to `[0, INT32_MAX]` before narrowing to integer pixel coordinates, so
+   * extreme or non-finite bounds never invoke float-to-int or signed-overflow
+   * undefined behavior. Any `NaN` coordinate collapses to an empty scissor.
+   *
+   * @param pixelRect Scissor bounds in target-pixel coordinates.
+   */
+  void setScissorRect(const Box2d& pixelRect);
+
   /// Remove any active scissor, restoring full-target rasterization.
   void clearScissorRect();
 

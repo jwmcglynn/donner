@@ -271,7 +271,11 @@ filegroup(
 test_suite(
     name = "asan_geode_pr",
     tags = ["manual"],
-    tests = ["//donner/svg/renderer/tests:resvg_test_suite_geode"],
+    tests = [
+        "//donner/svg/renderer/geode:geo_encoder_tests",
+        "//donner/svg/renderer/tests:resvg_test_suite_geode",
+        "//donner/svg/renderer/tests:resvg_ub_marker_oracle_tests_geode",
+    ],
 )
 
 test_suite(
