@@ -17,3 +17,14 @@ donner_cc_test(
         "@com_google_gtest//:gtest_main",
     ],
 )
+
+donner_cc_test(
+    name = "recursion_guard_tests",
+    srcs = [
+        "RecursionGuard_tests.cc",
+    ],
+    deps = [
+        "//donner/svg/graph",
+        "@com_google_gtest//:gtest_main",
+    ],
+)

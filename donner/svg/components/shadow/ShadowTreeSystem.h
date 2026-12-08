@@ -2,6 +2,7 @@
 /// @file
 
 #include <functional>
+#include <set>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/ParseDiagnostic.h"

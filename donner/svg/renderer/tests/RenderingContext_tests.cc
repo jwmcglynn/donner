@@ -36,6 +36,7 @@
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleCascadeMetrics.h"
+#include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/tests/ComputedStyleSnapshot.h"
 #include "donner/svg/resources/FontManager.h"
@@ -693,6 +694,108 @@ TEST_F(RenderingContextTest, UseInsideDefinitionClipPathStillClipsPresentedShape
       document.querySelector("#target")->entityHandle().try_get<ComputedClipPathsComponent>();
   ASSERT_THAT(clipPaths, NotNull());
   EXPECT_THAT(clipPaths->clipPaths, testing::SizeIs(1));
+}
+
+TEST_F(RenderingContextTest, NestedClipPathChainUsesLinearRecursionGuardWork) {
+  auto makeChainSvg = [](std::size_t depth, bool clipOnElement) {
+    std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg";
+    svg += R"svg(<clipPath id="c0"><rect width="64" height="64"/></clipPath>)svg";
+    for (std::size_t i = 1; i < depth; ++i) {
+      if (clipOnElement) {
+        svg += "<clipPath id=\"c" + std::to_string(i) + "\" clip-path=\"url(#c" +
+               std::to_string(i - 1) + ")\"><rect width=\"64\" height=\"64\"/></clipPath>";
+      } else {
+        svg += "<clipPath id=\"c" + std::to_string(i) +
+               "\"><rect width=\"64\" height=\"64\" clip-path=\"url(#c" + std::to_string(i - 1) +
+               ")\"/></clipPath>";
+      }
+    }
+    svg +=
+        "</defs><rect id=\"target\" width=\"64\" height=\"64\" fill=\"green\" clip-path=\"url(#c" +
+        std::to_string(depth - 1) + ")\"/></svg>";
+    return svg;
+  };
+
+  for (const bool clipOnElement : {true, false}) {
+    for (const std::size_t depth : {std::size_t{500}, std::size_t{1000}, std::size_t{2000}}) {
+      SCOPED_TRACE(testing::Message() << "clipOnElement=" << clipOnElement << " depth=" << depth);
+      auto document = ParseSVG(makeChainSvg(depth, clipOnElement));
+      RecursionGuard::ScopedStatsForTesting stats;
+      RenderingContext context(document.registry());
+      context.instantiateRenderTree(false, warningSink_);
+
+      const auto target = document.querySelector("#target");
+      ASSERT_THAT(target, testing::Optional(testing::_));
+      const auto* clips = target->entityHandle().try_get<ComputedClipPathsComponent>();
+      ASSERT_THAT(clips, NotNull());
+      const std::size_t expectedPaths = clipOnElement ? (2 * depth - 1) : depth;
+      EXPECT_EQ(clips->clipPaths.size(), expectedPaths);
+      EXPECT_EQ(stats.stats().copiedEntries, 0u);
+      EXPECT_EQ(stats.stats().addCount, depth);
+      EXPECT_EQ(stats.stats().removeCount, depth - 1);
+    }
+  }
+}
+
+TEST_F(RenderingContextTest, NestedClipPathCycleBreaksWithoutInfiniteRecursion) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <defs>
+        <clipPath id="c1" clip-path="url(#c2)">
+          <rect x="0" y="0" width="48" height="64"/>
+        </clipPath>
+        <clipPath id="c2" clip-path="url(#c1)">
+          <rect x="16" y="0" width="48" height="64"/>
+        </clipPath>
+      </defs>
+      <rect id="target" width="64" height="64" fill="green" clip-path="url(#c1)"/>
+    </svg>
+  )svg");
+
+  RecursionGuard::ScopedStatsForTesting stats;
+  RenderingContext context(document.registry());
+  context.instantiateRenderTree(false, warningSink_);
+
+  const auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  const auto* clips = target->entityHandle().try_get<ComputedClipPathsComponent>();
+  ASSERT_THAT(clips, NotNull());
+  EXPECT_THAT(clips->clipPaths, testing::Not(testing::IsEmpty()));
+  EXPECT_EQ(stats.stats().copiedEntries, 0u);
+  EXPECT_EQ(stats.stats().addCount, 3u);
+  EXPECT_EQ(stats.stats().removeCount, 2u);
+}
+
+TEST_F(RenderingContextTest, NestedClipPathDiamondDagVisitsSharedBranchForBothSiblings) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="32" height="16">
+      <defs>
+        <clipPath id="shared">
+          <rect x="0" y="4" width="32" height="8"/>
+        </clipPath>
+        <clipPath id="outer">
+          <rect x="2" y="0" width="6" height="16" clip-path="url(#shared)"/>
+          <rect x="20" y="0" width="6" height="16" clip-path="url(#shared)"/>
+        </clipPath>
+      </defs>
+      <rect id="target" width="32" height="16" fill="green" clip-path="url(#outer)"/>
+    </svg>
+  )svg");
+
+  RecursionGuard::ScopedStatsForTesting stats;
+  RenderingContext context(document.registry());
+  context.instantiateRenderTree(false, warningSink_);
+
+  const auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  const auto* clips = target->entityHandle().try_get<ComputedClipPathsComponent>();
+  ASSERT_THAT(clips, NotNull());
+  // Both sibling rects visit #shared (2 shared shapes + 2 sibling shapes).
+  EXPECT_EQ(clips->clipPaths.size(), 4u);
+  EXPECT_EQ(stats.stats().copiedEntries, 0u);
+  EXPECT_EQ(stats.stats().addCount, 3u);
+  EXPECT_EQ(stats.stats().removeCount, 2u);
 }
 
 TEST_F(RenderingContextTest, TemplateGradientInsideDefsRetainsInheritedStops) {
