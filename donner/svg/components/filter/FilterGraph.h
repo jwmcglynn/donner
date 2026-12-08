@@ -1499,6 +1499,10 @@ public:
   [[nodiscard]] std::uint64_t retainedGpuBytes() const {
     return intermediateBytes_ + persistentGpuBytes_;
   }
+  /// GPU filter bytes retained only until the next submitted chunk releases them.
+  [[nodiscard]] std::uint64_t chunkReleasableGpuBytes() const { return intermediateBytes_; }
+  /// Persistent GPU filter bytes that survive mid-frame chunk submission.
+  [[nodiscard]] std::uint64_t persistentGpuBytes() const { return persistentGpuBytes_; }
   /// Ordered GPU chunks submitted since this budget was constructed.
   [[nodiscard]] std::uint64_t chunks() const { return chunks_; }
   /// Whether the frame has stopped admitting filter work.
