@@ -418,6 +418,45 @@ TEST_F(RendererGeodeTest, FilterFrameRecoveredThroughAMemoryChunkReportsNoRefusa
       << "a chunk lifts a memory refusal at full resolution, so no filter runs reduced";
 }
 
+// A large scaled drop-shadow (sigma_px = 30 * 5.4 = 162 on a 1080x1080 canvas) exceeds the
+// full-resolution GPU blur work budget and falls back to a reduced-resolution raster instead of
+// stalling on thousands of taps per pixel.
+TEST_F(RendererGeodeTest, LargeDropShadowStdDeviationAdmitsReducedRasterInsteadOfFullRes) {
+  constexpr std::string_view kSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1080" viewBox="0 0 200 200">
+      <rect x="40" y="40" width="120" height="120" fill="red"
+            style="filter: drop-shadow(blue 0 0 30px)" />
+    </svg>
+  )svg";
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(kSource, warnings);
+  ASSERT_THAT(parsed, NoParseError());
+
+  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_TRUE(device);
+  RendererGeode renderer(device);
+  renderer.draw(parsed.result());
+
+  const RendererResourceStats stats = renderer.resourceStats();
+  EXPECT_GE(stats.filterReducedRasters, 1u)
+      << "full-resolution sigma_px=162 drop-shadow on 1080x1080 should run on a reduced raster";
+  EXPECT_FALSE(stats.filterBudgetRejected);
+  EXPECT_FALSE(stats.surfaceBudgetRejected);
+
+  const RendererBitmap snapshot = renderer.takeSnapshot();
+  ASSERT_FALSE(snapshot.empty());
+  EXPECT_EQ(snapshot.dimensions.x, 1080);
+  EXPECT_EQ(snapshot.dimensions.y, 1080);
+
+  // Center of the rect should be opaque red; outside the rect should have blue shadow pixels.
+  EXPECT_THAT(PixelAt(snapshot, 540, 540),
+              Rgba(testing::Gt(200), testing::_, testing::Lt(20), testing::Gt(200)));
+  EXPECT_THAT(PixelAt(snapshot, 190, 540),
+              Rgba(testing::_, testing::_, testing::Gt(20), testing::Gt(20)))
+      << "reduced-raster drop-shadow should still render visible blue glow";
+}
+
 // Tiles on the raster edge keep the transparent outside of the raster, so the box passes there
 // must keep their spill past the edge exactly as an untiled raster with room does. Covers even and
 // odd windows, an anisotropic blur whose X axis uses the sampled kernel, and a drop shadow. Its
@@ -14384,7 +14423,7 @@ constexpr std::array<ReducedFilterCase, 20> kTileableFilters = {{
     // Keep the combined blur + two-stage per-axis displacement halo below half of the 333 px
     // tile extent under scale(1.25 0.75) on a 900x900 canvas so tiled exactness runs in tiles.
     {"displacement_chain",
-     R"(<feGaussianBlur in="SourceGraphic" stdDeviation="1.1" result="b"/>
+     R"(<feGaussianBlur in="SourceGraphic" stdDeviation="0.6" result="b"/>
         <feDisplacementMap in="SourceGraphic" in2="b" scale="5.1" xChannelSelector="G"
                            yChannelSelector="R" result="d1"/>
         <feDisplacementMap in="d1" in2="d1" scale="-3.7" xChannelSelector="B"

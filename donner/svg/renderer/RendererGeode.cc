@@ -1415,9 +1415,10 @@ std::optional<geode::FilterTilePlan> ComputeGeodeLocalFilterPlan(
                                          Transform2d::Scale(geometry->scaleX, geometry->scaleY));
   uint64_t work = 0;
   uint64_t bytes = 0;
+  const Vector2d localScale(geometry->scaleX, geometry->scaleY);
   if (!components::FilterGraphExecutionCost(filterGraph, plan.workPixels(),
                                             components::FilterMemoryModel::GpuAllNodes, work, bytes,
-                                            plan.pixels(), plan.tiles)) {
+                                            plan.pixels(), plan.tiles, localScale)) {
     return std::nullopt;
   }
   return plan;
@@ -1444,6 +1445,7 @@ struct GeodeFilterPlan {
   std::optional<geode::FilterTilePlan> localPlan;  ///< Transformed blur path plan.
   bool fullExecutionFits = false;                  ///< Whether the full plan fits limits.
   GeodeFilterWorkBounds bounds;                    ///< Work over the plans that may run.
+  Vector2d pixelScale = Vector2d(1.0, 1.0);        ///< Effective filter-user-to-pixel scale.
   uint64_t captureBytes = 0;                       ///< Capture texture bytes.
   uint64_t graphBytes = 0;                         ///< Graph intermediate bytes.
   std::size_t surfaces = 0;                        ///< Retained GPU surfaces.
@@ -1485,21 +1487,29 @@ GeodeFilterPlan PlanGeodeFilter(const components::FilterGraph& filterGraph,
                                 bool preferTiles = false) {
   GeodeFilterPlan result{buffer, engine.executionPlan(filterGraph, buffer.width, buffer.height,
                                                       deviceFromFilter, preferTiles)};
+  const Vector2d fullPixelScale = FilterDeviceScale(deviceFromFilter);
   uint64_t plannedWork = 0;
   uint64_t plannedBytes = 0;
   result.fullExecutionFits = components::FilterGraphExecutionCost(
       filterGraph, result.plan.workPixels(), components::FilterMemoryModel::GpuAllNodes,
-      plannedWork, plannedBytes, result.plan.pixels(), result.plan.tiles);
+      plannedWork, plannedBytes, result.plan.pixels(), result.plan.tiles, fullPixelScale);
   result.localPlan = allowLocalPlan
                          ? ComputeGeodeLocalFilterPlan(filterGraph, filterRegion, deviceFromFilter,
                                                        result.fullExecutionFits, engine)
                          : std::nullopt;
+  Vector2d boundsPixelScale = fullPixelScale;
   if (result.fullExecutionFits || !result.localPlan) {
     result.bounds.include(result.plan);
   }
   if (result.localPlan) {
     result.bounds.include(*result.localPlan);
+    const Vector2d localScale = TransformedPathLocalScale(deviceFromFilter);
+    boundsPixelScale = result.fullExecutionFits
+                           ? Vector2d(std::max(boundsPixelScale.x, localScale.x),
+                                      std::max(boundsPixelScale.y, localScale.y))
+                           : localScale;
   }
+  result.pixelScale = boundsPixelScale;
   const uint64_t localPixels =
       result.localPlan ? uint64_t{result.localPlan->width} * result.localPlan->height : 0;
   const uint64_t bufferPixels =
@@ -1516,7 +1526,7 @@ GeodeFilterPlan PlanGeodeFilter(const components::FilterGraph& filterGraph,
   uint64_t graphWork = 0;
   result.costKnown = components::FilterGraphExecutionCost(
       filterGraph, result.bounds.workPixels, components::FilterMemoryModel::GpuAllNodes, graphWork,
-      result.graphBytes, result.bounds.memoryPixels, result.bounds.executions);
+      result.graphBytes, result.bounds.memoryPixels, result.bounds.executions, result.pixelScale);
   if (result.costKnown) {
     components::GpuFilterWorkingSet layout;
     (void)components::ComputeGpuFilterWorkingSet(filterGraph, layout);
@@ -1551,7 +1561,7 @@ bool GeodeFilterPlanFits(const components::FilterGraph& filterGraph, const Geode
          budget.canReserve(filterGraph, plan.bounds.workPixels,
                            components::FilterMemoryModel::GpuAllNodes, plan.captureBytes,
                            engine.retainedBufferBytes(), plan.bounds.memoryPixels,
-                           plan.bounds.executions, plan.surfaces);
+                           plan.bounds.executions, plan.surfaces, plan.pixelScale);
 }
 
 /// Coarsest reduced filter raster: one raster pixel per 16 x 16 device pixels.
@@ -1568,7 +1578,7 @@ components::FilterExecutionBudget::RejectionReason GeodeFilterPlanRefusal(
   return budget.refusalReason(filterGraph, plan.bounds.workPixels,
                               components::FilterMemoryModel::GpuAllNodes, plan.captureBytes,
                               engine.retainedBufferBytes(), plan.bounds.memoryPixels,
-                              plan.bounds.executions, plan.surfaces);
+                              plan.bounds.executions, plan.surfaces, plan.pixelScale);
 }
 
 /// Whether \p filterGraph can run on a reduced raster and still be the picture a canvas reduced by
@@ -1632,7 +1642,7 @@ std::optional<GeodeFilterAdmission> AdmitReducedGeodeFilter(
     auto reservation = budget.reserve(filterGraph, plan.bounds.workPixels,
                                       components::FilterMemoryModel::GpuAllNodes, plan.captureBytes,
                                       engine.retainedBufferBytes(), plan.bounds.memoryPixels,
-                                      plan.bounds.executions, plan.surfaces);
+                                      plan.bounds.executions, plan.surfaces, plan.pixelScale);
     if (!reservation.has_value()) {
       return std::nullopt;
     }
@@ -1659,7 +1669,7 @@ std::optional<GeodeFilterAdmission> ReserveGeodeFilter(const components::FilterG
   auto reservation = budget.reserve(filterGraph, plan.bounds.workPixels,
                                     components::FilterMemoryModel::GpuAllNodes, plan.captureBytes,
                                     engine.retainedBufferBytes(), plan.bounds.memoryPixels,
-                                    plan.bounds.executions, plan.surfaces);
+                                    plan.bounds.executions, plan.surfaces, plan.pixelScale);
   if (!reservation.has_value()) {
     return std::nullopt;
   }
@@ -5147,7 +5157,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return budget.reserve(graph, plan.bounds.workPixels,
                             components::FilterMemoryModel::GpuAllNodes, plan.captureBytes,
                             filterEngine->retainedBufferBytes(), plan.bounds.memoryPixels,
-                            plan.bounds.executions, plan.surfaces);
+                            plan.bounds.executions, plan.surfaces, plan.pixelScale);
     };
     auto shadowReservation =
         reserve(graphs.shadow, shadow, uint64_t{geometry.width} * geometry.height);

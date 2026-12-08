@@ -750,6 +750,141 @@ TEST(FilterGraphExecutorTest, AccountsForDropShadowBlurWorkAndMemory) {
       graph, 7'000'000, components::FilterMemoryModel::GpuAllNodes));
 }
 
+TEST(FilterGraphExecutorTest, GpuBlurAndDropShadowWorkScalesWithPixelStdDeviation) {
+  using namespace components;
+  constexpr std::uint64_t kSamplePixels = 1024;
+  constexpr std::uint64_t kLargeRasterPixels = 1080ULL * 1080;
+
+  const auto measureWork = [&](const FilterGraph& graph, FilterMemoryModel model) -> std::uint64_t {
+    std::uint64_t work = 0;
+    std::uint64_t bytes = 0;
+    EXPECT_TRUE(FilterGraphExecutionCost(graph, kSamplePixels, model, work, bytes));
+    return work;
+  };
+
+  for (const bool isDropShadow : {false, true}) {
+    SCOPED_TRACE(isDropShadow ? "DropShadow" : "GaussianBlur");
+    const auto makeGraph = [&](double sigma, Vector2d scale = Vector2d(1.0, 1.0)) {
+      FilterGraph graph;
+      graph.userToPixelScale = scale;
+      FilterNode node;
+      if (isDropShadow) {
+        node.primitive = filter_primitive::DropShadow{
+            .stdDeviationX = sigma,
+            .stdDeviationY = sigma,
+        };
+      } else {
+        node.primitive = filter_primitive::GaussianBlur{
+            .stdDeviationX = sigma,
+            .stdDeviationY = sigma,
+        };
+      }
+      graph.nodes.push_back(std::move(node));
+      return graph;
+    };
+
+    // CPU sliding-window blur is O(1) per pixel for sigma >= 2, so work stays constant.
+    const std::uint64_t cpuWork2 =
+        measureWork(makeGraph(2.0), FilterMemoryModel::CpuFloatNamedResults);
+    const std::uint64_t cpuWork10 =
+        measureWork(makeGraph(10.0), FilterMemoryModel::CpuFloatNamedResults);
+    const std::uint64_t cpuWork160 =
+        measureWork(makeGraph(160.0), FilterMemoryModel::CpuFloatNamedResults);
+    EXPECT_EQ(cpuWork10, cpuWork2);
+    EXPECT_EQ(cpuWork160, cpuWork2);
+
+    // GPU blur loops over 1D kernel taps on each active axis, so work grows linearly with pixel
+    // stdDeviation up to kMaximumFilterPixelRadius.
+    const std::uint64_t gpuWork2 = measureWork(makeGraph(2.0), FilterMemoryModel::GpuAllNodes);
+    const std::uint64_t gpuWork10 = measureWork(makeGraph(10.0), FilterMemoryModel::GpuAllNodes);
+    const std::uint64_t gpuWork40 = measureWork(makeGraph(40.0), FilterMemoryModel::GpuAllNodes);
+    const std::uint64_t gpuWork160 = measureWork(makeGraph(160.0), FilterMemoryModel::GpuAllNodes);
+    const std::uint64_t gpuWork256 = measureWork(makeGraph(256.0), FilterMemoryModel::GpuAllNodes);
+    const std::uint64_t gpuWork500 = measureWork(makeGraph(500.0), FilterMemoryModel::GpuAllNodes);
+
+    EXPECT_GT(gpuWork10, gpuWork2);
+    EXPECT_GT(gpuWork40, gpuWork10 * 3);
+    EXPECT_GT(gpuWork160, gpuWork40 * 3);
+    EXPECT_GT(gpuWork256, gpuWork160);
+    EXPECT_EQ(gpuWork500, gpuWork256)
+        << "pixel stdDeviation should clamp at kMaximumFilterPixelRadius";
+
+    // ObjectBoundingBox scales stdDeviation by elementBoundingBox size.
+    FilterGraph obbGraph = makeGraph(0.2, Vector2d(2.0, 2.0));
+    obbGraph.primitiveUnits = PrimitiveUnits::ObjectBoundingBox;
+    obbGraph.elementBoundingBox = Box2d::FromXYWH(0.0, 0.0, 100.0, 100.0);
+    // 0.2 * 100 * 2 = 40 px.
+    EXPECT_EQ(measureWork(obbGraph, FilterMemoryModel::GpuAllNodes), gpuWork40);
+
+    // Non-finite and negative stdDeviation values are handled safely without overflow.
+    const FilterGraph nanGraph = makeGraph(std::numeric_limits<double>::quiet_NaN());
+    std::uint64_t nanWork = 0;
+    std::uint64_t nanBytes = 0;
+    EXPECT_TRUE(FilterGraphExecutionCost(nanGraph, kSamplePixels, FilterMemoryModel::GpuAllNodes,
+                                         nanWork, nanBytes));
+    const FilterGraph negGraph = makeGraph(-5.0);
+    EXPECT_EQ(measureWork(negGraph, FilterMemoryModel::GpuAllNodes),
+              measureWork(makeGraph(0.0), FilterMemoryModel::GpuAllNodes));
+    const FilterGraph infGraph = makeGraph(std::numeric_limits<double>::infinity());
+    EXPECT_EQ(measureWork(infGraph, FilterMemoryModel::GpuAllNodes), gpuWork256);
+
+    // 1-axis blur (stdDeviationY = 0) charges roughly half of a 2-axis blur of the same sigma.
+    FilterGraph oneAxisGraph = makeGraph(40.0);
+    if (isDropShadow) {
+      std::get<filter_primitive::DropShadow>(oneAxisGraph.nodes[0].primitive).stdDeviationY = 0.0;
+    } else {
+      std::get<filter_primitive::GaussianBlur>(oneAxisGraph.nodes[0].primitive).stdDeviationY = 0.0;
+    }
+    const std::uint64_t gpuWorkOneAxis40 =
+        measureWork(oneAxisGraph, FilterMemoryModel::GpuAllNodes);
+    EXPECT_GT(gpuWorkOneAxis40, gpuWork2);
+    EXPECT_LT(gpuWorkOneAxis40, gpuWork40);
+
+    // Explicit pixelScale override supersedes graph.userToPixelScale.
+    std::uint64_t overrideWork = 0;
+    std::uint64_t overrideBytes = 0;
+    const FilterGraph unitScaleGraph = makeGraph(10.0, Vector2d(1.0, 1.0));
+    ASSERT_TRUE(FilterGraphExecutionCost(unitScaleGraph, kSamplePixels,
+                                         FilterMemoryModel::GpuAllNodes, overrideWork,
+                                         overrideBytes, UINT64_MAX, 1, Vector2d(4.0, 4.0)));
+    EXPECT_EQ(overrideWork, gpuWork40);
+
+    // Large scaled blur (sigma_px = 30 * 5.4 = 162) on 1080 x 1080 exceeds the per-graph GPU work
+    // limit at full resolution while CPU O(1) blur still fits.
+    const FilterGraph largeScaled = makeGraph(30.0, Vector2d(5.4, 5.4));
+    EXPECT_FALSE(FilterGraphFitsExecutionBudget(largeScaled, kLargeRasterPixels,
+                                                FilterMemoryModel::GpuAllNodes));
+    EXPECT_TRUE(FilterGraphFitsExecutionBudget(largeScaled, kLargeRasterPixels,
+                                               FilterMemoryModel::CpuFloatNamedResults));
+
+    FilterExecutionBudget budget;
+    EXPECT_NE(
+        budget.refusalReason(largeScaled, kLargeRasterPixels, FilterMemoryModel::GpuAllNodes, 0),
+        FilterExecutionBudget::RejectionReason::None);
+  }
+
+  // Non-transparent GaussianBlur edge modes (Duplicate/Wrap) run 3 box passes instead of 1 cascade
+  // pass, charging at least as many taps as EdgeMode::None.
+  EXPECT_GT(GpuBlurAxisTaps(40.0, /*transparentEdge=*/false),
+            GpuBlurAxisTaps(40.0, /*transparentEdge=*/true));
+  for (const auto edgeMode : {filter_primitive::GaussianBlur::EdgeMode::Duplicate,
+                              filter_primitive::GaussianBlur::EdgeMode::Wrap}) {
+    FilterGraph edgeGraph;
+    FilterNode node;
+    node.primitive = filter_primitive::GaussianBlur{
+        .stdDeviationX = 40.0,
+        .stdDeviationY = 40.0,
+        .edgeMode = edgeMode,
+    };
+    edgeGraph.nodes.push_back(std::move(node));
+    FilterGraph noneGraph = edgeGraph;
+    std::get<filter_primitive::GaussianBlur>(noneGraph.nodes[0].primitive).edgeMode =
+        filter_primitive::GaussianBlur::EdgeMode::None;
+    EXPECT_GE(measureWork(edgeGraph, FilterMemoryModel::GpuAllNodes),
+              measureWork(noneGraph, FilterMemoryModel::GpuAllNodes));
+  }
+}
+
 TEST(FilterGraphExecutorTest, RetainedGpuParametersSurviveChunkAccounting) {
   using namespace components;
   FilterGraph graph;

@@ -966,13 +966,81 @@ enum class FilterMemoryModel : std::uint8_t {
   GpuAllNodes,           ///< Geode retains live float values and reusable node scratch.
 };
 
+/// Resolve one blur standard-deviation axis to clamped device pixels.
+inline double FilterBlurPixelStdDeviation(double stdDeviation, double boundingExtent,
+                                          double pixelScale, bool objectBoundingBox) {
+  if (!(stdDeviation > 0.0)) {
+    return 0.0;
+  }
+  const double safeScale = std::isfinite(pixelScale) ? std::abs(pixelScale) : 0.0;
+  const double safeExtent =
+      objectBoundingBox ? (std::isfinite(boundingExtent) ? std::abs(boundingExtent) : 0.0) : 1.0;
+  if (safeScale == 0.0 || safeExtent == 0.0) {
+    return 0.0;
+  }
+  const double scaled = stdDeviation * safeExtent * safeScale;
+  if (!std::isfinite(scaled)) {
+    return static_cast<double>(kMaximumFilterPixelRadius);
+  }
+  return std::clamp(scaled, 0.0, static_cast<double>(kMaximumFilterPixelRadius));
+}
+
+/// Exact per-pixel texture-load tap count of one GPU 1D blur axis for @p pixelStdDeviation.
+///
+/// Mirrors `CreateBlurDispatchPlan` / `computeBoxPasses` in `GeodeFilterEngine.cc` and `cs_main` in
+/// `GaussianBlurSource.h`:
+/// - `0 < sigma < 2`: 1 pass of `kKernelGaussian` with `radius = min(ceil(3 * sigma), 127)`
+///   (`2 * radius + 1` taps).
+/// - `sigma >= 2`: `window = max(1, floor(sigma * 3 * sqrt(2 * pi) / 4 + 0.5))`:
+///   - transparent edge mode (`EdgeMode::None`, also used by `DropShadow`): 1 pass of
+///     `kKernelBoxCascade` (`3 * window - 2` taps for odd `window`, `3 * window - 1` for even).
+///   - `Duplicate` / `Wrap` edge modes: 3 passes of `kKernelBox` (`3 * window` taps for odd
+///     `window`, `3 * window + 1` for even).
+inline std::uint64_t GpuBlurAxisTaps(double pixelStdDeviation, bool transparentEdge) {
+  if (!std::isfinite(pixelStdDeviation) || pixelStdDeviation <= 0.0) {
+    return 0;
+  }
+  const double clampedSigma =
+      std::min(pixelStdDeviation, static_cast<double>(kMaximumFilterPixelRadius));
+  if (clampedSigma >= 2.0) {
+    constexpr double kWindowScale = 1.8799712059732503;  // 3 * sqrt(2 * pi) / 4.
+    const std::uint64_t window =
+        static_cast<std::uint64_t>(std::max(1.0, std::floor(clampedSigma * kWindowScale + 0.5)));
+    if (window > 1) {
+      const bool odd = (window & 1U) != 0U;
+      if (transparentEdge) {
+        return odd ? 3 * window - 2 : 3 * window - 1;
+      }
+      return odd ? 3 * window : 3 * window + 1;
+    }
+  }
+  const std::uint64_t radius =
+      static_cast<std::uint64_t>(std::min(std::ceil(3.0 * clampedSigma), 127.0));
+  return 2 * radius + 1;
+}
+
 /// Computes one primitive's full-surface work multiplier without changing its validation rules.
 ///
 /// Each call operator returns the multiplier for one primitive type, or `std::nullopt` when the
 /// primitive's parameters exceed a filter limit and the filter must be refused.
 struct FilterWorkMultiplier {
+  const FilterGraph& graph;       //!< Graph providing primitiveUnits and elementBoundingBox.
   const FilterNode& node;         //!< Node whose primitive is measured.
   FilterMemoryModel memoryModel;  //!< Backend retention model that sets per-pixel costs.
+  Vector2d pixelScale;            //!< Effective user-to-pixel scale for length parameters.
+
+  /// Total GPU 1D shader taps across active X and Y blur axes.
+  std::uint64_t gpuBlurTaps(double stdDeviationX, double stdDeviationY,
+                            bool transparentEdge) const {
+    const bool objectBoundingBox = graph.primitiveUnits == PrimitiveUnits::ObjectBoundingBox;
+    const Vector2d bounds = graph.elementBoundingBox.has_value() ? graph.elementBoundingBox->size()
+                                                                 : Vector2d(1.0, 1.0);
+    const double sigmaX =
+        FilterBlurPixelStdDeviation(stdDeviationX, bounds.x, pixelScale.x, objectBoundingBox);
+    const double sigmaY =
+        FilterBlurPixelStdDeviation(stdDeviationY, bounds.y, pixelScale.y, objectBoundingBox);
+    return GpuBlurAxisTaps(sigmaX, transparentEdge) + GpuBlurAxisTaps(sigmaY, transparentEdge);
+  }
 
   /// Kernel taps plus fixed per-pixel overhead, refused for a non-positive order.
   /// @param primitive Convolution parameters.
@@ -1006,16 +1074,28 @@ struct FilterWorkMultiplier {
     return std::max<std::uint64_t>(inputs * 3 + 2, 5);
   }
 
-  /// A higher multiplier when either standard deviation is positive.
+  /// Blur work multiplier: O(1) sliding-window on CPU, linear in pixel stdDeviation taps on GPU.
   /// @param primitive Blur parameters.
   std::optional<std::uint64_t> operator()(const filter_primitive::GaussianBlur& primitive) const {
-    return primitive.stdDeviationX > 0.0 || primitive.stdDeviationY > 0.0 ? 12 : 5;
+    if (memoryModel == FilterMemoryModel::CpuFloatNamedResults) {
+      return primitive.stdDeviationX > 0.0 || primitive.stdDeviationY > 0.0 ? 12 : 5;
+    }
+    const bool transparentEdge =
+        primitive.edgeMode == filter_primitive::GaussianBlur::EdgeMode::None;
+    const std::uint64_t taps =
+        gpuBlurTaps(primitive.stdDeviationX, primitive.stdDeviationY, transparentEdge);
+    return taps > 0 ? std::max<std::uint64_t>(12, (taps + 4) / 5) : 5;
   }
 
-  /// A higher multiplier when either standard deviation is positive.
+  /// Drop shadow work multiplier: O(1) blur on CPU, linear in pixel stdDeviation taps on GPU.
   /// @param primitive Drop shadow parameters.
   std::optional<std::uint64_t> operator()(const filter_primitive::DropShadow& primitive) const {
-    return primitive.stdDeviationX > 0.0 || primitive.stdDeviationY > 0.0 ? 20 : 12;
+    if (memoryModel == FilterMemoryModel::CpuFloatNamedResults) {
+      return primitive.stdDeviationX > 0.0 || primitive.stdDeviationY > 0.0 ? 20 : 12;
+    }
+    const std::uint64_t taps =
+        gpuBlurTaps(primitive.stdDeviationX, primitive.stdDeviationY, /*transparentEdge=*/true);
+    return taps > 0 ? std::max<std::uint64_t>(20, (taps + 4) / 5 + 8) : 12;
   }
 
   /// The morphology work limit when either radius is positive.
@@ -1062,13 +1142,15 @@ inline bool AddFilterRecipeWork(const FilterNode& node, std::uint64_t executions
 }
 
 /// Adds one node's primitive work while preserving the established overflow checks.
-inline bool AddFilterNodeWork(const FilterNode& node, std::uint64_t pixelCount,
-                              std::uint64_t executions, FilterMemoryModel memoryModel,
+inline bool AddFilterNodeWork(const FilterGraph& graph, const FilterNode& node,
+                              std::uint64_t pixelCount, std::uint64_t executions,
+                              FilterMemoryModel memoryModel, Vector2d pixelScale,
                               std::uint64_t& workUnits) {
   if (!AddFilterRecipeWork(node, executions, workUnits)) {
     return false;
   }
-  const auto multiplier = std::visit(FilterWorkMultiplier{node, memoryModel}, node.primitive);
+  const auto multiplier =
+      std::visit(FilterWorkMultiplier{graph, node, memoryModel, pixelScale}, node.primitive);
   if (!multiplier || *multiplier > kMaximumFilterWorkUnits ||
       (*multiplier != 0 && pixelCount > kMaximumFilterWorkUnits / *multiplier)) {
     return false;
@@ -1245,12 +1327,14 @@ inline bool FilterMemoryRequestIsValid(std::uint64_t memoryPixels, std::uint64_t
  * @param intermediateBytesOut Receives allocation-byte bound, excluding caller-owned captures.
  * @param memoryPixels Working surface pixels; defaults to pixelCount for untiled execution.
  * @param executions Repetitions sharing working textures but consuming distinct parameter slots.
+ * @param pixelScale Optional user-to-pixel scale override; defaults to `graph.userToPixelScale`.
  */
 inline bool FilterGraphExecutionCost(const FilterGraph& graph, std::uint64_t pixelCount,
                                      FilterMemoryModel memoryModel, std::uint64_t& workUnitsOut,
                                      std::uint64_t& intermediateBytesOut,
                                      std::uint64_t memoryPixels = UINT64_MAX,
-                                     std::uint64_t executions = 1) {
+                                     std::uint64_t executions = 1,
+                                     std::optional<Vector2d> pixelScale = std::nullopt) {
   if (!FilterGraphSizeIsValid(graph, pixelCount)) {
     return false;
   }
@@ -1265,8 +1349,10 @@ inline bool FilterGraphExecutionCost(const FilterGraph& graph, std::uint64_t pix
   if (!InitializeFilterWork(graph, pixelCount, memoryModel, workUnits)) {
     return false;
   }
+  const Vector2d effectivePixelScale = pixelScale.value_or(graph.userToPixelScale);
   for (const FilterNode& node : graph.nodes) {
-    if (!AddFilterNodeWork(node, pixelCount, executions, memoryModel, workUnits)) {
+    if (!AddFilterNodeWork(graph, node, pixelCount, executions, memoryModel, effectivePixelScale,
+                           workUnits)) {
       return false;
     }
   }
@@ -1280,10 +1366,12 @@ inline bool FilterGraphExecutionCost(const FilterGraph& graph, std::uint64_t pix
 
 /// Return whether one filter graph fits the execution budget for a pixel surface.
 inline bool FilterGraphFitsExecutionBudget(const FilterGraph& graph, std::uint64_t pixelCount,
-                                           FilterMemoryModel memoryModel) {
+                                           FilterMemoryModel memoryModel,
+                                           std::optional<Vector2d> pixelScale = std::nullopt) {
   std::uint64_t workUnits = 0;
   std::uint64_t intermediateBytes = 0;
-  return FilterGraphExecutionCost(graph, pixelCount, memoryModel, workUnits, intermediateBytes);
+  return FilterGraphExecutionCost(graph, pixelCount, memoryModel, workUnits, intermediateBytes,
+                                  UINT64_MAX, 1, pixelScale);
 }
 
 /**
@@ -1375,13 +1463,14 @@ public:
                                      FilterMemoryModel memoryModel, std::uint64_t captureBytes,
                                      std::uint64_t retainedGpuBufferBytes = 0,
                                      std::uint64_t memoryPixels = UINT64_MAX,
-                                     std::uint64_t executions = 1, std::size_t gpuSurfaces = 0) {
+                                     std::uint64_t executions = 1, std::size_t gpuSurfaces = 0,
+                                     std::optional<Vector2d> pixelScale = std::nullopt) {
     if (rejected_) {
       return std::nullopt;
     }
     const Admission admission =
         evaluate(graph, pixelCount, memoryModel, captureBytes, retainedGpuBufferBytes, memoryPixels,
-                 executions, gpuSurfaces);
+                 executions, gpuSurfaces, pixelScale);
     if (admission.failure != RejectionReason::None) {
       refuse(admission.failure);
       return std::nullopt;
@@ -1407,27 +1496,27 @@ public:
                                 FilterMemoryModel memoryModel, std::uint64_t captureBytes,
                                 std::uint64_t retainedGpuBufferBytes = 0,
                                 std::uint64_t memoryPixels = UINT64_MAX,
-                                std::uint64_t executions = 1, std::size_t gpuSurfaces = 0) const {
-    return !rejected_ && evaluate(graph, pixelCount, memoryModel, captureBytes,
-                                  retainedGpuBufferBytes, memoryPixels, executions, gpuSurfaces)
-                                 .failure == RejectionReason::None;
+                                std::uint64_t executions = 1, std::size_t gpuSurfaces = 0,
+                                std::optional<Vector2d> pixelScale = std::nullopt) const {
+    return !rejected_ &&
+           evaluate(graph, pixelCount, memoryModel, captureBytes, retainedGpuBufferBytes,
+                    memoryPixels, executions, gpuSurfaces, pixelScale)
+                   .failure == RejectionReason::None;
   }
 
   /// The reason \ref reserve would refuse the same arguments, or `RejectionReason::None` when it
   /// would admit them, without reserving anything or latching a rejection. A frame already closed
   /// reports the reason that closed it.
-  [[nodiscard]] RejectionReason refusalReason(const FilterGraph& graph, std::uint64_t pixelCount,
-                                              FilterMemoryModel memoryModel,
-                                              std::uint64_t captureBytes,
-                                              std::uint64_t retainedGpuBufferBytes = 0,
-                                              std::uint64_t memoryPixels = UINT64_MAX,
-                                              std::uint64_t executions = 1,
-                                              std::size_t gpuSurfaces = 0) const {
+  [[nodiscard]] RejectionReason refusalReason(
+      const FilterGraph& graph, std::uint64_t pixelCount, FilterMemoryModel memoryModel,
+      std::uint64_t captureBytes, std::uint64_t retainedGpuBufferBytes = 0,
+      std::uint64_t memoryPixels = UINT64_MAX, std::uint64_t executions = 1,
+      std::size_t gpuSurfaces = 0, std::optional<Vector2d> pixelScale = std::nullopt) const {
     if (rejected_) {
       return rejectionReason_;
     }
     return evaluate(graph, pixelCount, memoryModel, captureBytes, retainedGpuBufferBytes,
-                    memoryPixels, executions, gpuSurfaces)
+                    memoryPixels, executions, gpuSurfaces, pixelScale)
         .failure;
   }
 
@@ -1446,9 +1535,10 @@ public:
 
   /// Consume a graph at execution time for direct callers without a capture preflight.
   bool consume(const FilterGraph& graph, std::uint64_t pixelCount, FilterMemoryModel memoryModel,
-               std::uint64_t retainedGpuBufferBytes = 0) {
-    std::optional<Reservation> reservation =
-        reserve(graph, pixelCount, memoryModel, 0, retainedGpuBufferBytes);
+               std::uint64_t retainedGpuBufferBytes = 0,
+               std::optional<Vector2d> pixelScale = std::nullopt) {
+    std::optional<Reservation> reservation = reserve(
+        graph, pixelCount, memoryModel, 0, retainedGpuBufferBytes, UINT64_MAX, 1, 0, pixelScale);
     if (!reservation.has_value()) {
       return false;
     }
@@ -1539,10 +1629,12 @@ private:
   Admission evaluate(const FilterGraph& graph, std::uint64_t pixelCount,
                      FilterMemoryModel memoryModel, std::uint64_t captureBytes,
                      std::uint64_t retainedGpuBufferBytes, std::uint64_t memoryPixels,
-                     std::uint64_t executions, std::size_t gpuSurfaces) const {
+                     std::uint64_t executions, std::size_t gpuSurfaces,
+                     std::optional<Vector2d> pixelScale) const {
     Admission admission;
     if (!FilterGraphExecutionCost(graph, pixelCount, memoryModel, admission.workUnits,
-                                  admission.intermediateBytes, memoryPixels, executions)) {
+                                  admission.intermediateBytes, memoryPixels, executions,
+                                  pixelScale)) {
       admission.failure = RejectionReason::InvalidGraph;
       return admission;
     }

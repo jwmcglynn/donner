@@ -1952,11 +1952,11 @@ FilterTilePlan FitFilterTiles(FilterTilePlan plan, Vector2d halo, gpu::Extent2d 
 }
 
 bool FilterPlanFits(const svg::components::FilterGraph& graph, const FilterTilePlan& plan,
-                    uint64_t retainedBufferBytes, uint64_t& bytes) {
+                    uint64_t retainedBufferBytes, Vector2d pixelScale, uint64_t& bytes) {
   using namespace svg::components;
   uint64_t work = 0;
   if (!FilterGraphExecutionCost(graph, plan.workPixels(), FilterMemoryModel::GpuAllNodes, work,
-                                bytes, plan.pixels(), plan.tiles)) {
+                                bytes, plan.pixels(), plan.tiles, pixelScale)) {
     return false;
   }
   bytes +=
@@ -1979,7 +1979,8 @@ bool TilesOnlyPastUntiledLimits(const svg::components::FilterGraph& graph) {
 /// growing by 128 pixels, or \p full when none fits.
 FilterTilePlan ChooseLargerFilterTiles(const svg::components::FilterGraph& graph,
                                        const FilterTilePlan& full, Vector2d halo,
-                                       uint32_t preferredExtent, uint64_t retainedBufferBytes) {
+                                       uint32_t preferredExtent, uint64_t retainedBufferBytes,
+                                       Vector2d pixelScale) {
   FilterTilePlan best = full;
   uint64_t bestBytes = UINT64_MAX;
   uint64_t bytes = 0;
@@ -1989,7 +1990,8 @@ FilterTilePlan ChooseLargerFilterTiles(const svg::components::FilterGraph& graph
         {{extent, full.height}, {full.width, extent}, {extent, extent}}};
     for (const auto& size : extents) {
       const auto candidate = FitFilterTiles(full, halo, size);
-      if (candidate.tiles > 1 && FilterPlanFits(graph, candidate, retainedBufferBytes, bytes) &&
+      if (candidate.tiles > 1 &&
+          FilterPlanFits(graph, candidate, retainedBufferBytes, pixelScale, bytes) &&
           bytes < bestBytes) {
         best = candidate;
         bestBytes = bytes;
@@ -2001,18 +2003,20 @@ FilterTilePlan ChooseLargerFilterTiles(const svg::components::FilterGraph& graph
 
 FilterTilePlan ChooseFilterTiles(const svg::components::FilterGraph& graph, FilterTilePlan full,
                                  Vector2d halo, uint32_t preferredExtent, bool adaptive,
-                                 uint64_t retainedBufferBytes, bool preferTiles) {
+                                 uint64_t retainedBufferBytes, bool preferTiles,
+                                 Vector2d pixelScale) {
   uint64_t bytes = 0;
   if (adaptive && !preferTiles && TilesOnlyPastUntiledLimits(graph) &&
-      FilterPlanFits(graph, full, retainedBufferBytes, bytes)) {
+      FilterPlanFits(graph, full, retainedBufferBytes, pixelScale, bytes)) {
     return full;
   }
   const auto preferred = FitFilterTiles(full, halo, {preferredExtent, preferredExtent});
   if (preferred.tileWidth <= preferredExtent && preferred.tileHeight <= preferredExtent &&
-      FilterPlanFits(graph, preferred, retainedBufferBytes, bytes)) {
+      FilterPlanFits(graph, preferred, retainedBufferBytes, pixelScale, bytes)) {
     return preferred;
   }
-  return adaptive ? ChooseLargerFilterTiles(graph, full, halo, preferredExtent, retainedBufferBytes)
+  return adaptive ? ChooseLargerFilterTiles(graph, full, halo, preferredExtent, retainedBufferBytes,
+                                            pixelScale)
                   : full;
 }
 
@@ -2064,8 +2068,9 @@ FilterTilePlan GeodeFilterEngine::executionPlan(const svg::components::FilterGra
     return plan;
   }
   const auto halo = ComputeFilterSamplingHalo(graph, deviceFromFilter);
+  const Vector2d pixelScale = svg::FilterDeviceScale(deviceFromFilter);
   return halo ? ChooseFilterTiles(graph, plan, *halo, preferredTileExtent_, adaptiveTiles_,
-                                  retainedBufferBytes(), preferTiles)
+                                  retainedBufferBytes(), preferTiles, pixelScale)
               : plan;
 }
 
@@ -2312,7 +2317,8 @@ FilterTexture FilterGraphExecution::run() {
   const uint64_t workBefore = budget.workUnits();
   auto reservation = budget.reserve(graph, plan.workPixels(), FilterMemoryModel::GpuAllNodes,
                                     plan.additionalTextureBytes(), engine.retainedBufferBytes(),
-                                    plan.pixels(), plan.tiles);
+                                    plan.pixels(), plan.tiles, /*gpuSurfaces=*/0,
+                                    svg::FilterDeviceScale(coordinates.deviceFromFilter));
   if (!reservation) {
     return admittedPlan ? FilterTexture{} : sourceGraphic;
   }
