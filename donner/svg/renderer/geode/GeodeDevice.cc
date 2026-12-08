@@ -152,8 +152,10 @@ struct GeodeDevice::Impl {
   // are at the bottom of Impl so they destruct before the runtime device
   // they release their handles through (reverse-declaration order).
   std::unique_ptr<GeodePipeline> pipeline;
-  /// Startup-only RGBA fill seed when the editor canvas uses a different target format.
+  /// Startup-only RGBA pipeline seeds when the editor canvas uses a different target format.
   std::unique_ptr<GeodePipeline> headlessFillPipeline;
+  std::unique_ptr<GeodeGradientPipeline> headlessGradientPipeline;
+  std::unique_ptr<GeodeImagePipeline> headlessImagePipeline;
   /// Built lazily on first `checkerboardPipeline()` access - see the header.
   std::unique_ptr<GeodeCheckerboardPipeline> checkerboardPipeline;
   /// Built lazily on first `checkerboardUnderlayPipeline()` access - see the header.
@@ -857,6 +859,14 @@ void GeodeDevice::buildOnDemandPipelinesAheadOfUse() const {
           std::make_unique<GeodePipeline>(runtimeDevice(), gpu::TextureFormat::RGBA8Unorm);
     }
     impl_->headlessFillPipeline->batchedPipeline();
+    if (!impl_->headlessGradientPipeline) {
+      impl_->headlessGradientPipeline =
+          std::make_unique<GeodeGradientPipeline>(runtimeDevice(), gpu::TextureFormat::RGBA8Unorm);
+    }
+    if (!impl_->headlessImagePipeline) {
+      impl_->headlessImagePipeline =
+          std::make_unique<GeodeImagePipeline>(runtimeDevice(), gpu::TextureFormat::RGBA8Unorm);
+    }
   }
   maskPipeline();
   checkerboardPipeline();

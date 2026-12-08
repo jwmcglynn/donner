@@ -1104,13 +1104,15 @@ public:
   std::vector<const gpu::Device*> opened;
 };
 
-/// Records the full descriptors so missing target formats and duplicate registrations are visible.
-std::vector<std::string> RecordedBatchedFillPipelines(const gpu::RecordingDevice& device) {
+/// Records the full descriptors for pipelines with `label` so missing target formats and
+/// duplicate registrations are visible.
+std::vector<std::string> RecordedRenderPipelinesByLabel(const gpu::RecordingDevice& device,
+                                                        std::string_view label) {
   std::istringstream capture(device.serialize());
+  const std::string needle = "label=\"" + std::string(label) + "\" ";
   std::vector<std::string> pipelines;
   for (std::string line; std::getline(capture, line);) {
-    if (line.starts_with("createRenderPipeline ") &&
-        line.find("entryPoint=\"fs_main_batched\"") != std::string::npos) {
+    if (line.starts_with("createRenderPipeline ") && line.find(needle) != std::string::npos) {
       pipelines.push_back(std::move(line));
     }
   }
@@ -1125,19 +1127,32 @@ std::unique_ptr<GeodeDevice> CreateRecordedWarmupContext(
   return GeodeDevice::CreateOverSelectedRoot(std::move(root), format);
 }
 
-TEST(GeodeAdoptedRuntimeDeviceSource, EditorWarmupSeedsCanvasAndHeadlessBatchedFill) {
+TEST(GeodeAdoptedRuntimeDeviceSource, EditorWarmupSeedsCanvasAndHeadlessPipelines) {
   auto source = std::make_shared<RecordingDeviceSource>();
   auto context = CreateRecordedWarmupContext(source, gpu::TextureFormat::BGRA8Unorm);
   ASSERT_THAT(context, NotNull());
   const auto& recording = static_cast<const gpu::RecordingDevice&>(context->runtimeDevice());
-  EXPECT_THAT(RecordedBatchedFillPipelines(recording), testing::IsEmpty())
+  EXPECT_THAT(RecordedRenderPipelinesByLabel(recording, "GeodeSlugFill"),
+              testing::ElementsAre(testing::HasSubstr("format=BGRA8Unorm ")))
+      << "ordinary context construction must keep the headless fill seed lazy";
+  EXPECT_THAT(RecordedRenderPipelinesByLabel(recording, "GeodeSlugFillBatched"), testing::IsEmpty())
       << "ordinary context construction must keep the batched fill lazy";
+  EXPECT_THAT(RecordedRenderPipelinesByLabel(recording, "GeodeSlugGradient"),
+              testing::ElementsAre(testing::HasSubstr("format=BGRA8Unorm ")))
+      << "ordinary context construction must keep the headless gradient seed lazy";
+  EXPECT_THAT(RecordedRenderPipelinesByLabel(recording, "GeodeImageBlit"),
+              testing::ElementsAre(testing::HasSubstr("format=BGRA8Unorm ")))
+      << "ordinary context construction must keep the headless image seed lazy";
 
   context->buildOnDemandPipelinesAheadOfUse();
 
-  EXPECT_THAT(RecordedBatchedFillPipelines(recording),
-              testing::UnorderedElementsAre(testing::HasSubstr("format=BGRA8Unorm "),
-                                            testing::HasSubstr("format=RGBA8Unorm ")));
+  for (const std::string_view label :
+       {"GeodeSlugFill", "GeodeSlugFillBatched", "GeodeSlugGradient", "GeodeImageBlit"}) {
+    EXPECT_THAT(RecordedRenderPipelinesByLabel(recording, label),
+                testing::UnorderedElementsAre(testing::HasSubstr("format=BGRA8Unorm "),
+                                              testing::HasSubstr("format=RGBA8Unorm ")))
+        << "pipeline " << label;
+  }
   const std::string afterWarmup = recording.serialize();
   context->buildOnDemandPipelinesAheadOfUse();
   EXPECT_THAT(recording.serialize(), Eq(afterWarmup))
@@ -1147,17 +1162,28 @@ TEST(GeodeAdoptedRuntimeDeviceSource, EditorWarmupSeedsCanvasAndHeadlessBatchedF
   EXPECT_THAT(afterWarmup, testing::Not(testing::HasSubstr("submit ")));
 }
 
-TEST(GeodeAdoptedRuntimeDeviceSource, EditorWarmupReusesRgbaBatchedFill) {
+TEST(GeodeAdoptedRuntimeDeviceSource, EditorWarmupReusesRgbaPipelines) {
   auto source = std::make_shared<RecordingDeviceSource>();
   auto context = CreateRecordedWarmupContext(source, gpu::TextureFormat::RGBA8Unorm);
   ASSERT_THAT(context, NotNull());
   const auto& recording = static_cast<const gpu::RecordingDevice&>(context->runtimeDevice());
-  EXPECT_THAT(RecordedBatchedFillPipelines(recording), testing::IsEmpty());
+  EXPECT_THAT(RecordedRenderPipelinesByLabel(recording, "GeodeSlugFill"),
+              testing::ElementsAre(testing::HasSubstr("format=RGBA8Unorm ")));
+  EXPECT_THAT(RecordedRenderPipelinesByLabel(recording, "GeodeSlugFillBatched"),
+              testing::IsEmpty());
+  EXPECT_THAT(RecordedRenderPipelinesByLabel(recording, "GeodeSlugGradient"),
+              testing::ElementsAre(testing::HasSubstr("format=RGBA8Unorm ")));
+  EXPECT_THAT(RecordedRenderPipelinesByLabel(recording, "GeodeImageBlit"),
+              testing::ElementsAre(testing::HasSubstr("format=RGBA8Unorm ")));
 
   context->buildOnDemandPipelinesAheadOfUse();
 
-  EXPECT_THAT(RecordedBatchedFillPipelines(recording),
-              testing::ElementsAre(testing::HasSubstr("format=RGBA8Unorm ")));
+  for (const std::string_view label :
+       {"GeodeSlugFill", "GeodeSlugFillBatched", "GeodeSlugGradient", "GeodeImageBlit"}) {
+    EXPECT_THAT(RecordedRenderPipelinesByLabel(recording, label),
+                testing::ElementsAre(testing::HasSubstr("format=RGBA8Unorm ")))
+        << "pipeline " << label;
+  }
   const std::string afterWarmup = recording.serialize();
   context->buildOnDemandPipelinesAheadOfUse();
   EXPECT_THAT(recording.serialize(), Eq(afterWarmup));
