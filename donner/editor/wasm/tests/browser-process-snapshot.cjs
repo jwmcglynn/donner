@@ -75,6 +75,7 @@ exports.processRows = function processRows({
     return { fields, command: path.basename(raw.slice(begin + 1, end)) };
   };
   const listing = fs.opendirSync(procRoot);
+  let closeError;
   try {
     for (let entry = listing.readSync(); entry !== null; entry = listing.readSync()) {
       checkBudget();
@@ -128,8 +129,13 @@ exports.processRows = function processRows({
       }
     }
   } finally {
-    listing.closeSync();
+    try {
+      listing.closeSync();
+    } catch (error) {
+      closeError = error;
+    }
   }
+  if (closeError) throw closeError;
   checkBudget();
   return rows;
 };

@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { startApplicationHeartbeat } from "./browser-application-heartbeat.mjs";
+import { verifyArchiveLaunch } from "./browser-archive-check.mjs";
 import { resourceQueuesAreQuiescent } from "./browser-resource-quiescence.mjs";
 import {
   browserHostCapability,
@@ -1252,4 +1253,267 @@ test("unmeasured process tree survives a ten-second stall and fails past thirty 
   assert.equal(failed.measurementFailures.length, 2);
   assert.equal(failed.measurementFailures[1].atMs, 31000);
   assert.deepEqual(failed.cleanup, { groupGone: true, survivors: [] });
+});
+
+for (const [code, trigger] of [["EPERM", "disconnect"], ["EINVAL", "SIGTERM"]]) {
+  test(
+    `the watchdog anchor records an unexpected ${code} kill error on ${trigger} and still terminates its driver`,
+    async (t) => {
+      const root = directory();
+      const pidFile = path.join(root, "driver.pid");
+      const preload = fileURLToPath(new URL("./browser-watchdog-child.cjs", import.meta.url));
+      const anchorScript = fileURLToPath(new URL("./browser-watchdog-anchor.mjs", import.meta.url));
+      const faultStub = path.join(root, "anchor-kill-fault.cjs");
+      fs.writeFileSync(
+        faultStub,
+        `const original = process.kill;
+process.kill = function(pid, signal) {
+  if (pid < 0 && signal === "SIGKILL") {
+    throw Object.assign(new Error("simulated group kill failure"), { code: ${JSON.stringify(code)} });
+  }
+  return original.call(this, pid, signal);
+};
+`,
+      );
+      const anchor = spawn(process.execPath, ["--require", faultStub, anchorScript], {
+        detached: true,
+        stdio: ["ignore", "ignore", "pipe", "ipc"],
+      });
+      t.after(() => {
+        if (groupAlive(-anchor.pid)) {
+          try {
+            process.kill(-anchor.pid, "SIGKILL");
+          } catch (error) {
+            if (error.code !== "ESRCH") throw error;
+          }
+        }
+      });
+      let stderr = "";
+      anchor.stderr.on("data", (chunk) => stderr += chunk);
+      const stderrEnded = new Promise((resolve) => anchor.stderr.once("end", resolve));
+      const exited = new Promise((resolve) => {
+        anchor.once("exit", (exitCode, signal) => resolve({ exitCode, signal }));
+      });
+      await new Promise((resolve, reject) => {
+        anchor.once("error", reject);
+        anchor.on("message", (message) => {
+          if (message.kind === "anchor-ready") resolve();
+        });
+      });
+      const driverScript = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+setInterval(() => {}, 1000);`;
+      anchor.send({
+        executable: process.execPath,
+        args: ["-e", driverScript],
+        preload,
+      });
+      const readyDeadline = Date.now() + kStallGuardMs;
+      while (!fs.existsSync(pidFile) && Date.now() < readyDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.ok(fs.existsSync(pidFile), "the driver started inside the anchor group");
+      const driverPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+      assert.ok(Number.isSafeInteger(driverPid) && driverPid > 0);
+      if (trigger === "disconnect") {
+        anchor.disconnect();
+      } else {
+        anchor.kill("SIGTERM");
+      }
+      let timer;
+      const outcome = await Promise.race([
+        exited.then(async (result) => {
+          await stderrEnded;
+          return result;
+        }),
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`anchor did not exit after ${trigger}`)),
+            kStallGuardMs,
+          );
+        }),
+      ]).finally(() => clearTimeout(timer));
+      assert.equal(outcome.signal, null, `anchor exited by signal: ${stderr}`);
+      assert.equal(outcome.exitCode, 1, `expected non-zero exit after kill failure: ${stderr}`);
+      assert.match(stderr, new RegExp(`group termination failed \\(${code}\\): simulated group kill failure`));
+      assert.doesNotMatch(stderr, /Uncaught|throw error|at terminateGroup/);
+      const driverDeadline = Date.now() + kStallGuardMs;
+      while (Date.now() < driverDeadline) {
+        try {
+          process.kill(driverPid, 0);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        } catch (error) {
+          if (error.code === "ESRCH") break;
+          throw error;
+        }
+      }
+      assert.throws(() => process.kill(driverPid, 0), { code: "ESRCH" }, "the driver was terminated");
+    },
+  );
+}
+
+test("the watchdog anchor finishes bounded cleanup even when fallback child kill also fails", async (t) => {
+  const root = directory();
+  const pidFile = path.join(root, "driver.pid");
+  const preload = fileURLToPath(new URL("./browser-watchdog-child.cjs", import.meta.url));
+  const anchorScript = fileURLToPath(new URL("./browser-watchdog-anchor.mjs", import.meta.url));
+  const faultStub = path.join(root, "anchor-all-kills-fault.cjs");
+  fs.writeFileSync(
+    faultStub,
+    `const original = process.kill;
+process.kill = function(pid, signal) {
+  if (signal === "SIGKILL") {
+    throw Object.assign(new Error("simulated denied kill"), { code: "EPERM" });
+  }
+  return original.call(this, pid, signal);
+};
+`,
+  );
+  const anchor = spawn(process.execPath, ["--require", faultStub, anchorScript], {
+    detached: true,
+    stdio: ["ignore", "ignore", "pipe", "ipc"],
+  });
+  t.after(() => {
+    if (groupAlive(-anchor.pid)) {
+      try {
+        process.kill(-anchor.pid, "SIGKILL");
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    }
+  });
+  let stderr = "";
+  anchor.stderr.on("data", (chunk) => stderr += chunk);
+  const stderrEnded = new Promise((resolve) => anchor.stderr.once("end", resolve));
+  const exited = new Promise((resolve) => {
+    anchor.once("exit", (exitCode, signal) => resolve({ exitCode, signal }));
+  });
+  await new Promise((resolve, reject) => {
+    anchor.once("error", reject);
+    anchor.on("message", (message) => {
+      if (message.kind === "anchor-ready") resolve();
+    });
+  });
+  const driverScript = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+setInterval(() => {}, 1000);`;
+  anchor.send({
+    executable: process.execPath,
+    args: ["-e", driverScript],
+    preload,
+  });
+  const readyDeadline = Date.now() + kStallGuardMs;
+  while (!fs.existsSync(pidFile) && Date.now() < readyDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(fs.existsSync(pidFile), "the driver started inside the anchor group");
+  anchor.disconnect();
+  let timer;
+  const outcome = await Promise.race([
+    exited,
+    new Promise((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error("anchor hung when fallback child kill failed")),
+        kStallGuardMs,
+      );
+    }),
+  ]).finally(() => clearTimeout(timer));
+  // End the surviving driver so the inherited stderr pipe closes and flushes all anchor output.
+  if (groupAlive(-anchor.pid)) {
+    try {
+      process.kill(-anchor.pid, "SIGKILL");
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
+  }
+  await stderrEnded;
+  assert.equal(outcome.signal, null);
+  assert.equal(outcome.exitCode, 1);
+  assert.match(stderr, /group termination failed \(EPERM\): simulated denied kill/);
+  assert.match(stderr, /driver termination failed \(EPERM\): simulated denied kill/);
+  assert.doesNotMatch(stderr, /Uncaught|throw error/);
+});
+
+test("browser archive check preserves a primary failure when browser.close() also throws", async () => {
+  let closed = false;
+  const fakeBrowser = {
+    newPage: async () => ({
+      goto: async () => {
+        throw new Error("simulated navigation failure");
+      },
+    }),
+    close: async () => {
+      closed = true;
+      throw new Error("simulated close failure");
+    },
+  };
+  await assert.rejects(
+    () => verifyArchiveLaunch({}, "chromium", async () => fakeBrowser),
+    /simulated navigation failure/,
+  );
+  assert.equal(closed, true);
+});
+
+test("browser archive check still reports a browser.close() failure when the page check succeeds", async () => {
+  const fakeBrowser = {
+    newPage: async () => ({
+      goto: async () => {},
+      title: async () => "archive launch",
+    }),
+    close: async () => {
+      throw new Error("simulated close failure");
+    },
+  };
+  await assert.rejects(
+    () => verifyArchiveLaunch({}, "chromium", async () => fakeBrowser),
+    /simulated close failure/,
+  );
+});
+
+test("Linux process snapshot preserves a primary failure when listing.closeSync() also throws", () => {
+  const procRoot = directory();
+  fs.mkdirSync(path.join(procRoot, "123456"));
+  fs.writeFileSync(path.join(procRoot, "123456", "stat"), "unreadable identity");
+  fs.writeFileSync(path.join(procRoot, "123456", "status"), "VmRSS: 7 kB\n");
+  const originalOpendirSync = fs.opendirSync;
+  let closed = false;
+  fs.opendirSync = function(...args) {
+    const dir = originalOpendirSync.apply(this, args);
+    const originalCloseSync = dir.closeSync.bind(dir);
+    dir.closeSync = () => {
+      closed = true;
+      originalCloseSync();
+      throw new Error("simulated dir close failure");
+    };
+    return dir;
+  };
+  try {
+    assert.throws(
+      () => processRows({ platform: "linux", procRoot }),
+      /unreadable process identity/,
+    );
+    assert.equal(closed, true);
+  } finally {
+    fs.opendirSync = originalOpendirSync;
+  }
+});
+
+test("Linux process snapshot still reports a listing.closeSync() failure when reading succeeds", () => {
+  const procRoot = directory();
+  const originalOpendirSync = fs.opendirSync;
+  fs.opendirSync = function(...args) {
+    const dir = originalOpendirSync.apply(this, args);
+    const originalCloseSync = dir.closeSync.bind(dir);
+    dir.closeSync = () => {
+      originalCloseSync();
+      throw new Error("simulated dir close failure");
+    };
+    return dir;
+  };
+  try {
+    assert.throws(
+      () => processRows({ platform: "linux", procRoot }),
+      /simulated dir close failure/,
+    );
+  } finally {
+    fs.opendirSync = originalOpendirSync;
+  }
 });
