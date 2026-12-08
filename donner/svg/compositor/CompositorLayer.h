@@ -237,10 +237,14 @@ public:
 
   /// Raster an interaction promotion's memory admission was measured on: the retained total of
   /// tiles drawn at this canvas size and content scale bounds what a frame at that raster, or a
-  /// smaller one, allocates.
+  /// smaller one, allocates. Once a complete frame settles at this raster, the retained total and
+  /// heap bitmap bytes record the post-admission baseline so later memory growth at the same
+  /// canvas size and scale (from a pan or DOM edit) can withdraw the promotion.
   struct AdmissionRaster {
-    Vector2i canvasSize = Vector2i::Zero();  //!< Canvas size in device pixels.
-    double contentScale = 1.0;               //!< Surface pixels per canvas unit.
+    Vector2i canvasSize = Vector2i::Zero();        //!< Canvas size in device pixels.
+    double contentScale = 1.0;                     //!< Surface pixels per canvas unit.
+    std::optional<size_t> settledRetainedBytes;    //!< Settled retained bytes at this raster.
+    std::optional<size_t> settledHeapBitmapBytes;  //!< Settled CPU bitmap bytes at this raster.
   };
   /// Raster the layer's interaction promotion was admitted against, or nullopt when it was not
   /// admitted against a rendered frame.

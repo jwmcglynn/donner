@@ -195,34 +195,39 @@ private:
     const SVGDocument& oldDoc, const SVGDocument& newDoc);
 
 /// Admission threshold on retained compositor pixels, CPU bitmaps and GPU
-/// textures together, in bytes, on hosts with a large address space.
-///
-/// Sized for high-DPI editor sessions with mandatory filter, mask, and
-/// isolated-layer promotions plus one active drag target. Scale-band caching
-/// should eventually reduce per-layer memory by letting layers live below full
-/// canvas resolution.
-inline constexpr size_t kMaxCompositorMemoryBytes = 1024ull * 1024ull * 1024ull;
-
-/// Admission threshold on retained compositor pixels in the browser build, in
-/// bytes: the renderer's per-frame surface budget.
+/// textures together, in bytes: the renderer's per-frame surface budget.
 ///
 /// A frame that rebuilds every tile (the first frame, and any change of canvas
 /// size or surface transform, such as a zoom step) charges each tile it
 /// rasterizes and its own frame target against
 /// `RendererSurfaceBudget::kMaximumBytes`. Tiles retained from earlier frames
 /// are not charged again, so the retained total approximates what the next
-/// rebuild must fit. When a rebuild does not fit, the remaining tiles are
-/// rasterized in the following frame, and a tile refused twice at the same
-/// canvas size is drawn directly until the canvas size changes. WebGPU reports no memory
-/// budget, the browser runtime does not observe an out-of-memory texture
-/// allocation, and once a device is lost the runtime refuses further work, so
-/// the browser does not add an interaction layer to a tile set whose rebuild
-/// already cannot fit that budget.
+/// rebuild must fit. Bounding new interaction-layer admission by what one full
+/// rebuild can allocate keeps both native and browser sessions from admitting
+/// promotions onto a tile set whose next rebuild already cannot fit that budget.
+inline constexpr size_t kMaxCompositorMemoryBytes = RendererSurfaceBudget::kMaximumBytes;
+
+/// Admission threshold on retained compositor pixels in the browser build, in
+/// bytes: the renderer's per-frame surface budget.
+///
+/// Matches `kMaxCompositorMemoryBytes`: a full tile rebuild charges every
+/// rasterized tile and its frame target against
+/// `RendererSurfaceBudget::kMaximumBytes`. When a rebuild does not fit, the
+/// remaining tiles are rasterized in the following frame, and a tile refused
+/// twice at the same canvas size is drawn directly until the canvas size
+/// changes. WebGPU reports no memory budget, the browser runtime does not
+/// observe an out-of-memory texture allocation, and once a device is lost the
+/// runtime refuses further work, so the browser likewise does not add an
+/// interaction layer to a tile set whose rebuild already cannot fit that budget.
 inline constexpr size_t kBrowserCompositorMemoryBytes = RendererSurfaceBudget::kMaximumBytes;
 
 /// Threshold on all retained compositor pixels, CPU bitmaps and GPU textures
 /// together, for admitting a new interaction promotion.
 ///
+/// Both native and browser builds bound new interaction-layer admission by
+/// `RendererSurfaceBudget::kMaximumBytes`, because a full tile rebuild (first
+/// frame, canvas resize, zoom step) charges every rasterized tile plus the
+/// frame target against that per-frame surface budget.
 /// `CompositorController::promoteEntity` refuses to promote an entity that
 /// holds no interaction hint yet once the retained total, plus one surface the
 /// size of the most recent frame's canvas, has reached this value. That
@@ -1656,9 +1661,37 @@ private:
   /// Hold the placeholder of a static segment slot with nothing to draw on the current raster.
   void holdEmptySegment(size_t slotIndex);
   /// Withdraw interaction promotions admitted against a raster that @p viewport and
-  /// @p surfaceFromCanvas outgrow in canvas size or content scale.
+  /// @p surfaceFromCanvas outgrow in canvas size or content scale, or whose retained tile memory
+  /// grew past its settled post-admission baseline while at budget.
   void withdrawOutgrownAdmissions(Registry& registry, const RenderViewport& viewport,
-                                  const Transform2d& surfaceFromCanvas);
+                                  const Transform2d& surfaceFromCanvas,
+                                  const ResolveOptions& resolveOptions);
+  /// Clear any cached promotion refusal when the document requires preparation (e.g. a DOM edit
+  /// that may have reduced retained memory or changed element bounds).
+  void clearCachedRefusalIfDocumentChanged(bool documentNeedsPrepare);
+  /// Re-check admitted interaction promotions after tile rasterization when retained memory grew
+  /// past their settled post-admission baseline at a fixed canvas size and content scale.
+  /// Returns true if any interaction promotion was withdrawn and layers/segments must re-sync.
+  bool withdrawMemoryGrownAdmissions(Registry& registry, const RenderViewport& viewport,
+                                     const Transform2d& surfaceFromCanvas,
+                                     const ResolveOptions& resolveOptions);
+  /// Re-rasterize any dirty or missing layers and resync static segments after withdrawing an
+  /// interaction promotion mid-frame.
+  void rasterizeAfterAdmissionWithdrawal(const RenderViewport& viewport,
+                                         const Transform2d& surfaceFromCanvas,
+                                         const Vector2i& currentCanvasSize);
+  /// Update `splitStaticLayersEntity_` and `splitStaticLayersViewport_` for the current live hints.
+  void updateSplitStaticLayersTarget(const Vector2i& currentCanvasSize);
+  /// Record or lower the settled post-admission retained memory baseline for admitted interaction
+  /// layers whose raster matches @p viewport and @p surfaceFromCanvas.
+  void recordSettledAdmissionMemory(const RenderViewport& viewport,
+                                    const Transform2d& surfaceFromCanvas);
+  /// Finish the frame after static segments are rasterized: re-check memory-grown admissions,
+  /// update the split drag target, compose layers, record settled memory, and verify identity.
+  void finishFrameAfterStaticSegments(Registry& registry, const RenderViewport& viewport,
+                                      const Transform2d& surfaceFromCanvas,
+                                      const ResolveOptions& resolveOptions,
+                                      const Vector2i& currentCanvasSize);
   bool shouldRecheckInteractionHints(Registry& registry, bool firstViewport, bool surfaceChanged,
                                      bool viewportSizeChanged,
                                      const std::vector<Entity>& dirtyEntities,
