@@ -171,18 +171,14 @@ std::vector<const char*> SelectPresentationExtensionsForTest(
  * the error is latched; serial waits, texture uploads and mappings end as soon as any device over
  * the root has declared it.
  *
- * Serial waits, host access to busy buffers and teardown of tracked submissions judge a stall
- * by observed ordinary command-buffer events on the shared queue (see \ref VulkanQueueProgress).
- * Events from other devices over the root also renew the bound, so an ordinary command backlog
- * is not cut off while those events keep completing.
- *
- * Texture uploads submit no progress event. Their waits use the last observed tracked event, or
- * the upload's submission time when no tracked work is outstanding: 60 seconds for an upload
- * call and five seconds for teardown. Tracked events can extend that deadline; an upload fence
- * signalling cannot. Sequential upload-fence waits share that clock, so a later wait can already
- * have exhausted its bound when an earlier upload completes. A swapchain's present-completion
- * wait and teardown after a submission whose completion is unknown instead use a fixed budget
- * for the whole wait.
+ * Serial waits, host access to busy buffers, texture uploads and teardown of tracked submissions
+ * and uploads judge a stall by observed command-buffer progress events on the shared queue (see
+ * \ref VulkanQueueProgress): 60 seconds for an upload call and five seconds for host access and
+ * teardown. Ordinary command buffers and staged texture uploads both record a progress event, and
+ * events from other devices over the root also renew the bound, so a progressing backlog or
+ * sequence of uploads is not cut off while work keeps completing. A swapchain's present-completion
+ * wait and teardown after a submission whose completion is unknown instead use a fixed budget for
+ * the whole wait.
  *
  * Several runtime devices can open over one \ref VulkanSharedRoot (\ref CreateOverSharedRoot).
  * An owned texture exported from one registers on another as a read-only alias of the same
@@ -371,12 +367,10 @@ public:
 
   /**
    * Destructor. Proves this device's own work complete before releasing any of its objects: it
-   * waits on outstanding tracked submission fences while ordinary command-buffer events renew
-   * the shared queue's five-second stall bound. Upload fences use the same last-progress clock,
-   * but upload completions do not renew it; a later upload-fence wait can therefore already have
-   * exhausted the bound when an earlier upload completes. It also prepares each of its surfaces,
-   * including any whose explicit destruction failed. After a submission whose completion is
-   * unknown, each submission and upload fence wait is bounded to five seconds in all instead. A
+   * waits on outstanding submission and upload fences while observed command-buffer and upload
+   * completions renew the shared queue's five-second stall bound. It also prepares each of its
+   * surfaces, including any whose explicit destruction failed. After a submission whose completion
+   * is unknown, each submission and upload fence wait is bounded to five seconds in all instead. A
    * loss declared over the root does not end these waits: only a signalled fence, or a wait the
    * driver reports as device loss, proves the work complete. It then destroys its Vulkan objects in
    * dependency order and releases its reference to the shared root. The root's instance, logical
@@ -528,6 +522,10 @@ public:
 
   /// Attaches a real swapchain owner to the fake device teardown graph.
   void attachSurfaceForTeardownTest(std::unique_ptr<VulkanSwapchain> surface);
+
+  /// Overrides the teardown fence-wait stall bound for deterministic teardown tests.
+  /// @param timeout Longest the queue may go without progress during teardown.
+  void setTeardownStallTimeoutForTest(std::chrono::milliseconds timeout);
 
   /// Snapshot of queued buffer-write ownership, without polling the queue.
   struct BufferWriteStats {

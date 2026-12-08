@@ -371,6 +371,20 @@ donner_cc_test(
     ],
 )
 
+# Staged texture upload queue-progress tracking and teardown fence waits, driven through a fake
+# Vulkan entry-point table so the suite runs deterministically on every platform.
+donner_cc_test(
+    name = "vulkan_upload_teardown_tests",
+    srcs = ["VulkanUploadTeardown_tests.cc"],
+    deps = [
+        "//donner/gpu",
+        "//donner/gpu:gpu_test_utils",
+        "//donner/gpu/vulkan:vulkan_device",
+        "@com_google_gtest//:gtest_main",
+        "@vulkan_headers",
+    ],
+)
+
 # Host buffer mapping on Vulkan: readiness against the submission serial, range bounds, and the
 # fail-closed paths for a released mapping and a destroyed buffer.
 donner_cc_test(

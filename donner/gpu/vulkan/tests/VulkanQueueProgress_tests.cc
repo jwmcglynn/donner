@@ -162,10 +162,8 @@ TEST_F(VulkanQueueProgressTest, LastProgressFollowsCommandBuffersFinishing) {
       << "a sibling's command buffer finished, yet the queue reported no progress";
 }
 
-/// Work that sets no progress event, such as a texture upload, still starts the clock on a queue
-/// with nothing tracked outstanding. Otherwise a wait for it is judged by progress from before it
-/// was submitted, and on a root that sat idle for longer than the wait's bound it is stalled at
-/// once.
+/// A texture upload submitted to an idle queue starts the progress clock and advances progress as
+/// it finishes, so a wait for it is not judged by progress from long before it was submitted.
 TEST_F(VulkanQueueProgressTest, AnUntrackedSubmissionToAnIdleQueueStartsTheClock) {
   constexpr uint32_t kExtent = 4;
   const Texture texture = GetResultOrFail(device_->createTexture(TextureDescriptor{
