@@ -412,8 +412,8 @@ use_repo(python, "python_3_12")
 
 bazel_dep(name = "toolchains_llvm", version = "1.13.0", dev_dependency = True)
 
-# Declare only the libc++ headers, not all of the LLVM distribution's include/, as compile inputs.
-# On Bazel 9 the builtins are directories, but extra sysroot headers are still individual files.
+# Local toolchains_llvm patches: compile-input header declarations, worker toolchain paths, and
+# interface stubs for shared library links.
 single_version_override(
     module_name = "toolchains_llvm",
     patch_strip = 1,
@@ -421,6 +421,7 @@ single_version_override(
         "//third_party/patches:toolchains_llvm-libcxx-compile-headers.patch",
         "//third_party/patches:toolchains_llvm-extra-compiler-module-headers.patch",
         "//third_party/patches:toolchains_llvm-worker-paths.patch",
+        "//third_party/patches:toolchains_llvm-interface-shared-libraries.patch",
     ],
 )
 
@@ -457,6 +458,13 @@ llvm.toolchain(
     name = "llvm_worker_linux_aarch64",
     exec_arch = "aarch64",
     exec_os = "linux",
+    # Off unless enabled; only this toolchain declares them because only the worker root ships
+    # llvm-ifs where its link actions can run it.
+    extra_known_features = [
+        "//build_defs/interface_libraries:has_configured_linker_path",
+        "//build_defs/interface_libraries:interface_shared_libraries",
+        "//build_defs/interface_libraries:supports_interface_shared_libraries",
+    ],
     llvm_version = "23.1.5",
     worker_builtin_include_directories = {"linux-aarch64": [
         worker_root + "/llvm/include/aarch64-unknown-linux-gnu/c++/v1",

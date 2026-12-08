@@ -1,0 +1,36 @@
+--- a/toolchain/cc_wrapper.sh.tpl
++++ b/toolchain/cc_wrapper.sh.tpl
+@@ -131,6 +131,21 @@
+   fi
+ }
+ 
++# rules_cc prefixes dynamic library links with link_dynamic_library.sh arguments (generate?, builder,
++# library, stub) and a linker-path placeholder; consume them and write an address-free stub.
++interface_library_input=
++interface_library_output=
++if [[ $# -ge 4 && ($1 == "yes" || $1 == "no") ]]; then
++  if [[ $1 == "yes" ]]; then
++    interface_library_input=$3
++    interface_library_output=$4
++  fi
++  shift 4
++  if [[ ${1-} == " + cppLinkDynamicLibraryToolPath + " ]]; then
++    shift
++  fi
++fi
++
+ cmd=()
+ for ((i = 0; i <= $#; i++)); do
+   if [[ ${!i} == @* && -r "${!i:1}" ]]; then
+@@ -159,6 +174,11 @@
+ # Call the C++ compiler.
+ "${cmd[@]}"
+ 
++if [[ -n ${interface_library_output} ]]; then
++  "${toolchain_path_prefix}bin/llvm-ifs" --input-format=ELF \
++    "--output-elf=${interface_library_output}" "${interface_library_input}"
++fi
++
+ # Generate an empty file if header processing succeeded.
+ if [[ "${OUTPUT}" == *.h.processed ]]; then
+   echo -n >"${OUTPUT}"

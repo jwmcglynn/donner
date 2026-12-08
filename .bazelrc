@@ -17,6 +17,8 @@
 ##   --config=tsan              - Build with thread sanitizer.
 ##   --config=clang-tidy        - Build with clang-tidy checks.
 ##   --config=dev               - Disable renderer backend test transitions.
+##   --config=interface-shared-libs - Link Linux tests against interface stubs of their shared
+##                                libraries (on in --config=ci; worker LLVM toolchain only).
 ##   --config=wasm              - Build for WebAssembly via Emscripten.
 ##   --config=remote-macos      - Build and test for macOS arm64 with every action on a remote
 ##                                macOS executor, from a Linux or macOS client.
@@ -355,6 +357,11 @@ common:ci --//build_defs:enable_tracy=false
 # An explicit --//build_defs:release_source_commit wins only when it comes after `--config=ci`.
 common:ci-test-lane --//build_defs:release_source_commit=0000000000000000000000000000000000000000
 common:ci --config=ci-test-lane
+
+# Test links take stubs of their shared libraries, so an edit that keeps a library's exported
+# symbols relinks only that library (build_defs/interface_libraries). Other toolchains ignore it.
+build:interface-shared-libs --features=interface_shared_libraries
+build:ci --config=interface-shared-libs
 
 # Reduces binary size on mac
 build:macos-binary-size --config=binary-size

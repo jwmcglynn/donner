@@ -615,6 +615,15 @@ its host runtime, and the target sysroot. The `donner-toolchain` execution prope
 of those inputs changes, update the installation identity and qualify a compile and link from a
 cold coordinator. Hosted Linux uses the downloadable LLVM toolchain. Darwin uses Xcode.
 
+Linux tests link each library dependency as a shared object. Under `--config=ci`, which includes
+`--config=interface-shared-libs`, the worker toolchain also writes an interface library for each
+one, an ELF stub of its dynamic symbol table without addresses, and tests link against the stubs.
+A source change that keeps a library's exported symbols then relinks that library alone, not every
+test above it; tests still load the real shared objects. Builds that select the worker toolchain
+(`--config=ci-platforms` with remote execution) get the mode from `--config=ci` or
+`--config=interface-shared-libs`; other toolchains ignore it. Darwin tests, `cc_binary` targets
+and Wasm keep their static links.
+
 ### Linux hardware GPU tests
 
 The mixed CI configuration (`--config=ci-platforms`) runs each test on its target platform.
