@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -1718,20 +1719,46 @@ void GeoEncoder::setTransform(const Transform2d& transform) {
 }
 
 void GeoEncoder::setScissorRect(int32_t x, int32_t y, int32_t w, int32_t h) {
-  // Clamp negative / overflowing values at the u32 boundary so WebGPU's
-  // strict validation never sees an out-of-range value. A scissor with
-  // zero area is valid (clips everything).
-  const int32_t clampedX = std::max(0, x);
-  const int32_t clampedY = std::max(0, y);
-  const int32_t clampedW = std::max(0, w - (clampedX - x));
-  const int32_t clampedH = std::max(0, h - (clampedY - y));
+  // Clamp negative / overflowing values in 64-bit arithmetic before narrowing
+  // to u32 so neither signed 32-bit subtraction nor WebGPU validation can
+  // overflow. A scissor with zero area is valid (clips everything).
+  constexpr int64_t kMaxScissor = std::numeric_limits<int32_t>::max();
+  const int64_t x0 = std::max<int64_t>(0, x);
+  const int64_t y0 = std::max<int64_t>(0, y);
+  const int64_t x1 = std::max<int64_t>(0, static_cast<int64_t>(x) + std::max<int64_t>(0, w));
+  const int64_t y1 = std::max<int64_t>(0, static_cast<int64_t>(y) + std::max<int64_t>(0, h));
+  const uint32_t clampedX = static_cast<uint32_t>(std::min(x0, kMaxScissor));
+  const uint32_t clampedY = static_cast<uint32_t>(std::min(y0, kMaxScissor));
+  const uint32_t clampedW =
+      static_cast<uint32_t>(std::min(std::max<int64_t>(0, x1 - clampedX), kMaxScissor));
+  const uint32_t clampedH =
+      static_cast<uint32_t>(std::min(std::max<int64_t>(0, y1 - clampedY), kMaxScissor));
   impl_->scissorActive = true;
   ++impl_->clipStateVersion;
-  impl_->scissorX = static_cast<uint32_t>(clampedX);
-  impl_->scissorY = static_cast<uint32_t>(clampedY);
-  impl_->scissorW = static_cast<uint32_t>(clampedW);
-  impl_->scissorH = static_cast<uint32_t>(clampedH);
+  impl_->scissorX = clampedX;
+  impl_->scissorY = clampedY;
+  impl_->scissorW = clampedW;
+  impl_->scissorH = clampedH;
   impl_->applyScissorIfPassOpen();
+}
+
+void GeoEncoder::setScissorRect(const Box2d& pixelRect) {
+  if (std::isnan(pixelRect.topLeft.x) || std::isnan(pixelRect.topLeft.y) ||
+      std::isnan(pixelRect.bottomRight.x) || std::isnan(pixelRect.bottomRight.y)) {
+    setScissorRect(0, 0, 0, 0);
+    return;
+  }
+  constexpr double kMinCoord = 0.0;
+  constexpr double kMaxCoord = static_cast<double>(std::numeric_limits<int32_t>::max());
+  const int32_t x0 =
+      static_cast<int32_t>(std::clamp(std::floor(pixelRect.topLeft.x), kMinCoord, kMaxCoord));
+  const int32_t y0 =
+      static_cast<int32_t>(std::clamp(std::floor(pixelRect.topLeft.y), kMinCoord, kMaxCoord));
+  const int32_t x1 =
+      static_cast<int32_t>(std::clamp(std::ceil(pixelRect.bottomRight.x), kMinCoord, kMaxCoord));
+  const int32_t y1 =
+      static_cast<int32_t>(std::clamp(std::ceil(pixelRect.bottomRight.y), kMinCoord, kMaxCoord));
+  setScissorRect(x0, y0, std::max<int32_t>(0, x1 - x0), std::max<int32_t>(0, y1 - y0));
 }
 
 void GeoEncoder::clearScissorRect() {

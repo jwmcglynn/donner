@@ -5477,12 +5477,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     // The filter region bounds SourceGraphic, so the capture beyond it must not reach the padding
     // the blur reads. The region is axis-aligned in this local space even when the device
     // transform skews or rotates it; round outward like the CPU executor's source crop.
-    const auto regionX0 = static_cast<int32_t>(std::floor(localRegionPixels.topLeft.x));
-    const auto regionY0 = static_cast<int32_t>(std::floor(localRegionPixels.topLeft.y));
-    resampleEncoder->setScissorRect(
-        regionX0, regionY0,
-        static_cast<int32_t>(std::ceil(localRegionPixels.bottomRight.x)) - regionX0,
-        static_cast<int32_t>(std::ceil(localRegionPixels.bottomRight.y)) - regionY0);
+    resampleEncoder->setScissorRect(localRegionPixels);
     resampleEncoder->setTransform(localFromDevice);
     // The capture's texel (0, 0) is device (-offsetX, -offsetY) when the input buffer extends
     // past the viewport's top-left corner. The local raster follows the filter region while the
@@ -5881,15 +5876,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       encoder->clearScissorRect();
       return;
     }
-    const Box2d& active = *fold.scissor;
-    // Convert the Box2d corners to integer pixel coords. Floor on topLeft
-    // and ceil on bottomRight so we don't accidentally clip fractional
-    // edge pixels that the rasterizer still wants to cover.
-    const int32_t x = static_cast<int32_t>(std::floor(active.topLeft.x));
-    const int32_t y = static_cast<int32_t>(std::floor(active.topLeft.y));
-    const int32_t w = std::max(0, static_cast<int32_t>(std::ceil(active.bottomRight.x)) - x);
-    const int32_t h = std::max(0, static_cast<int32_t>(std::ceil(active.bottomRight.y)) - y);
-    encoder->setScissorRect(x, y, w, h);
+    encoder->setScissorRect(*fold.scissor);
   }
 
   // Stub-state latches - set on first warning in verbose mode so each

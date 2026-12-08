@@ -304,6 +304,102 @@ TEST_F(GeoEncoderTest, AScissorSetBeforeTheFirstBlitStillClipsIt) {
   EXPECT_THAT(pixelAt(pixels, 16, 48), RgbaEq(0, 0, 0, 255));
 }
 
+TEST_F(GeoEncoderTest, ScissorRectClampsExtremeAndNonFiniteBounds) {
+  constexpr uint32_t kSourceDim = 4;
+  gpu::Result<gpu::Texture> sourceResult = device_->runtimeDevice().createTexture(
+      gpu::TextureDescriptor{"ExtremeScissorSource",
+                             {kSourceDim, kSourceDim},
+                             gpu::TextureFormat::RGBA8Unorm,
+                             gpu::TextureUsage::Sampled | gpu::TextureUsage::CopyDst});
+  ASSERT_TRUE(sourceResult.hasResult()) << sourceResult.error();
+  gpu::Texture source = std::move(sourceResult).result();
+
+  std::vector<uint8_t> sourcePixels(static_cast<size_t>(gpu::kTexelRowPitchAlignment) * kSourceDim,
+                                    0);
+  for (uint32_t y = 0; y < kSourceDim; ++y) {
+    for (uint32_t x = 0; x < kSourceDim; ++x) {
+      const size_t offset = y * gpu::kTexelRowPitchAlignment + x * 4;
+      sourcePixels[offset + 0] = 255;
+      sourcePixels[offset + 3] = 255;
+    }
+  }
+  const gpu::Status written = device_->runtimeDevice().writeTexture(
+      source, sourcePixels, {0, gpu::kTexelRowPitchAlignment, kSourceDim},
+      {kSourceDim, kSourceDim});
+  ASSERT_TRUE(written.hasResult()) << written.error();
+
+  // Huge positive bounds (e.g. 1e20) clamp to cover the full target without float-cast UB.
+  {
+    GeoEncoder encoder(*device_, *pipeline_, *gradientPipeline_, *imagePipeline_, target_,
+                       kTargetSize);
+    encoder.clear(css::RGBA(0, 0, 0, 255));
+    encoder.setScissorRect(Box2d(Vector2d(0.0, 0.0), Vector2d(1e20, 1e20)));
+    encoder.blitFullTarget(source, 1.0);
+    encoder.finish();
+    const auto pixels = readback();
+    EXPECT_THAT(pixelAt(pixels, 16, 16), RgbaEq(255, 0, 0, 255));
+    EXPECT_THAT(pixelAt(pixels, 48, 48), RgbaEq(255, 0, 0, 255));
+  }
+
+  // Huge negative origin extending into [0, 32) clips to the top-left quadrant.
+  {
+    GeoEncoder encoder(*device_, *pipeline_, *gradientPipeline_, *imagePipeline_, target_,
+                       kTargetSize);
+    encoder.clear(css::RGBA(0, 0, 0, 255));
+    encoder.setScissorRect(Box2d(Vector2d(-1e20, -1e20), Vector2d(32.0, 32.0)));
+    encoder.blitFullTarget(source, 1.0);
+    encoder.finish();
+    const auto pixels = readback();
+    EXPECT_THAT(pixelAt(pixels, 16, 16), RgbaEq(255, 0, 0, 255));
+    EXPECT_THAT(pixelAt(pixels, 48, 48), RgbaEq(0, 0, 0, 255));
+  }
+
+  // Infinite full-coverage bounds clamp to the full target.
+  {
+    const double kInf = std::numeric_limits<double>::infinity();
+    GeoEncoder encoder(*device_, *pipeline_, *gradientPipeline_, *imagePipeline_, target_,
+                       kTargetSize);
+    encoder.clear(css::RGBA(0, 0, 0, 255));
+    encoder.setScissorRect(Box2d(Vector2d(-kInf, -kInf), Vector2d(kInf, kInf)));
+    encoder.blitFullTarget(source, 1.0);
+    encoder.finish();
+    const auto pixels = readback();
+    EXPECT_THAT(pixelAt(pixels, 16, 16), RgbaEq(255, 0, 0, 255));
+    EXPECT_THAT(pixelAt(pixels, 48, 48), RgbaEq(255, 0, 0, 255));
+  }
+
+  // Completely off-screen, NaN, and INT32_MIN integer bounds collapse cleanly to an empty scissor.
+  const double kNan = std::numeric_limits<double>::quiet_NaN();
+  const Box2d emptyBoxes[] = {
+      Box2d(Vector2d(-1e20, -1e20), Vector2d(-10.0, -10.0)),
+      Box2d(Vector2d(1e20, 1e20), Vector2d(2e20, 2e20)),
+      Box2d(Vector2d(kNan, 0.0), Vector2d(32.0, 32.0)),
+  };
+  for (const Box2d& box : emptyBoxes) {
+    GeoEncoder encoder(*device_, *pipeline_, *gradientPipeline_, *imagePipeline_, target_,
+                       kTargetSize);
+    encoder.clear(css::RGBA(0, 0, 0, 255));
+    encoder.setScissorRect(box);
+    encoder.blitFullTarget(source, 1.0);
+    encoder.finish();
+    const auto pixels = readback();
+    EXPECT_THAT(pixelAt(pixels, 16, 16), RgbaEq(0, 0, 0, 255));
+  }
+
+  {
+    GeoEncoder encoder(*device_, *pipeline_, *gradientPipeline_, *imagePipeline_, target_,
+                       kTargetSize);
+    encoder.clear(css::RGBA(0, 0, 0, 255));
+    encoder.setScissorRect(std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::min(),
+                           std::numeric_limits<int32_t>::max(),
+                           std::numeric_limits<int32_t>::max());
+    encoder.blitFullTarget(source, 1.0);
+    encoder.finish();
+    const auto pixels = readback();
+    EXPECT_THAT(pixelAt(pixels, 16, 16), RgbaEq(0, 0, 0, 255));
+  }
+}
+
 /// A retained quad binding is reused only with every input it was built from. Each case draws
 /// through one binding with inputs A, then with inputs B that differ in one bound resource, and the
 /// second draw must match inputs B drawn without a binding.
