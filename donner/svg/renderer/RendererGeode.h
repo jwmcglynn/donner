@@ -579,6 +579,19 @@ public:
   /// Replace the clock the texture pool's idle decay reads, for a test.
   void setTexturePoolClockForTesting(std::function<std::chrono::steady_clock::time_point()> clock);
 
+  /// Deterministic work counts from the transient texture pool's eviction loop, for tests.
+  struct TexturePoolEvictionWork {
+    uint64_t evictions = 0;       //!< Pooled textures evicted to fit the budget.
+    uint64_t bucketScans = 0;     //!< Bucket inspections performed while choosing victims.
+    size_t totalBucketCount = 0;  //!< Total buckets currently tracked (including empty ones).
+  };
+
+  /// Deterministic eviction work counts for this renderer's texture pool, for tests.
+  [[nodiscard]] TexturePoolEvictionWork texturePoolEvictionWorkForTesting() const;
+
+  /// Reset the texture pool's eviction work counters, for tests.
+  void resetTexturePoolEvictionWorkForTesting();
+
   /**
    * Whether cross-entity ordered batching is compiled into this build.
    *

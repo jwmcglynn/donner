@@ -11483,6 +11483,126 @@ std::string VariedGlowSource() {
 
 constexpr std::uint64_t kPoolFloorBytes = std::uint64_t{64} << 20;
 
+// A 1024x1024 multi-output filter scene whose first frame returns more than the 64 MiB starting
+// budget must grow the pool budget before evicting on frame 1's returns, so frame 2 of the
+// unchanged scene creates zero new textures and zero new bind groups.
+TEST_F(RendererGeodeTest, FilterScene1024CreatesZeroTexturesOnSecondFrame) {
+  // Two 1024x1024 multi-output filter chains (turbulence + displacement map and specular spot
+  // lighting + composite) return ~80+ MiB of transient textures on frame 1, exceeding the 64 MiB
+  // initial floor while staying under the native ceiling.
+  constexpr std::string_view kScene = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024">
+      <defs>
+        <filter id="disp" x="-10%" y="-10%" width="120%" height="120%">
+          <feTurbulence type="turbulence" baseFrequency="0.05" numOctaves="2" result="noise"/>
+          <feDisplacementMap in="SourceGraphic" in2="noise" scale="40"
+                             xChannelSelector="R" yChannelSelector="G"/>
+        </filter>
+        <filter id="spot" x="-10%" y="-10%" width="120%" height="120%">
+          <feSpecularLighting result="light" specularConstant="1.5" specularExponent="4"
+                              lighting-color="white">
+            <feSpotLight x="600" y="600" z="400" limitingConeAngle="15"/>
+          </feSpecularLighting>
+          <feComposite in="SourceGraphic" in2="light" operator="arithmetic"
+                       k1="0" k2="1" k3="1" k4="0"/>
+        </filter>
+      </defs>
+      <circle cx="512" cy="512" r="460" fill="#3060c0" filter="url(#disp)"/>
+      <rect x="64" y="64" width="896" height="896" fill="#c04030" fill-opacity="0.5"
+            filter="url(#spot)"/>
+    </svg>
+  )svg";
+
+  SVGDocument document = ParseDocumentOrFail(std::string(kScene));
+  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, testing::NotNull());
+  RendererGeode renderer(device);
+
+  renderer.draw(document);
+  ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
+  const RendererBitmap firstFrame = renderer.takeSnapshot();
+  ASSERT_FALSE(firstFrame.empty());
+  const RendererGeodeTexturePoolStats afterFirst = renderer.texturePoolStats();
+  EXPECT_THAT(afterFirst.budgetBytes, testing::Gt(kPoolFloorBytes));
+  EXPECT_THAT(afterFirst.bytes, testing::Gt(kPoolFloorBytes));
+
+  renderer.draw(document);
+  ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
+  EXPECT_THAT(renderer.lastFrameTimings().counters.textureCreates, testing::Eq(0u));
+  EXPECT_THAT(renderer.lastFrameTimings().counters.bindgroupCreates, testing::Eq(0u));
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), firstFrame,
+                                       "filter_1024_second_frame_zero_creates",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// Evicting textures from the transient pool must not scan every bucket (including empty buckets)
+// per evicted texture. With many distinct keys and empty buckets present, bucket inspections per
+// eviction remain bounded independently of the total bucket count.
+TEST_F(RendererGeodeTest, TexturePoolEvictionWorkIsBoundedWithManyBuckets) {
+  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, testing::NotNull());
+  RendererGeode renderer(device);
+  RendererGeode other(device);
+
+  const auto drawSingleLayerFrame = [&](RendererGeode& target, int width, int height) {
+    RenderViewport viewport;
+    viewport.size = Vector2d(static_cast<double>(width), static_cast<double>(height));
+    viewport.devicePixelRatio = 1.0;
+    target.beginFrame(viewport);
+    target.pushIsolatedLayer(0.5, MixBlendMode::Normal);
+    target.setPaint(solidFill(css::RGBA(200, 40, 40, 255)));
+    target.drawRect(Box2d({0, 0}, {16, 16}), StrokeParams{});
+    target.popIsolatedLayer();
+    target.endFrame();
+  };
+
+  // Fill the pool with 60 distinct bucket keys via isolated layers of distinct widths.
+  constexpr int kTotalBuckets = 60;
+  for (int i = 0; i < kTotalBuckets; ++i) {
+    drawSingleLayerFrame(renderer, 64 + i, 64);
+  }
+  ASSERT_THAT(renderer.texturePoolStats().bucketCount,
+              testing::Ge(static_cast<size_t>(kTotalBuckets)));
+
+  // Also check out distinct-size pattern tile textures in an open frame so empty buckets coexist
+  // with non-empty buckets during eviction.
+  constexpr int kEmptyBuckets = 20;
+  RenderViewport patternViewport;
+  patternViewport.size = Vector2d(128.0, 128.0);
+  patternViewport.devicePixelRatio = 1.0;
+  renderer.beginFrame(patternViewport);
+  for (int i = 0; i < kEmptyBuckets; ++i) {
+    ASSERT_TRUE(renderer.beginPatternTile(Box2d({0, 0}, {16.0 + i, 16.0}), Transform2d()));
+    renderer.setPaint(solidFill(css::RGBA(40, 160, 220, 255)));
+    renderer.drawRect(Box2d({0, 0}, {8, 8}), StrokeParams{});
+    renderer.endPatternTile(/*forStroke=*/false, static_cast<std::uint64_t>(i));
+  }
+  renderer.endFrame();
+
+  // Re-acquire those distinct pattern tile textures into an open frame's span slots so their 20
+  // buckets are empty while the 60 layer buckets remain non-empty.
+  renderer.beginFrame(patternViewport);
+  for (int i = 0; i < kEmptyBuckets; ++i) {
+    ASSERT_TRUE(renderer.beginPatternTile(Box2d({0, 0}, {16.0 + i, 16.0}), Transform2d()));
+    renderer.endPatternTile(/*forStroke=*/false, static_cast<std::uint64_t>(i));
+  }
+
+  // Force eviction of all remaining free textures via trim(All) while empty and non-empty buckets
+  // coexist in the pool.
+  other.resetTexturePoolEvictionWorkForTesting();
+  other.trimTexturePool(RendererGeodeTexturePoolTrim::All);
+  const RendererGeode::TexturePoolEvictionWork work = other.texturePoolEvictionWorkForTesting();
+  EXPECT_THAT(work.evictions, testing::Ge(static_cast<uint64_t>(kTotalBuckets)));
+  EXPECT_THAT(work.totalBucketCount, testing::Ge(static_cast<size_t>(kEmptyBuckets)));
+  // With O(log B) non-empty victim selection (no full-bucket scan and no scanning of empty
+  // buckets), each eviction inspects only the chosen non-empty bucket (1 per eviction) rather
+  // than scanning all buckets.
+  EXPECT_THAT(work.bucketScans, testing::Le(work.evictions));
+
+  renderer.endFrame();
+  EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
+}
+
 // Filtered elements of many different sizes need more than the pool's starting budget. Once warm,
 // the pool keeps that whole working set from frame to frame instead of destroying and recreating
 // most of it every frame. This holds while the working set stays under the pool's ceiling.
@@ -13332,6 +13452,107 @@ TEST_F(RendererGeodeTest, TileAndClipMaskViewsGoWithTheirTextures) {
       << "a frame that never reached endFrame must drop every kept view";
   renderer.endFrame();
   drawAndExpectRebuilt("tile_and_clip_views_after_abandoned_frame");
+}
+
+// Pre-destroy invalidation for FilterResourceCache: when another renderer on the same GeodeDevice
+// trims or evicts pooled textures, the shared filter engine drops every cached texture view and
+// bind group naming those textures before they are destroyed, while unchanged frames create zero
+// new textures and bind groups.
+TEST_F(RendererGeodeTest, FilterResourceCacheDropsBindingsBeforePooledTextureDestruction) {
+  const std::string svg = FilteredShapesSvg(
+      R"(<feGaussianBlur stdDeviation="2" result="soft"/>
+         <feOffset dx="3" dy="2"/>
+         <feComposite in2="soft" operator="arithmetic" k2="0.6" k3="0.6"/>)");
+  std::optional<SVGDocument> document = ParseFilterDocument(svg);
+  ASSERT_THAT(document, testing::Optional(testing::_));
+  const RendererBitmap reference = RenderOnFreshDevice(svg);
+
+  std::optional<SVGDocument> plain;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+        <rect width="16" height="16" fill="red"/>
+      </svg>)svg",
+      plain));
+
+  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, testing::NotNull());
+  RendererGeode renderer(device);
+  RendererGeode other(device);
+
+  renderer.draw(*document);
+  renderer.draw(*document);
+  ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
+  EXPECT_THAT(renderer.lastFrameTimings().counters.textureCreates, testing::Eq(0u));
+  EXPECT_THAT(renderer.lastFrameTimings().counters.bindgroupCreates, testing::Eq(0u));
+  const geode::GeodeFilterEngine::CachedBindingCounts beforeTrim =
+      device->filterEngine().cachedBindingCountsForTesting();
+  ASSERT_THAT(beforeTrim.textureViews, testing::Gt(0u));
+  ASSERT_THAT(beforeTrim.bindGroups, testing::Gt(0u));
+
+  // Trim by another renderer must immediately drop cached filter views and bind groups.
+  other.trimTexturePool(RendererGeodeTexturePoolTrim::All);
+  const geode::GeodeFilterEngine::CachedBindingCounts afterTrim =
+      device->filterEngine().cachedBindingCountsForTesting();
+  EXPECT_THAT(afterTrim.textureViews, testing::Eq(0u));
+  EXPECT_THAT(afterTrim.bindGroups, testing::Eq(0u));
+
+  renderer.draw(*document);
+  ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), reference,
+                                       "filter_cache_after_other_trim",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // Stale-bucket eviction driven by another renderer must also drop cached filter bindings.
+  for (int frame = 0; frame < 125; ++frame) {
+    other.draw(*plain);
+  }
+  const geode::GeodeFilterEngine::CachedBindingCounts afterStale =
+      device->filterEngine().cachedBindingCountsForTesting();
+  EXPECT_THAT(afterStale.textureViews, testing::Eq(0u));
+  EXPECT_THAT(afterStale.bindGroups, testing::Eq(0u));
+
+  renderer.draw(*document);
+  ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), reference,
+                                       "filter_cache_after_stale_eviction",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// Pre-destroy invalidation for patternTileViews: another renderer trimming the shared pool drops
+// cached pattern tile views immediately, while unchanged pattern-fill frames create zero new
+// textures and bind groups.
+TEST_F(RendererGeodeTest, PatternTileViewsDropBeforePooledTextureDestructionAndReuseWhenUnchanged) {
+  std::optional<SVGDocument> document;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <pattern id="p" patternUnits="userSpaceOnUse" width="8" height="8">
+          <rect width="4" height="4" fill="#208040"/>
+        </pattern>
+        <rect width="64" height="64" fill="url(#p)"/>
+      </svg>)svg",
+      document));
+
+  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, testing::NotNull());
+  RendererGeode renderer(device);
+  RendererGeode other(device);
+
+  renderer.draw(*document);
+  const RendererBitmap firstFrame = renderer.takeSnapshot();
+  renderer.draw(*document);
+  ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
+  EXPECT_THAT(renderer.lastFrameTimings().counters.textureCreates, testing::Eq(0u));
+  EXPECT_THAT(renderer.lastFrameTimings().counters.bindgroupCreates, testing::Eq(0u));
+  ASSERT_THAT(renderer.patternTileViewCountForTesting(), testing::Gt(0u));
+
+  other.trimTexturePool(RendererGeodeTexturePoolTrim::All);
+  EXPECT_THAT(renderer.patternTileViewCountForTesting(), testing::Eq(0u));
+
+  renderer.draw(*document);
+  ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), firstFrame,
+                                       "pattern_tile_views_after_other_trim",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 /// Edits that change what a retained composite draws with, each compared with a fresh renderer:

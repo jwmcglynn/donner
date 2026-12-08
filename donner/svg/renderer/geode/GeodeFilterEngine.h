@@ -413,6 +413,14 @@ public:
    */
   void beginFrame();
 
+  /**
+   * Drop any cached texture view of \p texture and every cached bind group that names it, called
+   * before \p texture is destroyed so cached bindings never outlive their pooled texture.
+   *
+   * @param texture Runtime identity of the texture about to be destroyed.
+   */
+  void forgetTexture(const gpu::ResourceIdentity& texture);
+
   /// Number of texture views and bind groups currently cached across frames.
   struct CachedBindingCounts {
     size_t textureViews = 0;  //!< Cached texture views.
