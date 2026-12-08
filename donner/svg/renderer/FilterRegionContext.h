@@ -87,6 +87,12 @@ inline double FilterDeviceScaleY(const Transform2d& transform, double scaleX) {
                                  : std::max(std::abs(transform.determinant()) / scaleX, 1e-12);
 }
 
+/// Effective device-pixel scale of the filter X and Y axes. @param transform Transform.
+inline Vector2d FilterDeviceScale(const Transform2d& transform) {
+  const double scaleX = FilterDeviceScaleX(transform);
+  return Vector2d(scaleX, FilterDeviceScaleY(transform, scaleX));
+}
+
 /// Resolve an effect length in device pixels.
 /// @param value Length. @param bound Object extent. @param scale Device scale.
 /// @param objectBounds Whether unitless lengths use object-bounding-box units.
