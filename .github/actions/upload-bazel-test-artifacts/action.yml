@@ -36,7 +36,10 @@ runs:
           cp "${file}" "${dest}"
         done < <(
           find -H "${testlogs}" \
-            \( -name test.log -o -name test.xml -o -path '*/test.outputs/*' \) \
+            \( -name test.log -o -name test.xml -o -path '*/test.outputs/*' \
+              -o -path '*/test_attempts/attempt_*.log' \
+              -o -path '*/test_attempts/attempt_*.xml' \
+              -o -path '*/test_attempts/attempt_*.outputs/*' \) \
             -type f -print0
         )
 

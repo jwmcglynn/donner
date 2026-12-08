@@ -153,6 +153,82 @@ class UnifiedTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "log location"):
                 report_kernels(locations, path.parent)
 
+    def test_declared_log_accepts_sharded_multirun_and_retried_layouts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Kernel logs under sharded, multi-run, combined, and retried paths.
+            for rel in (
+                "shard_1_of_2/test.log",
+                "run_1_of_2/test.log",
+                "shard_1_of_2_run_2_of_2/test.log",
+                "test_attempts/attempt_1.log",
+                "shard_1_of_2/test_attempts/attempt_2.log",
+            ):
+                with self.subTest(rel=rel):
+                    locations = {}
+                    for label, kernel in KERNELS.items():
+                        path = root / "config/testlogs/tools/ci" / label.split(":")[1] / rel
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text(f"test worker: {kernel}\n")
+                        locations[label] = path.as_uri()
+                    report_kernels(locations, root)
+
+            # Non-Bazel intermediate path is still rejected.
+            bad_locations = {}
+            for label, kernel in KERNELS.items():
+                path = root / "config/testlogs/tools/ci" / label.split(":")[1] / "evil/test.log"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f"test worker: {kernel}\n")
+                bad_locations[label] = path.as_uri()
+            with self.assertRaisesRegex(ValueError, "log location"):
+                report_kernels(bad_locations, root)
+
+            # Sharded editor browser test sums case counts across all shards, and retries prefer the final passing attempt.
+            browser = "//donner/editor/wasm/tests:ci_darwin_chromium_editor_smoke_test"
+            browser_target = {"label": browser, "configuration": {"id": "darwin"}}
+            records = list(events())
+            # Attach kernel logs to the canary testResult events so verify(..., output_root=root) checks them.
+            for record in records:
+                if "testResult" in record:
+                    label = record["id"]["testResult"]["label"]
+                    if label in KERNELS:
+                        path = root / "config/testlogs/tools/ci" / label.split(":")[1] / "test.log"
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text(f"test worker: {KERNELS[label]}\n")
+                        record["testResult"]["testActionOutput"] = [
+                            {"name": "test.log", "uri": path.as_uri()}
+                        ]
+            shard1_attempt1 = (root / "config/testlogs/donner/editor/wasm/tests"
+                               / "ci_darwin_chromium_editor_smoke_test"
+                               / "shard_1_of_2/test_attempts/attempt_1.log")
+            shard1_attempt1.parent.mkdir(parents=True, exist_ok=True)
+            shard1_attempt1.write_text("failed attempt without count\n")
+            shard1_pass = (root / "config/testlogs/donner/editor/wasm/tests"
+                           / "ci_darwin_chromium_editor_smoke_test"
+                           / "shard_1_of_2/test.log")
+            shard1_pass.write_text("Editor browser cases passed: 4\n")
+            shard2_pass = (root / "config/testlogs/donner/editor/wasm/tests"
+                           / "ci_darwin_chromium_editor_smoke_test"
+                           / "shard_2_of_2/test.log")
+            shard2_pass.parent.mkdir(parents=True, exist_ok=True)
+            shard2_pass.write_text("Editor browser cases passed: 6\n")
+            records += [
+                {"id": {"targetConfigured": {"label": browser}}, "configured": {"testSize": "LARGE"}},
+                {"id": {"targetCompleted": browser_target}, "completed": {"success": True}},
+                {"id": {"testSummary": browser_target},
+                 "testSummary": {"overallStatus": "PASSED", "runCount": 1, "shardCount": 2}},
+                {"id": {"testResult": {**browser_target, "run": 1, "shard": 1, "attempt": 1}},
+                 "testResult": {"status": "FAILED", "executionInfo": {"strategy": "remote"},
+                                "testActionOutput": [{"name": "test.log", "uri": shard1_attempt1.as_uri()}]}},
+                {"id": {"testResult": {**browser_target, "run": 1, "shard": 1, "attempt": 2}},
+                 "testResult": {"status": "PASSED", "executionInfo": {"strategy": "remote"},
+                                "testActionOutput": [{"name": "test.log", "uri": shard1_pass.as_uri()}]}},
+                {"id": {"testResult": {**browser_target, "run": 1, "shard": 2, "attempt": 1}},
+                 "testResult": {"status": "PASSED", "executionInfo": {"strategy": "remote"},
+                                "testActionOutput": [{"name": "test.log", "uri": shard2_pass.as_uri()}]}},
+            ]
+            verify(records, [SUITE, METAL], ordinary=[browser], output_root=root)
+
     def test_receipt_counts_only_verified_work_of_each_darwin_class(self):
         evidence = Evidence()
         self.assertEqual(darwin_classes(evidence, set()), {})

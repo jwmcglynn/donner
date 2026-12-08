@@ -794,14 +794,17 @@ jobs:
           set -euo pipefail
           should_probe="$BROWSER_GPU_DIAGNOSTICS_REQUESTED"
           for target in standalone_geode_browser_renderer_test; do
-            log="bazel-testlogs/donner/editor/wasm/tests/${target}/test.log"
-            if [[ -f "$log" ]] && grep -qF 'stage=selection outcome=deadline_pending' "$log"; then
-              should_probe=true
-            fi
-            # A browser test ended at its deadline; its browser process states were recorded.
-            if [[ -f "$log" ]] && grep -qF 'browser-stall-diagnostics deadline' "$log"; then
-              should_probe=true
-            fi
+            target_dir="bazel-testlogs/donner/editor/wasm/tests/${target}"
+            [[ -d "$target_dir" ]] || continue
+            while IFS= read -r -d '' log; do
+              if grep -qF 'stage=selection outcome=deadline_pending' "$log"; then
+                should_probe=true
+              fi
+              # A browser test ended at its deadline; its browser process states were recorded.
+              if grep -qF 'browser-stall-diagnostics deadline' "$log"; then
+                should_probe=true
+              fi
+            done < <(find -H "$target_dir" \( -name test.log -o -path '*/test_attempts/attempt_*.log' \) -type f -print0)
           done
           echo "run_probe=$should_probe" >> "$GITHUB_OUTPUT"
 

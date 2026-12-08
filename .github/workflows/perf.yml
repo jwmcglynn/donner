@@ -145,10 +145,10 @@ jobs:
           fi
           logs=bazel-testlogs/donner/editor/wasm/tests
           node donner/editor/wasm/tests/latency-gate-summary.mjs ${require[@]+"${require[@]}"} \
-            "$logs/browser_responsiveness_perf_test_chromium/test.log" \
-            "$logs/browser_responsiveness_perf_test_firefox/test.log" \
-            "$logs/browser_responsiveness_perf_test_chromium_dpr1/test.log" \
-            "$logs/browser_responsiveness_perf_test_firefox_dpr1/test.log" \
+            "$logs/browser_responsiveness_perf_test_chromium" \
+            "$logs/browser_responsiveness_perf_test_firefox" \
+            "$logs/browser_responsiveness_perf_test_chromium_dpr1" \
+            "$logs/browser_responsiveness_perf_test_firefox_dpr1" \
             >> "$GITHUB_STEP_SUMMARY"
 
       # Both matrix entries run this job, so artifact names carry the entry's target tag.

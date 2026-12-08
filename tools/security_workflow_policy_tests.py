@@ -2169,11 +2169,20 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             (target / "test.log").write_text("failure details", encoding="utf-8")
             (target / "test.xml").write_text("<testsuite/>", encoding="utf-8")
             (outputs / "actual.png").write_bytes(b"fixture image")
+            shard_outputs = target / "shard_1_of_2" / "test_attempts" / "attempt_1.outputs"
+            shard_outputs.mkdir(parents=True)
+            (target / "shard_1_of_2" / "test.log").write_text("shard log", encoding="utf-8")
+            (target / "shard_1_of_2" / "test_attempts" / "attempt_1.log").write_text(
+                "retry log", encoding="utf-8")
+            (target / "shard_1_of_2" / "test_attempts" / "attempt_1.xml").write_text(
+                "<testsuite/>", encoding="utf-8")
+            (shard_outputs / "diff.png").write_bytes(b"retry diff")
             outside = root / "outside"
             outside.mkdir()
             (outside / "test.log").write_text("outside sentinel", encoding="utf-8")
             (outputs / "linked.log").symlink_to(outside / "test.log")
             (outputs / "linked_directory").symlink_to(outside, target_is_directory=True)
+            (shard_outputs / "linked.png").symlink_to(outside / "test.log")
             (logs / "linked_target").symlink_to(outside, target_is_directory=True)
             (workspace / "bazel-testlogs").symlink_to(logs, target_is_directory=True)
             runner = root / "runner"
@@ -2202,6 +2211,10 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                     "package/test/test.log": b"failure details",
                     "package/test/test.xml": b"<testsuite/>",
                     "package/test/test.outputs/actual.png": b"fixture image",
+                    "package/test/shard_1_of_2/test.log": b"shard log",
+                    "package/test/shard_1_of_2/test_attempts/attempt_1.log": b"retry log",
+                    "package/test/shard_1_of_2/test_attempts/attempt_1.xml": b"<testsuite/>",
+                    "package/test/shard_1_of_2/test_attempts/attempt_1.outputs/diff.png": b"retry diff",
                 },
                 collected,
             )
