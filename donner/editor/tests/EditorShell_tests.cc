@@ -4343,11 +4343,10 @@ TEST(EditorShellTest, ConstructsFromSvgPathAndKeepsInvalidSourceEditable) {
   EXPECT_EQ(EditorShellTestAccess::Source(invalidShell).getText(), "<svg><rect></svg>");
 }
 
-/// SVG source with more tree nodes than the parser accepts, one element per line when
-/// \p prettyPrinted, so whitespace text nodes count toward the limit too.
+/// SVG source with more elements than the parser accepts, optionally pretty-printed.
 std::string SvgOverTheElementLimit(bool prettyPrinted = false) {
   std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">)";
-  for (int i = 0; i < 8'300; ++i) {
+  for (int i = 0; i < 65'600; ++i) {
     source += prettyPrinted ? "\n  " : "";
     source += R"(<rect width="1" height="1"/>)";
   }
@@ -4427,14 +4426,15 @@ TEST(EditorShellTest, LoadFailureNoticeShowsTheProblemInTheSourcePane) {
 }
 
 TEST(EditorShellTest, LoadFailureNoticeNamesTheElementLimitOrTheParseError) {
-  EXPECT_EQ(internal::DocumentLoadFailureNoticeFor("Maximum element count exceeded", 4097),
-            (internal::DocumentLoadFailureNotice{
-                .title = "This document is too large to open",
-                .detail = "The editor loads up to 8,192 elements, text runs and comments, and this "
-                          "file passes that limit at line 4,097."}));
+  EXPECT_EQ(
+      internal::DocumentLoadFailureNoticeFor("Maximum element count exceeded", 4097),
+      (internal::DocumentLoadFailureNotice{
+          .title = "This document is too large to open",
+          .detail = "The editor loads up to 65,536 elements, text runs and comments, and this "
+                    "file passes that limit at line 4,097."}));
   EXPECT_EQ(
       internal::DocumentLoadFailureNoticeFor("Maximum element count exceeded", std::nullopt).detail,
-      "The editor loads up to 8,192 elements, text runs and comments.");
+      "The editor loads up to 65,536 elements, text runs and comments.");
   EXPECT_EQ(internal::DocumentLoadFailureNoticeFor("Mismatched closing tag", 3),
             (internal::DocumentLoadFailureNotice{.title = "This document could not be opened",
                                                  .detail = "Mismatched closing tag on line 3."}));

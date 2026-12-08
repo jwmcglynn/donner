@@ -12287,7 +12287,7 @@ std::string WithThousandsSeparators(std::size_t value) {
 DocumentLoadFailureNotice DocumentLoadFailureNoticeFor(std::string_view reason,
                                                        std::optional<std::size_t> line) {
   if (reason == "Maximum element count exceeded") {
-    // The limit counts every XML tree node, so whitespace between elements and comments count too.
+    // The limit counts elements, non-whitespace text runs, and comments.
     std::string detail = "The editor loads up to " +
                          WithThousandsSeparators(EditorParseOptions().maximumTreeNodes) +
                          " elements, text runs and comments";
