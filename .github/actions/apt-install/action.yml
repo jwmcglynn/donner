@@ -33,7 +33,7 @@ inputs:
       Per-attempt wall clock limit, as a `timeout(1)` duration. Generous on
       purpose: exceeding it means apt is stuck, not merely slow.
     required: false
-    default: "15m"
+    default: "8m"
   retry-wait-seconds:
     description: Seconds to wait between attempts.
     required: false
@@ -84,16 +84,19 @@ runs:
         export DEBIAN_FRONTEND=noninteractive
 
         attempt=1
+        mirrors_file="${APT_MIRRORS_FILE:-/etc/apt/apt-mirrors.txt}"
         while true; do
           echo "::group::apt attempt ${attempt} of ${APT_ATTEMPTS}"
           status=0
           # `timeout` signals the process group it started, which this shell
           # owns, so a stuck mirror is bounded without any cross-user kill.
           timeout --signal=TERM --kill-after=30s "$APT_ATTEMPT_TIMEOUT" \
-            sudo -E apt-get -o Acquire::Retries=3 update || status=$?
+            sudo -E apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 \
+              -o Acquire::https::Timeout=15 update || status=$?
           if [ "$status" -eq 0 ]; then
             timeout --signal=TERM --kill-after=30s "$APT_ATTEMPT_TIMEOUT" \
-              sudo -E apt-get -o Acquire::Retries=3 install -y ${recommends[@]+"${recommends[@]}"} \
+              sudo -E apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 \
+                -o Acquire::https::Timeout=15 install -y ${recommends[@]+"${recommends[@]}"} \
                 "${packages[@]}" || status=$?
           fi
           echo "::endgroup::"
@@ -109,6 +112,16 @@ runs:
           fi
 
           echo "apt-install: attempt ${attempt} failed with status ${status}; retrying in ${APT_RETRY_WAIT}s" >&2
+          sudo -E dpkg --configure -a || true
+          if [ -f "$mirrors_file" ]; then
+            filtered_mirrors="$(grep -Ev '(://|\.)(ec2|azure)\.archive\.ubuntu\.com' "$mirrors_file" || true)"
+            if printf '%s\n' "$filtered_mirrors" | grep -Eq '^https?://'; then
+              if ! printf '%s\n' "$filtered_mirrors" | cmp -s - "$mirrors_file"; then
+                printf '%s\n' "$filtered_mirrors" | sudo tee "$mirrors_file" >/dev/null
+                echo "apt-install: switched ${mirrors_file} off regional cloud mirror for retry" >&2
+              fi
+            fi
+          fi
           sleep "$APT_RETRY_WAIT"
           attempt=$((attempt + 1))
         done

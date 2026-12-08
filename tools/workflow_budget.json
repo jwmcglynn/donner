@@ -1,6 +1,6 @@
 {
   "tree": {
-    "lines": 5277,
+    "lines": 5290,
     "comment_lines": 543,
     "multiline_runs": 66,
     "longest_run": 194,
@@ -185,10 +185,10 @@
       "longest_if": 75
     },
     ".github/actions/apt-install/action.yml": {
-      "lines": 114,
+      "lines": 127,
       "comment_lines": 15,
       "multiline_runs": 1,
-      "longest_run": 54,
+      "longest_run": 67,
       "run_expressions": 0,
       "longest_if": 0
     },

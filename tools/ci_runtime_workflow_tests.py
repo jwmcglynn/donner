@@ -1913,8 +1913,18 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
                                         timeout=test_timing.STALL_GUARD_SECONDS)
                 return result, [json.loads(line) for line in calls.read_text().splitlines()]
 
-            update = ["-o", "Acquire::Retries=3", "update"]
-            install = ["-o", "Acquire::Retries=3", "install", "-y"]
+            update = [
+                "-o", "Acquire::Retries=3",
+                "-o", "Acquire::http::Timeout=15",
+                "-o", "Acquire::https::Timeout=15",
+                "update",
+            ]
+            install = [
+                "-o", "Acquire::Retries=3",
+                "-o", "Acquire::http::Timeout=15",
+                "-o", "Acquire::https::Timeout=15",
+                "install", "-y",
+            ]
             packages = ["graphviz", "fonts-liberation2"]
             for recommends, expected in (
                     ("false", install + ["--no-install-recommends"] + packages),
@@ -1927,6 +1937,104 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("install-recommends must be true or false", result.stderr)
             self.assertEqual(recorded, [])
+
+    def test_shared_apt_action_repairs_dpkg_and_drops_cloud_mirrors_on_retry(self):
+        """A failed attempt repairs dpkg and fails over off regional cloud mirrors when fallbacks exist."""
+        script = textwrap.dedent(self.apt_install.split("      run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            stubs = Path(temp) / "bin"
+            stubs.mkdir()
+            calls = Path(temp) / "calls.jsonl"
+            attempt_marker = Path(temp) / "install_attempts"
+            apt_stub = stubs / "apt_stub.py"
+            apt_stub.write_text(
+                "import json, os, pathlib, sys\n"
+                "with open(os.environ['CAPTURE'], 'a', encoding='utf-8') as capture:\n"
+                "    capture.write(json.dumps(['apt-get'] + sys.argv[1:]) + '\\n')\n"
+                "if 'install' in sys.argv:\n"
+                "    marker = pathlib.Path(os.environ['ATTEMPT_MARKER'])\n"
+                "    count = int(marker.read_text()) if marker.exists() else 0\n"
+                "    marker.write_text(str(count + 1))\n"
+                "    if count == 0:\n"
+                "        sys.exit(124)\n",
+                encoding="utf-8",
+            )
+            dpkg_stub = stubs / "dpkg_stub.py"
+            dpkg_stub.write_text(
+                "import json, os, sys\n"
+                "with open(os.environ['CAPTURE'], 'a', encoding='utf-8') as capture:\n"
+                "    capture.write(json.dumps(['dpkg'] + sys.argv[1:]) + '\\n')\n",
+                encoding="utf-8",
+            )
+            for name, body in (
+                    ("sudo", '[ "$1" = -E ] && shift\nexec "$@"\n'),
+                    ("timeout", 'shift 3\nexec "$@"\n'),
+                    ("sleep", "exit 0\n")):
+                path = stubs / name
+                path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+                path.chmod(0o755)
+            write_python_stand_in(stubs / "apt-get", apt_stub)
+            write_python_stand_in(stubs / "dpkg", dpkg_stub)
+            for tool in ("tr", "grep", "cmp", "tee"):
+                os.symlink(shutil.which(tool), stubs / tool)
+
+            def run_with_mirrors(mirrors_content):
+                calls.write_text("", encoding="utf-8")
+                if attempt_marker.exists():
+                    attempt_marker.unlink()
+                mirrors = Path(temp) / "apt-mirrors.txt"
+                mirrors.write_text(mirrors_content, encoding="utf-8")
+                env = dict(
+                    os.environ,
+                    PATH=str(stubs),
+                    CAPTURE=str(calls),
+                    ATTEMPT_MARKER=str(attempt_marker),
+                    APT_MIRRORS_FILE=str(mirrors),
+                    APT_PACKAGES="mesa-vulkan-drivers",
+                    APT_ATTEMPTS="2",
+                    APT_ATTEMPT_TIMEOUT="8m",
+                    APT_RETRY_WAIT="0",
+                    APT_INSTALL_RECOMMENDS="false",
+                )
+                result = subprocess.run(
+                    ["/bin/bash", "-c", script],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=test_timing.STALL_GUARD_SECONDS,
+                )
+                return result, mirrors.read_text(encoding="utf-8"), [
+                    json.loads(line) for line in calls.read_text().splitlines()
+                ]
+
+            with_fallback = (
+                "http://us-west-2.ec2.archive.ubuntu.com/ubuntu/\tpriority:1\n"
+                "http://archive.ubuntu.com/ubuntu/\n"
+                "http://security.ubuntu.com/ubuntu/\n"
+            )
+            result, updated_mirrors, recorded = run_with_mirrors(with_fallback)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(["dpkg", "--configure", "-a"], recorded)
+            self.assertNotIn("ec2.archive.ubuntu.com", updated_mirrors)
+            self.assertIn("http://archive.ubuntu.com/ubuntu/", updated_mirrors)
+            self.assertIn("http://security.ubuntu.com/ubuntu/", updated_mirrors)
+            self.assertIn("switched", result.stderr)
+
+            with_azure = (
+                "http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n"
+                "http://archive.ubuntu.com/ubuntu/\n"
+                "http://security.ubuntu.com/ubuntu/\n"
+            )
+            result, updated_azure, _ = run_with_mirrors(with_azure)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("azure.archive.ubuntu.com", updated_azure)
+            self.assertIn("http://archive.ubuntu.com/ubuntu/", updated_azure)
+
+            cloud_only = "http://us-west-2.ec2.archive.ubuntu.com/ubuntu/\tpriority:1\n"
+            result, preserved_mirrors, _ = run_with_mirrors(cloud_only)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(preserved_mirrors, cloud_only)
 
     def test_cmake_cache_qualification_artifacts_are_attempt_scoped(self):
         producer = self._job_body("cmake-cache-producer", self.cmake)
