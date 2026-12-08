@@ -200,6 +200,29 @@ end_of_record
         self.assertEqual([file.source_file for file in metrics.files],
                          ["donner/base/Foo.cc", "donner/base/Missing.cc"])
 
+    def test_collect_lcov_metrics_rejects_disjoint_reference_files(self) -> None:
+        report = self._write_report(
+            """\
+SF:donner/base/Foo.cc
+DA:10,1
+end_of_record
+"""
+        )
+        reference_json = self._write_json(
+            _report_endpoint_response(
+                [{"name": "other/tree/Bar.cc", "line_coverage": [[10, 1]]}]
+            )
+        )
+
+        with self.assertRaises(lcov_metrics.CoverageInputError) as context:
+            lcov_metrics.collect_lcov_metrics(
+                report, reference_lines=lcov_metrics.load_codecov_reference_lines(reference_json)
+            )
+
+        self.assertIn("shares no files", str(context.exception))
+        self.assertIn("other/tree/Bar.cc", str(context.exception))
+        self.assertIn("donner/base/Foo.cc", str(context.exception))
+
     def _write_report(self, contents: str) -> Path:
         report = Path(self._tmpdir.name) / "report.dat"
         report.write_text(contents, encoding="utf-8")
@@ -326,6 +349,9 @@ class LcovMetricsCommandLineTest(unittest.TestCase):
                 ]
             ),
             "file name without line_coverage": _report_endpoint_response([{"name": injected}]),
+            "disjoint file name": _report_endpoint_response(
+                [{"name": injected, "line_coverage": [[10, 0]]}]
+            ),
         }
         for name, payload in cases.items():
             with self.subTest(name):
@@ -414,6 +440,75 @@ class LcovMetricsCommandLineTest(unittest.TestCase):
                 result = self._run("--codecov-reference-json", str(reference))
 
                 self._assert_rejected(result, str(reference), diagnostic)
+
+    def test_disjoint_reference_files_are_rejected(self) -> None:
+        cases = {
+            "different path prefix (leading dot-slash)": [
+                {"name": "./donner/base/Foo.cc", "line_coverage": [[10, 1], [11, 1]]}
+            ],
+            "different path prefix (parent directory)": [
+                {"name": "src/donner/base/Foo.cc", "line_coverage": [[10, 1], [11, 1]]}
+            ],
+            "completely different tree": [
+                {"name": "other/pkg/Bar.cc", "line_coverage": [[1, 1]]},
+                {"name": "other/pkg/Baz.cc", "line_coverage": [[2, 0]]},
+            ],
+        }
+        option_sets = {
+            "text": [],
+            "json": ["--json"],
+        }
+        for name, files in cases.items():
+            for options_name, options in option_sets.items():
+                with self.subTest(name, options=options_name):
+                    reference = self._write_reference(_report_endpoint_response(files))
+
+                    result = self._run(*options, "--codecov-reference-json", str(reference))
+
+                    self._assert_rejected(
+                        result,
+                        str(reference),
+                        str(self._report),
+                        "shares no files",
+                        "donner/base/Foo.cc",
+                    )
+
+    def test_partial_overlap_and_legitimate_zero_coverage_are_accepted(self) -> None:
+        with self.subTest("partial file overlap"):
+            reference = self._write_reference(
+                _report_endpoint_response(
+                    [
+                        {"name": "donner/base/Foo.cc", "line_coverage": [[10, 1]]},
+                        {"name": "donner/base/Missing.cc", "line_coverage": [[20, 1]]},
+                    ]
+                )
+            )
+
+            result = self._run("--json", "--codecov-reference-json", str(reference))
+
+            self.assertEqual(result.returncode, 0, self._describe(result))
+            summary = json.loads(result.stdout)
+            self.assertEqual(summary["codecov_lines"]["hits"], 1)
+            self.assertEqual(summary["codecov_lines"]["misses"], 1)
+            self.assertEqual(summary["codecov_lines"]["total"], 2)
+
+        with self.subTest("full overlap with zero hits"):
+            self._report.write_text(
+                "SF:donner/base/Foo.cc\nDA:10,0\nend_of_record\n", encoding="utf-8"
+            )
+            reference = self._write_reference(
+                _report_endpoint_response(
+                    [{"name": "donner/base/Foo.cc", "line_coverage": [[10, 1]]}]
+                )
+            )
+
+            result = self._run("--json", "--codecov-reference-json", str(reference))
+
+            self.assertEqual(result.returncode, 0, self._describe(result))
+            summary = json.loads(result.stdout)
+            self.assertEqual(summary["codecov_lines"]["hits"], 0)
+            self.assertEqual(summary["codecov_lines"]["misses"], 1)
+            self.assertEqual(summary["codecov_lines"]["percent"], 0.0)
 
     def test_unreadable_reference_is_rejected(self) -> None:
         missing = self._root / "missing-codecov.json"

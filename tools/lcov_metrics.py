@@ -17,7 +17,7 @@ import json
 from math import ceil
 from pathlib import Path
 import sys
-from typing import Any, Callable
+from typing import Any, Callable, Collection
 
 
 @dataclass(frozen=True)
@@ -101,82 +101,142 @@ class LcovMetrics:
     branches: CoverageCounts
 
 
+@dataclass
+class _LcovRecord:
+    source_file: str
+    line_hits: dict[int, int] = field(default_factory=dict)
+    branch_hits_by_line: dict[int, list[int]] = field(default_factory=dict)
+
+
 def collect_lcov_metrics(
-    path: Path, reference_lines: dict[str, set[int]] | None = None
+    path: Path,
+    reference_lines: dict[str, set[int]] | None = None,
+    reference_path: Path | None = None,
 ) -> LcovMetrics:
     """Collect line and branch coverage counters from an LCOV report."""
-    files: list[FileCoverage] = []
-    source_file: str | None = None
-    line_hits: dict[int, int] = {}
-    branch_hits_by_line: dict[int, list[int]] = {}
-    seen_reference_files: set[str] = set()
+    records, local_da_records = _read_lcov_records(path)
+    if reference_lines is None:
+        files = [_build_file_coverage(record) for record in records]
+    else:
+        files = _apply_reference_lines(
+            records, local_da_records, path, reference_lines, reference_path
+        )
+    return _summarize_file_coverage(files)
 
-    def flush_record() -> None:
-        nonlocal source_file, line_hits, branch_hits_by_line, seen_reference_files
-        if source_file is not None:
-            if reference_lines is not None:
-                expected_lines = reference_lines.get(source_file)
-                if expected_lines is None:
-                    source_file = None
-                    line_hits = {}
-                    branch_hits_by_line = {}
-                    return
 
-                seen_reference_files.add(source_file)
-                line_hits = {
-                    line_no: line_hits.get(line_no, 0) for line_no in sorted(expected_lines)
-                }
-                branch_hits_by_line = {
-                    line_no: hits
-                    for line_no, hits in branch_hits_by_line.items()
-                    if line_no in expected_lines
-                }
-
-            line_counts = _collect_line_counts(line_hits)
-            codecov_line_counts = _collect_codecov_line_counts(line_hits, branch_hits_by_line)
-            branch_counts = _collect_branch_counts(branch_hits_by_line)
-            files.append(
-                FileCoverage(
-                    source_file=source_file,
-                    lines=line_counts,
-                    codecov_lines=codecov_line_counts,
-                    branches=branch_counts,
-                )
-            )
-        source_file = None
-        line_hits = {}
-        branch_hits_by_line = {}
-
+def _read_lcov_records(path: Path) -> tuple[list[_LcovRecord], int]:
+    records: list[_LcovRecord] = []
+    current: _LcovRecord | None = None
+    local_da_records = 0
     with path.open(encoding="utf-8", errors="replace") as lcov_file:
         for raw_line in lcov_file:
-            line = raw_line.rstrip("\n")
-            if line.startswith("SF:"):
-                flush_record()
-                source_file = line[3:]
-            elif line.startswith("DA:"):
-                line_no, hit_count = _parse_da(line)
-                if line_no is not None:
-                    line_hits[line_no] = hit_count
-            elif line.startswith("BRDA:"):
-                line_no, hit_count = _parse_brda(line)
-                if line_no is not None:
-                    branch_hits_by_line.setdefault(line_no, []).append(hit_count)
-            elif line == "end_of_record":
-                flush_record()
+            current, da_added = _consume_lcov_line(raw_line.rstrip("\n"), current, records)
+            local_da_records += da_added
+    if current is not None:
+        records.append(current)
+    return records, local_da_records
 
-    flush_record()
-    if reference_lines is not None:
-        for reference_file in sorted(set(reference_lines) - seen_reference_files):
-            line_hits = {line_no: 0 for line_no in sorted(reference_lines[reference_file])}
-            files.append(
-                FileCoverage(
-                    source_file=reference_file,
-                    lines=_collect_line_counts(line_hits),
-                    codecov_lines=_collect_codecov_line_counts(line_hits, {}),
-                    branches=CoverageCounts(),
-                )
-            )
 
+def _consume_lcov_line(
+    line: str, current: _LcovRecord | None, records: list[_LcovRecord]
+) -> tuple[_LcovRecord | None, int]:
+    if line.startswith("SF:"):
+        if current is not None:
+            records.append(current)
+        return _LcovRecord(source_file=line[3:]), 0
+    if line == "end_of_record":
+        if current is not None:
+            records.append(current)
+        return None, 0
+    if line.startswith("DA:"):
+        line_no, hit_count = _parse_da(line)
+        if line_no is None:
+            return current, 0
+        if current is not None:
+            current.line_hits[line_no] = hit_count
+        return current, 1
+    if line.startswith("BRDA:") and current is not None:
+        line_no, hit_count = _parse_brda(line)
+        if line_no is not None:
+            current.branch_hits_by_line.setdefault(line_no, []).append(hit_count)
+    return current, 0
+
+
+def _apply_reference_lines(
+    records: list[_LcovRecord],
+    local_da_records: int,
+    path: Path,
+    reference_lines: dict[str, set[int]],
+    reference_path: Path | None,
+) -> list[FileCoverage]:
+    files: list[FileCoverage] = []
+    seen_local_files: set[str] = set()
+    seen_reference_files: set[str] = set()
+    for record in records:
+        seen_local_files.add(record.source_file)
+        expected_lines = reference_lines.get(record.source_file)
+        if expected_lines is None:
+            continue
+        seen_reference_files.add(record.source_file)
+        files.append(_build_file_coverage(record, expected_lines))
+
+    if reference_lines and local_da_records > 0 and not seen_reference_files:
+        _raise_disjoint_reference_error(path, seen_local_files, reference_lines, reference_path)
+
+    for reference_file in sorted(set(reference_lines) - seen_reference_files):
+        files.append(_build_unseen_reference_file(reference_file, reference_lines[reference_file]))
+    return files
+
+
+def _raise_disjoint_reference_error(
+    path: Path,
+    seen_local_files: set[str],
+    reference_lines: dict[str, set[int]],
+    reference_path: Path | None,
+) -> None:
+    ref_label = (
+        f"Codecov reference {reference_path}"
+        if reference_path is not None
+        else "Codecov reference"
+    )
+    raise CoverageInputError(
+        f"{ref_label} ({_format_file_count(reference_lines)}) shares no files with "
+        f"coverage report {path} ({_format_file_count(seen_local_files)}); "
+        "check that both use the same repository and path prefix"
+    )
+
+
+def _build_file_coverage(
+    record: _LcovRecord, expected_lines: set[int] | None = None
+) -> FileCoverage:
+    line_hits = record.line_hits
+    branch_hits_by_line = record.branch_hits_by_line
+    if expected_lines is not None:
+        line_hits = {line_no: line_hits.get(line_no, 0) for line_no in sorted(expected_lines)}
+        branch_hits_by_line = {
+            line_no: hits
+            for line_no, hits in branch_hits_by_line.items()
+            if line_no in expected_lines
+        }
+    return FileCoverage(
+        source_file=record.source_file,
+        lines=_collect_line_counts(line_hits),
+        codecov_lines=_collect_codecov_line_counts(line_hits, branch_hits_by_line),
+        branches=_collect_branch_counts(branch_hits_by_line),
+    )
+
+
+def _build_unseen_reference_file(source_file: str, expected_lines: set[int]) -> FileCoverage:
+    line_hits = {line_no: 0 for line_no in sorted(expected_lines)}
+    return FileCoverage(
+        source_file=source_file,
+        lines=_collect_line_counts(line_hits),
+        codecov_lines=_collect_codecov_line_counts(line_hits, {}),
+        branches=CoverageCounts(),
+    )
+
+
+def _summarize_file_coverage(files: list[FileCoverage]) -> LcovMetrics:
     return LcovMetrics(
         files=files,
         lines=CoverageCounts(
@@ -310,6 +370,15 @@ def _quote(value: Any) -> str:
     except (TypeError, ValueError, RecursionError):
         return f"<{type(value).__name__}>"
     return text if len(text) <= _QUOTE_LIMIT else text[: _QUOTE_LIMIT - 3] + "..."
+
+
+def _format_file_count(files: Collection[str]) -> str:
+    """Format a file count with a safely quoted example path for diagnostics."""
+    count = len(files)
+    noun = "file" if count == 1 else "files"
+    if count == 0:
+        return "0 files"
+    return f"{count} {noun}, e.g. {_quote(min(files))}"
 
 
 def require_line_universe(metrics: LcovMetrics, report: Path) -> None:
@@ -572,7 +641,11 @@ def main() -> int:
             else None
         )
         try:
-            metrics = collect_lcov_metrics(args.report, reference_lines=reference_lines)
+            metrics = collect_lcov_metrics(
+                args.report,
+                reference_lines=reference_lines,
+                reference_path=args.codecov_reference_json,
+            )
         except FileNotFoundError:
             raise CoverageInputError(f"Coverage report not found: {args.report}") from None
         require_line_universe(metrics, args.report)
