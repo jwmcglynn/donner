@@ -66,6 +66,24 @@ bool RasterOutgrows(const CompositorLayer::AdmissionRaster& raster,
          raster.contentScale > admitted.contentScale * (1.0 + kScaleTolerance);
 }
 
+/// True when @p a and @p b have the same canvas size and content scale within tolerance.
+bool SameAdmissionRaster(const CompositorLayer::AdmissionRaster& a,
+                         const CompositorLayer::AdmissionRaster& b) {
+  return !RasterOutgrows(a, b) && !RasterOutgrows(b, a);
+}
+
+/// True when @p admitted has recorded a settled post-admission memory baseline and the current
+/// retained pixel bytes have grown past it.
+bool RetainedMemoryExceedsSettledAdmission(const CompositorLayer::AdmissionRaster& admitted,
+                                           size_t retainedBytes, size_t heapBitmapBytes) {
+  if (!admitted.settledRetainedBytes.has_value()) {
+    return false;
+  }
+  return retainedBytes > *admitted.settledRetainedBytes ||
+         (admitted.settledHeapBitmapBytes.has_value() &&
+          heapBitmapBytes > *admitted.settledHeapBitmapBytes);
+}
+
 struct UnrenderedChangeSummary {
   bool hadUnrenderedChanges = false;
   bool needsFullRebuild = false;
@@ -931,9 +949,18 @@ bool CompositorController::interactionBoundsMayHaveChanged(Registry& registry,
   });
 }
 
+void CompositorController::clearCachedRefusalIfDocumentChanged(bool documentNeedsPrepare) {
+  if (!documentNeedsPrepare) {
+    return;
+  }
+  failedExclusiveInteractionRoot_ = entt::null;
+  failedExclusiveCanvasSize_ = Vector2i::Zero();
+}
+
 void CompositorController::withdrawOutgrownAdmissions(Registry& registry,
                                                       const RenderViewport& viewport,
-                                                      const Transform2d& surfaceFromCanvas) {
+                                                      const Transform2d& surfaceFromCanvas,
+                                                      const ResolveOptions& resolveOptions) {
   const CompositorLayer::AdmissionRaster raster{.canvasSize = BitmapDimensionsForViewport(viewport),
                                                 .contentScale = ContentScale(surfaceFromCanvas)};
   std::vector<Entity> outgrown;
@@ -944,17 +971,179 @@ void CompositorController::withdrawOutgrownAdmissions(Registry& registry,
       outgrown.push_back(layer.entity());
     }
   }
-  if (outgrown.empty()) {
-    return;
+  if (!outgrown.empty()) {
+    // The raster change already marked every tile dirty; only the layer set changes here.
+    for (const Entity entity : outgrown) {
+      activeHints_.erase(entity);
+      pendingDemotions_.erase(entity);
+      clearTransientInteractionOwner(entity);
+    }
+    resolveLayerAssignments(registry, resolveOptions);
+    reconcileLayers(registry);
   }
-  // The raster change already marked every tile dirty; only the layer set changes here.
-  for (const Entity entity : outgrown) {
+  static_cast<void>(
+      withdrawMemoryGrownAdmissions(registry, viewport, surfaceFromCanvas, resolveOptions));
+}
+
+bool CompositorController::withdrawMemoryGrownAdmissions(Registry& registry,
+                                                         const RenderViewport& viewport,
+                                                         const Transform2d& surfaceFromCanvas,
+                                                         const ResolveOptions& resolveOptions) {
+  if (!retainedMemoryAtBudget()) {
+    return false;
+  }
+  const CompositorLayer::AdmissionRaster raster{.canvasSize = BitmapDimensionsForViewport(viewport),
+                                                .contentScale = ContentScale(surfaceFromCanvas)};
+  const BitmapMemoryBreakdown breakdown = bitmapMemoryBreakdown();
+  const size_t heapBitmapBytes = breakdown.segmentBitmapBytes + breakdown.layerBitmapBytes;
+  const size_t retainedBytes =
+      heapBitmapBytes + breakdown.segmentTextureBytes + breakdown.layerTextureBytes;
+
+  std::vector<Entity> withdrawn;
+  for (CompositorLayer& layer : layers_) {
+    const bool eligible = layer.admissionRaster().has_value() &&
+                          activeHints_.contains(layer.entity()) &&
+                          !RasterOutgrows(raster, *layer.admissionRaster()) &&
+                          RetainedMemoryExceedsSettledAdmission(*layer.admissionRaster(),
+                                                                retainedBytes, heapBitmapBytes);
+    if (eligible) {
+      layer.markDirty();
+      layer.setAdmissionRaster(std::nullopt);
+      withdrawn.push_back(layer.entity());
+    }
+  }
+  if (withdrawn.empty()) {
+    return false;
+  }
+  for (const Entity entity : withdrawn) {
     activeHints_.erase(entity);
     pendingDemotions_.erase(entity);
     clearTransientInteractionOwner(entity);
+    failedExclusiveInteractionRoot_ = entity;
+    failedExclusiveCanvasSize_ = raster.canvasSize;
+    failedExclusiveSurfaceFromCanvas_ = surfaceFromCanvas;
+    failedInteractionRefusalReason_ = PromoteRefusalReason::MemoryLimit;
   }
-  resolveLayerAssignments(registry);
+  resolveLayerAssignments(registry, resolveOptions);
   reconcileLayers(registry);
+  splitStaticLayersEntity_ = entt::null;
+  splitStaticLayersViewport_ = Vector2i::Zero();
+  return true;
+}
+
+void CompositorController::rasterizeAfterAdmissionWithdrawal(const RenderViewport& viewport,
+                                                             const Transform2d& surfaceFromCanvas,
+                                                             const Vector2i& currentCanvasSize) {
+  for (auto& layer : layers_) {
+    const bool immediateDragReuse = CanReuseImmediateDragLayer(layer, /*rootDirty=*/false);
+    const bool needsRaster =
+        (layer.isDirty() || layer.isImmediate() || !layer.hasRenderablePayload()) &&
+        !immediateDragReuse;
+    if (!needsRaster) {
+      continue;
+    }
+    if (isCancelled()) {
+      return;
+    }
+    rasterizeLayer(layer, viewport, surfaceFromCanvas);
+    if (layer.isImmediate()) {
+      lastRenderFrameStats_.immediateRasterizeMs += layer.lastRasterizeMs();
+      ++lastRenderFrameStats_.immediateTileCount;
+    } else {
+      lastRenderFrameStats_.cachedRasterizeMs += layer.lastRasterizeMs();
+      ++lastRenderFrameStats_.cachedTileCount;
+    }
+  }
+  releaseLayerPayloadsOfAnotherRaster(currentCanvasSize, surfaceFromCanvas);
+  if (isCancelled()) {
+    return;
+  }
+  static_cast<void>(resyncSegmentsToLayerSet(currentCanvasSize, surfaceFromCanvas));
+  rasterizeDirtyStaticSegments(viewport, surfaceFromCanvas);
+}
+
+void CompositorController::updateSplitStaticLayersTarget(const Vector2i& currentCanvasSize) {
+  uint32_t liveHints = 0;
+  Entity liveDragCandidate = entt::null;
+  for (const auto& [hintEntity, hint] : activeHints_) {
+    if (pendingDemotions_.contains(hintEntity)) {
+      continue;
+    }
+    ++liveHints;
+    liveDragCandidate = hintEntity;
+  }
+  if (liveHints == 1 && findLayer(liveDragCandidate) != nullptr) {
+    splitStaticLayersEntity_ = liveDragCandidate;
+    splitStaticLayersViewport_ = currentCanvasSize;
+  } else {
+    splitStaticLayersEntity_ = entt::null;
+    splitStaticLayersViewport_ = Vector2i::Zero();
+  }
+}
+
+void CompositorController::recordSettledAdmissionMemory(const RenderViewport& viewport,
+                                                        const Transform2d& surfaceFromCanvas) {
+  if (isCancelled() || !hasCompleteTileSetForPresentation()) {
+    return;
+  }
+  const CompositorLayer::AdmissionRaster raster{.canvasSize = BitmapDimensionsForViewport(viewport),
+                                                .contentScale = ContentScale(surfaceFromCanvas)};
+  const BitmapMemoryBreakdown breakdown = bitmapMemoryBreakdown();
+  const size_t heapBitmapBytes = breakdown.segmentBitmapBytes + breakdown.layerBitmapBytes;
+  const size_t retainedBytes =
+      heapBitmapBytes + breakdown.segmentTextureBytes + breakdown.layerTextureBytes;
+
+  for (CompositorLayer& layer : layers_) {
+    const bool matchesRaster = layer.admissionRaster().has_value() &&
+                               activeHints_.contains(layer.entity()) &&
+                               SameAdmissionRaster(raster, *layer.admissionRaster());
+    if (!matchesRaster) {
+      continue;
+    }
+    CompositorLayer::AdmissionRaster updated = *layer.admissionRaster();
+    updated.settledRetainedBytes = updated.settledRetainedBytes.has_value()
+                                       ? std::min(*updated.settledRetainedBytes, retainedBytes)
+                                       : retainedBytes;
+    updated.settledHeapBitmapBytes =
+        updated.settledHeapBitmapBytes.has_value()
+            ? std::min(*updated.settledHeapBitmapBytes, heapBitmapBytes)
+            : heapBitmapBytes;
+    layer.setAdmissionRaster(updated);
+  }
+}
+
+void CompositorController::finishFrameAfterStaticSegments(Registry& registry,
+                                                          const RenderViewport& viewport,
+                                                          const Transform2d& surfaceFromCanvas,
+                                                          const ResolveOptions& resolveOptions,
+                                                          const Vector2i& currentCanvasSize) {
+  // A pan or DOM edit at a fixed canvas size and content scale only materializes new tiles during
+  // the rasterize passes above. Re-check settled interaction admissions now so promotions whose
+  // retained tile set grew past the budget are withdrawn in the same frame and composed cleanly.
+  if (!isCancelled() &&
+      withdrawMemoryGrownAdmissions(registry, viewport, surfaceFromCanvas, resolveOptions)) {
+    if (layers_.empty()) {
+      renderAfterLastLayerRemoved(viewport, surfaceFromCanvas);
+      return;
+    }
+    rasterizeAfterAdmissionWithdrawal(viewport, surfaceFromCanvas, currentCanvasSize);
+    if (isCancelled()) {
+      return;
+    }
+  }
+
+  updateSplitStaticLayersTarget(currentCanvasSize);
+
+  {
+    ZoneScopedN("Compositor::composeLayers");
+    composeLayers(viewport, surfaceFromCanvas);
+  }
+
+  recordSettledAdmissionMemory(viewport, surfaceFromCanvas);
+
+  if (config_.verifyPixelIdentity) {
+    verifyComposedPixelIdentity(viewport, surfaceFromCanvas);
+  }
 }
 
 bool CompositorController::shouldRecheckInteractionHints(
@@ -2778,6 +2967,10 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   if (needsFullRebuild) {
     rootDirty_ = true;
   }
+  // A document edit can reduce retained memory or change element bounds, so clear any cached
+  // refusal before either the empty-layer early return or active-hint re-evaluation.
+  const bool documentNeedsPrepare = !documentPrepared_ || documentDirty || rootDirty_;
+  clearCachedRefusalIfDocumentChanged(documentNeedsPrepare);
 
   // If no promoted layers yet, take the simple full-render path. This
   // runs `prepareDocumentForRendering` through the guarded live-document draw,
@@ -2804,7 +2997,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // more aggressive "invalidate all caches" path used on full-tree
   // rebuilds; individual entity dirty flags now flow through
   // `consumeDirtyFlags` for precise per-layer invalidation.
-  if (!documentPrepared_ || documentDirty || rootDirty_) {
+  if (documentNeedsPrepare) {
     ZoneScopedN("Compositor::prepareDocumentPath");
     ParseWarningSink warningSink;
     {
@@ -2842,7 +3035,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
     }
   }
 
-  withdrawOutgrownAdmissions(registry, viewport, surfaceFromCanvas);
+  withdrawOutgrownAdmissions(registry, viewport, surfaceFromCanvas, resolveOptions);
   // Promotion used the preceding overview raster. Recheck complete selected-object geometry
   // against this frame's zoom before allocating any tiles, and restore owning tiles now if it
   // no longer fits. The old complete frame remains presentable until this frame is ready.
@@ -3053,54 +3246,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
     rasterizeDirtyStaticSegments(viewport, surfaceFromCanvas);
   }
 
-  // In the single-drag-target split path, publish the editor-facing
-  // bg/fg bitmaps. For `N=1` (just the drag layer promoted) they're
-  // exactly the two cached segments - no composite needed. For `N>1`
-  // (mandatory filter / bucket layers live alongside the drag target)
-  // The compositor no longer pre-flattens
-  // segments + non-drag layers into bg/fg bitmaps. The editor reads
-  // segments and layers directly via `snapshotTilesForUpload`, so the
-  // only state we maintain here is *which* entity is the active drag
-  // target. The tile snapshot uses `splitStaticLayersEntity_` to set
-  // each tile's `isDragTarget` flag, which in turn drives the worker's
-  // `dragTranslationDoc` extraction (`canvasFromBitmap` translation in
-  // doc units).
-  //
-  // Hysteresis wrinkle: pending-demotion entries stay in `activeHints_` for
-  // the hysteresis window, so a naive `activeHints_.size() == 1`
-  // check would fall to `entt::null` whenever the user is mid-switch
-  // between drag targets - dragTranslationDoc on the live tile would
-  // stay at zero for the whole window (~30 frames; on a slow-path
-  // worker at 4fps that's ~7s of "content stays put while overlay
-  // tracks the cursor"). Count only entries NOT in
-  // `pendingDemotions_` so the live drag target keeps its
-  // `isDragTarget` flag.
-  uint32_t liveHints = 0;
-  Entity liveDragCandidate = entt::null;
-  for (const auto& [hintEntity, hint] : activeHints_) {
-    if (pendingDemotions_.contains(hintEntity)) {
-      continue;
-    }
-    ++liveHints;
-    liveDragCandidate = hintEntity;
-  }
-  if (liveHints == 1 && findLayer(liveDragCandidate) != nullptr) {
-    splitStaticLayersEntity_ = liveDragCandidate;
-    splitStaticLayersViewport_ = currentCanvasSize;
-  } else {
-    splitStaticLayersEntity_ = entt::null;
-    splitStaticLayersViewport_ = Vector2i::Zero();
-  }
-
-  // Compose all layers onto the main target.
-  {
-    ZoneScopedN("Compositor::composeLayers");
-    composeLayers(viewport, surfaceFromCanvas);
-  }
-
-  if (config_.verifyPixelIdentity) {
-    verifyComposedPixelIdentity(viewport, surfaceFromCanvas);
-  }
+  finishFrameAfterStaticSegments(registry, viewport, surfaceFromCanvas, resolveOptions,
+                                 currentCanvasSize);
 }
 
 namespace {

@@ -18,7 +18,9 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/RunfileGate.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGRectElement.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/compositor/CompositorControllerInternal.h"
@@ -2271,6 +2273,248 @@ TEST(CompositorGeodeSplashTest, AdmittedPromotionSurvivesSmallerFramesAndIsReadm
   RenderWholeDocumentAt(document, compositor, Vector2i(768, 512));
   EXPECT_THAT(compositor.isPromoted(entity), ::testing::IsTrue());
   EXPECT_THAT(compositor.hasCompleteTileSetForPresentation(), ::testing::IsTrue());
+}
+
+// Native admission must bound new interaction layers by what one full tile rebuild can allocate
+// (`RendererSurfaceBudget::kMaximumBytes`), using the default `CompositorConfig` with no
+// `retainedMemoryBudgetBytes` override.
+TEST(CompositorGeodeSplashTest, NativeAdmissionBoundsPromotionsByFullRebuildSurfaceBudget) {
+  std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="2048">)svg";
+  // 17 full-canvas isolated layers * (2048 * 2048 * 4 = 16 MiB) = 272 MiB > 256 MiB.
+  for (int i = 0; i < 17; ++i) {
+    source +=
+        R"svg(<g opacity="0.5"><rect x="0" y="0" width="2048" height="2048" fill="#123456"/></g>)svg";
+  }
+  source +=
+      R"svg(<rect id="target" x="10" y="10" width="100" height="100" fill="#ff0000"/></svg>)svg";
+
+  SVGDocument document;
+  ASSERT_NO_FATAL_FAILURE(SplashAtFullCanvasThreshold::ParseSplash(source, document));
+  document.setCanvasSize(2048, 2048);
+
+  RendererGeode renderer;
+  CompositorConfig config;
+  config.deferFirstFrameWarmup = false;
+  ASSERT_FALSE(config.retainedMemoryBudgetBytes.has_value());
+  CompositorController compositor(document, renderer, config);
+
+  RenderViewport viewport;
+  viewport.size = Vector2d(2048, 2048);
+  viewport.devicePixelRatio = 1.0;
+  // Converge across frames since a single rebuild caps at RendererSurfaceBudget::kMaximumBytes.
+  for (int frame = 0; frame < 6 && !compositor.hasCompleteTileSetForPresentation(); ++frame) {
+    compositor.renderFrame(viewport);
+  }
+  ASSERT_TRUE(compositor.hasCompleteTileSetForPresentation());
+
+  constexpr size_t kCanvasBytes = 2048u * 2048u * 4u;
+  ASSERT_GE(compositor.totalBitmapMemory() + kCanvasBytes, RendererSurfaceBudget::kMaximumBytes);
+
+  const auto target = document.querySelector("#target");
+  ASSERT_TRUE(target.has_value());
+  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  EXPECT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::Selection),
+            CompositorController::PromoteResult::MemoryLimit);
+  EXPECT_FALSE(compositor.isPromoted(targetEntity));
+
+  // Force a full rebuild (pan at fixed scale) and verify clean convergence without any
+  // interaction-layer promotion.
+  const Transform2d pan = Transform2d::Translate(1.0, 0.0);
+  for (int frame = 0; frame < 6; ++frame) {
+    compositor.renderFrame(viewport, pan);
+    if (compositor.hasCompleteTileSetForPresentation()) {
+      break;
+    }
+  }
+  EXPECT_TRUE(compositor.hasCompleteTileSetForPresentation());
+  EXPECT_FALSE(compositor.isPromoted(targetEntity));
+}
+
+// An interaction promotion admitted at a fixed canvas size and zoom must be withdrawn when a pan
+// at that same canvas size and zoom brings heavy mandatory layers onto the canvas and grows
+// retained memory past the admission budget.
+TEST(CompositorGeodeSplashTest, InteractionPromotionWithdrawnWhenPanGrowsRetainedTilesPastBudget) {
+  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200">)svg";
+  source += R"svg(<rect id="target" x="20" y="20" width="40" height="40" fill="#2244cc"/>)svg";
+  // Six off-canvas mandatory isolated layers that come onto the canvas when panned by (-600, 0).
+  for (int i = 0; i < 6; ++i) {
+    source +=
+        R"svg(<g opacity="0.5"><rect x="600" y="0" width="300" height="200" fill="#cc4422"/></g>)svg";
+  }
+  source += "</svg>";
+
+  constexpr Vector2i kCanvas(300, 200);
+  constexpr size_t kCanvasBytes =
+      static_cast<size_t>(kCanvas.x) * static_cast<size_t>(kCanvas.y) * 4u;
+  RenderViewport viewport;
+  viewport.size = Vector2d(kCanvas.x, kCanvas.y);
+  viewport.devicePixelRatio = 1.0;
+
+  SVGDocument document;
+  ASSERT_NO_FATAL_FAILURE(SplashAtFullCanvasThreshold::ParseSplash(source, document));
+  document.setCanvasSize(kCanvas.x, kCanvas.y);
+
+  RendererGeode renderer;
+  CompositorConfig config;
+  config.deferFirstFrameWarmup = false;
+  config.dynamicImmediateStaticSpans = false;
+  // Room for the sparse initial view + target promotion + frame target, but not the 6 panned-in
+  // full-canvas isolated layers (~6 * kCanvasBytes).
+  config.retainedMemoryBudgetBytes = 4u * kCanvasBytes;
+  CompositorController compositor(document, renderer, config);
+
+  compositor.renderFrame(viewport);
+  ASSERT_TRUE(compositor.hasCompleteTileSetForPresentation());
+
+  const auto target = document.querySelector("#target");
+  ASSERT_TRUE(target.has_value());
+  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  ASSERT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::Selection),
+            CompositorController::PromoteResult::PromotedLayer);
+
+  // Render to settle at the admitted raster; the promotion must stay promoted.
+  compositor.renderFrame(viewport);
+  ASSERT_TRUE(compositor.isPromoted(targetEntity));
+  ASSERT_TRUE(compositor.hasCompleteTileSetForPresentation());
+
+  // Pan at fixed canvas size and fixed zoom to bring the heavy mandatory layers onto the canvas.
+  const Transform2d pan = Transform2d::Translate(-600.0, 0.0);
+  compositor.renderFrame(viewport, pan);
+  EXPECT_FALSE(compositor.isPromoted(targetEntity))
+      << "Panning heavy mandatory layers onto the canvas at fixed zoom must withdraw the "
+         "interaction promotion";
+  EXPECT_TRUE(compositor.hasCompleteTileSetForPresentation());
+  EXPECT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::Selection),
+            CompositorController::PromoteResult::MemoryLimit)
+      << "Re-promoting at the same panned view must be refused without thrashing";
+
+  // Verify the rendered frame matches a fresh render at the same pan.
+  const RendererBitmap pannedFrame = renderer.takeSnapshot();
+  ASSERT_FALSE(pannedFrame.empty());
+
+  SVGDocument referenceDoc;
+  ASSERT_NO_FATAL_FAILURE(SplashAtFullCanvasThreshold::ParseSplash(source, referenceDoc));
+  referenceDoc.setCanvasSize(kCanvas.x, kCanvas.y);
+  RendererGeode referenceRenderer;
+  CompositorController referenceCompositor(referenceDoc, referenceRenderer, config);
+  referenceCompositor.renderFrame(viewport, pan);
+  referenceCompositor.renderFrame(viewport, pan);
+  ASSERT_TRUE(referenceCompositor.hasCompleteTileSetForPresentation());
+  const RendererBitmap freshFrame = referenceRenderer.takeSnapshot();
+  ASSERT_FALSE(freshFrame.empty());
+  editor::tests::CompareBitmapToBitmap(pannedFrame, freshFrame, "pan_withdrawn_promotion_vs_fresh",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // Panning back to the sparse region clears the cached refusal and allows promotion again.
+  compositor.renderFrame(viewport, Transform2d());
+  EXPECT_TRUE(compositor.hasCompleteTileSetForPresentation());
+  EXPECT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::Selection),
+            CompositorController::PromoteResult::PromotedLayer);
+}
+
+// An interaction promotion admitted on a sparse document at a fixed canvas size and zoom must be
+// withdrawn when a DOM edit adds heavy mandatory layers and grows retained memory past the
+// admission budget.
+TEST(CompositorGeodeSplashTest,
+     InteractionPromotionWithdrawnWhenDomEditGrowsRetainedTilesPastBudget) {
+  constexpr std::string_view kSparseSource = R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200">
+  <rect id="target" x="20" y="20" width="40" height="40" fill="#2244cc"/>
+</svg>)svg";
+
+  constexpr Vector2i kCanvas(300, 200);
+  constexpr size_t kCanvasBytes =
+      static_cast<size_t>(kCanvas.x) * static_cast<size_t>(kCanvas.y) * 4u;
+  RenderViewport viewport;
+  viewport.size = Vector2d(kCanvas.x, kCanvas.y);
+  viewport.devicePixelRatio = 1.0;
+
+  SVGDocument document;
+  ASSERT_NO_FATAL_FAILURE(SplashAtFullCanvasThreshold::ParseSplash(kSparseSource, document));
+  document.setCanvasSize(kCanvas.x, kCanvas.y);
+
+  RendererGeode renderer;
+  CompositorConfig config;
+  config.deferFirstFrameWarmup = false;
+  config.dynamicImmediateStaticSpans = false;
+  config.retainedMemoryBudgetBytes = 4u * kCanvasBytes;
+  CompositorController compositor(document, renderer, config);
+
+  compositor.renderFrame(viewport);
+  ASSERT_TRUE(compositor.hasCompleteTileSetForPresentation());
+
+  const auto target = document.querySelector("#target");
+  ASSERT_TRUE(target.has_value());
+  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  ASSERT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::Selection),
+            CompositorController::PromoteResult::PromotedLayer);
+
+  // Render to settle at the admitted raster; the promotion must stay promoted.
+  compositor.renderFrame(viewport);
+  ASSERT_TRUE(compositor.isPromoted(targetEntity));
+  ASSERT_TRUE(compositor.hasCompleteTileSetForPresentation());
+
+  // Edit the DOM: add 6 full-canvas isolated layers so retained memory exceeds the budget.
+  std::vector<SVGGElement> addedGroups;
+  for (int i = 0; i < 6; ++i) {
+    SVGGElement group = SVGGElement::Create(document);
+    group.setStyle("opacity: 0.5");
+    SVGRectElement rect = SVGRectElement::Create(document);
+    rect.setX(Lengthd(0));
+    rect.setY(Lengthd(0));
+    rect.setWidth(Lengthd(kCanvas.x));
+    rect.setHeight(Lengthd(kCanvas.y));
+    rect.setStyle("fill: #cc4422");
+    group.appendChild(rect);
+    document.svgElement().appendChild(group);
+    addedGroups.push_back(group);
+  }
+
+  compositor.renderFrame(viewport);
+  EXPECT_FALSE(compositor.isPromoted(targetEntity))
+      << "Adding heavy mandatory layers via DOM edit at fixed zoom must withdraw the interaction "
+         "promotion";
+  EXPECT_TRUE(compositor.hasCompleteTileSetForPresentation());
+  EXPECT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::Selection),
+            CompositorController::PromoteResult::MemoryLimit)
+      << "Re-promoting after DOM growth must be refused without thrashing";
+
+  // Verify the rendered frame matches a fresh render of the mutated document.
+  const RendererBitmap editedFrame = renderer.takeSnapshot();
+  ASSERT_FALSE(editedFrame.empty());
+
+  std::string mutatedSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200">)svg";
+  mutatedSource +=
+      R"svg(<rect id="target" x="20" y="20" width="40" height="40" fill="#2244cc"/>)svg";
+  for (int i = 0; i < 6; ++i) {
+    mutatedSource +=
+        R"svg(<g style="opacity: 0.5"><rect x="0" y="0" width="300" height="200" style="fill: #cc4422"/></g>)svg";
+  }
+  mutatedSource += "</svg>";
+
+  SVGDocument referenceDoc;
+  ASSERT_NO_FATAL_FAILURE(SplashAtFullCanvasThreshold::ParseSplash(mutatedSource, referenceDoc));
+  referenceDoc.setCanvasSize(kCanvas.x, kCanvas.y);
+  RendererGeode referenceRenderer;
+  CompositorController referenceCompositor(referenceDoc, referenceRenderer, config);
+  referenceCompositor.renderFrame(viewport);
+  referenceCompositor.renderFrame(viewport);
+  ASSERT_TRUE(referenceCompositor.hasCompleteTileSetForPresentation());
+  const RendererBitmap freshFrame = referenceRenderer.takeSnapshot();
+  ASSERT_FALSE(freshFrame.empty());
+  editor::tests::CompareBitmapToBitmap(editedFrame, freshFrame, "edit_withdrawn_promotion_vs_fresh",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // Removing the added layers clears the cached refusal and allows promotion again.
+  for (SVGGElement& group : addedGroups) {
+    document.svgElement().removeChild(group);
+  }
+  compositor.renderFrame(viewport);
+  EXPECT_TRUE(compositor.hasCompleteTileSetForPresentation());
+  EXPECT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::Selection),
+            CompositorController::PromoteResult::PromotedLayer);
 }
 
 TEST(CompositorGeodeSplashTest, ZoomedSelectionFallsBackToCompleteOwningTiles) {
