@@ -98,6 +98,19 @@ std::ostream& operator<<(std::ostream& os, GpuBackendKind kind) {
   return os << GpuBackendKindName(kind);
 }
 
+std::string_view GpuBackendHintName(GpuBackendHint hint) {
+  switch (hint) {
+    case GpuBackendHint::Unknown: return "unknown";
+    case GpuBackendHint::Vulkan: return "Vulkan";
+    case GpuBackendHint::NonVulkan: return "non-Vulkan";
+  }
+  UTILS_UNREACHABLE();
+}
+
+std::ostream& operator<<(std::ostream& os, GpuBackendHint hint) {
+  return os << GpuBackendHintName(hint);
+}
+
 gpu::Result<GpuBackendKind> ProcessDefaultGpuBackendKind() {
   return ResolveGpuBackendKind({}, ProcessBackendRequest(), std::nullopt);
 }

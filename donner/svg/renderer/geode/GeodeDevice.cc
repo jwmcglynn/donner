@@ -357,6 +357,18 @@ bool GeodeDevice::isVulkan() const {
   return physicalDevice_->root().capabilities().isVulkan;
 }
 
+bool GeodeDevice::requiresChunkBoundaryFilterSync() const {
+  const GeodeGpuRootCapabilities& capabilities = physicalDevice_->root().capabilities();
+  if (capabilities.isVulkan || capabilities.backend == GpuBackendKind::NativeVulkan) {
+    return true;
+  }
+  if (capabilities.backend == GpuBackendKind::NativeMetal ||
+      capabilities.backend == GpuBackendKind::Browser) {
+    return false;
+  }
+  return capabilities.backendHint != GpuBackendHint::NonVulkan;
+}
+
 void GeodeDevice::markDeviceLost(const char* reason) const {
   if (DeclareDeviceLost(*physicalDevice_->lostState())) {
     gpu::LogDeclaredDeviceLoss(reason);

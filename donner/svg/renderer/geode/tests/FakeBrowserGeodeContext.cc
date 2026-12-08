@@ -243,8 +243,10 @@ FakeBrowserGeodeContext FakeBrowserGeodeContext::Open() {
   auto lostState = std::make_shared<gpu::DeviceLostState>();
   auto source =
       std::make_shared<FakeBrowserDeviceSource>(context.calls_, context.queries_, lostState);
+  GeodeGpuRootCapabilities capabilities;
+  capabilities.backendHint = GpuBackendHint::NonVulkan;
   std::shared_ptr<GeodeGpuRoot> root =
-      AdoptRuntimeDeviceSource(std::move(source), GeodeGpuRootCapabilities{}, std::move(lostState));
+      AdoptRuntimeDeviceSource(std::move(source), capabilities, std::move(lostState));
   if (root != nullptr) {
     context.device =
         GeodeDevice::CreateOverSelectedRoot(std::move(root), gpu::TextureFormat::RGBA8Unorm);

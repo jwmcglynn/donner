@@ -38,15 +38,40 @@ std::string_view GpuBackendKindName(GpuBackendKind kind);
 /// @param kind Value to output.
 std::ostream& operator<<(std::ostream& os, GpuBackendKind kind);
 
+/// Identifies the underlying GPU backend when a root is adopted externally, or marks it unknown
+/// so conservative synchronization applies.
+enum class GpuBackendHint : uint8_t {
+  /// Underlying backend is unknown or could not be detected; conservative chunk-boundary
+  /// synchronization applies.
+  Unknown,
+  /// Positively identified Vulkan backend; chunk-boundary synchronization is required.
+  Vulkan,
+  /// Positively identified non-Vulkan backend (for example Metal, D3D12, OpenGL, or browser
+  /// WebGPU) that does not need the Vulkan chunk-boundary wait.
+  NonVulkan,
+};
+
+/// Human-readable name of a backend hint.
+/// @param hint Backend hint to name.
+std::string_view GpuBackendHintName(GpuBackendHint hint);
+/// Prints the hint's human-readable name.
+/// @param os Output stream.
+/// @param hint Value to output.
+std::ostream& operator<<(std::ostream& os, GpuBackendHint hint);
+
 /// Capabilities shared by runtime devices over one native root.
 struct GeodeGpuRootCapabilities {
   /// Backend whose runtime devices the root opens.
   GpuBackendKind backend = GpuBackendKind::NativeMetal;
   /// Largest 2D texture width or height the selected device supports.
   uint32_t maxTextureDimension2D = 8192u;
-  /// Whether the backend is Vulkan, where filter passes wait for the queue at each submission
-  /// boundary instead of relying on cross-submission synchronization.
+  /// Whether the backend is positively identified as Vulkan.
   bool isVulkan = false;
+  /// Explicit backend hint for external roots whose underlying backend is not implied by
+  /// \ref backend. Defaults to \ref GpuBackendHint::Unknown so external devices with no adapter
+  /// or failed backend detection take the conservative chunk-boundary sync path instead of
+  /// silently skipping the Vulkan workaround.
+  GpuBackendHint backendHint = GpuBackendHint::Unknown;
 };
 
 struct GeodeRuntimeDevice;

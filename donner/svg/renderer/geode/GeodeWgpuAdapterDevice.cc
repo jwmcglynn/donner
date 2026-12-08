@@ -279,18 +279,19 @@ std::string_view AdapterTypeName(WGPUAdapterType adapterType) {
   }
 }
 
-/// Logs which adapter the selection landed on and reports whether it is a Vulkan backend.
+/// Logs which adapter the selection landed on and classifies its backend.
 ///
 /// The log makes it obvious at a glance whether the process is on a discrete GPU, an integrated
-/// GPU or a software rasterizer, and which native backend is driving it. If the query fails on a
-/// real Vulkan device the filter-engine serialization silently disables, which is accepted
-/// residual risk rather than a reason to fail the selection.
+/// GPU or a software rasterizer, and which native backend is driving it. If the query fails or
+/// reports an unrecognized backend, returns \ref GpuBackendHint::Unknown so the filter engine
+/// takes the conservative chunk-boundary sync path instead of silently skipping the Vulkan
+/// workaround.
 /// @param adapter Adapter to describe.
-/// @return Whether the adapter reports a Vulkan backend; false when the query failed.
-bool DescribeSelectedAdapter(const wgpu::Adapter& adapter) {
+/// @return Positive backend classification, or \ref GpuBackendHint::Unknown when detection fails.
+GpuBackendHint DescribeSelectedAdapter(const wgpu::Adapter& adapter) {
   WGPUAdapterInfo info = {};
   if (wgpuAdapterGetInfo(adapter, &info) != WGPUStatus_Success) {
-    return false;
+    return GpuBackendHint::Unknown;
   }
   const auto text = [](const WGPUStringView& value) {
     return std::string_view{value.data ? value.data : "", value.data ? value.length : 0};
@@ -307,9 +308,19 @@ bool DescribeSelectedAdapter(const wgpu::Adapter& adapter) {
                device.data(), static_cast<int>(architecture.size()), architecture.data(),
                static_cast<int>(backend.size()), backend.data(), static_cast<int>(type.size()),
                type.data(), info.vendorID, info.deviceID);
-  const bool isVulkan = info.backendType == WGPUBackendType_Vulkan;
+  GpuBackendHint hint = GpuBackendHint::Unknown;
+  switch (info.backendType) {
+    case WGPUBackendType_Vulkan: hint = GpuBackendHint::Vulkan; break;
+    case WGPUBackendType_Metal:
+    case WGPUBackendType_D3D12:
+    case WGPUBackendType_D3D11:
+    case WGPUBackendType_OpenGL:
+    case WGPUBackendType_OpenGLES:
+    case WGPUBackendType_WebGPU: hint = GpuBackendHint::NonVulkan; break;
+    default: hint = GpuBackendHint::Unknown; break;
+  }
   wgpuAdapterInfoFreeMembers(info);
-  return isVulkan;
+  return hint;
 }
 
 /// Queries what every runtime device over one wgpu device will answer identically.
@@ -325,7 +336,8 @@ GeodeGpuRootCapabilities QueryRootCapabilities(const wgpu::Device& device,
     capabilities.maxTextureDimension2D = limits.maxTextureDimension2D;
   }
   if (adapter) {
-    capabilities.isVulkan = DescribeSelectedAdapter(adapter);
+    capabilities.backendHint = DescribeSelectedAdapter(adapter);
+    capabilities.isVulkan = capabilities.backendHint == GpuBackendHint::Vulkan;
   }
   return capabilities;
 }

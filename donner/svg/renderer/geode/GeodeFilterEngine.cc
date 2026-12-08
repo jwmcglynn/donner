@@ -606,9 +606,11 @@ struct FilterResourceArena {
     }
     // Without a frame collecting them, a chunk boundary is a cross-submit edge inside one filter
     // graph: pass N writes a storage texture in the submitted buffer while pass N+1 samples it
-    // from the next submission. On hardware Vulkan the automatic cross-submit storage-write to
-    // sampled-read barrier races the async queue and produces nondeterministic large-area filter
-    // corruption, so force the submitted work to complete before recording continues.
+    // from the next submission. On hardware Vulkan (and conservatively on external devices whose
+    // underlying backend could not be positively identified as non-Vulkan), the automatic
+    // cross-submit storage-write to sampled-read barrier can race the async queue and produce
+    // nondeterministic large-area filter corruption, so force the submitted work to complete
+    // before recording continues.
     //
     // A chunk that joined a frame takes no wait here: it is one buffer of the frame's submission,
     // and the barrier the sampling buffer records is what orders it against the writing one. A
@@ -616,7 +618,7 @@ struct FilterResourceArena {
     //
     // The wait is bounded: a timeout declares device loss and fails this execution, so no output
     // or accepted-work backing can be detached or returned to a reusable pool.
-    if (device_.isVulkan()) {
+    if (device_.requiresChunkBoundaryFilterSync()) {
       if (device_.waitForQueueIdle() != GpuWaitResult::Complete) {
         return false;
       }
