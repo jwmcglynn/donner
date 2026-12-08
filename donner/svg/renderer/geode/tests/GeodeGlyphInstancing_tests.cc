@@ -817,7 +817,10 @@ TEST_F(GeodeGlyphInstancingTest, OverlappingGlyphStrokesAreEachTestedForContact)
 /// because letter-spacing cancels its 0.564 em advance, costs a linear number of bounds tests,
 /// not one for every pair of glyphs.
 TEST_F(GeodeGlyphInstancingTest, CoincidentGlyphStrokesGroupInLinearBoundsTests) {
-  constexpr std::size_t kGlyphs = 3000;
+  // 200 coincident strokes separate linear grouping (<= 2N = 400 tests) from pairwise O(N^2)
+  // testing (N*(N-1)/2 = 19,900 tests) by ~50x without spending tens of seconds rasterizing
+  // thousands of stacked strokes on software Vulkan or under ASan.
+  constexpr std::size_t kGlyphs = 200;
   SVGDocument document =
       parse(std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"
           font-family="Noto Sans" font-size="10" letter-spacing="-5.64"><text x="100" y="100"
@@ -826,7 +829,8 @@ TEST_F(GeodeGlyphInstancingTest, CoincidentGlyphStrokesGroupInLinearBoundsTests)
   RendererGeode renderer(sharedDevice());
   const Frame frame = render(renderer, document);
   EXPECT_THAT(frame.counters.strokeOutlineFlattens, testing::Eq(kGlyphs));
-  EXPECT_THAT(frame.counters.textStrokeBoundsTests, testing::Le(4 * kGlyphs));
+  EXPECT_THAT(frame.counters.textStrokeBoundsTests,
+              testing::AllOf(testing::Ge(kGlyphs - 1), testing::Le(2 * kGlyphs)));
 }
 
 /// Expanded glyph strokes are charged to the frame geometry budget as each is produced, so a long
