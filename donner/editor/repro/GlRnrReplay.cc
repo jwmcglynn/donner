@@ -879,6 +879,7 @@ bool RunGlRnrReplay(const GlRnrReplayOptions& options, GlRnrReplayResult* result
           .frameIndex = frame.index,
           .reason = *captureReason,
           .path = absolutePath,
+          .documentSource = shell.documentSourceForReadback(),
       });
     } else {
       window.endFrame();
