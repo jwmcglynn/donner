@@ -876,6 +876,7 @@ donner_cc_test(
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/graph",
         "//donner/svg/renderer",
+        "//donner/svg/renderer:pixel_format_utils",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "//donner/svg/resources:font_manager",
         "//donner/svg/text:text_engine",

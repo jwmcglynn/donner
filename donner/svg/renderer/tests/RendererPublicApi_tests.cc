@@ -43,6 +43,7 @@
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/graph/RecursionGuard.h"
+#include "donner/svg/renderer/PixelFormatUtils.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/RendererTinySkia.h"
@@ -84,22 +85,88 @@ SVGDocument ParseDocumentWithExperimental(std::string_view svgSource) {
   return std::move(maybeDocument.result());
 }
 
+struct SnapshotLayout {
+  std::size_t tightRowBytes = 0;
+  std::size_t minRequiredBytes = 0;
+};
+
+std::optional<SnapshotLayout> ValidateSnapshotLayout(const RendererBitmap& snapshot) {
+  if (snapshot.dimensions.x < 0 || snapshot.dimensions.y < 0) {
+    ADD_FAILURE() << "NormalizeSnapshot: negative bitmap dimensions " << snapshot.dimensions.x
+                  << "x" << snapshot.dimensions.y;
+    return std::nullopt;
+  }
+  if (snapshot.dimensions.x == 0 || snapshot.dimensions.y == 0) {
+    return SnapshotLayout{0, 0};
+  }
+
+  const std::size_t width = static_cast<std::size_t>(snapshot.dimensions.x);
+  const std::size_t height = static_cast<std::size_t>(snapshot.dimensions.y);
+  if (width > std::numeric_limits<std::size_t>::max() / 4u) {
+    ADD_FAILURE() << "NormalizeSnapshot: width " << snapshot.dimensions.x
+                  << " overflows tight row byte size";
+    return std::nullopt;
+  }
+  const std::size_t tightRowBytes = width * 4u;
+  if (snapshot.rowBytes < tightRowBytes) {
+    ADD_FAILURE() << "NormalizeSnapshot: rowBytes " << snapshot.rowBytes
+                  << " is smaller than tight row width " << tightRowBytes << " for "
+                  << snapshot.dimensions.x << "x" << snapshot.dimensions.y << " bitmap";
+    return std::nullopt;
+  }
+
+  const std::size_t lastRowIndex = height - 1u;
+  if (lastRowIndex >
+      (std::numeric_limits<std::size_t>::max() - tightRowBytes) / snapshot.rowBytes) {
+    ADD_FAILURE() << "NormalizeSnapshot: dimensions " << snapshot.dimensions.x << "x"
+                  << snapshot.dimensions.y << " with rowBytes=" << snapshot.rowBytes
+                  << " overflow byte size";
+    return std::nullopt;
+  }
+  const std::size_t minRequiredBytes = lastRowIndex * snapshot.rowBytes + tightRowBytes;
+  if (snapshot.pixels.size() < minRequiredBytes) {
+    ADD_FAILURE() << "NormalizeSnapshot: pixel buffer has " << snapshot.pixels.size()
+                  << " bytes, expected at least " << minRequiredBytes << " bytes for "
+                  << snapshot.dimensions.x << "x" << snapshot.dimensions.y
+                  << " bitmap with rowBytes=" << snapshot.rowBytes;
+    return std::nullopt;
+  }
+
+  return SnapshotLayout{tightRowBytes, minRequiredBytes};
+}
+
 RendererBitmap NormalizeSnapshot(RendererBitmap snapshot) {
-  const std::size_t tightRowBytes = static_cast<std::size_t>(snapshot.dimensions.x) * 4;
-  if (snapshot.rowBytes == tightRowBytes) {
+  const std::optional<SnapshotLayout> layout = ValidateSnapshotLayout(snapshot);
+  if (!layout.has_value()) {
+    return {};
+  }
+  if (layout->minRequiredBytes == 0) {
+    return snapshot;
+  }
+  if (snapshot.rowBytes == layout->tightRowBytes &&
+      snapshot.pixels.size() == layout->minRequiredBytes) {
     return snapshot;
   }
 
   RendererBitmap normalized;
   normalized.dimensions = snapshot.dimensions;
-  normalized.rowBytes = tightRowBytes;
+  normalized.rowBytes = layout->tightRowBytes;
   normalized.alphaType = snapshot.alphaType;
-  normalized.pixels.resize(tightRowBytes * static_cast<std::size_t>(snapshot.dimensions.y));
 
-  for (int y = 0; y < snapshot.dimensions.y; ++y) {
-    std::copy_n(snapshot.pixels.begin() + static_cast<std::ptrdiff_t>(y * snapshot.rowBytes),
-                tightRowBytes,
-                normalized.pixels.begin() + static_cast<std::ptrdiff_t>(y * tightRowBytes));
+  const std::size_t height = static_cast<std::size_t>(snapshot.dimensions.y);
+  if (height <= std::numeric_limits<std::size_t>::max() / snapshot.rowBytes &&
+      snapshot.pixels.size() >= height * snapshot.rowBytes) {
+    normalized.pixels = CopyTightRgbaRows(snapshot.pixels, snapshot.dimensions.x,
+                                          snapshot.dimensions.y, snapshot.rowBytes);
+  } else {
+    if (height > 1u) {
+      normalized.pixels = CopyTightRgbaRows(snapshot.pixels, snapshot.dimensions.x,
+                                            snapshot.dimensions.y - 1, snapshot.rowBytes);
+    }
+    const auto lastRowBegin =
+        snapshot.pixels.begin() + static_cast<std::ptrdiff_t>((height - 1u) * snapshot.rowBytes);
+    normalized.pixels.insert(normalized.pixels.end(), lastRowBegin,
+                             lastRowBegin + static_cast<std::ptrdiff_t>(layout->tightRowBytes));
   }
 
   return normalized;
@@ -147,6 +214,108 @@ TEST(RendererPublicApiTest, NormalizeSnapshotPreservesVisibleRowsWithPoisonedPad
   const auto expected = CascadePriorityExpectedBitmap(red);
   editor::tests::CompareBitmapToBitmap(actual, expected, "normalized-poisoned-padding",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+MATCHER_P(HasTightRgbaRows, expectedRows, "tightly packed RGBA rows matching expected rows") {
+  const std::size_t expectedHeight = expectedRows.size();
+  if (arg.dimensions.y != static_cast<int>(expectedHeight)) {
+    *result_listener << "height " << arg.dimensions.y << " != expected " << expectedHeight;
+    return false;
+  }
+  const std::size_t expectedRowBytes = static_cast<std::size_t>(arg.dimensions.x) * 4u;
+  if (arg.rowBytes != expectedRowBytes) {
+    *result_listener << "rowBytes " << arg.rowBytes << " != tight rowBytes " << expectedRowBytes;
+    return false;
+  }
+  const std::size_t expectedSize = expectedRowBytes * expectedHeight;
+  if (arg.pixels.size() != expectedSize) {
+    *result_listener << "pixel buffer size " << arg.pixels.size() << " != expected "
+                     << expectedSize;
+    return false;
+  }
+  for (std::size_t y = 0; y < expectedHeight; ++y) {
+    const std::vector<uint8_t> actualRow(
+        arg.pixels.begin() + static_cast<std::ptrdiff_t>(y * expectedRowBytes),
+        arg.pixels.begin() + static_cast<std::ptrdiff_t>((y + 1) * expectedRowBytes));
+    if (actualRow != expectedRows[y]) {
+      *result_listener << "row " << y << " differs: actual=" << testing::PrintToString(actualRow)
+                       << ", expected=" << testing::PrintToString(expectedRows[y]);
+      return false;
+    }
+  }
+  return true;
+}
+
+TEST(RendererPublicApiTest, NormalizeSnapshotStripsRowPaddingAndPreservesDistinctRows) {
+  const std::vector<std::vector<uint8_t>> expectedRows = {
+      {10, 20, 30, 255, 40, 50, 60, 255},
+      {70, 80, 90, 255, 100, 110, 120, 255},
+      {130, 140, 150, 255, 160, 170, 180, 255},
+  };
+  constexpr std::array<uint8_t, 4> kPaddingSentinel = {0xDE, 0xAD, 0xBE, 0xEF};
+
+  RendererBitmap padded;
+  padded.dimensions = {2, 3};
+  padded.rowBytes = 12;
+  padded.alphaType = AlphaType::Premultiplied;
+  for (const auto& row : expectedRows) {
+    padded.pixels.insert(padded.pixels.end(), row.begin(), row.end());
+    padded.pixels.insert(padded.pixels.end(), kPaddingSentinel.begin(), kPaddingSentinel.end());
+  }
+
+  const RendererBitmap normalized = NormalizeSnapshot(padded);
+  EXPECT_EQ(normalized.alphaType, AlphaType::Premultiplied);
+  EXPECT_THAT(normalized, HasTightRgbaRows(expectedRows));
+
+  // Last row without trailing padding bytes is still valid (rowBytes * (height - 1) + width * 4).
+  RendererBitmap unpaddedLastRow = padded;
+  unpaddedLastRow.pixels.resize(unpaddedLastRow.rowBytes * 2u + 8u);
+  const RendererBitmap normalizedUnpaddedLastRow = NormalizeSnapshot(std::move(unpaddedLastRow));
+  EXPECT_EQ(normalizedUnpaddedLastRow.alphaType, AlphaType::Premultiplied);
+  EXPECT_THAT(normalizedUnpaddedLastRow, HasTightRgbaRows(expectedRows));
+}
+
+TEST(RendererPublicApiTest, NormalizeSnapshotFailsOnShortBufferOrInvalidStride) {
+  {
+    RendererBitmap shortPadded;
+    shortPadded.dimensions = {2, 3};
+    shortPadded.rowBytes = 12;
+    shortPadded.pixels.assign(31, 0xAB);  // 1 byte short of 12 * (3 - 1) + 2 * 4 = 32.
+    RendererBitmap result;
+    EXPECT_NONFATAL_FAILURE(result = NormalizeSnapshot(std::move(shortPadded)),
+                            "expected at least");
+    EXPECT_TRUE(result.pixels.empty());
+  }
+
+  {
+    RendererBitmap shortTight;
+    shortTight.dimensions = {2, 2};
+    shortTight.rowBytes = 8;
+    shortTight.pixels.assign(12, 0xCD);  // 4 bytes short of 8 * 2 = 16.
+    RendererBitmap result;
+    EXPECT_NONFATAL_FAILURE(result = NormalizeSnapshot(std::move(shortTight)), "expected at least");
+    EXPECT_TRUE(result.pixels.empty());
+  }
+
+  {
+    RendererBitmap narrowStride;
+    narrowStride.dimensions = {2, 2};
+    narrowStride.rowBytes = 4;  // Less than width * 4 = 8.
+    narrowStride.pixels.assign(16, 0xEF);
+    RendererBitmap result;
+    EXPECT_NONFATAL_FAILURE(result = NormalizeSnapshot(std::move(narrowStride)), "rowBytes");
+    EXPECT_TRUE(result.pixels.empty());
+  }
+
+  {
+    RendererBitmap negativeDims;
+    negativeDims.dimensions = {-1, 2};
+    negativeDims.rowBytes = 8;
+    negativeDims.pixels.assign(16, 0x11);
+    RendererBitmap result;
+    EXPECT_NONFATAL_FAILURE(result = NormalizeSnapshot(std::move(negativeDims)), "negative");
+    EXPECT_TRUE(result.pixels.empty());
+  }
 }
 
 TEST(RendererPublicApiTest, CascadePriorityImportantSelectorsKeepAbcInBothOrders) {
