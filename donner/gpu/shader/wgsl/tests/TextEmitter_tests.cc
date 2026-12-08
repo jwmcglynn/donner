@@ -455,8 +455,9 @@ TEST(TextEmitter, FailedParsingCannotProduceAUsableProjection) {
   EXPECT_THAT(words.error, testing::Eq(SpirvEmitError::InvalidModule));
 }
 
-TEST(TextEmitter, ValidWgslEntryNamesCanBeOutsideTheMetalProjectionProfile) {
-  for (const auto name : {"main", "donner_msl_entry"}) {
+TEST(TextEmitter, MapsMslReservedAndPrefixedEntryNamesToNativeNames) {
+  for (const auto name : {"main", "half", "kernel", "device", "constant", "thread", "float", "int",
+                          "uint", "metal", "namespace", "class", "template", "donner_msl_entry"}) {
     SCOPED_TRACE(name);
     const std::string source = std::string("@compute @workgroup_size(1) fn ") + name + "() {}";
     const ParseResult parsed = Parse(source);
@@ -465,14 +466,38 @@ TEST(TextEmitter, ValidWgslEntryNamesCanBeOutsideTheMetalProjectionProfile) {
     TextSink text{output.data(), uint32_t(output.size())};
     ASSERT_THAT(EmitWgsl(parsed.module, text).error, testing::Eq(TextEmitError::None));
     EXPECT_THAT(Parse(text.view()).diagnostic.code, testing::Eq(ErrorCode::None));
-    EXPECT_THAT(EmitMsl(parsed.module, text).error,
-                testing::Eq(TextEmitError::UnsupportedEntryPointName));
-    EXPECT_THAT(text.view(), testing::IsEmpty());
-    EXPECT_THAT(text.diagnostic, testing::Eq(TextEmitError::UnsupportedEntryPointName));
+    EXPECT_THAT(text.view(), testing::HasSubstr(std::string("fn ") + name + "("));
+
+    ASSERT_THAT(EmitMsl(parsed.module, text).error, testing::Eq(TextEmitError::None));
+    EXPECT_THAT(text.view(),
+                testing::HasSubstr(std::string("kernel void donner_msl_entry_") + name + "("));
+
     SpirvSink words;
     EXPECT_THAT(EmitSpirv(parsed.module, words).error, testing::Eq(SpirvEmitError::None));
     EXPECT_THAT(words.size, testing::Gt(5u));
   }
+}
+
+TEST(TextEmitter, MapsMslReservedGraphicsEntryNamesToNativeNames) {
+  constexpr std::string_view kGraphicsReserved = R"(
+@vertex
+fn main(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4f {
+  return vec4f(f32(idx), 0.0, 0.0, 1.0);
+}
+
+@fragment
+fn half() -> @location(0) vec4f {
+  return vec4f(1.0, 0.0, 0.0, 1.0);
+}
+)";
+  const ParseResult parsed = Parse(kGraphicsReserved);
+  ASSERT_THAT(parsed.diagnostic.code, testing::Eq(ErrorCode::None));
+  std::array<char, 8192> output = {};
+  TextSink text{output.data(), uint32_t(output.size())};
+  ASSERT_THAT(EmitMsl(parsed.module, text).error, testing::Eq(TextEmitError::None));
+  EXPECT_THAT(text.view(), testing::HasSubstr("vertex donner_msl_output_0 donner_msl_entry_main("));
+  EXPECT_THAT(text.view(),
+              testing::HasSubstr("fragment donner_msl_output_1 donner_msl_entry_half("));
 }
 
 TEST(TextEmitter, SubnormalAndExtremeFloatLiteralsKeepTheirExactBitsInNativeText) {

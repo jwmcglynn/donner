@@ -55,9 +55,11 @@ GeodeImagePipeline::GeodeImagePipeline(gpu::Device& device, gpu::TextureFormat c
   pipeline_ = UnwrapOrAbort(
       device.createRenderPipeline(gpu::RenderPipelineDescriptor{
           "GeodeImageBlit", pipelineLayout_,
-          gpu::VertexState{shaderModule_, RcString(shader.entryPoints[0].name.view()), {}},
+          gpu::VertexState{shaderModule_,
+                           RcString(shader.entryPoints[0].nativeName(device.shaderSourceKind())),
+                           {}},
           gpu::FragmentState{shaderModule_,
-                             RcString(shader.entryPoints[1].name.view()),
+                             RcString(shader.entryPoints[1].nativeName(device.shaderSourceKind())),
                              {gpu::ColorTargetState{colorFormat_, blend}}},
           gpu::PrimitiveTopology::TriangleList, gpu::CullMode::None}),
       "GeodeImageBlit createRenderPipeline");

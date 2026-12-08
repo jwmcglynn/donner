@@ -33,6 +33,49 @@ struct TextEmitResult {
   constexpr bool ok() const { return error == TextEmitError::None; }
 };
 
+/// Prefix prepended to MSL entry-point names that collide with MSL keywords, types, or internal
+/// emitter identifiers.
+inline constexpr std::string_view kMslEntryPointPrefix = "donner_msl_entry_";
+
+/// Returns whether an authored WGSL entry-point name must be prefixed with \ref
+/// kMslEntryPointPrefix in the Metal Shading Language projection.
+constexpr bool NeedsMslEntryPointMapping(std::string_view name) {
+  if (name.starts_with("donner_msl_")) {
+    return true;
+  }
+  constexpr std::string_view kReservedNames[] = {
+      // MSL entry/stage, address-space, and Metal standard library names.
+      "main", "kernel", "vertex", "fragment", "mesh", "object", "visible", "intersection", "device",
+      "constant", "thread", "threadgroup", "threadgroup_imageblock", "ray_data", "object_data",
+      "metal", "access", "address", "filter", "mip_filter", "coord", "compare_func", "border_color",
+      "sampler", "texture1d", "texture2d", "texture3d", "texturecube", "depth2d",
+      // MSL scalar, vector, and matrix built-in types.
+      "void", "bool", "bool2", "bool3", "bool4", "char", "char2", "char3", "char4", "uchar",
+      "uchar2", "uchar3", "uchar4", "short", "short2", "short3", "short4", "ushort", "ushort2",
+      "ushort3", "ushort4", "int", "int2", "int3", "int4", "uint", "uint2", "uint3", "uint4",
+      "long", "long2", "long3", "long4", "ulong", "ulong2", "ulong3", "ulong4", "half", "half2",
+      "half3", "half4", "half2x2", "half2x3", "half2x4", "half3x2", "half3x3", "half3x4", "half4x2",
+      "half4x3", "half4x4", "bfloat", "bfloat2", "bfloat3", "bfloat4", "float", "float2", "float3",
+      "float4", "float2x2", "float2x3", "float2x4", "float3x2", "float3x3", "float3x4", "float4x2",
+      "float4x3", "float4x4", "double", "size_t", "ptrdiff_t", "intptr_t", "uintptr_t",
+      // C++14 keywords.
+      "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor", "break", "case",
+      "catch", "char16_t", "char32_t", "class", "compl", "const", "constexpr", "const_cast",
+      "continue", "decltype", "default", "delete", "do", "dynamic_cast", "else", "enum", "explicit",
+      "export", "extern", "false", "for", "friend", "goto", "if", "inline", "mutable", "namespace",
+      "new", "noexcept", "not", "not_eq", "nullptr", "operator", "or", "or_eq", "private",
+      "protected", "public", "register", "reinterpret_cast", "return", "signed", "sizeof", "static",
+      "static_assert", "static_cast", "struct", "switch", "template", "this", "thread_local",
+      "throw", "true", "try", "typedef", "typeid", "typename", "union", "unsigned", "using",
+      "virtual", "volatile", "wchar_t", "while", "xor", "xor_eq"};
+  for (const std::string_view reserved : kReservedNames) {
+    if (name == reserved) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /// Maximum bytes emitted for one text projection, including count-only calls.
 inline constexpr uint32_t kMaxTextEmitBytes = 131072;
 
@@ -325,16 +368,11 @@ private:
     return true;
   }
 
-  constexpr bool reservedEntryName(std::string_view name) const {
-    constexpr std::string_view kNames[] = {"kernel", "vertex", "fragment", "main",
-                                           "void",   "float",  "int",      "uint",
-                                           "bool",   "metal",  "namespace"};
-    for (const std::string_view reserved : kNames) {
-      if (name == reserved) {
-        return true;
-      }
+  constexpr void emitEntryPointName(std::string_view name) {
+    if (NeedsMslEntryPointMapping(name)) {
+      text(kMslEntryPointPrefix);
     }
-    return false;
+    text(name);
   }
 
   constexpr void prefixed(std::string_view prefix, NameRef name) {
@@ -1717,7 +1755,7 @@ private:
       return;
     }
     const auto name = module_.name(function.name);
-    if (!validName(name) || reservedEntryName(name) || name.starts_with("donner_msl_")) {
+    if (!validName(name)) {
       error_ = TextEmitError::UnsupportedEntryPointName;
       return;
     }
@@ -1728,7 +1766,7 @@ private:
       text("void");
     }
     character(' ');
-    text(name);
+    emitEntryPointName(name);
     character('(');
     resourceParameters(true, function.resourceMask);
     bool comma = function.resourceMask != 0;
@@ -1784,12 +1822,12 @@ private:
   constexpr void emitFunctionHead(const Function& function, bool entry) {
     if (entry) {
       const std::string_view name = module_.name(function.name);
-      if (!validName(name) || reservedEntryName(name) || name.starts_with("donner_msl_")) {
+      if (!validName(name)) {
         error_ = TextEmitError::UnsupportedEntryPointName;
         return;
       }
       text("kernel void ");
-      text(name);
+      emitEntryPointName(name);
       text("(");
       return;
     }

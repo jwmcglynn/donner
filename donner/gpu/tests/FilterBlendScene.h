@@ -108,11 +108,11 @@ void CheckFilterBlend(DeviceType& device, const shader::CompiledShaderView& shad
   ASSERT_THAT(layout, HasResult());
   auto pipelineLayout = device.createPipelineLayout({"filter blend", {layout.result()}});
   ASSERT_THAT(pipelineLayout, HasResult());
-  auto pipeline =
-      device.createComputePipeline({"filter blend",
-                                    pipelineLayout.result(),
-                                    {module.result(), RcString(shader.entryPoints[0].name.view())},
-                                    {shape[0], shape[1], shape[2]}});
+  auto pipeline = device.createComputePipeline(
+      {"filter blend",
+       pipelineLayout.result(),
+       {module.result(), RcString(shader.entryPoints[0].nativeName(device.shaderSourceKind()))},
+       {shape[0], shape[1], shape[2]}});
   ASSERT_THAT(pipeline, HasResult());
   std::vector<Texture> textures;
   std::vector<TextureView> views;

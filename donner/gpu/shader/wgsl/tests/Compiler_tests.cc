@@ -185,5 +185,77 @@ TEST(Compiler, UniformTypeMutationCannotMatchTheOldHostField) {
   EXPECT_FALSE(shader.matchesMember("params", "pad", 44, 4, ShaderScalarType::U32));
 }
 
+constexpr SourceText kShadowingAndReservedEntrySource{R"wgsl(
+struct Scale {
+  factor: f32,
+}
+
+const kBias: f32 = 1.0;
+
+@group(0) @binding(0) var<uniform> params: Scale;
+@group(0) @binding(1) var output_tex: texture_storage_2d<rgba32float, write>;
+
+fn linear_t(x: f32) -> f32 {
+  return x * params.factor + kBias;
+}
+
+fn with_shadowing(Scale: Scale, kBias: f32, linear_t: f32) -> f32 {
+  var acc = Scale.factor + kBias + linear_t;
+  if (acc > 0.0) {
+    let linear_t = acc * 2.0;
+    let kBias = 3.0;
+    let Scale = linear_t + kBias;
+    acc = Scale;
+  }
+  return acc;
+}
+
+@compute @workgroup_size(4, 2, 1)
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let linear_t = linear_t(f32(gid.x));
+  let v = with_shadowing(Scale(linear_t), 2.0, 3.0);
+  textureStore(output_tex, vec2i(gid.xy), vec4f(v, 0.0, 0.0, 1.0));
+}
+)wgsl"};
+
+constexpr auto kShadowingAndReservedEntryArtifact =
+    Compile<kShadowingAndReservedEntrySource, Projection::All>();
+
+TEST(Compiler, CompilesShadowedModuleNamesAndReflectsMappedMslEntryPoint) {
+  constexpr CompiledShaderView shader = kShadowingAndReservedEntryArtifact.view();
+  static_assert(shader.entryPoints.size() == 1);
+  static_assert(shader.entryPoints[0].name.view() == "main");
+  static_assert(shader.entryPoints[0].mslName.view() == "donner_msl_entry_main");
+  static_assert(shader.entryPoints[0].nativeName(ShaderSourceKind::Wgsl) == "main");
+  static_assert(shader.entryPoints[0].nativeName(ShaderSourceKind::Spirv) == "main");
+  static_assert(shader.entryPoints[0].nativeName(ShaderSourceKind::Msl) == "donner_msl_entry_main");
+  static_assert(shader.wgsl.find("fn main(") != std::string_view::npos);
+  static_assert(shader.msl.find("kernel void donner_msl_entry_main(") != std::string_view::npos);
+  static_assert(!shader.spirv.empty() && shader.spirv[0] == 0x07230203u);
+
+  const auto wgslDesc = MakeShaderDescriptor(shader, ShaderSourceKind::Wgsl, "main wgsl");
+  ASSERT_EQ(wgslDesc.computeEntryPoints.size(), 1u);
+  EXPECT_EQ(wgslDesc.computeEntryPoints[0].name, "main");
+  ASSERT_TRUE(wgslDesc.bufferBindings.has_value());
+  ASSERT_EQ(wgslDesc.bufferBindings->size(), 1u);
+  EXPECT_EQ(wgslDesc.bufferBindings->front().entryPoint, "main");
+
+  const auto mslDesc = MakeShaderDescriptor(shader, ShaderSourceKind::Msl, "main msl");
+  ASSERT_EQ(mslDesc.computeEntryPoints.size(), 1u);
+  EXPECT_EQ(mslDesc.computeEntryPoints[0].name, "donner_msl_entry_main");
+  ASSERT_TRUE(mslDesc.bufferBindings.has_value());
+  ASSERT_EQ(mslDesc.bufferBindings->size(), 1u);
+  EXPECT_EQ(mslDesc.bufferBindings->front().entryPoint, "donner_msl_entry_main");
+
+  const auto spirvDesc = MakeShaderDescriptor(shader, ShaderSourceKind::Spirv, "main spirv");
+  ASSERT_EQ(spirvDesc.computeEntryPoints.size(), 1u);
+  EXPECT_EQ(spirvDesc.computeEntryPoints[0].name, "main");
+  ASSERT_TRUE(spirvDesc.bufferBindings.has_value());
+  ASSERT_EQ(spirvDesc.bufferBindings->size(), 1u);
+  EXPECT_EQ(spirvDesc.bufferBindings->front().entryPoint, "main");
+
+  ExpectNativeProjectionsMatch(kShadowingAndReservedEntrySource.view(), shader);
+}
+
 }  // namespace
 }  // namespace donner::gpu::shader::wgsl

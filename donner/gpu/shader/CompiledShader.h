@@ -83,7 +83,8 @@ struct ShaderInterfaceVariable {
 
 /// One entry point and its source-derived interface ranges.
 struct ShaderEntryPoint {
-  ShaderName name;                                    //!< Authored entry-point name.
+  ShaderName name;                                    //!< Authored WGSL entry-point name.
+  ShaderName mslName;                                 //!< Native MSL entry-point name.
   ShaderStage stage = ShaderStage::None;              //!< Exactly one shader stage.
   std::array<uint32_t, 3> workgroupSize = {1, 1, 1};  //!< Compute workgroup dimensions only.
   uint32_t firstInput = 0;    //!< First input in the artifact interface-variable array.
@@ -91,6 +92,11 @@ struct ShaderEntryPoint {
   uint32_t firstOutput = 0;   //!< First output in the artifact interface-variable array.
   uint32_t outputCount = 0;   //!< Number of flattened outputs.
   uint32_t resourceMask = 0;  //!< Bit i identifies an accessed resource in the artifact.
+
+  /// Returns the backend-native entry-point name for \p kind.
+  constexpr std::string_view nativeName(ShaderSourceKind kind) const UTILS_LIFETIME_BOUND {
+    return kind == ShaderSourceKind::Msl ? mslName.view() : name.view();
+  }
 };
 
 /// Borrowed views into a shader artifact with static storage in the owning program.

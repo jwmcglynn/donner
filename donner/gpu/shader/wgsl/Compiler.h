@@ -102,6 +102,15 @@ inline constexpr auto kParsedSource = Parse(Source.view());
 template <SourceText Source, Projection Target>
 inline constexpr auto kEmittedSource = Emit<Target>(kParsedSource<Source>.module);
 
+constexpr bool FitsFunctionName(const Module& module, const Function& function) {
+  const std::string_view fnName = module.name(function.name);
+  if (fnName.size() > 64) {
+    return false;
+  }
+  return function.stage == Stage::None || !NeedsMslEntryPointMapping(fnName) ||
+         kMslEntryPointPrefix.size() + fnName.size() <= 64;
+}
+
 constexpr bool FitsNames(const Module& module) {
   for (uint16_t i = 0; i < module.bindingCount; ++i) {
     if (module.bindings[i].name.length > 64) {
@@ -114,7 +123,7 @@ constexpr bool FitsNames(const Module& module) {
     }
   }
   for (uint16_t i = 0; i < module.functionCount; ++i) {
-    if (module.functions[i].name.length > 64) {
+    if (!FitsFunctionName(module, module.functions[i])) {
       return false;
     }
   }
@@ -228,8 +237,29 @@ constexpr ShaderResource ReflectResource(const Module& module, const Binding& bi
   return resource;
 }
 
+constexpr ShaderName MslEntryName(std::string_view authored) {
+  if (!NeedsMslEntryPointMapping(authored)) {
+    return Name(authored);
+  }
+  ShaderName result;
+  const size_t total = kMslEntryPointPrefix.size() + authored.size();
+  if (total > result.bytes.size()) {
+    return result;
+  }
+  for (size_t i = 0; i < kMslEntryPointPrefix.size(); ++i) {
+    result.bytes[i] = kMslEntryPointPrefix[i];
+  }
+  for (size_t i = 0; i < authored.size(); ++i) {
+    result.bytes[kMslEntryPointPrefix.size() + i] = authored[i];
+  }
+  result.size = static_cast<uint8_t>(total);
+  return result;
+}
+
 constexpr ShaderEntryPoint ReflectEntry(const Module& module, const Function& function) {
-  return {Name(module.name(function.name)),
+  const std::string_view authored = module.name(function.name);
+  return {Name(authored),
+          MslEntryName(authored),
           function.stage == Stage::Compute  ? ShaderStage::Compute
           : function.stage == Stage::Vertex ? ShaderStage::Vertex
                                             : ShaderStage::Fragment,

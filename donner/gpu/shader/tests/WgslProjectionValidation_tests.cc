@@ -101,6 +101,7 @@ std::optional<InterfaceMismatch> CompareEntry(const ShaderEntryPoint& expected,
                                               const ShaderEntryPoint& actual) {
   return FirstMismatch({
       CompareField("name", expected.name.view(), actual.name.view()),
+      CompareField("mslName", expected.mslName.view(), actual.mslName.view()),
       CompareField("stage", expected.stage, actual.stage),
       CompareField("workgroupSize", expected.workgroupSize, actual.workgroupSize),
       CompareField("firstInput", expected.firstInput, actual.firstInput),

@@ -757,11 +757,11 @@ fn radial_t(gpos: vec2f) -> f32 {
     if (abs(B) < 1e-8) {
       return 1.0;
     }
-    let linear_parameter = Ce / (2.0 * B);
-    if (Fr + linear_parameter * Dr < 0.0) {
+    let linear_t = Ce / (2.0 * B);
+    if (Fr + linear_t * Dr < 0.0) {
       return kInvalidGradientT;
     }
-    return linear_parameter;
+    return linear_t;
   }
 
   let disc = B * B - A * Ce;

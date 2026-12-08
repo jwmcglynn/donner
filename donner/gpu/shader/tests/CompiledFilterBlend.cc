@@ -34,7 +34,7 @@ constexpr auto kMutatedSource = ReplaceExact(
                                            "@binding(2)", "@binding(4)"),
                               "@binding(3)", "@binding(7)"),
                  "@workgroup_size(8, 8)", "@workgroup_size(4, 2)"),
-    "fn cs_main(", "fn cs_test(");
+    "fn main(", "fn test(");
 constexpr auto kMutatedArtifact = wgsl::Compile<kMutatedSource, wgsl::Projection::All>();
 constexpr CompiledShaderView kMutatedView = kMutatedArtifact.view();
 static_assert(programs::ValidateFilterBlendArtifact<kMutatedView>());

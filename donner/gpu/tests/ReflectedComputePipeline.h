@@ -63,7 +63,8 @@ void CreateReflectedComputePipeline(DeviceType& device, const shader::CompiledSh
       device.createPipelineLayout(PipelineLayoutDescriptor{label, {layout.result()}});
   ASSERT_THAT(pipelineLayout, HasResult());
   auto pipeline = device.createComputePipeline(ComputePipelineDescriptor{
-      label, pipelineLayout.result(), ComputeState{module.result(), RcString(entry.name.view())},
+      label, pipelineLayout.result(),
+      ComputeState{module.result(), RcString(entry.nativeName(device.shaderSourceKind()))},
       out.workgroup});
   ASSERT_THAT(pipeline, HasResult());
   out.module = std::move(module).result();

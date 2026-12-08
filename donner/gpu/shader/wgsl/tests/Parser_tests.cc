@@ -136,13 +136,16 @@ TEST(Parser, RejectsReservedDeclarationNames) {
   EXPECT_EQ(Parse(kDoubleUnderscoreFunction).diagnostic.code, ErrorCode::InvalidIdentifier);
 }
 
-TEST(Parser, RejectsLocalAliasesOfResources) {
+TEST(Parser, AllowsLocalShadowingOfResourcesWithoutMarkingResourceAccess) {
   constexpr std::string_view kResourceAlias = R"(
 @group(0) @binding(0) var input: texture_2d<f32>;
-fn helper() { let input = 1i; }
+fn helper() -> i32 { let input = 1i; return input; }
 )";
 
-  EXPECT_EQ(Parse(kResourceAlias).diagnostic.code, ErrorCode::DuplicateName);
+  const ParseResult parsed = Parse(kResourceAlias);
+  ASSERT_EQ(parsed.diagnostic.code, ErrorCode::None);
+  ASSERT_EQ(parsed.module.functionCount, 1u);
+  EXPECT_EQ(parsed.module.functions[0].resourceMask, 0u);
 }
 
 TEST(Parser, RejectsInvalidModuleDeclarationsAndAttributes) {
@@ -206,7 +209,7 @@ fn g() { let f = 1i; let value = f(2i); }
 
   EXPECT_EQ(Parse(kResourceEquality).diagnostic.code, ErrorCode::TypeMismatch);
   EXPECT_EQ(Parse(kResourceSelect).diagnostic.code, ErrorCode::InvalidCall);
-  EXPECT_EQ(Parse(kCalleeShadow).diagnostic.code, ErrorCode::DuplicateName);
+  EXPECT_EQ(Parse(kCalleeShadow).diagnostic.code, ErrorCode::InvalidCall);
 }
 
 TEST(Parser, ParsesFixedF32StorageArrays) {
@@ -292,6 +295,80 @@ TEST(Parser, BoundsLeftAssociativeExpressionTreeDepth) {
   }
   source += "; }";
   EXPECT_EQ(Parse(source).diagnostic.code, ErrorCode::NestingLimit);
+}
+
+TEST(Parser, AllowsFunctionScopeNamesToShadowModuleScopeNames) {
+  constexpr std::string_view kShadowAll = R"(
+struct Pair { value: f32, }
+const kScale: f32 = 2.0;
+@group(0) @binding(0) var input_tex: texture_2d<f32>;
+
+fn linear_t(x: f32) -> f32 {
+  return x * kScale;
+}
+
+fn shadow_with_params(Pair: Pair, kScale: f32, linear_t: f32, input_tex: f32) -> Pair {
+  return Pair;
+}
+
+fn shadow_with_locals(x: f32) -> f32 {
+  let linear_t = linear_t(x);
+  let kScale = kScale + 1.0;
+  let Pair = Pair(linear_t * kScale);
+  let input_tex = Pair.value;
+  return input_tex;
+}
+
+fn shadow_in_nested_block(x: f32) -> f32 {
+  var out = 0.0;
+  if (x > 0.0) {
+    let linear_t = x + 1.0;
+    let kScale = 3.0;
+    let Pair = linear_t * kScale;
+    out = Pair;
+  }
+  let p = Pair(linear_t(out) + kScale);
+  return p.value;
+}
+
+@compute @workgroup_size(1)
+fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
+  let a = shadow_with_params(Pair(1.0), 2.0, 3.0, 4.0);
+  let b = shadow_with_locals(a.value);
+  let c = shadow_in_nested_block(b);
+  let d = c + f32(gid.x);
+}
+)";
+  const ParseResult parsed = Parse(kShadowAll);
+  ASSERT_EQ(parsed.diagnostic.code, ErrorCode::None);
+  // shadow_with_params and shadow_with_locals shadow `input_tex`, so they must not record a
+  // resource access on binding 0.
+  for (uint16_t i = 0; i < parsed.module.functionCount; ++i) {
+    const auto& fn = parsed.module.functions[i];
+    const auto name = parsed.module.name(fn.name);
+    if (name == "shadow_with_params" || name == "shadow_with_locals") {
+      EXPECT_EQ(fn.resourceMask, 0u) << name;
+    }
+  }
+}
+
+TEST(Parser, RejectsCallingOrTypingShadowedModuleNamesInScope) {
+  constexpr std::string_view kCallShadowedFunction = R"(
+fn helper(value: i32) -> i32 { return value; }
+fn g() { let helper = 1i; let value = helper(2i); }
+)";
+  constexpr std::string_view kConstructShadowedStruct = R"(
+struct Pair { value: f32, }
+fn g() { let Pair = 1.0; let p = Pair(2.0); }
+)";
+  constexpr std::string_view kTypeShadowedStruct = R"(
+struct Pair { value: f32, }
+fn g(Pair: f32) { var p: Pair; }
+)";
+
+  EXPECT_EQ(Parse(kCallShadowedFunction).diagnostic.code, ErrorCode::InvalidCall);
+  EXPECT_EQ(Parse(kConstructShadowedStruct).diagnostic.code, ErrorCode::InvalidCall);
+  EXPECT_EQ(Parse(kTypeShadowedStruct).diagnostic.code, ErrorCode::UnknownType);
 }
 
 }  // namespace

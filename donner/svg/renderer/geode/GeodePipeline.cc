@@ -60,8 +60,9 @@ GeodePipeline::GeodePipeline(gpu::Device& device, gpu::TextureFormat colorFormat
   // The default entry points take the draw's paint and geometry from the uniform, which serves
   // every draw whose instances share one paint and one encoded path. `batchedPipeline` builds the
   // record-reading variant.
-  pipeline_ = buildPipeline("GeodeSlugFill", shader.entryPoints[0].name.view(),
-                            shader.entryPoints[2].name.view());
+  pipeline_ =
+      buildPipeline("GeodeSlugFill", shader.entryPoints[0].nativeName(device.shaderSourceKind()),
+                    shader.entryPoints[2].nativeName(device.shaderSourceKind()));
 }
 
 gpu::RenderPipeline GeodePipeline::buildPipeline(const char* label,
@@ -84,8 +85,9 @@ const gpu::RenderPipeline& GeodePipeline::batchedPipeline() const {
     // paint and geometry from each instance's record. Built on first use
     // because only a cross-entity batch needs it.
     const auto& shader = DONNER_LINKED_SHADER_ARTIFACT(SlugFill);
-    batchedPipeline_ = buildPipeline("GeodeSlugFillBatched", shader.entryPoints[1].name.view(),
-                                     shader.entryPoints[3].name.view());
+    batchedPipeline_ = buildPipeline("GeodeSlugFillBatched",
+                                     shader.entryPoints[1].nativeName(device_->shaderSourceKind()),
+                                     shader.entryPoints[3].nativeName(device_->shaderSourceKind()));
   }
   return batchedPipeline_;
 }
@@ -111,9 +113,11 @@ GeodeGradientPipeline::GeodeGradientPipeline(gpu::Device& device, gpu::TextureFo
   pipeline_ = UnwrapOrAbort(
       device.createRenderPipeline(gpu::RenderPipelineDescriptor{
           "GeodeSlugGradient", pipelineLayout_,
-          gpu::VertexState{shaderModule_, RcString(shader.entryPoints[0].name.view()), {}},
+          gpu::VertexState{shaderModule_,
+                           RcString(shader.entryPoints[0].nativeName(device.shaderSourceKind())),
+                           {}},
           gpu::FragmentState{shaderModule_,
-                             RcString(shader.entryPoints[1].name.view()),
+                             RcString(shader.entryPoints[1].nativeName(device.shaderSourceKind())),
                              {gpu::ColorTargetState{colorFormat_, PremultipliedSourceOverBlend()}}},
           gpu::PrimitiveTopology::TriangleList, gpu::CullMode::None}),
       "GeodeSlugGradient createRenderPipeline");
@@ -144,9 +148,11 @@ GeodeMaskPipeline::GeodeMaskPipeline(gpu::Device& device) {
   pipeline_ = UnwrapOrAbort(
       device.createRenderPipeline(gpu::RenderPipelineDescriptor{
           "GeodeSlugMask", pipelineLayout_,
-          gpu::VertexState{shaderModule_, RcString(shader.entryPoints[0].name.view()), {}},
+          gpu::VertexState{shaderModule_,
+                           RcString(shader.entryPoints[0].nativeName(device.shaderSourceKind())),
+                           {}},
           gpu::FragmentState{shaderModule_,
-                             RcString(shader.entryPoints[1].name.view()),
+                             RcString(shader.entryPoints[1].nativeName(device.shaderSourceKind())),
                              {gpu::ColorTargetState{gpu::TextureFormat::RGBA8Unorm, maxBlend}}},
           gpu::PrimitiveTopology::TriangleList, gpu::CullMode::None}),
       "GeodeSlugMask createRenderPipeline");
@@ -198,7 +204,8 @@ GeodeSnapshotReadbackPipeline::GeodeSnapshotReadbackPipeline(gpu::Device& device
   gpu::Result<gpu::ComputePipeline> pipeline =
       device.createComputePipeline(gpu::ComputePipelineDescriptor{
           "GeodeSnapshotReadback", pipelineLayout_,
-          gpu::ComputeState{shaderModule_, RcString(entry.name.view())}, workgroupSize_});
+          gpu::ComputeState{shaderModule_, RcString(entry.nativeName(device.shaderSourceKind()))},
+          workgroupSize_});
   if (pipeline.hasError()) {
     return;
   }
