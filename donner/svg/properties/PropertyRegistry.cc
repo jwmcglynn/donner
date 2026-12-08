@@ -1173,9 +1173,23 @@ std::optional<ParseDiagnostic> SkipDasharraySeparator(
   return err;
 }
 
+ParseResult<Lengthd> ValidateDasharrayLength(ParseResult<Lengthd> parsed, FileOffset offset) {
+  if (!parsed.hasError() && !parsed.result().hasMathExpr() &&
+      (!std::isfinite(parsed.result().value) || parsed.result().value < 0.0)) {
+    ParseDiagnostic err;
+    err.reason = "Invalid stroke-dasharray";
+    err.range.start = offset;
+    return err;
+  }
+  return parsed;
+}
+
 ParseResult<Lengthd> ParseDasharrayValue(const css::ComponentValue& component) {
   if (css::parser::IsMathFunction(component)) {
-    return parser::ParseLengthPercentage(component, /*allowUserUnits=*/true);
+    return ValidateDasharrayLength(
+        parser::ParseLengthPercentage(component, /*allowUserUnits=*/true,
+                                      /*allowPercentage=*/true, /*minClamp=*/0.0),
+        component.sourceOffset());
   }
   if (const auto* dimension = component.tryGetToken<css::Token::Dimension>()) {
     if (!dimension->suffixUnit) {
@@ -1184,13 +1198,16 @@ ParseResult<Lengthd> ParseDasharrayValue(const css::ComponentValue& component) {
       err.range.start = component.sourceOffset();
       return err;
     }
-    return Lengthd(dimension->value, dimension->suffixUnit.value());
+    return ValidateDasharrayLength(Lengthd(dimension->value, dimension->suffixUnit.value()),
+                                   component.sourceOffset());
   }
   if (const auto* percentage = component.tryGetToken<css::Token::Percentage>()) {
-    return Lengthd(percentage->value, Lengthd::Unit::Percent);
+    return ValidateDasharrayLength(Lengthd(percentage->value, Lengthd::Unit::Percent),
+                                   component.sourceOffset());
   }
   if (const auto* number = component.tryGetToken<css::Token::Number>()) {
-    return Lengthd(number->value, Lengthd::Unit::None);
+    return ValidateDasharrayLength(Lengthd(number->value, Lengthd::Unit::None),
+                                   component.sourceOffset());
   }
   ParseDiagnostic err;
   err.reason = "Unexpected token in dasharray";
