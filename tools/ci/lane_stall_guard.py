@@ -258,19 +258,21 @@ def tagged_pids(tag: str) -> set[int] | None:
     return pids
 
 
-def lane_members(root_pid: int, tag: str) -> tuple[str, list[dict], list[dict], bool]:
+def lane_members(root_pid: int | None, tag: str) -> tuple[str, list[dict], list[dict], bool]:
     """A fresh process table, its rows, the lane's members in it, and whether it is complete.
 
-    Members are the root's process tree plus every other process carrying the run's tag. The
-    tag is read just before the table, so a pid is used only within moments of being observed.
-    The snapshot is complete when the process table command started and, where the platform
-    reads environments through a command, that listing ran. A complete snapshot need not list
-    the root: once the lane has been reaped, no table does.
+    Members are the root's process tree (when `root_pid` is not None) plus every other process
+    carrying the run's tag. Once the root has been reaped, callers pass `root_pid=None` so a
+    recycled pid cannot adopt an unrelated process tree. The tag is read just before the table, so
+    a pid is used only within moments of being observed. The snapshot is complete when the process
+    table command started and, where the platform reads environments through a command, that
+    listing ran. A complete snapshot need not list the root: once the lane has been reaped, no
+    table does.
     """
     tagged = tagged_pids(tag)
     table, started = run_tool(["ps", "-A", "-ww", "-o", PS_COLUMNS])
     rows = parse_process_table(table)
-    tree = lane_tree(rows, root_pid)
+    tree = [] if root_pid is None else lane_tree(rows, root_pid)
     in_tree = {row["pid"] for row in tree}
     members = tree + [row for row in rows
                       if row["pid"] in (tagged or set()) and row["pid"] not in in_tree]
@@ -308,10 +310,10 @@ def started_since_guard(row: dict, guard_seconds: float) -> bool:
     return elapsed is not None and elapsed <= guard_seconds + START_SLACK_SECONDS
 
 
-def signal_targets(members: list[dict], root_pid: int, guard_seconds: float) -> list[int]:
-    """The members to signal one by one: not the root, and only those that started no more than
-    START_SLACK_SECONDS before the guard, which has been running for `guard_seconds`. A member
-    whose elapsed time cannot be read is not signalled."""
+def signal_targets(members: list[dict], root_pid: int | None, guard_seconds: float) -> list[int]:
+    """The members to signal one by one: not the root (when unreaped), and only those that started
+    no more than START_SLACK_SECONDS before the guard, which has been running for `guard_seconds`.
+    A member whose elapsed time cannot be read is not signalled."""
     return [row["pid"] for row in members
             if row["pid"] != root_pid and started_since_guard(row, guard_seconds)]
 
@@ -334,24 +336,27 @@ class Clock:
         return max(monotonic - self.monotonic, wall - self.wall)
 
 
-def signal_lane(root_pid: int, tag: str, signum: int, clock: Clock,
+def signal_lane(root_pid: int | None, tag: str, signum: int, clock: Clock,
                 previous: list[int]) -> list[int]:
-    """Sends `signum` to the lane's group and to each member of a fresh snapshot.
+    """Sends `signum` to the lane's group (when `root_pid` is not None) and to each member of a
+    fresh snapshot.
 
-    Until the guard reaps the root, its pid and group cannot be reused; once the root has been
-    reaped during the SIGTERM grace, the group signal may reach a reused id.
+    Until the guard reaps the root, its pid and group cannot be reused. Once the root has been
+    reaped during the SIGTERM grace, callers pass `root_pid=None` so neither the group signal nor
+    process-tree discovery can reach a recycled pid; only tagged members are signalled.
     Other pids come from a snapshot taken here. If that snapshot fails, the group has still been
-    signalled and the members of `previous`, the last snapshot that worked, are signalled
-    instead. If it is incomplete (its process table or environment listing could not run), the
-    members it did find are signalled together with those of `previous`: each fresh member
-    passed the same start-time check as a complete snapshot's, and `previous` is what a failed
-    snapshot falls back to, so the union signals no pid that one of those two paths would not.
-    Returns the pids it signalled one by one.
+    signalled (when the root was not reaped) and the members of `previous`, the last snapshot that
+    worked, are signalled instead. If it is incomplete (its process table or environment listing
+    could not run), the members it did find are signalled together with those of `previous`: each
+    fresh member passed the same start-time check as a complete snapshot's, and `previous` is what
+    a failed snapshot falls back to, so the union signals no pid that one of those two paths would
+    not. Returns the pids it signalled one by one.
     """
-    try:
-        os.killpg(root_pid, signum)
-    except (ProcessLookupError, PermissionError):
-        pass
+    if root_pid is not None:
+        try:
+            os.killpg(root_pid, signum)
+        except (ProcessLookupError, PermissionError):
+            pass
     try:
         _, _, members, complete = lane_members(root_pid, tag)
         targets = signal_targets(members, root_pid, clock.elapsed())
@@ -375,15 +380,18 @@ def stop_lane(child: subprocess.Popen, tag: str, clock: Clock,
               grace_seconds: float = TERMINATION_GRACE_SECONDS) -> None:
     """SIGTERM to the lane, then SIGKILL to anything left after the grace, from a new snapshot."""
     signalled = signal_lane(child.pid, tag, signal.SIGTERM, clock, [])
+    root_reaped = False
     try:
         child.wait(timeout=grace_seconds)
+        root_reaped = True
     except subprocess.TimeoutExpired:
         pass
-    signal_lane(child.pid, tag, signal.SIGKILL, clock, signalled)
-    try:
-        child.wait(timeout=KILL_REAP_SECONDS)
-    except subprocess.TimeoutExpired:
-        log("lane stall guard: the lane did not exit after SIGKILL")
+    signal_lane(None if root_reaped else child.pid, tag, signal.SIGKILL, clock, signalled)
+    if not root_reaped:
+        try:
+            child.wait(timeout=KILL_REAP_SECONDS)
+        except subprocess.TimeoutExpired:
+            log("lane stall guard: the lane did not exit after SIGKILL")
 
 
 def run_stall_path(arguments: argparse.Namespace, child: subprocess.Popen, tag: str,

@@ -229,6 +229,13 @@ class FakeLane:
         return -signal.SIGKILL
 
 
+class ExitingLane(FakeLane):
+    """A lane whose root exits on SIGTERM, within the grace."""
+
+    def wait(self, timeout=None):
+        return -signal.SIGTERM
+
+
 class StopLaneTest(unittest.TestCase):
     def test_the_guard_clock_counts_time_the_monotonic_clock_missed(self):
         clock = lane_stall_guard.Clock(monotonic=100.0, wall=1000.0)
@@ -251,12 +258,29 @@ class StopLaneTest(unittest.TestCase):
         self.assertIn("process snapshot failed (RuntimeError: ps failed)",
                       log.call_args_list[0].args[0])
 
-
-class ExitingLane(FakeLane):
-    """A lane whose root exits on SIGTERM, within the grace."""
-
-    def wait(self, timeout=None):
-        return -signal.SIGTERM
+    def test_a_reaped_root_does_not_signal_a_reused_group_or_adopt_its_tree(self):
+        lane = ExitingLane()
+        started = "Sat Nov 14 07:31:57 2026"
+        before_reap = (
+            f"{lane.pid} 1 {lane.pid} S 00:30 100 {started} python3\n"
+            f"7 {lane.pid} {lane.pid} S 00:20 100 {started} python3\n"
+        )
+        # After the root exits during the grace period, an unrelated process reuses its pid/pgid
+        # and spawns a child (pid 88), while a detached tagged lane member (pid 9) is still alive.
+        after_reap = (
+            f"{lane.pid} 1 {lane.pid} S 00:01 100 {started} unrelated\n"
+            f"88 {lane.pid} {lane.pid} S 00:01 100 {started} unrelated_child\n"
+            f"9 1 9 S 00:15 100 {started} python3\n"
+        )
+        with mock.patch.object(lane_stall_guard, "tagged_pids", side_effect=[{7}, {9}]), \
+                mock.patch.object(lane_stall_guard, "run_tool",
+                                  side_effect=[(before_reap, True), (after_reap, True)]), \
+                mock.patch.object(lane_stall_guard.os, "killpg") as killpg, \
+                mock.patch.object(lane_stall_guard.os, "kill") as kill:
+            lane_stall_guard.stop_lane(lane, "tag", lane_stall_guard.Clock(monotonic=0, wall=0))
+        self.assertEqual(killpg.call_args_list, [mock.call(lane.pid, signal.SIGTERM)])
+        self.assertEqual(kill.call_args_list, [mock.call(7, signal.SIGTERM),
+                                               mock.call(9, signal.SIGKILL)])
 
 
 class SnapshotFallbackTest(unittest.TestCase):
