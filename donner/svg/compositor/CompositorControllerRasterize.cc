@@ -7,6 +7,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -120,6 +121,90 @@ Vector2i ComposePayloadDimensions(const RendererBitmap* bitmap,
     return bitmap->dimensions;
   }
   return texture != nullptr ? texture->dimensions() : Vector2i::Zero();
+}
+
+std::optional<std::uint64_t> CheckedRgbaSurfaceBytes(const Vector2i& dims) {
+  if (dims.x <= 0 || dims.y <= 0) {
+    return std::uint64_t{0};
+  }
+  const std::uint64_t w = static_cast<std::uint64_t>(dims.x);
+  const std::uint64_t h = static_cast<std::uint64_t>(dims.y);
+  if (w > std::numeric_limits<std::uint64_t>::max() / h ||
+      w * h > std::numeric_limits<std::uint64_t>::max() / 4u) {
+    return std::nullopt;
+  }
+  return w * h * 4u;
+}
+
+// Returns whether the renderer's per-frame surface budget has enough remaining capacity for both
+// an offscreen tile of `tileDims` and the `canvasSize` main compose target in the same frame.
+bool HasBudgetHeadroomForTileAndMainTarget(const RendererInterface& renderer,
+                                           const Vector2i& tileDims, const Vector2i& canvasSize) {
+  const RendererResourceStats stats = renderer.resourceStats();
+  if (!stats.surfaceBudgetSupported || stats.surfaceLimitBytes == 0) {
+    return true;
+  }
+  if (stats.surfaceBudgetRejected || stats.surfaceBytes > stats.surfaceLimitBytes) {
+    return false;
+  }
+  const std::optional<std::uint64_t> tileBytes = CheckedRgbaSurfaceBytes(tileDims);
+  const std::optional<std::uint64_t> mainTargetBytes = CheckedRgbaSurfaceBytes(canvasSize);
+  if (!tileBytes.has_value() || !mainTargetBytes.has_value()) {
+    return false;
+  }
+  const std::uint64_t remaining = stats.surfaceLimitBytes - stats.surfaceBytes;
+  return *tileBytes <= remaining && *mainTargetBytes <= remaining - *tileBytes;
+}
+
+// Returns whether a dirty offscreen tile should be drawn directly into the main compose target
+// while another slot is already direct-presented, so it cannot starve the main frame target.
+bool ShouldDirectDrawTileForMainTarget(const RendererInterface& renderer, const Vector2i& tileDims,
+                                       const Vector2i& canvasSize, bool hasExpensiveEffect) {
+  const RendererResourceStats stats = renderer.resourceStats();
+  const bool budgeted = stats.surfaceBudgetSupported && stats.surfaceLimitBytes > 0;
+  return (budgeted && hasExpensiveEffect) ||
+         !HasBudgetHeadroomForTileAndMainTarget(renderer, tileDims, canvasSize);
+}
+
+/// Coverage threshold above which a span allocates the full canvas instead of a tight crop.
+constexpr double kTightBoundsCoverageThreshold = 0.75;
+
+std::optional<int> CheckedScaledDimension(double logicalSize, double devicePixelRatio) {
+  if (!std::isfinite(logicalSize) || !std::isfinite(devicePixelRatio) || logicalSize <= 0.0 ||
+      devicePixelRatio <= 0.0) {
+    return std::nullopt;
+  }
+  const double scaled = std::ceil(logicalSize * devicePixelRatio);
+  if (!std::isfinite(scaled) || scaled > static_cast<double>(std::numeric_limits<int>::max())) {
+    return std::nullopt;
+  }
+  return static_cast<int>(scaled);
+}
+
+Vector2i BoundsOrCanvasDims(bool useTight, const Box2d& boundsCanvas,
+                            const RenderViewport& viewport, const Vector2i& canvasSize) {
+  if (!useTight) {
+    return canvasSize;
+  }
+  const Vector2d size = boundsCanvas.size();
+  const std::optional<int> width = CheckedScaledDimension(size.x, viewport.devicePixelRatio);
+  const std::optional<int> height = CheckedScaledDimension(size.y, viewport.devicePixelRatio);
+  if (!width.has_value() || !height.has_value()) {
+    return canvasSize;
+  }
+  return Vector2i(*width, *height);
+}
+
+bool SpanUsesTightBounds(bool tightBoundedSegments,
+                         const CompositorController::StaticSpanPlan& plan,
+                         const RenderViewport& viewport) {
+  if (!tightBoundedSegments || !plan.visible) {
+    return false;
+  }
+  const double canvasArea = viewport.size.x * viewport.size.y;
+  const double spanArea = plan.boundsCanvas.width() * plan.boundsCanvas.height();
+  return std::isfinite(canvasArea) && std::isfinite(spanArea) && canvasArea > 0.0 &&
+         spanArea < canvasArea * kTightBoundsCoverageThreshold;
 }
 
 struct DamagePatchRect {
@@ -449,7 +534,6 @@ SpanTileBounds ComputeSpanTileBounds(RendererInterface& renderer, Registry& regi
   }
   result.snapped = Box2d(snapTL, snapBR);
   // Cropping costs a little at compose time; a span covering most of the canvas is not worth it.
-  constexpr double kTightBoundsCoverageThreshold = 0.75;
   result.useTight = result.snapped->width() * result.snapped->height() <
                     canvasArea * kTightBoundsCoverageThreshold;
   return result;
@@ -555,6 +639,24 @@ bool CompositorController::skipRasterizeUnderBudget(CompositorLayer& layer,
   // further allocation is attempted until the size changes.
   const bool presentedDirectly =
       previousPlan.budgetImmediate && previousPlan.budgetCanvasSize == canvasSize;
+  if (!presentedDirectly && hasBudgetDirectSlot(canvasSize)) {
+    const Vector2i layerDims = BoundsOrCanvasDims(previousPlan.visible, previousPlan.boundsCanvas,
+                                                  lastViewport_, canvasSize);
+    const bool hasExpensiveEffect =
+        previousPlan.hasExpensiveEffect ||
+        (layer.fallbackReasons() &
+         (FallbackReason::BlendMode | FallbackReason::Filter | FallbackReason::ClipPath |
+          FallbackReason::Mask | FallbackReason::Markers)) != FallbackReason::None;
+    if (ShouldDirectDrawTileForMainTarget(renderer(), layerDims, canvasSize, hasExpensiveEffect)) {
+      ImmediateLayerPlan plan = previousPlan;
+      plan.immediate = true;
+      layer.releasePayload();
+      layer.setImmediatePlan(plan);
+      layer.markDirty();
+      layer.setLastRasterizeMs(0.0);
+      return true;
+    }
+  }
   if (!presentedDirectly && !surfaceBudgetExhaustedThisFrame_) {
     return false;
   }
@@ -607,19 +709,36 @@ bool CompositorController::adoptBudgetImmediateSpan(size_t slotIndex,
                                                     const StaticSpanPlan& previousPlan,
                                                     const StaticSpanPlan& freshPlan,
                                                     const Vector2i& canvasSize) {
-  if (!previousPlan.budgetImmediate || previousPlan.budgetCanvasSize != canvasSize) {
+  const bool struckDirect =
+      previousPlan.budgetImmediate && previousPlan.budgetCanvasSize == canvasSize;
+  const bool useTight = SpanUsesTightBounds(config_.tightBoundedSegments, freshPlan, lastViewport_);
+  const Vector2i slotDims =
+      BoundsOrCanvasDims(useTight, freshPlan.boundsCanvas, lastViewport_, canvasSize);
+  const bool protectMainTarget = !struckDirect && hasBudgetDirectSlot(canvasSize) &&
+                                 ShouldDirectDrawTileForMainTarget(renderer(), slotDims, canvasSize,
+                                                                   freshPlan.hasExpensiveEffect);
+  if (!struckDirect && !protectMainTarget) {
     return false;
   }
-  // The budget rejected this span twice at this canvas size; immediate presentation keeps its
-  // content visible without another allocation attempt until the size changes.
-  StaticSpanPlan plan = previousPlan;
+  // Immediate presentation keeps the span's content visible without starving the main compose
+  // target or repeating a rejected allocation until the canvas size changes.
+  StaticSpanPlan plan = struckDirect ? previousPlan : freshPlan;
   plan.slotIndex = slotIndex;
   plan.firstEntity = freshPlan.firstEntity;
   plan.lastEntity = freshPlan.lastEntity;
   plan.spanRangeLabel = freshPlan.spanRangeLabel;
+  plan.budgetRejected = previousPlan.budgetRejected;
+  plan.budgetImmediate = previousPlan.budgetImmediate;
+  plan.budgetCanvasSize = previousPlan.budgetCanvasSize;
   plan.mode = StaticSpanMode::Immediate;
+  if (protectMainTarget) {
+    staticSegments_[slotIndex] = RendererBitmap{};
+    staticSegmentTextures_[slotIndex].reset();
+    staticSegmentStyleWorkIncomplete_[slotIndex] = false;
+    staticSegmentOffsets_[slotIndex] = Vector2d::Zero();
+  }
   staticSpanPlans_[slotIndex] = plan;
-  staticSegmentDirty_[slotIndex] = false;
+  staticSegmentDirty_[slotIndex] = protectMainTarget;
   return true;
 }
 
@@ -1786,20 +1905,20 @@ bool CompositorController::hasBudgetDirectSlot(const Vector2i& canvasSize) const
 bool CompositorController::layersHavePayloadOrDrawDirectly(const Vector2i& canvasSize) const {
   return std::ranges::all_of(layers_, [&](const CompositorLayer& layer) {
     const ImmediateLayerPlan& plan = layer.immediatePlan();
-    return layer.hasRenderablePayload() ||
+    return layer.hasRenderablePayload() || plan.immediate ||
            (plan.budgetImmediate && plan.budgetCanvasSize == canvasSize);
   });
 }
 
 bool CompositorController::spansHavePayloadOrDrawDirectly(const Vector2i& canvasSize) const {
+  (void)canvasSize;
   for (size_t index = 0; index < staticSpanPlans_.size(); ++index) {
     const StaticSpanPlan& plan = staticSpanPlans_[index];
     const bool emptySpan = plan.firstEntity == entt::null || plan.lastEntity == entt::null;
     const bool hasBitmap = index < staticSegments_.size() && !staticSegments_[index].empty();
     const bool hasTexture =
         index < staticSegmentTextures_.size() && staticSegmentTextures_[index] != nullptr;
-    const bool drawnDirectly = plan.budgetImmediate && plan.budgetCanvasSize == canvasSize &&
-                               plan.mode == StaticSpanMode::Immediate;
+    const bool drawnDirectly = plan.mode == StaticSpanMode::Immediate;
     if (!emptySpan && !hasBitmap && !hasTexture && !drawnDirectly) {
       return false;
     }
@@ -1808,7 +1927,12 @@ bool CompositorController::spansHavePayloadOrDrawDirectly(const Vector2i& canvas
 }
 
 void CompositorController::noteFlatFrameDrawn() {
-  flatFrameDrawnThisFrame_ = !renderer().resourceStats().surfaceBudgetRejected;
+  const RendererResourceStats stats = renderer().resourceStats();
+  // A refused frame target on the first draw in the frame scope leaves zero reserved surfaces;
+  // a downstream nested-surface refusal still leaves the allocated main frame target valid.
+  const bool targetRefused =
+      stats.surfaceBudgetSupported && stats.surfaceBudgetRejected && stats.surfaceCount == 0;
+  flatFrameDrawnThisFrame_ = !targetRefused;
 }
 
 bool CompositorController::composedFrameStandsInForTiles() const {
@@ -2087,9 +2211,10 @@ void CompositorController::composeLayers(const RenderViewport& viewport,
   markRefusedTilesDirty(refusedLayers, refusedSegments);
 
   renderer().endFrame();
-  // A refused frame target latches the shared budget, so a frame composed without one reads as
-  // rejected here.
-  mainFrameComposedThisFrame_ = !renderer().resourceStats().surfaceBudgetRejected;
+  // `beginMainCompose` already returned early when the frame target itself was refused. A
+  // downstream nested-surface budget refusal while direct-drawing into the already-allocated
+  // target still leaves the composed main frame valid for presentation.
+  mainFrameComposedThisFrame_ = true;
   lastRenderFrameStats_.mainComposeMs =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - composeStart)
           .count();

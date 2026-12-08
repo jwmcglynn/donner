@@ -3784,6 +3784,110 @@ TEST_F(CompositorGoldenTest, FlatFrameStandsInWhenTheRootTileDoesNotFitBesideIt)
       << "a flat frame whose target the budget refused must not stand in for the tiles";
 }
 
+// When a mandatory layer's offscreen rasterization exceeds the per-frame surface budget twice at
+// one canvas size, it switches to direct presentation (`budgetImmediate`). On subsequent drag
+// frames of an unpromoted shape, direct-drawing that mandatory layer into the already-allocated
+// main frame target can still hit the remaining surface budget on its nested masks/layers. That
+// downstream refusal must not discard the valid main frame target or leave nothing to present.
+TEST_F(CompositorGoldenTest,
+       DirectPresentedMandatoryLayerStandsInDuringUnpromotedDragWhenNestedSurfacesExceedBudget) {
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+        <defs>
+          <mask id="m1"><rect width="200" height="100" fill="white"/></mask>
+          <mask id="m2"><rect width="200" height="100" fill="white"/></mask>
+          <mask id="m3"><rect width="200" height="100" fill="white"/></mask>
+        </defs>
+        <g id="heavy" opacity="0.5" mask="url(#m1)">
+          <g opacity="0.5" mask="url(#m2)">
+            <g opacity="0.5" mask="url(#m3)">
+              <rect width="200" height="100" fill="blue"/>
+            </g>
+          </g>
+        </g>
+        <rect id="drag" x="10" y="10" width="20" height="20" fill="red"/>
+      </svg>)svg";
+  SVGDocument document = parseDocument(kSource);
+  auto drag = document.querySelector("#drag");
+  ASSERT_THAT(drag, ::testing::Optional(::testing::_));
+
+  // Strike the full-canvas `#heavy` mandatory layer twice into direct presentation while `#drag`'s
+  // small tight-bounded static segment still fits.
+  SetSurfaceBudgetInCanvases(renderer_, 0.5);
+  CompositorController compositor(document, renderer_, CachedSpanBudgetConfig());
+  for (int frame = 0; frame < 6; ++frame) {
+    compositor.renderFrame(viewport_);
+  }
+
+  // Enough for the main frame target plus `#drag`'s static segment, but not enough for `#heavy`'s
+  // nested masked/isolated surfaces when direct-drawn into the main frame.
+  SetSurfaceBudgetInCanvases(renderer_, 2.5);
+  for (int dragFrame = 1; dragFrame <= 4; ++dragFrame) {
+    SCOPED_TRACE(dragFrame);
+    const double dx = 15.0 * static_cast<double>(dragFrame);
+    drag->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(dx, 0.0)));
+    compositor.renderFrame(viewport_);
+    ASSERT_FALSE(compositor.hasCompleteTileSetForPresentation());
+    EXPECT_TRUE(compositor.composedFrameStandsInForTiles())
+        << "a downstream nested-surface refusal during direct drawing must not invalidate the "
+           "already-allocated main compose frame";
+    EXPECT_THAT(compositor.lastRenderFrameStats().mainComposeCount, ::testing::Gt(0));
+    const RendererBitmap snapshot = renderer_.takeSnapshot();
+    ASSERT_FALSE(snapshot.empty());
+    const int sampleX = static_cast<int>(20.0 + dx);
+    EXPECT_THAT(getPixel(snapshot, sampleX, 20), IsRed())
+        << "dragged shape should appear at its updated position";
+  }
+}
+
+// Once a mandatory layer has switched to direct presentation at the current canvas size, the only
+// way to present the document is via the main compose frame. Re-rasterizing a dirty static segment
+// during an unpromoted drag must not consume the surface budget needed by the main frame target
+// and starve presentation.
+TEST_F(CompositorGoldenTest,
+       DirtyStaticSegmentDoesNotStarveMainComposeWhileMandatoryLayerIsDirectPresented) {
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+        <defs>
+          <mask id="m1"><rect width="200" height="100" fill="white"/></mask>
+        </defs>
+        <g id="heavy" opacity="0.5" mask="url(#m1)">
+          <rect width="200" height="100" fill="blue"/>
+        </g>
+        <rect id="drag" x="10" y="10" width="60" height="60" fill="red"/>
+      </svg>)svg";
+  SVGDocument document = parseDocument(kSource);
+  auto drag = document.querySelector("#drag");
+  ASSERT_THAT(drag, ::testing::Optional(::testing::_));
+
+  // Strike `#heavy` (1.0 canvas) twice into direct presentation while `#drag`'s 60x60 segment
+  // (~0.18 canvases) fits and stays cached.
+  SetSurfaceBudgetInCanvases(renderer_, 0.5);
+  CompositorController compositor(document, renderer_, CachedSpanBudgetConfig());
+  for (int frame = 0; frame < 6; ++frame) {
+    compositor.renderFrame(viewport_);
+  }
+
+  // Fits the 1.0-canvas main frame target OR `#drag`'s ~0.18-canvas segment alone, but not both
+  // in the same frame (1.0 + 0.18 > 1.1).
+  SetSurfaceBudgetInCanvases(renderer_, 1.1);
+  for (int dragFrame = 1; dragFrame <= 4; ++dragFrame) {
+    SCOPED_TRACE(dragFrame);
+    const double dx = 15.0 * static_cast<double>(dragFrame);
+    drag->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(dx, 0.0)));
+    compositor.renderFrame(viewport_);
+    ASSERT_FALSE(compositor.hasCompleteTileSetForPresentation());
+    EXPECT_TRUE(compositor.composedFrameStandsInForTiles())
+        << "dirty static-segment rasterization must not starve the main compose target";
+    EXPECT_THAT(compositor.lastRenderFrameStats().mainComposeCount, ::testing::Gt(0));
+    const RendererBitmap snapshot = renderer_.takeSnapshot();
+    ASSERT_FALSE(snapshot.empty());
+    const int sampleX = static_cast<int>(40.0 + dx);
+    EXPECT_THAT(getPixel(snapshot, sampleX, 40), IsRed())
+        << "dragged shape should appear at its updated position";
+  }
+}
+
 TEST_F(CompositorGoldenTest, OpacityLessThanOneAutoPromotionMatchesFullRender) {
   SVGDocument document = parseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">

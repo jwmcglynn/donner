@@ -3494,6 +3494,69 @@ TEST(RenderWorkerTest, ComposedFrameOfDirectlyDrawnSlotsIsPresented) {
   EXPECT_TRUE(ContainsFullCanvasTile(*presented)) << DescribePresentation(*presented);
 }
 
+// Regression test for issue #2613: when a mandatory layer switches to direct presentation after
+// two surface-budget rejections at one canvas size, subsequent drag frames of an unpromoted shape
+// must keep presenting a non-empty full-canvas frame even when direct-drawing the mandatory layer
+// exceeds the remaining surface budget on its nested surfaces or when the dirty static segment
+// would otherwise starve the main compose target.
+TEST(RenderWorkerTest, DirectPresentedMandatoryLayerPresentsEveryDragFrame) {
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <defs>
+          <mask id="m1"><rect width="64" height="64" fill="white"/></mask>
+          <mask id="m2"><rect width="64" height="64" fill="white"/></mask>
+          <mask id="m3"><rect width="64" height="64" fill="white"/></mask>
+        </defs>
+        <g id="heavy" opacity="0.5" mask="url(#m1)">
+          <g opacity="0.5" mask="url(#m2)">
+            <g opacity="0.5" mask="url(#m3)">
+              <rect width="64" height="64" fill="blue"/>
+            </g>
+          </g>
+        </g>
+        <rect id="drag" x="4" y="4" width="24" height="24" fill="red"/>
+      </svg>)svg";
+
+  for (const double dragBudgetCanvases : {2.5, 1.08}) {
+    SCOPED_TRACE(dragBudgetCanvases);
+    svg::SVGDocument document = svg::instantiateSubtree(kSource);
+    document.setCanvasSize(64, 64);
+    auto drag = document.querySelector("#drag");
+    ASSERT_THAT(drag, ::testing::Optional(::testing::_));
+
+    svg::Renderer renderer;
+    RenderWorker renderWorker;
+    std::uint64_t version = 0;
+    const auto renderFrame = [&]() {
+      RenderRequest request(renderer, document);
+      request.version = ++version;
+      request.documentGeneration = 1;
+      renderWorker.requestRender(request);
+      return WaitForRenderResult(renderWorker);
+    };
+
+    // Strike the full-canvas `#heavy` mandatory layer twice into direct presentation while
+    // `#drag`'s 24x24 segment (~0.14 canvases) still fits.
+    SetSurfaceBudgetIn64PxCanvases(renderer, 0.5);
+    for (int i = 0; i < 6; ++i) {
+      ASSERT_THAT(renderFrame(), ::testing::Optional(::testing::_));
+    }
+
+    // Drag the unpromoted `#drag` shape across multiple frames; every frame must present.
+    SetSurfaceBudgetIn64PxCanvases(renderer, dragBudgetCanvases);
+    for (int dragFrame = 1; dragFrame <= 4; ++dragFrame) {
+      SCOPED_TRACE(dragFrame);
+      drag->cast<svg::SVGGraphicsElement>().setTransform(
+          Transform2d::Translate(Vector2d(4.0 * static_cast<double>(dragFrame), 0.0)));
+      const std::optional<RenderResult> result = renderFrame();
+      ASSERT_THAT(result, ::testing::Optional(::testing::_));
+      EXPECT_FALSE(result->workerTiming.nothingToPresent) << DescribePresentation(*result);
+      EXPECT_TRUE(result->compositedPreview.has_value()) << DescribePresentation(*result);
+      EXPECT_TRUE(ContainsFullCanvasTile(*result)) << DescribePresentation(*result);
+    }
+  }
+}
+
 TEST(RenderWorkerTest, UnboundedStaticBudgetFallbackNeverPublishesLayerAlone) {
   svg::SVGDocument document = svg::instantiateSubtree(kSmallFilteredTargetSvg);
   document.setCanvasSize(64, 64);
