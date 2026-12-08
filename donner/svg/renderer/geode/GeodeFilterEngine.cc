@@ -207,6 +207,22 @@ struct FilterResourceCache {
     ++frame_;
   }
 
+  /// Drop the cached view of \p texture, if any, and every cached bind group that names that view.
+  /// Bind groups are destroyed before the view itself so no group outlives a view it binds.
+  /// @param texture Runtime identity of the texture about to be destroyed.
+  void forgetTexture(const gpu::ResourceIdentity& texture) {
+    std::lock_guard<std::mutex> lock(mutex);
+    const uint64_t key = IdentityWord(texture.slotIndex, texture.generation);
+    auto* it = views_.find(key);
+    if (it == views_.end()) {
+      return;
+    }
+    const uint64_t viewId =
+        IdentityWord(it->second.view->slotIndex(), it->second.view->generation());
+    bindGroups_.eraseIf([&](const auto& entry) { return NamesView(entry.first, viewId); });
+    views_.eraseUnsorted(it);
+  }
+
   /// Views and bind groups currently cached.
   std::pair<size_t, size_t> cachedBindingCounts() {
     std::lock_guard<std::mutex> lock(mutex);
@@ -249,6 +265,19 @@ private:
       key.insert(key.end(), {tag(EntryKind::Sampler),
                              IdentityWord(sampler.slotIndex(), sampler.generation())});
     }
+  }
+
+  /// True when \p key binds \p viewId.
+  static bool NamesView(const std::vector<uint64_t>& key, uint64_t viewId) {
+    // Word 0 is the layout; then each entry is a tag, an identity, and a buffer's range.
+    for (size_t index = 1; index < key.size();) {
+      const auto kind = static_cast<EntryKind>(key[index] & 0xff);
+      if (kind == EntryKind::TextureView && key[index + 1] == viewId) {
+        return true;
+      }
+      index += kind == EntryKind::Buffer ? 4 : 2;
+    }
+    return false;
   }
 
   /// True when every view \p key binds is in \p liveViews.
@@ -1564,6 +1593,12 @@ GeodeFilterEngine::~GeodeFilterEngine() = default;
 void GeodeFilterEngine::beginFrame() {
   if (resourceCache_) {
     resourceCache_->beginFrame();
+  }
+}
+
+void GeodeFilterEngine::forgetTexture(const gpu::ResourceIdentity& texture) {
+  if (resourceCache_) {
+    resourceCache_->forgetTexture(texture);
   }
 }
 

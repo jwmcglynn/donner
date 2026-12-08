@@ -941,6 +941,7 @@ public:
       : device_(std::move(device)) {}
 
   ~RendererGeodeTexturePool() {
+    nonEmptyBuckets_.clear();
     for (auto& [unusedKey, bucket] : buckets_) {
       (void)unusedKey;
       bucket.free.drain([&](gpu::Texture&& texture) { destroyPooledTexture(std::move(texture)); });
@@ -996,6 +997,21 @@ public:
     lastActivityTime_ = clock_();
   }
 
+  [[nodiscard]] RendererGeode::TexturePoolEvictionWork evictionWorkForTesting() const {
+    std::lock_guard lock(mutex_);
+    return RendererGeode::TexturePoolEvictionWork{
+        .evictions = evictionCountForTesting_,
+        .bucketScans = evictionBucketScansForTesting_,
+        .totalBucketCount = buckets_.size(),
+    };
+  }
+
+  void resetEvictionWorkForTesting() {
+    std::lock_guard lock(mutex_);
+    evictionCountForTesting_ = 0;
+    evictionBucketScansForTesting_ = 0;
+  }
+
   [[nodiscard]] RendererGeodeTexturePoolStats stats() const {
     std::lock_guard lock(mutex_);
     RendererGeodeTexturePoolStats result;
@@ -1003,12 +1019,7 @@ public:
     result.textureCount = pooledTextureCount_;
     result.bytes = pooledTextureBytes_;
     result.budgetBytes = budgetBytes_;
-    for (const auto& [unusedKey, bucket] : buckets_) {
-      (void)unusedKey;
-      if (!bucket.free.empty()) {
-        ++result.bucketCount;
-      }
-    }
+    result.bucketCount = nonEmptyBuckets_.size();
     return result;
   }
 
@@ -1068,14 +1079,22 @@ public:
     const RendererGeodeTextureKey key = RendererGeodeTextureKey::From(desc);
     {
       std::lock_guard lock(mutex_);
-      RendererGeodeTextureBucket& bucket = buckets_[key];
-      bucket.lastUsedFrame = currentFrameIndex_;
-      if (!bucket.free.empty()) {
-        gpu::Texture texture = bucket.free.takeNext();
-        pooledTextureBytes_ -= textureByteSize(key);
-        --pooledTextureCount_;
-        recordHandOut(texture);
-        return texture;
+      if (auto it = buckets_.find(key); it != buckets_.end()) {
+        const bool wasNonEmpty = !it->second.free.empty();
+        if (wasNonEmpty) {
+          nonEmptyBuckets_.erase(NonEmptyBucketKey{it->second.lastUsedFrame, key});
+        }
+        it->second.lastUsedFrame = currentFrameIndex_;
+        if (wasNonEmpty) {
+          gpu::Texture texture = it->second.free.takeNext();
+          if (!it->second.free.empty()) {
+            nonEmptyBuckets_.emplace(NonEmptyBucketKey{it->second.lastUsedFrame, key}, it);
+          }
+          pooledTextureBytes_ -= textureByteSize(key);
+          --pooledTextureCount_;
+          recordHandOut(texture);
+          return texture;
+        }
       }
     }
 
@@ -1105,10 +1124,18 @@ public:
     }
 
     const RendererGeodeTextureKey key = RendererGeodeTextureKey::From(desc);
-    const auto* existingBucket = buckets_.find(key);
     const uint64_t textureBytes = textureByteSize(key);
     releasedSinceFrameStart_ += textureBytes;
     lastActivityTime_ = clock_();
+    // Grow the retention budget from the current frame's returned-texture high-water mark before
+    // evicting on return, rather than waiting for the next beginFrame(). This prevents frame 1
+    // from evicting a texture that frame 2 immediately needs; the peak-memory cost is that a
+    // heavy first frame retains up to min(releasedSinceFrameStart_, kMaximumTexturePoolBudgetBytes)
+    // immediately instead of dropping to kTexturePoolBudgetBytes and reallocating on frame 2.
+    const uint64_t currentFrameBudget = std::clamp(
+        releasedSinceFrameStart_, kTexturePoolBudgetBytes, kMaximumTexturePoolBudgetBytes);
+    budgetBytes_ = std::max(budgetBytes_, currentFrameBudget);
+    const auto existingBucket = buckets_.find(key);
     if (existingBucket != buckets_.end() &&
         existingBucket->second.free.size() >= kMaxPoolEntriesPerKey &&
         textureBytes * (existingBucket->second.free.size() + 1) > budgetBytes_ / 4) {
@@ -1121,9 +1148,14 @@ public:
       return;
     }
 
-    RendererGeodeTextureBucket& bucket = buckets_[key];
-    bucket.lastUsedFrame = currentFrameIndex_;
-    bucket.free.push(std::move(texture), stamp);
+    auto [it, inserted] = buckets_.try_emplace(key);
+    (void)inserted;
+    if (!it->second.free.empty()) {
+      nonEmptyBuckets_.erase(NonEmptyBucketKey{it->second.lastUsedFrame, key});
+    }
+    it->second.lastUsedFrame = currentFrameIndex_;
+    it->second.free.push(std::move(texture), stamp);
+    nonEmptyBuckets_.emplace(NonEmptyBucketKey{it->second.lastUsedFrame, key}, it);
     pooledTextureBytes_ += textureBytes;
     ++pooledTextureCount_;
   }
@@ -1216,37 +1248,38 @@ private:
     }
 
     while (pooledTextureBytes_ > budgetBytes_ - incomingBytes) {
-      auto victim = buckets_.end();
-      for (auto it = buckets_.begin(); it != buckets_.end(); ++it) {
-        if (it->second.free.empty()) {
-          continue;
-        }
-        if (victim == buckets_.end() || it->second.lastUsedFrame < victim->second.lastUsedFrame) {
-          victim = it;
-        }
-      }
-      if (victim == buckets_.end()) {
+      if (nonEmptyBuckets_.empty()) {
         return false;
       }
+      auto victimOrderIt = nonEmptyBuckets_.begin();
+      BucketMap::iterator victim = victimOrderIt->second;
+      ++evictionBucketScansForTesting_;
+      ++evictionCountForTesting_;
 
-      destroyPooledTexture(victim->second.free.takeLast());
+      gpu::Texture evicted = victim->second.free.takeLast();
       pooledTextureBytes_ -= textureByteSize(victim->first);
       --pooledTextureCount_;
       if (victim->second.free.empty()) {
-        buckets_.eraseUnsorted(victim);
+        nonEmptyBuckets_.erase(victimOrderIt);
+        buckets_.erase(victim);
       }
+      destroyPooledTexture(std::move(evicted));
     }
     return true;
   }
 
   void evictStalePoolBuckets() {
-    buckets_.eraseIf([this](auto& entry) {
-      if (currentFrameIndex_ - entry.second.lastUsedFrame > kBucketEvictAfterFrames) {
-        destroyPoolBucket(entry.first, entry.second);
-        return true;
+    for (auto it = buckets_.begin(); it != buckets_.end();) {
+      if (currentFrameIndex_ - it->second.lastUsedFrame > kBucketEvictAfterFrames) {
+        if (!it->second.free.empty()) {
+          nonEmptyBuckets_.erase(NonEmptyBucketKey{it->second.lastUsedFrame, it->first});
+          destroyPoolBucket(it->first, it->second);
+        }
+        it = buckets_.erase(it);
+      } else {
+        ++it;
       }
-      return false;
-    });
+    }
   }
 
   /// Records that \p texture was handed out now, so its return can be ordered by it.
@@ -1259,9 +1292,20 @@ private:
     return (uint64_t{texture.slotIndex()} << 32) | texture.generation();
   }
 
+  using BucketMap = std::map<RendererGeodeTextureKey, RendererGeodeTextureBucket>;
+  struct NonEmptyBucketKey {
+    uint64_t lastUsedFrame = 0;
+    RendererGeodeTextureKey key;
+
+    auto operator<=>(const NonEmptyBucketKey& other) const = default;
+  };
+
   std::shared_ptr<geode::GeodeDevice> device_;
   mutable std::mutex mutex_;
-  VectorMap<RendererGeodeTextureKey, RendererGeodeTextureBucket> buckets_;
+  BucketMap buckets_;
+  /// Non-empty buckets ordered by `(lastUsedFrame, key)` so eviction picks the least-recently-used
+  /// non-empty bucket in O(1) lookup / O(log B) update without scanning empty buckets.
+  std::map<NonEmptyBucketKey, BucketMap::iterator> nonEmptyBuckets_;
   /// When each texture now out of the pool was handed out, keyed by its runtime identity.
   VectorMap<uint64_t, TextureHandOutStamp> handedOut_;
   /// Hand-outs so far, the source of \ref TextureHandOutStamp::order.
@@ -1285,6 +1329,8 @@ private:
   VectorMap<uint64_t, DestroyListener> destroyListeners_;
   /// Tokens handed out so far.
   uint64_t destroyListenerTokens_ = 0;
+  uint64_t evictionCountForTesting_ = 0;
+  uint64_t evictionBucketScansForTesting_ = 0;
 };
 
 /// The one pool serving \p device, created on first use. Renderers sharing a device share its
@@ -1312,6 +1358,12 @@ std::shared_ptr<RendererGeodeTexturePool> TexturePoolForDevice(
   } else {
     pools.tryEmplace(device.get(), pool);
   }
+  // The device's shared filter engine caches texture views and bind groups across frames; drop any
+  // entry naming a texture before the pool (or handle retirement) destroys that texture.
+  geode::GeodeDevice* rawDevice = device.get();
+  (void)pool->addDestroyListener([rawDevice](const gpu::ResourceIdentity& texture) {
+    rawDevice->filterEngine().forgetTexture(texture);
+  });
   // Textures the device's retirement releases, such as decoded images kept across frames, reach
   // the same listeners as the pool's own, so every renderer drops its views of them first.
   // One live pool per device (this registry), so this replaces only a listener whose pool is gone.
@@ -3898,6 +3950,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     clipMaskViews.forget(texture, [this](const gpu::ResourceIdentity& view) {
       releaseCompositeBindingsOfClipMaskView(view);
     });
+    if (filterEngine) {
+      filterEngine->forgetTexture(texture);
+    }
   }
 
   /// Release the views and bind group of every retained entry, keeping the uniform buffers. For a
@@ -9915,6 +9970,17 @@ void RendererGeode::setTexturePoolClockForTesting(
     std::function<std::chrono::steady_clock::time_point()> clock) {
   if (impl_->texturePool) {
     impl_->texturePool->setClockForTesting(std::move(clock));
+  }
+}
+
+RendererGeode::TexturePoolEvictionWork RendererGeode::texturePoolEvictionWorkForTesting() const {
+  return impl_->texturePool ? impl_->texturePool->evictionWorkForTesting()
+                            : TexturePoolEvictionWork{};
+}
+
+void RendererGeode::resetTexturePoolEvictionWorkForTesting() {
+  if (impl_->texturePool) {
+    impl_->texturePool->resetEvictionWorkForTesting();
   }
 }
 
