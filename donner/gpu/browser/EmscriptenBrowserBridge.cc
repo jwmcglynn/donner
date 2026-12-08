@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/AsyncifySuspendProbe.h"
 #include "donner/base/tasks/TaskScheduler.h"
 #include "donner/gpu/browser/BrowserBindGroupConstruction.h"
 #include "donner/gpu/browser/BrowserDeferredCalls.h"
@@ -1149,7 +1150,10 @@ void EmscriptenBrowserBridge::yieldToBrowser(double seconds) {
   }
   // Nothing else may send this thread's held calls while it waits, so they go first.
   FlushBrowserDeferredCallsOnThisThread();
-  emscripten_sleep(static_cast<unsigned int>(milliseconds));
+  {
+    const ScopedSuspendPoint suspend(SuspendKind::DeviceWait);
+    emscripten_sleep(static_cast<unsigned int>(milliseconds));
+  }
   // Handing the thread over is where the owner runs the share releases other threads posted for
   // it, so a release let go elsewhere waits at most until the next wait here.
   DrainThreadShareReleases();

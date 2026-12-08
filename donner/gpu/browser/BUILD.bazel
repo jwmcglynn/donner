@@ -32,6 +32,7 @@ donner_cc_library(
     visibility = donner_internal_visibility(),
     deps = [
         "//donner/base",
+        "//donner/base:asyncify_suspend_probe",
         "//donner/gpu",
         "//donner/gpu:device_lost",
     ],
@@ -62,6 +63,7 @@ donner_cc_library(
     deps = [
         ":browser_device",
         "//donner/base",
+        "//donner/base:asyncify_suspend_probe",
         "//donner/base:fatal_abort",
         "//donner/base/tasks:task_scheduler",
         "//donner/gpu",
@@ -120,6 +122,7 @@ donner_cc_test(
     deps = [
         ":browser_device",
         ":fake_browser_bridge",
+        "//donner/base:asyncify_suspend_probe",
         "//donner/base:runfiles",
         "//donner/gpu",
         "//donner/gpu:gpu_test_utils",

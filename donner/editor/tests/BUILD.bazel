@@ -828,6 +828,7 @@ donner_cc_test(
     size = "small",
     srcs = ["RenderWorkerInline_tests.cc"],
     deps = [
+        "//donner/base:asyncify_suspend_probe",
         "//donner/base:threading_config",
         "//donner/base/tasks:task_scheduler",
         "//donner/editor:render_worker",

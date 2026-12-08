@@ -528,7 +528,6 @@ _GEODE_DEVICE_COMMON_DEPS = ([
                                  ":geode_shader_selection",
                                  ":geode_shaders",
                                  "//donner/base",
-                                 "//donner/base:asyncify_suspend_probe",
                                  "//donner/gpu",
                                  "//donner/gpu/shader:lighting_params",
                                  "//donner/gpu/shader:linked_projection",

@@ -7,6 +7,7 @@
 #include <optional>
 #include <string_view>
 
+#include "donner/base/AsyncifySuspendProbe.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/ThreadingConfig.h"
 #include "donner/base/tasks/TaskScheduler.h"
@@ -226,6 +227,28 @@ TEST(RenderWorkerInlineTests, RunIdleWorkHonorsBudgetAndRendersThumbnail) {
   EXPECT_THAT(thumbResult->outcome, Eq(SampleThumbnailRenderOutcome::Rendered));
   EXPECT_FALSE(thumbResult->bitmap.empty());
   EXPECT_THAT(thumbResult->bitmap.dimensions, Eq(Vector2i(32, 24)));
+}
+
+TEST(RenderWorkerInlineTests, CompositorRenderAttributesTileYieldSuspendKind) {
+  svg::SVGDocument document = ParseTestDocument();
+  svg::Renderer renderer({.threading = svg::RendererThreading::Serial});
+  RenderWorker worker({.mode = RenderThreadMode::Inline});
+
+  BeginSuspendFrame();
+  RenderRequest request(renderer, document);
+  request.version = 1u;
+  request.captureCpuSnapshot = true;
+  worker.requestRender(request);
+
+  const std::optional<RenderResult> result = worker.pollResult();
+  ASSERT_THAT(result, Optional(Field(&RenderResult::version, Eq(1u))));
+
+  const FrameSuspendTotals totals = EndSuspendFrame();
+  EXPECT_GT(totals.count, 0u);
+  EXPECT_GT(totals.countByKind[static_cast<std::size_t>(SuspendKind::TileYield)], 0u);
+  EXPECT_EQ(totals.countByKind[static_cast<std::size_t>(SuspendKind::GpuReadback)], 0u);
+  EXPECT_EQ(totals.countByKind[static_cast<std::size_t>(SuspendKind::DeviceWait)], 0u);
+  EXPECT_EQ(totals.countByKind[static_cast<std::size_t>(SuspendKind::Startup)], 0u);
 }
 
 }  // namespace
