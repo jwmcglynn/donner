@@ -242,6 +242,20 @@ bool RendersAfterItself(const components::RenderingInstanceComponent& instance) 
   return rendersContent;
 }
 
+// True when @p entity uses a non-normal mix-blend-mode (or lacks computed style properties), so
+// rasterizing it in an isolated piece against transparency would read the wrong backdrop.
+bool HasNonNormalBlendMode(Registry& registry, Entity entity) {
+  const auto* instance = registry.try_get<components::RenderingInstanceComponent>(entity);
+  if (instance == nullptr) {
+    return false;
+  }
+  const auto* style = instance->styleHandle(registry).try_get<components::ComputedStyleComponent>();
+  if (style == nullptr || !style->properties()) {
+    return true;
+  }
+  return style->properties()->mixBlendMode.get().value() != MixBlendMode::Normal;
+}
+
 using EntityRun = std::pair<Entity, Entity>;
 
 /// Runs of a masked owner's paint order before and after a target's subtree.
@@ -275,6 +289,9 @@ public:
     if (inTarget_) {
       return addTargetEntity(entity);
     }
+    if (targetComplete_ && HasNonNormalBlendMode(registry_, entity)) {
+      return false;
+    }
     extendRun(entity);
     return true;
   }
@@ -294,6 +311,9 @@ private:
     // piece; keep such targets on the full render.
     const auto* instance = registry_.try_get<components::RenderingInstanceComponent>(entity);
     if (instance != nullptr && RendersAfterItself(*instance)) {
+      return false;
+    }
+    if (HasNonNormalBlendMode(registry_, entity)) {
       return false;
     }
     if (entity == target_.second) {
@@ -966,6 +986,9 @@ CompositorController::drawMaskedChildDragPiece(Registry& registry,
                                                std::span<const std::pair<Entity, Entity>> runs,
                                                const RenderViewport& tileViewport,
                                                const Transform2d& tileSurfaceFromCanvas) {
+  if (isCancelled()) {
+    return std::nullopt;
+  }
   if (runs.empty()) {
     return std::shared_ptr<const RendererTextureSnapshot>();
   }
@@ -978,14 +1001,20 @@ CompositorController::drawMaskedChildDragPiece(Registry& registry,
                                            tileSurfaceFromCanvas);
   }
   offscreen->endFrame();
-  std::shared_ptr<const RendererTextureSnapshot> texture =
-      isCancelled() ? nullptr : offscreen->takeTextureSnapshot();
+  if (isCancelled()) {
+    return std::nullopt;
+  }
+  std::shared_ptr<const RendererTextureSnapshot> texture = offscreen->takeTextureSnapshot();
   if (texture == nullptr) {
     discardFailedOffscreen(std::move(offscreen));
     return std::nullopt;
   }
   tileAllocatedThisFrame_ = true;
   recycleOffscreen(std::move(offscreen));
+  yieldBetweenTiles();
+  if (isCancelled()) {
+    return std::nullopt;
+  }
   return texture;
 }
 
@@ -1068,6 +1097,7 @@ bool CompositorController::composeMaskedOwnerFromPieces(CompositorLayer& owner,
   pieces.composed = true;
   ++lastRenderFrameStats_.maskedChildComposeTileCount;
   recycleOffscreen(std::move(offscreen));
+  yieldBetweenTiles();
   return true;
 }
 

@@ -4060,6 +4060,9 @@ bool CompositorController::claimDirtyDescendant(
                            transformOnlyMask)) {
     return true;
   }
+  if (isCancelled()) {
+    return false;
+  }
   // A shape drawn a second time elsewhere keeps the full render, which re-instantiates the copy.
   if (dirtyEntities.size() != 1u || maskedChild.has_value() ||
       DrawsCopyOf(document().registry(), entity)) {

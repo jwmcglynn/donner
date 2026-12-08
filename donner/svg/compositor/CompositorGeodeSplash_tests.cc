@@ -1299,6 +1299,187 @@ TEST(CompositorGeodeSplashTest, MaskedChildDragSkipsPiecesWhenSplitWouldChangeCo
   }
 }
 
+TEST(CompositorGeodeSplashTest, MaskedChildDragSkipsPiecesWhenTargetOrAboveUsesBlendMode) {
+  // Pieces are rasterized independently against transparency and later drawn source-over, so a
+  // non-normal mix-blend-mode in the target or above piece would blend against transparency
+  // instead of earlier painted content. Decline the split and fall back to a full owner render.
+  const RenderViewport viewport{Vector2d(96, 96)};
+  const Vector2d step(6, 0);
+  for (const auto& [label, source] :
+       std::initializer_list<std::pair<const char*, std::string_view>>{
+           {"target_multiply", R"svg(
+             <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+               <defs>
+                 <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="96">
+                   <rect width="96" height="96" fill="white"/>
+                 </mask>
+               </defs>
+               <g id="owner" mask="url(#m)">
+                 <rect x="8" y="8" width="60" height="60" fill="#0f0"/>
+                 <rect id="target" x="20" y="20" width="30" height="30" fill="#f00"
+                       style="mix-blend-mode: multiply"/>
+                 <circle cx="52" cy="52" r="16" fill="#00f" fill-opacity="0.5"/>
+               </g>
+             </svg>)svg"},
+           {"target_descendant_difference", R"svg(
+             <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+               <defs>
+                 <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="96">
+                   <rect width="96" height="96" fill="white"/>
+                 </mask>
+               </defs>
+               <g id="owner" mask="url(#m)">
+                 <rect x="8" y="8" width="60" height="60" fill="#0c0"/>
+                 <g id="target">
+                   <rect x="20" y="20" width="30" height="30" fill="#c0c"
+                         style="mix-blend-mode: difference"/>
+                 </g>
+                 <circle cx="52" cy="52" r="16" fill="#00c" fill-opacity="0.5"/>
+               </g>
+             </svg>)svg"},
+           {"above_difference", R"svg(
+             <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+               <defs>
+                 <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="96">
+                   <rect width="96" height="96" fill="white"/>
+                 </mask>
+               </defs>
+               <g id="owner" mask="url(#m)">
+                 <rect x="8" y="8" width="60" height="60" fill="#0c0"/>
+                 <rect id="target" x="20" y="20" width="30" height="30" fill="#c00"/>
+                 <rect x="30" y="24" width="32" height="32" fill="#0cf"
+                       style="mix-blend-mode: difference"/>
+               </g>
+             </svg>)svg"},
+       }) {
+    SCOPED_TRACE(label);
+    const HeldMaskedDragResult held =
+        RunHeldMaskedDrag(source, "#owner", "#target", step, 1, viewport);
+    EXPECT_EQ(held.maskedChildComposeTiles, 0);
+    EXPECT_EQ(held.damagePatchTiles, 0);
+    EXPECT_EQ(held.fastPathFrames, 0u);
+    EXPECT_EQ(held.slowPathFrames, 1u);
+    Vector2d referenceOffset;
+    const RendererBitmap reference =
+        FreshOwnerTexture(source, "#owner", "#target", step, viewport, &referenceOffset);
+    ASSERT_FALSE(held.ownerTexture.empty());
+    ASSERT_FALSE(reference.empty());
+    EXPECT_EQ(held.ownerCanvasOffset, referenceOffset);
+    editor::tests::CompareBitmapToBitmap(held.ownerTexture, reference,
+                                         std::string("masked_blend_") + label + "_vs_full_owner",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // Normal-blend content in the same masked layout still uses the cached piece fast path.
+  const HeldMaskedDragResult eligible =
+      RunHeldMaskedDrag(kSoftMaskOverlapSource, "#owner", "#target", step, 1, viewport);
+  EXPECT_GT(eligible.maskedChildComposeTiles, 0);
+  EXPECT_EQ(eligible.fastPathFrames, 1u);
+  EXPECT_EQ(eligible.slowPathFrames, 0u);
+}
+
+TEST(CompositorGeodeSplashTest, MaskedChildDragServicesCancellationBetweenPieces) {
+  const RenderViewport viewport{Vector2d(96, 96)};
+  const Vector2d step(5, 3);
+
+  auto runCancelAtYield = [&](int cancelOnYield, bool endDragBeforeRecovery) {
+    SCOPED_TRACE(testing::Message() << "cancelOnYield=" << cancelOnYield
+                                    << " endDragBeforeRecovery=" << endDragBeforeRecovery);
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto parsed = parser::SVGParser::ParseSVG(kSoftMaskOverlapSource, warnings);
+    ASSERT_FALSE(parsed.hasError());
+    SVGDocument document = std::move(parsed.result());
+    document.setCanvasSize(static_cast<int>(viewport.size.x), static_cast<int>(viewport.size.y));
+
+    Renderer renderer;
+    CancellationToken token;
+    int yieldCount = 0;
+    bool cancelArmed = false;
+    CompositorConfig config;
+    config.deferFirstFrameWarmup = false;
+    config.yieldBetweenTiles = [&]() {
+      ++yieldCount;
+      if (cancelArmed && yieldCount == cancelOnYield) {
+        token.cancel();
+      }
+    };
+    CompositorController compositor(document, renderer, config);
+    ASSERT_TRUE(compositor.renderFrame(viewport, token));
+
+    const auto owner = document.querySelector("#owner");
+    const auto target = document.querySelector("#target");
+    ASSERT_THAT(owner, ::testing::Optional(::testing::_));
+    ASSERT_THAT(target, ::testing::Optional(::testing::_));
+    const Entity ownerEntity = owner->unsafeEntityHandle().entity();
+    const Entity targetEntity = target->unsafeEntityHandle().entity();
+
+    ASSERT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag),
+              CompositorController::PromoteResult::OwningTilesRequired);
+    const size_t baselineLayerTextureBytes = compositor.bitmapMemoryBreakdown().layerTextureBytes;
+
+    yieldCount = 0;
+    cancelArmed = true;
+    target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(step));
+    EXPECT_FALSE(compositor.renderFrame(viewport, token))
+        << "yield-delivered cancellation between pieces must abort the frame";
+    EXPECT_EQ(yieldCount, cancelOnYield)
+        << "cancellation must stop before the next piece raster pass begins";
+    EXPECT_EQ(compositor.lastRenderFrameStats().maskedChildComposeTileCount, 0);
+    EXPECT_EQ(compositor.bitmapMemoryBreakdown().layerTextureBytes, baselineLayerTextureBytes)
+        << "aborted piece build must not retain or leak partial piece snapshots";
+
+    // The next uncancelled frame reuses the cleanly recycled offscreen renderer and completes the
+    // full-render fallback for the interrupted frame.
+    token.reset();
+    cancelArmed = false;
+    yieldCount = 0;
+    if (endDragBeforeRecovery) {
+      compositor.demoteEntity(targetEntity);
+    }
+    EXPECT_TRUE(compositor.renderFrame(viewport, token));
+    EXPECT_EQ(compositor.lastRenderFrameStats().offscreenCreateCount, 0)
+        << "cancellation between pieces must preserve the pooled offscreen renderer";
+    EXPECT_EQ(compositor.lastRenderFrameStats().maskedChildComposeTileCount, 0);
+
+    const CompositorLayer* ownerLayer = compositor.findLayerForTest(ownerEntity);
+    ASSERT_NE(ownerLayer, nullptr);
+    ASSERT_NE(ownerLayer->textureSnapshot(), nullptr);
+    Vector2d referenceOffset;
+    const RendererBitmap reference = FreshOwnerTexture(kSoftMaskOverlapSource, "#owner", "#target",
+                                                       step, viewport, &referenceOffset);
+    ASSERT_FALSE(reference.empty());
+    EXPECT_EQ(ownerLayer->canvasOffset(), referenceOffset);
+    editor::tests::CompareBitmapToBitmap(ownerLayer->textureSnapshot()->takeSnapshot(), reference,
+                                         "masked_cancel_fallback_full_owner",
+                                         editor::tests::PixelmatchIdentityParams());
+
+    if (!endDragBeforeRecovery) {
+      // A subsequent uncancelled held-drag step still builds pieces and yields between passes.
+      yieldCount = 0;
+      target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(step * 2.0));
+      EXPECT_TRUE(compositor.renderFrame(viewport, token));
+      EXPECT_EQ(compositor.lastRenderFrameStats().maskedChildComposeTileCount, 1);
+      EXPECT_GE(yieldCount, 3);
+      ownerLayer = compositor.findLayerForTest(ownerEntity);
+      ASSERT_NE(ownerLayer, nullptr);
+      ASSERT_NE(ownerLayer->textureSnapshot(), nullptr);
+      Vector2d step2Offset;
+      const RendererBitmap step2Reference = FreshOwnerTexture(
+          kSoftMaskOverlapSource, "#owner", "#target", step * 2.0, viewport, &step2Offset);
+      ASSERT_FALSE(step2Reference.empty());
+      EXPECT_EQ(ownerLayer->canvasOffset(), step2Offset);
+      editor::tests::CompareBitmapToBitmap(ownerLayer->textureSnapshot()->takeSnapshot(),
+                                           step2Reference, "masked_cancel_retry_recomposed_owner",
+                                           kRecomposedOwnerParams);
+    }
+  };
+
+  // Cancel after piece 1 (`below`, before `targetPiece`) and retry held drag.
+  runCancelAtYield(/*cancelOnYield=*/1, /*endDragBeforeRecovery=*/false);
+  // Cancel after piece 2 (`targetPiece`, before `above`) and fall back to full owner render.
+  runCancelAtYield(/*cancelOnYield=*/2, /*endDragBeforeRecovery=*/true);
+}
+
 TEST(CompositorGeodeSplashTest, MaskedChildDragPreservesOwnerCircleClip) {
   constexpr std::string_view kSource = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
