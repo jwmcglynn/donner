@@ -584,6 +584,55 @@ std::pair<double, double> ResolveDecorationBand(const DecorationBand& band,
           width};
 }
 
+void EmitVerticalPathDecoration(const TextRun& run, const DecorationBand& band, double central,
+                                const Transform2d& deviceFromLocal, std::size_t& remainingWork,
+                                const std::function<void(const Path&)>& emit) {
+  for (const auto& glyph : run.glyphs) {
+    if (!DecorationGlyphVisible(glyph)) {
+      continue;
+    }
+    // Upright vertical textPath glyphs carry a -90 deg orientation turn in rotateDegrees; sideways
+    // glyphs already align with the path tangent. Undo the upright turn to recover the path-tangent
+    // frame.
+    const double segmentRotationDeg = glyph.rotateDegrees + (glyph.sideways ? 0.0 : 90.0);
+    const double segmentRotationRad = segmentRotationDeg * MathConstants<double>::kDegToRad;
+    const double cosA = std::cos(segmentRotationRad);
+    const double sinA = std::sin(segmentRotationRad);
+    const double inlineOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
+    const double crossOffset = glyph.verticalCrossOffset;
+    // PlaceTextPathClusters placed the glyph at
+    // origin + Rotate(angle) * (inlineOffset, -crossOffset - verticalBaselineOffset).
+    // Subtract the intrinsic glyph offsets to land on the glyph's central baseline along the path.
+    const double originX = glyph.xPosition - (inlineOffset * cosA + crossOffset * sinA);
+    const double originY = glyph.yPosition - (inlineOffset * sinA - crossOffset * cosA);
+    // Shift by +central along the local normal so band.offset (measured from the alphabetic
+    // baseline) places overline/underline/line-through at the same offsets from the central
+    // baseline as flat vertical text.
+    const Transform2d localFromSegment = Transform2d::Translate(0.0, central) *
+                                         Transform2d::Rotate(segmentRotationRad) *
+                                         Transform2d::Translate(originX, originY);
+    const auto [top, width] = ResolveDecorationBand(band, localFromSegment * deviceFromLocal);
+    const double length = glyph.xAdvance;
+    const std::size_t points = StyledDecorationPoints(band.style, length, width);
+    if (points == 0) {
+      continue;
+    }
+    if (!ChargeDecorationWork(points, remainingWork)) {
+      return;
+    }
+    PathBuilder builder(points);
+    if (!AppendStyledDecoration(builder, band.style, band.line, 0, top, length, width)) {
+      continue;
+    }
+    const Path path = builder.build().transformed(localFromSegment);
+    if (std::all_of(path.points().begin(), path.points().end(), [](const Vector2d& point) {
+          return ValidDecorationCoordinate(point.x) && ValidDecorationCoordinate(point.y);
+        })) {
+      emit(path);
+    }
+  }
+}
+
 void EmitRotatedDecoration(const TextRun& run, const DecorationBand& band,
                            const Transform2d& deviceFromLocal, std::size_t& remainingWork,
                            const std::function<void(const Path&)>& emit) {
@@ -905,9 +954,13 @@ void EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
     const DecorationBand band{
         line,        origin.style, origin.lines,           origin.thickness,
         originCount, automatic,    metrics.underlineWidth, DecorationOffset(line, metrics)};
-    if (isVertical(run.writingMode) && !run.onPath) {
-      EmitVerticalDecoration(run, band, (metrics.ascent + metrics.descent) * 0.5, deviceFromLocal,
-                             remainingWork, emit);
+    if (isVertical(run.writingMode)) {
+      const double central = (metrics.ascent + metrics.descent) * 0.5;
+      if (run.onPath) {
+        EmitVerticalPathDecoration(run, band, central, deviceFromLocal, remainingWork, emit);
+      } else {
+        EmitVerticalDecoration(run, band, central, deviceFromLocal, remainingWork, emit);
+      }
     } else if (rotated) {
       EmitRotatedDecoration(run, band, deviceFromLocal, remainingWork, emit);
     } else {

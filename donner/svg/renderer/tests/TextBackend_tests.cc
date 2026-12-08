@@ -1261,6 +1261,51 @@ TEST(TextBackendFullCapabilities, AdvancesKeepFontUnitPrecision) {
   }
 }
 
+// Tiny font sizes (e.g. font-size="0.24" under transform="scale(100)") must still oversample
+// scalable faces to a high-precision em size so FreeType 26.6 fixed-point quantization does not
+// distort advances or glyph outlines when magnified.
+TEST(TextBackendFullCapabilities, TinyFontAdvancesAndOutlinesKeepFontUnitPrecision) {
+  Registry registry;
+  FontManager fontManager(registry);
+  TextBackendFull fullBackend(fontManager, registry);
+
+  constexpr std::string_view kText = "Some long text";
+  const std::array<std::array<const char*, 2>, 2> kFonts{{
+      {"Amiri-Regular.ttf", "Amiri"},
+      {"NotoSans-Regular.ttf", "Noto Sans"},
+  }};
+  for (const auto& [file, family] : kFonts) {
+    const FontHandle font = LoadResvgFont(fontManager, file, family);
+    ASSERT_TRUE(static_cast<bool>(font)) << family;
+    for (float size : {0.24f, 0.05f}) {
+      SCOPED_TRACE(testing::Message() << family << " at " << size << " px");
+      const auto shaped = fullBackend.shapeRunNoKerning(font, size, kText, 0, kText.size(), false,
+                                                        FontVariant::Normal, false);
+      ASSERT_THAT(shaped.glyphs, SizeIs(kText.size()));
+      EXPECT_THAT(shaped.glyphs, Pointwise(XAdvanceNear(size / 1024.0),
+                                           HmtxAdvances(fontManager, font, shaped.glyphs, size)));
+    }
+  }
+
+  const FontHandle noto = LoadResvgFont(fontManager, "NotoSans-Regular.ttf", "Noto Sans");
+  ASSERT_TRUE(static_cast<bool>(noto));
+  const auto shapedTiny = fullBackend.shapeRunNoKerning(noto, 0.24f, kText, 0, kText.size(), false,
+                                                        FontVariant::Normal, false);
+  const float scaleTiny = fullBackend.scaleForEmToPixels(noto, 0.24f);
+  const float scaleLarge = fullBackend.scaleForEmToPixels(noto, 24.0f);
+  for (const auto& glyph : shapedTiny.glyphs) {
+    const Path tinyOutline = fullBackend.glyphOutline(noto, glyph.glyphIndex, scaleTiny);
+    const Path largeOutline = fullBackend.glyphOutline(noto, glyph.glyphIndex, scaleLarge);
+    if (largeOutline.empty()) {
+      continue;
+    }
+    ASSERT_FALSE(tinyOutline.empty());
+    const Box2d tinyBounds = tinyOutline.bounds();
+    const Box2d scaledTinyBounds(tinyBounds.topLeft * 100.0, tinyBounds.bottomRight * 100.0);
+    EXPECT_THAT(scaledTinyBounds, BoxNear(largeOutline.bounds(), 1.0 / 256.0));
+  }
+}
+
 // A small units-per-em makes the existing Noto Sans advances wide in em units. At text size
 // 96 the advances fit in signed 16.16, but at a 16x face size they would overflow it.
 TEST(TextBackendFullCapabilities, WideAdvancesKeepTheirFontUnitWidth) {

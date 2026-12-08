@@ -326,5 +326,116 @@ TEST(TextDecorationThickness, ImmutableOriginStorageRefusesAndReleasesCapacity) 
   EXPECT_EQ(family->retainedBytes(DocumentResourceFamilyBudget::Kind::Geometry), 0u);
 }
 
+TEST(TextDecorationThickness, VerticalTextPathDecorationsFollowTangentAndKeepAdvanceLength) {
+  auto document = DecorationDocument("");
+  const auto& engine = document.registry().ctx().get<TextEngine>();
+
+  const float fontSize = 20.0f;
+  const FontHandle font;
+  const double scale = engine.scaleForPixelHeight(font, fontSize);
+  const FontVMetrics vmetrics = engine.fontVMetrics(font);
+  const double ascent = static_cast<double>(vmetrics.ascent) * scale;
+  const double descent = static_cast<double>(vmetrics.descent) * scale;
+  const double central = (ascent + descent) * 0.5;
+
+  // Simulate four glyphs around a clockwise circle (radius 60, center (100, 100)):
+  // 9 o'clock (tangent -90 deg), 12 o'clock (tangent 0 deg), 3 o'clock (tangent +90 deg, where
+  // upright rotateDegrees == 0), and 6 o'clock (tangent 180 deg, moving leftward so next.x <
+  // cur.x).
+  struct Sample {
+    double cx;
+    double cy;
+    double tangentDeg;
+    bool sideways;
+  };
+  const std::array<Sample, 4> samples{{
+      {40.0, 100.0, -90.0, false},
+      {100.0, 40.0, 0.0, false},
+      {160.0, 100.0, 90.0, false},
+      {100.0, 160.0, 180.0, true},
+  }};
+
+  TextRun run;
+  run.font = font;
+  run.usedFontSizePx = fontSize;
+  run.writingMode = WritingMode::VerticalRl;
+  run.onPath = true;
+
+  constexpr double kAdvance = 20.0;
+  constexpr double kInlineOffset = 16.0;
+  constexpr double kCrossOffset = -10.0;
+
+  for (const auto& s : samples) {
+    const double rad = s.tangentDeg * MathConstants<double>::kDegToRad;
+    const double cosA = std::cos(rad);
+    const double sinA = std::sin(rad);
+    const double originX = s.cx - (kAdvance * 0.5) * cosA;
+    const double originY = s.cy - (kAdvance * 0.5) * sinA;
+
+    TextGlyph glyph;
+    glyph.glyphIndex = 3;
+    glyph.xAdvance = kAdvance;
+    glyph.sideways = s.sideways;
+    glyph.verticalOriginOffset = s.sideways ? 0.0 : kInlineOffset;
+    glyph.verticalInlineOffset = s.sideways ? 0.0 : kInlineOffset;
+    glyph.verticalCrossOffset = s.sideways ? -central : kCrossOffset;
+    const double localX = *glyph.verticalInlineOffset;
+    const double localY = -glyph.verticalCrossOffset;
+    glyph.xPosition = originX + localX * cosA - localY * sinA;
+    glyph.yPosition = originY + localX * sinA + localY * cosA;
+    glyph.rotateDegrees = s.tangentDeg + (s.sideways ? 0.0 : -90.0);
+    run.glyphs.push_back(glyph);
+  }
+
+  const double emScale = engine.scaleForEmToPixels(font, fontSize);
+  const auto underline = engine.underlineMetrics(font);
+  const auto strike = engine.strikeoutMetrics(font);
+  const double underlineOffset =
+      central + (underline ? -underline->position * emScale : -descent * 0.4);
+  const double overlineOffset = central - ascent;
+  const double strikeOffset = central + (strike ? -strike->position * emScale : -ascent * 0.35);
+
+  struct LineCase {
+    TextDecoration line;
+    double normalOffset;
+  };
+  for (const auto& lineCase : {LineCase{TextDecoration::Overline, overlineOffset},
+                               LineCase{TextDecoration::Underline, underlineOffset},
+                               LineCase{TextDecoration::LineThrough, strikeOffset}}) {
+    SCOPED_TRACE(static_cast<int>(lineCase.line));
+    components::TextDecorationOrigin origin;
+    origin.lines = lineCase.line;
+    origin.thickness = {TextDecorationThickness::Kind::Length, Lengthd(2.0)};
+    std::size_t remaining = Path::kMaximumGeometryQueryWork;
+    std::vector<Path> emitted;
+    EmitTextDecorationPaths(run, origin, origin.lines, 1, fontSize, engine, Transform2d(),
+                            remaining, [&](const Path& path) { emitted.push_back(path); });
+
+    ASSERT_EQ(emitted.size(), samples.size())
+        << "Every visible glyph on a vertical circular textPath must emit a decoration segment";
+
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+      SCOPED_TRACE(i);
+      const auto& s = samples[i];
+      const auto pts = emitted[i].points();
+      ASSERT_GE(pts.size(), 4u);
+      // Edge 0->1 runs along the inline (tangent) direction of length kAdvance.
+      const Vector2d edge = pts[1] - pts[0];
+      const double rad = s.tangentDeg * MathConstants<double>::kDegToRad;
+      const Vector2d expectedEdge(kAdvance * std::cos(rad), kAdvance * std::sin(rad));
+      EXPECT_NEAR(edge.x, expectedEdge.x, 1e-4);
+      EXPECT_NEAR(edge.y, expectedEdge.y, 1e-4);
+
+      // Midpoint of the decoration rectangle sits at normalOffset along the right normal
+      // (-sin(rad), cos(rad)) from (s.cx, s.cy).
+      const Vector2d center = (pts[0] + pts[2]) * 0.5;
+      const Vector2d expectedCenter(s.cx - lineCase.normalOffset * std::sin(rad),
+                                    s.cy + lineCase.normalOffset * std::cos(rad));
+      EXPECT_NEAR(center.x, expectedCenter.x, 1e-4);
+      EXPECT_NEAR(center.y, expectedCenter.y, 1e-4);
+    }
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

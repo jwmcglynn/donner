@@ -138,11 +138,14 @@ std::optional<FT_F26Dot6> CheckedCharacterSize(float sizePx) {
 
 /**
  * FreeType and HarfBuzz quantize advances, offsets and outline points to 1/64 pixel of the face
- * size. A scalable face is sized at up to this multiple of the text size, so that quantization
- * stays near 1/1024 pixel of the text size instead of adding up to 1/128 pixel per glyph along a
- * run.
+ * size. A scalable face is sized at up to this multiple of the text size (and at least
+ * `kMinimumOversampledFaceSizePx` for tiny font sizes such as `font-size="0.24"` under
+ * `scale(100)`), so that quantization stays near 1/1024 pixel of the text size instead of adding
+ * up to 1/128 pixel per glyph along a run or distorting magnified tiny outlines.
  */
 constexpr double kScalableFaceOversample = 16.0;
+
+constexpr double kMinimumOversampledFaceSizePx = 256.0;
 
 constexpr double kMaximumOversampledFaceSizePx = 2048.0;
 
@@ -172,7 +175,13 @@ double ScalableFaceOversample(FT_Face face, float textSizePx) {
   constexpr double kMaxAdvancePx = 32767.0;
   const double maxFacePx = std::min(kMaximumOversampledFaceSizePx,
                                     std::floor(kMaxAdvancePx * face->units_per_EM / maxAdvance));
-  return std::clamp(std::floor(maxFacePx / textSizePx), 1.0, kScalableFaceOversample);
+  const double maxOversample = std::floor(maxFacePx / textSizePx);
+  if (!std::isfinite(maxOversample) || maxOversample <= 1.0) {
+    return 1.0;
+  }
+  const double desiredOversample =
+      std::max(kScalableFaceOversample, std::ceil(kMinimumOversampledFaceSizePx / textSizePx));
+  return std::clamp(desiredOversample, 1.0, maxOversample);
 }
 
 /**
