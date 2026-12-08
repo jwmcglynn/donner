@@ -7829,8 +7829,6 @@ struct DrawnContentCase {
   /// stays in its owning tiles.
   CompositorController::PromoteResult::Code expectedPromotion =
       CompositorController::PromoteResult::PromotedLayer;
-  /// When true, compare every frame with zero pixel/channel allowance (`PixelmatchIdentityParams`).
-  bool exactIdentity = false;
 };
 
 void PrintTo(const DrawnContentCase& value, std::ostream* os) {
@@ -8414,13 +8412,9 @@ TEST_P(CompositorDrawnContentTest, ComposedFramesMatchFreshRender) {
   const auto expectMatchesFreshRender = [&](const std::string& label) {
     svg::Renderer referenceRenderer;
     RendererDriver(referenceRenderer).draw(reference, viewport, Transform2d());
-    // Circular mask edges can differ by 1 LSB on 8-bit UNORM GPU targets between a flat draw and
-    // a tile composite.
-    editor::tests::CompareBitmapToBitmap(
-        renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
-        std::string(item.name) + "_" + label,
-        item.exactIdentity ? editor::tests::PixelmatchIdentityParams()
-                           : editor::tests::ApprovedPixelToleranceParams(0.01f, 0, true));
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), referenceRenderer.takeSnapshot(),
+                                         std::string(item.name) + "_" + label,
+                                         editor::tests::PixelmatchIdentityParams());
   };
   for (int frame = 0; frame < 3; ++frame) {
     if (frame == 1 && item.promote != nullptr) {
@@ -8461,19 +8455,15 @@ INSTANTIATE_TEST_SUITE_P(
         DrawnContentCase{"masked_leaf_with_masked_mask_content", kMaskedLeafWithMaskedMaskContent,
                          nullptr},
         DrawnContentCase{"translucent_pattern_leaf", kTranslucentPatternLeaf, nullptr},
-        DrawnContentCase{"promoted_filtered_marker_leaf", kFilteredMarkerLeaf, "#target", "#target",
-                         false, CompositorController::PromoteResult::PromotedLayer, true},
+        DrawnContentCase{"promoted_filtered_marker_leaf", kFilteredMarkerLeaf, "#target",
+                         "#target"},
         DrawnContentCase{"promoted_filtered_marker_cut_leaf", kFilteredMarkerCutLeaf, "#target",
-                         "#target", false, CompositorController::PromoteResult::PromotedLayer,
-                         true},
-        DrawnContentCase{"filtered_text_leaf", kFilteredTextLeaf, nullptr, "#target", false,
-                         CompositorController::PromoteResult::PromotedLayer, true},
+                         "#target"},
+        DrawnContentCase{"filtered_text_leaf", kFilteredTextLeaf, nullptr, "#target"},
         DrawnContentCase{"filtered_text_leaf_entering_canvas", kFilteredTextLeafEnteringCanvas,
-                         nullptr, "#target", false,
-                         CompositorController::PromoteResult::PromotedLayer, true},
+                         nullptr, "#target"},
         DrawnContentCase{"filtered_text_in_moved_group", kFilteredTextInMovedGroup, nullptr,
-                         "#target", false, CompositorController::PromoteResult::PromotedLayer,
-                         true},
+                         "#target"},
         DrawnContentCase{"refused_marker_leaf", kMarkerLeaf, "#target", "#target", false,
                          CompositorController::PromoteResult::OwningTilesRequired},
         DrawnContentCase{"refused_text_leaf", kTextLeaf, "#target", "#target", false,
@@ -8481,8 +8471,8 @@ INSTANTIATE_TEST_SUITE_P(
         DrawnContentCase{"refused_image_leaf", kImageLeaf, "#target", "#target", false,
                          CompositorController::PromoteResult::OwningTilesRequired},
         DrawnContentCase{"promoted_pattern_leaf", kPatternLeaf, "#target", "#target"},
-        DrawnContentCase{"filtered_text_span_pattern", kFilteredTextSpanPattern, nullptr, "#target",
-                         false, CompositorController::PromoteResult::PromotedLayer, true},
+        DrawnContentCase{"filtered_text_span_pattern", kFilteredTextSpanPattern, nullptr,
+                         "#target"},
         DrawnContentCase{"text_span_pattern_before_layer", kTextSpanPatternBeforeLayer, nullptr,
                          "#target"},
         DrawnContentCase{"pattern_before_layer", kPatternBeforeLayer, nullptr, "#target"},
