@@ -739,6 +739,16 @@ fn radial_t(gpos: vec2f) -> f32 {
   let d = C - F;
   let Dr = R - Fr;
 
+  // Concentric radial gradients (C == F) reduce directly to (|e| - Fr) / Dr,
+  // avoiding the quadratic discriminant scaling and reciprocal multiply that
+  // compound hardware sqrt/rcp ULP error on steep multi-stop ramps.
+  if (dot(d, d) == 0.0) {
+    if (abs(Dr) < 1e-8) {
+      return 1.0;
+    }
+    return (length(e) - Fr) / Dr;
+  }
+
   let A = dot(d, d) - Dr * Dr;
   let B = dot(e, d) + Fr * Dr;
   let Ce = dot(e, e) - Fr * Fr;
@@ -760,9 +770,8 @@ fn radial_t(gpos: vec2f) -> f32 {
   }
 
   let sqrtDisc = sqrt(disc);
-  let invA = 1.0 / A;
-  let t0 = (B - sqrtDisc) * invA;
-  let t1 = (B + sqrtDisc) * invA;
+  let t0 = (B - sqrtDisc) / A;
+  let t1 = (B + sqrtDisc) / A;
 
   let r1 = Fr + t1 * Dr;
   if (r1 >= 0.0) {

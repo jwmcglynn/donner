@@ -7277,13 +7277,15 @@ std::string ManyStopGradientDocument(int stopCount, bool radial) {
 
 /// How a Geode rendering of a steep gradient is held to tiny-skia's. In the 2500-stop gradients
 /// there are about 20 to 30 stops per pixel and neighboring stops differ by up to 105 levels in a
-/// channel, so the color changes by thousands of levels per pixel; in the radial spread cases, 19
-/// such steps span 20 pixels. The two renderers compute the gradient position in different float
-/// arithmetic, and a difference far below a pixel moves a channel by one level: on the software
-/// Vulkan lane about 2 percent of the 2500-stop radial gradient's pixels, and 10 pixels of each
-/// radial spread case, including pixels inside the gradient's first period, differ by exactly one
-/// level. The renderer suite's default threshold admits those one-level differences, and no pixel,
-/// anti-aliased or not, may exceed it.
+/// channel, so the color changes by thousands of levels per pixel; in the 16-to-32-stop radial
+/// cases and radial spread cases, 15 to 31 such steps span a few dozen pixels. The two renderers
+/// compute the gradient position in different float arithmetic -- in particular, Vulkan SPIR-V
+/// hardware `sqrt` / `length` allows up to 2.5 ULP of rounding error -- so a sub-pixel difference
+/// moves a channel by one level: on the software Vulkan lane about 2 percent of the 2500-stop
+/// radial gradient's pixels and 10 pixels of each radial spread case, and on hardware Vulkan a
+/// handful of pixels in 16-to-32-stop steep radial gradients, differ by one level. The renderer
+/// suite's default threshold admits those one-level differences, and no pixel, anti-aliased or
+/// not, may exceed it.
 constexpr editor::tests::BitmapGoldenCompareParams kSteepGradientParams =
     editor::tests::ApprovedPixelToleranceParams(0.02f, 0, /*includeAntiAliasing=*/true);
 
@@ -7298,9 +7300,10 @@ TEST_F(RendererGeodeTest, GradientsWithManyStopsMatchTinySkia) {
                                 std::to_string(stopCount) + "_stops";
       SCOPED_TRACE(label);
       const std::string source = ManyStopGradientDocument(stopCount, radial);
-      ExpectGeodeMatchesTinySkia(
-          source, source, label,
-          stopCount > 32 ? kSteepGradientParams : editor::tests::PixelmatchIdentityParams());
+      ExpectGeodeMatchesTinySkia(source, source, label,
+                                 (radial || stopCount > 32)
+                                     ? kSteepGradientParams
+                                     : editor::tests::PixelmatchIdentityParams());
     }
   }
 }
@@ -7420,9 +7423,13 @@ TEST_F(RendererGeodeTest, GradientStopBudgetRefusesLikeTinySkia) {
     EXPECT_EQ(referenceStats.drawBudgetRejected, limit < 47u);
     EXPECT_EQ(stats.drawBudgetRejected, referenceStats.drawBudgetRejected);
     EXPECT_EQ(stats.gradientStops, referenceStats.gradientStops);
+    // At limit 47 the 20-stop radialGradient "b" (spanning 16 px) is admitted; lower limits refuse
+    // it, leaving only linear gradients and solid fills that match at zero tolerance.
+    const editor::tests::BitmapGoldenCompareParams compareParams =
+        limit == 47u ? kSteepGradientParams : editor::tests::PixelmatchIdentityParams();
     editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), reference.takeSnapshot(),
                                          "gradient_stop_budget_" + std::to_string(limit),
-                                         editor::tests::PixelmatchIdentityParams());
+                                         compareParams);
   }
 }
 
