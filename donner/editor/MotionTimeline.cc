@@ -861,10 +861,10 @@ void EditorShell::openMotionTimeline() {
 void EditorShell::beginMotionDock(float width, float top, float height) {
   const auto size = window_.windowSize();
   const auto& theme = EditorTheme::Active();
-  const ImGuiWindowFlags fixed = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar |
-                                 ImGuiWindowFlags_NoScrollWithMouse |
-                                 ImGuiWindowFlags_NoFocusOnAppearing;
+  const ImGuiWindowFlags fixed =
+      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+      (previousFrameWasContentOnlyCapture_ ? ImGuiWindowFlags_NoFocusOnAppearing : 0);
   ImGui::SetNextWindowPos({0.0f, top});
   ImGui::SetNextWindowSize({width, height});
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
