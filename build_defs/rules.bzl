@@ -231,6 +231,14 @@ def _donner_transitioned_executable_impl(ctx):
             transitive = [target[DefaultInfo].files for target in ctx.attr.required_outputs],
         )))
 
+    symbolizer_runfile = ""
+    if hasattr(ctx.attr, "_symbolizer") and ctx.executable._symbolizer != None:
+        symbolizer_default_info = ctx.attr._symbolizer[DefaultInfo]
+        symbolizer_runfile = "{}/_donner_sanitizer/llvm-symbolizer".format(ctx.workspace_name)
+        forwarded_runfiles = forwarded_runfiles.merge(ctx.runfiles(
+            symlinks = {"_donner_sanitizer/llvm-symbolizer": ctx.executable._symbolizer},
+        )).merge(symbolizer_default_info.default_runfiles).merge(symbolizer_default_info.data_runfiles)
+
     # Do not forward the transitioned executable as a plain symlink. Native
     # binaries encode their own target basename in a runfiles-relative rpath
     # (for example, `foo_impl.runfiles/...`). A wrapper named `foo` gets a
@@ -246,6 +254,7 @@ def _donner_transitioned_executable_impl(ctx):
 set -euo pipefail
 
 logical_impl={logical_impl}
+logical_symbolizer={logical_symbolizer}
 runfiles_dir="${{RUNFILES_DIR:-${{TEST_SRCDIR:-}}}}"
 manifest="${{RUNFILES_MANIFEST_FILE:-}}"
 if [[ -z "$runfiles_dir" && -d "$0.runfiles" ]]; then
@@ -256,6 +265,7 @@ if [[ -z "$manifest" && -f "$0.runfiles_manifest" ]]; then
 fi
 
 impl=""
+symbolizer=""
 library_path=""
 append_library_dir() {{
   local candidate="$1"
@@ -267,6 +277,9 @@ append_library_dir() {{
 
 if [[ -n "$runfiles_dir" && -e "$runfiles_dir/$logical_impl" ]]; then
   impl="$runfiles_dir/$logical_impl"
+  if [[ -n "$logical_symbolizer" && -e "$runfiles_dir/$logical_symbolizer" ]]; then
+    symbolizer="$runfiles_dir/$logical_symbolizer"
+  fi
   for candidate in "$runfiles_dir"/*/_solib_*/*; do
     if [[ -d "$candidate" ]]; then
       append_library_dir "$candidate"
@@ -285,6 +298,9 @@ elif [[ -n "$manifest" && -f "$manifest" ]]; then
     if [[ "$logical" == "$logical_impl" ]]; then
       impl="$physical"
     fi
+    if [[ -n "$logical_symbolizer" && "$logical" == "$logical_symbolizer" ]]; then
+      symbolizer="$physical"
+    fi
     case "$logical" in
       */_solib_*/*.dylib|*/_solib_*/*.so)
         append_library_dir "${{physical%/*}}"
@@ -296,6 +312,18 @@ fi
 if [[ -z "$impl" ]]; then
   echo "Unable to locate transitioned executable runfile: $logical_impl" >&2
   exit 127
+fi
+if [[ -n "$symbolizer" ]]; then
+  if [[ "$symbolizer" != /* ]]; then
+    symbolizer="$PWD/$symbolizer"
+  fi
+  symbolizer_placeholder="_donner_sanitizer/llvm-symbolizer"
+  if [[ "${{ASAN_SYMBOLIZER_PATH:-}}" == "$symbolizer_placeholder" ]]; then
+    export ASAN_SYMBOLIZER_PATH="$symbolizer"
+  fi
+  if [[ -n "${{TSAN_OPTIONS:-}}" ]]; then
+    export TSAN_OPTIONS="${{TSAN_OPTIONS//external_symbolizer_path=$symbolizer_placeholder/external_symbolizer_path=$symbolizer}}"
+  fi
 fi
 if [[ -n "$library_path" ]]; then
   export DYLD_LIBRARY_PATH="$library_path${{DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}}"
@@ -311,6 +339,7 @@ fi
 exec "$impl" {fixed_args} "$@"
 """.format(
         logical_impl = launcher_target,
+        logical_symbolizer = symbolizer_runfile,
         fixed_args = _transitioned_fixed_args(ctx),
     )
     ctx.actions.write(executable, launcher, is_executable = True)
@@ -520,6 +549,11 @@ _donner_sanitizer_test = rule(
         ),
         "fixed_test_env": attr.string_dict(),
         "sanitizer": attr.string(mandatory = True, values = sorted(SANITIZER_VARIANTS.keys())),
+        "_symbolizer": attr.label(
+            default = "//build_defs:sanitizer_symbolizer",
+            cfg = "exec",
+            executable = True,
+        ),
     } | _TRANSITIONED_TEST_COVERAGE_ATTRS,
 )
 
@@ -1768,11 +1802,13 @@ def wasm_ci_test(actual, profile, required_outputs = [], payload_budget = False)
 def _finalize_ci_package(name, visibility):
     sanitizer_policy = SANITIZER_VARIANT_PACKAGES.get(native.package_name())
     if sanitizer_policy:
-        _declare_sanitizer_variants(
-            sanitizer_policy.sanitizers,
-            sanitizer_policy.test_names,
-            sanitizer_policy.shard_count,
-        )
+        policies = sanitizer_policy if type(sanitizer_policy) == "tuple" else (sanitizer_policy,)
+        for policy in policies:
+            _declare_sanitizer_variants(
+                policy.sanitizers,
+                policy.test_names,
+                policy.shard_count,
+            )
     threading_disabled_tests = THREADING_DISABLED_VARIANT_TESTS.get(native.package_name())
     if threading_disabled_tests:
         _declare_threading_disabled_variants(threading_disabled_tests)
