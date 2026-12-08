@@ -1906,6 +1906,7 @@ donner_multi_transitioned_test(
 # target is reachable from `bazel test //...` without --config=geode.
 donner_multi_transitioned_test(
     name = "renderer_geode_tests",
+    linux_hardware_gpu = True,
     # Software WebGPU (llvmpipe) rendering is slow in fastbuild; give extra
     # headroom for the full RendererGeode unit-test suite. Cap explicitly
     # at 900 s so a driver hang gets killed in 15 min instead of rolling
