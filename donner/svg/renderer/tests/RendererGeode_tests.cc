@@ -14789,6 +14789,196 @@ TEST_F(RendererGeodeTest, TurbulenceDisplacementOnLargeCanvasesRunsInTiles) {
   }
 }
 
+/// Regression for #2658: displacement map (with large scale halo) and spot-light filters render
+/// non-empty visible output on 2048x2048 and 3840x2160 canvases under the default surface budget.
+TEST_F(RendererGeodeTest, LargeCanvasDisplacementAndSpotLightFiltersRenderNonEmpty) {
+  constexpr std::string_view kDisplacementMapSvg = R"svg(
+    <svg width="200" height="200" viewBox="0 0 220 220" xmlns="http://www.w3.org/2000/svg">
+      <filter id="displacementFilter">
+        <feTurbulence type="turbulence" baseFrequency="0.05" numOctaves="2" result="turbulence"/>
+        <feDisplacementMap in2="turbulence" in="SourceGraphic" scale="50"
+                           xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+      <circle cx="100" cy="100" r="100" fill="#2a7" filter="url(#displacementFilter)"/>
+    </svg>
+  )svg";
+
+  constexpr std::string_view kSpotLightSvg = R"svg(
+    <svg width="200" height="200" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <filter id="spotlight">
+          <feSpecularLighting result="spotlight" specularConstant="1.5" specularExponent="4"
+                              lighting-color="white">
+            <feSpotLight x="600" y="600" z="400" limitingConeAngle="5.5"/>
+          </feSpecularLighting>
+          <feComposite in="SourceGraphic" in2="spotlight" operator="out"
+                       k1="0" k2="1" k3="1" k4="0"/>
+        </filter>
+      </defs>
+      <rect x="10%" y="10%" width="80%" height="80%" fill="blue" filter="url(#spotlight)"/>
+    </svg>
+  )svg";
+
+  constexpr std::string_view kDiffuseSpotLightSvg = R"svg(
+    <svg width="200" height="200" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <filter id="diffuseSpot" filterUnits="userSpaceOnUse" x="0" y="0" width="200" height="200">
+          <feDiffuseLighting surfaceScale="3" diffuseConstant="1.2" lighting-color="white">
+            <feSpotLight x="40" y="40" z="120" pointsAtX="100" pointsAtY="100"
+                         limitingConeAngle="40"/>
+          </feDiffuseLighting>
+        </filter>
+      </defs>
+      <circle cx="100" cy="100" r="70" fill="#3a7" filter="url(#diffuseSpot)"/>
+    </svg>
+  )svg";
+
+  struct Scene {
+    std::string_view name;
+    std::string_view source;
+  };
+  const std::array<Scene, 3> scenes = {{
+      {"displacement_map", kDisplacementMapSvg},
+      {"spot_light", kSpotLightSvg},
+      {"diffuse_spot_light", kDiffuseSpotLightSvg},
+  }};
+  const std::array<Vector2i, 2> canvases = {{{2048, 2048}, {3840, 2160}}};
+
+  for (const Scene& scene : scenes) {
+    for (const Vector2i canvas : canvases) {
+      SCOPED_TRACE(testing::Message() << scene.name << " at " << canvas.x << "x" << canvas.y);
+      RendererResourceStats stats;
+      const RendererBitmap rendered = RenderFilterCanvas(sharedDevice(), std::string(scene.source),
+                                                         canvas, std::nullopt, stats);
+      EXPECT_FALSE(stats.filterBudgetRejected);
+      EXPECT_THAT(test::CountNonTransparentPixels(rendered), testing::Gt(0u));
+    }
+  }
+}
+
+/// When an earlier filter left retained GPU bytes, a later filter whose untiled plan fits the
+/// total surface budget in isolation (`captureBytes + graphBytes <= limit`) but cannot fit
+/// alongside the non-releasable active frame target must degrade directly to tiles or a reduced
+/// raster without submitting a useless chunk.
+TEST_F(RendererGeodeTest,
+       FilterExceedingSurfaceBudgetWithActiveTargetDegradesWithoutSpuriousChunk) {
+  constexpr int kCanvas = 512;
+  // Target is 512*512*4 = 1 MiB. A single-node feDisplacementMap over 512x512 needs:
+  // capture = 1 MiB, graph = 512*512*(3*16+4) + params ~= 13.2 MiB (total ~14.2 MiB).
+  // Choose limit = 15 MiB: plan (~14.2 MiB) <= 15 MiB in isolation, but target (1 MiB) + plan
+  // (~14.2 MiB) > 15 MiB even after releasing every prior filter byte.
+  constexpr std::uint64_t kSurfaceLimit = 15ULL * 1024 * 1024;
+  RendererGeode renderer = createRenderer();
+  renderer.setSurfaceBudgetForTesting(RendererSurfaceBudget::kMaximumSurfaces, kSurfaceLimit);
+  RenderViewport viewport;
+  viewport.size = Vector2d(kCanvas, kCanvas);
+  renderer.beginFrame(viewport);
+  renderer.setTransform(Transform2d());
+
+  // Small first filter so executions() == 1 and a chunk would otherwise appear available.
+  components::FilterGraph flood;
+  components::FilterNode floodNode;
+  floodNode.primitive =
+      components::filter_primitive::Flood{.floodColor = css::Color(css::RGBA(0, 0, 255, 255))};
+  flood.nodes.push_back(floodNode);
+  renderer.pushFilterLayer(flood, Box2d({0, 0}, {16, 16}));
+  renderer.popFilterLayer();
+
+  // Second filter: full-canvas displacement map that fits 15 MiB alone, not with the 1 MiB target.
+  components::FilterGraph disp;
+  components::FilterNode dispNode;
+  dispNode.primitive = components::filter_primitive::DisplacementMap{
+      .scale = 8.0,
+      .xChannelSelector = components::filter_primitive::DisplacementMap::Channel::R,
+      .yChannelSelector = components::filter_primitive::DisplacementMap::Channel::G};
+  dispNode.inputs = {components::FilterInput{components::FilterStandardInput::SourceGraphic},
+                     components::FilterInput{components::FilterStandardInput::SourceGraphic}};
+  disp.nodes.push_back(dispNode);
+  renderer.pushFilterLayer(disp, Box2d({0, 0}, {kCanvas, kCanvas}));
+  renderer.setPaint(solidFill(css::RGBA(200, 120, 60, 255)));
+  renderer.drawRect(Box2d({64, 64}, {448, 448}), StrokeParams{});
+  renderer.popFilterLayer();
+
+  const RendererResourceStats stats = renderer.resourceStats();
+  renderer.endFrame();
+  const RendererBitmap bitmap = renderer.takeSnapshot();
+
+  EXPECT_FALSE(stats.filterBudgetRejected);
+  EXPECT_THAT(renderer.filterBudgetChunksForTesting(), testing::Eq(0u));
+  EXPECT_THAT(stats.filterTiledGraphs + stats.filterReducedRasters, testing::Ge(1u));
+  EXPECT_THAT(test::CountNonTransparentPixels(bitmap), testing::Gt(0u));
+}
+
+/// When a filter's input margin expands `*buffer` beyond the viewport (`largerThanViewport`) and
+/// neither untiled nor tiled/reduced execution can admit `*buffer`, admission falls back to
+/// `AdmitPastTheFullPlan` on the viewport buffer rather than dropping the filter.
+TEST_F(RendererGeodeTest, ExpandedMarginFilterFallsBackToViewportBufferPastTheFullPlan) {
+  // On a 1024x1024 canvas with a filter region extending 128 px outside on every side and a
+  // displacement map of scale 256 (128 px margin/halo), the expanded buffer is 1280x1280 vs
+  // viewport 1024x1024. Reading BackgroundImage prevents reduced-raster fallback, so the filter
+  // can only run in tiles (512x512 tiles, 256x256 core). Under a 60 MiB surface budget: target
+  // (4 MiB) + tiled 1280x1280 (~63 MiB) exceeds 60 MiB, while target (4 MiB) + tiled 1024x1024
+  // (~56.2 MiB) fits.
+  constexpr int kCanvas = 1024;
+  constexpr std::uint64_t kSurfaceLimit = 60ULL * 1024 * 1024;
+  constexpr std::string_view kSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+      <defs>
+        <filter id="f" filterUnits="userSpaceOnUse" x="-128" y="-128" width="1280" height="1280">
+          <feDisplacementMap in="SourceGraphic" in2="SourceGraphic" scale="256"
+                             xChannelSelector="R" yChannelSelector="G" result="disp"/>
+          <feBlend in="disp" in2="BackgroundImage" mode="multiply"/>
+        </filter>
+      </defs>
+      <rect x="0" y="0" width="1024" height="1024" fill="#ddd"/>
+      <rect x="100" y="100" width="824" height="824" fill="#2a7" filter="url(#f)"/>
+    </svg>
+  )svg";
+
+  RendererResourceStats stats;
+  const RendererBitmap rendered = RenderFilterCanvas(sharedDevice(), std::string(kSource),
+                                                     {kCanvas, kCanvas}, kSurfaceLimit, stats);
+  EXPECT_FALSE(stats.filterBudgetRejected);
+  EXPECT_THAT(stats.filterTiledGraphs, testing::Eq(1u));
+  EXPECT_THAT(stats.filterReducedRasters, testing::Eq(0u));
+  // Verify the filtered rect actually painted (not just the #ddd background): at (400, 400) the
+  // offset green rect multiplied over #ddd is visibly darker than #ddd.
+  ASSERT_FALSE(rendered.empty());
+  EXPECT_THAT(PixelAt(rendered, 400, 400),
+              Rgba(testing::Lt(0xd0), testing::_, testing::_, testing::_));
+}
+
+/// Under a constrained surface budget where even tiled full-resolution execution exceeds the
+/// budget, a displacement or spot-light filter degrades to a reduced-resolution raster and
+/// produces non-empty output matching the reduced-canvas reference.
+TEST_F(RendererGeodeTest, ConstrainedSurfaceBudgetExceedingTiledPlanFallsBackToReducedRaster) {
+  constexpr int kCanvas = 512;
+  // Target is 1 MiB. Even tiled 512x512 execution needs >= 1 MiB capture + tile intermediates
+  // (> 3 MiB), so a 3 MiB total surface budget forces AdmitReducedGeodeFilter.
+  constexpr std::uint64_t kConstrainedSurfaceBytes = 3ULL * 1024 * 1024;
+  for (const std::size_t index : {std::size_t{0}, std::size_t{1}}) {
+    const ReducedFilterCase& filter = kResolutionDependentFilters[index];
+    SCOPED_TRACE(filter.name);
+    const std::string source = WholeCanvasFilterSource(filter.primitives);
+    RendererResourceStats constrainedStats;
+    const RendererBitmap constrained = RenderFilterCanvas(
+        sharedDevice(), source, {kCanvas, kCanvas}, kConstrainedSurfaceBytes, constrainedStats);
+    EXPECT_FALSE(constrainedStats.filterBudgetRejected);
+    EXPECT_THAT(constrainedStats.filterReducedRasters, testing::Eq(1u));
+    EXPECT_THAT(constrainedStats.filterRasterReduction, testing::Gt(1u));
+    ASSERT_THAT(test::CountNonTransparentPixels(constrained), testing::Gt(0u));
+
+    const int factor = static_cast<int>(constrainedStats.filterRasterReduction);
+    RendererResourceStats refStats;
+    const RendererBitmap reference = RenderFilterCanvas(
+        sharedDevice(), source, {kCanvas / factor, kCanvas / factor}, std::nullopt, refStats);
+    ASSERT_THAT(refStats, ReducedFilterRasters(0, 1));
+    editor::tests::CompareBitmapToBitmap(constrained, ReplicatePixels(reference, factor),
+                                         "constrained_reduced_" + std::string(filter.name),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // ---------------------------------------------------------------------------
 // feImage rasters prepared on the GPU.
 // ---------------------------------------------------------------------------

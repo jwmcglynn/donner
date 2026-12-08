@@ -1643,11 +1643,56 @@ std::optional<GeodeFilterAdmission> AdmitReducedGeodeFilter(
   return std::nullopt;
 }
 
-/// Whether \p plan's capture and intermediates fit the frame's surface limit with nothing else
-/// held, the most a submitted chunk can free.
-bool FitsAnEmptyFrame(const GeodeFilterPlan& plan, const RendererSurfaceBudget& surfaceBudget) {
-  const std::uint64_t limit = surfaceBudget.limits().bytes;
-  return plan.captureBytes <= limit && plan.graphBytes <= limit - plan.captureBytes;
+/// Whether \p budget holds releasable GPU filter bytes that a submitted chunk can actually free.
+bool FilterChunkCanFreeMemory(const components::FilterExecutionBudget& budget) {
+  return budget.executions() != 0 && budget.activeGpuReservations() == 0 &&
+         budget.chunkReleasableGpuBytes() != 0;
+}
+
+/// Whether \p plan and \p persistentBytes fit within the per-frame filter byte limit.
+bool FitsFilterFrameBytes(const GeodeFilterPlan& plan, std::uint64_t persistentBytes) {
+  const std::uint64_t filterLimit = components::kMaximumFilterFrameBytes;
+  return persistentBytes <= filterLimit && plan.captureBytes <= filterLimit - persistentBytes &&
+         plan.graphBytes <= filterLimit - persistentBytes - plan.captureBytes;
+}
+
+/// Whether \p plan and \p persistentBytes fit \p surfaceBudget after releasing the pending
+/// surfaces that a submitted chunk drains.
+bool FitsPostChunkSurfaceBudget(const GeodeFilterPlan& plan, std::uint64_t persistentBytes,
+                                const RendererSurfaceBudget& surfaceBudget,
+                                std::uint64_t releasableSurfaceBytes,
+                                std::size_t releasableSurfaceCount) {
+  const std::uint64_t remainingBytes =
+      surfaceBudget.bytes() - std::min(surfaceBudget.bytes(), releasableSurfaceBytes);
+  const std::size_t remainingSurfaces =
+      surfaceBudget.surfaces() - std::min(surfaceBudget.surfaces(), releasableSurfaceCount);
+  const RendererSurfaceBudget::Limits limits = surfaceBudget.limits();
+  if (remainingBytes > limits.bytes || remainingSurfaces > limits.surfaces ||
+      plan.surfaces > limits.surfaces - remainingSurfaces) {
+    return false;
+  }
+  const std::uint64_t availableBytes = limits.bytes - remainingBytes;
+  return persistentBytes <= availableBytes &&
+         plan.captureBytes <= availableBytes - persistentBytes &&
+         plan.graphBytes <= availableBytes - persistentBytes - plan.captureBytes;
+}
+
+/// Whether submitting a filter chunk can actually free filter memory and leave enough
+/// `surfaceBudget` and filter-frame capacity for \p plan to run at full resolution.
+bool FitsAfterFilterChunk(const GeodeFilterPlan& plan,
+                          const components::FilterExecutionBudget& budget,
+                          const RendererSurfaceBudget& surfaceBudget,
+                          const geode::GeodeFilterEngine& engine,
+                          std::uint64_t releasableSurfaceBytes,
+                          std::size_t releasableSurfaceCount) {
+  if (!plan.costKnown || surfaceBudget.rejected() || !FilterChunkCanFreeMemory(budget)) {
+    return false;
+  }
+  const std::uint64_t persistentBytes =
+      std::max(budget.persistentGpuBytes(), engine.retainedBufferBytes());
+  return FitsFilterFrameBytes(plan, persistentBytes) &&
+         FitsPostChunkSurfaceBudget(plan, persistentBytes, surfaceBudget, releasableSurfaceBytes,
+                                    releasableSurfaceCount);
 }
 
 /// Reserves the frame's budgets for \p plan and returns its admission, or nothing when the budget
@@ -1718,7 +1763,8 @@ std::optional<GeodeFilterAdmission> AdmitGeodeFilter(
     const components::FilterGraph& filterGraph, const std::optional<Box2d>& filterRegion,
     const Transform2d& deviceFromFilter, int viewportWidth, int viewportHeight,
     components::FilterExecutionBudget& budget, const RendererSurfaceBudget& surfaceBudget,
-    const geode::GeodeFilterEngine& engine, bool mayRequestChunk) {
+    const geode::GeodeFilterEngine& engine, bool mayRequestChunk,
+    std::uint64_t releasableSurfaceBytes = 0, std::size_t releasableSurfaceCount = 0) {
   // Prefer a raster over the part of the filter region the viewport can show, with the graph's
   // input margin, but never let the margin turn an admissible filter into a frame-wide rejection:
   // fall back to the viewport layout when that raster would not fit.
@@ -1736,17 +1782,26 @@ std::optional<GeodeFilterAdmission> AdmitGeodeFilter(
       std::uint64_t{static_cast<uint32_t>(expanded.width)} *
           static_cast<uint32_t>(expanded.height) >
       std::uint64_t{static_cast<uint32_t>(viewportWidth)} * static_cast<uint32_t>(viewportHeight);
+  const GeodeFilterBuffer viewport{buffer->region, viewportWidth, viewportHeight, 0, 0};
   if (largerThanViewport &&
       !GeodeFilterPlanFits(filterGraph, plan, budget, surfaceBudget, engine)) {
-    const GeodeFilterBuffer viewport{buffer->region, viewportWidth, viewportHeight, 0, 0};
     plan = PlanGeodeFilter(filterGraph, filterRegion, deviceFromFilter, viewport, engine);
   }
   if (ReducedRasterMayAdmit(
           GeodeFilterPlanRefusal(filterGraph, plan, budget, surfaceBudget, engine),
-          mayRequestChunk && FitsAnEmptyFrame(plan, surfaceBudget))) {
+          mayRequestChunk &&
+              FitsAfterFilterChunk(plan, budget, surfaceBudget, engine, releasableSurfaceBytes,
+                                   releasableSurfaceCount))) {
     if (std::optional<GeodeFilterAdmission> admitted = AdmitPastTheFullPlan(
             filterGraph, filterRegion, deviceFromFilter, *buffer, budget, surfaceBudget, engine)) {
       return admitted;
+    }
+    if (largerThanViewport) {
+      if (std::optional<GeodeFilterAdmission> admitted =
+              AdmitPastTheFullPlan(filterGraph, filterRegion, deviceFromFilter, viewport, budget,
+                                   surfaceBudget, engine)) {
+        return admitted;
+      }
     }
   }
   if (!GeodeFilterSurfacesFit(plan, budget, surfaceBudget)) {
@@ -3494,12 +3549,56 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// Whether submitting the frame's work so far would free filter memory the budget still holds.
   [[nodiscard]] bool filterChunkFreesMemory() const {
     return filterExecutionBudget->activeGpuReservations() == 0 &&
-           filterExecutionBudget->retainedGpuBytes() != 0;
+           filterExecutionBudget->chunkReleasableGpuBytes() != 0;
+  }
+
+  /// Bytes and surface count that `drainPendingReleases()` will release from `surfaceBudget` if a
+  /// filter chunk is submitted now.
+  [[nodiscard]] std::pair<std::uint64_t, std::size_t> chunkReleasableSurfaceCharge() const {
+    std::uint64_t bytes = 0;
+    std::size_t surfaces = 0;
+    for (const auto* list : {&frameReusableTextures, &framePendingReleases}) {
+      for (const PendingRelease& pending : *list) {
+        if (!pending.texture.isValid()) {
+          continue;
+        }
+        bytes += static_cast<std::uint64_t>(pending.desc.size.width) *
+                 static_cast<std::uint64_t>(pending.desc.size.height) *
+                 gpu::TextureFormatBytesPerTexel(pending.desc.format);
+        ++surfaces;
+      }
+    }
+    return {bytes, surfaces};
   }
 
   /// Whether the frame can be split mid-frame to submit a filter budget chunk.
   [[nodiscard]] bool canSubmitFilterBudgetChunk() const {
     return device && frameRecordingOpen && target.isValid() && filterStack.empty();
+  }
+
+  /// Admits a filter layer, submitting a mid-frame budget chunk and retrying when doing so can
+  /// make room for the graph at full resolution.
+  std::optional<GeodeFilterAdmission> admitFilterLayer(const components::FilterGraph& filterGraph,
+                                                       const std::optional<Box2d>& filterRegion,
+                                                       int outerWidth, int outerHeight) {
+    const bool chunkAvailable = filterBudgetChunkAvailable();
+    const auto [releasableBytes, releasableSurfaces] =
+        chunkAvailable ? chunkReleasableSurfaceCharge()
+                       : std::pair<std::uint64_t, std::size_t>{0, 0};
+    std::optional<GeodeFilterAdmission> admission =
+        AdmitGeodeFilter(filterGraph, filterRegion, deviceFromLocalTransform, outerWidth,
+                         outerHeight, *filterExecutionBudget, *surfaceBudget, *filterEngine,
+                         chunkAvailable, releasableBytes, releasableSurfaces);
+    if (admission.has_value() || !chunkAvailable) {
+      return admission;
+    }
+    const bool submitted = filterExecutionBudget->executions() != 0 && submitFilterBudgetChunk();
+    if (!submitted) {
+      return std::nullopt;
+    }
+    return AdmitGeodeFilter(filterGraph, filterRegion, deviceFromLocalTransform, outerWidth,
+                            outerHeight, *filterExecutionBudget, *surfaceBudget, *filterEngine,
+                            /*mayRequestChunk=*/false, 0, 0);
   }
 
   /// Whether a filter refused for memory can be admitted again after \ref submitFilterBudgetChunk.
@@ -10606,16 +10705,7 @@ void RendererGeode::pushFilterLayer(const components::FilterGraph& filterGraph,
     return;
   }
   std::optional<GeodeFilterAdmission> admission =
-      AdmitGeodeFilter(filterGraph, filterRegion, impl_->deviceFromLocalTransform, outerWidth,
-                       outerHeight, *impl_->filterExecutionBudget, *impl_->surfaceBudget,
-                       *impl_->filterEngine, impl_->filterBudgetChunkAvailable());
-  if (!admission.has_value() && impl_->filterExecutionBudget->executions() != 0 &&
-      impl_->submitFilterBudgetChunk()) {
-    admission = AdmitGeodeFilter(filterGraph, filterRegion, impl_->deviceFromLocalTransform,
-                                 outerWidth, outerHeight, *impl_->filterExecutionBudget,
-                                 *impl_->surfaceBudget, *impl_->filterEngine,
-                                 /*mayRequestChunk=*/false);
-  }
+      impl_->admitFilterLayer(filterGraph, filterRegion, outerWidth, outerHeight);
   if (!admission.has_value()) {
     impl_->pushRejectedFilterFrame();
     return;
