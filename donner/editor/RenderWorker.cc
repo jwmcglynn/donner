@@ -18,6 +18,7 @@
 #include "donner/gpu/browser/EmscriptenBrowserBridge.h"
 #endif
 
+#include "donner/base/AsyncifySuspendProbe.h"
 #include "donner/base/FatalAbort.h"
 #include "donner/base/MemoryAttribution.h"
 #include "donner/base/Utils.h"
@@ -746,6 +747,7 @@ void RenderWorker::shutdown() {
     const double deadlineMs = emscripten_get_now() + 30000.0;
     while (!workerExited_.load(std::memory_order_acquire)) {
       UTILS_RELEASE_ASSERT(emscripten_get_now() < deadlineMs);
+      const ScopedSuspendPoint suspend(SuspendKind::Startup);
       emscripten_sleep(1);
     }
 #endif
@@ -1880,6 +1882,7 @@ void RenderWorker::reconstructCompositorForRequest(const RenderRequest& request,
   compositorConfig.deferFirstFrameWarmup = false;
   if (mode_ == RenderThreadMode::Inline) {
     compositorConfig.yieldBetweenTiles = [this] {
+      const ScopedSuspendPoint suspend(SuspendKind::TileYield);
       if (compositorWarmupActive_ && inlineIdleDeadline_.has_value() &&
           std::chrono::steady_clock::now() >= *inlineIdleDeadline_) {
         warmupPausedByBudget_ = true;

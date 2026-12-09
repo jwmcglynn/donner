@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/AsyncifySuspendProbe.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/browser/BrowserDeferredCalls.h"
 #include "donner/gpu/browser/tests/FakeBrowserBridge.h"
@@ -2903,6 +2904,76 @@ TEST(BrowserDeviceDeferredRefusal, AnUnrefusedDeviceIsUnaffected) {
   EXPECT_EQ(fixture.bridge->deferredOrigin().refusal.load(), 0u);
   EXPECT_THAT(fixture.device->createBuffer(SimpleBuffer(BufferUsage::Vertex)), HasResult());
   EXPECT_THAT(fixture.device->isDeviceLost(), testing::IsFalse());
+}
+
+TEST(BrowserDeviceRequest, SettlingAttributesYieldsToStartupSuspendKind) {
+  BeginSuspendFrame();
+  auto bridge = std::make_unique<FakeBrowserBridge>();
+  bridge->requestState = BrowserDeviceRequestState::Pending;
+  FakeBrowserBridge* raw = bridge.get();
+  raw->onYield = [raw] {
+    if (raw->yieldCount == 2) {
+      raw->requestState = BrowserDeviceRequestState::Ready;
+    }
+  };
+
+  BrowserDeviceRequest request = BrowserDeviceRequest::Begin(std::move(bridge));
+  ASSERT_EQ(request.settle(5.0), BrowserDeviceRequestState::Ready);
+  const FrameSuspendTotals totals = EndSuspendFrame();
+  EXPECT_EQ(totals.count, 2u);
+  EXPECT_EQ(totals.countByKind[static_cast<std::size_t>(SuspendKind::Startup)], 2u);
+  EXPECT_EQ(totals.countByKind[static_cast<std::size_t>(SuspendKind::DeviceWait)], 0u);
+  EXPECT_EQ(totals.countByKind[static_cast<std::size_t>(SuspendKind::GpuReadback)], 0u);
+  EXPECT_EQ(totals.countByKind[static_cast<std::size_t>(SuspendKind::TileYield)], 0u);
+}
+
+TEST(BrowserDevice, WaitingForSerialAttributesYieldsToDeviceWaitSuspendKind) {
+  BrowserFixture fixture = MakeDevice();
+  ASSERT_THAT(fixture.device, testing::NotNull());
+
+  BeginSuspendFrame();
+  fixture.bridge->onYield = [&] {
+    if (fixture.bridge->yieldCount == 2) {
+      fixture.bridge->completed = 5;
+    }
+  };
+
+  ASSERT_TRUE(fixture.device->waitForSerial(5, 10.0));
+  const FrameSuspendTotals totals = EndSuspendFrame();
+  EXPECT_EQ(totals.count, 2u);
+  EXPECT_EQ(totals.countByKind[static_cast<std::size_t>(SuspendKind::DeviceWait)], 2u);
+  EXPECT_EQ(totals.countByKind[static_cast<std::size_t>(SuspendKind::Startup)], 0u);
+  EXPECT_EQ(totals.countByKind[static_cast<std::size_t>(SuspendKind::GpuReadback)], 0u);
+  EXPECT_EQ(totals.countByKind[static_cast<std::size_t>(SuspendKind::TileYield)], 0u);
+}
+
+TEST(BrowserDevice, WaitingForMappingAttributesYieldsToGpuReadbackSuspendKind) {
+  BrowserFixture fixture = MakeDevice();
+  ASSERT_THAT(fixture.device, testing::NotNull());
+
+  Result<Buffer> buffer =
+      fixture.device->createBuffer(SimpleBuffer(BufferUsage::CopyDst | BufferUsage::MapRead));
+  ASSERT_THAT(buffer, HasResult());
+  Result<BufferMapping> mapping =
+      fixture.device->mapBufferAsync(buffer.result(), MapMode::Read, 0, 4);
+  ASSERT_THAT(mapping, HasResult());
+
+  BeginSuspendFrame();
+  fixture.bridge->onYield = [&] {
+    fixture.bridge->completeMapping(2, std::vector<uint8_t>{1, 2, 3, 4});
+  };
+
+  Result<MapWaitReport> outcome =
+      fixture.device->waitForMapping(mapping.result(), MapWaitParams{0.001, 0.05}, {});
+  ASSERT_THAT(outcome, HasResult());
+  EXPECT_EQ(outcome.result().outcome, MapWaitOutcome::Ready);
+
+  const FrameSuspendTotals totals = EndSuspendFrame();
+  EXPECT_EQ(totals.count, 1u);
+  EXPECT_EQ(totals.countByKind[static_cast<std::size_t>(SuspendKind::GpuReadback)], 1u);
+  EXPECT_EQ(totals.countByKind[static_cast<std::size_t>(SuspendKind::DeviceWait)], 0u);
+  EXPECT_EQ(totals.countByKind[static_cast<std::size_t>(SuspendKind::Startup)], 0u);
+  EXPECT_EQ(totals.countByKind[static_cast<std::size_t>(SuspendKind::TileYield)], 0u);
 }
 
 }  // namespace donner::gpu::browser

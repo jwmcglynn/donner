@@ -9,6 +9,7 @@
 #include <variant>
 #include <vector>
 
+#include "donner/base/AsyncifySuspendProbe.h"
 #include "donner/base/Utils.h"
 #include "donner/gpu/DeviceLost.h"
 #include "donner/gpu/browser/BrowserWireCodes.h"
@@ -283,6 +284,7 @@ BrowserDeviceRequestState BrowserDeviceRequest::settle(double timeoutSeconds) {
     if (!(remainingSeconds > 0.0)) {
       return current;
     }
+    const ScopedSuspendPoint suspend(SuspendKind::Startup);
     bridge_->yieldToBrowser(ClampYieldSeconds(remainingSeconds, kSettleSliceSeconds));
   }
 }
@@ -492,7 +494,10 @@ bool BrowserDevice::onWaitForSerial(uint64_t serial, double timeoutSeconds) {
     const double remainingSeconds =
         std::chrono::duration<double>(deadline - std::chrono::steady_clock::now()).count();
     yielding_ = true;
-    bridge_->yieldToBrowser(ClampYieldSeconds(remainingSeconds, kMaxYieldSeconds));
+    {
+      const ScopedSuspendPoint suspend(SuspendKind::DeviceWait);
+      bridge_->yieldToBrowser(ClampYieldSeconds(remainingSeconds, kMaxYieldSeconds));
+    }
     yielding_ = false;
   }
 }
@@ -1467,7 +1472,10 @@ MapSliceReport BrowserDevice::onWaitMappingSlice(uint32_t mappingSlotIndex, doub
   // event loop; a slice spent resting instead of yielding would let the whole budget elapse with
   // the browser never getting the chance to finish the mapping it was asked for.
   yielding_ = true;
-  bridge_->yieldToBrowser(ClampYieldSeconds(sliceSeconds, kMaxYieldSeconds));
+  {
+    const ScopedSuspendPoint suspend(SuspendKind::GpuReadback);
+    bridge_->yieldToBrowser(ClampYieldSeconds(sliceSeconds, kMaxYieldSeconds));
+  }
   yielding_ = false;
 
   // Anything may have happened while the browser had the thread, including this mapping being

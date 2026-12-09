@@ -680,6 +680,7 @@ donner_cc_library(
         ":tracy_wrapper",
         ":viewport_state",
         "//donner/base",
+        "//donner/base:asyncify_suspend_probe",
         "//donner/base:fatal_abort",
         "//donner/base:memory_attribution",
         "//donner/base:mutex",
