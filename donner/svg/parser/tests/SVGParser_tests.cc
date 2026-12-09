@@ -1488,6 +1488,55 @@ INSTANTIATE_TEST_SUITE_P(ProcessingModes, NestedSvgOptionsTest,
                                          ProcessingMode::SecureStatic,
                                          ProcessingMode::SecureAnimated));
 
+TEST(SVGParser, PrettyPrintedLargeDocumentsParseWithDefaultOptions) {
+  for (const int rectCount : {5'000, 10'000}) {
+    std::string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\">\n";
+    svg.reserve(static_cast<std::size_t>(rectCount) * 14 + 64);
+    for (int i = 0; i < rectCount; ++i) {
+      svg += "  <rect/>\n";
+    }
+    svg += "</svg>\n";
+
+    ParseWarningSink warnings;
+    const auto result = SVGParser::ParseSVG(svg, warnings);
+    ASSERT_THAT(result, NoParseError()) << "rectCount=" << rectCount;
+    int counted = 0;
+    for (auto child = result.result().svgElement().firstChild(); child;
+         child = child->nextSibling()) {
+      ++counted;
+    }
+    EXPECT_EQ(counted, rectCount);
+  }
+}
+
+TEST(SVGParser, TwoThousandBuiltInAndNumericEntitiesParseWithDefaultOptions) {
+  std::string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><title>";
+  for (int i = 0; i < 1'200; ++i) {
+    svg += "&amp;&#45;";
+  }
+  svg += "</title></svg>";
+
+  ParseWarningSink warnings;
+  const auto result = SVGParser::ParseSVG(svg, warnings);
+  ASSERT_THAT(result, NoParseError());
+}
+
+TEST(SVGParser, ParseXMLDocumentRejectsFloodOfDiscardedNonElementNodes) {
+  xml::XMLDocument xmlDocument;
+  xml::XMLNode svg = xml::XMLNode::CreateElementNode(xmlDocument, "svg");
+  svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  xmlDocument.root().appendChild(svg);
+  for (int i = 0; i < 20; ++i) {
+    svg.appendChild(xml::XMLNode::CreateDataNode(xmlDocument, " "));
+  }
+
+  SVGParser::Options options;
+  options.maximumTreeNodes = 4;
+  ParseWarningSink warnings;
+  EXPECT_THAT(SVGParser::ParseXMLDocument(std::move(xmlDocument), warnings, options),
+              ParseErrorIs(testing::HasSubstr("tree-node count")));
+}
+
 }  // namespace
 
 }  // namespace donner::svg::parser

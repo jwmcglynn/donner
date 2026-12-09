@@ -32,8 +32,9 @@ public:
   /// Default maximum direct text/CDATA chunks projected into one SVG element.
   static constexpr size_t kDefaultMaximumContentProjectionChunks = 4096;
 
-  /// Default maximum XML tree nodes visited while converting a document into SVG components.
-  static constexpr size_t kDefaultMaximumTreeNodes = 8 * 1024;
+  /// Default maximum XML element nodes converted into SVG components. Total visited XML nodes
+  /// (including discarded non-element children) are separately bounded at 3x this ceiling.
+  static constexpr size_t kDefaultMaximumTreeNodes = 64 * 1024;
 
   /// Default maximum SVG element depth visited during XML-to-SVG conversion.
   static constexpr size_t kDefaultMaximumTreeDepth = 256;
@@ -119,7 +120,10 @@ public:
     /** Maximum direct text/CDATA chunks joined into one text, style, or descriptive element. */
     size_t maximumContentProjectionChunks = kDefaultMaximumContentProjectionChunks;
 
-    /** Maximum XML tree nodes visited while converting either parser entry point. */
+    /**
+     * Maximum XML element nodes converted by either parser entry point. Total visited XML nodes
+     * (including discarded non-element children) are separately bounded at 3x this ceiling.
+     */
     size_t maximumTreeNodes = kDefaultMaximumTreeNodes;
 
     /** Maximum nested SVG element depth converted from an XML document. */

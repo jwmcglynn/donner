@@ -1406,7 +1406,7 @@ TEST_F(XMLDocumentTests, ParsedDepthLimitRejectsSubtreeGrowthTransactionally) {
 
 TEST_F(XMLDocumentTests, SubtreeReparseUsesRaisedDocumentNodeLimit) {
   XMLParser::Options options;
-  options.maxElements = 9'000;
+  options.maxElements = XMLParser::Options::kDefaultMaximumElements + 800;
   const std::string_view initialGroup = R"(<g id="group"/>)";
   XMLDocument doc = ParseDocument("<svg>" + std::string(initialGroup) + "</svg>", options);
   XMLNode group = doc.root().firstChild()->firstChild().value();
@@ -5096,7 +5096,7 @@ TEST_F(XMLDocumentTests, InsertNodePreservesAuthoredCommentChildrenAndOrder) {
 
 TEST_F(XMLDocumentTests, InsertNodeUsesRaisedDocumentNodeLimit) {
   XMLParser::Options options;
-  options.maxElements = 9'000;
+  options.maxElements = XMLParser::Options::kDefaultMaximumElements + 800;
   XMLDocument doc = ParseDocument("<svg/>", options);
   XMLNode svg = *doc.root().firstChild();
   XMLNode group = XMLNode::CreateElementNode(doc, "g");
@@ -5117,7 +5117,7 @@ TEST_F(XMLDocumentTests, InsertNodeUsesRaisedDocumentNodeLimit) {
 
 TEST_F(XMLDocumentTests, MoveNodeUsesRaisedDocumentNodeLimit) {
   XMLParser::Options options;
-  options.maxElements = 9'000;
+  options.maxElements = XMLParser::Options::kDefaultMaximumElements + 800;
   std::string source = "<svg><left><g>";
   for (std::size_t i = 0; i < XMLParser::Options::kDefaultMaximumElements; ++i) {
     source += "<leaf/>";

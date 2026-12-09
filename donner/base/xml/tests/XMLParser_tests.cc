@@ -3070,12 +3070,16 @@ TEST_F(XMLParserTests, EntitySubstitutionLimitExceeded) {
   EXPECT_THAT(result, ParseErrorIs("Entity substitution limit exceeded"));
 }
 
-TEST_F(XMLParserTests, BuiltInEntitySubstitutionLimitExceeded) {
+TEST_F(XMLParserTests, BuiltInAndNumericEntitiesDoNotCountTowardSubstitutionLimit) {
   XMLParser::Options options;
   options.maxEntitySubstitutions = 0;
 
-  EXPECT_THAT(XMLParser::Parse("<node>&amp;</node>", options),
-              ParseErrorIs("Entity substitution limit exceeded"));
+  const auto result =
+      XMLParser::Parse("<node>&amp;&lt;&gt;&apos;&quot;&#45;&#x2d;</node>", options);
+  ASSERT_THAT(result, NoParseError());
+  const std::optional<XMLNode> node = result.result().root().firstChild();
+  ASSERT_TRUE(node.has_value());
+  EXPECT_THAT(node->value(), testing::Optional(Eq("&<>'\"--")));
 }
 
 TEST_F(XMLParserTests, OversizedCustomEntityExpansionRemainsLiteral) {
@@ -3126,10 +3130,31 @@ TEST_F(XMLParserTests, MaxElementsLimitAppliesToNonElementNodes) {
 TEST_F(XMLParserTests, MaxElementsLimitAppliesToDataSplitByIgnoredComments) {
   XMLParser::Options options;
   options.parseComments = false;
+  options.parseProcessingInstructions = false;
   options.maxElements = 4;
 
+  // Non-whitespace data nodes still count toward maxElements.
   EXPECT_THAT(XMLParser::Parse("<svg>x<!---->x<!---->x<!---->x</svg>", options),
               ParseErrorIs("Maximum element count exceeded"));
+
+  // Moderate indentation whitespace + ignored comments/PIs do not eat element budget.
+  EXPECT_THAT(XMLParser::Parse("<svg> <!----> <?pi a?> \n <a/><b/><c/></svg>", options),
+              NoParseError());
+
+  // Floods of whitespace-only data nodes split by ignored comments or PIs are still rejected at
+  // the bounded total allocated node ceiling (3x maxElements).
+  std::string commentFlood = "<svg>";
+  std::string piFlood = "<svg>";
+  for (int i = 0; i < 16; ++i) {
+    commentFlood += " <!---->";
+    piFlood += " <?a?>";
+  }
+  commentFlood += "</svg>";
+  piFlood += "</svg>";
+
+  EXPECT_THAT(XMLParser::Parse(commentFlood, options),
+              ParseErrorIs("Maximum element count exceeded"));
+  EXPECT_THAT(XMLParser::Parse(piFlood, options), ParseErrorIs("Maximum element count exceeded"));
 }
 
 TEST_F(XMLParserTests, MaxElementsLimitAllowsRealisticDocuments) {
@@ -3759,6 +3784,127 @@ TEST_F(XMLParserTests, EntityContainingNode) {
   ASSERT_TRUE(elementNode.has_value());
   EXPECT_EQ(elementNode->type(), XMLNode::Type::Element);
   EXPECT_EQ(elementNode->tagName(), "rect");
+}
+
+TEST_F(XMLParserTests, PrettyPrintedTenThousandElementsAllowedByDefault) {
+  std::string xml = "<svg xmlns=\"http://www.w3.org/2000/svg\">\n";
+  for (int i = 0; i < 10'000; ++i) {
+    xml += "  <rect/>\n";
+  }
+  xml += "</svg>\n";
+
+  const auto result = XMLParser::Parse(xml);
+  ASSERT_THAT(result, NoParseError());
+
+  const std::optional<XMLNode> svg = result.result().root().firstChild();
+  ASSERT_TRUE(svg.has_value());
+  int elementCount = 0;
+  for (auto child = svg->firstChild(); child; child = child->nextSibling()) {
+    if (child->type() == XMLNode::Type::Element) {
+      ++elementCount;
+    }
+  }
+  EXPECT_EQ(elementCount, 10'000);
+}
+
+TEST_F(XMLParserTests, TwoThousandBuiltInAndNumericEntitiesAllowedByDefault) {
+  std::string xml = "<node>";
+  std::string expected;
+  expected.reserve(2'400);
+  for (int i = 0; i < 1'200; ++i) {
+    xml += "&amp;&#45;";
+    expected += "&-";
+  }
+  xml += "</node>";
+
+  const auto result = XMLParser::Parse(xml);
+  ASSERT_THAT(result, NoParseError());
+
+  const std::optional<XMLNode> node = result.result().root().firstChild();
+  ASSERT_TRUE(node.has_value());
+  EXPECT_THAT(node->value(), testing::Optional(Eq(expected)));
+}
+
+TEST_F(XMLParserTests, SmallCustomEntityExpandsInLargeDocument) {
+  std::string xml =
+      "<!DOCTYPE svg [\n"
+      "  <!ENTITY ns_svg \"http://www.w3.org/2000/svg\">\n"
+      "  <!ENTITY fill_color \"green\">\n"
+      "]>\n"
+      "<svg xmlns=\"&ns_svg;\"><rect fill=\"&fill_color;\"/>";
+  // Pad the document past 64 KiB so remaining_ exceeds kMaxEntityResolutionLength when the
+  // opening <svg> and <rect> attributes are parsed.
+  xml += "<!-- ";
+  xml.append(100 * 1024, 'x');
+  xml += " --></svg>";
+
+  const auto result = XMLParser::Parse(xml, optionsCustomEntities());
+  ASSERT_THAT(result, NoParseError());
+
+  const std::optional<XMLNode> doctype = result.result().root().firstChild();
+  ASSERT_TRUE(doctype.has_value());
+  const std::optional<XMLNode> svg = doctype->nextSibling();
+  ASSERT_TRUE(svg.has_value());
+  EXPECT_THAT(svg->getAttribute("xmlns"), testing::Optional(Eq("http://www.w3.org/2000/svg")));
+  const std::optional<XMLNode> rect = svg->firstChild();
+  ASSERT_TRUE(rect.has_value());
+  EXPECT_THAT(rect->getAttribute("fill"), testing::Optional(Eq("green")));
+}
+
+TEST_F(XMLParserTests, BillionLaughsWithCustomEntitiesEnforcesLimits) {
+  static constexpr std::string_view kBillionLaughs = R"(
+    <!DOCTYPE lolz [
+    <!ENTITY lol "lol">
+    <!ENTITY lol1 "&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;">
+    <!ENTITY lol2 "&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;&lol1;">
+    <!ENTITY lol3 "&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;">
+    <!ENTITY lol4 "&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;&lol3;">
+    <!ENTITY lol5 "&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;&lol4;">
+    <!ENTITY lol6 "&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;&lol5;">
+    ]>
+    <lolz>&lol6;</lolz>
+  )";
+
+  // Default maxEntitySubstitutions rejects exponential expansion.
+  {
+    XMLParser::Options options = optionsCustomEntities();
+    EXPECT_THAT(XMLParser::Parse(kBillionLaughs, options),
+                ParseErrorIs("Entity substitution limit exceeded"));
+  }
+
+  // Even when maxEntitySubstitutions is raised, kMaxEntityResolutionLength caps expansion below
+  // 64 KiB and leaves remaining references literal.
+  {
+    XMLParser::Options options = optionsCustomEntities();
+    options.maxEntitySubstitutions = 1'000'000;
+    const auto result = XMLParser::Parse(kBillionLaughs, options);
+    ASSERT_THAT(result, NoParseError());
+    const std::optional<XMLNode> doctype = result.result().root().firstChild();
+    ASSERT_TRUE(doctype.has_value());
+    const std::optional<XMLNode> element = doctype->nextSibling();
+    ASSERT_TRUE(element.has_value());
+    ASSERT_TRUE(element->value().has_value());
+    EXPECT_LT(element->value()->size(), 64u * 1024u);
+    EXPECT_NE(element->value()->str().find("&lol"), std::string_view::npos);
+  }
+}
+
+TEST_F(XMLParserTests, QuadraticCustomEntityBlowupStopsAtResolutionLimit) {
+  const std::string payload(40 * 1024, 'a');
+  const std::string xml = "<!DOCTYPE test [<!ENTITY big \"" + payload +
+                          "\">]><node attr=\"&big;&big;\">&big;&big;</node>";
+
+  const auto result = XMLParser::Parse(xml, optionsCustomEntities());
+  ASSERT_THAT(result, NoParseError());
+
+  const std::optional<XMLNode> doctype = result.result().root().firstChild();
+  ASSERT_TRUE(doctype.has_value());
+  const std::optional<XMLNode> node = doctype->nextSibling();
+  ASSERT_TRUE(node.has_value());
+
+  const std::string expected = payload + "&big;";
+  EXPECT_THAT(node->value(), testing::Optional(Eq(expected)));
+  EXPECT_THAT(node->getAttribute("attr"), testing::Optional(Eq(expected)));
 }
 
 }  // namespace donner::xml
