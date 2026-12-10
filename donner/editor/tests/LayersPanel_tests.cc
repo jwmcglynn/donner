@@ -2774,7 +2774,6 @@ TEST(LayersPanelEditTest, RefusalNoticeClearsWhenTheDocumentOrSelectionChanges) 
 
   refuse(app, panel);
   ASSERT_TRUE(app.loadFromString(kSvg));
-  ASSERT_TRUE(app.flushFrame());
   panel.refreshSnapshot(app);
   EXPECT_THAT(panel.refusalNotice(), ::testing::IsEmpty()) << "a new document clears it";
 
