@@ -327,6 +327,37 @@ TEST(EditorControlSessionTest, SetActiveToolRejectsToolsWithoutAReplayName) {
   EXPECT_EQ(accepted.body.value("tool", ""), "pen");
 }
 
+// Leaving the pen with a single placed anchor discards the draft, as the editor does, so no
+// one-point path stays in the document.
+TEST(EditorControlSessionTest, SwitchingAwayFromPenDiscardsSingleAnchorDraft) {
+  EditorControlSession session;
+  const ToolCallResult load = session.handleToolCall(
+      "load_svg",
+      json{{"svg_source",
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect id="r" x="50" y="50" width="20" height="20"/></svg>)svg"},
+           {"canvas_width", 80},
+           {"canvas_height", 80},
+           {"render_after_load", false}});
+  ASSERT_TRUE(load.body.value("ok", false)) << load.body.dump(2);
+
+  ASSERT_TRUE(
+      session.handleToolCall("set_active_tool", json{{"tool", "pen"}}).body.value("ok", false));
+  const ToolCallResult click =
+      session.handleToolCall("pointer_gesture", json{{"start_x", 20.0}, {"start_y", 20.0}});
+  ASSERT_TRUE(click.body.value("ok", false)) << click.body.dump(2);
+  const ToolCallResult drafted = session.handleToolCall("get_svg_source", json::object());
+  ASSERT_NE(drafted.body.value("text", "").find("<path"), std::string::npos)
+      << drafted.body.dump(2);
+
+  ASSERT_TRUE(
+      session.handleToolCall("set_active_tool", json{{"tool", "select"}}).body.value("ok", false));
+
+  const ToolCallResult source = session.handleToolCall("get_svg_source", json::object());
+  ASSERT_TRUE(source.body.value("ok", false)) << source.body.dump(2);
+  EXPECT_EQ(source.body.value("text", "").find("<path"), std::string::npos)
+      << source.body.value("text", "");
+}
+
 // The tool's value reaches the active stroke width as typed, so whitespace before the number must
 // not leave the width unchanged.
 TEST(EditorControlSessionTest, SetStylePropertyStrokeWidthSkipsLeadingWhitespace) {
