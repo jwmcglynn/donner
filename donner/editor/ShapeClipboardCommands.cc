@@ -1159,18 +1159,19 @@ std::optional<svg::SVGElement> CreateStandaloneElement(svg::SVGDocument& documen
 }  // namespace
 
 bool CanCloneElement(const svg::SVGElement& element) {
-  [[maybe_unused]] svg::DocumentReadAccess access = element.readAccess();
-  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(element.entityHandle());
-  if (!node.has_value() || !node->tagName().namespacePrefix.empty()) {
-    return false;
-  }
-  bool hasFactory = false;
-  svg::details::ElementFactory::VisitType(
-      std::string_view(node->tagName().name), /*experimentalElementsEnabled=*/false,
-      [&]<typename ElementT>() {
-        hasFactory = requires(svg::SVGDocument& document) { ElementT::Create(document); };
-      });
-  return hasFactory;
+  return element.withReadAccess([](const svg::DocumentReadAccess&, EntityHandle handle) {
+    const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(handle);
+    if (!node.has_value() || !node->tagName().namespacePrefix.empty()) {
+      return false;
+    }
+    bool hasFactory = false;
+    svg::details::ElementFactory::VisitType(
+        std::string_view(node->tagName().name), /*experimentalElementsEnabled=*/false,
+        [&]<typename ElementT>() {
+          hasFactory = requires(svg::SVGDocument& document) { ElementT::Create(document); };
+        });
+    return hasFactory;
+  });
 }
 
 std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
