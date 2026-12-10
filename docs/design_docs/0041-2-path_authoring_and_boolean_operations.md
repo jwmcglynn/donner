@@ -8,8 +8,8 @@ it edits; the Pen tool still edits only single-subpath paths in document coordin
 continue a path from its first anchor. Donner-level boolean path operations (M6,
 `PathBooleanOp`/`ApplyPathBoolean` in `donner/base/PathOps.h`) are implemented and tested, minus
 an SVG visual-regression corpus. The right-side Path Operations panel (M5) is partially wired
-(actions + undo + selection-preserve land; Arrange controls and paint-order commands don't). The Path Edit tool (M4) has not been
-started — no `PathEditTool` exists.
+(actions + undo + selection-preserve land; Arrange controls and paint-order commands don't). The
+Path Edit tool (M4) has not been started — no `PathEditTool` exists.
 **Author:** GPT-5
 **Created:** 2026-05-25
 
