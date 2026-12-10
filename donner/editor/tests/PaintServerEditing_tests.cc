@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/base/MathUtils.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGGradientElement.h"
@@ -201,7 +202,7 @@ TEST_F(PaintServerEditingTest, SharingRuleUserThroughHrefChainForksFlat) {
   EXPECT_EQ(attribute("a-fill", "x1"), "0");
   EXPECT_EQ(attribute("a-fill", "x2"), "1");
   EXPECT_EQ(attribute("a-fill", "spreadMethod"), "reflect");
-  EXPECT_EQ(CountOccurrences(after, "<stop"), 4u);
+  EXPECT_EQ(CountOccurrences(after, "<stop"), 2u);
   EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
   // Both old gradients lost their last user and are removed with the same undo entry.
   EXPECT_FALSE(find("g").has_value());
@@ -392,8 +393,8 @@ TEST_F(PaintServerEditingTest, LinearGradientSpansLocalBoundsInUserSpace) {
   const std::string after = applyWithUndoRoundTrip(
       [&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::LinearGradient); });
 
-  EXPECT_THAT(after, HasSubstr(R"svg(<defs><linearGradient id="a-fill" gradientUnits="userSpaceOnUse" )svg"
-                               R"svg(x1="10" y1="15" x2="50" y2="15">)svg"
+  EXPECT_THAT(after, HasSubstr(R"svg(<defs><linearGradient gradientUnits="userSpaceOnUse" id="a-fill" )svg"
+                               R"svg(x1="10" x2="50" y1="15" y2="15">)svg"
                                R"svg(<stop offset="0" stop-color="#2040c0"/>)svg"
                                R"svg(<stop offset="1" stop-color="#ffffff"/></linearGradient></defs>)svg"));
   EXPECT_EQ(attribute("a", "fill"), std::nullopt);
@@ -445,8 +446,8 @@ TEST_F(PaintServerEditingTest, SwitchingGradientTypeKeepsStopsAndRemovesTheOldGr
       [&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::RadialGradient); });
 
   EXPECT_FALSE(find("g").has_value());
-  EXPECT_THAT(source(), HasSubstr(R"svg(<radialGradient id="a-fill" gradientUnits="userSpaceOnUse" )svg"
-                                  R"svg(cx="20" cy="20" r="20">)svg" +
+  EXPECT_THAT(source(), HasSubstr(R"svg(<radialGradient cx="20" cy="20" gradientUnits="userSpaceOnUse" )svg"
+                                  R"svg(id="a-fill" r="20">)svg" +
                                   std::string(kTwoStops) + "</radialGradient>"));
   EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::RadialGradient),
             PaintEditResult::NoChange);
@@ -600,7 +601,7 @@ TEST_F(PaintServerEditingTest, GeometryOperationsWriteGradientAttributes) {
   applyWithUndoRoundTrip([&] {
     return SetGradientTransform(app_, PaintProperty::Fill, Transform2d::Translate(0.1, 0));
   });
-  EXPECT_EQ(attribute("rad", "gradientTransform"), "translate(0.1, 0)");
+  EXPECT_EQ(attribute("rad", "gradientTransform"), "translate(0.1)");
   applyWithUndoRoundTrip(
       [&] { return SetGradientTransform(app_, PaintProperty::Fill, Transform2d()); });
   EXPECT_EQ(attribute("rad", "gradientTransform"), std::nullopt);
@@ -638,13 +639,18 @@ TEST_F(PaintServerEditingTest, ObjectBoundingBoxGradientsKeepTheirUnits) {
   EXPECT_EQ(attribute("g", "gradientUnits"), std::nullopt);
   EXPECT_EQ(attribute("g", "y2"), "1");
   // Doubling the width maps the old box onto the new one, so the gradient needs no transform.
-  applyWithUndoRoundTrip([&] {
-    return RemapGradientForElement(
-        app_, element("a"), PaintProperty::Fill,
-        Transform2d::Translate(-10, -10) * Transform2d::Scale(2.0, 1.0) *
-            Transform2d::Translate(10, 10));
-  });
+  EXPECT_EQ(RemapGradientForElement(app_, element("a"), PaintProperty::Fill,
+                                    Transform2d::Translate(-10, -10) * Transform2d::Scale(2.0, 1.0) *
+                                        Transform2d::Translate(10, 10)),
+            PaintEditResult::NoChange);
   EXPECT_EQ(attribute("g", "gradientTransform"), std::nullopt);
+  // A rotation is not expressible by the box alone, so it lands in the gradient transform.
+  applyWithUndoRoundTrip([&] {
+    return RemapGradientForElement(app_, element("a"), PaintProperty::Fill,
+                                   Transform2d::Rotate(MathConstants<double>::kPi / 2.0));
+  });
+  EXPECT_THAT(attribute("g", "gradientTransform"), Optional(Not(std::string())));
+  EXPECT_EQ(attribute("g", "gradientUnits"), std::nullopt);
   expectReopenRendersSame("object_bounding_box");
 }
 
