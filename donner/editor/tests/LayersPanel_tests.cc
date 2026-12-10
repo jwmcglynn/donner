@@ -1542,6 +1542,15 @@ protected:
     bool hadKeyboardFocus = false;
   };
 
+  // The panel draws its rows into a scrolling child region with its own draw list. Re-entering
+  // that child by id after `render` (inside the same window) returns the list the rows drew into.
+  static const ImDrawList* RowsDrawList() {
+    ImGui::BeginChild("##layers_rows");
+    const ImDrawList* drawList = ImGui::GetWindowDrawList();
+    ImGui::EndChild();
+    return drawList;
+  }
+
   void SetUp() override {
     IMGUI_CHECKVERSION();
     ctx_ = ImGui::CreateContext();
@@ -1671,7 +1680,7 @@ protected:
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
     panel.render(&app);
-    const ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const ImDrawList* drawList = RowsDrawList();
     const ImU32 textColor = ImGui::GetColorU32(ImGuiCol_Text);
     const float affordanceTextMinX =
         ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x - 72.0f;
@@ -1737,7 +1746,7 @@ protected:
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
     panel.render(&app, {}, iconTextureProvider);
-    const ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const ImDrawList* drawList = RowsDrawList();
     for (int cmdIndex = 0; cmdIndex < drawList->CmdBuffer.Size; ++cmdIndex) {
       const ImDrawCmd& cmd = drawList->CmdBuffer[cmdIndex];
       if (cmd.GetTexID() == kIconTexture) {
@@ -1767,7 +1776,7 @@ protected:
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
     panel.render(&app);
-    const ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const ImDrawList* drawList = RowsDrawList();
     int count = 0;
     for (int i = 0; i < drawList->VtxBuffer.Size; ++i) {
       const ImU32 col = drawList->VtxBuffer[i].col;
@@ -1796,7 +1805,7 @@ protected:
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
     panel.render(&app);
-    const ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const ImDrawList* drawList = RowsDrawList();
 
     constexpr ImU32 kLightCheckerColor = IM_COL32(120, 120, 120, 255);
     CheckerboardDiagnostics diagnostics;
@@ -1846,7 +1855,7 @@ protected:
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
     panel.render(&app);
-    const ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const ImDrawList* drawList = RowsDrawList();
 
     struct RectBounds {
       ImVec2 min;
@@ -1964,7 +1973,7 @@ protected:
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
     panel.render(&app, textureProvider, LayersPanel::IconTextureProvider{},
                  /*minimumInteractionHeight=*/0.0f, textureSnapshotProvider);
-    const ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const ImDrawList* drawList = RowsDrawList();
     std::optional<ThumbnailImageDiagnostics> diagnostics;
     for (int cmdIndex = 0; cmdIndex < drawList->CmdBuffer.Size; ++cmdIndex) {
       const ImDrawCmd& cmd = drawList->CmdBuffer[cmdIndex];
@@ -2938,7 +2947,8 @@ TEST(LayersPanelEditTest, DuplicateCopiesTheSelectedRowAboveItselfAsOneUndoStep)
 
   EXPECT_THAT(RootChildIds(app), ElementsAre("groupA", "groupA_copy", "leaf"));
   EXPECT_THAT(SelectedIds(app), ElementsAre("groupA_copy"));
-  EXPECT_GE(RowIndex(panel, "rectTop_copy"), 0) << "ids inside the copy are made unique";
+  EXPECT_TRUE(app.document().document().querySelector("#rectTop_copy").has_value())
+      << "ids inside the copy are made unique";
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
 
   app.undo();

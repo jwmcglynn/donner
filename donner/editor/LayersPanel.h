@@ -487,6 +487,10 @@ private:
                   const IconTextureProvider& iconTextureProvider, float minimumInteractionHeight,
                   const ThumbnailTextureSnapshotProvider& textureSnapshotProvider);
 
+  /// Handle Delete, Backspace and row navigation keys while the panel has keyboard focus, and
+  /// record \ref hasKeyboardFocus_.
+  void handlePanelKeys(EditorApp* liveApp);
+
   /// Draw the footer with the New Layer and Delete buttons and record \ref footerLayout_.
   void renderFooter(EditorApp* liveApp, const IconTextureProvider& iconTextureProvider,
                     float minimumInteractionHeight);

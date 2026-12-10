@@ -783,14 +783,19 @@ void LayersPanel::render(EditorApp* liveApp, const ThumbnailTextureProvider& tex
              textureSnapshotProvider);
   ImGui::EndChild();
 
+  handlePanelKeys(liveApp);
   renderFooter(liveApp, iconTextureProvider, minimumInteractionHeight);
   renderDeletePrompt(liveApp);
+}
 
+void LayersPanel::handlePanelKeys(EditorApp* liveApp) {
   // The shell treats open panel popups as panel focus; panel keys only act when the rows or
-  // footer themselves have focus, so menu and dialog keys stay with the popup.
+  // footer themselves have focus and no confirmation is waiting, so menu and dialog keys stay
+  // with the popup.
   hasKeyboardFocus_ = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
   const bool panelKeysActive =
-      liveApp != nullptr && !renamingStableId_.has_value() && !ImGui::GetIO().WantTextInput &&
+      liveApp != nullptr && !renamingStableId_.has_value() && !pendingDeletePrompt_.has_value() &&
+      !ImGui::GetIO().WantTextInput &&
       ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows | ImGuiFocusedFlags_NoPopupHierarchy);
   if (!panelKeysActive) {
     return;
