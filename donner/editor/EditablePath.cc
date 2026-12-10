@@ -6,6 +6,7 @@
 
 #include "donner/base/BezierUtils.h"
 #include "donner/base/FormatNumber.h"
+#include "donner/base/Utils.h"
 #include "donner/svg/parser/PathParser.h"
 
 namespace donner::editor {
@@ -15,6 +16,7 @@ namespace {
 /// Squared length below which a straight segment is degenerate and never hit.
 constexpr double kDegenerateSegmentLengthSquared = 1e-12;
 
+/// Whether two optional points are both absent or both present and coincident.
 bool AreCoincidentOptional(const std::optional<Vector2d>& lhs, const std::optional<Vector2d>& rhs) {
   if (lhs.has_value() != rhs.has_value()) {
     return false;
@@ -22,14 +24,17 @@ bool AreCoincidentOptional(const std::optional<Vector2d>& lhs, const std::option
   return !lhs.has_value() || AreCoincident(*lhs, *rhs);
 }
 
+/// \p point moved by \p delta, or nullopt when \p point is absent.
 std::optional<Vector2d> Translated(const std::optional<Vector2d>& point, const Vector2d& delta) {
   return point.has_value() ? std::make_optional(*point + delta) : std::nullopt;
 }
 
+/// The other handle of the same anchor.
 EditableHandleSide Opposite(EditableHandleSide side) {
   return side == EditableHandleSide::In ? EditableHandleSide::Out : EditableHandleSide::In;
 }
 
+/// Formats a point as `x y` with shortest round-trip numbers.
 std::string FormatPoint(const Vector2d& point) {
   return donner::detail::FormatNumberForSVG(point.x) + " " +
          donner::detail::FormatNumberForSVG(point.y);
@@ -45,6 +50,7 @@ void AppendSegmentData(const EditableAnchor& from, const EditableAnchor& to, std
          FormatPoint(to.inHandle.value_or(to.point)) + " " + FormatPoint(to.point);
 }
 
+/// Appends one subpath as `M ...` followed by its segments and a closing `Z` when closed.
 void AppendSubpathData(const EditableSubpath& subpath, std::string& out) {
   const std::vector<EditableAnchor>& anchors = subpath.anchors;
   out += "M " + FormatPoint(anchors.front().point);
@@ -94,10 +100,11 @@ bool AppendDrawCommand(const Path& path, const Path::Command& command,
 }
 
 /// A curved close serializes as a cubic ending on the first anchor followed by `Z`, which parses
-/// as a duplicate last anchor. Fold it back into the first anchor's incoming handle.
+/// as a duplicate last anchor. Fold it back into the first anchor's incoming handle, unless that
+/// would leave a single anchor and drop a one-segment loop.
 void MergeClosingDuplicate(EditableSubpath& subpath) {
   std::vector<EditableAnchor>& anchors = subpath.anchors;
-  if (subpath.closed && anchors.size() > 1u &&
+  if (subpath.closed && anchors.size() > 2u &&
       AreCoincident(anchors.front().point, anchors.back().point)) {
     anchors.front().inHandle = anchors.back().inHandle;
     anchors.pop_back();
@@ -323,6 +330,9 @@ std::optional<EditableSegmentHit> EditablePath::hitTestSegments(
 }
 
 EditableAnchorRef EditablePath::insertAnchor(const EditableSegmentHit& hit) {
+  UTILS_RELEASE_ASSERT_MSG(hit.from.subpath < subpaths_.size() &&
+                               hit.from.anchor < subpaths_[hit.from.subpath].segmentCount(),
+                           "insertAnchor needs the start anchor of a segment");
   std::vector<EditableAnchor>& anchors = subpaths_[hit.from.subpath].anchors;
   EditableAnchor& from = anchors[hit.from.anchor];
   EditableAnchor& to = anchors[(hit.from.anchor + 1u) % anchors.size()];
@@ -385,16 +395,21 @@ bool EditablePath::convertToSmooth(const EditableAnchorRef& ref) {
   }
 
   const Vector2d direction = chord / chordLength;
+  EditableAnchor smooth = target;
   if (previous.has_value()) {
     const double inLength =
         std::hypot(target.point.x - previousPoint.x, target.point.y - previousPoint.y) / 3.0;
-    target.inHandle = target.point - direction * inLength;
+    smooth.inHandle = target.point - direction * inLength;
   }
   if (next.has_value()) {
     const double outLength =
         std::hypot(nextPoint.x - target.point.x, nextPoint.y - target.point.y) / 3.0;
-    target.outHandle = target.point + direction * outLength;
+    smooth.outHandle = target.point + direction * outLength;
   }
+  if (target.isCoincidentWith(smooth)) {
+    return false;
+  }
+  target = smooth;
   return true;
 }
 

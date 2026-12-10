@@ -327,7 +327,9 @@ CurveNearestPoint NearestPointOnLine(const Vector2d& p0, const Vector2d& p1, con
     return CurveNearestPoint{.t = 0.0, .point = p0, .distanceSquared = p0.distanceSquared(query)};
   }
 
-  const double t = std::clamp((query - p0).dot(direction) / lengthSquared, 0.0, 1.0);
+  const double projection = (query - p0).dot(direction) / lengthSquared;
+  // An overflowing squared length makes the projection NaN; fall back to the start point.
+  const double t = std::isnan(projection) ? 0.0 : std::clamp(projection, 0.0, 1.0);
   const Vector2d point = p0 + direction * t;
   return CurveNearestPoint{.t = t, .point = point, .distanceSquared = point.distanceSquared(query)};
 }
@@ -341,7 +343,7 @@ CurveNearestPoint NearestPointOnCubic(const Vector2d& p0, const Vector2d& p1, co
   };
 
   double sampleT = 0.0;
-  double sampleDistanceSquared = std::numeric_limits<double>::max();
+  double sampleDistanceSquared = std::numeric_limits<double>::infinity();
   for (int i = 0; i <= kSamples; ++i) {
     const double t = static_cast<double>(i) / kSamples;
     if (const double distanceSquared = distanceSquaredAt(t);
