@@ -14,28 +14,10 @@
 #include "donner/base/Vector2.h"
 #include "donner/editor/EmbeddedSvgIcon.h"
 #include "donner/editor/ImGuiIncludes.h"
+#include "donner/editor/ToolbarIcon.h"
 #include "donner/svg/renderer/RendererInterface.h"
 
 namespace donner::editor {
-
-/// A tool that has a toolbar icon. Mirrors the palette buttons in display
-/// order; kept standalone so the registry-coverage test can iterate it without
-/// a live ImGui context.
-enum class ToolbarIcon : std::uint8_t {
-  Select,        ///< Selection / black arrow tool.
-  DirectSelect,  ///< X-ray Selection tool.
-  Pen,           ///< Pen (path) tool.
-  Text,          ///< Type / text tool.
-  Eyedropper,    ///< Document pixel picker.
-  Bone,          ///< Bone rigging tool.
-};
-
-/// Every toolbar icon, in palette order. The single source of truth for the
-/// icon registry and its coverage test.
-inline constexpr std::array<ToolbarIcon, 6> kToolbarIcons = {
-    ToolbarIcon::Select, ToolbarIcon::DirectSelect, ToolbarIcon::Pen,
-    ToolbarIcon::Text,   ToolbarIcon::Eyedropper,   ToolbarIcon::Bone,
-};
 
 /// An uploaded icon texture plus the valid payload UV range (icon bitmaps may
 /// be padded to a texture-friendly size).

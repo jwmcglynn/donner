@@ -904,4 +904,48 @@ void PenTool::finalize(EditorApp& editor) {
   cancel();
 }
 
+ToolKeyResult PenTool::onKeyDown(EditorApp& editor, ToolKey key) {
+  if (!isDrafting()) {
+    return ToolKeyResult::Ignored;
+  }
+  switch (key) {
+    case ToolKey::Enter:
+      // Enter commits the in-progress open path without closing it.
+      commitOpenPath(editor);
+      return ToolKeyResult::HandledWithMutation;
+    case ToolKey::Escape:
+      // Escape commits like Enter, and undo is the discard mechanism; a draft too short to commit
+      // is discarded.
+      finishDraft(editor);
+      return ToolKeyResult::HandledWithMutation;
+    case ToolKey::Delete:
+      // The draft path is the selection, so the key must not fall through to delete-selection.
+      return removeLastAnchor(editor) ? ToolKeyResult::HandledWithMutation : ToolKeyResult::Handled;
+  }
+  return ToolKeyResult::Ignored;
+}
+
+bool PenTool::finishDraft(EditorApp& editor) {
+  if (commitOpenPath(editor)) {
+    return true;
+  }
+  if (!isDrafting()) {
+    return false;
+  }
+  cancel(editor);
+  return true;
+}
+
+std::optional<ToolPreview> PenTool::preview(const Vector2d& documentPoint,
+                                            const MouseModifiers& modifiers) const {
+  if (!isDrafting() || isDraggingAnchor()) {
+    return std::nullopt;
+  }
+  return ToolPreview{
+      .path = previewSegmentPath(documentPoint, modifiers),
+      .targetPoint =
+          wouldCloseAt(documentPoint, modifiers) ? std::make_optional(startPoint_) : std::nullopt,
+  };
+}
+
 }  // namespace donner::editor

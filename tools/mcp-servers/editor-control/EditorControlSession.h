@@ -21,6 +21,7 @@
 #include "donner/editor/SourceEditIntent.h"
 #include "donner/editor/TextFormatBarPresenter.h"
 #include "donner/editor/TextTool.h"
+#include "donner/editor/ToolDescriptor.h"
 #include "donner/editor/ViewportState.h"
 #include "donner/editor/repro/ReproFile.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -286,12 +287,8 @@ private:
   /// Inspector model refreshed by `inspector_state`, so the reported geometry is the same snapshot
   /// the editor sidebar renders.
   SidebarPresenter inspector_;
-  enum class ActiveReplayTool : std::uint8_t {
-    Select,
-    Pen,
-    Text,
-  };
-  ActiveReplayTool activeReplayTool_ = ActiveReplayTool::Select;
+  /// Active canvas tool; always one with a \ref ToolDescriptor::replayName.
+  ToolId activeReplayTool_ = ToolId::Select;
   svg::Renderer renderer_;
   RenderWorker renderWorker_;
   CompositedPresentation displayPresentation_;

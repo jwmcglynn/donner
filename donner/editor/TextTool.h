@@ -227,7 +227,7 @@ public:
   bool commit(EditorApp& editor);
 
   /// Reset tool state without touching the document (tool destruction).
-  void cancel();
+  void cancel() override;
 
   /// Caret + frame chrome for the active session, or nullopt when not
   /// editing. Reads the element's computed character geometry - call only
