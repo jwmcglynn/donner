@@ -176,6 +176,55 @@ config_setting(
     visibility = ["//visibility:public"],
 )
 
+config_setting(
+    name = "exec_worker_linux_aarch64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        "//tools/ci:worker_llvm",
+    ],
+)
+
+config_setting(
+    name = "exec_linux_aarch64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+config_setting(
+    name = "exec_linux_x86_64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+sh_binary(
+    name = "worker_llvm_symbolizer",
+    srcs = ["worker_llvm_symbolizer.sh"],
+)
+
+sh_binary(
+    name = "noop_sanitizer_symbolizer",
+    srcs = ["noop_sanitizer_symbolizer.sh"],
+)
+
+# Resolves to the active execution platform's llvm-symbolizer for sanitizer test variants.
+# Evaluated under cfg = "exec" so the self-hosted remote worker selects its preinstalled
+# toolchain wrapper without downloading external Linux LLVM archives on the coordinator.
+alias(
+    name = "sanitizer_symbolizer",
+    actual = select({
+        ":exec_worker_linux_aarch64": ":worker_llvm_symbolizer",
+        ":exec_linux_x86_64": "@llvm_toolchain_linux_x86_64//:llvm-symbolizer",
+        ":exec_linux_aarch64": "@llvm_toolchain_linux_aarch64//:llvm-symbolizer",
+        "//conditions:default": ":noop_sanitizer_symbolizer",
+    }),
+    visibility = ["//visibility:public"],
+)
+
 py_test(
     name = "sanitizer_variants_tests",
     size = "small",
@@ -183,7 +232,9 @@ py_test(
     data = [
         ":rules.bzl",
         ":sanitizer_variants.bzl",
+        ":worker_llvm_symbolizer.sh",
         "//:.bazelrc",
+        "//:MODULE.bazel",
     ],
 )
 

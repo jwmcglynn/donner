@@ -314,6 +314,15 @@ donner_cc_test(
     ],
 )
 
+# Verifies that ASan and TSan variants symbolize stack frames with file:line locations.
+donner_cc_test(
+    name = "sanitizer_symbolizer_tests",
+    srcs = ["tests/SanitizerSymbolizer_tests.cc"],
+    deps = [
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 # Fails when the shipped default of :threading changes without this test changing with it.
 py_test(
     name = "threading_default_test",

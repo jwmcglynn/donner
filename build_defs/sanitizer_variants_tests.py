@@ -58,14 +58,28 @@ _HANDLED = (
 _ENV_DIFFERENCES = {
     "asan": {
         # Added: LeakSanitizer needs ptrace at exit, which the self-hosted lane's remote test
-        # sandbox blocks, so leak detection is off in the variant.
-        "added": {"ASAN_OPTIONS": "detect_leaks=0"},
-        # Dropped: the symbolizer path is passed through from the invocation's environment, which
-        # a variant does not set, and the Vulkan loader option matters only to Geode tests, which
-        # have no sanitizer variants.
-        "dropped": {"ASAN_SYMBOLIZER_PATH", "VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING"},
+        # sandbox blocks, so leak detection is off in the variant. ASAN_SYMBOLIZER_PATH overrides
+        # the config's pass-through with the runfiles placeholder that the variant launcher
+        # resolves to the active execution toolchain's llvm-symbolizer.
+        "added": {
+            "ASAN_OPTIONS": "detect_leaks=0",
+            "ASAN_SYMBOLIZER_PATH": "_donner_sanitizer/llvm-symbolizer",
+        },
+        # Dropped: the Vulkan loader option matters only to Geode tests, which have no sanitizer
+        # variants.
+        "dropped": {"VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING"},
     },
-    "tsan": {"added": {}, "dropped": set()},
+    "tsan": {
+        # Added: append the runfiles placeholder for llvm-symbolizer while preserving the config's
+        # halt_on_error and second_deadlock_stack options.
+        "added": {
+            "TSAN_OPTIONS": (
+                "halt_on_error=1:second_deadlock_stack=1:"
+                "external_symbolizer_path=_donner_sanitizer/llvm-symbolizer"
+            ),
+        },
+        "dropped": set(),
+    },
 }
 
 
@@ -233,6 +247,42 @@ class SanitizerVariantsTest(unittest.TestCase):
                 rules = {"example": {"name": "example", "kind": "cc_test", "tags": [tag]}}
                 with self.assertRaisesRegex(ValueError, r"//fixture:example.*" + re.escape(tag)):
                     _declared_tests(self.variants, rules)
+
+    def test_donner_base_registers_mutex_tsan_and_symbolizer_asan_tsan(self):
+        base_policies = self.packages["donner/base"]
+        self.assertIsInstance(base_policies, tuple)
+        rules = {
+            name: {"name": name, "kind": "cc_test", "tags": []}
+            for name in ("mutex_tests", "sanitizer_symbolizer_tests", "base_tests")
+        }
+        declared = []
+        for policy in base_policies:
+            declared.extend(
+                _declared_tests(
+                    self.variants,
+                    rules,
+                    policy.sanitizers,
+                    policy.test_names,
+                    policy.shard_count,
+                )
+            )
+        self.assertEqual(
+            [test["name"] for test in declared],
+            [
+                "ci_tsan_mutex_tests",
+                "ci_asan_sanitizer_symbolizer_tests",
+                "ci_tsan_sanitizer_symbolizer_tests",
+            ],
+        )
+
+    def test_worker_symbolizer_wrapper_matches_module_worker_root(self):
+        module_text = _runfile("MODULE.bazel").read_text()
+        match = re.search(r'^worker_root\s*=\s*"(/opt/donner/toolchains/[0-9a-f]+)"',
+                          module_text, re.MULTILINE)
+        self.assertIsNotNone(match, "worker_root assignment missing from MODULE.bazel")
+        expected_binary = match.group(1) + "/llvm/bin/llvm-symbolizer"
+        wrapper_text = _runfile("build_defs/worker_llvm_symbolizer.sh").read_text()
+        self.assertIn(expected_binary, wrapper_text)
 
 
 if __name__ == "__main__":

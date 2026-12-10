@@ -495,6 +495,7 @@ build:asan --linkopt=-ldl
 build:asan --copt=-fsanitize=address,undefined
 build:asan --linkopt=-fsanitize=address,undefined
 build:asan --copt=-fno-omit-frame-pointer
+build:asan --copt=-gline-tables-only
 build:asan --copt=-fsanitize-address-use-after-scope
 build:asan --test_env=ASAN_SYMBOLIZER_PATH
 # LeakSanitizer scans loaded modules' globals for root pointers and symbolizes stacks against
@@ -583,6 +584,7 @@ build:tsan --linkopt=-ldl
 build:tsan --copt=-fsanitize=thread
 build:tsan --linkopt=-fsanitize=thread
 build:tsan --copt=-fno-omit-frame-pointer
+build:tsan --copt=-gline-tables-only
 build:tsan --strip=never
 build:tsan --test_env=TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1
 

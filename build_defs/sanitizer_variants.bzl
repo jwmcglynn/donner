@@ -15,6 +15,7 @@ SANITIZER_VARIANTS = {
         copts = [
             "-fsanitize=address,undefined",
             "-fno-omit-frame-pointer",
+            "-gline-tables-only",
             "-fsanitize-address-use-after-scope",
             "-fno-sanitize=vptr,function",
         ],
@@ -26,30 +27,44 @@ SANITIZER_VARIANTS = {
         # Leak detection is off: LeakSanitizer stops the process with ptrace at exit, which the
         # self-hosted lane's remote test sandbox blocks, so every ASan variant would hang there.
         # The hosted lane shares this definition, so leak detection is off on both. Memory-safety
-        # checks are unaffected, and the nightly ASan lane still checks leaks.
-        test_env = {"ASAN_OPTIONS": "detect_leaks=0"},
+        # checks are unaffected, and the nightly ASan lane still checks leaks. The variant launcher
+        # resolves the runfiles placeholder to the active execution toolchain's llvm-symbolizer.
+        test_env = {
+            "ASAN_OPTIONS": "detect_leaks=0",
+            "ASAN_SYMBOLIZER_PATH": "_donner_sanitizer/llvm-symbolizer",
+        },
     ),
     "tsan": struct(
         features = [],
         copts = [
             "-fsanitize=thread",
             "-fno-omit-frame-pointer",
+            "-gline-tables-only",
         ],
         linkopts = [
             "-ldl",
             "-fsanitize=thread",
         ],
-        test_env = {"TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1"},
+        test_env = {
+            "TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1:external_symbolizer_path=_donner_sanitizer/llvm-symbolizer",
+        },
     ),
 }
 
 # Native CI emits sanitizer variants after the package's own rules. A None test list includes
 # every eligible test in that package. Manual and fuzzer corpus tests have separate scheduling.
 SANITIZER_VARIANT_PACKAGES = {
-    "donner/base": struct(
-        sanitizers = ("tsan",),
-        test_names = ("mutex_tests",),
-        shard_count = None,
+    "donner/base": (
+        struct(
+            sanitizers = ("tsan",),
+            test_names = ("mutex_tests",),
+            shard_count = None,
+        ),
+        struct(
+            sanitizers = ("asan", "tsan"),
+            test_names = ("sanitizer_symbolizer_tests",),
+            shard_count = None,
+        ),
     ),
     "donner/base/tasks": struct(
         sanitizers = ("asan", "tsan"),
