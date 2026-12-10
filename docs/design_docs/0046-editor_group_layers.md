@@ -340,11 +340,23 @@ Each edit is one source-level undo entry whose undo also restores the selection.
 
 - **Delete** runs from the row context menu, the footer Delete button, and Delete or Backspace while
   the panel has keyboard focus (not while a row is being renamed). It goes through
-  `EditorApp::deleteSelectionWithUndo`, the canvas delete path. While the panel has focus the
-  canvas Delete shortcut stands down, so the key deletes once.
+  `EditorApp::deleteSelectionWithUndo`, the canvas delete path.
+- **One owner per key press.** A Delete or Backspace press has exactly one owner, decided in this
+  order: a live tool session (text editing, or a pen path being drafted, reported by
+  `Tool::ownsKeyboard`) owns it even when the Layers panel has focus, so the key edits the text or
+  removes the last anchor and the panel's key handler stands down; otherwise, when the Layers
+  panel has keyboard focus (read live from ImGui's focused window each frame), the panel owns it
+  and the canvas Delete shortcut stands down; otherwise the canvas shortcut owns it.
+- **Panel buttons during a live session.** The footer Delete button and the row menu's Delete
+  first end the live session through the same paths a tool switch uses: a pen draft is finished
+  (or discarded when too short to keep) and a text edit is committed. The delete then acts on the
+  selection that remains. If ending the session changed the selection, as when a one-anchor draft
+  is discarded, nothing is deleted. A delete never removes an element a live session still holds.
 - **Locked rows refuse.** If any selected element is locked, directly or through an ancestor
   group, nothing is deleted or duplicated, and the first locked element gets the canvas
-  locked-rejection flash, which also flashes its row.
+  locked-rejection flash, which also flashes its row. This differs from the canvas Delete
+  shortcut, which deletes the unlocked elements of a mixed selection and leaves the locked ones.
+  A New Layer under a locked editing root is refused the same way.
 - **Dependent prompt.** Before deleting, `EditorApp::deletionDependents` counts the elements outside
   the deleted subtrees that reference an id defined inside them: `href` / `xlink:href` fragments
   (`<use>`, gradients, patterns, text paths), `url(#id)` in presentation attributes and `style`, and
@@ -354,21 +366,37 @@ Each edit is one source-level undo entry whose undo also restores the selection.
   non-zero the panel asks once, naming the count, with Delete and Cancel. The scan has element,
   attribute-byte, and CSS-component limits; if it stops at a limit the prompt says the count could
   not be finished and shows how many it found. Delete in the prompt deletes only if the selection
-  has not changed since it opened.
+  has not changed since it opened. Only the panel (and `layer_command`) shows this prompt today; the
+  canvas Delete shortcut deletes without asking. Animation timing ids in
+  `begin`/`end` (syncbase and event-base) count, read through the engine's timing-list parser;
+  `url(#id)` inside animation `values`/`from`/`to`/`by` does not count yet, because those values
+  are kept as unparsed text.
 - **New Layer** adds an empty `<g id="layer-N">` as a child of the editing root (the document root,
   or the group being edited in isolation). It goes directly above, in paint order, the editing-root
   child that holds the selection, or on top when nothing is selected. `N` starts one past the
-  number of `<g>` children of the editing root and skips ids already in use. The new layer is
+  number of `<g>` children of the editing root and skips ids already in use, and ids that a
+  reference or selector names even when no element defines them (an `href` or `url(#id)`
+  fragment, an animation timing id, or a stylesheet `#id` selector), so a new layer never picks
+  up a dangling reference. The button is disabled, with the reason as its tooltip, when the
+  document has no editable source. The new layer is
   selected and its inline rename starts as soon as its row appears. Empty `<g>` elements appear as
   group rows so a new layer is visible before it has content.
 - **Duplicate** is a row context menu item. Each selected element (skipping one whose ancestor is
   also selected) is copied directly above itself. Ids inside a copy are made unique with Paste's id
   repair using a `_copy` suffix; references inside the copy follow the copy, and references to
-  elements outside it are kept. The copies are selected.
+  elements outside it are kept. The copies are selected. Element types with no standalone
+  factory (filter primitives, animation elements) cannot be copied on their own: Duplicate is
+  disabled with that reason as its tooltip, and the copy step checks every element before
+  creating any copy, so a refusal leaves nothing behind.
 
 The editor control MCP server exposes these as the `layer_command` tool (`add_layer`, `delete`,
 `duplicate` by selector, with `confirm_dependents` to answer the prompt), routed through the same
-`LayersPanel` handlers.
+`LayersPanel` handlers. `add_layer` without a selector keeps the current selection, like the
+button.
+
+Known limitation: while the renderer worker is busy the panel replays its last snapshot and drops
+mutating input (see Data Flow above), so a Delete or Backspace press that arrives on such a
+frame is dropped rather than queued; press it again once the frame is idle.
 
 ### Source Sync
 
