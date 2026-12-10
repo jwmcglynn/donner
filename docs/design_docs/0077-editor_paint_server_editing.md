@@ -1,0 +1,190 @@
+# Design: Editor Paint Server Editing
+
+**Status:** In Progress. The headless gradient users query and the copy-before-write editing
+operations are implemented in `//donner/editor:paint_server_editing` with tests for every sharing
+rule. The inspector controls and on-canvas gradient handles that call them are not built yet.
+**Author:** Withheld
+**Model:** Withheld
+**Created:** 2026-12-09
+
+## Summary
+
+Editing a gradient in an SVG editor is dangerous because gradients are shared by reference. One
+`<linearGradient>` can paint many shapes through `fill`, `stroke`, inline style, stylesheet rules,
+another gradient's `href` template, or an animation value. A naive edit to the gradient changes
+every one of those shapes, including shapes the user never selected and shapes that are hidden.
+
+This design adds a headless editor module that answers two questions and performs one class of
+edit:
+
+1. **Who uses this gradient?** A bounded, cycle-safe query that finds every (element, property)
+   reference to a gradient, rendered or not.
+2. **What does the selection paint with?** A classification of the selected elements' fill or
+   stroke as none, solid, linear, radial, mixed, or read-only with a reason.
+3. **Edit without side effects.** Paint operations (paint type, stops, geometry, spread, transform
+   remapping) that fork a shared gradient into a self-contained copy before writing, so an edit
+   never changes an object outside the selection. Each operation is exactly one undo step.
+
+The module is UI-free so the inspector panel, on-canvas handles, and automation can share it.
+
+## Goals
+
+- **The sharing rule:** an edit to the paint of the selected elements never changes how any other
+  element renders, and never changes any other property of the selected elements.
+- Find every reference to a gradient: presentation attributes, inline `style`, author stylesheet
+  rules, `href` template chains (transitively), and animation `values`, `from`, `to`, and `by`,
+  counting elements inside `<defs>`, `<symbol>`, `<marker>`, hidden layers, and `display: none`
+  subtrees.
+- Stay bounded on hostile documents: reference cycles and over-budget fan-out produce an explicit
+  "users unknown" result, and the edit becomes read-only rather than guessing.
+- Edit in place when every user of a gradient is in the edit target, so documents do not
+  accumulate needless copies.
+- Remove a gradient when an edit drops its last user, in the same undo step, and never remove a
+  gradient that had no users before the edit.
+- Keep imported `objectBoundingBox` gradients intact: stop edits work, and geometry edits are
+  expressed in the gradient's own units.
+
+## Non-Goals
+
+- Inspector widgets, popups, or ImGui controls. This module is called by them.
+- On-canvas gradient handles.
+- Automation (MCP) operations for gradients.
+- A solid color picker; solid paint writes go through the existing fill and stroke path.
+- Pattern paint servers. A `<pattern>` paint classifies as read-only (unsupported).
+- Editing gradients referenced from other documents. External references are read-only.
+- Cross-document gradient libraries or swatches.
+
+## Next Steps
+
+- Wire the classification and operations into the inspector paint controls.
+- Add on-canvas handles for linear endpoints and radial center, radius, and focal point that call
+  the geometry operations.
+
+## Implementation Plan
+
+- [x] Milestone 1: Users query and classification
+  - [x] Engine query for parsed animation value lists (`svg::AnimatedAttributeValues`).
+  - [x] `PaintServerUsageIndex`: one bounded document walk indexing declarations, `href`
+        templates, and animation values.
+  - [x] `ClassifyTargetPaint` over computed style with read-only reasons.
+- [x] Milestone 2: Copy-before-write operations
+  - [x] Expose `EditorApp::setStylePropertiesOnElement` so a single element can be repointed
+        through the existing inline style path.
+  - [x] Paint type, stop add/move/remove, stop color and opacity, reverse, linear endpoints,
+        radial geometry, gradient transform, spread method, and element remapping.
+  - [x] Unused gradient cleanup in the same undo step.
+- [ ] Milestone 3: Editor surfaces
+  - [ ] Inspector paint controls driven by `ClassifySelectionPaint`.
+  - [ ] On-canvas gradient handles.
+
+## Proposed Architecture
+
+### Users query
+
+`PaintServerUsageIndex` walks the document once, in tree order, under the same traversal budget the
+editor uses for focus views. For every element it records:
+
+- `fill` and `stroke` declarations from the presentation attribute, the inline `style`, and every
+  matched author stylesheet rule, parsed with the property registry. Every declaration counts, not
+  only the cascade winner: a losing declaration still names the gradient in the source and would
+  render if the winner were removed. Custom property substitutions (`var()`) fall back to the
+  computed paint.
+- The gradient's `href` template reference.
+- Animation value lists that target `fill` or `stroke`.
+
+`usersOf(gradient)` returns direct users plus, transitively, users of every gradient that inherits
+from it through `href`. Revisiting a gradient during that closure is a cycle and makes the result
+incomplete. When the walk exceeds its budget, the whole index is incomplete and every query
+reports "users unknown".
+
+### Edit target and classification
+
+The edit target is the selected elements crossed with one paint property. `ClassifyTargetPaint`
+reads each element's computed paint and returns the common kind, `Mixed` when kinds differ, or
+`ReadOnly` with one of these reasons:
+
+| Reason | When |
+| --- | --- |
+| Important style rule | A matched `!important` rule declares the property. |
+| Use definition | The element is a `<use>` instance whose definition subtree declares the property. |
+| External reference | The paint or any template in its `href` chain is in another document. |
+| Users unknown | The users query hit a cycle or its budget. |
+| Unsupported paint | The paint references something other than a gradient. |
+
+A reference to a missing element classifies as its fallback color, or none.
+
+### The sharing rule
+
+An operation groups target elements by the gradient they show. For each gradient:
+
+- If every user of the gradient is in the edit target and the gradient has no `href` template, the
+  operation edits it in place.
+- Otherwise the operation forks it: it flattens the template chain into a self-contained gradient
+  (its own stops, geometry, units, spread, and transform, with no `href`), inserts it into the root
+  `<defs>` (created if missing) under a collision-checked readable id such as `shape-fill`, and
+  repoints only the target elements to it through inline style. The original gradient is untouched.
+
+`href` and animation users are never in the edit target, so a gradient that is a template or an
+animation value always forks. A stylesheet rule user is never rewritten; the target element gets an
+inline style that overrides the rule. A forked gradient whose last user moved away is deleted in the
+same undo step, as is any template that only it used.
+
+| Situation | Result |
+| --- | --- |
+| Sole user | Edits in place. |
+| One of two users selected | Forks; the other user keeps the original. |
+| All users selected | Edits in place. |
+| User through an `href` chain | Forks into a flat copy. |
+| User through a `<style>` rule | Rule left alone; target gets inline style. |
+| `!important` rule | Read-only. |
+| User in a hidden layer | Counts as a user. |
+| User that is an animation value | Counts as a user. |
+| Fill and stroke of one element share a gradient, one is the target | Forks. |
+| Paint inside a `<use>` definition | Read-only from the instance. |
+| Geometry remap on a shared gradient | Forks first. |
+| Last user dropped | Gradient removed; undo restores it. |
+| Reference cycle or over-budget fan-out | Read-only. |
+
+### Operations
+
+All operations live in `donner/editor/PaintServerEditing.h`, take the `EditorApp`, and return
+`Applied`, `NoChange`, `ReadOnly`, or `InvalidRequest`. Every applied operation records exactly one
+whole-document undo entry.
+
+- `SetPaintType`: none, solid, linear, or radial. A new gradient uses `userSpaceOnUse` in the
+  element's local space, spanning its local bounds (horizontal for linear, centered for radial),
+  one per selected element. Stops come from the previous gradient when switching type, otherwise
+  from the previous color fading to white (black for light colors).
+- Stop operations (`AddGradientStop`, `MoveGradientStop`, `RemoveGradientStop`,
+  `SetGradientStopColor`, `SetGradientStopOpacity`, `ReverseGradient`) keep at least two stops and
+  write each stop property where the stop declares it (inline style or attribute) so the new value
+  wins the cascade.
+- Geometry operations (`SetLinearGradientEndpoints`, `SetRadialGradientGeometry`,
+  `SetGradientTransform`, `SetGradientSpreadMethod`) write values in the gradient's own units.
+- `RemapGradientForElement` keeps a gradient visually attached to an element whose local geometry
+  changes by an affine map. For `userSpaceOnUse` it composes the map into the gradient transform;
+  for `objectBoundingBox` it re-expresses the map relative to the new bounding box, so a pure box
+  resize needs no transform at all.
+
+## Security and Privacy
+
+Documents are untrusted input. The users query is bounded by the existing focus traversal limits
+(work, depth, and element count), detects `href` cycles, and degrades to read-only rather than
+running unbounded. No operation follows external references; they are read-only. All writes go
+through DOM APIs and the editor command queue, never source string surgery.
+
+## Testing and Validation
+
+`//donner/editor/tests:paint_server_editing_tests` drives every operation through `EditorApp` the
+way tool tests do:
+
+- One named test per row of the sharing rule table.
+- Undo and redo round trips that assert the exact document source before and after.
+- Reopen-and-render equality for created and forked gradients, and a comparison of a created
+  gradient against a hand-written equivalent, using the canonical bitmap comparison with identity
+  parameters.
+- Users query coverage for every reference kind, losing cascade declarations, custom properties,
+  `href` chains, and cycles.
+- `objectBoundingBox` coverage for stop edits, endpoint edits in bounding box units, and remapping.
+
+`//donner/svg/tests:svg_tests` covers `svg::AnimatedAttributeValues`.
