@@ -18,6 +18,7 @@
 #include "donner/css/parser/StylesheetParser.h"
 #include "donner/css/parser/details/Tokenizer.h"
 #include "donner/editor/EditorParseOptions.h"
+#include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGGeometryElement.h"
 
@@ -384,9 +385,11 @@ std::optional<xml::XMLNode> cloneXmlNodeWithRenames(
     xml::XMLDocument& destXml, const xml::XMLNode& srcNode,
     const VectorMap<std::string, std::string>& renames);
 
-xml::XMLNode cloneElementWithRenames(xml::XMLDocument& destXml, const xml::XMLNode& srcNode,
-                                     const VectorMap<std::string, std::string>& renames) {
-  xml::XMLNode cloned = xml::XMLNode::CreateElementNode(destXml, srcNode.tagName());
+/// Copy \p srcNode's attributes and children onto the empty element \p cloned, applying
+/// \p renames as \ref cloneXmlNodeWithRenames does.
+void copyElementContentsWithRenames(xml::XMLDocument& destXml, const xml::XMLNode& srcNode,
+                                    xml::XMLNode& cloned,
+                                    const VectorMap<std::string, std::string>& renames) {
   copyElementAttributesWithRenames(srcNode, cloned, renames);
 
   const bool inStyle = isStyleElement(srcNode);
@@ -397,6 +400,12 @@ xml::XMLNode cloneElementWithRenames(xml::XMLDocument& destXml, const xml::XMLNo
       cloned.appendChild(*clonedChild);
     }
   }
+}
+
+xml::XMLNode cloneElementWithRenames(xml::XMLDocument& destXml, const xml::XMLNode& srcNode,
+                                     const VectorMap<std::string, std::string>& renames) {
+  xml::XMLNode cloned = xml::XMLNode::CreateElementNode(destXml, srcNode.tagName());
+  copyElementContentsWithRenames(destXml, srcNode, cloned, renames);
   return cloned;
 }
 
@@ -1155,12 +1164,23 @@ std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
     collectFragmentIdsAndRefs(*sourceNode, definedIds, referencedIds);
     const VectorMap<std::string, std::string> renames =
         buildPasteIdRenames(definedIds, existingIds, taken, kDuplicatedIdSuffix);
-    const std::optional<xml::XMLNode> clone =
-        cloneXmlNodeWithRenames(destXml, *sourceNode, renames);
+    // Like the paste wrapper, the copy's root is a typed SVG element with the XML node created on
+    // its entity, so it can be inserted with SVGDocument::insertElement. Descendants stay raw XML
+    // and are built into elements when the copy is inserted.
+    const xml::XMLQualifiedNameRef tagName = sourceNode->tagName();
+    std::optional<svg::SVGElement> clone;
+    if (tagName.namespacePrefix.empty()) {
+      svg::details::ElementFactory::VisitType(
+          std::string_view(tagName.name), /*experimentalElementsEnabled=*/false,
+          [&]<typename ElementT>() { clone = ElementT::Create(document); });
+    }
     if (!clone.has_value()) {
       return {};
     }
-    clones.push_back(svg::SVGElement::CreateFromEntityHandle(clone->entityHandle()));
+    xml::XMLNode cloneNode =
+        xml::XMLNode::CreateElementNodeOn(destXml, clone->entityHandle(), tagName);
+    copyElementContentsWithRenames(destXml, *sourceNode, cloneNode, renames);
+    clones.push_back(*clone);
   }
   return clones;
 }
