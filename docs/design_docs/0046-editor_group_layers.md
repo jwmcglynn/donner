@@ -348,10 +348,14 @@ Each edit is one source-level undo entry whose undo also restores the selection.
   panel has keyboard focus (read live from ImGui's focused window each frame), the panel owns it
   and the canvas Delete shortcut stands down; otherwise the canvas shortcut owns it.
 - **Panel buttons during a live session.** The footer Delete button and the row menu's Delete
-  first end the live session through the same paths a tool switch uses: a pen draft is finished
-  (or discarded when too short to keep) and a text edit is committed. The delete then acts on the
-  selection that remains. If ending the session changed the selection, as when a one-anchor draft
-  is discarded, nothing is deleted. A delete never removes an element a live session still holds.
+  first run the empty-selection and locked checks; a refused delete leaves the session open.
+  Otherwise the delete is deferred until after the panel renders, then the live session ends
+  through the same paths a tool switch uses (a pen draft is finished, or discarded when too short
+  to keep, and a text edit is committed) and the delete acts on the selection that remains. If
+  ending the session changed the selection, as when a one-anchor draft is discarded, nothing is
+  deleted. A delete never removes an element a live session still holds. When ending the session
+  changed the document, the result is two undo steps: the session's commit, then the delete.
+  `layer_command` follows the same rule over the editor-control session's own pen and text tools.
 - **Locked rows refuse.** If any selected element is locked, directly or through an ancestor
   group, nothing is deleted or duplicated, and the first locked element gets the canvas
   locked-rejection flash, which also flashes its row. This differs from the canvas Delete

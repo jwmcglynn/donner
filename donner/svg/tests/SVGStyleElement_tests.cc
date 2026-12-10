@@ -3,7 +3,10 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/SVGDocument.h"
@@ -51,6 +54,26 @@ TEST(SVGStyleElementTests, SelectorsNameIdReadsParsedSelectorsOnly) {
   style.setType("text/plain");
   style.setContents("#subject { fill: red; }");
   EXPECT_FALSE(style.selectorsNameId("subject")) << "a non-CSS stylesheet names nothing";
+}
+
+TEST(SVGStyleElementTests, SelectorsNameIdIncludesLoadedImports) {
+  SVGDocument document;
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  style.setContents("@import 'theme.css'; #own { fill: red; }");
+  EXPECT_FALSE(style.selectorsNameId("imported")) << "the import has not loaded";
+
+  // Install a loaded import the way the resource loader does, using a sheet parsed by another
+  // style element.
+  SVGStyleElement source = SVGStyleElement::Create(document);
+  source.setContents("#imported { fill: blue; }");
+  std::vector<css::Stylesheet> imported;
+  imported.push_back(
+      std::move(source.entityHandle().get<components::StylesheetComponent>().stylesheet));
+  style.entityHandle().get<components::StylesheetComponent>().setImportedStylesheets(
+      std::move(imported), /*generation=*/1, {{.importIndex = 0, .parentEntry = std::nullopt}});
+
+  EXPECT_TRUE(style.selectorsNameId("imported"));
+  EXPECT_TRUE(style.selectorsNameId("own"));
 }
 
 TEST(SVGStyleElementTests, SetTypeControlsCssParsing) {
