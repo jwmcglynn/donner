@@ -123,12 +123,17 @@ structural moves, and arrange commands to the active group.
   - [x] Add isolated group editing with double-click entry, one-level Escape/breadcrumb exit,
         scope-aware exact hit testing, marquee/Select All filtering, scoped Layers rows, and
         scope-relative arrange/source-drag behavior.
+  - [x] Add New Layer, Delete, and Duplicate to the Layers panel, plus Group and Ungroup in its
+        row context menu, each as one undo step (see [Layer Editing](#layer-editing)).
 
 Group and Ungroup are available from the Edit menu, canvas context menu, and `Cmd+G` /
 `Cmd+Shift+G`. Group requires at least two adjacent, unlocked, source-backed siblings under the
 same editable parent; refusing nonadjacent siblings avoids changing their paint order relative to
 unselected content. Each operation is one source-level undo entry and defers its resulting selection
 until the structural command batch has committed, including inside isolated group editing.
+
+The Layers panel row context menu also offers Group and Ungroup, enabled by the same availability
+checks (a disabled item shows the refusal reason as a tooltip) and routed to the same commands.
 
 ## User Stories
 
@@ -309,6 +314,12 @@ The Layers row layout:
 Rows use fixed preview and row heights so thumbnail loading cannot shift layout. Long names elide in
 the middle with a tooltip containing the full name and source tag.
 
+Rows scroll in their own region above a pinned footer. The footer holds two Donner-rendered Bootstrap
+icon buttons, New Layer (`plus-lg`) and Delete (`trash3`), 24 px square with 16 px icons and one
+4 px spacing unit between them (44 px square on compact touch layouts). Each has a tooltip and an
+accessible name; a disabled button draws its icon in `textDisabled`. Delete is disabled until the
+selection holds something other than the document root.
+
 ### Selection Semantics
 
 - Clicking a row selects that element.
@@ -321,6 +332,43 @@ the middle with a tooltip containing the full name and source tag.
 Group manipulation uses the existing selection and drag path: selecting a group row means the canvas
 overlay, bounding box, transforms, and writeback target all point at the group element. Descendant
 selection remains available by expanding the group and selecting a child row.
+
+### Layer Editing
+
+The Layers panel edits the document through the same `EditorApp` commands as the canvas and menus.
+Each edit is one source-level undo entry whose undo also restores the selection.
+
+- **Delete** runs from the row context menu, the footer Delete button, and Delete or Backspace while
+  the panel has keyboard focus (not while a row is being renamed). It goes through
+  `EditorApp::deleteSelectionWithUndo`, the canvas delete path. While the panel has focus the
+  canvas Delete shortcut stands down, so the key deletes once.
+- **Locked rows refuse.** If any selected element is locked, directly or through an ancestor
+  group, nothing is deleted or duplicated, and the first locked element gets the canvas
+  locked-rejection flash, which also flashes its row.
+- **Dependent prompt.** Before deleting, `EditorApp::deletionDependents` counts the elements outside
+  the deleted subtrees that reference an id defined inside them: `href` / `xlink:href` fragments
+  (`<use>`, gradients, patterns, text paths), `url(#id)` in presentation attributes and `style`, and
+  computed `fill`, `stroke`, `clip-path`, `mask`, `marker-*`, and `filter` references, which covers
+  stylesheet rules. An inherited paint reference counts only on the element where it is set. The
+  count comes from the parsed DOM and computed style, not from scanning source text. When it is
+  non-zero the panel asks once, naming the count, with Delete and Cancel. The scan has element,
+  attribute-byte, and CSS-component limits; if it stops at a limit the prompt says the count could
+  not be finished and shows how many it found. Delete in the prompt deletes only if the selection
+  has not changed since it opened.
+- **New Layer** adds an empty `<g id="layer-N">` as a child of the editing root (the document root,
+  or the group being edited in isolation). It goes directly above, in paint order, the editing-root
+  child that holds the selection, or on top when nothing is selected. `N` starts one past the
+  number of `<g>` children of the editing root and skips ids already in use. The new layer is
+  selected and its inline rename starts as soon as its row appears. Empty `<g>` elements appear as
+  group rows so a new layer is visible before it has content.
+- **Duplicate** is a row context menu item. Each selected element (skipping one whose ancestor is
+  also selected) is copied directly above itself. Ids inside a copy are made unique with Paste's id
+  repair using a `_copy` suffix; references inside the copy follow the copy, and references to
+  elements outside it are kept. The copies are selected.
+
+The editor control MCP server exposes these as the `layer_command` tool (`add_layer`, `delete`,
+`duplicate` by selector, with `confirm_dependents` to answer the prompt), routed through the same
+`LayersPanel` handlers.
 
 ### Source Sync
 
@@ -418,9 +466,26 @@ CI targets for core invariants:
 - `//donner/editor/tests:editor_app_tests`
   - Group preserves sibling paint order, source reflection, undo, selection, and isolated scope.
   - Ungroup accepts only attribute-free groups and selects the lifted children.
+  - Undoing a delete restores the elements and their selection.
+  - New Layer placement and `layer-N` naming, Duplicate placement and reference repair, and the
+    deletion dependent count.
+- `//donner/editor/tests:element_dependents_tests`
+  - Each reference kind counts, a dependent counts once, references inside the deleted subtree do
+    not count, and each scan limit reports an unfinished count.
+- `//donner/editor/tests:layers_panel_tests`
+  - Delete from the panel, the footer button, and Delete or Backspace with focus; locked refusal and
+    its flash request; one-step undo and redo.
+  - The dependent prompt: confirm, cancel, Escape, a changed selection, and an unfinished count.
+  - New Layer placement, selection, and inline rename; Duplicate; Group and Ungroup; footer layout
+    on the 4 px grid with disabled states; right-click selects and opens the row menu.
 - `//donner/editor/tests:editor_shell_tests`
   - Group dispatch and deferred document replacement wait for exclusive DOM ownership.
   - A newer Open or Revert request cancels an older deferred sample replacement.
+  - The Layers footer stays inside the docked panel at desktop size; the case writes
+    `layers-panel.png` to the test outputs for inspection.
+- `//tools/mcp-servers/editor-control:editor_control_session_tests`
+  - `layer_command` adds, deletes, and duplicates by selector, reports locked refusals, and asks
+    before deleting a referenced element.
 
 Manual validation:
 
