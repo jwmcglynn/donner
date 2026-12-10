@@ -1,7 +1,7 @@
 # Design: Path Authoring and Boolean Operations
 
-**Status:** Partially implemented. Tool palette + dispatch (M1, `ActiveTool::Select`/`Pen` in
-`EditorShell`) and the Pen tool (M3, `PenTool`: click-to-place, cubic drag, close-path, shift-angle
+**Status:** Partially implemented. Tool palette + dispatch (M1, driven by the `ToolDescriptor`
+table in `donner/editor/ToolDescriptor.h`) and the Pen tool (M3, `PenTool`: click-to-place, cubic drag, close-path, shift-angle
 constraint) work, though the Pen tool does not use the formal `EditablePath`/`EditableAnchor` model
 M2 describes — it manages its own draft state directly, and "append to a selected open path" isn't
 implemented. Donner-level boolean path operations (M6, `PathBooleanOp`/`ApplyPathBoolean` in
@@ -181,7 +181,8 @@ can use the same operation engine.
 
 ```mermaid
 flowchart LR
-  Toolbar["ToolPalettePresenter"] --> ActiveTool["EditorToolController"]
+  ToolTable["ToolDescriptor table"] --> Toolbar["Tool palette"]
+  Toolbar --> ActiveTool["Active ToolId"]
   Select["SelectTool"] --> ActiveTool
   Pen["PenTool"] --> ActiveTool
   PathEdit["PathEditTool"] --> ActiveTool
@@ -284,6 +285,35 @@ The initial buttons are:
 
 The toolbar owns only active-tool state and presentation. Pointer behavior stays in tool classes.
 This keeps `EditorShell` from becoming a large gesture switch statement.
+
+### Tool Identity
+
+`ToolId` is the editor's only tool identity. Every other tool property lives in one constexpr
+`ToolDescriptor` row in `donner/editor/ToolDescriptor.h`: display name, single-key shortcut, replay
+name, toolbar icon, default cursor, palette slot, and tooltip hint. The shell binds each `ToolId`
+to the `Tool` object that receives its pointer events; tools the shell implements itself
+(Eyedropper, Bone) have a descriptor and no `Tool` object.
+
+- **Palette and flyouts.** Each `ToolbarSlot` is one palette button. Tools that share a slot form
+  that slot's flyout, in table order, and the button shows the slot's most recently active tool.
+  Selection is the one slot with a flyout today (Selection V, X-ray Selection A); any slot that
+  gains a second tool gets the same press-and-hold flyout without new shell code.
+- **Shortcuts and switching.** The shortcut handler walks the table, and toolbar clicks, shortcuts
+  and replayed tool switches all go through one activation path that finishes the outgoing tool's
+  session. Single-key shortcuts fire only without Command or Option held.
+- **Replay and MCP names.** `.rnr` sessions and the editor-control MCP `set_active_tool` schema name
+  tools by `ToolDescriptor::replayName` (`select`, `pen`, `text`). Tools without a replay name are
+  not exposed there. `//donner/editor/tests:tool_descriptor_tests` and
+  `//tools/mcp-servers/editor-control:editor_control_session_tests` pin these strings, which saved
+  sessions depend on.
+- **Tool hooks.** Besides pointer events, `Tool` has hooks with no-op defaults: `onKeyDown` for
+  Enter, Escape and Delete before the shell's own handling, `cancel` when the document is replaced,
+  `hoverCursor` for the cursor the pointer calls for, and `preview` for a hover preview drawn through
+  the overlay renderer. The Pen tool implements the key hooks (commit, commit-or-discard, remove
+  last anchor) and its rubber-band segment preview through them.
+
+Adding a tool means adding its `ToolId`, its descriptor row, its `Tool` class, and its binding in
+the shell; the palette, flyout, shortcut and replay surfaces pick it up from the table.
 
 ### Editable Path Model
 
