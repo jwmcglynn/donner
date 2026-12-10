@@ -572,6 +572,9 @@ private:
 
   /// Draw the delete confirmation dialog while a prompt is pending.
   void renderDeletePrompt(EditorApp* liveApp);
+  /// Clear \ref refusalNotice when @p documentOrSelectionChanged since the last snapshot.
+  void discardStaleRefusalNotice(bool documentOrSelectionChanged);
+
   /// Draw \ref refusalNotice beside the footer buttons, with the full text as its tooltip.
   void renderRefusalNotice();
 

@@ -371,6 +371,13 @@ std::vector<EmbeddedSvgIconRequest> LayersPanelIconPrewarmRequests() {
   };
 }
 
+void LayersPanel::discardStaleRefusalNotice(bool documentOrSelectionChanged) {
+  // A refusal describes the document and selection it was made for; any change makes it stale.
+  if (documentOrSelectionChanged) {
+    refusalNotice_.clear();
+  }
+}
+
 void LayersPanel::refreshSnapshot(const EditorApp& app, svg::Renderer* renderer,
                                   ThumbnailRefreshMode mode, bool canvasPresentationCurrent) {
   ++thumbnailRefreshCount_;
@@ -399,10 +406,7 @@ void LayersPanel::refreshSnapshot(const EditorApp& app, svg::Renderer* renderer,
   const bool documentOrSelectionChanged = snapshotDocumentGeneration_ != documentGeneration ||
                                           snapshotDocumentFrameVersion_ != documentFrameVersion ||
                                           snapshotSelectionStableIds_ != selectionStableIds;
-  if (documentOrSelectionChanged) {
-    // A refusal describes the document and selection it was made for; any change makes it stale.
-    refusalNotice_.clear();
-  }
+  discardStaleRefusalNotice(documentOrSelectionChanged);
   const bool rebuildSnapshot =
       modelRefreshRequested_ || !snapshotPrepared_ || documentOrSelectionChanged;
   if (rebuildSnapshot) {
