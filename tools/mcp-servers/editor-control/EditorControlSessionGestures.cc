@@ -440,7 +440,8 @@ ToolCallResult EditorControlSession::layerCommand(const json& arguments) {
   (void)drainPendingWritebacks();
 
   LayerCommandArguments args;
-  if (const std::optional<std::string> argumentError = ReadLayerCommandArguments(arguments, &args)) {
+  if (const std::optional<std::string> argumentError =
+          ReadLayerCommandArguments(arguments, &args)) {
     return MakeErrorResult(*argumentError);
   }
 

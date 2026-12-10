@@ -238,9 +238,9 @@ bool DrawFooterButton(const char* id, LayerAffordanceIcon icon, bool enabled, co
   const ImVec2 buttonMin = ImGui::GetCursorScreenPos();
   bounds = Box2d::FromXYWH(buttonMin.x, buttonMin.y, buttonSize.x, buttonSize.y);
   ImGui::BeginDisabled(!enabled);
-  const bool clicked = DrawIconButtonSized(id, icon, iconTextureProvider, buttonSize,
-                                           kFooterIconSize,
-                                           enabled ? theme.textPrimary : theme.textDisabled);
+  const bool clicked =
+      DrawIconButtonSized(id, icon, iconTextureProvider, buttonSize, kFooterIconSize,
+                          enabled ? theme.textPrimary : theme.textDisabled);
   if (enabled && (ImGui::IsItemHovered() || ImGui::IsItemActive())) {
     const ImGuiCol fill = ImGui::IsItemActive() ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered;
     ImGui::GetWindowDrawList()->AddRectFilled(
@@ -1239,10 +1239,11 @@ void LayersPanel::renderFooter(EditorApp* liveApp, const IconTextureProvider& ic
     std::ignore = handleAddLayer(*liveApp);
   }
   ImGui::SameLine(0.0f, theme.space1);
-  if (DrawFooterButton("Delete selection##layers_footer_delete", LayerAffordanceIcon::Delete,
-                       layout.deleteEnabled,
-                       layout.deleteEnabled ? "Delete selection (Delete)" : "Select a layer to delete",
-                       iconTextureProvider, buttonSize, layout.deleteButton)) {
+  if (DrawFooterButton(
+          "Delete selection##layers_footer_delete", LayerAffordanceIcon::Delete,
+          layout.deleteEnabled,
+          layout.deleteEnabled ? "Delete selection (Delete)" : "Select a layer to delete",
+          iconTextureProvider, buttonSize, layout.deleteButton)) {
     std::ignore = requestDeleteSelection(*liveApp);
   }
   footerLayout_ = layout;
@@ -1368,8 +1369,7 @@ void LayersPanel::renderSelectionEditItems(EditorApp* liveApp) {
   }
 }
 
-void LayersPanel::renderGroupMenuItem(EditorApp* liveApp, const char* label,
-                                      const char* shortcut,
+void LayersPanel::renderGroupMenuItem(EditorApp* liveApp, const char* label, const char* shortcut,
                                       const GroupOperationAvailability& availability,
                                       bool ungroup) {
   if (ImGui::MenuItem(label, shortcut, false, availability.canApply) && liveApp != nullptr) {
