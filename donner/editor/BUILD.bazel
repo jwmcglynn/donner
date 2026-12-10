@@ -207,6 +207,7 @@ donner_cc_library(
         ":pen_cursor_svg",
         ":rotate_cursor_svg",
         ":scale_cursor_svg",
+        ":editor_cursor",
         ":select_cursor_svg",
         ":selection_transform_handles",
         ":serial_renderer",
@@ -216,6 +217,13 @@ donner_cc_library(
         "//donner/svg/renderer",
         "@glfw",
     ],
+)
+
+# Identity of every custom editor cursor. Dependency-free, so tools and the tool table can name a
+# cursor without linking the cursor rasterizer.
+donner_cc_library(
+    name = "editor_cursor",
+    hdrs = ["EditorCursor.h"],
 )
 
 donner_cc_library(
@@ -996,6 +1004,13 @@ donner_cc_library(
     ],
 )
 
+# Identity of every toolbar tool icon. Dependency-free, so the tool table can name an icon without
+# linking the icon rasterizer.
+donner_cc_library(
+    name = "toolbar_icon",
+    hdrs = ["ToolbarIcon.h"],
+)
+
 donner_cc_library(
     name = "toolbar_icon_set",
     srcs = ["ToolbarIconSet.cc"],
@@ -1004,6 +1019,7 @@ donner_cc_library(
         ":embedded_svg_icon",
         ":imgui_headers",
         ":tool_icons_svg",
+        ":toolbar_icon",
         "//donner/base",
         "//donner/svg/renderer:renderer_interface",
     ],
@@ -1433,7 +1449,8 @@ donner_cc_library(
         ":text_inspector_panel",
         ":text_to_outlines",
         ":text_tool",
-        ":tool_keybinding",
+        ":tool",
+        ":tool_descriptor",
         ":toolbar_icon_set",
         ":tracy_wrapper",
         ":undo_timeline",
@@ -1954,13 +1971,18 @@ donner_cc_library(
     ],
 )
 
-# Tool identity + display label + single-key shortcut table shared by the
-# toolbar buttons, tooltips, and the keyboard shortcut handler. Pure header, no
-# ImGui — unit-testable headlessly.
+# The tool table: tool identity, display name, shortcut, icon, default cursor, palette slot and
+# replay name, read by the toolbar, tooltips, shortcut handler, tool switching, replays and the
+# editor-control MCP surface. Pure header, no ImGui; unit-testable headlessly.
 donner_cc_library(
-    name = "tool_keybinding",
-    hdrs = ["ToolKeybinding.h"],
+    name = "tool_descriptor",
+    hdrs = ["ToolDescriptor.h"],
     visibility = ["//visibility:public"],
+    deps = [
+        ":editor_cursor",
+        ":toolbar_icon",
+        "//donner/base",
+    ],
 )
 
 # Conditional Tracy profiling macros. When `ENABLE_TRACY` is defined, the

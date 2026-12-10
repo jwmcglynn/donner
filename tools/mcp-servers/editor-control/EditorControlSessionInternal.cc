@@ -26,6 +26,7 @@
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/PresentedFrameComposer.h"
 #include "donner/editor/SelectTool.h"
+#include "donner/editor/ToolDescriptor.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/renderer/RendererImageIO.h"
@@ -217,6 +218,29 @@ PresentedFrameTileGeometry PresentedGeometryFromDisplayTile(
       .documentFromCachedDocument = tile.documentFromCachedDocument,
       .isDragTarget = tile.isDragTarget,
   };
+}
+
+json ReplayToolNamesJson() {
+  json names = json::array();
+  for (std::string_view name : ReplayToolNames()) {
+    names.push_back(std::string(name));
+  }
+  return names;
+}
+
+std::string ReplayToolNameListText() {
+  constexpr auto kNames = ReplayToolNames();
+  std::string text;
+  for (std::size_t i = 0; i < kNames.size(); ++i) {
+    if (i > 0) {
+      text += kNames.size() > 2 ? ", " : " ";
+    }
+    if (i > 0 && i + 1 == kNames.size()) {
+      text += "or ";
+    }
+    text += "'" + std::string(kNames[i]) + "'";
+  }
+  return text;
 }
 
 ToolCallResult MakeErrorResult(std::string message) {

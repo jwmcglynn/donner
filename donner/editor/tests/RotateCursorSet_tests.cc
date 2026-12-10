@@ -265,6 +265,15 @@ TEST(RotateCursorSetTest, UninitializedCursorSetRejectsCursorChanges) {
   EXPECT_FALSE(cursorSet.valid());
 }
 
+TEST(RotateCursorSetTest, UninitializedCursorSetRejectsEveryCursorByIdentity) {
+  RotateCursorSet cursorSet;
+
+  for (EditorCursor cursor : kEditorCursors) {
+    EXPECT_FALSE(cursorSet.setCursor(cursor)) << static_cast<int>(cursor);
+  }
+  EXPECT_FALSE(cursorSet.activeCursor().has_value());
+}
+
 TEST(RotateCursorSetTest, InitializeWithNullWindowFailsAndLeavesSetInvalid) {
   RotateCursorSet cursorSet;
 

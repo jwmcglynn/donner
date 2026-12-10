@@ -50,6 +50,7 @@ cc_library(
         "//donner/editor:source_sync",
         "//donner/editor:text_format_bar_presenter",
         "//donner/editor:text_tool",
+        "//donner/editor:tool_descriptor",
         "//donner/editor:transform_syntax_preserving",
         "//donner/editor:viewport_state",
         "//donner/editor/repro:gl_rnr_replay",
