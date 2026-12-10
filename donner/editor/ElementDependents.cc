@@ -247,7 +247,7 @@ std::ostream& operator<<(std::ostream& os, const ElementDependents& dependents) 
             << ", complete=" << (dependents.complete ? "true" : "false") << "}";
 }
 
-ElementDependents CountElementDependents(svg::SVGDocument& document,
+ElementDependents CountElementDependents(const svg::SVGDocument& document,
                                          std::span<const svg::SVGElement> removed,
                                          const DependentScanLimits& limits) {
   [[maybe_unused]] const svg::DocumentWriteAccess access = document.writeAccess();

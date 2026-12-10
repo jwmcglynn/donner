@@ -108,4 +108,19 @@ struct PasteShapesResult {
     svg::SVGDocument& document, const ShapeClipboardPayload& payload, PastePlacement placement,
     const std::optional<svg::SVGElement>& selectedGroup = std::nullopt);
 
+/// Build detached copies of \p originals in \p document for Duplicate.
+///
+/// Each copy reuses Paste's id repair: every id defined inside a copy is renamed with a `_copy`
+/// suffix (`_copy2`, `_copy3`, ... on collision), references inside the copy that name one of
+/// those ids follow the rename, and references to elements outside the copy are kept. The copies
+/// are not attached; insert each one with `SVGDocument::insertElement` (normally through an
+/// `InsertElement` editor command) to add it to the document.
+///
+/// @param document Document that owns \p originals; the copies are created in it.
+/// @param originals Elements to copy. Each must have an XML node.
+/// @returns One detached copy per original in the same order, or an empty vector when any
+///   original has no XML node.
+[[nodiscard]] std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
+    svg::SVGDocument& document, std::span<const svg::SVGElement> originals);
+
 }  // namespace donner::editor

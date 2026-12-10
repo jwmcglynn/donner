@@ -30,7 +30,8 @@ namespace donner::editor {
 /// is asserted by `layer_tree_model_tests`.
 enum class LayerRowKind : std::uint8_t {
   Root,          ///< The document root `<svg>`.
-  Group,         ///< A grouping container (`<g>` or nested `<svg>`) with renderable descendants.
+  Group,         ///< A grouping container (`<g>` or nested `<svg>`) with renderable descendants,
+                 ///< or an empty `<g>`.
   CompoundPath,  ///< A `<path>` with more than one subpath (kept as a single leaf row).
   Shape,         ///< A renderable leaf shape (path/rect/circle/ellipse/line/poly*/text/image/use).
   Other,         ///< Catch-all for renderable elements that don't fit the buckets above.

@@ -66,9 +66,16 @@ bool IsExcludedResourceType(svg::ElementType type) {
 /// only editor-visible when it has a renderable descendant).
 bool HasRenderableDescendant(const svg::SVGElement& element);
 
+/// True for a `<g>` with no element children, such as a newly added layer. It appears as a row so
+/// it can be selected, renamed, and filled.
+bool IsEmptyGroup(const svg::SVGElement& element, svg::ElementType type) {
+  return type == svg::ElementType::G && !element.firstChild().has_value();
+}
+
 /// Whether `element` should appear as a row in the layer tree. The root `<svg>`
 /// always appears; group containers appear when they have renderable
-/// descendants; renderable leaves appear; everything else is excluded.
+/// descendants or, for `<g>`, no children at all; renderable leaves appear;
+/// everything else is excluded.
 bool IsEditorVisible(const svg::SVGElement& element) {
   const std::optional<svg::ElementType> type = element.tryType();
   if (!type.has_value()) {
@@ -81,7 +88,7 @@ bool IsEditorVisible(const svg::SVGElement& element) {
     return true;
   }
   if (IsGroupType(*type)) {
-    return HasRenderableDescendant(element);
+    return IsEmptyGroup(element, *type) || HasRenderableDescendant(element);
   }
   return IsRenderableLeafType(*type);
 }

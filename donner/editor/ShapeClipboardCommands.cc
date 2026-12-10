@@ -423,14 +423,21 @@ std::optional<xml::XMLNode> cloneXmlNodeWithRenames(
   return std::nullopt;
 }
 
-/// Generate a unique id from \p base by appending `_pasted`, `_pasted2`, ... until
-/// it does not appear in \p taken. The chosen id is inserted into \p taken.
-std::string makePastedId(const std::string& base, VectorSet<std::string>& taken) {
+/// Suffix appended to colliding ids by Paste.
+constexpr std::string_view kPastedIdSuffix = "_pasted";
+
+/// Suffix appended to colliding ids by Duplicate.
+constexpr std::string_view kDuplicatedIdSuffix = "_copy";
+
+/// Generate a unique id from \p base by appending \p suffix, then \p suffix followed by 2, 3,
+/// ... until it does not appear in \p taken. The chosen id is inserted into \p taken.
+std::string makePastedId(const std::string& base, VectorSet<std::string>& taken,
+                         std::string_view suffix = kPastedIdSuffix) {
   const std::string root = base.empty() ? "shape" : base;
-  std::string candidate = root + "_pasted";
+  std::string candidate = root + std::string(suffix);
   int counter = 2;
   while (taken.contains(candidate)) {
-    candidate = root + "_pasted" + std::to_string(counter);
+    candidate = root + std::string(suffix) + std::to_string(counter);
     ++counter;
   }
   taken.insert(candidate);
@@ -546,14 +553,15 @@ std::optional<std::string> findMissingReference(const VectorSet<std::string>& re
 
 VectorMap<std::string, std::string> buildPasteIdRenames(const std::vector<std::string>& fragmentIds,
                                                         const VectorSet<std::string>& existingIds,
-                                                        VectorSet<std::string>& taken) {
+                                                        VectorSet<std::string>& taken,
+                                                        std::string_view suffix = kPastedIdSuffix) {
   for (const std::string& id : fragmentIds) {
     taken.insert(id);
   }
   VectorMap<std::string, std::string> renames;
   for (const std::string& id : fragmentIds) {
     if (existingIds.contains(id) && !renames.contains(id)) {
-      renames[id] = makePastedId(id, taken);
+      renames[id] = makePastedId(id, taken, suffix);
     }
   }
   return renames;
@@ -1120,6 +1128,41 @@ PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPa
   result.sourceDeltas = std::move(insertResult.sourceDeltas);
   result.pastedElements = collectPastedElements(wrapper, result.pastedElementIds);
   return result;
+}
+
+std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
+    svg::SVGDocument& document, std::span<const svg::SVGElement> originals) {
+  [[maybe_unused]] svg::DocumentWriteAccess writeAccess = document.writeAccess();
+  std::vector<std::optional<xml::XMLNode>> sourceNodes;
+  sourceNodes.reserve(originals.size());
+  for (const svg::SVGElement& original : originals) {
+    sourceNodes.push_back(xml::XMLNode::TryCast(original.entityHandle()));
+    if (!sourceNodes.back().has_value()) {
+      return {};
+    }
+  }
+
+  VectorSet<std::string> existingIds;
+  collectIds(document.svgElement(), existingIds);
+  // One taken set across every copy, so two copies made together never pick the same new id.
+  VectorSet<std::string> taken = existingIds;
+  xml::XMLDocument destXml = document.xmlDocument();
+  std::vector<svg::SVGElement> clones;
+  clones.reserve(sourceNodes.size());
+  for (const std::optional<xml::XMLNode>& sourceNode : sourceNodes) {
+    std::vector<std::string> definedIds;
+    VectorSet<std::string> referencedIds;
+    collectFragmentIdsAndRefs(*sourceNode, definedIds, referencedIds);
+    const VectorMap<std::string, std::string> renames =
+        buildPasteIdRenames(definedIds, existingIds, taken, kDuplicatedIdSuffix);
+    const std::optional<xml::XMLNode> clone =
+        cloneXmlNodeWithRenames(destXml, *sourceNode, renames);
+    if (!clone.has_value()) {
+      return {};
+    }
+    clones.push_back(svg::SVGElement::CreateFromEntityHandle(clone->entityHandle()));
+  }
+  return clones;
 }
 
 }  // namespace donner::editor

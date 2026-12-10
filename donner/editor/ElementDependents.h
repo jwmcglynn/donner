@@ -58,7 +58,7 @@ std::ostream& operator<<(std::ostream& os, const ElementDependents& dependents);
  * @param removed Roots of the subtrees that would be removed.
  * @param limits Work limits for the scan.
  */
-[[nodiscard]] ElementDependents CountElementDependents(svg::SVGDocument& document,
+[[nodiscard]] ElementDependents CountElementDependents(const svg::SVGDocument& document,
                                                        std::span<const svg::SVGElement> removed,
                                                        const DependentScanLimits& limits = {});
 

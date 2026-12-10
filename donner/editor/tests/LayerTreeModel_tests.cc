@@ -280,6 +280,24 @@ TEST(LayerTreeModelTest, ExcludesNonRenderedResourcesAndKeepsRenderableRows) {
   EXPECT_THAT(RowNames(model), testing::Not(testing::Contains(HasSubstr("defs"))));
 }
 
+TEST(LayerTreeModelTest, EmptyGroupAppearsAsAGroupRowButAResourceOnlyGroupDoesNot) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <g id="art"><rect width="10" height="10"/></g>
+      <g id="layer-2"></g>
+      <g id="resourcesOnly"><defs><linearGradient id="grad"/></defs></g>
+    </svg>)svg"));
+
+  LayerTreeModel model;
+  model.refresh(app);
+
+  EXPECT_THAT(RowNames(model), testing::ElementsAre("art", "<rect>[0]", "layer-2"));
+  const int layerIndex = RowIndex(model, "layer-2");
+  ASSERT_GE(layerIndex, 0);
+  EXPECT_EQ(model.rows()[layerIndex].kind, LayerRowKind::Group);
+  EXPECT_FALSE(model.rows()[layerIndex].hasChildren) << "an empty layer has no disclosure chevron";
+}
+
 TEST(LayerTreeModelTest, ExcludesAllResourceRowTypes) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kExcludedResourcesSvg));

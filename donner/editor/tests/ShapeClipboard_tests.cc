@@ -771,4 +771,43 @@ TEST(ShapeClipboardCommands, PasteSucceedsUnderConcurrentDomThreadingMode) {
   EXPECT_TRUE(document.querySelector("#a_pasted").has_value());
 }
 
+TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsInsertsCopiesThatFollowTheirOwnReferences) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <defs><linearGradient id="outside"/></defs>
+  <g id="art"><linearGradient id="inside"/><rect id="r" fill="url(#inside)" stroke="url(#outside)"/></g>
+</svg>)svg");
+  const std::vector<svg::SVGElement> originals = Select(document, {"art"});
+  const std::vector<svg::SVGElement> copies = CloneElementsWithUniqueIds(document, originals);
+  ASSERT_EQ(copies.size(), 1u);
+  EXPECT_FALSE(copies.front().parentElement().has_value()) << "copies start detached";
+
+  const xml::ApplySourceEditResult inserted =
+      document.insertElement(document.svgElement(), copies.front());
+  ASSERT_TRUE(inserted.applied);
+
+  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<g id="art_copy">)"));
+  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<linearGradient id="inside_copy")"));
+  EXPECT_THAT(std::string(document.source()),
+              HasSubstr(R"(id="r_copy" fill="url(#inside_copy)" stroke="url(#outside)")"));
+  ASSERT_TRUE(document.querySelector("#r_copy").has_value());
+  EXPECT_EQ(document.querySelector("#r_copy")->type(), svg::ElementType::Rect);
+}
+
+TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsNeverGivesTwoCopiesTheSameId) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <g id="first"><rect id="dup"/></g>
+  <g id="second"><rect id="dup"/></g>
+</svg>)svg");
+  const std::vector<svg::SVGElement> copies =
+      CloneElementsWithUniqueIds(document, Select(document, {"first", "second"}));
+  ASSERT_EQ(copies.size(), 2u);
+  for (const svg::SVGElement& copy : copies) {
+    ASSERT_TRUE(document.insertElement(document.svgElement(), copy).applied);
+  }
+
+  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<rect id="dup_copy"/>)"));
+  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<rect id="dup_copy2"/>)"))
+      << "copies made together share one set of taken ids";
+}
+
 }  // namespace donner::editor

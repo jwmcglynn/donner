@@ -32,6 +32,7 @@
 #include "donner/editor/AsyncSVGDocument.h"
 #include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorCommand.h"
+#include "donner/editor/ElementDependents.h"
 #include "donner/editor/LockState.h"
 #include "donner/editor/UndoTimeline.h"
 #include "donner/svg/DonnerController.h"
@@ -329,6 +330,39 @@ public:
 
   /// Lift the selected attribute-free group's children into its parent.
   bool ungroupSelection();
+
+  /**
+   * Count the elements that reference what \ref deleteSelectionWithUndo would delete: the
+   * deletable selection plus any group the delete would leave empty. References from inside the
+   * deleted subtrees do not count. See \ref CountElementDependents for what counts as a
+   * reference and how the scan is bounded.
+   */
+  [[nodiscard]] ElementDependents deletionDependents() const;
+
+  /**
+   * Add an empty layer: a `<g id="layer-N">` child of the editing root (the root `<svg>`, or the
+   * group being edited in isolation). It goes directly above, in paint order, the editing-root
+   * child that holds the first selected element, or on top of every layer when nothing is
+   * selected. `N` starts one past the number of `<g>` children of the editing root and increases
+   * until the id is unused. The new layer is selected once the edit applies; the edit is one undo
+   * step.
+   *
+   * @return The new layer element, or \c std::nullopt when there is no source-backed document or
+   *   the editing root is locked.
+   */
+  std::optional<svg::SVGElement> addLayer();
+
+  /**
+   * Duplicate each selected element directly above itself in paint order, as one undo step. Ids
+   * inside each copy are made unique with Paste's id repair (a `_copy` suffix); references inside
+   * a copy follow the copy, and references to elements outside it are kept. A selected element
+   * whose ancestor is also selected is copied only as part of that ancestor. The copies are
+   * selected once the edit applies.
+   *
+   * @return false, with nothing changed, when the selection is empty, holds the document root or
+   *   a locked element, or the document is not source-backed.
+   */
+  bool duplicateSelection();
 
   /**
    * Rename the single selected element's `id` to @p newId, updating every

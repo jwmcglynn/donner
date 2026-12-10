@@ -4507,5 +4507,164 @@ TEST(EditorAppTest, SelectableElementsAndHitTestRectIncludeImages) {
               ::testing::ElementsAre("target-img"));
 }
 
+/// The `id` and the given attribute of the element matching @p selector, for checking copies.
+std::optional<std::string> AttributeOf(EditorApp& app, std::string_view selector,
+                                       std::string_view name) {
+  const std::optional<svg::SVGElement> element = app.document().document().querySelector(selector);
+  if (!element.has_value()) {
+    return std::nullopt;
+  }
+  const std::optional<RcString> value = element->getAttribute(name);
+  return value.has_value() ? std::optional<std::string>(std::string(value->str())) : std::nullopt;
+}
+
+TEST(EditorAppTest, AddLayerGoesOnTopWhenNothingIsSelected) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kTrivialSvg));
+  const std::string sourceBefore(app.document().document().source());
+
+  ASSERT_TRUE(app.addLayer().has_value());
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_THAT(RootChildIds(app), ::testing::ElementsAre("r1", "r2", "layer-1"));
+  EXPECT_THAT(ElementIds(app.selectedElements()), ::testing::ElementsAre("layer-1"));
+  EXPECT_THAT(std::string(app.document().document().source()),
+              ::testing::HasSubstr(R"(<g id="layer-1")"));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+  EXPECT_THAT(app.undoTimeline().nextUndoLabel(), ::testing::Optional(std::string("New layer")));
+
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_THAT(ElementIds(app.selectedElements()), ::testing::IsEmpty());
+
+  app.redo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(RootChildIds(app), ::testing::ElementsAre("r1", "r2", "layer-1"));
+}
+
+TEST(EditorAppTest, AddLayerGoesDirectlyAboveTheLayerHoldingTheSelection) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <g id="back"><rect id="inner" width="10" height="10"/></g>
+      <g id="front"><rect width="10" height="10"/></g>
+    </svg>)svg"));
+  const std::optional<svg::SVGElement> inner = app.document().document().querySelector("#inner");
+  ASSERT_TRUE(inner.has_value());
+  app.setSelection(*inner);
+
+  ASSERT_TRUE(app.addLayer().has_value());
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_THAT(RootChildIds(app), ::testing::ElementsAre("back", "layer-3", "front"))
+      << "two existing layers make the new one layer-3, placed just above the selection's layer";
+  EXPECT_THAT(ElementIds(app.selectedElements()), ::testing::ElementsAre("layer-3"));
+}
+
+TEST(EditorAppTest, AddLayerSkipsIdsAlreadyInUse) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <g id="art"><rect id="layer-2" width="10" height="10"/></g>
+    </svg>)svg"));
+
+  ASSERT_TRUE(app.addLayer().has_value());
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_THAT(RootChildIds(app), ::testing::ElementsAre("art", "layer-3"));
+}
+
+TEST(EditorAppTest, DuplicateCopiesAboveTheOriginalAndRepointsInternalReferences) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <defs><linearGradient id="shared"><stop offset="0" stop-color="red"/></linearGradient></defs>
+      <g id="art">
+        <linearGradient id="local"><stop offset="0" stop-color="blue"/></linearGradient>
+        <rect id="shape" fill="url(#local)" stroke="url(#shared)" width="10" height="10"/>
+      </g>
+      <rect id="top" width="10" height="10"/>
+    </svg>)svg"));
+  const std::string sourceBefore(app.document().document().source());
+  const std::optional<svg::SVGElement> art = app.document().document().querySelector("#art");
+  ASSERT_TRUE(art.has_value());
+  app.setSelection(*art);
+
+  ASSERT_TRUE(app.duplicateSelection());
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_THAT(RootChildIds(app), ::testing::ElementsAre("", "art", "art_copy", "top"));
+  EXPECT_THAT(ElementIds(app.selectedElements()), ::testing::ElementsAre("art_copy"));
+  EXPECT_THAT(AttributeOf(app, "#shape_copy", "fill"),
+              ::testing::Optional(std::string("url(#local_copy)")))
+      << "a reference to an id inside the copy follows the copy";
+  EXPECT_THAT(AttributeOf(app, "#shape_copy", "stroke"),
+              ::testing::Optional(std::string("url(#shared)")))
+      << "a reference to an element outside the copy stays";
+  EXPECT_THAT(AttributeOf(app, "#shape", "fill"), ::testing::Optional(std::string("url(#local)")));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+  EXPECT_THAT(app.undoTimeline().nextUndoLabel(),
+              ::testing::Optional(std::string("Duplicate element")));
+
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_THAT(ElementIds(app.selectedElements()), ::testing::ElementsAre("art"));
+}
+
+TEST(EditorAppTest, DuplicateCopiesEachSelectedElementAboveItself) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kTrivialSvg));
+  const std::optional<svg::SVGElement> r1 = app.document().document().querySelector("#r1");
+  const std::optional<svg::SVGElement> r2 = app.document().document().querySelector("#r2");
+  ASSERT_TRUE(r1.has_value());
+  ASSERT_TRUE(r2.has_value());
+  app.setSelection(std::vector<svg::SVGElement>{*r1, *r2});
+
+  ASSERT_TRUE(app.duplicateSelection());
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_THAT(RootChildIds(app), ::testing::ElementsAre("r1", "r1_copy", "r2", "r2_copy"));
+  EXPECT_THAT(ElementIds(app.selectedElements()), ::testing::ElementsAre("r1_copy", "r2_copy"));
+  EXPECT_THAT(app.undoTimeline().nextUndoLabel(),
+              ::testing::Optional(std::string("Duplicate elements")));
+}
+
+TEST(EditorAppTest, DuplicateRefusesLockedElementsAndTheRoot) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kTrivialSvg));
+  std::optional<svg::SVGElement> r1 = app.document().document().querySelector("#r1");
+  ASSERT_TRUE(r1.has_value());
+  app.setElementLocked(*r1, true);
+  ASSERT_TRUE(app.flushFrame());
+  r1 = app.document().document().querySelector("#r1");
+  ASSERT_TRUE(r1.has_value());
+  const std::string sourceBefore(app.document().document().source());
+
+  app.setSelection(*r1);
+  EXPECT_FALSE(app.duplicateSelection());
+  app.setSelection(app.document().document().svgElement());
+  EXPECT_FALSE(app.duplicateSelection());
+
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_EQ(app.document().document().source(), sourceBefore);
+}
+
+TEST(EditorAppTest, DeletionDependentsCountsReferencesToTheDeletableSelection) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="target" width="10" height="10"/>
+      <use href="#target"/>
+      <use href="#target" x="20"/>
+    </svg>)svg"));
+  const std::optional<svg::SVGElement> target = app.document().document().querySelector("#target");
+  ASSERT_TRUE(target.has_value());
+
+  EXPECT_EQ(app.deletionDependents(), (ElementDependents{.count = 0, .complete = true}));
+  app.setSelection(*target);
+  EXPECT_EQ(app.deletionDependents(), (ElementDependents{.count = 2, .complete = true}));
+  app.setSelection(app.document().document().svgElement());
+  EXPECT_EQ(app.deletionDependents(), (ElementDependents{.count = 0, .complete = true}))
+      << "the document root is never deleted, so nothing depends on deleting it";
+}
+
 }  // namespace
 }  // namespace donner::editor
