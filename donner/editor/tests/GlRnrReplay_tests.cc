@@ -4404,27 +4404,23 @@ TEST(GlRnrReplayTest, SourceTagUndoRestoresCanvasAndLayers) {
   ASSERT_THAT(directoryError, testing::Eq(std::error_code()));
   const auto replayPath = outputDir / "source_tag_undo.rnr";
   ASSERT_THAT(repro::WriteReproFile(replayPath, SourceTagUndoRecording()), testing::IsTrue());
-  std::vector<repro::GlRnrReplayResult> results;
-  // A content-only frame suppresses source-pane focus and selection chrome. Replay each prefix
-  // separately and capture only its last frame, after all input has been processed normally.
-  for (const std::uint64_t frameIndex : {93u, 103u, 119u, 133u, 147u}) {
-    repro::GlRnrReplayOptions options;
-    options.rnrPath = replayPath;
-    options.outputDir = outputDir;
-    options.captureFrames = {frameIndex};
-    options.maxFrame = frameIndex;
-    options.sourcePaneVisible = true;
-    options.cropMode = repro::GlRnrReplayCropMode::DocumentCanvas;
-    options.contentOnlyCapture = true;
-    options.pace = false;
-    options.workerScheduling = repro::GlRnrReplayWorkerScheduling::DrainEachFrame;
-    repro::GlRnrReplayResult result;
-    std::string error;
-    ASSERT_GL_REPLAY_OR_SKIP(options, result, error);
-    ASSERT_THAT(result.captures, testing::SizeIs(1));
-    results.push_back(std::move(result));
-  }
-  const auto before = LoadCaptureBitmap(results[0], 93);
+
+  repro::GlRnrReplayOptions options;
+  options.rnrPath = replayPath;
+  options.outputDir = outputDir;
+  options.captureFrames = {93u, 103u, 119u, 133u, 147u};
+  options.maxFrame = 147u;
+  options.sourcePaneVisible = true;
+  options.cropMode = repro::GlRnrReplayCropMode::DocumentCanvas;
+  options.contentOnlyCapture = true;
+  options.pace = false;
+  options.workerScheduling = repro::GlRnrReplayWorkerScheduling::DrainEachFrame;
+  repro::GlRnrReplayResult result;
+  std::string error;
+  ASSERT_GL_REPLAY_OR_SKIP(options, result, error);
+  ASSERT_THAT(result.captures, testing::SizeIs(5));
+
+  const auto before = LoadCaptureBitmap(result, 93);
   ASSERT_THAT(before, testing::Optional(testing::_));
   // Check visible ellipse presence using exact pixel identity in its solid interior.
   // The source, Layers row, and presented document version are checked independently below.
@@ -4438,15 +4434,15 @@ TEST(GlRnrReplayTest, SourceTagUndoRestoresCanvasAndLayers) {
   using Row = repro::GlRnrReplayFrameDiagnostics::RowThumbnail;
   const auto ellipseRow =
       testing::Contains(testing::Field("displayName", &Row::displayName, testing::Eq("e")));
-  const auto* original = FindFrameDiagnostics(results[0], 92);
+  const auto* original = FindFrameDiagnostics(result, 92);
   ASSERT_THAT(original, testing::NotNull());
   EXPECT_THAT(original->rowThumbnails, ellipseRow);
-  for (const std::size_t index : {1u, 3u}) {
-    const auto& result = results[index];
-    const auto frameIndex = result.captures.front().frameIndex;
+  for (const std::uint64_t frameIndex : {103u, 133u}) {
+    const auto* capture = FindCapture(result, frameIndex);
+    ASSERT_THAT(capture, testing::NotNull());
     const auto* frame = FindFrameDiagnostics(result, frameIndex - 1);
     ASSERT_THAT(frame, testing::NotNull());
-    EXPECT_THAT(result.finalDocumentSource, testing::Optional(testing::HasSubstr("<elXlipse")));
+    EXPECT_THAT(capture->documentSource, testing::Optional(testing::HasSubstr("<elXlipse")));
     EXPECT_THAT(frame->documentFrameVersion, testing::Gt(original->documentFrameVersion));
     EXPECT_THAT(frame->rowThumbnails, testing::Not(ellipseRow));
     const auto removed = LoadCaptureBitmap(result, frameIndex);
@@ -4460,12 +4456,12 @@ TEST(GlRnrReplayTest, SourceTagUndoRestoresCanvasAndLayers) {
         "pixels differ");
     EXPECT_THAT(mismatchedPixels, testing::Gt(0));
   }
-  for (const std::size_t index : {2u, 4u}) {
-    const auto& result = results[index];
-    const auto frameIndex = result.captures.front().frameIndex;
+  for (const std::uint64_t frameIndex : {119u, 147u}) {
+    const auto* capture = FindCapture(result, frameIndex);
+    ASSERT_THAT(capture, testing::NotNull());
     const auto* frame = FindFrameDiagnostics(result, frameIndex - 1);
     ASSERT_THAT(frame, testing::NotNull());
-    EXPECT_THAT(result.finalDocumentSource,
+    EXPECT_THAT(capture->documentSource,
                 testing::Optional(testing::AllOf(testing::HasSubstr("<ellipse id=\"e\""),
                                                  testing::Not(testing::HasSubstr("elXlipse")))));
     EXPECT_THAT(frame->rowThumbnails, ellipseRow);
@@ -4476,6 +4472,9 @@ TEST(GlRnrReplayTest, SourceTagUndoRestoresCanvasAndLayers) {
                                  "source_tag_undo_" + std::to_string(frameIndex),
                                  tests::PixelmatchIdentityParams());
   }
+  EXPECT_THAT(result.finalDocumentSource,
+              testing::Optional(testing::AllOf(testing::HasSubstr("<ellipse id=\"e\""),
+                                               testing::Not(testing::HasSubstr("elXlipse")))));
 }
 
 }  // namespace

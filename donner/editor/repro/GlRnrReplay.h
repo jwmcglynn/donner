@@ -97,6 +97,8 @@ struct GlRnrReplayCapture {
   std::string reason;
   /// Absolute path to the written PNG.
   std::filesystem::path path;
+  /// Document source observed when this frame was captured, if a document was loaded.
+  std::optional<std::string> documentSource;
 };
 
 /// Per-frame texture tile diagnostics captured during GL replay.

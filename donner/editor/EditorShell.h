@@ -1394,9 +1394,11 @@ private:
   std::chrono::steady_clock::time_point pendingNativeSaveDeadline_;
 #ifdef __EMSCRIPTEN__
   static constexpr bool contentOnlyCaptureThisFrame_ = false;
+  static constexpr bool previousFrameWasContentOnlyCapture_ = false;
 #else
   bool contentOnlyCaptureForNextFrame_ = false;
   bool contentOnlyCaptureThisFrame_ = false;
+  bool previousFrameWasContentOnlyCapture_ = false;
 #endif
   /// History commands waiting for the render worker to release document read access.
   std::deque<HistoryAction> pendingHistoryActions_;
