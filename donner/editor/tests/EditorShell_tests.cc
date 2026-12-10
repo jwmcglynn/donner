@@ -43,6 +43,7 @@
 #include "donner/editor/FillStrokeWidget.h"
 #include "donner/editor/ImGuiInternalIncludes.h"
 #include "donner/editor/InMemoryClipboard.h"
+#include "donner/editor/LayersPanel.h"
 #include "donner/editor/PresentedFrameComposer.h"
 #include "donner/editor/gui/EditorWindow.h"
 #include "donner/editor/repro/ReplayResourceBudget.h"
@@ -2080,6 +2081,11 @@ public:
 
   static std::size_t VisibleLayerRowCount(const EditorShell& shell) {
     return shell.layersPanel_.visibleRowCount();
+  }
+
+  static const std::optional<LayersPanel::FooterLayout>& LayersFooterLayout(
+      const EditorShell& shell) {
+    return shell.layersPanel_.footerLayout();
   }
 
   static CompositorDebugPanel& DiagnosticPanel(EditorShell& shell) {
@@ -11118,6 +11124,75 @@ TEST(EditorShellTest, TeardownKeepsFontProviderUntilTextThumbnailWorkerStopsAndD
   std::this_thread::sleep_for(std::chrono::milliseconds(25));
   EXPECT_EQ(wakeCount.load(std::memory_order_relaxed), wakesAfterTeardown)
       << "A copied renderer wake callback ran after EditorShell teardown completed";
+}
+
+// Captures the docked Layers panel at desktop working size with a selection, so its footer (New
+// Layer and Delete icon buttons) can be inspected in `layers-panel.png`.
+TEST(EditorShellTest, LayersPanelFooterRendersInsideTheDockedPanel) {
+  gui::EditorWindow window(TestWindowOptions({.title = "Layers panel footer",
+                                              .initialWidth = 1280,
+                                              .initialHeight = 800,
+                                              .forceOffscreenRenderTarget = true,
+                                              .enableFramebufferReadback = true},
+                                             kTestContentScale));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  constexpr std::string_view kLayeredSvg = R"svg(<svg xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 200 120" width="200" height="120">
+    <g id="background"><rect width="200" height="120" fill="#20304a"/></g>
+    <g id="artwork">
+      <circle id="sun" cx="150" cy="35" r="18" fill="#f2c14e"/>
+      <path id="hill" d="M0 120 C60 60 120 60 200 110 L200 120 Z" fill="#3fb984"/>
+    </g>
+    <rect id="frame" x="4" y="4" width="192" height="112" fill="none" stroke="#f1f2f4"/>
+  </svg>)svg";
+  EditorShell shell(window, OptionsWithSource(kLayeredSvg));
+  ASSERT_TRUE(shell.valid());
+  RunIdleFramesToQuiescence(window, shell, 4);
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::optional<svg::SVGElement> sun = app.document().document().querySelector("#sun");
+  ASSERT_TRUE(sun.has_value());
+  app.setSelection(*sun);
+  RunIdleFramesToQuiescence(window, shell, 4);
+
+  const ImGuiWindow* layers = ImGui::FindWindowByName(kLayersWindowName);
+  ASSERT_NE(layers, nullptr);
+  ASSERT_GT(EditorShellTestAccess::VisibleLayerRowCount(shell), 0u);
+  const std::optional<LayersPanel::FooterLayout>& footer =
+      EditorShellTestAccess::LayersFooterLayout(shell);
+  ASSERT_TRUE(footer.has_value());
+  EXPECT_TRUE(footer->addLayerEnabled);
+  EXPECT_TRUE(footer->deleteEnabled) << "a selected shape can be deleted";
+  for (const Box2d& button : {footer->addLayerButton, footer->deleteButton}) {
+    EXPECT_GE(button.topLeft.x, layers->Pos.x);
+    EXPECT_GE(button.topLeft.y, layers->Pos.y);
+    EXPECT_LE(button.bottomRight.x, layers->Pos.x + layers->Size.x);
+    EXPECT_LE(button.bottomRight.y, layers->Pos.y + layers->Size.y)
+        << "the footer is pinned inside the panel";
+  }
+
+  if (const char* directory = std::getenv("TEST_UNDECLARED_OUTPUTS_DIR")) {
+    const svg::RendererBitmap frame = CaptureShellFrame(window, shell);
+    ASSERT_FALSE(frame.empty());
+    const double scale = frame.dimensions.x / static_cast<double>(ImGui::GetIO().DisplaySize.x);
+    const int x0 = std::clamp(static_cast<int>(layers->Pos.x * scale), 0, frame.dimensions.x);
+    const int y0 = std::clamp(static_cast<int>(layers->Pos.y * scale), 0, frame.dimensions.y);
+    const int x1 = std::clamp(static_cast<int>((layers->Pos.x + layers->Size.x) * scale), x0,
+                              frame.dimensions.x);
+    const int y1 = std::clamp(static_cast<int>((layers->Pos.y + layers->Size.y) * scale), y0,
+                              frame.dimensions.y);
+    std::vector<uint8_t> panelPixels;
+    panelPixels.reserve(static_cast<std::size_t>(x1 - x0) * static_cast<std::size_t>(y1 - y0) * 4u);
+    for (int y = y0; y < y1; ++y) {
+      const uint8_t* row = frame.pixels.data() + static_cast<std::size_t>(y) * frame.rowBytes;
+      panelPixels.insert(panelPixels.end(), row + static_cast<std::size_t>(x0) * 4u,
+                         row + static_cast<std::size_t>(x1) * 4u);
+    }
+    const auto file = std::filesystem::path(directory) / "layers-panel.png";
+    EXPECT_TRUE(svg::RendererImageIO::writeRgbaPixelsToPngFile(file.c_str(), panelPixels, x1 - x0,
+                                                               y1 - y0));
+  }
 }
 
 TEST(EditorShellTest, PendingEndOfFrameRenderDoesNotStarveSidebarSnapshotRefresh) {

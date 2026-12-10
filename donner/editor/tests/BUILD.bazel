@@ -261,6 +261,7 @@ donner_cc_test(
         "//donner/editor:clipboard_interface",
         "//donner/editor:editor_shell",
         "//donner/editor:imgui_headers",
+        "//donner/editor:layers_panel",
         "//donner/editor/gui:editor_window",
         "//donner/editor/repro:repro_file",
         "//donner/svg/renderer",
