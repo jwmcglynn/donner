@@ -122,8 +122,7 @@ void SVGStyleElement::setTextContent(std::string_view text) {
   setContents(text);
 }
 
-bool SVGStyleElement::visitSelectorIds(
-    const std::function<bool(const SelectorId&)>& visit) const {
+bool SVGStyleElement::visitSelectorIds(const std::function<bool(const SelectorId&)>& visit) const {
   [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
   const auto* stylesheetComponent = handle_.try_get<components::StylesheetComponent>();
   if (stylesheetComponent == nullptr || !stylesheetComponent->isCssType()) {

@@ -126,9 +126,9 @@ public:
 private:
   friend class SelectorDependencyBuilder;
 
-  std::vector<Entry> ids_;         //!< Sorted by name.
-  std::vector<Entry> classes_;     //!< Sorted by name.
-  std::vector<Entry> attributes_;  //!< Sorted by lowercased name.
+  std::vector<Entry> ids_;                           //!< Sorted by name.
+  std::vector<Entry> classes_;                       //!< Sorted by name.
+  std::vector<Entry> attributes_;                    //!< Sorted by lowercased name.
   std::vector<IdAttributeValue> idAttributeValues_;  //!< Sorted, without repeats.
   bool usesHas_ = false;
   bool usesStructuralPseudoClass_ = false;
