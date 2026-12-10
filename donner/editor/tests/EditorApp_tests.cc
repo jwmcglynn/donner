@@ -4580,6 +4580,37 @@ TEST(EditorAppTest, AddLayerIsRefusedWhenTheReferenceScanIsIncomplete) {
   EXPECT_EQ(std::string(app.document().document().source()), sourceBefore);
 }
 
+TEST(EditorAppTest, AddLayerChargesSelectorIdsToTheReferenceScan) {
+  // One stylesheet names #layer-1 ... #layer-200 and 200 more stylesheets name nothing. Reading
+  // the selector ids is charged to the scan, so a small limit refuses instead of checking every
+  // stylesheet for every rejected candidate.
+  std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><style>)svg";
+  for (int i = 1; i <= 200; ++i) {
+    svg += "#layer-" + std::to_string(i) + " { fill: red }\n";
+  }
+  svg += "</style>";
+  for (int i = 0; i < 200; ++i) {
+    svg += "<style/>";
+  }
+  svg += "</svg>";
+
+  {
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(svg));
+    std::string reason;
+    EXPECT_FALSE(app.addLayer({.maxCssComponents = 100}, &reason).has_value());
+    EXPECT_THAT(reason, ::testing::HasSubstr("too large"));
+  }
+  {
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(svg));
+    const std::optional<svg::SVGElement> layer = app.addLayer();
+    ASSERT_TRUE(layer.has_value());
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_EQ(layer->id(), "layer-201");
+  }
+}
+
 TEST(EditorAppTest, AddLayerSkipsIdsThatDanglingReferencesName) {
   struct Case {
     const char* name;
