@@ -97,8 +97,8 @@ struct ReferencedIds {
  * Every element is visited for its id without limits. Reading each element's references is
  * bounded by @p limits, and so is reading the ids that `<style>` selectors name: each such id is
  * charged as one CSS component, so a stylesheet naming a huge number of ids ends the scan
- * incomplete instead of growing \ref ReferencedIds::ids without bound. A caller that must not capture an
- * unseen reference treats an incomplete result as a refusal.
+ * incomplete instead of growing \ref ReferencedIds::ids without bound. A caller that must not
+ * capture an unseen reference treats an incomplete result as a refusal.
  *
  * @param document Document to scan.
  * @param limits Work limits for the reference scan.

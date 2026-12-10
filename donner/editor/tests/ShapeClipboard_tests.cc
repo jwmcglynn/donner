@@ -889,10 +889,9 @@ TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsChargesSelectorIdsToTheRefere
   {
     svg::SVGDocument document = Parse(svg);
     std::string reason;
-    EXPECT_THAT(
-        CloneElementsWithUniqueIds(document, Select(document, {"r"}), {.maxCssComponents = 100},
-                                   &reason),
-        ::testing::IsEmpty());
+    EXPECT_THAT(CloneElementsWithUniqueIds(document, Select(document, {"r"}),
+                                           {.maxCssComponents = 100}, &reason),
+                ::testing::IsEmpty());
     EXPECT_THAT(reason, HasSubstr("too large"));
   }
   {
