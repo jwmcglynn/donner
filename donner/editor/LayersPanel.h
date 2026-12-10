@@ -416,6 +416,10 @@ public:
   /// shell forwards it to the canvas rejection flash, which also flashes the row.
   [[nodiscard]] std::optional<svg::SVGElement> consumeLockedRejectionRequest();
 
+  /// Call @p flash with the locked element a refused panel edit wants flashed, if any, consuming
+  /// the request. The shell passes the canvas rejection flash.
+  void forwardLockedRejectionRequest(const std::function<void(const svg::SVGElement&)>& flash);
+
   /// Begin an inline rename of the row identified by @p stableId (the render
   /// loop draws an edit field in place of the row label). No-op if the row is
   /// not present. Exposed so the context-menu "Rename" item and tests can start
@@ -483,14 +487,19 @@ private:
   /// Returns true when the edit was refused.
   bool refuseIfSelectionLocked(const EditorApp& app);
 
-  /// Draw the row list (or the empty-state message) inside the rows region.
-  void renderRows(EditorApp* liveApp, const ThumbnailTextureProvider& textureProvider,
-                  const IconTextureProvider& iconTextureProvider, float minimumInteractionHeight,
-                  const ThumbnailTextureSnapshotProvider& textureSnapshotProvider);
-
   /// Handle Delete, Backspace and row navigation keys while the panel has keyboard focus, and
   /// record \ref hasKeyboardFocus_.
   void handlePanelKeys(EditorApp* liveApp);
+
+  /// Handle the arrow keys and Enter for the active row.
+  void handleRowNavigationKeys(EditorApp& app);
+
+  /// Expand (or collapse) the row at @p rowIndex. Collapsing a row that is a leaf or already
+  /// collapsed moves the active row to its parent's row instead.
+  void setRowExpandedOrMoveToParent(std::size_t rowIndex, bool expand);
+
+  /// Start the inline rename requested by \ref handleAddLayer once its row exists.
+  void startPendingRename(std::uint64_t documentFrameVersion);
 
   /// Draw the footer with the New Layer and Delete buttons and record \ref footerLayout_.
   void renderFooter(EditorApp* liveApp, const IconTextureProvider& iconTextureProvider,
@@ -501,6 +510,17 @@ private:
 
   /// Draw the row context menu body for the row at @p rowIndex.
   void renderRowContextMenu(EditorApp* liveApp, std::size_t rowIndex);
+
+  /// Row context menu sections: Select and Select Group; Hide/Show, Lock/Unlock, Rename and
+  /// Arrange; the Arrange submenu; and the selection edits (Duplicate, Group, Ungroup, Delete).
+  void renderRowSelectItems(EditorApp* liveApp, std::size_t rowIndex);
+  void renderRowStateItems(EditorApp* liveApp, std::size_t rowIndex);
+  void renderArrangeItems(EditorApp* liveApp, std::size_t rowIndex);
+  void renderSelectionEditItems(EditorApp* liveApp);
+
+  /// Draw a Group or Ungroup menu item, with its refusal reason as the disabled tooltip.
+  void renderGroupMenuItem(EditorApp* liveApp, const char* label, const char* shortcut,
+                           const GroupOperationAvailability& availability, bool ungroup);
 
   /// Find the model index of the row with @p stableId, or std::nullopt.
   [[nodiscard]] std::optional<std::size_t> rowIndexForStableId(std::uint64_t stableId) const;

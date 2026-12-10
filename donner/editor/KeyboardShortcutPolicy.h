@@ -3,13 +3,15 @@
 
 namespace donner::editor {
 
-/// Canvas-level delete should fire whenever a selection exists, no modal is open, and the source
-/// pane is not actively focused. `ImGuiIO::WantCaptureKeyboard` is too broad because non-text UI
-/// panes also set it.
+/// Canvas-level delete should fire whenever a selection exists, no modal is open, and neither the
+/// source pane nor the Layers panel is actively focused. The Layers panel handles Delete itself,
+/// with its locked-row refusal and dependent prompt. `ImGuiIO::WantCaptureKeyboard` is too broad
+/// because non-text UI panes also set it.
 [[nodiscard]] inline bool CanDeleteSelectedElementsFromShortcut(bool deleteKey, bool hasSelection,
                                                                 bool anyPopupOpen,
-                                                                bool sourcePaneFocused) {
-  return deleteKey && hasSelection && !anyPopupOpen && !sourcePaneFocused;
+                                                                bool sourcePaneFocused,
+                                                                bool layersPanelFocused) {
+  return deleteKey && hasSelection && !anyPopupOpen && !sourcePaneFocused && !layersPanelFocused;
 }
 
 /// Cmd+Shift+A ("Deselect All") on the *canvas* clears the canvas selection. The Shift requirement
