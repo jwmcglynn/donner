@@ -152,6 +152,26 @@ TEST_F(PaintServerUsersTest, CountsCustomPropertyPaintThroughComputedStyle) {
               ElementsAre(User("variable", GradientReferenceKind::InlineStyle, kFill)));
 }
 
+TEST_F(PaintServerUsersTest, PinsGradientsNamedOutsideOneElement) {
+  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <style>.never { fill: url(#ruled) } .vars { --paint: url(#variable) }</style>
+    <linearGradient id="ruled"/>
+    <linearGradient id="variable"/>
+    <linearGradient id="inlineVariable"/>
+    <linearGradient id="animated"/>
+    <linearGradient id="plain"/>
+    <linearGradient id="template"><set attributeName="href" to="#animated"/></linearGradient>
+    <rect id="r" width="5" height="5" fill="url(#plain)" style="--other: url(#inlineVariable)"/>
+  </svg>)svg");
+
+  const PaintServerUsageIndex index(app_.document().document());
+  EXPECT_TRUE(index.pinned(element("ruled")));
+  EXPECT_TRUE(index.pinned(element("variable")));
+  EXPECT_TRUE(index.pinned(element("inlineVariable")));
+  EXPECT_TRUE(index.pinned(element("animated")));
+  EXPECT_FALSE(index.pinned(element("plain")));
+}
+
 TEST_F(PaintServerUsersTest, HrefCycleMakesUsersIncomplete) {
   load(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <linearGradient id="a" href="#b"/>

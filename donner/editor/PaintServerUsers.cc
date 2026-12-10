@@ -74,6 +74,11 @@ ParsedPaint ParseValuePaint(PaintProperty property, std::string_view value) {
   return ReadParsedPaint(registry, property);
 }
 
+/// Whether \p declaration defines a custom property, such as `--paint`.
+bool IsCustomPropertyDeclaration(const css::Declaration& declaration) {
+  return std::string_view(declaration.name).starts_with("--");
+}
+
 std::optional<svg::Reference> ReferenceOf(const std::optional<svg::PaintServer>& paint) {
   if (!paint.has_value()) {
     return std::nullopt;
@@ -233,6 +238,7 @@ private:
       }
       std::vector<PaintServerUsageIndex::RuleDeclaration> declarations;
       for (const svg::SVGStylesheetDeclaration& entry : rule.declarations) {
+        pinCustomPropertyReference(entry.declaration);
         const std::optional<PaintProperty> property = PaintPropertyFromName(entry.declaration.name);
         if (!property.has_value()) {
           continue;
@@ -252,6 +258,24 @@ private:
         index_.rules_.emplace(PaintServerUsageIndex::RuleKey(rule.stylesheetEntity, rule.ruleIndex),
                               std::move(declarations));
       }
+    }
+  }
+
+  /**
+   * Pin the gradient named by a custom property value such as `--paint: url(#g)`. Any element
+   * whose paint is `var(--paint)` may show it, including elements that a rule matches only later,
+   * so the reference cannot be attributed to one element.
+   */
+  void pinCustomPropertyReference(const css::Declaration& declaration) {
+    if (!IsCustomPropertyDeclaration(declaration)) {
+      return;
+    }
+    css::Declaration asPaint = declaration;
+    asPaint.name = RcString(PaintPropertyName(PaintProperty::Fill));
+    const std::optional<svg::Reference> reference =
+        ReferenceOf(ParseDeclarationPaint(asPaint, PaintProperty::Fill).paint);
+    if (reference.has_value() && !reference->isExternal()) {
+      pinnedReferences_.push_back(*reference);
     }
   }
 
@@ -282,6 +306,7 @@ private:
     }
     for (const css::Declaration& declaration :
          css::CSS::ParseStyleAttribute(std::string_view(*style))) {
+      pinCustomPropertyReference(declaration);
       const std::optional<PaintProperty> property = PaintPropertyFromName(declaration.name);
       if (property.has_value()) {
         const ParsedPaint paint = ParseDeclarationPaint(declaration, *property);

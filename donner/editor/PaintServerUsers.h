@@ -111,8 +111,8 @@ public:
 
   /**
    * Whether \p gradient is named by a reference that belongs to no single element: a stylesheet
-   * declaration, which may match elements later (for example under `:hover`), or an animated
-   * `href`. Editors must copy a pinned gradient rather than edit it in place, and never remove it.
+   * declaration, which may match elements later (for example under `:hover`), a custom property
+   * value that any `var()` paint may substitute, or an animated `href`. Editors must copy a pinned gradient rather than edit it in place, and never remove it.
    *
    * @param gradient Gradient element.
    */

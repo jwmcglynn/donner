@@ -51,6 +51,18 @@ struct StopValues {
   double offset = 0.0;   ///< Offset in [0, 1], never below the previous stop's.
   css::RGBA color;       ///< Computed color, opaque.
   double opacity = 1.0;  ///< Computed `stop-opacity`.
+  double colorAlpha = 1.0;  ///< Alpha of the computed `stop-color`, such as 0 for `transparent`.
+};
+
+/// Opacity a stop renders with: its `stop-opacity` times the alpha of its `stop-color`.
+double EffectiveOpacity(const StopValues& values) {
+  return values.opacity * values.colorAlpha;
+}
+
+/// Where a copy writes its stops' color and opacity.
+enum class StopValueTarget : std::uint8_t {
+  Attributes,   ///< Presentation attributes, when no stylesheet rule styles stops.
+  InlineStyle,  ///< The `style` attribute, which overrides normal stylesheet rules.
 };
 
 /// A gradient as it renders: its own attributes plus those inherited through `href`.
@@ -206,7 +218,8 @@ std::vector<StopValues> ReadStopValues(std::span<const svg::SVGElement> stops) {
     const css::RGBA color = stop.computedStopColor().resolve(css::RGBA(0, 0, 0, 0xFF), 1.0f);
     values.push_back({.offset = offset,
                       .color = css::RGBA(color.r, color.g, color.b, 0xFF),
-                      .opacity = std::clamp(stop.computedStopOpacity(), 0.0, 1.0)});
+                      .opacity = std::clamp(stop.computedStopOpacity(), 0.0, 1.0),
+                      .colorAlpha = color.a / 255.0});
     previousOffset = offset;
   }
   return values;
@@ -297,8 +310,9 @@ StopValues SampleStops(std::span<const StopValues> stops, double offset) {
     return StopValues{.offset = offset, .color = css::RGBA(0, 0, 0, 0xFF)};
   }
   if (offset <= stops.front().offset) {
-    return StopValues{
-        .offset = offset, .color = stops.front().color, .opacity = stops.front().opacity};
+    return StopValues{.offset = offset,
+                      .color = stops.front().color,
+                      .opacity = EffectiveOpacity(stops.front())};
   }
   for (std::size_t i = 1; i < stops.size(); ++i) {
     if (offset <= stops[i].offset) {
@@ -306,12 +320,15 @@ StopValues SampleStops(std::span<const StopValues> stops, double offset) {
       const StopValues& after = stops[i];
       const double span = after.offset - before.offset;
       const double t = span > 0.0 ? (offset - before.offset) / span : 1.0;
+      const double opacity =
+          EffectiveOpacity(before) + (EffectiveOpacity(after) - EffectiveOpacity(before)) * t;
       return StopValues{.offset = offset,
                         .color = InterpolateColor(before.color, after.color, t),
-                        .opacity = before.opacity + (after.opacity - before.opacity) * t};
+                        .opacity = opacity};
     }
   }
-  return stops.back();
+  return StopValues{
+      .offset = offset, .color = stops.back().color, .opacity = EffectiveOpacity(stops.back())};
 }
 
 AttributeList StopAttributes(double offset, const css::RGBA& color, double opacity) {
@@ -332,22 +349,41 @@ bool IsRecomputedStopAttribute(const xml::XMLQualifiedName& name) {
   return local == "style" || local == "class" || local == "stop-color" || local == "stop-opacity";
 }
 
+/// Append a stop's color and \p opacity to \p attributes, written to \p target.
+void AddStopColorAndOpacity(AttributeList& attributes, const css::RGBA& color, double opacity,
+                            StopValueTarget target) {
+  const std::string colorValue = OpaqueHex(color);
+  const bool translucent = opacity < 1.0;
+  if (target == StopValueTarget::InlineStyle) {
+    std::string style = "stop-color: " + colorValue;
+    if (translucent) {
+      style += "; stop-opacity: " + FormatNumber(opacity);
+    }
+    attributes.emplace_back(xml::XMLQualifiedName("style"), std::move(style));
+    return;
+  }
+  attributes.emplace_back(xml::XMLQualifiedName("stop-color"), colorValue);
+  if (translucent) {
+    attributes.emplace_back(xml::XMLQualifiedName("stop-opacity"), FormatNumber(opacity));
+  }
+}
+
 /**
  * Attributes for copies of \p snapshot's stops. Color and opacity are written from computed
- * values, so a copy placed elsewhere renders the same even when the original's stops were styled
- * by stylesheet rules, `currentColor` or inheritance.
+ * values, with color alpha folded into `stop-opacity`, so a copy placed elsewhere renders the same
+ * even when the original's stops were styled by stylesheet rules, `currentColor`, inheritance or a
+ * translucent color. \p target must be \ref StopValueTarget::InlineStyle when any stylesheet
+ * rule declares a stop property, since such a rule may also match the copy's stops.
  */
-std::vector<AttributeList> FlattenedStops(const GradientSnapshot& snapshot) {
+std::vector<AttributeList> FlattenedStops(const GradientSnapshot& snapshot,
+                                          StopValueTarget target) {
   std::vector<AttributeList> stops;
   for (std::size_t i = 0; i < snapshot.stops.size(); ++i) {
     AttributeList attributes = CopiedAttributes(snapshot.stops[i]);
     std::erase_if(attributes,
                   [](const auto& attribute) { return IsRecomputedStopAttribute(attribute.first); });
     const StopValues& values = snapshot.stopValues[i];
-    attributes.emplace_back(xml::XMLQualifiedName("stop-color"), OpaqueHex(values.color));
-    if (values.opacity < 1.0) {
-      attributes.emplace_back(xml::XMLQualifiedName("stop-opacity"), FormatNumber(values.opacity));
-    }
+    AddStopColorAndOpacity(attributes, values.color, EffectiveOpacity(values), target);
     stops.push_back(std::move(attributes));
   }
   return stops;
@@ -378,10 +414,10 @@ bool IsAnimatedGradient(std::span<const svg::SVGElement> chain, const GradientSn
 /// Stops of a new gradient: copies of \p existing when present, else \p color fading to white, or
 /// to black when \p color is light.
 std::vector<AttributeList> NewGradientStops(const std::optional<GradientSnapshot>& existing,
-                                            const css::RGBA& color) {
+                                            const css::RGBA& color, StopValueTarget target) {
   std::vector<AttributeList> stops;
   if (existing.has_value() && !existing->stops.empty()) {
-    return FlattenedStops(*existing);
+    return FlattenedStops(*existing, target);
   }
   const css::RGBA end =
       IsLightColor(color) ? css::RGBA(0, 0, 0, 0xFF) : css::RGBA(0xFF, 0xFF, 0xFF, 0xFF);
@@ -417,6 +453,23 @@ std::string_view SpreadMethodName(svg::GradientSpreadMethod spreadMethod) {
     case svg::GradientSpreadMethod::Repeat: return "repeat";
   }
   return "pad";
+}
+
+/// Every non-empty `id` in the subtree of \p root.
+std::set<std::string> DocumentIds(const svg::SVGElement& root) {
+  std::set<std::string> ids;
+  std::vector<svg::SVGElement> pending{root};
+  while (!pending.empty()) {
+    const svg::SVGElement element = pending.back();
+    pending.pop_back();
+    if (const RcString id = element.id(); !id.empty()) {
+      ids.emplace(std::string_view(id));
+    }
+    for (auto child = element.firstChild(); child.has_value(); child = child->nextSibling()) {
+      pending.push_back(*child);
+    }
+  }
+  return ids;
 }
 
 std::optional<svg::SVGElement> RootDefs(const svg::SVGElement& root) {
@@ -474,7 +527,7 @@ public:
     }
     const std::string id = allocateId(CopyIdBase(plan));
     InsertedGradient inserted = insertGradient(plan.snapshot.type, id, plan.snapshot.attributes,
-                                               FlattenedStops(plan.snapshot));
+                                               FlattenedStops(plan.snapshot, copyStopTarget()));
     for (const svg::SVGElement& element : plan.elements) {
       repoint(element, PaintUrl(id));
     }
@@ -494,7 +547,7 @@ public:
                                       : svg::ElementType::LinearGradient;
     const std::string id = allocateId(NewIdBase(element.element, kind));
     insertGradient(type, id, NewGradientGeometry(kind, bounds),
-                   NewGradientStops(existing, SolidColorOf(element)));
+                   NewGradientStops(existing, SolidColorOf(element), copyStopTarget()));
     repoint(element.element, PaintUrl(id));
   }
 
@@ -536,16 +589,18 @@ public:
   }
 
   /**
-   * Write a stop presentation property where the stop declares it. A stop edited in place gets
-   * the value in its inline style when the inline style or a stylesheet rule declares the
-   * property, so the new value overrides any normal declaration; otherwise, and on copies (whose
-   * stops carry computed values as attributes), the presentation attribute.
+   * Write a stop presentation property where it wins the cascade: the inline style when the stop
+   * edited in place declares the property in its inline style or a matching stylesheet rule, or
+   * when the stop is a copy and some stylesheet rule declares the property; otherwise the
+   * presentation attribute. A copy's stop does not exist in the analyzed document, so any rule
+   * that declares the property is assumed to match it.
    */
   void writeStopProperty(const svg::SVGElement& sourceStop, const svg::SVGElement& stop,
                          std::string_view name, const std::string& value) {
+    const bool inlineStyle =
+        stop == sourceStop ? styleDeclares(sourceStop, name) : anyRuleDeclares(name);
     const std::pair<std::string_view, std::string_view> declaration{name, value};
-    if (stop == sourceStop && styleDeclares(sourceStop, name) &&
-        app_.setStylePropertiesOnElement(stop, std::span(&declaration, 1))) {
+    if (inlineStyle && app_.setStylePropertiesOnElement(stop, std::span(&declaration, 1))) {
       queued_ = true;
       return;
     }
@@ -619,11 +674,12 @@ private:
         return id;
       }
     }
-    // Every readable candidate is taken. Keep counting; the document has finitely many ids, so a
-    // free one exists within its element count.
+    // Every readable candidate is taken. Keep counting against the document's ids, gathered
+    // once; there are finitely many, so a free suffix exists.
+    const std::set<std::string> existing = DocumentIds(document_.svgElement());
     for (std::size_t suffix = kMaximumIdSuffix + 1;; ++suffix) {
       const std::string id = base + "-" + std::to_string(suffix);
-      if (!allocatedIds_.contains(id) && !document_.querySelector("#" + id).has_value()) {
+      if (!allocatedIds_.contains(id) && !existing.contains(id)) {
         allocatedIds_.insert(id);
         return id;
       }
@@ -684,30 +740,55 @@ private:
     return ruleDeclares(element, name);
   }
 
-  bool ruleDeclares(const svg::SVGElement& element, std::string_view name) {
-    if (!ruleDeclarations_.has_value()) {
-      ruleDeclarations_.emplace();
+  /// Declared property names of every author stylesheet rule, keyed by stylesheet and index.
+  using RuleNames = std::map<std::pair<Entity, std::size_t>, std::vector<std::string>>;
+
+  const RuleNames& ruleNames() {
+    if (!ruleNames_.has_value()) {
+      ruleNames_.emplace();
       for (const svg::SVGStylesheetRule& rule : svg::CollectStylesheetRules(document_)) {
-        auto& names = (*ruleDeclarations_)[{rule.stylesheetEntity, rule.ruleIndex}];
+        auto& names = (*ruleNames_)[{rule.stylesheetEntity, rule.ruleIndex}];
         for (const svg::SVGStylesheetDeclaration& entry : rule.declarations) {
           names.emplace_back(std::string_view(entry.declaration.name));
         }
       }
     }
-    if (ruleDeclarations_->empty()) {
+    return *ruleNames_;
+  }
+
+  static bool NamesInclude(const std::vector<std::string>& names, std::string_view name) {
+    return std::any_of(names.begin(), names.end(), [name](const std::string& candidate) {
+      return StringUtils::Equals<StringComparison::IgnoreCase>(candidate, name);
+    });
+  }
+
+  bool ruleDeclares(const svg::SVGElement& element, std::string_view name) {
+    const RuleNames& rules = ruleNames();
+    if (rules.empty()) {
       return false;
     }
     for (const svg::SVGMatchedStyleRule& match :
          svg::CollectMatchedStyleRules(element, /*includeDeclarations=*/false)) {
-      const auto found = ruleDeclarations_->find({match.stylesheetEntity, match.ruleIndex});
-      if (found != ruleDeclarations_->end() &&
-          std::any_of(found->second.begin(), found->second.end(), [name](const std::string& n) {
-            return StringUtils::Equals<StringComparison::IgnoreCase>(n, name);
-          })) {
+      const auto found = rules.find({match.stylesheetEntity, match.ruleIndex});
+      if (found != rules.end() && NamesInclude(found->second, name)) {
         return true;
       }
     }
     return false;
+  }
+
+  /// Whether any stylesheet rule declares \p name, whatever it matches.
+  bool anyRuleDeclares(std::string_view name) {
+    const RuleNames& rules = ruleNames();
+    return std::any_of(rules.begin(), rules.end(),
+                       [name](const auto& rule) { return NamesInclude(rule.second, name); });
+  }
+
+  /// Where copies write stop values: inline style when a rule might style their stops.
+  StopValueTarget copyStopTarget() {
+    return anyRuleDeclares("stop-color") || anyRuleDeclares("stop-opacity")
+               ? StopValueTarget::InlineStyle
+               : StopValueTarget::Attributes;
   }
 
   /// References that disappear because a repointed element's inline style now names another paint
@@ -773,8 +854,7 @@ private:
   std::vector<svg::SVGElement> repointed_;
   std::set<std::string> allocatedIds_;
   std::optional<svg::SVGElement> defs_;
-  std::optional<std::map<std::pair<Entity, std::size_t>, std::vector<std::string>>>
-      ruleDeclarations_;
+  std::optional<RuleNames> ruleNames_;
   bool queued_ = false;
 };
 
@@ -948,7 +1028,7 @@ PaintEditResult SetSolidOrNone(PaintEditSession& session, PaintKind kind) {
       if (!snapshot.stopValues.empty()) {
         const StopValues& first = snapshot.stopValues.front();
         color = css::RGBA(first.color.r, first.color.g, first.color.b,
-                          static_cast<std::uint8_t>(std::lround(first.opacity * 255.0)));
+                          static_cast<std::uint8_t>(std::lround(EffectiveOpacity(first) * 255.0)));
       }
     }
     session.repoint(element.element, color.toHexString());
@@ -1080,7 +1160,8 @@ PaintEditResult SetGradientStopColor(EditorApp& app, PaintProperty property, std
               [index](const GradientSnapshot& snapshot) { return index < snapshot.stops.size(); },
           .changes =
               [index, value](const GradientSnapshot& snapshot) {
-                return OpaqueHex(snapshot.stopValues[index].color) != value;
+                const StopValues& stop = snapshot.stopValues[index];
+                return OpaqueHex(stop.color) != value || stop.colorAlpha < 1.0;
               },
           .apply =
               [index, value](PaintEditSession& session, const WritableGradient& writable) {
@@ -1207,6 +1288,10 @@ PaintEditResult SetGradientSpreadMethod(EditorApp& app, PaintProperty property,
 PaintEditResult RemapGradientForElement(EditorApp& app, const svg::SVGElement& element,
                                         PaintProperty property,
                                         const Transform2d& newLocalFromOldLocal) {
+  // Checked here so that pending edits are not mistaken below for an element without a gradient.
+  if (!CanStartEdit(app)) {
+    return PaintEditResult::InvalidRequest;
+  }
   const auto remapped = [element, newLocalFromOldLocal](
                             const GradientSnapshot& snapshot) -> std::optional<Transform2d> {
     if (snapshot.units == svg::GradientUnits::UserSpaceOnUse) {

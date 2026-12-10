@@ -13,8 +13,10 @@
 
 #include "donner/base/MathUtils.h"
 #include "donner/editor/EditorApp.h"
+#include "donner/editor/EditorCommand.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGGradientElement.h"
+#include "donner/svg/SVGStopElement.h"
 #include "donner/svg/renderer/Renderer.h"
 
 namespace donner::editor {
@@ -471,6 +473,61 @@ TEST_F(PaintServerEditingTest, CopiesCarryComputedStopValues) {
   EXPECT_EQ(last.getAttribute("stop-opacity"), RcString("0.5"));
   EXPECT_EQ(last.getAttribute("style"), std::nullopt);
   expectReopenRendersSame("computed_stop_copy");
+}
+
+TEST_F(PaintServerEditingTest, CopiesKeepTranslucentStopColors) {
+  load(Document(R"svg(<defs><linearGradient id="g"><stop offset="0" stop-color="transparent"/>)svg"
+                R"svg(<stop offset="1" stop-color="rgba(0, 0, 255, 0.5)" stop-opacity="0.5"/>)svg"
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g)"/>)svg"));
+  select({"a"});
+  const svg::RendererBitmap before = render();
+
+  applyWithUndoRoundTrip([&] {
+    return SetGradientSpreadMethod(app_, PaintProperty::Fill, svg::GradientSpreadMethod::Reflect);
+  });
+
+  EXPECT_THAT(source(), HasSubstr(R"svg(<stop offset="0" stop-color="#000000" stop-opacity="0"/>)svg"));
+  EXPECT_THAT(source(),
+              HasSubstr(R"svg(<stop offset="1" stop-color="#0000ff" stop-opacity="0.25"/>)svg"));
+  // Spread does not matter inside the box, so the selected element renders as before.
+  tests::CompareBitmapToBitmap(render(), before, "translucent_stop_copy",
+                               tests::PixelmatchIdentityParams());
+  // Making a transparent stop opaque is a change even when the color channels match.
+  EXPECT_EQ(SetGradientStopColor(app_, PaintProperty::Fill, 0, css::RGBA(0, 0, 0, 0xFF)),
+            PaintEditResult::Applied);
+}
+
+TEST_F(PaintServerEditingTest, CopiesStyleStopsInlineWhenRulesStyleStops) {
+  load(Document(R"svg(<style>.styled stop { stop-color: red }</style>)svg"
+                R"svg(<defs><linearGradient id="g" class="styled"><stop offset="0"/>)svg"
+                R"svg(<stop offset="1"/></linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g)"/>)svg"));
+  select({"a"});
+
+  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+
+  const std::optional<svg::SVGElement> first = element("a-fill").firstChild();
+  ASSERT_TRUE(first.has_value());
+  ASSERT_TRUE(first->nextSibling().has_value());
+  // The copy keeps the class, so the rule matches its stops; inline style still wins.
+  EXPECT_EQ(first->cast<svg::SVGStopElement>().computedStopColor(), css::Color(kGreen));
+  EXPECT_EQ(first->nextSibling()->cast<svg::SVGStopElement>().computedStopColor(),
+            css::Color(css::RGBA(0xFF, 0, 0, 0xFF)));
+  expectReopenRendersSame("rule_styled_copy");
+}
+
+TEST_F(PaintServerEditingTest, RemapWhileEditsArePendingIsRejected) {
+  load(Document(R"svg(<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="40">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</linearGradient></defs><rect id="a" width="40" height="40" fill="url(#g)"/>)svg"));
+  app_.applyMutation(EditorCommand::SetAttributeCommand(element("a"), "width", "80"));
+
+  EXPECT_EQ(RemapGradientForElement(app_, element("a"), PaintProperty::Fill,
+                                    Transform2d::Scale(2.0, 1.0)),
+            PaintEditResult::InvalidRequest);
 }
 
 TEST_F(PaintServerEditingTest, CopyOfAnimatedGradientIsRefused) {
