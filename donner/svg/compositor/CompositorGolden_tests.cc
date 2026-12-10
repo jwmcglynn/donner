@@ -6745,19 +6745,38 @@ TEST_F(CompositorGoldenTest, SplashDragLatencyBudgetsOnRealRenderer) {
   // Phase 3 - steady-state drag frames. Fast path updates composition
   // transform, skip-main-compose skips the main-renderer draw. Should be
   // sub-millisecond on any hardware; allow headroom for slow CI.
-  double steadyMaxMs = 0.0;
-  double steadyTotalMs = 0.0;
   constexpr int kSteadyFrames = 20;
+  std::vector<double> steadyFrameMs;
+  steadyFrameMs.reserve(kSteadyFrames);
+  double steadyTotalMs = 0.0;
+  int steadyCachedTileCount = 0;
+  int steadyMainComposeCount = 0;
+  const auto countersBeforeSteady = compositor.fastPathCountersForTesting();
   for (int i = 2; i <= kSteadyFrames + 1; ++i) {
     letter2->cast<SVGGraphicsElement>().setTransform(
         Transform2d::Translate(Vector2d(static_cast<double>(i) * 4.0, 0.0)));
     const auto tFrame = Clock::now();
     compositor.renderFrame(fullViewport);
     const double frameMs = elapsedMs(tFrame);
-    steadyMaxMs = std::max(steadyMaxMs, frameMs);
+    steadyFrameMs.push_back(frameMs);
     steadyTotalMs += frameMs;
+    const auto& frameStats = compositor.lastRenderFrameStats();
+    steadyCachedTileCount += frameStats.cachedTileCount;
+    steadyMainComposeCount += frameStats.mainComposeCount;
   }
+  const auto countersAfterSteady = compositor.fastPathCountersForTesting();
+  const uint64_t steadyFastPathFrames =
+      countersAfterSteady.fastPathFrames - countersBeforeSteady.fastPathFrames;
+  const uint64_t steadySlowPathFrames =
+      countersAfterSteady.slowPathFramesWithDirty - countersBeforeSteady.slowPathFramesWithDirty;
+
+  std::vector<double> sortedSteadyFrameMs = steadyFrameMs;
+  std::sort(sortedSteadyFrameMs.begin(), sortedSteadyFrameMs.end());
+  ASSERT_GE(sortedSteadyFrameMs.size(), 2u);
   const double steadyAvgMs = steadyTotalMs / kSteadyFrames;
+  const double steadySecondMaxMs = sortedSteadyFrameMs[sortedSteadyFrameMs.size() - 2];
+  const double steadyMaxMs = sortedSteadyFrameMs.back();
+  const double steadyTrimmedAvgMs = (steadyTotalMs - steadyMaxMs) / (kSteadyFrames - 1);
 
   // Phase 4 - drag-end reset. Simulates what happens in the editor when
   // the source-writeback round-trip issues a `ReplaceDocumentCommand`:
@@ -6771,19 +6790,59 @@ TEST_F(CompositorGoldenTest, SplashDragLatencyBudgetsOnRealRenderer) {
 
   std::cerr << "[PERF] SplashDragLatency: cold=" << coldRenderMs
             << " ms, firstDrag=" << firstDragFrameMs << " ms, steadyAvg=" << steadyAvgMs
-            << " ms, steadyMax=" << steadyMaxMs << " ms, postReset=" << postResetRenderMs
-            << " ms\n";
+            << " ms, steadyTrimmedAvg=" << steadyTrimmedAvgMs
+            << " ms, steadySecondMax(p95)=" << steadySecondMaxMs << " ms, steadyMax=" << steadyMaxMs
+            << " ms, steadyTrimmedAvg/cold="
+            << (coldRenderMs > 0.0 ? steadyTrimmedAvgMs / coldRenderMs : 0.0)
+            << "x, fastPathFrames=" << steadyFastPathFrames
+            << ", slowPathFrames=" << steadySlowPathFrames
+            << ", steadyCachedTiles=" << steadyCachedTileCount
+            << ", steadyMainCompose=" << steadyMainComposeCount
+            << ", postReset=" << postResetRenderMs << " ms\n";
 
-  // Budgets are loose - real Skia on an M1 lands cold ≈ 600-800 ms,
-  // first-drag ≈ 3000-3500 ms (regression target), steady ≈ 0.2 ms,
-  // post-reset ≈ 3000-4000 ms (regression target).
-  //
-  // The steady budget is the one that directly determines "does drag
-  // feel smooth". Anything above ~20 ms will show as perceptible lag
-  // during a 60 Hz mouse-move stream.
-  EXPECT_LT(steadyAvgMs, 20.0) << "steady-state drag average is above 20 ms - this is the "
-                                  "interactive-feel budget; >20 ms shows as perceptible lag";
-  EXPECT_LT(steadyMaxMs, 50.0) << "a single steady-state drag frame spiked above 50 ms";
+  // Runner-speed-invariant fast-path work-count assertions: every steady-state
+  // drag frame must stay on the translation-only fast path with zero slow-path
+  // dirty fallbacks, zero cached-tile re-rasterizations, and zero main-compose
+  // passes.
+  EXPECT_EQ(steadyFastPathFrames, static_cast<uint64_t>(kSteadyFrames))
+      << "every steady-state drag frame must take the compositor fast path";
+  EXPECT_EQ(steadySlowPathFrames, 0u)
+      << "steady-state drag must not fall through to slow-path dirty re-rasterization";
+  EXPECT_EQ(steadyCachedTileCount, 0) << "steady-state drag must not re-rasterize cached tiles";
+  EXPECT_EQ(steadyMainComposeCount, 0)
+      << "skip-main-compose should avoid main-renderer draws during steady-state drag";
+
+  // Recorded hosted runs read 0.45-12 ms across 13/14 runs, with a single
+  // 65.5 ms OS/VM scheduling spike in 1/14 runs that tripped the previous raw
+  // 50 ms single-sample gate. Gate instead on:
+  //   1. Trimmed steady-state average (`steadyTrimmedAvgMs`, excluding the
+  //      single worst frame so one permitted VM preemption spike cannot fail
+  //      the average gate) against a floored in-process calibration budget
+  //      `max(10 ms, cold * 0.10)` and the 20 ms absolute interactive ceiling.
+  //   2. Sustained p95 latency (`steadySecondMaxMs`, dropping the single worst
+  //      VM preemption spike out of 20 frames): rejects sustained drag slowdown
+  //      while ignoring one scheduler hiccup.
+  //   3. Calibrated single-frame ceiling (`max(120 ms, cold * 0.25)`): bounds
+  //      the excluded max spike with ~1.8x margin over the recorded 65.5 ms
+  //      hosted preemption reading while still catching a full slow-path
+  //      re-rasterize.
+  ASSERT_GT(coldRenderMs, 0.0);
+  const double steadyAvgBudgetMs = std::max(10.0, coldRenderMs * 0.10);
+  EXPECT_LT(steadyTrimmedAvgMs, steadyAvgBudgetMs)
+      << "steady-state drag trimmed average (" << steadyTrimmedAvgMs
+      << " ms) exceeded calibrated budget (" << steadyAvgBudgetMs << " ms, cold=" << coldRenderMs
+      << " ms)";
+  EXPECT_LT(steadyTrimmedAvgMs, 20.0)
+      << "steady-state drag trimmed average exceeded 20 ms interactive-feel budget (cold="
+      << coldRenderMs << " ms)";
+  const double steadySecondMaxBudgetMs = std::max(35.0, coldRenderMs * 0.10);
+  EXPECT_LT(steadySecondMaxMs, steadySecondMaxBudgetMs)
+      << "sustained steady-state drag latency (2nd-highest of " << kSteadyFrames
+      << " frames) exceeded calibrated p95 budget (cold=" << coldRenderMs << " ms)";
+  const double steadyMaxBudgetMs = std::max(120.0, coldRenderMs * 0.25);
+  EXPECT_LT(steadyMaxMs, steadyMaxBudgetMs)
+      << "single steady-state drag frame exceeded calibrated ceiling (cold=" << coldRenderMs
+      << " ms)";
 
   // First-drag-frame and post-reset budgets are deliberately permissive
   // in v1 - these failures are known-expensive. Tighten them as fixes
