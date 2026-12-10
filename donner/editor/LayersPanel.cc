@@ -20,6 +20,7 @@
 #include "donner/editor/ImGuiIncludes.h"
 #include "donner/editor/LockState.h"
 #include "donner/editor/SerialRenderer.h"
+#include "donner/editor/ShapeClipboardCommands.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/properties/PropertyRegistry.h"
@@ -253,6 +254,31 @@ bool DrawFooterButton(const char* id, LayerAffordanceIcon icon, bool enabled, co
     ImGui::SetTooltip("%s", tooltip);
   }
   return clicked && enabled;
+}
+
+/// Whether Duplicate applies to @p selection, with the reason when it does not.
+GroupOperationAvailability DuplicateAvailability(const std::vector<svg::SVGElement>& selection,
+                                                 bool holdsRoot) {
+  if (holdsRoot) {
+    return {.canApply = false, .reason = "The document root cannot be duplicated."};
+  }
+  if (!std::ranges::all_of(selection, CanCloneElement)) {
+    return {.canApply = false,
+            .reason = "Filter primitives and animations cannot be duplicated on their own."};
+  }
+  return {.canApply = true};
+}
+
+/// Draw a menu item for an action with @p availability. A disabled item explains why with its
+/// refusal reason as the tooltip, using the same text as the menu bar. Returns true when clicked.
+bool AvailabilityMenuItem(const char* label, const char* shortcut,
+                          const GroupOperationAvailability& availability) {
+  const bool clicked = ImGui::MenuItem(label, shortcut, false, availability.canApply);
+  if (!availability.canApply && !availability.reason.empty() &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", availability.reason.c_str());
+  }
+  return clicked;
 }
 
 /// The nearest `<g>` or `<svg>` ancestor of @p row's element, or the element itself when the row
@@ -685,7 +711,7 @@ LayersPanel::SelectionActions LayersPanel::selectionActions(const EditorApp& app
     const svg::SVGElement root = app.document().document().svgElement();
     const bool holdsRoot = std::ranges::find(selection, root) != selection.end();
     actions.canDelete = !holdsRoot || selection.size() > 1u;
-    actions.canDuplicate = !holdsRoot;
+    actions.duplicate = DuplicateAvailability(selection, holdsRoot);
   }
   actions.group = app.groupSelectionAvailability();
   actions.ungroup = app.ungroupSelectionAvailability();
@@ -769,7 +795,7 @@ bool LayersPanel::handleAddLayer(EditorApp& app) {
 }
 
 bool LayersPanel::handleDuplicateSelection(EditorApp& app) {
-  if (!selectionActions(app).canDuplicate || refuseIfSelectionLocked(app) ||
+  if (!selectionActions(app).duplicate.canApply || refuseIfSelectionLocked(app) ||
       !app.duplicateSelection()) {
     return false;
   }
@@ -1375,27 +1401,18 @@ void LayersPanel::renderArrangeItems(EditorApp* liveApp, std::size_t rowIndex) {
 void LayersPanel::renderSelectionEditItems(EditorApp* liveApp) {
   const SelectionActions actions =
       liveApp != nullptr ? selectionActions(*liveApp) : SelectionActions{};
-  if (ImGui::MenuItem("Duplicate", nullptr, false, actions.canDuplicate) && liveApp != nullptr) {
+  if (AvailabilityMenuItem("Duplicate", nullptr, actions.duplicate) && liveApp != nullptr) {
     std::ignore = handleDuplicateSelection(*liveApp);
   }
-  renderGroupMenuItem(liveApp, "Group", "Cmd+G", actions.group, /*ungroup=*/false);
-  renderGroupMenuItem(liveApp, "Ungroup", "Cmd+Shift+G", actions.ungroup, /*ungroup=*/true);
+  if (AvailabilityMenuItem("Group", "Cmd+G", actions.group) && liveApp != nullptr) {
+    std::ignore = handleGroupSelection(*liveApp, /*ungroup=*/false);
+  }
+  if (AvailabilityMenuItem("Ungroup", "Cmd+Shift+G", actions.ungroup) && liveApp != nullptr) {
+    std::ignore = handleGroupSelection(*liveApp, /*ungroup=*/true);
+  }
   ImGui::Separator();
   if (ImGui::MenuItem("Delete", "Delete", false, actions.canDelete) && liveApp != nullptr) {
     std::ignore = requestDeleteSelection(*liveApp);
-  }
-}
-
-void LayersPanel::renderGroupMenuItem(EditorApp* liveApp, const char* label, const char* shortcut,
-                                      const GroupOperationAvailability& availability,
-                                      bool ungroup) {
-  if (ImGui::MenuItem(label, shortcut, false, availability.canApply) && liveApp != nullptr) {
-    std::ignore = handleGroupSelection(*liveApp, ungroup);
-  }
-  // A disabled item explains why, using the same reason text as the menu bar.
-  if (!availability.canApply && !availability.reason.empty() &&
-      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip("%s", availability.reason.c_str());
   }
 }
 

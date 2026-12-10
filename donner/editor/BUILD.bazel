@@ -2101,6 +2101,7 @@ donner_cc_library(
         ":layer_tree_model",
         ":lock_state",
         ":serial_renderer",
+        ":shape_clipboard_commands",
         "//donner/base",
         "//donner/svg",
         "//donner/svg/renderer",

@@ -1139,16 +1139,50 @@ PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPa
   return result;
 }
 
+namespace {
+
+/// Create a typed element for the SVG tag \p tagName in \p document, when its type has a
+/// standalone factory. The experimental-element setting is not exposed by the document, and no
+/// element type is experimental today, so experimental types are treated as unknown.
+std::optional<svg::SVGElement> CreateStandaloneElement(svg::SVGDocument& document,
+                                                       std::string_view tagName) {
+  std::optional<svg::SVGElement> element;
+  svg::details::ElementFactory::VisitType(
+      tagName, /*experimentalElementsEnabled=*/false, [&]<typename ElementT>() {
+        if constexpr (requires { ElementT::Create(document); }) {
+          element = ElementT::Create(document);
+        }
+      });
+  return element;
+}
+
+}  // namespace
+
+bool CanCloneElement(const svg::SVGElement& element) {
+  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(element.entityHandle());
+  if (!node.has_value() || !node->tagName().namespacePrefix.empty()) {
+    return false;
+  }
+  bool hasFactory = false;
+  svg::details::ElementFactory::VisitType(
+      std::string_view(node->tagName().name), /*experimentalElementsEnabled=*/false,
+      [&]<typename ElementT>() {
+        hasFactory = requires(svg::SVGDocument& document) { ElementT::Create(document); };
+      });
+  return hasFactory;
+}
+
 std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
     svg::SVGDocument& document, std::span<const svg::SVGElement> originals) {
   [[maybe_unused]] svg::DocumentWriteAccess writeAccess = document.writeAccess();
+  // Check every original before creating anything, so a refusal leaves no detached copies.
+  if (!std::ranges::all_of(originals, CanCloneElement)) {
+    return {};
+  }
   std::vector<std::optional<xml::XMLNode>> sourceNodes;
   sourceNodes.reserve(originals.size());
   for (const svg::SVGElement& original : originals) {
     sourceNodes.push_back(xml::XMLNode::TryCast(original.entityHandle()));
-    if (!sourceNodes.back().has_value()) {
-      return {};
-    }
   }
 
   VectorSet<std::string> existingIds;
@@ -1168,25 +1202,12 @@ std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
     // its entity, so it can be inserted with SVGDocument::insertElement. Descendants stay raw XML
     // and are built into elements when the copy is inserted.
     const xml::XMLQualifiedNameRef tagName = sourceNode->tagName();
-    std::optional<svg::SVGElement> clone;
-    if (tagName.namespacePrefix.empty()) {
-      svg::details::ElementFactory::VisitType(
-          std::string_view(tagName.name), /*experimentalElementsEnabled=*/false,
-          [&]<typename ElementT>() {
-            // Filter primitives and animation elements have no standalone factory; they are never
-            // Layers rows, so they are not duplicated on their own.
-            if constexpr (requires { ElementT::Create(document); }) {
-              clone = ElementT::Create(document);
-            }
-          });
-    }
-    if (!clone.has_value()) {
-      return {};
-    }
+    const svg::SVGElement clone =
+        *CreateStandaloneElement(document, std::string_view(tagName.name));
     xml::XMLNode cloneNode =
-        xml::XMLNode::CreateElementNodeOn(destXml, clone->entityHandle(), tagName);
+        xml::XMLNode::CreateElementNodeOn(destXml, clone.entityHandle(), tagName);
     copyElementContentsWithRenames(destXml, *sourceNode, cloneNode, renames);
-    clones.push_back(*clone);
+    clones.push_back(clone);
   }
   return clones;
 }

@@ -116,11 +116,20 @@ struct PasteShapesResult {
 /// are not attached; insert each one with `SVGDocument::insertElement` (normally through an
 /// `InsertElement` editor command) to add it to the document.
 ///
+/// Every original is checked with \ref CanCloneElement before any copy is created, so a refusal
+/// leaves nothing behind in the document.
+///
 /// @param document Document that owns \p originals; the copies are created in it.
-/// @param originals Elements to copy. Each must have an XML node.
-/// @returns One detached copy per original in the same order, or an empty vector when any
-///   original has no XML node.
+/// @param originals Elements to copy.
+/// @returns One detached copy per original in the same order, or an empty vector, with nothing
+///   created, when any original fails \ref CanCloneElement.
 [[nodiscard]] std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
     svg::SVGDocument& document, std::span<const svg::SVGElement> originals);
+
+/// Whether \ref CloneElementsWithUniqueIds can copy \p element: it has an XML node and its tag
+/// names an SVG element type with a standalone factory. Filter primitives and animation elements
+/// have none (they only exist inside their parent effect or target), so they cannot be duplicated
+/// on their own.
+[[nodiscard]] bool CanCloneElement(const svg::SVGElement& element);
 
 }  // namespace donner::editor

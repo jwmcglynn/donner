@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "donner/base/EcsRegistry.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/editor/ShapeClipboardCommands.h"
@@ -794,6 +795,22 @@ TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsInsertsCopiesThatFollowTheirO
       << "a reference to an id inside the copy follows the copy";
   EXPECT_EQ(copiedRect->getAttribute("stroke"), RcString("url(#outside)"))
       << "a reference to an element outside the copy stays";
+}
+
+TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsRefusesWithoutLeavingAnyCopyBehind) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <rect id="r" width="10" height="10"/>
+  <filter id="f"><feFlood id="flood"/></filter>
+</svg>)svg");
+  const std::vector<svg::SVGElement> originals = Select(document, {"r", "flood"});
+  EXPECT_TRUE(CanCloneElement(originals[0]));
+  EXPECT_FALSE(CanCloneElement(originals[1])) << "a filter primitive has no standalone factory";
+
+  Registry& registry = *document.svgElement().entityHandle().registry();
+  const std::size_t entitiesBefore = registry.storage<Entity>().size();
+  EXPECT_THAT(CloneElementsWithUniqueIds(document, originals), ::testing::IsEmpty());
+  EXPECT_EQ(registry.storage<Entity>().size(), entitiesBefore)
+      << "the rect is not copied before the filter primitive is refused";
 }
 
 TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsNeverGivesTwoCopiesTheSameId) {

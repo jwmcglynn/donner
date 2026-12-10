@@ -331,8 +331,9 @@ public:
   struct SelectionActions {
     /// Delete is offered: the selection holds an element other than the document root.
     bool canDelete = false;
-    /// Duplicate is offered: the selection is non-empty and does not hold the document root.
-    bool canDuplicate = false;
+    /// Whether Duplicate applies: the selection is non-empty, does not hold the document root,
+    /// and holds only element types that can be copied on their own. Carries the reason when not.
+    GroupOperationAvailability duplicate;
     /// Whether Group applies, with the reason when it does not.
     GroupOperationAvailability group;
     /// Whether Ungroup applies, with the reason when it does not.
@@ -539,9 +540,6 @@ private:
   void renderArrangeItems(EditorApp* liveApp, std::size_t rowIndex);
   void renderSelectionEditItems(EditorApp* liveApp);
 
-  /// Draw a Group or Ungroup menu item, with its refusal reason as the disabled tooltip.
-  void renderGroupMenuItem(EditorApp* liveApp, const char* label, const char* shortcut,
-                           const GroupOperationAvailability& availability, bool ungroup);
 
   /// Find the model index of the row with @p stableId, or std::nullopt.
   [[nodiscard]] std::optional<std::size_t> rowIndexForStableId(std::uint64_t stableId) const;

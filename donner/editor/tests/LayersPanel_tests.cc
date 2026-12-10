@@ -2708,18 +2708,39 @@ TEST(LayersPanelEditTest, SelectionActionsFollowTheSelection) {
 
   LayersPanel::SelectionActions actions = LayersPanel::selectionActions(app);
   EXPECT_FALSE(actions.canDelete);
-  EXPECT_FALSE(actions.canDuplicate);
+  EXPECT_FALSE(actions.duplicate.canApply);
 
   const svg::SVGElement root = app.document().document().svgElement();
   app.setSelection(root);
   actions = LayersPanel::selectionActions(app);
   EXPECT_FALSE(actions.canDelete) << "the document root is never deleted";
-  EXPECT_FALSE(actions.canDuplicate);
+  EXPECT_FALSE(actions.duplicate.canApply);
 
   ClickRow(panel, app, "leaf");
   actions = LayersPanel::selectionActions(app);
   EXPECT_TRUE(actions.canDelete);
-  EXPECT_TRUE(actions.canDuplicate);
+  EXPECT_TRUE(actions.duplicate.canApply);
+}
+
+TEST(LayersPanelEditTest, DuplicateIsRefusedWithAReasonForElementsWithoutAFactory) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <filter id="f"><feFlood id="flood"/></filter>
+      <rect id="r" width="10" height="10"/>
+    </svg>)svg"));
+  const std::optional<svg::SVGElement> flood = app.document().document().querySelector("#flood");
+  ASSERT_TRUE(flood.has_value());
+  app.setSelection(*flood);
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+
+  const LayersPanel::SelectionActions actions = LayersPanel::selectionActions(app);
+  EXPECT_FALSE(actions.duplicate.canApply);
+  EXPECT_THAT(actions.duplicate.reason, ::testing::HasSubstr("cannot be duplicated"))
+      << "the disabled menu item shows the reason as its tooltip";
+  EXPECT_FALSE(panel.handleDuplicateSelection(app));
+  EXPECT_FALSE(app.duplicateSelection());
+  EXPECT_FALSE(panel.consumeQueuedMutation()) << "nothing was queued";
 }
 
 TEST(LayersPanelEditTest, DeleteRemovesSelectedRowsAsOneUndoStepThatRestoresTheSelection) {
