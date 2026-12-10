@@ -1359,37 +1359,22 @@ Vector2d EditorControlSession::currentRecordingScreenPoint(const Vector2d& docum
 }
 
 bool EditorControlSession::setActiveToolForReplay(std::string_view tool, std::string* error) {
-  if (tool == "select") {
-    if (activeReplayTool_ == ActiveReplayTool::Pen && penTool_.commitOpenPath(app_)) {
-      (void)app_.flushFrame();
-      syncSourceTextFromDocumentIfChanged();
-    }
-    if (activeReplayTool_ == ActiveReplayTool::Text && textTool_.commit(app_)) {
-      (void)app_.flushFrame();
-      syncSourceTextFromDocumentIfChanged();
-    }
-    activeReplayTool_ = ActiveReplayTool::Select;
-    return true;
+  const std::optional<ToolId> next = ToolIdForReplayName(tool);
+  if (!next.has_value()) {
+    *error = "tool must be " + ReplayToolNameListText();
+    return false;
   }
-  if (tool == "pen") {
-    if (activeReplayTool_ == ActiveReplayTool::Text && textTool_.commit(app_)) {
-      (void)app_.flushFrame();
-      syncSourceTextFromDocumentIfChanged();
-    }
-    activeReplayTool_ = ActiveReplayTool::Pen;
-    return true;
+  // Leaving the pen or text tool finishes its session, as a toolbar tool switch does.
+  if (*next != ToolId::Pen && activeReplayTool_ == ToolId::Pen && penTool_.commitOpenPath(app_)) {
+    (void)app_.flushFrame();
+    syncSourceTextFromDocumentIfChanged();
   }
-  if (tool == "text") {
-    if (activeReplayTool_ == ActiveReplayTool::Pen && penTool_.commitOpenPath(app_)) {
-      (void)app_.flushFrame();
-      syncSourceTextFromDocumentIfChanged();
-    }
-    activeReplayTool_ = ActiveReplayTool::Text;
-    return true;
+  if (*next != ToolId::Text && activeReplayTool_ == ToolId::Text && textTool_.commit(app_)) {
+    (void)app_.flushFrame();
+    syncSourceTextFromDocumentIfChanged();
   }
-
-  *error = "tool must be 'select', 'pen', or 'text'";
-  return false;
+  activeReplayTool_ = *next;
+  return true;
 }
 
 bool EditorControlSession::applyStylePropertyForReplay(std::string_view propertyName,
@@ -1422,9 +1407,9 @@ bool EditorControlSession::applyReproAction(const repro::ReproAction& action, st
 
 void EditorControlSession::replayMouseDown(const Vector2d& documentPoint,
                                            MouseModifiers modifiers) {
-  if (activeReplayTool_ == ActiveReplayTool::Pen) {
+  if (activeReplayTool_ == ToolId::Pen) {
     penTool_.onMouseDown(app_, documentPoint, modifiers);
-  } else if (activeReplayTool_ == ActiveReplayTool::Text) {
+  } else if (activeReplayTool_ == ToolId::Text) {
     textTool_.onMouseDown(app_, documentPoint, modifiers);
   } else if (!tryStartSelectedBoundsRedrag(documentPoint, modifiers)) {
     selectTool_->onMouseDown(app_, documentPoint, modifiers);
@@ -1455,9 +1440,9 @@ bool EditorControlSession::tryStartSelectedBoundsRedrag(const Vector2d& document
 
 void EditorControlSession::replayMouseMove(const Vector2d& documentPoint, bool buttonHeld,
                                            MouseModifiers modifiers) {
-  if (activeReplayTool_ == ActiveReplayTool::Pen) {
+  if (activeReplayTool_ == ToolId::Pen) {
     penTool_.onMouseMove(app_, documentPoint, buttonHeld, modifiers);
-  } else if (activeReplayTool_ == ActiveReplayTool::Text) {
+  } else if (activeReplayTool_ == ToolId::Text) {
     textTool_.onMouseMove(app_, documentPoint, buttonHeld);
   } else {
     selectTool_->onMouseMove(app_, documentPoint, buttonHeld, modifiers);
@@ -1465,9 +1450,9 @@ void EditorControlSession::replayMouseMove(const Vector2d& documentPoint, bool b
 }
 
 void EditorControlSession::replayMouseUp(const Vector2d& documentPoint) {
-  if (activeReplayTool_ == ActiveReplayTool::Pen) {
+  if (activeReplayTool_ == ToolId::Pen) {
     penTool_.onMouseUp(app_, documentPoint);
-  } else if (activeReplayTool_ == ActiveReplayTool::Text) {
+  } else if (activeReplayTool_ == ToolId::Text) {
     textTool_.onMouseUp(app_, documentPoint);
   } else {
     selectTool_->onMouseUp(app_, documentPoint);

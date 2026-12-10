@@ -197,7 +197,7 @@ bool EditorControlSession::loadCurrentSourceText(const LoadOptions& options,
   selectTool_ = std::make_unique<SelectTool>();
   penTool_.cancel();
   textTool_.cancel();
-  activeReplayTool_ = ActiveReplayTool::Select;
+  activeReplayTool_ = ToolId::Select;
   displayPresentation_ = CompositedPresentation{};
   displayTextures_.reset();
   rnrRecording_ = RnrRecordingState{};

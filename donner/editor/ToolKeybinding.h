@@ -1,28 +1,18 @@
 #pragma once
 /// @file
 ///
-/// Canonical editor tool identity plus its industry-standard single-key
-/// shortcut and display label. Kept as a tiny pure header (no ImGui, no
-/// `EditorShell`) so the toolbar tooltip text and the keyboard shortcut handler
-/// share one source of truth and the mapping can be unit-tested without a live
-/// ImGui/GL context.
+/// Display label and single-key shortcut of each editor tool, and the palette's primary tools,
+/// as views of the tool table in `ToolDescriptor.h`. Pure header (no ImGui, no `EditorShell`), so
+/// the toolbar tooltip text and the keyboard shortcut handler share one source of truth that is
+/// unit-testable without a live ImGui/GL context.
 
 #include <array>
-#include <cstdint>
+#include <cstddef>
 #include <string_view>
 
-namespace donner::editor {
+#include "donner/editor/ToolDescriptor.h"
 
-/// The editor's interactive tools. Mirrors `EditorShell::ActiveTool` one-to-one;
-/// kept as a standalone enum so the keybinding mapping is testable in isolation.
-enum class ToolId : std::uint8_t {
-  Select,        ///< Group-aware selection tool.
-  DirectSelect,  ///< Select individual shapes through groups.
-  Pen,           ///< Pen (path) tool.
-  Text,          ///< Type / Text tool.
-  Eyedropper,    ///< Document pixel picker.
-  Bone,          ///< Bone rigging tool.
-};
+namespace donner::editor {
 
 /// Display label and single-key shortcut for a tool. `key` is the binding
 /// design-tool users expect (Selection = V, Pen = P, Type = T); `label` is the tool's
@@ -32,22 +22,20 @@ struct ToolKeybinding {
   char key = '\0';         //!< Single-character keyboard binding, or zero when none is assigned.
 };
 
-/// Top-level palette slots. Selection also hosts X-ray Selection in its flyout.
-inline constexpr std::array<ToolId, 5> kToolbarTools = {
-    ToolId::Select, ToolId::Pen, ToolId::Text, ToolId::Eyedropper, ToolId::Bone,
-};
+/// The tool each palette slot shows first, in palette order. Selection also hosts X-ray
+/// Selection in its flyout.
+inline constexpr std::array<ToolId, kToolbarSlotCount> kToolbarTools = [] {
+  std::array<ToolId, kToolbarSlotCount> tools{};
+  for (const ToolbarSlotDescriptor& slot : kToolbarSlots) {
+    tools[static_cast<std::size_t>(slot.slot)] = PrimaryToolForSlot(slot.slot);
+  }
+  return tools;
+}();
 
 /// Map a tool to its display label and standard shortcut key.
 [[nodiscard]] constexpr ToolKeybinding KeybindingForTool(ToolId tool) {
-  switch (tool) {
-    case ToolId::Select: return ToolKeybinding{"Selection", 'V'};
-    case ToolId::DirectSelect: return ToolKeybinding{"X-ray Selection", 'A'};
-    case ToolId::Pen: return ToolKeybinding{"Pen", 'P'};
-    case ToolId::Text: return ToolKeybinding{"Type", 'T'};
-    case ToolId::Eyedropper: return ToolKeybinding{"Eyedropper", 'I'};
-    case ToolId::Bone: return ToolKeybinding{"Bone", 'B'};
-  }
-  return ToolKeybinding{"", '\0'};
+  const ToolDescriptor& descriptor = DescriptorForTool(tool);
+  return ToolKeybinding{descriptor.displayName, descriptor.shortcut};
 }
 
 }  // namespace donner::editor

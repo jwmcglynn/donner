@@ -1859,27 +1859,27 @@ public:
   }
 
   static bool ActiveToolIsDirectSelect(const EditorShell& shell) {
-    return shell.activeTool_ == EditorShell::ActiveTool::DirectSelect;
+    return shell.activeTool_ == ToolId::DirectSelect;
   }
 
   static bool ActiveToolIsSelect(const EditorShell& shell) {
-    return shell.activeTool_ == EditorShell::ActiveTool::Select;
+    return shell.activeTool_ == ToolId::Select;
   }
 
   static bool ActiveToolIsPen(const EditorShell& shell) {
-    return shell.activeTool_ == EditorShell::ActiveTool::Pen;
+    return shell.activeTool_ == ToolId::Pen;
   }
 
   static bool ActiveToolIsText(const EditorShell& shell) {
-    return shell.activeTool_ == EditorShell::ActiveTool::Text;
+    return shell.activeTool_ == ToolId::Text;
   }
 
   static bool ActiveToolIsEyedropper(const EditorShell& shell) {
-    return shell.activeTool_ == EditorShell::ActiveTool::Eyedropper;
+    return shell.activeTool_ == ToolId::Eyedropper;
   }
 
   static bool ActiveToolIsBone(const EditorShell& shell) {
-    return shell.activeTool_ == EditorShell::ActiveTool::Bone;
+    return shell.activeTool_ == ToolId::Bone;
   }
 
   static bool ArmEyedropper(EditorShell& shell, bool stroke) {

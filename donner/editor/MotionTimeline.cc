@@ -991,7 +991,7 @@ void EditorShell::renderMotionTransport(float width, float top, const MotionLaye
     DrawRigToggle(cursorX, head, showMotionRig_);
     cursorX += 38.0f;
   }
-  DrawMotionFrameStatus(width, cursorX, head, motionFrame_, activeTool_ == ActiveTool::Bone,
+  DrawMotionFrameStatus(width, cursorX, head, motionFrame_, activeTool_ == ToolId::Bone,
                         motionLoop_);
 }
 

@@ -12,7 +12,12 @@
 /// `donner::editor::ViewportState`, so tools are insulated from the
 /// viewport / pan / zoom state.
 
+#include <cstdint>
+#include <optional>
+
+#include "donner/base/Path.h"
 #include "donner/base/Vector2.h"
+#include "donner/editor/EditorCursor.h"
 
 namespace donner::editor {
 
@@ -39,9 +44,36 @@ struct MouseModifiers {
   double pixelsPerDocUnit = 1.0;
 };
 
+/// Keys the editor offers to the active tool before applying its own shortcut for the key.
+enum class ToolKey : std::uint8_t {
+  Enter,   ///< Return or keypad Enter.
+  Escape,  ///< Escape.
+  Delete,  ///< Delete or Backspace.
+};
+
+/// Outcome of \ref Tool::onKeyDown.
+enum class ToolKeyResult : std::uint8_t {
+  Ignored,              ///< Not consumed; the editor applies its own handling for the key.
+  Handled,              ///< Consumed without queuing a document mutation.
+  HandledWithMutation,  ///< Consumed; the editor flushes the queued mutation and its overlay.
+};
+
+/// Transient on-canvas feedback a tool asks the editor to draw through Donner's overlay
+/// renderer, in document coordinates. Previews never mutate the document.
+struct ToolPreview {
+  /// Outline of what the next click would create, if any.
+  std::optional<Path> path;
+  /// Point to highlight as the target of the next click, if any (for example the anchor a click
+  /// would close the path on).
+  std::optional<Vector2d> targetPoint;
+};
+
 /// Abstract editor pointer tool. Implementations are stateless across
 /// document load (the editor recreates them on document change is fine
 /// since `Tool` instances are cheap), but may carry per-drag state.
+///
+/// Beyond the pointer events, the editor queries the active tool through hooks whose default
+/// implementations do nothing: \ref onKeyDown, \ref cancel, \ref hoverCursor and \ref preview.
 class Tool {
 public:
   Tool() = default;
@@ -67,6 +99,49 @@ public:
 
   /// Mouse button was released at `documentPoint`.
   virtual void onMouseUp(EditorApp& editor, const Vector2d& documentPoint) = 0;
+
+  /// A key was pressed while this tool is active, before the editor applies its own handling for
+  /// that key.
+  ///
+  /// @param editor Editor state and mutation queue.
+  /// @param key The pressed key.
+  /// @return Whether the tool consumed the key, and whether it queued a document mutation.
+  virtual ToolKeyResult onKeyDown(EditorApp& editor, ToolKey key) {
+    (void)editor;
+    (void)key;
+    return ToolKeyResult::Ignored;
+  }
+
+  /// Abandon any in-progress gesture without touching the document. The editor calls this when
+  /// the document is replaced, so no gesture state outlives the document it referred to.
+  virtual void cancel() {}
+
+  /// The cursor the pointer at `documentPoint` calls for, or nullopt when the tool has no
+  /// opinion and the editor keeps its own cursor choice.
+  ///
+  /// @param editor Editor state, read-only.
+  /// @param documentPoint Pointer location in SVG document coordinates.
+  /// @param modifiers Modifier-key state for the hover.
+  [[nodiscard]] virtual std::optional<EditorCursor> hoverCursor(
+      const EditorApp& editor, const Vector2d& documentPoint,
+      const MouseModifiers& modifiers) const {
+    (void)editor;
+    (void)documentPoint;
+    (void)modifiers;
+    return std::nullopt;
+  }
+
+  /// Hover preview for the pointer at `documentPoint` while no button is held, or nullopt to
+  /// show none.
+  ///
+  /// @param documentPoint Pointer location in SVG document coordinates.
+  /// @param modifiers Modifier-key state for the hover.
+  [[nodiscard]] virtual std::optional<ToolPreview> preview(const Vector2d& documentPoint,
+                                                           const MouseModifiers& modifiers) const {
+    (void)documentPoint;
+    (void)modifiers;
+    return std::nullopt;
+  }
 };
 
 }  // namespace donner::editor

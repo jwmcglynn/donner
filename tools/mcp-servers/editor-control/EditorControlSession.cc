@@ -428,7 +428,7 @@ json EditorControlSession::toolList(ToolProfile profile) {
                 {
                     {"tool",
                      {{"type", "string"},
-                      {"enum", json::array({"select", "pen", "text"})},
+                      {"enum", ReplayToolNamesJson()},
                       {"description", "Canvas tool to activate."}}},
                 }},
                {"required", json::array({"tool"})},

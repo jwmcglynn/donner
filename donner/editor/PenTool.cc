@@ -1276,4 +1276,41 @@ void PenTool::finalize(EditorApp& editor) {
   cancel();
 }
 
+ToolKeyResult PenTool::onKeyDown(EditorApp& editor, ToolKey key) {
+  if (!isDrafting()) {
+    return ToolKeyResult::Ignored;
+  }
+  switch (key) {
+    case ToolKey::Enter:
+      // Enter commits the in-progress open path without closing it.
+      commitOpenPath(editor);
+      return ToolKeyResult::HandledWithMutation;
+    case ToolKey::Escape:
+      // Escape commits like Enter, and undo is the discard mechanism. A draft with fewer than two
+      // anchors has no committable segment, so it is discarded, restoring the document and undo
+      // stack to the pre-pen baseline.
+      if (!commitOpenPath(editor)) {
+        cancel(editor);
+      }
+      return ToolKeyResult::HandledWithMutation;
+    case ToolKey::Delete:
+      // The draft path is the selection, so the key must not fall through to delete-selection.
+      return removeLastAnchor(editor) ? ToolKeyResult::HandledWithMutation
+                                      : ToolKeyResult::Handled;
+  }
+  return ToolKeyResult::Ignored;
+}
+
+std::optional<ToolPreview> PenTool::preview(const Vector2d& documentPoint,
+                                            const MouseModifiers& modifiers) const {
+  if (!isDrafting() || isDraggingAnchor()) {
+    return std::nullopt;
+  }
+  return ToolPreview{
+      .path = previewSegmentPath(documentPoint, modifiers),
+      .targetPoint = wouldCloseAt(documentPoint, modifiers) ? std::make_optional(startPoint_)
+                                                            : std::nullopt,
+  };
+}
+
 }  // namespace donner::editor

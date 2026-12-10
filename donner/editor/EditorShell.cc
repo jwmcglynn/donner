@@ -2006,7 +2006,7 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
   // Caret blink: wake at the next visibility flip while a text session is
   // editing. The flip only re-pushes the caret chrome and recaptures the
   // overlay snapshot; it never schedules a content render.
-  if (activeTool_ == ActiveTool::Text) {
+  if (activeTool_ == ToolId::Text) {
     includeWake(textTool_.nextCaretBlinkWakeSeconds());
     includeWake(textTool_.nextPointFrameFadeWakeSeconds());
   }
@@ -2118,27 +2118,8 @@ repro::ReplayInputFrameCost EditorShell::estimateReplayInputCostForTesting(
 void EditorShell::applyReplayActionForTesting(const repro::ReproAction& action) {
   switch (action.kind) {
     case repro::ReproAction::Kind::SetActiveTool:
-      if (action.tool == "select") {
-        if (penTool_.commitOpenPath(app_)) {
-          flushQueuedMutationAndRefreshOverlay();
-        }
-        if (textTool_.commit(app_)) {
-          refreshAfterToolDrivenFlush();
-        }
-        cancelEyedropper(false);
-        activeTool_ = ActiveTool::Select;
-      } else if (action.tool == "pen") {
-        if (textTool_.commit(app_)) {
-          refreshAfterToolDrivenFlush();
-        }
-        cancelEyedropper(false);
-        activeTool_ = ActiveTool::Pen;
-      } else if (action.tool == "text") {
-        if (penTool_.commitOpenPath(app_)) {
-          flushQueuedMutationAndRefreshOverlay();
-        }
-        cancelEyedropper(false);
-        activeTool_ = ActiveTool::Text;
+      if (const std::optional<ToolId> tool = ToolIdForReplayName(action.tool)) {
+        activateTool(*tool);
       }
       break;
     case repro::ReproAction::Kind::SetStyleProperty:
@@ -2337,7 +2318,7 @@ void EditorShell::refreshSelectionAfterPointerInput() {
 }
 
 bool EditorShell::replayTextPointerIsActive() const {
-  return activeTool_ == ActiveTool::Text &&
+  return activeTool_ == ToolId::Text &&
          (textTool_.isDraggingBox() || textTool_.isAdjustingFrame() || textTool_.isSelectingText());
 }
 
@@ -2360,10 +2341,10 @@ void EditorShell::applyReplayHitSelection(const EditorShellDocumentReplayInput& 
 
 void EditorShell::applyReplayPointerPress(const EditorShellDocumentReplayInput& input) {
   lastPostedScreenPoint_.reset();
-  if (activeTool_ == ActiveTool::Pen) {
+  if (activeTool_ == ToolId::Pen) {
     penTool_.onMouseDown(app_, input.documentPoint, input.modifiers);
     flushQueuedMutationAndRefreshOverlay();
-  } else if (activeTool_ == ActiveTool::Text) {
+  } else if (activeTool_ == ToolId::Text) {
     textTool_.onMouseDown(app_, input.documentPoint, input.modifiers);
     flushQueuedMutationAndRefreshOverlay();
   } else if (!tryBeginTextEditingFromSelectDoubleClick(input.documentPoint, input.modifiers)) {
@@ -2373,7 +2354,7 @@ void EditorShell::applyReplayPointerPress(const EditorShellDocumentReplayInput& 
 }
 
 void EditorShell::applyReplayPointerMove(const EditorShellDocumentReplayInput& input) {
-  if (input.leftMouseDown && activeTool_ == ActiveTool::Pen && penTool_.isDraggingAnchor()) {
+  if (input.leftMouseDown && activeTool_ == ToolId::Pen && penTool_.isDraggingAnchor()) {
     movePenPointer(input.documentPoint, input.modifiers);
   } else if (input.leftMouseDown && replayTextPointerIsActive()) {
     moveReplayTextPointer(input);
@@ -2400,7 +2381,7 @@ void EditorShell::moveReplayTextPointer(const EditorShellDocumentReplayInput& in
 }
 
 void EditorShell::applyReplayPointerRelease(const EditorShellDocumentReplayInput& input) {
-  if (activeTool_ == ActiveTool::Text &&
+  if (activeTool_ == ToolId::Text &&
       (textTool_.isDraggingBox() || textTool_.isAdjustingFrame() || textTool_.isSelectingText())) {
     const bool selectingText = textTool_.isSelectingText();
     textTool_.onMouseUp(app_, input.documentPoint);
@@ -2409,7 +2390,7 @@ void EditorShell::applyReplayPointerRelease(const EditorShellDocumentReplayInput
     }
     return;
   }
-  if (activeTool_ == ActiveTool::Pen) {
+  if (activeTool_ == ToolId::Pen) {
     if (renderCoordinator_.renderWorker().isBusy()) {
       penTool_.deferMouseUp(app_, input.documentPoint);
     } else {
@@ -2446,17 +2427,16 @@ void EditorShell::releaseReplaySelectionPointer(const EditorShellDocumentReplayI
   refreshSelectionAfterPointerInput();
 }
 
-void EditorShell::updateReplayPenChrome(const EditorShellDocumentReplayInput& input) {
-  // Pen hover chrome for document-space input (replay and thin-client paths;
+void EditorShell::updateReplayToolPreview(const EditorShellDocumentReplayInput& input) {
+  // Tool hover preview for document-space input (replay and thin-client paths;
   // the live editor computes the same thing from the ImGui pointer in
   // renderRenderPane, which this later-queued input overrides).
-  if (activeTool_ == ActiveTool::Pen && penTool_.isDrafting() && !input.leftMouseDown &&
-      !penTool_.isDraggingAnchor()) {
-    renderCoordinator_.setPenHoverChrome(
-        penTool_.previewSegmentPath(input.documentPoint, input.modifiers),
-        penTool_.wouldCloseAt(input.documentPoint, input.modifiers)
-            ? std::make_optional(penTool_.draftStartPoint())
-            : std::nullopt);
+  const Tool* tool = toolObject(activeTool_);
+  if (tool == nullptr || input.leftMouseDown) {
+    return;
+  }
+  if (std::optional<ToolPreview> preview = tool->preview(input.documentPoint, input.modifiers)) {
+    renderCoordinator_.setPenHoverChrome(std::move(preview->path), preview->targetPoint);
   }
 }
 
@@ -2466,11 +2446,11 @@ void EditorShell::updateReplayTextChrome() {
   }
   // Text-editing chrome for document-space input, mirroring the live-pointer
   // update in renderRenderPane.
-  if (activeTool_ == ActiveTool::Text && textTool_.isDraggingBox()) {
+  if (activeTool_ == ToolId::Text && textTool_.isDraggingBox()) {
     renderCoordinator_.setTextEditingChrome(std::nullopt);
     renderCoordinator_.setTextBoxDragPreview(
         TextBoxDragPreviewFromTool(textTool_.dragPreviewChrome()));
-  } else if (activeTool_ == ActiveTool::Text && textTool_.isEditing()) {
+  } else if (activeTool_ == ToolId::Text && textTool_.isEditing()) {
     if (const auto textChrome = textTool_.editingChrome(app_); textChrome.has_value()) {
       renderCoordinator_.setTextEditingChrome(CapturedPresentation::TextEditing{
           .identity = textChrome->sourceIdentity,
@@ -2485,7 +2465,7 @@ void EditorShell::updateReplayTextChrome() {
           .selection = textChrome->selectionQuadsDoc});
     }
     renderCoordinator_.setTextBoxDragPreview(std::nullopt);
-  } else if (activeTool_ == ActiveTool::Text) {
+  } else if (activeTool_ == ToolId::Text) {
     renderCoordinator_.setTextEditingChrome(std::nullopt);
     renderCoordinator_.setTextBoxDragPreview(std::nullopt);
   }
@@ -2507,14 +2487,14 @@ void EditorShell::applyPendingDocumentSpaceReplayInputForTesting() {
     applyReplayPointerMove(input);
   }
   if (input.leftMouseReleased) {
-    const bool endsToolRelease = activeTool_ == ActiveTool::Pen ||
-                                 (activeTool_ == ActiveTool::Text && replayTextPointerIsActive());
+    const bool endsToolRelease = activeTool_ == ToolId::Pen ||
+                                 (activeTool_ == ToolId::Text && replayTextPointerIsActive());
     applyReplayPointerRelease(input);
     if (endsToolRelease) {
       return;
     }
   }
-  updateReplayPenChrome(input);
+  updateReplayToolPreview(input);
   updateReplayTextChrome();
 }
 
@@ -2823,8 +2803,7 @@ bool EditorShell::tryApplyGroupOperation(bool ungroup) {
 void EditorShell::resetPresentationForLoadedDocument(std::string_view canonicalSource) {
   xray_ = {};
   selectTool_.resetForLoadedDocument();
-  penTool_.cancel();
-  textTool_.cancel();
+  cancelToolGestures();
   resetFileDialogInput();
   animationPreview_ = false;
   clearMotionTimeline();
@@ -4298,7 +4277,7 @@ void EditorShell::handleGlobalShortcuts() {
   // global shortcut may fire underneath it (Backspace would otherwise
   // delete the text element being edited). An active ImGui text widget
   // (e.g. the inspector's font fields) keeps its own keyboard focus.
-  if (activeTool_ == ActiveTool::Text && textTool_.isEditing() && !anyPopupOpen &&
+  if (activeTool_ == ToolId::Text && textTool_.isEditing() && !anyPopupOpen &&
       !sourcePaneFocused && !ImGui::GetIO().WantTextInput) {
     handleTextEditingKeyboard();
     return;
@@ -4358,59 +4337,32 @@ void EditorShell::handleGlobalShortcuts() {
     toggleSourceFocusMode();
   }
 
-  if (handleEyedropperGlobalShortcut(sourcePaneFocused, anyPopupOpen, cmd)) {
+  if (handleEyedropperEscape(anyPopupOpen)) {
     return;
   }
 
-  handleSelectionToolShortcuts(sourcePaneFocused, anyPopupOpen, cmd);
+  handleToolShortcuts(sourcePaneFocused, anyPopupOpen, cmd);
 
-  if (!sourcePaneFocused && !anyPopupOpen && !cmd &&
-      ImGui::IsKeyPressed(ImGuiKey_P, /*repeat=*/false)) {
-    commitTextToolIfNeeded();
-    cancelEyedropper(false);
-    activeTool_ = ActiveTool::Pen;
-  }
-
-  if (!anyPopupOpen && !cmd && activeTool_ == ActiveTool::Pen && penTool_.isDrafting() &&
+  if (!anyPopupOpen && !cmd &&
       (ImGui::IsKeyPressed(ImGuiKey_Enter, /*repeat=*/false) ||
-       ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, /*repeat=*/false))) {
-    // Enter commits the in-progress open path without closing it.
-    penTool_.commitOpenPath(app_);
-    flushQueuedMutationAndRefreshOverlay();
-    return;
-  }
-
-  if (!sourcePaneFocused && !anyPopupOpen && !cmd &&
-      ImGui::IsKeyPressed(ImGuiKey_T, /*repeat=*/false)) {
-    if (penTool_.commitOpenPath(app_)) {
-      flushQueuedMutationAndRefreshOverlay();
-    }
-    cancelEyedropper(false);
-    activeTool_ = ActiveTool::Text;
-  }
-
-  if (!anyPopupOpen && ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false) &&
-      penTool_.isDrafting()) {
-    // Escape ends the pen session, committing the placed anchors as an open
-    // path (one undoable operation, same as Enter) - undo is the discard
-    // mechanism. A draft with fewer than two anchors has no committable
-    // segment, so it is discarded, restoring the document and undo stack to
-    // the pre-pen baseline.
-    if (!penTool_.commitOpenPath(app_)) {
-      penTool_.cancel(app_);
-    }
-    flushQueuedMutationAndRefreshOverlay();
+       ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, /*repeat=*/false)) &&
+      dispatchToolKey(ToolKey::Enter)) {
     return;
   }
 
   if (!anyPopupOpen && ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false) &&
-      activeTool_ == ActiveTool::Text) {
+      dispatchToolKey(ToolKey::Escape)) {
+    return;
+  }
+
+  if (!anyPopupOpen && ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false) &&
+      activeTool_ == ToolId::Text) {
     // Escape commits the in-canvas text session (an empty session deletes the
     // element) and returns to Select.
     if (textTool_.commit(app_)) {
       refreshAfterToolDrivenFlush();
     }
-    activeTool_ = ActiveTool::Select;
+    activeTool_ = ToolId::Select;
     return;
   }
 
@@ -4469,15 +4421,7 @@ void EditorShell::handleGlobalShortcuts() {
 
   const bool deleteKey = ImGui::IsKeyPressed(ImGuiKey_Delete, /*repeat=*/false) ||
                          ImGui::IsKeyPressed(ImGuiKey_Backspace, /*repeat=*/false);
-  // While the Pen tool is drafting, Backspace/Delete removes the last placed
-  // anchor (a lone-anchor draft is discarded entirely) - the draft path is the
-  // selection, so falling through to delete-selection would nuke the whole
-  // in-progress path.
-  if (deleteKey && !anyPopupOpen && !sourcePaneFocused && activeTool_ == ActiveTool::Pen &&
-      penTool_.isDrafting()) {
-    if (penTool_.removeLastAnchor(app_)) {
-      flushQueuedMutationAndRefreshOverlay();
-    }
+  if (deleteKey && !anyPopupOpen && !sourcePaneFocused && dispatchToolKey(ToolKey::Delete)) {
     return;
   }
   if (CanDeleteSelectedElementsFromShortcut(deleteKey, app_.hasSelection(), anyPopupOpen,
@@ -4534,7 +4478,7 @@ void EditorShell::selectAllCanvasElements() {
   // Route through the same setSelection() path normal selection uses so the canvas highlight,
   // source-pane sync, and overlay all update together. The selectable set is the canonical
   // marquee/Select-All set (every selectable geometry element in the document).
-  selectTool_.setDirectSelection(activeTool_ == ActiveTool::DirectSelect);
+  selectTool_.setDirectSelection(activeTool_ == ToolId::DirectSelect);
   std::vector<svg::SVGElement> targets;
   for (const auto& element : app_.selectableElements()) {
     const auto target = selectTool_.selectionTarget(app_, element);
@@ -4636,7 +4580,7 @@ bool EditorShell::formatBarShouldShow() const {
       hasSingleTextSelection = snapshotShowsBar;
     }
   }
-  const bool textEditingActive = activeTool_ == ActiveTool::Text && textTool_.isEditing();
+  const bool textEditingActive = activeTool_ == ToolId::Text && textTool_.isEditing();
   return FormatBarShouldShow(hasSingleTextSelection, textEditingActive);
 }
 
@@ -4671,7 +4615,7 @@ FormatBarState EditorShell::computeFormatBarState() {
   FormatBarState state = singleSelection == formatBarSnapshotSelection_
                              ? formatBarSelectionSnapshot_
                              : FormatBarState{};
-  const bool textEditingActive = activeTool_ == ActiveTool::Text && textTool_.isEditing();
+  const bool textEditingActive = activeTool_ == ToolId::Text && textTool_.isEditing();
   state.visible = FormatBarShouldShow(state.visible, textEditingActive);
   if (!state.visible) {
     return state;
@@ -4728,7 +4672,7 @@ void EditorShell::applyFormatBarActions(const FormatBarState& state,
   if (!app_.document().hasDocument()) {
     return;
   }
-  const bool editing = activeTool_ == ActiveTool::Text && textTool_.isEditing();
+  const bool editing = activeTool_ == ToolId::Text && textTool_.isEditing();
 
   // Bold/Italic/Underline during an active editing session route to the
   // TextTool style toggles (they add/remove the attribute and flush). Family
@@ -5123,7 +5067,7 @@ void EditorShell::setActivePaintTarget(PaintTarget target) {
   if (activePaintTarget_ == target) {
     return;
   }
-  if (activeTool_ == ActiveTool::Eyedropper) {
+  if (activeTool_ == ToolId::Eyedropper) {
     cancelEyedropper(true);
   }
   activePaintTarget_ = target;
@@ -5150,7 +5094,7 @@ bool EditorShell::armEyedropper(PaintTarget target) {
   if (!canArmEyedropper()) {
     return false;
   }
-  if (activeTool_ == ActiveTool::Eyedropper) {
+  if (activeTool_ == ToolId::Eyedropper) {
     if (eyedropperTarget_ == target) {
       return true;
     }
@@ -5168,7 +5112,7 @@ bool EditorShell::armEyedropper(PaintTarget target) {
   eyedropperDocumentGeneration_ = app_.document().documentGeneration();
   eyedropperSelection_ = app_.selectedElements();
   interactionController_.clearPendingClick();
-  activeTool_ = ActiveTool::Eyedropper;
+  activeTool_ = ToolId::Eyedropper;
   renderCoordinator_.setDocumentPixelCaptureEnabled(true);
   requestRenderAtEndOfFrame_ = true;
   window_.wakeEventLoop();
@@ -5176,22 +5120,17 @@ bool EditorShell::armEyedropper(PaintTarget target) {
 }
 
 void EditorShell::cancelEyedropper(bool restorePreviousTool) {
-  if (activeTool_ != ActiveTool::Eyedropper) {
+  if (activeTool_ != ToolId::Eyedropper) {
     return;
   }
   renderCoordinator_.setDocumentPixelCaptureEnabled(false);
   eyedropperSelection_.clear();
-  activeTool_ = restorePreviousTool ? previousEyedropperTool_ : ActiveTool::Select;
+  activeTool_ = restorePreviousTool ? previousEyedropperTool_ : ToolId::Select;
   window_.wakeEventLoop();
 }
 
-bool EditorShell::handleEyedropperGlobalShortcut(bool sourcePaneFocused, bool anyPopupOpen,
-                                                 bool cmd) {
-  if (!sourcePaneFocused && !anyPopupOpen && !cmd &&
-      ImGui::IsKeyPressed(ImGuiKey_I, /*repeat=*/false)) {
-    armEyedropper(activePaintTarget_);
-  }
-  if (!anyPopupOpen && activeTool_ == ActiveTool::Eyedropper &&
+bool EditorShell::handleEyedropperEscape(bool anyPopupOpen) {
+  if (!anyPopupOpen && activeTool_ == ToolId::Eyedropper &&
       ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
     cancelEyedropper(true);
     return true;
@@ -5206,48 +5145,71 @@ void EditorShell::commitTextToolIfNeeded() {
 }
 
 bool EditorShell::isSelectionToolActive() const {
-  return activeTool_ == ActiveTool::Select || activeTool_ == ActiveTool::DirectSelect;
+  return DescriptorForTool(activeTool_).slot == ToolbarSlot::Selection;
 }
 
-void EditorShell::handleSelectionToolShortcuts(bool sourcePaneFocused, bool anyPopupOpen,
-                                               bool commandDown) {
-  if (sourcePaneFocused || anyPopupOpen || commandDown || ImGui::GetIO().KeyAlt) {
-    return;
+Tool* EditorShell::toolObject(ToolId tool) const {
+  return toolObjects_[static_cast<std::size_t>(tool)];
+}
+
+bool EditorShell::dispatchToolKey(ToolKey key) {
+  Tool* const tool = toolObject(activeTool_);
+  const ToolKeyResult result = tool != nullptr ? tool->onKeyDown(app_, key) : ToolKeyResult::Ignored;
+  if (result == ToolKeyResult::HandledWithMutation) {
+    flushQueuedMutationAndRefreshOverlay();
   }
-  if (ImGui::IsKeyPressed(ImGuiKey_V, /*repeat=*/false)) {
-    onToolbarToolClicked(ActiveTool::Select);
-  } else if (ImGui::IsKeyPressed(ImGuiKey_A, /*repeat=*/false)) {
-    onToolbarToolClicked(ActiveTool::DirectSelect);
-  } else if (ImGui::IsKeyPressed(ImGuiKey_B, /*repeat=*/false)) {
-    onToolbarToolClicked(ActiveTool::Bone);
-  } else if (activeTool_ == ActiveTool::Bone &&
-             ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
-    if (boneRigDraft_) {
-      clearBoneRigDraft();
-    } else {
-      onToolbarToolClicked(ActiveTool::Select);
+  return result != ToolKeyResult::Ignored;
+}
+
+void EditorShell::cancelToolGestures() {
+  for (Tool* tool : toolObjects_) {
+    if (tool != nullptr) {
+      tool->cancel();
     }
   }
 }
 
-void EditorShell::onToolbarToolClicked(ActiveTool tool) {
-  if (tool == ActiveTool::Eyedropper) {
+void EditorShell::handleToolShortcuts(bool sourcePaneFocused, bool anyPopupOpen,
+                                      bool commandDown) {
+  // Single-key tool shortcuts fire only without Option or Command held.
+  if (sourcePaneFocused || anyPopupOpen || commandDown || ImGui::GetIO().KeyAlt) {
+    return;
+  }
+  for (const ToolDescriptor& descriptor : kToolDescriptors) {
+    if (descriptor.shortcut != '\0' &&
+        ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_A + (descriptor.shortcut - 'A')),
+                            /*repeat=*/false)) {
+      activateTool(descriptor.id);
+      return;
+    }
+  }
+  if (activeTool_ == ToolId::Bone && ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
+    if (boneRigDraft_) {
+      clearBoneRigDraft();
+    } else {
+      activateTool(ToolId::Select);
+    }
+  }
+}
+
+void EditorShell::activateTool(ToolId tool) {
+  if (tool == ToolId::Eyedropper) {
     armEyedropper(activePaintTarget_);
     return;
   }
-  if (tool != ActiveTool::Pen && penTool_.commitOpenPath(app_)) {
+  if (tool != ToolId::Pen && penTool_.commitOpenPath(app_)) {
     flushQueuedMutationAndRefreshOverlay();
   }
-  if (tool != ActiveTool::Text) {
+  if (tool != ToolId::Text) {
     commitTextToolIfNeeded();
   }
-  if (tool != ActiveTool::Bone) {
+  if (tool != ToolId::Bone) {
     clearBoneRigDraft();
   }
   cancelEyedropper(false);
   activeTool_ = tool;
-  selectTool_.setDirectSelection(tool == ActiveTool::DirectSelect);
-  if (tool == ActiveTool::Bone && canToggleMotionTimeline()) {
+  selectTool_.setDirectSelection(tool == ToolId::DirectSelect);
+  if (tool == ToolId::Bone && canToggleMotionTimeline()) {
     if (!motionTimelineOpen_) {
       openMotionTimeline();
     }
@@ -5257,7 +5219,7 @@ void EditorShell::onToolbarToolClicked(ActiveTool tool) {
 }
 
 void EditorShell::cancelEyedropperForSessionChange() {
-  if (activeTool_ == ActiveTool::Eyedropper &&
+  if (activeTool_ == ToolId::Eyedropper &&
       (!app_.hasDocument() ||
        app_.document().documentGeneration() != eyedropperDocumentGeneration_ ||
        app_.selectedElements() != eyedropperSelection_ || ImGui::GetIO().AppFocusLost)) {
@@ -5266,7 +5228,7 @@ void EditorShell::cancelEyedropperForSessionChange() {
 }
 
 void EditorShell::handleRenderPaneRightClick(bool canvasHovered, const Vector2d& documentPoint) {
-  if (activeTool_ == ActiveTool::Eyedropper) {
+  if (activeTool_ == ToolId::Eyedropper) {
     cancelEyedropper(true);
   } else if (canvasHovered) {
     openRenderPaneContextMenu(documentPoint);
@@ -5298,7 +5260,7 @@ void EditorShell::handleEyedropperCanvasClick(bool toolEligible, bool spaceHeld,
 }
 
 void EditorShell::setEyedropperCursorIfEligible(bool toolEligible) {
-  if (activeTool_ == ActiveTool::Eyedropper && toolEligible) {
+  if (activeTool_ == ToolId::Eyedropper && toolEligible) {
     rotateCursorSet_.clearIfActive();
     SetImGuiOsCursorManagementEnabled(true);
     ImGui::SetMouseCursor(ImGuiMouseCursor_Arrow);
@@ -5313,8 +5275,8 @@ void EditorShell::publishEyedropperShortcutProbeIfEnabled(bool anyPopupOpen,
   }
   const ImGuiIO& io = ImGui::GetIO();
   PublishEyedropperShortcutProbe(
-      io.WantTextInput, anyPopupOpen, sourcePaneFocused, activeTool_ == ActiveTool::Text,
-      textTool_.isEditing(), activeTool_ == ActiveTool::Eyedropper, ImGui::IsKeyDown(ImGuiKey_I),
+      io.WantTextInput, anyPopupOpen, sourcePaneFocused, activeTool_ == ToolId::Text,
+      textTool_.isEditing(), activeTool_ == ToolId::Eyedropper, ImGui::IsKeyDown(ImGuiKey_I),
       ImGui::IsKeyPressed(ImGuiKey_I, /*repeat=*/false), ImGui::IsKeyDown(ImGuiKey_Escape),
       ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false), canArmEyedropper(), io.AppFocusLost,
       ImGui::IsMouseClicked(ImGuiMouseButton_Left), ImGui::IsMouseDown(ImGuiMouseButton_Left));
@@ -5410,7 +5372,7 @@ void DrawEyedropperPixelGrid(ImDrawList* drawList, const svg::RendererBitmap& bi
 }  // namespace
 
 void EditorShell::renderEyedropperLoupe(const Vector2d& pointerScreen, const Box2d& paneRect) {
-  if (activeTool_ != ActiveTool::Eyedropper || !paneRect.contains(pointerScreen)) {
+  if (activeTool_ != ToolId::Eyedropper || !paneRect.contains(pointerScreen)) {
     return;
   }
   constexpr int kCells = 11;
@@ -5719,8 +5681,9 @@ void EditorShell::renderFillStrokeToolbarWidget() {
   renderToolbarPaintPopup("##stroke_color_picker", "##stroke_picker", "stroke", paintState.stroke);
 }
 
-void EditorShell::renderSelectionFlyout(bool pressed, const ToolbarIconTextureProvider& icons) {
-  constexpr const char* kPopup = "Selection tools";
+void EditorShell::renderSlotFlyout(const ToolbarSlotDescriptor& slot, bool pressed,
+                                   const ToolbarIconTextureProvider& icons) {
+  const std::string popup(slot.flyoutPopup);
   const ImVec2 lo = ImGui::GetItemRectMin();
   const ImVec2 hi = ImGui::GetItemRectMax();
   const ImVec2 mouse = ImGui::GetMousePos();
@@ -5735,41 +5698,97 @@ void EditorShell::renderSelectionFlyout(bool pressed, const ToolbarIconTexturePr
   ImGui::GetWindowDrawList()->AddTriangleFilled(
       ImVec2(hi.x - 9, hi.y - 4), ImVec2(hi.x - 4, hi.y - 9), ImVec2(hi.x - 4, hi.y - 4),
       EditorTheme::Active().textMuted);
-  if (held || (pressed && (corner || isSelectionToolActive()))) {
-    ImGui::OpenPopup(kPopup);
+  const bool slotActive = DescriptorForTool(activeTool_).slot == slot.slot;
+  if (held || (pressed && (corner || slotActive))) {
+    ImGui::OpenPopup(popup.c_str());
   } else if (pressed) {
-    onToolbarToolClicked(selectionSlotTool_);
+    activateTool(slotTools_[static_cast<std::size_t>(slot.slot)]);
   }
-  renderSelectionFlyoutPopup(kPopup, ImVec2(lo.x, hi.y + 4.0f), icons);
+  renderSlotFlyoutPopup(slot, ImVec2(lo.x, hi.y + 4.0f), icons);
 }
 
-void EditorShell::renderSelectionFlyoutPopup(const char* popup, ImVec2 position,
-                                             const ToolbarIconTextureProvider& icons) {
+void EditorShell::renderSlotFlyoutPopup(const ToolbarSlotDescriptor& slot, ImVec2 position,
+                                        const ToolbarIconTextureProvider& icons) {
   ImGui::SetNextWindowPos(position, ImGuiCond_Appearing);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6, 6));
-  if (ImGui::BeginPopup(popup)) {
+  if (ImGui::BeginPopup(std::string(slot.flyoutPopup).c_str())) {
     const auto& theme = EditorTheme::Active();
-    const auto row = [&](ActiveTool tool, ToolbarIcon icon, const char* label, const char* key) {
+    const ToolId shown = slotTools_[static_cast<std::size_t>(slot.slot)];
+    for (const ToolDescriptor& tool : kToolDescriptors) {
+      if (tool.slot != slot.slot) {
+        continue;
+      }
       const ImVec2 start = ImGui::GetCursorScreenPos();
       const float height = adaptiveUiLayout_.toolButtonSize;
-      const std::string id = std::string("##") + label;
+      const std::string label(tool.displayName);
+      const std::string id = "##" + label;
       const bool choose =
-          ImGui::Selectable(id.c_str(), selectionSlotTool_ == tool, 0, ImVec2(196.0f, height));
-      DrawToolbarIcon(icon, start, ImVec2(start.x + height, start.y + height), theme.textPrimary,
-                      icons);
+          ImGui::Selectable(id.c_str(), shown == tool.id, 0, ImVec2(196.0f, height));
+      DrawToolbarIcon(tool.icon, start, ImVec2(start.x + height, start.y + height),
+                      theme.textPrimary, icons);
       ImDrawList* draw = ImGui::GetWindowDrawList();
       const float textY = start.y + (height - ImGui::GetTextLineHeight()) * 0.5f;
-      draw->AddText(ImVec2(start.x + height + 4, textY), theme.textPrimary, label);
-      draw->AddText(ImVec2(start.x + 180, textY), theme.textMuted, key);
+      draw->AddText(ImVec2(start.x + height + 4, textY), theme.textPrimary, label.c_str());
+      draw->AddText(ImVec2(start.x + 180, textY), theme.textMuted,
+                    std::string(1, tool.shortcut).c_str());
       if (choose) {
-        onToolbarToolClicked(tool);
+        activateTool(tool.id);
       }
-    };
-    row(ActiveTool::Select, ToolbarIcon::Select, "Selection", "V");
-    row(ActiveTool::DirectSelect, ToolbarIcon::DirectSelect, "X-ray Selection", "A");
+    }
     ImGui::EndPopup();
   }
   ImGui::PopStyleVar();
+}
+
+bool EditorShell::renderToolButton(ToolId tool, const ToolbarSlotDescriptor& slot,
+                                   const ToolbarIconTextureProvider& icons) {
+  const EditorTheme& theme = EditorTheme::Active();
+  const ToolDescriptor& descriptor = DescriptorForTool(tool);
+  const bool selected = activeTool_ == tool;
+  if (selected) {
+    // Selected tool reads as accent-at-22%-fill (not a solid accent fill) so
+    // the tool-icon mask stays legible; an accent stroke is added below.
+    ImVec4 fill = ImGui::ColorConvertU32ToFloat4(theme.accentDefault);
+    fill.w = theme.selectionFillAlpha;
+    ImVec4 fillActive = fill;
+    fillActive.w = theme.selectionFillAlpha + 0.12f;
+    ImGui::PushStyleColor(ImGuiCol_Button, fill);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, fill);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, fillActive);
+  }
+  const bool pressed =
+      ImGui::Button(std::string(slot.buttonId).c_str(),
+                    ImVec2(adaptiveUiLayout_.toolButtonSize, adaptiveUiLayout_.toolButtonSize));
+  // The icon preserves its authored black core and white halo. The selected
+  // tool gets an accent stroke on top, routed through the theme.
+  DrawToolbarIcon(descriptor.icon, ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+                  theme.textPrimary, icons);
+  if (selected) {
+    ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+                                        theme.accentDefault, theme.radiusControl, 0, 1.5f);
+  }
+  if (ImGui::IsItemHovered()) {
+    const std::string tooltip = ToolTooltipText(tool) + std::string(descriptor.tooltipHint);
+    ImGui::SetTooltip("%s", tooltip.c_str());
+  }
+  if (selected) {
+    ImGui::PopStyleColor(3);
+  }
+  return pressed;
+}
+
+void EditorShell::renderToolbarSlot(const ToolbarSlotDescriptor& slot,
+                                    const ToolbarIconTextureProvider& icons) {
+  ToolId& shown = slotTools_[static_cast<std::size_t>(slot.slot)];
+  if (DescriptorForTool(activeTool_).slot == slot.slot) {
+    shown = activeTool_;
+  }
+  const bool pressed = renderToolButton(shown, slot, icons);
+  if (SlotHasFlyout(slot.slot)) {
+    renderSlotFlyout(slot, pressed, icons);
+  } else if (pressed) {
+    activateTool(shown);
+  }
 }
 
 void EditorShell::renderToolPalette(const ImVec2& paneOrigin, const ImVec2& contentRegion) {
@@ -5811,62 +5830,12 @@ void EditorShell::renderToolPalette(const ImVec2& paneOrigin, const ImVec2& cont
     };
   };
 
-  const auto renderButton = [&](ActiveTool tool, const char* label, ToolbarIcon icon,
-                                const char* tooltip) {
-    const bool selected = activeTool_ == tool;
-    if (selected) {
-      // Selected tool reads as accent-at-22%-fill (not a solid accent fill) so
-      // the tool-icon mask stays legible; an accent stroke is added below.
-      ImVec4 fill = ImGui::ColorConvertU32ToFloat4(theme.accentDefault);
-      fill.w = theme.selectionFillAlpha;
-      ImVec4 fillActive = fill;
-      fillActive.w = theme.selectionFillAlpha + 0.12f;
-      ImGui::PushStyleColor(ImGuiCol_Button, fill);
-      ImGui::PushStyleColor(ImGuiCol_ButtonHovered, fill);
-      ImGui::PushStyleColor(ImGuiCol_ButtonActive, fillActive);
+  for (const ToolbarSlotDescriptor& slot : kToolbarSlots) {
+    if (slot.slot != kToolbarSlots.front().slot) {
+      ImGui::SameLine(0.0f, kToolPaletteGap);
     }
-    const bool pressed = ImGui::Button(
-        label, ImVec2(adaptiveUiLayout_.toolButtonSize, adaptiveUiLayout_.toolButtonSize));
-    // The icon preserves its authored black core and white halo. The selected
-    // tool gets an accent stroke on top, routed through the theme.
-    DrawToolbarIcon(icon, ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), theme.textPrimary,
-                    toolbarIconProvider);
-    if (selected) {
-      drawList->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), theme.accentDefault,
-                        theme.radiusControl, 0, 1.5f);
-    }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("%s", tooltip);
-    }
-    if (selected) {
-      ImGui::PopStyleColor(3);
-    }
-    return pressed;
-  };
-
-  if (isSelectionToolActive()) {
-    selectionSlotTool_ = activeTool_;
+    renderToolbarSlot(slot, toolbarIconProvider);
   }
-  const bool direct = selectionSlotTool_ == ActiveTool::DirectSelect;
-  const std::string selectionTooltip =
-      ToolTooltipText(direct ? ToolId::DirectSelect : ToolId::Select) +
-      (direct ? " - Hold over artwork to pick an object underneath"
-              : " - Hold or click the corner for selection tools");
-  const bool pressed = renderButton(selectionSlotTool_, "##select_tool",
-                                    direct ? ToolbarIcon::DirectSelect : ToolbarIcon::Select,
-                                    selectionTooltip.c_str());
-  renderSelectionFlyout(pressed, toolbarIconProvider);
-  const auto toolButton = [&](ActiveTool tool, const char* label, ToolbarIcon icon, ToolId id) {
-    ImGui::SameLine(0.0f, kToolPaletteGap);
-    if (renderButton(tool, label, icon, ToolTooltipText(id).c_str())) {
-      onToolbarToolClicked(tool);
-    }
-  };
-  toolButton(ActiveTool::Pen, "##pen_tool", ToolbarIcon::Pen, ToolId::Pen);
-  toolButton(ActiveTool::Text, "##text_tool", ToolbarIcon::Text, ToolId::Text);
-  toolButton(ActiveTool::Eyedropper, "##eyedropper_tool", ToolbarIcon::Eyedropper,
-             ToolId::Eyedropper);
-  toolButton(ActiveTool::Bone, "##bone_tool", ToolbarIcon::Bone, ToolId::Bone);
   if (adaptiveUiLayout_.showPaintControls) {
     ImGui::SameLine(0.0f, kToolPaletteGap);
     const ImVec2 paintCursor = ImGui::GetCursorScreenPos();
@@ -5992,7 +5961,8 @@ SelectionTransformHandleIntent EditorShell::updateRenderPaneToolCursor(
         SetImGuiOsCursorManagementEnabled(true);
         ImGui::SetMouseCursor(CursorForTransformHandleIntent(hoverTransformIntent));
       }
-    } else if (rotateCursorSet_.setSelectCursor(activeTool_ == ActiveTool::DirectSelect)) {
+    } else if (rotateCursorSet_.setCursor(
+                   DescriptorForTool(activeTool_).defaultCursor.value_or(EditorCursor::Select))) {
       // Custom arrow (no tail) over empty canvas in the select tool.
       SetImGuiOsCursorManagementEnabled(false);
     } else {
@@ -6311,7 +6281,7 @@ void EditorShell::updateRenderPaneTextPointer(bool spaceHeld) {
   // mousedown (starting the box drag or a frame handle gesture), but the
   // drag extension and the release come from the live ImGui pointer, exactly
   // like the pen tool's anchor drag below.
-  if (activeTool_ == ActiveTool::Text &&
+  if (activeTool_ == ToolId::Text &&
       (textTool_.isDraggingBox() || textTool_.isAdjustingFrame() || textTool_.isSelectingText())) {
     if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && !spaceHeld) {
       const bool rotatingFrame = textTool_.isRotatingFrame();
@@ -6350,13 +6320,12 @@ void EditorShell::releasePenPointer(const Vector2d& documentPoint) {
   flushQueuedMutationAndRefreshOverlay();
 }
 
-void EditorShell::updatePenHoverPointer(bool penToolActive, bool spaceHeld,
-                                        double pointerHitTestPixelsPerDocUnit) {
-  // Pen hover chrome: while drafting with the button up, rubber-band the
-  // segment a click would commit and highlight the close-path target when the
-  // pointer is within closing range.
-  if (penToolActive && penTool_.isDrafting() && !penTool_.isDraggingAnchor() && !spaceHeld &&
-      !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+void EditorShell::updateToolHoverPreview(bool spaceHeld, double pointerHitTestPixelsPerDocUnit) {
+  // Hover preview of the active tool while the button is up, for example the pen's rubber-band
+  // segment and close-path target.
+  std::optional<ToolPreview> preview;
+  const Tool* tool = toolObject(activeTool_);
+  if (tool != nullptr && !spaceHeld && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
     MouseModifiers hoverModifiers;
     hoverModifiers.shift = ImGui::GetIO().KeyShift;
     hoverModifiers.option = ImGui::GetIO().KeyAlt;
@@ -6364,12 +6333,31 @@ void EditorShell::updatePenHoverPointer(bool penToolActive, bool spaceHeld,
     hoverModifiers.pixelsPerDocUnit = pointerHitTestPixelsPerDocUnit;
     const Vector2d hoverDocPoint = interactionController_.viewport().screenToDocument(
         Vector2d(ImGui::GetMousePos().x, ImGui::GetMousePos().y));
-    renderCoordinator_.setPenHoverChrome(penTool_.previewSegmentPath(hoverDocPoint, hoverModifiers),
-                                         penTool_.wouldCloseAt(hoverDocPoint, hoverModifiers)
-                                             ? std::make_optional(penTool_.draftStartPoint())
-                                             : std::nullopt);
+    preview = tool->preview(hoverDocPoint, hoverModifiers);
+  }
+  if (preview.has_value()) {
+    renderCoordinator_.setPenHoverChrome(std::move(preview->path), preview->targetPoint);
   } else {
     renderCoordinator_.setPenHoverChrome(std::nullopt, std::nullopt);
+  }
+}
+
+void EditorShell::applyActiveToolHoverCursor(bool rotateCursorLocked, bool toolEligible,
+                                             double pointerHitTestPixelsPerDocUnit) {
+  const Tool* tool = toolObject(activeTool_);
+  if (tool == nullptr || rotateCursorLocked || !toolEligible) {
+    return;
+  }
+  MouseModifiers hoverModifiers;
+  hoverModifiers.shift = ImGui::GetIO().KeyShift;
+  hoverModifiers.option = ImGui::GetIO().KeyAlt;
+  hoverModifiers.command = ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeySuper;
+  hoverModifiers.pixelsPerDocUnit = pointerHitTestPixelsPerDocUnit;
+  const Vector2d hoverDocPoint = interactionController_.viewport().screenToDocument(
+      Vector2d(ImGui::GetMousePos().x, ImGui::GetMousePos().y));
+  const std::optional<EditorCursor> cursor = tool->hoverCursor(app_, hoverDocPoint, hoverModifiers);
+  if (cursor.has_value() && rotateCursorSet_.setCursor(*cursor)) {
+    SetImGuiOsCursorManagementEnabled(false);
   }
 }
 
@@ -6393,7 +6381,7 @@ void EditorShell::updateRenderPanePenPointer(bool penToolActive, bool spaceHeld,
     }
   }
 
-  updatePenHoverPointer(penToolActive, spaceHeld, pointerHitTestPixelsPerDocUnit);
+  updateToolHoverPreview(spaceHeld, pointerHitTestPixelsPerDocUnit);
 }
 
 void EditorShell::updateRenderPaneTextChrome(bool textToolActive) {
@@ -6626,15 +6614,16 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
   capturePreviewPointer(canvasHovered, spaceHeld, overCanvasScrollbar);
   const bool toolEligible = previewAllowsEditing(canvasHovered) &&
                             !interactionController_.panning() && !spaceHeld && !overCanvasScrollbar;
-  const bool directSelection = activeTool_ == ActiveTool::DirectSelect;
+  const bool directSelection = activeTool_ == ToolId::DirectSelect;
   selectTool_.setDirectSelection(directSelection);
   const bool selectToolActive = isSelectionToolActive();
-  const bool penToolActive = activeTool_ == ActiveTool::Pen;
-  const bool textToolActive = activeTool_ == ActiveTool::Text;
-  const bool eyedropperToolActive = activeTool_ == ActiveTool::Eyedropper;
+  const bool penToolActive = activeTool_ == ToolId::Pen;
+  const bool textToolActive = activeTool_ == ToolId::Text;
+  const bool eyedropperToolActive = activeTool_ == ToolId::Eyedropper;
   const SelectionTransformHandleIntent hoverTransformIntent =
       updateRenderPaneToolCursor(rotateCursorLocked, toolEligible, showPanCursor, selectToolActive,
                                  penToolActive, textToolActive, pointerHitTestPixelsPerDocUnit);
+  applyActiveToolHoverCursor(rotateCursorLocked, toolEligible, pointerHitTestPixelsPerDocUnit);
   setEyedropperCursorIfEligible(toolEligible);
   // Double-click while drafting commits the in-progress open path (no trailing
   // Z) as one undoable command, matching Enter. Checked before the click is
@@ -7892,12 +7881,12 @@ void StrokeXrayOutline(ImDrawList& draw, const ViewportState& viewport, const Pa
 
 void EditorShell::handleCanvasPick(bool eligible, const Vector2d& point, double pixelsPerDocUnit) {
   captureReleasedSelectionDrag();
-  const bool xrayEligible = activeTool_ == ActiveTool::DirectSelect && eligible;
+  const bool xrayEligible = activeTool_ == ToolId::DirectSelect && eligible;
   const auto& pending = interactionController_.pendingClick();
   updateXrayHover(xrayEligible, pending ? pending->documentPoint : point);
   if (!handleXrayPress(xrayEligible, point, pixelsPerDocUnit)) {
-    dispatchBufferedRenderPaneClick(isSelectionToolActive(), activeTool_ == ActiveTool::Pen,
-                                    activeTool_ == ActiveTool::Text, pixelsPerDocUnit);
+    dispatchBufferedRenderPaneClick(isSelectionToolActive(), activeTool_ == ToolId::Pen,
+                                    activeTool_ == ToolId::Text, pixelsPerDocUnit);
   }
   renderXrayMenu();
 }
@@ -7910,7 +7899,7 @@ bool EditorShell::xraySceneMatches() const {
 }
 
 void EditorShell::updateXrayHover(bool eligible, const Vector2d& point) {
-  if (activeTool_ != ActiveTool::DirectSelect || !app_.hasDocument() || animationPreview_) {
+  if (activeTool_ != ToolId::DirectSelect || !app_.hasDocument() || animationPreview_) {
     xray_ = {};
     return;
   }
@@ -8518,7 +8507,7 @@ void EditorShell::revealLoadFailureInSource() {
 }
 
 void EditorShell::renderTextToolHint() {
-  if (activeTool_ != ActiveTool::Text) {
+  if (activeTool_ != ToolId::Text) {
     return;
   }
   const std::string_view label = internal::TextToolHintLabel(
@@ -10743,14 +10732,14 @@ void EditorShell::renderReferenceHighlightChip() {
 }
 
 SelectionChromeDetail EditorShell::selectionChromeDetailForActiveTool() const {
-  if (activeTool_ == ActiveTool::Text && textTool_.isEditing()) {
+  if (activeTool_ == ToolId::Text && textTool_.isEditing()) {
     // The caret, range highlights, and oriented session frame are attached separately.
     return SelectionChromeDetail::EditingChromeOnly;
   }
   if (app_.focusedUse()) {
     return SelectionChromeDetail::Hidden;
   }
-  if (activeTool_ == ActiveTool::Pen) {
+  if (activeTool_ == ToolId::Pen) {
     return SelectionChromeDetail::PathOutlinesOnly;
   }
   return SelectionChromeDetail::Full;
@@ -10771,14 +10760,14 @@ bool EditorShell::tryBeginTextEditingFromSelectDoubleClick(const Vector2d& docum
     return false;
   }
 
-  activeTool_ = ActiveTool::Text;
+  activeTool_ = ToolId::Text;
   textTool_.onMouseDown(app_, documentPoint, modifiers);
   return textTool_.isEditing();
 }
 
 void EditorShell::updatePenLivePreviewTarget() {
   std::optional<svg::SVGElement> target;
-  if (app_.hasDocument() && activeTool_ == ActiveTool::Pen &&
+  if (app_.hasDocument() && activeTool_ == ToolId::Pen &&
       app_.selectedElements().size() == 1u) {
     const svg::SVGElement& selected = app_.selectedElements().front();
     if (penTool_.isDrafting()) {
@@ -10808,7 +10797,7 @@ void EditorShell::handleTextEditingKeyboard() {
     if (textTool_.commit(app_)) {
       refreshAfterToolDrivenFlush();
     }
-    activeTool_ = ActiveTool::Select;
+    activeTool_ = ToolId::Select;
     return;
   }
 
@@ -10930,7 +10919,7 @@ bool EditorShell::flushQueuedMutationAndRefreshOverlay() {
   // processed after mouse-release flush without isDraggingAnchor(), and gating
   // them on the displayed doc version left the overlay one gesture behind
   // until the async render landed.
-  const bool allowLivePenOverlay = activeTool_ == ActiveTool::Pen;
+  const bool allowLivePenOverlay = activeTool_ == ToolId::Pen;
   if (allowLivePenOverlay || app_.document().currentFrameVersion() <=
                                  renderCoordinator_.displayedDocVersionForDiagnostics()) {
     renderCoordinator_.requestSelectionGeometryRefresh();
@@ -11606,7 +11595,7 @@ MenuBarState EditorShell::buildMenuBarState(bool compactUi) {
   MenuBarState state{
       .sourcePaneFocused = sourcePaneFocused,
       .textToolEditing =
-          !sourcePaneFocused && activeTool_ == ActiveTool::Text && textTool_.isEditing(),
+          !sourcePaneFocused && activeTool_ == ToolId::Text && textTool_.isEditing(),
       .inspectorTextInputFocused = !sourcePaneFocused && ImGui::GetIO().WantTextInput,
       .canSave = options_.allowFileSystemActions && app_.hasDocument(),
       .canOpenSessionRecording = supportsSessionRecordingControls(),
@@ -11884,7 +11873,7 @@ void EditorShell::recordFrameTelemetry(
         selectTool_.dragHasVisualChange() ? 1 : 0,
         pointerValid ? static_cast<double>(imguiMousePos.x) : -1.0,
         pointerValid ? static_cast<double>(imguiMousePos.y) : -1.0,
-        activeTool_ == ActiveTool::Eyedropper,
+        activeTool_ == ToolId::Eyedropper,
         renderCoordinator_.documentPixelCaptureFor(app_, interactionController_.viewport()) !=
             nullptr,
         renderCoordinator_.documentPixelCaptureUnavailable(), hasPendingRenderWorkForIdleStats(),
@@ -11966,7 +11955,7 @@ void EditorShell::adoptPresentedSample() {
 
 void EditorShell::flushIdleDocumentMutations() {
   if (!renderCoordinator_.renderWorker().isBusy()) {
-    if (activeTool_ == ActiveTool::Pen) {
+    if (activeTool_ == ToolId::Pen) {
       penTool_.flushPendingDrag(app_);
     }
     if (app_.flushFrame()) {

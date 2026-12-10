@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -57,6 +58,9 @@
 #include "donner/editor/SamplePickerController.h"
 #include "donner/editor/SamplePickerPresenter.h"
 #include "donner/editor/SelectTool.h"
+#include "donner/editor/Tool.h"
+#include "donner/editor/ToolDescriptor.h"
+#include "donner/editor/ToolKeybinding.h"
 #include "donner/editor/SessionSvgRecording.h"
 #include "donner/editor/SessionUiShapes.h"
 #include "donner/editor/SidebarPresenter.h"
@@ -480,7 +484,7 @@ private:
   void moveReplayTextPointer(const EditorShellDocumentReplayInput& input);
   void applyReplayPointerRelease(const EditorShellDocumentReplayInput& input);
   void releaseReplaySelectionPointer(const EditorShellDocumentReplayInput& input);
-  void updateReplayPenChrome(const EditorShellDocumentReplayInput& input);
+  void updateReplayToolPreview(const EditorShellDocumentReplayInput& input);
   void updateReplayTextChrome();
 
 #endif
@@ -666,8 +670,9 @@ private:
   void refreshPendingClickSelectionBounds(bool documentWriteAvailable);
   void movePenPointer(const Vector2d& documentPoint, MouseModifiers modifiers);
   void releasePenPointer(const Vector2d& documentPoint);
-  void updatePenHoverPointer(bool penToolActive, bool spaceHeld,
-                             double pointerHitTestPixelsPerDocUnit);
+  void updateToolHoverPreview(bool spaceHeld, double pointerHitTestPixelsPerDocUnit);
+  void applyActiveToolHoverCursor(bool rotateCursorLocked, bool toolEligible,
+                                  double pointerHitTestPixelsPerDocUnit);
   struct FramePaneLayout {
     bool compact;
     float originY;
@@ -729,8 +734,8 @@ private:
   /// Unobstructed canvas area that Zoom to Fit and newly opened documents fit into.
   [[nodiscard]] Box2d canvasFitScreenRect() const;
   [[nodiscard]] Box2d canvasZoomControlScreenRect() const;
-  void renderSelectionFlyoutPopup(const char* popup, ImVec2 position,
-                                  const ToolbarIconTextureProvider& icons);
+  void renderSlotFlyoutPopup(const ToolbarSlotDescriptor& slot, ImVec2 position,
+                             const ToolbarIconTextureProvider& icons);
   void handleCanvasPick(bool eligible, const Vector2d& point, double pixelsPerDocUnit);
   bool xraySceneMatches() const;
   void refreshXrayCandidates(const Vector2d& point, bool sameScene);
@@ -740,7 +745,12 @@ private:
   [[nodiscard]] bool xrayPresentationMatches(const PresentationIdentity& identity) const;
   void drawXrayOutlines(const FramePresentation* frame) const;
   void chooseXrayHit(std::size_t index, bool additive);
-  void renderSelectionFlyout(bool pressed, const ToolbarIconTextureProvider& icons);
+  void renderSlotFlyout(const ToolbarSlotDescriptor& slot, bool pressed,
+                        const ToolbarIconTextureProvider& icons);
+  void renderToolbarSlot(const ToolbarSlotDescriptor& slot,
+                         const ToolbarIconTextureProvider& icons);
+  bool renderToolButton(ToolId tool, const ToolbarSlotDescriptor& slot,
+                        const ToolbarIconTextureProvider& icons);
   void renderToolPalette(const ImVec2& paneOrigin, const ImVec2& contentRegion);
   const IsolationTrail& isolationTrail();
   void renderEditingScopeBreadcrumb();
@@ -785,7 +795,6 @@ private:
   void showToolbarPaintChipTooltip(bool isFill, const internal::ToolbarPaintSlotState& slot);
   void renderToolbarPaintPopup(const char* popupId, const char* pickerId, std::string_view attrName,
                                const internal::ToolbarPaintSlotState& slot);
-  enum class ActiveTool : std::uint8_t;
   enum class PaintTarget : std::uint8_t { Fill, Stroke };
   void showPaintSwatchTooltip(PaintTarget target, bool canSelectPaint, bool canEditPaint);
   [[nodiscard]] bool canArmEyedropper() const;
@@ -795,10 +804,20 @@ private:
   void cancelEyedropper(bool restorePreviousTool);
   void applyPaintColor(PaintTarget target, const css::RGBA& color, bool recordUndo);
   void renderEyedropperLoupe(const Vector2d& pointerScreen, const Box2d& paneRect);
-  bool handleEyedropperGlobalShortcut(bool sourcePaneFocused, bool anyPopupOpen, bool cmd);
+  bool handleEyedropperEscape(bool anyPopupOpen);
   void commitTextToolIfNeeded();
-  void onToolbarToolClicked(ActiveTool tool);
-  void handleSelectionToolShortcuts(bool sourcePaneFocused, bool anyPopupOpen, bool commandDown);
+  /// Make @p tool the active tool, finishing any session of the tool it replaces. Toolbar
+  /// clicks, single-key shortcuts and replayed tool switches all activate tools through here.
+  void activateTool(ToolId tool);
+  void handleToolShortcuts(bool sourcePaneFocused, bool anyPopupOpen, bool commandDown);
+  /// The `Tool` object that receives @p tool's pointer events, or null for a tool the shell
+  /// implements itself.
+  [[nodiscard]] Tool* toolObject(ToolId tool) const;
+  /// Offer @p key to the active tool; flushes a mutation the tool queued.
+  /// @return true if the tool consumed the key.
+  bool dispatchToolKey(ToolKey key);
+  /// Abandon every tool's in-progress gesture, for document replacement.
+  void cancelToolGestures();
   [[nodiscard]] bool isSelectionToolActive() const;
   void captureReleasedSelectionDrag();
   void cancelEyedropperForSessionChange();
@@ -1223,16 +1242,13 @@ private:
   SelectTool selectTool_;
   PenTool penTool_;
   TextTool textTool_;
-  enum class ActiveTool : std::uint8_t {
-    Select,
-    DirectSelect,
-    Pen,
-    Text,
-    Eyedropper,
-    Bone,
-  };
-  ActiveTool activeTool_ = ActiveTool::Select;
-  ActiveTool selectionSlotTool_ = ActiveTool::Select;
+  /// `Tool` objects indexed by \ref ToolId; null for tools the shell implements itself.
+  std::array<Tool*, kToolCount> toolObjects_ = {&selectTool_, &selectTool_, &penTool_,
+                                                &textTool_,   nullptr,      nullptr};
+  ToolId activeTool_ = ToolId::Select;
+  /// Tool each palette slot shows, indexed by \ref ToolbarSlot: the slot's most recently active
+  /// tool.
+  std::array<ToolId, kToolbarSlotCount> slotTools_ = kToolbarTools;
   std::optional<float> selectionFlyoutWakeSeconds_;
   struct XrayCandidate {
     svg::SVGElement element;
@@ -1250,7 +1266,7 @@ private:
   XraySnapshot xray_;
   std::size_t xrayEmphasis_ = 0;
   bool xrayAdditive_ = false;
-  ActiveTool previousEyedropperTool_ = ActiveTool::Select;
+  ToolId previousEyedropperTool_ = ToolId::Select;
   PaintTarget activePaintTarget_ = PaintTarget::Fill;
   PaintTarget eyedropperTarget_ = PaintTarget::Fill;
   std::uint64_t eyedropperDocumentGeneration_ = 0;

@@ -297,6 +297,36 @@ TEST(EditorControlSessionTest, ToolListExposesSelectorDragAndRenderTools) {
   EXPECT_TRUE((*editTool)["inputSchema"]["properties"].contains("dispatch"));
 }
 
+// MCP clients and saved .rnr sessions name tools by these strings, so they never change.
+TEST(EditorControlSessionTest, SetActiveToolSchemaPinsReplayToolNames) {
+  const json tools = EditorControlSession::toolList();
+  const auto setTool = std::ranges::find_if(
+      tools, [](const json& tool) { return tool.value("name", "") == "set_active_tool"; });
+  ASSERT_NE(setTool, tools.end());
+  EXPECT_EQ((*setTool)["inputSchema"]["properties"]["tool"]["enum"],
+            json::array({"select", "pen", "text"}));
+}
+
+TEST(EditorControlSessionTest, SetActiveToolRejectsToolsWithoutAReplayName) {
+  EditorControlSession session;
+  const ToolCallResult load = session.handleToolCall(
+      "load_svg",
+      json{{"svg_source", R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"/>)svg"},
+           {"canvas_width", 10},
+           {"canvas_height", 10},
+           {"render_after_load", false}});
+  ASSERT_TRUE(load.body.value("ok", false)) << load.body.dump(2);
+
+  const ToolCallResult rejected =
+      session.handleToolCall("set_active_tool", json{{"tool", "eyedropper"}});
+  EXPECT_TRUE(rejected.isError) << rejected.body.dump(2);
+  EXPECT_EQ(rejected.body.value("error", ""), "tool must be 'select', 'pen', or 'text'");
+
+  const ToolCallResult accepted = session.handleToolCall("set_active_tool", json{{"tool", "pen"}});
+  EXPECT_TRUE(accepted.body.value("ok", false)) << accepted.body.dump(2);
+  EXPECT_EQ(accepted.body.value("tool", ""), "pen");
+}
+
 // The tool's value reaches the active stroke width as typed, so whitespace before the number must
 // not leave the width unchanged.
 TEST(EditorControlSessionTest, SetStylePropertyStrokeWidthSkipsLeadingWhitespace) {

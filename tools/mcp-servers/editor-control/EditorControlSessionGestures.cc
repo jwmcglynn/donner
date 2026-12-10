@@ -1125,12 +1125,7 @@ ToolCallResult EditorControlSession::pointerGesture(const json& arguments) {
   (void)drainPendingWritebacks();
   syncSourceTextFromDocumentIfChanged();
 
-  std::string activeTool;
-  switch (activeReplayTool_) {
-    case ActiveReplayTool::Select: activeTool = "select"; break;
-    case ActiveReplayTool::Pen: activeTool = "pen"; break;
-    case ActiveReplayTool::Text: activeTool = "text"; break;
-  }
+  const std::string activeTool(DescriptorForTool(activeReplayTool_).replayName);
 
   ToolCallResult out;
   out.body = json{

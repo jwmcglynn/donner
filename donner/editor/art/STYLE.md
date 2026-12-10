@@ -63,9 +63,10 @@ spec is what makes the two suites read as a set.
 ## Adding art
 
 1. Drop the `.svg` in this directory.
-2. Cursors: add an `embed_resources` rule in `donner/editor/BUILD.bazel` and a
-   case in `RotateCursorSet.cc` (`EditorCursor` enum + hotspot table + render
-   dispatch). The completeness test iterates the enum, so a new cursor without
-   art fails the build.
-3. Icons: add a case in `ToolbarIconSet.cc` (`ToolbarIcon` enum + SVG map). The
-   registry-coverage test iterates the enum.
+2. Cursors: add an `embed_resources` rule in `donner/editor/BUILD.bazel`, an
+   `EditorCursor` value in `EditorCursor.h`, and a case in `RotateCursorSet.cc`
+   (hotspot table + render dispatch). The completeness test iterates the enum,
+   so a new cursor without art fails the build.
+3. Icons: add a `ToolbarIcon` value in `ToolbarIcon.h` and a case in
+   `ToolbarIconSet.cc` (SVG map). The registry-coverage test iterates the enum.
+   A tool's icon is named by its row in the tool table (`ToolDescriptor.h`).

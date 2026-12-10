@@ -474,7 +474,7 @@ void EditorShell::syncMotionSelection() {
 
 void EditorShell::refreshMotionHandles() {
   const bool needsHandles =
-      (posingMotionTarget() && motionPaused_) || activeTool_ == ActiveTool::Bone;
+      (posingMotionTarget() && motionPaused_) || activeTool_ == ToolId::Bone;
   if (!needsHandles || !app_.hasDocument()) {
     return;
   }
@@ -506,7 +506,7 @@ void EditorShell::rebuildMotionHandles() {
       motionHandles_.push_back(std::move(*handle));
     }
   }
-  if (activeTool_ != ActiveTool::Bone) {
+  if (activeTool_ != ToolId::Bone) {
     KeepTargetRig(motionHandles_, motionTarget_);
   }
   if (motionHits_) {
@@ -717,7 +717,7 @@ bool EditorShell::ordinaryCanvasPress(bool eligible, bool selectToolActive) {
       timelineRect && timelineRect->contains(Vector2d(mouse.x, mouse.y))) {
     return false;
   }
-  if (activeTool_ == ActiveTool::Bone) {
+  if (activeTool_ == ToolId::Bone) {
     (void)handleBoneRigPointer(eligible);
     return false;
   }
@@ -726,8 +726,8 @@ bool EditorShell::ordinaryCanvasPress(bool eligible, bool selectToolActive) {
 }
 
 bool EditorShell::showStandardCanvasChrome() const {
-  const bool motionHandles = (posingMotionTarget() && activeTool_ == ActiveTool::Select) ||
-                             activeTool_ == ActiveTool::Bone;
+  const bool motionHandles = (posingMotionTarget() && activeTool_ == ToolId::Select) ||
+                             activeTool_ == ToolId::Bone;
   return previewAllowsEditing(!contentOnlyCaptureThisFrame_ && !showSamplePicker_ &&
                               !motionHandles);
 }
@@ -747,7 +747,7 @@ bool EditorShell::hitActiveMotionTarget(const Vector2d& point) const {
 }
 
 bool EditorShell::acceptsMotionStageInput() const {
-  return posingMotionTarget() && motionPaused_ && activeTool_ == ActiveTool::Select &&
+  return posingMotionTarget() && motionPaused_ && activeTool_ == ToolId::Select &&
          !ImGui::IsKeyPressed(ImGuiKey_Escape);
 }
 
@@ -802,7 +802,7 @@ void EditorShell::drawMotionStageHandles() {
   if (contentOnlyCaptureThisFrame_) {
     return;
   }
-  if (activeTool_ == ActiveTool::Bone) {
+  if (activeTool_ == ToolId::Bone) {
     drawBoneRigOverlay();
     return;
   }

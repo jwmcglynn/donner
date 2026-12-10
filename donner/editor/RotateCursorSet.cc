@@ -254,6 +254,17 @@ std::size_t CornerIndex(SelectionTransformCorner corner) {
   return 0;
 }
 
+/// The pen nib variant for @p cursor, or nullopt when @p cursor is not a pen nib.
+std::optional<PenCursorHint> PenCursorHintForCursor(EditorCursor cursor) {
+  switch (cursor) {
+    case EditorCursor::Pen: return PenCursorHint::Base;
+    case EditorCursor::PenAdd: return PenCursorHint::Add;
+    case EditorCursor::PenRemove: return PenCursorHint::Remove;
+    case EditorCursor::PenClose: return PenCursorHint::Close;
+    default: return std::nullopt;
+  }
+}
+
 #ifndef __EMSCRIPTEN__
 std::size_t PanCursorIndex(PanCursorKind kind) {
   switch (kind) {
@@ -884,6 +895,19 @@ bool RotateCursorSet::setTextCursor() {
 #endif
   activeCursor_ = EditorCursorVariant{EditorCursor::Text};
   return true;
+}
+
+bool RotateCursorSet::setCursor(EditorCursor cursor) {
+  if (const std::optional<PenCursorHint> hint = PenCursorHintForCursor(cursor)) {
+    return setPenCursor(*hint);
+  }
+  switch (cursor) {
+    case EditorCursor::Select: return setSelectCursor(/*direct=*/false);
+    case EditorCursor::DirectSelect: return setSelectCursor(/*direct=*/true);
+    case EditorCursor::PathModify: return setPathModifyCursor();
+    case EditorCursor::Text: return setTextCursor();
+    default: return false;
+  }
 }
 
 void RotateCursorSet::clearIfActive() {
