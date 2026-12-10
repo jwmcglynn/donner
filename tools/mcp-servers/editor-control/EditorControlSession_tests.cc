@@ -333,11 +333,12 @@ TEST(EditorControlSessionTest, SwitchingAwayFromPenDiscardsSingleAnchorDraft) {
   EditorControlSession session;
   const ToolCallResult load = session.handleToolCall(
       "load_svg",
-      json{{"svg_source",
-            R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect id="r" x="50" y="50" width="20" height="20"/></svg>)svg"},
-           {"canvas_width", 80},
-           {"canvas_height", 80},
-           {"render_after_load", false}});
+      json{
+          {"svg_source",
+           R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect id="r" x="50" y="50" width="20" height="20"/></svg>)svg"},
+          {"canvas_width", 80},
+          {"canvas_height", 80},
+          {"render_after_load", false}});
   ASSERT_TRUE(load.body.value("ok", false)) << load.body.dump(2);
 
   ASSERT_TRUE(
