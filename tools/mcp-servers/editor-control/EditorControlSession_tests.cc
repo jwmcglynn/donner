@@ -274,6 +274,7 @@ TEST(EditorControlSessionTest, ToolListExposesSelectorDragAndRenderTools) {
 
   EXPECT_TRUE(hasTool("select_by_selector"));
   EXPECT_TRUE(hasTool("click_layer_button"));
+  EXPECT_TRUE(hasTool("layer_command"));
   EXPECT_TRUE(hasTool("history"));
   EXPECT_TRUE(hasTool("drag_selector"));
   EXPECT_TRUE(hasTool("transform_selector"));
@@ -365,6 +366,138 @@ TEST(EditorControlSessionTest, CatalogFontFamilyMutationChangesRenderedGlyphs) {
   const ToolCallResult source = session.handleToolCall("get_svg_source", json::object());
   ASSERT_TRUE(source.body.value("ok", false));
   EXPECT_NE(source.body.value("text", "").find("font-family: Bebas Neue"), std::string::npos);
+}
+
+constexpr std::string_view kLayerCommandScene =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">
+  <g id="art"><rect id="Target" width="10" height="10" fill="red"/></g>
+  <use id="Clone" href="#Target" x="20"/>
+  <rect id="Free" x="30" width="5" height="5" fill="blue"/>
+</svg>)svg";
+
+/// Load @p scene into @p session without rendering.
+void LoadLayerCommandScene(EditorControlSession& session,
+                           std::string_view scene = kLayerCommandScene) {
+  ToolCallResult load = session.handleToolCall("load_svg", json{{"svg_source", std::string(scene)},
+                                                                {"canvas_width", 40},
+                                                                {"canvas_height", 20},
+                                                                {"render_after_load", false}});
+  ASSERT_TRUE(load.body.value("ok", false)) << load.body.dump(2);
+}
+
+/// The current SVG source text of @p session.
+std::string SessionSource(EditorControlSession& session) {
+  ToolCallResult source = session.handleToolCall("get_svg_source", json::object());
+  EXPECT_TRUE(source.body.value("ok", false)) << source.body.dump(2);
+  return source.body.value("text", "");
+}
+
+TEST(EditorControlSessionTest, LayerCommandAddsALayerAboveTheSelectorsLayer) {
+  EditorControlSession session;
+  LoadLayerCommandScene(session);
+
+  ToolCallResult add = session.handleToolCall(
+      "layer_command", json{{"action", "add_layer"}, {"selector", "#Target"}, {"render", false}});
+  ASSERT_TRUE(add.body.value("ok", false)) << add.body.dump(2);
+  EXPECT_EQ(add.body.value("status", ""), "applied");
+  EXPECT_TRUE(add.body.value("mutation_queued", false));
+  EXPECT_EQ(add.body["selected_ids"], json::array({"layer-2"}));
+  const std::string source = SessionSource(session);
+  const std::size_t art = source.find(R"(id="art")");
+  const std::size_t layer = source.find(R"(<g id="layer-2")");
+  const std::size_t clone = source.find(R"(id="Clone")");
+  ASSERT_NE(layer, std::string::npos) << source;
+  EXPECT_LT(art, layer);
+  EXPECT_LT(layer, clone) << "the new layer sits directly above the selector's layer";
+
+  ToolCallResult undo = session.handleToolCall("history", json{{"action", "undo"}});
+  ASSERT_TRUE(undo.body.value("ok", false)) << undo.body.dump(2);
+  EXPECT_EQ(SessionSource(session).find("layer-2"), std::string::npos);
+}
+
+TEST(EditorControlSessionTest, LayerCommandDeleteAsksBeforeDeletingAReferencedElement) {
+  EditorControlSession session;
+  LoadLayerCommandScene(session);
+  const std::string sourceBefore = SessionSource(session);
+
+  ToolCallResult ask = session.handleToolCall(
+      "layer_command", json{{"action", "delete"}, {"selector", "#Target"}, {"render", false}});
+  ASSERT_TRUE(ask.body.value("ok", false)) << ask.body.dump(2);
+  EXPECT_EQ(ask.body.value("status", ""), "needs_confirmation");
+  EXPECT_FALSE(ask.body.value("mutation_queued", true));
+  ASSERT_TRUE(ask.body["dependents"].is_object()) << ask.body.dump(2);
+  EXPECT_EQ(ask.body["dependents"].value("count", 0), 1);
+  EXPECT_TRUE(ask.body["dependents"].value("complete", false));
+  EXPECT_EQ(SessionSource(session), sourceBefore);
+
+  ToolCallResult confirmed = session.handleToolCall(
+      "layer_command", json{{"action", "delete"},
+                            {"selector", "#Target"},
+                            {"confirm_dependents", true},
+                            {"render", false}});
+  ASSERT_TRUE(confirmed.body.value("ok", false)) << confirmed.body.dump(2);
+  EXPECT_EQ(confirmed.body.value("status", ""), "applied");
+  EXPECT_EQ(SessionSource(session).find(R"(id="Target")"), std::string::npos);
+
+  ToolCallResult undo = session.handleToolCall("history", json{{"action", "undo"}});
+  ASSERT_TRUE(undo.body.value("ok", false)) << undo.body.dump(2);
+  EXPECT_EQ(SessionSource(session), sourceBefore) << "one undo restores the delete";
+}
+
+TEST(EditorControlSessionTest, LayerCommandDeletesAndDuplicatesBySelector) {
+  EditorControlSession session;
+  LoadLayerCommandScene(session);
+
+  ToolCallResult duplicate = session.handleToolCall(
+      "layer_command", json{{"action", "duplicate"}, {"selector", "#art"}, {"render", false}});
+  ASSERT_TRUE(duplicate.body.value("ok", false)) << duplicate.body.dump(2);
+  EXPECT_EQ(duplicate.body.value("status", ""), "applied");
+  EXPECT_EQ(duplicate.body["selected_ids"], json::array({"art_copy"}));
+  const std::string duplicated = SessionSource(session);
+  EXPECT_NE(duplicated.find(R"(id="Target_copy")"), std::string::npos) << duplicated;
+  EXPECT_LT(duplicated.find(R"(id="art")"), duplicated.find(R"(id="art_copy")"));
+
+  ToolCallResult remove = session.handleToolCall(
+      "layer_command", json{{"action", "delete"}, {"selector", "#Free"}, {"render", true}});
+  ASSERT_TRUE(remove.body.value("ok", false)) << remove.body.dump(2);
+  EXPECT_EQ(remove.body.value("status", ""), "applied");
+  EXPECT_TRUE(remove.body["dependents"].is_null());
+  EXPECT_TRUE(remove.body["render_stages"].is_array()) << remove.body.dump(2);
+  EXPECT_EQ(SessionSource(session).find(R"(id="Free")"), std::string::npos);
+}
+
+TEST(EditorControlSessionTest, LayerCommandRefusesLockedElements) {
+  EditorControlSession session;
+  LoadLayerCommandScene(session);
+  ToolCallResult lock = session.handleToolCall(
+      "click_layer_button",
+      json{{"selector", "#Free"}, {"button", "lock"}, {"render_after_click", false}});
+  ASSERT_TRUE(lock.body.value("ok", false)) << lock.body.dump(2);
+  const std::string sourceBefore = SessionSource(session);
+
+  for (const char* action : {"delete", "duplicate"}) {
+    ToolCallResult refused = session.handleToolCall(
+        "layer_command", json{{"action", action}, {"selector", "#Free"}, {"render", false}});
+    ASSERT_TRUE(refused.body.value("ok", false)) << refused.body.dump(2);
+    EXPECT_EQ(refused.body.value("status", ""), "refused_locked") << action;
+    EXPECT_EQ(refused.body.value("locked_element_id", ""), "Free") << action;
+    EXPECT_FALSE(refused.body.value("mutation_queued", true)) << action;
+  }
+  EXPECT_EQ(SessionSource(session), sourceBefore);
+}
+
+TEST(EditorControlSessionTest, LayerCommandRejectsBadArguments) {
+  EditorControlSession session;
+  LoadLayerCommandScene(session);
+
+  EXPECT_FALSE(session.handleToolCall("layer_command", json{{"action", "explode"}})
+                   .body.value("ok", true));
+  EXPECT_FALSE(session.handleToolCall("layer_command", json{{"action", "delete"}})
+                   .body.value("ok", true))
+      << "delete needs a selector";
+  EXPECT_FALSE(
+      session.handleToolCall("layer_command", json{{"action", "duplicate"}, {"selector", "#nope"}})
+          .body.value("ok", true));
 }
 
 TEST(EditorControlSessionTest, ClickLayerVisibilityButtonCapturesImmediateAndSettledFrames) {

@@ -397,6 +397,34 @@ json EditorControlSession::toolList(ToolProfile profile) {
            }},
       },
       {
+          {"name", "layer_command"},
+          {"description",
+           "Run a Layers-panel edit through the same LayersPanel handlers as its footer buttons, "
+           "row context menu and Delete key. `add_layer` adds an empty layer above the layer "
+           "holding `selector`'s element (or on top when `selector` is omitted) and selects it. "
+           "`delete` and `duplicate` select `selector`'s element first. A locked element is "
+           "refused (`status` \"refused_locked\"). Deleting an element other objects reference "
+           "returns `status` \"needs_confirmation\" with the dependent count and changes nothing "
+           "unless `confirm_dependents` is true. Each applied edit is one undo step."},
+          {"inputSchema",
+           {
+               {"type", "object"},
+               {"properties",
+                {
+                    {"action",
+                     {{"type", "string"},
+                      {"enum", json::array({"add_layer", "delete", "duplicate"})}}},
+                    {"selector", {{"type", "string"}}},
+                    {"confirm_dependents", {{"type", "boolean"}, {"default", false}}},
+                    {"render", {{"type", "boolean"}, {"default", true}}},
+                    {"include_final_frame", {{"type", "boolean"}, {"default", false}}},
+                    {"include_tile_images", {{"type", "boolean"}, {"default", false}}},
+                    {"embed_png_base64", {{"type", "boolean"}, {"default", false}}},
+                }},
+               {"required", json::array({"action"})},
+           }},
+      },
+      {
           {"name", "history"},
           {"description",
            "Undo or redo one entry of the editor's undo timeline through the same EditorApp path "
@@ -734,6 +762,7 @@ ToolCallResult EditorControlSession::handleToolCall(std::string_view name, const
        [](EditorControlSession& s, const json& a) { return s.selectBySelector(a); }},
       {"click_layer_button",
        [](EditorControlSession& s, const json& a) { return s.clickLayerButton(a); }},
+      {"layer_command", [](EditorControlSession& s, const json& a) { return s.layerCommand(a); }},
       {"history", [](EditorControlSession& s, const json& a) { return s.historyAction(a); }},
       {"set_active_tool",
        [](EditorControlSession& s, const json& a) { return s.setActiveTool(a); }},

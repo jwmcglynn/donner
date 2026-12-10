@@ -160,6 +160,7 @@ private:
   ToolCallResult editSvgSource(const nlohmann::json& arguments);
   ToolCallResult selectBySelector(const nlohmann::json& arguments);
   ToolCallResult clickLayerButton(const nlohmann::json& arguments);
+  ToolCallResult layerCommand(const nlohmann::json& arguments);
   ToolCallResult historyAction(const nlohmann::json& arguments);
   ToolCallResult setActiveTool(const nlohmann::json& arguments);
   ToolCallResult setStyleProperty(const nlohmann::json& arguments);

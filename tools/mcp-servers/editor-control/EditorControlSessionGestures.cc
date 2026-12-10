@@ -355,6 +355,113 @@ ToolCallResult EditorControlSession::clickLayerButton(const json& arguments) {
   return out;
 }
 
+ToolCallResult EditorControlSession::layerCommand(const json& arguments) {
+  std::string error;
+  if (!ensureDocumentLoaded(&error)) {
+    return MakeErrorResult(error);
+  }
+  (void)drainPendingWritebacks();
+
+  std::string action;
+  std::string selector;
+  bool confirmDependents = false;
+  bool shouldRender = true;
+  CaptureOptions capture;
+  if (!ReadRequiredString(arguments, "action", &action, &error) ||
+      !ReadOptionalString(arguments, "selector", "", &selector, &error) ||
+      !ReadOptionalBool(arguments, "confirm_dependents", false, &confirmDependents, &error) ||
+      !ReadOptionalBool(arguments, "render", true, &shouldRender, &error) ||
+      !ReadCaptureOptions(arguments, false, &capture, &error)) {
+    return MakeErrorResult(error);
+  }
+  if (action != "add_layer" && action != "delete" && action != "duplicate") {
+    return MakeErrorResult("action must be 'add_layer', 'delete' or 'duplicate'");
+  }
+  if (selector.empty() && action != "add_layer") {
+    return MakeErrorResult("selector is required for action '" + action + "'");
+  }
+
+  // The panel acts on the selection, so select the target the way a row click would.
+  if (!selector.empty()) {
+    const std::optional<svg::SVGElement> element = querySelector(selector);
+    if (!element.has_value()) {
+      return MakeErrorResult("selector did not match an element: " + selector);
+    }
+    app_.setSelection(*element);
+  } else {
+    app_.setSelection(std::optional<svg::SVGElement>{});
+  }
+
+  LayersPanel layersPanel;
+  layersPanel.refreshSnapshot(app_);
+  std::string status = "refused";
+  json dependentsJson = nullptr;
+  if (action == "add_layer") {
+    status = layersPanel.handleAddLayer(app_) ? "applied" : "refused";
+  } else if (action == "duplicate") {
+    status = layersPanel.handleDuplicateSelection(app_) ? "applied" : "refused";
+  } else {
+    switch (layersPanel.requestDeleteSelection(app_)) {
+      case LayersPanel::DeleteRequestResult::Deleted: status = "applied"; break;
+      case LayersPanel::DeleteRequestResult::RefusedLocked: status = "refused"; break;
+      case LayersPanel::DeleteRequestResult::NothingToDelete: status = "nothing_to_delete"; break;
+      case LayersPanel::DeleteRequestResult::NeedsConfirmation: {
+        const LayersPanel::DeletePrompt& prompt = *layersPanel.pendingDeletePrompt();
+        dependentsJson = json{{"count", prompt.dependents.count},
+                              {"complete", prompt.dependents.complete},
+                              {"message", prompt.message}};
+        if (confirmDependents) {
+          status = layersPanel.confirmPendingDelete(app_) ? "applied" : "refused";
+        } else {
+          status = "needs_confirmation";
+          layersPanel.cancelPendingDelete();
+        }
+        break;
+      }
+    }
+  }
+
+  json lockedElementJson = nullptr;
+  if (const std::optional<svg::SVGElement> locked = layersPanel.consumeLockedRejectionRequest()) {
+    status = "refused_locked";
+    lockedElementJson = std::string(locked->id().str());
+  }
+
+  const bool mutationQueued = layersPanel.consumeQueuedMutation();
+  if (mutationQueued) {
+    app_.flushFrame();
+    syncSourceTextFromDocumentIfChanged();
+  }
+
+  json selectedIds = json::array();
+  for (const svg::SVGElement& element : app_.selectedElements()) {
+    selectedIds.push_back(std::string(element.id().str()));
+  }
+
+  ToolCallResult out;
+  out.body = json{
+      {"ok", true},
+      {"action", action},
+      {"selector", selector},
+      {"status", status},
+      {"mutation_queued", mutationQueued},
+      {"dependents", std::move(dependentsJson)},
+      {"locked_element_id", std::move(lockedElementJson)},
+      {"selected_ids", std::move(selectedIds)},
+      {"source", sourceStateJson()},
+  };
+
+  if (shouldRender) {
+    std::vector<CapturedRenderResult> renderResults;
+    if (!renderCurrentFrame(&renderResults, &error)) {
+      return MakeErrorResult(error);
+    }
+    out.body["render_stages"] = RenderResultsJson(renderResults, &out, capture, "layer_command");
+  }
+  out.body["attached_image_count"] = out.images.size();
+  return out;
+}
+
 namespace {
 
 json OptionalLabelJson(std::optional<std::string_view> label) {
