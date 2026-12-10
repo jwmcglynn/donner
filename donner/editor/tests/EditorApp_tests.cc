@@ -4565,11 +4565,12 @@ TEST(EditorAppTest, AddLayerSkipsIdsAlreadyInUse) {
 TEST(EditorAppTest, AddLayerNeverReusesAnIdDefinedPastTheReferenceScanLimit) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="layer-1" width="1" height="1"/><rect width="1" height="1"/>
       <rect width="1" height="1"/><rect width="1" height="1"/><rect width="1" height="1"/>
-      <rect width="1" height="1"/><rect id="layer-1" width="1" height="1"/>
     </svg>)svg"));
 
-  // The reference scan stops after three elements, before the element that defines `layer-1`.
+  // The reference scan stops after three elements, before it reaches the element that defines
+  // `layer-1` (it visits siblings last to first, so the first child is visited last).
   const std::optional<svg::SVGElement> layer = app.addLayer({.maxElements = 3});
   ASSERT_TRUE(layer.has_value());
   ASSERT_TRUE(app.flushFrame());
