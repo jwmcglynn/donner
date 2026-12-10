@@ -4,7 +4,9 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <functional>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -15,6 +17,15 @@
 #include "donner/editor/ShapeClipboardPayload.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGImageElement.h"
+#include "donner/svg/SVGLinearGradientElement.h"
+#include "donner/svg/SVGMarkerElement.h"
+#include "donner/svg/SVGPatternElement.h"
+#include "donner/svg/SVGPolygonElement.h"
+#include "donner/svg/SVGPolylineElement.h"
+#include "donner/svg/SVGSymbolElement.h"
+#include "donner/svg/SVGTextElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/parser/SVGParser.h"
 
@@ -901,6 +912,82 @@ TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsChargesSelectorIdsToTheRefere
     ASSERT_EQ(copies.size(), 1u);
     ASSERT_TRUE(document.insertElement(document.svgElement(), copies.front()).applied);
     EXPECT_THAT(std::string(document.source()), HasSubstr(R"(id="r_copy301")"));
+  }
+}
+
+/// Render optional typed state readably for comparison.
+template <typename T>
+std::string Describe(const std::optional<T>& value) {
+  std::ostringstream out;
+  if (value.has_value()) {
+    out << *value;
+  } else {
+    out << "unset";
+  }
+  return out.str();
+}
+
+std::string DescribePoints(const std::vector<Vector2d>& points) {
+  std::ostringstream out;
+  out << points.size();
+  for (const Vector2d& point : points) {
+    out << " " << point;
+  }
+  return out.str();
+}
+
+TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsParsesTheCopiedRootLikeItsSource) {
+  // A copy's root gets the same type-specific attribute parsing as a parsed element, so state
+  // held outside generic attributes (an image's href, a polygon's points) follows the copy.
+  struct Case {
+    std::string markup;
+    std::function<std::string(const svg::SVGElement&)> state;
+  };
+  const std::vector<Case> cases = {
+      {R"(<image id="src" width="2" height="2" href="data:image/png;base64,iVBORw0KGgo="/>)",
+       [](const svg::SVGElement& e) { return std::string(e.cast<svg::SVGImageElement>().href()); }},
+      {R"(<use id="src" href="#target" x="3"/>)",
+       [](const svg::SVGElement& e) {
+         return std::string(e.cast<svg::SVGUseElement>().href());
+       }},
+      {R"(<polygon id="src" points="0,0 10,0 10,10"/>)",
+       [](const svg::SVGElement& e) {
+         return DescribePoints(e.cast<svg::SVGPolygonElement>().points());
+       }},
+      {R"(<polyline id="src" points="0,0 5,5 10,0"/>)",
+       [](const svg::SVGElement& e) {
+         return DescribePoints(e.cast<svg::SVGPolylineElement>().points());
+       }},
+      {R"(<linearGradient id="src" x1="0.25" href="#target"/>)",
+       [](const svg::SVGElement& e) {
+         const auto gradient = e.cast<svg::SVGLinearGradientElement>();
+         return Describe(gradient.x1()) + " " + Describe(gradient.href());
+       }},
+      {R"(<pattern id="src" viewBox="0 0 4 4" width="4" height="4"/>)",
+       [](const svg::SVGElement& e) {
+         return Describe(e.cast<svg::SVGPatternElement>().viewBox());
+       }},
+      {R"(<marker id="src" viewBox="0 0 6 6"/>)",
+       [](const svg::SVGElement& e) {
+         return Describe(e.cast<svg::SVGMarkerElement>().viewBox());
+       }},
+      {R"(<symbol id="src" viewBox="0 0 8 8"/>)",
+       [](const svg::SVGElement& e) {
+         return Describe(e.cast<svg::SVGSymbolElement>().viewBox());
+       }},
+      {R"(<text id="src" x="7">label</text>)",
+       [](const svg::SVGElement& e) { return Describe(e.cast<svg::SVGTextElement>().x()); }},
+  };
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.markup);
+    svg::SVGDocument document = Parse(R"(<svg xmlns="http://www.w3.org/2000/svg">)" +
+                                      testCase.markup + R"(<rect id="target"/></svg>)");
+    const std::vector<svg::SVGElement> originals = Select(document, {"src"});
+    ASSERT_EQ(originals.size(), 1u);
+    const std::vector<svg::SVGElement> copies = CloneElementsWithUniqueIds(document, originals);
+    ASSERT_EQ(copies.size(), 1u);
+    ASSERT_TRUE(document.insertElement(document.svgElement(), copies.front()).applied);
+    EXPECT_EQ(testCase.state(copies.front()), testCase.state(originals.front()));
   }
 }
 
