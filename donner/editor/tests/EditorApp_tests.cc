@@ -19,7 +19,9 @@
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGPathElement.h"
+#include "donner/svg/SVGPolygonElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/text/TextTier.h"
@@ -4703,6 +4705,31 @@ TEST(EditorAppTest, DuplicateCopiesAboveTheOriginalAndRepointsInternalReferences
   ASSERT_TRUE(app.flushFrame());
   EXPECT_EQ(app.document().document().source(), sourceBefore);
   EXPECT_THAT(ElementIds(app.selectedElements()), ::testing::ElementsAre("art"));
+}
+
+TEST(EditorAppTest, DuplicateSelectsCopiesWithTheirParsedAttributeState) {
+  // A copy's root is built as its SVG type when it is inserted; the selected handle stays that
+  // element and reads the state only a parse sets, such as an image's href and polygon points.
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <image id="photo" width="2" height="2" href="data:image/png;base64,iVBORw0KGgo="/>
+      <polygon id="shape" points="0,0 10,0 10,10"/>
+    </svg>)svg"));
+  const std::optional<svg::SVGElement> photo = app.document().document().querySelector("#photo");
+  const std::optional<svg::SVGElement> shape = app.document().document().querySelector("#shape");
+  ASSERT_TRUE(photo.has_value() && shape.has_value());
+  app.setSelection(std::vector<svg::SVGElement>{*photo, *shape});
+
+  ASSERT_TRUE(app.duplicateSelection());
+  ASSERT_TRUE(app.flushFrame());
+
+  const std::vector<svg::SVGElement> selected = app.selectedElements();
+  ASSERT_EQ(ElementIds(selected), (std::vector<std::string>{"photo_copy", "shape_copy"}));
+  ASSERT_TRUE(selected[0].isa<svg::SVGImageElement>());
+  EXPECT_EQ(selected[0].cast<svg::SVGImageElement>().href(),
+            RcString("data:image/png;base64,iVBORw0KGgo="));
+  ASSERT_TRUE(selected[1].isa<svg::SVGPolygonElement>());
+  EXPECT_EQ(selected[1].cast<svg::SVGPolygonElement>().points().size(), 3u);
 }
 
 TEST(EditorAppTest, DuplicateCopiesEachSelectedElementAboveItself) {

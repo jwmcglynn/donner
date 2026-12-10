@@ -572,6 +572,13 @@ private:
 
   /// Draw the delete confirmation dialog while a prompt is pending.
   void renderDeletePrompt(EditorApp* liveApp);
+  /// The selected elements' layer-tree stable ids, sorted.
+  static std::vector<std::uint64_t> SortedSelectionStableIds(const EditorApp& app);
+
+  /// Set \ref refusalNotice to @p refusal, recording the current document and selection state
+  /// with a non-empty notice so only a later change clears it.
+  void setRefusalNotice(const EditorApp& app, std::string refusal);
+
   /// Clear \ref refusalNotice when the document generation, the source version or the selection
   /// (@p selectionStableIds) has changed since the last snapshot refresh.
   void discardStaleRefusalNotice(const EditorApp& app,
@@ -691,6 +698,10 @@ private:
   };
   /// See \ref RefusalContext.
   RefusalContext refusalContext_;
+  /// The document and selection state of @p app, with @p selectionStableIds from
+  /// \ref SortedSelectionStableIds.
+  static RefusalContext CurrentRefusalContext(const EditorApp& app,
+                                              std::vector<std::uint64_t> selectionStableIds);
   /// Selection of a delete deferred until the live tool session ends.
   std::optional<std::vector<svg::SVGElement>> deferredDeleteSelection_;
 };

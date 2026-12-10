@@ -1162,6 +1162,9 @@ bool CanCloneElement(const svg::SVGElement& element) {
     if (!node.has_value() || !node->tagName().namespacePrefix.empty()) {
       return false;
     }
+    // The copy is built from an unknown element, so any SVG type could be created; the standalone
+    // factory check stays to keep filter primitives and animation elements from being copied apart
+    // from the parent that gives them meaning.
     bool hasFactory = false;
     svg::details::ElementFactory::VisitType(
         std::string_view(node->tagName().name), /*experimentalElementsEnabled=*/false,

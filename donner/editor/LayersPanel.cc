@@ -371,20 +371,45 @@ std::vector<EmbeddedSvgIconRequest> LayersPanelIconPrewarmRequests() {
   };
 }
 
+std::vector<std::uint64_t> LayersPanel::SortedSelectionStableIds(const EditorApp& app) {
+  std::vector<std::uint64_t> selectionStableIds;
+  selectionStableIds.reserve(app.selectedElements().size());
+  for (const svg::SVGElement& element : app.selectedElements()) {
+    selectionStableIds.push_back(LayerTreeModel::StableIdFor(element));
+  }
+  donner::CompactSort(selectionStableIds.begin(), selectionStableIds.end());
+  return selectionStableIds;
+}
+
+LayersPanel::RefusalContext LayersPanel::CurrentRefusalContext(
+    const EditorApp& app, std::vector<std::uint64_t> selectionStableIds) {
+  // The frame version is not used: playback, preview mouse events and font loads advance it
+  // without editing anything. Every editor edit and undo rewrites the source, so the source
+  // version advances only for those.
+  return RefusalContext{
+      .documentGeneration = app.document().documentGeneration(),
+      .sourceVersion = app.hasDocument() ? app.document().document().sourceVersion() : 0u,
+      .selectionStableIds = std::move(selectionStableIds),
+  };
+}
+
 void LayersPanel::discardStaleRefusalNotice(const EditorApp& app,
                                             const std::vector<std::uint64_t>& selectionStableIds) {
   // A refusal describes the document and selection it was made for, so an edit, an undo, a new
-  // document or a selection change makes it stale. The frame version is not used: playback,
-  // preview mouse events and font loads advance it without editing anything. Every editor edit
-  // and undo rewrites the source, so the source version advances only for those.
-  RefusalContext context{
-      .documentGeneration = app.document().documentGeneration(),
-      .sourceVersion = app.hasDocument() ? app.document().document().sourceVersion() : 0u,
-      .selectionStableIds = selectionStableIds,
-  };
+  // document or a selection change makes it stale.
+  RefusalContext context = CurrentRefusalContext(app, selectionStableIds);
   if (context != refusalContext_) {
     refusalNotice_.clear();
     refusalContext_ = std::move(context);
+  }
+}
+
+void LayersPanel::setRefusalNotice(const EditorApp& app, std::string refusal) {
+  refusalNotice_ = std::move(refusal);
+  if (!refusalNotice_.empty()) {
+    // Refreshes can be skipped while the renderer is busy, so the context the last refresh saw
+    // may be older than the state this refusal describes.
+    refusalContext_ = CurrentRefusalContext(app, SortedSelectionStableIds(app));
   }
 }
 
@@ -402,12 +427,7 @@ void LayersPanel::refreshSnapshot(const EditorApp& app, svg::Renderer* renderer,
   snapshotHasDocument_ = hasDocument;
   const std::uint64_t documentGeneration = app.document().documentGeneration();
   const std::uint64_t documentFrameVersion = app.document().currentFrameVersion();
-  std::vector<std::uint64_t> selectionStableIds;
-  selectionStableIds.reserve(app.selectedElements().size());
-  for (const svg::SVGElement& element : app.selectedElements()) {
-    selectionStableIds.push_back(LayerTreeModel::StableIdFor(element));
-  }
-  donner::CompactSort(selectionStableIds.begin(), selectionStableIds.end());
+  std::vector<std::uint64_t> selectionStableIds = SortedSelectionStableIds(app);
 
   thumbnailRefreshStats_ = ThumbnailRefreshStats{
       .documentFrameVersion = documentFrameVersion,
@@ -839,7 +859,7 @@ bool LayersPanel::handleAddLayer(EditorApp& app) {
   }
   std::string refusal;
   const std::optional<svg::SVGElement> layer = app.addLayer(dependentScanLimits_, &refusal);
-  refusalNotice_ = std::move(refusal);
+  setRefusalNotice(app, std::move(refusal));
   if (!layer.has_value()) {
     return false;
   }
@@ -857,7 +877,7 @@ bool LayersPanel::handleDuplicateSelection(EditorApp& app) {
   }
   std::string refusal;
   const bool duplicated = app.duplicateSelection(dependentScanLimits_, &refusal);
-  refusalNotice_ = std::move(refusal);
+  setRefusalNotice(app, std::move(refusal));
   if (!duplicated) {
     return false;
   }
