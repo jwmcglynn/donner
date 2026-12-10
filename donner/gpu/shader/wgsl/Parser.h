@@ -1560,6 +1560,9 @@ private:
   }
 
   constexpr Type NamedStructType(Token name) const {
+    if (currentFunctionId_ < module_.functionCount && HasFunctionScopeSymbol(name)) {
+      return {};
+    }
     for (uint16_t i = 0; i < module_.structCount; ++i) {
       if (SameName(module_.structs[i].name, name)) {
         return Type{TypeKind::Struct, 1, i};
@@ -2001,7 +2004,7 @@ private:
       Fail(ErrorCode::InvalidIdentifier, name.span);
       return kInvalidArenaId;
     }
-    if (kind != SymbolKind::Binding && ModuleNameInUse(name)) {
+    if (kind == SymbolKind::Constant && ModuleNameInUse(name)) {
       Fail(ErrorCode::DuplicateName, name.span);
       return kInvalidArenaId;
     }
@@ -2010,13 +2013,9 @@ private:
       Fail(ErrorCode::SymbolLimit, name.span);
       return kInvalidArenaId;
     }
-    for (uint16_t i = 0; i < activeCount_; ++i) {
+    for (uint16_t i = scopeStarts_[scopeDepth_ - 1]; i < activeCount_; ++i) {
       const Symbol& existing = module_.symbols[activeSymbols_[i]];
-      if (!SameName(existing.name, name)) {
-        continue;
-      }
-      if ((kind != SymbolKind::Binding && existing.kind == SymbolKind::Binding) ||
-          i >= scopeStarts_[scopeDepth_ - 1]) {
+      if (SameName(existing.name, name)) {
         Fail(ErrorCode::DuplicateName, name.span);
       }
     }
@@ -2028,6 +2027,18 @@ private:
     activeSymbols_[activeCount_++] = id;
     symbolUpperBounds_[id] = std::numeric_limits<int32_t>::max();
     return id;
+  }
+
+  constexpr bool HasFunctionScopeSymbol(Token name) const {
+    if (scopeDepth_ < 2) {
+      return false;
+    }
+    for (uint16_t i = activeCount_; i > scopeStarts_[1]; --i) {
+      if (SameName(module_.symbols[activeSymbols_[i - 1]].name, name)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   constexpr void PushScope() {
@@ -3202,6 +3213,10 @@ private:
   }
 
   constexpr ExpressionInfo ParseCall(Token name) {
+    if (currentFunctionId_ < module_.functionCount && HasFunctionScopeSymbol(name)) {
+      Fail(ErrorCode::InvalidCall, name.span);
+      return ErrorExpression(name.span);
+    }
     for (uint16_t i = 0; i < module_.structCount; ++i) {
       if (SameName(module_.structs[i].name, name)) {
         return ParseStructConstruction(name, Type{TypeKind::Struct, 1, i});

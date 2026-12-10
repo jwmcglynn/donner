@@ -207,7 +207,7 @@ fn apply_blend_fn(mode: u32, cb: vec3f, cs: vec3f) -> vec3f {
 }
 
 @compute @workgroup_size(8, 8)
-fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
+fn main(@builtin(global_invocation_id) gid: vec3u) {
   let size = vec2i(textureDimensions(output_tex));
   let coord = vec2i(gid.xy);
 

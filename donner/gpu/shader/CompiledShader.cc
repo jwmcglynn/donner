@@ -19,9 +19,10 @@ ShaderModuleDescriptor MakeShaderDescriptor(const CompiledShaderView& shader, Sh
   }
   result.bufferBindings.emplace();
   for (const ShaderEntryPoint& entry : shader.entryPoints) {
+    const std::string_view entryName = entry.nativeName(kind);
     if (entry.stage == ShaderStage::Compute) {
       result.computeEntryPoints.push_back(
-          {RcString(entry.name.view()),
+          {RcString(entryName),
            {entry.workgroupSize[0], entry.workgroupSize[1], entry.workgroupSize[2]}});
     }
     for (size_t i = 0; i < shader.resources.size() && i < 32; ++i) {
@@ -31,7 +32,7 @@ ShaderModuleDescriptor MakeShaderDescriptor(const CompiledShaderView& shader, Sh
       const ShaderResource& resource = shader.resources[i];
       if (resource.type == BindingType::UniformBuffer ||
           resource.type == BindingType::ReadOnlyStorageBuffer) {
-        result.bufferBindings->push_back({RcString(entry.name.view()), entry.stage, resource.group,
+        result.bufferBindings->push_back({RcString(entryName), entry.stage, resource.group,
                                           resource.binding, resource.type, resource.minSizeBytes,
                                           resource.runtimeArrayStrideBytes});
       }

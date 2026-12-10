@@ -73,9 +73,12 @@ GeodeCheckerboardPipeline::GeodeCheckerboardPipeline(gpu::Device& device,
   gpu::Result<gpu::RenderPipeline> pipeline =
       device.createRenderPipeline(gpu::RenderPipelineDescriptor{
           "GeodeCheckerboard", pipelineLayout_,
-          gpu::VertexState{shaderModule_, RcString(shader.entryPoints[0].name.view()), {}},
-          gpu::FragmentState{
-              shaderModule_, RcString(shader.entryPoints[1].name.view()), {colorTarget}},
+          gpu::VertexState{shaderModule_,
+                           RcString(shader.entryPoints[0].nativeName(device.shaderSourceKind())),
+                           {}},
+          gpu::FragmentState{shaderModule_,
+                             RcString(shader.entryPoints[1].nativeName(device.shaderSourceKind())),
+                             {colorTarget}},
           gpu::PrimitiveTopology::TriangleList, gpu::CullMode::None});
   if (pipeline.hasError()) {
     return;
