@@ -646,6 +646,33 @@ TEST(EditorAppTest, DeleteSelectionWithUndoRefusesDocumentRoot) {
   EXPECT_THAT(app.document().document().canvasSize(), Vector2Eq(100, 100));
 }
 
+TEST(EditorAppTest, UndoOfDeleteRestoresDeletedElementsAndSelection) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kTrivialSvg));
+  const std::string sourceBefore(app.document().document().source());
+  auto r1 = app.document().document().querySelector("#r1");
+  auto r2 = app.document().document().querySelector("#r2");
+  ASSERT_TRUE(r1.has_value());
+  ASSERT_TRUE(r2.has_value());
+
+  app.setSelection(std::vector<svg::SVGElement>{*r1, *r2});
+  ASSERT_TRUE(app.deleteSelectionWithUndo(sourceBefore));
+  ASSERT_TRUE(app.flushFrame());
+  ASSERT_THAT(RootChildIds(app), ::testing::IsEmpty());
+  ASSERT_THAT(ElementIds(app.selectedElements()), ::testing::IsEmpty());
+
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_THAT(ElementIds(app.selectedElements()), ::testing::ElementsAre("r1", "r2"))
+      << "one undo restores the deleted elements and the selection they had";
+
+  app.redo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(RootChildIds(app), ::testing::IsEmpty());
+  EXPECT_THAT(ElementIds(app.selectedElements()), ::testing::IsEmpty());
+}
+
 TEST(EditorAppTest, DeleteSelectionWithUndoKeepsDocumentRootAndDeletesTheRest) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(
