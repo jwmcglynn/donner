@@ -22,7 +22,9 @@
 namespace donner::editor {
 namespace {
 
+using ::testing::Eq;
 using ::testing::HasSubstr;
+using ::testing::Ne;
 using ::testing::Not;
 using ::testing::Optional;
 
@@ -119,6 +121,14 @@ protected:
     svg::Renderer renderer;
     renderer.draw(app_.document().document());
     return renderer.takeSnapshot();
+  }
+
+  /// The \p size region at \p origin renders the same now as in \p before.
+  void expectRegionUnchanged(const svg::RendererBitmap& before, Vector2i origin, Vector2i size,
+                             std::string_view label) {
+    tests::CompareBitmapToBitmap(tests::CropBitmap(render(), origin, size),
+                                 tests::CropBitmap(before, origin, size), label,
+                                 tests::PixelmatchIdentityParams());
   }
 
   EditorApp app_;
@@ -626,6 +636,101 @@ TEST_F(PaintServerEditingTest, SecondEditBeforeFlushIsRejected) {
   ASSERT_TRUE(app_.flushFrame());
   EXPECT_EQ(app_.undoTimeline().entryCount(), 1u);
   EXPECT_EQ(CountOccurrences(source(), "<linearGradient"), 2u);
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleNewIdNeverCapturesADanglingPaintReference) {
+  load(Document(R"svg(<defs><linearGradient id="g">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="20" height="20" fill="url(#g)"/>)svg"
+                R"svg(<rect id="b" x="25" width="20" height="20" fill="url(#g)"/>)svg"
+                R"svg(<rect id="c" x="50" width="20" height="20" fill="url(#a-fill) green"/>)svg"));
+  select({"a"});
+  const svg::RendererBitmap before = render();
+
+  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill-2)");
+  expectRegionUnchanged(before, Vector2i(50, 0), Vector2i(20, 20), "dangling_paint_reference");
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleNewIdNeverCapturesADanglingTemplateReference) {
+  load(Document(R"svg(<defs><linearGradient id="g">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient><linearGradient id="t" href="#a-fill"/></defs>)svg"
+                R"svg(<rect id="a" width="20" height="20" fill="url(#g)"/>)svg"
+                R"svg(<rect id="b" x="25" width="20" height="20" fill="url(#g)"/>)svg"
+                R"svg(<rect id="c" x="50" width="20" height="20" fill="url(#t) green"/>)svg"));
+  select({"a"});
+  const svg::RendererBitmap before = render();
+
+  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill-2)");
+  expectRegionUnchanged(before, Vector2i(50, 0), Vector2i(20, 20), "dangling_template_reference");
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleNewIdNeverCapturesADanglingRuleReference) {
+  load(Document(R"svg(<style>.later { fill: url(#a-fill) }</style>)svg"
+                R"svg(<defs><linearGradient id="g">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="20" height="20" fill="url(#g)"/>)svg"
+                R"svg(<rect id="b" x="25" width="20" height="20" fill="url(#g)"/>)svg"
+                R"svg(<rect id="c" class="later" x="50" width="20" height="20"/>)svg"));
+  select({"a"});
+  const svg::RendererBitmap before = render();
+
+  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill-2)");
+  expectRegionUnchanged(before, Vector2i(50, 0), Vector2i(20, 20), "dangling_rule_reference");
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleNewIdSkipsDanglingAnimationAndCustomPropertyIds) {
+  load(Document(R"svg(<defs><linearGradient id="g">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="20" height="20" fill="url(#g)"/>)svg"
+                R"svg(<rect id="b" x="25" width="20" height="20" fill="url(#g)"/>)svg"
+                R"svg(<rect id="c" x="50" width="20" height="20" fill="green">)svg"
+                R"svg(<set attributeName="fill" to="url(#a-fill)" begin="5s"/></rect>)svg"
+                R"svg(<rect id="d" x="75" width="20" height="20" )svg"
+                R"svg(style="--paint: url(#a-fill-2); fill: green"/>)svg"));
+  select({"a"});
+
+  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill-3)");
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleImportedStylesheetRuleIsNeverMissed) {
+  const std::string body = R"svg(<defs><linearGradient id="g">)svg" + std::string(kTwoStops) +
+                           R"svg(</linearGradient></defs>)svg"
+                           R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg";
+  load(Document(R"svg(<style>@import url("data:text/css,.p%7Bfill:url(%23g)%7D");</style>)svg" +
+                body + R"svg(<rect id="b" class="p" x="50" width="40" height="40"/>)svg"));
+
+  // The engine applies the imported rule: `b` renders like a rectangle that names `g` directly.
+  EditorApp reference;
+  ASSERT_TRUE(reference.loadFromString(
+      Document(body + R"svg(<rect x="50" width="40" height="40" fill="url(#g)"/>)svg")));
+  svg::Renderer referenceRenderer;
+  referenceRenderer.draw(reference.document().document());
+  const svg::RendererBitmap before = render();
+  tests::CompareBitmapToBitmap(
+      tests::CropBitmap(before, Vector2i(50, 0), Vector2i(40, 40)),
+      tests::CropBitmap(referenceRenderer.takeSnapshot(), Vector2i(50, 0), Vector2i(40, 40)),
+      "imported_rule_applies", tests::PixelmatchIdentityParams());
+
+  // The query cannot see imported rules, so their users are unknown and the paint is read-only.
+  select({"a"});
+  EXPECT_THAT(ClassifySelectionPaint(app_, PaintProperty::Fill).readOnlyReason,
+              Optional(PaintReadOnlyReason::UsersUnknown));
+  (void)SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen);
+  app_.flushFrame();
+  expectRegionUnchanged(before, Vector2i(50, 0), Vector2i(40, 40), "imported_rule_user");
+  (void)SetPaintType(app_, PaintProperty::Fill, PaintKind::Solid);
+  app_.flushFrame();
+  EXPECT_THAT(find("g"), Ne(std::nullopt));
+  expectRegionUnchanged(before, Vector2i(50, 0), Vector2i(40, 40), "imported_rule_user_kept");
 }
 
 // ---------------------------------------------------------------------------
