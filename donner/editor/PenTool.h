@@ -133,7 +133,7 @@ public:
   ToolKeyResult onKeyDown(EditorApp& editor, ToolKey key) override;
 
   /// While drafting with no drag in progress, the rubber-band segment a click would commit
-  /// (ef previewSegmentPath) and the close target when a click would close the contour.
+  /// (\ref previewSegmentPath) and the close target when a click would close the contour.
   ///
   /// @param documentPoint Pointer location in SVG document coordinates.
   /// @param modifiers Modifier-key state for the hover.
