@@ -1822,11 +1822,31 @@ std::optional<svg::SVGElement> ScopeChildHolding(const svg::SVGElement& element,
   return std::nullopt;
 }
 
+/// Every id an element of @p document defines. Unbounded: a missed id could be reused.
+std::unordered_set<std::string> DefinedIds(const svg::SVGDocument& document) {
+  std::unordered_set<std::string> ids;
+  std::vector<svg::SVGElement> stack{document.svgElement()};
+  while (!stack.empty()) {
+    const svg::SVGElement element = stack.back();
+    stack.pop_back();
+    if (const RcString id = element.id(); !id.empty()) {
+      ids.insert(std::string(id.str()));
+    }
+    for (std::optional<svg::SVGElement> child = element.firstChild(); child.has_value();
+         child = child->nextSibling()) {
+      stack.push_back(*child);
+    }
+  }
+  return ids;
+}
+
 /// An id of the form `layer-N` that no element of the document defines and no reference or
 /// stylesheet selector names. `N` starts one past the number of `<g>` children of \p scopeRoot, so
-/// a new layer reads as the next one in the list.
+/// a new layer reads as the next one in the list. Defined ids are read in full; only the scan for
+/// referenced ids is bounded by \p referenceScanLimits.
 std::string UniqueLayerId(const svg::SVGDocument& document, const svg::SVGElement& scopeRoot,
                           const DependentScanLimits& referenceScanLimits) {
+  const std::unordered_set<std::string> defined = DefinedIds(document);
   // A dangling reference or a stylesheet selector that names a candidate would capture the new
   // layer, so those ids are taken too.
   const ReferencedIds taken = CollectReferencedIds(document, referenceScanLimits);
@@ -1839,7 +1859,7 @@ std::string UniqueLayerId(const svg::SVGDocument& document, const svg::SVGElemen
   }
   for (std::size_t n = layerCount + 1u;; ++n) {
     std::string candidate = "layer-" + std::to_string(n);
-    if (!taken.names(candidate)) {
+    if (!defined.contains(candidate) && !taken.names(candidate)) {
       return candidate;
     }
   }
