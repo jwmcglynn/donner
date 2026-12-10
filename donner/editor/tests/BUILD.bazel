@@ -1139,6 +1139,8 @@ donner_cc_test(
     ],
     deps = [
         ":bitmap_golden_compare",
+        "//donner/base",
+        "//donner/base/xml",
         "//donner/editor:command_queue",
         "//donner/editor:editor_app",
         "//donner/editor:paint_server_editing",

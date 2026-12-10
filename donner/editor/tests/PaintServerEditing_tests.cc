@@ -9,12 +9,15 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/base/FileOffset.h"
 #include "donner/base/MathUtils.h"
+#include "donner/base/xml/XMLDocument.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGGradientElement.h"
 #include "donner/svg/SVGStopElement.h"
+#include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/renderer/Renderer.h"
 
 namespace donner::editor {
@@ -729,6 +732,104 @@ TEST_F(PaintServerEditingTest, SharingRuleImportedStylesheetRuleIsNeverMissed) {
   app_.flushFrame();
   EXPECT_THAT(find("g"), Ne(std::nullopt));
   expectRegionUnchanged(before, Vector2i(50, 0), Vector2i(40, 40), "imported_rule_user_kept");
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleImportedRulesKeepSolidPaintEditable) {
+  load(Document(R"svg(<style>@import url("data:text/css,.p%7Bfill:url(%23g)%7D");</style>)svg"
+                R"svg(<defs><linearGradient id="g">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+                R"svg(<rect id="b" class="p" x="50" width="40" height="40"/>)svg"
+                R"svg(<rect id="s" y="45" width="10" height="10" fill="red"/>)svg"));
+  const svg::RendererBitmap before = render();
+
+  // A solid element reports its color and can switch to none.
+  select({"s"});
+  const TargetPaint solid = ClassifySelectionPaint(app_, PaintProperty::Fill);
+  EXPECT_EQ(solid.kind, PaintKind::Solid);
+  EXPECT_THAT(solid.readOnlyReason, Eq(std::nullopt));
+  applyWithUndoRoundTrip([&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::None); });
+  EXPECT_EQ(attribute("s", "style"), "fill: none");
+
+  // A gradient stays read-only, but its user can switch to solid; the gradient is kept because the
+  // imported rule may still use it, and the imported user renders the same.
+  select({"a"});
+  EXPECT_THAT(ClassifySelectionPaint(app_, PaintProperty::Fill).readOnlyReason,
+              Optional(PaintReadOnlyReason::UsersUnknown));
+  EXPECT_EQ(SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen), PaintEditResult::ReadOnly);
+  applyWithUndoRoundTrip(
+      [&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::Solid); });
+  EXPECT_EQ(attribute("a", "style"), "fill: #ff0000");
+  EXPECT_THAT(find("g"), Ne(std::nullopt));
+  expectRegionUnchanged(before, Vector2i(50, 0), Vector2i(40, 40), "imported_user_after_solid");
+
+  // Creating a gradient allocates an id that unseen rules may name, so it stays refused.
+  EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::LinearGradient),
+            PaintEditResult::ReadOnly);
+  EXPECT_FALSE(app_.flushFrame());
+}
+
+TEST_F(PaintServerEditingTest, StylesheetSourceEditKeepsRulesVisibleToTheUsersQuery) {
+  load(Document(R"svg(<style>.x { fill: url(#g) }</style><defs><linearGradient id="g">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+                R"svg(<rect id="b" class="x" x="50" width="40" height="40"/>)svg"));
+  const std::string text = source();
+  const std::size_t start = text.find(".x {");
+  ASSERT_NE(start, std::string::npos);
+  const xml::ApplySourceEditResult edit = app_.document().applySourceEdit({
+      .range = {FileOffset::Offset(start), FileOffset::Offset(start + 4)},
+      .replacement = ".x, .y {",
+      .sourceVersion = app_.document().document().sourceVersion(),
+  });
+  ASSERT_TRUE(edit.applied);
+  EXPECT_EQ(edit.scope, xml::ReparseScope::TextNode);
+  app_.flushFrame();
+
+  // The reparsed rule keeps its source range, so the rule user `b` is still found.
+  EXPECT_FALSE(svg::HasAuthorStyleRulesOutsideQueries(app_.document().document()));
+  select({"a"});
+  EXPECT_EQ(ClassifySelectionPaint(app_, PaintProperty::Fill).kind, PaintKind::LinearGradient);
+  const svg::RendererBitmap before = render();
+  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
+  expectRegionUnchanged(before, Vector2i(50, 0), Vector2i(40, 40), "rule_user_after_css_edit");
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleNewIdSkipsDanglingAnimationTargets) {
+  load(Document(R"svg(<defs><linearGradient id="g">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="20" height="20" fill="url(#g)"/>)svg"
+                R"svg(<rect id="b" x="25" width="20" height="20" fill="url(#g)"/>)svg"
+                R"svg(<set href="#a-fill" attributeName="fill" to="red" begin="5s"/>)svg"
+                R"svg(<animate href="#a-fill-2" attributeName="opacity" values="0;1" dur="1s"/>)svg"));
+  select({"a"});
+
+  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill-3)");
+}
+
+TEST_F(PaintServerEditingTest, ForkWritesNoTransformWhenTheChainAuthorsNone) {
+  // The rule styles other elements' transforms, not this gradient's.
+  load(Document(R"svg(<style>.icon { transform: rotate(10deg) }</style>)svg"
+                R"svg(<defs><linearGradient id="g">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g)"/>)svg"));
+  select({"a"});
+  const svg::RendererBitmap before = render();
+
+  applyWithUndoRoundTrip([&] {
+    return SetGradientSpreadMethod(app_, PaintProperty::Fill, svg::GradientSpreadMethod::Reflect);
+  });
+
+  EXPECT_THAT(attribute("a-fill", "style"), Eq(std::nullopt));
+  EXPECT_THAT(attribute("a-fill", "gradientTransform"), Eq(std::nullopt));
+  expectRegionUnchanged(before, Vector2i(0, 0), Vector2i(100, 60), "fork_without_transform");
 }
 
 // ---------------------------------------------------------------------------
