@@ -913,8 +913,9 @@ void LayersPanel::renderDeletePrompt(EditorApp* liveApp) {
   if (!ImGui::BeginPopupModal(kDeletePromptId, nullptr,
                               ImGuiWindowFlags_AlwaysAutoResize |
                                   ImGuiWindowFlags_NoSavedSettings)) {
-    // Closed by something other than its buttons: treat it as Cancel.
-    cancelPendingDelete();
+    // Closed by something other than its buttons (for example a focus change): the question is
+    // still unanswered, so open it again next frame.
+    deletePromptPopupOpened_ = false;
     return;
   }
 

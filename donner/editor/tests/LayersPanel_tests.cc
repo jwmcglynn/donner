@@ -1586,7 +1586,7 @@ protected:
 
   FocusedFrameDiagnostics RenderFocusedFrame(
       LayersPanel& panel, EditorApp* liveApp, const std::vector<ImGuiKey>& pressedKeys = {},
-      std::optional<std::uint64_t> popupStableId = std::nullopt) {
+      std::optional<std::uint64_t> popupStableId = std::nullopt, bool forceFocus = true) {
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(400, 300);
     io.AddMousePosEvent(-1.0f, -1.0f);
@@ -1598,7 +1598,9 @@ protected:
     ImGui::NewFrame();
     ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(300, 250), ImGuiCond_Always);
-    ImGui::SetNextWindowFocus();
+    if (forceFocus) {
+      ImGui::SetNextWindowFocus();
+    }
     ImGui::Begin("##layers_focused_frame_test", nullptr,
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
@@ -3068,21 +3070,49 @@ TEST_F(LayersPanelImGuiTest, DependentPromptRendersAsAModalAndEscapeCancels) {
   panel.refreshSnapshot(app);
   ClickRow(panel, app, "target");
 
+  // Once the prompt is up, frames leave focus where ImGui puts it (on the modal). ImGui applies
+  // one event per key per frame, so an empty frame separates each key's release from its next
+  // press.
+  const auto promptFrame = [&](const std::vector<ImGuiKey>& keys) {
+    RenderFocusedFrame(panel, &app, keys, std::nullopt, /*forceFocus=*/false);
+  };
+
   RenderFocusedFrame(panel, &app, {ImGuiKey_Delete});
   ASSERT_TRUE(panel.pendingDeletePrompt().has_value());
   EXPECT_TRUE(panel.deletePromptShown()) << "the prompt opens in the same frame as the key";
 
-  RenderFocusedFrame(panel, &app, {ImGuiKey_Delete});
+  promptFrame({});
+  EXPECT_TRUE(panel.deletePromptShown());
+  promptFrame({ImGuiKey_Delete});
+  promptFrame({});
   EXPECT_TRUE(panel.pendingDeletePrompt().has_value())
-      << "Delete while the prompt is open does not confirm it";
+      << "Delete while the prompt is open does not answer it";
+  EXPECT_TRUE(panel.deletePromptShown());
   EXPECT_FALSE(app.flushFrame());
 
-  RenderFocusedFrame(panel, &app, {ImGuiKey_Escape});
+  promptFrame({ImGuiKey_Escape});
+  promptFrame({});
   EXPECT_FALSE(panel.pendingDeletePrompt().has_value());
-  RenderFocusedFrame(panel, &app);
   EXPECT_FALSE(panel.deletePromptShown());
   EXPECT_FALSE(app.flushFrame());
   EXPECT_TRUE(app.document().document().querySelector("#target").has_value());
+}
+
+TEST_F(LayersPanelImGuiTest, DependentPromptStaysPendingWhenFocusMovesAway) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kReferencedSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  ClickRow(panel, app, "target");
+
+  RenderFocusedFrame(panel, &app, {ImGuiKey_Delete});
+  ASSERT_TRUE(panel.pendingDeletePrompt().has_value());
+  // Forcing focus back to the panel window closes ImGui popups; the question is still unanswered.
+  for (int frame = 0; frame < 4; ++frame) {
+    RenderFocusedFrame(panel, &app);
+    EXPECT_TRUE(panel.pendingDeletePrompt().has_value()) << "frame " << frame;
+  }
+  EXPECT_FALSE(app.flushFrame());
 }
 
 TEST_F(LayersPanelImGuiTest, FooterButtonsSitOnTheSpacingGridAndShowDisabledState) {
