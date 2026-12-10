@@ -464,8 +464,8 @@ ToolCallResult EditorControlSession::layerCommand(const json& arguments) {
   }
 
   LayersPanel layersPanel;
-  layersPanel.setToolSessionHooks({.isLive = [this] { return toolSessionIsLive(); },
-                                   .end = [this] { endLiveToolSession(); }});
+  layersPanel.setToolSessionHooks(
+      {.isLive = [this] { return toolSessionIsLive(); }, .end = [this] { endLiveToolSession(); }});
   layersPanel.refreshSnapshot(app_);
   json dependentsJson = nullptr;
   std::string status = RunLayerAction(app_, layersPanel, args, &dependentsJson);

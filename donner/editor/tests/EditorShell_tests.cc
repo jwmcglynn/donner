@@ -11554,8 +11554,7 @@ TEST(EditorShellTest, LayersDeleteRefusedForALockedSelectionLeavesTheTextSession
   EditorApp& app = EditorShellTestAccess::App(shell);
   BeginTextSessionOnLabel(shell);
   ASSERT_TRUE(EditorShellTestAccess::TextToolIsEditing(shell));
-  const std::optional<svg::SVGElement> target =
-      app.document().document().querySelector("#target");
+  const std::optional<svg::SVGElement> target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
   app.setElementLocked(*target, true);
   ASSERT_TRUE(app.flushFrame());

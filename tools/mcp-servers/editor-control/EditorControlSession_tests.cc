@@ -590,10 +590,10 @@ TEST(EditorControlSessionTest, LayerCommandDeleteEndsAnOpenPenDraftBeforeDeletin
   EditorControlSession session;
   LoadLayerCommandScene(session);
   ToolCallResult pen = session.handleToolCall(
-      "pen_path", json{{"points", json::array({json{{"x", 2.0}, {"y", 12.0}},
-                                               json{{"x", 14.0}, {"y", 18.0}}})},
-                       {"commit_open", false},
-                       {"render_after_path", false}});
+      "pen_path",
+      json{{"points", json::array({json{{"x", 2.0}, {"y", 12.0}}, json{{"x", 14.0}, {"y", 18.0}}})},
+           {"commit_open", false},
+           {"render_after_path", false}});
   ASSERT_TRUE(pen.body.value("ok", false)) << pen.body.dump(2);
   ASSERT_TRUE(EditorControlSessionTestAccess::penTool(session).isDrafting());
 
