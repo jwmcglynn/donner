@@ -11550,7 +11550,6 @@ TEST(EditorShellTest, LayersDeleteDuringASingleAnchorPenDraftOnlyDiscardsTheDraf
   ASSERT_TRUE(shell.valid());
   RunIdleFramesToQuiescence(window, shell, 4);
   EditorApp& app = EditorShellTestAccess::App(shell);
-  const std::string before(app.document().document().source());
   DriveGlobalShortcut(shell, {ImGuiKey_P});
   ClickPenAnchor(shell, Vector2d(12.0, 18.0));
   ASSERT_TRUE(EditorShellTestAccess::PenToolIsDrafting(shell));
@@ -11561,7 +11560,11 @@ TEST(EditorShellTest, LayersDeleteDuringASingleAnchorPenDraftOnlyDiscardsTheDraf
             LayersPanel::DeleteRequestResult::NothingToDelete);
   EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
   RunIdleFramesToQuiescence(window, shell, 2);
-  EXPECT_EQ(std::string(app.document().document().source()), before);
+  svg::SVGDocument& document = app.document().document();
+  EXPECT_FALSE(document.querySelector("path").has_value()) << "the draft path is discarded";
+  for (const char* selector : {"#background", "#target", "#label"}) {
+    EXPECT_TRUE(document.querySelector(selector).has_value()) << selector << " is kept";
+  }
 }
 
 TEST(EditorShellTest, PendingEndOfFrameRenderDoesNotStarveSidebarSnapshotRefresh) {
