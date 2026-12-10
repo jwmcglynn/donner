@@ -6,6 +6,7 @@
 #include <cmath>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "donner/base/BezierUtils.h"
@@ -15,6 +16,7 @@ namespace {
 
 using ::testing::DoubleNear;
 using ::testing::ElementsAre;
+using ::testing::Field;
 using ::testing::Eq;
 using ::testing::Optional;
 using ::testing::SizeIs;
@@ -39,10 +41,18 @@ EditableAnchor WithHandles(Vector2d point, std::optional<Vector2d> in,
   return EditableAnchor{.point = point, .inHandle = in, .outHandle = out};
 }
 
-EditablePath ParseOrDie(std::string_view pathData) {
+/// Parses \p pathData into \p out, failing the test fatally when it does not parse. Call through
+/// ASSERT_NO_FATAL_FAILURE so the test stops before using \p out.
+void ParseInto(std::string_view pathData, EditablePath& out) {
   std::optional<EditablePath> path = EditablePath::Parse(pathData);
-  EXPECT_TRUE(path.has_value()) << "failed to parse: " << pathData;
-  return path.value_or(EditablePath());
+  ASSERT_THAT(path, Optional(::testing::_)) << "failed to parse: " << pathData;
+  out = std::move(*path);
+}
+
+/// \p pathData parsed and serialized again, or a marker string when it does not parse.
+std::string RoundTrip(std::string_view pathData) {
+  const std::optional<EditablePath> path = EditablePath::Parse(pathData);
+  return path.has_value() ? path->toPathData() : "<parse failure>";
 }
 
 EditablePathHitParams Identity(double pixelsPerDocUnit = 1.0, double tolerancePixels = 6.0) {
@@ -65,15 +75,16 @@ TEST(EditablePathTest, RoundTripsLinesCubicsAndCloses) {
            "M 0 0 L 10 0 C 20 0 0 20 0 0 Z",
            "M 0.5 -1.25 C 3 4 5 6 7 8 L 9 10",
        }) {
-    EXPECT_THAT(ParseOrDie(pathData).toPathData(), Eq(pathData));
+    EXPECT_THAT(RoundTrip(pathData), Eq(pathData));
   }
 }
 
 TEST(EditablePathTest, CurvedCloseMergesIntoFirstAnchor) {
-  const EditablePath path = ParseOrDie("M 0 0 L 10 0 C 20 0 0 20 0 0 Z");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 10 0 C 20 0 0 20 0 0 Z", path));
 
   ASSERT_THAT(path.subpaths(), SizeIs(1));
-  EXPECT_TRUE(path.subpaths()[0].closed);
+  EXPECT_THAT(path.subpaths()[0], Field("closed", &EditableSubpath::closed, true));
   EXPECT_THAT(
       path.subpaths()[0].anchors,
       ElementsAre(CoincidesWith(WithHandles(Vector2d(0, 0), Vector2d(0, 20), std::nullopt)),
@@ -82,7 +93,8 @@ TEST(EditablePathTest, CurvedCloseMergesIntoFirstAnchor) {
 
 TEST(EditablePathTest, SingleSegmentLoopKeepsItsCurve) {
   constexpr std::string_view kPathData = "M 0 0 C 10 0 10 10 0 0 Z";
-  const EditablePath path = ParseOrDie(kPathData);
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto(kPathData, path));
 
   ASSERT_THAT(path.subpaths(), SizeIs(1));
   EXPECT_THAT(path.subpaths()[0].anchors, SizeIs(2));
@@ -90,18 +102,19 @@ TEST(EditablePathTest, SingleSegmentLoopKeepsItsCurve) {
 }
 
 TEST(EditablePathTest, ExplicitStraightCloseFoldsIntoZ) {
-  EXPECT_THAT(ParseOrDie("M 0 0 L 10 0 L 10 10 L 0 0 Z").toPathData(),
+  EXPECT_THAT(RoundTrip("M 0 0 L 10 0 L 10 10 L 0 0 Z"),
               Eq("M 0 0 L 10 0 L 10 10 Z"));
 }
 
 TEST(EditablePathTest, ParsesMultipleSubpaths) {
   constexpr std::string_view kPathData = "M 0 0 L 10 0 L 10 10 Z M 20 20 C 25 20 30 25 30 30";
-  const EditablePath path = ParseOrDie(kPathData);
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto(kPathData, path));
 
   ASSERT_THAT(path.subpaths(), SizeIs(2));
-  EXPECT_TRUE(path.subpaths()[0].closed);
+  EXPECT_THAT(path.subpaths()[0], Field("closed", &EditableSubpath::closed, true));
   EXPECT_THAT(path.subpaths()[0].anchors, SizeIs(3));
-  EXPECT_FALSE(path.subpaths()[1].closed);
+  EXPECT_THAT(path.subpaths()[1], Field("closed", &EditableSubpath::closed, false));
   EXPECT_THAT(
       path.subpaths()[1].anchors,
       ElementsAre(CoincidesWith(WithHandles(Vector2d(20, 20), std::nullopt, Vector2d(25, 20))),
@@ -110,7 +123,8 @@ TEST(EditablePathTest, ParsesMultipleSubpaths) {
 }
 
 TEST(EditablePathTest, DrawingAfterCloseStartsSubpathAtCloseStart) {
-  const EditablePath path = ParseOrDie("M 10 10 L 20 10 L 20 20 Z L 0 0");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 10 10 L 20 10 L 20 20 Z L 0 0", path));
 
   ASSERT_THAT(path.subpaths(), SizeIs(2));
   EXPECT_THAT(path.subpaths()[1].anchors,
@@ -118,11 +132,12 @@ TEST(EditablePathTest, DrawingAfterCloseStartsSubpathAtCloseStart) {
 }
 
 TEST(EditablePathTest, QuadraticBecomesExactCubic) {
-  EXPECT_THAT(ParseOrDie("M 0 0 Q 30 30 60 0").toPathData(), Eq("M 0 0 C 20 20 40 20 60 0"));
+  EXPECT_THAT(RoundTrip("M 0 0 Q 30 30 60 0"), Eq("M 0 0 C 20 20 40 20 60 0"));
 }
 
 TEST(EditablePathTest, ArcBecomesCubicsEndingAtArcEnd) {
-  const EditablePath path = ParseOrDie("M 0 0 A 10 10 0 0 1 20 0");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 A 10 10 0 0 1 20 0", path));
 
   ASSERT_THAT(path.subpaths(), SizeIs(1));
   const std::vector<EditableAnchor>& anchors = path.subpaths()[0].anchors;
@@ -132,7 +147,7 @@ TEST(EditablePathTest, ArcBecomesCubicsEndingAtArcEnd) {
     EXPECT_TRUE(EditablePath::IsCubicSegment(anchors[i - 1u], anchors[i])) << "segment " << i;
   }
   // The converted form is stable: it re-parses to the same path data.
-  EXPECT_THAT(ParseOrDie(path.toPathData()).toPathData(), Eq(path.toPathData()));
+  EXPECT_THAT(RoundTrip(path.toPathData()), Eq(path.toPathData()));
 }
 
 TEST(EditablePathTest, RejectsUnparseableOrEmptyData) {
@@ -160,7 +175,8 @@ TEST(EditablePathTest, SmoothNeedsOppositeCollinearHandles) {
 // --- Hit testing -------------------------------------------------------------------------------
 
 TEST(EditablePathTest, PointHitToleranceIsInScreenPixels) {
-  const EditablePath path = ParseOrDie("M 10 10 L 50 10");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 10 10 L 50 10", path));
 
   // At 2 pixels per unit, 6 pixels is 3 document units.
   EXPECT_THAT(path.hitTestPoints(Vector2d(12.9, 10), Identity(2.0)),
@@ -183,14 +199,16 @@ TEST(EditablePathTest, HandleTakesHitOnlyWhenStrictlyCloser) {
 }
 
 TEST(EditablePathTest, LastAnchorWinsEquallyCloseTie) {
-  const EditablePath path = ParseOrDie("M 0 0 L 10 0");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 10 0", path));
 
   EXPECT_THAT(path.hitTestPoints(Vector2d(5, 0), Identity()),
               Optional(Eq(EditablePointHit{.anchor = Ref(0, 1)})));
 }
 
 TEST(EditablePathTest, FirstSegmentWinsEquallyCloseTie) {
-  const EditablePath path = ParseOrDie("M 0 0 L 10 0 L 0 0");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 10 0 L 0 0", path));
 
   EXPECT_THAT(path.hitTestSegments(Vector2d(5, 1), Identity()),
               Optional(SegmentHitIs(Ref(0, 0), 0.5)));
@@ -205,14 +223,16 @@ TEST(EditablePathTest, CoincidentHandlesAreNotHitTargets) {
 }
 
 TEST(EditablePathTest, PointHitAddressesSubpath) {
-  const EditablePath path = ParseOrDie("M 0 0 L 10 0 M 100 100 L 110 100");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 10 0 M 100 100 L 110 100", path));
 
   EXPECT_THAT(path.hitTestPoints(Vector2d(109, 100), Identity()),
               Optional(Eq(EditablePointHit{.anchor = Ref(1, 1)})));
 }
 
 TEST(EditablePathTest, HitTestsMapLocalGeometryThroughTransform) {
-  const EditablePath path = ParseOrDie("M 10 10 L 30 10");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 10 10 L 30 10", path));
   const EditablePathHitParams params{
       .documentFromLocal = Transform2d::Scale(2.0) * Transform2d::Translate(100.0, 0.0),
       .pixelsPerDocUnit = 1.0,
@@ -228,17 +248,19 @@ TEST(EditablePathTest, HitTestsMapLocalGeometryThroughTransform) {
 }
 
 TEST(EditablePathTest, SegmentHitIncludesClosingSegment) {
-  const EditablePath path = ParseOrDie("M 0 0 L 40 0 L 40 40 L 0 40 Z");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 40 0 L 40 40 L 0 40 Z", path));
 
   EXPECT_THAT(path.hitTestSegments(Vector2d(1, 30), Identity()),
               Optional(SegmentHitIs(Ref(0, 3), 0.25)));
-  EXPECT_THAT(
-      ParseOrDie("M 0 0 L 40 0 L 40 40 L 0 40").hitTestSegments(Vector2d(1, 30), Identity()),
-      Eq(std::nullopt));
+  EditablePath open;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 40 0 L 40 40 L 0 40", open));
+  EXPECT_THAT(open.hitTestSegments(Vector2d(1, 30), Identity()), Eq(std::nullopt));
 }
 
 TEST(EditablePathTest, SegmentHitFindsCubicParameter) {
-  const EditablePath path = ParseOrDie("M 0 0 C 0 40 80 40 80 0");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 C 0 40 80 40 80 0", path));
 
   // The curve passes through (40, 30) at t = 0.5.
   EXPECT_THAT(path.hitTestSegments(Vector2d(40, 32), Identity()),
@@ -246,7 +268,8 @@ TEST(EditablePathTest, SegmentHitFindsCubicParameter) {
 }
 
 TEST(EditablePathTest, DegenerateStraightSegmentIsNeverHit) {
-  const EditablePath path = ParseOrDie("M 10 10 L 10 10");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 10 10 L 10 10", path));
 
   EXPECT_THAT(path.hitTestSegments(Vector2d(10, 10), Identity()), Eq(std::nullopt));
 }
@@ -254,14 +277,16 @@ TEST(EditablePathTest, DegenerateStraightSegmentIsNeverHit) {
 // --- Edits -------------------------------------------------------------------------------------
 
 TEST(EditablePathTest, InsertOnLineAddsCorner) {
-  EditablePath path = ParseOrDie("M 10 10 L 90 10");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 10 10 L 90 10", path));
 
   EXPECT_THAT(path.insertAnchor(EditableSegmentHit{.from = Ref(0, 0), .t = 0.5}), Eq(Ref(0, 1)));
   EXPECT_THAT(path.toPathData(), Eq("M 10 10 L 50 10 L 90 10"));
 }
 
 TEST(EditablePathTest, InsertOnCubicPreservesShape) {
-  EditablePath path = ParseOrDie("M 0 0 C 0 40 80 40 80 0");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 C 0 40 80 40 80 0", path));
 
   EXPECT_THAT(path.insertAnchor(EditableSegmentHit{.from = Ref(0, 0), .t = 0.5}), Eq(Ref(0, 1)));
   EXPECT_THAT(path.toPathData(), Eq("M 0 0 C 0 20 20 30 40 30 C 60 30 80 20 80 0"));
@@ -291,28 +316,32 @@ TEST(EditablePathTest, InsertOnCubicAtUnevenParameterTracesOriginalCurve) {
 }
 
 TEST(EditablePathTest, InsertOnClosingSegmentAppendsAnchor) {
-  EditablePath path = ParseOrDie("M 0 0 L 40 0 L 40 40 Z");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 40 0 L 40 40 Z", path));
 
   EXPECT_THAT(path.insertAnchor(EditableSegmentHit{.from = Ref(0, 2), .t = 0.5}), Eq(Ref(0, 3)));
   EXPECT_THAT(path.toPathData(), Eq("M 0 0 L 40 0 L 40 40 L 20 20 Z"));
 }
 
 TEST(EditablePathTest, InsertInSecondSubpathLeavesFirstAlone) {
-  EditablePath path = ParseOrDie("M 0 0 L 10 0 M 0 10 L 10 10");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 10 0 M 0 10 L 10 10", path));
 
   EXPECT_THAT(path.insertAnchor(EditableSegmentHit{.from = Ref(1, 0), .t = 0.5}), Eq(Ref(1, 1)));
   EXPECT_THAT(path.toPathData(), Eq("M 0 0 L 10 0 M 0 10 L 5 10 L 10 10"));
 }
 
 TEST(EditablePathTest, RemoveReconnectsNeighborsThroughTheirHandles) {
-  EditablePath path = ParseOrDie("M 0 0 C 0 10 10 20 20 20 C 30 20 40 10 40 0");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 C 0 10 10 20 20 20 C 30 20 40 10 40 0", path));
 
   EXPECT_TRUE(path.removeAnchor(Ref(0, 1)));
   EXPECT_THAT(path.toPathData(), Eq("M 0 0 C 0 10 40 10 40 0"));
 }
 
 TEST(EditablePathTest, RemoveEndAnchorShortensOpenSubpath) {
-  EditablePath path = ParseOrDie("M 0 0 L 10 0 L 20 0");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 10 0 L 20 0", path));
 
   EXPECT_TRUE(path.removeAnchor(Ref(0, 2)));
   EXPECT_THAT(path.toPathData(), Eq("M 0 0 L 10 0"));
@@ -321,14 +350,16 @@ TEST(EditablePathTest, RemoveEndAnchorShortensOpenSubpath) {
 }
 
 TEST(EditablePathTest, RemoveFirstAnchorOfClosedSubpathStaysClosed) {
-  EditablePath path = ParseOrDie("M 0 0 L 40 0 L 40 40 L 0 40 Z");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 40 0 L 40 40 L 0 40 Z", path));
 
   EXPECT_TRUE(path.removeAnchor(Ref(0, 0)));
   EXPECT_THAT(path.toPathData(), Eq("M 40 0 L 40 40 L 0 40 Z"));
 }
 
 TEST(EditablePathTest, RemovingLastAnchorOfSubpathRemovesSubpath) {
-  EditablePath path = ParseOrDie("M 0 0 L 10 0 M 50 50");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 10 0 M 50 50", path));
 
   EXPECT_TRUE(path.removeAnchor(Ref(1, 0)));
   EXPECT_THAT(path.subpaths(), SizeIs(1));
@@ -338,7 +369,8 @@ TEST(EditablePathTest, RemovingLastAnchorOfSubpathRemovesSubpath) {
 }
 
 TEST(EditablePathTest, ConvertToCornerDropsHandles) {
-  EditablePath path = ParseOrDie("M 0 0 C 0 10 10 20 20 20 C 30 20 40 10 40 0");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 C 0 10 10 20 20 20 C 30 20 40 10 40 0", path));
 
   EXPECT_TRUE(path.convertToCorner(Ref(0, 1)));
   EXPECT_THAT(path.toPathData(), Eq("M 0 0 C 0 10 20 20 20 20 C 20 20 40 10 40 0"));
@@ -346,7 +378,8 @@ TEST(EditablePathTest, ConvertToCornerDropsHandles) {
 }
 
 TEST(EditablePathTest, ConvertToSmoothAlignsHandlesWithNeighborChord) {
-  EditablePath path = ParseOrDie("M 0 0 L 30 0 L 60 30");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 30 0 L 60 30", path));
 
   EXPECT_TRUE(path.convertToSmooth(Ref(0, 1)));
   const EditableAnchor& anchor = path.anchor(Ref(0, 1));
@@ -359,27 +392,34 @@ TEST(EditablePathTest, ConvertToSmoothAlignsHandlesWithNeighborChord) {
 }
 
 TEST(EditablePathTest, ConvertToSmoothGivesOpenEndOneHandleAndWrapsClosed) {
-  EditablePath open = ParseOrDie("M 0 0 L 30 0");
+  EditablePath open;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 30 0", open));
   EXPECT_TRUE(open.convertToSmooth(Ref(0, 0)));
   EXPECT_THAT(open.anchor(Ref(0, 0)),
               CoincidesWith(WithHandles(Vector2d(0, 0), std::nullopt, Vector2d(10, 0))));
   EXPECT_FALSE(open.convertToSmooth(Ref(0, 0)));
 
-  EditablePath closed = ParseOrDie("M 0 0 L 30 0 L 0 30 Z");
+  EditablePath closed;
+
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 30 0 L 0 30 Z", closed));
   EXPECT_TRUE(closed.convertToSmooth(Ref(0, 0)));
   EXPECT_TRUE(closed.anchor(Ref(0, 0)).isSmooth());
 }
 
 TEST(EditablePathTest, ConvertToSmoothNeedsADirection) {
-  EditablePath single = ParseOrDie("M 5 5");
+  EditablePath single;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 5 5", single));
   EXPECT_FALSE(single.convertToSmooth(Ref(0, 0)));
 
-  EditablePath folded = ParseOrDie("M 0 0 L 10 0 L 0 0");
+  EditablePath folded;
+
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 10 0 L 0 0", folded));
   EXPECT_FALSE(folded.convertToSmooth(Ref(0, 1)));
 }
 
 TEST(EditablePathTest, MoveAnchorCarriesHandlesFromStartWithoutDrift) {
-  EditablePath path = ParseOrDie("M 0 0 C 10 0 20 10 30 10");
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 C 10 0 20 10 30 10", path));
   const EditableAnchor start = path.anchor(Ref(0, 1));
 
   EXPECT_TRUE(path.moveAnchor(Ref(0, 1), start, Vector2d(5, 5)));
