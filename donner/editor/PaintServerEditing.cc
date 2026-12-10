@@ -73,6 +73,8 @@ struct GradientSnapshot {
   /// declares `transform` or `transform-origin`, or a chain gradient does in its inline style or
   /// `transform-origin` attribute. Transforms are then written as inline style.
   bool cssTransform = false;
+  /// Whether a chain gradient authors the transform; otherwise it is the identity.
+  bool transformAuthored = false;
   /// Whether an `!important` rule sets the referenced gradient's transform or its origin, which
   /// no write can override.
   bool importantTransform = false;
@@ -351,6 +353,7 @@ void ReadUnitsAndTransform(GradientSnapshot& snapshot, std::span<const svg::SVGE
     if (const std::optional<Transform2d> userFromGradient =
             gradient.cast<svg::SVGGradientElement>().authoredGradientTransform()) {
       snapshot.userFromGradient = *userFromGradient;
+      snapshot.transformAuthored = true;
       snapshot.gradientTransformSource = gradient.getAttribute("gradientTransform");
       break;
     }
@@ -516,12 +519,6 @@ std::vector<AttributeList> FlattenedStops(const GradientSnapshot& snapshot,
   return stops;
 }
 
-bool IsAnimationElement(const svg::SVGElement& element) {
-  const svg::ElementType type = element.type();
-  return type == svg::ElementType::Animate || type == svg::ElementType::Set ||
-         type == svg::ElementType::AnimateTransform || type == svg::ElementType::AnimateMotion;
-}
-
 bool HasAnimationChild(const svg::SVGElement& element) {
   for (auto child = element.firstChild(); child.has_value(); child = child->nextSibling()) {
     if (IsAnimationElement(*child)) {
@@ -622,6 +619,9 @@ public:
         paint_(ClassifyTargetPaint(index_, target_)) {}
 
   [[nodiscard]] const TargetPaint& paint() const { return paint_; }
+
+  /// Whether every reference in the document is known, so new ids are safe to allocate.
+  [[nodiscard]] bool usersKnown() const { return index_.complete(); }
   [[nodiscard]] EditorApp& app() { return app_; }
 
   /// Snapshot of the gradient an element shows, resolved through its templates.
@@ -655,7 +655,9 @@ public:
     }
     const std::string id = allocateId(CopyIdBase(plan));
     AttributeList attributes = plan.snapshot.attributes;
-    if (plan.snapshot.cssTransform) {
+    // A copy of a gradient without a transform needs none; a rule matching the copy would also
+    // have matched the original.
+    if (plan.snapshot.cssTransform && plan.snapshot.transformAuthored) {
       SetInlineTransform(attributes, plan.snapshot.userFromGradient);
     }
     InsertedGradient inserted = insertGradient(plan.snapshot.type, id, attributes,
@@ -1284,12 +1286,28 @@ TargetPaint ClassifySelectionPaint(EditorApp& app, PaintProperty property) {
   return ClassifyTargetPaint(index, SelectionTarget(app, property));
 }
 
+/**
+ * Whether \p session's target may switch to \p kind. Solid and none only repoint the target
+ * elements, so unknown users of their current gradients do not block them; nothing is deleted
+ * while users are unknown. A new gradient needs an id that an unseen reference may name.
+ */
+bool AllowsPaintType(const PaintEditSession& session, PaintKind kind) {
+  const TargetPaint& paint = session.paint();
+  if (kind == PaintKind::None || kind == PaintKind::Solid) {
+    return std::all_of(paint.elements.begin(), paint.elements.end(), [](const ElementPaint& element) {
+      return element.kind != PaintKind::ReadOnly ||
+             element.readOnlyReason == PaintReadOnlyReason::UsersUnknown;
+    });
+  }
+  return paint.kind != PaintKind::ReadOnly && session.usersKnown();
+}
+
 PaintEditResult SetPaintType(EditorApp& app, PaintProperty property, PaintKind kind) {
   if (!IsSettablePaintKind(kind) || !CanStartEdit(app) || !app.hasSelection()) {
     return PaintEditResult::InvalidRequest;
   }
   PaintEditSession session(app, SelectionTarget(app, property));
-  if (session.paint().kind == PaintKind::ReadOnly) {
+  if (!AllowsPaintType(session, kind)) {
     return PaintEditResult::ReadOnly;
   }
   if (kind == PaintKind::None || kind == PaintKind::Solid) {

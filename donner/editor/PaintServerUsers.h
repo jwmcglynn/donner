@@ -33,6 +33,10 @@ enum class PaintProperty : std::uint8_t {
 /// CSS name of \p property, `fill` or `stroke`.
 [[nodiscard]] std::string_view PaintPropertyName(PaintProperty property);
 
+/// Whether \p element is an animation element (`<animate>`, `<set>`, `<animateTransform>`, or
+/// `<animateMotion>`).
+[[nodiscard]] bool IsAnimationElement(const svg::SVGElement& element);
+
 /// Output the CSS name of \p property.
 std::ostream& operator<<(std::ostream& os, PaintProperty property);
 

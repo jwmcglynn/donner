@@ -133,6 +133,12 @@ std::string DescribeElement(const svg::SVGElement& element) {
 
 }  // namespace
 
+bool IsAnimationElement(const svg::SVGElement& element) {
+  const svg::ElementType type = element.type();
+  return type == svg::ElementType::Animate || type == svg::ElementType::Set ||
+         type == svg::ElementType::AnimateTransform || type == svg::ElementType::AnimateMotion;
+}
+
 std::string_view PaintPropertyName(PaintProperty property) {
   return property == PaintProperty::Fill ? "fill" : "stroke";
 }
@@ -298,6 +304,22 @@ private:
     addRuleUsers(element);
     addHrefUser(element);
     addAnimationUsers(element);
+    addAnimationTarget(element);
+  }
+
+  /// Remember the element an animation's `href` targets, so that a missing target's id is
+  /// recorded: a new element with that id would start animating.
+  void addAnimationTarget(const svg::SVGElement& element) {
+    if (!IsAnimationElement(element) || !charge(1)) {
+      return;
+    }
+    std::optional<RcString> href = element.getAttribute("href");
+    if (!href.has_value()) {
+      href = element.getAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+    }
+    if (href.has_value()) {
+      animationTargets_.emplace_back(*href);
+    }
   }
 
   void addAttributeUsers(const svg::SVGElement& element) {
@@ -410,6 +432,11 @@ private:
             {reference.element, reference.kind, reference.property, found->second});
       }
     }
+    for (const svg::Reference& reference : animationTargets_) {
+      if (!index_.resolve(reference).has_value()) {
+        recordMissingId(reference);
+      }
+    }
     for (const svg::Reference& reference : pinnedReferences_) {
       if (const std::optional<svg::SVGElement> target = index_.resolve(reference)) {
         index_.pinned_.insert(target->entity());
@@ -423,6 +450,7 @@ private:
   const svg::SVGDocument& document_;
   std::vector<PendingReference> pending_;
   std::vector<svg::Reference> pinnedReferences_;
+  std::vector<svg::Reference> animationTargets_;
   std::size_t ruleCount_ = 0;
   std::size_t work_ = 0;
 };
@@ -625,7 +653,10 @@ ElementPaint ClassifyGradient(const PaintServerUsageIndex& index, const svg::SVG
     return ReadOnlyPaint(element, PaintReadOnlyReason::ExternalReference);
   }
   if (!chain.complete || !index.usersOf(gradient).complete) {
-    return ReadOnlyPaint(element, PaintReadOnlyReason::UsersUnknown);
+    // Keep the gradient so a switch to solid paint can start from its first stop.
+    ElementPaint paint = ReadOnlyPaint(element, PaintReadOnlyReason::UsersUnknown);
+    paint.gradient = gradient;
+    return paint;
   }
   const bool linear = gradient.tryType() == svg::ElementType::LinearGradient;
   return ElementPaint{.element = element,
@@ -639,6 +670,10 @@ ElementPaint ClassifyReference(const PaintServerUsageIndex& index, const svg::SV
     return ReadOnlyPaint(element, PaintReadOnlyReason::ExternalReference);
   }
   const std::optional<svg::SVGElement> target = index.resolve(reference.reference);
+  if (!target.has_value() && !index.complete()) {
+    // The walk may have stopped before reaching the target, or an unseen rule may name it.
+    return ReadOnlyPaint(element, PaintReadOnlyReason::UsersUnknown);
+  }
   if (!target.has_value()) {
     // A missing paint server renders its fallback color, or nothing.
     if (reference.fallback.has_value()) {
@@ -669,11 +704,6 @@ ElementPaint ClassifyComputedPaint(const PaintServerUsageIndex& index,
 
 ElementPaint ClassifyElement(const PaintServerUsageIndex& index, const svg::SVGElement& element,
                              PaintProperty property, DefinitionCache& definitions) {
-  // Unknown references or unseen rules (an `!important` one among them) make every paint
-  // edit unsafe.
-  if (!index.complete()) {
-    return ReadOnlyPaint(element, PaintReadOnlyReason::UsersUnknown);
-  }
   if (index.hasImportantRule(element, property)) {
     return ReadOnlyPaint(element, PaintReadOnlyReason::ImportantStyleRule);
   }

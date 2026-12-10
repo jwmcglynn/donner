@@ -201,7 +201,7 @@ bool HasAuthorStyleRulesOutsideQueries(const SVGDocument& document) {
       const std::span<const css::SelectorRule> rules = stylesheet.stylesheet.rules();
       for (std::size_t ruleIndex = 0; ruleIndex < rules.size(); ++ruleIndex) {
         if (!ToPublicStylesheetRule(registry, stylesheetEntity, ruleIndex, stylesheet,
-                                    rules[ruleIndex])
+                                    rules[ruleIndex], /*includeDeclarations=*/false)
                  .ruleSourceRange) {
           return true;
         }

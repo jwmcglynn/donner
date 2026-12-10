@@ -405,15 +405,17 @@ TEST_F(PaintServerEditingTest, SharingRuleOverBudgetFanOutIsReadOnly) {
   EXPECT_EQ(SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen), PaintEditResult::ReadOnly);
   EXPECT_FALSE(app_.flushFrame());
 
-  // `c` shows a solid color, but its presentation attribute names the gradient, and elements the
-  // incomplete walk never reached may too. With users unknown, no paint of the document is edited.
+  // `c` shows a solid color, so it stays editable. Dropping its presentation attribute removes
+  // one reference to `g`, but with users unknown the gradient is never deleted.
   select({"c"});
-  EXPECT_THAT(ClassifySelectionPaint(app_, PaintProperty::Fill).readOnlyReason,
-              Optional(PaintReadOnlyReason::UsersUnknown));
-  EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::None), PaintEditResult::ReadOnly);
-  EXPECT_FALSE(app_.flushFrame());
-  EXPECT_EQ(attribute("c", "fill"), "url(#g)");
+  EXPECT_EQ(ClassifySelectionPaint(app_, PaintProperty::Fill).kind, PaintKind::Solid);
+  EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::None), PaintEditResult::Applied);
+  EXPECT_TRUE(app_.flushFrame());
+  EXPECT_EQ(attribute("c", "style"), "fill: none");
   EXPECT_THAT(find("g"), Ne(std::nullopt));
+  // A new gradient needs an id that an unindexed reference may name.
+  EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::LinearGradient),
+            PaintEditResult::ReadOnly);
 }
 
 TEST_F(PaintServerEditingTest, SharingRuleStylesheetRuleThatMatchesNothingPinsTheGradient) {
