@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <fstream>
 #include <limits>
 #include <memory>
@@ -26,6 +27,7 @@
 #include "donner/editor/LayerTreeModel.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/core/Event.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
@@ -2791,6 +2793,39 @@ TEST(LayersPanelEditTest, RefusalNoticeClearsWhenTheDocumentOrSelectionChanges) 
   app.setSelection(*other);
   panel.refreshSnapshot(app);
   EXPECT_THAT(panel.refusalNotice(), ::testing::IsEmpty()) << "a selection change clears it";
+}
+
+TEST(LayersPanelEditTest, RefusalNoticeSurvivesFramesThatDoNotEditTheDocument) {
+  constexpr std::string_view kAnimated = R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+  <g id="groupA"><rect id="rectTop" width="10" height="10" fill="red"/></g>
+  <circle id="leaf" cx="50" cy="50" r="5" fill="purple">
+    <animate attributeName="r" begin="leaf.mousedown" dur="1s" to="20"/>
+  </circle>
+</svg>)";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kAnimated));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  panel.setDependentScanLimits({.maxElements = 1});
+  ASSERT_FALSE(panel.handleAddLayer(app));
+  ASSERT_THAT(panel.refusalNotice(), ::testing::Not(::testing::IsEmpty()));
+  panel.setDependentScanLimits({});
+
+  // Playback and preview mouse events advance the frame version without editing the document.
+  const std::uint64_t frameVersion = app.document().currentFrameVersion();
+  ASSERT_TRUE(app.document().setAnimationTime(0.25));
+  const std::optional<svg::SVGElement> leaf = app.document().document().querySelector("#leaf");
+  ASSERT_TRUE(leaf.has_value());
+  EXPECT_TRUE(app.document().dispatchMouseEvent(svg::EventType::MouseDown, *leaf));
+  ASSERT_NE(app.document().currentFrameVersion(), frameVersion);
+  panel.refreshSnapshot(app);
+  EXPECT_THAT(panel.refusalNotice(), ::testing::HasSubstr("too large"))
+      << "a frame that edits nothing keeps the notice";
+
+  ASSERT_TRUE(app.addLayer().has_value());
+  ASSERT_TRUE(app.flushFrame());
+  panel.refreshSnapshot(app);
+  EXPECT_THAT(panel.refusalNotice(), ::testing::IsEmpty()) << "a real edit clears it";
 }
 
 TEST(LayersPanelEditTest, NewLayerUnderALockedRootIsRefusedWithTheFlashRequest) {
