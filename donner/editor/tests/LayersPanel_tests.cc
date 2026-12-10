@@ -2796,7 +2796,8 @@ TEST(LayersPanelEditTest, RefusalNoticeClearsWhenTheDocumentOrSelectionChanges) 
 }
 
 TEST(LayersPanelEditTest, RefusalNoticeSurvivesFramesThatDoNotEditTheDocument) {
-  constexpr std::string_view kAnimated = R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+  constexpr std::string_view kAnimated =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
   <g id="groupA"><rect id="rectTop" width="10" height="10" fill="red"/></g>
   <circle id="leaf" cx="50" cy="50" r="5" fill="purple">
     <animate attributeName="r" begin="leaf.mousedown" dur="1s" to="20"/>

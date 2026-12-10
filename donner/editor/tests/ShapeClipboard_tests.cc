@@ -23,10 +23,10 @@
 #include "donner/svg/SVGPatternElement.h"
 #include "donner/svg/SVGPolygonElement.h"
 #include "donner/svg/SVGPolylineElement.h"
+#include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGSymbolElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
-#include "donner/svg/SVGRectElement.h"
 #include "donner/svg/parser/SVGParser.h"
 
 namespace donner::editor {
@@ -947,9 +947,7 @@ TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsParsesTheCopiedRootLikeItsSou
       {R"(<image id="src" width="2" height="2" href="data:image/png;base64,iVBORw0KGgo="/>)",
        [](const svg::SVGElement& e) { return std::string(e.cast<svg::SVGImageElement>().href()); }},
       {R"(<use id="src" href="#target" x="3"/>)",
-       [](const svg::SVGElement& e) {
-         return std::string(e.cast<svg::SVGUseElement>().href());
-       }},
+       [](const svg::SVGElement& e) { return std::string(e.cast<svg::SVGUseElement>().href()); }},
       {R"(<polygon id="src" points="0,0 10,0 10,10"/>)",
        [](const svg::SVGElement& e) {
          return DescribePoints(e.cast<svg::SVGPolygonElement>().points());
