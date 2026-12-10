@@ -23,6 +23,7 @@
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGGeometryElement.h"
+#include "donner/svg/SVGUnknownElement.h"
 
 namespace donner::editor {
 
@@ -1155,25 +1156,6 @@ PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPa
   return result;
 }
 
-namespace {
-
-/// Create a typed element for the SVG tag \p tagName in \p document, when its type has a
-/// standalone factory. The experimental-element setting is not exposed by the document, and no
-/// element type is experimental today, so experimental types are treated as unknown.
-std::optional<svg::SVGElement> CreateStandaloneElement(svg::SVGDocument& document,
-                                                       std::string_view tagName) {
-  std::optional<svg::SVGElement> element;
-  svg::details::ElementFactory::VisitType(
-      tagName, /*experimentalElementsEnabled=*/false, [&]<typename ElementT>() {
-        if constexpr (requires { ElementT::Create(document); }) {
-          element = ElementT::Create(document);
-        }
-      });
-  return element;
-}
-
-}  // namespace
-
 bool CanCloneElement(const svg::SVGElement& element) {
   return element.withReadAccess([](const svg::DocumentReadAccess&, EntityHandle handle) {
     const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(handle);
@@ -1226,12 +1208,13 @@ std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
     collectFragmentIdsAndRefs(*sourceNode, definedIds, referencedIds);
     const VectorMap<std::string, std::string> renames =
         buildPasteIdRenames(definedIds, existingIds, taken, kDuplicatedIdSuffix, &reserved);
-    // Like the paste wrapper, the copy's root is a typed SVG element with the XML node created on
-    // its entity, so it can be inserted with SVGDocument::insertElement. Descendants stay raw XML
-    // and are built into elements when the copy is inserted.
+    // The copy's root is an element with its XML node created on its entity, so it can be inserted
+    // with SVGDocument::insertElement. It starts as an unknown element with the source's tag:
+    // inserting it builds it in place as its SVG type and parses its attributes the way a full
+    // parse does (an image's href, a polygon's points, a viewBox), like the descendants, which
+    // stay raw XML until then. A typed root would only get the generic attribute pass.
     const xml::XMLQualifiedNameRef tagName = sourceNode->tagName();
-    const svg::SVGElement clone =
-        *CreateStandaloneElement(document, std::string_view(tagName.name));
+    const svg::SVGElement clone = svg::SVGUnknownElement::Create(document, tagName);
     xml::XMLNode cloneNode =
         xml::XMLNode::CreateElementNodeOn(destXml, clone.entityHandle(), tagName);
     copyElementContentsWithRenames(destXml, *sourceNode, cloneNode, renames);
