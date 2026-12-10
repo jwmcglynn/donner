@@ -1,7 +1,8 @@
 # Design: Editor Paint Server Editing
 
-**Status:** In Progress. The feature lands in reviewed stages under a tracking issue, and the
-implementation plan checklist records which stages are on `main`. The headless gradient users
+**Status:** In Progress. The feature lands in reviewed stages under
+[#3112](https://github.com/jwmcglynn/donner/issues/3112), and the implementation plan checklist
+records which stages are on `main`. The headless gradient users
 query and the copy-before-write editing operations are implemented in
 `//donner/editor:paint_server_editing` with tests for every sharing rule. The inspector controls
 and on-canvas gradient handles that call them are not built yet.
@@ -111,13 +112,16 @@ named that way as **pinned**.
 
 The index also records the id named by every same-document reference that resolves to nothing,
 from any of the sources above (for example `fill="url(#missing) green"`, a stylesheet rule, an
-`href` to a deleted template, an animation value, or a custom property). A new element given such
-an id would start receiving the reference, so new gradients never take one.
+`href` to a deleted template, an animation value, or a custom property), and the missing target of
+an animation element's `href`. A new element given such an id would start receiving the reference,
+so new gradients never take one.
 
 The style queries the index uses see only author rules with document source. When any author
 stylesheet has `@import` rules, or rules without source (such as a stylesheet built through the
 DOM), the cascade may apply rules the index cannot read, so the whole index is incomplete: users
-are unknown, nothing is deleted, and `!important` declarations cannot be ruled out.
+are unknown, nothing is deleted, and `!important` declarations cannot be ruled out. A `<style>`
+edit applied through the editor's incremental source path keeps its rules' source ranges, so it
+does not by itself make the index incomplete.
 
 ### Edit target and classification
 
@@ -134,8 +138,8 @@ reads each element's computed paint and returns the common kind, `Mixed` when ki
 | Unsupported paint | The paint references something other than a gradient. |
 
 A reference to a missing element classifies as its fallback color, or none. When the index is
-incomplete, every paint in the document is read-only, since an unseen rule or reference may name
-any gradient or be `!important`.
+incomplete, gradients, and references to elements the index cannot find, are read-only with
+"users unknown"; solid and none paints still classify as such (see Known limitations).
 
 ### The sharing rule
 
@@ -237,6 +241,12 @@ whole-document undo entry. Analysis reads the applied document, so an operation 
   read-only instead.
 - Rules that would match a copy only by its new id are not considered; new ids avoid ids that
   references name, not ids that selectors name.
+- **Incomplete index.** When the users query is over its budget or the document has stylesheet
+  rules it cannot read (commonly an `@import`, such as a web font), gradient edits and switching to
+  a gradient are read-only, but solid and none paints stay editable, and an element showing a
+  gradient can still switch to solid or none. These writes only repoint the selected elements and
+  no gradient is deleted. An unseen `!important` rule can still override such a write, so it may
+  have no visible effect.
 
 ## Security and Privacy
 
@@ -265,11 +275,17 @@ way tool tests do:
 - Users query coverage for every reference kind, losing cascade declarations, custom properties,
   `href` chains, and cycles.
 - `objectBoundingBox` coverage for stop edits, endpoint edits in bounding box units, and remapping.
-- New ids that would capture a dangling reference from a paint fallback, an `href` template, a
-  stylesheet rule, an animation value, or a custom property, each checked by rendering the
-  dangling user before and after.
-- A document whose `@import`ed rule paints with the gradient: the import applies, the paint is
-  read-only, and the imported user keeps rendering the same.
+- New ids that would capture a dangling reference: from a paint fallback, an `href` template, and
+  a stylesheet rule, each checked by rendering the dangling user before and after; and from an
+  animation value, a custom property, and an animation element's `href` target, checked by the
+  id the copy receives.
+- A document whose `@import`ed rule paints with the gradient: the import applies, gradient edits
+  and gradient creation are refused, solid paint stays editable, a gradient user can switch to
+  solid without the gradient being deleted, and the imported user keeps rendering the same.
+- A `<style>` edit through the incremental source path keeps the rule user visible to the users
+  query.
+- A copy of a gradient without a transform gets no transform, even when an unrelated rule
+  declares one.
 - Copy fidelity through an `href` chain with invalid enum and length values, a stop source whose
   content has no stops, and a transform from a stylesheet rule with `transform-origin`, each
   compared by rendering before and after an edit with no visible effect.

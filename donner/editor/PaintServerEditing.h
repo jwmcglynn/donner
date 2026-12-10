@@ -72,6 +72,11 @@ std::ostream& operator<<(std::ostream& os, PaintEditResult result);
  *
  * Elements that already show the requested kind are left unchanged.
  *
+ * None and Solid are allowed when the only read-only reason is
+ * \ref PaintReadOnlyReason::UsersUnknown: they only repoint the selected elements, and no gradient
+ * is deleted while users are unknown. A gradient kind needs a new id that an unknown reference may
+ * name, so it returns \ref PaintEditResult::ReadOnly whenever users are unknown.
+ *
  * @param app Editor whose selection is the edit target.
  * @param property Active paint property.
  * @param kind None, Solid, LinearGradient or RadialGradient.

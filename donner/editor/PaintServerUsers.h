@@ -268,7 +268,8 @@ struct ElementPaint {
   PaintKind kind = PaintKind::None;                   ///< Never \ref PaintKind::Mixed.
   std::optional<PaintReadOnlyReason> readOnlyReason;  ///< Set when kind is ReadOnly.
   std::optional<css::Color> color;                    ///< The color, for a solid paint.
-  std::optional<svg::SVGElement> gradient;            ///< The gradient, for gradient kinds.
+  /// The gradient, for gradient kinds and gradients read-only because their users are unknown.
+  std::optional<svg::SVGElement> gradient;
 };
 
 /// Paint that the whole edit target shows for the active property.
@@ -285,7 +286,10 @@ struct TargetPaint {
  * Classification reads computed style, so an element that inherits a gradient from its group
  * shows that gradient. An `!important` stylesheet declaration of the property, a `<use>` whose
  * definition declares the property, an external reference, a non-gradient paint server, or a
- * gradient whose users are unknown makes the element, and so the target, read-only.
+ * gradient whose users are unknown makes the element, and so the target, read-only. When the index
+ * is incomplete, solid and none paints still classify as such, while gradients and references to
+ * elements the index cannot find are read-only with \ref PaintReadOnlyReason::UsersUnknown; a
+ * gradient read-only for that reason is still reported in \ref ElementPaint::gradient.
  *
  * @param index Usage index for the target's document.
  * @param target Edit target.
