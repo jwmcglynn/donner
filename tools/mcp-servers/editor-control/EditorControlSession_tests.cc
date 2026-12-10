@@ -622,9 +622,9 @@ TEST(EditorControlSessionTest, LayerCommandReportsWhyAddLayerAndDuplicateAreRefu
   EditorControlSessionTestAccess::setLayerScanLimits(session, {.maxElements = 1});
   const std::string sourceBefore = SessionSource(session);
 
-  for (const json& arguments : {json{{"action", "add_layer"}, {"render", false}},
-                                json{{"action", "duplicate"}, {"selector", "#Free"},
-                                     {"render", false}}}) {
+  for (const json& arguments :
+       {json{{"action", "add_layer"}, {"render", false}},
+        json{{"action", "duplicate"}, {"selector", "#Free"}, {"render", false}}}) {
     ToolCallResult refused = session.handleToolCall("layer_command", arguments);
     ASSERT_TRUE(refused.body.value("ok", false)) << refused.body.dump(2);
     EXPECT_EQ(refused.body.value("status", ""), "refused") << arguments.dump();
