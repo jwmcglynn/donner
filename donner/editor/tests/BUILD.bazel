@@ -1230,7 +1230,9 @@ donner_cc_test(
     srcs = ["PenTool_tests.cc"],
     data = ["//:donner_splash.svg"],
     deps = [
+        "//donner/base",
         "//donner/editor:document_sync_controller",
+        "//donner/editor:editable_path",
         "//donner/editor:editor_app",
         "//donner/editor:overlay_renderer",
         "//donner/editor:pen_tool",
