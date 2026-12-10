@@ -813,6 +813,17 @@ TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsRefusesWithoutLeavingAnyCopyB
       << "the rect is not copied before the filter primitive is refused";
 }
 
+TEST(ShapeClipboardTest, CanCloneElementTakesItsOwnReadAccessOnAConcurrentDocument) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <rect id="r" width="10" height="10"/>
+  <filter id="f"><feFlood id="flood"/></filter>
+</svg>)svg");
+  const std::vector<svg::SVGElement> elements = Select(document, {"r", "flood"});
+  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  EXPECT_TRUE(CanCloneElement(elements[0])) << "callable without holding a document access guard";
+  EXPECT_FALSE(CanCloneElement(elements[1]));
+}
+
 TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsNeverGivesTwoCopiesTheSameId) {
   svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <g id="first"><rect id="dup"/></g>
