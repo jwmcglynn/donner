@@ -1824,6 +1824,18 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "element_dependents_tests",
+    srcs = ["ElementDependents_tests.cc"],
+    deps = [
+        "//donner/base",
+        "//donner/editor:element_dependents",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "lock_state_tests",
     srcs = ["LockState_tests.cc"],
     deps = [

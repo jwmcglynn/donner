@@ -256,6 +256,18 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "element_dependents",
+    srcs = ["ElementDependents.cc"],
+    hdrs = ["ElementDependents.h"],
+    deps = [
+        ":css_source_reference",
+        "//donner/base",
+        "//donner/css/parser",
+        "//donner/svg",
+    ],
+)
+
+donner_cc_library(
     name = "focus_view",
     srcs = ["FocusView.cc"],
     hdrs = ["FocusView.h"],
