@@ -32,6 +32,7 @@ namespace donner::editor::mcp {
 
 struct EditorControlSessionTestAccess {
   static EditorApp& app(EditorControlSession& session) { return session.app_; }
+  static PenTool& penTool(EditorControlSession& session) { return session.penTool_; }
 };
 
 TEST(EditorControlSessionTest, MetadataOnlyTileKeepsMovableLayerOwnership) {
@@ -583,6 +584,33 @@ TEST(EditorControlSessionTest, LayerCommandAddLayerRefusesALockedRoot) {
   EXPECT_EQ(add.body.value("locked_element_id", ""), "Root");
   EXPECT_FALSE(add.body.value("mutation_queued", true));
   EXPECT_EQ(SessionSource(session), sourceBefore);
+}
+
+TEST(EditorControlSessionTest, LayerCommandDeleteEndsAnOpenPenDraftBeforeDeleting) {
+  EditorControlSession session;
+  LoadLayerCommandScene(session);
+  ToolCallResult pen = session.handleToolCall(
+      "pen_path", json{{"points", json::array({json{{"x", 2.0}, {"y", 12.0}},
+                                               json{{"x", 14.0}, {"y", 18.0}}})},
+                       {"commit_open", false},
+                       {"render_after_path", false}});
+  ASSERT_TRUE(pen.body.value("ok", false)) << pen.body.dump(2);
+  ASSERT_TRUE(EditorControlSessionTestAccess::penTool(session).isDrafting());
+
+  // Like the editor's Layers panel, the delete ends the draft first (two anchors commit an open
+  // path), then deletes the selection only if ending the draft left it unchanged.
+  ToolCallResult del = session.handleToolCall(
+      "layer_command", json{{"action", "delete"}, {"selector", "path"}, {"render", false}});
+  ASSERT_TRUE(del.body.value("ok", false)) << del.body.dump(2);
+  EXPECT_FALSE(EditorControlSessionTestAccess::penTool(session).isDrafting())
+      << "the draft never outlives the element it holds";
+  EXPECT_EQ(del.body.value("status", ""), "applied");
+  EXPECT_EQ(SessionSource(session).find("<path"), std::string::npos) << SessionSource(session);
+
+  ToolCallResult undo = session.handleToolCall("history", json{{"action", "undo"}});
+  ASSERT_TRUE(undo.body.value("ok", false)) << undo.body.dump(2);
+  EXPECT_NE(SessionSource(session).find("<path"), std::string::npos)
+      << "undoing the delete restores the committed path; the draft's commit is its own step";
 }
 
 TEST(EditorControlSessionTest, LayerCommandRejectsBadArguments) {
