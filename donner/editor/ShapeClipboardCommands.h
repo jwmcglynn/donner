@@ -119,6 +119,9 @@ struct PasteShapesResult {
 /// Every original is checked with \ref CanCloneElement before any copy is created, so a refusal
 /// leaves nothing behind in the document.
 ///
+/// Stylesheet rules keyed on a renamed id (`#r`, `#r rect`) do not match the copy, as with Paste's
+/// renames, so a copy styled only through such rules renders differently from its original.
+///
 /// @param document Document that owns \p originals; the copies are created in it.
 /// @param originals Elements to copy.
 /// @returns One detached copy per original in the same order, or an empty vector, with nothing

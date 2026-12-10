@@ -393,6 +393,15 @@ Each edit is one source-level undo entry whose undo also restores the selection.
   disabled with that reason as its tooltip, and the copy step checks every element before
   creating any copy, so a refusal leaves nothing behind.
 
+Known limitation: stylesheet rules keyed on an id do not follow a duplicate. A copy's ids are
+renamed, so a rule such as `#r { fill: red }`, or `#r rect { ... }` for its descendants, no
+longer matches the copy, which renders with whatever other rules and attributes give it. Paste
+already behaves this way when it renames colliding ids. Carrying those rules onto the copy as
+inline style would need a per-selector query for which ids a matched selector depends on,
+would have to cover descendants matched through the id, and would change the cascade (inline
+precedence, `!important`, `@media` conditions, imported sheets without authored text), so it is
+left for a dedicated design.
+
 The editor control MCP server exposes these as the `layer_command` tool (`add_layer`, `delete`,
 `duplicate` by selector, with `confirm_dependents` to answer the prompt), routed through the same
 `LayersPanel` handlers. `add_layer` without a selector keeps the current selection, like the
