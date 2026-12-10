@@ -11,10 +11,16 @@
 /// render worker owns the document, clicks are dropped rather than racing the
 /// worker.
 ///
+/// A footer below the rows holds New Layer and Delete buttons. The row context
+/// menu adds Delete, Duplicate, Group and Ungroup for the selection. Delete and
+/// Backspace delete the selection while the panel has keyboard focus. Each of
+/// these edits is one undo step.
+///
 /// The panel deliberately exposes non-ImGui testing seams (`rows`,
-/// `handleRowClick`, `hasThumbnailOrSwatch`, `rowFallbackSwatch`,
-/// `rowThumbnail`) so the selection logic and preview guarantees can be
-/// exercised without an ImGui frame.
+/// `handleRowClick`, `requestDeleteSelection`, `handleAddLayer`,
+/// `hasThumbnailOrSwatch`, `rowFallbackSwatch`, `rowThumbnail`) so the
+/// selection and editing logic and preview guarantees can be exercised without
+/// an ImGui frame.
 
 #include <cstdint>
 #include <functional>
@@ -26,9 +32,11 @@
 #include <unordered_map>
 #include <vector>
 
+#include "donner/base/Box.h"
 #include "donner/base/Vector2.h"
 #include "donner/css/Color.h"
 #include "donner/editor/EditorApp.h"
+#include "donner/editor/ElementDependents.h"
 #include "donner/editor/EmbeddedSvgIcon.h"
 #include "donner/editor/ImGuiIncludes.h"
 #include "donner/editor/LayerTreeModel.h"
@@ -52,8 +60,8 @@ struct LayersLockedRejectionFlash {
   float intensity = 0.0f;
 };
 
-/// Every per-row affordance icon (visible/hidden, locked/unlocked) the panel can
-/// draw, for the shell's startup prewarm batch. The visible and unlocked masks
+/// Every affordance icon (row visible/hidden and locked/unlocked, footer New
+/// Layer and Delete) the panel can draw, for the shell's startup prewarm batch. The visible and unlocked masks
 /// are on screen from the first frame; the toggled states cost nothing extra to
 /// rasterize in the same batch and keep the first toggle from stalling on a
 /// readback.
@@ -300,6 +308,113 @@ public:
   ///   engine rejects it (root element, locked, or already at the extreme).
   bool handleRowZOrder(EditorApp& app, std::size_t rowIndex, EditorApp::ZOrder direction);
 
+  /// Result of \ref requestDeleteSelection.
+  enum class DeleteRequestResult : std::uint8_t {
+    Deleted,            ///< The selection was queued for deletion as one undo step.
+    NeedsConfirmation,  ///< Other elements reference the selection; see \ref pendingDeletePrompt.
+    RefusedLocked,      ///< A selected element is locked; nothing changed and its row flashes.
+    NothingToDelete,    ///< The selection is empty or holds only the document root.
+  };
+
+  /// Confirmation shown before deleting elements that other elements reference.
+  struct DeletePrompt {
+    /// How many elements outside the selection reference it, and whether the count finished.
+    ElementDependents dependents;
+    /// Text the confirmation dialog shows, naming the count or saying it could not be finished.
+    std::string message;
+  };
+
+  /// Which selection actions the footer and row context menu offer right now.
+  struct SelectionActions {
+    /// Delete is offered: the selection holds an element other than the document root.
+    bool canDelete = false;
+    /// Duplicate is offered: the selection is non-empty and does not hold the document root.
+    bool canDuplicate = false;
+    /// Whether Group applies, with the reason when it does not.
+    GroupOperationAvailability group;
+    /// Whether Ungroup applies, with the reason when it does not.
+    GroupOperationAvailability ungroup;
+  };
+
+  /// Screen-space layout of the footer buttons from the most recent \ref render.
+  struct FooterLayout {
+    Box2d addLayerButton;     ///< Bounds of the New Layer button.
+    Box2d deleteButton;       ///< Bounds of the Delete button.
+    bool addLayerEnabled = false;  ///< Whether New Layer was enabled.
+    bool deleteEnabled = false;    ///< Whether Delete was enabled.
+  };
+
+  /// The actions available for @p app's current selection. The footer buttons and context menu
+  /// items are enabled from this.
+  [[nodiscard]] static SelectionActions selectionActions(const EditorApp& app);
+
+  /**
+   * Delete the selection through `EditorApp::deleteSelectionWithUndo`, the same path as the canvas
+   * Delete key, so one undo restores the elements and the selection.
+   *
+   * Nothing is deleted when any selected element is locked (directly or through an ancestor): the
+   * request is refused and the first locked element is reported through
+   * \ref consumeLockedRejectionRequest so the shell can flash it. When elements outside the
+   * selection reference it (see `EditorApp::deletionDependents`), the delete waits for
+   * \ref confirmPendingDelete or \ref cancelPendingDelete and the panel shows a confirmation.
+   *
+   * @param app Live editor app.
+   */
+  DeleteRequestResult requestDeleteSelection(EditorApp& app);
+
+  /// Delete the selection held by the pending confirmation. Returns false, and only clears the
+  /// prompt, when there is no prompt or the selection changed since it was raised.
+  bool confirmPendingDelete(EditorApp& app);
+
+  /// Dismiss the pending delete confirmation without deleting anything.
+  void cancelPendingDelete();
+
+  /// Set the work limits for the dependent count a delete runs before deleting. Defaults to
+  /// \ref DependentScanLimits' defaults.
+  void setDependentScanLimits(const DependentScanLimits& limits) { dependentScanLimits_ = limits; }
+
+  /// Whether the most recent \ref render drew the delete confirmation dialog.
+  [[nodiscard]] bool deletePromptShown() const { return deletePromptShown_; }
+
+  /// The pending delete confirmation, or `std::nullopt` when none is waiting.
+  [[nodiscard]] const std::optional<DeletePrompt>& pendingDeletePrompt() const {
+    return pendingDeletePrompt_;
+  }
+
+  /// Add an empty layer through `EditorApp::addLayer`. The new layer is selected once the edit
+  /// applies, and its inline rename starts as soon as its row appears in a refreshed snapshot.
+  /// Returns false when the layer could not be added.
+  bool handleAddLayer(EditorApp& app);
+
+  /// Duplicate the selection through `EditorApp::duplicateSelection`. Refuses, like
+  /// \ref requestDeleteSelection, when a selected element is locked.
+  bool handleDuplicateSelection(EditorApp& app);
+
+  /// Group (or, with @p ungroup, ungroup) the selection through the editor's group commands when
+  /// their availability check allows it.
+  bool handleGroupSelection(EditorApp& app, bool ungroup);
+
+  /// Open the row context menu for the row identified by @p stableId on the next \ref render.
+  /// Right-clicking a row calls this after selecting the row if it was not already selected.
+  void openRowContextMenu(std::uint64_t stableId);
+
+  /// The row whose context menu was drawn in the most recent \ref render, or `std::nullopt`.
+  [[nodiscard]] std::optional<std::uint64_t> contextMenuStableId() const {
+    return contextMenuStableId_;
+  }
+
+  /// Footer button layout from the most recent \ref render, or `std::nullopt` before the first.
+  [[nodiscard]] const std::optional<FooterLayout>& footerLayout() const { return footerLayout_; }
+
+  /// Whether the panel (its rows, footer, or one of its popups) had keyboard focus in the most
+  /// recent \ref render. The shell skips its own Delete shortcut while this is true, because the
+  /// panel handles the key itself.
+  [[nodiscard]] bool hasKeyboardFocus() const { return hasKeyboardFocus_; }
+
+  /// The locked element a refused panel edit wants flashed, if any. Consumes the request. The
+  /// shell forwards it to the canvas rejection flash, which also flashes the row.
+  [[nodiscard]] std::optional<svg::SVGElement> consumeLockedRejectionRequest();
+
   /// Begin an inline rename of the row identified by @p stableId (the render
   /// loop draws an edit field in place of the row label). No-op if the row is
   /// not present. Exposed so the context-menu "Rename" item and tests can start
@@ -363,6 +478,25 @@ private:
     Vector2i maxSizePx = Vector2i::Zero();
   };
 
+  /// Refuse an edit when any element of @p app's selection is locked, recording the flash request.
+  /// Returns true when the edit was refused.
+  bool refuseIfSelectionLocked(const EditorApp& app);
+
+  /// Draw the row list (or the empty-state message) inside the rows region.
+  void renderRows(EditorApp* liveApp, const ThumbnailTextureProvider& textureProvider,
+                  const IconTextureProvider& iconTextureProvider, float minimumInteractionHeight,
+                  const ThumbnailTextureSnapshotProvider& textureSnapshotProvider);
+
+  /// Draw the footer with the New Layer and Delete buttons and record \ref footerLayout_.
+  void renderFooter(EditorApp* liveApp, const IconTextureProvider& iconTextureProvider,
+                    float minimumInteractionHeight);
+
+  /// Draw the delete confirmation dialog while a prompt is pending.
+  void renderDeletePrompt(EditorApp* liveApp);
+
+  /// Draw the row context menu body for the row at @p rowIndex.
+  void renderRowContextMenu(EditorApp* liveApp, std::size_t rowIndex);
+
   /// Find the model index of the row with @p stableId, or std::nullopt.
   [[nodiscard]] std::optional<std::size_t> rowIndexForStableId(std::uint64_t stableId) const;
 
@@ -423,6 +557,30 @@ private:
   /// One-shot: request keyboard focus on the rename `InputText` the next frame
   /// it is drawn (set when an edit begins, cleared once focus is taken).
   bool renameFocusPending_ = false;
+  /// Layer added by \ref handleAddLayer whose inline rename starts once its row appears.
+  std::optional<svg::SVGElement> pendingRenameElement_;
+  /// Document frame version when \ref pendingRenameElement_ was set. A rebuilt snapshot at a newer
+  /// version that still lacks the row abandons the rename.
+  std::uint64_t pendingRenameFrameVersion_ = 0;
+  /// Pending delete confirmation and the selection it applies to.
+  std::optional<DeletePrompt> pendingDeletePrompt_;
+  std::vector<svg::SVGElement> pendingDeleteSelection_;
+  /// Whether the confirmation popup has been opened for the current prompt.
+  bool deletePromptPopupOpened_ = false;
+  /// Whether the most recent render drew the confirmation popup.
+  bool deletePromptShown_ = false;
+  /// Work limits for the dependent count run by a delete request.
+  DependentScanLimits dependentScanLimits_;
+  /// Locked element a refused edit wants flashed; consumed by the shell.
+  std::optional<svg::SVGElement> lockedRejectionRequest_;
+  /// Row whose context menu opens on the next render.
+  std::optional<std::uint64_t> contextMenuOpenRequest_;
+  /// Row whose context menu was drawn in the most recent render.
+  std::optional<std::uint64_t> contextMenuStableId_;
+  /// Footer button layout from the most recent render.
+  std::optional<FooterLayout> footerLayout_;
+  /// Whether the panel had keyboard focus in the most recent render.
+  bool hasKeyboardFocus_ = false;
 };
 
 }  // namespace donner::editor

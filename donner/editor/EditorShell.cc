@@ -4480,7 +4480,10 @@ void EditorShell::handleGlobalShortcuts() {
     }
     return;
   }
-  if (CanDeleteSelectedElementsFromShortcut(deleteKey, app_.hasSelection(), anyPopupOpen,
+  // The Layers panel handles Delete itself while it has focus (with its locked-row refusal and
+  // dependent prompt), so the canvas shortcut stands down.
+  if (!layersPanel_.hasKeyboardFocus() &&
+      CanDeleteSelectedElementsFromShortcut(deleteKey, app_.hasSelection(), anyPopupOpen,
                                             sourcePaneFocused)) {
     std::ignore = app_.deleteSelectionWithUndo();
   }
@@ -9886,6 +9889,12 @@ void EditorShell::renderSidebars() {
   // hovering a source-pane token does.
   layersPanelHoverElement_ = layersPanel_.hoveredElement();
   updateSourceHoverPreview();
+  // A Layers edit refused because of a lock flashes the element the same way a locked canvas click
+  // does; the flash feeds back into the panel row next frame.
+  if (const std::optional<svg::SVGElement> lockedElement =
+          layersPanel_.consumeLockedRejectionRequest()) {
+    selectTool_.requestLockedRejectionFlash(*lockedElement);
+  }
   if (layersPanel_.consumeSelectionChanged()) {
     // Reuse the existing tree-origin selection-sync plumbing so a Layers-row
     // selection change is reflected in the canvas and source panes the same way

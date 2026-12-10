@@ -336,8 +336,10 @@ public:
    * deletable selection plus any group the delete would leave empty. References from inside the
    * deleted subtrees do not count. See \ref CountElementDependents for what counts as a
    * reference and how the scan is bounded.
+   *
+   * @param limits Work limits for the scan.
    */
-  [[nodiscard]] ElementDependents deletionDependents() const;
+  [[nodiscard]] ElementDependents deletionDependents(const DependentScanLimits& limits = {}) const;
 
   /**
    * Add an empty layer: a `<g id="layer-N">` child of the editing root (the root `<svg>`, or the

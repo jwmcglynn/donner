@@ -1858,7 +1858,7 @@ donner_cc_test(
         "//conditions:default": [],
     }),
     opens_gpu_device = True,
-    # 71 independent panel/golden cases. The geode variant runs them through
+    # 101 independent panel/golden cases. The geode variant runs them through
     # software Vulkan on GPU-less CI (~23 s single-shard); shard so the render
     # work runs as parallel RE actions.
     shard_count = 4,
@@ -1869,6 +1869,7 @@ donner_cc_test(
         "//donner/editor:command_queue",
         "//donner/editor:compositor_debug_panel",
         "//donner/editor:editor_app",
+        "//donner/editor:element_dependents",
         "//donner/editor:layer_tree_model",
         "//donner/editor:layers_panel",
         "//donner/editor:lock_state",

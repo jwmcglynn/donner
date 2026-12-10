@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -17,6 +18,7 @@
 #include "donner/editor/EditorTheme.h"
 #include "donner/editor/EmbeddedSvgIcon.h"
 #include "donner/editor/ImGuiIncludes.h"
+#include "donner/editor/LockState.h"
 #include "donner/editor/SerialRenderer.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/properties/PaintServer.h"
@@ -39,11 +41,52 @@ constexpr float kAffordanceIconSize = 14.0f;
 /// Raster size in device pixels for layer affordance icon textures.
 constexpr int kAffordanceIconRasterSizePx = 32;
 
+/// Footer button edge and icon edge, on the editor's 4 px grid (6 and 4 spacing units).
+constexpr float kFooterButtonSize = 24.0f;
+constexpr float kFooterIconSize = 16.0f;
+
+/// Popup ids for the row context menu and the delete confirmation.
+constexpr const char* kRowContextMenuId = "##layer_row_menu";
+constexpr const char* kDeletePromptId = "Delete referenced objects?##layers_delete_prompt";
+
+/// Footer height for @p minimumInteractionHeight: one spacing unit above and below a button row,
+/// plus the hairline divider.
+float FooterHeight(float minimumInteractionHeight) {
+  const EditorTheme& theme = EditorTheme::Active();
+  return std::max(kFooterButtonSize, minimumInteractionHeight) + theme.space1 * 2.0f;
+}
+
+/// Whether @p element or an ancestor is locked; selection-level refusals use the first match.
+std::optional<svg::SVGElement> FirstLockedElement(std::span<const svg::SVGElement> elements) {
+  for (const svg::SVGElement& element : elements) {
+    if (IsLocked(element)) {
+      return element;
+    }
+  }
+  return std::nullopt;
+}
+
+/// The confirmation text for a delete that @p dependents reference.
+std::string DeletePromptMessage(const ElementDependents& dependents) {
+  if (!dependents.complete) {
+    return "Other objects may reference the selection, but they could not all be counted within "
+           "the scan limit (" +
+           std::to_string(dependents.count) +
+           " found so far). Deleting leaves those references pointing at nothing.";
+  }
+  const bool one = dependents.count == 1u;
+  return std::to_string(dependents.count) + (one ? " object references" : " objects reference") +
+         " the selection. Deleting leaves " + (one ? "that reference" : "those references") +
+         " pointing at nothing.";
+}
+
 enum class LayerAffordanceIcon {
   Visible,
   Hidden,
   Locked,
   Unlocked,
+  AddLayer,
+  Delete,
 };
 
 std::uint64_t LayerAffordanceIconTextureKey(LayerAffordanceIcon icon) {
@@ -53,6 +96,9 @@ std::uint64_t LayerAffordanceIconTextureKey(LayerAffordanceIcon icon) {
     case LayerAffordanceIcon::Hidden: return kIconTextureKeyBase + 2u;
     case LayerAffordanceIcon::Locked: return kIconTextureKeyBase + 3u;
     case LayerAffordanceIcon::Unlocked: return kIconTextureKeyBase + 4u;
+    // 5 and 6 are the disclosure chevron variants (see DisclosureChevronTextureKey).
+    case LayerAffordanceIcon::AddLayer: return kIconTextureKeyBase + 7u;
+    case LayerAffordanceIcon::Delete: return kIconTextureKeyBase + 8u;
   }
   return kIconTextureKeyBase;
 }
@@ -63,6 +109,8 @@ ResourceLease BootstrapSvgForIcon(LayerAffordanceIcon icon) {
     case LayerAffordanceIcon::Hidden: return embedded::kBootstrapEyeSlashSvg;
     case LayerAffordanceIcon::Locked: return embedded::kBootstrapLockSvg;
     case LayerAffordanceIcon::Unlocked: return embedded::kBootstrapUnlockSvg;
+    case LayerAffordanceIcon::AddLayer: return embedded::kBootstrapPlusLgSvg;
+    case LayerAffordanceIcon::Delete: return embedded::kBootstrapTrash3Svg;
   }
   return embedded::kBootstrapEyeSvg;
 }
@@ -87,6 +135,16 @@ const std::optional<svg::RendererBitmap>& CachedBootstrapIconBitmap(LayerAfforda
     case LayerAffordanceIcon::Unlocked: {
       static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgIcon(
           BootstrapSvgForIcon(LayerAffordanceIcon::Unlocked), kAffordanceIconRasterSizePx);
+      return bitmap;
+    }
+    case LayerAffordanceIcon::AddLayer: {
+      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgIcon(
+          BootstrapSvgForIcon(LayerAffordanceIcon::AddLayer), kAffordanceIconRasterSizePx);
+      return bitmap;
+    }
+    case LayerAffordanceIcon::Delete: {
+      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgIcon(
+          BootstrapSvgForIcon(LayerAffordanceIcon::Delete), kAffordanceIconRasterSizePx);
       return bitmap;
     }
   }
@@ -132,17 +190,14 @@ bool DrawDisclosureChevronButton(const char* id, bool expanded,
   return clicked;
 }
 
-bool DrawLayerIconButton(const char* id, LayerAffordanceIcon icon,
+/// Draw @p icon centered in an invisible button of @p buttonSize, tinted with @p tint. The label
+/// part of @p id (before any `##`) is the button's accessible name.
+bool DrawIconButtonSized(const char* id, LayerAffordanceIcon icon,
                          const LayersPanel::IconTextureProvider& iconTextureProvider,
-                         float minimumInteractionHeight) {
-  const ImVec2 iconSize(kAffordanceIconSize, kAffordanceIconSize);
-  const ImGuiStyle& style = ImGui::GetStyle();
-  const ImVec2 buttonSize(
-      std::max(iconSize.x + style.FramePadding.x * 2.0f, minimumInteractionHeight),
-      std::max(iconSize.y + style.FramePadding.y * 2.0f, minimumInteractionHeight));
+                         const ImVec2& buttonSize, float iconEdge, ImU32 tint) {
+  const ImVec2 iconSize(iconEdge, iconEdge);
   const ImVec2 buttonMin = ImGui::GetCursorScreenPos();
   const bool clicked = ImGui::InvisibleButton(id, buttonSize);
-
   if (iconTextureProvider) {
     const std::optional<svg::RendererBitmap>& bitmap = CachedBootstrapIconBitmap(icon);
     if (bitmap.has_value()) {
@@ -152,16 +207,25 @@ bool DrawLayerIconButton(const char* id, LayerAffordanceIcon icon,
         const ImVec2 iconMin(buttonMin.x + (buttonSize.x - iconSize.x) * 0.5f,
                              buttonMin.y + (buttonSize.y - iconSize.y) * 0.5f);
         const ImVec2 iconMax(iconMin.x + iconSize.x, iconMin.y + iconSize.y);
-        const ImVec2 uvTopLeft(0.0f, 0.0f);
         const ImVec2 uvBottomRight(static_cast<float>(iconTexture.uvBottomRight.x),
                                    static_cast<float>(iconTexture.uvBottomRight.y));
-        ImGui::GetWindowDrawList()->AddImage(iconTexture.texture, iconMin, iconMax, uvTopLeft,
-                                             uvBottomRight, ImGui::GetColorU32(ImGuiCol_Text));
+        ImGui::GetWindowDrawList()->AddImage(iconTexture.texture, iconMin, iconMax,
+                                             ImVec2(0.0f, 0.0f), uvBottomRight, tint);
       }
     }
   }
-
   return clicked;
+}
+
+bool DrawLayerIconButton(const char* id, LayerAffordanceIcon icon,
+                         const LayersPanel::IconTextureProvider& iconTextureProvider,
+                         float minimumInteractionHeight) {
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const ImVec2 buttonSize(
+      std::max(kAffordanceIconSize + style.FramePadding.x * 2.0f, minimumInteractionHeight),
+      std::max(kAffordanceIconSize + style.FramePadding.y * 2.0f, minimumInteractionHeight));
+  return DrawIconButtonSized(id, icon, iconTextureProvider, buttonSize, kAffordanceIconSize,
+                             ImGui::GetColorU32(ImGuiCol_Text));
 }
 
 /// Draw a transparent-checkerboard background into the rect [min,max), so the
@@ -231,6 +295,10 @@ std::vector<EmbeddedSvgIconRequest> LayersPanelIconPrewarmRequests() {
        /*tintableMask=*/true},
       {BootstrapSvgForIcon(LayerAffordanceIcon::Unlocked), kAffordanceIconRasterSizePx,
        /*tintableMask=*/true},
+      {BootstrapSvgForIcon(LayerAffordanceIcon::AddLayer), kAffordanceIconRasterSizePx,
+       /*tintableMask=*/true},
+      {BootstrapSvgForIcon(LayerAffordanceIcon::Delete), kAffordanceIconRasterSizePx,
+       /*tintableMask=*/true},
   };
 }
 
@@ -291,6 +359,18 @@ void LayersPanel::refreshSnapshot(const EditorApp& app, svg::Renderer* renderer,
     snapshotDocumentFrameVersion_ = documentFrameVersion;
     snapshotSelectionStableIds_ = std::move(selectionStableIds);
     thumbnailQueuePrepared_ = false;
+
+    // Start the inline rename of a just-added layer once its row exists. A newer document frame
+    // without the row (the add failed, or its parent row is collapsed) abandons the rename.
+    if (pendingRenameElement_.has_value()) {
+      const std::uint64_t pendingStableId = LayerTreeModel::StableIdFor(*pendingRenameElement_);
+      if (rowIndexForStableId(pendingStableId).has_value()) {
+        beginRename(pendingStableId);
+        pendingRenameElement_.reset();
+      } else if (documentFrameVersion > pendingRenameFrameVersion_) {
+        pendingRenameElement_.reset();
+      }
+    }
 
     // Drop stale keyboard/range anchors if the rebuilt model is shorter.
     if (activeRowIndex_.has_value() && *activeRowIndex_ >= model_.rows().size()) {
@@ -565,6 +645,117 @@ bool LayersPanel::handleRowZOrder(EditorApp& app, std::size_t rowIndex,
   return reordered;
 }
 
+LayersPanel::SelectionActions LayersPanel::selectionActions(const EditorApp& app) {
+  SelectionActions actions;
+  const std::vector<svg::SVGElement>& selection = app.selectedElements();
+  if (app.hasDocument() && !selection.empty()) {
+    const svg::SVGElement root = app.document().document().svgElement();
+    const bool holdsRoot = std::ranges::find(selection, root) != selection.end();
+    actions.canDelete = !holdsRoot || selection.size() > 1u;
+    actions.canDuplicate = !holdsRoot;
+  }
+  actions.group = app.groupSelectionAvailability();
+  actions.ungroup = app.ungroupSelectionAvailability();
+  return actions;
+}
+
+bool LayersPanel::refuseIfSelectionLocked(const EditorApp& app) {
+  if (const std::optional<svg::SVGElement> locked = FirstLockedElement(app.selectedElements())) {
+    lockedRejectionRequest_ = *locked;
+    return true;
+  }
+  return false;
+}
+
+std::optional<svg::SVGElement> LayersPanel::consumeLockedRejectionRequest() {
+  return std::exchange(lockedRejectionRequest_, std::nullopt);
+}
+
+LayersPanel::DeleteRequestResult LayersPanel::requestDeleteSelection(EditorApp& app) {
+  cancelPendingDelete();
+  if (!selectionActions(app).canDelete) {
+    return DeleteRequestResult::NothingToDelete;
+  }
+  if (refuseIfSelectionLocked(app)) {
+    return DeleteRequestResult::RefusedLocked;
+  }
+
+  const ElementDependents dependents = app.deletionDependents(dependentScanLimits_);
+  if (dependents.count > 0u || !dependents.complete) {
+    pendingDeletePrompt_ =
+        DeletePrompt{.dependents = dependents, .message = DeletePromptMessage(dependents)};
+    pendingDeleteSelection_ = app.selectedElements();
+    return DeleteRequestResult::NeedsConfirmation;
+  }
+
+  if (!app.deleteSelectionWithUndo()) {
+    return DeleteRequestResult::NothingToDelete;
+  }
+  mutationQueued_ = true;
+  selectionChanged_ = true;
+  return DeleteRequestResult::Deleted;
+}
+
+bool LayersPanel::confirmPendingDelete(EditorApp& app) {
+  if (!pendingDeletePrompt_.has_value()) {
+    return false;
+  }
+  const bool selectionUnchanged = pendingDeleteSelection_ == app.selectedElements();
+  cancelPendingDelete();
+  if (!selectionUnchanged || refuseIfSelectionLocked(app) || !app.deleteSelectionWithUndo()) {
+    return false;
+  }
+  mutationQueued_ = true;
+  selectionChanged_ = true;
+  return true;
+}
+
+void LayersPanel::cancelPendingDelete() {
+  pendingDeletePrompt_.reset();
+  pendingDeleteSelection_.clear();
+  deletePromptPopupOpened_ = false;
+}
+
+bool LayersPanel::handleAddLayer(EditorApp& app) {
+  const std::optional<svg::SVGElement> layer = app.addLayer();
+  if (!layer.has_value()) {
+    return false;
+  }
+  pendingRenameElement_ = *layer;
+  pendingRenameFrameVersion_ = app.document().currentFrameVersion();
+  mutationQueued_ = true;
+  selectionChanged_ = true;
+  return true;
+}
+
+bool LayersPanel::handleDuplicateSelection(EditorApp& app) {
+  if (!selectionActions(app).canDuplicate || refuseIfSelectionLocked(app) ||
+      !app.duplicateSelection()) {
+    return false;
+  }
+  mutationQueued_ = true;
+  selectionChanged_ = true;
+  return true;
+}
+
+bool LayersPanel::handleGroupSelection(EditorApp& app, bool ungroup) {
+  const GroupOperationAvailability availability =
+      ungroup ? app.ungroupSelectionAvailability() : app.groupSelectionAvailability();
+  if (!availability.canApply) {
+    return false;
+  }
+  const bool queued = ungroup ? app.ungroupSelection() : app.groupSelection();
+  if (queued) {
+    mutationQueued_ = true;
+    selectionChanged_ = true;
+  }
+  return queued;
+}
+
+void LayersPanel::openRowContextMenu(std::uint64_t stableId) {
+  contextMenuOpenRequest_ = stableId;
+}
+
 std::string_view LayersPanel::emptyStateMessage() const {
   if (!model_.rows().empty()) {
     return {};
@@ -584,6 +775,252 @@ void LayersPanel::render(EditorApp* liveApp, const ThumbnailTextureProvider& tex
                          const IconTextureProvider& iconTextureProvider,
                          float minimumInteractionHeight,
                          const ThumbnailTextureSnapshotProvider& textureSnapshotProvider) {
+  contextMenuStableId_.reset();
+
+  // Rows scroll in their own region so the footer stays pinned to the bottom of the panel.
+  ImGui::BeginChild("##layers_rows", ImVec2(0.0f, -FooterHeight(minimumInteractionHeight)));
+  renderRows(liveApp, textureProvider, iconTextureProvider, minimumInteractionHeight,
+             textureSnapshotProvider);
+  ImGui::EndChild();
+
+  renderFooter(liveApp, iconTextureProvider, minimumInteractionHeight);
+  renderDeletePrompt(liveApp);
+
+  // The shell treats open panel popups as panel focus; panel keys only act when the rows or
+  // footer themselves have focus, so menu and dialog keys stay with the popup.
+  hasKeyboardFocus_ = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+  const bool panelKeysActive =
+      liveApp != nullptr && !renamingStableId_.has_value() && !ImGui::GetIO().WantTextInput &&
+      ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows | ImGuiFocusedFlags_NoPopupHierarchy);
+  if (!panelKeysActive) {
+    return;
+  }
+
+  if (ImGui::IsKeyPressed(ImGuiKey_Delete, /*repeat=*/false) ||
+      ImGui::IsKeyPressed(ImGuiKey_Backspace, /*repeat=*/false)) {
+    std::ignore = requestDeleteSelection(*liveApp);
+    return;
+  }
+
+  const std::vector<LayerTreeRow>& rows = model_.rows();
+  if (!rows.empty()) {
+    std::size_t active = activeRowIndex_.value_or(0);
+    active = std::min(active, rows.size() - 1);
+    if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, /*repeat=*/true)) {
+      active = std::min(active + 1, rows.size() - 1);
+      activeRowIndex_ = active;
+    } else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, /*repeat=*/true)) {
+      active = active == 0 ? 0 : active - 1;
+      activeRowIndex_ = active;
+    } else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, /*repeat=*/false)) {
+      const LayerTreeRow& row = rows[active];
+      if (row.hasChildren && !row.isExpanded) {
+        model_.setExpanded(row.stableId, true);
+        modelRefreshRequested_ = true;
+      }
+    } else if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, /*repeat=*/false)) {
+      const LayerTreeRow& row = rows[active];
+      if (row.hasChildren && row.isExpanded) {
+        model_.setExpanded(row.stableId, false);
+        modelRefreshRequested_ = true;
+      } else if (const std::optional<svg::SVGElement> parent = row.element.parentElement();
+                 parent.has_value()) {
+        if (const auto parentIdx = rowIndexForStableId(LayerTreeModel::StableIdFor(*parent));
+            parentIdx.has_value()) {
+          activeRowIndex_ = *parentIdx;
+        }
+      }
+    } else if (ImGui::IsKeyPressed(ImGuiKey_Enter, /*repeat=*/false) ||
+               ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, /*repeat=*/false)) {
+      liveApp->setSelection(rows[active].element);
+      anchorRowIndex_ = active;
+      selectionChanged_ = true;
+    }
+  }
+}
+
+void LayersPanel::renderFooter(EditorApp* liveApp, const IconTextureProvider& iconTextureProvider,
+                               float minimumInteractionHeight) {
+  const EditorTheme& theme = EditorTheme::Active();
+  const float buttonEdge = std::max(kFooterButtonSize, minimumInteractionHeight);
+  const ImVec2 buttonSize(buttonEdge, buttonEdge);
+
+  // Hairline divider between the rows and the footer.
+  ImDrawList* drawList = ImGui::GetWindowDrawList();
+  const ImVec2 dividerStart = ImGui::GetCursorScreenPos();
+  const float contentWidth = ImGui::GetContentRegionAvail().x;
+  drawList->AddLine(dividerStart, ImVec2(dividerStart.x + contentWidth, dividerStart.y),
+                    theme.borderSubtle);
+  ImGui::SetCursorScreenPos(ImVec2(dividerStart.x, dividerStart.y + theme.space1));
+
+  const SelectionActions actions =
+      liveApp != nullptr ? selectionActions(*liveApp) : SelectionActions{};
+  FooterLayout layout;
+  layout.addLayerEnabled = liveApp != nullptr && liveApp->hasDocument();
+  layout.deleteEnabled = actions.canDelete;
+
+  const auto drawFooterButton = [&](const char* id, LayerAffordanceIcon icon, bool enabled,
+                                    const char* tooltip, Box2d& bounds) {
+    const ImVec2 buttonMin = ImGui::GetCursorScreenPos();
+    bounds = Box2d::FromXYWH(buttonMin.x, buttonMin.y, buttonSize.x, buttonSize.y);
+    ImGui::BeginDisabled(!enabled);
+    const bool clicked = DrawIconButtonSized(id, icon, iconTextureProvider, buttonSize,
+                                             kFooterIconSize,
+                                             enabled ? theme.textPrimary : theme.textDisabled);
+    if (enabled && (ImGui::IsItemHovered() || ImGui::IsItemActive())) {
+      drawList->AddRectFilled(buttonMin,
+                              ImVec2(buttonMin.x + buttonSize.x, buttonMin.y + buttonSize.y),
+                              ImGui::GetColorU32(ImGui::IsItemActive() ? ImGuiCol_ButtonActive
+                                                                       : ImGuiCol_ButtonHovered,
+                                                 0.6f),
+                              theme.radiusControl);
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", tooltip);
+    }
+    return clicked && enabled;
+  };
+
+  if (drawFooterButton("New layer##layers_footer_add", LayerAffordanceIcon::AddLayer,
+                       layout.addLayerEnabled, "New layer", layout.addLayerButton)) {
+    std::ignore = handleAddLayer(*liveApp);
+  }
+  ImGui::SameLine(0.0f, theme.space1);
+  if (drawFooterButton("Delete selection##layers_footer_delete", LayerAffordanceIcon::Delete,
+                       layout.deleteEnabled,
+                       layout.deleteEnabled ? "Delete selection (Delete)" : "Select a layer to delete",
+                       layout.deleteButton)) {
+    std::ignore = requestDeleteSelection(*liveApp);
+  }
+  footerLayout_ = layout;
+}
+
+void LayersPanel::renderDeletePrompt(EditorApp* liveApp) {
+  deletePromptShown_ = false;
+  if (!pendingDeletePrompt_.has_value()) {
+    return;
+  }
+  if (!deletePromptPopupOpened_) {
+    ImGui::OpenPopup(kDeletePromptId);
+    deletePromptPopupOpened_ = true;
+  }
+  if (!ImGui::BeginPopupModal(kDeletePromptId, nullptr,
+                              ImGuiWindowFlags_AlwaysAutoResize |
+                                  ImGuiWindowFlags_NoSavedSettings)) {
+    // Closed by something other than its buttons: treat it as Cancel.
+    cancelPendingDelete();
+    return;
+  }
+
+  deletePromptShown_ = true;
+  const EditorTheme& theme = EditorTheme::Active();
+  ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
+  ImGui::TextUnformatted(pendingDeletePrompt_->message.c_str());
+  ImGui::PopTextWrapPos();
+  ImGui::Dummy(ImVec2(0.0f, theme.space2));
+
+  ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(theme.destructive));
+  ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(theme.accentInk));
+  const bool confirmed = ImGui::Button("Delete");
+  ImGui::PopStyleColor(2);
+  ImGui::SameLine(0.0f, theme.space2);
+  const bool cancelled =
+      ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false);
+  if (confirmed && liveApp != nullptr) {
+    std::ignore = confirmPendingDelete(*liveApp);
+    ImGui::CloseCurrentPopup();
+  } else if (cancelled || confirmed) {
+    cancelPendingDelete();
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
+}
+
+void LayersPanel::renderRowContextMenu(EditorApp* liveApp, std::size_t rowIndex) {
+  const LayerTreeRow& row = model_.rows()[rowIndex];
+  if (ImGui::MenuItem("Select") && liveApp != nullptr) {
+    liveApp->setSelection(row.element);
+    anchorRowIndex_ = rowIndex;
+    selectionChanged_ = true;
+  }
+  if (ImGui::MenuItem("Select Group") && liveApp != nullptr) {
+    // Select the nearest ancestor group, or the row itself if it is already a group/root.
+    svg::SVGElement target = row.element;
+    if (row.kind != LayerRowKind::Group && row.kind != LayerRowKind::Root) {
+      for (std::optional<svg::SVGElement> ancestor = row.element.parentElement();
+           ancestor.has_value(); ancestor = ancestor->parentElement()) {
+        const svg::ElementType type = ancestor->type();
+        if (type == svg::ElementType::G || type == svg::ElementType::SVG) {
+          target = *ancestor;
+          break;
+        }
+      }
+    }
+    liveApp->setSelection(target);
+    selectionChanged_ = true;
+  }
+  // Visibility + lock toggles, routed through the same shared seams as the right-aligned row
+  // buttons so there is a single mutation path.
+  if (ImGui::MenuItem(row.isVisible ? "Hide" : "Show") && liveApp != nullptr) {
+    handleEyeClick(*liveApp, rowIndex);
+  }
+  if (ImGui::MenuItem(row.isLocked ? "Unlock" : "Lock") && liveApp != nullptr) {
+    handleLockClick(*liveApp, rowIndex);
+  }
+  // Rename starts the inline edit field on this row (Enter commits a DOM-level id change through
+  // the shared engine). Disabled for locked rows, matching the engine's own refusal.
+  if (ImGui::MenuItem("Rename", nullptr, false, !row.isLocked) && liveApp != nullptr) {
+    beginRename(row.stableId);
+  }
+  // Arrange (paint/z-order) - routes through the shared reorderSelectedElement engine, same as
+  // the canvas Arrange menu and the Cmd+[ / Cmd+] shortcuts.
+  if (ImGui::BeginMenu("Arrange", !row.isLocked)) {
+    if (ImGui::MenuItem("Bring to Front", "Cmd+Shift+]") && liveApp != nullptr) {
+      handleRowZOrder(*liveApp, rowIndex, EditorApp::ZOrder::BringToFront);
+    }
+    if (ImGui::MenuItem("Bring Forward", "Cmd+]") && liveApp != nullptr) {
+      handleRowZOrder(*liveApp, rowIndex, EditorApp::ZOrder::BringForward);
+    }
+    if (ImGui::MenuItem("Send Backward", "Cmd+[") && liveApp != nullptr) {
+      handleRowZOrder(*liveApp, rowIndex, EditorApp::ZOrder::SendBackward);
+    }
+    if (ImGui::MenuItem("Send to Back", "Cmd+Shift+[") && liveApp != nullptr) {
+      handleRowZOrder(*liveApp, rowIndex, EditorApp::ZOrder::SendToBack);
+    }
+    ImGui::EndMenu();
+  }
+
+  // Selection actions. Each goes through the same editor command as its menu bar or keyboard
+  // equivalent; locked selections are refused with the rejection flash.
+  ImGui::Separator();
+  const SelectionActions actions =
+      liveApp != nullptr ? selectionActions(*liveApp) : SelectionActions{};
+  if (ImGui::MenuItem("Duplicate", nullptr, false, actions.canDuplicate) && liveApp != nullptr) {
+    std::ignore = handleDuplicateSelection(*liveApp);
+  }
+  const auto groupItem = [&](const char* label, const char* shortcut,
+                             const GroupOperationAvailability& availability, bool ungroup) {
+    if (ImGui::MenuItem(label, shortcut, false, availability.canApply) && liveApp != nullptr) {
+      std::ignore = handleGroupSelection(*liveApp, ungroup);
+    }
+    if (!availability.canApply && !availability.reason.empty() &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", availability.reason.c_str());
+    }
+  };
+  groupItem("Group", "Cmd+G", actions.group, /*ungroup=*/false);
+  groupItem("Ungroup", "Cmd+Shift+G", actions.ungroup, /*ungroup=*/true);
+  ImGui::Separator();
+  if (ImGui::MenuItem("Delete", "Delete", false, actions.canDelete) && liveApp != nullptr) {
+    std::ignore = requestDeleteSelection(*liveApp);
+  }
+}
+
+void LayersPanel::renderRows(EditorApp* liveApp, const ThumbnailTextureProvider& textureProvider,
+                             const IconTextureProvider& iconTextureProvider,
+                             float minimumInteractionHeight,
+                             const ThumbnailTextureSnapshotProvider& textureSnapshotProvider) {
   const std::vector<LayerTreeRow>& rows = model_.rows();
   if (rows.empty()) {
     const std::string_view emptyMessage = emptyStateMessage();
@@ -845,77 +1282,27 @@ void LayersPanel::render(EditorApp* liveApp, const ThumbnailTextureProvider& tex
       ImGui::SetTooltip("%s", row.isLocked ? "Unlock layer" : "Lock layer");
     }
 
-    // Right-click context menu with selection actions.
-    if (ImGui::BeginPopupContextItem("##layer_row_menu")) {
-      if (ImGui::MenuItem("Select") && liveApp != nullptr) {
-        liveApp->setSelection(row.element);
-        anchorRowIndex_ = i;
-        selectionChanged_ = true;
+    // Right-click anywhere on the row opens its context menu. The menu acts on the selection, so a
+    // right-click on an unselected row selects it first, like a plain click.
+    const ImVec2 rowMin(ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMin().x,
+                        rowFlashTopLeft.y);
+    const ImVec2 rowMax(ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x,
+                        rowFlashTopLeft.y + rowHeight);
+    if (liveApp != nullptr && ImGui::IsWindowHovered() &&
+        ImGui::IsMouseHoveringRect(rowMin, rowMax) &&
+        ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+      if (!row.isSelected) {
+        handleRowClick(*liveApp, i, ClickModifiers{});
       }
-      if (ImGui::MenuItem("Select Group") && liveApp != nullptr) {
-        // Select the nearest ancestor group, or the row itself if it is already
-        // a group/root.
-        svg::SVGElement target = row.element;
-        if (row.kind != LayerRowKind::Group && row.kind != LayerRowKind::Root) {
-          for (std::optional<svg::SVGElement> ancestor = row.element.parentElement();
-               ancestor.has_value(); ancestor = ancestor->parentElement()) {
-            const svg::ElementType type = ancestor->type();
-            if (type == svg::ElementType::G || type == svg::ElementType::SVG) {
-              target = *ancestor;
-              break;
-            }
-          }
-        }
-        liveApp->setSelection(target);
-        selectionChanged_ = true;
-      }
-      // Visibility + lock toggles, routed through the same shared seams as the
-      // right-aligned row buttons so there is a single mutation path.
-      if (row.isVisible) {
-        if (ImGui::MenuItem("Hide") && liveApp != nullptr) {
-          handleEyeClick(*liveApp, i);
-        }
-      } else {
-        if (ImGui::MenuItem("Show") && liveApp != nullptr) {
-          handleEyeClick(*liveApp, i);
-        }
-      }
-      if (row.isLocked) {
-        if (ImGui::MenuItem("Unlock") && liveApp != nullptr) {
-          handleLockClick(*liveApp, i);
-        }
-      } else {
-        if (ImGui::MenuItem("Lock") && liveApp != nullptr) {
-          handleLockClick(*liveApp, i);
-        }
-      }
-      // Rename starts the inline edit field on this row (Enter commits a
-      // DOM-level id change through the shared engine). Disabled for locked rows,
-      // matching the engine's own refusal.
-      if (ImGui::MenuItem("Rename", nullptr, false, !row.isLocked) && liveApp != nullptr) {
-        beginRename(row.stableId);
-      }
-      // Arrange (paint/z-order) - routes through the shared reorderSelectedElement
-      // engine, same as the canvas Arrange menu and the Cmd+[ / Cmd+] shortcuts.
-      if (ImGui::BeginMenu("Arrange", !row.isLocked)) {
-        if (ImGui::MenuItem("Bring to Front", "Cmd+Shift+]") && liveApp != nullptr) {
-          handleRowZOrder(*liveApp, i, EditorApp::ZOrder::BringToFront);
-        }
-        if (ImGui::MenuItem("Bring Forward", "Cmd+]") && liveApp != nullptr) {
-          handleRowZOrder(*liveApp, i, EditorApp::ZOrder::BringForward);
-        }
-        if (ImGui::MenuItem("Send Backward", "Cmd+[") && liveApp != nullptr) {
-          handleRowZOrder(*liveApp, i, EditorApp::ZOrder::SendBackward);
-        }
-        if (ImGui::MenuItem("Send to Back", "Cmd+Shift+[") && liveApp != nullptr) {
-          handleRowZOrder(*liveApp, i, EditorApp::ZOrder::SendToBack);
-        }
-        ImGui::EndMenu();
-      }
-      // TODO(v0.8): Delete from the Layers panel - needs the in-sync source
-      // text that lives in EditorShell, so it is wired at the shell level
-      // rather than inventing a new EditorApp API here.
-      ImGui::MenuItem("Delete", nullptr, false, false);
+      openRowContextMenu(row.stableId);
+    }
+    if (contextMenuOpenRequest_ == row.stableId) {
+      ImGui::OpenPopup(kRowContextMenuId);
+      contextMenuOpenRequest_.reset();
+    }
+    if (ImGui::BeginPopup(kRowContextMenuId)) {
+      contextMenuStableId_ = row.stableId;
+      renderRowContextMenu(liveApp, i);
       ImGui::EndPopup();
     }
 
@@ -942,42 +1329,6 @@ void LayersPanel::render(EditorApp* liveApp, const ThumbnailTextureProvider& tex
   }
 
   noteRowHovered(hoveredRowIndex);
-
-  // Keyboard navigation when the panel window is focused.
-  if (ImGui::IsWindowFocused() && liveApp != nullptr && !rows.empty()) {
-    std::size_t active = activeRowIndex_.value_or(0);
-    active = std::min(active, rows.size() - 1);
-    if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, /*repeat=*/true)) {
-      active = std::min(active + 1, rows.size() - 1);
-      activeRowIndex_ = active;
-    } else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, /*repeat=*/true)) {
-      active = active == 0 ? 0 : active - 1;
-      activeRowIndex_ = active;
-    } else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, /*repeat=*/false)) {
-      const LayerTreeRow& row = rows[active];
-      if (row.hasChildren && !row.isExpanded) {
-        model_.setExpanded(row.stableId, true);
-        modelRefreshRequested_ = true;
-      }
-    } else if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, /*repeat=*/false)) {
-      const LayerTreeRow& row = rows[active];
-      if (row.hasChildren && row.isExpanded) {
-        model_.setExpanded(row.stableId, false);
-        modelRefreshRequested_ = true;
-      } else if (const std::optional<svg::SVGElement> parent = row.element.parentElement();
-                 parent.has_value()) {
-        if (const auto parentIdx = rowIndexForStableId(LayerTreeModel::StableIdFor(*parent));
-            parentIdx.has_value()) {
-          activeRowIndex_ = *parentIdx;
-        }
-      }
-    } else if (ImGui::IsKeyPressed(ImGuiKey_Enter, /*repeat=*/false) ||
-               ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, /*repeat=*/false)) {
-      liveApp->setSelection(rows[active].element);
-      anchorRowIndex_ = active;
-      selectionChanged_ = true;
-    }
-  }
 }
 
 }  // namespace donner::editor

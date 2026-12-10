@@ -2071,6 +2071,7 @@ donner_cc_library(
         ":disclosure_chevron",
         ":editor_app",
         ":editor_theme",
+        ":element_dependents",
         ":embedded_svg_icon",
         ":imgui_headers",
         ":layer_tree_model",

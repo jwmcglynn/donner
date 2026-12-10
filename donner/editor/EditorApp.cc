@@ -2122,7 +2122,7 @@ bool EditorApp::deleteSelectionWithUndo() {
   return true;
 }
 
-ElementDependents EditorApp::deletionDependents() const {
+ElementDependents EditorApp::deletionDependents(const DependentScanLimits& limits) const {
   if (!document_.hasDocument() || selection_.empty()) {
     return {};
   }
@@ -2133,7 +2133,7 @@ ElementDependents EditorApp::deletionDependents() const {
   }
   const std::vector<svg::SVGElement> removed =
       WithEmptiedGroups(std::move(partition.deletable), editingScope_.value_or(documentRoot));
-  return CountElementDependents(document_.document(), removed);
+  return CountElementDependents(document_.document(), removed, limits);
 }
 
 std::optional<svg::SVGElement> EditorApp::addLayer() {
