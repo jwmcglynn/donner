@@ -1,0 +1,685 @@
+#include "donner/editor/PaintServerEditing.h"
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "donner/editor/EditorApp.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/SVGGradientElement.h"
+#include "donner/svg/renderer/Renderer.h"
+
+namespace donner::editor {
+namespace {
+
+using ::testing::HasSubstr;
+using ::testing::Not;
+using ::testing::Optional;
+
+constexpr css::RGBA kGreen(0x00, 0x80, 0x00, 0xFF);
+
+/// Replace the only occurrence of \p from in \p text.
+std::string ReplaceOnce(std::string text, std::string_view from, std::string_view to) {
+  const std::size_t at = text.find(from);
+  EXPECT_NE(at, std::string::npos) << "missing '" << from << "' in\n" << text;
+  if (at != std::string::npos) {
+    text.replace(at, from.size(), to);
+  }
+  return text;
+}
+
+std::size_t CountOccurrences(std::string_view text, std::string_view needle) {
+  std::size_t count = 0;
+  for (std::size_t at = text.find(needle); at != std::string_view::npos;
+       at = text.find(needle, at + needle.size())) {
+    ++count;
+  }
+  return count;
+}
+
+std::array<std::uint8_t, 4> PixelAt(const svg::RendererBitmap& bitmap, int x, int y) {
+  const std::size_t offset =
+      static_cast<std::size_t>(y) * bitmap.rowBytes + static_cast<std::size_t>(x) * 4u;
+  return {bitmap.pixels[offset], bitmap.pixels[offset + 1], bitmap.pixels[offset + 2],
+          bitmap.pixels[offset + 3]};
+}
+
+class PaintServerEditingTest : public ::testing::Test {
+protected:
+  void load(std::string_view source) { ASSERT_TRUE(app_.loadFromString(source)); }
+
+  std::string source() const { return std::string(app_.document().document().source()); }
+
+  std::optional<svg::SVGElement> find(std::string_view id) {
+    return app_.document().document().querySelector("#" + std::string(id));
+  }
+
+  svg::SVGElement element(std::string_view id) {
+    const std::optional<svg::SVGElement> found = find(id);
+    EXPECT_TRUE(found.has_value()) << "missing #" << id << " in\n" << source();
+    return *found;
+  }
+
+  std::optional<std::string> attribute(std::string_view id, std::string_view name) {
+    const std::optional<RcString> value = element(id).getAttribute(name);
+    return value.has_value() ? std::optional<std::string>(std::string(std::string_view(*value)))
+                             : std::nullopt;
+  }
+
+  void select(std::initializer_list<std::string_view> ids) {
+    std::vector<svg::SVGElement> selection;
+    for (const std::string_view id : ids) {
+      selection.push_back(element(id));
+    }
+    app_.setSelection(std::move(selection));
+  }
+
+  /// Run \p edit, flush, and check it recorded exactly one undo entry that undoes to the prior
+  /// source and redoes to the edited source.
+  template <typename Edit>
+  std::string applyWithUndoRoundTrip(Edit&& edit) {
+    const std::string before = source();
+    const std::size_t undoEntries = app_.undoTimeline().entryCount();
+    EXPECT_EQ(edit(), PaintEditResult::Applied);
+    EXPECT_TRUE(app_.flushFrame());
+    const std::string after = source();
+    EXPECT_EQ(app_.undoTimeline().entryCount(), undoEntries + 1u);
+    app_.undo();
+    app_.flushFrame();
+    EXPECT_EQ(source(), before);
+    app_.redo();
+    app_.flushFrame();
+    EXPECT_EQ(source(), after);
+    return after;
+  }
+
+  /// The edited document renders the same live and after reopening its saved source.
+  void expectReopenRendersSame(std::string_view label) {
+    svg::Renderer liveRenderer;
+    liveRenderer.draw(app_.document().document());
+    EditorApp reopened;
+    ASSERT_TRUE(reopened.loadFromString(source()));
+    svg::Renderer reopenedRenderer;
+    reopenedRenderer.draw(reopened.document().document());
+    tests::CompareBitmapToBitmap(liveRenderer.takeSnapshot(), reopenedRenderer.takeSnapshot(),
+                                 label, tests::PixelmatchIdentityParams());
+  }
+
+  svg::RendererBitmap render() {
+    svg::Renderer renderer;
+    renderer.draw(app_.document().document());
+    return renderer.takeSnapshot();
+  }
+
+  EditorApp app_;
+};
+
+constexpr std::string_view kTwoStops =
+    R"(<stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>)";
+
+std::string Document(std::string_view body) {
+  return R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60">)" +
+         std::string(body) + "</svg>";
+}
+
+// ---------------------------------------------------------------------------
+// The sharing rule: an edit never changes an object outside the edit target.
+// ---------------------------------------------------------------------------
+
+TEST_F(PaintServerEditingTest, SharingRuleSoleUserEditsInPlace) {
+  load(Document(R"(<defs><linearGradient id="g">)" + std::string(kTwoStops) +
+                R"(</linearGradient></defs><rect id="a" width="40" height="40" fill="url(#g)"/>)"));
+  select({"a"});
+  const std::string before = source();
+
+  const std::string after = applyWithUndoRoundTrip(
+      [&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+
+  EXPECT_EQ(after, ReplaceOnce(before, R"(stop-color="red")", R"(stop-color="#008000")"));
+  expectReopenRendersSame("sole_user_in_place");
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleOneOfTwoUsersForks) {
+  load(Document(R"(<defs><linearGradient id="g">)" + std::string(kTwoStops) +
+                R"(</linearGradient></defs>)"
+                R"(<rect id="a" width="40" height="40" fill="url(#g)"/>)"
+                R"(<rect id="b" x="50" width="40" height="40" fill="url(#g)"/>)"));
+  select({"a"});
+  const svg::RendererBitmap before = render();
+
+  const std::string after = applyWithUndoRoundTrip(
+      [&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+
+  EXPECT_THAT(after, HasSubstr(R"(<linearGradient id="g"><stop offset="0" stop-color="red"/>)"));
+  EXPECT_EQ(attribute("b", "fill"), "url(#g)");
+  EXPECT_EQ(attribute("a", "fill"), std::nullopt);
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
+  EXPECT_EQ(attribute("a-fill", "href"), std::nullopt);
+  EXPECT_THAT(after, HasSubstr(R"(<stop offset="0" stop-color="#008000"/>)"));
+  // The unselected rectangle renders exactly as before.
+  tests::CompareBitmapToBitmap(
+      tests::CropBitmap(render(), Vector2i(50, 0), Vector2i(40, 40)),
+      tests::CropBitmap(before, Vector2i(50, 0), Vector2i(40, 40)), "one_of_two_other_user",
+      tests::PixelmatchIdentityParams());
+  expectReopenRendersSame("one_of_two_users_fork");
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleAllUsersSelectedEditsInPlace) {
+  load(Document(R"(<defs><linearGradient id="g">)" + std::string(kTwoStops) +
+                R"(</linearGradient></defs>)"
+                R"(<rect id="a" width="40" height="40" fill="url(#g)"/>)"
+                R"(<rect id="b" x="50" width="40" height="40" style="fill: url(#g)"/>)"));
+  select({"a", "b"});
+  const std::string before = source();
+
+  const std::string after = applyWithUndoRoundTrip(
+      [&] { return SetGradientStopColor(app_, PaintProperty::Fill, 1, kGreen); });
+
+  EXPECT_EQ(after, ReplaceOnce(before, R"(stop-color="blue")", R"(stop-color="#008000")"));
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleUserThroughHrefChainForksFlat) {
+  load(Document(R"(<defs><linearGradient id="base" x1="0" x2="1" spreadMethod="reflect">)" +
+                std::string(kTwoStops) +
+                R"(</linearGradient><linearGradient id="g" href="#base" y2="1"/></defs>)"
+                R"(<rect id="a" width="40" height="40" fill="url(#g)"/>)"));
+  select({"a"});
+
+  const std::string after = applyWithUndoRoundTrip(
+      [&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+
+  // The copy carries the inherited geometry, spread and stops, and no template reference.
+  EXPECT_EQ(attribute("a-fill", "href"), std::nullopt);
+  EXPECT_EQ(attribute("a-fill", "y2"), "1");
+  EXPECT_EQ(attribute("a-fill", "x1"), "0");
+  EXPECT_EQ(attribute("a-fill", "x2"), "1");
+  EXPECT_EQ(attribute("a-fill", "spreadMethod"), "reflect");
+  EXPECT_EQ(CountOccurrences(after, "<stop"), 4u);
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
+  // Both old gradients lost their last user and are removed with the same undo entry.
+  EXPECT_FALSE(find("g").has_value());
+  EXPECT_FALSE(find("base").has_value()) << after;
+  expectReopenRendersSame("href_chain_fork");
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleStyleRuleUserIsLeftAloneAndTargetGetsInlineStyle) {
+  load(Document(R"(<style>.painted { fill: url(#g) }</style><defs><linearGradient id="g">)" +
+                std::string(kTwoStops) +
+                R"(</linearGradient></defs>)"
+                R"(<rect id="a" class="painted" width="40" height="40"/>)"
+                R"(<rect id="b" class="painted" x="50" width="40" height="40"/>)"));
+  select({"a"});
+
+  const std::string after = applyWithUndoRoundTrip(
+      [&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+
+  EXPECT_THAT(after, HasSubstr("<style>.painted { fill: url(#g) }</style>"));
+  EXPECT_THAT(after, HasSubstr(R"(<linearGradient id="g"><stop offset="0" stop-color="red"/>)"));
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
+  EXPECT_EQ(attribute("b", "style"), std::nullopt);
+  expectReopenRendersSame("style_rule_user");
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleImportantRuleIsReadOnly) {
+  load(Document(R"(<style>#a { fill: url(#g) !important }</style><defs><linearGradient id="g">)" +
+                std::string(kTwoStops) +
+                R"(</linearGradient></defs><rect id="a" width="40" height="40"/>)"));
+  select({"a"});
+  const std::string before = source();
+
+  EXPECT_THAT(ClassifySelectionPaint(app_, PaintProperty::Fill).readOnlyReason,
+              Optional(PaintReadOnlyReason::ImportantStyleRule));
+  EXPECT_EQ(SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen),
+            PaintEditResult::ReadOnly);
+  EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::Solid), PaintEditResult::ReadOnly);
+  app_.flushFrame();
+  EXPECT_EQ(source(), before);
+  EXPECT_EQ(app_.undoTimeline().entryCount(), 0u);
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleUserInHiddenLayerCounts) {
+  load(Document(R"(<defs><linearGradient id="g">)" + std::string(kTwoStops) +
+                R"(</linearGradient></defs><rect id="a" width="40" height="40" fill="url(#g)"/>)"
+                R"(<g style="display: none"><rect id="hidden" width="9" height="9" )"
+                R"(fill="url(#g)"/></g>)"));
+  select({"a"});
+
+  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+
+  EXPECT_EQ(attribute("hidden", "fill"), "url(#g)");
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
+  EXPECT_THAT(source(), HasSubstr(R"(<linearGradient id="g"><stop offset="0" stop-color="red"/>)"));
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleAnimationValueUserCounts) {
+  load(Document(R"(<defs><linearGradient id="g">)" + std::string(kTwoStops) +
+                R"(</linearGradient></defs>)"
+                R"(<rect id="a" width="40" height="40" fill="url(#g)"/>)"
+                R"(<rect id="b" x="50" width="40" height="40" fill="red">)"
+                R"(<set attributeName="fill" to="url(#g)" begin="1s"/></rect>)"));
+  select({"a"});
+
+  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
+  EXPECT_THAT(source(), HasSubstr(R"(<linearGradient id="g"><stop offset="0" stop-color="red"/>)"));
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleFillAndStrokeOfOneElementForkWhenOnlyOneIsTarget) {
+  load(Document(R"(<defs><linearGradient id="g">)" + std::string(kTwoStops) +
+                R"(</linearGradient></defs>)"
+                R"(<rect id="a" width="40" height="40" fill="url(#g)" stroke="url(#g)"/>)"));
+  select({"a"});
+
+  applyWithUndoRoundTrip(
+      [&] { return SetGradientStopColor(app_, PaintProperty::Stroke, 0, kGreen); });
+
+  EXPECT_EQ(attribute("a", "fill"), "url(#g)");
+  EXPECT_EQ(attribute("a", "stroke"), std::nullopt);
+  EXPECT_EQ(attribute("a", "style"), "stroke: url(#a-stroke)");
+  EXPECT_THAT(source(), HasSubstr(R"(<linearGradient id="g"><stop offset="0" stop-color="red"/>)"));
+  expectReopenRendersSame("fill_and_stroke_share");
+}
+
+TEST_F(PaintServerEditingTest, SharingRulePaintInsideUseDefinitionIsReadOnlyFromInstance) {
+  load(Document(R"(<defs><linearGradient id="g">)" + std::string(kTwoStops) +
+                R"(</linearGradient><rect id="shape" width="20" height="20" fill="url(#g)"/>)"
+                R"(</defs><use id="instance" href="#shape"/>)"
+                R"(<use id="other" href="#shape" x="40"/>)"));
+  select({"instance"});
+  const std::string before = source();
+
+  EXPECT_THAT(ClassifySelectionPaint(app_, PaintProperty::Fill).readOnlyReason,
+              Optional(PaintReadOnlyReason::UseDefinition));
+  EXPECT_EQ(SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen),
+            PaintEditResult::ReadOnly);
+  EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::RadialGradient),
+            PaintEditResult::ReadOnly);
+  app_.flushFrame();
+  EXPECT_EQ(source(), before);
+  // Stroke is not declared by the definition, so the instance's own stroke stays editable.
+  EXPECT_EQ(ClassifySelectionPaint(app_, PaintProperty::Stroke).kind, PaintKind::None);
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleGeometryRemapOnSharedGradientForksFirst) {
+  load(Document(R"(<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" x2="40">)" +
+                std::string(kTwoStops) +
+                R"(</linearGradient></defs>)"
+                R"(<rect id="a" width="40" height="40" fill="url(#g)"/>)"
+                R"(<rect id="b" x="50" width="40" height="40" fill="url(#g)"/>)"));
+  const svg::SVGElement a = element("a");
+
+  const std::string after = applyWithUndoRoundTrip([&] {
+    return RemapGradientForElement(app_, a, PaintProperty::Fill, Transform2d::Scale(2.0, 1.0));
+  });
+
+  EXPECT_EQ(attribute("g", "gradientTransform"), std::nullopt);
+  EXPECT_EQ(attribute("b", "fill"), "url(#g)");
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
+  EXPECT_EQ(attribute("a-fill", "gradientTransform"), "scale(2, 1)") << after;
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleLastUserDroppedRemovesGradientAndUndoRestoresIt) {
+  load(Document(R"(<defs><linearGradient id="g">)" + std::string(kTwoStops) +
+                R"(</linearGradient><linearGradient id="unused">)" + std::string(kTwoStops) +
+                R"(</linearGradient></defs><rect id="a" width="40" height="40" fill="url(#g)"/>)"));
+  select({"a"});
+  const std::string before = source();
+
+  const std::string after = applyWithUndoRoundTrip(
+      [&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::Solid); });
+
+  EXPECT_FALSE(find("g").has_value()) << after;
+  // A gradient that had no users before the edit is never removed.
+  EXPECT_TRUE(find("unused").has_value());
+  EXPECT_EQ(attribute("a", "fill"), std::nullopt);
+  EXPECT_EQ(attribute("a", "style"), "fill: #ff0000");
+  app_.undo();
+  app_.flushFrame();
+  EXPECT_EQ(source(), before);
+  EXPECT_TRUE(find("g").has_value());
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleReferenceCycleIsReadOnly) {
+  load(Document(R"(<defs><linearGradient id="g" href="#h">)" + std::string(kTwoStops) +
+                R"(</linearGradient><linearGradient id="h" href="#g"/></defs>)"
+                R"(<rect id="a" width="40" height="40" fill="url(#g)"/>)"));
+  select({"a"});
+  const std::string before = source();
+
+  EXPECT_THAT(ClassifySelectionPaint(app_, PaintProperty::Fill).readOnlyReason,
+              Optional(PaintReadOnlyReason::UsersUnknown));
+  EXPECT_EQ(SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen),
+            PaintEditResult::ReadOnly);
+  app_.flushFrame();
+  EXPECT_EQ(source(), before);
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleOverBudgetFanOutIsReadOnly) {
+  std::string body = R"(<defs><linearGradient id="g">)" + std::string(kTwoStops) +
+                     R"(</linearGradient></defs><rect id="a" width="40" height="40" )"
+                     R"(fill="url(#g)"/>)";
+  // Each user costs one visit and one reference, so this fan-out exceeds the traversal budget.
+  for (int i = 0; i < 34000; ++i) {
+    body += R"(<rect fill="url(#g)"/>)";
+  }
+  load(Document(body));
+  select({"a"});
+
+  EXPECT_THAT(ClassifySelectionPaint(app_, PaintProperty::Fill).readOnlyReason,
+              Optional(PaintReadOnlyReason::UsersUnknown));
+  EXPECT_EQ(SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen),
+            PaintEditResult::ReadOnly);
+  EXPECT_FALSE(app_.flushFrame());
+}
+
+// ---------------------------------------------------------------------------
+// Paint type.
+// ---------------------------------------------------------------------------
+
+TEST_F(PaintServerEditingTest, LinearGradientSpansLocalBoundsInUserSpace) {
+  load(Document(R"(<rect id="a" x="10" y="5" width="40" height="20" fill="#2040c0" )"
+                R"(transform="rotate(10)"/>)"));
+  select({"a"});
+
+  const std::string after = applyWithUndoRoundTrip(
+      [&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::LinearGradient); });
+
+  EXPECT_THAT(after, HasSubstr(R"(<defs><linearGradient id="a-fill" gradientUnits="userSpaceOnUse" )"
+                               R"(x1="10" y1="15" x2="50" y2="15">)"
+                               R"(<stop offset="0" stop-color="#2040c0"/>)"
+                               R"(<stop offset="1" stop-color="#ffffff"/></linearGradient></defs>)"));
+  EXPECT_EQ(attribute("a", "fill"), std::nullopt);
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
+  EXPECT_EQ(ClassifySelectionPaint(app_, PaintProperty::Fill).kind, PaintKind::LinearGradient);
+  expectReopenRendersSame("new_linear");
+}
+
+TEST_F(PaintServerEditingTest, RadialGradientIsCenteredAndLightColorsFadeToBlack) {
+  load(Document(R"(<defs><circle id="unrelated" r="1"/></defs>)"
+                R"(<ellipse id="a" cx="50" cy="30" rx="30" ry="20" fill="#ffee88"/>)"));
+  select({"a"});
+
+  applyWithUndoRoundTrip(
+      [&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::RadialGradient); });
+
+  EXPECT_EQ(attribute("a-fill", "cx"), "50");
+  EXPECT_EQ(attribute("a-fill", "cy"), "30");
+  EXPECT_EQ(attribute("a-fill", "r"), "30");
+  EXPECT_THAT(source(), HasSubstr(R"(<stop offset="1" stop-color="#000000"/>)"));
+  // The existing root <defs> receives the gradient.
+  EXPECT_EQ(CountOccurrences(source(), "<defs"), 1u);
+  expectReopenRendersSame("new_radial");
+}
+
+TEST_F(PaintServerEditingTest, EachSelectedElementGetsItsOwnGradient) {
+  load(Document(R"(<rect id="a" width="40" height="40" fill="red"/>)"
+                R"(<rect id="b" x="50" width="20" height="40" fill="blue"/>)"
+                R"(<rect id="a-fill" x="90" width="5" height="5"/>)"));
+  select({"a", "b"});
+
+  applyWithUndoRoundTrip(
+      [&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::LinearGradient); });
+
+  // The readable id is collision-checked against existing elements.
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill-2)");
+  EXPECT_EQ(attribute("b", "style"), "fill: url(#b-fill)");
+  EXPECT_EQ(attribute("a-fill-2", "x2"), "40");
+  EXPECT_EQ(attribute("b-fill", "x1"), "50");
+  EXPECT_EQ(attribute("b-fill", "x2"), "70");
+}
+
+TEST_F(PaintServerEditingTest, SwitchingGradientTypeKeepsStopsAndRemovesTheOldGradient) {
+  load(Document(R"(<defs><linearGradient id="g">)" + std::string(kTwoStops) +
+                R"(</linearGradient></defs><rect id="a" width="40" height="40" fill="url(#g)"/>)"));
+  select({"a"});
+
+  applyWithUndoRoundTrip(
+      [&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::RadialGradient); });
+
+  EXPECT_FALSE(find("g").has_value());
+  EXPECT_THAT(source(), HasSubstr(R"(<radialGradient id="a-fill" gradientUnits="userSpaceOnUse" )"
+                                  R"(cx="20" cy="20" r="20">)" +
+                                  std::string(kTwoStops) + "</radialGradient>"));
+  EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::RadialGradient),
+            PaintEditResult::NoChange);
+}
+
+TEST_F(PaintServerEditingTest, NoneOnStrokeLeavesFillAlone) {
+  load(Document(R"(<rect id="a" width="40" height="40" fill="red" stroke="blue"/>)"));
+  select({"a"});
+
+  applyWithUndoRoundTrip([&] { return SetPaintType(app_, PaintProperty::Stroke, PaintKind::None); });
+
+  EXPECT_EQ(attribute("a", "fill"), "red");
+  EXPECT_EQ(attribute("a", "stroke"), std::nullopt);
+  EXPECT_EQ(attribute("a", "style"), "stroke: none");
+  EXPECT_EQ(SetPaintType(app_, PaintProperty::Stroke, PaintKind::None), PaintEditResult::NoChange);
+}
+
+TEST_F(PaintServerEditingTest, CreatesRootDefsWhenMissing) {
+  load(Document(R"(<g><defs/><rect id="a" width="40" height="40" fill="red"/></g>)"));
+  select({"a"});
+
+  applyWithUndoRoundTrip(
+      [&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::LinearGradient); });
+
+  const std::optional<svg::SVGElement> first = app_.document().document().svgElement().firstChild();
+  ASSERT_TRUE(first.has_value());
+  EXPECT_EQ(first->tryType(), svg::ElementType::Defs);
+  EXPECT_EQ(first->firstChild(), find("a-fill"));
+}
+
+// ---------------------------------------------------------------------------
+// Stops.
+// ---------------------------------------------------------------------------
+
+TEST_F(PaintServerEditingTest, AddStopInterpolatesNeighborsInOrder) {
+  load(Document(R"(<defs><linearGradient id="g"><stop offset="0" stop-color="#000000"/>)"
+                R"(<stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient></defs>)"
+                R"(<rect id="a" width="40" height="40" fill="url(#g)"/>)"));
+  select({"a"});
+  const std::string before = source();
+
+  const std::string after =
+      applyWithUndoRoundTrip([&] { return AddGradientStop(app_, PaintProperty::Fill, 0.25); });
+
+  EXPECT_EQ(after, ReplaceOnce(before, R"(<stop offset="1")",
+                               R"(<stop offset="0.25" stop-color="#404040" stop-opacity="0.75"/>)"
+                               R"(<stop offset="1")"));
+}
+
+TEST_F(PaintServerEditingTest, MoveStopReordersPastNeighbors) {
+  load(Document(R"(<defs><linearGradient id="g"><stop id="s0" offset="0" stop-color="red"/>)"
+                R"(<stop id="s1" offset="0.5" stop-color="lime"/>)"
+                R"(<stop id="s2" offset="1" stop-color="blue"/></linearGradient></defs>)"
+                R"(<rect id="a" width="40" height="40" fill="url(#g)"/>)"));
+  select({"a"});
+
+  applyWithUndoRoundTrip([&] { return MoveGradientStop(app_, PaintProperty::Fill, 0, 0.75); });
+
+  EXPECT_EQ(attribute("s0", "offset"), "0.75");
+  EXPECT_EQ(element("s1").nextSibling(), find("s0"));
+  EXPECT_EQ(element("s0").nextSibling(), find("s2"));
+  EXPECT_EQ(MoveGradientStop(app_, PaintProperty::Fill, 3, 0.5), PaintEditResult::InvalidRequest);
+}
+
+TEST_F(PaintServerEditingTest, RemoveStopKeepsAtLeastTwo) {
+  load(Document(R"(<defs><linearGradient id="g"><stop offset="0" stop-color="red"/>)"
+                R"(<stop offset="0.5" stop-color="lime"/>)"
+                R"(<stop offset="1" stop-color="blue"/></linearGradient></defs>)"
+                R"(<rect id="a" width="40" height="40" fill="url(#g)"/>)"));
+  select({"a"});
+
+  const std::string after =
+      applyWithUndoRoundTrip([&] { return RemoveGradientStop(app_, PaintProperty::Fill, 1); });
+
+  EXPECT_THAT(after, Not(HasSubstr("lime")));
+  EXPECT_EQ(RemoveGradientStop(app_, PaintProperty::Fill, 0), PaintEditResult::InvalidRequest);
+}
+
+TEST_F(PaintServerEditingTest, StopColorAndOpacityAreWrittenWhereDeclared) {
+  load(Document(R"(<style>.ruled { stop-opacity: 0.5 }</style>)"
+                R"(<defs><linearGradient id="g">)"
+                R"(<stop id="s0" offset="0" style="stop-color: red"/>)"
+                R"(<stop id="s1" class="ruled" offset="1" stop-color="blue"/>)"
+                R"(</linearGradient></defs><rect id="a" width="40" height="40" fill="url(#g)"/>)"));
+  select({"a"});
+
+  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 1, kGreen); });
+  applyWithUndoRoundTrip([&] { return SetGradientStopOpacity(app_, PaintProperty::Fill, 1, 0.25); });
+
+  EXPECT_EQ(attribute("s0", "style"), "stop-color: #008000");
+  EXPECT_EQ(attribute("s0", "stop-color"), std::nullopt);
+  EXPECT_EQ(attribute("s1", "stop-color"), "#008000");
+  EXPECT_EQ(attribute("s1", "style"), "stop-opacity: 0.25");
+  expectReopenRendersSame("stop_writes");
+}
+
+TEST_F(PaintServerEditingTest, ReverseFlipsOffsetsAndOrder) {
+  load(Document(R"(<defs><linearGradient id="g"><stop id="s0" offset="0" stop-color="red"/>)"
+                R"(<stop id="s1" offset="0.25" stop-color="lime"/>)"
+                R"(<stop id="s2" offset="1" stop-color="blue"/></linearGradient></defs>)"
+                R"(<rect id="a" width="40" height="40" fill="url(#g)"/>)"));
+  select({"a"});
+
+  applyWithUndoRoundTrip([&] { return ReverseGradient(app_, PaintProperty::Fill); });
+
+  EXPECT_EQ(element("g").firstChild(), find("s2"));
+  EXPECT_EQ(element("s2").nextSibling(), find("s1"));
+  EXPECT_EQ(element("s1").nextSibling(), find("s0"));
+  EXPECT_EQ(attribute("s2", "offset"), "0");
+  EXPECT_EQ(attribute("s1", "offset"), "0.75");
+  EXPECT_EQ(attribute("s0", "offset"), "1");
+}
+
+// ---------------------------------------------------------------------------
+// Geometry.
+// ---------------------------------------------------------------------------
+
+TEST_F(PaintServerEditingTest, GeometryOperationsWriteGradientAttributes) {
+  load(Document(R"(<defs><linearGradient id="lin">)" + std::string(kTwoStops) +
+                R"(</linearGradient><radialGradient id="rad" fx="0.2" fy="0.2">)" +
+                std::string(kTwoStops) +
+                R"(</radialGradient></defs>)"
+                R"(<rect id="a" width="40" height="40" fill="url(#lin)"/>)"
+                R"(<rect id="b" x="50" width="40" height="40" fill="url(#rad)"/>)"));
+  select({"a"});
+  applyWithUndoRoundTrip([&] {
+    return SetLinearGradientEndpoints(app_, PaintProperty::Fill, Vector2d(0.1, 0.2),
+                                      Vector2d(0.9, 0.8));
+  });
+  EXPECT_EQ(attribute("lin", "x1"), "0.1");
+  EXPECT_EQ(attribute("lin", "y2"), "0.8");
+  EXPECT_EQ(SetRadialGradientGeometry(app_, PaintProperty::Fill, {}),
+            PaintEditResult::InvalidRequest);
+
+  applyWithUndoRoundTrip([&] {
+    return SetGradientSpreadMethod(app_, PaintProperty::Fill, svg::GradientSpreadMethod::Repeat);
+  });
+  EXPECT_EQ(attribute("lin", "spreadMethod"), "repeat");
+
+  select({"b"});
+  applyWithUndoRoundTrip([&] {
+    return SetRadialGradientGeometry(
+        app_, PaintProperty::Fill,
+        RadialGradientGeometry{.center = Vector2d(0.4, 0.6), .radius = 0.3});
+  });
+  EXPECT_EQ(attribute("rad", "cx"), "0.4");
+  EXPECT_EQ(attribute("rad", "r"), "0.3");
+  EXPECT_EQ(attribute("rad", "fx"), std::nullopt);
+
+  applyWithUndoRoundTrip([&] {
+    return SetGradientTransform(app_, PaintProperty::Fill, Transform2d::Translate(0.1, 0));
+  });
+  EXPECT_EQ(attribute("rad", "gradientTransform"), "translate(0.1, 0)");
+  applyWithUndoRoundTrip(
+      [&] { return SetGradientTransform(app_, PaintProperty::Fill, Transform2d()); });
+  EXPECT_EQ(attribute("rad", "gradientTransform"), std::nullopt);
+}
+
+TEST_F(PaintServerEditingTest, RemapComposesIntoExistingUserSpaceTransform) {
+  load(Document(R"(<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="40" )"
+                R"(gradientTransform="translate(5 0)">)" +
+                std::string(kTwoStops) +
+                R"(</linearGradient></defs><rect id="a" width="40" height="40" fill="url(#g)"/>)"));
+
+  applyWithUndoRoundTrip([&] {
+    return RemapGradientForElement(app_, element("a"), PaintProperty::Fill,
+                                   Transform2d::Scale(2.0, 1.0));
+  });
+
+  // Gradient space maps through the old transform, then the new local mapping.
+  EXPECT_EQ(element("g").cast<svg::SVGGradientElement>().gradientTransform(),
+            Transform2d::Translate(5, 0) * Transform2d::Scale(2.0, 1.0));
+  EXPECT_EQ(RemapGradientForElement(app_, element("a"), PaintProperty::Stroke,
+                                    Transform2d::Scale(2.0, 1.0)),
+            PaintEditResult::NoChange);
+}
+
+TEST_F(PaintServerEditingTest, ObjectBoundingBoxGradientsKeepTheirUnits) {
+  load(Document(R"(<defs><linearGradient id="g" x1="0" x2="1">)" + std::string(kTwoStops) +
+                R"(</linearGradient></defs>)"
+                R"(<rect id="a" x="10" y="10" width="40" height="20" fill="url(#g)"/>)"));
+  select({"a"});
+
+  applyWithUndoRoundTrip([&] { return AddGradientStop(app_, PaintProperty::Fill, 0.5); });
+  applyWithUndoRoundTrip([&] {
+    return SetLinearGradientEndpoints(app_, PaintProperty::Fill, Vector2d(0, 0), Vector2d(0, 1));
+  });
+  EXPECT_EQ(attribute("g", "gradientUnits"), std::nullopt);
+  EXPECT_EQ(attribute("g", "y2"), "1");
+  // Doubling the width maps the old box onto the new one, so the gradient needs no transform.
+  applyWithUndoRoundTrip([&] {
+    return RemapGradientForElement(
+        app_, element("a"), PaintProperty::Fill,
+        Transform2d::Translate(-10, -10) * Transform2d::Scale(2.0, 1.0) *
+            Transform2d::Translate(10, 10));
+  });
+  EXPECT_EQ(attribute("g", "gradientTransform"), std::nullopt);
+  expectReopenRendersSame("object_bounding_box");
+}
+
+TEST_F(PaintServerEditingTest, RenderedGradientMatchesAHandWrittenEquivalent) {
+  load(Document(R"(<rect id="a" x="10" y="10" width="80" height="40" fill="#000000"/>)"));
+  select({"a"});
+  ASSERT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::LinearGradient),
+            PaintEditResult::Applied);
+  ASSERT_TRUE(app_.flushFrame());
+  const svg::RendererBitmap edited = render();
+
+  EditorApp reference;
+  ASSERT_TRUE(reference.loadFromString(Document(
+      R"(<linearGradient id="r" gradientUnits="userSpaceOnUse" x1="10" y1="30" x2="90" y2="30">)"
+      R"(<stop offset="0" stop-color="black"/><stop offset="1" stop-color="white"/>)"
+      R"(</linearGradient><rect x="10" y="10" width="80" height="40" fill="url(#r)"/>)")));
+  svg::Renderer referenceRenderer;
+  referenceRenderer.draw(reference.document().document());
+  tests::CompareBitmapToBitmap(edited, referenceRenderer.takeSnapshot(), "hand_written_linear",
+                               tests::PixelmatchIdentityParams());
+  EXPECT_NE(PixelAt(edited, 12, 30), PixelAt(edited, 88, 30));
+}
+
+TEST_F(PaintServerEditingTest, RequestsWithoutSelectionOrGradientAreRejected) {
+  load(Document(R"(<rect id="a" width="40" height="40" fill="red"/>)"));
+  EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::LinearGradient),
+            PaintEditResult::InvalidRequest);
+  select({"a"});
+  EXPECT_EQ(AddGradientStop(app_, PaintProperty::Fill, 0.5), PaintEditResult::InvalidRequest);
+  EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::Mixed),
+            PaintEditResult::InvalidRequest);
+  EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::Solid), PaintEditResult::NoChange);
+  EXPECT_FALSE(app_.flushFrame());
+  EXPECT_EQ(app_.undoTimeline().entryCount(), 0u);
+}
+
+}  // namespace
+}  // namespace donner::editor

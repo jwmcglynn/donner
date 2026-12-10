@@ -1132,6 +1132,22 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "paint_server_editing_tests",
+    srcs = [
+        "PaintServerEditing_tests.cc",
+        "PaintServerUsers_tests.cc",
+    ],
+    deps = [
+        ":bitmap_golden_compare",
+        "//donner/editor:editor_app",
+        "//donner/editor:paint_server_editing",
+        "//donner/svg",
+        "//donner/svg/renderer",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "inspector_numeric_input_tests",
     srcs = ["InspectorNumericInput_tests.cc"],
     deps = [

@@ -1,0 +1,200 @@
+#pragma once
+/// @file
+/// Gradient creation and editing for the editor selection.
+///
+/// Every operation edits the paint that the selected elements show for one paint property. Before
+/// it writes to a gradient, it computes that gradient's users (\ref PaintServerUsageIndex). When
+/// any user lies outside the edit target, the target first receives its own self-contained copy of
+/// the gradient and is repointed to it through its inline `style`, so an edit never changes an
+/// object outside the target. When every user is in the target, the gradient is edited in place.
+///
+/// Each operation queues DOM commands through \ref EditorApp::applyMutation and records one
+/// document-source undo entry on the next \ref EditorApp::flushFrame. A gradient whose last user an
+/// operation drops is removed in the same undo entry. Call at most one operation per flush: each
+/// reads the flushed document.
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <ostream>
+
+#include "donner/base/Transform.h"
+#include "donner/base/Vector2.h"
+#include "donner/css/Color.h"
+#include "donner/editor/PaintServerUsers.h"
+#include "donner/svg/SVGElement.h"
+#include "donner/svg/core/Gradient.h"
+
+namespace donner::editor {
+
+class EditorApp;
+
+/// Outcome of a paint edit request.
+enum class PaintEditResult : std::uint8_t {
+  Applied,  ///< Commands were queued; the next flush records one undo entry.
+  NoChange,  ///< The target already had the requested paint, so nothing was queued.
+  ReadOnly,  ///< The target's paint is read-only; see \ref ClassifyTargetPaint for the reason.
+  InvalidRequest,  ///< No document or selection, no gradient to edit, or an argument out of range.
+};
+
+/// Output the name of \p result.
+std::ostream& operator<<(std::ostream& os, PaintEditResult result);
+
+/**
+ * Classify the paint of the current selection for \p property.
+ *
+ * @param app Editor whose selection is the edit target.
+ * @param property Active paint property.
+ */
+[[nodiscard]] TargetPaint ClassifySelectionPaint(EditorApp& app, PaintProperty property);
+
+/**
+ * Set the paint type of every selected element.
+ *
+ * - \ref PaintKind::None writes `none`.
+ * - \ref PaintKind::Solid keeps the color of the first stop of a gradient paint, or uses black for
+ *   `none`. A solid paint is left unchanged.
+ * - \ref PaintKind::LinearGradient and \ref PaintKind::RadialGradient give each element its own new
+ *   gradient with `gradientUnits="userSpaceOnUse"`, spanning the element's local bounds: a linear
+ *   gradient runs across its width (its height when it has no width), a radial gradient is centered
+ *   with a radius of half the larger side. A gradient paint keeps its stops; otherwise the stops
+ *   run from the current color to white, or to black when the color is light.
+ *
+ * Elements that already show the requested kind are left unchanged.
+ *
+ * @param app Editor whose selection is the edit target.
+ * @param property Active paint property.
+ * @param kind None, Solid, LinearGradient or RadialGradient.
+ */
+PaintEditResult SetPaintType(EditorApp& app, PaintProperty property, PaintKind kind);
+
+/**
+ * Add a stop at \p offset, colored by interpolating its neighbors.
+ *
+ * @param app Editor whose selection is the edit target.
+ * @param property Active paint property.
+ * @param offset Stop offset, clamped to [0, 1].
+ */
+PaintEditResult AddGradientStop(EditorApp& app, PaintProperty property, double offset);
+
+/**
+ * Move stop \p index to \p offset, reordering the stops so offsets stay ascending.
+ *
+ * @param app Editor whose selection is the edit target.
+ * @param property Active paint property.
+ * @param index Stop index in ascending offset order.
+ * @param offset New offset, clamped to [0, 1].
+ */
+PaintEditResult MoveGradientStop(EditorApp& app, PaintProperty property, std::size_t index,
+                                 double offset);
+
+/**
+ * Remove stop \p index. A gradient keeps at least two stops.
+ *
+ * @param app Editor whose selection is the edit target.
+ * @param property Active paint property.
+ * @param index Stop index in ascending offset order.
+ */
+PaintEditResult RemoveGradientStop(EditorApp& app, PaintProperty property, std::size_t index);
+
+/**
+ * Set the color of stop \p index. The alpha channel is ignored; use
+ * \ref SetGradientStopOpacity for opacity.
+ *
+ * The value is written where the stop declares its color: in its `style` attribute when that or a
+ * stylesheet rule declares `stop-color`, otherwise as the `stop-color` attribute.
+ *
+ * @param app Editor whose selection is the edit target.
+ * @param property Active paint property.
+ * @param index Stop index in ascending offset order.
+ * @param color New color.
+ */
+PaintEditResult SetGradientStopColor(EditorApp& app, PaintProperty property, std::size_t index,
+                                     css::RGBA color);
+
+/**
+ * Set the opacity of stop \p index, written like \ref SetGradientStopColor.
+ *
+ * @param app Editor whose selection is the edit target.
+ * @param property Active paint property.
+ * @param index Stop index in ascending offset order.
+ * @param opacity New opacity, clamped to [0, 1].
+ */
+PaintEditResult SetGradientStopOpacity(EditorApp& app, PaintProperty property, std::size_t index,
+                                       double opacity);
+
+/**
+ * Reverse the stops: each offset `t` becomes `1 - t` and the stop order flips.
+ *
+ * @param app Editor whose selection is the edit target.
+ * @param property Active paint property.
+ */
+PaintEditResult ReverseGradient(EditorApp& app, PaintProperty property);
+
+/**
+ * Set the endpoints of a linear gradient, in the gradient's own units.
+ *
+ * @param app Editor whose selection is the edit target.
+ * @param property Active paint property.
+ * @param start New `x1`, `y1`.
+ * @param end New `x2`, `y2`.
+ */
+PaintEditResult SetLinearGradientEndpoints(EditorApp& app, PaintProperty property,
+                                           const Vector2d& start, const Vector2d& end);
+
+/// Geometry of a radial gradient, in the gradient's own units.
+struct RadialGradientGeometry {
+  Vector2d center;                ///< `cx`, `cy`.
+  double radius = 0.5;            ///< `r`.
+  std::optional<Vector2d> focal;  ///< `fx`, `fy`; absent places the focal point at the center.
+};
+
+/**
+ * Set the center, radius and focal point of a radial gradient.
+ *
+ * @param app Editor whose selection is the edit target.
+ * @param property Active paint property.
+ * @param geometry New geometry. A negative radius is clamped to zero.
+ */
+PaintEditResult SetRadialGradientGeometry(EditorApp& app, PaintProperty property,
+                                          const RadialGradientGeometry& geometry);
+
+/**
+ * Set `gradientTransform`. The identity removes the attribute.
+ *
+ * @param app Editor whose selection is the edit target.
+ * @param property Active paint property.
+ * @param userFromGradient New gradient transform.
+ */
+PaintEditResult SetGradientTransform(EditorApp& app, PaintProperty property,
+                                     const Transform2d& userFromGradient);
+
+/**
+ * Set `spreadMethod`.
+ *
+ * @param app Editor whose selection is the edit target.
+ * @param property Active paint property.
+ * @param spreadMethod New spread method.
+ */
+PaintEditResult SetGradientSpreadMethod(EditorApp& app, PaintProperty property,
+                                        svg::GradientSpreadMethod spreadMethod);
+
+/**
+ * Keep \p element's gradient attached through an edit that maps its local coordinates by
+ * \p newLocalFromOldLocal, by composing that mapping into `gradientTransform`.
+ *
+ * The edit target is \p element alone, so a gradient shared with any other user is forked first.
+ * For `objectBoundingBox` units the new bounding box is taken to be the axis-aligned bounds of the
+ * mapped current bounds, which is exact for the translations and scales that geometry edits write.
+ * Elements whose paint is not a gradient are left unchanged.
+ *
+ * @param app Editor that owns \p element.
+ * @param element Element whose geometry is changing.
+ * @param property Paint property whose gradient follows the geometry.
+ * @param newLocalFromOldLocal Mapping from the element's current local coordinates to the new ones.
+ */
+PaintEditResult RemapGradientForElement(EditorApp& app, const svg::SVGElement& element,
+                                        PaintProperty property,
+                                        const Transform2d& newLocalFromOldLocal);
+
+}  // namespace donner::editor
