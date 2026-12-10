@@ -245,6 +245,13 @@ py_test(
     data = [":rules.bzl"],
 )
 
+py_test(
+    name = "transitioned_launcher_tests",
+    size = "small",
+    srcs = ["transitioned_launcher_tests.py"],
+    data = [":rules.bzl"],
+)
+
 cc_library(
     name = "dep_audit_link_input_fixture",
     testonly = True,

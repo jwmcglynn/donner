@@ -4213,8 +4213,16 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         lanes = {"ubsan-corpus": ("fuzz_ubsan", None),
                  "ubsan-corpus-text-full": ("fuzz_ubsan_text_full", "text-full"),
                  "ubsan-corpus-geode": ("fuzz_ubsan_geode", "geode")}
-        self.assertEqual(re.findall(r"(?m)^\s*bazelisk test --config=(\S+) //\.\.\.$", body),
-                         list(lanes))
+        self.assertEqual(
+            re.findall(
+                r"(?m)^\s*bazelisk test --config=(\S+) \\\n"
+                r"\s*--remote_download_regex='\.\*\(test\[\.\]log\|test\[\.\]xml\|outputs\[\.\]zip\)\$' \\\n"
+                r'\s*--build_event_json_file="\$\{diag_root\}/\1/bep\.json" \\\n'
+                r"\s*--nobuild_event_json_file_path_conversion //\.\.\.$",
+                body,
+            ),
+            list(lanes),
+        )
         for lane, (tag, variant) in lanes.items():
             variant_flags = ["--config=%s" % variant] if variant else []
             self.assertEqual(_lane_config_flags(lane),
@@ -4255,15 +4263,33 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         for lane, flags in expected.items():
             self.assertEqual(_lane_config_flags(lane), flags, lane)
         asan = _step_body(self.sanitizers, "Test //donner/... with ASan")
-        self.assertIn("--exclude-suite //tools/ci:asan_exclusions -- \\\n"
-                      "            bazelisk test --config=hosted-asan-cache --config=asan-lane -- //donner/... "
-                      "-//donner/svg/renderer/geode/...\n", asan)
-        self.assertIn("bazelisk test --config=hosted-asan-cache --config=asan-lane-no-leaks \\\n"
-                      "            //donner/svg/renderer/geode/... //tools/ci:asan_no_leak_tests\n",
-                      asan)
+        self.assertIn(
+            "--exclude-suite //tools/ci:asan_exclusions -- \\\n"
+            "            bazelisk test --config=hosted-asan-cache --config=asan-lane \\\n"
+            "            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \\\n"
+            '            --build_event_json_file="${diag_root}/asan-main/bep.json" \\\n'
+            "            --nobuild_event_json_file_path_conversion \\\n"
+            "            -- //donner/... -//donner/svg/renderer/geode/...\n",
+            asan,
+        )
+        self.assertIn(
+            "bazelisk test --config=hosted-asan-cache --config=asan-lane-no-leaks \\\n"
+            "            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \\\n"
+            '            --build_event_json_file="${diag_root}/asan-no-leaks/bep.json" \\\n'
+            "            --nobuild_event_json_file_path_conversion \\\n"
+            "            //donner/svg/renderer/geode/... //tools/ci:asan_no_leak_tests\n",
+            asan,
+        )
         ubsan = _step_body(self.sanitizers, "Test //donner/... with UBSan")
-        self.assertIn("--exclude-suite //tools/ci:ubsan_exclusions -- \\\n"
-                      "            bazelisk test --config=ubsan-lane -- //donner/...\n", ubsan)
+        self.assertIn(
+            "--exclude-suite //tools/ci:ubsan_exclusions -- \\\n"
+            "            bazelisk test --config=ubsan-lane \\\n"
+            "            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \\\n"
+            '            --build_event_json_file="${diag_root}/ubsan-main/bep.json" \\\n'
+            "            --nobuild_event_json_file_path_conversion \\\n"
+            "            -- //donner/...\n",
+            ubsan,
+        )
         pull_request = _read(".github/workflows/sanitizers-pr.yml")
         self.assertIn("run: bazelisk test --config=asan-geode-pr //tools/ci:asan_geode_pr\n",
                       pull_request)
