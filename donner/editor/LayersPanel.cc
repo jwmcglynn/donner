@@ -1292,9 +1292,8 @@ void LayersPanel::renderFooter(EditorApp* liveApp, const IconTextureProvider& ic
 
   const SelectionActions actions =
       liveApp != nullptr ? selectionActions(*liveApp) : SelectionActions{};
-  const ActionAvailability addLayer = liveApp != nullptr
-                                          ? addLayerAvailability(*liveApp)
-                                          : ActionAvailability{.canApply = false};
+  const ActionAvailability addLayer =
+      liveApp != nullptr ? addLayerAvailability(*liveApp) : ActionAvailability{.canApply = false};
   FooterLayout layout;
   layout.addLayerEnabled = addLayer.canApply;
   layout.deleteEnabled = actions.canDelete;

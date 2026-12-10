@@ -11481,8 +11481,7 @@ TEST(EditorShellTest, BackspaceInAPenDraftWithTheLayersPanelFocusedOnlyRemovesTh
 
   EXPECT_TRUE(EditorShellTestAccess::PenToolIsDrafting(shell))
       << "Backspace removes the last anchor and the draft continues";
-  EXPECT_TRUE(draft.parentElement().has_value())
-      << "the panel must not also delete the draft path";
+  EXPECT_TRUE(draft.parentElement().has_value()) << "the panel must not also delete the draft path";
 }
 
 TEST(EditorShellTest, DeleteWithTheLayersPanelFocusedSkipsTheCanvasDeleteShortcut) {

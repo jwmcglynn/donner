@@ -551,8 +551,8 @@ TEST(EditorControlSessionTest, LayerCommandRefusesLockedElements) {
 TEST(EditorControlSessionTest, LayerCommandAddLayerWithoutASelectorKeepsTheSelection) {
   EditorControlSession session;
   LoadLayerCommandScene(session);
-  ToolCallResult select = session.handleToolCall(
-      "select_by_selector", json{{"selector", "#Target"}, {"render", false}});
+  ToolCallResult select = session.handleToolCall("select_by_selector",
+                                                 json{{"selector", "#Target"}, {"render", false}});
   ASSERT_TRUE(select.body.value("ok", false)) << select.body.dump(2);
 
   ToolCallResult add =

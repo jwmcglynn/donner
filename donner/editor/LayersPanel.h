@@ -547,7 +547,6 @@ private:
   void renderArrangeItems(EditorApp* liveApp, std::size_t rowIndex);
   void renderSelectionEditItems(EditorApp* liveApp);
 
-
   /// Find the model index of the row with @p stableId, or std::nullopt.
   [[nodiscard]] std::optional<std::size_t> rowIndexForStableId(std::uint64_t stableId) const;
 
