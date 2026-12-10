@@ -550,12 +550,13 @@ ToolCallResult EditorControlSession::penPath(const json& arguments) {
     return MakeErrorResult(".rnr recording frame budget exceeded");
   }
 
-  if (!setActiveToolForReplay("pen", &error)) {
+  const std::string_view penReplayName = DescriptorForTool(ToolId::Pen).replayName;
+  if (!setActiveToolForReplay(penReplayName, &error)) {
     return MakeErrorResult(error);
   }
   repro::ReproAction toolAction;
   toolAction.kind = repro::ReproAction::Kind::SetActiveTool;
-  toolAction.tool = "pen";
+  toolAction.tool = std::string(penReplayName);
   appendRnrActionFrame(std::move(toolAction));
 
   const auto clickPoint = [&](const Vector2d& point) {

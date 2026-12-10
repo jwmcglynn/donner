@@ -82,9 +82,9 @@ opens the Fill/Stroke color popups, updates the active slot, and calls
 `EditorApp::setStylePropertyOnSelection`. That method queues DOM style-attribute edits, which the
 existing structured-editing path reflects into source.
 
-`EditorShell` routes Select, Pen, and Text input, while `ToolKeybinding.h` owns their shortcut
-labels. `RenderPanePresenter` draws document tiles and chrome separately. WebGPU builds composite
-tiles
+`EditorShell` routes Select, Pen, and Text input, while the tool table in `ToolDescriptor.h` owns
+their shortcut labels. `RenderPanePresenter` draws document tiles and chrome separately. WebGPU
+builds composite tiles
 directly into the framebuffer under the UI; native GL builds can use
 `DocumentPresentationCompositor`. Its GL texture is therefore not a shared browser/native source.
 Whole-frame `EditorWindow::endFrameAndReadPixels()` captures app UI and checkerboard and is intended
@@ -242,7 +242,7 @@ document-only alpha and the active-paint journeys; the spec declares its Firefox
 skips. The pull request records the current hosted CI and review outcome.
 
 `//donner/editor/tests:editor_shell_tests` and
-`//donner/editor/tests:tool_keybinding_tests` cover tool routing, active-paint selection,
+`//donner/editor/tests:tool_descriptor_tests` cover tool routing, active-paint selection,
 cancellation, selected-style undo, and keyboard ownership. `//donner/editor/tests:text_tool_tests`
 covers new "SVG" text inheriting a translucent sampled fill.
 `//donner/editor/tests:render_coordinator_tests` covers idle and cancelled capture recovery and

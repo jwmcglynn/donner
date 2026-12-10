@@ -14,10 +14,11 @@
 
 #include <cstdint>
 #include <optional>
+#include <ostream>
 
 #include "donner/base/Path.h"
+#include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
-#include "donner/editor/EditorCursor.h"
 
 namespace donner::editor {
 
@@ -51,12 +52,32 @@ enum class ToolKey : std::uint8_t {
   Delete,  ///< Delete or Backspace.
 };
 
+/// Ostream output operator for \ref ToolKey, for test diagnostics.
+inline std::ostream& operator<<(std::ostream& os, ToolKey key) {
+  switch (key) {
+    case ToolKey::Enter: return os << "ToolKey::Enter";
+    case ToolKey::Escape: return os << "ToolKey::Escape";
+    case ToolKey::Delete: return os << "ToolKey::Delete";
+  }
+  UTILS_UNREACHABLE();
+}
+
 /// Outcome of \ref Tool::onKeyDown.
 enum class ToolKeyResult : std::uint8_t {
   Ignored,              ///< Not consumed; the editor applies its own handling for the key.
   Handled,              ///< Consumed without queuing a document mutation.
   HandledWithMutation,  ///< Consumed; the editor flushes the queued mutation and its overlay.
 };
+
+/// Ostream output operator for \ref ToolKeyResult, for test diagnostics.
+inline std::ostream& operator<<(std::ostream& os, ToolKeyResult result) {
+  switch (result) {
+    case ToolKeyResult::Ignored: return os << "ToolKeyResult::Ignored";
+    case ToolKeyResult::Handled: return os << "ToolKeyResult::Handled";
+    case ToolKeyResult::HandledWithMutation: return os << "ToolKeyResult::HandledWithMutation";
+  }
+  UTILS_UNREACHABLE();
+}
 
 /// Transient on-canvas feedback a tool asks the editor to draw through Donner's overlay
 /// renderer, in document coordinates. Previews never mutate the document.
@@ -73,7 +94,7 @@ struct ToolPreview {
 /// since `Tool` instances are cheap), but may carry per-drag state.
 ///
 /// Beyond the pointer events, the editor queries the active tool through hooks whose default
-/// implementations do nothing: \ref onKeyDown, \ref cancel, \ref hoverCursor and \ref preview.
+/// implementations do nothing: \ref onKeyDown, \ref cancel and \ref preview.
 class Tool {
 public:
   Tool() = default;
@@ -115,21 +136,6 @@ public:
   /// Abandon any in-progress gesture without touching the document. The editor calls this when
   /// the document is replaced, so no gesture state outlives the document it referred to.
   virtual void cancel() {}
-
-  /// The cursor the pointer at `documentPoint` calls for, or nullopt when the tool has no
-  /// opinion and the editor keeps its own cursor choice.
-  ///
-  /// @param editor Editor state, read-only.
-  /// @param documentPoint Pointer location in SVG document coordinates.
-  /// @param modifiers Modifier-key state for the hover.
-  [[nodiscard]] virtual std::optional<EditorCursor> hoverCursor(
-      const EditorApp& editor, const Vector2d& documentPoint,
-      const MouseModifiers& modifiers) const {
-    (void)editor;
-    (void)documentPoint;
-    (void)modifiers;
-    return std::nullopt;
-  }
 
   /// Hover preview for the pointer at `documentPoint` while no button is held, or nullopt to
   /// show none.

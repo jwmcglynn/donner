@@ -71,7 +71,6 @@
 #include "donner/editor/TextTool.h"
 #include "donner/editor/Tool.h"
 #include "donner/editor/ToolDescriptor.h"
-#include "donner/editor/ToolKeybinding.h"
 #include "donner/editor/ViewportInteractionController.h"
 #include "donner/svg/SVGDocumentHandle.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -671,8 +670,6 @@ private:
   void movePenPointer(const Vector2d& documentPoint, MouseModifiers modifiers);
   void releasePenPointer(const Vector2d& documentPoint);
   void updateToolHoverPreview(bool spaceHeld, double pointerHitTestPixelsPerDocUnit);
-  void applyActiveToolHoverCursor(bool rotateCursorLocked, bool toolEligible,
-                                  double pointerHitTestPixelsPerDocUnit);
   struct FramePaneLayout {
     bool compact;
     float originY;

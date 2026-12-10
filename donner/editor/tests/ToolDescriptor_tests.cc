@@ -5,17 +5,11 @@
 
 #include <array>
 #include <optional>
-#include <ostream>
-#include <set>
+#include <sstream>
 #include <string_view>
 #include <vector>
 
 namespace donner::editor {
-
-void PrintTo(ToolId tool, std::ostream* os) {
-  *os << DescriptorForTool(tool).displayName;
-}
-
 namespace {
 
 using ::testing::ElementsAre;
@@ -52,17 +46,18 @@ TEST(ToolDescriptor, EveryToolIdHasItsOwnDescriptor) {
   }
 }
 
-TEST(ToolDescriptor, ShortcutsAreUniqueUppercaseLetters) {
+// Each tool keeps the name and single-key binding design-tool users expect; the toolbar tooltips
+// ("<name> (<key>)") and the shortcut handler both read them. Shortcut range and uniqueness are
+// enforced at compile time in ToolDescriptor.h.
+TEST(ToolDescriptor, NamesAndShortcutsArePinned) {
+  std::vector<std::string_view> names;
   std::vector<char> shortcuts;
   for (const ToolDescriptor& descriptor : kToolDescriptors) {
-    if (descriptor.shortcut != '\0') {
-      EXPECT_THAT(descriptor.shortcut, testing::AllOf(testing::Ge('A'), testing::Le('Z')))
-          << descriptor.displayName;
-      shortcuts.push_back(descriptor.shortcut);
-    }
+    names.push_back(descriptor.displayName);
+    shortcuts.push_back(descriptor.shortcut);
   }
+  EXPECT_THAT(names, ElementsAre("Selection", "X-ray Selection", "Pen", "Type", "Eyedropper", "Bone"));
   EXPECT_THAT(shortcuts, ElementsAre('V', 'A', 'P', 'T', 'I', 'B'));
-  EXPECT_EQ(std::set<char>(shortcuts.begin(), shortcuts.end()).size(), shortcuts.size());
 }
 
 TEST(ToolDescriptor, SlotMembershipMatchesThePalette) {
@@ -76,15 +71,15 @@ TEST(ToolDescriptor, SlotMembershipMatchesThePalette) {
     EXPECT_EQ(ToolCountInSlot(slot), ToolsInSlot(slot).size());
     EXPECT_EQ(PrimaryToolForSlot(slot), ToolsInSlot(slot).front());
   }
+  EXPECT_THAT(kToolbarTools, ElementsAre(ToolId::Select, ToolId::Pen, ToolId::Text,
+                                         ToolId::Eyedropper, ToolId::Bone));
 }
 
 TEST(ToolDescriptor, OnlySlotsWithSeveralToolsHaveAFlyout) {
   ASSERT_EQ(kAllSlots.size(), kToolbarSlotCount);
   for (ToolbarSlot slot : kAllSlots) {
-    const ToolbarSlotDescriptor& descriptor = DescriptorForSlot(slot);
-    EXPECT_EQ(descriptor.slot, slot);
-    EXPECT_EQ(SlotHasFlyout(slot), ToolsInSlot(slot).size() > 1u);
-    EXPECT_EQ(descriptor.flyoutPopup.empty(), !SlotHasFlyout(slot));
+    EXPECT_EQ(DescriptorForSlot(slot).slot, slot);
+    EXPECT_EQ(SlotHasFlyout(slot), ToolsInSlot(slot).size() > 1u) << slot;
   }
   EXPECT_TRUE(SlotHasFlyout(ToolbarSlot::Selection));
   EXPECT_EQ(DescriptorForSlot(ToolbarSlot::Selection).flyoutPopup, "Selection tools");
@@ -127,7 +122,7 @@ TEST(ToolDescriptor, DescriptorsPinIconsCursorsAndTooltips) {
               Field(&ToolDescriptor::tooltipHint,
                     Eq(" - Hold over artwork to pick an object underneath"))),
           testing::AllOf(Field(&ToolDescriptor::icon, ToolbarIcon::Pen),
-                         Field(&ToolDescriptor::defaultCursor, Optional(EditorCursor::Pen)),
+                         Field(&ToolDescriptor::defaultCursor, Eq(std::nullopt)),
                          Field(&ToolDescriptor::tooltipHint, testing::IsEmpty())),
           testing::AllOf(Field(&ToolDescriptor::icon, ToolbarIcon::Text),
                          Field(&ToolDescriptor::defaultCursor, Optional(EditorCursor::Text)),
@@ -138,6 +133,12 @@ TEST(ToolDescriptor, DescriptorsPinIconsCursorsAndTooltips) {
           testing::AllOf(Field(&ToolDescriptor::icon, ToolbarIcon::Bone),
                          Field(&ToolDescriptor::defaultCursor, Eq(std::nullopt)),
                          Field(&ToolDescriptor::tooltipHint, testing::IsEmpty()))));
+}
+
+TEST(ToolDescriptor, IdentitiesPrintQualifiedNames) {
+  std::ostringstream out;
+  out << ToolId::DirectSelect << ' ' << ToolbarSlot::Eyedropper;
+  EXPECT_EQ(out.str(), "ToolId::DirectSelect ToolbarSlot::Eyedropper");
 }
 
 TEST(ToolDescriptor, EveryToolbarIconBelongsToExactlyOneTool) {

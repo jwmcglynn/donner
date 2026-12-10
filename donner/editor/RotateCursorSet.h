@@ -177,12 +177,12 @@ public:
   /// Set the editor's text cursor.
   [[nodiscard]] bool setTextCursor();
 
-  /// Set an unoriented tool cursor by identity: the select arrows, the pen nibs, path modify, or
-  /// the text cursor. Tools name their cursors this way (see `Tool::hoverCursor`).
+  /// Set a tool's fixed canvas cursor by identity (see `ToolDescriptor::defaultCursor`): the
+  /// select arrow, the X-ray select arrow, or the text cursor.
   ///
   /// @param cursor Cursor to apply.
   /// @return true if a custom cursor was available and applied; false for an unavailable cursor
-  ///   and for cursors that need an orientation or a pan state (rotate, scale, pan).
+  ///   and for every other cursor, which the shell applies through its dedicated setter.
   [[nodiscard]] bool setCursor(EditorCursor cursor);
 
   /// Cursor artwork currently applied to the live editor window.

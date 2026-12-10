@@ -77,7 +77,6 @@
 #include "donner/editor/SourceSync.h"
 #include "donner/editor/StyleSourceAnnotations.h"
 #include "donner/editor/TextToOutlines.h"
-#include "donner/editor/ToolKeybinding.h"
 #include "donner/editor/ToolbarIconSet.h"
 #include "donner/editor/TracyWrapper.h"
 #include "donner/editor/UndoTimeline.h"
@@ -1079,12 +1078,11 @@ DeferredRenderAction DeferredRenderActionForState(bool hasDocument, bool penDrag
   return DeferredRenderAction::WaitForRendererCompletion;
 }
 
-// Build the "<label> (<key>)" tooltip string for a tool button from the shared
-// keybinding table, so the tooltip and the keyboard shortcut handler can never
-// disagree about which key activates the tool.
+// Build the "<name> (<key>)" tooltip string for a tool button from the tool table, so the
+// tooltip and the keyboard shortcut handler can never disagree about which key activates the tool.
 std::string ToolTooltipText(ToolId tool) {
-  const ToolKeybinding binding = KeybindingForTool(tool);
-  return std::string(binding.label) + " (" + binding.key + ")";
+  const ToolDescriptor& descriptor = DescriptorForTool(tool);
+  return std::string(descriptor.displayName) + " (" + descriptor.shortcut + ")";
 }
 
 float ColorChannelToFloat(std::uint8_t value) {
@@ -5176,8 +5174,8 @@ void EditorShell::handleToolShortcuts(bool sourcePaneFocused, bool anyPopupOpen,
     return;
   }
   for (const ToolDescriptor& descriptor : kToolDescriptors) {
-    if (descriptor.shortcut != '\0' &&
-        ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_A + (descriptor.shortcut - 'A')),
+    // Shortcuts are letters A to Z (enforced at compile time in ToolDescriptor.h).
+    if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_A + (descriptor.shortcut - 'A')),
                             /*repeat=*/false)) {
       activateTool(descriptor.id);
       return;
@@ -5903,7 +5901,8 @@ void EditorShell::applyTextFrameCursor(const SelectionTransformHandleIntent& tex
       rotateCursorSet_.setRotateCursor(textFrameIntent.corner)) {
     SetImGuiOsCursorManagementEnabled(false);
   } else if (textFrameIntent.kind == SelectionTransformHandleKind::None &&
-             rotateCursorSet_.setTextCursor()) {
+             rotateCursorSet_.setCursor(
+                 DescriptorForTool(activeTool_).defaultCursor.value_or(EditorCursor::Text))) {
     SetImGuiOsCursorManagementEnabled(false);
   } else {
     rotateCursorSet_.clearIfActive();
@@ -6353,25 +6352,6 @@ void EditorShell::updateToolHoverPreview(bool spaceHeld, double pointerHitTestPi
   }
 }
 
-void EditorShell::applyActiveToolHoverCursor(bool rotateCursorLocked, bool toolEligible,
-                                             double pointerHitTestPixelsPerDocUnit) {
-  const Tool* tool = toolObject(activeTool_);
-  if (tool == nullptr || rotateCursorLocked || !toolEligible) {
-    return;
-  }
-  MouseModifiers hoverModifiers;
-  hoverModifiers.shift = ImGui::GetIO().KeyShift;
-  hoverModifiers.option = ImGui::GetIO().KeyAlt;
-  hoverModifiers.command = ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeySuper;
-  hoverModifiers.pixelsPerDocUnit = pointerHitTestPixelsPerDocUnit;
-  const Vector2d hoverDocPoint = interactionController_.viewport().screenToDocument(
-      Vector2d(ImGui::GetMousePos().x, ImGui::GetMousePos().y));
-  const std::optional<EditorCursor> cursor = tool->hoverCursor(app_, hoverDocPoint, hoverModifiers);
-  if (cursor.has_value() && rotateCursorSet_.setCursor(*cursor)) {
-    SetImGuiOsCursorManagementEnabled(false);
-  }
-}
-
 void EditorShell::updateRenderPanePenPointer(bool penToolActive, bool spaceHeld,
                                              double pointerHitTestPixelsPerDocUnit) {
   const auto screenToDocument = [this](const ImVec2& screenPoint) -> Vector2d {
@@ -6634,7 +6614,6 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
   const SelectionTransformHandleIntent hoverTransformIntent =
       updateRenderPaneToolCursor(rotateCursorLocked, toolEligible, showPanCursor, selectToolActive,
                                  penToolActive, textToolActive, pointerHitTestPixelsPerDocUnit);
-  applyActiveToolHoverCursor(rotateCursorLocked, toolEligible, pointerHitTestPixelsPerDocUnit);
   setEyedropperCursorIfEligible(toolEligible);
   // Double-click while drafting commits the in-progress open path (no trailing
   // Z) as one undoable command, matching Enter. Checked before the click is

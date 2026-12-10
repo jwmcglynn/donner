@@ -11,8 +11,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <ostream>
 #include <string_view>
 
+#include "donner/base/Utils.h"
 #include "donner/editor/EditorCursor.h"
 #include "donner/editor/ToolbarIcon.h"
 
@@ -32,6 +34,19 @@ enum class ToolId : std::uint8_t {
 /// Number of \ref ToolId values.
 inline constexpr std::size_t kToolCount = 6;
 
+/// Ostream output operator for \ref ToolId, for test diagnostics.
+inline std::ostream& operator<<(std::ostream& os, ToolId tool) {
+  switch (tool) {
+    case ToolId::Select: return os << "ToolId::Select";
+    case ToolId::DirectSelect: return os << "ToolId::DirectSelect";
+    case ToolId::Pen: return os << "ToolId::Pen";
+    case ToolId::Text: return os << "ToolId::Text";
+    case ToolId::Eyedropper: return os << "ToolId::Eyedropper";
+    case ToolId::Bone: return os << "ToolId::Bone";
+  }
+  UTILS_UNREACHABLE();
+}
+
 /// A button position in the canvas tool palette. Tools that share a slot form that slot's
 /// flyout; the button shows the slot's most recently used tool.
 enum class ToolbarSlot : std::uint8_t {
@@ -44,6 +59,18 @@ enum class ToolbarSlot : std::uint8_t {
 
 /// Number of \ref ToolbarSlot values.
 inline constexpr std::size_t kToolbarSlotCount = 5;
+
+/// Ostream output operator for \ref ToolbarSlot, for test diagnostics.
+inline std::ostream& operator<<(std::ostream& os, ToolbarSlot slot) {
+  switch (slot) {
+    case ToolbarSlot::Selection: return os << "ToolbarSlot::Selection";
+    case ToolbarSlot::Pen: return os << "ToolbarSlot::Pen";
+    case ToolbarSlot::Text: return os << "ToolbarSlot::Text";
+    case ToolbarSlot::Eyedropper: return os << "ToolbarSlot::Eyedropper";
+    case ToolbarSlot::Bone: return os << "ToolbarSlot::Bone";
+  }
+  UTILS_UNREACHABLE();
+}
 
 /// One toolbar slot: its button and, when the slot holds more than one tool, its flyout.
 struct ToolbarSlotDescriptor {
@@ -58,14 +85,15 @@ struct ToolbarSlotDescriptor {
 struct ToolDescriptor {
   ToolId id;                     //!< Tool identity; equals its index in \ref kToolDescriptors.
   std::string_view displayName;  //!< User-visible name, used by tooltips and flyout rows.
-  /// Single-key shortcut (an uppercase letter), or zero when the tool has none.
+  /// Single-key shortcut, an uppercase letter from A to Z (the shell maps it to a key code).
   char shortcut;
   /// Stable name in session replays and the editor-control MCP surface, or empty when the tool
   /// is not exposed there. Saved replays store this string, so it never changes.
   std::string_view replayName;
   ToolbarIcon icon;  //!< Toolbar and flyout icon.
-  /// Cursor shown over the canvas when no gesture calls for another one, or nullopt for the
-  /// system arrow.
+  /// Fixed cursor the shell shows over the canvas when no handle under the pointer calls for
+  /// another one. Empty for tools whose cursor follows what a click would do (the pen) and for
+  /// tools that keep the system cursor.
   std::optional<EditorCursor> defaultCursor;
   ToolbarSlot slot;  //!< Palette slot; tools sharing a slot form its flyout in table order.
   /// Usage hint appended to the tooltip, or empty.
@@ -79,7 +107,7 @@ inline constexpr std::array<ToolDescriptor, kToolCount> kToolDescriptors = {{
     {ToolId::DirectSelect, "X-ray Selection", 'A', "", ToolbarIcon::DirectSelect,
      EditorCursor::DirectSelect, ToolbarSlot::Selection,
      " - Hold over artwork to pick an object underneath"},
-    {ToolId::Pen, "Pen", 'P', "pen", ToolbarIcon::Pen, EditorCursor::Pen, ToolbarSlot::Pen, ""},
+    {ToolId::Pen, "Pen", 'P', "pen", ToolbarIcon::Pen, std::nullopt, ToolbarSlot::Pen, ""},
     {ToolId::Text, "Type", 'T', "text", ToolbarIcon::Text, EditorCursor::Text, ToolbarSlot::Text,
      ""},
     {ToolId::Eyedropper, "Eyedropper", 'I', "", ToolbarIcon::Eyedropper, std::nullopt,
@@ -112,6 +140,23 @@ inline constexpr std::array<ToolbarSlotDescriptor, kToolbarSlotCount> kToolbarSl
   return true;
 }
 static_assert(ToolTablesAreIndexedByIdentity(), "tool table rows must be in identity order");
+
+/// Whether every shortcut is an uppercase letter and no two tools share one.
+[[nodiscard]] constexpr bool ToolShortcutsAreUniqueLetters() {
+  for (std::size_t i = 0; i < kToolDescriptors.size(); ++i) {
+    const char shortcut = kToolDescriptors[i].shortcut;
+    if (shortcut < 'A' || shortcut > 'Z') {
+      return false;
+    }
+    for (std::size_t j = i + 1; j < kToolDescriptors.size(); ++j) {
+      if (kToolDescriptors[j].shortcut == shortcut) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+static_assert(ToolShortcutsAreUniqueLetters(), "tool shortcuts must be unique letters A to Z");
 
 /// The descriptor for @p id.
 [[nodiscard]] constexpr const ToolDescriptor& DescriptorForTool(ToolId id) {
@@ -150,6 +195,18 @@ static_assert(ToolTablesAreIndexedByIdentity(), "tool table rows must be in iden
   return ToolCountInSlot(slot) > 1;
 }
 
+/// Whether exactly the slots that hold several tools name a flyout popup.
+[[nodiscard]] constexpr bool FlyoutPopupsMatchSlotMembership() {
+  for (const ToolbarSlotDescriptor& slot : kToolbarSlots) {
+    if (SlotHasFlyout(slot.slot) == slot.flyoutPopup.empty()) {
+      return false;
+    }
+  }
+  return true;
+}
+static_assert(FlyoutPopupsMatchSlotMembership(),
+              "a slot has a flyout popup id exactly when it holds several tools");
+
 /// The first tool of @p slot in table order: the tool the slot shows until another of its tools
 /// is used.
 [[nodiscard]] constexpr ToolId PrimaryToolForSlot(ToolbarSlot slot) {
@@ -160,6 +217,15 @@ static_assert(ToolTablesAreIndexedByIdentity(), "tool table rows must be in iden
   }
   return ToolId::Select;
 }
+
+/// The tool each palette slot shows first, indexed by \ref ToolbarSlot.
+inline constexpr std::array<ToolId, kToolbarSlotCount> kToolbarTools = [] {
+  std::array<ToolId, kToolbarSlotCount> tools{};
+  for (const ToolbarSlotDescriptor& slot : kToolbarSlots) {
+    tools[static_cast<std::size_t>(slot.slot)] = PrimaryToolForSlot(slot.slot);
+  }
+  return tools;
+}();
 
 /// Number of tools that have a \ref ToolDescriptor::replayName.
 [[nodiscard]] constexpr std::size_t ReplayToolCount() {

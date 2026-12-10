@@ -1439,7 +1439,6 @@ donner_cc_library(
         ":text_tool",
         ":tool",
         ":tool_descriptor",
-        ":tool_keybinding",
         ":toolbar_icon_set",
         ":tracy_wrapper",
         ":undo_timeline",
@@ -1540,7 +1539,6 @@ donner_cc_library(
     name = "tool",
     hdrs = ["Tool.h"],
     deps = [
-        ":editor_cursor",
         "//donner/base",
     ],
 )
@@ -1969,15 +1967,8 @@ donner_cc_library(
     deps = [
         ":editor_cursor",
         ":toolbar_icon",
+        "//donner/base",
     ],
-)
-
-# Display label and single-key shortcut views of the tool table. Pure header, no ImGui.
-donner_cc_library(
-    name = "tool_keybinding",
-    hdrs = ["ToolKeybinding.h"],
-    visibility = ["//visibility:public"],
-    deps = [":tool_descriptor"],
 )
 
 # Conditional Tracy profiling macros. When `ENABLE_TRACY` is defined, the

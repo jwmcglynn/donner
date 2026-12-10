@@ -1545,17 +1545,8 @@ donner_cc_test(
     ],
 )
 
-donner_cc_test(
-    name = "tool_keybinding_tests",
-    srcs = ["ToolKeybinding_tests.cc"],
-    deps = [
-        "//donner/editor:tool_keybinding",
-        "@com_google_gtest//:gtest_main",
-    ],
-)
-
-# The tool table: every tool has a descriptor, shortcuts are unique, slot and flyout membership,
-# and the replay tool names saved sessions depend on.
+# The tool table: every tool has a descriptor, pinned names and shortcuts, slot and flyout
+# membership, and the replay tool names saved sessions depend on.
 donner_cc_test(
     name = "tool_descriptor_tests",
     srcs = ["ToolDescriptor_tests.cc"],
