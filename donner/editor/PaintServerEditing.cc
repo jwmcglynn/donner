@@ -72,6 +72,12 @@ struct WritableGradient {
   std::vector<svg::SVGElement> stops;  ///< Stops of \ref gradient, aligned with the snapshot.
 };
 
+/// A gradient element queued for insertion, with its stops.
+struct InsertedGradient {
+  svg::SVGElement gradient;            ///< New gradient element.
+  std::vector<svg::SVGElement> stops;  ///< Its new stop elements, in order.
+};
+
 /// Target elements that show one gradient, and whether editing it requires a copy.
 struct GradientPlan {
   GradientSnapshot snapshot;              ///< Gradient as it renders.
@@ -403,13 +409,12 @@ public:
       stops.push_back(CopiedAttributes(stop));
     }
     const std::string id = allocateId(CopyIdBase(plan));
-    WritableGradient writable = insertGradient(plan.snapshot.type, id, plan.snapshot.attributes,
-                                               stops);
-    writable.snapshot = plan.snapshot;
+    InsertedGradient inserted =
+        insertGradient(plan.snapshot.type, id, plan.snapshot.attributes, stops);
     for (const svg::SVGElement& element : plan.elements) {
       repoint(element, PaintUrl(id));
     }
-    return writable;
+    return WritableGradient{plan.snapshot, inserted.gradient, std::move(inserted.stops)};
   }
 
   /// Insert a new gradient for \p element and point the element at it.
@@ -569,7 +574,7 @@ private:
     return svg::SVGLinearGradientElement::Create(document_);
   }
 
-  WritableGradient insertGradient(svg::ElementType type, const std::string& id,
+  InsertedGradient insertGradient(svg::ElementType type, const std::string& id,
                                   const AttributeList& attributes,
                                   const std::vector<AttributeList>& stops) {
     const svg::SVGElement defs = ensureDefs();
@@ -579,16 +584,16 @@ private:
       gradient.setAttribute(name, value);
     }
     apply(EditorCommand::InsertElementCommand(defs, gradient));
-    WritableGradient writable{.gradient = gradient};
+    InsertedGradient inserted{.gradient = gradient};
     for (const AttributeList& stopAttributes : stops) {
       svg::SVGElement stop = svg::SVGStopElement::Create(document_);
       for (const auto& [name, value] : stopAttributes) {
         stop.setAttribute(name, value);
       }
       apply(EditorCommand::InsertElementCommand(gradient, stop));
-      writable.stops.push_back(stop);
+      inserted.stops.push_back(stop);
     }
-    return writable;
+    return inserted;
   }
 
   bool styleDeclares(const svg::SVGElement& element, std::string_view name) {
