@@ -3201,6 +3201,36 @@ TEST(SVGDocument, AnimationTargetQueryUsesAttachedIdentityAndNamespace) {
   EXPECT_EQ(IsAnimationTarget(*duplicate), true);
 }
 
+TEST(SVGDocument, AnimatedAttributeValuesReportsParsedValueLists) {
+  auto document = ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'>"
+      "<animate id='keyframes' attributeName='fill' from='red' to='url(#g)' by='blue' "
+      "values='url(#a) ; green;url(#b)' dur='1s'/>"
+      "<animate id='fromTo' attributeName='stroke' from='red' to='blue' dur='1s'/>"
+      "<set id='set' attributeName='fill' to='url(#g)'/>"
+      "<set id='emptySet' attributeName='fill'/>"
+      "</rect></svg>");
+  const auto element = [&document](const char* selector) {
+    const auto found = document.querySelector(selector);
+    EXPECT_THAT(found, testing::Ne(std::nullopt)) << selector;
+    return *found;
+  };
+
+  EXPECT_THAT(AnimatedAttributeValues(element("#keyframes")),
+              testing::Optional(SVGAnimatedAttributeValues{
+                  .attributeName = "fill",
+                  .values = {"red", "url(#g)", "blue", "url(#a)", "green", "url(#b)"}}));
+  EXPECT_THAT(AnimatedAttributeValues(element("#fromTo")),
+              testing::Optional(SVGAnimatedAttributeValues{.attributeName = "stroke",
+                                                           .values = {"red", "blue"}}));
+  EXPECT_THAT(
+      AnimatedAttributeValues(element("#set")),
+      testing::Optional(SVGAnimatedAttributeValues{.attributeName = "fill", .values = {"url(#g)"}}));
+  EXPECT_THAT(AnimatedAttributeValues(element("#emptySet")),
+              testing::Optional(SVGAnimatedAttributeValues{.attributeName = "fill", .values = {}}));
+  EXPECT_EQ(AnimatedAttributeValues(element("#r")), std::nullopt);
+}
+
 TEST(SVGDocument, AnimationTargetQueryObservesHrefEditsBeforeSampling) {
   const std::pair<const char*, const char*> declarations[] = {
       {"set", "attributeName='opacity' to='0.5'"},

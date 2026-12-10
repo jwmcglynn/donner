@@ -1,9 +1,32 @@
 #pragma once
 /// @file
 
+#include <optional>
+#include <ostream>
+#include <string>
+#include <vector>
+
 namespace donner::svg {
 
 class SVGElement;
+
+/// Target attribute and authored candidate values of one `<animate>` or `<set>` element.
+struct SVGAnimatedAttributeValues {
+  std::string attributeName;        ///< Value of the `attributeName` attribute.
+  std::vector<std::string> values;  ///< `from`, `to` and `by` when present, then each keyframe.
+
+  /// Equality operator.
+  bool operator==(const SVGAnimatedAttributeValues& other) const = default;
+
+  /// Output the attribute name and values, for test diagnostics.
+  friend std::ostream& operator<<(std::ostream& os, const SVGAnimatedAttributeValues& value) {
+    os << value.attributeName << " [";
+    for (const std::string& item : value.values) {
+      os << " '" << item << "'";
+    }
+    return os << " ]";
+  }
+};
 
 /// Conservatively determine whether an animation may target \p element.
 ///
@@ -19,5 +42,16 @@ class SVGElement;
 /// @param element Element to test.
 /// @return True for a target or exhausted analysis; false only for a proven non-target.
 bool IsAnimationTarget(const SVGElement& element);
+
+/// Read the parsed target attribute and value list of an \ref xml_animate or \ref xml_set element.
+///
+/// The values are the parser's split of the `values` keyframe list plus any `from`, `to` and `by`
+/// values, each as authored. Callers that must find every resource an animation can reference
+/// read them here instead of re-splitting attribute text.
+///
+/// @param element Element to inspect.
+/// @return The attribute and values, or \c std::nullopt when \p element is not an `<animate>` or
+///   `<set>` element.
+std::optional<SVGAnimatedAttributeValues> AnimatedAttributeValues(const SVGElement& element);
 
 }  // namespace donner::svg
