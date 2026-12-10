@@ -4203,6 +4203,44 @@ TEST(EditorShellTest, ReplayActionSelectCommitsDraftPenPath) {
             std::string_view::npos);
 }
 
+// A pen draft with a single anchor has no committable segment. Switching to another tool and
+// pressing Escape must not leave the one-point path behind in the document.
+TEST(EditorShellTest, PenEscapeAfterToolSwitchDiscardsSingleAnchorDraft) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsPen(shell));
+
+  shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
+      .documentPoint = Vector2d(5.0, 6.0),
+      .leftMouseDown = true,
+      .leftMousePressed = true,
+  });
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+  shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
+      .documentPoint = Vector2d(5.0, 6.0),
+      .leftMouseReleased = true,
+  });
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+  ASSERT_TRUE(EditorShellTestAccess::PenToolIsDrafting(shell));
+  ASSERT_NE(EditorShellTestAccess::App(shell).document().document().source().find("<path"),
+            std::string_view::npos);
+
+  DriveGlobalShortcut(shell, {ImGuiKey_V});
+  ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsSelect(shell));
+  DriveGlobalShortcut(shell, {ImGuiKey_Escape});
+
+  EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
+  EXPECT_EQ(EditorShellTestAccess::App(shell).document().document().source().find("<path"),
+            std::string_view::npos);
+}
+
 TEST(EditorShellTest, ReplayActionCommitPenPathCommitsDraftPathInPlace) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
