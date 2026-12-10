@@ -87,7 +87,8 @@ bool AppendDrawCommand(const Path& path, const Path::Command& command,
       const Vector2d control = points[0];
       const Vector2d end = points[1];
       anchors.back().outHandle = start + (control - start) * (2.0 / 3.0);
-      anchors.push_back(EditableAnchor{.point = end, .inHandle = end + (control - end) * (2.0 / 3.0)});
+      anchors.push_back(
+          EditableAnchor{.point = end, .inHandle = end + (control - end) * (2.0 / 3.0)});
       break;
     }
     case Path::Verb::CurveTo:
@@ -339,9 +340,8 @@ EditableAnchorRef EditablePath::insertAnchor(const EditableSegmentHit& hit) {
 
   EditableAnchor inserted;
   if (IsCubicSegment(from, to)) {
-    const auto [left, right] =
-        SplitCubic(from.point, from.outHandle.value_or(from.point),
-                   to.inHandle.value_or(to.point), to.point, hit.t);
+    const auto [left, right] = SplitCubic(from.point, from.outHandle.value_or(from.point),
+                                          to.inHandle.value_or(to.point), to.point, hit.t);
     inserted = EditableAnchor{.point = left[3], .inHandle = left[2], .outHandle = right[1]};
     from.outHandle = left[1];
     to.inHandle = right[2];

@@ -111,7 +111,7 @@ std::ostream& operator<<(std::ostream& os, EditablePathPart part);
 
 /// Result of \ref EditablePath::hitTestPoints.
 struct EditablePointHit {
-  EditableAnchorRef anchor;                           //!< The anchor that was hit.
+  EditableAnchorRef anchor;                          //!< The anchor that was hit.
   EditablePathPart part = EditablePathPart::Anchor;  //!< Which part of it.
 
   /// Equality operator.

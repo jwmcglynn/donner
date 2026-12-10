@@ -756,15 +756,14 @@ TEST(BezierUtils, NearestPointOnCubicStaysWithinDistanceBoundOfBruteForce) {
     const Vector2d p1 = randomPoint();
     const Vector2d p2 = randomPoint();
     const Vector2d p3 = randomPoint();
-    const double speedBound =
-        3.0 * std::max({p1.distance(p0), p2.distance(p1), p3.distance(p2)});
+    const double speedBound = 3.0 * std::max({p1.distance(p0), p2.distance(p1), p3.distance(p2)});
     for (int query = 0; query < 4; ++query) {
       const Vector2d q = randomPoint();
       double denseDistance = std::numeric_limits<double>::max();
       for (int i = 0; i <= kDenseSamples; ++i) {
-        denseDistance = std::min(
-            denseDistance, EvalCubic(p0, p1, p2, p3, static_cast<double>(i) / kDenseSamples)
-                               .distance(q));
+        denseDistance =
+            std::min(denseDistance,
+                     EvalCubic(p0, p1, p2, p3, static_cast<double>(i) / kDenseSamples).distance(q));
       }
 
       const CurveNearestPoint nearest = NearestPointOnCubic(p0, p1, p2, p3, q);

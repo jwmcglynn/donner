@@ -459,8 +459,7 @@ void PenTool::cancel() {
   sessionCreatedPath_ = false;
 }
 
-std::optional<EditablePath> PenTool::stateForSelectedPath(
-    const EditorApp& editor) const {
+std::optional<EditablePath> PenTool::stateForSelectedPath(const EditorApp& editor) const {
   const std::vector<svg::SVGElement>& selected = editor.selectedElements();
   if (selected.empty()) {
     return std::nullopt;
@@ -598,8 +597,8 @@ bool PenTool::updateDraggedAnchor(const Vector2d& documentPoint, bool breakSymme
   // (its previous segment's tangent) - the anchor becomes a corner with
   // mismatched handles. The first anchor only has an incoming segment to
   // mirror into once the contour is closed.
-  EditableAnchor next{.point = anchor.point, .inHandle = anchor.inHandle,
-                      .outHandle = anchor.point + delta};
+  EditableAnchor next{
+      .point = anchor.point, .inHandle = anchor.inHandle, .outHandle = anchor.point + delta};
   if ((dragAnchor_.anchor > 0u || contour().closed) && !breakSymmetry) {
     next.inHandle = anchor.point - delta;
   }
@@ -653,9 +652,9 @@ bool PenTool::updatePointDrag(const Vector2d& documentPoint, const MouseModifier
       coupledOppositeLength = std::hypot(startOpposite->x - dragStartAnchor_.point.x,
                                          startOpposite->y - dragStartAnchor_.point.y);
     }
-    changed = draft_.moveHandle(dragAnchor_,
-                                movingOut ? EditableHandleSide::Out : EditableHandleSide::In,
-                                target, coupledOppositeLength);
+    changed =
+        draft_.moveHandle(dragAnchor_, movingOut ? EditableHandleSide::Out : EditableHandleSide::In,
+                          target, coupledOppositeLength);
   }
 
   if (!changed) {

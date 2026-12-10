@@ -220,9 +220,9 @@ Box2d CubicBounds(const Vector2d& p0, const Vector2d& p1, const Vector2d& p2, co
 /// The point of a curve closest to a query point, as returned by \ref NearestPointOnLine and
 /// \ref NearestPointOnCubic.
 struct CurveNearestPoint {
-  double t = 0.0;                         //!< Curve parameter of the nearest point, in [0, 1].
-  Vector2d point = Vector2d::Zero();      //!< Position of the nearest point on the curve.
-  double distanceSquared = 0.0;           //!< Squared distance from the query to \c point.
+  double t = 0.0;                     //!< Curve parameter of the nearest point, in [0, 1].
+  Vector2d point = Vector2d::Zero();  //!< Position of the nearest point on the curve.
+  double distanceSquared = 0.0;       //!< Squared distance from the query to \c point.
 
   /// Ostream output operator for test diagnostics.
   friend std::ostream& operator<<(std::ostream& os, const CurveNearestPoint& nearest) {

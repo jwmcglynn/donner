@@ -23,8 +23,9 @@ MATCHER_P(CoincidesWith, expected, "anchor coincident with " + testing::PrintToS
   return arg.isCoincidentWith(expected);
 }
 
-MATCHER_P2(SegmentHitIs, from, t, "segment hit from " + testing::PrintToString(from) +
-                                      " at t=" + testing::PrintToString(t)) {
+MATCHER_P2(SegmentHitIs, from, t,
+           "segment hit from " + testing::PrintToString(from) +
+               " at t=" + testing::PrintToString(t)) {
   *result_listener << "actual from=" << arg.from << " t=" << arg.t;
   return arg.from == from && std::abs(arg.t - t) <= 1e-6;
 }
@@ -33,7 +34,8 @@ EditableAnchor Corner(double x, double y) {
   return EditableAnchor{.point = Vector2d(x, y)};
 }
 
-EditableAnchor WithHandles(Vector2d point, std::optional<Vector2d> in, std::optional<Vector2d> out) {
+EditableAnchor WithHandles(Vector2d point, std::optional<Vector2d> in,
+                           std::optional<Vector2d> out) {
   return EditableAnchor{.point = point, .inHandle = in, .outHandle = out};
 }
 
@@ -72,9 +74,10 @@ TEST(EditablePathTest, CurvedCloseMergesIntoFirstAnchor) {
 
   ASSERT_THAT(path.subpaths(), SizeIs(1));
   EXPECT_TRUE(path.subpaths()[0].closed);
-  EXPECT_THAT(path.subpaths()[0].anchors,
-              ElementsAre(CoincidesWith(WithHandles(Vector2d(0, 0), Vector2d(0, 20), std::nullopt)),
-                          CoincidesWith(WithHandles(Vector2d(10, 0), std::nullopt, Vector2d(20, 0)))));
+  EXPECT_THAT(
+      path.subpaths()[0].anchors,
+      ElementsAre(CoincidesWith(WithHandles(Vector2d(0, 0), Vector2d(0, 20), std::nullopt)),
+                  CoincidesWith(WithHandles(Vector2d(10, 0), std::nullopt, Vector2d(20, 0)))));
 }
 
 TEST(EditablePathTest, SingleSegmentLoopKeepsItsCurve) {
@@ -99,9 +102,10 @@ TEST(EditablePathTest, ParsesMultipleSubpaths) {
   EXPECT_TRUE(path.subpaths()[0].closed);
   EXPECT_THAT(path.subpaths()[0].anchors, SizeIs(3));
   EXPECT_FALSE(path.subpaths()[1].closed);
-  EXPECT_THAT(path.subpaths()[1].anchors,
-              ElementsAre(CoincidesWith(WithHandles(Vector2d(20, 20), std::nullopt, Vector2d(25, 20))),
-                          CoincidesWith(WithHandles(Vector2d(30, 30), Vector2d(30, 25), std::nullopt))));
+  EXPECT_THAT(
+      path.subpaths()[1].anchors,
+      ElementsAre(CoincidesWith(WithHandles(Vector2d(20, 20), std::nullopt, Vector2d(25, 20))),
+                  CoincidesWith(WithHandles(Vector2d(30, 30), Vector2d(30, 25), std::nullopt))));
   EXPECT_THAT(path.toPathData(), Eq(kPathData));
 }
 
@@ -170,8 +174,9 @@ TEST(EditablePathTest, HandleTakesHitOnlyWhenStrictlyCloser) {
   EditablePath path({EditableSubpath{
       .anchors = {WithHandles(Vector2d(10, 10), std::nullopt, Vector2d(14, 10)), Corner(50, 10)}}});
 
-  EXPECT_THAT(path.hitTestPoints(Vector2d(12, 10), Identity()),
-              Optional(Eq(EditablePointHit{.anchor = Ref(0, 0), .part = EditablePathPart::Anchor})));
+  EXPECT_THAT(
+      path.hitTestPoints(Vector2d(12, 10), Identity()),
+      Optional(Eq(EditablePointHit{.anchor = Ref(0, 0), .part = EditablePathPart::Anchor})));
   EXPECT_THAT(
       path.hitTestPoints(Vector2d(12.5, 10), Identity()),
       Optional(Eq(EditablePointHit{.anchor = Ref(0, 0), .part = EditablePathPart::OutHandle})));
@@ -227,8 +232,9 @@ TEST(EditablePathTest, SegmentHitIncludesClosingSegment) {
 
   EXPECT_THAT(path.hitTestSegments(Vector2d(1, 30), Identity()),
               Optional(SegmentHitIs(Ref(0, 3), 0.25)));
-  EXPECT_THAT(ParseOrDie("M 0 0 L 40 0 L 40 40 L 0 40").hitTestSegments(Vector2d(1, 30), Identity()),
-              Eq(std::nullopt));
+  EXPECT_THAT(
+      ParseOrDie("M 0 0 L 40 0 L 40 40 L 0 40").hitTestSegments(Vector2d(1, 30), Identity()),
+      Eq(std::nullopt));
 }
 
 TEST(EditablePathTest, SegmentHitFindsCubicParameter) {
@@ -266,8 +272,8 @@ TEST(EditablePathTest, InsertOnCubicAtUnevenParameterTracesOriginalCurve) {
   const Vector2d p1(10, 60);
   const Vector2d p2(70, -20);
   const Vector2d p3(90, 30);
-  EditablePath path({EditableSubpath{.anchors = {WithHandles(p0, std::nullopt, p1),
-                                                 WithHandles(p3, p2, std::nullopt)}}});
+  EditablePath path({EditableSubpath{
+      .anchors = {WithHandles(p0, std::nullopt, p1), WithHandles(p3, p2, std::nullopt)}}});
   constexpr double kSplitT = 0.3;
   path.insertAnchor(EditableSegmentHit{.from = Ref(0, 0), .t = kSplitT});
 
@@ -275,9 +281,9 @@ TEST(EditablePathTest, InsertOnCubicAtUnevenParameterTracesOriginalCurve) {
   ASSERT_THAT(anchors, SizeIs(3));
   for (const double s : {0.0, 0.25, 0.6, 1.0}) {
     const Vector2d left = EvalCubic(anchors[0].point, *anchors[0].outHandle, *anchors[1].inHandle,
-                                     anchors[1].point, s);
+                                    anchors[1].point, s);
     const Vector2d right = EvalCubic(anchors[1].point, *anchors[1].outHandle, *anchors[2].inHandle,
-                                      anchors[2].point, s);
+                                     anchors[2].point, s);
     EXPECT_THAT(left.distance(EvalCubic(p0, p1, p2, p3, s * kSplitT)), DoubleNear(0.0, 1e-9));
     EXPECT_THAT(right.distance(EvalCubic(p0, p1, p2, p3, kSplitT + s * (1.0 - kSplitT))),
                 DoubleNear(0.0, 1e-9));
@@ -345,9 +351,9 @@ TEST(EditablePathTest, ConvertToSmoothAlignsHandlesWithNeighborChord) {
   EXPECT_TRUE(path.convertToSmooth(Ref(0, 1)));
   const EditableAnchor& anchor = path.anchor(Ref(0, 1));
   const Vector2d direction = Vector2d(60, 30).normalize();
-  EXPECT_THAT(anchor, CoincidesWith(WithHandles(Vector2d(30, 0), Vector2d(30, 0) - direction * 10.0,
-                                                Vector2d(30, 0) +
-                                                    direction * (std::sqrt(1800.0) / 3.0))));
+  EXPECT_THAT(anchor,
+              CoincidesWith(WithHandles(Vector2d(30, 0), Vector2d(30, 0) - direction * 10.0,
+                                        Vector2d(30, 0) + direction * (std::sqrt(1800.0) / 3.0))));
   EXPECT_TRUE(anchor.isSmooth());
   EXPECT_FALSE(path.convertToSmooth(Ref(0, 1)));
 }

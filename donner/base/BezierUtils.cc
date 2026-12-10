@@ -320,7 +320,8 @@ Box2d CubicBounds(const Vector2d& p0, const Vector2d& p1, const Vector2d& p2, co
   return box;
 }
 
-CurveNearestPoint NearestPointOnLine(const Vector2d& p0, const Vector2d& p1, const Vector2d& query) {
+CurveNearestPoint NearestPointOnLine(const Vector2d& p0, const Vector2d& p1,
+                                     const Vector2d& query) {
   const Vector2d direction = p1 - p0;
   const double lengthSquared = direction.lengthSquared();
   if (lengthSquared <= 0.0) {
