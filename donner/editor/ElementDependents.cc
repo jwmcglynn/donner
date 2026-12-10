@@ -12,6 +12,7 @@
 
 #include "donner/base/RcString.h"
 #include "donner/base/StringUtils.h"
+#include "donner/base/Utils.h"
 #include "donner/css/parser/DeclarationListParser.h"
 #include "donner/css/parser/ValueParser.h"
 #include "donner/editor/CssSourceReference.h"
@@ -153,7 +154,7 @@ bool VisitElementAttributeFragments(const svg::SVGElement& element, const Fragme
 }
 
 /// The fragment of a paint reference, or empty when the paint is not a reference.
-std::string_view PaintFragment(const std::optional<svg::PaintServer>& paint) {
+std::string_view PaintFragment(const std::optional<svg::PaintServer>& paint UTILS_LIFETIME_BOUND) {
   if (!paint.has_value() || !paint->is<svg::PaintServer::ElementReference>()) {
     return {};
   }
@@ -161,7 +162,8 @@ std::string_view PaintFragment(const std::optional<svg::PaintServer>& paint) {
 }
 
 /// The fragment of an optional reference, or empty.
-std::string_view ReferenceFragment(const std::optional<svg::Reference>& reference) {
+std::string_view ReferenceFragment(
+    const std::optional<svg::Reference>& reference UTILS_LIFETIME_BOUND) {
   return reference.has_value() ? reference->fragment() : std::string_view();
 }
 

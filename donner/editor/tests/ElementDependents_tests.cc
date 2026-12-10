@@ -209,18 +209,21 @@ TEST(ElementDependentsTest, StylesheetPaintAndMarkerReferencesThatDifferFromTheP
   constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
       <style>
-        g { fill: url(#a); stroke: url(#c); marker-end: url(#m) }
-        #t { fill: url(#b); stroke: url(#d); marker-end: url(#n) }
+        g { fill: url(#a); stroke: url(#c); marker-start: url(#e); marker-mid: url(#h);
+            marker-end: url(#m) }
+        #t { fill: url(#b); stroke: url(#d); marker-start: url(#f); marker-mid: url(#k);
+             marker-end: url(#n) }
       </style>
       <linearGradient id="a"/><linearGradient id="b"/>
       <linearGradient id="c"/><linearGradient id="d"/>
+      <marker id="e"/><marker id="f"/><marker id="h"/><marker id="k"/>
       <marker id="m"/><marker id="n"/>
       <g id="layer"><path id="t" d="M0 0 L10 10"/></g>
     </svg>)svg";
-  for (const char* own : {"#b", "#d", "#n"}) {
+  for (const char* own : {"#b", "#d", "#f", "#k", "#n"}) {
     EXPECT_EQ(DependentsOf(kSvg, {own}), Complete(1u)) << own << ": the path's own reference";
   }
-  for (const char* inherited : {"#a", "#c", "#m"}) {
+  for (const char* inherited : {"#a", "#c", "#e", "#h", "#m"}) {
     EXPECT_EQ(DependentsOf(kSvg, {inherited}), Complete(1u))
         << inherited << ": only the group, where it is set";
   }
