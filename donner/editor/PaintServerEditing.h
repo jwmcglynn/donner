@@ -82,7 +82,7 @@ PaintEditResult AddGradientStop(EditorApp& app, PaintProperty property, double o
  *
  * @param app Editor whose selection is the edit target.
  * @param property Active paint property.
- * @param index Stop index in ascending offset order.
+ * @param index Stop index in document order.
  * @param offset New offset, clamped to [0, 1].
  */
 PaintEditResult MoveGradientStop(EditorApp& app, PaintProperty property, std::size_t index,
@@ -93,7 +93,7 @@ PaintEditResult MoveGradientStop(EditorApp& app, PaintProperty property, std::si
  *
  * @param app Editor whose selection is the edit target.
  * @param property Active paint property.
- * @param index Stop index in ascending offset order.
+ * @param index Stop index in document order.
  */
 PaintEditResult RemoveGradientStop(EditorApp& app, PaintProperty property, std::size_t index);
 
@@ -106,7 +106,7 @@ PaintEditResult RemoveGradientStop(EditorApp& app, PaintProperty property, std::
  *
  * @param app Editor whose selection is the edit target.
  * @param property Active paint property.
- * @param index Stop index in ascending offset order.
+ * @param index Stop index in document order.
  * @param color New color.
  */
 PaintEditResult SetGradientStopColor(EditorApp& app, PaintProperty property, std::size_t index,
@@ -117,7 +117,7 @@ PaintEditResult SetGradientStopColor(EditorApp& app, PaintProperty property, std
  *
  * @param app Editor whose selection is the edit target.
  * @param property Active paint property.
- * @param index Stop index in ascending offset order.
+ * @param index Stop index in document order.
  * @param opacity New opacity, clamped to [0, 1].
  */
 PaintEditResult SetGradientStopOpacity(EditorApp& app, PaintProperty property, std::size_t index,
