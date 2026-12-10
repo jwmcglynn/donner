@@ -1572,11 +1572,11 @@ donner_cc_library(
     hdrs = ["PenTool.h"],
     deps = [
         ":command_queue",
+        ":editable_path",
         ":editor_app",
         ":tool",
         "//donner/base",
         "//donner/svg",
-        "//donner/svg/parser",
     ],
 )
 
