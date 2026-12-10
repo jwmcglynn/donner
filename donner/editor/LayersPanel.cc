@@ -371,10 +371,20 @@ std::vector<EmbeddedSvgIconRequest> LayersPanelIconPrewarmRequests() {
   };
 }
 
-void LayersPanel::discardStaleRefusalNotice(bool documentOrSelectionChanged) {
-  // A refusal describes the document and selection it was made for; any change makes it stale.
-  if (documentOrSelectionChanged) {
+void LayersPanel::discardStaleRefusalNotice(const EditorApp& app,
+                                            const std::vector<std::uint64_t>& selectionStableIds) {
+  // A refusal describes the document and selection it was made for, so an edit, an undo, a new
+  // document or a selection change makes it stale. The frame version is not used: playback,
+  // preview mouse events and font loads advance it without editing anything. Every editor edit
+  // and undo rewrites the source, so the source version advances only for those.
+  RefusalContext context{
+      .documentGeneration = app.document().documentGeneration(),
+      .sourceVersion = app.hasDocument() ? app.document().document().sourceVersion() : 0u,
+      .selectionStableIds = selectionStableIds,
+  };
+  if (context != refusalContext_) {
     refusalNotice_.clear();
+    refusalContext_ = std::move(context);
   }
 }
 
@@ -403,12 +413,11 @@ void LayersPanel::refreshSnapshot(const EditorApp& app, svg::Renderer* renderer,
       .documentFrameVersion = documentFrameVersion,
   };
 
-  const bool documentOrSelectionChanged = snapshotDocumentGeneration_ != documentGeneration ||
-                                          snapshotDocumentFrameVersion_ != documentFrameVersion ||
-                                          snapshotSelectionStableIds_ != selectionStableIds;
-  discardStaleRefusalNotice(documentOrSelectionChanged);
-  const bool rebuildSnapshot =
-      modelRefreshRequested_ || !snapshotPrepared_ || documentOrSelectionChanged;
+  discardStaleRefusalNotice(app, selectionStableIds);
+  const bool rebuildSnapshot = modelRefreshRequested_ || !snapshotPrepared_ ||
+                               snapshotDocumentGeneration_ != documentGeneration ||
+                               snapshotDocumentFrameVersion_ != documentFrameVersion ||
+                               snapshotSelectionStableIds_ != selectionStableIds;
   if (rebuildSnapshot) {
     model_.refresh(app);
     thumbnailRefreshStats_.snapshotRebuildCount = 1u;

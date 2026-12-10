@@ -463,7 +463,7 @@ std::string makePastedId(const std::string& base, IdSet& taken,
     }
   }
   UTILS_RELEASE_ASSERT_MSG(false, "more distinct candidates than taken ids");
-  return root;
+  return root;  // Unreachable; the assert may compile out, and the function must return a value.
 }
 
 /// Resolve the paste container element DOM-first. Falls back to the root `<svg>` if

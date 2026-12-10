@@ -429,7 +429,7 @@ public:
   /// Why the last New Layer or Duplicate was refused, shown in the footer; empty when the last one
   /// applied or no reason was given. Cleared by the next New Layer, Duplicate or delete request,
   /// and by \ref refreshSnapshot once the document (a new document, an edit, an undo) or the
-  /// selection has changed.
+  /// selection has changed; playback and preview mouse events do not clear it.
   [[nodiscard]] const std::string& refusalNotice() const { return refusalNotice_; }
 
   /// Group (or, with @p ungroup, ungroup) the selection through the editor's group commands when
@@ -572,8 +572,10 @@ private:
 
   /// Draw the delete confirmation dialog while a prompt is pending.
   void renderDeletePrompt(EditorApp* liveApp);
-  /// Clear \ref refusalNotice when @p documentOrSelectionChanged since the last snapshot.
-  void discardStaleRefusalNotice(bool documentOrSelectionChanged);
+  /// Clear \ref refusalNotice when the document generation, the source version or the selection
+  /// (@p selectionStableIds) has changed since the last snapshot refresh.
+  void discardStaleRefusalNotice(const EditorApp& app,
+                                 const std::vector<std::uint64_t>& selectionStableIds);
 
   /// Draw \ref refusalNotice beside the footer buttons, with the full text as its tooltip.
   void renderRefusalNotice();
@@ -679,6 +681,16 @@ private:
   ToolSessionHooks toolSessionHooks_;
   /// See \ref refusalNotice.
   std::string refusalNotice_;
+  /// The document and selection state at the last snapshot refresh; a change clears
+  /// \ref refusalNotice.
+  struct RefusalContext {
+    std::uint64_t documentGeneration = 0;
+    std::uint64_t sourceVersion = 0;
+    std::vector<std::uint64_t> selectionStableIds;
+    bool operator==(const RefusalContext&) const = default;
+  };
+  /// See \ref RefusalContext.
+  RefusalContext refusalContext_;
   /// Selection of a delete deferred until the live tool session ends.
   std::optional<std::vector<svg::SVGElement>> deferredDeleteSelection_;
 };
