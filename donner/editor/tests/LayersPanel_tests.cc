@@ -2829,6 +2829,31 @@ TEST(LayersPanelEditTest, RefusalNoticeSurvivesFramesThatDoNotEditTheDocument) {
   EXPECT_THAT(panel.refusalNotice(), ::testing::IsEmpty()) << "a real edit clears it";
 }
 
+TEST(LayersPanelEditTest, RefusalNoticeSurvivesARefreshAfterChangesItAlreadySaw) {
+  // The panel can skip refreshes while the renderer is busy. A refusal made after an edit or a
+  // selection change that no refresh saw describes the current state, so the next refresh keeps it.
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+
+  ASSERT_TRUE(app.addLayer().has_value());
+  ASSERT_TRUE(app.flushFrame());
+  panel.setDependentScanLimits({.maxElements = 1});
+  ASSERT_FALSE(panel.handleAddLayer(app));
+  panel.refreshSnapshot(app);
+  EXPECT_THAT(panel.refusalNotice(), ::testing::HasSubstr("too large"))
+      << "an edit made before the refusal";
+
+  const std::optional<svg::SVGElement> leaf = app.document().document().querySelector("#leaf");
+  ASSERT_TRUE(leaf.has_value());
+  app.setSelection(*leaf);
+  ASSERT_FALSE(panel.handleAddLayer(app));
+  panel.refreshSnapshot(app);
+  EXPECT_THAT(panel.refusalNotice(), ::testing::HasSubstr("too large"))
+      << "a selection change made before the refusal";
+}
+
 TEST(LayersPanelEditTest, NewLayerUnderALockedRootIsRefusedWithTheFlashRequest) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="root"
