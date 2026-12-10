@@ -48,9 +48,9 @@ using AttributeList = std::vector<std::pair<xml::XMLQualifiedName, std::string>>
 
 /// Resolved values of one stop, after offset clamping.
 struct StopValues {
-  double offset = 0.0;   ///< Offset in [0, 1], never below the previous stop's.
-  css::RGBA color;       ///< Computed color, opaque.
-  double opacity = 1.0;  ///< Computed `stop-opacity`.
+  double offset = 0.0;             ///< Offset in [0, 1], never below the previous stop's.
+  css::RGBA color;                 ///< Computed color, opaque.
+  double opacity = 1.0;            ///< Computed `stop-opacity`.
   std::uint8_t colorAlpha = 0xFF;  ///< Alpha of the computed `stop-color`, 0 for `transparent`.
 };
 
@@ -310,9 +310,8 @@ StopValues SampleStops(std::span<const StopValues> stops, double offset) {
     return StopValues{.offset = offset, .color = css::RGBA(0, 0, 0, 0xFF)};
   }
   if (offset <= stops.front().offset) {
-    return StopValues{.offset = offset,
-                      .color = stops.front().color,
-                      .opacity = EffectiveOpacity(stops.front())};
+    return StopValues{
+        .offset = offset, .color = stops.front().color, .opacity = EffectiveOpacity(stops.front())};
   }
   for (std::size_t i = 1; i < stops.size(); ++i) {
     if (offset <= stops[i].offset) {
@@ -372,8 +371,9 @@ void AddStopColorAndOpacity(AttributeList& attributes, const css::RGBA& color, d
 /**
  * Attributes for copies of \p snapshot's stops. Color (keeping its alpha) and opacity are written
  * from computed values, so a copy placed elsewhere renders the same even when the original's stops
- * were styled by stylesheet rules, `currentColor`, inheritance or a translucent color. \p target must be \ref StopValueTarget::InlineStyle when any stylesheet
- * rule declares a stop property, since such a rule may also match the copy's stops.
+ * were styled by stylesheet rules, `currentColor`, inheritance or a translucent color. \p target
+ * must be \ref StopValueTarget::InlineStyle when any stylesheet rule declares a stop property,
+ * since such a rule may also match the copy's stops.
  */
 std::vector<AttributeList> FlattenedStops(const GradientSnapshot& snapshot,
                                           StopValueTarget target) {

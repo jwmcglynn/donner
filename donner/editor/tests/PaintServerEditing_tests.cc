@@ -477,12 +477,13 @@ TEST_F(PaintServerEditingTest, CopiesCarryComputedStopValues) {
 
 TEST_F(PaintServerEditingTest, CopiesKeepTranslucentStopColors) {
   const auto documentWith = [](std::string_view spread) {
-    return Document(R"svg(<defs><linearGradient id="g")svg" + std::string(spread) +
-                    R"svg(><stop offset="0" stop-color="transparent"/>)svg"
-                    R"svg(<stop offset="1" stop-color="rgba(0, 0, 255, 0.5)" stop-opacity="0.5"/>)svg"
-                    R"svg(</linearGradient></defs>)svg"
-                    R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
-                    R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g)"/>)svg");
+    return Document(
+        R"svg(<defs><linearGradient id="g")svg" + std::string(spread) +
+        R"svg(><stop offset="0" stop-color="transparent"/>)svg"
+        R"svg(<stop offset="1" stop-color="rgba(0, 0, 255, 0.5)" stop-opacity="0.5"/>)svg"
+        R"svg(</linearGradient></defs>)svg"
+        R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+        R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g)"/>)svg");
   };
   load(documentWith(""));
   select({"a"});
@@ -516,7 +517,8 @@ TEST_F(PaintServerEditingTest, CopiesStyleStopsInlineWhenRulesStyleStops) {
                 R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g)"/>)svg"));
   select({"a"});
 
-  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+  applyWithUndoRoundTrip(
+      [&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
 
   const std::optional<svg::SVGElement> first = element("a-fill").firstChild();
   ASSERT_TRUE(first.has_value());
@@ -529,9 +531,10 @@ TEST_F(PaintServerEditingTest, CopiesStyleStopsInlineWhenRulesStyleStops) {
 }
 
 TEST_F(PaintServerEditingTest, RemapWhileEditsArePendingIsRejected) {
-  load(Document(R"svg(<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="40">)svg" +
-                std::string(kTwoStops) +
-                R"svg(</linearGradient></defs><rect id="a" width="40" height="40" fill="url(#g)"/>)svg"));
+  load(Document(
+      R"svg(<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="40">)svg" +
+      std::string(kTwoStops) +
+      R"svg(</linearGradient></defs><rect id="a" width="40" height="40" fill="url(#g)"/>)svg"));
   app_.applyMutation(EditorCommand::SetAttributeCommand(element("a"), "width", "80"));
 
   EXPECT_EQ(RemapGradientForElement(app_, element("a"), PaintProperty::Fill,
