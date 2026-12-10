@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -41,8 +42,6 @@ constexpr std::string_view kLinearAttributes[] = {"x1", "y1", "x2", "y2"};
 /// Radial gradient geometry, inherited only from another radial gradient.
 constexpr std::string_view kRadialAttributes[] = {"cx", "cy", "r", "fx", "fy", "fr"};
 
-/// Upper bound on suffixes tried when choosing an unused id.
-constexpr int kMaximumIdSuffix = 1024;
 
 using AttributeList = std::vector<std::pair<xml::XMLQualifiedName, std::string>>;
 
@@ -491,6 +490,7 @@ public:
         before_(document_.source()),
         index_(document_),
         target_(std::move(target)),
+        members_(target_),
         paint_(ClassifyTargetPaint(index_, target_)) {}
 
   [[nodiscard]] const TargetPaint& paint() const { return paint_; }
@@ -564,6 +564,7 @@ public:
       app_.applyMutation(EditorCommand::RemoveAttributeCommand(element, std::string(name)));
     }
     repointed_.push_back(element);
+    repointedEntities_.insert(element.entity());
     queued_ = true;
   }
 
@@ -634,7 +635,7 @@ private:
     const GradientUsers users = index_.usersOf(gradient);
     const bool foreignUser =
         std::any_of(users.users.begin(), users.users.end(),
-                    [this](const GradientUser& user) { return !target_.contains(user); });
+                    [this](const GradientUser& user) { return !members_.contains(user); });
     GradientSnapshot snapshot = SnapshotGradient(chain);
     const bool animated = IsAnimatedGradient(chain.gradients, snapshot);
     return GradientPlan{
@@ -674,20 +675,19 @@ private:
     return kind == PaintKind::RadialGradient ? "radial-gradient" : "linear-gradient";
   }
 
+  /**
+   * The first of `base`, `base-2`, `base-3`, ... that no element has, no unresolved reference
+   * names (a new element with that id would capture the reference), and this session has not
+   * already used. The sets are finite, so a free id always exists.
+   */
   std::string allocateId(const std::string& base) {
-    for (int suffix = 1; suffix <= kMaximumIdSuffix; ++suffix) {
-      const std::string id = suffix == 1 ? base : base + "-" + std::to_string(suffix);
-      if (!allocatedIds_.contains(id) && !document_.querySelector("#" + id).has_value()) {
-        allocatedIds_.insert(id);
-        return id;
-      }
+    if (!documentIds_.has_value()) {
+      documentIds_ = DocumentIds(document_.svgElement());
     }
-    // Every readable candidate is taken. Keep counting against the document's ids, gathered
-    // once; there are finitely many, so a free suffix exists.
-    const std::set<std::string> existing = DocumentIds(document_.svgElement());
-    for (std::size_t suffix = kMaximumIdSuffix + 1;; ++suffix) {
-      const std::string id = base + "-" + std::to_string(suffix);
-      if (!allocatedIds_.contains(id) && !existing.contains(id)) {
+    for (std::size_t suffix = 1;; ++suffix) {
+      const std::string id = suffix == 1 ? base : base + "-" + std::to_string(suffix);
+      if (!allocatedIds_.contains(id) && !documentIds_->contains(id) &&
+          !index_.namesMissingId(id)) {
         allocatedIds_.insert(id);
         return id;
       }
@@ -798,7 +798,7 @@ private:
     const bool rewritten = user.kind == GradientReferenceKind::PresentationAttribute ||
                            user.kind == GradientReferenceKind::InlineStyle;
     return rewritten && user.property == target_.property &&
-           std::find(repointed_.begin(), repointed_.end(), user.element) != repointed_.end();
+           repointedEntities_.contains(user.element.entity());
   }
 
   /// Gradients that had users before this session and have none after it. A gradient with no
@@ -851,8 +851,11 @@ private:
   std::string before_;
   PaintServerUsageIndex index_;
   PaintEditTarget target_;
+  PaintEditTargetMembers members_;
   TargetPaint paint_;
   std::vector<svg::SVGElement> repointed_;
+  std::unordered_set<Entity> repointedEntities_;
+  std::optional<std::set<std::string>> documentIds_;
   std::set<std::string> allocatedIds_;
   std::optional<svg::SVGElement> defs_;
   std::optional<RuleNames> ruleNames_;

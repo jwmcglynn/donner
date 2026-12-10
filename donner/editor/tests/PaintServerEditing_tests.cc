@@ -402,14 +402,14 @@ TEST_F(PaintServerEditingTest, SharingRuleOverBudgetFanOutIsReadOnly) {
   EXPECT_EQ(SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen), PaintEditResult::ReadOnly);
   EXPECT_FALSE(app_.flushFrame());
 
-  // `c` shows a solid color, so it stays editable, but its presentation attribute names the
-  // gradient. Dropping that reference must not remove the gradient: elements the incomplete walk
-  // never reached still use it.
+  // `c` shows a solid color, but its presentation attribute names the gradient, and elements the
+  // incomplete walk never reached may too. With users unknown, no paint of the document is edited.
   select({"c"});
-  EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::None), PaintEditResult::Applied);
-  ASSERT_TRUE(app_.flushFrame());
-  EXPECT_EQ(attribute("c", "fill"), std::nullopt);
-  EXPECT_EQ(attribute("c", "style"), "fill: none");
+  EXPECT_THAT(ClassifySelectionPaint(app_, PaintProperty::Fill).readOnlyReason,
+              Optional(PaintReadOnlyReason::UsersUnknown));
+  EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::None), PaintEditResult::ReadOnly);
+  EXPECT_FALSE(app_.flushFrame());
+  EXPECT_EQ(attribute("c", "fill"), "url(#g)");
   EXPECT_TRUE(find("g").has_value());
 }
 

@@ -186,6 +186,31 @@ std::vector<SVGStylesheetRule> CollectStylesheetRules(const SVGDocument& documen
   });
 }
 
+bool HasAuthorStyleRulesOutsideQueries(const SVGDocument& document) {
+  return document.withReadAccess([](DocumentReadAccess& access) {
+    Registry& registry = access.registry();
+    for (auto view = registry.view<StylesheetComponent>(); auto stylesheetEntity : view) {
+      const StylesheetComponent& stylesheet = view.get<StylesheetComponent>(stylesheetEntity);
+      if (!stylesheet.isCssType() || stylesheet.isUserAgentStylesheet) {
+        continue;
+      }
+      // Imports may not be loaded yet, so the parsed import rules count as well.
+      if (!stylesheet.importedStylesheets.empty() || !stylesheet.stylesheet.imports().empty()) {
+        return true;
+      }
+      const std::span<const css::SelectorRule> rules = stylesheet.stylesheet.rules();
+      for (std::size_t ruleIndex = 0; ruleIndex < rules.size(); ++ruleIndex) {
+        if (!ToPublicStylesheetRule(registry, stylesheetEntity, ruleIndex, stylesheet,
+                                    rules[ruleIndex])
+                 .ruleSourceRange) {
+          return true;
+        }
+      }
+    }
+    return false;
+  });
+}
+
 std::optional<SVGStylesheetRule> CollectStylesheetRuleAtSourceOffset(
     const SVGDocument& document, std::size_t documentSourceOffset, bool includeDeclarations) {
   return document.withReadAccess(

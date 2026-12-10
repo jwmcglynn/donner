@@ -7,7 +7,9 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <ostream>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -75,9 +77,25 @@ struct GradientUsers {
 struct PaintEditTarget {
   std::vector<svg::SVGElement> elements;         ///< Selected elements.
   PaintProperty property = PaintProperty::Fill;  ///< Active paint property.
+};
+
+/// Constant-time test of whether a gradient user is one of a \ref PaintEditTarget's own
+/// (element, property) pairs. `href` and animation users are never part of a target.
+class PaintEditTargetMembers {
+public:
+  /**
+   * Index the elements of \p target.
+   *
+   * @param target Edit target.
+   */
+  explicit PaintEditTargetMembers(const PaintEditTarget& target);
 
   /// Whether \p user is one of the target's own (element, property) pairs.
   [[nodiscard]] bool contains(const GradientUser& user) const;
+
+private:
+  std::unordered_set<Entity> elements_;
+  PaintProperty property_;
 };
 
 /**
@@ -99,8 +117,20 @@ public:
    */
   explicit PaintServerUsageIndex(const svg::SVGDocument& document);
 
-  /// Whether the traversal finished within its budget.
+  /**
+   * Whether every reference is known: the traversal finished within its budget and the document
+   * has no author stylesheet rules that the style queries cannot see, such as `@import`ed rules.
+   */
   [[nodiscard]] bool complete() const { return complete_; }
+
+  /**
+   * Whether some same-document reference names \p id although no element has that id, for
+   * example `fill="url(#missing) green"` or a gradient `href` to a deleted template. A new element
+   * given that id would start receiving the reference, so new ids must avoid these.
+   *
+   * @param id Element id, without `#`.
+   */
+  [[nodiscard]] bool namesMissingId(std::string_view id) const;
 
   /**
    * References that name \p gradient directly.
@@ -195,6 +225,8 @@ private:
 
   std::vector<GradientUser> references_;
   std::unordered_multimap<Entity, std::size_t> referencesByGradient_;
+  std::unordered_multimap<Entity, std::size_t> referencesByElement_;
+  std::set<std::string, std::less<>> missingIds_;
   std::unordered_set<Entity> pinned_;
   std::unordered_map<Entity, svg::SVGElement> elementsByEntity_;
   std::map<RuleKey, std::vector<RuleDeclaration>> rules_;

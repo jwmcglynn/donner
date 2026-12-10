@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <deque>
+#include <unordered_map>
 #include <string>
 #include <unordered_set>
 #include <variant>
@@ -182,12 +183,19 @@ std::ostream& operator<<(std::ostream& os, PaintReadOnlyReason reason) {
   return os << "PaintReadOnlyReason(" << static_cast<int>(reason) << ")";
 }
 
-bool PaintEditTarget::contains(const GradientUser& user) const {
-  if (!user.property.has_value() || *user.property != property ||
+PaintEditTargetMembers::PaintEditTargetMembers(const PaintEditTarget& target)
+    : property_(target.property) {
+  for (const svg::SVGElement& element : target.elements) {
+    elements_.insert(element.entity());
+  }
+}
+
+bool PaintEditTargetMembers::contains(const GradientUser& user) const {
+  if (!user.property.has_value() || *user.property != property_ ||
       user.kind == GradientReferenceKind::Href || user.kind == GradientReferenceKind::Animation) {
     return false;
   }
-  return std::find(elements.begin(), elements.end(), user.element) != elements.end();
+  return elements_.contains(user.element.entity());
 }
 
 /// Builds a \ref PaintServerUsageIndex with one bounded walk of the document tree.
@@ -197,6 +205,10 @@ public:
       : index_(index), document_(document) {}
 
   void build() {
+    // Rules the style queries cannot see may reference anything, so no user list is complete.
+    if (svg::HasAuthorStyleRulesOutsideQueries(document_)) {
+      index_.complete_ = false;
+    }
     indexRules();
     std::deque<svg::SVGElement> pending{document_.svgElement()};
     while (!pending.empty() && index_.complete_) {
@@ -375,6 +387,16 @@ private:
     });
     if (target != entt::null) {
       pending_.push_back({element, kind, property, target});
+    } else {
+      recordMissingId(*reference);
+    }
+  }
+
+  /// Remember the id named by an unresolved same-document \p reference.
+  void recordMissingId(const svg::Reference& reference) {
+    const std::string_view id = reference.fragment();
+    if (!reference.isExternal() && !id.empty()) {
+      index_.missingIds_.emplace(id);
     }
   }
 
@@ -383,6 +405,7 @@ private:
       const auto found = index_.elementsByEntity_.find(reference.target);
       if (found != index_.elementsByEntity_.end() && IsGradientElement(found->second)) {
         index_.referencesByGradient_.emplace(found->first, index_.references_.size());
+        index_.referencesByElement_.emplace(reference.element.entity(), index_.references_.size());
         index_.references_.push_back(
             {reference.element, reference.kind, reference.property, found->second});
       }
@@ -390,6 +413,8 @@ private:
     for (const svg::Reference& reference : pinnedReferences_) {
       if (const std::optional<svg::SVGElement> target = index_.resolve(reference)) {
         index_.pinned_.insert(target->entity());
+      } else {
+        recordMissingId(reference);
       }
     }
   }
@@ -427,13 +452,16 @@ bool PaintServerUsageIndex::pinned(const svg::SVGElement& gradient) const {
   return pinned_.contains(gradient.entity());
 }
 
+bool PaintServerUsageIndex::namesMissingId(std::string_view id) const {
+  return missingIds_.contains(id);
+}
+
 std::vector<GradientUser> PaintServerUsageIndex::referencesFrom(
     const svg::SVGElement& element) const {
   std::vector<GradientUser> result;
-  for (const GradientUser& user : references_) {
-    if (user.element == element) {
-      result.push_back(user);
-    }
+  const auto [begin, end] = referencesByElement_.equal_range(element.entity());
+  for (auto it = begin; it != end; ++it) {
+    result.push_back(references_[it->second]);
   }
   return result;
 }
@@ -550,18 +578,13 @@ ElementPaint ReadOnlyPaint(const svg::SVGElement& element, PaintReadOnlyReason r
   return ElementPaint{.element = element, .kind = PaintKind::ReadOnly, .readOnlyReason = reason};
 }
 
-/// Whether a selected `<use>` shows paint that its shared definition declares.
-bool UseDefinitionDeclares(const PaintServerUsageIndex& index, const svg::SVGElement& element,
-                           PaintProperty property) {
-  if (element.tryType() != svg::ElementType::Use) {
-    return false;
-  }
-  const std::optional<svg::SVGElement> definition =
-      index.resolve(svg::Reference(element.cast<svg::SVGUseElement>().href()));
-  if (!definition.has_value()) {
-    return false;
-  }
-  std::deque<svg::SVGElement> pending{*definition};
+/// Results of \ref DefinitionDeclares, keyed by definition element, for one classification.
+using DefinitionCache = std::unordered_map<Entity, bool>;
+
+/// Whether the subtree of \p definition declares \p property anywhere.
+bool DefinitionDeclares(const PaintServerUsageIndex& index, const svg::SVGElement& definition,
+                        PaintProperty property) {
+  std::deque<svg::SVGElement> pending{definition};
   std::size_t visited = 0;
   while (!pending.empty() && visited++ < kMaximumFocusElements) {
     const svg::SVGElement current = pending.front();
@@ -575,6 +598,24 @@ bool UseDefinitionDeclares(const PaintServerUsageIndex& index, const svg::SVGEle
   }
   // An unfinished walk may have missed a declaration, so it cannot prove the paint editable.
   return !pending.empty();
+}
+
+/// Whether a selected `<use>` shows paint that its shared definition declares.
+bool UseDefinitionDeclares(const PaintServerUsageIndex& index, const svg::SVGElement& element,
+                           PaintProperty property, DefinitionCache& cache) {
+  if (element.tryType() != svg::ElementType::Use) {
+    return false;
+  }
+  const std::optional<svg::SVGElement> definition =
+      index.resolve(svg::Reference(element.cast<svg::SVGUseElement>().href()));
+  if (!definition.has_value()) {
+    return false;
+  }
+  const auto [entry, inserted] = cache.try_emplace(definition->entity(), false);
+  if (inserted) {
+    entry->second = DefinitionDeclares(index, *definition, property);
+  }
+  return entry->second;
 }
 
 ElementPaint ClassifyGradient(const PaintServerUsageIndex& index, const svg::SVGElement& element,
@@ -598,10 +639,6 @@ ElementPaint ClassifyReference(const PaintServerUsageIndex& index, const svg::SV
     return ReadOnlyPaint(element, PaintReadOnlyReason::ExternalReference);
   }
   const std::optional<svg::SVGElement> target = index.resolve(reference.reference);
-  if (!target.has_value() && !index.complete()) {
-    // The walk stopped before reaching every element, so the target may exist unindexed.
-    return ReadOnlyPaint(element, PaintReadOnlyReason::UsersUnknown);
-  }
   if (!target.has_value()) {
     // A missing paint server renders its fallback color, or nothing.
     if (reference.fallback.has_value()) {
@@ -631,11 +668,16 @@ ElementPaint ClassifyComputedPaint(const PaintServerUsageIndex& index,
 }
 
 ElementPaint ClassifyElement(const PaintServerUsageIndex& index, const svg::SVGElement& element,
-                             PaintProperty property) {
+                             PaintProperty property, DefinitionCache& definitions) {
+  // Unknown references or unseen rules (an `!important` one among them) make every paint
+  // edit unsafe.
+  if (!index.complete()) {
+    return ReadOnlyPaint(element, PaintReadOnlyReason::UsersUnknown);
+  }
   if (index.hasImportantRule(element, property)) {
     return ReadOnlyPaint(element, PaintReadOnlyReason::ImportantStyleRule);
   }
-  if (UseDefinitionDeclares(index, element, property)) {
+  if (UseDefinitionDeclares(index, element, property, definitions)) {
     return ReadOnlyPaint(element, PaintReadOnlyReason::UseDefinition);
   }
   return ClassifyComputedPaint(index, element, ComputedPaint(element, property));
@@ -666,8 +708,9 @@ void CombineElementPaint(TargetPaint& result, const ElementPaint& paint, bool fi
 
 TargetPaint ClassifyTargetPaint(const PaintServerUsageIndex& index, const PaintEditTarget& target) {
   TargetPaint result;
+  DefinitionCache definitions;
   for (const svg::SVGElement& element : target.elements) {
-    result.elements.push_back(ClassifyElement(index, element, target.property));
+    result.elements.push_back(ClassifyElement(index, element, target.property, definitions));
     CombineElementPaint(result, result.elements.back(), result.elements.size() == 1u);
   }
   if (result.kind == PaintKind::ReadOnly) {
