@@ -11518,7 +11518,8 @@ TEST(EditorShellTest, DeleteWithTheLayersPanelFocusedSkipsTheCanvasDeleteShortcu
 }
 
 // The footer trash button and the row menu's Delete both call requestDeleteSelection, so these
-// drive it directly with the shell's session handler installed.
+// drive it directly with the shell's session hooks installed. During a live session the delete is
+// deferred; the shell finishes it after the Layers panel renders, on the next frame here.
 TEST(EditorShellTest, LayersDeleteDuringATextSessionCommitsTheSessionBeforeDeleting) {
   gui::EditorWindow window(LayersPanelWindowOptions("Layers delete: text session"));
   if (!window.valid()) {
@@ -11533,11 +11534,39 @@ TEST(EditorShellTest, LayersDeleteDuringATextSessionCommitsTheSessionBeforeDelet
   ASSERT_EQ(app.selectedElements().front().id(), "label");
 
   EXPECT_EQ(EditorShellTestAccess::Layers(shell).requestDeleteSelection(app),
-            LayersPanel::DeleteRequestResult::Deleted);
+            LayersPanel::DeleteRequestResult::DeferredUntilToolSessionEnds);
+  EXPECT_TRUE(EditorShellTestAccess::TextToolIsEditing(shell)) << "nothing ends mid-render";
+  RunShellFrame(window, shell);
   EXPECT_FALSE(EditorShellTestAccess::TextToolIsEditing(shell))
       << "the session ends through its commit path before the delete";
   RunIdleFramesToQuiescence(window, shell, 2);
   EXPECT_FALSE(app.document().document().querySelector("#label").has_value());
+}
+
+TEST(EditorShellTest, LayersDeleteRefusedForALockedSelectionLeavesTheTextSessionOpen) {
+  gui::EditorWindow window(LayersPanelWindowOptions("Layers delete: refused in a session"));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "layers-delete-refused-session.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunIdleFramesToQuiescence(window, shell, 4);
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  BeginTextSessionOnLabel(shell);
+  ASSERT_TRUE(EditorShellTestAccess::TextToolIsEditing(shell));
+  const std::optional<svg::SVGElement> target =
+      app.document().document().querySelector("#target");
+  ASSERT_TRUE(target.has_value());
+  app.setElementLocked(*target, true);
+  ASSERT_TRUE(app.flushFrame());
+  app.setSelection(*target);
+
+  EXPECT_EQ(EditorShellTestAccess::Layers(shell).requestDeleteSelection(app),
+            LayersPanel::DeleteRequestResult::RefusedLocked);
+  RunShellFrame(window, shell);
+  EXPECT_TRUE(EditorShellTestAccess::TextToolIsEditing(shell))
+      << "a refused delete does not commit the session";
+  EXPECT_TRUE(app.document().document().querySelector("#target").has_value());
 }
 
 TEST(EditorShellTest, LayersDeleteDuringASingleAnchorPenDraftOnlyDiscardsTheDraft) {
@@ -11556,6 +11585,8 @@ TEST(EditorShellTest, LayersDeleteDuringASingleAnchorPenDraftOnlyDiscardsTheDraf
   // Finishing a one-anchor draft discards it, which changes the selection, so nothing else is
   // deleted in its place.
   EXPECT_EQ(EditorShellTestAccess::Layers(shell).requestDeleteSelection(app),
+            LayersPanel::DeleteRequestResult::DeferredUntilToolSessionEnds);
+  EXPECT_EQ(EditorShellTestAccess::Layers(shell).finishDeferredDelete(app),
             LayersPanel::DeleteRequestResult::NothingToDelete);
   EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
   RunIdleFramesToQuiescence(window, shell, 2);

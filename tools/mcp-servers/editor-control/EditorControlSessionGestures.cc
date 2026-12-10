@@ -393,10 +393,18 @@ std::optional<std::string> ReadLayerCommandArguments(const json& arguments,
 /// `status` string.
 std::string RunLayerDelete(EditorApp& app, LayersPanel& layersPanel, bool confirmDependents,
                            json* dependentsJson) {
-  switch (layersPanel.requestDeleteSelection(app)) {
+  LayersPanel::DeleteRequestResult result = layersPanel.requestDeleteSelection(app);
+  // Nothing renders here, so a delete deferred for an open pen draft or text session finishes
+  // at once: the session ends first, as in the editor.
+  if (result == LayersPanel::DeleteRequestResult::DeferredUntilToolSessionEnds) {
+    result = layersPanel.finishDeferredDelete(app).value_or(
+        LayersPanel::DeleteRequestResult::NothingToDelete);
+  }
+  switch (result) {
     case LayersPanel::DeleteRequestResult::Deleted: return "applied";
     case LayersPanel::DeleteRequestResult::RefusedLocked: return "refused";
-    case LayersPanel::DeleteRequestResult::NothingToDelete: return "nothing_to_delete";
+    case LayersPanel::DeleteRequestResult::NothingToDelete:
+    case LayersPanel::DeleteRequestResult::DeferredUntilToolSessionEnds: return "nothing_to_delete";
     case LayersPanel::DeleteRequestResult::NeedsConfirmation: break;
   }
   const LayersPanel::DeletePrompt& prompt = *layersPanel.pendingDeletePrompt();
@@ -456,6 +464,8 @@ ToolCallResult EditorControlSession::layerCommand(const json& arguments) {
   }
 
   LayersPanel layersPanel;
+  layersPanel.setToolSessionHooks({.isLive = [this] { return toolSessionIsLive(); },
+                                   .end = [this] { endLiveToolSession(); }});
   layersPanel.refreshSnapshot(app_);
   json dependentsJson = nullptr;
   std::string status = RunLayerAction(app_, layersPanel, args, &dependentsJson);

@@ -1277,7 +1277,8 @@ void PenTool::finalize(EditorApp& editor) {
 }
 
 ToolKeyResult PenTool::onKeyDown(EditorApp& editor, ToolKey key) {
-  if (!isDrafting()) {
+  // The keys this tool handles are exactly the ones it owns while a draft is live.
+  if (!ownsKeyboard()) {
     return ToolKeyResult::Ignored;
   }
   switch (key) {

@@ -322,8 +322,10 @@ public:
     NeedsConfirmation,  ///< Other elements reference the selection; see \ref pendingDeletePrompt.
     RefusedLocked,      ///< A selected element is locked; nothing changed and its row flashes.
     /// The selection is empty or holds only the document root, or ending a live tool session
-    /// changed the selection (see \ref setEndToolSessionHandler).
+    /// changed the selection (see \ref finishDeferredDelete).
     NothingToDelete,
+    /// A live tool session must end first; \ref finishDeferredDelete ends it and then deletes.
+    DeferredUntilToolSessionEnds,
   };
 
   /// Confirmation shown before deleting elements that other elements reference.
@@ -373,9 +375,26 @@ public:
    * selection reference it (see `EditorApp::deletionDependents`), the delete waits for
    * \ref confirmPendingDelete or \ref cancelPendingDelete and the panel shows a confirmation.
    *
+   * When a live tool session holds the keyboard (see \ref setToolSessionHooks), the delete is
+   * deferred after the locked and empty-selection checks pass: \ref finishDeferredDelete, run
+   * after the panel renders, ends the session and then deletes. A refused delete never ends the
+   * session.
+   *
    * @param app Live editor app.
    */
   DeleteRequestResult requestDeleteSelection(EditorApp& app);
+
+  /**
+   * Finish a delete that \ref requestDeleteSelection deferred for a live tool session: end the
+   * session through its own commit or finish path, then delete the selection, unless ending the
+   * session changed it (a pen draft too short to keep is discarded). Ending a session that changed
+   * the document is its own undo step, before the delete's. Call it after the panel renders, not
+   * from inside its row loop.
+   *
+   * @param app Live editor app.
+   * @return The delete's result, or \c std::nullopt when no delete was deferred.
+   */
+  std::optional<DeleteRequestResult> finishDeferredDelete(EditorApp& app);
 
   /// Delete the selection held by the pending confirmation. Returns false, and only clears the
   /// prompt, when there is no prompt or the selection changed since it was raised.
@@ -433,13 +452,18 @@ public:
   /// so each key press has one owner.
   void setToolSessionOwnsKeyboard(bool owns) { toolSessionOwnsKeyboard_ = owns; }
 
-  /// Set the handler that ends a live tool session through its own commit or finish path. The
-  /// panel calls it before any delete, so a delete never removes an element a live session still
-  /// holds; if ending the session changes the selection (a pen draft too short to keep is
-  /// discarded), the delete does nothing.
-  void setEndToolSessionHandler(std::function<void()> handler) {
-    endToolSession_ = std::move(handler);
-  }
+  /// Hooks into the live tool session (a text edit or a pen draft) of whoever owns the tools.
+  struct ToolSessionHooks {
+    /// Whether a session is live now.
+    std::function<bool()> isLive;
+    /// End the live session through its own commit or finish path.
+    std::function<void()> end;
+  };
+
+  /// Set the hooks a delete uses so it never removes an element a live session still holds: while
+  /// \ref ToolSessionHooks::isLive is true, \ref requestDeleteSelection defers and
+  /// \ref finishDeferredDelete ends the session before deleting.
+  void setToolSessionHooks(ToolSessionHooks hooks) { toolSessionHooks_ = std::move(hooks); }
 
   /// The locked element a refused panel edit wants flashed, if any. Consumes the request. The
   /// shell forwards it to the canvas rejection flash, which also flashes the row.
@@ -515,6 +539,10 @@ private:
   /// Refuse an edit when any element of @p app's selection is locked, recording the flash request.
   /// Returns true when the edit was refused.
   bool refuseIfSelectionLocked(const EditorApp& app);
+
+  /// Delete @p app's selection, which passed the empty and locked checks: ask first when other
+  /// elements reference it, otherwise queue the delete.
+  DeleteRequestResult deleteCheckedSelection(EditorApp& app);
 
   /// Handle Delete, Backspace and row navigation keys while the panel has keyboard focus and no
   /// tool session owns the keyboard, and record the window the panel renders into.
@@ -634,8 +662,10 @@ private:
   int keyboardFocusFrame_ = -1;
   /// Whether a live tool session owns the keyboard this frame. See \ref setToolSessionOwnsKeyboard.
   bool toolSessionOwnsKeyboard_ = false;
-  /// Ends a live tool session before a delete. See \ref setEndToolSessionHandler.
-  std::function<void()> endToolSession_;
+  /// Live tool session hooks for deletes. See \ref setToolSessionHooks.
+  ToolSessionHooks toolSessionHooks_;
+  /// Selection of a delete deferred until the live tool session ends.
+  std::optional<std::vector<svg::SVGElement>> deferredDeleteSelection_;
 };
 
 }  // namespace donner::editor

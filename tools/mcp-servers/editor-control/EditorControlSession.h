@@ -248,6 +248,14 @@ private:
   bool applyHistoryAction(bool undo);
   void syncSourceTextFromDocumentIfChanged();
   [[nodiscard]] bool setActiveToolForReplay(std::string_view tool, std::string* error);
+  /// Finish an open pen draft as a tool switch does, flushing any change.
+  void endPenDraft();
+  /// Commit an open text session as a tool switch does, flushing any change.
+  void commitTextSession();
+  /// Whether a pen draft or a text session is open.
+  [[nodiscard]] bool toolSessionIsLive() const;
+  /// End any open pen draft and text session, as the editor does before a Layers delete.
+  void endLiveToolSession();
   [[nodiscard]] bool applyStylePropertyForReplay(std::string_view propertyName,
                                                  std::string_view propertyValue);
   [[nodiscard]] bool applyReproAction(const repro::ReproAction& action, std::string* error);

@@ -732,20 +732,34 @@ std::optional<svg::SVGElement> LayersPanel::consumeLockedRejectionRequest() {
 
 LayersPanel::DeleteRequestResult LayersPanel::requestDeleteSelection(EditorApp& app) {
   cancelPendingDelete();
-  if (endToolSession_) {
-    const std::vector<svg::SVGElement> selectionBefore = app.selectedElements();
-    endToolSession_();
-    if (app.selectedElements() != selectionBefore) {
-      return DeleteRequestResult::NothingToDelete;
-    }
-  }
+  deferredDeleteSelection_.reset();
   if (!selectionActions(app).canDelete) {
     return DeleteRequestResult::NothingToDelete;
   }
   if (refuseIfSelectionLocked(app)) {
     return DeleteRequestResult::RefusedLocked;
   }
+  if (toolSessionHooks_.isLive && toolSessionHooks_.end && toolSessionHooks_.isLive()) {
+    deferredDeleteSelection_ = app.selectedElements();
+    return DeleteRequestResult::DeferredUntilToolSessionEnds;
+  }
+  return deleteCheckedSelection(app);
+}
 
+std::optional<LayersPanel::DeleteRequestResult> LayersPanel::finishDeferredDelete(EditorApp& app) {
+  if (!deferredDeleteSelection_.has_value()) {
+    return std::nullopt;
+  }
+  const std::vector<svg::SVGElement> selection = std::move(*deferredDeleteSelection_);
+  deferredDeleteSelection_.reset();
+  toolSessionHooks_.end();
+  if (app.selectedElements() != selection) {
+    return DeleteRequestResult::NothingToDelete;
+  }
+  return deleteCheckedSelection(app);
+}
+
+LayersPanel::DeleteRequestResult LayersPanel::deleteCheckedSelection(EditorApp& app) {
   const ElementDependents dependents = app.deletionDependents(dependentScanLimits_);
   if (dependents.count > 0u || !dependents.complete) {
     pendingDeletePrompt_ =

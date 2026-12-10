@@ -1764,7 +1764,8 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   window_.clearLastFullyPresentedDocumentFrame();
 #endif
   configureClipboardCapability();
-  layersPanel_.setEndToolSessionHandler([this] { endLiveToolSession(); });
+  layersPanel_.setToolSessionHooks({.isLive = [this] { return toolSessionOwnsKeyboard(); },
+                                    .end = [this] { endLiveToolSession(); }});
   // One presenter owns where document pixels land for the whole session.
   documentPresenter_ =
       std::make_unique<DocumentPresenter>([this](std::shared_ptr<const FramePresentation> frame) {
@@ -9867,6 +9868,9 @@ void EditorShell::renderSidebars() {
       layerIconTextureProvider, compactSheet ? 44.0f : 0.0f,
       compactSheet ? LayersPanel::ThumbnailTextureSnapshotProvider{}
                    : thumbnailTextureSnapshotProvider);
+  // A footer or menu Delete during a live text edit or pen draft ends the session here, after the
+  // panel's rows are drawn, and then deletes.
+  std::ignore = layersPanel_.finishDeferredDelete(app_);
   // Feed the Layers-panel hover into the shared source-hover preview so the
   // canvas (and source pane) highlight the hovered element, the same way
   // hovering a source-pane token does.
