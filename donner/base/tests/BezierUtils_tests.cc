@@ -3,7 +3,10 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
+#include <random>
 
 namespace donner {
 
@@ -648,6 +651,124 @@ TEST(BezierUtils, SampleTimingBezierHandlesLinearSmoothAndFlatEndpoints) {
   EXPECT_THAT(SampleTimingBezier(0.0, kFlatStart), DoubleNear(0.0, 1e-9));
   EXPECT_THAT(SampleTimingBezier(1.0, kFlatStart), DoubleNear(1.0, 1e-9));
   EXPECT_GT(SampleTimingBezier(0.5, kFlatStart), 0.5);
+}
+
+// =============================================================================
+// NearestPointOnLine / NearestPointOnCubic
+// =============================================================================
+
+namespace {
+
+MATCHER_P3(NearestPointIs, t, point, tolerance,
+           "nearest point at t=" + testing::PrintToString(t) +
+               " position=" + testing::PrintToString(point)) {
+  *result_listener << "actual t=" << arg.t << " position=" << arg.point
+                   << " distanceSquared=" << arg.distanceSquared;
+  return std::abs(arg.t - t) <= tolerance && arg.point.distance(point) <= tolerance;
+}
+
+/// Cubic Bezier derivative, used to build queries offset along the curve normal.
+Vector2d CubicDerivative(const Vector2d& p0, const Vector2d& p1, const Vector2d& p2,
+                         const Vector2d& p3, double t) {
+  const double s = 1.0 - t;
+  return ((p1 - p0) * (s * s) + (p2 - p1) * (2.0 * s * t) + (p3 - p2) * (t * t)) * 3.0;
+}
+
+}  // namespace
+
+TEST(BezierUtils, NearestPointOnLineProjectsAndClamps) {
+  const Vector2d p0(10.0, 10.0);
+  const Vector2d p1(50.0, 10.0);
+
+  EXPECT_THAT(NearestPointOnLine(p0, p1, Vector2d(20.0, 15.0)),
+              NearestPointIs(0.25, Vector2d(20.0, 10.0), 1e-12));
+  EXPECT_THAT(NearestPointOnLine(p0, p1, Vector2d(-5.0, 0.0)), NearestPointIs(0.0, p0, 0.0));
+  EXPECT_THAT(NearestPointOnLine(p0, p1, Vector2d(90.0, 30.0)), NearestPointIs(1.0, p1, 0.0));
+  EXPECT_THAT(NearestPointOnLine(p0, p1, Vector2d(20.0, 15.0)).distanceSquared,
+              DoubleNear(25.0, 1e-12));
+}
+
+TEST(BezierUtils, NearestPointOnLineZeroLengthReturnsStart) {
+  const Vector2d p0(3.0, 4.0);
+  const CurveNearestPoint nearest = NearestPointOnLine(p0, p0, Vector2d::Zero());
+  EXPECT_THAT(nearest, NearestPointIs(0.0, p0, 0.0));
+  EXPECT_THAT(nearest.distanceSquared, DoubleNear(25.0, 1e-12));
+}
+
+TEST(BezierUtils, NearestPointOnCubicMatchesProjectionOnUniformLine) {
+  // Evenly spaced collinear control points parameterize the line uniformly: B(t) = (90t, 0).
+  const Vector2d p0(0.0, 0.0);
+  const Vector2d p1(30.0, 0.0);
+  const Vector2d p2(60.0, 0.0);
+  const Vector2d p3(90.0, 0.0);
+
+  EXPECT_THAT(NearestPointOnCubic(p0, p1, p2, p3, Vector2d(36.0, 7.0)),
+              NearestPointIs(0.4, Vector2d(36.0, 0.0), 1e-6));
+}
+
+TEST(BezierUtils, NearestPointOnCubicReturnsExactEndpointsBeyondTheCurve) {
+  const Vector2d p0(0.0, 0.0);
+  const Vector2d p1(30.0, 60.0);
+  const Vector2d p2(70.0, 60.0);
+  const Vector2d p3(100.0, 0.0);
+
+  EXPECT_THAT(NearestPointOnCubic(p0, p1, p2, p3, Vector2d(-20.0, -20.0)),
+              NearestPointIs(0.0, p0, 0.0));
+  EXPECT_THAT(NearestPointOnCubic(p0, p1, p2, p3, Vector2d(120.0, -20.0)),
+              NearestPointIs(1.0, p3, 0.0));
+}
+
+TEST(BezierUtils, NearestPointOnCubicFindsFootOfNormalWithinContract) {
+  const Vector2d p0(0.0, 0.0);
+  const Vector2d p1(30.0, 60.0);
+  const Vector2d p2(70.0, 60.0);
+  const Vector2d p3(100.0, 0.0);
+
+  for (const double footT : {0.137, 0.5, 0.811}) {
+    SCOPED_TRACE(testing::Message() << "footT=" << footT);
+    const Vector2d tangent = CubicDerivative(p0, p1, p2, p3, footT);
+    const Vector2d normal = Vector2d(-tangent.y, tangent.x) / tangent.length();
+    const Vector2d foot = EvalCubic(p0, p1, p2, p3, footT);
+
+    // An offset smaller than the radius of curvature keeps the foot as the unique minimum.
+    const CurveNearestPoint nearest = NearestPointOnCubic(p0, p1, p2, p3, foot + normal * 2.0);
+    EXPECT_THAT(nearest, NearestPointIs(footT, foot, 1e-6));
+    EXPECT_THAT(nearest.distanceSquared, DoubleNear(4.0, 1e-6));
+  }
+}
+
+TEST(BezierUtils, NearestPointOnCubicStaysWithinDistanceBoundOfBruteForce) {
+  // Randomized curves, which can loop or cusp, against dense sampling. Dense sampling can only
+  // overestimate the true minimum, so the documented `d* + L / 128` bound must hold against it.
+  std::mt19937 rng(0x5eed);
+  std::uniform_real_distribution<double> coordinate(-100.0, 100.0);
+  const auto randomPoint = [&] { return Vector2d(coordinate(rng), coordinate(rng)); };
+  constexpr int kDenseSamples = 4096;
+
+  for (int curve = 0; curve < 200; ++curve) {
+    const Vector2d p0 = randomPoint();
+    const Vector2d p1 = randomPoint();
+    const Vector2d p2 = randomPoint();
+    const Vector2d p3 = randomPoint();
+    const double speedBound =
+        3.0 * std::max({p1.distance(p0), p2.distance(p1), p3.distance(p2)});
+    for (int query = 0; query < 4; ++query) {
+      const Vector2d q = randomPoint();
+      double denseDistance = std::numeric_limits<double>::max();
+      for (int i = 0; i <= kDenseSamples; ++i) {
+        denseDistance = std::min(
+            denseDistance, EvalCubic(p0, p1, p2, p3, static_cast<double>(i) / kDenseSamples)
+                               .distance(q));
+      }
+
+      const CurveNearestPoint nearest = NearestPointOnCubic(p0, p1, p2, p3, q);
+      SCOPED_TRACE(testing::Message() << "curve " << p0 << p1 << p2 << p3 << " query " << q);
+      EXPECT_THAT(nearest.t, testing::AllOf(testing::Ge(0.0), testing::Le(1.0)));
+      EXPECT_THAT(std::sqrt(nearest.distanceSquared),
+                  testing::Le(denseDistance + speedBound / 128.0));
+      EXPECT_THAT(nearest.distanceSquared, DoubleNear(nearest.point.distanceSquared(q), 1e-9));
+    }
+  }
 }
 
 }  // namespace donner

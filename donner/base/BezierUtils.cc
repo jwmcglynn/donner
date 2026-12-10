@@ -320,4 +320,58 @@ Box2d CubicBounds(const Vector2d& p0, const Vector2d& p1, const Vector2d& p2, co
   return box;
 }
 
+CurveNearestPoint NearestPointOnLine(const Vector2d& p0, const Vector2d& p1, const Vector2d& query) {
+  const Vector2d direction = p1 - p0;
+  const double lengthSquared = direction.lengthSquared();
+  if (lengthSquared <= 0.0) {
+    return CurveNearestPoint{.t = 0.0, .point = p0, .distanceSquared = p0.distanceSquared(query)};
+  }
+
+  const double t = std::clamp((query - p0).dot(direction) / lengthSquared, 0.0, 1.0);
+  const Vector2d point = p0 + direction * t;
+  return CurveNearestPoint{.t = t, .point = point, .distanceSquared = point.distanceSquared(query)};
+}
+
+CurveNearestPoint NearestPointOnCubic(const Vector2d& p0, const Vector2d& p1, const Vector2d& p2,
+                                      const Vector2d& p3, const Vector2d& query) {
+  constexpr int kSamples = 64;
+  constexpr int kRefinementIterations = 24;
+  const auto distanceSquaredAt = [&](double t) {
+    return EvalCubic(p0, p1, p2, p3, t).distanceSquared(query);
+  };
+
+  double sampleT = 0.0;
+  double sampleDistanceSquared = std::numeric_limits<double>::max();
+  for (int i = 0; i <= kSamples; ++i) {
+    const double t = static_cast<double>(i) / kSamples;
+    if (const double distanceSquared = distanceSquaredAt(t);
+        distanceSquared < sampleDistanceSquared) {
+      sampleDistanceSquared = distanceSquared;
+      sampleT = t;
+    }
+  }
+
+  double lo = std::max(0.0, sampleT - 1.0 / kSamples);
+  double hi = std::min(1.0, sampleT + 1.0 / kSamples);
+  for (int iteration = 0; iteration < kRefinementIterations; ++iteration) {
+    const double t1 = lo + (hi - lo) / 3.0;
+    const double t2 = hi - (hi - lo) / 3.0;
+    if (distanceSquaredAt(t1) < distanceSquaredAt(t2)) {
+      hi = t2;
+    } else {
+      lo = t1;
+    }
+  }
+
+  double t = (lo + hi) * 0.5;
+  double distanceSquared = distanceSquaredAt(t);
+  // Ternary search assumes a unimodal bracket; never return worse than the sample it started from.
+  if (sampleDistanceSquared < distanceSquared) {
+    t = sampleT;
+    distanceSquared = sampleDistanceSquared;
+  }
+  return CurveNearestPoint{
+      .t = t, .point = EvalCubic(p0, p1, p2, p3, t), .distanceSquared = distanceSquared};
+}
+
 }  // namespace donner

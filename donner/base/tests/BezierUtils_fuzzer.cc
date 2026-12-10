@@ -146,6 +146,17 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     (void)b;
   }
 
+  // --- NearestPointOnLine / NearestPointOnCubic ---
+  // p3 doubles as the query point; the parameter must stay in [0, 1] even when distances overflow.
+  {
+    const CurveNearestPoint line = NearestPointOnLine(p0, p1, p3);
+    assert(line.t >= 0.0 && line.t <= 1.0 && "NearestPointOnLine t must be in [0, 1]");
+    const CurveNearestPoint cubic = NearestPointOnCubic(p0, p1, p2, p3, p1);
+    assert(cubic.t >= 0.0 && cubic.t <= 1.0 && "NearestPointOnCubic t must be in [0, 1]");
+    (void)line;
+    (void)cubic;
+  }
+
   return 0;
 }
 
