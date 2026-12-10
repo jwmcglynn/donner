@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <set>
 #include <span>
@@ -35,12 +36,7 @@ namespace donner::editor {
 namespace {
 
 /// Gradient attributes inherited through `href` from a gradient of either type.
-constexpr std::string_view kSharedTemplateAttributes[] = {"gradientUnits", "gradientTransform",
-                                                          "spreadMethod"};
-/// Linear gradient geometry, inherited only from another linear gradient.
-constexpr std::string_view kLinearAttributes[] = {"x1", "y1", "x2", "y2"};
-/// Radial gradient geometry, inherited only from another radial gradient.
-constexpr std::string_view kRadialAttributes[] = {"cx", "cy", "r", "fx", "fy", "fr"};
+constexpr std::string_view kSharedTemplateAttributes[] = {"gradientUnits", "spreadMethod"};
 
 
 using AttributeList = std::vector<std::pair<xml::XMLQualifiedName, std::string>>;
@@ -72,8 +68,15 @@ struct GradientSnapshot {
   std::vector<svg::SVGElement> stops;  ///< Effective stop elements, possibly a template's.
   std::vector<StopValues> stopValues;  ///< Values of \ref stops.
   svg::GradientUnits units = svg::GradientUnits::Default;  ///< Effective `gradientUnits`.
-  Transform2d userFromGradient;                            ///< Effective `gradientTransform`.
-  std::optional<RcString> gradientTransformSource;         ///< Authored `gradientTransform`.
+  Transform2d userFromGradient;  ///< Effective transform, as the renderer applies it.
+  std::optional<RcString> gradientTransformSource;  ///< `gradientTransform` of the source.
+  /// Whether CSS may set the transform of this gradient or a copy of it: a stylesheet rule
+  /// declares `transform` or `transform-origin`, or a chain gradient does in its inline style or
+  /// `transform-origin` attribute. Transforms are then written as inline style.
+  bool cssTransform = false;
+  /// Whether an `!important` rule sets the referenced gradient's transform or its origin, which
+  /// no write can override.
+  bool importantTransform = false;
 };
 
 /// A gradient after copy-before-write: the element that receives the edit and its stops.
@@ -104,6 +107,34 @@ std::string FormatNumber(double value) {
 std::string OpaqueHex(css::RGBA color) {
   color.a = 0xFF;
   return color.toHexString();
+}
+
+/// `transform-origin` under which a CSS `transform` maps coordinates like `gradientTransform`.
+constexpr std::string_view kZeroOrigin = "0 0";
+
+/// \p destFromSource as a CSS `matrix()` function, valid in both CSS and SVG syntax.
+std::string CssMatrix(const Transform2d& destFromSource) {
+  std::string result = "matrix(";
+  for (std::size_t i = 0; i < 6; ++i) {
+    result += (i == 0 ? "" : ", ") + FormatNumber(destFromSource.data[i]);
+  }
+  return result + ")";
+}
+
+/**
+ * Replace the transform of copied gradient \p attributes with \p userFromGradient in inline style,
+ * which normal stylesheet rules cannot override. The copy's own inline style is dropped: stops are
+ * written with computed values, so it could only have styled the transform.
+ */
+void SetInlineTransform(AttributeList& attributes, const Transform2d& userFromGradient) {
+  std::erase_if(attributes, [](const auto& attribute) {
+    const xml::XMLQualifiedName& name = attribute.first;
+    return name.namespacePrefix.empty() &&
+           (name == "style" || name == "gradientTransform" || name == "transform-origin");
+  });
+  attributes.emplace_back(xml::XMLQualifiedName("style"),
+                          "transform: " + CssMatrix(userFromGradient) +
+                              "; transform-origin: " + std::string(kZeroOrigin));
 }
 
 std::string PaintUrl(std::string_view id) {
@@ -194,17 +225,97 @@ std::optional<svg::SVGElement> TemplateDefining(std::span<const svg::SVGElement>
   return std::nullopt;
 }
 
-void AddInheritedAttribute(GradientSnapshot& snapshot, std::span<const svg::SVGElement> chain,
-                           std::string_view name, bool requireSameType) {
+/// Copy \p name from the first gradient of \p chain that sets it, unless the gradient itself does.
+/// The engine stops at any present value, even an invalid one, which selects the default.
+void AddInheritedEnumAttribute(GradientSnapshot& snapshot, std::span<const svg::SVGElement> chain,
+                               std::string_view name) {
   if (HasAttribute(snapshot.attributes, name)) {
     return;
   }
   const std::optional<svg::SVGElement> source =
-      TemplateDefining(chain, name, snapshot.type, requireSameType);
+      TemplateDefining(chain, name, snapshot.type, /*requireSameType=*/false);
   if (source.has_value()) {
     snapshot.attributes.emplace_back(xml::XMLQualifiedName(RcString(name)),
                                      std::string(std::string_view(*source->getAttribute(name))));
   }
+}
+
+template <typename Gradient>
+using LengthAccessor = std::optional<Lengthd> (Gradient::*)() const;
+
+constexpr std::array<std::pair<std::string_view, LengthAccessor<svg::SVGLinearGradientElement>>, 4>
+    kLinearLengths{{{"x1", &svg::SVGLinearGradientElement::x1},
+                    {"y1", &svg::SVGLinearGradientElement::y1},
+                    {"x2", &svg::SVGLinearGradientElement::x2},
+                    {"y2", &svg::SVGLinearGradientElement::y2}}};
+constexpr std::array<std::pair<std::string_view, LengthAccessor<svg::SVGRadialGradientElement>>, 6>
+    kRadialLengths{{{"cx", &svg::SVGRadialGradientElement::cx},
+                    {"cy", &svg::SVGRadialGradientElement::cy},
+                    {"r", &svg::SVGRadialGradientElement::r},
+                    {"fx", &svg::SVGRadialGradientElement::fx},
+                    {"fy", &svg::SVGRadialGradientElement::fy},
+                    {"fr", &svg::SVGRadialGradientElement::fr}}};
+
+/// Whether \p gradient sets the geometry length \p name to a value the engine accepted.
+template <typename Gradient, std::size_t N>
+bool SetsValidLength(const svg::SVGElement& gradient,
+                     const std::array<std::pair<std::string_view, LengthAccessor<Gradient>>, N>&
+                         accessors,
+                     std::string_view name) {
+  const std::optional<Gradient> typed = gradient.tryCast<Gradient>();
+  for (const auto& [accessorName, accessor] : accessors) {
+    if (typed.has_value() && accessorName == name) {
+      return ((*typed).*accessor)().has_value();
+    }
+  }
+  return false;
+}
+
+/**
+ * Set geometry length \p name to the value of the first gradient of \p chain whose own value the
+ * engine accepted. A length that does not parse is ignored, so the engine inherits past it, and
+ * geometry passes only between gradients of the same kind.
+ */
+void AddInheritedLength(GradientSnapshot& snapshot, std::span<const svg::SVGElement> chain,
+                        std::string_view name) {
+  std::erase_if(snapshot.attributes, [name](const auto& attribute) {
+    return attribute.first.namespacePrefix.empty() && attribute.first == name;
+  });
+  for (const svg::SVGElement& gradient : chain) {
+    if (SetsValidLength(gradient, kLinearLengths, name) ||
+        SetsValidLength(gradient, kRadialLengths, name)) {
+      snapshot.attributes.emplace_back(xml::XMLQualifiedName(RcString(name)),
+                                       std::string(std::string_view(*gradient.getAttribute(name))));
+      return;
+    }
+  }
+}
+
+/// Whether the engine counts \p child as content: descriptive elements do not.
+bool IsContentChild(const svg::SVGElement& child) {
+  const svg::ElementType type = child.type();
+  return type != svg::ElementType::Title && type != svg::ElementType::Desc &&
+         type != svg::ElementType::Metadata;
+}
+
+bool HasContentChildren(const svg::SVGElement& gradient) {
+  for (auto child = gradient.firstChild(); child.has_value(); child = child->nextSibling()) {
+    if (IsContentChild(*child)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Stops that render for a gradient: those of the first gradient in \p chain with any content,
+/// which may be none when that content has no `<stop>`.
+std::vector<svg::SVGElement> EffectiveStops(std::span<const svg::SVGElement> chain) {
+  for (const svg::SVGElement& gradient : chain) {
+    if (HasContentChildren(gradient)) {
+      return StopChildren(gradient);
+    }
+  }
+  return {};
 }
 
 std::vector<StopValues> ReadStopValues(std::span<const svg::SVGElement> stops) {
@@ -224,15 +335,30 @@ std::vector<StopValues> ReadStopValues(std::span<const svg::SVGElement> stops) {
   return values;
 }
 
+/**
+ * Read units, and the transform of the first chain gradient that authors one through its attribute
+ * or CSS, as the engine does. The snapshot's `gradientTransform` attribute becomes that source's,
+ * since an attribute that did not parse is ignored.
+ */
 void ReadUnitsAndTransform(GradientSnapshot& snapshot, std::span<const svg::SVGElement> chain) {
   if (const auto source =
           TemplateDefining(chain, "gradientUnits", snapshot.type, /*requireSameType=*/false)) {
     snapshot.units = source->cast<svg::SVGGradientElement>().gradientUnits();
   }
-  if (const auto source =
-          TemplateDefining(chain, "gradientTransform", snapshot.type, /*requireSameType=*/false)) {
-    snapshot.userFromGradient = source->cast<svg::SVGGradientElement>().gradientTransform();
-    snapshot.gradientTransformSource = source->getAttribute("gradientTransform");
+  std::erase_if(snapshot.attributes, [](const auto& attribute) {
+    return attribute.first.namespacePrefix.empty() && attribute.first == "gradientTransform";
+  });
+  for (const svg::SVGElement& gradient : chain) {
+    if (const std::optional<Transform2d> userFromGradient =
+            gradient.cast<svg::SVGGradientElement>().authoredGradientTransform()) {
+      snapshot.userFromGradient = *userFromGradient;
+      snapshot.gradientTransformSource = gradient.getAttribute("gradientTransform");
+      break;
+    }
+  }
+  if (snapshot.gradientTransformSource.has_value()) {
+    snapshot.attributes.emplace_back(xml::XMLQualifiedName("gradientTransform"),
+                                     std::string(std::string_view(*snapshot.gradientTransformSource)));
   }
 }
 
@@ -241,20 +367,22 @@ GradientSnapshot SnapshotGradient(const PaintServerUsageIndex::TemplateChain& ch
   GradientSnapshot snapshot{
       .gradient = gradient, .type = gradient.type(), .attributes = CopiedAttributes(gradient)};
   for (const std::string_view name : kSharedTemplateAttributes) {
-    AddInheritedAttribute(snapshot, chain.gradients, name, /*requireSameType=*/false);
+    AddInheritedEnumAttribute(snapshot, chain.gradients, name);
   }
-  const bool linear = snapshot.type == svg::ElementType::LinearGradient;
-  for (const std::string_view name : linear
-                                         ? std::span<const std::string_view>(kLinearAttributes)
-                                         : std::span<const std::string_view>(kRadialAttributes)) {
-    AddInheritedAttribute(snapshot, chain.gradients, name, /*requireSameType=*/true);
-  }
-  for (const svg::SVGElement& link : chain.gradients) {
-    snapshot.stops = StopChildren(link);
-    if (!snapshot.stops.empty()) {
-      break;
+  // Geometry passes only between gradients of the same kind.
+  std::vector<svg::SVGElement> sameKind;
+  std::copy_if(chain.gradients.begin(), chain.gradients.end(), std::back_inserter(sameKind),
+               [&snapshot](const svg::SVGElement& link) { return link.type() == snapshot.type; });
+  if (snapshot.type == svg::ElementType::LinearGradient) {
+    for (const auto& entry : kLinearLengths) {
+      AddInheritedLength(snapshot, sameKind, entry.first);
+    }
+  } else {
+    for (const auto& entry : kRadialLengths) {
+      AddInheritedLength(snapshot, sameKind, entry.first);
     }
   }
+  snapshot.stops = EffectiveStops(chain.gradients);
   snapshot.stopValues = ReadStopValues(snapshot.stops);
   ReadUnitsAndTransform(snapshot, chain.gradients);
   return snapshot;
@@ -502,7 +630,7 @@ public:
   }
 
   /// Group the target elements by the gradient they show, and decide which groups need a copy.
-  [[nodiscard]] std::vector<GradientPlan> planGradients() const {
+  [[nodiscard]] std::vector<GradientPlan> planGradients() {
     std::vector<GradientPlan> plans;
     for (const ElementPaint& element : paint_.elements) {
       if (!element.gradient.has_value()) {
@@ -526,7 +654,11 @@ public:
       return WritableGradient{plan.snapshot, plan.snapshot.gradient, plan.snapshot.stops};
     }
     const std::string id = allocateId(CopyIdBase(plan));
-    InsertedGradient inserted = insertGradient(plan.snapshot.type, id, plan.snapshot.attributes,
+    AttributeList attributes = plan.snapshot.attributes;
+    if (plan.snapshot.cssTransform) {
+      SetInlineTransform(attributes, plan.snapshot.userFromGradient);
+    }
+    InsertedGradient inserted = insertGradient(plan.snapshot.type, id, attributes,
                                                FlattenedStops(plan.snapshot, newStopTarget()));
     for (const svg::SVGElement& element : plan.elements) {
       repoint(element, PaintUrl(id));
@@ -583,6 +715,23 @@ public:
     }
   }
 
+  /**
+   * Write \p userFromGradient as \p gradient's inline `transform`, pivoted about the origin, which
+   * wins over normal stylesheet rules and the `gradientTransform` attribute it replaces.
+   */
+  void writeInlineTransform(const svg::SVGElement& gradient, const Transform2d& userFromGradient) {
+    const std::string transform = CssMatrix(userFromGradient);
+    const std::array<std::pair<std::string_view, std::string_view>, 2> declarations{
+        {{"transform", transform}, {"transform-origin", kZeroOrigin}}};
+    if (!app_.setStylePropertiesOnElement(gradient, declarations)) {
+      // The inline style could not be merged; leave the gradient's transform as it is.
+      return;
+    }
+    queued_ = true;
+    removeAttribute(gradient, "gradientTransform");
+    removeAttribute(gradient, "transform-origin");
+  }
+
   /// Queue a raw command that belongs to this session's undo entry.
   void apply(EditorCommand command) {
     app_.applyMutation(std::move(command));
@@ -630,13 +779,16 @@ public:
   }
 
 private:
-  GradientPlan planGradient(const svg::SVGElement& gradient, const svg::SVGElement& element) const {
+  GradientPlan planGradient(const svg::SVGElement& gradient, const svg::SVGElement& element) {
     const PaintServerUsageIndex::TemplateChain chain = index_.templateChain(gradient);
     const GradientUsers users = index_.usersOf(gradient);
     const bool foreignUser =
         std::any_of(users.users.begin(), users.users.end(),
                     [this](const GradientUser& user) { return !members_.contains(user); });
     GradientSnapshot snapshot = SnapshotGradient(chain);
+    snapshot.cssTransform = cssMayTransform(chain.gradients);
+    snapshot.importantTransform = ruleDeclares(gradient, "transform", /*importantOnly=*/true) ||
+                                  ruleDeclares(gradient, "transform-origin", /*importantOnly=*/true);
     const bool animated = IsAnimatedGradient(chain.gradients, snapshot);
     return GradientPlan{
         .snapshot = std::move(snapshot),
@@ -749,7 +901,12 @@ private:
   }
 
   /// Declared property names of every author stylesheet rule, keyed by stylesheet and index.
-  using RuleNames = std::map<std::pair<Entity, std::size_t>, std::vector<std::string>>;
+  /// A property a stylesheet rule declares, and whether it is `!important`.
+  struct RuleName {
+    std::string name;
+    bool important = false;
+  };
+  using RuleNames = std::map<std::pair<Entity, std::size_t>, std::vector<RuleName>>;
 
   const RuleNames& ruleNames() {
     if (!ruleNames_.has_value()) {
@@ -757,20 +914,26 @@ private:
       for (const svg::SVGStylesheetRule& rule : svg::CollectStylesheetRules(document_)) {
         auto& names = (*ruleNames_)[{rule.stylesheetEntity, rule.ruleIndex}];
         for (const svg::SVGStylesheetDeclaration& entry : rule.declarations) {
-          names.emplace_back(std::string_view(entry.declaration.name));
+          names.push_back({std::string(std::string_view(entry.declaration.name)),
+                           entry.declaration.important});
         }
       }
     }
     return *ruleNames_;
   }
 
-  static bool NamesInclude(const std::vector<std::string>& names, std::string_view name) {
-    return std::any_of(names.begin(), names.end(), [name](const std::string& candidate) {
-      return StringUtils::Equals<StringComparison::IgnoreCase>(candidate, name);
+  static bool NamesInclude(const std::vector<RuleName>& names, std::string_view name,
+                           bool importantOnly = false) {
+    return std::any_of(names.begin(), names.end(), [name, importantOnly](const RuleName& candidate) {
+      return (candidate.important || !importantOnly) &&
+             StringUtils::Equals<StringComparison::IgnoreCase>(candidate.name, name);
     });
   }
 
-  bool ruleDeclares(const svg::SVGElement& element, std::string_view name) {
+  /// Whether a stylesheet rule matching \p element declares \p name, `!important` when
+  /// \p importantOnly.
+  bool ruleDeclares(const svg::SVGElement& element, std::string_view name,
+                    bool importantOnly = false) {
     const RuleNames& rules = ruleNames();
     if (rules.empty()) {
       return false;
@@ -778,11 +941,23 @@ private:
     for (const svg::SVGMatchedStyleRule& match :
          svg::CollectMatchedStyleRules(element, /*includeDeclarations=*/false)) {
       const auto found = rules.find({match.stylesheetEntity, match.ruleIndex});
-      if (found != rules.end() && NamesInclude(found->second, name)) {
+      if (found != rules.end() && NamesInclude(found->second, name, importantOnly)) {
         return true;
       }
     }
     return false;
+  }
+
+  /// Whether CSS may set the transform of the gradient of \p chain, or of a copy of it, which may
+  /// match any rule.
+  bool cssMayTransform(std::span<const svg::SVGElement> chain) {
+    if (anyRuleDeclares("transform") || anyRuleDeclares("transform-origin")) {
+      return true;
+    }
+    return std::any_of(chain.begin(), chain.end(), [this](const svg::SVGElement& gradient) {
+      return styleDeclares(gradient, "transform") || styleDeclares(gradient, "transform-origin") ||
+             gradient.getAttribute("transform-origin").has_value();
+    });
   }
 
   /// Whether any stylesheet rule declares \p name, whatever it matches.
@@ -870,7 +1045,15 @@ struct GradientEdit {
   /// written. Absent means always.
   std::function<bool(const GradientSnapshot&)> changes;
   std::function<void(PaintEditSession&, const WritableGradient&)> apply;  ///< Queue the edit.
+  bool writesTransform = false;  ///< Whether \ref apply writes the gradient transform.
 };
+
+/// Whether \p edit cannot be applied faithfully to \p plan: a copy cannot carry animations, and
+/// an `!important` rule overrides any transform written.
+bool BlocksEdit(const GradientEdit& edit, const GradientPlan& plan) {
+  return (plan.needsCopy && plan.animated) ||
+         (edit.writesTransform && plan.snapshot.importantTransform);
+}
 
 /// Whether \p app can start a paint edit: a document is loaded and no earlier edit is still
 /// waiting to be applied, since analysis reads the applied document.
@@ -903,7 +1086,7 @@ PaintEditResult EditTargetGradients(EditorApp& app, PaintEditTarget target,
                   [&edit](const GradientPlan& plan) { return !edit.changes(plan.snapshot); });
   }
   if (std::any_of(plans.begin(), plans.end(),
-                  [](const GradientPlan& plan) { return plan.needsCopy && plan.animated; })) {
+                  [&edit](const GradientPlan& plan) { return BlocksEdit(edit, plan); })) {
     return PaintEditResult::ReadOnly;
   }
   for (const GradientPlan& plan : plans) {
@@ -979,6 +1162,10 @@ void ApplyReverse(PaintEditSession& session, const WritableGradient& writable) {
 
 void WriteGradientTransform(PaintEditSession& session, const WritableGradient& writable,
                             const Transform2d& userFromGradient) {
+  if (writable.snapshot.cssTransform) {
+    session.writeInlineTransform(writable.gradient, userFromGradient);
+    return;
+  }
   const RcString value =
       serializeTransformForWriteback(writable.snapshot.gradientTransformSource, userFromGradient);
   if (value.empty()) {
@@ -1269,7 +1456,8 @@ PaintEditResult SetGradientTransform(EditorApp& app, PaintProperty property,
           .apply =
               [userFromGradient](PaintEditSession& session, const WritableGradient& writable) {
                 WriteGradientTransform(session, writable, userFromGradient);
-              }});
+              },
+          .writesTransform = true});
 }
 
 PaintEditResult SetGradientSpreadMethod(EditorApp& app, PaintProperty property,
@@ -1294,7 +1482,8 @@ PaintEditResult RemapGradientForElement(EditorApp& app, const svg::SVGElement& e
                                         PaintProperty property,
                                         const Transform2d& newLocalFromOldLocal) {
   // Checked here so that pending edits are not mistaken below for an element without a gradient.
-  if (!CanStartEdit(app)) {
+  // Only a shape's own geometry defines the box an `objectBoundingBox` gradient follows.
+  if (!CanStartEdit(app) || !element.isa<svg::SVGGeometryElement>()) {
     return PaintEditResult::InvalidRequest;
   }
   const auto remapped = [element, newLocalFromOldLocal](
@@ -1318,7 +1507,8 @@ PaintEditResult RemapGradientForElement(EditorApp& app, const svg::SVGElement& e
                    .apply =
                        [remapped](PaintEditSession& session, const WritableGradient& writable) {
                          WriteGradientTransform(session, writable, *remapped(writable.snapshot));
-                       }});
+                       },
+                   .writesTransform = true});
   // An element without a gradient paint has nothing to keep attached.
   return result == PaintEditResult::InvalidRequest && app.hasDocument() ? PaintEditResult::NoChange
                                                                         : result;

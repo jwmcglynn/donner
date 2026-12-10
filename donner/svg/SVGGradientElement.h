@@ -111,6 +111,16 @@ public:
   Transform2d gradientTransform() const;
 
   /**
+   * The element's own transform as the renderer applies it: the `gradientTransform` attribute or a
+   * CSS `transform`, pivoted about `transform-origin`, mapping gradient coordinates to the user
+   * space of the painted element.
+   *
+   * @return The transform, or `std::nullopt` when the element authors none, in which case it
+   *   inherits the transform of its `href` template.
+   */
+  std::optional<Transform2d> authoredGradientTransform() const;
+
+  /**
    * `spreadMethod` attribute to specify how to fill the area outside the gradient.
    *
    * The default is \ref GradientSpreadMethod::Pad, which fills with the start or end color.

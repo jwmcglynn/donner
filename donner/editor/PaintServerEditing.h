@@ -172,7 +172,12 @@ PaintEditResult SetRadialGradientGeometry(EditorApp& app, PaintProperty property
                                           const RadialGradientGeometry& geometry);
 
 /**
- * Set `gradientTransform`. The identity removes the attribute.
+ * Set the gradient transform. It is written to `gradientTransform`, where the identity removes the
+ * attribute, unless CSS may style the transform (a stylesheet rule declares `transform` or
+ * `transform-origin`, or the gradient's inline style or `transform-origin` attribute does); then
+ * it is written as an inline `transform` with a zero `transform-origin`, which overrides normal
+ * rules. Returns \ref PaintEditResult::ReadOnly when an `!important` rule sets the transform or
+ * its origin, since no write could take effect.
  *
  * @param app Editor whose selection is the edit target.
  * @param property Active paint property.
@@ -198,7 +203,11 @@ PaintEditResult SetGradientSpreadMethod(EditorApp& app, PaintProperty property,
  * The edit target is \p element alone, so a gradient shared with any other user is forked first.
  * For `objectBoundingBox` units the new bounding box is taken to be the axis-aligned bounds of the
  * mapped current bounds, which is exact for the translations and scales that geometry edits write.
- * Elements whose paint is not a gradient are left unchanged.
+ * Elements whose paint is not a gradient are left unchanged. The transform is written as by
+ * \ref SetGradientTransform, including its read-only case.
+ *
+ * Only geometry elements (shapes and paths) are supported, since their own geometry defines the
+ * bounding box; any other element returns \ref PaintEditResult::InvalidRequest.
  *
  * @param app Editor that owns \p element.
  * @param element Element whose geometry is changing.

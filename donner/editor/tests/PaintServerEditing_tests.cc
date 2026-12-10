@@ -819,7 +819,7 @@ TEST_F(PaintServerEditingTest, GradientTransformOverridesANormalStylesheetRule) 
 
 TEST_F(PaintServerEditingTest, GradientTransformUnderAnImportantRuleIsReadOnly) {
   load(Document(R"svg(<style>#g { transform: rotate(30deg) !important }</style>)svg"
-                R"svg(<defs><linearGradient id="g">)svg" +
+                R"svg(<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="40">)svg" +
                 std::string(kTwoStops) +
                 R"svg(</linearGradient></defs>)svg"
                 R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"));

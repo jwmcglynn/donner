@@ -17,6 +17,15 @@ namespace donner::svg::components {
  * @ingroup ecs_systems
  * @see https://www.w3.org/TR/SVG2/pservers.html
  */
+/**
+ * Whether the paint server \p source authors its own transform, through its `gradientTransform` or
+ * `patternTransform` attribute or a CSS `transform`. A paint server that does not inherits the
+ * transform of its `href` template. The computed style of \p source must be current.
+ *
+ * @param source Paint server entity.
+ */
+bool HasAuthoredPaintTransform(EntityHandle source);
+
 class PaintSystem {
 public:
   /**
