@@ -4562,6 +4562,43 @@ TEST(EditorAppTest, AddLayerSkipsIdsAlreadyInUse) {
   EXPECT_THAT(RootChildIds(app), ::testing::ElementsAre("art", "layer-3"));
 }
 
+TEST(EditorAppTest, AddLayerSkipsIdsThatDanglingReferencesName) {
+  struct Case {
+    const char* name;
+    const char* svg;
+  };
+  // None of these documents has a `<g>` child, so the first candidate is `layer-1`, which each one
+  // references without defining. Taking it would silently bind the new layer to that reference.
+  const Case cases[] = {
+      {"use href", R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+          <use id="ref" href="#layer-1"/></svg>)svg"},
+      {"xlink:href", R"svg(<svg xmlns="http://www.w3.org/2000/svg"
+          xmlns:xlink="http://www.w3.org/1999/xlink"><use id="ref" xlink:href="#layer-1"/></svg>)svg"},
+      {"presentation attribute url()", R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+          <rect id="ref" width="4" height="4" fill="url(#layer-1)"/></svg>)svg"},
+      {"style attribute url()", R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+          <rect id="ref" width="4" height="4" style="clip-path: url(#layer-1)"/></svg>)svg"},
+      {"stylesheet id selector", R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+          <style>#layer-1 { fill: red; }</style><rect id="ref" width="4" height="4"/></svg>)svg"},
+      {"stylesheet url()", R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+          <style>rect { mask: url(#layer-1); }</style><rect id="ref" width="4" height="4"/></svg>)svg"},
+      {"animation syncbase", R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+          <rect id="ref" width="4" height="4"><animate attributeName="x" to="5" dur="1s"
+              begin="layer-1.end"/></rect></svg>)svg"},
+  };
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(testCase.svg));
+
+    const std::optional<svg::SVGElement> layer = app.addLayer();
+    ASSERT_TRUE(layer.has_value());
+    ASSERT_TRUE(app.flushFrame());
+
+    EXPECT_EQ(layer->id(), "layer-2");
+  }
+}
+
 TEST(EditorAppTest, DuplicateCopiesAboveTheOriginalAndRepointsInternalReferences) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
