@@ -125,7 +125,8 @@ TEST(ElementDependentsTest, FeImageTextPathAndGradientTemplateHrefsCount) {
 TEST(ElementDependentsTest, AnimationSyncbaseAndEventBaseIdsCount) {
   constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
-      <rect id="target" width="10" height="10">
+      <rect id="target" width="10" height="10"/>
+      <rect width="10" height="10">
         <animate id="first" attributeName="x" to="5" dur="1s"/>
       </rect>
       <rect width="10" height="10">
