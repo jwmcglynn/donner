@@ -143,8 +143,8 @@ MATCHER_P2(TracesSameCurveAs, expectedPathData, tolerance,
     return false;
   }
 
-  const double distance = std::max(MaxDistanceFrom(actual, expected),
-                                   MaxDistanceFrom(expected, actual));
+  const double distance =
+      std::max(MaxDistanceFrom(actual, expected), MaxDistanceFrom(expected, actual));
   *result_listener << "whose largest distance from the expected curve is " << distance;
   return distance <= tolerance;
 }

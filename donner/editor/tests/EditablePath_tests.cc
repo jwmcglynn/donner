@@ -16,8 +16,8 @@ namespace {
 
 using ::testing::DoubleNear;
 using ::testing::ElementsAre;
-using ::testing::Field;
 using ::testing::Eq;
+using ::testing::Field;
 using ::testing::Optional;
 using ::testing::SizeIs;
 
@@ -102,8 +102,7 @@ TEST(EditablePathTest, SingleSegmentLoopKeepsItsCurve) {
 }
 
 TEST(EditablePathTest, ExplicitStraightCloseFoldsIntoZ) {
-  EXPECT_THAT(RoundTrip("M 0 0 L 10 0 L 10 10 L 0 0 Z"),
-              Eq("M 0 0 L 10 0 L 10 10 Z"));
+  EXPECT_THAT(RoundTrip("M 0 0 L 10 0 L 10 10 L 0 0 Z"), Eq("M 0 0 L 10 0 L 10 10 Z"));
 }
 
 TEST(EditablePathTest, ParsesMultipleSubpaths) {
