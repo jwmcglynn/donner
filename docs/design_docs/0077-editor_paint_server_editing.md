@@ -95,7 +95,13 @@ editor uses for focus views. For every element it records:
 `usersOf(gradient)` returns direct users plus, transitively, users of every gradient that inherits
 from it through `href`. Revisiting a gradient during that closure is a cycle and makes the result
 incomplete. When the walk exceeds its budget, the whole index is incomplete and every query
-reports "users unknown".
+reports "users unknown". Matching an element against the stylesheet is charged one unit per rule,
+and is skipped entirely when no rule declares `fill` or `stroke`.
+
+Some references belong to no single element: a stylesheet declaration names a gradient whether or
+not its selector matches anything now (it may match later, for example under `:hover`), and an
+animation can retarget a gradient's `href`. The index reports gradients named that way as
+**pinned**.
 
 ### Edit target and classification
 
@@ -117,17 +123,27 @@ A reference to a missing element classifies as its fallback color, or none.
 
 An operation groups target elements by the gradient they show. For each gradient:
 
-- If every user of the gradient is in the edit target and the gradient has no `href` template, the
-  operation edits it in place.
+- If every user of the gradient is in the edit target, the gradient has no `href` template, and it
+  is not pinned, the operation edits it in place.
 - Otherwise the operation forks it: it flattens the template chain into a self-contained gradient
   (its own stops, geometry, units, spread, and transform, with no `href`), inserts it into the root
   `<defs>` (created if missing) under a collision-checked readable id such as `shape-fill`, and
-  repoints only the target elements to it through inline style. The original gradient is untouched.
+  repoints only the target elements to it through inline style. Copied stops carry their computed
+  color and opacity as attributes, so the copy renders the same even when the original's stops
+  were styled by rules keyed on the original, `currentColor`, or inheritance. The original gradient
+  is untouched. A copy cannot reproduce animations on the gradient or its stops, so an edit that
+  would copy an animated gradient is refused as read-only.
 
 `href` and animation users are never in the edit target, so a gradient that is a template or an
 animation value always forks. A stylesheet rule user is never rewritten; the target element gets an
 inline style that overrides the rule. A forked gradient whose last user moved away is deleted in the
-same undo step, as is any template that only it used.
+same undo step, as is any template that only it used. Nothing is deleted when the index is
+incomplete, and a pinned gradient is never deleted.
+
+An edit whose result equals the current value (the same color, spread, transform, offset, or
+geometry) neither copies nor writes the gradient, so documents do not accumulate needless copies.
+An element that a `<use>` instance references is edited like any other element, and its instances
+show the edit, as they show every other change to that element.
 
 | Situation | Result |
 | --- | --- |
@@ -143,22 +159,25 @@ same undo step, as is any template that only it used.
 | Paint inside a `<use>` definition | Read-only from the instance. |
 | Geometry remap on a shared gradient | Forks first. |
 | Last user dropped | Gradient removed; undo restores it. |
-| Reference cycle or over-budget fan-out | Read-only. |
+| Reference cycle or over-budget fan-out | Read-only; nothing is deleted. |
+| Gradient named by a stylesheet rule that matches nothing, or by an animated `href` | Forks; never deleted. |
 
 ### Operations
 
 All operations live in `donner/editor/PaintServerEditing.h`, take the `EditorApp`, and return
 `Applied`, `NoChange`, `ReadOnly`, or `InvalidRequest`. Every applied operation records exactly one
-whole-document undo entry.
+whole-document undo entry. Analysis reads the applied document, so an operation is refused with
+`InvalidRequest` while an earlier edit is still waiting to be applied.
 
 - `SetPaintType`: none, solid, linear, or radial. A new gradient uses `userSpaceOnUse` in the
   element's local space, spanning its local bounds (horizontal for linear, centered for radial),
   one per selected element. Stops come from the previous gradient when switching type, otherwise
   from the previous color fading to white (black for light colors).
 - Stop operations (`AddGradientStop`, `MoveGradientStop`, `RemoveGradientStop`,
-  `SetGradientStopColor`, `SetGradientStopOpacity`, `ReverseGradient`) keep at least two stops and
-  write each stop property where the stop declares it (inline style or attribute) so the new value
-  wins the cascade.
+  `SetGradientStopColor`, `SetGradientStopOpacity`, `ReverseGradient`) keep at least two stops. A
+  stop edited in place gets the new value in its inline style when its inline style or a stylesheet
+  rule declares the property, so the value overrides any normal declaration (an `!important` stop
+  rule still wins); otherwise the value goes in the presentation attribute.
 - Geometry operations (`SetLinearGradientEndpoints`, `SetRadialGradientGeometry`,
   `SetGradientTransform`, `SetGradientSpreadMethod`) write values in the gradient's own units.
 - `RemapGradientForElement` keeps a gradient visually attached to an element whose local geometry
@@ -168,9 +187,11 @@ whole-document undo entry.
 
 ## Security and Privacy
 
-Documents are untrusted input. The users query is bounded by the existing focus traversal limits
-(work, depth, and element count), detects `href` cycles, and degrades to read-only rather than
-running unbounded. No operation follows external references; they are read-only. All writes go
+Documents are untrusted input. The users query charges element visits, references, animation
+values, and stylesheet matching against the editor's focus traversal work budget, bounds template
+chains by the focus traversal depth limit, detects `href` cycles, and degrades to read-only rather
+than running unbounded. Users are looked up through a gradient-to-references map, so the `href`
+closure is linear in the references it visits. No operation follows external references; they are read-only. All writes go
 through DOM APIs and the editor command queue, never source string surgery.
 
 ## Testing and Validation
@@ -178,7 +199,8 @@ through DOM APIs and the editor command queue, never source string surgery.
 `//donner/editor/tests:paint_server_editing_tests` drives every operation through `EditorApp` the
 way tool tests do:
 
-- One named test per row of the sharing rule table.
+- One named test per row of the sharing rule table, plus tests for computed stop copies, refused
+  copies of animated gradients, unchanged values, and a second edit before the first is applied.
 - Undo and redo round trips that assert the exact document source before and after.
 - Reopen-and-render equality for created and forked gradients, and a comparison of a created
   gradient against a hand-written equivalent, using the canonical bitmap comparison with identity
