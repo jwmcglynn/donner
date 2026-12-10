@@ -752,6 +752,11 @@ bool LayersPanel::handleGroupSelection(EditorApp& app, bool ungroup) {
   return queued;
 }
 
+bool LayersPanel::hasKeyboardFocus() const {
+  return hasKeyboardFocus_ && ImGui::GetCurrentContext() != nullptr &&
+         ImGui::GetFrameCount() - keyboardFocusFrame_ <= 1;
+}
+
 void LayersPanel::openRowContextMenu(std::uint64_t stableId) {
   contextMenuOpenRequest_ = stableId;
 }
@@ -793,6 +798,7 @@ void LayersPanel::handlePanelKeys(EditorApp* liveApp) {
   // footer themselves have focus and no confirmation is waiting, so menu and dialog keys stay
   // with the popup.
   hasKeyboardFocus_ = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+  keyboardFocusFrame_ = ImGui::GetFrameCount();
   const bool panelKeysActive =
       liveApp != nullptr && !renamingStableId_.has_value() && !pendingDeletePrompt_.has_value() &&
       !ImGui::GetIO().WantTextInput &&

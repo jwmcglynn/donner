@@ -3026,6 +3026,24 @@ TEST_F(LayersPanelImGuiTest, DeleteAndBackspaceDeleteTheSelectionWhenThePanelHas
   EXPECT_EQ(app.undoTimeline().entryCount(), 2u);
 }
 
+TEST_F(LayersPanelImGuiTest, KeyboardFocusLapsesWhenThePanelIsNotDrawn) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+
+  ASSERT_TRUE(RenderFocusedFrame(panel, &app).hadKeyboardFocus);
+  EXPECT_TRUE(panel.hasKeyboardFocus());
+
+  // Two frames that do not draw the panel, as when another compact sheet replaces it.
+  for (int frame = 0; frame < 2; ++frame) {
+    ImGui::NewFrame();
+    ImGui::Render();
+  }
+  EXPECT_FALSE(panel.hasKeyboardFocus())
+      << "a panel that is not drawn must not hold back the canvas Delete shortcut";
+}
+
 TEST_F(LayersPanelImGuiTest, DeleteKeyRefusesLockedRowsWithTheFlashRequest) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kSvg));

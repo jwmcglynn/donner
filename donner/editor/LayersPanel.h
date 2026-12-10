@@ -406,10 +406,11 @@ public:
   /// Footer button layout from the most recent \ref render, or `std::nullopt` before the first.
   [[nodiscard]] const std::optional<FooterLayout>& footerLayout() const { return footerLayout_; }
 
-  /// Whether the panel (its rows, footer, or one of its popups) had keyboard focus in the most
-  /// recent \ref render. The shell skips its own Delete shortcut while this is true, because the
-  /// panel handles the key itself.
-  [[nodiscard]] bool hasKeyboardFocus() const { return hasKeyboardFocus_; }
+  /// Whether the panel (its rows, footer, or one of its popups) had keyboard focus when it last
+  /// rendered, in this ImGui frame or the one before. A panel that is not being drawn (for example
+  /// behind another compact sheet) never reports focus. The shell skips its own Delete shortcut
+  /// while this is true, because the panel handles the key itself.
+  [[nodiscard]] bool hasKeyboardFocus() const;
 
   /// The locked element a refused panel edit wants flashed, if any. Consumes the request. The
   /// shell forwards it to the canvas rejection flash, which also flashes the row.
@@ -583,8 +584,9 @@ private:
   std::optional<std::uint64_t> contextMenuStableId_;
   /// Footer button layout from the most recent render.
   std::optional<FooterLayout> footerLayout_;
-  /// Whether the panel had keyboard focus in the most recent render.
+  /// Whether the panel had keyboard focus in the most recent render, and that render's ImGui frame.
   bool hasKeyboardFocus_ = false;
+  int keyboardFocusFrame_ = -1;
 };
 
 }  // namespace donner::editor
