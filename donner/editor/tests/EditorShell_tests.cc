@@ -1881,9 +1881,8 @@ public:
   }
 
   static void SeedBoneRigDraft(EditorShell& shell) {
-    shell.boneRigDraft_ = BoneRigDraft{.startDoc = Vector2d(10.0, 10.0),
-                                       .endDoc = Vector2d(30.0, 10.0),
-                                       .active = true};
+    shell.boneRigDraft_ = BoneRigDraft{
+        .startDoc = Vector2d(10.0, 10.0), .endDoc = Vector2d(30.0, 10.0), .active = true};
   }
 
   static bool HasBoneRigDraft(const EditorShell& shell) { return shell.boneRigDraft_.has_value(); }

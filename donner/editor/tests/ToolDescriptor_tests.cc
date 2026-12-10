@@ -56,7 +56,8 @@ TEST(ToolDescriptor, NamesAndShortcutsArePinned) {
     names.push_back(descriptor.displayName);
     shortcuts.push_back(descriptor.shortcut);
   }
-  EXPECT_THAT(names, ElementsAre("Selection", "X-ray Selection", "Pen", "Type", "Eyedropper", "Bone"));
+  EXPECT_THAT(names,
+              ElementsAre("Selection", "X-ray Selection", "Pen", "Type", "Eyedropper", "Bone"));
   EXPECT_THAT(shortcuts, ElementsAre('V', 'A', 'P', 'T', 'I', 'B'));
 }
 
