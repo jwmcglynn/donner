@@ -787,10 +787,13 @@ TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsInsertsCopiesThatFollowTheirO
 
   EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<g id="art_copy">)"));
   EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<linearGradient id="inside_copy")"));
-  EXPECT_THAT(std::string(document.source()),
-              HasSubstr(R"x(id="r_copy" fill="url(#inside_copy)" stroke="url(#outside)")x"));
-  ASSERT_TRUE(document.querySelector("#r_copy").has_value());
-  EXPECT_EQ(document.querySelector("#r_copy")->type(), svg::ElementType::Rect);
+  const std::optional<svg::SVGElement> copiedRect = document.querySelector("#r_copy");
+  ASSERT_TRUE(copiedRect.has_value());
+  EXPECT_EQ(copiedRect->type(), svg::ElementType::Rect);
+  EXPECT_EQ(copiedRect->getAttribute("fill"), RcString("url(#inside_copy)"))
+      << "a reference to an id inside the copy follows the copy";
+  EXPECT_EQ(copiedRect->getAttribute("stroke"), RcString("url(#outside)"))
+      << "a reference to an element outside the copy stays";
 }
 
 TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsNeverGivesTwoCopiesTheSameId) {
