@@ -590,6 +590,7 @@ donner_cc_library(
     hdrs = ["ShapeClipboardCommands.h"],
     deps = [
         ":editor_parse_options",
+        ":element_dependents",
         ":shape_clipboard_payload",
         "//donner/base",
         "//donner/base/xml",

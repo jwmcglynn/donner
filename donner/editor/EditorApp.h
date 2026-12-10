@@ -349,12 +349,16 @@ public:
    * until no element defines the id and no reference or stylesheet selector names it. The new
    * layer is selected once the edit applies; the edit is one undo step.
    *
-   * @param referenceScanLimits Limits for the scan for ids that references and selectors name.
-   *   Ids that elements define are always read in full; only that reference scan is bounded.
-   * @return The new layer element, or \c std::nullopt when there is no source-backed document or
-   *   the editing root is locked.
+   * @param referenceScanLimits Limits for the scan for ids that references name. Ids that
+   *   elements define and stylesheet selectors are always read in full; when the reference scan
+   *   stops at a limit, the layer is refused, since an unscanned reference could name its id.
+   * @param refusalReason When non-null, receives a user-facing reason for a refusal caused by an
+   *   incomplete reference scan.
+   * @return The new layer element, or \c std::nullopt when there is no source-backed document, the
+   *   editing root is locked, or the reference scan is incomplete.
    */
-  std::optional<svg::SVGElement> addLayer(const DependentScanLimits& referenceScanLimits = {});
+  std::optional<svg::SVGElement> addLayer(const DependentScanLimits& referenceScanLimits = {},
+                                          std::string* refusalReason = nullptr);
 
   /**
    * Duplicate each selected element directly above itself in paint order, as one undo step. Ids
@@ -363,10 +367,14 @@ public:
    * whose ancestor is also selected is copied only as part of that ancestor. The copies are
    * selected once the edit applies.
    *
+   * @param referenceScanLimits Limits for the scan for ids that references name; when it stops
+   *   at a limit, nothing is duplicated (see `CloneElementsWithUniqueIds`).
+   * @param refusalReason When non-null, receives a user-facing reason for that refusal.
    * @return false, with nothing changed, when the selection is empty, holds the document root or
-   *   a locked element, or the document is not source-backed.
+   *   a locked element, the document is not source-backed, or the reference scan is incomplete.
    */
-  bool duplicateSelection();
+  bool duplicateSelection(const DependentScanLimits& referenceScanLimits = {},
+                          std::string* refusalReason = nullptr);
 
   /**
    * Rename the single selected element's `id` to @p newId, updating every

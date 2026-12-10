@@ -14,6 +14,7 @@
 #include "donner/base/ParseDiagnostic.h"
 #include "donner/editor/CompositedPresentation.h"
 #include "donner/editor/EditorApp.h"
+#include "donner/editor/ElementDependents.h"
 #include "donner/editor/PenTool.h"
 #include "donner/editor/RenderWorker.h"
 #include "donner/editor/SelectTool.h"
@@ -298,6 +299,8 @@ private:
   SidebarPresenter inspector_;
   /// Active canvas tool; always one with a \ref ToolDescriptor::replayName.
   ToolId activeReplayTool_ = ToolId::Select;
+  /// Work limits for `layer_command`'s reference scans (dependent counts and new ids).
+  DependentScanLimits layerScanLimits_;
   svg::Renderer renderer_;
   RenderWorker renderWorker_;
   CompositedPresentation displayPresentation_;

@@ -229,6 +229,22 @@ TEST(ElementDependentsTest, StylesheetPaintAndMarkerReferencesThatDifferFromTheP
   }
 }
 
+TEST(ElementDependentsTest, CollectReferencedIdsReadsDefinedIdsAndStylesheetsInFull) {
+  // The scan visits siblings last to first, so a two-element limit stops before the first two
+  // children; their id and their stylesheet are still read, but the reference is not.
+  svg::SVGDocument document = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>#selected { fill: red }</style>
+      <use id="first" href="#dangling"/>
+      <rect width="1" height="1"/><rect width="1" height="1"/>
+    </svg>)svg");
+  const ReferencedIds ids = CollectReferencedIds(document, {.maxElements = 2});
+  EXPECT_FALSE(ids.complete);
+  EXPECT_TRUE(ids.names("first")) << "defined ids are read in full";
+  EXPECT_TRUE(ids.names("selected")) << "stylesheets are read in full";
+  EXPECT_FALSE(ids.names("dangling")) << "references past the limit are not read";
+}
+
 TEST(ElementDependentsTest, ExceedingTheCssComponentLimitReportsAnIncompleteCount) {
   constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">

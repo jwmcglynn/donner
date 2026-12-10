@@ -466,9 +466,12 @@ ToolCallResult EditorControlSession::layerCommand(const json& arguments) {
   LayersPanel layersPanel;
   layersPanel.setToolSessionHooks(
       {.isLive = [this] { return toolSessionIsLive(); }, .end = [this] { endLiveToolSession(); }});
+  layersPanel.setDependentScanLimits(layerScanLimits_);
   layersPanel.refreshSnapshot(app_);
   json dependentsJson = nullptr;
   std::string status = RunLayerAction(app_, layersPanel, args, &dependentsJson);
+  const json reasonJson =
+      layersPanel.refusalNotice().empty() ? json(nullptr) : json(layersPanel.refusalNotice());
   json lockedElementJson = nullptr;
   layersPanel.forwardLockedRejectionRequest([&](const svg::SVGElement& locked) {
     status = "refused_locked";
@@ -490,6 +493,7 @@ ToolCallResult EditorControlSession::layerCommand(const json& arguments) {
       {"mutation_queued", mutationQueued},
       {"dependents", std::move(dependentsJson)},
       {"locked_element_id", std::move(lockedElementJson)},
+      {"reason", reasonJson},
       {"selected_ids", SelectedIdsJson(app_)},
       {"source", sourceStateJson()},
   };

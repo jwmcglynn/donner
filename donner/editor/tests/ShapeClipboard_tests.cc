@@ -850,8 +850,24 @@ TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsSkipsIdsThatReferencesOrSelec
   ASSERT_EQ(copies.size(), 1u);
   ASSERT_TRUE(document.insertElement(document.svgElement(), copies.front()).applied);
 
-  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<rect id="r_copy3")"))
+  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(id="r_copy3")"))
       << "the dangling <use> and the #r_copy2 rule would otherwise capture the copy";
+}
+
+TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsRefusesWhenTheReferenceScanIsIncomplete) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <rect id="r" width="10" height="10"/>
+  <rect width="10" height="10"/>
+</svg>)svg");
+  const std::vector<svg::SVGElement> originals = Select(document, {"r"});
+  Registry& registry = *document.svgElement().entityHandle().registry();
+  const std::size_t entitiesBefore = registry.storage<Entity>().size();
+
+  std::string reason;
+  EXPECT_THAT(CloneElementsWithUniqueIds(document, originals, {.maxElements = 1}, &reason),
+              ::testing::IsEmpty());
+  EXPECT_THAT(reason, HasSubstr("too large"));
+  EXPECT_EQ(registry.storage<Entity>().size(), entitiesBefore) << "nothing is created";
 }
 
 TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsNeverGivesTwoCopiesTheSameId) {

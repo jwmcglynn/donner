@@ -417,12 +417,18 @@ public:
 
   /// Add an empty layer through `EditorApp::addLayer`. The new layer is selected once the edit
   /// applies, and its inline rename starts as soon as its row appears in a refreshed snapshot.
-  /// Returns false when the layer could not be added.
+  /// Returns false when the layer could not be added; a refusal with a reason (an incomplete
+  /// reference scan) is shown as \ref refusalNotice.
   bool handleAddLayer(EditorApp& app);
 
   /// Duplicate the selection through `EditorApp::duplicateSelection`. Refuses, like
-  /// \ref requestDeleteSelection, when a selected element is locked.
+  /// \ref requestDeleteSelection, when a selected element is locked; a refusal with a reason is
+  /// shown as \ref refusalNotice.
   bool handleDuplicateSelection(EditorApp& app);
+
+  /// Why the last New Layer or Duplicate was refused, shown in the footer; empty when the last one
+  /// applied or no reason was given. Cleared by the next successful edit or delete request.
+  [[nodiscard]] const std::string& refusalNotice() const { return refusalNotice_; }
 
   /// Group (or, with @p ungroup, ungroup) the selection through the editor's group commands when
   /// their availability check allows it.
@@ -564,6 +570,8 @@ private:
 
   /// Draw the delete confirmation dialog while a prompt is pending.
   void renderDeletePrompt(EditorApp* liveApp);
+  /// Draw \ref refusalNotice beside the footer buttons, with the full text as its tooltip.
+  void renderRefusalNotice();
 
   /// Draw the row context menu body for the row at @p rowIndex.
   void renderRowContextMenu(EditorApp* liveApp, std::size_t rowIndex);
@@ -664,6 +672,8 @@ private:
   bool toolSessionOwnsKeyboard_ = false;
   /// Live tool session hooks for deletes. See \ref setToolSessionHooks.
   ToolSessionHooks toolSessionHooks_;
+  /// See \ref refusalNotice.
+  std::string refusalNotice_;
   /// Selection of a delete deferred until the live tool session ends.
   std::optional<std::vector<svg::SVGElement>> deferredDeleteSelection_;
 };

@@ -381,7 +381,12 @@ Each edit is one source-level undo entry whose undo also restores the selection.
   number of `<g>` children of the editing root and skips ids already in use, and ids that a
   reference or selector names even when no element defines them (an `href` or `url(#id)`
   fragment, an animation timing id, or a stylesheet `#id` selector), so a new layer never picks
-  up a dangling reference. The button is disabled, with the reason as its tooltip, when the
+  up a dangling reference. Defined ids and stylesheet selectors are always read in full; the
+  scan of attribute and style references has element, attribute-byte, and CSS-component limits,
+  and when it stops at one New Layer is refused, because an unscanned reference could name any
+  candidate. The refusal shows its reason beside the footer buttons ("This document is too large
+  to check that a new id is unused."), and `layer_command` reports it as `status` "refused" with
+  that `reason`. The button is disabled, with the reason as its tooltip, when the
   document has no editable source. The new layer is
   selected and its inline rename starts as soon as its row appears. Empty `<g>` elements appear as
   group rows so a new layer is visible before it has content.
@@ -393,6 +398,11 @@ Each edit is one source-level undo entry whose undo also restores the selection.
   disabled with that reason as its tooltip, and the copy step checks every element before
   creating any copy, so a refusal leaves nothing behind.
 
+Duplicate picks new ids the same way: never one that an element defines, a reference names, or
+a stylesheet selector names, and it is refused with the same reason when the reference scan is
+incomplete. Paste reserves the referenced ids it finds too, but keeps working when the scan
+stops at a limit, as it did before references were reserved.
+
 Known limitation: stylesheet rules keyed on an id do not follow a duplicate. A copy's ids are
 renamed, so a rule such as `#r { fill: red }`, or `#r rect { ... }` for its descendants, no
 longer matches the copy, which renders with whatever other rules and attributes give it. Paste
@@ -401,6 +411,13 @@ inline style would need a per-selector query for which ids a matched selector de
 would have to cover descendants matched through the id, and would change the cascade (inline
 precedence, `!important`, `@media` conditions, imported sheets without authored text), so it is
 left for a dedicated design.
+
+Known limitation: animation timing references inside a copy keep naming the originals. When a
+copied animation's `begin` or `end` names an element inside the same copy (`begin="r.click"`,
+`begin="a.end"`), the copy's ids are renamed but the timing list is not, so the copied animation
+still follows the original element. Paste behaves the same way. The engine parses timing lists
+but has no serializer to write one back with renamed ids, and rewriting the attribute as text
+is out of scope, so this waits for a timing-list serializer.
 
 The editor control MCP server exposes these as the `layer_command` tool (`add_layer`, `delete`,
 `duplicate` by selector, with `confirm_dependents` to answer the prompt), routed through the same

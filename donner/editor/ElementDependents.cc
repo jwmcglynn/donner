@@ -331,7 +331,7 @@ ReferencedIds CollectReferencedIds(const svg::SVGDocument& document,
     return true;
   };
   std::vector<svg::SVGElement> stack{document.svgElement()};
-  while (!stack.empty() && budget.chargeElement()) {
+  while (!stack.empty()) {
     const svg::SVGElement element = stack.back();
     stack.pop_back();
     if (const RcString id = element.id(); !id.empty()) {
@@ -340,7 +340,10 @@ ReferencedIds CollectReferencedIds(const svg::SVGDocument& document,
     if (element.isa<svg::SVGStyleElement>()) {
       result.stylesheets.push_back(element.cast<svg::SVGStyleElement>());
     }
-    std::ignore = VisitElementFragments(element, collect, budget);
+    // Defined ids and stylesheets are read in full; only the reference scan is bounded.
+    if (!budget.exhausted() && budget.chargeElement()) {
+      std::ignore = VisitElementFragments(element, collect, budget);
+    }
     PushChildren(element, stack);
   }
   result.complete = !budget.exhausted();

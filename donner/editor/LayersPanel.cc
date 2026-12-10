@@ -732,6 +732,7 @@ std::optional<svg::SVGElement> LayersPanel::consumeLockedRejectionRequest() {
 
 LayersPanel::DeleteRequestResult LayersPanel::requestDeleteSelection(EditorApp& app) {
   cancelPendingDelete();
+  refusalNotice_.clear();
   deferredDeleteSelection_.reset();
   if (!selectionActions(app).canDelete) {
     return DeleteRequestResult::NothingToDelete;
@@ -807,6 +808,7 @@ LayersPanel::ActionAvailability LayersPanel::addLayerAvailability(const EditorAp
 }
 
 bool LayersPanel::handleAddLayer(EditorApp& app) {
+  refusalNotice_.clear();
   // A new layer goes under the editing scope or the document root; a lock there refuses it with
   // the same flash as other locked edits.
   if (app.hasDocument()) {
@@ -817,7 +819,9 @@ bool LayersPanel::handleAddLayer(EditorApp& app) {
       return false;
     }
   }
-  const std::optional<svg::SVGElement> layer = app.addLayer();
+  std::string refusal;
+  const std::optional<svg::SVGElement> layer = app.addLayer(dependentScanLimits_, &refusal);
+  refusalNotice_ = std::move(refusal);
   if (!layer.has_value()) {
     return false;
   }
@@ -829,8 +833,14 @@ bool LayersPanel::handleAddLayer(EditorApp& app) {
 }
 
 bool LayersPanel::handleDuplicateSelection(EditorApp& app) {
-  if (!selectionActions(app).duplicate.canApply || refuseIfSelectionLocked(app) ||
-      !app.duplicateSelection()) {
+  refusalNotice_.clear();
+  if (!selectionActions(app).duplicate.canApply || refuseIfSelectionLocked(app)) {
+    return false;
+  }
+  std::string refusal;
+  const bool duplicated = app.duplicateSelection(dependentScanLimits_, &refusal);
+  refusalNotice_ = std::move(refusal);
+  if (!duplicated) {
     return false;
   }
   mutationQueued_ = true;
@@ -1327,7 +1337,23 @@ void LayersPanel::renderFooter(EditorApp* liveApp, const IconTextureProvider& ic
           iconTextureProvider, buttonSize, layout.deleteButton)) {
     std::ignore = requestDeleteSelection(*liveApp);
   }
+  renderRefusalNotice();
   footerLayout_ = layout;
+}
+
+void LayersPanel::renderRefusalNotice() {
+  if (refusalNotice_.empty()) {
+    return;
+  }
+  const EditorTheme& theme = EditorTheme::Active();
+  ImGui::SameLine(0.0f, theme.space2);
+  ImGui::AlignTextToFramePadding();
+  ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(theme.warning));
+  ImGui::TextUnformatted(refusalNotice_.c_str());
+  ImGui::PopStyleColor();
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", refusalNotice_.c_str());
+  }
 }
 
 void LayersPanel::renderDeletePrompt(EditorApp* liveApp) {

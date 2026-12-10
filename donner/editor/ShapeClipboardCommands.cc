@@ -439,13 +439,15 @@ constexpr std::string_view kPastedIdSuffix = "_pasted";
 constexpr std::string_view kDuplicatedIdSuffix = "_copy";
 
 /// Generate a unique id from \p base by appending \p suffix, then \p suffix followed by 2, 3,
-/// ... until it does not appear in \p taken. The chosen id is inserted into \p taken.
+/// ... until it does not appear in \p taken and \p reserved does not name it. The chosen id is
+/// inserted into \p taken.
 std::string makePastedId(const std::string& base, VectorSet<std::string>& taken,
-                         std::string_view suffix = kPastedIdSuffix) {
+                         std::string_view suffix = kPastedIdSuffix,
+                         const ReferencedIds* reserved = nullptr) {
   const std::string root = base.empty() ? "shape" : base;
   std::string candidate = root + std::string(suffix);
   int counter = 2;
-  while (taken.contains(candidate)) {
+  while (taken.contains(candidate) || (reserved != nullptr && reserved->names(candidate))) {
     candidate = root + std::string(suffix) + std::to_string(counter);
     ++counter;
   }
@@ -563,14 +565,15 @@ std::optional<std::string> findMissingReference(const VectorSet<std::string>& re
 VectorMap<std::string, std::string> buildPasteIdRenames(const std::vector<std::string>& fragmentIds,
                                                         const VectorSet<std::string>& existingIds,
                                                         VectorSet<std::string>& taken,
-                                                        std::string_view suffix = kPastedIdSuffix) {
+                                                        std::string_view suffix = kPastedIdSuffix,
+                                                        const ReferencedIds* reserved = nullptr) {
   for (const std::string& id : fragmentIds) {
     taken.insert(id);
   }
   VectorMap<std::string, std::string> renames;
   for (const std::string& id : fragmentIds) {
     if (existingIds.contains(id) && !renames.contains(id)) {
-      renames[id] = makePastedId(id, taken, suffix);
+      renames[id] = makePastedId(id, taken, suffix, reserved);
     }
   }
   return renames;
@@ -1112,11 +1115,14 @@ PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPa
     return result;
   }
 
-  // Rename colliding fragment ids deterministically.
+  // Rename colliding fragment ids deterministically, skipping ids that a reference or selector
+  // already names so a pasted element never captures a dangling reference. A scan that stops at
+  // its limits only reserves what it saw; Paste keeps working on very large documents.
+  const ReferencedIds reserved = CollectReferencedIds(document);
   VectorSet<std::string> taken = existingIds;
   const VectorMap<std::string, std::string> renames =
-      buildPasteIdRenames(fragmentIds, existingIds, taken);
-  const std::string wrapperId = makePastedId("donner-paste", taken);
+      buildPasteIdRenames(fragmentIds, existingIds, taken, kPastedIdSuffix, &reserved);
+  const std::string wrapperId = makePastedId("donner-paste", taken, kPastedIdSuffix, &reserved);
   result.pastedElementIds = resolvePastedElementIds(payload.sourceElementIds, renames, wrapperId);
 
   const svg::SVGElement parent = resolvePasteParent(document, placement, selectedGroup);
@@ -1175,7 +1181,8 @@ bool CanCloneElement(const svg::SVGElement& element) {
 }
 
 std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
-    svg::SVGDocument& document, std::span<const svg::SVGElement> originals) {
+    svg::SVGDocument& document, std::span<const svg::SVGElement> originals,
+    const DependentScanLimits& referenceScanLimits, std::string* refusalReason) {
   [[maybe_unused]] svg::DocumentWriteAccess writeAccess = document.writeAccess();
   // Check every original before creating anything, so a refusal leaves no detached copies.
   if (!std::ranges::all_of(originals, CanCloneElement)) {
@@ -1187,6 +1194,15 @@ std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
     sourceNodes.push_back(xml::XMLNode::TryCast(original.entityHandle()));
   }
 
+  // An id that a reference or selector names would capture the copy, so those are reserved; an
+  // unscanned reference could name any new id, so an incomplete scan refuses.
+  const ReferencedIds reserved = CollectReferencedIds(document, referenceScanLimits);
+  if (!reserved.complete) {
+    if (refusalReason != nullptr) {
+      *refusalReason = std::string(kIncompleteReferenceScanRefusal);
+    }
+    return {};
+  }
   VectorSet<std::string> existingIds;
   collectIds(document.svgElement(), existingIds);
   // One taken set across every copy, so two copies made together never pick the same new id.
@@ -1199,7 +1215,7 @@ std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
     VectorSet<std::string> referencedIds;
     collectFragmentIdsAndRefs(*sourceNode, definedIds, referencedIds);
     const VectorMap<std::string, std::string> renames =
-        buildPasteIdRenames(definedIds, existingIds, taken, kDuplicatedIdSuffix);
+        buildPasteIdRenames(definedIds, existingIds, taken, kDuplicatedIdSuffix, &reserved);
     // Like the paste wrapper, the copy's root is a typed SVG element with the XML node created on
     // its entity, so it can be inserted with SVGDocument::insertElement. Descendants stay raw XML
     // and are built into elements when the copy is inserted.

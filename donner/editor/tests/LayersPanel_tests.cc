@@ -2739,6 +2739,23 @@ TEST(LayersPanelEditTest, NewLayerIsUnavailableWithAReasonWithoutAnEditableSourc
   EXPECT_TRUE(LayersPanel::addLayerAvailability(app).canApply);
 }
 
+TEST(LayersPanelEditTest, NewLayerRefusedForAnIncompleteReferenceScanShowsItsReason) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  panel.setDependentScanLimits({.maxElements = 1});
+
+  EXPECT_FALSE(panel.handleAddLayer(app));
+  EXPECT_THAT(panel.refusalNotice(), ::testing::HasSubstr("too large"))
+      << "the footer shows why nothing was added";
+  EXPECT_FALSE(panel.consumeQueuedMutation());
+
+  panel.setDependentScanLimits({});
+  EXPECT_TRUE(panel.handleAddLayer(app));
+  EXPECT_THAT(panel.refusalNotice(), ::testing::IsEmpty()) << "a successful edit clears it";
+}
+
 TEST(LayersPanelEditTest, NewLayerUnderALockedRootIsRefusedWithTheFlashRequest) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="root"

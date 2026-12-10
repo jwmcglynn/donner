@@ -1822,34 +1822,19 @@ std::optional<svg::SVGElement> ScopeChildHolding(const svg::SVGElement& element,
   return std::nullopt;
 }
 
-/// Every id an element of @p document defines. Unbounded: a missed id could be reused.
-std::unordered_set<std::string> DefinedIds(const svg::SVGDocument& document) {
-  std::unordered_set<std::string> ids;
-  std::vector<svg::SVGElement> stack{document.svgElement()};
-  while (!stack.empty()) {
-    const svg::SVGElement element = stack.back();
-    stack.pop_back();
-    if (const RcString id = element.id(); !id.empty()) {
-      ids.insert(std::string(id.str()));
-    }
-    for (std::optional<svg::SVGElement> child = element.firstChild(); child.has_value();
-         child = child->nextSibling()) {
-      stack.push_back(*child);
-    }
-  }
-  return ids;
-}
-
 /// An id of the form `layer-N` that no element of the document defines and no reference or
 /// stylesheet selector names. `N` starts one past the number of `<g>` children of \p scopeRoot, so
-/// a new layer reads as the next one in the list. Defined ids are read in full; only the scan for
-/// referenced ids is bounded by \p referenceScanLimits.
-std::string UniqueLayerId(const svg::SVGDocument& document, const svg::SVGElement& scopeRoot,
-                          const DependentScanLimits& referenceScanLimits) {
-  const std::unordered_set<std::string> defined = DefinedIds(document);
+/// a new layer reads as the next one in the list. Returns \c std::nullopt when the reference scan
+/// stopped at \p referenceScanLimits, since an unscanned reference could name any candidate.
+std::optional<std::string> UniqueLayerId(const svg::SVGDocument& document,
+                                         const svg::SVGElement& scopeRoot,
+                                         const DependentScanLimits& referenceScanLimits) {
   // A dangling reference or a stylesheet selector that names a candidate would capture the new
   // layer, so those ids are taken too.
   const ReferencedIds taken = CollectReferencedIds(document, referenceScanLimits);
+  if (!taken.complete) {
+    return std::nullopt;
+  }
   std::size_t layerCount = 0;
   for (std::optional<svg::SVGElement> child = scopeRoot.firstChild(); child.has_value();
        child = child->nextSibling()) {
@@ -1859,7 +1844,7 @@ std::string UniqueLayerId(const svg::SVGDocument& document, const svg::SVGElemen
   }
   for (std::size_t n = layerCount + 1u;; ++n) {
     std::string candidate = "layer-" + std::to_string(n);
-    if (!defined.contains(candidate) && !taken.names(candidate)) {
+    if (!taken.names(candidate)) {
       return candidate;
     }
   }
@@ -2153,7 +2138,8 @@ ElementDependents EditorApp::deletionDependents(const DependentScanLimits& limit
   return CountElementDependents(document_.document(), removed, limits);
 }
 
-std::optional<svg::SVGElement> EditorApp::addLayer(const DependentScanLimits& referenceScanLimits) {
+std::optional<svg::SVGElement> EditorApp::addLayer(const DependentScanLimits& referenceScanLimits,
+                                                   std::string* refusalReason) {
   if (!document_.hasDocument() || !document_.document().hasSourceStore()) {
     return std::nullopt;
   }
@@ -2172,17 +2158,25 @@ std::optional<svg::SVGElement> EditorApp::addLayer(const DependentScanLimits& re
     }
   }
 
-  const std::string layerId = UniqueLayerId(document, scopeRoot, referenceScanLimits);
+  const std::optional<std::string> layerId =
+      UniqueLayerId(document, scopeRoot, referenceScanLimits);
+  if (!layerId.has_value()) {
+    if (refusalReason != nullptr) {
+      *refusalReason = std::string(kIncompleteReferenceScanRefusal);
+    }
+    return std::nullopt;
+  }
   svg::SVGGElement layer = svg::SVGGElement::Create(document);
   recordDocumentSourceUndoOnNextFlush("New layer", scopeRoot, std::string(document.source()),
                                       /*preserveSelection=*/true);
   applyMutation(EditorCommand::InsertElementCommand(scopeRoot, layer, referenceElement));
-  applyMutation(EditorCommand::SetAttributeCommand(layer, "id", layerId));
+  applyMutation(EditorCommand::SetAttributeCommand(layer, "id", *layerId));
   pendingSelectionAfterFlush_ = std::vector<svg::SVGElement>{layer};
   return layer;
 }
 
-bool EditorApp::duplicateSelection() {
+bool EditorApp::duplicateSelection(const DependentScanLimits& referenceScanLimits,
+                                   std::string* refusalReason) {
   if (selection_.empty() || !document_.hasDocument() || !document_.document().hasSourceStore()) {
     return false;
   }
@@ -2195,7 +2189,8 @@ bool EditorApp::duplicateSelection() {
     }
   }
 
-  std::vector<svg::SVGElement> copies = CloneElementsWithUniqueIds(document, originals);
+  std::vector<svg::SVGElement> copies =
+      CloneElementsWithUniqueIds(document, originals, referenceScanLimits, refusalReason);
   if (copies.size() != originals.size()) {
     return false;
   }

@@ -404,7 +404,9 @@ json EditorControlSession::toolList(ToolProfile profile) {
            "holding `selector`'s element, or when `selector` is omitted above the layer holding "
            "the current selection (on top when nothing is selected), and selects it. `delete` "
            "and `duplicate` select `selector`'s element first. A locked element, or a locked "
-           "layer parent for `add_layer`, is refused (`status` \"refused_locked\"). Deleting an "
+           "layer parent for `add_layer`, is refused (`status` \"refused_locked\"). `add_layer` "
+           "and `duplicate` are refused (`status` \"refused\" with a `reason`) when the document "
+           "is too large to check that a new id is unused. Deleting an "
            "element other objects reference "
            "returns `status` \"needs_confirmation\" with the dependent count and changes nothing "
            "unless `confirm_dependents` is true. Each applied edit is one undo step."},

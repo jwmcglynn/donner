@@ -71,14 +71,21 @@ std::ostream& operator<<(std::ostream& os, const ElementDependents& dependents);
                                                        std::span<const svg::SVGElement> removed,
                                                        const DependentScanLimits& limits = {});
 
+/// User-facing reason an edit that names a new element refuses after an incomplete
+/// \ref CollectReferencedIds scan.
+inline constexpr std::string_view kIncompleteReferenceScanRefusal =
+    "This document is too large to check that a new id is unused.";
+
 /// Every id a document defines or references, from \ref CollectReferencedIds.
 struct ReferencedIds {
-  /// Ids that an element defines, or that a reference names whether or not anything defines it.
+  /// Every id an element defines, plus the ids that the scanned references name whether or not
+  /// anything defines them.
   std::unordered_set<std::string> ids;
-  /// The document's `<style>` elements, asked about selector ids by \ref names.
+  /// Every `<style>` element of the document, asked about selector ids by \ref names.
   std::vector<svg::SVGStyleElement> stylesheets;
-  /// False when a \ref DependentScanLimits limit stopped the scan, so \ref ids may be missing
-  /// some ids.
+  /// False when a \ref DependentScanLimits limit stopped the reference scan, so a reference
+  /// beyond it may name an id missing from \ref ids. Defined ids and stylesheets are always read
+  /// in full.
   bool complete = true;
 
   /// Whether @p id is defined, referenced, or named by a stylesheet selector (`#id`), so a new
@@ -91,8 +98,12 @@ struct ReferencedIds {
  * style references \ref CountElementDependents reads, including references whose target does not
  * exist. Used to pick a fresh id that no dangling reference or selector already names.
  *
+ * Every element is visited for its id and every `<style>` element is kept, without limits; only
+ * reading each element's references is bounded by @p limits. A caller that must not capture an
+ * unseen reference treats an incomplete result as a refusal.
+ *
  * @param document Document to scan.
- * @param limits Work limits for the scan.
+ * @param limits Work limits for the reference scan.
  */
 [[nodiscard]] ReferencedIds CollectReferencedIds(const svg::SVGDocument& document,
                                                  const DependentScanLimits& limits = {});

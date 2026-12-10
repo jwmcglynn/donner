@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "donner/base/xml/XMLDocument.h"
+#include "donner/editor/ElementDependents.h"
 #include "donner/editor/ShapeClipboardPayload.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
@@ -119,15 +120,23 @@ struct PasteShapesResult {
 /// Every original is checked with \ref CanCloneElement before any copy is created, so a refusal
 /// leaves nothing behind in the document.
 ///
+/// A new id is never one that an element defines, a reference names (even a dangling one), or a
+/// stylesheet selector names, so a copy never captures a reference meant for something else.
+///
 /// Stylesheet rules keyed on a renamed id (`#r`, `#r rect`) do not match the copy, as with Paste's
 /// renames, so a copy styled only through such rules renders differently from its original.
+/// Animation timing references (`begin="r.click"`) inside a copy keep naming the original ids.
 ///
 /// @param document Document that owns \p originals; the copies are created in it.
 /// @param originals Elements to copy.
+/// @param referenceScanLimits Limits for the scan for ids that references name. When it stops at
+///   a limit, nothing is copied, since an unscanned reference could name a new id.
+/// @param refusalReason When non-null, receives a user-facing reason for that refusal.
 /// @returns One detached copy per original in the same order, or an empty vector, with nothing
-///   created, when any original fails \ref CanCloneElement.
+///   created, when any original fails \ref CanCloneElement or the reference scan is incomplete.
 [[nodiscard]] std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
-    svg::SVGDocument& document, std::span<const svg::SVGElement> originals);
+    svg::SVGDocument& document, std::span<const svg::SVGElement> originals,
+    const DependentScanLimits& referenceScanLimits = {}, std::string* refusalReason = nullptr);
 
 /// Whether \ref CloneElementsWithUniqueIds can copy \p element: it has an XML node and its tag
 /// names an SVG element type with a standalone factory. Filter primitives and animation elements

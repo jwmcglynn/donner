@@ -4562,22 +4562,6 @@ TEST(EditorAppTest, AddLayerSkipsIdsAlreadyInUse) {
   EXPECT_THAT(RootChildIds(app), ::testing::ElementsAre("art", "layer-3"));
 }
 
-TEST(EditorAppTest, AddLayerNeverReusesAnIdDefinedPastTheReferenceScanLimit) {
-  EditorApp app;
-  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
-      <rect id="layer-1" width="1" height="1"/><rect width="1" height="1"/>
-      <rect width="1" height="1"/><rect width="1" height="1"/><rect width="1" height="1"/>
-    </svg>)svg"));
-
-  // The reference scan stops after three elements, before it reaches the element that defines
-  // `layer-1` (it visits siblings last to first, so the first child is visited last).
-  const std::optional<svg::SVGElement> layer = app.addLayer({.maxElements = 3});
-  ASSERT_TRUE(layer.has_value());
-  ASSERT_TRUE(app.flushFrame());
-
-  EXPECT_EQ(layer->id(), "layer-2") << "ids that elements define are read in full";
-}
-
 TEST(EditorAppTest, AddLayerIsRefusedWhenTheReferenceScanIsIncomplete) {
   EditorApp app;
   // The scan visits siblings last to first, so a three-element limit stops before the rule.
@@ -4588,8 +4572,10 @@ TEST(EditorAppTest, AddLayerIsRefusedWhenTheReferenceScanIsIncomplete) {
     </svg>)svg"));
   const std::string sourceBefore(app.document().document().source());
 
-  EXPECT_FALSE(app.addLayer({.maxElements = 3}).has_value())
+  std::string reason;
+  EXPECT_FALSE(app.addLayer({.maxElements = 3}, &reason).has_value())
       << "an unscanned reference could capture any new id";
+  EXPECT_THAT(reason, ::testing::HasSubstr("too large"));
   EXPECT_FALSE(app.flushFrame());
   EXPECT_EQ(std::string(app.document().document().source()), sourceBefore);
 }

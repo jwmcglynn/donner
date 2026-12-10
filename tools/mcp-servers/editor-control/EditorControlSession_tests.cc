@@ -33,6 +33,9 @@ namespace donner::editor::mcp {
 struct EditorControlSessionTestAccess {
   static EditorApp& app(EditorControlSession& session) { return session.app_; }
   static PenTool& penTool(EditorControlSession& session) { return session.penTool_; }
+  static void setLayerScanLimits(EditorControlSession& session, const DependentScanLimits& limits) {
+    session.layerScanLimits_ = limits;
+  }
 };
 
 TEST(EditorControlSessionTest, MetadataOnlyTileKeepsMovableLayerOwnership) {
@@ -611,6 +614,25 @@ TEST(EditorControlSessionTest, LayerCommandDeleteEndsAnOpenPenDraftBeforeDeletin
   ASSERT_TRUE(undo.body.value("ok", false)) << undo.body.dump(2);
   EXPECT_NE(SessionSource(session).find("<path"), std::string::npos)
       << "undoing the delete restores the committed path; the draft's commit is its own step";
+}
+
+TEST(EditorControlSessionTest, LayerCommandReportsWhyAddLayerAndDuplicateAreRefused) {
+  EditorControlSession session;
+  LoadLayerCommandScene(session);
+  EditorControlSessionTestAccess::setLayerScanLimits(session, {.maxElements = 1});
+  const std::string sourceBefore = SessionSource(session);
+
+  for (const json& arguments : {json{{"action", "add_layer"}, {"render", false}},
+                                json{{"action", "duplicate"}, {"selector", "#Free"},
+                                     {"render", false}}}) {
+    ToolCallResult refused = session.handleToolCall("layer_command", arguments);
+    ASSERT_TRUE(refused.body.value("ok", false)) << refused.body.dump(2);
+    EXPECT_EQ(refused.body.value("status", ""), "refused") << arguments.dump();
+    EXPECT_THAT(refused.body.value("reason", ""), ::testing::HasSubstr("too large"))
+        << arguments.dump();
+    EXPECT_FALSE(refused.body.value("mutation_queued", true));
+  }
+  EXPECT_EQ(SessionSource(session), sourceBefore);
 }
 
 TEST(EditorControlSessionTest, LayerCommandRejectsBadArguments) {
