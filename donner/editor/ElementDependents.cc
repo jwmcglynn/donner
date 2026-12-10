@@ -63,17 +63,6 @@ private:
   bool exhausted_ = false;
 };
 
-/// @p text with ASCII `A`-`Z` mapped to `a`-`z`.
-std::string AsciiLowercase(std::string_view text) {
-  std::string lowered(text);
-  for (char& ch : lowered) {
-    if (ch >= 'A' && ch <= 'Z') {
-      ch = static_cast<char>(ch - 'A' + 'a');
-    }
-  }
-  return lowered;
-}
-
 /// Whether @p fragment names one of @p ids.
 bool NamesRemovedId(std::string_view fragment, const IdSet& ids) {
   return !fragment.empty() && ids.contains(std::string(fragment));
@@ -359,7 +348,7 @@ ElementDependents CountElementDependents(const svg::SVGDocument& document,
 
 bool ReferencedIds::names(std::string_view id) const {
   return ids.contains(std::string(id)) ||
-         (!caseInsensitiveIds.empty() && caseInsensitiveIds.contains(AsciiLowercase(id)));
+         (!caseInsensitiveIds.empty() && caseInsensitiveIds.contains(StringUtils::ToLowerAscii(id)));
 }
 
 ReferencedIds CollectReferencedIds(const svg::SVGDocument& document,
@@ -388,7 +377,7 @@ ReferencedIds CollectReferencedIds(const svg::SVGDocument& document,
                 return false;
               }
               if (selectorId.caseInsensitive) {
-                result.caseInsensitiveIds.insert(AsciiLowercase(selectorId.id));
+                result.caseInsensitiveIds.insert(StringUtils::ToLowerAscii(selectorId.id));
                 return true;
               }
               return collect(selectorId.id);

@@ -314,11 +314,11 @@ The Layers row layout:
 Rows use fixed preview and row heights so thumbnail loading cannot shift layout. Long names elide in
 the middle with a tooltip containing the full name and source tag.
 
-Rows scroll in their own region above a pinned footer. The footer holds two Donner-rendered Bootstrap
-icon buttons, New Layer (`plus-lg`) and Delete (`trash3`), 24 px square with 16 px icons and one
-4 px spacing unit between them (44 px square on compact touch layouts). Each has a tooltip and an
-accessible name; a disabled button draws its icon in `textDisabled`. Delete is disabled until the
-selection holds something other than the document root.
+Rows scroll in their own region above a pinned footer. The footer holds two Donner-rendered
+Bootstrap icon buttons, New Layer (`plus-lg`) and Delete (`trash3`), 24 px square with 16 px icons
+and one 4 px spacing unit between them (44 px square on compact touch layouts). Each has a tooltip
+and an accessible name; a disabled button draws its icon in `textDisabled`. Delete is disabled until
+the selection holds something other than the document root.
 
 ### Selection Semantics
 
@@ -377,25 +377,24 @@ Each edit is one source-level undo entry whose undo also restores the selection.
   are kept as unparsed text.
 - **New Layer** adds an empty `<g id="layer-N">` as a child of the editing root (the document root,
   or the group being edited in isolation). It goes directly above, in paint order, the editing-root
-  child that holds the selection, or on top when nothing is selected. `N` starts one past the
-  number of `<g>` children of the editing root and skips ids already in use, and ids that a
-  reference or selector names even when no element defines them (an `href` or `url(#id)`
-  fragment, an animation timing id, a stylesheet `#id` selector, or an equality attribute
-  selector on `id` such as `[id="x"]`, which with the `i` flag names every case variant), so a
-  new layer never picks up a dangling reference. Every id is gathered into one set in a single pass, so each candidate
-  is a hash lookup and the candidates tried never outnumber the ids gathered. Defined ids are
-  always read in full; the scan of references has element, attribute-byte, and CSS-component
-  limits, each id a stylesheet selector names counts as one CSS component, and only the
-  attributes the scan parses (`href`, `begin`/`end`, and `style` or presentation values that
-  contain a CSS function) count toward the byte limit, so large path data or point lists never
-  use it up. When the scan stops at a limit New Layer is refused, because an unscanned reference
-  could name any candidate. The refusal shows its reason beside the footer buttons ("This
-  document is too large to check that a new id is unused.") until the next request or any change
-  to the document or selection, and `layer_command` reports it as `status` "refused" with that
-  `reason`. The button is disabled, with the reason as its tooltip, when the
-  document has no editable source. The new layer is
-  selected and its inline rename starts as soon as its row appears. Empty `<g>` elements appear as
-  group rows so a new layer is visible before it has content.
+  child that holds the selection, or on top when nothing is selected. `N` starts one past the number
+  of `<g>` children of the editing root and skips ids already in use, and ids that a reference or
+  selector names even when no element defines them (an `href` or `url(#id)` fragment, an animation
+  timing id, a stylesheet `#id` selector, or an equality attribute selector on `id` such as
+  `[id="x"]`, which with the `i` flag names every case variant), so a new layer never picks up a
+  dangling reference. Every id is gathered into one set in a single pass, so each candidate is a
+  hash lookup and the candidates tried never outnumber the ids gathered. Defined ids are always read
+  in full; the scan of references has element, attribute-byte, and CSS-component limits, each id a
+  stylesheet selector names counts as one CSS component, and only the attributes the scan parses
+  (`href`, `begin`/`end`, and `style` or presentation values that contain a CSS function) count
+  toward the byte limit, so large path data or point lists never use it up. When the scan stops at a
+  limit New Layer is refused, because an unscanned reference could name any candidate. The refusal
+  shows its reason beside the footer buttons ("This document is too large to check that a new id is
+  unused.") until the next request or any change to the document or selection, and `layer_command`
+  reports it as `status` "refused" with that `reason`. The button is disabled, with the reason as
+  its tooltip, when the document has no editable source. The new layer is selected and its inline
+  rename starts as soon as its row appears. Empty `<g>` elements appear as group rows so a new layer
+  is visible before it has content.
 - **Duplicate** is a row context menu item. Each selected element (skipping one whose ancestor is
   also selected) is copied directly above itself. Ids inside a copy are made unique with Paste's id
   repair using a `_copy` suffix; references inside the copy follow the copy, and references to
