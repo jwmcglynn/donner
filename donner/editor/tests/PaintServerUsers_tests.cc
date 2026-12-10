@@ -64,7 +64,7 @@ constexpr std::optional<PaintProperty> kStroke = PaintProperty::Stroke;
 constexpr std::optional<PaintProperty> kNoProperty = std::nullopt;
 
 TEST_F(PaintServerUsersTest, CountsEveryDeclarationWhetherRenderedOrNot) {
-  load(R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
     <style>.ruled { stroke: url(#g) }</style>
     <defs>
       <linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient>
@@ -78,7 +78,7 @@ TEST_F(PaintServerUsersTest, CountsEveryDeclarationWhetherRenderedOrNot) {
     <g style="display: none"><rect id="hidden" width="5" height="5" fill="url(#g)"/></g>
     <g visibility="hidden"><rect id="invisible" width="5" height="5" fill="url(#g)"/></g>
     <rect id="other" width="5" height="5" fill="red"/>
-  </svg>)");
+  </svg>)svg");
 
   const GradientUsers users = usersOf("g");
   EXPECT_TRUE(users.complete);
@@ -95,23 +95,23 @@ TEST_F(PaintServerUsersTest, CountsEveryDeclarationWhetherRenderedOrNot) {
 }
 
 TEST_F(PaintServerUsersTest, CountsDeclarationsThatLoseTheCascade) {
-  load(R"(<svg xmlns="http://www.w3.org/2000/svg">
+  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <linearGradient id="g"/>
     <rect id="overridden" width="5" height="5" fill="url(#g)" style="fill: red"/>
-  </svg>)");
+  </svg>)svg");
 
   EXPECT_THAT(usersOf("g").users,
               ElementsAre(User("overridden", GradientReferenceKind::PresentationAttribute, kFill)));
 }
 
 TEST_F(PaintServerUsersTest, FollowsHrefTemplateChains) {
-  load(R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
     <linearGradient id="base"><stop offset="0" stop-color="red"/></linearGradient>
     <linearGradient id="middle" href="#base"/>
     <radialGradient id="leaf" xlink:href="#middle"/>
     <rect id="usesBase" width="5" height="5" fill="url(#base)"/>
     <rect id="usesLeaf" width="5" height="5" stroke="url(#leaf)"/>
-  </svg>)");
+  </svg>)svg");
 
   const GradientUsers users = usersOf("base");
   EXPECT_TRUE(users.complete);
@@ -126,7 +126,7 @@ TEST_F(PaintServerUsersTest, FollowsHrefTemplateChains) {
 }
 
 TEST_F(PaintServerUsersTest, CountsAnimationValues) {
-  load(R"(<svg xmlns="http://www.w3.org/2000/svg">
+  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <linearGradient id="g"/>
     <linearGradient id="h"/>
     <rect id="target" width="5" height="5" fill="red">
@@ -134,7 +134,7 @@ TEST_F(PaintServerUsersTest, CountsAnimationValues) {
       <set id="setter" attributeName="stroke" to="url(#h)"/>
       <animate id="unrelated" attributeName="opacity" values="0;1" dur="1s"/>
     </rect>
-  </svg>)");
+  </svg>)svg");
 
   EXPECT_THAT(usersOf("g").users,
               ElementsAre(User("keyframes", GradientReferenceKind::Animation, kFill)));
@@ -143,21 +143,21 @@ TEST_F(PaintServerUsersTest, CountsAnimationValues) {
 }
 
 TEST_F(PaintServerUsersTest, CountsCustomPropertyPaintThroughComputedStyle) {
-  load(R"(<svg xmlns="http://www.w3.org/2000/svg">
+  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <linearGradient id="g"/>
     <rect id="variable" width="5" height="5" style="--paint: url(#g); fill: var(--paint)"/>
-  </svg>)");
+  </svg>)svg");
 
   EXPECT_THAT(usersOf("g").users,
               ElementsAre(User("variable", GradientReferenceKind::InlineStyle, kFill)));
 }
 
 TEST_F(PaintServerUsersTest, HrefCycleMakesUsersIncomplete) {
-  load(R"(<svg xmlns="http://www.w3.org/2000/svg">
+  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <linearGradient id="a" href="#b"/>
     <linearGradient id="b" href="#a"/>
     <rect id="r" width="5" height="5" fill="url(#a)"/>
-  </svg>)");
+  </svg>)svg");
 
   EXPECT_FALSE(usersOf("a").complete);
   const PaintServerUsageIndex index(app_.document().document());
@@ -165,7 +165,7 @@ TEST_F(PaintServerUsersTest, HrefCycleMakesUsersIncomplete) {
 }
 
 TEST_F(PaintServerUsersTest, ClassifiesNoneSolidLinearRadialAndMixed) {
-  load(R"(<svg xmlns="http://www.w3.org/2000/svg">
+  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <linearGradient id="lin"/>
     <radialGradient id="rad"/>
     <rect id="none" width="5" height="5" fill="none"/>
@@ -174,7 +174,7 @@ TEST_F(PaintServerUsersTest, ClassifiesNoneSolidLinearRadialAndMixed) {
     <rect id="linear2" width="5" height="5" style="fill: url(#lin)"/>
     <rect id="radial" width="5" height="5" fill="url(#rad)"/>
     <rect id="missing" width="5" height="5" fill="url(#nothing) green"/>
-  </svg>)");
+  </svg>)svg");
 
   EXPECT_EQ(classify({"none"}, PaintProperty::Fill).kind, PaintKind::None);
   const TargetPaint solid = classify({"solid"}, PaintProperty::Fill);
@@ -194,10 +194,10 @@ TEST_F(PaintServerUsersTest, ClassifiesNoneSolidLinearRadialAndMixed) {
 }
 
 TEST_F(PaintServerUsersTest, InheritedGradientIsShownForTheChild) {
-  load(R"(<svg xmlns="http://www.w3.org/2000/svg">
+  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <linearGradient id="g"/>
     <g id="group" fill="url(#g)"><rect id="child" width="5" height="5"/></g>
-  </svg>)");
+  </svg>)svg");
 
   const TargetPaint paint = classify({"child"}, PaintProperty::Fill);
   EXPECT_EQ(paint.kind, PaintKind::LinearGradient);
@@ -205,7 +205,7 @@ TEST_F(PaintServerUsersTest, InheritedGradientIsShownForTheChild) {
 }
 
 TEST_F(PaintServerUsersTest, ReadOnlyReasons) {
-  load(R"(<svg xmlns="http://www.w3.org/2000/svg">
+  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <style>#important { fill: red !important }</style>
     <linearGradient id="g"/>
     <linearGradient id="externalTemplate" href="other.svg#g"/>
@@ -215,7 +215,7 @@ TEST_F(PaintServerUsersTest, ReadOnlyReasons) {
     <rect id="externalHref" width="5" height="5" fill="url(#externalTemplate)"/>
     <rect id="pattern" width="5" height="5" fill="url(#pat)"/>
     <rect id="plain" width="5" height="5" fill="url(#g)"/>
-  </svg>)");
+  </svg>)svg");
 
   const auto reasonFor = [this](std::string_view id) {
     return classify({id}, PaintProperty::Fill).readOnlyReason;
@@ -231,9 +231,9 @@ TEST_F(PaintServerUsersTest, ReadOnlyReasons) {
 }
 
 TEST_F(PaintServerUsersTest, ClassifySelectionPaintUsesTheEditorSelection) {
-  load(R"(<svg xmlns="http://www.w3.org/2000/svg">
+  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <rect id="r" width="5" height="5" fill="none" stroke="blue"/>
-  </svg>)");
+  </svg>)svg");
   app_.setSelection(element("r"));
 
   EXPECT_EQ(ClassifySelectionPaint(app_, PaintProperty::Fill).kind, PaintKind::None);
