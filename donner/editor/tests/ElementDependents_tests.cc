@@ -39,30 +39,30 @@ ElementDependents Complete(std::size_t count) {
 }
 
 TEST(ElementDependentsTest, UseTargetsCountEachReferencingElement) {
-  constexpr std::string_view kSvg = R"(
+  constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
       <rect id="a" width="10" height="10"/>
       <use href="#a"/>
       <use xlink:href=" #a "/>
       <use href="other.svg#a"/>
-    </svg>)";
+    </svg>)svg";
   EXPECT_EQ(DependentsOf(kSvg, {"#a"}), Complete(2u))
       << "both same-document uses count; a reference into another file does not";
 }
 
 TEST(ElementDependentsTest, PaintAttributesAndStyleAttributeCount) {
-  constexpr std::string_view kSvg = R"(
+  constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
       <linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient>
       <rect fill="url(#g)" width="10" height="10"/>
       <circle style="stroke: url('#g'); fill: none" r="5"/>
       <rect fill="url(#other)" width="10" height="10"/>
-    </svg>)";
+    </svg>)svg";
   EXPECT_EQ(DependentsOf(kSvg, {"#g"}), Complete(2u));
 }
 
 TEST(ElementDependentsTest, ClipMaskMarkerAndFilterReferencesCount) {
-  constexpr std::string_view kSvg = R"(
+  constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
       <defs>
         <clipPath id="clip"><rect width="5" height="5"/></clipPath>
@@ -74,7 +74,7 @@ TEST(ElementDependentsTest, ClipMaskMarkerAndFilterReferencesCount) {
       <rect mask="url(#mask)" width="10" height="10"/>
       <path marker-end="url(#marker)" d="M0 0 L10 10"/>
       <rect filter="url(#blur)" width="10" height="10"/>
-    </svg>)";
+    </svg>)svg";
   EXPECT_EQ(DependentsOf(kSvg, {"#clip"}), Complete(1u));
   EXPECT_EQ(DependentsOf(kSvg, {"#mask"}), Complete(1u));
   EXPECT_EQ(DependentsOf(kSvg, {"#marker"}), Complete(1u));
@@ -82,87 +82,87 @@ TEST(ElementDependentsTest, ClipMaskMarkerAndFilterReferencesCount) {
 }
 
 TEST(ElementDependentsTest, StylesheetRuleReferencesCountThroughComputedStyle) {
-  constexpr std::string_view kSvg = R"(
+  constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
       <style>.painted { fill: url(#g) }</style>
       <linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient>
       <rect class="painted" width="10" height="10"/>
       <rect class="painted" x="20" width="10" height="10"/>
       <rect width="10" height="10"/>
-    </svg>)";
+    </svg>)svg";
   EXPECT_EQ(DependentsOf(kSvg, {"#g"}), Complete(2u));
 }
 
 TEST(ElementDependentsTest, InheritedPaintCountsOnlyWhereItIsSpecified) {
-  constexpr std::string_view kSvg = R"(
+  constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
       <linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient>
       <g fill="url(#g)">
         <rect width="10" height="10"/>
         <rect x="20" width="10" height="10"/>
       </g>
-    </svg>)";
+    </svg>)svg";
   EXPECT_EQ(DependentsOf(kSvg, {"#g"}), Complete(1u));
 }
 
 TEST(ElementDependentsTest, AnElementWithSeveralReferencesCountsOnce) {
-  constexpr std::string_view kSvg = R"(
+  constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
       <linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient>
       <rect fill="url(#g)" stroke="url(#g)" width="10" height="10"/>
-    </svg>)";
+    </svg>)svg";
   EXPECT_EQ(DependentsOf(kSvg, {"#g"}), Complete(1u));
 }
 
 TEST(ElementDependentsTest, ReferencesInsideTheRemovedSubtreeDoNotCount) {
-  constexpr std::string_view kSvg = R"(
+  constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
       <g id="layer">
         <linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient>
         <rect fill="url(#g)" width="10" height="10"/>
       </g>
-    </svg>)";
+    </svg>)svg";
   EXPECT_EQ(DependentsOf(kSvg, {"#layer"}), Complete(0u));
 }
 
 TEST(ElementDependentsTest, IdsOfDescendantsOfARemovedGroupCount) {
-  constexpr std::string_view kSvg = R"(
+  constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
       <g id="layer"><rect id="shape" width="10" height="10"/></g>
       <use href="#shape"/>
       <use href="#layer"/>
-    </svg>)";
+    </svg>)svg";
   EXPECT_EQ(DependentsOf(kSvg, {"#layer"}), Complete(2u));
 }
 
 TEST(ElementDependentsTest, ElementsWithoutIdsHaveNoDependents) {
-  constexpr std::string_view kSvg = R"(
+  constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
       <rect class="a" width="10" height="10"/>
       <use href="#a"/>
-    </svg>)";
+    </svg>)svg";
   EXPECT_EQ(DependentsOf(kSvg, {"rect"}), Complete(0u));
 }
 
 TEST(ElementDependentsTest, ExceedingTheElementLimitReportsAnIncompleteCount) {
-  constexpr std::string_view kSvg = R"(
+  constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
       <rect id="a" width="10" height="10"/>
       <use href="#a"/>
       <use href="#a"/>
       <use href="#a"/>
-    </svg>)";
+    </svg>)svg";
   const ElementDependents dependents = DependentsOf(kSvg, {"#a"}, {.maxElements = 3});
   EXPECT_THAT(dependents, ::testing::Field("complete", &ElementDependents::complete, false));
   EXPECT_LT(dependents.count, 3u) << "an incomplete count is only a lower bound";
 }
 
 TEST(ElementDependentsTest, ExceedingTheAttributeByteLimitReportsAnIncompleteCount) {
-  constexpr std::string_view kSvg = R"(
+  constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
       <rect id="a" width="10" height="10"/>
       <use href="#a"/>
-    </svg>)";
+    </svg>)svg";
   EXPECT_THAT(DependentsOf(kSvg, {"#a"}, {.maxAttributeBytes = 4}),
               ::testing::Field("complete", &ElementDependents::complete, false));
 }
