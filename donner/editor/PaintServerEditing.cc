@@ -855,6 +855,20 @@ PaintEditResult SetSolidOrNone(PaintEditSession& session, PaintKind kind) {
   return session.finish(kind == PaintKind::None ? "Remove paint" : "Set solid paint");
 }
 
+PaintEditResult SetGradientPaint(PaintEditSession& session, PaintKind kind) {
+  for (const ElementPaint& element : session.paint().elements) {
+    if (element.kind != kind) {
+      session.insertNewGradient(element, kind);
+    }
+  }
+  return session.finish("Set gradient paint");
+}
+
+bool IsSettablePaintKind(PaintKind kind) {
+  return kind == PaintKind::None || kind == PaintKind::Solid || kind == PaintKind::LinearGradient ||
+         kind == PaintKind::RadialGradient;
+}
+
 }  // namespace
 
 std::ostream& operator<<(std::ostream& os, PaintEditResult result) {
@@ -876,9 +890,7 @@ TargetPaint ClassifySelectionPaint(EditorApp& app, PaintProperty property) {
 }
 
 PaintEditResult SetPaintType(EditorApp& app, PaintProperty property, PaintKind kind) {
-  const bool supported = kind == PaintKind::None || kind == PaintKind::Solid ||
-                         kind == PaintKind::LinearGradient || kind == PaintKind::RadialGradient;
-  if (!supported || !app.hasDocument() || !app.hasSelection()) {
+  if (!IsSettablePaintKind(kind) || !app.hasDocument() || !app.hasSelection()) {
     return PaintEditResult::InvalidRequest;
   }
   PaintEditSession session(app, SelectionTarget(app, property));
@@ -888,12 +900,7 @@ PaintEditResult SetPaintType(EditorApp& app, PaintProperty property, PaintKind k
   if (kind == PaintKind::None || kind == PaintKind::Solid) {
     return SetSolidOrNone(session, kind);
   }
-  for (const ElementPaint& element : session.paint().elements) {
-    if (element.kind != kind) {
-      session.insertNewGradient(element, kind);
-    }
-  }
-  return session.finish("Set gradient paint");
+  return SetGradientPaint(session, kind);
 }
 
 PaintEditResult AddGradientStop(EditorApp& app, PaintProperty property, double offset) {
