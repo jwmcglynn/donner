@@ -83,7 +83,7 @@ svg::PaintServer ComputedPaint(const svg::SVGElement& element, PaintProperty pro
   return element.withWriteAccess([&element, property](svg::DocumentWriteAccess&, EntityHandle) {
     const svg::PropertyRegistry& style = element.getComputedStyle();
     const auto& computed = property == PaintProperty::Fill ? style.fill : style.stroke;
-    return computed.get().value_or(svg::PaintServer());
+    return computed.get().value_or(svg::PaintServer(svg::PaintServer::None()));
   });
 }
 
