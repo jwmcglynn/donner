@@ -380,8 +380,9 @@ Each edit is one source-level undo entry whose undo also restores the selection.
   child that holds the selection, or on top when nothing is selected. `N` starts one past the
   number of `<g>` children of the editing root and skips ids already in use, and ids that a
   reference or selector names even when no element defines them (an `href` or `url(#id)`
-  fragment, an animation timing id, or a stylesheet `#id` selector), so a new layer never picks
-  up a dangling reference. Every id is gathered into one set in a single pass, so each candidate
+  fragment, an animation timing id, a stylesheet `#id` selector, or an equality attribute
+  selector on `id` such as `[id="x"]`, which with the `i` flag names every case variant), so a
+  new layer never picks up a dangling reference. Every id is gathered into one set in a single pass, so each candidate
   is a hash lookup and the candidates tried never outnumber the ids gathered. Defined ids are
   always read in full; the scan of references has element, attribute-byte, and CSS-component
   limits, each id a stylesheet selector names counts as one CSS component, and only the
@@ -416,6 +417,11 @@ inline style would need a per-selector query for which ids a matched selector de
 would have to cover descendants matched through the id, and would change the cascade (inline
 precedence, `!important`, `@media` conditions, imported sheets without authored text), so it is
 left for a dedicated design.
+
+Known limitation: attribute selectors on `id` with an operator other than `=` (`[id^="layer"]`,
+`$=`, `*=`, `~=`, `|=`) are not reserved. They match a family of ids rather than a literal, and a
+set of reserved ids cannot express that, so New Layer, Duplicate and Paste can pick an id that
+such a rule matches.
 
 Known limitation: animation timing references inside a copy keep naming the originals. When a
 copied animation's `begin` or `end` names an element inside the same copy (`begin="r.click"`,

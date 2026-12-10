@@ -63,6 +63,17 @@ private:
   bool exhausted_ = false;
 };
 
+/// @p text with ASCII `A`-`Z` mapped to `a`-`z`.
+std::string AsciiLowercase(std::string_view text) {
+  std::string lowered(text);
+  for (char& ch : lowered) {
+    if (ch >= 'A' && ch <= 'Z') {
+      ch = static_cast<char>(ch - 'A' + 'a');
+    }
+  }
+  return lowered;
+}
+
 /// Whether @p fragment names one of @p ids.
 bool NamesRemovedId(std::string_view fragment, const IdSet& ids) {
   return !fragment.empty() && ids.contains(std::string(fragment));
@@ -346,6 +357,11 @@ ElementDependents CountElementDependents(const svg::SVGDocument& document,
   return {.count = count, .complete = !budget.exhausted()};
 }
 
+bool ReferencedIds::names(std::string_view id) const {
+  return ids.contains(std::string(id)) ||
+         (!caseInsensitiveIds.empty() && caseInsensitiveIds.contains(AsciiLowercase(id)));
+}
+
 ReferencedIds CollectReferencedIds(const svg::SVGDocument& document,
                                    const DependentScanLimits& limits) {
   [[maybe_unused]] const svg::DocumentWriteAccess access = document.writeAccess();
@@ -367,8 +383,15 @@ ReferencedIds CollectReferencedIds(const svg::SVGDocument& document,
       std::ignore = VisitElementFragments(element, collect, budget);
       if (element.isa<svg::SVGStyleElement>()) {
         std::ignore = element.cast<svg::SVGStyleElement>().visitSelectorIds(
-            [&budget, &collect](std::string_view id) {
-              return budget.chargeCssComponent() && collect(id);
+            [&budget, &collect, &result](const svg::SVGStyleElement::SelectorId& selectorId) {
+              if (!budget.chargeCssComponent()) {
+                return false;
+              }
+              if (selectorId.caseInsensitive) {
+                result.caseInsensitiveIds.insert(AsciiLowercase(selectorId.id));
+                return true;
+              }
+              return collect(selectorId.id);
             });
       }
     }

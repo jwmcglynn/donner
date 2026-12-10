@@ -38,11 +38,11 @@ TEST(SVGStyleElementTests, DefaultsToCssType) {
   EXPECT_TRUE(style.isCssType());
 }
 
-/// The ids @p style's selectors name, in visit order.
+/// The ids @p style's selectors name, in visit order; a case-insensitive one ends in " i".
 std::vector<std::string> SelectorIds(const SVGStyleElement& style) {
   std::vector<std::string> ids;
-  std::ignore = style.visitSelectorIds([&ids](std::string_view id) {
-    ids.emplace_back(id);
+  std::ignore = style.visitSelectorIds([&ids](const SVGStyleElement::SelectorId& selectorId) {
+    ids.emplace_back(std::string(selectorId.id) + (selectorId.caseInsensitive ? " i" : ""));
     return true;
   });
   return ids;
@@ -59,12 +59,27 @@ TEST(SVGStyleElementTests, VisitSelectorIdsReadsParsedSelectorsOnly) {
   EXPECT_THAT(SelectorIds(style), ::testing::ElementsAre("ancestor", "inside", "subject"));
 
   int visited = 0;
-  EXPECT_FALSE(style.visitSelectorIds([&visited](std::string_view) { return ++visited < 2; }));
+  EXPECT_FALSE(style.visitSelectorIds(
+      [&visited](const SVGStyleElement::SelectorId&) { return ++visited < 2; }));
   EXPECT_EQ(visited, 2) << "returning false stops the walk";
 
   style.setType("text/plain");
   style.setContents("#subject { fill: red; }");
   EXPECT_THAT(SelectorIds(style), ::testing::IsEmpty()) << "a non-CSS stylesheet names nothing";
+}
+
+TEST(SVGStyleElementTests, VisitSelectorIdsIncludesEqualityIdAttributeSelectors) {
+  SVGDocument document;
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  style.setContents(
+      "#plain { fill: red } [id=\"quoted\"] { fill: red } rect[id=bare] { fill: red }\n"
+      "[id=\"Mixed\" i] { fill: red } [ID=\"upper\"] { fill: red }\n"
+      "[id^=\"prefix\"], [id$=suffix], [id*=sub], [id~=word], [id|=dash] { fill: red }\n"
+      "[class=\"notid\"] { fill: red }");
+
+  // `#id` selectors come first, then equality attribute literals; other operators are not ids.
+  EXPECT_THAT(SelectorIds(style),
+              ::testing::ElementsAre("plain", "Mixed i", "bare", "quoted", "upper"));
 }
 
 TEST(SVGStyleElementTests, VisitSelectorIdsIncludesLoadedImports) {

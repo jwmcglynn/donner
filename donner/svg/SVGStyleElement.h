@@ -204,15 +204,24 @@ public:
   /// Return true if the stylesheet is of type `text/css`.
   bool isCssType() const;
 
+  /// An element id that a selector names.
+  struct SelectorId {
+    std::string_view id;           ///< The id, valid only during the visit.
+    bool caseInsensitive = false;  ///< Whether the selector matches every ASCII case variant.
+  };
+
   /**
-   * Visit every element id that a selector in this stylesheet or one of its loaded imports names,
-   * as in `#id`, in sorted order. Read from the parsed selectors, so ids that only appear in
-   * comments, strings or declarations are not visited. Visits nothing for a non-CSS stylesheet.
+   * Visit every element id that a selector in this stylesheet or one of its loaded imports names:
+   * `#id` selectors in sorted order, then the literals of equality attribute selectors on `id`
+   * (`[id="x"]`, or `[id="x" i]`, which is case-insensitive). Read from the parsed selectors, so
+   * ids that only appear in comments, strings or declarations are not visited, nor are other
+   * attribute operators on `id` (`^=`, `$=`, `*=`, `~=`, `|=`). Visits nothing for a non-CSS
+   * stylesheet.
    *
    * @param visit Called with each id; returns false to stop.
    * @return false if @p visit stopped the walk.
    */
-  bool visitSelectorIds(const std::function<bool(std::string_view)>& visit) const;
+  bool visitSelectorIds(const std::function<bool(const SelectorId&)>& visit) const;
 };
 
 }  // namespace donner::svg

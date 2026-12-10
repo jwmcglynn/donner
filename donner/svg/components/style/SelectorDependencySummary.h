@@ -74,6 +74,23 @@ public:
   /// Every id a selector names, sorted by name.
   std::span<const Entry> ids() const { return ids_; }
 
+  /// The value of an equality attribute selector on `id`, such as `[id="x"]`.
+  struct IdAttributeValue {
+    RcString value;                ///< The literal the selector compares with.
+    bool caseInsensitive = false;  ///< Whether the selector has the `i` flag.
+
+    /// Equality, for deduplication.
+    bool operator==(const IdAttributeValue&) const = default;
+  };
+
+  /**
+   * The literals of equality attribute selectors on `id` (`[id="x"]`, `[id=x i]`), sorted and
+   * without repeats. Kept apart from \ref ids so \ref idDependency, which drives style
+   * invalidation, is unchanged; an id write is already covered by \ref attributeDependency on
+   * `id`. Other operators on `id` (`^=`, `$=`, `*=`, `~=`, `|=`) are not listed.
+   */
+  std::span<const IdAttributeValue> idAttributeValues() const { return idAttributeValues_; }
+
   /// Relations a class change can affect, compared exactly; 0 if no selector names the class.
   std::uint8_t classDependency(std::string_view className) const;
 
@@ -112,6 +129,7 @@ private:
   std::vector<Entry> ids_;         //!< Sorted by name.
   std::vector<Entry> classes_;     //!< Sorted by name.
   std::vector<Entry> attributes_;  //!< Sorted by lowercased name.
+  std::vector<IdAttributeValue> idAttributeValues_;  //!< Sorted, without repeats.
   bool usesHas_ = false;
   bool usesStructuralPseudoClass_ = false;
   bool usesAnyAttributeName_ = false;

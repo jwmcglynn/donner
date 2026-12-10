@@ -1842,9 +1842,11 @@ std::optional<std::string> UniqueLayerId(const svg::SVGDocument& document,
       ++layerCount;
     }
   }
-  // The candidates are distinct, so one of the first `taken.ids.size() + 1` is free: the loop is
-  // linear in the collected ids even when a document defines `layer-1` ... `layer-N` itself.
-  for (std::size_t attempt = 0; attempt <= taken.ids.size(); ++attempt) {
+  // The candidates are distinct and differ in more than case, so each collected id names at most
+  // one and one of the first `ids + caseInsensitiveIds + 1` is free: the loop is linear in the
+  // collected ids even when a document defines `layer-1` ... `layer-N` itself.
+  const std::size_t maxAttempts = taken.ids.size() + taken.caseInsensitiveIds.size();
+  for (std::size_t attempt = 0; attempt <= maxAttempts; ++attempt) {
     std::string candidate = "layer-" + std::to_string(layerCount + 1u + attempt);
     if (!taken.names(candidate)) {
       return candidate;

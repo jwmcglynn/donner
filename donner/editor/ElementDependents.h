@@ -78,15 +78,18 @@ inline constexpr std::string_view kIncompleteReferenceScanRefusal =
 /// Every id a document defines or references, from \ref CollectReferencedIds.
 struct ReferencedIds {
   /// Every id an element defines, plus the ids that the scanned references and stylesheet
-  /// selectors (`#id`) name whether or not anything defines them.
+  /// selectors (`#id`, `[id="x"]`) name whether or not anything defines them.
   std::unordered_set<std::string> ids;
+  /// Ids named by case-insensitive selectors (`[id="x" i]`), ASCII-lowercased; every case variant
+  /// of each is named.
+  std::unordered_set<std::string> caseInsensitiveIds;
   /// False when a \ref DependentScanLimits limit stopped the scan, so a reference or selector
   /// beyond it may name an id missing from \ref ids. Defined ids are always read in full.
   bool complete = true;
 
   /// Whether @p id is defined, referenced, or named by a stylesheet selector, so a new element
-  /// given that id would capture something that does not mean it. A single hash lookup.
-  [[nodiscard]] bool names(std::string_view id) const { return ids.contains(std::string(id)); }
+  /// given that id would capture something that does not mean it. At most two hash lookups.
+  [[nodiscard]] bool names(std::string_view id) const;
 };
 
 /**

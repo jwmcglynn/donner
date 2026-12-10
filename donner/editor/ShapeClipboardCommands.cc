@@ -448,14 +448,17 @@ constexpr std::string_view kDuplicatedIdSuffix = "_copy";
 /// ... until it does not appear in \p taken and \p reserved does not name it. The chosen id is
 /// inserted into \p taken.
 ///
-/// The candidates are distinct, so one of the first `taken.size() + reserved->ids.size() + 1` is
-/// free and every lookup is a hash lookup: the work is linear in the document's ids even when it
-/// already defines `base_pasted`, `base_pasted2`, ... `base_pastedN`.
+/// The candidates are distinct and differ in more than case, so each taken or reserved id names at
+/// most one and one of the first `taken.size() + reserved ids + 1` is free; every lookup is a hash
+/// lookup, so the work is linear in the document's ids even when it already defines
+/// `base_pasted`, `base_pasted2`, ... `base_pastedN`.
 std::string makePastedId(const std::string& base, IdSet& taken,
                          std::string_view suffix = kPastedIdSuffix,
                          const ReferencedIds* reserved = nullptr) {
   const std::string root = (base.empty() ? std::string("shape") : base) + std::string(suffix);
-  const std::size_t maxAttempts = taken.size() + (reserved != nullptr ? reserved->ids.size() : 0u);
+  const std::size_t maxAttempts =
+      taken.size() +
+      (reserved != nullptr ? reserved->ids.size() + reserved->caseInsensitiveIds.size() : 0u);
   for (std::size_t attempt = 0; attempt <= maxAttempts; ++attempt) {
     std::string candidate = attempt == 0 ? root : root + std::to_string(attempt + 1u);
     if (!taken.contains(candidate) && (reserved == nullptr || !reserved->names(candidate))) {

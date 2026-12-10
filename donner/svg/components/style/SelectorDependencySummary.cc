@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
+#include <tuple>
 #include <variant>
 
 #include "donner/base/MathUtils.h"
@@ -107,6 +109,7 @@ private:
         summary_.classes_.push_back(Entry{className->name, relations});
       } else if (const auto* attribute = std::get_if<css::AttributeSelector>(&simple)) {
         addAttribute(attribute->name.name.name, relations);
+        addIdAttributeValue(*attribute);
       } else if (const auto* pseudoClass = std::get_if<css::PseudoClassSelector>(&simple)) {
         addPseudoClass(*pseudoClass, relations);
       }
@@ -118,6 +121,16 @@ private:
       summary_.usesAnyAttributeName_ = true;
     } else {
       summary_.attributes_.push_back(Entry{Lowercased(localName), relations});
+    }
+  }
+
+  /// Record the literal of an equality selector on `id`. The name is compared
+  /// ASCII-case-insensitively, which can only list more literals than match.
+  void addIdAttributeValue(const css::AttributeSelector& attribute) {
+    const std::optional<css::AttributeSelector::Matcher>& matcher = attribute.matcher;
+    if (matcher.has_value() && matcher->op == css::AttrMatcher::Eq &&
+        attribute.name.name.name.equalsLowercase("id")) {
+      summary_.idAttributeValues_.push_back({matcher->value, matcher->caseInsensitive});
     }
   }
 
@@ -161,13 +174,20 @@ SelectorDependencySummary::SelectorDependencySummary(
   SortAndMerge(ids_, CompareExact);
   SortAndMerge(classes_, CompareExact);
   SortAndMerge(attributes_, CompareExact);
+  std::ranges::sort(idAttributeValues_, [](const IdAttributeValue& a, const IdAttributeValue& b) {
+    return std::tie(a.value, a.caseInsensitive) < std::tie(b.value, b.caseInsensitive);
+  });
+  idAttributeValues_.erase(std::ranges::unique(idAttributeValues_).begin(),
+                           idAttributeValues_.end());
+  idAttributeValues_.shrink_to_fit();
 
   std::size_t keyBytes = 0;
   for (const Entry& entry : attributes_) {
     keyBytes += entry.name.size();
   }
   retainedBytes_ =
-      (ids_.capacity() + classes_.capacity() + attributes_.capacity()) * sizeof(Entry) + keyBytes;
+      (ids_.capacity() + classes_.capacity() + attributes_.capacity()) * sizeof(Entry) +
+      idAttributeValues_.capacity() * sizeof(IdAttributeValue) + keyBytes;
 }
 
 std::uint8_t SelectorDependencySummary::idDependency(std::string_view id) const {
