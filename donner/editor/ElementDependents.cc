@@ -348,7 +348,8 @@ ElementDependents CountElementDependents(const svg::SVGDocument& document,
 
 bool ReferencedIds::names(std::string_view id) const {
   return ids.contains(std::string(id)) ||
-         (!caseInsensitiveIds.empty() && caseInsensitiveIds.contains(StringUtils::ToLowerAscii(id)));
+         (!caseInsensitiveIds.empty() &&
+          caseInsensitiveIds.contains(StringUtils::ToLowerAscii(id)));
 }
 
 ReferencedIds CollectReferencedIds(const svg::SVGDocument& document,
