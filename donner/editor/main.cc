@@ -434,7 +434,9 @@ bool ParseNativeEditorArguments(int argc, char** argv, std::optional<std::string
 }  // namespace
 
 int main(int argc, char** argv) {
-#ifndef __EMSCRIPTEN__
+#ifdef __EMSCRIPTEN__
+  donner::SetFatalAbortThreadRole("editor-main");
+#else
   struct ResourceLifetime {
     ResourceLifetime() {
       donner::SetPackagedResourceSession(std::make_shared<donner::PackagedResourceSession>());
