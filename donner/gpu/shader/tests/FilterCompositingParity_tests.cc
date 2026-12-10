@@ -17,6 +17,7 @@
 #include "donner/svg/renderer/RendererTinySkia.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
 #include "donner/svg/renderer/geode/GeodeFilterEngine.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 
 namespace donner::gpu::shader {
 namespace {
@@ -28,7 +29,7 @@ TEST(FilterBlendParity, HueAndSaturationPreserveMiddleChannel) {
   };
   constexpr std::array cases{Case{"hue", {168, 104, 40, 255}},
                              Case{"saturation", {64, 128, 192, 255}}};
-  static const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::AcquireSharedGeodeTestDevice();
   ASSERT_THAT(device, testing::NotNull());
   for (const auto& testCase : cases) {
     SCOPED_TRACE(testCase.mode);
@@ -61,7 +62,7 @@ TEST(FilterBlendParity, HueAndSaturationPreserveMiddleChannel) {
 TEST(FilterPrecisionParity, DropShadowHalfOffsetsMatchSoftwareRenderer) {
   const char* offsets[][2] = {
       {"0.5", "0"}, {"-0.5", "0"}, {"0", "0.5"}, {"0", "-0.5"}, {"2.5", "-2.5"}};
-  static const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::AcquireSharedGeodeTestDevice();
   ASSERT_THAT(device, testing::NotNull());
   size_t index = 0;
   for (const auto& offset : offsets) {
@@ -89,7 +90,7 @@ TEST(FilterPrecisionParity, DropShadowHalfOffsetsMatchSoftwareRenderer) {
 }
 
 TEST(FilterPrecisionParity, NearHalfPixelOffsetsMatchSoftwareRenderer) {
-  static const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::AcquireSharedGeodeTestDevice();
   ASSERT_THAT(device, testing::NotNull());
   size_t index = 0;
   for (bool shadow : {false, true}) {
@@ -129,7 +130,7 @@ TEST(FilterPrecisionParity, NearHalfPixelOffsetsMatchSoftwareRenderer) {
 // quarter turn keeps every edge on the pixel grid, so the software and GPU renderings must agree
 // exactly, seam colors included.
 TEST(FilterPrecisionParity, RotatedFractionalOffsetsMatchSoftwareRenderer) {
-  static const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::AcquireSharedGeodeTestDevice();
   ASSERT_THAT(device, testing::NotNull());
   const std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
       <defs><filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">
@@ -182,7 +183,7 @@ TEST_P(FilterCompositingParity, GeneratedProgramMatchesSoftwareRenderer) {
   EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
   ASSERT_THAT(gpuDocument.hasResult(), testing::IsTrue());
   ASSERT_THAT(cpuDocument.hasResult(), testing::IsTrue());
-  static const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::AcquireSharedGeodeTestDevice();
   ASSERT_THAT(device, testing::NotNull());
   svg::RendererGeode gpuRenderer(device);
   svg::RendererTinySkia cpuRenderer;
@@ -317,7 +318,7 @@ TEST(FilterChainPrecision, Dpr2FullViewportCompositingFitsTheExistingMemoryCap) 
   ASSERT_TRUE(gpuDocument.hasResult());
   ASSERT_TRUE(cpuDocument.hasResult());
   ASSERT_THAT(warnings.warnings(), testing::IsEmpty());
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::AcquireSharedGeodeTestDevice();
   ASSERT_TRUE(device);
   svg::RendererGeode gpuRenderer(device);
   svg::RendererTinySkia cpuRenderer;

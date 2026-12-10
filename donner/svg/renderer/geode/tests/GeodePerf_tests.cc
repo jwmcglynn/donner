@@ -42,6 +42,7 @@
 #include "donner/svg/renderer/geode/GeoEncoder.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
 #include "donner/svg/renderer/geode/GeodeFillVariants.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 
@@ -176,10 +177,7 @@ protected:
   /// backed by this device - matches how production embedders wire things
   /// up (host owns GPU context, many short-lived renderers).
   static std::shared_ptr<geode::GeodeDevice> sharedDevice() {
-    static auto device = [] {
-      return std::shared_ptr<geode::GeodeDevice>(geode::GeodeDevice::CreateHeadless());
-    }();
-    return device;
+    return geode::AcquireSharedGeodeTestDevice();
   }
 
   /// Fresh logical context over the shared physical GPU root, so cold first-frame baselines start

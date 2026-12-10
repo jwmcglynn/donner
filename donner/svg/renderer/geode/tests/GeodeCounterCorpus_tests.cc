@@ -86,6 +86,7 @@
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/geode/GeodeCounters.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "donner/svg/resources/SandboxedFileResourceLoader.h"
@@ -593,10 +594,7 @@ void printMeasurement(const char* label, const std::string& name,
 /// device does not make a scene's counters depend on which scenes ran before
 /// it.
 std::shared_ptr<geode::GeodeDevice> sharedDevice() {
-  static auto device = [] {
-    return std::shared_ptr<geode::GeodeDevice>(geode::GeodeDevice::CreateHeadless());
-  }();
-  return device;
+  return geode::AcquireSharedGeodeTestDevice();
 }
 
 /// Hold one measured scene to the steady state, or to its entry in \p pass's ledger.

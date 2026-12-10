@@ -500,8 +500,8 @@ public:
    *   `DeviceLost` when the device was already lost and no wait was performed, or a loss was
    *   declared while the wait was running.
    */
-  [[nodiscard]] geode::GpuWaitResult waitForSubmittedWork(
-      std::chrono::milliseconds stallBound = geode::kDefaultGpuWaitTimeout);
+  [[nodiscard]] geode::GpuWaitResult waitForSubmittedWork();
+  [[nodiscard]] geode::GpuWaitResult waitForSubmittedWork(std::chrono::milliseconds stallBound);
 
   /**
    * Enable or disable GPU timestamp capture. No-op today; reserved for

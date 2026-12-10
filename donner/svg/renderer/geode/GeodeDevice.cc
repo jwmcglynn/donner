@@ -164,6 +164,7 @@ struct GeodeDevice::Impl {
   std::unique_ptr<GeodeImagePipeline> imagePipeline;
   /// Built lazily on first `maskPipeline()` access - see the header.
   std::unique_ptr<GeodeMaskPipeline> maskPipeline;
+  /// Built lazily on first `filterEngine()` access - see the header.
   std::unique_ptr<GeodeFilterEngine> filterEngine;
   /// Built lazily on first `snapshotReadbackPipeline()` access - see the header.
   std::unique_ptr<GeodeSnapshotReadbackPipeline> snapshotReadbackPipeline;
@@ -385,6 +386,10 @@ void GeodeDevice::markDeviceLostAfterWaitTimeout(GpuWaitSite site,
   }
 }
 
+GpuWaitResult GeodeDevice::waitForQueueIdle() const {
+  return waitForQueueIdle(defaultQueueIdleStallBound());
+}
+
 GpuWaitResult GeodeDevice::waitForQueueIdle(std::chrono::milliseconds stallBound) const {
   queueIdleWaitCount_.fetch_add(1, std::memory_order_relaxed);
   if (isDeviceLost()) {
@@ -420,7 +425,7 @@ bool GeodeDevice::waitForFrameSubmissionRoom() const {
   }
   const uint64_t retireThrough = submitted - kMaxOutstandingSubmissions + 1;
   return runtimeDevice_->completedSerial() >= retireThrough ||
-         waitForQueueSerial(retireThrough, kDefaultGpuWaitTimeout) == GpuWaitResult::Complete;
+         waitForQueueSerial(retireThrough, defaultQueueIdleStallBound()) == GpuWaitResult::Complete;
 }
 
 GpuWaitResult GeodeDevice::waitForQueueSerial(uint64_t serial,
@@ -548,6 +553,8 @@ GeodeDevice::SnapshotCaptureLease GeodeDevice::acquireSnapshotCapture(
     context->readbackOnly_ = true;
     context->textureFormat_ = textureFormat_;
     context->counters_ = &context->isolatedReadbackCounters_;
+    context->defaultQueueIdleStallBoundMs_.store(
+        defaultQueueIdleStallBoundMs_.load(std::memory_order_relaxed), std::memory_order_relaxed);
     impl_->snapshotCaptureContext = std::move(context);
     readbackContextCreates_.fetch_add(1, std::memory_order_relaxed);
   }
@@ -744,6 +751,13 @@ gpu::Device& GeodeDevice::runtimeDevice() const {
 }
 
 GeodeFilterEngine& GeodeDevice::filterEngine() const {
+  if (!impl_->filterEngine) {
+    // Lazy: most documents and device-only tests never run SVG filters, so deferring compilation
+    // of the filter compute pipelines avoids paying that startup cost until first filter use.
+    UTILS_RELEASE_ASSERT(impl_->gpuContext.geodeDevice != nullptr);
+    impl_->filterEngine =
+        std::make_unique<GeodeFilterEngine>(*impl_->gpuContext.geodeDevice, /*verbose=*/false);
+  }
   return *impl_->filterEngine;
 }
 GeodeSnapshotReadbackPipeline& GeodeDevice::snapshotReadbackPipeline() const {
@@ -869,6 +883,7 @@ void GeodeDevice::buildOnDemandPipelinesAheadOfUse() const {
     }
   }
   maskPipeline();
+  (void)filterEngine();
   checkerboardPipeline();
   if (!impl_->snapshotReadbackPipeline) {
     // Built directly rather than through `snapshotReadbackPipeline()`, which only a readback
@@ -1067,8 +1082,7 @@ void GeodeDevice::initSharedPipelines() {
   impl_->pipeline = std::make_unique<GeodePipeline>(runtimeDevice(), fmt);
   impl_->gradientPipeline = std::make_unique<GeodeGradientPipeline>(runtimeDevice(), fmt);
   impl_->imagePipeline = std::make_unique<GeodeImagePipeline>(runtimeDevice(), fmt);
-  // Mask pipeline is built on first `maskPipeline()` access - see header.
-  impl_->filterEngine = std::make_unique<GeodeFilterEngine>(*this, /*verbose=*/false);
+  // Mask pipeline and filter engine are built lazily on first access - see header.
 }
 
 const gpu::BindGroup* GeodeDevice::findSceneBatchBindGroup(const SceneBatchBindGroupKey& key) {
@@ -1258,6 +1272,10 @@ bool GeodeDevice::retirementOutlivesOwnedRuntimeDeviceForTesting() const {
 bool GeodePhysicalDeviceOwner::rootRetirementOutlivesRootDeviceForTesting() const {
   // See GeodeDevice::retirementOutlivesOwnedRuntimeDeviceForTesting.
   return static_cast<const void*>(&rootDeviceRetirement_) < static_cast<const void*>(&rootDevice_);
+}
+
+GpuWaitResult GeodeDevice::waitForSnapshotCaptureIdleForTesting() {
+  return waitForSnapshotCaptureIdleForTesting(defaultQueueIdleStallBound());
 }
 
 GpuWaitResult GeodeDevice::waitForSnapshotCaptureIdleForTesting(std::chrono::milliseconds timeout) {

@@ -2525,6 +2525,7 @@ donner_cc_test(
         "//donner/svg/renderer:renderer_geode",
         "//donner/svg/renderer:renderer_tiny_skia",
         "//donner/svg/renderer/geode:geode_device",
+        "//donner/svg/renderer/geode:shared_geode_test_device",
     ],
 )
 
