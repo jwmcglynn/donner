@@ -443,7 +443,7 @@ TEST_F(PaintServerEditingTest, SharingRuleInheritedGradientForksForTheChildOnly)
 }
 
 TEST_F(PaintServerEditingTest, CopiesCarryComputedStopValues) {
-  load(Document(R"svg(<style>#g stop { stop-color: green }</style>)svg"
+  load(Document(R"svg(<style>#g #s0 { stop-color: green }</style>)svg"
                 R"svg(<defs><linearGradient id="g" color="blue">)svg"
                 R"svg(<stop id="s0" offset="0"/><stop id="s1" offset="1" stop-color="currentColor" )svg"
                 R"svg(style="stop-opacity: 0.5"/></linearGradient></defs>)svg"
@@ -592,8 +592,9 @@ TEST_F(PaintServerEditingTest, SwitchingGradientTypeKeepsStopsAndRemovesTheOldGr
   EXPECT_FALSE(find("g").has_value());
   EXPECT_THAT(source(),
               HasSubstr(R"svg(<radialGradient cx="20" cy="20" gradientUnits="userSpaceOnUse" )svg"
-                        R"svg(id="a-fill" r="20">)svg" +
-                        std::string(kTwoStops) + "</radialGradient>"));
+                        R"svg(id="a-fill" r="20">)svg"
+                        R"svg(<stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/>)svg"
+                                  "</radialGradient>"));
   EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::RadialGradient),
             PaintEditResult::NoChange);
 }
