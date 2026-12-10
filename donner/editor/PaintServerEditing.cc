@@ -348,9 +348,9 @@ void AddStopColorAndOpacity(AttributeList& attributes, const css::RGBA& color, d
                             StopValueTarget target) {
   const std::string colorValue = color.toHexString();
   if (target == StopValueTarget::InlineStyle) {
-    attributes.emplace_back(xml::XMLQualifiedName("style"), "stop-color: " + colorValue +
-                                                                "; stop-opacity: " +
-                                                                FormatNumber(opacity));
+    attributes.emplace_back(
+        xml::XMLQualifiedName("style"),
+        "stop-color: " + colorValue + "; stop-opacity: " + FormatNumber(opacity));
     return;
   }
   attributes.emplace_back(xml::XMLQualifiedName("stop-color"), colorValue);
@@ -791,7 +791,6 @@ private:
     return std::any_of(rules.begin(), rules.end(),
                        [name](const auto& rule) { return NamesInclude(rule.second, name); });
   }
-
 
   /// References that disappear because a repointed element's inline style now names another paint
   /// and its presentation attribute for the property is removed.
