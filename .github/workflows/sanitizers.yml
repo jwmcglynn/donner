@@ -81,16 +81,39 @@ jobs:
 
       - name: Test //donner/... with ASan
         run: |
+          diag_root="${RUNNER_TEMP:-/tmp}/donner-sanitizer-diagnostics"
+          mkdir -p "${diag_root}/asan-main" "${diag_root}/asan-no-leaks"
           python3 tools/ci/test_with_exclusions.py --exclude-suite //tools/ci:asan_exclusions -- \
-            bazelisk test --config=hosted-asan-cache --config=asan-lane -- //donner/... -//donner/svg/renderer/geode/...
+            bazelisk test --config=hosted-asan-cache --config=asan-lane \
+            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
+            --build_event_json_file="${diag_root}/asan-main/bep.json" \
+            --nobuild_event_json_file_path_conversion \
+            -- //donner/... -//donner/svg/renderer/geode/...
           bazelisk test --config=hosted-asan-cache --config=asan-lane-no-leaks \
+            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
+            --build_event_json_file="${diag_root}/asan-no-leaks/bep.json" \
+            --nobuild_event_json_file_path_conversion \
             //donner/svg/renderer/geode/... //tools/ci:asan_no_leak_tests
+
+      - name: Collect sanitizer failure diagnostics
+        if: failure()
+        run: python3 tools/ci/collect_sanitizer_diagnostics.py --diagnostics-dir "${RUNNER_TEMP}/donner-sanitizer-diagnostics" --stage-testlogs "${RUNNER_TEMP}/donner-sanitizer-testlogs"
+
+      - name: Upload sanitizer failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sanitizers-${{ github.job }}-${{ runner.os }}-diagnostics
+          path: ${{ runner.temp }}/donner-sanitizer-diagnostics/summary.txt
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Retain failed test evidence
         if: failure()
         uses: ./.github/actions/upload-bazel-test-artifacts
         with:
           name: sanitizers-${{ github.job }}-${{ runner.os }}
+          testlogs: ${{ runner.temp }}/donner-sanitizer-testlogs
 
   ubsan:
     runs-on: ubuntu-26.04
@@ -139,17 +162,48 @@ jobs:
       - name: Test //donner/... with UBSan
         timeout-minutes: 120
         run: |
+          diag_root="${RUNNER_TEMP:-/tmp}/donner-sanitizer-diagnostics"
+          mkdir -p "${diag_root}/ubsan-main"
           python3 tools/ci/test_with_exclusions.py --exclude-suite //tools/ci:ubsan_exclusions -- \
-            bazelisk test --config=ubsan-lane -- //donner/...
+            bazelisk test --config=ubsan-lane \
+            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
+            --build_event_json_file="${diag_root}/ubsan-main/bep.json" \
+            --nobuild_event_json_file_path_conversion \
+            -- //donner/...
 
       - name: Replay untrusted-input fuzzer corpora with UBSan
         run: |
-          bazelisk test --config=ubsan-corpus //...
-          bazelisk test --config=ubsan-corpus-text-full //...
-          bazelisk test --config=ubsan-corpus-geode //...
+          diag_root="${RUNNER_TEMP:-/tmp}/donner-sanitizer-diagnostics"
+          mkdir -p "${diag_root}/ubsan-corpus" "${diag_root}/ubsan-corpus-text-full" "${diag_root}/ubsan-corpus-geode"
+          bazelisk test --config=ubsan-corpus \
+            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
+            --build_event_json_file="${diag_root}/ubsan-corpus/bep.json" \
+            --nobuild_event_json_file_path_conversion //...
+          bazelisk test --config=ubsan-corpus-text-full \
+            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
+            --build_event_json_file="${diag_root}/ubsan-corpus-text-full/bep.json" \
+            --nobuild_event_json_file_path_conversion //...
+          bazelisk test --config=ubsan-corpus-geode \
+            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
+            --build_event_json_file="${diag_root}/ubsan-corpus-geode/bep.json" \
+            --nobuild_event_json_file_path_conversion //...
+
+      - name: Collect sanitizer failure diagnostics
+        if: failure()
+        run: python3 tools/ci/collect_sanitizer_diagnostics.py --diagnostics-dir "${RUNNER_TEMP}/donner-sanitizer-diagnostics" --stage-testlogs "${RUNNER_TEMP}/donner-sanitizer-testlogs"
+
+      - name: Upload sanitizer failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sanitizers-${{ github.job }}-${{ runner.os }}-diagnostics
+          path: ${{ runner.temp }}/donner-sanitizer-diagnostics/summary.txt
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Retain failed test evidence
         if: failure()
         uses: ./.github/actions/upload-bazel-test-artifacts
         with:
           name: sanitizers-${{ github.job }}-${{ runner.os }}
+          testlogs: ${{ runner.temp }}/donner-sanitizer-testlogs
