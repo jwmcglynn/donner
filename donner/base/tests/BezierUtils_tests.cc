@@ -700,6 +700,15 @@ TEST(BezierUtils, NearestPointOnLineOverflowingLengthReturnsStart) {
   EXPECT_THAT(NearestPointOnLine(p0, p1, Vector2d::Zero()), NearestPointIs(0.0, p0, 0.0, 0.0));
 }
 
+TEST(BezierUtils, NearestPointOnLineOverflowingDirectionReturnsStart) {
+  // p1 - p0 itself overflows to infinity, so scaling the direction by t = 0 would give NaN.
+  const Vector2d p0(-1e308, 0.0);
+  const Vector2d p1(1e308, 0.0);
+  const CurveNearestPoint nearest = NearestPointOnLine(p0, p1, Vector2d::Zero());
+  EXPECT_THAT(nearest, NearestPointIs(0.0, p0, 0.0, 0.0));
+  EXPECT_THAT(nearest.distanceSquared, ::testing::Eq(p0.distanceSquared(Vector2d::Zero())));
+}
+
 TEST(BezierUtils, NearestPointOnCubicMatchesProjectionOnUniformLine) {
   // Evenly spaced collinear control points parameterize the line uniformly: B(t) = (90t, 0).
   const Vector2d p0(0.0, 0.0);
