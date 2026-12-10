@@ -100,8 +100,9 @@ and is skipped entirely when no rule declares `fill` or `stroke`.
 
 Some references belong to no single element: a stylesheet declaration names a gradient whether or
 not its selector matches anything now (it may match later, for example under `:hover`), and an
-animation can retarget a gradient's `href`. The index reports gradients named that way as
-**pinned**.
+animation can retarget a gradient's `href`, and a custom property value such as
+`--paint: url(#g)` reaches every `var()` paint that substitutes it. The index reports gradients
+named that way as **pinned**.
 
 ### Edit target and classification
 
@@ -129,8 +130,10 @@ An operation groups target elements by the gradient they show. For each gradient
   (its own stops, geometry, units, spread, and transform, with no `href`), inserts it into the root
   `<defs>` (created if missing) under a collision-checked readable id such as `shape-fill`, and
   repoints only the target elements to it through inline style. Copied stops carry their computed
-  color and opacity as attributes, so the copy renders the same even when the original's stops
-  were styled by rules keyed on the original, `currentColor`, or inheritance. The original gradient
+  color (including its alpha) and opacity, so the copy renders the same even when the original's
+  stops were styled by rules keyed on the original, `currentColor`, inheritance, or a translucent
+  color. The values go in presentation attributes, or in inline style when any stylesheet rule
+  declares a stop property, since such a rule may also match the copy's stops. The original gradient
   is untouched. A copy cannot reproduce animations on the gradient or its stops, so an edit that
   would copy an animated gradient is refused as read-only.
 
@@ -188,11 +191,15 @@ whole-document undo entry. Analysis reads the applied document, so an operation 
 ## Security and Privacy
 
 Documents are untrusted input. The users query charges element visits, references, animation
-values, and stylesheet matching against the editor's focus traversal work budget, bounds template
-chains by the focus traversal depth limit, detects `href` cycles, and degrades to read-only rather
-than running unbounded. Users are looked up through a gradient-to-references map, so the `href`
-closure is linear in the references it visits. No operation follows external references; they are read-only. All writes go
-through DOM APIs and the editor command queue, never source string surgery.
+values, and stylesheet matching during its walk against the editor's focus traversal work budget,
+bounds template chains by the focus traversal depth limit, detects `href` cycles, and degrades to
+read-only rather than running unbounded. Users are looked up through a gradient-to-references
+map, so the `href` closure is linear in the references it visits. Classification also matches the
+selected elements, and the definition subtree of a selected `<use>` (capped at the focus
+traversal element limit), against the stylesheet; that work is bounded by those element counts
+times the rule count and is not charged. No operation follows external references; they are
+read-only. All writes go through DOM APIs and the editor command queue, never source string
+surgery.
 
 ## Testing and Validation
 
