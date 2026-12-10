@@ -15,8 +15,8 @@
 #include "donner/css/parser/DeclarationListParser.h"
 #include "donner/css/parser/ValueParser.h"
 #include "donner/editor/CssSourceReference.h"
+#include "donner/svg/SVGAnimationQuery.h"
 #include "donner/svg/SVGStyleElement.h"
-#include "donner/svg/components/animation/AnimationTimeline.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::editor {
@@ -80,17 +80,7 @@ bool VisitHrefFragment(std::string_view value, const FragmentVisitor& visit) {
 /// Visit the syncbase and event-base element ids of a `begin` or `end` timing list, read with the
 /// engine's timing-list parser. @return false if @p visit stopped the walk.
 bool VisitTimingFragments(std::string_view value, const FragmentVisitor& visit) {
-  const std::optional<std::vector<svg::components::AnimationTimeSpecifier>> specifiers =
-      svg::components::ParseAnimationTimeList(value);
-  if (!specifiers.has_value()) {
-    return true;
-  }
-  for (const svg::components::AnimationTimeSpecifier& specifier : *specifiers) {
-    if (!specifier.sourceId.empty() && !visit(specifier.sourceId)) {
-      return false;
-    }
-  }
-  return true;
+  return std::ranges::all_of(svg::AnimationTimingSourceIds(value), visit);
 }
 
 /// Visit every `url(#id)` fragment in parsed CSS component values.

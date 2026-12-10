@@ -1,6 +1,10 @@
 #pragma once
 /// @file
 
+#include <string>
+#include <string_view>
+#include <vector>
+
 namespace donner::svg {
 
 class SVGElement;
@@ -19,5 +23,14 @@ class SVGElement;
 /// @param element Element to test.
 /// @return True for a target or exhausted analysis; false only for a proven non-target.
 bool IsAnimationTarget(const SVGElement& element);
+
+/// The element ids an animation `begin` or `end` value names, in order: the source of each
+/// syncbase (`a.end`), event-base (`a.click`), and repeat (`a.repeat(2)`) time. The value is parsed
+/// with the same timing-list parser the animation system uses, so offsets, wallclock and
+/// `indefinite` times name nothing, and a value that does not parse names nothing.
+///
+/// @param timeList A `begin` or `end` attribute value.
+/// @return The named ids, possibly repeated, or empty.
+std::vector<std::string> AnimationTimingSourceIds(std::string_view timeList);
 
 }  // namespace donner::svg
