@@ -199,7 +199,9 @@ TEST(ElementDependentsTest, ExceedingTheAttributeByteLimitReportsAnIncompleteCou
       <rect id="a" width="10" height="10"/>
       <use href="#a"/>
     </svg>)svg";
-  EXPECT_THAT(DependentsOf(kSvg, {"#a"}, {.maxAttributeBytes = 4}),
+  // Only the two-byte href is parsed, so only it is charged.
+  EXPECT_EQ(DependentsOf(kSvg, {"#a"}, {.maxAttributeBytes = 2}), Complete(1u));
+  EXPECT_THAT(DependentsOf(kSvg, {"#a"}, {.maxAttributeBytes = 1}),
               ::testing::Field("complete", &ElementDependents::complete, false));
 }
 
