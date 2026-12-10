@@ -465,13 +465,13 @@ TEST_F(PaintServerEditingTest, CopiesCarryComputedStopValues) {
   const svg::SVGElement copy = element("a-fill");
   ASSERT_TRUE(copy.firstChild().has_value());
   const svg::SVGElement first = *copy.firstChild();
-  EXPECT_EQ(first.getAttribute("stop-color"), RcString("#008000"));
+  // A stylesheet rule styles stops, so the copy writes its stop values as inline style.
+  EXPECT_EQ(first.getAttribute("style"), RcString("stop-color: #008000"));
   ASSERT_TRUE(first.nextSibling().has_value());
   ASSERT_TRUE(first.nextSibling()->nextSibling().has_value());
   const svg::SVGElement last = *first.nextSibling()->nextSibling();
-  EXPECT_EQ(last.getAttribute("stop-color"), RcString("#0000ff"));
-  EXPECT_EQ(last.getAttribute("stop-opacity"), RcString("0.5"));
-  EXPECT_EQ(last.getAttribute("style"), std::nullopt);
+  EXPECT_EQ(last.getAttribute("style"), RcString("stop-color: #0000ff; stop-opacity: 0.5"));
+  EXPECT_EQ(last.getAttribute("stop-color"), std::nullopt);
   expectReopenRendersSame("computed_stop_copy");
 }
 
@@ -488,9 +488,9 @@ TEST_F(PaintServerEditingTest, CopiesKeepTranslucentStopColors) {
     return SetGradientSpreadMethod(app_, PaintProperty::Fill, svg::GradientSpreadMethod::Reflect);
   });
 
-  EXPECT_THAT(source(), HasSubstr(R"svg(<stop offset="0" stop-color="#000000" stop-opacity="0"/>)svg"));
+  EXPECT_THAT(source(), HasSubstr(R"svg(<stop offset="0" stop-color="#00000000"/>)svg"));
   EXPECT_THAT(source(),
-              HasSubstr(R"svg(<stop offset="1" stop-color="#0000ff" stop-opacity="0.25"/>)svg"));
+              HasSubstr(R"svg(<stop offset="1" stop-color="#0000ff80" stop-opacity="0.5"/>)svg"));
   // Spread does not matter inside the box, so the selected element renders as before.
   tests::CompareBitmapToBitmap(render(), before, "translucent_stop_copy",
                                tests::PixelmatchIdentityParams());

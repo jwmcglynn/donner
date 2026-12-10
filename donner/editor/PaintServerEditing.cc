@@ -51,12 +51,12 @@ struct StopValues {
   double offset = 0.0;   ///< Offset in [0, 1], never below the previous stop's.
   css::RGBA color;       ///< Computed color, opaque.
   double opacity = 1.0;  ///< Computed `stop-opacity`.
-  double colorAlpha = 1.0;  ///< Alpha of the computed `stop-color`, such as 0 for `transparent`.
+  std::uint8_t colorAlpha = 0xFF;  ///< Alpha of the computed `stop-color`, 0 for `transparent`.
 };
 
 /// Opacity a stop renders with: its `stop-opacity` times the alpha of its `stop-color`.
 double EffectiveOpacity(const StopValues& values) {
-  return values.opacity * values.colorAlpha;
+  return values.opacity * (values.colorAlpha / 255.0);
 }
 
 /// Where a copy writes its stops' color and opacity.
@@ -219,7 +219,7 @@ std::vector<StopValues> ReadStopValues(std::span<const svg::SVGElement> stops) {
     values.push_back({.offset = offset,
                       .color = css::RGBA(color.r, color.g, color.b, 0xFF),
                       .opacity = std::clamp(stop.computedStopOpacity(), 0.0, 1.0),
-                      .colorAlpha = color.a / 255.0});
+                      .colorAlpha = color.a});
     previousOffset = offset;
   }
   return values;
@@ -349,10 +349,11 @@ bool IsRecomputedStopAttribute(const xml::XMLQualifiedName& name) {
   return local == "style" || local == "class" || local == "stop-color" || local == "stop-opacity";
 }
 
-/// Append a stop's color and \p opacity to \p attributes, written to \p target.
+/// Append a stop's \p color (with its alpha) and \p opacity to \p attributes, written to
+/// \p target.
 void AddStopColorAndOpacity(AttributeList& attributes, const css::RGBA& color, double opacity,
                             StopValueTarget target) {
-  const std::string colorValue = OpaqueHex(color);
+  const std::string colorValue = color.toHexString();
   const bool translucent = opacity < 1.0;
   if (target == StopValueTarget::InlineStyle) {
     std::string style = "stop-color: " + colorValue;
@@ -369,10 +370,9 @@ void AddStopColorAndOpacity(AttributeList& attributes, const css::RGBA& color, d
 }
 
 /**
- * Attributes for copies of \p snapshot's stops. Color and opacity are written from computed
- * values, with color alpha folded into `stop-opacity`, so a copy placed elsewhere renders the same
- * even when the original's stops were styled by stylesheet rules, `currentColor`, inheritance or a
- * translucent color. \p target must be \ref StopValueTarget::InlineStyle when any stylesheet
+ * Attributes for copies of \p snapshot's stops. Color (keeping its alpha) and opacity are written
+ * from computed values, so a copy placed elsewhere renders the same even when the original's stops
+ * were styled by stylesheet rules, `currentColor`, inheritance or a translucent color. \p target must be \ref StopValueTarget::InlineStyle when any stylesheet
  * rule declares a stop property, since such a rule may also match the copy's stops.
  */
 std::vector<AttributeList> FlattenedStops(const GradientSnapshot& snapshot,
@@ -383,7 +383,8 @@ std::vector<AttributeList> FlattenedStops(const GradientSnapshot& snapshot,
     std::erase_if(attributes,
                   [](const auto& attribute) { return IsRecomputedStopAttribute(attribute.first); });
     const StopValues& values = snapshot.stopValues[i];
-    AddStopColorAndOpacity(attributes, values.color, EffectiveOpacity(values), target);
+    const css::RGBA color(values.color.r, values.color.g, values.color.b, values.colorAlpha);
+    AddStopColorAndOpacity(attributes, color, values.opacity, target);
     stops.push_back(std::move(attributes));
   }
   return stops;
@@ -1161,7 +1162,7 @@ PaintEditResult SetGradientStopColor(EditorApp& app, PaintProperty property, std
           .changes =
               [index, value](const GradientSnapshot& snapshot) {
                 const StopValues& stop = snapshot.stopValues[index];
-                return OpaqueHex(stop.color) != value || stop.colorAlpha < 1.0;
+                return OpaqueHex(stop.color) != value || stop.colorAlpha != 0xFF;
               },
           .apply =
               [index, value](PaintEditSession& session, const WritableGradient& writable) {
