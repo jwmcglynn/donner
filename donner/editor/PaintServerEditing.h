@@ -31,7 +31,7 @@ class EditorApp;
 
 /// Outcome of a paint edit request.
 enum class PaintEditResult : std::uint8_t {
-  Applied,  ///< Commands were queued; the next flush records one undo entry.
+  Applied,   ///< Commands were queued; the next flush records one undo entry.
   NoChange,  ///< The target already had the requested paint, so nothing was queued.
   ReadOnly,  ///< The target's paint is read-only; see \ref ClassifyTargetPaint for the reason.
   InvalidRequest,  ///< No document or selection, no gradient to edit, or an argument out of range.

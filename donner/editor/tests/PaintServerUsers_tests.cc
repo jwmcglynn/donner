@@ -82,16 +82,16 @@ TEST_F(PaintServerUsersTest, CountsEveryDeclarationWhetherRenderedOrNot) {
 
   const GradientUsers users = usersOf("g");
   EXPECT_TRUE(users.complete);
-  EXPECT_THAT(users.users,
-              UnorderedElementsAre(
-                  User("inSymbol", GradientReferenceKind::PresentationAttribute, kFill),
-                  User("inMarker", GradientReferenceKind::InlineStyle, kFill),
-                  User("inDefs", GradientReferenceKind::PresentationAttribute, kFill),
-                  User("attribute", GradientReferenceKind::PresentationAttribute, kFill),
-                  User("inline", GradientReferenceKind::InlineStyle, kStroke),
-                  User("ruled", GradientReferenceKind::StyleRule, kStroke),
-                  User("hidden", GradientReferenceKind::PresentationAttribute, kFill),
-                  User("invisible", GradientReferenceKind::PresentationAttribute, kFill)));
+  EXPECT_THAT(
+      users.users,
+      UnorderedElementsAre(User("inSymbol", GradientReferenceKind::PresentationAttribute, kFill),
+                           User("inMarker", GradientReferenceKind::InlineStyle, kFill),
+                           User("inDefs", GradientReferenceKind::PresentationAttribute, kFill),
+                           User("attribute", GradientReferenceKind::PresentationAttribute, kFill),
+                           User("inline", GradientReferenceKind::InlineStyle, kStroke),
+                           User("ruled", GradientReferenceKind::StyleRule, kStroke),
+                           User("hidden", GradientReferenceKind::PresentationAttribute, kFill),
+                           User("invisible", GradientReferenceKind::PresentationAttribute, kFill)));
 }
 
 TEST_F(PaintServerUsersTest, CountsDeclarationsThatLoseTheCascade) {
@@ -179,9 +179,9 @@ TEST_F(PaintServerUsersTest, ClassifiesNoneSolidLinearRadialAndMixed) {
   EXPECT_EQ(classify({"none"}, PaintProperty::Fill).kind, PaintKind::None);
   const TargetPaint solid = classify({"solid"}, PaintProperty::Fill);
   EXPECT_EQ(solid.kind, PaintKind::Solid);
-  EXPECT_THAT(solid.elements, ElementsAre(Field(&ElementPaint::color,
-                                                Optional(css::Color(css::RGBA(0x33, 0x66, 0x99,
-                                                                              0xFF))))));
+  EXPECT_THAT(solid.elements,
+              ElementsAre(Field(&ElementPaint::color,
+                                Optional(css::Color(css::RGBA(0x33, 0x66, 0x99, 0xFF))))));
   const TargetPaint linear = classify({"linear", "linear2"}, PaintProperty::Fill);
   EXPECT_EQ(linear.kind, PaintKind::LinearGradient);
   EXPECT_THAT(linear.sharedGradient, Optional(ElementWithId("lin")));

@@ -226,8 +226,7 @@ private:
       }
       std::vector<PaintServerUsageIndex::RuleDeclaration> declarations;
       for (const svg::SVGStylesheetDeclaration& entry : rule.declarations) {
-        const std::optional<PaintProperty> property =
-            PaintPropertyFromName(entry.declaration.name);
+        const std::optional<PaintProperty> property = PaintPropertyFromName(entry.declaration.name);
         if (!property.has_value()) {
           continue;
         }
@@ -322,12 +321,11 @@ private:
     if (!reference.has_value() || reference->isExternal() || !charge(1)) {
       return;
     }
-    const Entity target = element.withReadAccess(
-        [&reference](svg::DocumentReadAccess& access, EntityHandle) -> Entity {
-          const std::optional<svg::ResolvedReference> resolved =
-              reference->resolve(access.registry());
-          return resolved.has_value() ? resolved->handle.entity() : Entity(entt::null);
-        });
+    const Entity target = element.withReadAccess([&reference](svg::DocumentReadAccess& access,
+                                                              EntityHandle) -> Entity {
+      const std::optional<svg::ResolvedReference> resolved = reference->resolve(access.registry());
+      return resolved.has_value() ? resolved->handle.entity() : Entity(entt::null);
+    });
     if (target != entt::null) {
       pending_.push_back({element, kind, property, target});
     }
@@ -467,10 +465,9 @@ bool PaintServerUsageIndex::declaresProperty(const svg::SVGElement& element,
     }
   }
   const std::vector<RuleDeclaration> declarations = matchedRuleDeclarations(element);
-  return std::any_of(declarations.begin(), declarations.end(),
-                     [property](const RuleDeclaration& declaration) {
-                       return declaration.property == property;
-                     });
+  return std::any_of(
+      declarations.begin(), declarations.end(),
+      [property](const RuleDeclaration& declaration) { return declaration.property == property; });
 }
 
 bool PaintServerUsageIndex::hasImportantRule(const svg::SVGElement& element,
@@ -485,8 +482,7 @@ bool PaintServerUsageIndex::hasImportantRule(const svg::SVGElement& element,
 namespace {
 
 ElementPaint ReadOnlyPaint(const svg::SVGElement& element, PaintReadOnlyReason reason) {
-  return ElementPaint{
-      .element = element, .kind = PaintKind::ReadOnly, .readOnlyReason = reason};
+  return ElementPaint{.element = element, .kind = PaintKind::ReadOnly, .readOnlyReason = reason};
 }
 
 /// Whether a selected `<use>` shows paint that its shared definition declares.
@@ -603,8 +599,7 @@ void CombineElementPaint(TargetPaint& result, const ElementPaint& paint, bool fi
 
 }  // namespace
 
-TargetPaint ClassifyTargetPaint(const PaintServerUsageIndex& index,
-                                const PaintEditTarget& target) {
+TargetPaint ClassifyTargetPaint(const PaintServerUsageIndex& index, const PaintEditTarget& target) {
   TargetPaint result;
   for (const svg::SVGElement& element : target.elements) {
     result.elements.push_back(ClassifyElement(index, element, target.property));

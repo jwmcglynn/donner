@@ -70,7 +70,7 @@ struct GradientUsers {
 
 /// The editor's edit target: the selected elements times one paint property.
 struct PaintEditTarget {
-  std::vector<svg::SVGElement> elements;     ///< Selected elements.
+  std::vector<svg::SVGElement> elements;         ///< Selected elements.
   PaintProperty property = PaintProperty::Fill;  ///< Active paint property.
 
   /// Whether \p user is one of the target's own (element, property) pairs.
@@ -151,8 +151,7 @@ public:
    * @param element Element to inspect.
    * @param property Paint property.
    */
-  [[nodiscard]] bool declaresProperty(const svg::SVGElement& element,
-                                      PaintProperty property) const;
+  [[nodiscard]] bool declaresProperty(const svg::SVGElement& element, PaintProperty property) const;
 
   /**
    * Whether a stylesheet rule matching \p element declares \p property with `!important`, which
@@ -161,8 +160,7 @@ public:
    * @param element Element to inspect.
    * @param property Paint property.
    */
-  [[nodiscard]] bool hasImportantRule(const svg::SVGElement& element,
-                                      PaintProperty property) const;
+  [[nodiscard]] bool hasImportantRule(const svg::SVGElement& element, PaintProperty property) const;
 
 private:
   friend class PaintServerUsageIndexBuilder;
@@ -206,8 +204,8 @@ enum class PaintReadOnlyReason : std::uint8_t {
   ImportantStyleRule,  ///< A stylesheet rule sets the property with `!important`.
   UseDefinition,       ///< The paint belongs to a `<use>` definition shared by every instance.
   ExternalReference,   ///< The paint or its gradient template lives in another document.
-  UsersUnknown,  ///< The gradient's users could not be computed (reference cycle or budget).
-  UnsupportedPaint,  ///< A pattern, context paint or other non-gradient paint server.
+  UsersUnknown,        ///< The gradient's users could not be computed (reference cycle or budget).
+  UnsupportedPaint,    ///< A pattern, context paint or other non-gradient paint server.
 };
 
 /// Output the name of \p reason.
@@ -215,11 +213,11 @@ std::ostream& operator<<(std::ostream& os, PaintReadOnlyReason reason);
 
 /// Paint that one target element shows for the active property.
 struct ElementPaint {
-  svg::SVGElement element;                        ///< Target element.
-  PaintKind kind = PaintKind::None;               ///< Never \ref PaintKind::Mixed.
+  svg::SVGElement element;                            ///< Target element.
+  PaintKind kind = PaintKind::None;                   ///< Never \ref PaintKind::Mixed.
   std::optional<PaintReadOnlyReason> readOnlyReason;  ///< Set when kind is ReadOnly.
-  std::optional<css::Color> color;                ///< The color, for a solid paint.
-  std::optional<svg::SVGElement> gradient;        ///< The gradient, for gradient kinds.
+  std::optional<css::Color> color;                    ///< The color, for a solid paint.
+  std::optional<svg::SVGElement> gradient;            ///< The gradient, for gradient kinds.
 };
 
 /// Paint that the whole edit target shows for the active property.
@@ -227,7 +225,7 @@ struct TargetPaint {
   PaintKind kind = PaintKind::None;  ///< Common kind, Mixed, or ReadOnly if any element is.
   std::optional<PaintReadOnlyReason> readOnlyReason;  ///< First read-only reason found.
   std::vector<ElementPaint> elements;                 ///< Per-element paint, in target order.
-  std::optional<svg::SVGElement> sharedGradient;  ///< Gradient shown by every element, if one.
+  std::optional<svg::SVGElement> sharedGradient;      ///< Gradient shown by every element, if one.
 };
 
 /**

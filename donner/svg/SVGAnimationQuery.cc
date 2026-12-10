@@ -35,8 +35,7 @@ std::optional<SVGAnimatedAttributeValues> AnimatedAttributeValues(const SVGEleme
           AppendIfPresent(result.values, animate->from);
           AppendIfPresent(result.values, animate->to);
           AppendIfPresent(result.values, animate->by);
-          result.values.insert(result.values.end(), animate->values.begin(),
-                               animate->values.end());
+          result.values.insert(result.values.end(), animate->values.begin(), animate->values.end());
           return result;
         }
         if (const auto* set = handle.try_get<components::SetAnimationComponent>()) {

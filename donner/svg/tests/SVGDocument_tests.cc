@@ -3223,9 +3223,9 @@ TEST(SVGDocument, AnimatedAttributeValuesReportsParsedValueLists) {
   EXPECT_THAT(AnimatedAttributeValues(element("#fromTo")),
               testing::Optional(SVGAnimatedAttributeValues{.attributeName = "stroke",
                                                            .values = {"red", "blue"}}));
-  EXPECT_THAT(
-      AnimatedAttributeValues(element("#set")),
-      testing::Optional(SVGAnimatedAttributeValues{.attributeName = "fill", .values = {"url(#g)"}}));
+  EXPECT_THAT(AnimatedAttributeValues(element("#set")),
+              testing::Optional(
+                  SVGAnimatedAttributeValues{.attributeName = "fill", .values = {"url(#g)"}}));
   EXPECT_THAT(AnimatedAttributeValues(element("#emptySet")),
               testing::Optional(SVGAnimatedAttributeValues{.attributeName = "fill", .values = {}}));
   EXPECT_EQ(AnimatedAttributeValues(element("#r")), std::nullopt);
