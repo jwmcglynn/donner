@@ -117,17 +117,26 @@ protected:
                                  label, tests::PixelmatchIdentityParams());
   }
 
-  svg::RendererBitmap render() {
+  svg::RendererBitmap render() { return RenderDocument(app_.document().document()); }
+
+  static svg::RendererBitmap RenderDocument(svg::SVGDocument& document) {
     svg::Renderer renderer;
-    renderer.draw(app_.document().document());
+    renderer.draw(document);
     return renderer.takeSnapshot();
   }
 
-  /// The \p size region at \p origin renders the same now as in \p before.
-  void expectRegionUnchanged(const svg::RendererBitmap& before, Vector2i origin, Vector2i size,
+  /// Render a separate document parsed from \p source.
+  static svg::RendererBitmap RenderSource(std::string_view source) {
+    EditorApp reference;
+    EXPECT_TRUE(reference.loadFromString(source));
+    return RenderDocument(reference.document().document());
+  }
+
+  /// The \p size region at \p origin renders the same now as in \p expected.
+  void expectRegionUnchanged(const svg::RendererBitmap& expected, Vector2i origin, Vector2i size,
                              std::string_view label) {
     tests::CompareBitmapToBitmap(tests::CropBitmap(render(), origin, size),
-                                 tests::CropBitmap(before, origin, size), label,
+                                 tests::CropBitmap(expected, origin, size), label,
                                  tests::PixelmatchIdentityParams());
   }
 
@@ -709,16 +718,10 @@ TEST_F(PaintServerEditingTest, SharingRuleImportedStylesheetRuleIsNeverMissed) {
                 body + R"svg(<rect id="b" class="p" x="50" width="40" height="40"/>)svg"));
 
   // The engine applies the imported rule: `b` renders like a rectangle that names `g` directly.
-  EditorApp reference;
-  ASSERT_TRUE(reference.loadFromString(
-      Document(body + R"svg(<rect x="50" width="40" height="40" fill="url(#g)"/>)svg")));
-  svg::Renderer referenceRenderer;
-  referenceRenderer.draw(reference.document().document());
+  const svg::RendererBitmap reference =
+      RenderSource(Document(body + R"svg(<rect x="50" width="40" height="40" fill="url(#g)"/>)svg"));
   const svg::RendererBitmap before = render();
-  tests::CompareBitmapToBitmap(
-      tests::CropBitmap(before, Vector2i(50, 0), Vector2i(40, 40)),
-      tests::CropBitmap(referenceRenderer.takeSnapshot(), Vector2i(50, 0), Vector2i(40, 40)),
-      "imported_rule_applies", tests::PixelmatchIdentityParams());
+  expectRegionUnchanged(reference, Vector2i(50, 0), Vector2i(40, 40), "imported_rule_applies");
 
   // The query cannot see imported rules, so their users are unknown and the paint is read-only.
   select({"a"});
@@ -731,6 +734,116 @@ TEST_F(PaintServerEditingTest, SharingRuleImportedStylesheetRuleIsNeverMissed) {
   app_.flushFrame();
   EXPECT_THAT(find("g"), Ne(std::nullopt));
   expectRegionUnchanged(before, Vector2i(50, 0), Vector2i(40, 40), "imported_rule_user_kept");
+}
+
+// ---------------------------------------------------------------------------
+// Copies render like the original, following the engine's template rules.
+// ---------------------------------------------------------------------------
+
+TEST_F(PaintServerEditingTest, ForkFollowsEngineInheritanceThroughAnHrefChain) {
+  // `t` takes stops past its `<desc>`, ignores its unparsable `x1` in favor of the template's,
+  // and its invalid `gradientUnits` and `spreadMethod` select the defaults instead of inheriting.
+  load(Document(R"svg(<defs><linearGradient id="base" gradientUnits="userSpaceOnUse" )svg"
+                R"svg(x1="0.25" x2="40" gradientTransform="rotate(20)" spreadMethod="reflect">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</linearGradient><linearGradient id="t" href="#base" x1="bogus" x2="0.5" )svg"
+                R"svg(gradientUnits="bogus" spreadMethod="bogus"><desc>t</desc></linearGradient>)svg"
+                R"svg(</defs><rect id="a" width="40" height="40" fill="url(#t)"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#t)"/>)svg"));
+  select({"a"});
+  const svg::RendererBitmap before = render();
+
+  // `pad` is what `t` already shows, so the copy must not change anything visible.
+  applyWithUndoRoundTrip([&] {
+    return SetGradientSpreadMethod(app_, PaintProperty::Fill, svg::GradientSpreadMethod::Pad);
+  });
+
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
+  expectRegionUnchanged(before, Vector2i(0, 0), Vector2i(100, 60), "href_chain_fork");
+}
+
+TEST_F(PaintServerEditingTest, ForkTakesStopsFromTheFirstGradientWithContent) {
+  // `t` has content, so it is the stop source even though none of its children is a stop.
+  load(Document(R"svg(<defs><linearGradient id="base">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient><linearGradient id="t" href="#base" spreadMethod="bogus">)svg"
+                R"svg(<unknown/></linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#t)"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#t)"/>)svg"));
+  select({"a"});
+  const svg::RendererBitmap before = render();
+
+  applyWithUndoRoundTrip([&] {
+    return SetGradientSpreadMethod(app_, PaintProperty::Fill, svg::GradientSpreadMethod::Pad);
+  });
+
+  EXPECT_THAT(element("a-fill").firstChild(), Eq(std::nullopt));
+  expectRegionUnchanged(before, Vector2i(0, 0), Vector2i(100, 60), "content_without_stops");
+}
+
+TEST_F(PaintServerEditingTest, ForkCarriesATransformFromAStylesheetRule) {
+  load(Document(R"svg(<style>#g { transform: rotate(30deg); transform-origin: 20px 20px }</style>)svg"
+                R"svg(<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="40" )svg"
+                R"svg(spreadMethod="bogus">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g)"/>)svg"));
+  select({"a"});
+  const svg::RendererBitmap before = render();
+
+  applyWithUndoRoundTrip([&] {
+    return SetGradientSpreadMethod(app_, PaintProperty::Fill, svg::GradientSpreadMethod::Pad);
+  });
+
+  EXPECT_THAT(attribute("a-fill", "style"), Optional(HasSubstr("transform: matrix(")));
+  expectRegionUnchanged(before, Vector2i(0, 0), Vector2i(100, 60), "css_transform_fork");
+  expectReopenRendersSame("css_transform_fork_reopened");
+}
+
+TEST_F(PaintServerEditingTest, GradientTransformOverridesANormalStylesheetRule) {
+  const std::string gradient =
+      R"svg(<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="40">)svg" +
+      std::string(kTwoStops) +
+      R"svg(</linearGradient></defs><rect id="a" width="40" height="40" fill="url(#g)"/>)svg";
+  load(Document(R"svg(<style>#g { transform: rotate(30deg) }</style>)svg" + gradient));
+  select({"a"});
+
+  applyWithUndoRoundTrip([&] {
+    return SetGradientTransform(app_, PaintProperty::Fill, Transform2d::Scale(0.5, 0.5));
+  });
+
+  const svg::RendererBitmap expected = RenderSource(
+      Document(ReplaceOnce(gradient, R"svg(x2="40")svg", R"svg(x2="40" gradientTransform="scale(0.5)")svg")));
+  expectRegionUnchanged(expected, Vector2i(0, 0), Vector2i(100, 60), "transform_over_rule");
+}
+
+TEST_F(PaintServerEditingTest, GradientTransformUnderAnImportantRuleIsReadOnly) {
+  load(Document(R"svg(<style>#g { transform: rotate(30deg) !important }</style>)svg"
+                R"svg(<defs><linearGradient id="g">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"));
+  select({"a"});
+
+  EXPECT_EQ(SetGradientTransform(app_, PaintProperty::Fill, Transform2d()),
+            PaintEditResult::ReadOnly);
+  EXPECT_EQ(RemapGradientForElement(app_, element("a"), PaintProperty::Fill,
+                                    Transform2d::Translate(Vector2d(5, 0))),
+            PaintEditResult::ReadOnly);
+  EXPECT_FALSE(app_.flushFrame());
+}
+
+TEST_F(PaintServerEditingTest, RemapIsLimitedToGeometryElements) {
+  load(Document(R"svg(<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="40">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</linearGradient></defs><g id="group" fill="url(#g)">)svg"
+                R"svg(<rect width="40" height="40"/></g>)svg"));
+
+  EXPECT_EQ(RemapGradientForElement(app_, element("group"), PaintProperty::Fill,
+                                    Transform2d::Translate(Vector2d(5, 0))),
+            PaintEditResult::InvalidRequest);
+  EXPECT_FALSE(app_.flushFrame());
+  EXPECT_EQ(attribute("g", "gradientTransform"), std::nullopt);
 }
 
 // ---------------------------------------------------------------------------
