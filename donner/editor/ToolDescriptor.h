@@ -47,8 +47,8 @@ inline constexpr std::size_t kToolbarSlotCount = 5;
 
 /// One toolbar slot: its button and, when the slot holds more than one tool, its flyout.
 struct ToolbarSlotDescriptor {
-  ToolbarSlot slot;               //!< Slot identity; equals its index in \ref kToolbarSlots.
-  std::string_view buttonId;      //!< ImGui id of the slot's palette button.
+  ToolbarSlot slot;           //!< Slot identity; equals its index in \ref kToolbarSlots.
+  std::string_view buttonId;  //!< ImGui id of the slot's palette button.
   /// ImGui popup id of the slot's flyout; empty when the slot holds a single tool.
   std::string_view flyoutPopup;
 };
@@ -56,7 +56,7 @@ struct ToolbarSlotDescriptor {
 /// Everything the editor knows about one tool, apart from the `Tool` object that receives its
 /// pointer events (bound by the shell, see `EditorShell::toolObject`).
 struct ToolDescriptor {
-  ToolId id;                    //!< Tool identity; equals its index in \ref kToolDescriptors.
+  ToolId id;                     //!< Tool identity; equals its index in \ref kToolDescriptors.
   std::string_view displayName;  //!< User-visible name, used by tooltips and flyout rows.
   /// Single-key shortcut (an uppercase letter), or zero when the tool has none.
   char shortcut;

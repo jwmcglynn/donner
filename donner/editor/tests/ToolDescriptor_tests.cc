@@ -29,7 +29,7 @@ constexpr std::array<ToolId, 6> kAllTools = {
 };
 
 constexpr std::array<ToolbarSlot, 5> kAllSlots = {
-    ToolbarSlot::Selection, ToolbarSlot::Pen, ToolbarSlot::Text,
+    ToolbarSlot::Selection,  ToolbarSlot::Pen,  ToolbarSlot::Text,
     ToolbarSlot::Eyedropper, ToolbarSlot::Bone,
 };
 
@@ -66,7 +66,8 @@ TEST(ToolDescriptor, ShortcutsAreUniqueUppercaseLetters) {
 }
 
 TEST(ToolDescriptor, SlotMembershipMatchesThePalette) {
-  EXPECT_THAT(ToolsInSlot(ToolbarSlot::Selection), ElementsAre(ToolId::Select, ToolId::DirectSelect));
+  EXPECT_THAT(ToolsInSlot(ToolbarSlot::Selection),
+              ElementsAre(ToolId::Select, ToolId::DirectSelect));
   EXPECT_THAT(ToolsInSlot(ToolbarSlot::Pen), ElementsAre(ToolId::Pen));
   EXPECT_THAT(ToolsInSlot(ToolbarSlot::Text), ElementsAre(ToolId::Text));
   EXPECT_THAT(ToolsInSlot(ToolbarSlot::Eyedropper), ElementsAre(ToolId::Eyedropper));
@@ -120,11 +121,11 @@ TEST(ToolDescriptor, DescriptorsPinIconsCursorsAndTooltips) {
                          Field(&ToolDescriptor::defaultCursor, Optional(EditorCursor::Select)),
                          Field(&ToolDescriptor::tooltipHint,
                                Eq(" - Hold or click the corner for selection tools"))),
-          testing::AllOf(Field(&ToolDescriptor::icon, ToolbarIcon::DirectSelect),
-                         Field(&ToolDescriptor::defaultCursor,
-                               Optional(EditorCursor::DirectSelect)),
-                         Field(&ToolDescriptor::tooltipHint,
-                               Eq(" - Hold over artwork to pick an object underneath"))),
+          testing::AllOf(
+              Field(&ToolDescriptor::icon, ToolbarIcon::DirectSelect),
+              Field(&ToolDescriptor::defaultCursor, Optional(EditorCursor::DirectSelect)),
+              Field(&ToolDescriptor::tooltipHint,
+                    Eq(" - Hold over artwork to pick an object underneath"))),
           testing::AllOf(Field(&ToolDescriptor::icon, ToolbarIcon::Pen),
                          Field(&ToolDescriptor::defaultCursor, Optional(EditorCursor::Pen)),
                          Field(&ToolDescriptor::tooltipHint, testing::IsEmpty())),

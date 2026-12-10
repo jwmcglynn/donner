@@ -1866,9 +1866,7 @@ public:
     return shell.activeTool_ == ToolId::Select;
   }
 
-  static bool ActiveToolIsPen(const EditorShell& shell) {
-    return shell.activeTool_ == ToolId::Pen;
-  }
+  static bool ActiveToolIsPen(const EditorShell& shell) { return shell.activeTool_ == ToolId::Pen; }
 
   static bool ActiveToolIsText(const EditorShell& shell) {
     return shell.activeTool_ == ToolId::Text;

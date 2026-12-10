@@ -473,8 +473,7 @@ void EditorShell::syncMotionSelection() {
 }
 
 void EditorShell::refreshMotionHandles() {
-  const bool needsHandles =
-      (posingMotionTarget() && motionPaused_) || activeTool_ == ToolId::Bone;
+  const bool needsHandles = (posingMotionTarget() && motionPaused_) || activeTool_ == ToolId::Bone;
   if (!needsHandles || !app_.hasDocument()) {
     return;
   }
@@ -726,8 +725,8 @@ bool EditorShell::ordinaryCanvasPress(bool eligible, bool selectToolActive) {
 }
 
 bool EditorShell::showStandardCanvasChrome() const {
-  const bool motionHandles = (posingMotionTarget() && activeTool_ == ToolId::Select) ||
-                             activeTool_ == ToolId::Bone;
+  const bool motionHandles =
+      (posingMotionTarget() && activeTool_ == ToolId::Select) || activeTool_ == ToolId::Bone;
   return previewAllowsEditing(!contentOnlyCaptureThisFrame_ && !showSamplePicker_ &&
                               !motionHandles);
 }

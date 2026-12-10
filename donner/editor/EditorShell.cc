@@ -2487,8 +2487,8 @@ void EditorShell::applyPendingDocumentSpaceReplayInputForTesting() {
     applyReplayPointerMove(input);
   }
   if (input.leftMouseReleased) {
-    const bool endsToolRelease = activeTool_ == ToolId::Pen ||
-                                 (activeTool_ == ToolId::Text && replayTextPointerIsActive());
+    const bool endsToolRelease =
+        activeTool_ == ToolId::Pen || (activeTool_ == ToolId::Text && replayTextPointerIsActive());
     applyReplayPointerRelease(input);
     if (endsToolRelease) {
       return;
@@ -4277,8 +4277,8 @@ void EditorShell::handleGlobalShortcuts() {
   // global shortcut may fire underneath it (Backspace would otherwise
   // delete the text element being edited). An active ImGui text widget
   // (e.g. the inspector's font fields) keeps its own keyboard focus.
-  if (activeTool_ == ToolId::Text && textTool_.isEditing() && !anyPopupOpen &&
-      !sourcePaneFocused && !ImGui::GetIO().WantTextInput) {
+  if (activeTool_ == ToolId::Text && textTool_.isEditing() && !anyPopupOpen && !sourcePaneFocused &&
+      !ImGui::GetIO().WantTextInput) {
     handleTextEditingKeyboard();
     return;
   }
@@ -5154,7 +5154,8 @@ Tool* EditorShell::toolObject(ToolId tool) const {
 
 bool EditorShell::dispatchToolKey(ToolKey key) {
   Tool* const tool = toolObject(activeTool_);
-  const ToolKeyResult result = tool != nullptr ? tool->onKeyDown(app_, key) : ToolKeyResult::Ignored;
+  const ToolKeyResult result =
+      tool != nullptr ? tool->onKeyDown(app_, key) : ToolKeyResult::Ignored;
   if (result == ToolKeyResult::HandledWithMutation) {
     flushQueuedMutationAndRefreshOverlay();
   }
@@ -5169,8 +5170,7 @@ void EditorShell::cancelToolGestures() {
   }
 }
 
-void EditorShell::handleToolShortcuts(bool sourcePaneFocused, bool anyPopupOpen,
-                                      bool commandDown) {
+void EditorShell::handleToolShortcuts(bool sourcePaneFocused, bool anyPopupOpen, bool commandDown) {
   // Single-key tool shortcuts fire only without Option or Command held.
   if (sourcePaneFocused || anyPopupOpen || commandDown || ImGui::GetIO().KeyAlt) {
     return;
@@ -10767,8 +10767,7 @@ bool EditorShell::tryBeginTextEditingFromSelectDoubleClick(const Vector2d& docum
 
 void EditorShell::updatePenLivePreviewTarget() {
   std::optional<svg::SVGElement> target;
-  if (app_.hasDocument() && activeTool_ == ToolId::Pen &&
-      app_.selectedElements().size() == 1u) {
+  if (app_.hasDocument() && activeTool_ == ToolId::Pen && app_.selectedElements().size() == 1u) {
     const svg::SVGElement& selected = app_.selectedElements().front();
     if (penTool_.isDrafting()) {
       target = selected;
@@ -11594,8 +11593,7 @@ MenuBarState EditorShell::buildMenuBarState(bool compactUi) {
   const MenuHistoryAvailability history = MenuHistoryForFocus(app_, textEditor_, sourcePaneFocused);
   MenuBarState state{
       .sourcePaneFocused = sourcePaneFocused,
-      .textToolEditing =
-          !sourcePaneFocused && activeTool_ == ToolId::Text && textTool_.isEditing(),
+      .textToolEditing = !sourcePaneFocused && activeTool_ == ToolId::Text && textTool_.isEditing(),
       .inspectorTextInputFocused = !sourcePaneFocused && ImGui::GetIO().WantTextInput,
       .canSave = options_.allowFileSystemActions && app_.hasDocument(),
       .canOpenSessionRecording = supportsSessionRecordingControls(),

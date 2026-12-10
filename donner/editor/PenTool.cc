@@ -1295,8 +1295,7 @@ ToolKeyResult PenTool::onKeyDown(EditorApp& editor, ToolKey key) {
       return ToolKeyResult::HandledWithMutation;
     case ToolKey::Delete:
       // The draft path is the selection, so the key must not fall through to delete-selection.
-      return removeLastAnchor(editor) ? ToolKeyResult::HandledWithMutation
-                                      : ToolKeyResult::Handled;
+      return removeLastAnchor(editor) ? ToolKeyResult::HandledWithMutation : ToolKeyResult::Handled;
   }
   return ToolKeyResult::Ignored;
 }
@@ -1308,8 +1307,8 @@ std::optional<ToolPreview> PenTool::preview(const Vector2d& documentPoint,
   }
   return ToolPreview{
       .path = previewSegmentPath(documentPoint, modifiers),
-      .targetPoint = wouldCloseAt(documentPoint, modifiers) ? std::make_optional(startPoint_)
-                                                            : std::nullopt,
+      .targetPoint =
+          wouldCloseAt(documentPoint, modifiers) ? std::make_optional(startPoint_) : std::nullopt,
   };
 }
 
