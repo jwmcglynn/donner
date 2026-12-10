@@ -4507,17 +4507,6 @@ TEST(EditorAppTest, SelectableElementsAndHitTestRectIncludeImages) {
               ::testing::ElementsAre("target-img"));
 }
 
-/// The `id` and the given attribute of the element matching @p selector, for checking copies.
-std::optional<std::string> AttributeOf(EditorApp& app, std::string_view selector,
-                                       std::string_view name) {
-  const std::optional<svg::SVGElement> element = app.document().document().querySelector(selector);
-  if (!element.has_value()) {
-    return std::nullopt;
-  }
-  const std::optional<RcString> value = element->getAttribute(name);
-  return value.has_value() ? std::optional<std::string>(std::string(value->str())) : std::nullopt;
-}
-
 TEST(EditorAppTest, AddLayerGoesOnTopWhenNothingIsSelected) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kTrivialSvg));
@@ -4593,13 +4582,13 @@ TEST(EditorAppTest, DuplicateCopiesAboveTheOriginalAndRepointsInternalReferences
 
   EXPECT_THAT(RootChildIds(app), ::testing::ElementsAre("", "art", "art_copy", "top"));
   EXPECT_THAT(ElementIds(app.selectedElements()), ::testing::ElementsAre("art_copy"));
-  EXPECT_THAT(AttributeOf(app, "#shape_copy", "fill"),
+  EXPECT_THAT(AttributeOf(app, "shape_copy", "fill"),
               ::testing::Optional(std::string("url(#local_copy)")))
       << "a reference to an id inside the copy follows the copy";
-  EXPECT_THAT(AttributeOf(app, "#shape_copy", "stroke"),
+  EXPECT_THAT(AttributeOf(app, "shape_copy", "stroke"),
               ::testing::Optional(std::string("url(#shared)")))
       << "a reference to an element outside the copy stays";
-  EXPECT_THAT(AttributeOf(app, "#shape", "fill"), ::testing::Optional(std::string("url(#local)")));
+  EXPECT_THAT(AttributeOf(app, "shape", "fill"), ::testing::Optional(std::string("url(#local)")));
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
   EXPECT_THAT(app.undoTimeline().nextUndoLabel(),
               ::testing::Optional(std::string("Duplicate element")));
