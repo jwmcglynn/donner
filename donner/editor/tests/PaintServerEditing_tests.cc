@@ -466,7 +466,7 @@ TEST_F(PaintServerEditingTest, CopiesCarryComputedStopValues) {
   ASSERT_TRUE(copy.firstChild().has_value());
   const svg::SVGElement first = *copy.firstChild();
   // A stylesheet rule styles stops, so the copy writes its stop values as inline style.
-  EXPECT_EQ(first.getAttribute("style"), RcString("stop-color: #008000"));
+  EXPECT_EQ(first.getAttribute("style"), RcString("stop-color: #008000; stop-opacity: 1"));
   ASSERT_TRUE(first.nextSibling().has_value());
   ASSERT_TRUE(first.nextSibling()->nextSibling().has_value());
   const svg::SVGElement last = *first.nextSibling()->nextSibling();
@@ -528,6 +528,34 @@ TEST_F(PaintServerEditingTest, CopiesStyleStopsInlineWhenRulesStyleStops) {
   EXPECT_EQ(first->nextSibling()->cast<svg::SVGStopElement>().computedStopColor(),
             css::Color(css::RGBA(0xFF, 0, 0, 0xFF)));
   expectReopenRendersSame("rule_styled_copy");
+}
+
+TEST_F(PaintServerEditingTest, CopiesOverrideRuleOpacityAndStyleAddedStops) {
+  load(Document(R"svg(<style>.styled stop { stop-opacity: 0.5; stop-color: red }</style>)svg"
+                R"svg(<defs><linearGradient id="g" class="styled">)svg"
+                R"svg(<stop offset="0" style="stop-color: black; stop-opacity: 1"/>)svg"
+                R"svg(<stop offset="1" style="stop-color: white; stop-opacity: 1"/>)svg"
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g)"/>)svg"));
+  select({"a"});
+
+  applyWithUndoRoundTrip([&] { return AddGradientStop(app_, PaintProperty::Fill, 0.5); });
+
+  std::vector<svg::SVGStopElement> stops;
+  for (auto child = element("a-fill").firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    stops.push_back(child->cast<svg::SVGStopElement>());
+  }
+  ASSERT_EQ(stops.size(), 3u);
+  // The copied gradient keeps its class, so the rule matches every stop of the copy, and the
+  // copied and added values still win.
+  EXPECT_EQ(stops[0].computedStopOpacity(), 1.0);
+  EXPECT_EQ(stops[0].computedStopColor(), css::Color(css::RGBA(0, 0, 0, 0xFF)));
+  EXPECT_EQ(stops[1].computedStopOpacity(), 1.0);
+  EXPECT_EQ(stops[1].computedStopColor(), css::Color(css::RGBA(0x80, 0x80, 0x80, 0xFF)));
+  EXPECT_EQ(stops[2].computedStopColor(), css::Color(css::RGBA(0xFF, 0xFF, 0xFF, 0xFF)));
+  expectReopenRendersSame("rule_opacity_copy");
 }
 
 TEST_F(PaintServerEditingTest, RemapWhileEditsArePendingIsRejected) {

@@ -330,15 +330,6 @@ StopValues SampleStops(std::span<const StopValues> stops, double offset) {
       .offset = offset, .color = stops.back().color, .opacity = EffectiveOpacity(stops.back())};
 }
 
-AttributeList StopAttributes(double offset, const css::RGBA& color, double opacity) {
-  AttributeList attributes{{xml::XMLQualifiedName("offset"), FormatNumber(offset)},
-                           {xml::XMLQualifiedName("stop-color"), OpaqueHex(color)}};
-  if (opacity < 1.0) {
-    attributes.emplace_back(xml::XMLQualifiedName("stop-opacity"), FormatNumber(opacity));
-  }
-  return attributes;
-}
-
 /// Whether \p name is a stop attribute that a copy replaces with computed values.
 bool IsRecomputedStopAttribute(const xml::XMLQualifiedName& name) {
   if (!name.namespacePrefix.empty()) {
@@ -348,24 +339,32 @@ bool IsRecomputedStopAttribute(const xml::XMLQualifiedName& name) {
   return local == "style" || local == "class" || local == "stop-color" || local == "stop-opacity";
 }
 
-/// Append a stop's \p color (with its alpha) and \p opacity to \p attributes, written to
-/// \p target.
+/**
+ * Append a stop's \p color (with its alpha) and \p opacity to \p attributes, written to
+ * \p target. Inline style always carries both properties so that a stylesheet rule declaring
+ * either cannot apply to the stop; attributes omit an opacity of 1, the initial value.
+ */
 void AddStopColorAndOpacity(AttributeList& attributes, const css::RGBA& color, double opacity,
                             StopValueTarget target) {
   const std::string colorValue = color.toHexString();
-  const bool translucent = opacity < 1.0;
   if (target == StopValueTarget::InlineStyle) {
-    std::string style = "stop-color: " + colorValue;
-    if (translucent) {
-      style += "; stop-opacity: " + FormatNumber(opacity);
-    }
-    attributes.emplace_back(xml::XMLQualifiedName("style"), std::move(style));
+    attributes.emplace_back(xml::XMLQualifiedName("style"), "stop-color: " + colorValue +
+                                                                "; stop-opacity: " +
+                                                                FormatNumber(opacity));
     return;
   }
   attributes.emplace_back(xml::XMLQualifiedName("stop-color"), colorValue);
-  if (translucent) {
+  if (opacity < 1.0) {
     attributes.emplace_back(xml::XMLQualifiedName("stop-opacity"), FormatNumber(opacity));
   }
+}
+
+/// Attributes of a new stop at \p offset with an opaque \p color and \p opacity.
+AttributeList StopAttributes(double offset, const css::RGBA& color, double opacity,
+                             StopValueTarget target) {
+  AttributeList attributes{{xml::XMLQualifiedName("offset"), FormatNumber(offset)}};
+  AddStopColorAndOpacity(attributes, css::RGBA(color.r, color.g, color.b, 0xFF), opacity, target);
+  return attributes;
 }
 
 /**
@@ -422,8 +421,8 @@ std::vector<AttributeList> NewGradientStops(const std::optional<GradientSnapshot
   }
   const css::RGBA end =
       IsLightColor(color) ? css::RGBA(0, 0, 0, 0xFF) : css::RGBA(0xFF, 0xFF, 0xFF, 0xFF);
-  stops.push_back(StopAttributes(0.0, color, color.a / 255.0));
-  stops.push_back(StopAttributes(1.0, end, 1.0));
+  stops.push_back(StopAttributes(0.0, color, color.a / 255.0, target));
+  stops.push_back(StopAttributes(1.0, end, 1.0, target));
   return stops;
 }
 
@@ -528,7 +527,7 @@ public:
     }
     const std::string id = allocateId(CopyIdBase(plan));
     InsertedGradient inserted = insertGradient(plan.snapshot.type, id, plan.snapshot.attributes,
-                                               FlattenedStops(plan.snapshot, copyStopTarget()));
+                                               FlattenedStops(plan.snapshot, newStopTarget()));
     for (const svg::SVGElement& element : plan.elements) {
       repoint(element, PaintUrl(id));
     }
@@ -548,7 +547,7 @@ public:
                                       : svg::ElementType::LinearGradient;
     const std::string id = allocateId(NewIdBase(element.element, kind));
     insertGradient(type, id, NewGradientGeometry(kind, bounds),
-                   NewGradientStops(existing, SolidColorOf(element), copyStopTarget()));
+                   NewGradientStops(existing, SolidColorOf(element), newStopTarget()));
     repoint(element.element, PaintUrl(id));
   }
 
@@ -619,6 +618,14 @@ public:
     app_.recordDocumentSourceUndoOnNextFlush(std::move(label), document_.svgElement(),
                                              std::move(before_), /*preserveSelection=*/true);
     return PaintEditResult::Applied;
+  }
+
+  /// Where new and copied stops get their values: inline style when a stylesheet rule declares a
+  /// stop property, since the rule may match them.
+  StopValueTarget newStopTarget() {
+    return anyRuleDeclares("stop-color") || anyRuleDeclares("stop-opacity")
+               ? StopValueTarget::InlineStyle
+               : StopValueTarget::Attributes;
   }
 
 private:
@@ -785,12 +792,6 @@ private:
                        [name](const auto& rule) { return NamesInclude(rule.second, name); });
   }
 
-  /// Where copies write stop values: inline style when a rule might style their stops.
-  StopValueTarget copyStopTarget() {
-    return anyRuleDeclares("stop-color") || anyRuleDeclares("stop-opacity")
-               ? StopValueTarget::InlineStyle
-               : StopValueTarget::Attributes;
-  }
 
   /// References that disappear because a repointed element's inline style now names another paint
   /// and its presentation attribute for the property is removed.
@@ -947,7 +948,8 @@ void ApplyAddStop(PaintEditSession& session, const WritableGradient& writable, d
   const StopValues sampled = SampleStops(writable.snapshot.stopValues, offset);
   svg::SVGDocument& document = session.app().document().document();
   svg::SVGElement stop = svg::SVGStopElement::Create(document);
-  for (const auto& [name, value] : StopAttributes(offset, sampled.color, sampled.opacity)) {
+  for (const auto& [name, value] :
+       StopAttributes(offset, sampled.color, sampled.opacity, session.newStopTarget())) {
     stop.setAttribute(name, value);
   }
   std::optional<svg::SVGElement> reference;

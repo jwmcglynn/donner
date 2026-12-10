@@ -108,11 +108,13 @@ PaintEditResult MoveGradientStop(EditorApp& app, PaintProperty property, std::si
 PaintEditResult RemoveGradientStop(EditorApp& app, PaintProperty property, std::size_t index);
 
 /**
- * Set the color of stop \p index. The alpha channel is ignored; use
- * \ref SetGradientStopOpacity for opacity.
+ * Set the color of stop \p index. The alpha channel is ignored and the stop's color becomes
+ * opaque, replacing any alpha the previous color had; use \ref SetGradientStopOpacity for
+ * opacity.
  *
- * The value is written where the stop declares its color: in its `style` attribute when that or a
- * stylesheet rule declares `stop-color`, otherwise as the `stop-color` attribute.
+ * The value is written where it wins the cascade: in the stop's `style` attribute when that or a
+ * stylesheet rule declares `stop-color` (or, on a copied stop, when any rule declares it),
+ * otherwise as the `stop-color` attribute.
  *
  * @param app Editor whose selection is the edit target.
  * @param property Active paint property.
