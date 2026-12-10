@@ -4572,6 +4572,8 @@ TEST(EditorAppTest, AddLayerNeverReusesAnIdDefinedPastTheReferenceScanLimit) {
   // The reference scan stops after three elements, before the element that defines `layer-1`.
   const std::optional<svg::SVGElement> layer = app.addLayer({.maxElements = 3});
   ASSERT_TRUE(layer.has_value());
+  ASSERT_TRUE(app.flushFrame());
+
   EXPECT_EQ(layer->id(), "layer-2") << "ids that elements define are read in full";
 }
 
