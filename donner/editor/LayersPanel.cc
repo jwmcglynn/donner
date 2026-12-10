@@ -396,10 +396,15 @@ void LayersPanel::refreshSnapshot(const EditorApp& app, svg::Renderer* renderer,
       .documentFrameVersion = documentFrameVersion,
   };
 
-  const bool rebuildSnapshot = modelRefreshRequested_ || !snapshotPrepared_ ||
-                               snapshotDocumentGeneration_ != documentGeneration ||
-                               snapshotDocumentFrameVersion_ != documentFrameVersion ||
-                               snapshotSelectionStableIds_ != selectionStableIds;
+  const bool documentOrSelectionChanged = snapshotDocumentGeneration_ != documentGeneration ||
+                                          snapshotDocumentFrameVersion_ != documentFrameVersion ||
+                                          snapshotSelectionStableIds_ != selectionStableIds;
+  if (documentOrSelectionChanged) {
+    // A refusal describes the document and selection it was made for; any change makes it stale.
+    refusalNotice_.clear();
+  }
+  const bool rebuildSnapshot =
+      modelRefreshRequested_ || !snapshotPrepared_ || documentOrSelectionChanged;
   if (rebuildSnapshot) {
     model_.refresh(app);
     thumbnailRefreshStats_.snapshotRebuildCount = 1u;

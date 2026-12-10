@@ -65,6 +65,15 @@ public:
   /// Relations an id change on an element can affect, compared exactly; 0 if no selector names it.
   std::uint8_t idDependency(std::string_view id) const;
 
+  /// One name and the relations a change to it can affect.
+  struct Entry {
+    RcString name;           //!< The name; lowercased for attributes.
+    std::uint8_t relations;  //!< \ref SelectorDependency::Bits.
+  };
+
+  /// Every id a selector names, sorted by name.
+  std::span<const Entry> ids() const { return ids_; }
+
   /// Relations a class change can affect, compared exactly; 0 if no selector names the class.
   std::uint8_t classDependency(std::string_view className) const;
 
@@ -96,12 +105,6 @@ public:
 
   /// Bytes the summary retains: vector capacities plus the text of lowercased attribute names.
   std::size_t retainedBytes() const { return retainedBytes_; }
-
-  /// One name and the relations a change to it can affect.
-  struct Entry {
-    RcString name;           //!< The name; lowercased for attributes.
-    std::uint8_t relations;  //!< \ref SelectorDependency::Bits.
-  };
 
 private:
   friend class SelectorDependencyBuilder;

@@ -1,6 +1,9 @@
 #pragma once
 /// @file
 
+#include <functional>
+#include <string_view>
+
 #include "donner/base/RcString.h"
 #include "donner/base/RcStringOrRef.h"
 #include "donner/svg/SVGElement.h"
@@ -202,13 +205,14 @@ public:
   bool isCssType() const;
 
   /**
-   * Whether a selector in this stylesheet or one of its loaded imports names the element id
-   * @p id, as in `#id`. Answered from the parsed selectors, so ids that only appear in comments,
-   * strings or declarations do not count. Always false for a non-CSS stylesheet.
+   * Visit every element id that a selector in this stylesheet or one of its loaded imports names,
+   * as in `#id`, in sorted order. Read from the parsed selectors, so ids that only appear in
+   * comments, strings or declarations are not visited. Visits nothing for a non-CSS stylesheet.
    *
-   * @param id Element id, without the `#`.
+   * @param visit Called with each id; returns false to stop.
+   * @return false if @p visit stopped the walk.
    */
-  bool selectorsNameId(std::string_view id) const;
+  bool visitSelectorIds(const std::function<bool(std::string_view)>& visit) const;
 };
 
 }  // namespace donner::svg

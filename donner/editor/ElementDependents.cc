@@ -123,30 +123,64 @@ bool VisitCssAttributeFragments(const xml::XMLQualifiedNameRef& name, std::strin
   return true;
 }
 
-/// Visit the ids one attribute names. @return false if @p visit stopped the walk.
-bool VisitAttributeFragments(const xml::XMLQualifiedNameRef& name, std::string_view value,
-                             const FragmentVisitor& visit, ScanBudget& budget) {
+/// Which reader parses an attribute for references; `None` for attributes that never hold one.
+enum class AttributeReader { None, Href, Timing, Css };
+
+/// The reader for attribute @p name.
+AttributeReader ReaderFor(const xml::XMLQualifiedNameRef& name) {
   if (name.name == "href") {
-    return VisitHrefFragment(value, visit);
+    return AttributeReader::Href;
   }
   if (!name.namespacePrefix.empty()) {
-    return true;
+    return AttributeReader::None;
   }
   if (name.name == "begin" || name.name == "end") {
-    return VisitTimingFragments(value, visit);
+    return AttributeReader::Timing;
   }
   const bool cssAttribute =
       name.name == "style" || svg::PropertyRegistry::isPresentationAttributeName(name.name);
-  return !cssAttribute || VisitCssAttributeFragments(name, value, visit, budget);
+  return cssAttribute ? AttributeReader::Css : AttributeReader::None;
+}
+
+/// Whether @p reader parses @p value. Every CSS reference is a function, so a CSS value without
+/// '(' (path data, for one) is not parsed.
+bool ParsesValue(AttributeReader reader, std::string_view value) {
+  return reader != AttributeReader::None &&
+         (reader != AttributeReader::Css || value.find('(') != std::string_view::npos);
+}
+
+/// Visit the ids one attribute names. @return false if @p visit stopped the walk.
+bool VisitAttributeFragments(AttributeReader reader, const xml::XMLQualifiedNameRef& name,
+                             std::string_view value, const FragmentVisitor& visit,
+                             ScanBudget& budget) {
+  switch (reader) {
+    case AttributeReader::Href: return VisitHrefFragment(value, visit);
+    case AttributeReader::Timing: return VisitTimingFragments(value, visit);
+    case AttributeReader::Css: return VisitCssAttributeFragments(name, value, visit, budget);
+    case AttributeReader::None: return true;
+  }
+  return true;
 }
 
 /// Visit the ids @p element's attributes name. @return false if @p visit stopped the walk.
+///
+/// Only the values a reader parses are charged to the byte limit, so large path data and point
+/// lists, which never hold a reference, do not use it up.
 bool VisitElementAttributeFragments(const svg::SVGElement& element, const FragmentVisitor& visit,
                                     ScanBudget& budget) {
   for (const xml::XMLQualifiedNameRef& name : element.attributes()) {
+    const AttributeReader reader = ReaderFor(name);
+    if (reader == AttributeReader::None) {
+      continue;
+    }
     const std::optional<RcString> value = element.getAttribute(name);
-    if (value.has_value() && budget.chargeBytes(value->size()) &&
-        !VisitAttributeFragments(name, value->str(), visit, budget)) {
+    if (!value.has_value() || !ParsesValue(reader, value->str())) {
+      continue;
+    }
+    if (!budget.chargeBytes(value->size())) {
+      return true;  // The exhausted budget reports the scan incomplete.
+    }
+    if (!VisitAttributeFragments(reader, name, value->str(), visit, budget)) {
       return false;
     }
   }
@@ -312,15 +346,6 @@ ElementDependents CountElementDependents(const svg::SVGDocument& document,
   return {.count = count, .complete = !budget.exhausted()};
 }
 
-bool ReferencedIds::names(std::string_view id) const {
-  if (ids.contains(std::string(id))) {
-    return true;
-  }
-  return std::ranges::any_of(stylesheets, [id](const svg::SVGStyleElement& stylesheet) {
-    return stylesheet.selectorsNameId(id);
-  });
-}
-
 ReferencedIds CollectReferencedIds(const svg::SVGDocument& document,
                                    const DependentScanLimits& limits) {
   [[maybe_unused]] const svg::DocumentWriteAccess access = document.writeAccess();
@@ -337,12 +362,15 @@ ReferencedIds CollectReferencedIds(const svg::SVGDocument& document,
     if (const RcString id = element.id(); !id.empty()) {
       result.ids.insert(std::string(id.str()));
     }
-    if (element.isa<svg::SVGStyleElement>()) {
-      result.stylesheets.push_back(element.cast<svg::SVGStyleElement>());
-    }
-    // Defined ids and stylesheets are read in full; only the reference scan is bounded.
+    // Defined ids are read in full; references and selector ids are bounded.
     if (!budget.exhausted() && budget.chargeElement()) {
       std::ignore = VisitElementFragments(element, collect, budget);
+      if (element.isa<svg::SVGStyleElement>()) {
+        std::ignore = element.cast<svg::SVGStyleElement>().visitSelectorIds(
+            [&budget, &collect](std::string_view id) {
+              return budget.chargeCssComponent() && collect(id);
+            });
+      }
     }
     PushChildren(element, stack);
   }

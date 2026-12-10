@@ -122,11 +122,19 @@ void SVGStyleElement::setTextContent(std::string_view text) {
   setContents(text);
 }
 
-bool SVGStyleElement::selectorsNameId(std::string_view id) const {
+bool SVGStyleElement::visitSelectorIds(const std::function<bool(std::string_view)>& visit) const {
   [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
   const auto* stylesheetComponent = handle_.try_get<components::StylesheetComponent>();
-  return stylesheetComponent != nullptr && stylesheetComponent->isCssType() &&
-         stylesheetComponent->dependencySummary.idDependency(id) != 0;
+  if (stylesheetComponent == nullptr || !stylesheetComponent->isCssType()) {
+    return true;
+  }
+  for (const components::SelectorDependencySummary::Entry& entry :
+       stylesheetComponent->dependencySummary.ids()) {
+    if (!visit(entry.name)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool SVGStyleElement::isCssType() const {

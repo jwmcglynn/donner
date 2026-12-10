@@ -427,7 +427,9 @@ public:
   bool handleDuplicateSelection(EditorApp& app);
 
   /// Why the last New Layer or Duplicate was refused, shown in the footer; empty when the last one
-  /// applied or no reason was given. Cleared by the next successful edit or delete request.
+  /// applied or no reason was given. Cleared by the next New Layer, Duplicate or delete request,
+  /// and by \ref refreshSnapshot once the document (a new document, an edit, an undo) or the
+  /// selection has changed.
   [[nodiscard]] const std::string& refusalNotice() const { return refusalNotice_; }
 
   /// Group (or, with @p ungroup, ungroup) the selection through the editor's group commands when

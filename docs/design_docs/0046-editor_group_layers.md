@@ -381,12 +381,17 @@ Each edit is one source-level undo entry whose undo also restores the selection.
   number of `<g>` children of the editing root and skips ids already in use, and ids that a
   reference or selector names even when no element defines them (an `href` or `url(#id)`
   fragment, an animation timing id, or a stylesheet `#id` selector), so a new layer never picks
-  up a dangling reference. Defined ids and stylesheet selectors are always read in full; the
-  scan of attribute and style references has element, attribute-byte, and CSS-component limits,
-  and when it stops at one New Layer is refused, because an unscanned reference could name any
-  candidate. The refusal shows its reason beside the footer buttons ("This document is too large
-  to check that a new id is unused."), and `layer_command` reports it as `status` "refused" with
-  that `reason`. The button is disabled, with the reason as its tooltip, when the
+  up a dangling reference. Every id is gathered into one set in a single pass, so each candidate
+  is a hash lookup and the candidates tried never outnumber the ids gathered. Defined ids are
+  always read in full; the scan of references has element, attribute-byte, and CSS-component
+  limits, each id a stylesheet selector names counts as one CSS component, and only the
+  attributes the scan parses (`href`, `begin`/`end`, and `style` or presentation values that
+  contain a CSS function) count toward the byte limit, so large path data or point lists never
+  use it up. When the scan stops at a limit New Layer is refused, because an unscanned reference
+  could name any candidate. The refusal shows its reason beside the footer buttons ("This
+  document is too large to check that a new id is unused.") until the next request or any change
+  to the document or selection, and `layer_command` reports it as `status` "refused" with that
+  `reason`. The button is disabled, with the reason as its tooltip, when the
   document has no editable source. The new layer is
   selected and its inline rename starts as soon as its row appears. Empty `<g>` elements appear as
   group rows so a new layer is visible before it has content.

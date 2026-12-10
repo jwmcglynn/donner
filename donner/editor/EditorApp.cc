@@ -1842,12 +1842,15 @@ std::optional<std::string> UniqueLayerId(const svg::SVGDocument& document,
       ++layerCount;
     }
   }
-  for (std::size_t n = layerCount + 1u;; ++n) {
-    std::string candidate = "layer-" + std::to_string(n);
+  // The candidates are distinct, so one of the first `taken.ids.size() + 1` is free: the loop is
+  // linear in the collected ids even when a document defines `layer-1` ... `layer-N` itself.
+  for (std::size_t attempt = 0; attempt <= taken.ids.size(); ++attempt) {
+    std::string candidate = "layer-" + std::to_string(layerCount + 1u + attempt);
     if (!taken.names(candidate)) {
       return candidate;
     }
   }
+  return std::nullopt;
 }
 
 /// The selected elements that are not inside another selected element, in selection order.

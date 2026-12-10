@@ -14,7 +14,6 @@
 
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
-#include "donner/svg/SVGStyleElement.h"
 
 namespace donner::editor {
 
@@ -78,19 +77,16 @@ inline constexpr std::string_view kIncompleteReferenceScanRefusal =
 
 /// Every id a document defines or references, from \ref CollectReferencedIds.
 struct ReferencedIds {
-  /// Every id an element defines, plus the ids that the scanned references name whether or not
-  /// anything defines them.
+  /// Every id an element defines, plus the ids that the scanned references and stylesheet
+  /// selectors (`#id`) name whether or not anything defines them.
   std::unordered_set<std::string> ids;
-  /// Every `<style>` element of the document, asked about selector ids by \ref names.
-  std::vector<svg::SVGStyleElement> stylesheets;
-  /// False when a \ref DependentScanLimits limit stopped the reference scan, so a reference
-  /// beyond it may name an id missing from \ref ids. Defined ids and stylesheets are always read
-  /// in full.
+  /// False when a \ref DependentScanLimits limit stopped the scan, so a reference or selector
+  /// beyond it may name an id missing from \ref ids. Defined ids are always read in full.
   bool complete = true;
 
-  /// Whether @p id is defined, referenced, or named by a stylesheet selector (`#id`), so a new
-  /// element given that id would capture something that does not mean it.
-  [[nodiscard]] bool names(std::string_view id) const;
+  /// Whether @p id is defined, referenced, or named by a stylesheet selector, so a new element
+  /// given that id would capture something that does not mean it. A single hash lookup.
+  [[nodiscard]] bool names(std::string_view id) const { return ids.contains(std::string(id)); }
 };
 
 /**
@@ -98,8 +94,10 @@ struct ReferencedIds {
  * style references \ref CountElementDependents reads, including references whose target does not
  * exist. Used to pick a fresh id that no dangling reference or selector already names.
  *
- * Every element is visited for its id and every `<style>` element is kept, without limits; only
- * reading each element's references is bounded by @p limits. A caller that must not capture an
+ * Every element is visited for its id without limits. Reading each element's references is
+ * bounded by @p limits, and so is reading the ids that `<style>` selectors name: each such id is
+ * charged as one CSS component, so a stylesheet naming a huge number of ids ends the scan
+ * incomplete instead of growing \ref ReferencedIds::ids without bound. A caller that must not capture an
  * unseen reference treats an incomplete result as a refusal.
  *
  * @param document Document to scan.
