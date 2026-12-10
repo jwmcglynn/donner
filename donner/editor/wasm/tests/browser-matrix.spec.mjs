@@ -2698,64 +2698,157 @@ test("every config that uses the Firefox launch helper takes the full launch opt
   }
 });
 
-test("hosted macOS quarantines read only the hosted job's switch and name their issue", () => {
-  const definition = "const kHostedMacosQuarantine = "
-    + "process.env.DONNER_HOSTED_MACOS_QUARANTINE === \"1\";";
-  const quarantined = [
-    [
-      "smoke.spec.ts",
-      "welcome picker paints before asynchronously rendering real SVG thumbnails",
-      "#1702",
-    ],
-    [
-      "smoke.spec.ts",
-      "production Geode wasm presents visible editor pixels after delayed canvas GPU"
-      + " work",
-      "#1691",
-    ],
-    [
-      "browser-presentation-regression.spec.ts",
-      "Basic Shapes gated setup reaches visible pixels in the browser journey",
-      "#1702",
-    ],
-  ];
-  for (const spec of new Set(quarantined.map(([file]) => file))) {
-    const source = readFileSync(path.join(testDirectory, spec), "utf8");
-    assert.equal(source.split(definition).length - 1, 1, `${spec} defines the switch once`);
-    assert.equal(
-      source.split("DONNER_HOSTED_MACOS_QUARANTINE").length - 1,
-      1,
-      `${spec} reads the switch only through kHostedMacosQuarantine`,
-    );
-    const uses = source.split("    kHostedMacosQuarantine,\n").length - 1;
-    assert.equal(uses, quarantined.filter(([file]) => file === spec).length, spec);
-  }
-  for (const [spec, title, issue] of quarantined) {
-    const source = readFileSync(path.join(testDirectory, spec), "utf8");
-    const opening = [...source.matchAll(/\ntest\(\s*"([^"\n]+)"/g)]
-      .find((match) => match[1] === title);
-    assert.ok(opening, title);
-    const start = opening.index;
-    const body = source.slice(start, source.indexOf("\ntest(", start + 1));
-    const skip = body.indexOf("    kHostedMacosQuarantine,\n");
-    assert.notEqual(skip, -1, `${title} must be skipped only by the hosted switch`);
-    assert.match(body.slice(skip, skip + 200), new RegExp(`\\(${issue}\\)",`), title);
-    assert.ok(skip < body.indexOf("await openEditor("), `${title} must skip before any work`);
-  }
-  // Nothing else may set or read the switch: a BUILD env entry or an export in the browser CI
-  // script would quarantine every lane, including self-hosted and local runs.
+test("inert hosted macOS quarantine switch is absent from browser tests and CI script", () => {
   const scanned = /\.(?:[cm]?js|ts|json|bazel)$/;
-  const readers = readdirSync(testDirectory)
-    .filter((name) => name !== "browser-matrix.spec.mjs" && scanned.test(name))
-    .filter((name) =>
-      readFileSync(path.join(testDirectory, name), "utf8")
-        .includes("DONNER_HOSTED_MACOS_QUARANTINE")
-    );
-  assert.deepEqual(readers.sort(), ["browser-presentation-regression.spec.ts", "smoke.spec.ts"]);
-  assert.doesNotMatch(
-    readFileSync(path.join(repositoryRoot, "tools/run-browser-ci.sh"), "utf8"),
-    /HOSTED_MACOS_QUARANTINE/,
+  const offenders = [];
+  for (const name of readdirSync(testDirectory)) {
+    if (name === "browser-matrix.spec.mjs" || !scanned.test(name)) continue;
+    const content = readFileSync(path.join(testDirectory, name), "utf8");
+    if (
+      content.includes("DONNER_HOSTED_MACOS_QUARANTINE")
+      || content.includes("hosted-macos-quarantine")
+    ) {
+      offenders.push(name);
+    }
+  }
+  assert.deepEqual(offenders, []);
+  const browserCi = readFileSync(path.join(repositoryRoot, "tools/run-browser-ci.sh"), "utf8");
+  assert.doesNotMatch(browserCi, /DONNER_HOSTED_MACOS_QUARANTINE/);
+  assert.doesNotMatch(browserCi, /hosted-macos-quarantine/);
+});
+
+test("classifyGpuSession classifies browser GPU trace and acquisition outcomes", async () => {
+  const { classifyGpuSession } = await import("./startup-phases.mjs");
+  const adapterLine = "[Geode/browser/gpu-trace] step=adapter outcome=ready vendor=apple"
+    + " architecture=metal-3 device=apple_m2 description=Apple_M2 fallback=0 elapsed_ms=14";
+
+  assert.deepEqual(
+    classifyGpuSession(
+      [adapterLine, "[Geode/browser/gpu-trace] step=device outcome=ready elapsed_ms=28"],
+      [],
+    ),
+    {
+      category: "healthy",
+      adapter: {
+        vendor: "apple",
+        architecture: "metal-3",
+        device: "apple_m2",
+        description: "Apple_M2",
+        fallback: false,
+      },
+      lateSettlement: false,
+      stillPending: false,
+      deviceLostReason: null,
+      pageCrashed: false,
+      acquireOutcome: null,
+    },
   );
+
+  assert.deepEqual(
+    classifyGpuSession(
+      [
+        "[Geode/browser/gpu-trace] step=adapter outcome=ready vendor=apple architecture=metal-3"
+          + " device= description= fallback=1 elapsed_ms=11200 late=1",
+        "[Geode/browser/gpu-trace] step=device outcome=ready elapsed_ms=11450 late=1",
+      ],
+      [
+        "[Geode/browser/acquire] stage=root outcome=deadline_pending",
+        "[Geode/browser/acquire] stage=root outcome=construction_failed",
+      ],
+    ),
+    {
+      category: "slow_acquisition",
+      adapter: {
+        vendor: "apple",
+        architecture: "metal-3",
+        device: "",
+        description: "",
+        fallback: true,
+      },
+      lateSettlement: true,
+      stillPending: false,
+      deviceLostReason: null,
+      pageCrashed: false,
+      acquireOutcome: "deadline_pending",
+    },
+  );
+
+  assert.deepEqual(
+    classifyGpuSession(
+      ["[Geode/browser/gpu-trace] step=request outcome=still_pending elapsed_ms=15000 late=1"],
+      ["[Geode/browser/acquire] stage=root outcome=deadline_pending"],
+    ),
+    {
+      category: "unanswered_request",
+      adapter: null,
+      lateSettlement: false,
+      stillPending: true,
+      deviceLostReason: null,
+      pageCrashed: false,
+      acquireOutcome: "deadline_pending",
+    },
+  );
+
+  assert.equal(
+    classifyGpuSession(
+      ["[Geode/browser/gpu-trace] step=adapter outcome=null elapsed_ms=5"],
+      ["[Geode/browser/acquire] stage=root outcome=adapter_null"],
+    ).category,
+    "adapter_unavailable",
+  );
+
+  assert.equal(
+    classifyGpuSession([], ["[Geode/browser/acquire] stage=root outcome=api_unavailable"]).category,
+    "adapter_unavailable",
+  );
+
+  assert.equal(
+    classifyGpuSession(
+      [adapterLine, "[Geode/browser/gpu-trace] step=request outcome=device_rejected elapsed_ms=42"],
+      ["[Geode/browser/acquire] stage=root outcome=device_rejected"],
+    ).category,
+    "acquisition_rejected",
+  );
+
+  assert.deepEqual(
+    classifyGpuSession(
+      [
+        adapterLine,
+        "[Geode/browser/gpu-trace] step=device outcome=ready elapsed_ms=20",
+        "[Geode/browser/gpu-trace] step=device outcome=lost reason=destroyed",
+      ],
+      [],
+    ),
+    {
+      category: "device_lost",
+      adapter: {
+        vendor: "apple",
+        architecture: "metal-3",
+        device: "apple_m2",
+        description: "Apple_M2",
+        fallback: false,
+      },
+      lateSettlement: false,
+      stillPending: false,
+      deviceLostReason: "destroyed",
+      pageCrashed: false,
+      acquireOutcome: null,
+    },
+  );
+
+  assert.equal(
+    classifyGpuSession(
+      [adapterLine, "[Geode/browser/gpu-trace] step=page outcome=crashed"],
+      [],
+    ).category,
+    "page_crashed",
+  );
+
+  assert.equal(classifyGpuSession([], []).category, "unknown");
+
+  const evidence = readFileSync(path.join(testDirectory, "failure-canvas-evidence.ts"), "utf8");
+  assert.match(evidence, /record\.gpuSession = classification;/);
+  assert.match(evidence, /failure-gpu-session \$\{JSON\.stringify\(classification\)\}/);
 });
 
 // Viewports the hosted macOS Perf job recorded for "held drag advances UI submissions while
