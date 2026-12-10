@@ -1149,22 +1149,24 @@ PaintEditResult SetRadialGradientGeometry(EditorApp& app, PaintProperty property
       GradientEdit{
           .label = "Change radial gradient",
           .accepts = IsRadial,
-          .changes = [geometry](const GradientSnapshot& snapshot) {
-            return RadialGeometryChanges(snapshot, geometry);
-          },
-          .apply = [geometry](PaintEditSession& session, const WritableGradient& writable) {
-            session.setAttribute(writable.gradient, "cx", FormatNumber(geometry.center.x));
-            session.setAttribute(writable.gradient, "cy", FormatNumber(geometry.center.y));
-            session.setAttribute(writable.gradient, "r",
-                                 FormatNumber(std::max(0.0, geometry.radius)));
-            if (geometry.focal.has_value()) {
-              session.setAttribute(writable.gradient, "fx", FormatNumber(geometry.focal->x));
-              session.setAttribute(writable.gradient, "fy", FormatNumber(geometry.focal->y));
-            } else {
-              session.removeAttribute(writable.gradient, "fx");
-              session.removeAttribute(writable.gradient, "fy");
-            }
-          }});
+          .changes =
+              [geometry](const GradientSnapshot& snapshot) {
+                return RadialGeometryChanges(snapshot, geometry);
+              },
+          .apply =
+              [geometry](PaintEditSession& session, const WritableGradient& writable) {
+                session.setAttribute(writable.gradient, "cx", FormatNumber(geometry.center.x));
+                session.setAttribute(writable.gradient, "cy", FormatNumber(geometry.center.y));
+                session.setAttribute(writable.gradient, "r",
+                                     FormatNumber(std::max(0.0, geometry.radius)));
+                if (geometry.focal.has_value()) {
+                  session.setAttribute(writable.gradient, "fx", FormatNumber(geometry.focal->x));
+                  session.setAttribute(writable.gradient, "fy", FormatNumber(geometry.focal->y));
+                } else {
+                  session.removeAttribute(writable.gradient, "fx");
+                  session.removeAttribute(writable.gradient, "fy");
+                }
+              }});
 }
 
 PaintEditResult SetGradientTransform(EditorApp& app, PaintProperty property,
@@ -1189,17 +1191,17 @@ PaintEditResult SetGradientSpreadMethod(EditorApp& app, PaintProperty property,
   const std::string value(SpreadMethodName(spreadMethod));
   return EditSelectionGradients(
       app, property,
-      GradientEdit{.label = "Change gradient spread",
-                   .accepts = [](const GradientSnapshot&) { return true; },
-                   .changes =
-                       [value](const GradientSnapshot& snapshot) {
-                         return AttributeValue(snapshot.attributes, "spreadMethod")
-                                    .value_or("pad") != value;
-                       },
-                   .apply =
-                       [value](PaintEditSession& session, const WritableGradient& writable) {
-                         session.setAttribute(writable.gradient, "spreadMethod", value);
-                       }});
+      GradientEdit{
+          .label = "Change gradient spread",
+          .accepts = [](const GradientSnapshot&) { return true; },
+          .changes =
+              [value](const GradientSnapshot& snapshot) {
+                return AttributeValue(snapshot.attributes, "spreadMethod").value_or("pad") != value;
+              },
+          .apply =
+              [value](PaintEditSession& session, const WritableGradient& writable) {
+                session.setAttribute(writable.gradient, "spreadMethod", value);
+              }});
 }
 
 PaintEditResult RemapGradientForElement(EditorApp& app, const svg::SVGElement& element,
