@@ -10,6 +10,7 @@
 #include <ostream>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -50,7 +51,9 @@ std::ostream& operator<<(std::ostream& os, GradientReferenceKind kind);
  *
  * A user counts whether or not it renders, so references inside hidden layers, `display:none`
  * subtrees, `<defs>`, symbols and markers are all users. Every declaration counts, including one
- * that loses the cascade, so removing a gradient never leaves a reference to it behind.
+ * that loses the cascade. References that cannot be attributed to one element, such as a
+ * stylesheet rule that matches nothing now, are reported by \ref PaintServerUsageIndex::pinned
+ * instead.
  */
 struct GradientUser {
   svg::SVGElement element;                ///< Node that holds the reference.
@@ -105,6 +108,15 @@ public:
    * @param gradient Gradient element.
    */
   [[nodiscard]] std::vector<GradientUser> directUsersOf(const svg::SVGElement& gradient) const;
+
+  /**
+   * Whether \p gradient is named by a reference that belongs to no single element: a stylesheet
+   * declaration, which may match elements later (for example under `:hover`), or an animated
+   * `href`. Editors must copy a pinned gradient rather than edit it in place, and never remove it.
+   *
+   * @param gradient Gradient element.
+   */
+  [[nodiscard]] bool pinned(const svg::SVGElement& gradient) const;
 
   /**
    * References to any gradient held by \p element.
@@ -181,6 +193,8 @@ private:
       const svg::SVGElement& element) const;
 
   std::vector<GradientUser> references_;
+  std::unordered_multimap<Entity, std::size_t> referencesByGradient_;
+  std::unordered_set<Entity> pinned_;
   std::unordered_map<Entity, svg::SVGElement> elementsByEntity_;
   std::map<RuleKey, std::vector<RuleDeclaration>> rules_;
   bool complete_ = true;

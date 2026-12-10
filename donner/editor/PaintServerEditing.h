@@ -4,14 +4,20 @@
 ///
 /// Every operation edits the paint that the selected elements show for one paint property. Before
 /// it writes to a gradient, it computes that gradient's users (\ref PaintServerUsageIndex). When
-/// any user lies outside the edit target, the target first receives its own self-contained copy of
-/// the gradient and is repointed to it through its inline `style`, so an edit never changes an
-/// object outside the target. When every user is in the target, the gradient is edited in place.
+/// any user lies outside the edit target, the gradient inherits from an `href` template, or a
+/// stylesheet rule or animated `href` names it, the target first receives its own self-contained
+/// copy of the gradient and is repointed to it through its inline `style`, so an edit never
+/// changes an object outside the target. Otherwise the gradient is edited in place. An edit that
+/// would not change a gradient neither copies nor writes it.
 ///
 /// Each operation queues DOM commands through \ref EditorApp::applyMutation and records one
 /// document-source undo entry on the next \ref EditorApp::flushFrame. A gradient whose last user an
-/// operation drops is removed in the same undo entry. Call at most one operation per flush: each
-/// reads the flushed document.
+/// operation drops is removed in the same undo entry, unless the users query was incomplete.
+/// Operations return \ref PaintEditResult::InvalidRequest while earlier edits are still waiting
+/// to be applied, because each one reads the applied document.
+///
+/// An element referenced by a `<use>` instance is edited like any other element; its instances
+/// show the edit too, as they show every other change to the element.
 
 #include <cstddef>
 #include <cstdint>
@@ -33,8 +39,12 @@ class EditorApp;
 enum class PaintEditResult : std::uint8_t {
   Applied,   ///< Commands were queued; the next flush records one undo entry.
   NoChange,  ///< The target already had the requested paint, so nothing was queued.
-  ReadOnly,  ///< The target's paint is read-only; see \ref ClassifyTargetPaint for the reason.
-  InvalidRequest,  ///< No document or selection, no gradient to edit, or an argument out of range.
+  /// The target's paint is read-only (see \ref ClassifyTargetPaint for the reason), or the edit
+  /// needs a copy of an animated gradient, which a copy cannot reproduce.
+  ReadOnly,
+  /// No document or selection, edits still pending, no gradient to edit, or an argument out of
+  /// range.
+  InvalidRequest,
 };
 
 /// Output the name of \p result.

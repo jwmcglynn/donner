@@ -1,13 +1,13 @@
 #include "donner/editor/PaintServerEditing.h"
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <map>
 #include <set>
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -83,6 +83,7 @@ struct GradientPlan {
   GradientSnapshot snapshot;              ///< Gradient as it renders.
   std::vector<svg::SVGElement> elements;  ///< Target elements showing the gradient.
   bool needsCopy = false;                 ///< True when another user or a template exists.
+  bool animated = false;  ///< True when the gradient or its stops have animation children.
 };
 
 std::string FormatNumber(double value) {
@@ -130,6 +131,25 @@ AttributeList CopiedAttributes(const svg::SVGElement& element) {
     }
   }
   return result;
+}
+
+/// Value of the unprefixed attribute \p name in \p attributes, if present.
+std::optional<std::string_view> AttributeValue(const AttributeList& attributes,
+                                               std::string_view name) {
+  for (const auto& [attributeName, value] : attributes) {
+    if (attributeName.namespacePrefix.empty() && attributeName == name) {
+      return value;
+    }
+  }
+  return std::nullopt;
+}
+
+/// Whether writing \p values to the named attributes would change any of them.
+bool ChangesAttributes(const AttributeList& attributes,
+                       std::span<const std::pair<std::string_view, std::string>> values) {
+  return std::any_of(values.begin(), values.end(), [&attributes](const auto& entry) {
+    return AttributeValue(attributes, entry.first) != std::optional<std::string_view>(entry.second);
+  });
 }
 
 bool HasAttribute(const AttributeList& attributes, std::string_view name) {
@@ -303,16 +323,65 @@ AttributeList StopAttributes(double offset, const css::RGBA& color, double opaci
   return attributes;
 }
 
+/// Whether \p name is a stop attribute that a copy replaces with computed values.
+bool IsRecomputedStopAttribute(const xml::XMLQualifiedName& name) {
+  if (!name.namespacePrefix.empty()) {
+    return false;
+  }
+  const std::string_view local(name.name);
+  return local == "style" || local == "class" || local == "stop-color" || local == "stop-opacity";
+}
+
+/**
+ * Attributes for copies of \p snapshot's stops. Color and opacity are written from computed
+ * values, so a copy placed elsewhere renders the same even when the original's stops were styled
+ * by stylesheet rules, `currentColor` or inheritance.
+ */
+std::vector<AttributeList> FlattenedStops(const GradientSnapshot& snapshot) {
+  std::vector<AttributeList> stops;
+  for (std::size_t i = 0; i < snapshot.stops.size(); ++i) {
+    AttributeList attributes = CopiedAttributes(snapshot.stops[i]);
+    std::erase_if(attributes,
+                  [](const auto& attribute) { return IsRecomputedStopAttribute(attribute.first); });
+    const StopValues& values = snapshot.stopValues[i];
+    attributes.emplace_back(xml::XMLQualifiedName("stop-color"), OpaqueHex(values.color));
+    if (values.opacity < 1.0) {
+      attributes.emplace_back(xml::XMLQualifiedName("stop-opacity"), FormatNumber(values.opacity));
+    }
+    stops.push_back(std::move(attributes));
+  }
+  return stops;
+}
+
+bool IsAnimationElement(const svg::SVGElement& element) {
+  const svg::ElementType type = element.type();
+  return type == svg::ElementType::Animate || type == svg::ElementType::Set ||
+         type == svg::ElementType::AnimateTransform || type == svg::ElementType::AnimateMotion;
+}
+
+bool HasAnimationChild(const svg::SVGElement& element) {
+  for (auto child = element.firstChild(); child.has_value(); child = child->nextSibling()) {
+    if (IsAnimationElement(*child)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Whether any gradient in \p chain, or any stop of \p snapshot, is animated. A copy cannot
+/// carry those animations, so it would not render like the original.
+bool IsAnimatedGradient(std::span<const svg::SVGElement> chain, const GradientSnapshot& snapshot) {
+  return std::any_of(chain.begin(), chain.end(), HasAnimationChild) ||
+         std::any_of(snapshot.stops.begin(), snapshot.stops.end(), HasAnimationChild);
+}
+
 /// Stops of a new gradient: copies of \p existing when present, else \p color fading to white, or
 /// to black when \p color is light.
 std::vector<AttributeList> NewGradientStops(const std::optional<GradientSnapshot>& existing,
                                             const css::RGBA& color) {
   std::vector<AttributeList> stops;
   if (existing.has_value() && !existing->stops.empty()) {
-    for (const svg::SVGElement& stop : existing->stops) {
-      stops.push_back(CopiedAttributes(stop));
-    }
-    return stops;
+    return FlattenedStops(*existing);
   }
   const css::RGBA end =
       IsLightColor(color) ? css::RGBA(0, 0, 0, 0xFF) : css::RGBA(0xFF, 0xFF, 0xFF, 0xFF);
@@ -372,7 +441,6 @@ public:
         paint_(ClassifyTargetPaint(index_, target_)) {}
 
   [[nodiscard]] const TargetPaint& paint() const { return paint_; }
-  [[nodiscard]] PaintProperty property() const { return target_.property; }
   [[nodiscard]] EditorApp& app() { return app_; }
 
   /// Snapshot of the gradient an element shows, resolved through its templates.
@@ -404,13 +472,9 @@ public:
     if (!plan.needsCopy) {
       return WritableGradient{plan.snapshot, plan.snapshot.gradient, plan.snapshot.stops};
     }
-    std::vector<AttributeList> stops;
-    for (const svg::SVGElement& stop : plan.snapshot.stops) {
-      stops.push_back(CopiedAttributes(stop));
-    }
     const std::string id = allocateId(CopyIdBase(plan));
-    InsertedGradient inserted =
-        insertGradient(plan.snapshot.type, id, plan.snapshot.attributes, stops);
+    InsertedGradient inserted = insertGradient(plan.snapshot.type, id, plan.snapshot.attributes,
+                                               FlattenedStops(plan.snapshot));
     for (const svg::SVGElement& element : plan.elements) {
       repoint(element, PaintUrl(id));
     }
@@ -439,7 +503,10 @@ public:
   void repoint(const svg::SVGElement& element, std::string_view value) {
     const std::string_view name = PaintPropertyName(target_.property);
     const std::pair<std::string_view, std::string_view> declaration{name, value};
-    app_.setStylePropertiesOnElement(element, std::span(&declaration, 1));
+    if (!app_.setStylePropertiesOnElement(element, std::span(&declaration, 1))) {
+      // The inline style could not be merged; keep the element's existing references intact.
+      return;
+    }
     if (element.getAttribute(name).has_value()) {
       app_.applyMutation(EditorCommand::RemoveAttributeCommand(element, std::string(name)));
     }
@@ -469,19 +536,20 @@ public:
   }
 
   /**
-   * Write a stop presentation property where the stop declares it: its inline style when the
-   * inline style or a stylesheet rule declares it, so the new value wins the cascade, otherwise
-   * the presentation attribute.
+   * Write a stop presentation property where the stop declares it. A stop edited in place gets
+   * the value in its inline style when the inline style or a stylesheet rule declares the
+   * property, so the new value overrides any normal declaration; otherwise, and on copies (whose
+   * stops carry computed values as attributes), the presentation attribute.
    */
   void writeStopProperty(const svg::SVGElement& sourceStop, const svg::SVGElement& stop,
                          std::string_view name, const std::string& value) {
-    if (styleDeclares(sourceStop, name)) {
-      const std::pair<std::string_view, std::string_view> declaration{name, value};
-      app_.setStylePropertiesOnElement(stop, std::span(&declaration, 1));
+    const std::pair<std::string_view, std::string_view> declaration{name, value};
+    if (stop == sourceStop && styleDeclares(sourceStop, name) &&
+        app_.setStylePropertiesOnElement(stop, std::span(&declaration, 1))) {
       queued_ = true;
-    } else {
-      setAttribute(stop, name, value);
+      return;
     }
+    setAttribute(stop, name, value);
   }
 
   /// Remove gradients whose last user this session dropped, then record the undo entry.
@@ -504,9 +572,13 @@ private:
     const bool foreignUser =
         std::any_of(users.users.begin(), users.users.end(),
                     [this](const GradientUser& user) { return !target_.contains(user); });
-    return GradientPlan{.snapshot = SnapshotGradient(chain),
-                        .elements = {element},
-                        .needsCopy = foreignUser || chain.gradients.size() > 1u};
+    GradientSnapshot snapshot = SnapshotGradient(chain);
+    const bool animated = IsAnimatedGradient(chain.gradients, snapshot);
+    return GradientPlan{
+        .snapshot = std::move(snapshot),
+        .elements = {element},
+        .needsCopy = foreignUser || index_.pinned(gradient) || chain.gradients.size() > 1u,
+        .animated = animated};
   }
 
   static css::RGBA SolidColorOf(const ElementPaint& element) {
@@ -547,10 +619,15 @@ private:
         return id;
       }
     }
-    // Every readable candidate is taken; fall back to a name derived from the session's count.
-    const std::string id = base + "-" + std::to_string(kMaximumIdSuffix + allocatedIds_.size() + 1);
-    allocatedIds_.insert(id);
-    return id;
+    // Every readable candidate is taken. Keep counting; the document has finitely many ids, so a
+    // free one exists within its element count.
+    for (std::size_t suffix = kMaximumIdSuffix + 1;; ++suffix) {
+      const std::string id = base + "-" + std::to_string(suffix);
+      if (!allocatedIds_.contains(id) && !document_.querySelector("#" + id).has_value()) {
+        allocatedIds_.insert(id);
+        return id;
+      }
+    }
   }
 
   svg::SVGElement ensureDefs() {
@@ -645,6 +722,10 @@ private:
   /// Gradients that had users before this session and have none after it. A gradient with no
   /// users before the session is never removed.
   [[nodiscard]] std::vector<svg::SVGElement> unusedGradients() const {
+    // An incomplete index may have missed users, so nothing is provably unused.
+    if (!index_.complete()) {
+      return {};
+    }
     std::vector<svg::SVGElement> candidates;
     for (const svg::SVGElement& element : repointed_) {
       for (const GradientUser& user : index_.referencesFrom(element)) {
@@ -673,6 +754,9 @@ private:
 
   [[nodiscard]] bool losesLastUser(const svg::SVGElement& gradient,
                                    const std::vector<svg::SVGElement>& removed) const {
+    if (index_.pinned(gradient)) {
+      return false;
+    }
     const std::vector<GradientUser> users = index_.directUsersOf(gradient);
     return !users.empty() && std::all_of(users.begin(), users.end(), [&](const GradientUser& user) {
       return isDropped(user) ||
@@ -696,10 +780,19 @@ private:
 
 /// A gradient edit: which snapshots it applies to, and the commands it queues for each.
 struct GradientEdit {
-  std::string label;  ///< Undo label.
-  std::function<bool(const GradientSnapshot&)> accepts;
-  std::function<void(PaintEditSession&, const WritableGradient&)> apply;
+  std::string label;                                     ///< Undo label.
+  std::function<bool(const GradientSnapshot&)> accepts;  ///< Whether the edit applies at all.
+  /// Whether the edit would change the gradient; unchanged gradients are neither copied nor
+  /// written. Absent means always.
+  std::function<bool(const GradientSnapshot&)> changes;
+  std::function<void(PaintEditSession&, const WritableGradient&)> apply;  ///< Queue the edit.
 };
+
+/// Whether \p app can start a paint edit: a document is loaded and no earlier edit is still
+/// waiting to be applied, since analysis reads the applied document.
+bool CanStartEdit(EditorApp& app) {
+  return app.hasDocument() && !app.document().hasPendingMutations();
+}
 
 PaintEditTarget SelectionTarget(EditorApp& app, PaintProperty property) {
   return PaintEditTarget{.elements = app.selectedElements(), .property = property};
@@ -709,7 +802,7 @@ PaintEditTarget SelectionTarget(EditorApp& app, PaintProperty property) {
 /// first. Nothing is queued unless at least one gradient accepts the edit.
 PaintEditResult EditTargetGradients(EditorApp& app, PaintEditTarget target,
                                     const GradientEdit& edit) {
-  if (!app.hasDocument() || target.elements.empty()) {
+  if (!CanStartEdit(app) || target.elements.empty()) {
     return PaintEditResult::InvalidRequest;
   }
   PaintEditSession session(app, std::move(target));
@@ -720,6 +813,14 @@ PaintEditResult EditTargetGradients(EditorApp& app, PaintEditTarget target,
   std::erase_if(plans, [&edit](const GradientPlan& plan) { return !edit.accepts(plan.snapshot); });
   if (plans.empty()) {
     return PaintEditResult::InvalidRequest;
+  }
+  if (edit.changes) {
+    std::erase_if(plans,
+                  [&edit](const GradientPlan& plan) { return !edit.changes(plan.snapshot); });
+  }
+  if (std::any_of(plans.begin(), plans.end(),
+                  [](const GradientPlan& plan) { return plan.needsCopy && plan.animated; })) {
+    return PaintEditResult::ReadOnly;
   }
   for (const GradientPlan& plan : plans) {
     edit.apply(session, session.makeWritable(plan));
@@ -864,6 +965,26 @@ PaintEditResult SetGradientPaint(PaintEditSession& session, PaintKind kind) {
   return session.finish("Set gradient paint");
 }
 
+bool RadialGeometryChanges(const GradientSnapshot& snapshot,
+                           const RadialGradientGeometry& geometry) {
+  const std::array<std::pair<std::string_view, std::string>, 3> values{{
+      {"cx", FormatNumber(geometry.center.x)},
+      {"cy", FormatNumber(geometry.center.y)},
+      {"r", FormatNumber(std::max(0.0, geometry.radius))},
+  }};
+  if (ChangesAttributes(snapshot.attributes, values)) {
+    return true;
+  }
+  if (!geometry.focal.has_value()) {
+    return HasAttribute(snapshot.attributes, "fx") || HasAttribute(snapshot.attributes, "fy");
+  }
+  const std::array<std::pair<std::string_view, std::string>, 2> focal{{
+      {"fx", FormatNumber(geometry.focal->x)},
+      {"fy", FormatNumber(geometry.focal->y)},
+  }};
+  return ChangesAttributes(snapshot.attributes, focal);
+}
+
 bool IsSettablePaintKind(PaintKind kind) {
   return kind == PaintKind::None || kind == PaintKind::Solid || kind == PaintKind::LinearGradient ||
          kind == PaintKind::RadialGradient;
@@ -890,7 +1011,7 @@ TargetPaint ClassifySelectionPaint(EditorApp& app, PaintProperty property) {
 }
 
 PaintEditResult SetPaintType(EditorApp& app, PaintProperty property, PaintKind kind) {
-  if (!IsSettablePaintKind(kind) || !app.hasDocument() || !app.hasSelection()) {
+  if (!IsSettablePaintKind(kind) || !CanStartEdit(app) || !app.hasSelection()) {
     return PaintEditResult::InvalidRequest;
   }
   PaintEditSession session(app, SelectionTarget(app, property));
@@ -924,6 +1045,10 @@ PaintEditResult MoveGradientStop(EditorApp& app, PaintProperty property, std::si
           .label = "Move gradient stop",
           .accepts =
               [index](const GradientSnapshot& snapshot) { return index < snapshot.stops.size(); },
+          .changes =
+              [index, clamped](const GradientSnapshot& snapshot) {
+                return snapshot.stopValues[index].offset != clamped;
+              },
           .apply =
               [index, clamped](PaintEditSession& session, const WritableGradient& writable) {
                 ApplyMoveStop(session, writable, index, clamped);
@@ -953,6 +1078,10 @@ PaintEditResult SetGradientStopColor(EditorApp& app, PaintProperty property, std
           .label = "Change gradient stop color",
           .accepts =
               [index](const GradientSnapshot& snapshot) { return index < snapshot.stops.size(); },
+          .changes =
+              [index, value](const GradientSnapshot& snapshot) {
+                return OpaqueHex(snapshot.stopValues[index].color) != value;
+              },
           .apply =
               [index, value](PaintEditSession& session, const WritableGradient& writable) {
                 session.writeStopProperty(writable.snapshot.stops[index], writable.stops[index],
@@ -969,6 +1098,10 @@ PaintEditResult SetGradientStopOpacity(EditorApp& app, PaintProperty property, s
           .label = "Change gradient stop opacity",
           .accepts =
               [index](const GradientSnapshot& snapshot) { return index < snapshot.stops.size(); },
+          .changes =
+              [index, value](const GradientSnapshot& snapshot) {
+                return FormatNumber(snapshot.stopValues[index].opacity) != value;
+              },
           .apply =
               [index, value](PaintEditSession& session, const WritableGradient& writable) {
                 session.writeStopProperty(writable.snapshot.stops[index], writable.stops[index],
@@ -987,17 +1120,26 @@ PaintEditResult ReverseGradient(EditorApp& app, PaintProperty property) {
 
 PaintEditResult SetLinearGradientEndpoints(EditorApp& app, PaintProperty property,
                                            const Vector2d& start, const Vector2d& end) {
+  const std::array<std::pair<std::string_view, std::string>, 4> values{{
+      {"x1", FormatNumber(start.x)},
+      {"y1", FormatNumber(start.y)},
+      {"x2", FormatNumber(end.x)},
+      {"y2", FormatNumber(end.y)},
+  }};
   return EditSelectionGradients(
       app, property,
-      GradientEdit{
-          .label = "Move gradient endpoints",
-          .accepts = IsLinear,
-          .apply = [start, end](PaintEditSession& session, const WritableGradient& writable) {
-            session.setAttribute(writable.gradient, "x1", FormatNumber(start.x));
-            session.setAttribute(writable.gradient, "y1", FormatNumber(start.y));
-            session.setAttribute(writable.gradient, "x2", FormatNumber(end.x));
-            session.setAttribute(writable.gradient, "y2", FormatNumber(end.y));
-          }});
+      GradientEdit{.label = "Move gradient endpoints",
+                   .accepts = IsLinear,
+                   .changes =
+                       [values](const GradientSnapshot& snapshot) {
+                         return ChangesAttributes(snapshot.attributes, values);
+                       },
+                   .apply =
+                       [values](PaintEditSession& session, const WritableGradient& writable) {
+                         for (const auto& [name, value] : values) {
+                           session.setAttribute(writable.gradient, name, value);
+                         }
+                       }});
 }
 
 PaintEditResult SetRadialGradientGeometry(EditorApp& app, PaintProperty property,
@@ -1007,6 +1149,9 @@ PaintEditResult SetRadialGradientGeometry(EditorApp& app, PaintProperty property
       GradientEdit{
           .label = "Change radial gradient",
           .accepts = IsRadial,
+          .changes = [geometry](const GradientSnapshot& snapshot) {
+            return RadialGeometryChanges(snapshot, geometry);
+          },
           .apply = [geometry](PaintEditSession& session, const WritableGradient& writable) {
             session.setAttribute(writable.gradient, "cx", FormatNumber(geometry.center.x));
             session.setAttribute(writable.gradient, "cy", FormatNumber(geometry.center.y));
@@ -1029,6 +1174,10 @@ PaintEditResult SetGradientTransform(EditorApp& app, PaintProperty property,
       GradientEdit{
           .label = "Transform gradient",
           .accepts = [](const GradientSnapshot&) { return true; },
+          .changes =
+              [userFromGradient](const GradientSnapshot& snapshot) {
+                return !(snapshot.userFromGradient == userFromGradient);
+              },
           .apply =
               [userFromGradient](PaintEditSession& session, const WritableGradient& writable) {
                 WriteGradientTransform(session, writable, userFromGradient);
@@ -1042,6 +1191,11 @@ PaintEditResult SetGradientSpreadMethod(EditorApp& app, PaintProperty property,
       app, property,
       GradientEdit{.label = "Change gradient spread",
                    .accepts = [](const GradientSnapshot&) { return true; },
+                   .changes =
+                       [value](const GradientSnapshot& snapshot) {
+                         return AttributeValue(snapshot.attributes, "spreadMethod")
+                                    .value_or("pad") != value;
+                       },
                    .apply =
                        [value](PaintEditSession& session, const WritableGradient& writable) {
                          session.setAttribute(writable.gradient, "spreadMethod", value);
@@ -1064,6 +1218,10 @@ PaintEditResult RemapGradientForElement(EditorApp& app, const svg::SVGElement& e
                    .accepts =
                        [remapped](const GradientSnapshot& snapshot) {
                          return remapped(snapshot).has_value();
+                       },
+                   .changes =
+                       [remapped](const GradientSnapshot& snapshot) {
+                         return !(*remapped(snapshot) == snapshot.userFromGradient);
                        },
                    .apply =
                        [remapped](PaintEditSession& session, const WritableGradient& writable) {

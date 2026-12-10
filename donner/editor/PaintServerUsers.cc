@@ -31,6 +31,11 @@ struct ParsedPaint {
   bool pendingSubstitution = false;       ///< The value uses a custom property.
 };
 
+/// Whether an animation's `attributeName` targets a gradient's `href` template reference.
+bool IsHrefAttributeName(std::string_view name) {
+  return name == "href" || name == "xlink:href";
+}
+
 std::optional<PaintProperty> PaintPropertyFromName(std::string_view name) {
   for (const PaintProperty property : kPaintProperties) {
     if (StringUtils::EqualsLowercase(name, PaintPropertyName(property))) {
@@ -220,7 +225,9 @@ private:
   }
 
   void indexRules() {
-    for (const svg::SVGStylesheetRule& rule : svg::CollectStylesheetRules(document_)) {
+    const std::vector<svg::SVGStylesheetRule> rules = svg::CollectStylesheetRules(document_);
+    ruleCount_ = rules.size();
+    for (const svg::SVGStylesheetRule& rule : rules) {
       if (!charge(1 + rule.declarations.size())) {
         return;
       }
@@ -235,6 +242,11 @@ private:
                                 .important = entry.declaration.important,
                                 .reference = ReferenceOf(paint.paint),
                                 .pendingSubstitution = paint.pendingSubstitution});
+      }
+      for (const PaintServerUsageIndex::RuleDeclaration& declaration : declarations) {
+        if (declaration.reference.has_value() && !declaration.reference->isExternal()) {
+          pinnedReferences_.push_back(*declaration.reference);
+        }
       }
       if (!declarations.empty()) {
         index_.rules_.emplace(PaintServerUsageIndex::RuleKey(rule.stylesheetEntity, rule.ruleIndex),
@@ -280,7 +292,8 @@ private:
   }
 
   void addRuleUsers(const svg::SVGElement& element) {
-    if (index_.rules_.empty()) {
+    // Matching tests the element against every stylesheet rule, so charge for each one.
+    if (index_.rules_.empty() || !charge(ruleCount_)) {
       return;
     }
     for (const PaintServerUsageIndex::RuleDeclaration& declaration :
@@ -305,8 +318,17 @@ private:
     if (!animated.has_value()) {
       return;
     }
+    if (!charge(animated->values.size())) {
+      return;
+    }
+    if (IsHrefAttributeName(animated->attributeName)) {
+      for (const std::string& value : animated->values) {
+        pinnedReferences_.emplace_back(RcString(value));
+      }
+      return;
+    }
     const std::optional<PaintProperty> property = PaintPropertyFromName(animated->attributeName);
-    if (!property.has_value() || !charge(animated->values.size())) {
+    if (!property.has_value()) {
       return;
     }
     for (const std::string& value : animated->values) {
@@ -335,8 +357,14 @@ private:
     for (const PendingReference& reference : pending_) {
       const auto found = index_.elementsByEntity_.find(reference.target);
       if (found != index_.elementsByEntity_.end() && IsGradientElement(found->second)) {
+        index_.referencesByGradient_.emplace(found->first, index_.references_.size());
         index_.references_.push_back(
             {reference.element, reference.kind, reference.property, found->second});
+      }
+    }
+    for (const svg::Reference& reference : pinnedReferences_) {
+      if (const std::optional<svg::SVGElement> target = index_.resolve(reference)) {
+        index_.pinned_.insert(target->entity());
       }
     }
   }
@@ -344,6 +372,8 @@ private:
   PaintServerUsageIndex& index_;
   const svg::SVGDocument& document_;
   std::vector<PendingReference> pending_;
+  std::vector<svg::Reference> pinnedReferences_;
+  std::size_t ruleCount_ = 0;
   std::size_t work_ = 0;
 };
 
@@ -353,13 +383,23 @@ PaintServerUsageIndex::PaintServerUsageIndex(const svg::SVGDocument& document) {
 
 std::vector<GradientUser> PaintServerUsageIndex::directUsersOf(
     const svg::SVGElement& gradient) const {
+  std::vector<std::size_t> indices;
+  const auto [begin, end] = referencesByGradient_.equal_range(gradient.entity());
+  for (auto it = begin; it != end; ++it) {
+    indices.push_back(it->second);
+  }
+  // Report users in document order, which the multimap does not preserve.
+  std::sort(indices.begin(), indices.end());
   std::vector<GradientUser> result;
-  for (const GradientUser& user : references_) {
-    if (user.gradient == gradient) {
-      result.push_back(user);
-    }
+  result.reserve(indices.size());
+  for (const std::size_t index : indices) {
+    result.push_back(references_[index]);
   }
   return result;
+}
+
+bool PaintServerUsageIndex::pinned(const svg::SVGElement& gradient) const {
+  return pinned_.contains(gradient.entity());
 }
 
 std::vector<GradientUser> PaintServerUsageIndex::referencesFrom(
