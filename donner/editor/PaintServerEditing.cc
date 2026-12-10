@@ -38,7 +38,6 @@ namespace {
 /// Gradient attributes inherited through `href` from a gradient of either type.
 constexpr std::string_view kSharedTemplateAttributes[] = {"gradientUnits", "spreadMethod"};
 
-
 using AttributeList = std::vector<std::pair<xml::XMLQualifiedName, std::string>>;
 
 /// Resolved values of one stop, after offset clamping.
@@ -258,10 +257,10 @@ constexpr std::array<std::pair<std::string_view, LengthAccessor<svg::SVGRadialGr
 
 /// Whether \p gradient sets the geometry length \p name to a value the engine accepted.
 template <typename Gradient, std::size_t N>
-bool SetsValidLength(const svg::SVGElement& gradient,
-                     const std::array<std::pair<std::string_view, LengthAccessor<Gradient>>, N>&
-                         accessors,
-                     std::string_view name) {
+bool SetsValidLength(
+    const svg::SVGElement& gradient,
+    const std::array<std::pair<std::string_view, LengthAccessor<Gradient>>, N>& accessors,
+    std::string_view name) {
   const std::optional<Gradient> typed = gradient.tryCast<Gradient>();
   for (const auto& [accessorName, accessor] : accessors) {
     if (typed.has_value() && accessorName == name) {
@@ -357,8 +356,9 @@ void ReadUnitsAndTransform(GradientSnapshot& snapshot, std::span<const svg::SVGE
     }
   }
   if (snapshot.gradientTransformSource.has_value()) {
-    snapshot.attributes.emplace_back(xml::XMLQualifiedName("gradientTransform"),
-                                     std::string(std::string_view(*snapshot.gradientTransformSource)));
+    snapshot.attributes.emplace_back(
+        xml::XMLQualifiedName("gradientTransform"),
+        std::string(std::string_view(*snapshot.gradientTransformSource)));
   }
 }
 
@@ -787,8 +787,9 @@ private:
                     [this](const GradientUser& user) { return !members_.contains(user); });
     GradientSnapshot snapshot = SnapshotGradient(chain);
     snapshot.cssTransform = cssMayTransform(chain.gradients);
-    snapshot.importantTransform = ruleDeclares(gradient, "transform", /*importantOnly=*/true) ||
-                                  ruleDeclares(gradient, "transform-origin", /*importantOnly=*/true);
+    snapshot.importantTransform =
+        ruleDeclares(gradient, "transform", /*importantOnly=*/true) ||
+        ruleDeclares(gradient, "transform-origin", /*importantOnly=*/true);
     const bool animated = IsAnimatedGradient(chain.gradients, snapshot);
     return GradientPlan{
         .snapshot = std::move(snapshot),
@@ -914,8 +915,8 @@ private:
       for (const svg::SVGStylesheetRule& rule : svg::CollectStylesheetRules(document_)) {
         auto& names = (*ruleNames_)[{rule.stylesheetEntity, rule.ruleIndex}];
         for (const svg::SVGStylesheetDeclaration& entry : rule.declarations) {
-          names.push_back({std::string(std::string_view(entry.declaration.name)),
-                           entry.declaration.important});
+          names.push_back(
+              {std::string(std::string_view(entry.declaration.name)), entry.declaration.important});
         }
       }
     }
@@ -924,10 +925,11 @@ private:
 
   static bool NamesInclude(const std::vector<RuleName>& names, std::string_view name,
                            bool importantOnly = false) {
-    return std::any_of(names.begin(), names.end(), [name, importantOnly](const RuleName& candidate) {
-      return (candidate.important || !importantOnly) &&
-             StringUtils::Equals<StringComparison::IgnoreCase>(candidate.name, name);
-    });
+    return std::any_of(
+        names.begin(), names.end(), [name, importantOnly](const RuleName& candidate) {
+          return (candidate.important || !importantOnly) &&
+                 StringUtils::Equals<StringComparison::IgnoreCase>(candidate.name, name);
+        });
   }
 
   /// Whether a stylesheet rule matching \p element declares \p name, `!important` when

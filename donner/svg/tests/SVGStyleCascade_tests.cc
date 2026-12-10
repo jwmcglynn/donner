@@ -44,7 +44,8 @@ TEST(SVGStyleCascadeTests, ProgrammaticDocumentReportsMatchedRuleWithoutSourceRa
 }
 
 TEST(SVGStyleCascadeTests, ReportsAuthorRulesOutsideTheStylesheetQueries) {
-  SVGDocument plain = instantiateSubtree(R"svg(<style>.a { fill: red }</style><rect class="a"/>)svg");
+  SVGDocument plain =
+      instantiateSubtree(R"svg(<style>.a { fill: red }</style><rect class="a"/>)svg");
   EXPECT_THAT(HasAuthorStyleRulesOutsideQueries(plain), testing::IsFalse());
 
   SVGDocument imported = instantiateSubtree(

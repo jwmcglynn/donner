@@ -647,7 +647,8 @@ TEST_F(PaintServerEditingTest, SharingRuleNewIdNeverCapturesADanglingPaintRefere
   select({"a"});
   const svg::RendererBitmap before = render();
 
-  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+  applyWithUndoRoundTrip(
+      [&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
 
   EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill-2)");
   expectRegionUnchanged(before, Vector2i(50, 0), Vector2i(20, 20), "dangling_paint_reference");
@@ -662,7 +663,8 @@ TEST_F(PaintServerEditingTest, SharingRuleNewIdNeverCapturesADanglingTemplateRef
   select({"a"});
   const svg::RendererBitmap before = render();
 
-  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+  applyWithUndoRoundTrip(
+      [&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
 
   EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill-2)");
   expectRegionUnchanged(before, Vector2i(50, 0), Vector2i(20, 20), "dangling_template_reference");
@@ -679,7 +681,8 @@ TEST_F(PaintServerEditingTest, SharingRuleNewIdNeverCapturesADanglingRuleReferen
   select({"a"});
   const svg::RendererBitmap before = render();
 
-  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+  applyWithUndoRoundTrip(
+      [&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
 
   EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill-2)");
   expectRegionUnchanged(before, Vector2i(50, 0), Vector2i(20, 20), "dangling_rule_reference");
@@ -696,7 +699,8 @@ TEST_F(PaintServerEditingTest, SharingRuleNewIdSkipsDanglingAnimationAndCustomPr
                 R"svg(style="--paint: url(#a-fill-2); fill: green"/>)svg"));
   select({"a"});
 
-  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+  applyWithUndoRoundTrip(
+      [&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
 
   EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill-3)");
 }
@@ -709,8 +713,8 @@ TEST_F(PaintServerEditingTest, SharingRuleImportedStylesheetRuleIsNeverMissed) {
                 body + R"svg(<rect id="b" class="p" x="50" width="40" height="40"/>)svg"));
 
   // The engine applies the imported rule: `b` renders like a rectangle that names `g` directly.
-  const svg::RendererBitmap reference =
-      RenderSource(Document(body + R"svg(<rect x="50" width="40" height="40" fill="url(#g)"/>)svg"));
+  const svg::RendererBitmap reference = RenderSource(
+      Document(body + R"svg(<rect x="50" width="40" height="40" fill="url(#g)"/>)svg"));
   const svg::RendererBitmap before = render();
   expectRegionUnchanged(reference, Vector2i(50, 0), Vector2i(40, 40), "imported_rule_applies");
 
@@ -734,13 +738,14 @@ TEST_F(PaintServerEditingTest, SharingRuleImportedStylesheetRuleIsNeverMissed) {
 TEST_F(PaintServerEditingTest, ForkFollowsEngineInheritanceThroughAnHrefChain) {
   // `t` takes stops past its `<desc>`, ignores its unparsable `x1` in favor of the template's,
   // and its invalid `gradientUnits` and `spreadMethod` select the defaults instead of inheriting.
-  load(Document(R"svg(<defs><linearGradient id="base" gradientUnits="userSpaceOnUse" )svg"
-                R"svg(x1="0.25" x2="40" gradientTransform="rotate(20)" spreadMethod="reflect">)svg" +
-                std::string(kTwoStops) +
-                R"svg(</linearGradient><linearGradient id="t" href="#base" x1="bogus" x2="0.5" )svg"
-                R"svg(gradientUnits="bogus" spreadMethod="bogus"><desc>t</desc></linearGradient>)svg"
-                R"svg(</defs><rect id="a" width="40" height="40" fill="url(#t)"/>)svg"
-                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#t)"/>)svg"));
+  load(
+      Document(R"svg(<defs><linearGradient id="base" gradientUnits="userSpaceOnUse" )svg"
+               R"svg(x1="0.25" x2="40" gradientTransform="rotate(20)" spreadMethod="reflect">)svg" +
+               std::string(kTwoStops) +
+               R"svg(</linearGradient><linearGradient id="t" href="#base" x1="bogus" x2="0.5" )svg"
+               R"svg(gradientUnits="bogus" spreadMethod="bogus"><desc>t</desc></linearGradient>)svg"
+               R"svg(</defs><rect id="a" width="40" height="40" fill="url(#t)"/>)svg"
+               R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#t)"/>)svg"));
   select({"a"});
   const svg::RendererBitmap before = render();
 
@@ -755,11 +760,12 @@ TEST_F(PaintServerEditingTest, ForkFollowsEngineInheritanceThroughAnHrefChain) {
 
 TEST_F(PaintServerEditingTest, ForkTakesStopsFromTheFirstGradientWithContent) {
   // `t` has content, so it is the stop source even though none of its children is a stop.
-  load(Document(R"svg(<defs><linearGradient id="base">)svg" + std::string(kTwoStops) +
-                R"svg(</linearGradient><linearGradient id="t" href="#base" spreadMethod="bogus">)svg"
-                R"svg(<unknown/></linearGradient></defs>)svg"
-                R"svg(<rect id="a" width="40" height="40" fill="url(#t)"/>)svg"
-                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#t)"/>)svg"));
+  load(
+      Document(R"svg(<defs><linearGradient id="base">)svg" + std::string(kTwoStops) +
+               R"svg(</linearGradient><linearGradient id="t" href="#base" spreadMethod="bogus">)svg"
+               R"svg(<unknown/></linearGradient></defs>)svg"
+               R"svg(<rect id="a" width="40" height="40" fill="url(#t)"/>)svg"
+               R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#t)"/>)svg"));
   select({"a"});
   const svg::RendererBitmap before = render();
 
@@ -772,13 +778,14 @@ TEST_F(PaintServerEditingTest, ForkTakesStopsFromTheFirstGradientWithContent) {
 }
 
 TEST_F(PaintServerEditingTest, ForkCarriesATransformFromAStylesheetRule) {
-  load(Document(R"svg(<style>#g { transform: rotate(30deg); transform-origin: 20px 20px }</style>)svg"
-                R"svg(<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="40" )svg"
-                R"svg(spreadMethod="bogus">)svg" +
-                std::string(kTwoStops) +
-                R"svg(</linearGradient></defs>)svg"
-                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
-                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g)"/>)svg"));
+  load(Document(
+      R"svg(<style>#g { transform: rotate(30deg); transform-origin: 20px 20px }</style>)svg"
+      R"svg(<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="40" )svg"
+      R"svg(spreadMethod="bogus">)svg" +
+      std::string(kTwoStops) +
+      R"svg(</linearGradient></defs>)svg"
+      R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+      R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g)"/>)svg"));
   select({"a"});
   const svg::RendererBitmap before = render();
 
@@ -803,8 +810,8 @@ TEST_F(PaintServerEditingTest, GradientTransformOverridesANormalStylesheetRule) 
     return SetGradientTransform(app_, PaintProperty::Fill, Transform2d::Scale(0.5, 0.5));
   });
 
-  const svg::RendererBitmap expected = RenderSource(
-      Document(ReplaceOnce(gradient, R"svg(x2="40")svg", R"svg(x2="40" gradientTransform="scale(0.5)")svg")));
+  const svg::RendererBitmap expected = RenderSource(Document(ReplaceOnce(
+      gradient, R"svg(x2="40")svg", R"svg(x2="40" gradientTransform="scale(0.5)")svg")));
   expectRegionUnchanged(expected, Vector2i(0, 0), Vector2i(100, 60), "transform_over_rule");
 }
 
