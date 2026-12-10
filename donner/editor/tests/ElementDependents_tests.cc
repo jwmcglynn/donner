@@ -203,6 +203,29 @@ TEST(ElementDependentsTest, ExceedingTheAttributeByteLimitReportsAnIncompleteCou
               ::testing::Field("complete", &ElementDependents::complete, false));
 }
 
+TEST(ElementDependentsTest, StylesheetPaintAndMarkerReferencesThatDifferFromTheParentCount) {
+  // Short ids are stored inline in the computed reference, so this covers reading an element's
+  // own reference and its parent's side by side without either one going stale.
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        g { fill: url(#a); stroke: url(#c); marker-end: url(#m) }
+        #t { fill: url(#b); stroke: url(#d); marker-end: url(#n) }
+      </style>
+      <linearGradient id="a"/><linearGradient id="b"/>
+      <linearGradient id="c"/><linearGradient id="d"/>
+      <marker id="m"/><marker id="n"/>
+      <g id="layer"><path id="t" d="M0 0 L10 10"/></g>
+    </svg>)svg";
+  for (const char* own : {"#b", "#d", "#n"}) {
+    EXPECT_EQ(DependentsOf(kSvg, {own}), Complete(1u)) << own << ": the path's own reference";
+  }
+  for (const char* inherited : {"#a", "#c", "#m"}) {
+    EXPECT_EQ(DependentsOf(kSvg, {inherited}), Complete(1u))
+        << inherited << ": only the group, where it is set";
+  }
+}
+
 TEST(ElementDependentsTest, ExceedingTheCssComponentLimitReportsAnIncompleteCount) {
   constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
