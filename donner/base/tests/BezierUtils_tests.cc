@@ -694,6 +694,12 @@ TEST(BezierUtils, NearestPointOnLineZeroLengthReturnsStart) {
   EXPECT_THAT(nearest.distanceSquared, DoubleNear(25.0, 1e-12));
 }
 
+TEST(BezierUtils, NearestPointOnLineOverflowingLengthReturnsStart) {
+  const Vector2d p0(-1e200, 0.0);
+  const Vector2d p1(1e200, 0.0);
+  EXPECT_THAT(NearestPointOnLine(p0, p1, Vector2d::Zero()), NearestPointIs(0.0, p0, 0.0, 0.0));
+}
+
 TEST(BezierUtils, NearestPointOnCubicMatchesProjectionOnUniformLine) {
   // Evenly spaced collinear control points parameterize the line uniformly: B(t) = (90t, 0).
   const Vector2d p0(0.0, 0.0);

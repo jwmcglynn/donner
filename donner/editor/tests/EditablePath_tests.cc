@@ -77,6 +77,20 @@ TEST(EditablePathTest, CurvedCloseMergesIntoFirstAnchor) {
                           CoincidesWith(WithHandles(Vector2d(10, 0), std::nullopt, Vector2d(20, 0)))));
 }
 
+TEST(EditablePathTest, SingleSegmentLoopKeepsItsCurve) {
+  constexpr std::string_view kPathData = "M 0 0 C 10 0 10 10 0 0 Z";
+  const EditablePath path = ParseOrDie(kPathData);
+
+  ASSERT_THAT(path.subpaths(), SizeIs(1));
+  EXPECT_THAT(path.subpaths()[0].anchors, SizeIs(2));
+  EXPECT_THAT(path.toPathData(), Eq(kPathData));
+}
+
+TEST(EditablePathTest, ExplicitStraightCloseFoldsIntoZ) {
+  EXPECT_THAT(ParseOrDie("M 0 0 L 10 0 L 10 10 L 0 0 Z").toPathData(),
+              Eq("M 0 0 L 10 0 L 10 10 Z"));
+}
+
 TEST(EditablePathTest, ParsesMultipleSubpaths) {
   constexpr std::string_view kPathData = "M 0 0 L 10 0 L 10 10 Z M 20 20 C 25 20 30 25 30 30";
   const EditablePath path = ParseOrDie(kPathData);
@@ -161,6 +175,20 @@ TEST(EditablePathTest, HandleTakesHitOnlyWhenStrictlyCloser) {
   EXPECT_THAT(
       path.hitTestPoints(Vector2d(12.5, 10), Identity()),
       Optional(Eq(EditablePointHit{.anchor = Ref(0, 0), .part = EditablePathPart::OutHandle})));
+}
+
+TEST(EditablePathTest, LastAnchorWinsEquallyCloseTie) {
+  const EditablePath path = ParseOrDie("M 0 0 L 10 0");
+
+  EXPECT_THAT(path.hitTestPoints(Vector2d(5, 0), Identity()),
+              Optional(Eq(EditablePointHit{.anchor = Ref(0, 1)})));
+}
+
+TEST(EditablePathTest, FirstSegmentWinsEquallyCloseTie) {
+  const EditablePath path = ParseOrDie("M 0 0 L 10 0 L 0 0");
+
+  EXPECT_THAT(path.hitTestSegments(Vector2d(5, 1), Identity()),
+              Optional(SegmentHitIs(Ref(0, 0), 0.5)));
 }
 
 TEST(EditablePathTest, CoincidentHandlesAreNotHitTargets) {
@@ -329,6 +357,7 @@ TEST(EditablePathTest, ConvertToSmoothGivesOpenEndOneHandleAndWrapsClosed) {
   EXPECT_TRUE(open.convertToSmooth(Ref(0, 0)));
   EXPECT_THAT(open.anchor(Ref(0, 0)),
               CoincidesWith(WithHandles(Vector2d(0, 0), std::nullopt, Vector2d(10, 0))));
+  EXPECT_FALSE(open.convertToSmooth(Ref(0, 0)));
 
   EditablePath closed = ParseOrDie("M 0 0 L 30 0 L 0 30 Z");
   EXPECT_TRUE(closed.convertToSmooth(Ref(0, 0)));

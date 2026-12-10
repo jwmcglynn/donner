@@ -321,15 +321,17 @@ The model treats a cubic segment as:
 - current anchor `point`
 
 A segment is straight when neither handle is meaningful (a handle that coincides with its anchor
-counts as absent). Lines and cubics round-trip without loss. Quadratics become exact cubics and arcs
-become the cubics the path parser approximates them with, so editing normalizes them. A curved close
-serializes as an explicit cubic back to the first anchor before `Z`, and parses back into a single
-first anchor carrying both handles. Corner or smooth is derived from the handles rather than
+counts as absent). Lines and cubics round-trip with the same geometry. Quadratics become exact
+cubics and arcs become the cubics the path parser approximates them with, so editing normalizes
+them. A curved close serializes as an explicit cubic back to the first anchor before `Z`, and parses
+back into a single first anchor carrying both handles; an explicit straight close back to the first
+anchor folds into a bare `Z` the same way. A closed subpath of two anchors stays unfolded, so a
+one-segment loop keeps its curve. Corner or smooth is derived from the handles rather than
 stored; handle coupling modes (Symmetric, Aligned, Independent) are not yet part of the model.
 
 Hit tests take a document-from-local transform plus a screen-pixel tolerance and the current
 pixels-per-document-unit, so a path under any transform chain can be hit tested in document space.
-Edits are pure operations on the model: insert an anchor on a segment (shape-preserving de
+Edits change only the model, never the document: insert an anchor on a segment (shape-preserving de
 Casteljau split for cubics), remove an anchor and reconnect its neighbors, convert to corner or
 smooth, move an anchor with its handles, and move a handle with or without aligned coupling. Segment
 hit testing uses `NearestPointOnLine` and `NearestPointOnCubic` from `donner/base/BezierUtils.h`.

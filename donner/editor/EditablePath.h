@@ -2,8 +2,8 @@
 /// @file
 ///
 /// Anchor-and-handle editing model of SVG path data, shared by the editor's path tools. Path data
-/// parses into subpaths of anchors, edits run as pure operations on the model, and the result
-/// serializes back to `d`.
+/// parses into subpaths of anchors, edits change only the model (never the document), and the
+/// result serializes back to `d`.
 
 #include <cstddef>
 #include <cstdint>
@@ -144,10 +144,13 @@ struct EditablePathHitParams {
 
 /// Editable view of SVG path data as subpaths of anchors with Bezier handles.
 ///
-/// Lines and cubics round-trip through \ref Parse and \ref toPathData without loss. Quadratics
-/// become exact cubics, and arcs become the cubics the path parser approximates them with. A
-/// closed subpath whose final segment ends exactly on its first anchor (the form \ref toPathData
-/// writes for a curved close) parses back into a single first anchor that carries both handles.
+/// Lines and cubics round-trip through \ref Parse and \ref toPathData with the same geometry.
+/// Quadratics become exact cubics, and arcs become the cubics the path parser approximates them
+/// with. When a closed subpath of three or more anchors ends with a segment back onto its first
+/// anchor (the form \ref toPathData writes for a curved close), that last anchor folds into the
+/// first, which takes its incoming handle; an explicit straight close such as `L 0 0 Z` back to
+/// `M 0 0` therefore serializes as a bare `Z`. A closed subpath of only two anchors is left
+/// unfolded, so a single-segment loop keeps its curve.
 class EditablePath {
 public:
   /// Create an empty path.
@@ -209,7 +212,8 @@ public:
       const Vector2d& documentPoint, const EditablePathHitParams& params) const;
 
   /// Find the segment nearest to \p documentPoint within the hit radius, including the closing
-  /// segment of each closed subpath. Zero-length straight segments are never hit.
+  /// segment of each closed subpath. Zero-length straight segments are never hit. Among equally
+  /// close segments the first in drawing order wins.
   ///
   /// @param documentPoint Query point in document space.
   /// @param params Local-to-document mapping and hit radius.
@@ -219,7 +223,8 @@ public:
   /// Insert an anchor on a segment without changing the path's shape. A cubic is split by de
   /// Casteljau subdivision, which also shortens the neighboring handles; a line gains a corner.
   ///
-  /// @param hit Segment and parameter at which to insert, as from \ref hitTestSegments.
+  /// @param hit Segment and parameter at which to insert, as from \ref hitTestSegments. The
+  /// start anchor must begin a segment: its index is below the subpath's segment count.
   /// @return Address of the inserted anchor.
   EditableAnchorRef insertAnchor(const EditableSegmentHit& hit);
 
@@ -242,8 +247,8 @@ public:
   /// get only the handle facing their one neighbor; closed subpaths wrap around.
   ///
   /// @param ref Anchor to convert.
-  /// @return true when the anchor changed; false when it was already smooth or its neighbors give
-  /// no direction.
+  /// @return true when the anchor changed; false when it was already smooth, already had these
+  /// handles, or its neighbors give no direction.
   bool convertToSmooth(const EditableAnchorRef& ref);
 
   /// Move an anchor together with its handles to \p start translated by \p delta. Taking the
@@ -267,8 +272,11 @@ public:
                   std::optional<double> coupledOppositeLength);
 
 private:
-  /// Anchor addresses of the previous and next neighbor of \p ref, wrapping for closed subpaths.
+  /// The anchor before \p ref in its subpath, wrapping for closed subpaths.
+  /// @param ref Anchor address, which must be valid.
   [[nodiscard]] std::optional<EditableAnchorRef> previousAnchor(const EditableAnchorRef& ref) const;
+  /// The anchor after \p ref in its subpath, wrapping for closed subpaths.
+  /// @param ref Anchor address, which must be valid.
   [[nodiscard]] std::optional<EditableAnchorRef> nextAnchor(const EditableAnchorRef& ref) const;
 
   std::vector<EditableSubpath> subpaths_;
