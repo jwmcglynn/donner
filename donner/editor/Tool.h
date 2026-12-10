@@ -94,7 +94,7 @@ struct ToolPreview {
 /// since `Tool` instances are cheap), but may carry per-drag state.
 ///
 /// Beyond the pointer events, the editor queries the active tool through hooks whose default
-/// implementations do nothing: \ref onKeyDown, \ref cancel and \ref preview.
+/// implementations do nothing: \ref onKeyDown, \ref ownsKeyboard, \ref cancel and \ref preview.
 class Tool {
 public:
   Tool() = default;
@@ -132,6 +132,11 @@ public:
     (void)key;
     return ToolKeyResult::Ignored;
   }
+
+  /// Whether the tool has a live session, such as a text edit or an unfinished pen path, that
+  /// owns the keyboard's edit keys (Delete, Backspace, Enter, Escape and the arrows). While it
+  /// does, no other part of the editor may act on those keys.
+  [[nodiscard]] virtual bool ownsKeyboard() const { return false; }
 
   /// Abandon any in-progress gesture without touching the document. The editor calls this when
   /// the document is replaced, so no gesture state outlives the document it referred to.

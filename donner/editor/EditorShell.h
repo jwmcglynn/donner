@@ -813,6 +813,16 @@ private:
   /// Offer @p key to the active tool; flushes a mutation the tool queued.
   /// @return true if the tool consumed the key.
   bool dispatchToolKey(ToolKey key);
+  /// Whether the active tool has a live session that owns the keyboard (see
+  /// \ref Tool::ownsKeyboard).
+  [[nodiscard]] bool toolSessionOwnsKeyboard() const;
+  /// Whether a live tool session owned the keyboard when this frame's shortcuts ran or owns it
+  /// now. Shortcut handling can end the session (Escape, or Delete on a pen draft), so the Layers
+  /// panel, drawn later in the frame, still sees the key's owner.
+  [[nodiscard]] bool toolSessionOwnedKeyboardThisFrame() const;
+  /// End a live pen draft or text session through the same finish and commit paths a tool switch
+  /// uses. The Layers panel calls this before it deletes.
+  void endLiveToolSession();
   /// Abandon every tool's in-progress gesture, for document replacement.
   void cancelToolGestures();
   [[nodiscard]] bool isSelectionToolActive() const;
@@ -1466,6 +1476,8 @@ private:
   /// under the cursor - mirroring source-pane hover. Reset when no row is
   /// hovered.
   std::optional<svg::SVGElement> layersPanelHoverElement_;
+  /// ImGui frame in which \ref handleFrameShortcuts saw a tool session owning the keyboard, or -1.
+  int toolSessionKeyboardFrame_ = -1;
   CompositorDebugPanel compositorDebugPanel_;
   RenderPanePresenter renderPanePresenter_;
   DialogPresenter dialogPresenter_;

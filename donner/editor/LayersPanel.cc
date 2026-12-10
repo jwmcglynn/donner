@@ -25,6 +25,7 @@
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "embed_resources/BootstrapIcons.h"
+#include "imgui_internal.h"
 #include "misc/cpp/imgui_stdlib.h"
 
 namespace donner::editor {
@@ -705,6 +706,13 @@ std::optional<svg::SVGElement> LayersPanel::consumeLockedRejectionRequest() {
 
 LayersPanel::DeleteRequestResult LayersPanel::requestDeleteSelection(EditorApp& app) {
   cancelPendingDelete();
+  if (endToolSession_) {
+    const std::vector<svg::SVGElement> selectionBefore = app.selectedElements();
+    endToolSession_();
+    if (app.selectedElements() != selectionBefore) {
+      return DeleteRequestResult::NothingToDelete;
+    }
+  }
   if (!selectionActions(app).canDelete) {
     return DeleteRequestResult::NothingToDelete;
   }
@@ -785,8 +793,17 @@ bool LayersPanel::handleGroupSelection(EditorApp& app, bool ungroup) {
 }
 
 bool LayersPanel::hasKeyboardFocus() const {
-  return hasKeyboardFocus_ && ImGui::GetCurrentContext() != nullptr &&
-         ImGui::GetFrameCount() - keyboardFocusFrame_ <= 1;
+  if (ImGui::GetCurrentContext() == nullptr || ImGui::GetFrameCount() - keyboardFocusFrame_ > 1) {
+    return false;
+  }
+  // Children and popups chain to the window that opened them through ParentWindow.
+  for (const ImGuiWindow* window = GImGui->NavWindow; window != nullptr;
+       window = window->ParentWindow) {
+    if (window->ID == hostWindowId_) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void LayersPanel::startPendingRename(std::uint64_t documentFrameVersion) {
@@ -1156,11 +1173,11 @@ void LayersPanel::handlePanelKeys(EditorApp* liveApp) {
   // The shell treats open panel popups as panel focus; panel keys only act when the rows or
   // footer themselves have focus and no confirmation is waiting, so menu and dialog keys stay
   // with the popup.
-  hasKeyboardFocus_ = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+  hostWindowId_ = ImGui::GetCurrentWindowRead()->ID;
   keyboardFocusFrame_ = ImGui::GetFrameCount();
   const bool panelKeysActive =
-      liveApp != nullptr && !renamingStableId_.has_value() && !pendingDeletePrompt_.has_value() &&
-      !ImGui::GetIO().WantTextInput &&
+      liveApp != nullptr && !toolSessionOwnsKeyboard_ && !renamingStableId_.has_value() &&
+      !pendingDeletePrompt_.has_value() && !ImGui::GetIO().WantTextInput &&
       ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows | ImGuiFocusedFlags_NoPopupHierarchy);
   if (!panelKeysActive) {
     return;

@@ -30,6 +30,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "donner/base/Box.h"
@@ -313,7 +314,9 @@ public:
     Deleted,            ///< The selection was queued for deletion as one undo step.
     NeedsConfirmation,  ///< Other elements reference the selection; see \ref pendingDeletePrompt.
     RefusedLocked,      ///< A selected element is locked; nothing changed and its row flashes.
-    NothingToDelete,    ///< The selection is empty or holds only the document root.
+    /// The selection is empty or holds only the document root, or ending a live tool session
+    /// changed the selection (see \ref setEndToolSessionHandler).
+    NothingToDelete,
   };
 
   /// Confirmation shown before deleting elements that other elements reference.
@@ -410,11 +413,25 @@ public:
   /// Footer button layout from the most recent \ref render, or `std::nullopt` before the first.
   [[nodiscard]] const std::optional<FooterLayout>& footerLayout() const { return footerLayout_; }
 
-  /// Whether the panel (its rows, footer, or one of its popups) had keyboard focus when it last
-  /// rendered, in this ImGui frame or the one before. A panel that is not being drawn (for example
-  /// behind another compact sheet) never reports focus. The shell skips its own Delete shortcut
-  /// while this is true, because the panel handles the key itself.
+  /// Whether ImGui's focused window is the panel's window or one of its children or popups, as of
+  /// now rather than the last render, so a click that moves focus counts in the same frame. A panel
+  /// not drawn in this ImGui frame or the one before (for example behind another compact sheet)
+  /// never reports focus. The shell skips its own Delete shortcut while this is true, because the
+  /// panel handles the key itself.
   [[nodiscard]] bool hasKeyboardFocus() const;
+
+  /// Tell the panel whether a live tool session (a text edit or a pen draft) owns the keyboard
+  /// this frame. While one does, the panel's Delete, Backspace and row navigation keys stand down,
+  /// so each key press has one owner.
+  void setToolSessionOwnsKeyboard(bool owns) { toolSessionOwnsKeyboard_ = owns; }
+
+  /// Set the handler that ends a live tool session through its own commit or finish path. The
+  /// panel calls it before any delete, so a delete never removes an element a live session still
+  /// holds; if ending the session changes the selection (a pen draft too short to keep is
+  /// discarded), the delete does nothing.
+  void setEndToolSessionHandler(std::function<void()> handler) {
+    endToolSession_ = std::move(handler);
+  }
 
   /// The locked element a refused panel edit wants flashed, if any. Consumes the request. The
   /// shell forwards it to the canvas rejection flash, which also flashes the row.
@@ -491,8 +508,8 @@ private:
   /// Returns true when the edit was refused.
   bool refuseIfSelectionLocked(const EditorApp& app);
 
-  /// Handle Delete, Backspace and row navigation keys while the panel has keyboard focus, and
-  /// record \ref hasKeyboardFocus_.
+  /// Handle Delete, Backspace and row navigation keys while the panel has keyboard focus and no
+  /// tool session owns the keyboard, and record the window the panel renders into.
   void handlePanelKeys(EditorApp* liveApp);
 
   /// Handle the arrow keys and Enter for the active row.
@@ -608,9 +625,13 @@ private:
   std::optional<std::uint64_t> contextMenuStableId_;
   /// Footer button layout from the most recent render.
   std::optional<FooterLayout> footerLayout_;
-  /// Whether the panel had keyboard focus in the most recent render, and that render's ImGui frame.
-  bool hasKeyboardFocus_ = false;
+  /// ImGui id of the window the panel last rendered into, and that render's ImGui frame.
+  ImGuiID hostWindowId_ = 0;
   int keyboardFocusFrame_ = -1;
+  /// Whether a live tool session owns the keyboard this frame. See \ref setToolSessionOwnsKeyboard.
+  bool toolSessionOwnsKeyboard_ = false;
+  /// Ends a live tool session before a delete. See \ref setEndToolSessionHandler.
+  std::function<void()> endToolSession_;
 };
 
 }  // namespace donner::editor

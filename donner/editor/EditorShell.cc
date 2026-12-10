@@ -1764,6 +1764,7 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   window_.clearLastFullyPresentedDocumentFrame();
 #endif
   configureClipboardCapability();
+  layersPanel_.setEndToolSessionHandler([this] { endLiveToolSession(); });
   // One presenter owns where document pixels land for the whole session.
   documentPresenter_ =
       std::make_unique<DocumentPresenter>([this](std::shared_ptr<const FramePresentation> frame) {
@@ -5158,6 +5159,22 @@ bool EditorShell::dispatchToolKey(ToolKey key) {
     flushQueuedMutationAndRefreshOverlay();
   }
   return result != ToolKeyResult::Ignored;
+}
+
+bool EditorShell::toolSessionOwnsKeyboard() const {
+  const Tool* const tool = toolObject(activeTool_);
+  return tool != nullptr && tool->ownsKeyboard();
+}
+
+bool EditorShell::toolSessionOwnedKeyboardThisFrame() const {
+  return toolSessionKeyboardFrame_ == ImGui::GetFrameCount() || toolSessionOwnsKeyboard();
+}
+
+void EditorShell::endLiveToolSession() {
+  if (penTool_.finishDraft(app_)) {
+    flushQueuedMutationAndRefreshOverlay();
+  }
+  commitTextToolIfNeeded();
 }
 
 void EditorShell::cancelToolGestures() {
@@ -9843,6 +9860,7 @@ void EditorShell::renderSidebars() {
     lastTreeSelection_ = app_.selectedElement();
     return;
   }
+  layersPanel_.setToolSessionOwnsKeyboard(toolSessionOwnedKeyboardThisFrame());
   layersPanel_.render(
       liveAppForClicks,
       compactSheet ? LayersPanel::ThumbnailTextureProvider{} : thumbnailTextureProvider,
@@ -11899,6 +11917,7 @@ float EditorShell::menuBarHeightForFrame(bool compactUi) const {
 }
 
 void EditorShell::handleFrameShortcuts([[maybe_unused]] bool compactUi) {
+  toolSessionKeyboardFrame_ = toolSessionOwnsKeyboard() ? ImGui::GetFrameCount() : -1;
   if (takeSessionEscape()) {
     return;
   }

@@ -206,6 +206,9 @@ public:
   /// Whether the tool is currently appending to or point-editing a path.
   [[nodiscard]] bool isDrafting() const { return activePath_.has_value(); }
 
+  /// A pen draft owns the edit keys: Delete removes its last anchor, Enter and Escape finish it.
+  [[nodiscard]] bool ownsKeyboard() const override { return isDrafting(); }
+
   /// Whether a mouse drag is currently shaping a path point - the most
   /// recently placed anchor's handles, an existing anchor, or an existing
   /// control point.

@@ -11518,6 +11518,52 @@ TEST(EditorShellTest, DeleteWithTheLayersPanelFocusedSkipsTheCanvasDeleteShortcu
       << "the canvas Delete shortcut must stand down while the Layers panel has focus";
 }
 
+// The footer trash button and the row menu's Delete both call requestDeleteSelection, so these
+// drive it directly with the shell's session handler installed.
+TEST(EditorShellTest, LayersDeleteDuringATextSessionCommitsTheSessionBeforeDeleting) {
+  gui::EditorWindow window(LayersPanelWindowOptions("Layers delete: text session"));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "layers-delete-text-session.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunIdleFramesToQuiescence(window, shell, 4);
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  BeginTextSessionOnLabel(shell);
+  ASSERT_EQ(app.selectedElements().size(), 1u);
+  ASSERT_EQ(app.selectedElements().front().id(), "label");
+
+  EXPECT_EQ(EditorShellTestAccess::Layers(shell).requestDeleteSelection(app),
+            LayersPanel::DeleteRequestResult::Deleted);
+  EXPECT_FALSE(EditorShellTestAccess::TextToolIsEditing(shell))
+      << "the session ends through its commit path before the delete";
+  RunIdleFramesToQuiescence(window, shell, 2);
+  EXPECT_FALSE(app.document().document().querySelector("#label").has_value());
+}
+
+TEST(EditorShellTest, LayersDeleteDuringASingleAnchorPenDraftOnlyDiscardsTheDraft) {
+  gui::EditorWindow window(LayersPanelWindowOptions("Layers delete: pen draft"));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "layers-delete-pen-draft.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunIdleFramesToQuiescence(window, shell, 4);
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::string before(app.document().document().source());
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  ClickPenAnchor(shell, Vector2d(12.0, 18.0));
+  ASSERT_TRUE(EditorShellTestAccess::PenToolIsDrafting(shell));
+
+  // Finishing a one-anchor draft discards it, which changes the selection, so nothing else is
+  // deleted in its place.
+  EXPECT_EQ(EditorShellTestAccess::Layers(shell).requestDeleteSelection(app),
+            LayersPanel::DeleteRequestResult::NothingToDelete);
+  EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
+  RunIdleFramesToQuiescence(window, shell, 2);
+  EXPECT_EQ(std::string(app.document().document().source()), before);
+}
+
 TEST(EditorShellTest, PendingEndOfFrameRenderDoesNotStarveSidebarSnapshotRefresh) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
