@@ -316,6 +316,21 @@ TEST(ShapeClipboardCommands, PasteInsertsInsideRootAndOffsets) {
   EXPECT_TRUE(reparsed.querySelector("#a_pasted").has_value());
 }
 
+TEST(ShapeClipboardCommands, PasteSkipsIdsThatADanglingReferenceNames) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <rect id="a" width="10" height="10"/>
+  <use id="u" href="#a_pasted"/>
+</svg>)svg");
+  std::optional<ShapeClipboardPayload> payload =
+      copySelectionToPayload(document, Select(document, {"a"}));
+  ASSERT_TRUE(payload.has_value());
+
+  PasteShapesResult result = pasteShapes(document, *payload, PastePlacement::EndOfRootOffset);
+  ASSERT_TRUE(result.ok) << result.error;
+  EXPECT_THAT(result.pastedElementIds, ElementsAre("a_pasted2"))
+      << "the dangling <use> would otherwise start rendering the pasted copy";
+}
+
 TEST(ShapeClipboardCommands, PasteWithoutIdSelectsGeneratedWrapper) {
   svg::SVGDocument document = Parse(kTwoRects);
   ShapeClipboardPayload payload;
@@ -822,6 +837,21 @@ TEST(ShapeClipboardTest, CanCloneElementTakesItsOwnReadAccessOnAConcurrentDocume
   document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
   EXPECT_TRUE(CanCloneElement(elements[0])) << "callable without holding a document access guard";
   EXPECT_FALSE(CanCloneElement(elements[1]));
+}
+
+TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsSkipsIdsThatReferencesOrSelectorsName) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <style>#r_copy2 { fill: red }</style>
+  <rect id="r" width="10" height="10"/>
+  <use id="u" href="#r_copy"/>
+</svg>)svg");
+  const std::vector<svg::SVGElement> copies =
+      CloneElementsWithUniqueIds(document, Select(document, {"r"}));
+  ASSERT_EQ(copies.size(), 1u);
+  ASSERT_TRUE(document.insertElement(document.svgElement(), copies.front()).applied);
+
+  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<rect id="r_copy3")"))
+      << "the dangling <use> and the #r_copy2 rule would otherwise capture the copy";
 }
 
 TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsNeverGivesTwoCopiesTheSameId) {

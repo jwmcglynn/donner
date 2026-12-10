@@ -4578,6 +4578,22 @@ TEST(EditorAppTest, AddLayerNeverReusesAnIdDefinedPastTheReferenceScanLimit) {
   EXPECT_EQ(layer->id(), "layer-2") << "ids that elements define are read in full";
 }
 
+TEST(EditorAppTest, AddLayerIsRefusedWhenTheReferenceScanIsIncomplete) {
+  EditorApp app;
+  // The scan visits siblings last to first, so a three-element limit stops before the rule.
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <style>#layer-1 { display: none }</style>
+      <rect width="1" height="1"/><rect width="1" height="1"/>
+      <rect width="1" height="1"/><rect width="1" height="1"/>
+    </svg>)svg"));
+  const std::string sourceBefore(app.document().document().source());
+
+  EXPECT_FALSE(app.addLayer({.maxElements = 3}).has_value())
+      << "an unscanned reference could capture any new id";
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_EQ(std::string(app.document().document().source()), sourceBefore);
+}
+
 TEST(EditorAppTest, AddLayerSkipsIdsThatDanglingReferencesName) {
   struct Case {
     const char* name;
