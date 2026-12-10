@@ -149,6 +149,16 @@ public:
   /// @return true if an open path was committed.
   bool commitOpenPath(EditorApp& editor);
 
+  /// End the pen session: commit the open path, or discard a draft with fewer than two anchors
+  /// (which has no committable segment), restoring the document and undo stack to the pre-pen
+  /// baseline. Escape and every switch away from the pen, in the editor and in editor-control
+  /// replays, end the session through here so they leave the same document behind.
+  ///
+  /// @param editor Editor state and mutation queue.
+  /// @return true if the session ended and a document change may be queued; false when the pen
+  ///   was not drafting.
+  bool finishDraft(EditorApp& editor);
+
   /// Remove the most recently placed anchor from the creation draft
   /// (Backspace/Delete while drafting). Removing the only remaining anchor
   /// discards the draft entirely. No-op during an active drag or a point-edit

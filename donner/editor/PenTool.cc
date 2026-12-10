@@ -1286,18 +1286,26 @@ ToolKeyResult PenTool::onKeyDown(EditorApp& editor, ToolKey key) {
       commitOpenPath(editor);
       return ToolKeyResult::HandledWithMutation;
     case ToolKey::Escape:
-      // Escape commits like Enter, and undo is the discard mechanism. A draft with fewer than two
-      // anchors has no committable segment, so it is discarded, restoring the document and undo
-      // stack to the pre-pen baseline.
-      if (!commitOpenPath(editor)) {
-        cancel(editor);
-      }
+      // Escape commits like Enter, and undo is the discard mechanism; a draft too short to commit
+      // is discarded.
+      finishDraft(editor);
       return ToolKeyResult::HandledWithMutation;
     case ToolKey::Delete:
       // The draft path is the selection, so the key must not fall through to delete-selection.
       return removeLastAnchor(editor) ? ToolKeyResult::HandledWithMutation : ToolKeyResult::Handled;
   }
   return ToolKeyResult::Ignored;
+}
+
+bool PenTool::finishDraft(EditorApp& editor) {
+  if (commitOpenPath(editor)) {
+    return true;
+  }
+  if (!isDrafting()) {
+    return false;
+  }
+  cancel(editor);
+  return true;
 }
 
 std::optional<ToolPreview> PenTool::preview(const Vector2d& documentPoint,

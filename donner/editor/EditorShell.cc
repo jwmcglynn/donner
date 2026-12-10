@@ -5190,24 +5190,13 @@ void EditorShell::handleToolShortcuts(bool sourcePaneFocused, bool anyPopupOpen,
   }
 }
 
-void EditorShell::finishPenDraft() {
-  if (penTool_.commitOpenPath(app_)) {
-    flushQueuedMutationAndRefreshOverlay();
-  } else if (penTool_.isDrafting()) {
-    // A single-anchor draft has no committable segment: discard it, restoring the document and
-    // undo stack to the pre-pen baseline.
-    penTool_.cancel(app_);
-    flushQueuedMutationAndRefreshOverlay();
-  }
-}
-
 void EditorShell::activateTool(ToolId tool) {
   if (tool == ToolId::Eyedropper) {
     armEyedropper(activePaintTarget_);
     return;
   }
-  if (tool != ToolId::Pen) {
-    finishPenDraft();
+  if (tool != ToolId::Pen && penTool_.finishDraft(app_)) {
+    flushQueuedMutationAndRefreshOverlay();
   }
   if (tool != ToolId::Text) {
     commitTextToolIfNeeded();

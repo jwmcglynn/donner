@@ -1365,7 +1365,7 @@ bool EditorControlSession::setActiveToolForReplay(std::string_view tool, std::st
     return false;
   }
   // Leaving the pen or text tool finishes its session, as a toolbar tool switch does.
-  if (*next != ToolId::Pen && activeReplayTool_ == ToolId::Pen && penTool_.commitOpenPath(app_)) {
+  if (*next != ToolId::Pen && activeReplayTool_ == ToolId::Pen && penTool_.finishDraft(app_)) {
     (void)app_.flushFrame();
     syncSourceTextFromDocumentIfChanged();
   }
