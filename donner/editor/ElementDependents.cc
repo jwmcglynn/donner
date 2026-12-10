@@ -202,17 +202,25 @@ bool VisitComputedStyleFragments(const svg::SVGElement& element, const FragmentV
   const std::optional<svg::SVGElement> parent = element.parentElement();
   const svg::PropertyRegistry* parentStyle =
       parent.has_value() ? &parent->getComputedStyle() : nullptr;
-  using Accessor = std::string_view (*)(const svg::PropertyRegistry&);
+  // Property::get() returns its value by copy, and a short fragment lives inside that copy, so
+  // each accessor returns an owning string built while the copy is still alive.
+  using Accessor = std::string (*)(const svg::PropertyRegistry&);
   static constexpr Accessor kInheritedReferences[] = {
-      [](const svg::PropertyRegistry& s) { return PaintFragment(s.fill.get()); },
-      [](const svg::PropertyRegistry& s) { return PaintFragment(s.stroke.get()); },
-      [](const svg::PropertyRegistry& s) { return ReferenceFragment(s.markerStart.get()); },
-      [](const svg::PropertyRegistry& s) { return ReferenceFragment(s.markerMid.get()); },
-      [](const svg::PropertyRegistry& s) { return ReferenceFragment(s.markerEnd.get()); },
+      [](const svg::PropertyRegistry& s) { return std::string(PaintFragment(s.fill.get())); },
+      [](const svg::PropertyRegistry& s) { return std::string(PaintFragment(s.stroke.get())); },
+      [](const svg::PropertyRegistry& s) {
+        return std::string(ReferenceFragment(s.markerStart.get()));
+      },
+      [](const svg::PropertyRegistry& s) {
+        return std::string(ReferenceFragment(s.markerMid.get()));
+      },
+      [](const svg::PropertyRegistry& s) {
+        return std::string(ReferenceFragment(s.markerEnd.get()));
+      },
   };
   for (const Accessor accessor : kInheritedReferences) {
-    const std::string_view own = accessor(style);
-    const std::string_view inherited = parentStyle != nullptr ? accessor(*parentStyle) : "";
+    const std::string own = accessor(style);
+    const std::string inherited = parentStyle != nullptr ? accessor(*parentStyle) : std::string();
     if (own != inherited && !VisitNonEmpty(own, visit)) {
       return false;
     }
