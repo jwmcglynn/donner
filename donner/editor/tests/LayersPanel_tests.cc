@@ -2756,6 +2756,44 @@ TEST(LayersPanelEditTest, NewLayerRefusedForAnIncompleteReferenceScanShowsItsRea
   EXPECT_THAT(panel.refusalNotice(), ::testing::IsEmpty()) << "a successful edit clears it";
 }
 
+TEST(LayersPanelEditTest, RefusalNoticeClearsWhenTheDocumentOrSelectionChanges) {
+  const auto refuse = [](EditorApp& app, LayersPanel& panel) {
+    panel.refreshSnapshot(app);
+    panel.setDependentScanLimits({.maxElements = 1});
+    ASSERT_FALSE(panel.handleAddLayer(app));
+    ASSERT_THAT(panel.refusalNotice(), ::testing::Not(::testing::IsEmpty()));
+    panel.setDependentScanLimits({});
+    panel.refreshSnapshot(app);
+    ASSERT_THAT(panel.refusalNotice(), ::testing::Not(::testing::IsEmpty()))
+        << "an unchanged document keeps the notice";
+  };
+
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+
+  refuse(app, panel);
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  ASSERT_TRUE(app.flushFrame());
+  panel.refreshSnapshot(app);
+  EXPECT_THAT(panel.refusalNotice(), ::testing::IsEmpty()) << "a new document clears it";
+
+  ASSERT_TRUE(app.addLayer().has_value());
+  ASSERT_TRUE(app.flushFrame());
+  refuse(app, panel);
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  panel.refreshSnapshot(app);
+  EXPECT_THAT(panel.refusalNotice(), ::testing::IsEmpty()) << "an undo clears it";
+
+  refuse(app, panel);
+  const std::optional<svg::SVGElement> other = app.document().document().querySelector("g");
+  ASSERT_TRUE(other.has_value());
+  app.setSelection(*other);
+  panel.refreshSnapshot(app);
+  EXPECT_THAT(panel.refusalNotice(), ::testing::IsEmpty()) << "a selection change clears it";
+}
+
 TEST(LayersPanelEditTest, NewLayerUnderALockedRootIsRefusedWithTheFlashRequest) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="root"

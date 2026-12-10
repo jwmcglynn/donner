@@ -229,9 +229,9 @@ TEST(ElementDependentsTest, StylesheetPaintAndMarkerReferencesThatDifferFromTheP
   }
 }
 
-TEST(ElementDependentsTest, CollectReferencedIdsReadsDefinedIdsAndStylesheetsInFull) {
+TEST(ElementDependentsTest, CollectReferencedIdsReadsDefinedIdsInFull) {
   // The scan visits siblings last to first, so a two-element limit stops before the first two
-  // children; their id and their stylesheet are still read, but the reference is not.
+  // children; their id is still read, but the reference and the selector ids are not.
   svg::SVGDocument document = ParseSvg(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
       <style>#selected { fill: red }</style>
@@ -241,8 +241,47 @@ TEST(ElementDependentsTest, CollectReferencedIdsReadsDefinedIdsAndStylesheetsInF
   const ReferencedIds ids = CollectReferencedIds(document, {.maxElements = 2});
   EXPECT_FALSE(ids.complete);
   EXPECT_TRUE(ids.names("first")) << "defined ids are read in full";
-  EXPECT_TRUE(ids.names("selected")) << "stylesheets are read in full";
+  EXPECT_FALSE(ids.names("selected")) << "selector ids past the limit are not read";
   EXPECT_FALSE(ids.names("dangling")) << "references past the limit are not read";
+}
+
+TEST(ElementDependentsTest, CollectReferencedIdsChargesEachSelectorIdAsACssComponent) {
+  svg::SVGDocument document = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>#one, #two { fill: red } g > #three { fill: blue }</style>
+    </svg>)svg");
+  const ReferencedIds all = CollectReferencedIds(document);
+  EXPECT_TRUE(all.complete);
+  for (const char* id : {"one", "two", "three"}) {
+    EXPECT_TRUE(all.names(id)) << id;
+  }
+  EXPECT_FALSE(all.names("four"));
+
+  EXPECT_TRUE(CollectReferencedIds(document, {.maxCssComponents = 3}).complete);
+  EXPECT_FALSE(CollectReferencedIds(document, {.maxCssComponents = 2}).complete)
+      << "a stylesheet naming more ids than the limit ends the scan incomplete";
+}
+
+TEST(ElementDependentsTest, AttributesTheScanDoesNotParseAreNotChargedAsBytes) {
+  // Path data and point lists never hold references, so large geometry does not use up the byte
+  // limit; the attributes the scan does parse still do.
+  std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="a" width="10" height="10"/><use href="#a"/><path d="M0 0)svg";
+  for (int i = 0; i < 100; ++i) {
+    svg += " L" + std::to_string(i) + " " + std::to_string(i);
+  }
+  svg += R"svg("/><polyline points="0,0 10,10 20,0 30,10 40,0"/></svg>)svg";
+  ASSERT_GT(svg.size(), 512u);
+
+  EXPECT_EQ(DependentsOf(svg, {"#a"}, {.maxAttributeBytes = 64}), Complete(1u));
+  svg::SVGDocument document = ParseSvg(svg);
+  const ReferencedIds ids = CollectReferencedIds(document, {.maxAttributeBytes = 64});
+  EXPECT_TRUE(ids.complete);
+  EXPECT_TRUE(ids.names("a"));
+
+  EXPECT_THAT(DependentsOf(svg, {"#a"}, {.maxAttributeBytes = 1}),
+              ::testing::Field("complete", &ElementDependents::complete, false))
+      << "the href is still charged";
 }
 
 TEST(ElementDependentsTest, ExceedingTheCssComponentLimitReportsAnIncompleteCount) {

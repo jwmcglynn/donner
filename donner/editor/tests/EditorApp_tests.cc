@@ -4611,6 +4611,23 @@ TEST(EditorAppTest, AddLayerChargesSelectorIdsToTheReferenceScan) {
   }
 }
 
+TEST(EditorAppTest, AddLayerIsNotRefusedForLargePathData) {
+  // Path data never holds a reference, so it does not count toward the attribute byte limit.
+  std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><use href="#layer-1"/><path d="M0 0)svg";
+  for (int i = 0; i < 200; ++i) {
+    svg += " L" + std::to_string(i) + " " + std::to_string(i % 7);
+  }
+  svg += R"svg("/></svg>)svg";
+
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(svg));
+  std::string reason;
+  const std::optional<svg::SVGElement> layer = app.addLayer({.maxAttributeBytes = 64}, &reason);
+  ASSERT_TRUE(layer.has_value()) << reason;
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_EQ(layer->id(), "layer-2") << "the dangling reference to layer-1 was still read";
+}
+
 TEST(EditorAppTest, AddLayerSkipsIdsThatDanglingReferencesName) {
   struct Case {
     const char* name;

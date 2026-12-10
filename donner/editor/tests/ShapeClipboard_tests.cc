@@ -870,6 +870,41 @@ TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsRefusesWhenTheReferenceScanIs
   EXPECT_EQ(registry.storage<Entity>().size(), entitiesBefore) << "nothing is created";
 }
 
+TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsChargesSelectorIdsToTheReferenceScan) {
+  // Elements define r_copy ... r_copy150 and a stylesheet names #r_copy151 ... #r_copy300, beside
+  // 200 stylesheets that name nothing. Selector ids are read once and charged to the scan.
+  std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"/><style>)svg";
+  for (int i = 151; i <= 300; ++i) {
+    svg += "#r_copy" + std::to_string(i) + " { fill: red }\n";
+  }
+  svg += "</style><rect id=\"r_copy\"/>";
+  for (int i = 2; i <= 150; ++i) {
+    svg += "<rect id=\"r_copy" + std::to_string(i) + "\"/>";
+  }
+  for (int i = 0; i < 200; ++i) {
+    svg += "<style/>";
+  }
+  svg += "</svg>";
+
+  {
+    svg::SVGDocument document = Parse(svg);
+    std::string reason;
+    EXPECT_THAT(
+        CloneElementsWithUniqueIds(document, Select(document, {"r"}), {.maxCssComponents = 100},
+                                   &reason),
+        ::testing::IsEmpty());
+    EXPECT_THAT(reason, HasSubstr("too large"));
+  }
+  {
+    svg::SVGDocument document = Parse(svg);
+    const std::vector<svg::SVGElement> copies =
+        CloneElementsWithUniqueIds(document, Select(document, {"r"}));
+    ASSERT_EQ(copies.size(), 1u);
+    ASSERT_TRUE(document.insertElement(document.svgElement(), copies.front()).applied);
+    EXPECT_THAT(std::string(document.source()), HasSubstr(R"(id="r_copy301")"));
+  }
+}
+
 TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsNeverGivesTwoCopiesTheSameId) {
   svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <g id="first"><rect id="dup"/></g>
