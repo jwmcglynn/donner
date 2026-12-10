@@ -788,7 +788,7 @@ TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsInsertsCopiesThatFollowTheirO
   EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<g id="art_copy">)"));
   EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<linearGradient id="inside_copy")"));
   EXPECT_THAT(std::string(document.source()),
-              HasSubstr(R"(id="r_copy" fill="url(#inside_copy)" stroke="url(#outside)")"));
+              HasSubstr(R"x(id="r_copy" fill="url(#inside_copy)" stroke="url(#outside)")x"));
   ASSERT_TRUE(document.querySelector("#r_copy").has_value());
   EXPECT_EQ(document.querySelector("#r_copy")->type(), svg::ElementType::Rect);
 }
