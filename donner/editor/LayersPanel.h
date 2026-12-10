@@ -309,6 +309,13 @@ public:
   ///   engine rejects it (root element, locked, or already at the extreme).
   bool handleRowZOrder(EditorApp& app, std::size_t rowIndex, EditorApp::ZOrder direction);
 
+  /// Whether an action applies, with the reason shown when it does not.
+  using ActionAvailability = GroupOperationAvailability;
+
+  /// Whether New Layer applies to @p app: it needs a document with an editable source. Drives the
+  /// footer button's enabled state and its tooltip.
+  [[nodiscard]] static ActionAvailability addLayerAvailability(const EditorApp& app);
+
   /// Result of \ref requestDeleteSelection.
   enum class DeleteRequestResult : std::uint8_t {
     Deleted,            ///< The selection was queued for deletion as one undo step.
@@ -333,7 +340,7 @@ public:
     bool canDelete = false;
     /// Whether Duplicate applies: the selection is non-empty, does not hold the document root,
     /// and holds only element types that can be copied on their own. Carries the reason when not.
-    GroupOperationAvailability duplicate;
+    ActionAvailability duplicate;
     /// Whether Group applies, with the reason when it does not.
     GroupOperationAvailability group;
     /// Whether Ungroup applies, with the reason when it does not.

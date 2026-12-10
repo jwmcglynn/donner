@@ -2722,6 +2722,37 @@ TEST(LayersPanelEditTest, SelectionActionsFollowTheSelection) {
   EXPECT_TRUE(actions.duplicate.canApply);
 }
 
+TEST(LayersPanelEditTest, NewLayerIsUnavailableWithAReasonWithoutAnEditableSource) {
+  EditorApp app;
+  EXPECT_FALSE(LayersPanel::addLayerAvailability(app).canApply);
+  EXPECT_THAT(LayersPanel::addLayerAvailability(app).reason, ::testing::HasSubstr("Open"));
+
+  app.document().setDocument(svg::SVGDocument());
+  ASSERT_TRUE(app.hasDocument());
+  ASSERT_FALSE(app.document().document().hasSourceStore());
+  const LayersPanel::ActionAvailability availability = LayersPanel::addLayerAvailability(app);
+  EXPECT_FALSE(availability.canApply);
+  EXPECT_THAT(availability.reason, ::testing::HasSubstr("no editable source"))
+      << "the footer button's tooltip explains why it is disabled";
+
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  EXPECT_TRUE(LayersPanel::addLayerAvailability(app).canApply);
+}
+
+TEST(LayersPanelEditTest, NewLayerUnderALockedRootIsRefusedWithTheFlashRequest) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="root"
+      data-donner-locked="true"><rect id="a" width="10" height="10"/></svg>)svg"));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+
+  EXPECT_FALSE(panel.handleAddLayer(app));
+  const std::optional<svg::SVGElement> flashed = panel.consumeLockedRejectionRequest();
+  ASSERT_TRUE(flashed.has_value());
+  EXPECT_EQ(flashed->id(), "root");
+  EXPECT_FALSE(panel.consumeQueuedMutation());
+}
+
 TEST(LayersPanelEditTest, DuplicateIsRefusedWithAReasonForElementsWithoutAFactory) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">

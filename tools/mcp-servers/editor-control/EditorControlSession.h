@@ -57,7 +57,7 @@ struct ToolCallResult {
 enum class ToolProfile : std::uint8_t {
   /// Compact 5-tool agent profile (`document`, `inspect`, `mutate`, `animate`, `render`).
   Agent,
-  /// Full 25-tool profile including granular editor and RNR replay diagnostics.
+  /// Full 26-tool profile including granular editor and RNR replay diagnostics.
   Full,
 };
 

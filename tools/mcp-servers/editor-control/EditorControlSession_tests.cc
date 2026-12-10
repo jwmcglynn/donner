@@ -548,6 +548,43 @@ TEST(EditorControlSessionTest, LayerCommandRefusesLockedElements) {
   EXPECT_EQ(SessionSource(session), sourceBefore);
 }
 
+TEST(EditorControlSessionTest, LayerCommandAddLayerWithoutASelectorKeepsTheSelection) {
+  EditorControlSession session;
+  LoadLayerCommandScene(session);
+  ToolCallResult select = session.handleToolCall(
+      "select_by_selector", json{{"selector", "#Target"}, {"render", false}});
+  ASSERT_TRUE(select.body.value("ok", false)) << select.body.dump(2);
+
+  ToolCallResult add =
+      session.handleToolCall("layer_command", json{{"action", "add_layer"}, {"render", false}});
+  ASSERT_TRUE(add.body.value("ok", false)) << add.body.dump(2);
+  EXPECT_EQ(add.body.value("status", ""), "applied");
+  const std::string source = SessionSource(session);
+  const std::size_t art = source.find(R"(id="art")");
+  const std::size_t layer = source.find(R"(<g id="layer-2")");
+  const std::size_t clone = source.find(R"(id="Clone")");
+  ASSERT_NE(layer, std::string::npos) << source;
+  EXPECT_LT(art, layer);
+  EXPECT_LT(layer, clone) << "like the New Layer button, the layer lands above the selection";
+}
+
+TEST(EditorControlSessionTest, LayerCommandAddLayerRefusesALockedRoot) {
+  EditorControlSession session;
+  LoadLayerCommandScene(session, R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="Root"
+      data-donner-locked="true" viewBox="0 0 40 20">
+  <rect id="A" width="10" height="10"/>
+</svg>)svg");
+  const std::string sourceBefore = SessionSource(session);
+
+  ToolCallResult add =
+      session.handleToolCall("layer_command", json{{"action", "add_layer"}, {"render", false}});
+  ASSERT_TRUE(add.body.value("ok", false)) << add.body.dump(2);
+  EXPECT_EQ(add.body.value("status", ""), "refused_locked");
+  EXPECT_EQ(add.body.value("locked_element_id", ""), "Root");
+  EXPECT_FALSE(add.body.value("mutation_queued", true));
+  EXPECT_EQ(SessionSource(session), sourceBefore);
+}
+
 TEST(EditorControlSessionTest, LayerCommandRejectsBadArguments) {
   EditorControlSession session;
   LoadLayerCommandScene(session);

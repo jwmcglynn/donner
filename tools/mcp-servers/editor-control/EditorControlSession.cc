@@ -401,9 +401,11 @@ json EditorControlSession::toolList(ToolProfile profile) {
           {"description",
            "Run a Layers-panel edit through the same LayersPanel handlers as its footer buttons, "
            "row context menu and Delete key. `add_layer` adds an empty layer above the layer "
-           "holding `selector`'s element (or on top when `selector` is omitted) and selects it. "
-           "`delete` and `duplicate` select `selector`'s element first. A locked element is "
-           "refused (`status` \"refused_locked\"). Deleting an element other objects reference "
+           "holding `selector`'s element, or when `selector` is omitted above the layer holding "
+           "the current selection (on top when nothing is selected), and selects it. `delete` "
+           "and `duplicate` select `selector`'s element first. A locked element, or a locked "
+           "layer parent for `add_layer`, is refused (`status` \"refused_locked\"). Deleting an "
+           "element other objects reference "
            "returns `status` \"needs_confirmation\" with the dependent count and changes nothing "
            "unless `confirm_dependents` is true. Each applied edit is one undo step."},
           {"inputSchema",

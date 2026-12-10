@@ -445,15 +445,15 @@ ToolCallResult EditorControlSession::layerCommand(const json& arguments) {
     return MakeErrorResult(*argumentError);
   }
 
-  // The panel acts on the selection, so select the target the way a row click would.
-  std::optional<svg::SVGElement> target;
+  // The panel acts on the selection, so select the target the way a row click would. Without a
+  // selector, add_layer keeps the current selection and lands above it, like the New Layer button.
   if (!args.selector.empty()) {
-    target = querySelector(args.selector);
+    const std::optional<svg::SVGElement> target = querySelector(args.selector);
     if (!target.has_value()) {
       return MakeErrorResult("selector did not match an element: " + args.selector);
     }
+    app_.setSelection(*target);
   }
-  app_.setSelection(target);
 
   LayersPanel layersPanel;
   layersPanel.refreshSnapshot(app_);

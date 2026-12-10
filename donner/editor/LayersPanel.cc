@@ -782,7 +782,27 @@ void LayersPanel::cancelPendingDelete() {
   deletePromptPopupOpened_ = false;
 }
 
+LayersPanel::ActionAvailability LayersPanel::addLayerAvailability(const EditorApp& app) {
+  if (!app.hasDocument()) {
+    return {.canApply = false, .reason = "Open a document to add layers."};
+  }
+  if (!app.document().document().hasSourceStore()) {
+    return {.canApply = false, .reason = "This document has no editable source."};
+  }
+  return {.canApply = true};
+}
+
 bool LayersPanel::handleAddLayer(EditorApp& app) {
+  // A new layer goes under the editing scope or the document root; a lock there refuses it with
+  // the same flash as other locked edits.
+  if (app.hasDocument()) {
+    const svg::SVGElement parent =
+        app.editingScope().value_or(app.document().document().svgElement());
+    if (const std::optional<svg::SVGElement> locked = LockedAncestor(parent)) {
+      lockedRejectionRequest_ = *locked;
+      return false;
+    }
+  }
   const std::optional<svg::SVGElement> layer = app.addLayer();
   if (!layer.has_value()) {
     return false;
@@ -1272,13 +1292,18 @@ void LayersPanel::renderFooter(EditorApp* liveApp, const IconTextureProvider& ic
 
   const SelectionActions actions =
       liveApp != nullptr ? selectionActions(*liveApp) : SelectionActions{};
+  const ActionAvailability addLayer = liveApp != nullptr
+                                          ? addLayerAvailability(*liveApp)
+                                          : ActionAvailability{.canApply = false};
   FooterLayout layout;
-  layout.addLayerEnabled = liveApp != nullptr && liveApp->hasDocument();
+  layout.addLayerEnabled = addLayer.canApply;
   layout.deleteEnabled = actions.canDelete;
 
+  // A disabled button explains why in its tooltip; its accessible name stays "New layer".
   if (DrawFooterButton("New layer##layers_footer_add", LayerAffordanceIcon::AddLayer,
-                       layout.addLayerEnabled, "New layer", iconTextureProvider, buttonSize,
-                       layout.addLayerButton)) {
+                       layout.addLayerEnabled,
+                       addLayer.canApply ? "New layer" : addLayer.reason.c_str(),
+                       iconTextureProvider, buttonSize, layout.addLayerButton)) {
     std::ignore = handleAddLayer(*liveApp);
   }
   ImGui::SameLine(0.0f, theme.space1);
