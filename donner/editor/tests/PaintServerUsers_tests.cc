@@ -38,7 +38,7 @@ protected:
 
   svg::SVGElement element(std::string_view id) {
     const auto found = app_.document().document().querySelector("#" + std::string(id));
-    EXPECT_TRUE(found.has_value()) << "missing #" << id;
+    EXPECT_THAT(found, ::testing::Ne(std::nullopt)) << "missing #" << id;
     return *found;
   }
 

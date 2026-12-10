@@ -3,9 +3,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include <array>
 #include <cstddef>
-#include <cstdint>
 #include <initializer_list>
 #include <string>
 #include <string_view>
@@ -49,13 +47,6 @@ std::size_t CountOccurrences(std::string_view text, std::string_view needle) {
   return count;
 }
 
-std::array<std::uint8_t, 4> PixelAt(const svg::RendererBitmap& bitmap, int x, int y) {
-  const std::size_t offset =
-      static_cast<std::size_t>(y) * bitmap.rowBytes + static_cast<std::size_t>(x) * 4u;
-  return {bitmap.pixels[offset], bitmap.pixels[offset + 1], bitmap.pixels[offset + 2],
-          bitmap.pixels[offset + 3]};
-}
-
 class PaintServerEditingTest : public ::testing::Test {
 protected:
   void load(std::string_view source) { ASSERT_TRUE(app_.loadFromString(source)); }
@@ -68,7 +59,7 @@ protected:
 
   svg::SVGElement element(std::string_view id) {
     const std::optional<svg::SVGElement> found = find(id);
-    EXPECT_TRUE(found.has_value()) << "missing #" << id << " in\n" << source();
+    EXPECT_THAT(found, Ne(std::nullopt)) << "missing #" << id << " in\n" << source();
     return *found;
   }
 
@@ -229,8 +220,8 @@ TEST_F(PaintServerEditingTest, SharingRuleUserThroughHrefChainForksFlat) {
   EXPECT_EQ(CountOccurrences(after, "<stop"), 2u);
   EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
   // Both old gradients lost their last user and are removed with the same undo entry.
-  EXPECT_FALSE(find("g").has_value());
-  EXPECT_FALSE(find("base").has_value()) << after;
+  EXPECT_THAT(find("g"), Eq(std::nullopt));
+  EXPECT_THAT(find("base"), Eq(std::nullopt)) << after;
   expectReopenRendersSame("href_chain_fork");
 }
 
@@ -369,15 +360,15 @@ TEST_F(PaintServerEditingTest, SharingRuleLastUserDroppedRemovesGradientAndUndoR
   const std::string after = applyWithUndoRoundTrip(
       [&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::Solid); });
 
-  EXPECT_FALSE(find("g").has_value()) << after;
+  EXPECT_THAT(find("g"), Eq(std::nullopt)) << after;
   // A gradient that had no users before the edit is never removed.
-  EXPECT_TRUE(find("unused").has_value());
+  EXPECT_THAT(find("unused"), Ne(std::nullopt));
   EXPECT_EQ(attribute("a", "fill"), std::nullopt);
   EXPECT_EQ(attribute("a", "style"), "fill: #ff0000");
   app_.undo();
   app_.flushFrame();
   EXPECT_EQ(source(), before);
-  EXPECT_TRUE(find("g").has_value());
+  EXPECT_THAT(find("g"), Ne(std::nullopt));
 }
 
 TEST_F(PaintServerEditingTest, SharingRuleReferenceCycleIsReadOnly) {
@@ -419,7 +410,7 @@ TEST_F(PaintServerEditingTest, SharingRuleOverBudgetFanOutIsReadOnly) {
   EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::None), PaintEditResult::ReadOnly);
   EXPECT_FALSE(app_.flushFrame());
   EXPECT_EQ(attribute("c", "fill"), "url(#g)");
-  EXPECT_TRUE(find("g").has_value());
+  EXPECT_THAT(find("g"), Ne(std::nullopt));
 }
 
 TEST_F(PaintServerEditingTest, SharingRuleStylesheetRuleThatMatchesNothingPinsTheGradient) {
@@ -437,7 +428,7 @@ TEST_F(PaintServerEditingTest, SharingRuleStylesheetRuleThatMatchesNothingPinsTh
 
   // The rule may match an element later, so the gradient is kept after its last element user goes.
   applyWithUndoRoundTrip([&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::Solid); });
-  EXPECT_TRUE(find("g").has_value());
+  EXPECT_THAT(find("g"), Ne(std::nullopt));
 }
 
 TEST_F(PaintServerEditingTest, SharingRuleAnimatedHrefPinsTheGradient) {
@@ -449,7 +440,7 @@ TEST_F(PaintServerEditingTest, SharingRuleAnimatedHrefPinsTheGradient) {
 
   applyWithUndoRoundTrip([&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::Solid); });
 
-  EXPECT_TRUE(find("g").has_value());
+  EXPECT_THAT(find("g"), Ne(std::nullopt));
 }
 
 TEST_F(PaintServerEditingTest, SharingRuleInheritedGradientForksForTheChildOnly) {
@@ -482,12 +473,12 @@ TEST_F(PaintServerEditingTest, CopiesCarryComputedStopValues) {
   applyWithUndoRoundTrip([&] { return AddGradientStop(app_, PaintProperty::Fill, 0.5); });
 
   const svg::SVGElement copy = element("a-fill");
-  ASSERT_TRUE(copy.firstChild().has_value());
+  ASSERT_THAT(copy.firstChild(), Ne(std::nullopt));
   const svg::SVGElement first = *copy.firstChild();
   // A stylesheet rule styles stops, so the copy writes its stop values as inline style.
   EXPECT_EQ(first.getAttribute("style"), RcString("stop-color: #008000; stop-opacity: 1"));
-  ASSERT_TRUE(first.nextSibling().has_value());
-  ASSERT_TRUE(first.nextSibling()->nextSibling().has_value());
+  ASSERT_THAT(first.nextSibling(), Ne(std::nullopt));
+  ASSERT_THAT(first.nextSibling()->nextSibling(), Ne(std::nullopt));
   const svg::SVGElement last = *first.nextSibling()->nextSibling();
   EXPECT_EQ(last.getAttribute("style"), RcString("stop-color: #0000ff; stop-opacity: 0.5"));
   EXPECT_EQ(last.getAttribute("stop-color"), std::nullopt);
@@ -540,8 +531,8 @@ TEST_F(PaintServerEditingTest, CopiesStyleStopsInlineWhenRulesStyleStops) {
       [&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
 
   const std::optional<svg::SVGElement> first = element("a-fill").firstChild();
-  ASSERT_TRUE(first.has_value());
-  ASSERT_TRUE(first->nextSibling().has_value());
+  ASSERT_THAT(first, Ne(std::nullopt));
+  ASSERT_THAT(first->nextSibling(), Ne(std::nullopt));
   // The copy keeps the class, so the rule matches its stops; inline style still wins.
   EXPECT_EQ(first->cast<svg::SVGStopElement>().computedStopColor(), css::Color(kGreen));
   EXPECT_EQ(first->nextSibling()->cast<svg::SVGStopElement>().computedStopColor(),
@@ -912,7 +903,7 @@ TEST_F(PaintServerEditingTest, SwitchingGradientTypeKeepsStopsAndRemovesTheOldGr
   applyWithUndoRoundTrip(
       [&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::RadialGradient); });
 
-  EXPECT_FALSE(find("g").has_value());
+  EXPECT_THAT(find("g"), Eq(std::nullopt));
   EXPECT_THAT(
       source(),
       HasSubstr(
@@ -945,7 +936,7 @@ TEST_F(PaintServerEditingTest, CreatesRootDefsWhenMissing) {
       [&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::LinearGradient); });
 
   const std::optional<svg::SVGElement> first = app_.document().document().svgElement().firstChild();
-  ASSERT_TRUE(first.has_value());
+  ASSERT_THAT(first, Ne(std::nullopt));
   EXPECT_EQ(first->tryType(), svg::ElementType::Defs);
   EXPECT_EQ(first->firstChild(), find("a-fill"));
 }
@@ -1155,18 +1146,13 @@ TEST_F(PaintServerEditingTest, RenderedGradientMatchesAHandWrittenEquivalent) {
   ASSERT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::LinearGradient),
             PaintEditResult::Applied);
   ASSERT_TRUE(app_.flushFrame());
-  const svg::RendererBitmap edited = render();
-
-  EditorApp reference;
-  ASSERT_TRUE(reference.loadFromString(Document(
-      R"svg(<linearGradient id="r" gradientUnits="userSpaceOnUse" x1="10" y1="30" x2="90" y2="30">)svg"
-      R"svg(<stop offset="0" stop-color="black"/><stop offset="1" stop-color="white"/>)svg"
-      R"svg(</linearGradient><rect x="10" y="10" width="80" height="40" fill="url(#r)"/>)svg")));
-  svg::Renderer referenceRenderer;
-  referenceRenderer.draw(reference.document().document());
-  tests::CompareBitmapToBitmap(edited, referenceRenderer.takeSnapshot(), "hand_written_linear",
-                               tests::PixelmatchIdentityParams());
-  EXPECT_NE(PixelAt(edited, 12, 30), PixelAt(edited, 88, 30));
+  tests::CompareBitmapToBitmap(
+      render(),
+      RenderSource(Document(
+          R"svg(<linearGradient id="r" gradientUnits="userSpaceOnUse" x1="10" y1="30" x2="90" )svg"
+          R"svg(y2="30"><stop offset="0" stop-color="black"/><stop offset="1" stop-color="white"/>)svg"
+          R"svg(</linearGradient><rect x="10" y="10" width="80" height="40" fill="url(#r)"/>)svg")),
+      "hand_written_linear", tests::PixelmatchIdentityParams());
 }
 
 TEST_F(PaintServerEditingTest, RequestsWithoutSelectionOrGradientAreRejected) {

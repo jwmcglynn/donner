@@ -1,9 +1,11 @@
 # Design: Editor Paint Server Editing
 
-**Status:** In Progress. The headless gradient users query and the copy-before-write editing
-operations are implemented in `//donner/editor:paint_server_editing` with tests for every sharing
-rule. The inspector controls and on-canvas gradient handles that call them are not built yet.
-**Author:** Withheld
+**Status:** In Progress. The feature lands in reviewed stages under a tracking issue, and the
+implementation plan checklist records which stages are on `main`. The headless gradient users
+query and the copy-before-write editing operations are implemented in
+`//donner/editor:paint_server_editing` with tests for every sharing rule. The inspector controls
+and on-canvas gradient handles that call them are not built yet.
+**Author:** Not attributed
 **Model:** Withheld
 **Created:** 2026-12-09
 
@@ -64,6 +66,9 @@ The module is UI-free so the inspector panel, on-canvas handles, and automation 
 
 - [x] Milestone 1: Users query and classification
   - [x] Engine query for parsed animation value lists (`svg::AnimatedAttributeValues`).
+  - [x] Engine queries for author rules outside the style queries
+        (`svg::HasAuthorStyleRulesOutsideQueries`) and a gradient's own rendered transform
+        (`SVGGradientElement::authoredGradientTransform`).
   - [x] `PaintServerUsageIndex`: one bounded document walk indexing declarations, `href`
         templates, and animation values.
   - [x] `ClassifyTargetPaint` over computed style with read-only reasons.
@@ -104,6 +109,16 @@ animation can retarget a gradient's `href`, and a custom property value such as
 `--paint: url(#g)` reaches every `var()` paint that substitutes it. The index reports gradients
 named that way as **pinned**.
 
+The index also records the id named by every same-document reference that resolves to nothing,
+from any of the sources above (for example `fill="url(#missing) green"`, a stylesheet rule, an
+`href` to a deleted template, an animation value, or a custom property). A new element given such
+an id would start receiving the reference, so new gradients never take one.
+
+The style queries the index uses see only author rules with document source. When any author
+stylesheet has `@import` rules, or rules without source (such as a stylesheet built through the
+DOM), the cascade may apply rules the index cannot read, so the whole index is incomplete: users
+are unknown, nothing is deleted, and `!important` declarations cannot be ruled out.
+
 ### Edit target and classification
 
 The edit target is the selected elements crossed with one paint property. `ClassifyTargetPaint`
@@ -115,10 +130,12 @@ reads each element's computed paint and returns the common kind, `Mixed` when ki
 | Important style rule | A matched `!important` rule declares the property. |
 | Use definition | The element is a `<use>` instance whose definition subtree declares the property. |
 | External reference | The paint or any template in its `href` chain is in another document. |
-| Users unknown | The users query hit a cycle or its budget. |
+| Users unknown | The users query hit a cycle or its budget, or the document has stylesheet rules it cannot read. |
 | Unsupported paint | The paint references something other than a gradient. |
 
-A reference to a missing element classifies as its fallback color, or none.
+A reference to a missing element classifies as its fallback color, or none. When the index is
+incomplete, every paint in the document is read-only, since an unseen rule or reference may name
+any gradient or be `!important`.
 
 ### The sharing rule
 
@@ -136,6 +153,21 @@ An operation groups target elements by the gradient they show. For each gradient
   declares a stop property, since such a rule may also match the copy's stops. The original gradient
   is untouched. A copy cannot reproduce animations on the gradient or its stops, so an edit that
   would copy an animated gradient is refused as read-only.
+
+Flattening follows the engine's template rules, so the copy renders what the original rendered:
+
+- Stops come from the first gradient in the chain with any child other than `<title>`, `<desc>`,
+  or `<metadata>`, even when that child is not a `<stop>` (the copy then has no stops).
+- `gradientUnits` and `spreadMethod` come from the first gradient that sets them, even to an invalid
+  value, which selects the default and stops inheritance.
+- Geometry lengths come from the first gradient of the same kind whose value parses; an invalid
+  length is ignored and inherited past.
+- The transform comes from the first gradient that authors one through `gradientTransform` or a
+  CSS `transform`, as the renderer applies it, including the `transform-origin` pivot. When CSS may
+  style the transform (a stylesheet rule declares `transform` or `transform-origin`, or the chain
+  does in inline style or a `transform-origin` attribute), the copy carries it as an inline
+  `transform` with a zero `transform-origin` instead of `gradientTransform`, so rules keyed on the
+  original cannot be lost and normal rules matching the copy cannot override it.
 
 `href` and animation users are never in the edit target, so a gradient that is a template or an
 animation value always forks. A stylesheet rule user is never rewritten; the target element gets an
@@ -183,10 +215,28 @@ whole-document undo entry. Analysis reads the applied document, so an operation 
   rule still wins); otherwise the value goes in the presentation attribute.
 - Geometry operations (`SetLinearGradientEndpoints`, `SetRadialGradientGeometry`,
   `SetGradientTransform`, `SetGradientSpreadMethod`) write values in the gradient's own units.
-- `RemapGradientForElement` keeps a gradient visually attached to an element whose local geometry
-  changes by an affine map. For `userSpaceOnUse` it composes the map into the gradient transform;
-  for `objectBoundingBox` it re-expresses the map relative to the new bounding box, so a pure box
-  resize needs no transform at all.
+  `SetGradientTransform` writes `gradientTransform`, unless CSS may style the transform as above;
+  then it writes an inline `transform` with a zero `transform-origin`, which overrides normal
+  rules. An `!important` rule that sets the gradient's transform or origin makes the edit
+  read-only, since no write could take effect.
+- `RemapGradientForElement` keeps a gradient visually attached to a shape or path whose local
+  geometry changes by an affine map. For `userSpaceOnUse` it composes the map into the gradient
+  transform; for `objectBoundingBox` it re-expresses the map relative to the new bounding box, so a
+  pure box resize needs no transform at all. Other elements, such as groups and text, return
+  `InvalidRequest`, since their bounding box is not their own geometry.
+
+### Known limitations
+
+- **Structural selectors.** Creating the root `<defs>`, inserting a copy, or deleting a gradient
+  whose last user moved away changes sibling positions. Rules using structural pseudo-classes such
+  as `:first-child` or `:nth-child()`, or sibling combinators, can then match different elements
+  than before. The sharing rule holds for references, not for such selectors.
+- **Animations placed elsewhere.** An animation element outside the gradient that targets it
+  through `href` keeps animating the original. It is not carried to a copy, so a forked copy shows
+  the gradient's static values. Animation children of the gradient or its stops make a copy
+  read-only instead.
+- Rules that would match a copy only by its new id are not considered; new ids avoid ids that
+  references name, not ids that selectors name.
 
 ## Security and Privacy
 
@@ -215,5 +265,16 @@ way tool tests do:
 - Users query coverage for every reference kind, losing cascade declarations, custom properties,
   `href` chains, and cycles.
 - `objectBoundingBox` coverage for stop edits, endpoint edits in bounding box units, and remapping.
+- New ids that would capture a dangling reference from a paint fallback, an `href` template, a
+  stylesheet rule, an animation value, or a custom property, each checked by rendering the
+  dangling user before and after.
+- A document whose `@import`ed rule paints with the gradient: the import applies, the paint is
+  read-only, and the imported user keeps rendering the same.
+- Copy fidelity through an `href` chain with invalid enum and length values, a stop source whose
+  content has no stops, and a transform from a stylesheet rule with `transform-origin`, each
+  compared by rendering before and after an edit with no visible effect.
+- Transform writes over a normal stylesheet rule, refusal under an `!important` one, and remapping
+  limited to geometry elements.
 
-`//donner/svg/tests:svg_tests` covers `svg::AnimatedAttributeValues`.
+`//donner/svg/tests:svg_tests` covers `svg::AnimatedAttributeValues`,
+`svg::HasAuthorStyleRulesOutsideQueries`, and `SVGGradientElement::authoredGradientTransform`.
