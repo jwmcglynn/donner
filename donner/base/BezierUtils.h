@@ -235,8 +235,8 @@ struct CurveNearestPoint {
  * Find the point of the line segment from \p p0 to \p p1 that is closest to \p query.
  *
  * The result is the exact orthogonal projection of \p query onto the segment, clamped to its
- * endpoints. A zero-length segment, or one whose squared length overflows, returns \p p0 with
- * `t = 0`.
+ * endpoints. A zero-length segment, or one whose direction or squared length overflows, returns
+ * \p p0 with `t = 0`.
  *
  * @param p0 Start point.
  * @param p1 End point.

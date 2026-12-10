@@ -329,8 +329,13 @@ CurveNearestPoint NearestPointOnLine(const Vector2d& p0, const Vector2d& p1,
   }
 
   const double projection = (query - p0).dot(direction) / lengthSquared;
-  // An overflowing squared length makes the projection NaN; fall back to the start point.
-  const double t = std::isnan(projection) ? 0.0 : std::clamp(projection, 0.0, 1.0);
+  // An overflowing direction or squared length leaves no usable projection, and scaling an
+  // infinite direction by zero would produce NaN; fall back to the start point.
+  if (!std::isfinite(lengthSquared) || std::isnan(projection)) {
+    return CurveNearestPoint{.t = 0.0, .point = p0, .distanceSquared = p0.distanceSquared(query)};
+  }
+
+  const double t = std::clamp(projection, 0.0, 1.0);
   const Vector2d point = p0 + direction * t;
   return CurveNearestPoint{.t = t, .point = point, .distanceSquared = point.distanceSquared(query)};
 }
