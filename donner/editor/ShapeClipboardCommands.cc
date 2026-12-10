@@ -1172,7 +1172,13 @@ std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
     if (tagName.namespacePrefix.empty()) {
       svg::details::ElementFactory::VisitType(
           std::string_view(tagName.name), /*experimentalElementsEnabled=*/false,
-          [&]<typename ElementT>() { clone = ElementT::Create(document); });
+          [&]<typename ElementT>() {
+            // Filter primitives and animation elements have no standalone factory; they are never
+            // Layers rows, so they are not duplicated on their own.
+            if constexpr (requires { ElementT::Create(document); }) {
+              clone = ElementT::Create(document);
+            }
+          });
     }
     if (!clone.has_value()) {
       return {};
