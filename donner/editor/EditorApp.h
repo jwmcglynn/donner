@@ -346,13 +346,15 @@ public:
    * group being edited in isolation). It goes directly above, in paint order, the editing-root
    * child that holds the first selected element, or on top of every layer when nothing is
    * selected. `N` starts one past the number of `<g>` children of the editing root and increases
-   * until the id is unused. The new layer is selected once the edit applies; the edit is one undo
-   * step.
+   * until no element defines the id and no reference or stylesheet selector names it. The new
+   * layer is selected once the edit applies; the edit is one undo step.
    *
+   * @param referenceScanLimits Limits for the scan for ids that references and selectors name.
+   *   Ids that elements define are always read in full; only that reference scan is bounded.
    * @return The new layer element, or \c std::nullopt when there is no source-backed document or
    *   the editing root is locked.
    */
-  std::optional<svg::SVGElement> addLayer();
+  std::optional<svg::SVGElement> addLayer(const DependentScanLimits& referenceScanLimits = {});
 
   /**
    * Duplicate each selected element directly above itself in paint order, as one undo step. Ids

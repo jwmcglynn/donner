@@ -1825,10 +1825,11 @@ std::optional<svg::SVGElement> ScopeChildHolding(const svg::SVGElement& element,
 /// An id of the form `layer-N` that no element of the document defines and no reference or
 /// stylesheet selector names. `N` starts one past the number of `<g>` children of \p scopeRoot, so
 /// a new layer reads as the next one in the list.
-std::string UniqueLayerId(const svg::SVGDocument& document, const svg::SVGElement& scopeRoot) {
+std::string UniqueLayerId(const svg::SVGDocument& document, const svg::SVGElement& scopeRoot,
+                          const DependentScanLimits& referenceScanLimits) {
   // A dangling reference or a stylesheet selector that names a candidate would capture the new
   // layer, so those ids are taken too.
-  const ReferencedIds taken = CollectReferencedIds(document);
+  const ReferencedIds taken = CollectReferencedIds(document, referenceScanLimits);
   std::size_t layerCount = 0;
   for (std::optional<svg::SVGElement> child = scopeRoot.firstChild(); child.has_value();
        child = child->nextSibling()) {
@@ -2132,7 +2133,7 @@ ElementDependents EditorApp::deletionDependents(const DependentScanLimits& limit
   return CountElementDependents(document_.document(), removed, limits);
 }
 
-std::optional<svg::SVGElement> EditorApp::addLayer() {
+std::optional<svg::SVGElement> EditorApp::addLayer(const DependentScanLimits& referenceScanLimits) {
   if (!document_.hasDocument() || !document_.document().hasSourceStore()) {
     return std::nullopt;
   }
@@ -2151,7 +2152,7 @@ std::optional<svg::SVGElement> EditorApp::addLayer() {
     }
   }
 
-  const std::string layerId = UniqueLayerId(document, scopeRoot);
+  const std::string layerId = UniqueLayerId(document, scopeRoot, referenceScanLimits);
   svg::SVGGElement layer = svg::SVGGElement::Create(document);
   recordDocumentSourceUndoOnNextFlush("New layer", scopeRoot, std::string(document.source()),
                                       /*preserveSelection=*/true);

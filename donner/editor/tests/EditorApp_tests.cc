@@ -4562,6 +4562,19 @@ TEST(EditorAppTest, AddLayerSkipsIdsAlreadyInUse) {
   EXPECT_THAT(RootChildIds(app), ::testing::ElementsAre("art", "layer-3"));
 }
 
+TEST(EditorAppTest, AddLayerNeverReusesAnIdDefinedPastTheReferenceScanLimit) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <rect width="1" height="1"/><rect width="1" height="1"/><rect width="1" height="1"/>
+      <rect width="1" height="1"/><rect id="layer-1" width="1" height="1"/>
+    </svg>)svg"));
+
+  // The reference scan stops after three elements, before the element that defines `layer-1`.
+  const std::optional<svg::SVGElement> layer = app.addLayer({.maxElements = 3});
+  ASSERT_TRUE(layer.has_value());
+  EXPECT_EQ(layer->id(), "layer-2") << "ids that elements define are read in full";
+}
+
 TEST(EditorAppTest, AddLayerSkipsIdsThatDanglingReferencesName) {
   struct Case {
     const char* name;
