@@ -1294,10 +1294,11 @@ TargetPaint ClassifySelectionPaint(EditorApp& app, PaintProperty property) {
 bool AllowsPaintType(const PaintEditSession& session, PaintKind kind) {
   const TargetPaint& paint = session.paint();
   if (kind == PaintKind::None || kind == PaintKind::Solid) {
-    return std::all_of(paint.elements.begin(), paint.elements.end(), [](const ElementPaint& element) {
-      return element.kind != PaintKind::ReadOnly ||
-             element.readOnlyReason == PaintReadOnlyReason::UsersUnknown;
-    });
+    return std::all_of(paint.elements.begin(), paint.elements.end(),
+                       [](const ElementPaint& element) {
+                         return element.kind != PaintKind::ReadOnly ||
+                                element.readOnlyReason == PaintReadOnlyReason::UsersUnknown;
+                       });
   }
   return paint.kind != PaintKind::ReadOnly && session.usersKnown();
 }

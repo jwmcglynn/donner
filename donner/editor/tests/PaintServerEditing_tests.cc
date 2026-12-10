@@ -760,8 +760,7 @@ TEST_F(PaintServerEditingTest, SharingRuleImportedRulesKeepSolidPaintEditable) {
   EXPECT_THAT(ClassifySelectionPaint(app_, PaintProperty::Fill).readOnlyReason,
               Optional(PaintReadOnlyReason::UsersUnknown));
   EXPECT_EQ(SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen), PaintEditResult::ReadOnly);
-  applyWithUndoRoundTrip(
-      [&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::Solid); });
+  applyWithUndoRoundTrip([&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::Solid); });
   EXPECT_EQ(attribute("a", "style"), "fill: #ff0000");
   EXPECT_THAT(find("g"), Ne(std::nullopt));
   expectRegionUnchanged(before, Vector2i(50, 0), Vector2i(40, 40), "imported_user_after_solid");
@@ -795,21 +794,24 @@ TEST_F(PaintServerEditingTest, StylesheetSourceEditKeepsRulesVisibleToTheUsersQu
   select({"a"});
   EXPECT_EQ(ClassifySelectionPaint(app_, PaintProperty::Fill).kind, PaintKind::LinearGradient);
   const svg::RendererBitmap before = render();
-  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+  applyWithUndoRoundTrip(
+      [&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
   EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
   expectRegionUnchanged(before, Vector2i(50, 0), Vector2i(40, 40), "rule_user_after_css_edit");
 }
 
 TEST_F(PaintServerEditingTest, SharingRuleNewIdSkipsDanglingAnimationTargets) {
-  load(Document(R"svg(<defs><linearGradient id="g">)svg" + std::string(kTwoStops) +
-                R"svg(</linearGradient></defs>)svg"
-                R"svg(<rect id="a" width="20" height="20" fill="url(#g)"/>)svg"
-                R"svg(<rect id="b" x="25" width="20" height="20" fill="url(#g)"/>)svg"
-                R"svg(<set href="#a-fill" attributeName="fill" to="red" begin="5s"/>)svg"
-                R"svg(<animate href="#a-fill-2" attributeName="opacity" values="0;1" dur="1s"/>)svg"));
+  load(Document(
+      R"svg(<defs><linearGradient id="g">)svg" + std::string(kTwoStops) +
+      R"svg(</linearGradient></defs>)svg"
+      R"svg(<rect id="a" width="20" height="20" fill="url(#g)"/>)svg"
+      R"svg(<rect id="b" x="25" width="20" height="20" fill="url(#g)"/>)svg"
+      R"svg(<set href="#a-fill" attributeName="fill" to="red" begin="5s"/>)svg"
+      R"svg(<animate href="#a-fill-2" attributeName="opacity" values="0;1" dur="1s"/>)svg"));
   select({"a"});
 
-  applyWithUndoRoundTrip([&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+  applyWithUndoRoundTrip(
+      [&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
 
   EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill-3)");
 }
