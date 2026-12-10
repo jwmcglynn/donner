@@ -837,7 +837,7 @@ void LayersPanel::render(EditorApp* liveApp, const ThumbnailTextureProvider& tex
   contextMenuStableId_.reset();
 
   // Rows scroll in their own region so the footer stays pinned to the bottom of the panel.
-  ImGui::BeginChild("##layers_rows", ImVec2(0.0f, -FooterHeight(minimumInteractionHeight)));
+  ImGui::BeginChild(kRowsChildId, ImVec2(0.0f, -FooterHeight(minimumInteractionHeight)));
   const std::vector<LayerTreeRow>& rows = model_.rows();
   if (rows.empty()) {
     const std::string_view emptyMessage = emptyStateMessage();

@@ -336,6 +336,10 @@ public:
     GroupOperationAvailability ungroup;
   };
 
+  /// ImGui id of the scrolling child window that holds the rows. Row draw commands go to that
+  /// child's draw list, so tests that inspect row drawing re-enter it by this id.
+  static constexpr const char* kRowsChildId = "##layers_rows";
+
   /// Screen-space layout of the footer buttons from the most recent \ref render.
   struct FooterLayout {
     Box2d addLayerButton;          ///< Bounds of the New Layer button.

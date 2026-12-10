@@ -3424,8 +3424,11 @@ TEST(EditorWindowTest, WgpuLayersPanelPresentsBackgroundStickerThumbnailLikeGold
                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
   panel.render(&app, textureProvider, /*iconTextureProvider=*/{},
                /*minimumInteractionHeight=*/0.0f, textureSnapshotProvider);
+  // Rows draw into the panel's scrolling child window.
+  ImGui::BeginChild(LayersPanel::kRowsChildId);
   const std::optional<ImageDrawRect> actualRect =
       FindTextureDrawRect(*ImGui::GetWindowDrawList(), actualUpload.texture);
+  ImGui::EndChild();
   ImGui::End();
   const svg::RendererBitmap actualFramebuffer = window.endFrameAndReadPixels();
   ASSERT_FALSE(actualFramebuffer.empty());

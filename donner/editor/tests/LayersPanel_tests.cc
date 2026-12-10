@@ -1545,7 +1545,7 @@ protected:
   // The panel draws its rows into a scrolling child region with its own draw list. Re-entering
   // that child by id after `render` (inside the same window) returns the list the rows drew into.
   static const ImDrawList* RowsDrawList() {
-    ImGui::BeginChild("##layers_rows");
+    ImGui::BeginChild(LayersPanel::kRowsChildId);
     const ImDrawList* drawList = ImGui::GetWindowDrawList();
     ImGui::EndChild();
     return drawList;
