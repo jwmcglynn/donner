@@ -397,6 +397,91 @@ class ClassifyTest(unittest.TestCase):
         self.assertIsNone(status.allowlisted_failure_cases(
             failed_gpu_events("//untrusted:target"), Path("/nonexistent")))
 
+    def test_allowlisted_cases_collect_sharded_multirun_and_retried_xml(self):
+        golden = "//donner/svg/renderer/tests:renderer_geode_golden_tests"
+        color_matrix = "//donner/gpu/vulkan/tests:vulkan_color_matrix_tests"
+        golden_dir = status._GTEST_XML_BY_LABEL[golden].parent
+        color_dir = status._GTEST_XML_BY_LABEL[color_matrix].parent
+        pass_xml = '<testsuites failures="0" errors="0"></testsuites>'
+        lion_xml = (
+            '<testsuites failures="1" errors="0">'
+            '<testcase classname="RendererGeodeGoldenTests" name="Lion">'
+            '<failure message="/private/runner/path">secret</failure></testcase>'
+            '</testsuites>'
+        )
+        pattern_xml = (
+            '<testsuites failures="1" errors="0">'
+            '<testcase classname="RendererGeodeGoldenTests" name="PatternSolid">'
+            '<failure /></testcase></testsuites>'
+        )
+        matrix_xml = (
+            '<testsuites failures="1" errors="0">'
+            '<testcase classname="VulkanColorMatrixTests" name="PixelParity">'
+            '<failure /></testcase></testsuites>'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "bazel-testlogs"
+            # Sharded: shard 1 passes, shard 2 fails; plus combined shard+run dir.
+            for rel, body in (
+                (golden_dir / "shard_1_of_2/test.xml", pass_xml),
+                (golden_dir / "shard_2_of_2/test.xml", lion_xml),
+                (golden_dir / "shard_1_of_2_run_2_of_2/test.xml", pattern_xml),
+                (color_dir / "run_1_of_2/test.xml", matrix_xml),
+                (color_dir / "run_2_of_2/test.xml", pass_xml),
+            ):
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body, encoding="utf-8")
+            result = status.allowlisted_failure_cases(
+                failed_gpu_events(golden) + failed_gpu_events(color_matrix), root)
+            self.assertEqual(result["case_names_unavailable"], 0)
+            self.assertEqual(result["targets"][0]["failedCases"],
+                             ["VulkanColorMatrixTests.PixelParity"])
+            self.assertEqual(result["targets"][1]["failedCases"], [
+                "RendererGeodeGoldenTests.Lion",
+                "RendererGeodeGoldenTests.PatternSolid",
+            ])
+
+            # Retried attempt XML when final test.xml is absent.
+            retried_root = Path(directory) / "retried-testlogs"
+            attempt = retried_root / golden_dir / "test_attempts/attempt_1.xml"
+            attempt.parent.mkdir(parents=True, exist_ok=True)
+            attempt.write_text(lion_xml, encoding="utf-8")
+            shard_attempt = retried_root / color_dir / "shard_1_of_2/test_attempts/attempt_2.xml"
+            shard_attempt.parent.mkdir(parents=True, exist_ok=True)
+            shard_attempt.write_text(matrix_xml, encoding="utf-8")
+            retried = status.allowlisted_failure_cases(
+                failed_gpu_events(golden) + failed_gpu_events(color_matrix), retried_root)
+            self.assertEqual(retried["case_names_unavailable"], 0)
+            self.assertEqual(retried["targets"][0]["failedCases"],
+                             ["VulkanColorMatrixTests.PixelParity"])
+            self.assertEqual(retried["targets"][1]["failedCases"],
+                             ["RendererGeodeGoldenTests.Lion"])
+
+            # Non-Bazel subdir names are ignored (fail closed as missing_xml).
+            bogus_root = Path(directory) / "bogus-testlogs"
+            bogus = bogus_root / golden_dir / "arbitrary_dir/test.xml"
+            bogus.parent.mkdir(parents=True, exist_ok=True)
+            bogus.write_text(lion_xml, encoding="utf-8")
+            self.assertEqual(
+                status.allowlisted_failure_cases(failed_gpu_events(golden), bogus_root)
+                ["targets"][0]["reason"],
+                "missing_xml",
+            )
+
+            # Symlink inside a shard dir fails closed as symlink_xml.
+            symlink_root = Path(directory) / "symlink-testlogs"
+            shard_xml = symlink_root / golden_dir / "shard_1_of_2/test.xml"
+            shard_xml.parent.mkdir(parents=True, exist_ok=True)
+            external = Path(directory) / "external.xml"
+            external.write_text(lion_xml, encoding="utf-8")
+            shard_xml.symlink_to(external)
+            self.assertEqual(
+                status.allowlisted_failure_cases(failed_gpu_events(golden), symlink_root)
+                ["targets"][0]["reason"],
+                "symlink_xml",
+            )
+
     def test_failure_summary_reports_only_safe_bounded_labels(self):
         events = [
             json.dumps({

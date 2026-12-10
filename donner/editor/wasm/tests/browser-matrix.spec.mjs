@@ -9,6 +9,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -1640,16 +1641,16 @@ test("only the hosted macOS Perf job reports latency gates without enforcing the
     "after a passing test step a missing project log must fail the summary",
   );
   assert.ok(summaryStep.includes("logs=bazel-testlogs/donner/editor/wasm/tests\n"));
-  // One command reads every project's log and writes the job summary.
+  // One command reads every project's testlogs directory and writes the job summary.
   const command = new RegExp(
     String.raw`\n {10}node donner/editor/wasm/tests/latency-gate-summary\.mjs `
       + String.raw`\$\{require\[@\]\+"\$\{require\[@\]\}"\} \\\n`
-      + String.raw`((?: {12}"\$logs/\w+/test\.log" \\\n)+)`
+      + String.raw`((?: {12}"\$logs/\w+" \\\n)+)`
       + String.raw` {12}>> "\$GITHUB_STEP_SUMMARY"\n`,
   ).exec(summaryStep);
   assert.ok(command, "the summary command must append its output to the job summary");
   assert.deepEqual(
-    [...command[1].matchAll(/"\$logs\/(\w+)\/test\.log"/g)].map(([, target]) => target),
+    [...command[1].matchAll(/"\$logs\/(\w+)"/g)].map(([, target]) => target),
     responsivenessPerfProjects().map(responsivenessPerfTarget),
     "the summary must read the log of every responsiveness project, and only those",
   );
@@ -1721,6 +1722,63 @@ test("the latency gate summary command prints the gates recorded in a test log",
     });
     assert.equal(complete.status, 0, "with every log present --require-all succeeds");
     assert.doesNotMatch(complete.stdout, /Missing test log/);
+    // Sharded, multi-run, and retried target directories are also collected.
+    const shardedDir = path.join(directory, "browser_responsiveness_perf_test_chromium");
+    mkdirSync(path.join(shardedDir, "shard_1_of_2"), { recursive: true });
+    mkdirSync(path.join(shardedDir, "shard_2_of_2", "test_attempts"), { recursive: true });
+    writeFileSync(
+      path.join(shardedDir, "shard_1_of_2", "test.log"),
+      `latency-gate ${JSON.stringify({ ...record, browser: "chromium", met: true })}\n`,
+    );
+    writeFileSync(
+      path.join(shardedDir, "shard_2_of_2", "test_attempts", "attempt_1.log"),
+      `latency-gate ${JSON.stringify({ ...record, browser: "firefox", met: false })}\n`,
+    );
+    const shardedOut = execFileSync(process.execPath, [command, "--require-all", shardedDir], {
+      encoding: "utf8",
+    });
+    assert.match(shardedOut, /\| chromium \| first-drag-193 \| inputP95 \| 447\.4 \| 50 \| met \|/);
+    assert.match(shardedOut, /\| firefox \| first-drag-193 \| inputP95 \| 447\.4 \| 50 \| missed/);
+
+    // Numeric ordering selects attempt_10.log over attempt_2.log (highest attempt only) and
+    // orders shard_2_of_10 before shard_10_of_10, while ignoring nested and broken symlinks.
+    const numericDir = path.join(directory, "browser_responsiveness_perf_test_chromium_dpr1");
+    mkdirSync(path.join(numericDir, "shard_2_of_10", "test_attempts"), { recursive: true });
+    mkdirSync(path.join(numericDir, "shard_10_of_10"), { recursive: true });
+    writeFileSync(
+      path.join(numericDir, "shard_2_of_10", "test_attempts", "attempt_2.log"),
+      `latency-gate ${JSON.stringify({ ...record, phase: "stale-attempt-2", valueMs: 11 })}\n`,
+    );
+    writeFileSync(
+      path.join(numericDir, "shard_2_of_10", "test_attempts", "attempt_10.log"),
+      `latency-gate ${JSON.stringify({ ...record, phase: "final-attempt-10", valueMs: 22 })}\n`,
+    );
+    writeFileSync(
+      path.join(numericDir, "shard_10_of_10", "test.log"),
+      `latency-gate ${JSON.stringify({ ...record, phase: "shard-10", valueMs: 33 })}\n`,
+    );
+    const outsideLog = path.join(directory, "outside-secret.log");
+    writeFileSync(
+      outsideLog,
+      `latency-gate ${JSON.stringify({ ...record, phase: "symlink-escape", valueMs: 99 })}\n`,
+    );
+    symlinkSync(outsideLog, path.join(numericDir, "shard_2_of_10", "test_attempts", "attempt_99.log"));
+    symlinkSync(
+      path.join(directory, "does-not-exist.log"),
+      path.join(numericDir, "shard_2_of_10", "test.log"),
+    );
+    symlinkSync(
+      path.join(directory, "does-not-exist-dir"),
+      path.join(numericDir, "shard_3_of_10"),
+    );
+    const numericOut = execFileSync(process.execPath, [command, "--require-all", numericDir], {
+      encoding: "utf8",
+    });
+    assert.doesNotMatch(numericOut, /stale-attempt-2/, "only the highest-numbered attempt is read");
+    assert.doesNotMatch(numericOut, /symlink-escape/, "nested symlinks are ignored");
+    const idxAttempt10 = numericOut.indexOf("final-attempt-10");
+    const idxShard10 = numericOut.indexOf("shard-10");
+    assert.ok(idxAttempt10 > 0 && idxShard10 > idxAttempt10, "shard_2_of_10 sorts before shard_10_of_10");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

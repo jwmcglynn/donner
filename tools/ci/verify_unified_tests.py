@@ -56,26 +56,67 @@ def _check_summary_shards(summaries, passed):
 KERNELS = {"//tools/ci:ci_linux_kernel_test": "Linux aarch64",
            "//tools/ci:ci_macos_kernel_test": "Darwin arm64"}
 
+_BAZEL_RUN_DIR_RE = re.compile(
+    r"(?:shard_[1-9]\d*_of_[1-9]\d*(?:_run_[1-9]\d*_of_[1-9]\d*)?|run_[1-9]\d*_of_[1-9]\d*)\Z"
+)
+_BAZEL_ATTEMPT_LOG_RE = re.compile(r"attempt_[1-9]\d*\.log\Z")
+_BAZEL_ATTEMPT_OUTPUTS_DIR_RE = re.compile(r"attempt_[1-9]\d*\.outputs\Z")
 
-def _declared_log(label, locations, output_root):
-    location = urlsplit(locations.get(label, ""))
+
+def declared_test_output(uri, output_root, label, suffix, *, error_kind="Bazel output"):
+    """Resolve a BEP file:// URI under bazel-out/<config>/testlogs/<pkg>/<name>/.
+
+    Accepts unsharded, sharded (shard_<k>_of_<n>/), multi-run (run_<r>_of_<m>/),
+    combined (shard_<k>_of_<n>_run_<r>_of_<m>/), and retried
+    (test_attempts/attempt_<n>.*) Bazel testlogs layouts.
+    """
+    location = urlsplit(uri)
     if location.scheme != "file" or location.netloc:
-        raise ValueError(f"Missing local probe log for {label}")
+        raise ValueError(f"Missing local {error_kind} for {label}")
     path = Path(unquote(location.path)).resolve(strict=True)
+    root = Path(output_root).resolve(strict=True)
     package, name = label.removeprefix("//").split(":", 1)
-    suffix = ("testlogs", *package.split("/"), name, "test.log")
-    if not path.is_relative_to(output_root.resolve(strict=True)) or path.parts[-len(suffix):] != suffix:
-        raise ValueError(f"Unexpected probe log location for {label}")
-    return path
+    package_parts = tuple(part for part in package.split("/") if part)
+    prefix = ("testlogs", *package_parts, name)
+    if not path.is_relative_to(root) or not path.is_file():
+        raise ValueError(f"Unexpected {error_kind} location for {label}")
+    rel = path.relative_to(root).parts
+    leaf_start = 1 + len(prefix)
+    if len(rel) <= leaf_start or rel[1:leaf_start] != prefix:
+        raise ValueError(f"Unexpected {error_kind} location for {label}")
+    rest = rel[leaf_start:]
+    if len(rest) > 1 and _BAZEL_RUN_DIR_RE.fullmatch(rest[0]):
+        rest = rest[1:]
+    if rest == tuple(suffix):
+        return path
+    if (suffix == ("test.log",) and len(rest) == 2
+            and rest[0] == "test_attempts" and _BAZEL_ATTEMPT_LOG_RE.fullmatch(rest[1])):
+        return path
+    if (suffix == ("test.outputs", "outputs.zip") and len(rest) == 3
+            and rest[0] == "test_attempts"
+            and _BAZEL_ATTEMPT_OUTPUTS_DIR_RE.fullmatch(rest[1])
+            and rest[2] == "outputs.zip"):
+        return path
+    raise ValueError(f"Unexpected {error_kind} location for {label}")
+
+
+def _declared_logs(label, locations, output_root):
+    entry = locations.get(label, "")
+    uris = list(entry) if isinstance(entry, (list, tuple)) else [entry]
+    if not uris:
+        raise ValueError(f"Missing local probe log for {label}")
+    return [declared_test_output(uri, output_root, label, ("test.log",), error_kind="probe log")
+            for uri in uris]
 
 
 def report_kernels(locations, output_root):
     for label, kernel in KERNELS.items():
         marker = "test worker: " + kernel
-        with _declared_log(label, locations, output_root).open("rb") as stream:
-            body = stream.read(65537)
-        if len(body) > 65536 or marker.encode() not in body.splitlines():
-            raise ValueError(f"Missing kernel and architecture evidence for {label}")
+        for log_path in _declared_logs(label, locations, output_root):
+            with log_path.open("rb") as stream:
+                body = stream.read(65537)
+            if len(body) > 65536 or marker.encode() not in body.splitlines():
+                raise ValueError(f"Missing kernel and architecture evidence for {label}")
         print(marker)
 
 
@@ -101,6 +142,21 @@ class Evidence:
         self.test_rules = set()
         self.tags = {}
         self.test_logs = {}
+        self._test_log_attempts = defaultdict(dict)
+
+    def _record_test_log(self, result_id, result, shard):
+        label = shard[0]
+        if label not in KERNELS and label not in HEADED and label not in EDITOR_BROWSER:
+            return
+        uri = next((f.get("uri", "") for f in result.get("testActionOutput", [])
+                    if f.get("name") == "test.log"), "")
+        rank = (result.get("status") == "PASSED", result_id.get("attempt", 1))
+        slot = (shard[1], shard[2], shard[3])
+        attempts = self._test_log_attempts[label]
+        if slot not in attempts or rank >= attempts[slot][0]:
+            attempts[slot] = (rank, uri)
+        ordered = [entry[1] for _, entry in sorted(attempts.items())]
+        self.test_logs[label] = ordered[0] if len(ordered) == 1 else ordered
 
     def read(self, event):
         identity = event.get("id", {})
@@ -119,11 +175,10 @@ class Evidence:
             self.summaries[key["label"], key["configuration"]["id"]] = event["testSummary"]
         if "testResult" in event:
             result = event["testResult"]
-            shard = _shard(identity["testResult"])
+            result_id = identity["testResult"]
+            shard = _shard(result_id)
             self.passed[_passed_remotely(result)].add(shard)
-            if shard[0] in KERNELS or shard[0] in HEADED or shard[0] in EDITOR_BROWSER:
-                self.test_logs[shard[0]] = next((f.get("uri", "") for f in result.get("testActionOutput", [])
-                                                   if f.get("name") == "test.log"), "")
+            self._record_test_log(result_id, result, shard)
 
 
 BROWSER_PACKAGE = "//donner/editor/wasm/tests:ci_darwin_"
@@ -182,6 +237,18 @@ def _expected_tests(mandatory, built, test_rules, full_graph):
     return mandatory | (built & (test_rules | editor))
 
 
+def _verify_declared_logs(evidence, compatible, output_root):
+    report_kernels(evidence.test_logs, output_root)
+    for label in sorted(compatible & EDITOR_BROWSER):
+        cases = sum(editor_browser_cases(log)
+                    for log in _declared_logs(label, evidence.test_logs, output_root))
+        print(f"{label}: {cases} editor browser cases passed")
+    for label in sorted(compatible & HEADED):
+        cases = sum(firefox_cases(log)
+                    for log in _declared_logs(label, evidence.test_logs, output_root))
+        print(f"{label}: {cases} headed Firefox cases passed")
+
+
 def verify(events, suites, ordinary=(), output_root=None, linux=(), full_graph=False):
     evidence = Evidence()
     for event in events:
@@ -206,17 +273,12 @@ def verify(events, suites, ordinary=(), output_root=None, linux=(), full_graph=F
     passed = evidence.passed["remote"] | evidence.passed["cached"] | local
     _check_summary_shards(evidence.summaries, passed)
     cached_required = {shard for shard in evidence.passed["cached"] if shard[0] in fresh}
-    if summary_labels != expected or cached_required or evidence.passed[None]:
+    unpassed = evidence.passed[None] - passed
+    if summary_labels != expected or cached_required or unpassed:
         raise ValueError(f"Test label mismatch {sorted(expected ^ summary_labels)}, "
-                         f"incomplete remote shards {sorted(cached_required | evidence.passed[None])}")
+                         f"incomplete remote shards {sorted(cached_required | unpassed)}")
     if output_root is not None:
-        report_kernels(evidence.test_logs, output_root)
-        for label in sorted(compatible & EDITOR_BROWSER):
-            cases = editor_browser_cases(_declared_log(label, evidence.test_logs, output_root))
-            print(f"{label}: {cases} editor browser cases passed")
-        for label in sorted(compatible & HEADED):
-            cases = firefox_cases(_declared_log(label, evidence.test_logs, output_root))
-            print(f"{label}: {cases} headed Firefox cases passed")
+        _verify_declared_logs(evidence, compatible, output_root)
     print(f"{len(expected)} native tests passed across {len(evidence.passed['remote'])} uncached "
           f"remote shards and {len(evidence.passed['cached'])} cached shards; "
           f"{len(compatible)} ordinary Darwin roots built, {len(selected - compatible)} incompatible")

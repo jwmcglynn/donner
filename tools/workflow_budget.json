@@ -1,6 +1,6 @@
 {
   "tree": {
-    "lines": 5290,
+    "lines": 5296,
     "comment_lines": 543,
     "multiline_runs": 66,
     "longest_run": 194,
@@ -97,7 +97,7 @@
       "longest_if": 166
     },
     ".github/workflows/main.yml": {
-      "lines": 892,
+      "lines": 895,
       "comment_lines": 145,
       "multiline_runs": 7,
       "longest_run": 47,
@@ -233,10 +233,10 @@
       "longest_if": 0
     },
     ".github/actions/upload-bazel-test-artifacts/action.yml": {
-      "lines": 52,
+      "lines": 55,
       "comment_lines": 0,
       "multiline_runs": 1,
-      "longest_run": 25,
+      "longest_run": 28,
       "run_expressions": 0,
       "longest_if": 0
     }

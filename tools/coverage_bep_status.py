@@ -50,7 +50,14 @@ _GTEST_XML_BY_LABEL = {
         Path("donner/svg/renderer/tests/renderer_geode_golden_tests/test.xml"),
 }
 _SAFE_GTEST_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z0-9_]+)*\Z")
+_BAZEL_RUN_DIR_RE = re.compile(
+    r"(?:shard_(?P<shard>[1-9]\d*)_of_(?P<shards>[1-9]\d*)"
+    r"(?:_run_(?P<srun>[1-9]\d*)_of_(?P<sruns>[1-9]\d*))?"
+    r"|run_(?P<run>[1-9]\d*)_of_(?P<runs>[1-9]\d*))\Z"
+)
+_BAZEL_ATTEMPT_XML_RE = re.compile(r"attempt_(?P<attempt>[1-9]\d*)\.xml\Z")
 _MAX_GTEST_XML_BYTES = 1024 * 1024
+_MAX_GTEST_XML_FILES = 64
 _MAX_GTEST_CASES_SCANNED = 1000
 _MAX_GTEST_CASES_EMITTED = 30
 
@@ -418,31 +425,114 @@ def failure_summary(lines):
     }
 
 
-def _read_test_xml(label, testlogs_root):
-    """Return bounded bytes from a fixed Bazel path or a fixed error code."""
+def _run_dir_sort_key(path):
+    match = _BAZEL_RUN_DIR_RE.fullmatch(path.name)
+    if match is None:
+        return (0, 0, path.name)
+    shard = int(match.group("shard") or 0)
+    run = int(match.group("srun") or match.group("run") or 0)
+    return (shard, run, path.name)
+
+
+def _attempt_xml_sort_key(path):
+    match = _BAZEL_ATTEMPT_XML_RE.fullmatch(path.name)
+    return (int(match.group("attempt")) if match else 0, path.name)
+
+
+def _collect_run_xml_paths(run_dir):
+    """Return XML paths for one unsharded or shard/run directory, or an error code."""
+    test_xml = run_dir / "test.xml"
+    if test_xml.is_symlink():
+        return None, "symlink_xml"
+    if test_xml.exists():
+        return [test_xml], None
+    attempts_dir = run_dir / "test_attempts"
+    if attempts_dir.is_symlink():
+        return None, "symlink_xml"
+    if not attempts_dir.is_dir():
+        return [], None
+    attempt_paths = []
+    for entry in sorted(attempts_dir.iterdir(), key=_attempt_xml_sort_key):
+        if not _BAZEL_ATTEMPT_XML_RE.fullmatch(entry.name):
+            continue
+        if entry.is_symlink():
+            return None, "symlink_xml"
+        attempt_paths.append(entry)
+    return attempt_paths, None
+
+
+def _resolve_target_dir(label, testlogs_root):
+    root_path = Path(testlogs_root).resolve(strict=True)
+    if not root_path.is_dir():
+        return None, None, "missing_xml"
+    target_dir = root_path
+    for component in _GTEST_XML_BY_LABEL[label].parent.parts:
+        target_dir /= component
+        if target_dir.is_symlink():
+            return None, None, "symlink_xml"
+    if not target_dir.resolve(strict=True).is_relative_to(root_path):
+        return None, None, "path_escape"
+    if not target_dir.is_dir():
+        return None, None, "missing_xml"
+    return root_path, target_dir, None
+
+
+def _collect_run_dirs(target_dir):
+    run_dirs = [target_dir]
+    for entry in sorted(target_dir.iterdir(), key=_run_dir_sort_key):
+        if not _BAZEL_RUN_DIR_RE.fullmatch(entry.name):
+            continue
+        if entry.is_symlink():
+            return None, "symlink_xml"
+        if entry.is_dir():
+            run_dirs.append(entry)
+    return run_dirs, None
+
+
+def _discover_target_xml_paths(label, testlogs_root):
+    """Locate bounded XML files for a target across unsharded, sharded, multi-run, and retried layouts."""
     try:
-        root_path = Path(testlogs_root).resolve(strict=True)
-        if not root_path.is_dir():
-            return None, "missing_xml"
-        xml_path = root_path
-        for component in _GTEST_XML_BY_LABEL[label].parts:
-            xml_path /= component
-            if xml_path.is_symlink():
-                return None, "symlink_xml"
-        if not xml_path.resolve(strict=True).is_relative_to(root_path):
-            return None, "path_escape"
+        root_path, target_dir, reason = _resolve_target_dir(label, testlogs_root)
+        if reason is not None:
+            return None, None, reason
+        run_dirs, reason = _collect_run_dirs(target_dir)
+        if reason is not None:
+            return None, None, reason
+        xml_paths = []
+        for run_dir in run_dirs:
+            found, reason = _collect_run_xml_paths(run_dir)
+            if reason is not None:
+                return None, None, reason
+            xml_paths.extend(found)
     except (OSError, RuntimeError):
-        return None, "missing_xml"
-    try:
-        with open(xml_path, "rb") as stream:
-            document = stream.read(_MAX_GTEST_XML_BYTES + 1)
-    except OSError:
-        return None, "missing_xml"
-    if len(document) > _MAX_GTEST_XML_BYTES:
-        return None, "oversize_xml"
-    if b"<!DOCTYPE" in document.upper() or b"<!ENTITY" in document.upper():
-        return None, "invalid_xml"
-    return document, None
+        return None, None, "missing_xml"
+    if not xml_paths:
+        return None, None, "missing_xml"
+    if len(xml_paths) > _MAX_GTEST_XML_FILES:
+        return None, None, "oversize_xml"
+    return root_path, xml_paths, None
+
+
+def _read_test_xmls(label, testlogs_root):
+    """Return bounded XML bytes for a target across Bazel testlogs layouts, or a fixed error code."""
+    root_path, xml_paths, reason = _discover_target_xml_paths(label, testlogs_root)
+    if reason is not None:
+        return None, reason
+    documents = []
+    for xml_path in xml_paths:
+        try:
+            if not xml_path.resolve(strict=True).is_relative_to(root_path):
+                return None, "path_escape"
+            with open(xml_path, "rb") as stream:
+                document = stream.read(_MAX_GTEST_XML_BYTES + 1)
+        except (OSError, RuntimeError):
+            return None, "missing_xml"
+        if len(document) > _MAX_GTEST_XML_BYTES:
+            return None, "oversize_xml"
+        if b"<!DOCTYPE" in document.upper() or b"<!ENTITY" in document.upper():
+            return None, "invalid_xml"
+        documents.append(document)
+    return documents, None
 
 
 class _GTestXmlCases:
@@ -488,8 +578,8 @@ def _reject_xml_declaration(*_args):
     raise ValueError("XML declarations are not accepted")
 
 
-def _parse_gtest_cases(document):
-    """Parse bounded XML with entity declarations disabled and validate counts."""
+def _parse_one_gtest_xml(document):
+    """Parse one bounded XML document with entity declarations disabled."""
     cases = _GTestXmlCases()
     parser = expat.ParserCreate()
     parser.StartElementHandler = cases.start
@@ -501,30 +591,48 @@ def _parse_gtest_cases(document):
         parser.Parse(document, True)
         reported_failures = int(cases.root_failures) + int(cases.root_errors)
     except (expat.ExpatError, TypeError, ValueError):
-        return None, "invalid_xml"
-    if (cases.root_name not in ("testsuites", "testsuite") or reported_failures < 1
+        return None, 0, "invalid_xml"
+    if (cases.root_name not in ("testsuites", "testsuite") or reported_failures < 0
             or reported_failures > _MAX_GTEST_CASES_SCANNED):
-        return None, "invalid_xml"
+        return None, 0, "invalid_xml"
     failed_cases = []
     for suite, name in cases.failed_cases:
         if (not isinstance(suite, str) or not isinstance(name, str)
                 or len(suite) > 80 or len(name) > 80
                 or not _SAFE_GTEST_NAME.fullmatch(suite)
                 or not _SAFE_GTEST_NAME.fullmatch(name)):
-            return None, "unsafe_case_name"
+            return None, 0, "unsafe_case_name"
         failed_cases.append(f"{suite}.{name}")
-    if not failed_cases or len(set(failed_cases)) != reported_failures:
-        return None, "incomplete_xml"
-    return sorted(set(failed_cases)), None
+    unique_cases = set(failed_cases)
+    if len(unique_cases) != reported_failures:
+        return None, 0, "incomplete_xml"
+    return unique_cases, reported_failures, None
+
+
+def _parse_gtest_cases(documents):
+    """Parse one or more bounded XML documents and aggregate validated failed cases."""
+    if isinstance(documents, (bytes, bytearray)):
+        documents = [documents]
+    all_failed = set()
+    total_failures = 0
+    for document in documents:
+        failed_cases, reported_failures, reason = _parse_one_gtest_xml(document)
+        if reason is not None:
+            return None, reason
+        all_failed.update(failed_cases)
+        total_failures += reported_failures
+    if total_failures < 1 or not all_failed:
+        return None, "invalid_xml"
+    return sorted(all_failed), None
 
 
 def _gtest_cases_for_target(label, testlogs_root, declared_xml, output_cap):
     """Report identifiers only for a BEP-declared allowlisted failed target."""
     reason = "undeclared_xml" if not declared_xml else None
     if reason is None:
-        document, reason = _read_test_xml(label, testlogs_root)
+        documents, reason = _read_test_xmls(label, testlogs_root)
     if reason is None:
-        failed_cases, reason = _parse_gtest_cases(document)
+        failed_cases, reason = _parse_gtest_cases(documents)
     if reason is not None:
         return {
             "target": label,
