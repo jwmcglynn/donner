@@ -558,7 +558,7 @@ TEST(EditorAppTest, EmptySelectionMutatorsReturnFalseWithoutQueueingCommands) {
   EXPECT_FALSE(app.setAttributeOnSelection("fill", "#112233"));
   EXPECT_FALSE(app.setStylePropertyOnSelection("fill", "#112233"));
   EXPECT_FALSE(app.setStrokeWidthOnSelection(5.0));
-  EXPECT_FALSE(app.deleteSelectionWithUndo(app.document().document().source()));
+  EXPECT_FALSE(app.deleteSelectionWithUndo());
   EXPECT_EQ(app.document().queue().size(), 0u);
 }
 
@@ -598,8 +598,7 @@ TEST(EditorAppTest, DeleteSelectionWithUndoKeepsLockedElementsSelected) {
   ASSERT_TRUE(r2.has_value());
 
   app.setSelection(std::vector<svg::SVGElement>{*r1, *r2});
-  const std::string sourceBefore(app.document().document().source());
-  EXPECT_TRUE(app.deleteSelectionWithUndo(sourceBefore));
+  EXPECT_TRUE(app.deleteSelectionWithUndo());
   ASSERT_TRUE(app.flushFrame());
 
   EXPECT_TRUE(app.document().document().querySelector("#r1").has_value());
@@ -623,7 +622,7 @@ TEST(EditorAppTest, DeleteSelectionWithUndoRefusesAllLockedSelection) {
   r1 = app.document().document().querySelector("#r1");
   ASSERT_TRUE(r1.has_value());
   app.setSelection(*r1);
-  EXPECT_FALSE(app.deleteSelectionWithUndo(app.document().document().source()));
+  EXPECT_FALSE(app.deleteSelectionWithUndo());
   EXPECT_FALSE(app.flushFrame());
   EXPECT_TRUE(app.document().document().querySelector("#r1").has_value());
   ASSERT_EQ(app.selectedElements().size(), 1u);
@@ -636,7 +635,7 @@ TEST(EditorAppTest, DeleteSelectionWithUndoRefusesDocumentRoot) {
   const std::string sourceBefore(app.document().document().source());
 
   app.setSelection(app.document().document().svgElement());
-  EXPECT_FALSE(app.deleteSelectionWithUndo(sourceBefore));
+  EXPECT_FALSE(app.deleteSelectionWithUndo());
   EXPECT_FALSE(app.flushFrame());
 
   EXPECT_THAT(app.consumeElementRemoveWritebacks(), ::testing::IsEmpty());
@@ -656,7 +655,7 @@ TEST(EditorAppTest, UndoOfDeleteRestoresDeletedElementsAndSelection) {
   ASSERT_TRUE(r2.has_value());
 
   app.setSelection(std::vector<svg::SVGElement>{*r1, *r2});
-  ASSERT_TRUE(app.deleteSelectionWithUndo(sourceBefore));
+  ASSERT_TRUE(app.deleteSelectionWithUndo());
   ASSERT_TRUE(app.flushFrame());
   ASSERT_THAT(RootChildIds(app), ::testing::IsEmpty());
   ASSERT_THAT(ElementIds(app.selectedElements()), ::testing::IsEmpty());
@@ -684,8 +683,7 @@ TEST(EditorAppTest, DeleteSelectionWithUndoKeepsDocumentRootAndDeletesTheRest) {
   ASSERT_THAT(r2, ::testing::Optional(::testing::Property("id", &svg::SVGElement::id, "r2")));
 
   app.setSelection(std::vector<svg::SVGElement>{app.document().document().svgElement(), *r2});
-  const std::string sourceBefore(app.document().document().source());
-  EXPECT_TRUE(app.deleteSelectionWithUndo(sourceBefore));
+  EXPECT_TRUE(app.deleteSelectionWithUndo());
   ASSERT_TRUE(app.flushFrame());
 
   EXPECT_THAT(RootChildIds(app), ::testing::ElementsAre("r1"));
@@ -2743,7 +2741,7 @@ TEST(EditorAppLayerToggleUndoTest, HideUndoResolvesElementAfterDocumentReparse) 
   app.setElementVisible(app.document().document().querySelector("#r2").value(), false);
   ASSERT_TRUE(app.flushFrame());
   SelectById(app, "r3");
-  ASSERT_TRUE(app.deleteSelectionWithUndo(std::string(app.document().document().source())));
+  ASSERT_TRUE(app.deleteSelectionWithUndo());
   ASSERT_TRUE(app.flushFrame());
   ASSERT_THAT(ChildIds(app), ::testing::ElementsAre("r1", "r2"));
 

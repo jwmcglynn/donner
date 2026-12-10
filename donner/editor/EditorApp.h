@@ -244,13 +244,14 @@ public:
   bool flushFrame();
 
   /**
-   * Delete the current selection and record a source-level undo entry.
+   * Delete the current selection and record one source-level undo entry. Undo restores the
+   * deleted elements and the selection they had; redo deletes them again.
    *
-   * @param currentSourceText The source-pane text that is in sync with the
-   *   current document.
-   * @return true if there was a selection to delete.
+   * Locked elements and the document root are kept and stay selected.
+   *
+   * @return true if there was a deletable element in the selection.
    */
-  bool deleteSelectionWithUndo(std::string_view currentSourceText);
+  bool deleteSelectionWithUndo();
 
   /// Paint-order ("z-order") move direction for \ref reorderSelectedElement.
   /// SVG paints in document order - later siblings paint on top - so

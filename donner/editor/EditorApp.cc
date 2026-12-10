@@ -2029,7 +2029,7 @@ void EditorApp::pruneHiddenElementDisplayCache() {
   });
 }
 
-bool EditorApp::deleteSelectionWithUndo(std::string_view /*currentSourceText*/) {
+bool EditorApp::deleteSelectionWithUndo() {
   if (selection_.empty()) {
     return false;
   }
@@ -2049,7 +2049,8 @@ bool EditorApp::deleteSelectionWithUndo(std::string_view /*currentSourceText*/) 
   if (document_.document().hasSourceStore()) {
     const char* label = deletedObjectCount == 1u ? "Delete element" : "Delete elements";
     recordDocumentSourceUndoOnNextFlush(label, selected.front(),
-                                        std::string(document_.document().source()));
+                                        std::string(document_.document().source()),
+                                        /*preserveSelection=*/true);
   }
 
   // Locked elements and the document root survive the delete and stay selected.

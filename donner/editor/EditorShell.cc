@@ -4482,7 +4482,7 @@ void EditorShell::handleGlobalShortcuts() {
   }
   if (CanDeleteSelectedElementsFromShortcut(deleteKey, app_.hasSelection(), anyPopupOpen,
                                             sourcePaneFocused)) {
-    std::ignore = app_.deleteSelectionWithUndo(textEditor_.getText());
+    std::ignore = app_.deleteSelectionWithUndo();
   }
 }
 
@@ -4572,7 +4572,7 @@ void EditorShell::cutSelectedShapesToClipboard() {
   // `deleteSelectionWithUndo` records its own single source-level undo entry and
   // clears the selection, which is exactly the Cut contract (Copy + Delete as
   // one undoable step from the user's perspective).
-  std::ignore = app_.deleteSelectionWithUndo(textEditor_.getText());
+  std::ignore = app_.deleteSelectionWithUndo();
 }
 
 void EditorShell::pasteShapesFromClipboard(bool inFront) {
@@ -11056,7 +11056,7 @@ void EditorShell::renderRenderPaneContextMenu() {
     selectionChanged = true;
   }
   if (ImGui::MenuItem("Delete Selection", nullptr, false, app_.hasSelection())) {
-    selectionChanged = app_.deleteSelectionWithUndo(textEditor_.getText());
+    selectionChanged = app_.deleteSelectionWithUndo();
   }
   const GroupOperationAvailability groupAvailability =
       rendererBusy ? GroupOperationAvailability{.reason = "Renderer busy"}
