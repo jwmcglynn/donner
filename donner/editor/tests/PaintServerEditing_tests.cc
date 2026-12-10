@@ -476,13 +476,16 @@ TEST_F(PaintServerEditingTest, CopiesCarryComputedStopValues) {
 }
 
 TEST_F(PaintServerEditingTest, CopiesKeepTranslucentStopColors) {
-  load(Document(R"svg(<defs><linearGradient id="g"><stop offset="0" stop-color="transparent"/>)svg"
-                R"svg(<stop offset="1" stop-color="rgba(0, 0, 255, 0.5)" stop-opacity="0.5"/>)svg"
-                R"svg(</linearGradient></defs>)svg"
-                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
-                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g)"/>)svg"));
+  const auto documentWith = [](std::string_view spread) {
+    return Document(R"svg(<defs><linearGradient id="g")svg" + std::string(spread) +
+                    R"svg(><stop offset="0" stop-color="transparent"/>)svg"
+                    R"svg(<stop offset="1" stop-color="rgba(0, 0, 255, 0.5)" stop-opacity="0.5"/>)svg"
+                    R"svg(</linearGradient></defs>)svg"
+                    R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+                    R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g)"/>)svg");
+  };
+  load(documentWith(""));
   select({"a"});
-  const svg::RendererBitmap before = render();
 
   applyWithUndoRoundTrip([&] {
     return SetGradientSpreadMethod(app_, PaintProperty::Fill, svg::GradientSpreadMethod::Reflect);
@@ -491,9 +494,15 @@ TEST_F(PaintServerEditingTest, CopiesKeepTranslucentStopColors) {
   EXPECT_THAT(source(), HasSubstr(R"svg(<stop offset="0" stop-color="#00000000"/>)svg"));
   EXPECT_THAT(source(),
               HasSubstr(R"svg(<stop offset="1" stop-color="#0000ff80" stop-opacity="0.5"/>)svg"));
-  // Spread does not matter inside the box, so the selected element renders as before.
-  tests::CompareBitmapToBitmap(render(), before, "translucent_stop_copy",
-                               tests::PixelmatchIdentityParams());
+  // The copy renders like the original gradient with the same spread written in place.
+  EditorApp reference;
+  ASSERT_TRUE(reference.loadFromString(documentWith(R"svg( spreadMethod="reflect")svg")));
+  svg::Renderer referenceRenderer;
+  referenceRenderer.draw(reference.document().document());
+  tests::CompareBitmapToBitmap(
+      tests::CropBitmap(render(), Vector2i(0, 0), Vector2i(40, 40)),
+      tests::CropBitmap(referenceRenderer.takeSnapshot(), Vector2i(0, 0), Vector2i(40, 40)),
+      "translucent_stop_copy", tests::PixelmatchIdentityParams());
   // Making a transparent stop opaque is a change even when the color channels match.
   EXPECT_EQ(SetGradientStopColor(app_, PaintProperty::Fill, 0, css::RGBA(0, 0, 0, 0xFF)),
             PaintEditResult::Applied);
