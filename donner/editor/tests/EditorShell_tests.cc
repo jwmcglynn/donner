@@ -2095,6 +2095,8 @@ public:
     return shell.layersPanel_.footerLayout();
   }
 
+  static LayersPanel& Layers(EditorShell& shell) { return shell.layersPanel_; }
+
   static CompositorDebugPanel& DiagnosticPanel(EditorShell& shell) {
     return shell.compositorDebugPanel_;
   }
@@ -11361,6 +11363,159 @@ TEST(EditorShellTest, LayersPanelFooterRendersInsideTheDockedPanel) {
     EXPECT_TRUE(svg::RendererImageIO::writeRgbaPixelsToPngFile(file.c_str(), panelPixels, x1 - x0,
                                                                y1 - y0));
   }
+}
+
+/// Window options large enough for the docked Layers panel to draw.
+gui::EditorWindowOptions LayersPanelWindowOptions(const char* title) {
+  return TestWindowOptions({.title = title,
+                            .initialWidth = 1280,
+                            .initialHeight = 800,
+                            .forceOffscreenRenderTarget = true,
+                            .enableFramebufferReadback = true},
+                           kTestContentScale);
+}
+
+/// Press and release @p key over two shell frames with the docked Layers window focused, as a
+/// click on the panel's blank area leaves it. Returns whether the panel reported keyboard focus
+/// on the press frame.
+bool PressKeyWithLayersPanelFocused(gui::EditorWindow& window, EditorShell& shell, ImGuiKey key) {
+  const auto focusLayers = [] {
+    if (ImGuiWindow* layers = ImGui::FindWindowByName(kLayersWindowName)) {
+      ImGui::FocusWindow(layers);
+    }
+  };
+  focusLayers();
+  ImGui::GetIO().AddKeyEvent(key, true);
+  RunShellFrame(window, shell);
+  const bool panelFocused = EditorShellTestAccess::Layers(shell).hasKeyboardFocus();
+  focusLayers();
+  ImGui::GetIO().AddKeyEvent(key, false);
+  RunShellFrame(window, shell);
+  return panelFocused;
+}
+
+/// Start an in-canvas text session on `#label` the way a double click with the Select tool does.
+void BeginTextSessionOnLabel(EditorShell& shell) {
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::optional<svg::SVGElement> label = app.document().document().querySelector("#label");
+  ASSERT_TRUE(label.has_value());
+  svg::SVGTextElement labelText = label->cast<svg::SVGTextElement>();
+  const Box2d extent =
+      labelText.withWriteAccess([&labelText](svg::DocumentWriteAccess&, EntityHandle) {
+        return labelText.getExtentOfChar(2u);
+      });
+  MouseModifiers modifiers;
+  modifiers.doubleClick = true;
+  shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
+      .documentPoint = extent.topLeft + extent.size() * 0.5,
+      .leftMouseDown = true,
+      .leftMousePressed = true,
+      .modifiers = modifiers,
+      .hitElementId = std::string("label"),
+  });
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+  ASSERT_TRUE(EditorShellTestAccess::TextToolIsEditing(shell));
+}
+
+/// Place a pen anchor at @p documentPoint with a click.
+void ClickPenAnchor(EditorShell& shell, const Vector2d& documentPoint) {
+  shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
+      .documentPoint = documentPoint,
+      .leftMouseDown = true,
+      .leftMousePressed = true,
+  });
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+  shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
+      .documentPoint = documentPoint,
+      .leftMouseReleased = true,
+  });
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+}
+
+TEST(EditorShellTest, BackspaceInATextSessionWithTheLayersPanelFocusedOnlyEditsTheText) {
+  gui::EditorWindow window(LayersPanelWindowOptions("Layers key owner: text session"));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "layers-text-session-key.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunIdleFramesToQuiescence(window, shell, 4);
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  BeginTextSessionOnLabel(shell);
+  RunIdleFramesToQuiescence(window, shell, 2);
+  ASSERT_TRUE(EditorShellTestAccess::TextToolIsEditing(shell));
+  const std::string before(app.document().document().source());
+
+  EXPECT_TRUE(PressKeyWithLayersPanelFocused(window, shell, ImGuiKey_Backspace))
+      << "the scenario needs the Layers panel to hold keyboard focus";
+  RunIdleFramesToQuiescence(window, shell, 2);
+
+  EXPECT_TRUE(app.document().document().querySelector("#label").has_value())
+      << "Backspace belongs to the text session; the panel must not delete the element under edit";
+  EXPECT_TRUE(EditorShellTestAccess::TextToolIsEditing(shell));
+  EXPECT_NE(std::string(app.document().document().source()), before)
+      << "the text session handles the key";
+}
+
+TEST(EditorShellTest, BackspaceInAPenDraftWithTheLayersPanelFocusedOnlyRemovesTheLastAnchor) {
+  gui::EditorWindow window(LayersPanelWindowOptions("Layers key owner: pen draft"));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "layers-pen-draft-key.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunIdleFramesToQuiescence(window, shell, 4);
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsPen(shell));
+  ClickPenAnchor(shell, Vector2d(12.0, 18.0));
+  ClickPenAnchor(shell, Vector2d(60.0, 40.0));
+  RunIdleFramesToQuiescence(window, shell, 2);
+  ASSERT_TRUE(EditorShellTestAccess::PenToolIsDrafting(shell));
+  ASSERT_EQ(app.selectedElements().size(), 1u);
+  const svg::SVGElement draft = app.selectedElements().front();
+
+  EXPECT_TRUE(PressKeyWithLayersPanelFocused(window, shell, ImGuiKey_Backspace))
+      << "the scenario needs the Layers panel to hold keyboard focus";
+  RunIdleFramesToQuiescence(window, shell, 2);
+
+  EXPECT_TRUE(EditorShellTestAccess::PenToolIsDrafting(shell))
+      << "Backspace removes the last anchor and the draft continues";
+  EXPECT_TRUE(draft.parentElement().has_value())
+      << "the panel must not also delete the draft path";
+}
+
+TEST(EditorShellTest, DeleteWithTheLayersPanelFocusedSkipsTheCanvasDeleteShortcut) {
+  constexpr std::string_view kLockedMixSvg = R"svg(<svg xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 120 80" width="120" height="80">
+    <rect id="locked" x="4" y="4" width="40" height="30" data-donner-locked="true"/>
+    <rect id="unlocked" x="60" y="4" width="40" height="30"/>
+  </svg>)svg";
+  gui::EditorWindow window(LayersPanelWindowOptions("Layers key owner: canvas shortcut"));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kLockedMixSvg, "layers-canvas-shortcut.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunIdleFramesToQuiescence(window, shell, 4);
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::optional<svg::SVGElement> locked = app.document().document().querySelector("#locked");
+  const std::optional<svg::SVGElement> unlocked =
+      app.document().document().querySelector("#unlocked");
+  ASSERT_TRUE(locked.has_value());
+  ASSERT_TRUE(unlocked.has_value());
+  app.setSelection(std::vector<svg::SVGElement>{*locked, *unlocked});
+  RunIdleFramesToQuiescence(window, shell, 2);
+
+  EXPECT_TRUE(PressKeyWithLayersPanelFocused(window, shell, ImGuiKey_Delete))
+      << "the scenario needs the Layers panel to hold keyboard focus";
+  RunIdleFramesToQuiescence(window, shell, 2);
+
+  // The panel refuses the whole delete when any selected element is locked, while the canvas
+  // shortcut would delete the unlocked rest; both surviving shows only the panel handled the key.
+  EXPECT_TRUE(app.document().document().querySelector("#locked").has_value());
+  EXPECT_TRUE(app.document().document().querySelector("#unlocked").has_value())
+      << "the canvas Delete shortcut must stand down while the Layers panel has focus";
 }
 
 TEST(EditorShellTest, PendingEndOfFrameRenderDoesNotStarveSidebarSnapshotRefresh) {
