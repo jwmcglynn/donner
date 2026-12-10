@@ -5,8 +5,8 @@
 constraint, resuming a selected open path from its end anchor) work. The editable path model (M2,
 `EditablePath` in `donner/editor/EditablePath.h`) holds the Pen tool's draft and the selected path
 it edits; the Pen tool still edits only single-subpath paths in document coordinates and cannot
-continue a path from its first anchor. Donner-level boolean path operations (M6, `PathBooleanOp`/`ApplyPathBoolean` in
-`donner/base/PathOps.h`) are implemented and tested, minus an SVG visual-regression corpus. The
+continue a path from its first anchor. Donner-level boolean path operations (M6,
+`PathBooleanOp`/`ApplyPathBoolean` in `donner/base/PathOps.h`) are implemented and tested, minus an SVG visual-regression corpus. The
 right-side Path Operations panel (M5) is partially wired (actions + undo + selection-preserve
 land; Arrange controls and paint-order commands don't). The Path Edit tool (M4) has not been
 started — no `PathEditTool` exists.
