@@ -364,7 +364,7 @@ struct LayerCommandArguments {
   std::string selector;
   bool confirmDependents = false;
   bool render = true;
-  CaptureOptions capture;
+  EditorControlSession::CaptureOptions capture;
 };
 
 /// Read and validate `layer_command` arguments into @p out. Returns the error message on failure.
