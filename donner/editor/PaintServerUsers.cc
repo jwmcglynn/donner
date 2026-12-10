@@ -217,7 +217,8 @@ public:
     }
     indexRules();
     std::deque<svg::SVGElement> pending{document_.svgElement()};
-    while (!pending.empty() && index_.complete_) {
+    // Unseen rules make the index incomplete too, but the walk still indexes what it can see.
+    while (!pending.empty() && !overBudget_) {
       const svg::SVGElement element = pending.front();
       pending.pop_front();
       visit(element);
@@ -241,6 +242,7 @@ private:
   bool charge(std::size_t work) {
     if (work > kMaximumFocusTraversalWork - work_) {
       index_.complete_ = false;
+      overBudget_ = true;
       return false;
     }
     work_ += work;
@@ -453,6 +455,7 @@ private:
   std::vector<svg::Reference> animationTargets_;
   std::size_t ruleCount_ = 0;
   std::size_t work_ = 0;
+  bool overBudget_ = false;
 };
 
 PaintServerUsageIndex::PaintServerUsageIndex(const svg::SVGDocument& document) {
