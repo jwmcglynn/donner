@@ -1216,6 +1216,16 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "editable_path_tests",
+    srcs = ["EditablePath_tests.cc"],
+    deps = [
+        "//donner/base",
+        "//donner/editor:editable_path",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "pen_tool_tests",
     srcs = ["PenTool_tests.cc"],
     data = ["//:donner_splash.svg"],

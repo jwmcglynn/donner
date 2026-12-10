@@ -1,0 +1,386 @@
+#include "donner/editor/EditablePath.h"
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "donner/base/BezierUtils.h"
+
+namespace donner::editor {
+namespace {
+
+using ::testing::DoubleNear;
+using ::testing::ElementsAre;
+using ::testing::Eq;
+using ::testing::Optional;
+using ::testing::SizeIs;
+
+MATCHER_P(CoincidesWith, expected, "anchor coincident with " + testing::PrintToString(expected)) {
+  return arg.isCoincidentWith(expected);
+}
+
+MATCHER_P2(SegmentHitIs, from, t, "segment hit from " + testing::PrintToString(from) +
+                                      " at t=" + testing::PrintToString(t)) {
+  *result_listener << "actual from=" << arg.from << " t=" << arg.t;
+  return arg.from == from && std::abs(arg.t - t) <= 1e-6;
+}
+
+EditableAnchor Corner(double x, double y) {
+  return EditableAnchor{.point = Vector2d(x, y)};
+}
+
+EditableAnchor WithHandles(Vector2d point, std::optional<Vector2d> in, std::optional<Vector2d> out) {
+  return EditableAnchor{.point = point, .inHandle = in, .outHandle = out};
+}
+
+EditablePath ParseOrDie(std::string_view pathData) {
+  std::optional<EditablePath> path = EditablePath::Parse(pathData);
+  EXPECT_TRUE(path.has_value()) << "failed to parse: " << pathData;
+  return path.value_or(EditablePath());
+}
+
+EditablePathHitParams Identity(double pixelsPerDocUnit = 1.0, double tolerancePixels = 6.0) {
+  return EditablePathHitParams{.documentFromLocal = Transform2d(),
+                               .pixelsPerDocUnit = pixelsPerDocUnit,
+                               .tolerancePixels = tolerancePixels};
+}
+
+constexpr EditableAnchorRef Ref(std::size_t subpath, std::size_t anchor) {
+  return EditableAnchorRef{.subpath = subpath, .anchor = anchor};
+}
+
+// --- Parse and serialize ---------------------------------------------------------------------
+
+TEST(EditablePathTest, RoundTripsLinesCubicsAndCloses) {
+  for (const std::string_view pathData : {
+           "M 10 20",
+           "M 10 20 L 30 40 C 1 2 3 4 5 6",
+           "M 0 0 L 10 0 L 10 10 Z",
+           "M 0 0 L 10 0 C 20 0 0 20 0 0 Z",
+           "M 0.5 -1.25 C 3 4 5 6 7 8 L 9 10",
+       }) {
+    EXPECT_THAT(ParseOrDie(pathData).toPathData(), Eq(pathData));
+  }
+}
+
+TEST(EditablePathTest, CurvedCloseMergesIntoFirstAnchor) {
+  const EditablePath path = ParseOrDie("M 0 0 L 10 0 C 20 0 0 20 0 0 Z");
+
+  ASSERT_THAT(path.subpaths(), SizeIs(1));
+  EXPECT_TRUE(path.subpaths()[0].closed);
+  EXPECT_THAT(path.subpaths()[0].anchors,
+              ElementsAre(CoincidesWith(WithHandles(Vector2d(0, 0), Vector2d(0, 20), std::nullopt)),
+                          CoincidesWith(WithHandles(Vector2d(10, 0), std::nullopt, Vector2d(20, 0)))));
+}
+
+TEST(EditablePathTest, ParsesMultipleSubpaths) {
+  constexpr std::string_view kPathData = "M 0 0 L 10 0 L 10 10 Z M 20 20 C 25 20 30 25 30 30";
+  const EditablePath path = ParseOrDie(kPathData);
+
+  ASSERT_THAT(path.subpaths(), SizeIs(2));
+  EXPECT_TRUE(path.subpaths()[0].closed);
+  EXPECT_THAT(path.subpaths()[0].anchors, SizeIs(3));
+  EXPECT_FALSE(path.subpaths()[1].closed);
+  EXPECT_THAT(path.subpaths()[1].anchors,
+              ElementsAre(CoincidesWith(WithHandles(Vector2d(20, 20), std::nullopt, Vector2d(25, 20))),
+                          CoincidesWith(WithHandles(Vector2d(30, 30), Vector2d(30, 25), std::nullopt))));
+  EXPECT_THAT(path.toPathData(), Eq(kPathData));
+}
+
+TEST(EditablePathTest, DrawingAfterCloseStartsSubpathAtCloseStart) {
+  const EditablePath path = ParseOrDie("M 10 10 L 20 10 L 20 20 Z L 0 0");
+
+  ASSERT_THAT(path.subpaths(), SizeIs(2));
+  EXPECT_THAT(path.subpaths()[1].anchors,
+              ElementsAre(CoincidesWith(Corner(10, 10)), CoincidesWith(Corner(0, 0))));
+}
+
+TEST(EditablePathTest, QuadraticBecomesExactCubic) {
+  EXPECT_THAT(ParseOrDie("M 0 0 Q 30 30 60 0").toPathData(), Eq("M 0 0 C 20 20 40 20 60 0"));
+}
+
+TEST(EditablePathTest, ArcBecomesCubicsEndingAtArcEnd) {
+  const EditablePath path = ParseOrDie("M 0 0 A 10 10 0 0 1 20 0");
+
+  ASSERT_THAT(path.subpaths(), SizeIs(1));
+  const std::vector<EditableAnchor>& anchors = path.subpaths()[0].anchors;
+  ASSERT_THAT(anchors.size(), ::testing::Ge(2u));
+  EXPECT_THAT(anchors.back().point.distance(Vector2d(20, 0)), DoubleNear(0.0, 1e-9));
+  for (std::size_t i = 1; i < anchors.size(); ++i) {
+    EXPECT_TRUE(EditablePath::IsCubicSegment(anchors[i - 1u], anchors[i])) << "segment " << i;
+  }
+  // The converted form is stable: it re-parses to the same path data.
+  EXPECT_THAT(ParseOrDie(path.toPathData()).toPathData(), Eq(path.toPathData()));
+}
+
+TEST(EditablePathTest, RejectsUnparseableOrEmptyData) {
+  EXPECT_THAT(EditablePath::Parse(""), Eq(std::nullopt));
+  EXPECT_THAT(EditablePath::Parse("M"), Eq(std::nullopt));
+  EXPECT_THAT(EditablePath::Parse("M 0 0 L 10"), Eq(std::nullopt));
+  EXPECT_THAT(EditablePath::FromPath(Path()), Eq(std::nullopt));
+}
+
+// --- Anchor notions ----------------------------------------------------------------------------
+
+TEST(EditablePathTest, SmoothNeedsOppositeCollinearHandles) {
+  const Vector2d point(10, 10);
+  EXPECT_TRUE(WithHandles(point, Vector2d(0, 10), Vector2d(30, 10)).isSmooth());
+  EXPECT_FALSE(WithHandles(point, Vector2d(0, 10), Vector2d(10, 30)).isSmooth());
+  EXPECT_FALSE(WithHandles(point, std::nullopt, Vector2d(30, 10)).isSmooth());
+  EXPECT_FALSE(Corner(10, 10).hasHandles());
+
+  const EditableAnchor coincident = WithHandles(point, point, point);
+  EXPECT_FALSE(coincident.hasInHandle());
+  EXPECT_FALSE(coincident.hasOutHandle());
+  EXPECT_FALSE(coincident.isSmooth());
+}
+
+// --- Hit testing -------------------------------------------------------------------------------
+
+TEST(EditablePathTest, PointHitToleranceIsInScreenPixels) {
+  const EditablePath path = ParseOrDie("M 10 10 L 50 10");
+
+  // At 2 pixels per unit, 6 pixels is 3 document units.
+  EXPECT_THAT(path.hitTestPoints(Vector2d(12.9, 10), Identity(2.0)),
+              Optional(Eq(EditablePointHit{.anchor = Ref(0, 0)})));
+  EXPECT_THAT(path.hitTestPoints(Vector2d(13.1, 10), Identity(2.0)), Eq(std::nullopt));
+  EXPECT_THAT(path.hitTestPoints(Vector2d(13.1, 10), Identity(1.0)),
+              Optional(Eq(EditablePointHit{.anchor = Ref(0, 0)})));
+}
+
+TEST(EditablePathTest, HandleTakesHitOnlyWhenStrictlyCloser) {
+  EditablePath path({EditableSubpath{
+      .anchors = {WithHandles(Vector2d(10, 10), std::nullopt, Vector2d(14, 10)), Corner(50, 10)}}});
+
+  EXPECT_THAT(path.hitTestPoints(Vector2d(12, 10), Identity()),
+              Optional(Eq(EditablePointHit{.anchor = Ref(0, 0), .part = EditablePathPart::Anchor})));
+  EXPECT_THAT(
+      path.hitTestPoints(Vector2d(12.5, 10), Identity()),
+      Optional(Eq(EditablePointHit{.anchor = Ref(0, 0), .part = EditablePathPart::OutHandle})));
+}
+
+TEST(EditablePathTest, CoincidentHandlesAreNotHitTargets) {
+  const Vector2d point(10, 10);
+  EditablePath path({EditableSubpath{.anchors = {WithHandles(point, point, point)}}});
+
+  EXPECT_THAT(path.hitTestPoints(Vector2d(11, 10), Identity()),
+              Optional(Eq(EditablePointHit{.anchor = Ref(0, 0)})));
+}
+
+TEST(EditablePathTest, PointHitAddressesSubpath) {
+  const EditablePath path = ParseOrDie("M 0 0 L 10 0 M 100 100 L 110 100");
+
+  EXPECT_THAT(path.hitTestPoints(Vector2d(109, 100), Identity()),
+              Optional(Eq(EditablePointHit{.anchor = Ref(1, 1)})));
+}
+
+TEST(EditablePathTest, HitTestsMapLocalGeometryThroughTransform) {
+  const EditablePath path = ParseOrDie("M 10 10 L 30 10");
+  const EditablePathHitParams params{
+      .documentFromLocal = Transform2d::Scale(2.0) * Transform2d::Translate(100.0, 0.0),
+      .pixelsPerDocUnit = 1.0,
+      .tolerancePixels = 6.0};
+
+  // Local (10, 10) and (30, 10) land at document (120, 20) and (160, 20).
+  EXPECT_THAT(path.hitTestPoints(Vector2d(121, 20), params),
+              Optional(Eq(EditablePointHit{.anchor = Ref(0, 0)})));
+  EXPECT_THAT(path.hitTestPoints(Vector2d(10, 10), params), Eq(std::nullopt));
+  EXPECT_THAT(path.hitTestSegments(Vector2d(130, 22), params),
+              Optional(SegmentHitIs(Ref(0, 0), 0.25)));
+  EXPECT_THAT(path.hitTestSegments(Vector2d(15, 10), params), Eq(std::nullopt));
+}
+
+TEST(EditablePathTest, SegmentHitIncludesClosingSegment) {
+  const EditablePath path = ParseOrDie("M 0 0 L 40 0 L 40 40 L 0 40 Z");
+
+  EXPECT_THAT(path.hitTestSegments(Vector2d(1, 30), Identity()),
+              Optional(SegmentHitIs(Ref(0, 3), 0.25)));
+  EXPECT_THAT(ParseOrDie("M 0 0 L 40 0 L 40 40 L 0 40").hitTestSegments(Vector2d(1, 30), Identity()),
+              Eq(std::nullopt));
+}
+
+TEST(EditablePathTest, SegmentHitFindsCubicParameter) {
+  const EditablePath path = ParseOrDie("M 0 0 C 0 40 80 40 80 0");
+
+  // The curve passes through (40, 30) at t = 0.5.
+  EXPECT_THAT(path.hitTestSegments(Vector2d(40, 32), Identity()),
+              Optional(SegmentHitIs(Ref(0, 0), 0.5)));
+}
+
+TEST(EditablePathTest, DegenerateStraightSegmentIsNeverHit) {
+  const EditablePath path = ParseOrDie("M 10 10 L 10 10");
+
+  EXPECT_THAT(path.hitTestSegments(Vector2d(10, 10), Identity()), Eq(std::nullopt));
+}
+
+// --- Edits -------------------------------------------------------------------------------------
+
+TEST(EditablePathTest, InsertOnLineAddsCorner) {
+  EditablePath path = ParseOrDie("M 10 10 L 90 10");
+
+  EXPECT_THAT(path.insertAnchor(EditableSegmentHit{.from = Ref(0, 0), .t = 0.5}), Eq(Ref(0, 1)));
+  EXPECT_THAT(path.toPathData(), Eq("M 10 10 L 50 10 L 90 10"));
+}
+
+TEST(EditablePathTest, InsertOnCubicPreservesShape) {
+  EditablePath path = ParseOrDie("M 0 0 C 0 40 80 40 80 0");
+
+  EXPECT_THAT(path.insertAnchor(EditableSegmentHit{.from = Ref(0, 0), .t = 0.5}), Eq(Ref(0, 1)));
+  EXPECT_THAT(path.toPathData(), Eq("M 0 0 C 0 20 20 30 40 30 C 60 30 80 20 80 0"));
+}
+
+TEST(EditablePathTest, InsertOnCubicAtUnevenParameterTracesOriginalCurve) {
+  const Vector2d p0(0, 0);
+  const Vector2d p1(10, 60);
+  const Vector2d p2(70, -20);
+  const Vector2d p3(90, 30);
+  EditablePath path({EditableSubpath{.anchors = {WithHandles(p0, std::nullopt, p1),
+                                                 WithHandles(p3, p2, std::nullopt)}}});
+  constexpr double kSplitT = 0.3;
+  path.insertAnchor(EditableSegmentHit{.from = Ref(0, 0), .t = kSplitT});
+
+  const std::vector<EditableAnchor>& anchors = path.subpaths()[0].anchors;
+  ASSERT_THAT(anchors, SizeIs(3));
+  for (const double s : {0.0, 0.25, 0.6, 1.0}) {
+    const Vector2d left = EvalCubic(anchors[0].point, *anchors[0].outHandle, *anchors[1].inHandle,
+                                     anchors[1].point, s);
+    const Vector2d right = EvalCubic(anchors[1].point, *anchors[1].outHandle, *anchors[2].inHandle,
+                                      anchors[2].point, s);
+    EXPECT_THAT(left.distance(EvalCubic(p0, p1, p2, p3, s * kSplitT)), DoubleNear(0.0, 1e-9));
+    EXPECT_THAT(right.distance(EvalCubic(p0, p1, p2, p3, kSplitT + s * (1.0 - kSplitT))),
+                DoubleNear(0.0, 1e-9));
+  }
+}
+
+TEST(EditablePathTest, InsertOnClosingSegmentAppendsAnchor) {
+  EditablePath path = ParseOrDie("M 0 0 L 40 0 L 40 40 Z");
+
+  EXPECT_THAT(path.insertAnchor(EditableSegmentHit{.from = Ref(0, 2), .t = 0.5}), Eq(Ref(0, 3)));
+  EXPECT_THAT(path.toPathData(), Eq("M 0 0 L 40 0 L 40 40 L 20 20 Z"));
+}
+
+TEST(EditablePathTest, InsertInSecondSubpathLeavesFirstAlone) {
+  EditablePath path = ParseOrDie("M 0 0 L 10 0 M 0 10 L 10 10");
+
+  EXPECT_THAT(path.insertAnchor(EditableSegmentHit{.from = Ref(1, 0), .t = 0.5}), Eq(Ref(1, 1)));
+  EXPECT_THAT(path.toPathData(), Eq("M 0 0 L 10 0 M 0 10 L 5 10 L 10 10"));
+}
+
+TEST(EditablePathTest, RemoveReconnectsNeighborsThroughTheirHandles) {
+  EditablePath path = ParseOrDie("M 0 0 C 0 10 10 20 20 20 C 30 20 40 10 40 0");
+
+  EXPECT_TRUE(path.removeAnchor(Ref(0, 1)));
+  EXPECT_THAT(path.toPathData(), Eq("M 0 0 C 0 10 40 10 40 0"));
+}
+
+TEST(EditablePathTest, RemoveEndAnchorShortensOpenSubpath) {
+  EditablePath path = ParseOrDie("M 0 0 L 10 0 L 20 0");
+
+  EXPECT_TRUE(path.removeAnchor(Ref(0, 2)));
+  EXPECT_THAT(path.toPathData(), Eq("M 0 0 L 10 0"));
+  EXPECT_TRUE(path.removeAnchor(Ref(0, 0)));
+  EXPECT_THAT(path.toPathData(), Eq("M 10 0"));
+}
+
+TEST(EditablePathTest, RemoveFirstAnchorOfClosedSubpathStaysClosed) {
+  EditablePath path = ParseOrDie("M 0 0 L 40 0 L 40 40 L 0 40 Z");
+
+  EXPECT_TRUE(path.removeAnchor(Ref(0, 0)));
+  EXPECT_THAT(path.toPathData(), Eq("M 40 0 L 40 40 L 0 40 Z"));
+}
+
+TEST(EditablePathTest, RemovingLastAnchorOfSubpathRemovesSubpath) {
+  EditablePath path = ParseOrDie("M 0 0 L 10 0 M 50 50");
+
+  EXPECT_TRUE(path.removeAnchor(Ref(1, 0)));
+  EXPECT_THAT(path.subpaths(), SizeIs(1));
+  EXPECT_THAT(path.toPathData(), Eq("M 0 0 L 10 0"));
+  EXPECT_FALSE(path.removeAnchor(Ref(1, 0)));
+  EXPECT_FALSE(path.removeAnchor(Ref(0, 2)));
+}
+
+TEST(EditablePathTest, ConvertToCornerDropsHandles) {
+  EditablePath path = ParseOrDie("M 0 0 C 0 10 10 20 20 20 C 30 20 40 10 40 0");
+
+  EXPECT_TRUE(path.convertToCorner(Ref(0, 1)));
+  EXPECT_THAT(path.toPathData(), Eq("M 0 0 C 0 10 20 20 20 20 C 20 20 40 10 40 0"));
+  EXPECT_FALSE(path.convertToCorner(Ref(0, 1)));
+}
+
+TEST(EditablePathTest, ConvertToSmoothAlignsHandlesWithNeighborChord) {
+  EditablePath path = ParseOrDie("M 0 0 L 30 0 L 60 30");
+
+  EXPECT_TRUE(path.convertToSmooth(Ref(0, 1)));
+  const EditableAnchor& anchor = path.anchor(Ref(0, 1));
+  const Vector2d direction = Vector2d(60, 30).normalize();
+  EXPECT_THAT(anchor, CoincidesWith(WithHandles(Vector2d(30, 0), Vector2d(30, 0) - direction * 10.0,
+                                                Vector2d(30, 0) +
+                                                    direction * (std::sqrt(1800.0) / 3.0))));
+  EXPECT_TRUE(anchor.isSmooth());
+  EXPECT_FALSE(path.convertToSmooth(Ref(0, 1)));
+}
+
+TEST(EditablePathTest, ConvertToSmoothGivesOpenEndOneHandleAndWrapsClosed) {
+  EditablePath open = ParseOrDie("M 0 0 L 30 0");
+  EXPECT_TRUE(open.convertToSmooth(Ref(0, 0)));
+  EXPECT_THAT(open.anchor(Ref(0, 0)),
+              CoincidesWith(WithHandles(Vector2d(0, 0), std::nullopt, Vector2d(10, 0))));
+
+  EditablePath closed = ParseOrDie("M 0 0 L 30 0 L 0 30 Z");
+  EXPECT_TRUE(closed.convertToSmooth(Ref(0, 0)));
+  EXPECT_TRUE(closed.anchor(Ref(0, 0)).isSmooth());
+}
+
+TEST(EditablePathTest, ConvertToSmoothNeedsADirection) {
+  EditablePath single = ParseOrDie("M 5 5");
+  EXPECT_FALSE(single.convertToSmooth(Ref(0, 0)));
+
+  EditablePath folded = ParseOrDie("M 0 0 L 10 0 L 0 0");
+  EXPECT_FALSE(folded.convertToSmooth(Ref(0, 1)));
+}
+
+TEST(EditablePathTest, MoveAnchorCarriesHandlesFromStartWithoutDrift) {
+  EditablePath path = ParseOrDie("M 0 0 C 10 0 20 10 30 10");
+  const EditableAnchor start = path.anchor(Ref(0, 1));
+
+  EXPECT_TRUE(path.moveAnchor(Ref(0, 1), start, Vector2d(5, 5)));
+  EXPECT_TRUE(path.moveAnchor(Ref(0, 1), start, Vector2d(2, -1)));
+  EXPECT_THAT(path.anchor(Ref(0, 1)),
+              CoincidesWith(WithHandles(Vector2d(32, 9), Vector2d(22, 9), std::nullopt)));
+  EXPECT_FALSE(path.moveAnchor(Ref(0, 1), start, Vector2d(2, -1)));
+}
+
+TEST(EditablePathTest, MoveHandleWithoutCouplingLeavesOppositeHandle) {
+  EditablePath path({EditableSubpath{
+      .anchors = {WithHandles(Vector2d(10, 10), Vector2d(0, 10), Vector2d(20, 10))}}});
+
+  EXPECT_TRUE(path.moveHandle(Ref(0, 0), EditableHandleSide::Out, Vector2d(10, 25), std::nullopt));
+  EXPECT_THAT(path.anchor(Ref(0, 0)),
+              CoincidesWith(WithHandles(Vector2d(10, 10), Vector2d(0, 10), Vector2d(10, 25))));
+}
+
+TEST(EditablePathTest, MoveHandleWithCouplingKeepsOppositeCollinear) {
+  EditablePath path({EditableSubpath{
+      .anchors = {WithHandles(Vector2d(10, 10), Vector2d(0, 10), Vector2d(20, 10))}}});
+
+  EXPECT_TRUE(path.moveHandle(Ref(0, 0), EditableHandleSide::In, Vector2d(10, 30), 7.0));
+  EXPECT_THAT(path.anchor(Ref(0, 0)),
+              CoincidesWith(WithHandles(Vector2d(10, 10), Vector2d(10, 30), Vector2d(10, 3))));
+  EXPECT_FALSE(path.moveHandle(Ref(0, 0), EditableHandleSide::In, Vector2d(10, 30), 7.0));
+}
+
+TEST(EditablePathTest, MoveHandleOntoAnchorDoesNotTurnOpposite) {
+  EditablePath path({EditableSubpath{
+      .anchors = {WithHandles(Vector2d(10, 10), Vector2d(0, 10), Vector2d(20, 10))}}});
+
+  EXPECT_TRUE(path.moveHandle(Ref(0, 0), EditableHandleSide::Out, Vector2d(10, 10), 10.0));
+  EXPECT_THAT(path.anchor(Ref(0, 0)),
+              CoincidesWith(WithHandles(Vector2d(10, 10), Vector2d(0, 10), Vector2d(10, 10))));
+}
+
+}  // namespace
+}  // namespace donner::editor
