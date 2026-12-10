@@ -4241,6 +4241,40 @@ TEST(EditorShellTest, PenEscapeAfterToolSwitchDiscardsSingleAnchorDraft) {
             std::string_view::npos);
 }
 
+// Leaving the pen discards a single-anchor draft immediately, so no one-point path survives the
+// switch even without Escape.
+TEST(EditorShellTest, SwitchingAwayFromPenDiscardsSingleAnchorDraft) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsPen(shell));
+  shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
+      .documentPoint = Vector2d(5.0, 6.0),
+      .leftMouseDown = true,
+      .leftMousePressed = true,
+  });
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+  shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
+      .documentPoint = Vector2d(5.0, 6.0),
+      .leftMouseReleased = true,
+  });
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+  ASSERT_TRUE(EditorShellTestAccess::PenToolIsDrafting(shell));
+
+  DriveGlobalShortcut(shell, {ImGuiKey_V});
+
+  EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsSelect(shell));
+  EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
+  EXPECT_EQ(EditorShellTestAccess::App(shell).document().document().source().find("<path"),
+            std::string_view::npos);
+}
+
 TEST(EditorShellTest, ReplayActionCommitPenPathCommitsDraftPathInPlace) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {

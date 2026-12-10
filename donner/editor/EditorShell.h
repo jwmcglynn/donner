@@ -809,6 +809,8 @@ private:
   /// Make @p tool the active tool, finishing any session of the tool it replaces. Toolbar
   /// clicks, single-key shortcuts and replayed tool switches all activate tools through here.
   void activateTool(ToolId tool);
+  /// Commit the pen's open path, or discard a draft too short to commit, when leaving the pen.
+  void finishPenDraft();
   void handleToolShortcuts(bool sourcePaneFocused, bool anyPopupOpen, bool commandDown);
   /// The `Tool` object that receives @p tool's pointer events, or null for a tool the shell
   /// implements itself.
