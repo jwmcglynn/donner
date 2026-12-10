@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstddef>
+#include <ostream>
 #include <span>
 #include <utility>
 #include <vector>
@@ -222,6 +223,12 @@ struct CurveNearestPoint {
   double t = 0.0;                         //!< Curve parameter of the nearest point, in [0, 1].
   Vector2d point = Vector2d::Zero();      //!< Position of the nearest point on the curve.
   double distanceSquared = 0.0;           //!< Squared distance from the query to \c point.
+
+  /// Ostream output operator for test diagnostics.
+  friend std::ostream& operator<<(std::ostream& os, const CurveNearestPoint& nearest) {
+    return os << "CurveNearestPoint(t=" << nearest.t << ", point=" << nearest.point
+              << ", distanceSquared=" << nearest.distanceSquared << ")";
+  }
 };
 
 /**
