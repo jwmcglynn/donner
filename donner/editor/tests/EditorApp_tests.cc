@@ -4613,6 +4613,22 @@ TEST(EditorAppTest, AddLayerChargesSelectorIdsToTheReferenceScan) {
   }
 }
 
+TEST(EditorAppTest, AddLayerSkipsIdsThatIdAttributeSelectorsName) {
+  // `[id="x"]` names an id as surely as `#x` does; with the `i` flag it names every case variant.
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        [id="layer-1"] { display: none }
+        rect[id=layer-2] { fill: red }
+        [id="LAYER-3" i] { fill: blue }
+      </style>
+    </svg>)svg"));
+  const std::optional<svg::SVGElement> layer = app.addLayer();
+  ASSERT_TRUE(layer.has_value());
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_EQ(layer->id(), "layer-4");
+}
+
 TEST(EditorAppTest, AddLayerIsNotRefusedForLargePathData) {
   // Path data never holds a reference, so it does not count toward the attribute byte limit.
   std::string svg =
