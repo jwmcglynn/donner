@@ -123,8 +123,7 @@ bool CssAttributeNamesRemovedId(const xml::XMLQualifiedNameRef& name, std::strin
 }
 
 /// Whether one of @p element's attributes references a removed id.
-bool AttributesNameRemovedId(const svg::SVGElement& element, const IdSet& ids,
-                             ScanBudget& budget) {
+bool AttributesNameRemovedId(const svg::SVGElement& element, const IdSet& ids, ScanBudget& budget) {
   for (const xml::XMLQualifiedNameRef& name : element.attributes()) {
     const std::optional<RcString> value = element.getAttribute(name);
     if (!value.has_value() || !budget.chargeBytes(value->size())) {
@@ -177,7 +176,8 @@ bool UninheritedReferencesNameRemovedId(const svg::PropertyRegistry& style, cons
   if (NamesRemovedId(ReferenceFragment(style.mask.get()), ids)) {
     return true;
   }
-  for (const svg::FilterEffect& effect : style.filter.get().value_or(std::vector<svg::FilterEffect>{})) {
+  for (const svg::FilterEffect& effect :
+       style.filter.get().value_or(std::vector<svg::FilterEffect>{})) {
     if (const auto* reference = std::get_if<svg::FilterEffect::ElementReference>(&effect.value);
         reference != nullptr && NamesRemovedId(reference->reference.fragment(), ids)) {
       return true;
@@ -194,8 +194,8 @@ bool ComputedStyleNamesRemovedId(const svg::SVGElement& element, const IdSet& id
     return true;
   }
   const std::optional<svg::SVGElement> parent = element.parentElement();
-  const svg::PropertyRegistry* parentStyle = parent.has_value() ? &parent->getComputedStyle()
-                                                                : nullptr;
+  const svg::PropertyRegistry* parentStyle =
+      parent.has_value() ? &parent->getComputedStyle() : nullptr;
   const auto inherited = [parentStyle](auto member) -> std::string_view {
     return parentStyle != nullptr ? member(*parentStyle) : std::string_view();
   };
@@ -229,7 +229,8 @@ std::size_t CountReferencingElements(const svg::SVGElement& documentRoot,
     if (removedRoots.contains(element.entity())) {
       continue;
     }
-    if (AttributesNameRemovedId(element, ids, budget) || ComputedStyleNamesRemovedId(element, ids)) {
+    if (AttributesNameRemovedId(element, ids, budget) ||
+        ComputedStyleNamesRemovedId(element, ids)) {
       ++count;
     }
     for (std::optional<svg::SVGElement> child = element.firstChild(); child.has_value();

@@ -430,11 +430,11 @@ TEST(EditorControlSessionTest, LayerCommandDeleteAsksBeforeDeletingAReferencedEl
   EXPECT_TRUE(ask.body["dependents"].value("complete", false));
   EXPECT_EQ(SessionSource(session), sourceBefore);
 
-  ToolCallResult confirmed = session.handleToolCall(
-      "layer_command", json{{"action", "delete"},
-                            {"selector", "#Target"},
-                            {"confirm_dependents", true},
-                            {"render", false}});
+  ToolCallResult confirmed =
+      session.handleToolCall("layer_command", json{{"action", "delete"},
+                                                   {"selector", "#Target"},
+                                                   {"confirm_dependents", true},
+                                                   {"render", false}});
   ASSERT_TRUE(confirmed.body.value("ok", false)) << confirmed.body.dump(2);
   EXPECT_EQ(confirmed.body.value("status", ""), "applied");
   EXPECT_EQ(SessionSource(session).find(R"(id="Target")"), std::string::npos);
@@ -490,10 +490,10 @@ TEST(EditorControlSessionTest, LayerCommandRejectsBadArguments) {
   EditorControlSession session;
   LoadLayerCommandScene(session);
 
-  EXPECT_FALSE(session.handleToolCall("layer_command", json{{"action", "explode"}})
-                   .body.value("ok", true));
-  EXPECT_FALSE(session.handleToolCall("layer_command", json{{"action", "delete"}})
-                   .body.value("ok", true))
+  EXPECT_FALSE(
+      session.handleToolCall("layer_command", json{{"action", "explode"}}).body.value("ok", true));
+  EXPECT_FALSE(
+      session.handleToolCall("layer_command", json{{"action", "delete"}}).body.value("ok", true))
       << "delete needs a selector";
   EXPECT_FALSE(
       session.handleToolCall("layer_command", json{{"action", "duplicate"}, {"selector", "#nope"}})

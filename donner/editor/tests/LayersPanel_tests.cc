@@ -2797,8 +2797,7 @@ TEST(LayersPanelEditTest, DeleteOfAReferencedElementAsksFirstAndCancelKeepsEvery
   const std::string sourceBefore(app.document().document().source());
   ClickRow(panel, app, "target");
 
-  EXPECT_EQ(panel.requestDeleteSelection(app),
-            LayersPanel::DeleteRequestResult::NeedsConfirmation);
+  EXPECT_EQ(panel.requestDeleteSelection(app), LayersPanel::DeleteRequestResult::NeedsConfirmation);
   ASSERT_TRUE(panel.pendingDeletePrompt().has_value());
   EXPECT_EQ(panel.pendingDeletePrompt()->dependents,
             (ElementDependents{.count = 2, .complete = true}));
@@ -2819,8 +2818,7 @@ TEST(LayersPanelEditTest, ConfirmingTheDependentPromptDeletesAsOneUndoStep) {
   panel.refreshSnapshot(app);
   const std::string sourceBefore(app.document().document().source());
   ClickRow(panel, app, "target");
-  ASSERT_EQ(panel.requestDeleteSelection(app),
-            LayersPanel::DeleteRequestResult::NeedsConfirmation);
+  ASSERT_EQ(panel.requestDeleteSelection(app), LayersPanel::DeleteRequestResult::NeedsConfirmation);
 
   EXPECT_TRUE(panel.confirmPendingDelete(app));
   EXPECT_FALSE(panel.pendingDeletePrompt().has_value());
@@ -2853,8 +2851,7 @@ TEST(LayersPanelEditTest, ConfirmDoesNothingWhenTheSelectionChangedSinceThePromp
   panel.refreshSnapshot(app);
   const std::string sourceBefore(app.document().document().source());
   ClickRow(panel, app, "target");
-  ASSERT_EQ(panel.requestDeleteSelection(app),
-            LayersPanel::DeleteRequestResult::NeedsConfirmation);
+  ASSERT_EQ(panel.requestDeleteSelection(app), LayersPanel::DeleteRequestResult::NeedsConfirmation);
   ClickRow(panel, app, "free");
 
   EXPECT_FALSE(panel.confirmPendingDelete(app));
@@ -2871,8 +2868,7 @@ TEST(LayersPanelEditTest, DependentPromptSaysWhenTheCountCouldNotFinish) {
   panel.setDependentScanLimits(DependentScanLimits{.maxElements = 3});
   ClickRow(panel, app, "free");
 
-  EXPECT_EQ(panel.requestDeleteSelection(app),
-            LayersPanel::DeleteRequestResult::NeedsConfirmation)
+  EXPECT_EQ(panel.requestDeleteSelection(app), LayersPanel::DeleteRequestResult::NeedsConfirmation)
       << "an unfinished count asks even when it found nothing yet";
   ASSERT_TRUE(panel.pendingDeletePrompt().has_value());
   EXPECT_FALSE(panel.pendingDeletePrompt()->dependents.complete);
@@ -2985,8 +2981,7 @@ TEST(LayersPanelEditTest, GroupAndUngroupRouteThroughTheEditorCommands) {
   const std::string sourceBefore(app.document().document().source());
 
   ClickRow(panel, app, "a");
-  EXPECT_FALSE(LayersPanel::selectionActions(app).group.canApply)
-      << "one element is not groupable";
+  EXPECT_FALSE(LayersPanel::selectionActions(app).group.canApply) << "one element is not groupable";
   EXPECT_FALSE(panel.handleGroupSelection(app, /*ungroup=*/false));
 
   ClickRow(panel, app, "b", {.ctrl = true});
@@ -3144,9 +3139,9 @@ TEST_F(LayersPanelImGuiTest, FooterButtonsSitOnTheSpacingGridAndShowDisabledStat
   ImGui::NewFrame();
   ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
   ImGui::SetNextWindowSize(ImVec2(300, 250), ImGuiCond_Always);
-  ImGui::Begin("##layers_compact_test", nullptr,
-               ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                   ImGuiWindowFlags_NoSavedSettings);
+  ImGui::Begin(
+      "##layers_compact_test", nullptr,
+      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings);
   panel.render(&app, {}, {}, /*minimumInteractionHeight=*/44.0f);
   ImGui::End();
   ImGui::Render();

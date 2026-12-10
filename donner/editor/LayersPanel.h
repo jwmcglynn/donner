@@ -61,8 +61,8 @@ struct LayersLockedRejectionFlash {
 };
 
 /// Every affordance icon (row visible/hidden and locked/unlocked, footer New
-/// Layer and Delete) the panel can draw, for the shell's startup prewarm batch. The visible and unlocked masks
-/// are on screen from the first frame; the toggled states cost nothing extra to
+/// Layer and Delete) the panel can draw, for the shell's startup prewarm batch. The visible and
+/// unlocked masks are on screen from the first frame; the toggled states cost nothing extra to
 /// rasterize in the same batch and keep the first toggle from stalling on a
 /// readback.
 [[nodiscard]] std::vector<EmbeddedSvgIconRequest> LayersPanelIconPrewarmRequests();
@@ -338,8 +338,8 @@ public:
 
   /// Screen-space layout of the footer buttons from the most recent \ref render.
   struct FooterLayout {
-    Box2d addLayerButton;     ///< Bounds of the New Layer button.
-    Box2d deleteButton;       ///< Bounds of the Delete button.
+    Box2d addLayerButton;          ///< Bounds of the New Layer button.
+    Box2d deleteButton;            ///< Bounds of the Delete button.
     bool addLayerEnabled = false;  ///< Whether New Layer was enabled.
     bool deleteEnabled = false;    ///< Whether Delete was enabled.
   };

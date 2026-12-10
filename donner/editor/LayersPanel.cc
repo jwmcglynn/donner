@@ -869,16 +869,15 @@ void LayersPanel::renderFooter(EditorApp* liveApp, const IconTextureProvider& ic
     const ImVec2 buttonMin = ImGui::GetCursorScreenPos();
     bounds = Box2d::FromXYWH(buttonMin.x, buttonMin.y, buttonSize.x, buttonSize.y);
     ImGui::BeginDisabled(!enabled);
-    const bool clicked = DrawIconButtonSized(id, icon, iconTextureProvider, buttonSize,
-                                             kFooterIconSize,
-                                             enabled ? theme.textPrimary : theme.textDisabled);
+    const bool clicked =
+        DrawIconButtonSized(id, icon, iconTextureProvider, buttonSize, kFooterIconSize,
+                            enabled ? theme.textPrimary : theme.textDisabled);
     if (enabled && (ImGui::IsItemHovered() || ImGui::IsItemActive())) {
-      drawList->AddRectFilled(buttonMin,
-                              ImVec2(buttonMin.x + buttonSize.x, buttonMin.y + buttonSize.y),
-                              ImGui::GetColorU32(ImGui::IsItemActive() ? ImGuiCol_ButtonActive
-                                                                       : ImGuiCol_ButtonHovered,
-                                                 0.6f),
-                              theme.radiusControl);
+      drawList->AddRectFilled(
+          buttonMin, ImVec2(buttonMin.x + buttonSize.x, buttonMin.y + buttonSize.y),
+          ImGui::GetColorU32(ImGui::IsItemActive() ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered,
+                             0.6f),
+          theme.radiusControl);
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -892,10 +891,11 @@ void LayersPanel::renderFooter(EditorApp* liveApp, const IconTextureProvider& ic
     std::ignore = handleAddLayer(*liveApp);
   }
   ImGui::SameLine(0.0f, theme.space1);
-  if (drawFooterButton("Delete selection##layers_footer_delete", LayerAffordanceIcon::Delete,
-                       layout.deleteEnabled,
-                       layout.deleteEnabled ? "Delete selection (Delete)" : "Select a layer to delete",
-                       layout.deleteButton)) {
+  if (drawFooterButton(
+          "Delete selection##layers_footer_delete", LayerAffordanceIcon::Delete,
+          layout.deleteEnabled,
+          layout.deleteEnabled ? "Delete selection (Delete)" : "Select a layer to delete",
+          layout.deleteButton)) {
     std::ignore = requestDeleteSelection(*liveApp);
   }
   footerLayout_ = layout;
@@ -910,9 +910,9 @@ void LayersPanel::renderDeletePrompt(EditorApp* liveApp) {
     ImGui::OpenPopup(kDeletePromptId);
     deletePromptPopupOpened_ = true;
   }
-  if (!ImGui::BeginPopupModal(kDeletePromptId, nullptr,
-                              ImGuiWindowFlags_AlwaysAutoResize |
-                                  ImGuiWindowFlags_NoSavedSettings)) {
+  if (!ImGui::BeginPopupModal(
+          kDeletePromptId, nullptr,
+          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
     // Closed by something other than its buttons (for example a focus change): the question is
     // still unanswered, so open it again next frame.
     deletePromptPopupOpened_ = false;
