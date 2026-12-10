@@ -1822,17 +1822,13 @@ std::optional<svg::SVGElement> ScopeChildHolding(const svg::SVGElement& element,
   return std::nullopt;
 }
 
-/// An id of the form `layer-N` that no element of the document uses. `N` starts one past the
-/// number of `<g>` children of \p scopeRoot, so a new layer reads as the next one in the list.
-std::string UniqueLayerId(const svg::SVGElement& documentRoot, const svg::SVGElement& scopeRoot) {
-  std::vector<svg::SVGElement> all;
-  CollectElements(documentRoot, all);
-  std::unordered_set<std::string> ids;
-  for (const svg::SVGElement& element : all) {
-    if (const RcString id = element.id(); !id.empty()) {
-      ids.insert(std::string(id.str()));
-    }
-  }
+/// An id of the form `layer-N` that no element of the document defines and no reference or
+/// stylesheet selector names. `N` starts one past the number of `<g>` children of \p scopeRoot, so
+/// a new layer reads as the next one in the list.
+std::string UniqueLayerId(const svg::SVGDocument& document, const svg::SVGElement& scopeRoot) {
+  // A dangling reference or a stylesheet selector that names a candidate would capture the new
+  // layer, so those ids are taken too.
+  const ReferencedIds taken = CollectReferencedIds(document);
   std::size_t layerCount = 0;
   for (std::optional<svg::SVGElement> child = scopeRoot.firstChild(); child.has_value();
        child = child->nextSibling()) {
@@ -1842,7 +1838,7 @@ std::string UniqueLayerId(const svg::SVGElement& documentRoot, const svg::SVGEle
   }
   for (std::size_t n = layerCount + 1u;; ++n) {
     std::string candidate = "layer-" + std::to_string(n);
-    if (!ids.contains(candidate)) {
+    if (!taken.names(candidate)) {
       return candidate;
     }
   }
@@ -2155,7 +2151,7 @@ std::optional<svg::SVGElement> EditorApp::addLayer() {
     }
   }
 
-  const std::string layerId = UniqueLayerId(document.svgElement(), scopeRoot);
+  const std::string layerId = UniqueLayerId(document, scopeRoot);
   svg::SVGGElement layer = svg::SVGGElement::Create(document);
   recordDocumentSourceUndoOnNextFlush("New layer", scopeRoot, std::string(document.source()),
                                       /*preserveSelection=*/true);

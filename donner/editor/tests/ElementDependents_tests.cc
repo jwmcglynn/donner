@@ -105,6 +105,41 @@ TEST(ElementDependentsTest, InheritedPaintCountsOnlyWhereItIsSpecified) {
   EXPECT_EQ(DependentsOf(kSvg, {"#g"}), Complete(1u));
 }
 
+TEST(ElementDependentsTest, FeImageTextPathAndGradientTemplateHrefsCount) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <rect id="source" width="10" height="10"/>
+        <path id="arc" d="M0 10 Q50 0 100 10"/>
+        <linearGradient id="base"><stop offset="0" stop-color="red"/></linearGradient>
+        <filter id="blend"><feImage href="#source"/></filter>
+        <linearGradient id="derived" href="#base"/>
+      </defs>
+      <text><textPath href="#arc">along</textPath></text>
+    </svg>)svg";
+  EXPECT_EQ(DependentsOf(kSvg, {"#source"}), Complete(1u)) << "the feImage";
+  EXPECT_EQ(DependentsOf(kSvg, {"#arc"}), Complete(1u)) << "the textPath";
+  EXPECT_EQ(DependentsOf(kSvg, {"#base"}), Complete(1u)) << "the gradient that templates it";
+}
+
+TEST(ElementDependentsTest, AnimationSyncbaseAndEventBaseIdsCount) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="target" width="10" height="10">
+        <animate id="first" attributeName="x" to="5" dur="1s"/>
+      </rect>
+      <rect width="10" height="10">
+        <animate attributeName="x" to="5" dur="1s" begin="first.end"/>
+        <animate attributeName="y" to="5" dur="1s" begin="2s" end="target.click + 1s"/>
+        <set attributeName="fill" to="red" begin="first.repeat(2); 3s"/>
+        <animate attributeName="width" to="5" dur="1s" begin="4s"/>
+      </rect>
+    </svg>)svg";
+  EXPECT_EQ(DependentsOf(kSvg, {"#first"}), Complete(2u))
+      << "the begin syncbase and the repeat syncbase; a plain offset names nothing";
+  EXPECT_EQ(DependentsOf(kSvg, {"#target"}), Complete(1u)) << "the event-base end";
+}
+
 TEST(ElementDependentsTest, AnElementWithSeveralReferencesCountsOnce) {
   constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
@@ -164,6 +199,17 @@ TEST(ElementDependentsTest, ExceedingTheAttributeByteLimitReportsAnIncompleteCou
       <use href="#a"/>
     </svg>)svg";
   EXPECT_THAT(DependentsOf(kSvg, {"#a"}, {.maxAttributeBytes = 4}),
+              ::testing::Field("complete", &ElementDependents::complete, false));
+}
+
+TEST(ElementDependentsTest, ExceedingTheCssComponentLimitReportsAnIncompleteCount) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <linearGradient id="a"><stop offset="0" stop-color="red"/></linearGradient>
+      <rect width="10" height="10" style="stroke-width: 2; fill: url(#a)"/>
+    </svg>)svg";
+  EXPECT_EQ(DependentsOf(kSvg, {"#a"}), Complete(1u));
+  EXPECT_THAT(DependentsOf(kSvg, {"#a"}, {.maxCssComponents = 1}),
               ::testing::Field("complete", &ElementDependents::complete, false));
 }
 

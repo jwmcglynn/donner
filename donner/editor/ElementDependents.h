@@ -7,9 +7,14 @@
 #include <cstddef>
 #include <ostream>
 #include <span>
+#include <string>
+#include <string_view>
+#include <unordered_set>
+#include <vector>
 
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGStyleElement.h"
 
 namespace donner::editor {
 
@@ -45,14 +50,18 @@ std::ostream& operator<<(std::ostream& os, const ElementDependents& dependents);
  *
  * References are read from the parsed DOM and the computed style, never by searching raw text:
  * - `href` and `xlink:href` fragments, which covers `<use>` targets, gradient and pattern
- *   templates, and animation targets.
+ *   templates, `<feImage>` and `<textPath>` sources, and animation targets.
+ * - Syncbase and event-base ids in animation `begin` and `end` lists (`other.end`,
+ *   `other.click`), read with the engine's timing-list parser.
  * - CSS `url(#id)` values in presentation attributes and the `style` attribute, parsed with the
  *   CSS value parser, which covers paint servers, clip paths, masks, markers and filters.
  * - The computed `fill`, `stroke`, `clip-path`, `mask`, `marker-*` and `filter` references, which
  *   adds references that come from stylesheet rules. An inherited value counts once, on the
  *   element where it differs from its parent.
  *
- * Each dependent element counts once, however many references it holds.
+ * Each dependent element counts once, however many references it holds. Animation value lists
+ * (`values`, `from`, `to`, `by`) that hold `url(#id)` are not read: the engine keeps them as
+ * unparsed text, and this scan does not search raw text.
  *
  * @param document Document that owns every element in @p removed.
  * @param removed Roots of the subtrees that would be removed.
@@ -61,5 +70,31 @@ std::ostream& operator<<(std::ostream& os, const ElementDependents& dependents);
 [[nodiscard]] ElementDependents CountElementDependents(const svg::SVGDocument& document,
                                                        std::span<const svg::SVGElement> removed,
                                                        const DependentScanLimits& limits = {});
+
+/// Every id a document defines or references, from \ref CollectReferencedIds.
+struct ReferencedIds {
+  /// Ids that an element defines, or that a reference names whether or not anything defines it.
+  std::unordered_set<std::string> ids;
+  /// The document's `<style>` elements, asked about selector ids by \ref names.
+  std::vector<svg::SVGStyleElement> stylesheets;
+  /// False when a \ref DependentScanLimits limit stopped the scan, so \ref ids may be missing
+  /// some ids.
+  bool complete = true;
+
+  /// Whether @p id is defined, referenced, or named by a stylesheet selector (`#id`), so a new
+  /// element given that id would capture something that does not mean it.
+  [[nodiscard]] bool names(std::string_view id) const;
+};
+
+/**
+ * Collect every id @p document defines or references, through the same parsed DOM and computed
+ * style references \ref CountElementDependents reads, including references whose target does not
+ * exist. Used to pick a fresh id that no dangling reference or selector already names.
+ *
+ * @param document Document to scan.
+ * @param limits Work limits for the scan.
+ */
+[[nodiscard]] ReferencedIds CollectReferencedIds(const svg::SVGDocument& document,
+                                                 const DependentScanLimits& limits = {});
 
 }  // namespace donner::editor

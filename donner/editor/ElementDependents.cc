@@ -1,8 +1,11 @@
 #include "donner/editor/ElementDependents.h"
 
+#include <algorithm>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_set>
 #include <variant>
 #include <vector>
@@ -12,6 +15,8 @@
 #include "donner/css/parser/DeclarationListParser.h"
 #include "donner/css/parser/ValueParser.h"
 #include "donner/editor/CssSourceReference.h"
+#include "donner/svg/SVGStyleElement.h"
+#include "donner/svg/components/animation/AnimationTimeline.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::editor {
@@ -62,87 +67,99 @@ bool NamesRemovedId(std::string_view fragment, const IdSet& ids) {
   return !fragment.empty() && ids.contains(std::string(fragment));
 }
 
-/// Collect the ids of every element in the subtree rooted at @p root.
-void CollectSubtreeIds(const svg::SVGElement& root, IdSet& ids, ScanBudget& budget) {
-  std::vector<svg::SVGElement> stack{root};
-  while (!stack.empty() && budget.chargeElement()) {
-    const svg::SVGElement element = stack.back();
-    stack.pop_back();
-    if (const RcString id = element.id(); !id.empty()) {
-      ids.insert(std::string(id.str()));
-    }
-    for (std::optional<svg::SVGElement> child = element.firstChild(); child.has_value();
-         child = child->nextSibling()) {
-      stack.push_back(*child);
+/// Called with each id a reference names. Returns false to stop the walk.
+using FragmentVisitor = std::function<bool(std::string_view fragment)>;
+
+/// Visit the fragment of an `href` value that is a same-document reference.
+/// @return false if @p visit stopped the walk.
+bool VisitHrefFragment(std::string_view value, const FragmentVisitor& visit) {
+  const std::string_view trimmed = StringUtils::TrimWhitespace(value);
+  return trimmed.size() <= 1u || trimmed.front() != '#' || visit(trimmed.substr(1));
+}
+
+/// Visit the syncbase and event-base element ids of a `begin` or `end` timing list, read with the
+/// engine's timing-list parser. @return false if @p visit stopped the walk.
+bool VisitTimingFragments(std::string_view value, const FragmentVisitor& visit) {
+  const std::optional<std::vector<svg::components::AnimationTimeSpecifier>> specifiers =
+      svg::components::ParseAnimationTimeList(value);
+  if (!specifiers.has_value()) {
+    return true;
+  }
+  for (const svg::components::AnimationTimeSpecifier& specifier : *specifiers) {
+    if (!specifier.sourceId.empty() && !visit(specifier.sourceId)) {
+      return false;
     }
   }
+  return true;
 }
 
-/// Whether an `href` value is a same-document fragment that names a removed id.
-bool HrefNamesRemovedId(std::string_view value, const IdSet& ids) {
-  const std::string_view trimmed = StringUtils::TrimWhitespace(value);
-  return trimmed.size() > 1u && trimmed.front() == '#' && NamesRemovedId(trimmed.substr(1), ids);
-}
-
-/// Whether parsed CSS component values hold a `url(#id)` that names a removed id.
-bool CssValuesNameRemovedId(std::span<const css::ComponentValue> values, std::string_view cssText,
-                            const IdSet& ids, ScanBudget& budget) {
-  bool found = false;
+/// Visit every `url(#id)` fragment in parsed CSS component values.
+/// @return false if @p visit stopped the walk.
+bool VisitCssValueFragments(std::span<const css::ComponentValue> values, std::string_view cssText,
+                            const FragmentVisitor& visit, ScanBudget& budget) {
+  bool stopped = false;
   const CssSourceReferenceHooks hooks{.consume = [&budget] { return budget.chargeCssComponent(); }};
   VisitCssSourceReferences(
       values, cssText,
       [&](const CssSourceReference& reference) {
-        if (reference.kind == CssSourceReference::Kind::FragmentUrl &&
-            NamesRemovedId(reference.name, ids)) {
-          found = true;
+        if (reference.kind == CssSourceReference::Kind::FragmentUrl && !visit(reference.name)) {
+          stopped = true;
           return false;
         }
         return true;
       },
       {}, hooks);
-  return found;
+  return !stopped;
 }
 
-/// Whether a `style` attribute or presentation attribute value references a removed id.
-bool CssAttributeNamesRemovedId(const xml::XMLQualifiedNameRef& name, std::string_view value,
-                                const IdSet& ids, ScanBudget& budget) {
+/// Visit the `url(#id)` fragments of a `style` attribute or presentation attribute value.
+/// @return false if @p visit stopped the walk.
+bool VisitCssAttributeFragments(const xml::XMLQualifiedNameRef& name, std::string_view value,
+                                const FragmentVisitor& visit, ScanBudget& budget) {
   // Every CSS reference is a function, so a value without '(' cannot hold one.
   if (value.find('(') == std::string_view::npos) {
-    return false;
+    return true;
   }
-  if (name.name == "style") {
-    for (const css::Declaration& declaration :
-         css::parser::DeclarationListParser::ParseOnlyDeclarations(value)) {
-      if (CssValuesNameRemovedId(declaration.values, value, ids, budget)) {
-        return true;
-      }
+  if (name.name != "style") {
+    return VisitCssValueFragments(css::parser::ValueParser::Parse(value), value, visit, budget);
+  }
+  for (const css::Declaration& declaration :
+       css::parser::DeclarationListParser::ParseOnlyDeclarations(value)) {
+    if (!VisitCssValueFragments(declaration.values, value, visit, budget)) {
+      return false;
     }
-    return false;
   }
-  return CssValuesNameRemovedId(css::parser::ValueParser::Parse(value), value, ids, budget);
+  return true;
 }
 
-/// Whether one of @p element's attributes references a removed id.
-bool AttributesNameRemovedId(const svg::SVGElement& element, const IdSet& ids, ScanBudget& budget) {
+/// Visit the ids one attribute names. @return false if @p visit stopped the walk.
+bool VisitAttributeFragments(const xml::XMLQualifiedNameRef& name, std::string_view value,
+                             const FragmentVisitor& visit, ScanBudget& budget) {
+  if (name.name == "href") {
+    return VisitHrefFragment(value, visit);
+  }
+  if (!name.namespacePrefix.empty()) {
+    return true;
+  }
+  if (name.name == "begin" || name.name == "end") {
+    return VisitTimingFragments(value, visit);
+  }
+  const bool cssAttribute =
+      name.name == "style" || svg::PropertyRegistry::isPresentationAttributeName(name.name);
+  return !cssAttribute || VisitCssAttributeFragments(name, value, visit, budget);
+}
+
+/// Visit the ids @p element's attributes name. @return false if @p visit stopped the walk.
+bool VisitElementAttributeFragments(const svg::SVGElement& element, const FragmentVisitor& visit,
+                                    ScanBudget& budget) {
   for (const xml::XMLQualifiedNameRef& name : element.attributes()) {
     const std::optional<RcString> value = element.getAttribute(name);
-    if (!value.has_value() || !budget.chargeBytes(value->size())) {
-      continue;
-    }
-    if (name.name == "href") {
-      if (HrefNamesRemovedId(value->str(), ids)) {
-        return true;
-      }
-      continue;
-    }
-    const bool cssAttribute =
-        name.namespacePrefix.empty() &&
-        (name.name == "style" || svg::PropertyRegistry::isPresentationAttributeName(name.name));
-    if (cssAttribute && CssAttributeNamesRemovedId(name, value->str(), ids, budget)) {
-      return true;
+    if (value.has_value() && budget.chargeBytes(value->size()) &&
+        !VisitAttributeFragments(name, value->str(), visit, budget)) {
+      return false;
     }
   }
-  return false;
+  return true;
 }
 
 /// The fragment of a paint reference, or empty when the paint is not a reference.
@@ -158,63 +175,88 @@ std::string_view ReferenceFragment(const std::optional<svg::Reference>& referenc
   return reference.has_value() ? reference->fragment() : std::string_view();
 }
 
-/// Whether an inherited reference was specified on this element rather than inherited: it names a
-/// removed id and differs from the parent's computed value.
-bool SpecifiedHereNamesRemovedId(std::string_view own, std::string_view inherited,
-                                 const IdSet& ids) {
-  return own != inherited && NamesRemovedId(own, ids);
+/// Visit @p fragment unless it is empty. @return false if @p visit stopped the walk.
+bool VisitNonEmpty(std::string_view fragment, const FragmentVisitor& visit) {
+  return fragment.empty() || visit(fragment);
 }
 
-/// Whether a non-inherited computed reference (`clip-path`, `mask`, `filter`) names a removed id.
-bool UninheritedReferencesNameRemovedId(const svg::PropertyRegistry& style, const IdSet& ids) {
+/// Visit the non-inherited computed references (`clip-path`, `mask`, `filter`).
+/// @return false if @p visit stopped the walk.
+bool VisitUninheritedReferences(const svg::PropertyRegistry& style, const FragmentVisitor& visit) {
   if (const std::optional<svg::ClipPath> clip = style.clipPath.get(); clip.has_value()) {
     if (const auto* reference = std::get_if<svg::Reference>(&clip->value);
-        reference != nullptr && NamesRemovedId(reference->fragment(), ids)) {
-      return true;
+        reference != nullptr && !VisitNonEmpty(reference->fragment(), visit)) {
+      return false;
     }
   }
-  if (NamesRemovedId(ReferenceFragment(style.mask.get()), ids)) {
-    return true;
+  if (!VisitNonEmpty(ReferenceFragment(style.mask.get()), visit)) {
+    return false;
   }
   for (const svg::FilterEffect& effect :
        style.filter.get().value_or(std::vector<svg::FilterEffect>{})) {
     if (const auto* reference = std::get_if<svg::FilterEffect::ElementReference>(&effect.value);
-        reference != nullptr && NamesRemovedId(reference->reference.fragment(), ids)) {
-      return true;
+        reference != nullptr && !VisitNonEmpty(reference->reference.fragment(), visit)) {
+      return false;
     }
   }
-  return false;
+  return true;
 }
 
-/// Whether @p element's computed style references a removed id, counting an inherited reference
-/// only where it is specified.
-bool ComputedStyleNamesRemovedId(const svg::SVGElement& element, const IdSet& ids) {
+/// Visit the ids @p element's computed style references, taking an inherited reference only where
+/// it differs from the parent's, so it is visited once. @return false if @p visit stopped the walk.
+bool VisitComputedStyleFragments(const svg::SVGElement& element, const FragmentVisitor& visit) {
   const svg::PropertyRegistry& style = element.getComputedStyle();
-  if (UninheritedReferencesNameRemovedId(style, ids)) {
-    return true;
+  if (!VisitUninheritedReferences(style, visit)) {
+    return false;
   }
   const std::optional<svg::SVGElement> parent = element.parentElement();
   const svg::PropertyRegistry* parentStyle =
       parent.has_value() ? &parent->getComputedStyle() : nullptr;
-  const auto inherited = [parentStyle](auto member) -> std::string_view {
-    return parentStyle != nullptr ? member(*parentStyle) : std::string_view();
+  using Accessor = std::string_view (*)(const svg::PropertyRegistry&);
+  static constexpr Accessor kInheritedReferences[] = {
+      [](const svg::PropertyRegistry& s) { return PaintFragment(s.fill.get()); },
+      [](const svg::PropertyRegistry& s) { return PaintFragment(s.stroke.get()); },
+      [](const svg::PropertyRegistry& s) { return ReferenceFragment(s.markerStart.get()); },
+      [](const svg::PropertyRegistry& s) { return ReferenceFragment(s.markerMid.get()); },
+      [](const svg::PropertyRegistry& s) { return ReferenceFragment(s.markerEnd.get()); },
   };
-  const auto fill = [](const svg::PropertyRegistry& s) { return PaintFragment(s.fill.get()); };
-  const auto stroke = [](const svg::PropertyRegistry& s) { return PaintFragment(s.stroke.get()); };
-  const auto markerStart = [](const svg::PropertyRegistry& s) {
-    return ReferenceFragment(s.markerStart.get());
-  };
-  const auto markerMid = [](const svg::PropertyRegistry& s) {
-    return ReferenceFragment(s.markerMid.get());
-  };
-  const auto markerEnd = [](const svg::PropertyRegistry& s) {
-    return ReferenceFragment(s.markerEnd.get());
-  };
-  return SpecifiedHereNamesRemovedId(fill(style), inherited(fill), ids) ||
-         SpecifiedHereNamesRemovedId(stroke(style), inherited(stroke), ids) ||
-         SpecifiedHereNamesRemovedId(markerStart(style), inherited(markerStart), ids) ||
-         SpecifiedHereNamesRemovedId(markerMid(style), inherited(markerMid), ids) ||
-         SpecifiedHereNamesRemovedId(markerEnd(style), inherited(markerEnd), ids);
+  for (const Accessor accessor : kInheritedReferences) {
+    const std::string_view own = accessor(style);
+    const std::string_view inherited = parentStyle != nullptr ? accessor(*parentStyle) : "";
+    if (own != inherited && !VisitNonEmpty(own, visit)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Visit every id @p element references, through its attributes and its computed style.
+/// @return false if @p visit stopped the walk.
+bool VisitElementFragments(const svg::SVGElement& element, const FragmentVisitor& visit,
+                           ScanBudget& budget) {
+  return VisitElementAttributeFragments(element, visit, budget) &&
+         VisitComputedStyleFragments(element, visit);
+}
+
+/// Push @p element's children onto @p stack.
+void PushChildren(const svg::SVGElement& element, std::vector<svg::SVGElement>& stack) {
+  for (std::optional<svg::SVGElement> child = element.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    stack.push_back(*child);
+  }
+}
+
+/// Collect the ids of every element in the subtree rooted at @p root.
+void CollectSubtreeIds(const svg::SVGElement& root, IdSet& ids, ScanBudget& budget) {
+  std::vector<svg::SVGElement> stack{root};
+  while (!stack.empty() && budget.chargeElement()) {
+    const svg::SVGElement element = stack.back();
+    stack.pop_back();
+    if (const RcString id = element.id(); !id.empty()) {
+      ids.insert(std::string(id.str()));
+    }
+    PushChildren(element, stack);
+  }
 }
 
 /// Count the elements outside the removed subtrees that reference one of @p ids.
@@ -229,14 +271,13 @@ std::size_t CountReferencingElements(const svg::SVGElement& documentRoot,
     if (removedRoots.contains(element.entity())) {
       continue;
     }
-    if (AttributesNameRemovedId(element, ids, budget) ||
-        ComputedStyleNamesRemovedId(element, ids)) {
+    const bool referencesRemovedId = !VisitElementFragments(
+        element, [&ids](std::string_view fragment) { return !NamesRemovedId(fragment, ids); },
+        budget);
+    if (referencesRemovedId) {
       ++count;
     }
-    for (std::optional<svg::SVGElement> child = element.firstChild(); child.has_value();
-         child = child->nextSibling()) {
-      stack.push_back(*child);
-    }
+    PushChildren(element, stack);
   }
   return count;
 }
@@ -269,6 +310,41 @@ ElementDependents CountElementDependents(const svg::SVGDocument& document,
   const std::size_t count =
       CountReferencingElements(document.svgElement(), removedRoots, ids, budget);
   return {.count = count, .complete = !budget.exhausted()};
+}
+
+bool ReferencedIds::names(std::string_view id) const {
+  if (ids.contains(std::string(id))) {
+    return true;
+  }
+  return std::ranges::any_of(stylesheets, [id](const svg::SVGStyleElement& stylesheet) {
+    return stylesheet.selectorsNameId(id);
+  });
+}
+
+ReferencedIds CollectReferencedIds(const svg::SVGDocument& document,
+                                   const DependentScanLimits& limits) {
+  [[maybe_unused]] const svg::DocumentWriteAccess access = document.writeAccess();
+  ScanBudget budget(limits);
+  ReferencedIds result;
+  const FragmentVisitor collect = [&result](std::string_view fragment) {
+    result.ids.insert(std::string(fragment));
+    return true;
+  };
+  std::vector<svg::SVGElement> stack{document.svgElement()};
+  while (!stack.empty() && budget.chargeElement()) {
+    const svg::SVGElement element = stack.back();
+    stack.pop_back();
+    if (const RcString id = element.id(); !id.empty()) {
+      result.ids.insert(std::string(id.str()));
+    }
+    if (element.isa<svg::SVGStyleElement>()) {
+      result.stylesheets.push_back(element.cast<svg::SVGStyleElement>());
+    }
+    std::ignore = VisitElementFragments(element, collect, budget);
+    PushChildren(element, stack);
+  }
+  result.complete = !budget.exhausted();
+  return result;
 }
 
 }  // namespace donner::editor

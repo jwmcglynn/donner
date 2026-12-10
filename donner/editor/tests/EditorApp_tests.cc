@@ -4573,7 +4573,8 @@ TEST(EditorAppTest, AddLayerSkipsIdsThatDanglingReferencesName) {
       {"use href", R"svg(<svg xmlns="http://www.w3.org/2000/svg">
           <use id="ref" href="#layer-1"/></svg>)svg"},
       {"xlink:href", R"svg(<svg xmlns="http://www.w3.org/2000/svg"
-          xmlns:xlink="http://www.w3.org/1999/xlink"><use id="ref" xlink:href="#layer-1"/></svg>)svg"},
+          xmlns:xlink="http://www.w3.org/1999/xlink">
+          <use id="ref" xlink:href="#layer-1"/></svg>)svg"},
       {"presentation attribute url()", R"svg(<svg xmlns="http://www.w3.org/2000/svg">
           <rect id="ref" width="4" height="4" fill="url(#layer-1)"/></svg>)svg"},
       {"style attribute url()", R"svg(<svg xmlns="http://www.w3.org/2000/svg">
@@ -4581,7 +4582,8 @@ TEST(EditorAppTest, AddLayerSkipsIdsThatDanglingReferencesName) {
       {"stylesheet id selector", R"svg(<svg xmlns="http://www.w3.org/2000/svg">
           <style>#layer-1 { fill: red; }</style><rect id="ref" width="4" height="4"/></svg>)svg"},
       {"stylesheet url()", R"svg(<svg xmlns="http://www.w3.org/2000/svg">
-          <style>rect { mask: url(#layer-1); }</style><rect id="ref" width="4" height="4"/></svg>)svg"},
+          <style>rect { mask: url(#layer-1); }</style>
+          <rect id="ref" width="4" height="4"/></svg>)svg"},
       {"animation syncbase", R"svg(<svg xmlns="http://www.w3.org/2000/svg">
           <rect id="ref" width="4" height="4"><animate attributeName="x" to="5" dur="1s"
               begin="layer-1.end"/></rect></svg>)svg"},

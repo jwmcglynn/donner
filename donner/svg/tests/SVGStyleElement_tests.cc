@@ -33,6 +33,26 @@ TEST(SVGStyleElementTests, DefaultsToCssType) {
   EXPECT_TRUE(style.isCssType());
 }
 
+TEST(SVGStyleElementTests, SelectorsNameIdReadsParsedSelectorsOnly) {
+  SVGDocument document;
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  style.setContents(
+      "/* #comment */ #subject { fill: red; } g > #ancestor rect { stroke: url(#declared); }\n"
+      ":is(#inside) { fill: blue; } [title='#quoted'] { fill: green; }");
+
+  EXPECT_TRUE(style.selectorsNameId("subject"));
+  EXPECT_TRUE(style.selectorsNameId("ancestor"));
+  EXPECT_TRUE(style.selectorsNameId("inside"));
+  EXPECT_FALSE(style.selectorsNameId("comment"));
+  EXPECT_FALSE(style.selectorsNameId("declared")) << "a url() in a declaration is not a selector";
+  EXPECT_FALSE(style.selectorsNameId("quoted"));
+  EXPECT_FALSE(style.selectorsNameId("missing"));
+
+  style.setType("text/plain");
+  style.setContents("#subject { fill: red; }");
+  EXPECT_FALSE(style.selectorsNameId("subject")) << "a non-CSS stylesheet names nothing";
+}
+
 TEST(SVGStyleElementTests, SetTypeControlsCssParsing) {
   SVGDocument document;
   SVGStyleElement style = SVGStyleElement::Create(document);

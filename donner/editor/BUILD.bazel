@@ -272,6 +272,8 @@ donner_cc_library(
         "//donner/base",
         "//donner/css/parser",
         "//donner/svg",
+        "//donner/svg/components/animation:animation_system",
+        "//donner/svg/components/animation:animation_system_headers",
     ],
 )
 

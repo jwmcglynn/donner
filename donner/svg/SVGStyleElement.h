@@ -200,6 +200,15 @@ public:
 
   /// Return true if the stylesheet is of type `text/css`.
   bool isCssType() const;
+
+  /**
+   * Whether a selector in this stylesheet or one of its loaded imports names the element id
+   * @p id, as in `#id`. Answered from the parsed selectors, so ids that only appear in comments,
+   * strings or declarations do not count. Always false for a non-CSS stylesheet.
+   *
+   * @param id Element id, without the `#`.
+   */
+  bool selectorsNameId(std::string_view id) const;
 };
 
 }  // namespace donner::svg
