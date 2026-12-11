@@ -886,6 +886,15 @@ bool RotateCursorSet::setTextCursor() {
   return true;
 }
 
+bool RotateCursorSet::setCursor(EditorCursor cursor) {
+  switch (cursor) {
+    case EditorCursor::Select: return setSelectCursor(/*direct=*/false);
+    case EditorCursor::DirectSelect: return setSelectCursor(/*direct=*/true);
+    case EditorCursor::Text: return setTextCursor();
+    default: return false;
+  }
+}
+
 void RotateCursorSet::clearIfActive() {
   if (!activeCursor_ || window_ == nullptr) {
     return;

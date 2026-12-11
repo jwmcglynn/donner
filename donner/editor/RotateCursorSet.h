@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "donner/editor/EditorCursor.h"
 #include "donner/editor/SelectionTransformHandles.h"
 
 struct GLFWcursor;
@@ -49,34 +50,6 @@ enum class PenCursorHint {
   Remove,
   /// Nib with an `o` badge: a click would close the active contour.
   Close,
-};
-
-/// Every custom editor cursor, so the cursor set and its completeness /
-/// snapshot tests share one enumeration. `Rotate` and `Scale` are oriented per
-/// selection corner (see \ref donner::editor::CursorUsesCorner "CursorUsesCorner"); the rest ignore
-/// the corner.
-enum class EditorCursor : std::uint8_t {
-  Select,
-  DirectSelect,
-  Pen,
-  PenAdd,
-  PenRemove,
-  PenClose,
-  Rotate,
-  Scale,
-  PathModify,
-  PanOpen,
-  PanClosed,
-  Text,
-};
-
-/// Every editor cursor, in a stable order. Single source of truth for the
-/// cursor-set completeness test.
-inline constexpr std::array<EditorCursor, 12> kEditorCursors = {
-    EditorCursor::DirectSelect, EditorCursor::Select,    EditorCursor::Pen,
-    EditorCursor::PenAdd,       EditorCursor::PenRemove, EditorCursor::PenClose,
-    EditorCursor::Rotate,       EditorCursor::Scale,     EditorCursor::PathModify,
-    EditorCursor::PanOpen,      EditorCursor::PanClosed, EditorCursor::Text,
 };
 
 /// Exact vector cursor variant installed by the editor.
@@ -203,6 +176,14 @@ public:
 
   /// Set the editor's text cursor.
   [[nodiscard]] bool setTextCursor();
+
+  /// Set a tool's fixed canvas cursor by identity (see `ToolDescriptor::defaultCursor`): the
+  /// select arrow, the X-ray select arrow, or the text cursor.
+  ///
+  /// @param cursor Cursor to apply.
+  /// @return true if a custom cursor was available and applied; false for an unavailable cursor
+  ///   and for every other cursor, which the shell applies through its dedicated setter.
+  [[nodiscard]] bool setCursor(EditorCursor cursor);
 
   /// Cursor artwork currently applied to the live editor window.
   [[nodiscard]] std::optional<EditorCursorVariant> activeCursor() const { return activeCursor_; }

@@ -1859,28 +1859,35 @@ public:
   }
 
   static bool ActiveToolIsDirectSelect(const EditorShell& shell) {
-    return shell.activeTool_ == EditorShell::ActiveTool::DirectSelect;
+    return shell.activeTool_ == ToolId::DirectSelect;
   }
 
   static bool ActiveToolIsSelect(const EditorShell& shell) {
-    return shell.activeTool_ == EditorShell::ActiveTool::Select;
+    return shell.activeTool_ == ToolId::Select;
   }
 
-  static bool ActiveToolIsPen(const EditorShell& shell) {
-    return shell.activeTool_ == EditorShell::ActiveTool::Pen;
-  }
+  static bool ActiveToolIsPen(const EditorShell& shell) { return shell.activeTool_ == ToolId::Pen; }
 
   static bool ActiveToolIsText(const EditorShell& shell) {
-    return shell.activeTool_ == EditorShell::ActiveTool::Text;
+    return shell.activeTool_ == ToolId::Text;
   }
 
   static bool ActiveToolIsEyedropper(const EditorShell& shell) {
-    return shell.activeTool_ == EditorShell::ActiveTool::Eyedropper;
+    return shell.activeTool_ == ToolId::Eyedropper;
   }
 
   static bool ActiveToolIsBone(const EditorShell& shell) {
-    return shell.activeTool_ == EditorShell::ActiveTool::Bone;
+    return shell.activeTool_ == ToolId::Bone;
   }
+
+  static void SeedBoneRigDraft(EditorShell& shell) {
+    shell.boneRigDraft_ = BoneRigDraft{
+        .startDoc = Vector2d(10.0, 10.0), .endDoc = Vector2d(30.0, 10.0), .active = true};
+  }
+
+  static bool HasBoneRigDraft(const EditorShell& shell) { return shell.boneRigDraft_.has_value(); }
+
+  static RotateCursorSet& CursorSet(EditorShell& shell) { return shell.rotateCursorSet_; }
 
   static bool ArmEyedropper(EditorShell& shell, bool stroke) {
     return shell.armEyedropper(stroke ? EditorShell::PaintTarget::Stroke
@@ -4203,6 +4210,167 @@ TEST(EditorShellTest, ReplayActionSelectCommitsDraftPenPath) {
   EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
   EXPECT_NE(EditorShellTestAccess::App(shell).document().document().source().find("<path"),
             std::string_view::npos);
+}
+
+// A pen draft with a single anchor has no committable segment. Switching to another tool and
+// pressing Escape must not leave the one-point path behind in the document.
+TEST(EditorShellTest, PenEscapeAfterToolSwitchDiscardsSingleAnchorDraft) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsPen(shell));
+
+  shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
+      .documentPoint = Vector2d(5.0, 6.0),
+      .leftMouseDown = true,
+      .leftMousePressed = true,
+  });
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+  shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
+      .documentPoint = Vector2d(5.0, 6.0),
+      .leftMouseReleased = true,
+  });
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+  ASSERT_TRUE(EditorShellTestAccess::PenToolIsDrafting(shell));
+  ASSERT_NE(EditorShellTestAccess::App(shell).document().document().source().find("<path"),
+            std::string_view::npos);
+
+  DriveGlobalShortcut(shell, {ImGuiKey_V});
+  ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsSelect(shell));
+  DriveGlobalShortcut(shell, {ImGuiKey_Escape});
+
+  EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
+  EXPECT_EQ(EditorShellTestAccess::App(shell).document().document().source().find("<path"),
+            std::string_view::npos);
+}
+
+// Leaving the pen discards a single-anchor draft immediately, so no one-point path survives the
+// switch even without Escape.
+TEST(EditorShellTest, SwitchingAwayFromPenDiscardsSingleAnchorDraft) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsPen(shell));
+  shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
+      .documentPoint = Vector2d(5.0, 6.0),
+      .leftMouseDown = true,
+      .leftMousePressed = true,
+  });
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+  shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
+      .documentPoint = Vector2d(5.0, 6.0),
+      .leftMouseReleased = true,
+  });
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+  ASSERT_TRUE(EditorShellTestAccess::PenToolIsDrafting(shell));
+
+  DriveGlobalShortcut(shell, {ImGuiKey_V});
+
+  EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsSelect(shell));
+  EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
+  EXPECT_EQ(EditorShellTestAccess::App(shell).document().document().source().find("<path"),
+            std::string_view::npos);
+}
+
+// Holding Option suppresses every single-key tool shortcut, not only the selection tools.
+TEST(EditorShellTest, OptionSuppressesEveryToolShortcut) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsSelect(shell));
+
+  for (ImGuiKey key : {ImGuiKey_P, ImGuiKey_T, ImGuiKey_I}) {
+    SCOPED_TRACE(ImGui::GetKeyName(key));
+    DriveGlobalShortcut(shell, {ImGuiMod_Alt, key});
+    EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsSelect(shell));
+  }
+
+  // Without Option the same keys switch tools.
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsPen(shell));
+  DriveGlobalShortcut(shell, {ImGuiKey_T});
+  EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsText(shell));
+  DriveGlobalShortcut(shell, {ImGuiKey_I});
+  EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsEyedropper(shell));
+}
+
+// The P and T shortcuts activate tools through the same path as toolbar clicks, which abandons
+// an in-progress bone draft.
+TEST(EditorShellTest, PenAndTypeShortcutsClearTheBoneDraft) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+
+  for (ImGuiKey key : {ImGuiKey_P, ImGuiKey_T}) {
+    SCOPED_TRACE(ImGui::GetKeyName(key));
+    DriveGlobalShortcut(shell, {ImGuiKey_B});
+    ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsBone(shell));
+    EditorShellTestAccess::SeedBoneRigDraft(shell);
+    ASSERT_TRUE(EditorShellTestAccess::HasBoneRigDraft(shell));
+
+    DriveGlobalShortcut(shell, {key});
+
+    EXPECT_FALSE(EditorShellTestAccess::ActiveToolIsBone(shell));
+    EXPECT_FALSE(EditorShellTestAccess::HasBoneRigDraft(shell));
+  }
+}
+
+// `RotateCursorSet::setCursor` applies exactly the fixed canvas cursors the tool table names, and
+// refuses every cursor the shell applies through a dedicated setter.
+TEST(EditorShellTest, CursorSetAppliesToolTableCursorsByIdentity) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  RotateCursorSet& cursorSet = EditorShellTestAccess::CursorSet(shell);
+  ASSERT_TRUE(cursorSet.valid());
+
+  for (EditorCursor cursor : kEditorCursors) {
+    SCOPED_TRACE(static_cast<int>(cursor));
+    cursorSet.clearIfActive();
+    const bool tableCursor = cursor == EditorCursor::Select ||
+                             cursor == EditorCursor::DirectSelect || cursor == EditorCursor::Text;
+    EXPECT_EQ(cursorSet.setCursor(cursor), tableCursor);
+    if (tableCursor) {
+      ASSERT_TRUE(cursorSet.activeCursor().has_value());
+      EXPECT_EQ(cursorSet.activeCursor()->kind, cursor);
+    } else {
+      EXPECT_FALSE(cursorSet.activeCursor().has_value());
+    }
+  }
+  cursorSet.clearIfActive();
+
+  // Every fixed cursor in the tool table is one setCursor applies.
+  for (const ToolDescriptor& descriptor : kToolDescriptors) {
+    if (descriptor.defaultCursor.has_value()) {
+      SCOPED_TRACE(descriptor.displayName);
+      EXPECT_TRUE(cursorSet.setCursor(*descriptor.defaultCursor));
+    }
+  }
+  cursorSet.clearIfActive();
 }
 
 TEST(EditorShellTest, ReplayActionCommitPenPathCommitsDraftPathInPlace) {

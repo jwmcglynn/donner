@@ -45,6 +45,13 @@ PresentedFrameTileGeometry PresentedGeometryFromDisplayTile(
 
 ToolCallResult MakeErrorResult(std::string message);
 
+/// The `set_active_tool` schema's tool names: every replay tool name in the tool table.
+nlohmann::json ReplayToolNamesJson();
+
+/// Every replay tool name, quoted and joined for an error message, e.g.
+/// `'select', 'pen', or 'text'`.
+std::string ReplayToolNameListText();
+
 std::string Base64Encode(std::span<const uint8_t> bytes);
 
 bool ReadRequiredString(const nlohmann::json& arguments, std::string_view key, std::string* out,

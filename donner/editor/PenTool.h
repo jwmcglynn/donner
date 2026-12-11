@@ -123,7 +123,22 @@ public:
 
   /// Cancel the in-progress path without touching the document. Used when no
   /// editor is available (e.g. tool destruction); does not roll back the DOM.
-  void cancel();
+  void cancel() override;
+
+  /// While drafting, Enter commits the open path, Escape commits it (or discards a draft with
+  /// fewer than two anchors), and Delete removes the last placed anchor.
+  ///
+  /// @param editor Editor state and mutation queue.
+  /// @param key The pressed key.
+  ToolKeyResult onKeyDown(EditorApp& editor, ToolKey key) override;
+
+  /// While drafting with no drag in progress, the rubber-band segment a click would commit
+  /// (\ref previewSegmentPath) and the close target when a click would close the contour.
+  ///
+  /// @param documentPoint Pointer location in SVG document coordinates.
+  /// @param modifiers Modifier-key state for the hover.
+  [[nodiscard]] std::optional<ToolPreview> preview(const Vector2d& documentPoint,
+                                                   const MouseModifiers& modifiers) const override;
 
   /// Commit the in-progress open path without closing it (no trailing `Z`).
   /// Triggered by Enter / double-click and by tool switches. Finalizes the
@@ -133,6 +148,16 @@ public:
   /// @param editor Editor state and mutation queue.
   /// @return true if an open path was committed.
   bool commitOpenPath(EditorApp& editor);
+
+  /// End the pen session: commit the open path, or discard a draft with fewer than two anchors
+  /// (which has no committable segment), restoring the document and undo stack to the pre-pen
+  /// baseline. Escape and every switch away from the pen, in the editor and in editor-control
+  /// replays, end the session through here so they leave the same document behind.
+  ///
+  /// @param editor Editor state and mutation queue.
+  /// @return true if the session ended and a document change may be queued; false when the pen
+  ///   was not drafting.
+  bool finishDraft(EditorApp& editor);
 
   /// Remove the most recently placed anchor from the creation draft
   /// (Backspace/Delete while drafting). Removing the only remaining anchor
