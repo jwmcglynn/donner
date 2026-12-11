@@ -5,11 +5,9 @@
 #include <cmath>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <utility>
 #include <vector>
 
-#include "donner/base/FormatNumber.h"
 #include "donner/base/MathUtils.h"
 #include "donner/base/Path.h"
 #include "donner/editor/EditorApp.h"
@@ -18,7 +16,6 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGSVGElement.h"
-#include "donner/svg/parser/PathParser.h"
 
 namespace donner::editor {
 
@@ -61,33 +58,12 @@ bool PreviewPointFinite(const Vector2d& point) {
   return std::isfinite(point.x) && std::isfinite(point.y);
 }
 
-std::string FormatPoint(const Vector2d& point) {
-  return donner::detail::FormatNumberForSVG(point.x) + " " +
-         donner::detail::FormatNumberForSVG(point.y);
-}
-
-std::string MoveToPathData(const Vector2d& point) {
-  return "M " + FormatPoint(point);
-}
-
-bool SamePoint(const Vector2d& lhs, const Vector2d& rhs) {
-  return std::hypot(lhs.x - rhs.x, lhs.y - rhs.y) <= 1e-9;
-}
-
-bool SameOptionalPoint(const std::optional<Vector2d>& lhs, const std::optional<Vector2d>& rhs) {
-  if (lhs.has_value() != rhs.has_value()) {
-    return false;
-  }
-
-  if (!lhs.has_value()) {
-    return true;
-  }
-
-  return SamePoint(*lhs, *rhs);
-}
-
-bool HasMeaningfulHandle(const Vector2d& anchor, const std::optional<Vector2d>& handle) {
-  return handle.has_value() && !SamePoint(*handle, anchor);
+/// Hit-test parameters for the pen's path chrome. The pen treats path coordinates as document
+/// coordinates, so the element's own transform is not applied.
+EditablePathHitParams PointHitParams(const MouseModifiers& modifiers) {
+  return EditablePathHitParams{.documentFromLocal = Transform2d(),
+                               .pixelsPerDocUnit = modifiers.pixelsPerDocUnit,
+                               .tolerancePixels = kPointHitScreenTolerance};
 }
 
 }  // namespace
@@ -101,26 +77,25 @@ void PenTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
 
   flushPendingDrag(editor);
   dragPressDocumentPoint_ = documentPoint;
-  const double toleranceDoc =
-      kPointHitScreenTolerance / std::max(modifiers.pixelsPerDocUnit, 0.000001);
+  const EditablePathHitParams hitParams = PointHitParams(modifiers);
 
   if (activePath_.has_value()) {
     // Close-path wins over point editing for the first anchor - unless
     // Cmd/Ctrl explicitly restricts the gesture to point editing.
     if (!modifiers.command && shouldCloseAt(documentPoint, modifiers)) {
-      closePath(editor, documentPoint, toleranceDoc);
+      closePath(editor, documentPoint, hitParams.toleranceDocument());
       return;
     }
 
-    if (std::optional<PointHit> hit = HitTestPoints(anchors_, documentPoint, toleranceDoc)) {
+    if (std::optional<EditablePointHit> hit = draft_.hitTestPoints(documentPoint, hitParams)) {
       beginPointDrag(*hit);
       // Alt/Option-click (no drag) on any anchor toggles corner/smooth;
       // otherwise a click (no drag) on the draft's last anchor retracts its
       // outgoing handle. Both resolve on mouse-up if no movement happened.
-      pendingConvertAnchor_ = modifiers.option && hit->mode == DragMode::MoveAnchor;
+      pendingConvertAnchor_ = modifiers.option && hit->part == EditablePathPart::Anchor;
       pendingRetractLastAnchor_ = !pendingConvertAnchor_ && !editingExistingPath_ &&
-                                  hit->mode == DragMode::MoveAnchor &&
-                                  hit->index + 1u == anchors_.size();
+                                  hit->part == EditablePathPart::Anchor &&
+                                  hit->anchor.anchor + 1u == contour().anchors.size();
       return;
     }
 
@@ -128,14 +103,14 @@ void PenTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
       return;  // Point-edit only: a miss never places an anchor.
     }
 
-    if (std::optional<SegmentHit> segmentHit =
-            HitTestSegments(anchors_, closed_, documentPoint, toleranceDoc)) {
+    if (std::optional<EditableSegmentHit> segmentHit =
+            draft_.hitTestSegments(documentPoint, hitParams)) {
       // Clicking ON an existing segment inserts an anchor at the hit point,
       // splitting the segment without changing the rendered shape.
-      const std::size_t insertedIndex = insertAnchorAt(*segmentHit);
+      const EditableAnchorRef inserted = draft_.insertAnchor(*segmentHit);
       rebuildActivePathData();
       commitActivePathData(editor);
-      beginPointDrag(PointHit{.mode = DragMode::MoveAnchor, .index = insertedIndex});
+      beginPointDrag(EditablePointHit{.anchor = inserted});
       return;
     }
 
@@ -143,7 +118,8 @@ void PenTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
     return;
   }
 
-  if (std::optional<SelectedPathState> state = stateForSelectedPath(editor); state.has_value()) {
+  if (std::optional<EditablePath> selectedPath = stateForSelectedPath(editor);
+      selectedPath.has_value()) {
     // §concurrent-dom: `cast<SVGPathElement>()` resolves the selected
     // element's EntityHandle, a raw ECS read. The live editor keeps the
     // document in ThreadingMode::ConcurrentDom, which requires the calling
@@ -157,46 +133,29 @@ void PenTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
           return selectedElement.cast<svg::SVGPathElement>();
         });
 
-    if (std::optional<PointHit> hit = HitTestPoints(state->anchors, documentPoint, toleranceDoc)) {
-      // Begin a point-edit session on the committed selected path. The session
-      // finalizes into one undoable command on mouse-up.
-      beginPenSession(editor);
-      activePath_ = pathElement;
-      sessionUndoAnchor_ = pathElement;
-      sessionCreatedPath_ = false;
-      editingExistingPath_ = true;
-      anchors_ = std::move(state->anchors);
-      closed_ = state->closed;
-      startPoint_ = anchors_.front().point;
-      currentPoint_ = anchors_.back().point;
-      rebuildActivePathData();
+    if (std::optional<EditablePointHit> hit =
+            selectedPath->hitTestPoints(documentPoint, hitParams)) {
+      beginEditingSelectedPath(editor, pathElement, std::move(*selectedPath));
       beginPointDrag(*hit);
       // Alt/Option-click (no drag) toggles corner/smooth; a plain click (no
       // drag) on the open endpoint resumes drafting from it.
-      pendingConvertAnchor_ = modifiers.option && hit->mode == DragMode::MoveAnchor;
-      pendingResumeDraft_ = !pendingConvertAnchor_ && !closed_ && !modifiers.command &&
-                            hit->mode == DragMode::MoveAnchor && hit->index + 1u == anchors_.size();
+      pendingConvertAnchor_ = modifiers.option && hit->part == EditablePathPart::Anchor;
+      pendingResumeDraft_ = !pendingConvertAnchor_ && !contour().closed && !modifiers.command &&
+                            hit->part == EditablePathPart::Anchor &&
+                            hit->anchor.anchor + 1u == contour().anchors.size();
       return;
     }
 
     if (!modifiers.command) {
-      if (std::optional<SegmentHit> segmentHit =
-              HitTestSegments(state->anchors, state->closed, documentPoint, toleranceDoc)) {
+      if (std::optional<EditableSegmentHit> segmentHit =
+              selectedPath->hitTestSegments(documentPoint, hitParams)) {
         // Clicking ON a segment of the selected committed path inserts an
         // anchor at the hit point as a self-contained point-edit session.
-        beginPenSession(editor);
-        activePath_ = pathElement;
-        sessionUndoAnchor_ = pathElement;
-        sessionCreatedPath_ = false;
-        editingExistingPath_ = true;
-        anchors_ = std::move(state->anchors);
-        closed_ = state->closed;
-        startPoint_ = anchors_.front().point;
-        currentPoint_ = anchors_.back().point;
-        const std::size_t insertedIndex = insertAnchorAt(*segmentHit);
+        beginEditingSelectedPath(editor, pathElement, std::move(*selectedPath));
+        const EditableAnchorRef inserted = draft_.insertAnchor(*segmentHit);
         rebuildActivePathData();
         commitActivePathData(editor);
-        beginPointDrag(PointHit{.mode = DragMode::MoveAnchor, .index = insertedIndex});
+        beginPointDrag(EditablePointHit{.anchor = inserted});
         return;
       }
     }
@@ -213,13 +172,40 @@ void PenTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
   startNewPath(editor, documentPoint);
 }
 
+EditablePath PenTool::EmptyDraft() {
+  return EditablePath(std::vector<EditableSubpath>(1));
+}
+
+PenTool::DragMode PenTool::DragModeFor(EditablePathPart part) {
+  switch (part) {
+    case EditablePathPart::Anchor: return DragMode::MoveAnchor;
+    case EditablePathPart::InHandle: return DragMode::MoveInHandle;
+    case EditablePathPart::OutHandle: return DragMode::MoveOutHandle;
+  }
+  return DragMode::None;
+}
+
+void PenTool::beginEditingSelectedPath(EditorApp& editor, const svg::SVGPathElement& pathElement,
+                                       EditablePath path) {
+  // The point-edit session finalizes into one undoable command on mouse-up.
+  beginPenSession(editor);
+  activePath_ = pathElement;
+  sessionUndoAnchor_ = pathElement;
+  sessionCreatedPath_ = false;
+  editingExistingPath_ = true;
+  draft_ = std::move(path);
+  startPoint_ = contour().anchors.front().point;
+  currentPoint_ = contour().anchors.back().point;
+  rebuildActivePathData();
+}
+
 void PenTool::onMouseMove(EditorApp& editor, const Vector2d& documentPoint, bool buttonHeld) {
   onMouseMove(editor, documentPoint, buttonHeld, MouseModifiers{});
 }
 
 bool PenTool::shouldSampleDragAt(const Vector2d& documentPoint) const {
   return dragMode_ == DragMode::NewAnchorHandles || draggedAnchorChanged_ ||
-         !SamePoint(documentPoint, dragPressDocumentPoint_);
+         !AreCoincident(documentPoint, dragPressDocumentPoint_);
 }
 
 void PenTool::onMouseMove(EditorApp& editor, const Vector2d& documentPoint, bool buttonHeld,
@@ -292,16 +278,15 @@ std::shared_ptr<const Path> PenTool::previewPathForSelection(const EditorApp& ed
   return previewPath();
 }
 
-void PenTool::appendPreviewSegment(PathBuilder& builder, const Anchor& previous,
-                                   const Anchor& current) const {
+void PenTool::appendPreviewSegment(PathBuilder& builder, const EditableAnchor& previous,
+                                   const EditableAnchor& current) const {
   if (!PreviewPointFinite(current.point) ||
       !PreviewPointFinite(previous.outHandle.value_or(previous.point)) ||
       !PreviewPointFinite(current.inHandle.value_or(current.point))) {
     builder.rejectRemainingCommands();
     return;
   }
-  if (HasMeaningfulHandle(previous.point, previous.outHandle) ||
-      HasMeaningfulHandle(current.point, current.inHandle)) {
+  if (EditablePath::IsCubicSegment(previous, current)) {
     builder.curveTo(previous.outHandle.value_or(previous.point),
                     current.inHandle.value_or(current.point), current.point);
   } else {
@@ -310,11 +295,10 @@ void PenTool::appendPreviewSegment(PathBuilder& builder, const Anchor& previous,
 }
 
 void PenTool::appendPreviewClosingSegment(PathBuilder& builder) const {
-  if (anchors_.size() > 1 &&
-      (HasMeaningfulHandle(anchors_.back().point, anchors_.back().outHandle) ||
-       HasMeaningfulHandle(anchors_.front().point, anchors_.front().inHandle))) {
+  const std::vector<EditableAnchor>& anchors = contour().anchors;
+  if (anchors.size() > 1 && EditablePath::IsCubicSegment(anchors.back(), anchors.front())) {
     ++previewWork_;
-    appendPreviewSegment(builder, anchors_.back(), anchors_.front());
+    appendPreviewSegment(builder, anchors.back(), anchors.front());
   }
   builder.closePath();
 }
@@ -328,23 +312,24 @@ std::shared_ptr<const Path> PenTool::previewPath() const {
   }
   previewDirty_ = false;
   previewGeometry_.reset();
-  if (anchors_.empty() || anchors_.size() > kMaximumPreviewPoints) {
+  const std::vector<EditableAnchor>& anchors = contour().anchors;
+  if (anchors.empty() || anchors.size() > kMaximumPreviewPoints) {
     return nullptr;
   }
   PathBuilder builder(kMaximumPreviewPoints);
   ++previewWork_;
-  if (!PreviewPointFinite(anchors_.front().point)) {
+  if (!PreviewPointFinite(anchors.front().point)) {
     return nullptr;
   }
-  builder.moveTo(anchors_.front().point);
-  for (std::size_t i = 1; i < anchors_.size(); ++i) {
+  builder.moveTo(anchors.front().point);
+  for (std::size_t i = 1; i < anchors.size(); ++i) {
     ++previewWork_;
-    appendPreviewSegment(builder, anchors_[i - 1], anchors_[i]);
+    appendPreviewSegment(builder, anchors[i - 1], anchors[i]);
     if (builder.exceededMaximumPoints()) {
       return nullptr;
     }
   }
-  if (closed_) {
+  if (contour().closed) {
     appendPreviewClosingSegment(builder);
   }
   if (!builder.exceededMaximumPoints()) {
@@ -391,19 +376,19 @@ void PenTool::onMouseUp(EditorApp& editor, const Vector2d& documentPoint) {
         pendingResumeDraft_ = false;
         pendingRetractLastAnchor_ = false;
         editingExistingPath_ = false;
-        currentPoint_ = anchors_.back().point;
+        currentPoint_ = contour().anchors.back().point;
         return;
       }
 
-      if (!moved && pendingConvertAnchor_ && dragIndex_ < anchors_.size()) {
-        convertAnchorSmoothness(dragIndex_);
+      if (!moved && pendingConvertAnchor_ && draft_.contains(dragAnchor_)) {
+        toggleAnchorSmoothness(dragAnchor_);
         rebuildActivePathData();
         commitActivePathData(editor);
-      } else if (!moved && pendingRetractLastAnchor_ && !anchors_.empty()) {
+      } else if (!moved && pendingRetractLastAnchor_ && !contour().anchors.empty()) {
         // Retract only the OUTGOING handle: the segment into the anchor keeps
         // its curvature; the next segment starts straight.
-        Anchor& last = anchors_.back();
-        if (HasMeaningfulHandle(last.point, last.outHandle)) {
+        EditableAnchor& last = contour().anchors.back();
+        if (last.hasOutHandle()) {
           last.outHandle.reset();
           rebuildActivePathData();
           commitActivePathData(editor);
@@ -446,7 +431,7 @@ void PenTool::cancel(EditorApp& editor) {
 
 void PenTool::cancel() {
   activePath_.reset();
-  anchors_.clear();
+  draft_ = EmptyDraft();
   startPoint_ = Vector2d::Zero();
   currentPoint_ = Vector2d::Zero();
   activePathData_.clear();
@@ -458,11 +443,10 @@ void PenTool::cancel() {
   pendingDragRelease_.reset();
   pendingDragSelection_.reset();
   pendingDragGeneration_ = 0;
-  closed_ = false;
   dragMode_ = DragMode::None;
   draggedAnchorChanged_ = false;
-  dragIndex_ = 0;
-  dragStartAnchor_ = Anchor{};
+  dragAnchor_ = {};
+  dragStartAnchor_ = EditableAnchor{};
   dragStartAnchorSmooth_ = false;
   editingExistingPath_ = false;
   pendingRetractLastAnchor_ = false;
@@ -474,8 +458,7 @@ void PenTool::cancel() {
   sessionCreatedPath_ = false;
 }
 
-std::optional<PenTool::SelectedPathState> PenTool::stateForSelectedPath(
-    const EditorApp& editor) const {
+std::optional<EditablePath> PenTool::stateForSelectedPath(const EditorApp& editor) const {
   const std::vector<svg::SVGElement>& selected = editor.selectedElements();
   if (selected.empty()) {
     return std::nullopt;
@@ -501,86 +484,17 @@ std::optional<PenTool::SelectedPathState> PenTool::stateForSelectedPath(
     return std::nullopt;
   }
 
-  auto parsed = svg::parser::PathParser::Parse(*pathData);
-  if (parsed.hasError() || !parsed.hasResult()) {
+  // Only single-subpath paths are editable with the pen.
+  std::optional<EditablePath> path = EditablePath::Parse(*pathData);
+  if (!path.has_value() || path->subpaths().size() != 1u) {
     return std::nullopt;
   }
-
-  const Path& path = parsed.result();
-  if (path.empty()) {
-    return std::nullopt;
-  }
-
-  // Only single-contour paths are editable; multi-subpath editing is deferred
-  // to a future Path Edit mode.
-  std::vector<Anchor> anchors;
-  bool closed = false;
-  bool sawSubpath = false;
-  for (const Path::Command& command : path.commands()) {
-    if (closed && command.verb != Path::Verb::ClosePath) {
-      return std::nullopt;  // Content after Z - multiple subpaths.
-    }
-    switch (command.verb) {
-      case Path::Verb::MoveTo:
-        if (sawSubpath) {
-          return std::nullopt;  // Second MoveTo - multiple subpaths.
-        }
-        sawSubpath = true;
-        anchors.push_back(Anchor{.point = path.points()[command.pointIndex]});
-        break;
-      case Path::Verb::LineTo:
-        if (anchors.empty()) {
-          return std::nullopt;
-        }
-        anchors.push_back(Anchor{.point = path.points()[command.pointIndex]});
-        break;
-      case Path::Verb::QuadTo: {
-        if (anchors.empty()) {
-          return std::nullopt;
-        }
-        const Vector2d start = anchors.back().point;
-        const Vector2d control = path.points()[command.pointIndex];
-        const Vector2d end = path.points()[command.pointIndex + 1u];
-        anchors.back().outHandle = start + (control - start) * (2.0 / 3.0);
-        anchors.push_back(Anchor{
-            .point = end,
-            .inHandle = end + (control - end) * (2.0 / 3.0),
-        });
-        break;
-      }
-      case Path::Verb::CurveTo:
-        if (anchors.empty()) {
-          return std::nullopt;
-        }
-        anchors.back().outHandle = path.points()[command.pointIndex];
-        anchors.push_back(Anchor{
-            .point = path.points()[command.pointIndex + 2u],
-            .inHandle = path.points()[command.pointIndex + 1u],
-        });
-        break;
-      case Path::Verb::ClosePath: closed = true; break;
-    }
-  }
-
-  if (anchors.empty()) {
-    return std::nullopt;
-  }
-
-  // A curved close serializes as an explicit cubic back into the first point
-  // followed by `Z`, which parses as a duplicate anchor coincident with the
-  // first. Merge it back so re-editing sees one anchor carrying both the
-  // closing segment's incoming handle and the first segment's outgoing one.
-  if (closed && anchors.size() > 1u && SamePoint(anchors.front().point, anchors.back().point)) {
-    anchors.front().inHandle = anchors.back().inHandle;
-    anchors.pop_back();
-  }
-
-  return SelectedPathState{.anchors = std::move(anchors), .closed = closed};
+  return path;
 }
 
 Vector2d PenTool::constrainedPoint(const Vector2d& documentPoint,
                                    const MouseModifiers& modifiers) const {
-  if (!modifiers.shift || anchors_.empty()) {
+  if (!modifiers.shift || contour().anchors.empty()) {
     return documentPoint;
   }
 
@@ -588,7 +502,7 @@ Vector2d PenTool::constrainedPoint(const Vector2d& documentPoint,
 }
 
 bool PenTool::shouldCloseAt(const Vector2d& documentPoint, const MouseModifiers& modifiers) const {
-  if (anchors_.size() < 3u) {
+  if (contour().anchors.size() < 3u) {
     return false;
   }
 
@@ -599,52 +513,6 @@ bool PenTool::shouldCloseAt(const Vector2d& documentPoint, const MouseModifiers&
   return distance <= toleranceDoc;
 }
 
-std::string PenTool::serializePathData() const {
-  if (anchors_.empty()) {
-    return "";
-  }
-
-  std::string result = MoveToPathData(anchors_.front().point);
-  for (std::size_t i = 1; i < anchors_.size(); ++i) {
-    const Anchor& previous = anchors_[i - 1u];
-    const Anchor& current = anchors_[i];
-    const bool cubic = HasMeaningfulHandle(previous.point, previous.outHandle) ||
-                       HasMeaningfulHandle(current.point, current.inHandle);
-    result += " ";
-    if (cubic) {
-      result += "C ";
-      result += FormatPoint(previous.outHandle.value_or(previous.point));
-      result += " ";
-      result += FormatPoint(current.inHandle.value_or(current.point));
-      result += " ";
-      result += FormatPoint(current.point);
-    } else {
-      result += "L ";
-      result += FormatPoint(current.point);
-    }
-  }
-
-  if (closed_) {
-    // The closing segment (last anchor back to the first) carries curvature
-    // through the last anchor's outgoing and the first anchor's incoming
-    // handle; a bare `Z` closes with a straight line, so a curved close needs
-    // the cubic emitted explicitly before it.
-    const Anchor& last = anchors_.back();
-    const Anchor& first = anchors_.front();
-    if (anchors_.size() > 1u && (HasMeaningfulHandle(last.point, last.outHandle) ||
-                                 HasMeaningfulHandle(first.point, first.inHandle))) {
-      result += " C ";
-      result += FormatPoint(last.outHandle.value_or(last.point));
-      result += " ";
-      result += FormatPoint(first.inHandle.value_or(first.point));
-      result += " ";
-      result += FormatPoint(first.point);
-    }
-    result += " Z";
-  }
-  return result;
-}
-
 void PenTool::startNewPath(EditorApp& editor, const Vector2d& documentPoint) {
   // Capture the source baseline BEFORE queueing the first insert so the whole
   // pen session can later collapse into one undoable command.
@@ -653,9 +521,8 @@ void PenTool::startNewPath(EditorApp& editor, const Vector2d& documentPoint) {
 
   svg::SVGDocument& document = editor.document().document();
   svg::SVGPathElement path = svg::SVGPathElement::Create(document);
-  anchors_.clear();
-  anchors_.push_back(Anchor{.point = documentPoint});
-  closed_ = false;
+  draft_ = EmptyDraft();
+  contour().anchors.push_back(EditableAnchor{.point = documentPoint});
   rebuildActivePathData();
   path.setAttribute("d", activePathData());
   const ActivePaintStyle& paintStyle = editor.activePaintStyle();
@@ -681,7 +548,7 @@ void PenTool::startNewPath(EditorApp& editor, const Vector2d& documentPoint) {
 
 const std::string& PenTool::activePathData() const {
   if (pathDataDirty_) {
-    activePathData_ = serializePathData();
+    activePathData_ = draft_.toPathData();
     pathDataDirty_ = false;
     ++serializationCount_;
   }
@@ -695,14 +562,15 @@ void PenTool::rebuildActivePathData() {
 
 void PenTool::beginDragLastAnchor() {
   lastDragModifiers_ = {};
-  dragMode_ = anchors_.empty() ? DragMode::None : DragMode::NewAnchorHandles;
+  const std::size_t anchorCount = contour().anchors.size();
+  dragMode_ = anchorCount == 0u ? DragMode::None : DragMode::NewAnchorHandles;
   draggedAnchorChanged_ = false;
-  dragIndex_ = anchors_.empty() ? 0u : anchors_.size() - 1u;
+  dragAnchor_ = EditableAnchorRef{.anchor = anchorCount == 0u ? 0u : anchorCount - 1u};
 }
 
 bool PenTool::updateDraggedAnchor(const Vector2d& documentPoint, bool breakSymmetry,
                                   bool constrainAngle) {
-  if (dragMode_ != DragMode::NewAnchorHandles || dragIndex_ >= anchors_.size()) {
+  if (dragMode_ != DragMode::NewAnchorHandles || !draft_.contains(dragAnchor_)) {
     return false;
   }
 
@@ -714,7 +582,7 @@ bool PenTool::updateDraggedAnchor(const Vector2d& documentPoint, bool breakSymme
     return false;
   }
 
-  Anchor& anchor = anchors_[dragIndex_];
+  EditableAnchor& anchor = draft_.anchor(dragAnchor_);
   const Vector2d target =
       constrainAngle ? ConstrainTo45Degrees(anchor.point, documentPoint) : documentPoint;
   const Vector2d delta = target - anchor.point;
@@ -728,143 +596,69 @@ bool PenTool::updateDraggedAnchor(const Vector2d& documentPoint, bool breakSymme
   // (its previous segment's tangent) - the anchor becomes a corner with
   // mismatched handles. The first anchor only has an incoming segment to
   // mirror into once the contour is closed.
-  std::optional<Vector2d> nextInHandle = anchor.inHandle;
-  if ((dragIndex_ > 0u || closed_) && !breakSymmetry) {
-    nextInHandle = anchor.point - delta;
+  EditableAnchor next{
+      .point = anchor.point, .inHandle = anchor.inHandle, .outHandle = anchor.point + delta};
+  if ((dragAnchor_.anchor > 0u || contour().closed) && !breakSymmetry) {
+    next.inHandle = anchor.point - delta;
   }
-
-  const std::optional<Vector2d> nextOutHandle(anchor.point + delta);
-  if (SameOptionalPoint(anchor.inHandle, nextInHandle) &&
-      SameOptionalPoint(anchor.outHandle, nextOutHandle)) {
+  if (anchor.isCoincidentWith(next)) {
     return false;
   }
 
-  anchor.inHandle = nextInHandle;
-  anchor.outHandle = nextOutHandle;
+  anchor = next;
   draggedAnchorChanged_ = true;
   rebuildActivePathData();
   return true;
 }
 
-std::optional<PenTool::PointHit> PenTool::HitTestPoints(const std::vector<Anchor>& anchors,
-                                                        const Vector2d& documentPoint,
-                                                        double toleranceDoc) {
-  const auto distanceTo = [&documentPoint](const Vector2d& point) {
-    return std::hypot(point.x - documentPoint.x, point.y - documentPoint.y);
-  };
-
-  std::optional<PointHit> bestAnchor;
-  double bestAnchorDistance = toleranceDoc;
-  std::optional<PointHit> bestHandle;
-  double bestHandleDistance = toleranceDoc;
-
-  for (std::size_t i = 0; i < anchors.size(); ++i) {
-    const Anchor& anchor = anchors[i];
-    if (const double distance = distanceTo(anchor.point); distance <= bestAnchorDistance) {
-      bestAnchor = PointHit{.mode = DragMode::MoveAnchor, .index = i};
-      bestAnchorDistance = distance;
-    }
-
-    // Zero-length handles coincide with their anchor and are not grab targets.
-    if (HasMeaningfulHandle(anchor.point, anchor.inHandle)) {
-      if (const double distance = distanceTo(*anchor.inHandle); distance <= bestHandleDistance) {
-        bestHandle = PointHit{.mode = DragMode::MoveInHandle, .index = i};
-        bestHandleDistance = distance;
-      }
-    }
-    if (HasMeaningfulHandle(anchor.point, anchor.outHandle)) {
-      if (const double distance = distanceTo(*anchor.outHandle); distance <= bestHandleDistance) {
-        bestHandle = PointHit{.mode = DragMode::MoveOutHandle, .index = i};
-        bestHandleDistance = distance;
-      }
-    }
-  }
-
-  // Anchors win ties; a handle must be strictly closer to take the hit.
-  if (bestAnchor.has_value() && bestAnchorDistance <= bestHandleDistance) {
-    return bestAnchor;
-  }
-  return bestHandle.has_value() ? bestHandle : bestAnchor;
-}
-
-void PenTool::beginPointDrag(const PointHit& hit) {
+void PenTool::beginPointDrag(const EditablePointHit& hit) {
   lastDragModifiers_ = {};
-  dragMode_ = hit.mode;
-  dragIndex_ = hit.index;
-  dragStartAnchor_ = anchors_[hit.index];
+  dragMode_ = DragModeFor(hit.part);
+  dragAnchor_ = hit.anchor;
+  dragStartAnchor_ = draft_.anchor(hit.anchor);
   draggedAnchorChanged_ = false;
   pendingRetractLastAnchor_ = false;
   pendingResumeDraft_ = false;
 
-  // Smoothness at drag start decides handle coupling for the whole drag: the
-  // handles are collinear through the anchor (opposite directions).
-  dragStartAnchorSmooth_ = false;
-  if (HasMeaningfulHandle(dragStartAnchor_.point, dragStartAnchor_.inHandle) &&
-      HasMeaningfulHandle(dragStartAnchor_.point, dragStartAnchor_.outHandle)) {
-    const Vector2d outDir = (*dragStartAnchor_.outHandle - dragStartAnchor_.point).normalize();
-    const Vector2d inDir = (dragStartAnchor_.point - *dragStartAnchor_.inHandle).normalize();
-    dragStartAnchorSmooth_ = outDir.dot(inDir) >= 0.99;
-  }
+  // Smoothness at drag start decides handle coupling for the whole drag.
+  dragStartAnchorSmooth_ = dragStartAnchor_.isSmooth();
 }
 
 bool PenTool::updatePointDrag(const Vector2d& documentPoint, const MouseModifiers& modifiers) {
-  if (dragIndex_ >= anchors_.size()) {
+  if (!draft_.contains(dragAnchor_)) {
     return false;
   }
 
-  Anchor& anchor = anchors_[dragIndex_];
-  Anchor next = anchor;
-
+  bool changed = false;
   if (dragMode_ == DragMode::MoveAnchor) {
     const Vector2d target = modifiers.shift
                                 ? ConstrainTo45Degrees(dragStartAnchor_.point, documentPoint)
                                 : documentPoint;
-    const Vector2d delta = target - dragStartAnchor_.point;
-    next.point = dragStartAnchor_.point + delta;
-    next.inHandle = dragStartAnchor_.inHandle.has_value()
-                        ? std::make_optional(*dragStartAnchor_.inHandle + delta)
-                        : std::nullopt;
-    next.outHandle = dragStartAnchor_.outHandle.has_value()
-                         ? std::make_optional(*dragStartAnchor_.outHandle + delta)
-                         : std::nullopt;
+    changed = draft_.moveAnchor(dragAnchor_, dragStartAnchor_, target - dragStartAnchor_.point);
   } else {
+    const Vector2d anchorPoint = draft_.anchor(dragAnchor_).point;
     const Vector2d target =
-        modifiers.shift ? ConstrainTo45Degrees(anchor.point, documentPoint) : documentPoint;
-    const Vector2d handleDirection = target - anchor.point;
-    const double handleLength = std::hypot(handleDirection.x, handleDirection.y);
-    if (dragMode_ == DragMode::MoveOutHandle) {
-      next.outHandle = target;
-    } else {
-      next.inHandle = target;
-    }
+        modifiers.shift ? ConstrainTo45Degrees(anchorPoint, documentPoint) : documentPoint;
+    const bool movingOut = dragMode_ == DragMode::MoveOutHandle;
+    const std::optional<Vector2d>& startOpposite =
+        movingOut ? dragStartAnchor_.inHandle : dragStartAnchor_.outHandle;
 
     // Aligned coupling: a smooth anchor keeps its handles collinear - the
     // opposite handle rotates with the drag while preserving its own length.
     // Alt/Option breaks the coupling so only the grabbed handle moves.
-    if (dragStartAnchorSmooth_ && !modifiers.option && handleLength > 1e-9) {
-      const Vector2d direction = handleDirection / handleLength;
-      if (dragMode_ == DragMode::MoveOutHandle && dragStartAnchor_.inHandle.has_value()) {
-        const double oppositeLength =
-            std::hypot(dragStartAnchor_.inHandle->x - dragStartAnchor_.point.x,
-                       dragStartAnchor_.inHandle->y - dragStartAnchor_.point.y);
-        next.inHandle = anchor.point - direction * oppositeLength;
-      } else if (dragMode_ == DragMode::MoveInHandle && dragStartAnchor_.outHandle.has_value()) {
-        const double oppositeLength =
-            std::hypot(dragStartAnchor_.outHandle->x - dragStartAnchor_.point.x,
-                       dragStartAnchor_.outHandle->y - dragStartAnchor_.point.y);
-        // The outgoing handle sits on the opposite side of the anchor from the
-        // dragged incoming handle.
-        next.outHandle = anchor.point - direction * oppositeLength;
-      }
+    std::optional<double> coupledOppositeLength;
+    if (dragStartAnchorSmooth_ && !modifiers.option && startOpposite.has_value()) {
+      coupledOppositeLength = std::hypot(startOpposite->x - dragStartAnchor_.point.x,
+                                         startOpposite->y - dragStartAnchor_.point.y);
     }
+    changed =
+        draft_.moveHandle(dragAnchor_, movingOut ? EditableHandleSide::Out : EditableHandleSide::In,
+                          target, coupledOppositeLength);
   }
 
-  if (SamePoint(next.point, anchor.point) && SameOptionalPoint(next.inHandle, anchor.inHandle) &&
-      SameOptionalPoint(next.outHandle, anchor.outHandle)) {
+  if (!changed) {
     return false;
   }
-
-  anchor = next;
   draggedAnchorChanged_ = true;
   rebuildActivePathData();
   return true;
@@ -924,7 +718,7 @@ void PenTool::appendLine(EditorApp& editor, const Vector2d& documentPoint) {
     return;
   }
 
-  anchors_.push_back(Anchor{.point = documentPoint});
+  contour().anchors.push_back(EditableAnchor{.point = documentPoint});
   currentPoint_ = documentPoint;
   rebuildActivePathData();
   commitActivePathData(editor);
@@ -936,7 +730,7 @@ void PenTool::closePath(EditorApp& editor, const Vector2d& clickPoint, double to
     return;
   }
 
-  closed_ = true;
+  contour().closed = true;
   rebuildActivePathData();
   commitActivePathData(editor);
 
@@ -946,148 +740,27 @@ void PenTool::closePath(EditorApp& editor, const Vector2d& clickPoint, double to
   // finalizes with the anchor untouched (the close click may land up to the
   // tolerance away from the exact anchor, which must not read as a drag).
   dragMode_ = DragMode::NewAnchorHandles;
-  dragIndex_ = 0;
+  dragAnchor_ = EditableAnchorRef{};
   draggedAnchorChanged_ = false;
   pendingFinalizeOnRelease_ = true;
   closeClickPoint_ = clickPoint;
   closeClickToleranceDoc_ = toleranceDoc;
 }
 
-std::optional<PenTool::SegmentHit> PenTool::HitTestSegments(const std::vector<Anchor>& anchors,
-                                                            bool closed,
-                                                            const Vector2d& documentPoint,
-                                                            double toleranceDoc) {
-  if (anchors.size() < 2u) {
-    return std::nullopt;
-  }
-
-  const auto cubicPoint = [](const Vector2d& p0, const Vector2d& p1, const Vector2d& p2,
-                             const Vector2d& p3, double t) {
-    const double u = 1.0 - t;
-    return p0 * (u * u * u) + p1 * (3.0 * u * u * t) + p2 * (3.0 * u * t * t) + p3 * (t * t * t);
-  };
-  const auto distanceSquared = [&](const Vector2d& point) {
-    const Vector2d delta = point - documentPoint;
-    return delta.x * delta.x + delta.y * delta.y;
-  };
-
-  std::optional<SegmentHit> best;
-  double bestDistanceSquared = toleranceDoc * toleranceDoc;
-  const std::size_t segmentCount = closed ? anchors.size() : anchors.size() - 1u;
-  for (std::size_t i = 0; i < segmentCount; ++i) {
-    const Anchor& from = anchors[i];
-    const Anchor& to = anchors[(i + 1u) % anchors.size()];
-    const bool cubic = HasMeaningfulHandle(from.point, from.outHandle) ||
-                       HasMeaningfulHandle(to.point, to.inHandle);
-    if (!cubic) {
-      // Straight segment: project the click onto it.
-      const Vector2d direction = to.point - from.point;
-      const double lengthSquared = direction.x * direction.x + direction.y * direction.y;
-      if (lengthSquared <= 1e-12) {
-        continue;
-      }
-      const double t =
-          std::clamp(((documentPoint - from.point).dot(direction)) / lengthSquared, 0.0, 1.0);
-      const double distSq = distanceSquared(from.point + direction * t);
-      if (distSq < bestDistanceSquared) {
-        bestDistanceSquared = distSq;
-        best = SegmentHit{.index = i, .t = t};
-      }
-      continue;
-    }
-
-    // Cubic segment: coarse-sample, then refine around the best sample.
-    const Vector2d p0 = from.point;
-    const Vector2d p1 = from.outHandle.value_or(from.point);
-    const Vector2d p2 = to.inHandle.value_or(to.point);
-    const Vector2d p3 = to.point;
-    constexpr int kSamples = 64;
-    double coarseT = 0.0;
-    double coarseDistSq = std::numeric_limits<double>::max();
-    for (int s = 0; s <= kSamples; ++s) {
-      const double t = static_cast<double>(s) / kSamples;
-      const double distSq = distanceSquared(cubicPoint(p0, p1, p2, p3, t));
-      if (distSq < coarseDistSq) {
-        coarseDistSq = distSq;
-        coarseT = t;
-      }
-    }
-    double lo = std::max(0.0, coarseT - 1.0 / kSamples);
-    double hi = std::min(1.0, coarseT + 1.0 / kSamples);
-    for (int iteration = 0; iteration < 24; ++iteration) {
-      const double t1 = lo + (hi - lo) / 3.0;
-      const double t2 = hi - (hi - lo) / 3.0;
-      if (distanceSquared(cubicPoint(p0, p1, p2, p3, t1)) <
-          distanceSquared(cubicPoint(p0, p1, p2, p3, t2))) {
-        hi = t2;
-      } else {
-        lo = t1;
-      }
-    }
-    const double refinedT = (lo + hi) * 0.5;
-    const double refinedDistSq = distanceSquared(cubicPoint(p0, p1, p2, p3, refinedT));
-    if (refinedDistSq < bestDistanceSquared) {
-      bestDistanceSquared = refinedDistSq;
-      best = SegmentHit{.index = i, .t = refinedT};
-    }
-  }
-  return best;
-}
-
-std::size_t PenTool::insertAnchorAt(const SegmentHit& hit) {
-  const std::size_t fromIndex = hit.index;
-  const std::size_t toIndex = (hit.index + 1u) % anchors_.size();
-  Anchor& from = anchors_[fromIndex];
-  Anchor& to = anchors_[toIndex];
-  const bool cubic =
-      HasMeaningfulHandle(from.point, from.outHandle) || HasMeaningfulHandle(to.point, to.inHandle);
-
-  Anchor inserted;
-  if (cubic) {
-    // De Casteljau split at t: the two halves reproduce the original curve
-    // exactly, so inserting the anchor does not change the rendered shape.
-    const double t = hit.t;
-    const Vector2d p0 = from.point;
-    const Vector2d p1 = from.outHandle.value_or(from.point);
-    const Vector2d p2 = to.inHandle.value_or(to.point);
-    const Vector2d p3 = to.point;
-    const auto lerp = [](const Vector2d& a, const Vector2d& b, double s) {
-      return a + (b - a) * s;
-    };
-    const Vector2d q0 = lerp(p0, p1, t);
-    const Vector2d q1 = lerp(p1, p2, t);
-    const Vector2d q2 = lerp(p2, p3, t);
-    const Vector2d r0 = lerp(q0, q1, t);
-    const Vector2d r1 = lerp(q1, q2, t);
-    inserted.point = lerp(r0, r1, t);
-    inserted.inHandle = r0;
-    inserted.outHandle = r1;
-    from.outHandle = q0;
-    to.inHandle = q2;
-  } else {
-    inserted.point = from.point + (to.point - from.point) * hit.t;
-  }
-
-  const std::size_t insertedIndex = hit.index + 1u;
-  anchors_.insert(anchors_.begin() + static_cast<std::ptrdiff_t>(insertedIndex),
-                  std::move(inserted));
-  return insertedIndex;
-}
-
 std::optional<Path> PenTool::previewSegmentPath(const Vector2d& documentPoint,
                                                 const MouseModifiers& modifiers) const {
   if (!activePath_.has_value() || editingExistingPath_ || dragMode_ != DragMode::None ||
-      anchors_.empty() || closed_) {
+      contour().anchors.empty() || contour().closed) {
     return std::nullopt;
   }
 
-  const Anchor& last = anchors_.back();
+  const EditableAnchor& last = contour().anchors.back();
   const Vector2d target = shouldCloseAt(documentPoint, modifiers)
                               ? startPoint_
                               : constrainedPoint(documentPoint, modifiers);
   PathBuilder builder;
   builder.moveTo(last.point);
-  if (HasMeaningfulHandle(last.point, last.outHandle)) {
+  if (last.hasOutHandle()) {
     builder.curveTo(*last.outHandle, target, target);
   } else {
     builder.lineTo(target);
@@ -1097,16 +770,16 @@ std::optional<Path> PenTool::previewSegmentPath(const Vector2d& documentPoint,
 
 PenHoverIntent PenTool::draftHoverIntent(const Vector2d& documentPoint,
                                          const MouseModifiers& modifiers,
-                                         double toleranceDoc) const {
+                                         const EditablePathHitParams& hitParams) const {
   if (!modifiers.command && shouldCloseAt(documentPoint, modifiers)) {
     return PenHoverIntent::ClosePath;
   }
-  if (HitTestPoints(anchors_, documentPoint, toleranceDoc)) {
+  if (draft_.hitTestPoints(documentPoint, hitParams)) {
     return PenHoverIntent::DragAnchor;
   }
   // Cmd/Ctrl restricts the gesture to point editing, so a miss does nothing;
   // the plain nib is the honest cursor for "this click will not land".
-  if (!modifiers.command && HitTestSegments(anchors_, closed_, documentPoint, toleranceDoc)) {
+  if (!modifiers.command && draft_.hitTestSegments(documentPoint, hitParams)) {
     return PenHoverIntent::InsertAnchor;
   }
   return PenHoverIntent::PlaceAnchor;
@@ -1122,81 +795,35 @@ PenHoverIntent PenTool::hoverIntentAt(const EditorApp& editor, const Vector2d& d
     return PenHoverIntent::DragAnchor;
   }
 
-  const double toleranceDoc =
-      kPointHitScreenTolerance / std::max(modifiers.pixelsPerDocUnit, 0.000001);
-
+  const EditablePathHitParams hitParams = PointHitParams(modifiers);
   if (activePath_.has_value()) {
-    return draftHoverIntent(documentPoint, modifiers, toleranceDoc);
+    return draftHoverIntent(documentPoint, modifiers, hitParams);
   }
 
-  const std::optional<SelectedPathState> state = stateForSelectedPath(editor);
-  if (!state.has_value()) {
+  const std::optional<EditablePath> selectedPath = stateForSelectedPath(editor);
+  if (!selectedPath.has_value()) {
     return PenHoverIntent::PlaceAnchor;
   }
 
-  if (HitTestPoints(state->anchors, documentPoint, toleranceDoc)) {
+  if (selectedPath->hitTestPoints(documentPoint, hitParams)) {
     return PenHoverIntent::DragAnchor;
   }
-  if (!modifiers.command &&
-      HitTestSegments(state->anchors, state->closed, documentPoint, toleranceDoc)) {
+  if (!modifiers.command && selectedPath->hitTestSegments(documentPoint, hitParams)) {
     return PenHoverIntent::InsertAnchor;
   }
   return PenHoverIntent::PlaceAnchor;
 }
 
 bool PenTool::wouldCloseAt(const Vector2d& documentPoint, const MouseModifiers& modifiers) const {
-  return activePath_.has_value() && !editingExistingPath_ && !closed_ &&
+  return activePath_.has_value() && !editingExistingPath_ && !contour().closed &&
          shouldCloseAt(documentPoint, modifiers);
 }
 
-void PenTool::convertAnchorSmoothness(std::size_t index) {
-  Anchor& anchor = anchors_[index];
-  const bool hasHandles = HasMeaningfulHandle(anchor.point, anchor.inHandle) ||
-                          HasMeaningfulHandle(anchor.point, anchor.outHandle);
-  if (hasHandles) {
-    // Smooth (or partially curved) -> corner: drop both handles.
-    anchor.inHandle.reset();
-    anchor.outHandle.reset();
-    return;
-  }
-
-  // Corner -> smooth: synthesize mirrored handles along the neighbor chord,
-  // each one third of the distance to its neighbor (endpoints of an open
-  // contour get only the handle facing their single neighbor). Closed
-  // contours wrap around.
-  const std::size_t count = anchors_.size();
-  std::optional<Vector2d> previousPoint;
-  std::optional<Vector2d> nextPoint;
-  if (index > 0u) {
-    previousPoint = anchors_[index - 1u].point;
-  } else if (closed_ && count > 1u) {
-    previousPoint = anchors_[count - 1u].point;
-  }
-  if (index + 1u < count) {
-    nextPoint = anchors_[index + 1u].point;
-  } else if (closed_ && count > 1u) {
-    nextPoint = anchors_[0u].point;
-  }
-  if (!previousPoint.has_value() && !nextPoint.has_value()) {
-    return;
-  }
-
-  const Vector2d chord = nextPoint.value_or(anchor.point) - previousPoint.value_or(anchor.point);
-  const double chordLength = std::hypot(chord.x, chord.y);
-  if (chordLength <= 1e-9) {
-    return;
-  }
-  const Vector2d direction = chord / chordLength;
-
-  if (previousPoint.has_value()) {
-    const double inLength =
-        std::hypot(anchor.point.x - previousPoint->x, anchor.point.y - previousPoint->y) / 3.0;
-    anchor.inHandle = anchor.point - direction * inLength;
-  }
-  if (nextPoint.has_value()) {
-    const double outLength =
-        std::hypot(nextPoint->x - anchor.point.x, nextPoint->y - anchor.point.y) / 3.0;
-    anchor.outHandle = anchor.point + direction * outLength;
+void PenTool::toggleAnchorSmoothness(const EditableAnchorRef& ref) {
+  if (draft_.anchor(ref).hasHandles()) {
+    draft_.convertToCorner(ref);
+  } else {
+    draft_.convertToSmooth(ref);
   }
 }
 
@@ -1205,15 +832,16 @@ bool PenTool::removeLastAnchor(EditorApp& editor) {
     return false;
   }
 
-  if (anchors_.size() <= 1u) {
+  const std::size_t anchorCount = contour().anchors.size();
+  if (anchorCount <= 1u) {
     // Removing the only anchor leaves nothing to draft - discard the draft,
     // restoring the pre-pen document and undo stack.
     cancel(editor);
     return true;
   }
 
-  anchors_.pop_back();
-  currentPoint_ = anchors_.back().point;
+  draft_.removeAnchor(EditableAnchorRef{.anchor = anchorCount - 1u});
+  currentPoint_ = contour().anchors.back().point;
   rebuildActivePathData();
   commitActivePathData(editor);
   return true;
@@ -1222,7 +850,7 @@ bool PenTool::removeLastAnchor(EditorApp& editor) {
 bool PenTool::commitOpenPath(EditorApp& editor) {
   // Enter / double-click / tool-switch commit of an in-progress open path.
   // Requires at least one real segment; a lone anchor is not a path.
-  if (!activePath_.has_value() || anchors_.size() < 2u) {
+  if (!activePath_.has_value() || contour().anchors.size() < 2u) {
     return false;
   }
 
@@ -1240,7 +868,7 @@ bool PenTool::commitOpenPath(EditorApp& editor) {
   // closed/open state - only the edited points - and a commit that lands
   // mid-close-drag keeps the just-closed contour closed. Finalize as-is.
   if (!editingExistingPath_ && !pendingFinalizeOnRelease_) {
-    closed_ = false;
+    contour().closed = false;
   }
   pendingFinalizeOnRelease_ = false;
   rebuildActivePathData();

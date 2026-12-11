@@ -2,13 +2,14 @@
 
 **Status:** Partially implemented. Tool palette + dispatch (M1, `ToolDescriptor` table and
 `EditorShell`) and the Pen tool (M3, `PenTool`: click-to-place, cubic drag, close-path, shift-angle
-constraint) work, though the Pen tool does not use the formal `EditablePath`/`EditableAnchor` model
-M2 describes — it manages its own draft state directly, and "append to a selected open path"
-isn't implemented. Donner-level boolean path operations (M6, `PathBooleanOp`/`ApplyPathBoolean` in
-`donner/base/PathOps.h`) are implemented and tested, minus an SVG visual-regression corpus. The
-right-side Path Operations panel (M5) is partially wired (actions + undo + selection-preserve
-land; Arrange controls and paint-order commands don't). The Path Edit tool (M4) has not been
-started — no `PathEditTool` exists.
+constraint, resuming a selected open path from its end anchor) work. The editable path model (M2,
+`EditablePath` in `donner/editor/EditablePath.h`) holds the Pen tool's draft and the selected path
+it edits; the Pen tool still edits only single-subpath paths in document coordinates and cannot
+continue a path from its first anchor. Donner-level boolean path operations (M6,
+`PathBooleanOp`/`ApplyPathBoolean` in `donner/base/PathOps.h`) are implemented and tested, minus
+an SVG visual-regression corpus. The right-side Path Operations panel (M5) is partially wired
+(actions + undo + selection-preserve land; Arrange controls and paint-order commands don't). The
+Path Edit tool (M4) has not been started — no `PathEditTool` exists.
 **Author:** GPT-5
 **Created:** 2026-05-25
 
@@ -70,7 +71,8 @@ can use the same operation engine.
 ## Next Steps
 
 - Grow the checked-in `PathOps` corpus with minimized real-world artwork cases.
-- Design and test the editable path model that maps SVG `d` commands to anchors and handles.
+- Let the Pen tool edit multi-subpath and transformed paths through `EditablePath`, and continue a
+  selected open path from its first anchor.
 - Add arrange controls next to the Path Operations panel.
 
 ## Implementation Plan
@@ -85,12 +87,14 @@ can use the same operation engine.
         selection ranges.
   - [ ] Add tests for tool switching, keyboard shortcuts, and source-pane focus interactions.
 - [ ] Milestone 2: Editable path model.
-  - [ ] Add `EditablePath`/`EditableAnchor` types that round-trip SVG path data.
-  - [ ] Convert `M/L/C/Q/Z` commands into anchors, incoming handles, outgoing handles, and close
+  - [x] Add `EditablePath`/`EditableAnchor` types that round-trip SVG path data.
+  - [x] Convert `M/L/C/Q/Z` commands into anchors, incoming handles, outgoing handles, and close
         state.
-  - [ ] Preserve unsupported commands by normalizing them through existing path parsing and
+  - [x] Preserve unsupported commands by normalizing them through existing path parsing and
         serialization rules.
-  - [ ] Add unit tests for parse, edit, serialize, and undo snapshots.
+  - [x] Add unit tests for parse, edit, and serialize (`//donner/editor/tests:editable_path_tests`).
+  - [x] Move the Pen tool's draft and selected-path state onto the model.
+  - [ ] Add unit tests for undo snapshots of model edits.
 - [ ] Milestone 3: Pen tool.
   - [ ] Create a new `<path>` on first click using the active style defaults.
   - [ ] Append line anchors on click and cubic anchors on click-drag.
@@ -318,39 +322,50 @@ the shell; the palette, flyout, shortcut and replay surfaces pick it up from the
 
 ### Editable Path Model
 
-`EditablePath` is the editor's manipulation model for one SVG path. It is not a replacement for
-`donner::Path`; it is a source-preserving editing view that can serialize back to `d`.
+`EditablePath` (`donner/editor/EditablePath.h`) is the editor's manipulation model for one SVG
+path. It is not a replacement for `donner::Path`; it is an editing view that parses from and
+serializes back to `d`.
 
 ```cpp
-enum class HandleMode {
-  Symmetric,
-  Aligned,
-  Independent,
-};
-
 struct EditableAnchor {
   Vector2d point;
   std::optional<Vector2d> inHandle;
   std::optional<Vector2d> outHandle;
-  HandleMode handleMode = HandleMode::Independent;
+  bool isSmooth() const;    // Both handles meaningful and collinear through the anchor.
+  bool hasHandles() const;  // Either handle meaningful; otherwise the anchor is a corner.
 };
 
-struct EditablePath {
+struct EditableSubpath {
   std::vector<EditableAnchor> anchors;
   bool closed = false;
 };
+
+class EditablePath {
+  std::vector<EditableSubpath> subpaths_;
+};
 ```
 
-The model should treat a cubic segment as:
+The model treats a cubic segment as:
 
 - previous anchor `outHandle`
 - current anchor `inHandle`
 - current anchor `point`
 
-Straight segments have no handles on the endpoint pair. Quadratic segments can be represented as
-derived cubic handles when first edited; serialization may normalize edited quadratic segments to
-cubic commands. The editor should preserve unedited path data where possible, but editing a segment
-is allowed to normalize that local segment.
+A segment is straight when neither handle is meaningful (a handle that coincides with its anchor
+counts as absent). Lines and cubics round-trip with the same geometry. Quadratics become exact
+cubics and arcs become the cubics the path parser approximates them with, so editing normalizes
+them. A curved close serializes as an explicit cubic back to the first anchor before `Z`, and parses
+back into a single first anchor carrying both handles; an explicit straight close back to the first
+anchor folds into a bare `Z` the same way. A closed subpath of two anchors stays unfolded, so a
+one-segment loop keeps its curve. Corner or smooth is derived from the handles rather than
+stored; handle coupling modes (Symmetric, Aligned, Independent) are not yet part of the model.
+
+Hit tests take a document-from-local transform plus a screen-pixel tolerance and the current
+pixels-per-document-unit, so a path under any transform chain can be hit tested in document space.
+Edits change only the model, never the document: insert an anchor on a segment (shape-preserving de
+Casteljau split for cubics), remove an anchor and reconnect its neighbors, convert to corner or
+smooth, move an anchor with its handles, and move a handle with or without aligned coupling. Segment
+hit testing uses `NearestPointOnLine` and `NearestPointOnCubic` from `donner/base/BezierUtils.h`.
 
 ### Pen Tool Behavior
 

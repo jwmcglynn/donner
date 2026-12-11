@@ -1,9 +1,13 @@
 #include "donner/editor/PenTool.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <ostream>
 #include <span>
@@ -12,7 +16,9 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/base/BezierUtils.h"
 #include "donner/editor/DocumentSyncController.h"
+#include "donner/editor/EditablePath.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/OverlayRenderer.h"
 #include "donner/editor/SelectTool.h"
@@ -75,6 +81,72 @@ std::array<std::uint8_t, 4> PixelAt(const svg::RendererBitmap& bitmap, int x, in
       bitmap.pixels[offset + 2u],
       bitmap.pixels[offset + 3u],
   };
+}
+
+/// One cubic piece of an editable path; straight segments use their endpoints as handles.
+struct CubicPiece {
+  Vector2d p0;
+  Vector2d p1;
+  Vector2d p2;
+  Vector2d p3;
+};
+
+/// The cubic pieces of \p pathData in drawing order, or none when it does not parse.
+std::vector<CubicPiece> CubicPiecesOf(std::string_view pathData) {
+  std::vector<CubicPiece> pieces;
+  const std::optional<EditablePath> path = EditablePath::Parse(pathData);
+  if (!path.has_value()) {
+    return pieces;
+  }
+
+  for (const EditableSubpath& subpath : path->subpaths()) {
+    for (std::size_t i = 0; i < subpath.segmentCount(); ++i) {
+      const EditableAnchor& from = subpath.anchors[i];
+      const EditableAnchor& to = subpath.anchors[(i + 1) % subpath.anchors.size()];
+      pieces.push_back(CubicPiece{.p0 = from.point,
+                                  .p1 = from.outHandle.value_or(from.point),
+                                  .p2 = to.inHandle.value_or(to.point),
+                                  .p3 = to.point});
+    }
+  }
+  return pieces;
+}
+
+/// Largest distance from evenly spaced samples of \p from to the nearest point of \p to.
+double MaxDistanceFrom(const std::vector<CubicPiece>& from, const std::vector<CubicPiece>& to) {
+  constexpr int kSamplesPerPiece = 32;
+  double maxDistance = 0.0;
+  for (const CubicPiece& piece : from) {
+    for (int i = 0; i <= kSamplesPerPiece; ++i) {
+      const Vector2d sample = EvalCubic(piece.p0, piece.p1, piece.p2, piece.p3,
+                                        static_cast<double>(i) / kSamplesPerPiece);
+      double nearest = std::numeric_limits<double>::infinity();
+      for (const CubicPiece& candidate : to) {
+        nearest = std::min(nearest, NearestPointOnCubic(candidate.p0, candidate.p1, candidate.p2,
+                                                        candidate.p3, sample)
+                                        .distanceSquared);
+      }
+      maxDistance = std::max(maxDistance, std::sqrt(nearest));
+    }
+  }
+  return maxDistance;
+}
+
+/// Matches path data that traces the same curve as \p expectedPathData within \p tolerance, in
+/// both directions, regardless of how the curve is split into segments.
+MATCHER_P2(TracesSameCurveAs, expectedPathData, tolerance,
+           "traces the same curve as \"" + std::string(expectedPathData) + "\"") {
+  const std::vector<CubicPiece> actual = CubicPiecesOf(arg);
+  const std::vector<CubicPiece> expected = CubicPiecesOf(expectedPathData);
+  if (actual.empty() || expected.empty()) {
+    *result_listener << "has no segments to compare";
+    return false;
+  }
+
+  const double distance =
+      std::max(MaxDistanceFrom(actual, expected), MaxDistanceFrom(expected, actual));
+  *result_listener << "whose largest distance from the expected curve is " << distance;
+  return distance <= tolerance;
 }
 
 class PenToolTest : public ::testing::Test {
@@ -1174,6 +1246,47 @@ TEST_F(PenToolTest, EditingCommittedClosedPathPreservesClosure) {
 
   EXPECT_EQ(selected->cast<svg::SVGPathElement>().d(), "M 10 10 L 40 10 L 44 44 Z");
   EXPECT_FALSE(tool.isDrafting());
+}
+
+TEST_F(PenToolTest, InsertingOnSelectedCubicKeepsItsShape) {
+  constexpr std::string_view kCurvePathData = "M 0 0 C 0 40 80 40 80 0";
+  ASSERT_TRUE(app.loadFromString(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+           <path id="p" d="M 0 0 C 0 40 80 40 80 0" fill="none" stroke="black"/>
+         </svg>)"));
+  auto selected = app.document().document().querySelector("#p");
+  ASSERT_TRUE(selected.has_value());
+  app.setSelection(*selected);
+
+  // (40, 30) is the curve's midpoint, far from both anchors, so the click inserts an anchor.
+  tool.onMouseDown(app, Vector2d(40.0, 30.0), MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(40.0, 30.0));
+  ASSERT_TRUE(app.flushFrame());
+
+  const std::string d(selected->cast<svg::SVGPathElement>().d());
+  EXPECT_THAT(CubicPiecesOf(d), ::testing::SizeIs(2)) << d;
+  EXPECT_THAT(d, TracesSameCurveAs(kCurvePathData, 1e-6));
+}
+
+TEST_F(PenToolTest, DraggingSelectedSingleCurveLoopKeepsItsCurve) {
+  ASSERT_TRUE(app.loadFromString(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+           <path id="p" d="M 0 0 C 10 0 10 10 0 0 Z" fill="none" stroke="black"/>
+         </svg>)"));
+  auto selected = app.document().document().querySelector("#p");
+  ASSERT_TRUE(selected.has_value());
+  app.setSelection(*selected);
+
+  tool.onMouseDown(app, Vector2d(0.0, 0.0), MouseModifiers{});
+  ASSERT_TRUE(tool.isDraggingAnchor());
+  tool.onMouseMove(app, Vector2d(4.0, 4.0), /*buttonHeld=*/true);
+  tool.onMouseUp(app, Vector2d(4.0, 4.0));
+  ASSERT_TRUE(app.flushFrame());
+
+  // The loop's curve survives the edit instead of collapsing to a bare "M x y Z".
+  const std::string d(selected->cast<svg::SVGPathElement>().d());
+  EXPECT_THAT(d, ::testing::HasSubstr(" C "));
+  EXPECT_THAT(d, ::testing::EndsWith(" Z"));
 }
 
 TEST_F(PenToolTest, CommandClickNeverPlacesAnchor) {

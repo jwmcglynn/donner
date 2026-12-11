@@ -18,11 +18,11 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <vector>
 
 #include "donner/base/Path.h"
 #include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
+#include "donner/editor/EditablePath.h"
 #include "donner/editor/Tool.h"
 #include "donner/svg/SVGPathElement.h"
 
@@ -228,19 +228,6 @@ public:
   }
 
 private:
-  struct Anchor {
-    Vector2d point = Vector2d::Zero();
-    std::optional<Vector2d> inHandle;
-    std::optional<Vector2d> outHandle;
-  };
-
-  /// Anchors parsed from a selected `<path>`, plus whether its (single)
-  /// contour is closed.
-  struct SelectedPathState {
-    std::vector<Anchor> anchors;
-    bool closed = false;
-  };
-
   /// What the active mouse drag is manipulating.
   enum class DragMode {
     None,              //!< No drag in progress.
@@ -250,26 +237,25 @@ private:
     MoveOutHandle,     //!< Reshaping an existing anchor's outgoing handle.
   };
 
-  /// A hit on the editable point chrome.
-  struct PointHit {
-    DragMode mode = DragMode::None;
-    std::size_t index = 0;
-  };
+  /// A draft with one empty subpath. The pen edits exactly one subpath at a time.
+  [[nodiscard]] static EditablePath EmptyDraft();
+  /// The drag that a point hit on \p part starts.
+  [[nodiscard]] static DragMode DragModeFor(EditablePathPart part);
+  /// The draft's only subpath.
+  [[nodiscard]] EditableSubpath& contour() { return draft_.subpaths().front(); }
+  /// The draft's only subpath.
+  [[nodiscard]] const EditableSubpath& contour() const { return draft_.subpaths().front(); }
 
-  /// A hit on a path segment: the segment from anchor `index` to the next
-  /// anchor (wrapping for closed contours), at curve parameter `t`.
-  struct SegmentHit {
-    std::size_t index = 0;
-    double t = 0.0;
-  };
-
-  [[nodiscard]] std::optional<SelectedPathState> stateForSelectedPath(
-      const EditorApp& editor) const;
+  /// The selected `<path>` as an editable model, or nullopt when the selection is not exactly one
+  /// path with exactly one subpath.
+  [[nodiscard]] std::optional<EditablePath> stateForSelectedPath(const EditorApp& editor) const;
+  /// Begin a self-contained point-edit session on the selected committed path.
+  void beginEditingSelectedPath(EditorApp& editor, const svg::SVGPathElement& pathElement,
+                                EditablePath path);
   [[nodiscard]] Vector2d constrainedPoint(const Vector2d& documentPoint,
                                           const MouseModifiers& modifiers) const;
   [[nodiscard]] bool shouldCloseAt(const Vector2d& documentPoint,
                                    const MouseModifiers& modifiers) const;
-  [[nodiscard]] std::string serializePathData() const;
   void startNewPath(EditorApp& editor, const Vector2d& documentPoint);
   void rebuildActivePathData();
   void beginDragLastAnchor();
@@ -282,31 +268,11 @@ private:
   /// handles; mouse-up finalizes.
   void closePath(EditorApp& editor, const Vector2d& clickPoint, double toleranceDoc);
 
-  /// Hit-test the given anchors against a document-space point using a
-  /// screen-stable tolerance. Control points win over anchors only when
-  /// strictly closer; zero-length handles are not hit targets.
-  [[nodiscard]] static std::optional<PointHit> HitTestPoints(const std::vector<Anchor>& anchors,
-                                                             const Vector2d& documentPoint,
-                                                             double toleranceDoc);
-  /// Hit-test the given anchors' segments (line or cubic, including the
-  /// closing segment of a closed contour) against a document-space point.
-  /// Returns the nearest segment hit within `toleranceDoc`, refined to the
-  /// closest curve parameter.
-  [[nodiscard]] static std::optional<SegmentHit> HitTestSegments(const std::vector<Anchor>& anchors,
-                                                                 bool closed,
-                                                                 const Vector2d& documentPoint,
-                                                                 double toleranceDoc);
-  /// Insert an anchor at the segment hit, splitting a cubic via de Casteljau
-  /// (shape-preserving) or a line at its projection point.
-  ///
-  /// @return the inserted anchor's index.
-  std::size_t insertAnchorAt(const SegmentHit& hit);
   /// Start a drag of an existing anchor or control point.
-  void beginPointDrag(const PointHit& hit);
-  /// Toggle the anchor at `index` between corner (no handles) and smooth
-  /// (mirrored handles along the neighbor chord, one third of the distance to
-  /// each neighbor).
-  void convertAnchorSmoothness(std::size_t index);
+  void beginPointDrag(const EditablePointHit& hit);
+  /// Toggle an anchor between corner (any handle is removed) and smooth (see
+  /// \ref EditablePath::convertToSmooth).
+  void toggleAnchorSmoothness(const EditableAnchorRef& ref);
   /// Preserve click-only actions until the pointer actually leaves its press position.
   [[nodiscard]] bool shouldSampleDragAt(const Vector2d& documentPoint) const;
   /// Apply pointer movement to the active MoveAnchor/Move*Handle drag.
@@ -324,7 +290,8 @@ private:
   void finalize(EditorApp& editor);
 
   std::optional<svg::SVGPathElement> activePath_;
-  std::vector<Anchor> anchors_;
+  /// Anchors of the path being drafted or point-edited; always exactly one subpath.
+  EditablePath draft_ = EmptyDraft();
   Vector2d startPoint_ = Vector2d::Zero();
   Vector2d currentPoint_ = Vector2d::Zero();
   mutable std::string activePathData_;
@@ -335,25 +302,24 @@ private:
   mutable std::uint64_t serializationCount_ = 0;
   MouseModifiers lastDragModifiers_;
   bool pendingDragCommit_ = false;
-  void appendPreviewSegment(PathBuilder& builder, const Anchor& previous,
-                            const Anchor& current) const;
+  void appendPreviewSegment(PathBuilder& builder, const EditableAnchor& previous,
+                            const EditableAnchor& current) const;
   void appendPreviewClosingSegment(PathBuilder& builder) const;
   PenHoverIntent draftHoverIntent(const Vector2d& documentPoint, const MouseModifiers& modifiers,
-                                  double toleranceDoc) const;
+                                  const EditablePathHitParams& hitParams) const;
 
   std::optional<Vector2d> pendingDragRelease_;
   std::optional<svg::SVGElement> pendingDragSelection_;
   std::uint64_t pendingDragGeneration_ = 0;
-  bool closed_ = false;
 
-  /// Active drag state. `dragIndex_` is the anchor being shaped/moved (or
+  /// Active drag state. `dragAnchor_` is the anchor being shaped/moved (or
   /// whose handle is being reshaped); `dragStartAnchor_` snapshots that anchor
   /// at mouse-down so constraints and aligned coupling compose from the
   /// original geometry instead of accumulating drift.
   DragMode dragMode_ = DragMode::None;
-  std::size_t dragIndex_ = 0;
+  EditableAnchorRef dragAnchor_;
   bool draggedAnchorChanged_ = false;
-  Anchor dragStartAnchor_;
+  EditableAnchor dragStartAnchor_;
   /// Actual pointer press, which can differ from an anchor or handle inside its hit tolerance.
   Vector2d dragPressDocumentPoint_ = Vector2d::Zero();
   /// Whether the dragged anchor's handles were collinear (smooth) at
