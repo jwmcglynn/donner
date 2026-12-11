@@ -3,6 +3,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "donner/base/MathUtils.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/svg/SVGRadialGradientElement.h"
 #include "donner/svg/core/Gradient.h"
@@ -24,6 +25,27 @@ TEST(SVGLinearGradientElementTests, Defaults) {
   EXPECT_THAT(gradient->gradientUnits(), testing::Eq(GradientUnits::ObjectBoundingBox));
   EXPECT_THAT(gradient->gradientTransform(), TransformEq(Transform2d()));
   EXPECT_THAT(gradient->spreadMethod(), testing::Eq(GradientSpreadMethod::Pad));
+}
+
+TEST(SVGLinearGradientElementTests, AuthoredGradientTransform) {
+  SVGDocument document = instantiateSubtree(R"svg(
+    <style>#css { transform: rotate(90deg); transform-origin: 10px 20px }</style>
+    <linearGradient id="none" />
+    <linearGradient id="attribute" gradientTransform="translate(5 6)" />
+    <linearGradient id="css" gradientTransform="translate(5 6)" />
+  )svg");
+  const auto gradient = [&](const char* selector) {
+    return document.querySelector(selector)->cast<SVGGradientElement>();
+  };
+
+  EXPECT_THAT(gradient("#none").authoredGradientTransform(), testing::Eq(std::nullopt));
+  EXPECT_THAT(gradient("#attribute").authoredGradientTransform(),
+              testing::Optional(TransformEq(Transform2d::Translate(Vector2d(5, 6)))));
+  // The rule overrides the attribute, and the rotation pivots about (10, 20).
+  EXPECT_THAT(gradient("#css").authoredGradientTransform(),
+              testing::Optional(TransformEq(Transform2d::Translate(Vector2d(-10, -20)) *
+                                            Transform2d::Rotate(MathConstants<double>::kHalfPi) *
+                                            Transform2d::Translate(Vector2d(10, 20)))));
 }
 
 TEST(SVGLinearGradientElementTests, Cast) {

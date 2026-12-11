@@ -23,7 +23,8 @@ git_override(
 )
 
 # AV1 decoder for //examples:svg_video, matching donner's own development dependency.
-bazel_dep(name = "dav1d", version = "1.5.4", dev_dependency = True)
+dav1d_deps = use_extension("@donner//third_party:bazel/dav1d.bzl", "dav1d_deps", dev_dependency = True)
+use_repo(dav1d_deps, "dav1d")
 
 ##
 ## Editor demo deps (used by //examples:svg_viewer).

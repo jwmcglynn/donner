@@ -572,7 +572,7 @@ at a time. Headless mode writes PNGs of chosen frames and is a test; with `--con
 `--window` plays the clip in a GLFW window through the host texture path, uploading each decoded
 frame into the host's own texture (host work, outside Donner's render path) before lending it.
 
-The decoder is dav1d 1.5.4 from the Bazel Central Registry, declared with `dev_dependency = True`
+The decoder is the upstream dav1d 1.5.4 release with its Bazel Central Registry build overlay, imported with `dev_dependency = True`
 in the root module and in `examples/MODULE.bazel`. Only the example's AV1 library links it, behind
 a small decoder interface, so another codec replaces one file and one target. Its BSD-2-Clause
 notice is in the license catalog and embedded in the example. The example reads the IVF container,

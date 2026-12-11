@@ -22,6 +22,19 @@
 
 namespace donner::svg::components {
 
+bool HasAuthoredPaintTransform(EntityHandle source) {
+  if (const auto* transform = source.try_get<TransformComponent>();
+      transform && transform->transform.getStoredValue() != nullptr) {
+    return true;
+  }
+  if (const auto* style = source.try_get<ComputedStyleComponent>();
+      style && style->properties() &&
+      style->properties()->unparsedProperties.contains(RcString("transform"))) {
+    return true;
+  }
+  return false;
+}
+
 namespace {
 
 /// Drops the template reference that an earlier pass resolved for a gradient or pattern whose
@@ -73,19 +86,6 @@ bool HasNoStructuralChildren(EntityHandle handle) {
   }
 
   return true;
-}
-
-bool HasAuthoredPaintTransform(EntityHandle source) {
-  if (const auto* transform = source.try_get<TransformComponent>();
-      transform && transform->transform.getStoredValue() != nullptr) {
-    return true;
-  }
-  if (const auto* style = source.try_get<ComputedStyleComponent>();
-      style && style->properties() &&
-      style->properties()->unparsedProperties.contains(RcString("transform"))) {
-    return true;
-  }
-  return false;
 }
 
 /// Inherits `gradientTransform` / `patternTransform` along \p inheritanceChain when \p handle does
