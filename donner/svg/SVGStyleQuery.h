@@ -113,6 +113,15 @@ std::vector<SVGMatchedStyleRule> CollectMatchedStyleRules(const SVGElement& elem
 std::vector<SVGStylesheetRule> CollectStylesheetRules(const SVGDocument& document,
                                                       bool includeUserAgent = false);
 
+/// Whether \p document has author stylesheet rules that the cascade applies but
+/// \ref CollectStylesheetRules and \ref CollectMatchedStyleRules do not report: rules of
+/// stylesheets loaded through `@import`, and rules without document source ranges. Callers that
+/// must account for every rule, such as an editor finding every reference to an element, treat a
+/// true result as "some rules are unknown".
+///
+/// @param document SVG document to inspect.
+bool HasAuthorStyleRulesOutsideQueries(const SVGDocument& document);
+
 /// Collect one document-local author rule and its declarations at a source byte offset.
 /// @param document SVG document to inspect.
 /// @param documentSourceOffset Offset inside the complete authored CSS rule.

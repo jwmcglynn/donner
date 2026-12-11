@@ -463,6 +463,21 @@ public:
       std::span<const std::pair<std::string_view, std::string_view>> properties);
 
   /**
+   * Merge related CSS declarations into one queued `style` write on one element.
+   *
+   * Merges with a style write already queued for \p element this frame, so several writes to one
+   * element before a flush compose instead of replacing each other.
+   *
+   * @param element Element whose `style` attribute receives the declarations.
+   * @param properties Property name/value pairs applied together. An unparseable declaration
+   * prevents the entire write.
+   * @return true if a command was queued.
+   */
+  bool setStylePropertiesOnElement(
+      const svg::SVGElement& element,
+      std::span<const std::pair<std::string_view, std::string_view>> properties);
+
+  /**
    * Queue a `stroke-width` style-property write for every selected element.
    *
    * @param strokeWidth Stroke width in user units. Negative values clamp to zero.

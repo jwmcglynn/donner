@@ -43,6 +43,24 @@ TEST(SVGStyleCascadeTests, ProgrammaticDocumentReportsMatchedRuleWithoutSourceRa
   EXPECT_THAT(matches[0].declarationSourceRanges, testing::IsEmpty());
 }
 
+TEST(SVGStyleCascadeTests, ReportsAuthorRulesOutsideTheStylesheetQueries) {
+  SVGDocument plain =
+      instantiateSubtree(R"svg(<style>.a { fill: red }</style><rect class="a"/>)svg");
+  EXPECT_THAT(HasAuthorStyleRulesOutsideQueries(plain), testing::IsFalse());
+
+  SVGDocument imported = instantiateSubtree(
+      R"svg(<style>@import url("data:text/css,.a%7Bfill:red%7D"); .b { fill: blue }</style>)svg");
+  EXPECT_THAT(HasAuthorStyleRulesOutsideQueries(imported), testing::IsTrue());
+
+  // Rules of a programmatic stylesheet have no document source, so the source-backed rule query
+  // omits them.
+  SVGDocument programmatic;
+  SVGStyleElement stylesheet = SVGStyleElement::Create(programmatic);
+  stylesheet.setContents(".hit { fill: red; }");
+  programmatic.svgElement().appendChild(stylesheet);
+  EXPECT_THAT(HasAuthorStyleRulesOutsideQueries(programmatic), testing::IsTrue());
+}
+
 TEST(SVGStyleCascadeTests, CustomPropertySourceUsesNormalAndImportantLayerWinners) {
   auto doc = instantiateSubtree(R"svg(
     <style><![CDATA[

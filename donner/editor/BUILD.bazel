@@ -1051,6 +1051,31 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "paint_server_editing",
+    srcs = [
+        "PaintServerEditing.cc",
+        "PaintServerUsers.cc",
+    ],
+    hdrs = [
+        "PaintServerEditing.h",
+        "PaintServerUsers.h",
+    ],
+    deps = [
+        ":command_queue",
+        ":editor_app",
+        ":focus_view",
+        ":selection_aabb",
+        ":transform_syntax_preserving",
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/css",
+        "//donner/css/parser",
+        "//donner/svg",
+        "//donner/svg/properties:property_parsing",
+    ],
+)
+
+donner_cc_library(
     name = "sidebar_presenter",
     srcs = ["SidebarPresenter.cc"],
     hdrs = ["SidebarPresenter.h"],
