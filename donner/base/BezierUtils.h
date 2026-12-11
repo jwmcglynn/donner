@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstddef>
+#include <ostream>
 #include <span>
 #include <utility>
 #include <vector>
@@ -215,6 +216,60 @@ Box2d QuadraticBounds(const Vector2d& p0, const Vector2d& p1, const Vector2d& p2
  * @return The tight bounding box.
  */
 Box2d CubicBounds(const Vector2d& p0, const Vector2d& p1, const Vector2d& p2, const Vector2d& p3);
+
+/// The point of a curve closest to a query point, as returned by \ref NearestPointOnLine and
+/// \ref NearestPointOnCubic.
+struct CurveNearestPoint {
+  double t = 0.0;                     //!< Curve parameter of the nearest point, in [0, 1].
+  Vector2d point = Vector2d::Zero();  //!< Position of the nearest point on the curve.
+  double distanceSquared = 0.0;       //!< Squared distance from the query to \c point.
+
+  /// Ostream output operator for test diagnostics.
+  friend std::ostream& operator<<(std::ostream& os, const CurveNearestPoint& nearest) {
+    return os << "CurveNearestPoint(t=" << nearest.t << ", point=" << nearest.point
+              << ", distanceSquared=" << nearest.distanceSquared << ")";
+  }
+};
+
+/**
+ * Find the point of the line segment from \p p0 to \p p1 that is closest to \p query.
+ *
+ * The result is the exact orthogonal projection of \p query onto the segment, clamped to its
+ * endpoints. A zero-length segment, or one whose direction or squared length overflows, returns
+ * \p p0 with `t = 0`.
+ *
+ * @param p0 Start point.
+ * @param p1 End point.
+ * @param query Point to measure from.
+ * @return Parameter, position and squared distance of the nearest point.
+ */
+CurveNearestPoint NearestPointOnLine(const Vector2d& p0, const Vector2d& p1, const Vector2d& query);
+
+/**
+ * Find the point of a cubic Bezier curve that is closest to \p query.
+ *
+ * The search evaluates 65 uniformly spaced parameters (`t = i / 64`), then refines around the best
+ * sample with a ternary search over `[t - 1/64, t + 1/64]` (clamped to [0, 1]). The refined point
+ * is returned unless the best sample is strictly closer.
+ *
+ * Accuracy contract:
+ * - Let `d*` be the exact minimum distance from \p query to the curve and
+ *   `L = 3 * max(|p1 - p0|, |p2 - p1|, |p3 - p2|)`, an upper bound on the curve's speed `|B'(t)|`.
+ *   The returned distance never exceeds `d* + L / 128`: the true nearest parameter lies within
+ *   1/128 of a sample, and the result is never farther than the best sample.
+ * - When the distance is unimodal inside the refined bracket (the usual case for a query near the
+ *   curve, such as a pointer hit test), the returned parameter is within 1e-6 of that local
+ *   minimum.
+ *
+ * @param p0 Start point.
+ * @param p1 First control point.
+ * @param p2 Second control point.
+ * @param p3 End point.
+ * @param query Point to measure from.
+ * @return Parameter, position and squared distance of the nearest point found.
+ */
+CurveNearestPoint NearestPointOnCubic(const Vector2d& p0, const Vector2d& p1, const Vector2d& p2,
+                                      const Vector2d& p3, const Vector2d& query);
 
 /** @} */
 

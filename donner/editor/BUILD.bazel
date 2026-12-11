@@ -1599,16 +1599,26 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "editable_path",
+    srcs = ["EditablePath.cc"],
+    hdrs = ["EditablePath.h"],
+    deps = [
+        "//donner/base",
+        "//donner/svg/parser",
+    ],
+)
+
+donner_cc_library(
     name = "pen_tool",
     srcs = ["PenTool.cc"],
     hdrs = ["PenTool.h"],
     deps = [
         ":command_queue",
+        ":editable_path",
         ":editor_app",
         ":tool",
         "//donner/base",
         "//donner/svg",
-        "//donner/svg/parser",
     ],
 )
 
