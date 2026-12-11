@@ -2909,23 +2909,30 @@ bool EditorApp::setStylePropertiesOnSelection(
 
   bool queuedMutation = false;
   for (const svg::SVGElement& element : selection_) {
-    std::optional<std::string> mergedStyle = document_.queue().pendingStyleAttribute(element);
-    if (!mergedStyle.has_value()) {
-      const std::optional<RcString> styleAttribute = element.getAttribute("style");
-      mergedStyle = styleAttribute ? std::string(*styleAttribute) : std::string();
-    }
-    for (const auto& [name, value] : properties) {
-      mergedStyle = MergeStyleProperty(*mergedStyle, name, value);
-      if (!mergedStyle) {
-        break;
-      }
-    }
-    if (mergedStyle) {
-      applyMutation(EditorCommand::SetAttributeCommand(element, "style", *mergedStyle));
-      queuedMutation = true;
-    }
+    queuedMutation |= setStylePropertiesOnElement(element, properties);
   }
   return queuedMutation;
+}
+
+bool EditorApp::setStylePropertiesOnElement(
+    const svg::SVGElement& element,
+    std::span<const std::pair<std::string_view, std::string_view>> properties) {
+  if (properties.empty()) {
+    return false;
+  }
+  std::optional<std::string> mergedStyle = document_.queue().pendingStyleAttribute(element);
+  if (!mergedStyle.has_value()) {
+    const std::optional<RcString> styleAttribute = element.getAttribute("style");
+    mergedStyle = styleAttribute ? std::string(*styleAttribute) : std::string();
+  }
+  for (const auto& [name, value] : properties) {
+    mergedStyle = MergeStyleProperty(*mergedStyle, name, value);
+    if (!mergedStyle) {
+      return false;
+    }
+  }
+  applyMutation(EditorCommand::SetAttributeCommand(element, "style", *mergedStyle));
+  return true;
 }
 
 bool EditorApp::setStrokeWidthOnSelection(double strokeWidth) {

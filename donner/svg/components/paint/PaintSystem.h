@@ -215,4 +215,13 @@ private:
   void createPatternShadowTrees(Registry& registry, ParseWarningSink& warningSink);
 };
 
+/**
+ * Whether the paint server \p source authors its own transform, through its `gradientTransform` or
+ * `patternTransform` attribute or a CSS `transform`. A paint server that does not inherits the
+ * transform of its `href` template. The computed style of \p source must be current.
+ *
+ * @param source Paint server entity.
+ */
+bool HasAuthoredPaintTransform(EntityHandle source);
+
 }  // namespace donner::svg::components
