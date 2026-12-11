@@ -27,6 +27,7 @@
 #include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/LockState.h"
 #include "donner/editor/SelectionAabb.h"
+#include "donner/editor/ShapeClipboardCommands.h"
 #include "donner/editor/TextPatch.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGAnimationQuery.h"
@@ -1807,6 +1808,68 @@ std::vector<svg::SVGElement> WithEmptiedGroups(std::vector<svg::SVGElement> dele
   return deletable;
 }
 
+/// The child of \p scopeRoot that holds \p element, or \c std::nullopt when \p element is the
+/// scope root or lies outside it.
+std::optional<svg::SVGElement> ScopeChildHolding(const svg::SVGElement& element,
+                                                 const svg::SVGElement& scopeRoot) {
+  for (std::optional<svg::SVGElement> current = element; current.has_value();
+       current = current->parentElement()) {
+    const std::optional<svg::SVGElement> parent = current->parentElement();
+    if (parent.has_value() && *parent == scopeRoot) {
+      return current;
+    }
+  }
+  return std::nullopt;
+}
+
+/// An id of the form `layer-N` that no element of the document defines and no reference or
+/// stylesheet selector names. `N` starts one past the number of `<g>` children of \p scopeRoot, so
+/// a new layer reads as the next one in the list. Returns \c std::nullopt when the reference scan
+/// stopped at \p referenceScanLimits, since an unscanned reference could name any candidate.
+std::optional<std::string> UniqueLayerId(const svg::SVGDocument& document,
+                                         const svg::SVGElement& scopeRoot,
+                                         const DependentScanLimits& referenceScanLimits) {
+  // A dangling reference or a stylesheet selector that names a candidate would capture the new
+  // layer, so those ids are taken too.
+  const ReferencedIds taken = CollectReferencedIds(document, referenceScanLimits);
+  if (!taken.complete) {
+    return std::nullopt;
+  }
+  std::size_t layerCount = 0;
+  for (std::optional<svg::SVGElement> child = scopeRoot.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    if (child->tryType() == svg::ElementType::G) {
+      ++layerCount;
+    }
+  }
+  // The candidates are distinct and differ in more than case, so each collected id names at most
+  // one and one of the first `ids + caseInsensitiveIds + 1` is free: the loop is linear in the
+  // collected ids even when a document defines `layer-1` ... `layer-N` itself.
+  const std::size_t maxAttempts = taken.ids.size() + taken.caseInsensitiveIds.size();
+  for (std::size_t attempt = 0; attempt <= maxAttempts; ++attempt) {
+    std::string candidate = "layer-" + std::to_string(layerCount + 1u + attempt);
+    if (!taken.names(candidate)) {
+      return candidate;
+    }
+  }
+  return std::nullopt;
+}
+
+/// The selected elements that are not inside another selected element, in selection order.
+std::vector<svg::SVGElement> TopmostSelected(std::span<const svg::SVGElement> selection) {
+  std::unordered_set<Entity> selected;
+  for (const svg::SVGElement& element : selection) {
+    selected.insert(EntityOf(element));
+  }
+  std::vector<svg::SVGElement> topmost;
+  for (const svg::SVGElement& element : selection) {
+    if (!HasDeletedAncestor(element, selected)) {
+      topmost.push_back(element);
+    }
+  }
+  return topmost;
+}
+
 }  // namespace
 
 EditorApp::EditorApp() = default;
@@ -2029,7 +2092,7 @@ void EditorApp::pruneHiddenElementDisplayCache() {
   });
 }
 
-bool EditorApp::deleteSelectionWithUndo(std::string_view /*currentSourceText*/) {
+bool EditorApp::deleteSelectionWithUndo() {
   if (selection_.empty()) {
     return false;
   }
@@ -2049,7 +2112,8 @@ bool EditorApp::deleteSelectionWithUndo(std::string_view /*currentSourceText*/) 
   if (document_.document().hasSourceStore()) {
     const char* label = deletedObjectCount == 1u ? "Delete element" : "Delete elements";
     recordDocumentSourceUndoOnNextFlush(label, selected.front(),
-                                        std::string(document_.document().source()));
+                                        std::string(document_.document().source()),
+                                        /*preserveSelection=*/true);
   }
 
   // Locked elements and the document root survive the delete and stay selected.
@@ -2062,6 +2126,88 @@ bool EditorApp::deleteSelectionWithUndo(std::string_view /*currentSourceText*/) 
     applyMutation(EditorCommand::DeleteElementCommand(element));
   }
 
+  return true;
+}
+
+ElementDependents EditorApp::deletionDependents(const DependentScanLimits& limits) const {
+  if (!document_.hasDocument() || selection_.empty()) {
+    return {};
+  }
+  const svg::SVGElement documentRoot = document_.document().svgElement();
+  DeletionPartition partition = PartitionSelectionForDeletion(selection_, documentRoot);
+  if (partition.deletable.empty()) {
+    return {};
+  }
+  const std::vector<svg::SVGElement> removed =
+      WithEmptiedGroups(std::move(partition.deletable), editingScope_.value_or(documentRoot));
+  return CountElementDependents(document_.document(), removed, limits);
+}
+
+std::optional<svg::SVGElement> EditorApp::addLayer(const DependentScanLimits& referenceScanLimits,
+                                                   std::string* refusalReason) {
+  if (!document_.hasDocument() || !document_.document().hasSourceStore()) {
+    return std::nullopt;
+  }
+  svg::SVGDocument& document = document_.document();
+  const svg::SVGElement scopeRoot = editingScope_.value_or(document.svgElement());
+  if (IsLocked(scopeRoot)) {
+    return std::nullopt;
+  }
+
+  // "Above" is paint order: insert after the layer holding the selection, or append on top.
+  std::optional<svg::SVGElement> referenceElement;
+  if (!selection_.empty()) {
+    if (const std::optional<svg::SVGElement> layer =
+            ScopeChildHolding(selection_.front(), scopeRoot)) {
+      referenceElement = layer->nextSibling();
+    }
+  }
+
+  const std::optional<std::string> layerId =
+      UniqueLayerId(document, scopeRoot, referenceScanLimits);
+  if (!layerId.has_value()) {
+    if (refusalReason != nullptr) {
+      *refusalReason = std::string(kIncompleteReferenceScanRefusal);
+    }
+    return std::nullopt;
+  }
+  svg::SVGGElement layer = svg::SVGGElement::Create(document);
+  recordDocumentSourceUndoOnNextFlush("New layer", scopeRoot, std::string(document.source()),
+                                      /*preserveSelection=*/true);
+  applyMutation(EditorCommand::InsertElementCommand(scopeRoot, layer, referenceElement));
+  applyMutation(EditorCommand::SetAttributeCommand(layer, "id", *layerId));
+  pendingSelectionAfterFlush_ = std::vector<svg::SVGElement>{layer};
+  return layer;
+}
+
+bool EditorApp::duplicateSelection(const DependentScanLimits& referenceScanLimits,
+                                   std::string* refusalReason) {
+  if (selection_.empty() || !document_.hasDocument() || !document_.document().hasSourceStore()) {
+    return false;
+  }
+  svg::SVGDocument& document = document_.document();
+  const svg::SVGElement documentRoot = document.svgElement();
+  const std::vector<svg::SVGElement> originals = TopmostSelected(selection_);
+  for (const svg::SVGElement& original : originals) {
+    if (original == documentRoot || IsLocked(original) || !original.parentElement().has_value()) {
+      return false;
+    }
+  }
+
+  std::vector<svg::SVGElement> copies =
+      CloneElementsWithUniqueIds(document, originals, referenceScanLimits, refusalReason);
+  if (copies.size() != originals.size()) {
+    return false;
+  }
+
+  const char* label = originals.size() == 1u ? "Duplicate element" : "Duplicate elements";
+  recordDocumentSourceUndoOnNextFlush(label, originals.front(), std::string(document.source()),
+                                      /*preserveSelection=*/true);
+  for (std::size_t i = 0; i < originals.size(); ++i) {
+    applyMutation(EditorCommand::InsertElementCommand(*originals[i].parentElement(), copies[i],
+                                                      originals[i].nextSibling()));
+  }
+  pendingSelectionAfterFlush_ = std::move(copies);
   return true;
 }
 

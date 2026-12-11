@@ -400,7 +400,7 @@ private:
       return;
     }
 
-    (void)app_.deleteSelectionWithUndo(textEditor_.getText());
+    (void)app_.deleteSelectionWithUndo();
     PumpEditor();
   }
 

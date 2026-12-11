@@ -271,6 +271,11 @@ public:
   /// once fully faded. Called once per frame by the editor shell.
   void tickLockedRejectionFlash(float deltaSeconds);
 
+  /// Begin a locked-selection rejection flash on @p element. The tool calls this when a click or
+  /// marquee hits a locked element; the editor shell also calls it when another surface (such as
+  /// the Layers panel) refuses to edit a locked element, so every refusal flashes the same way.
+  void requestLockedRejectionFlash(const svg::SVGElement& element);
+
 private:
   bool canStartSelectedRedrag(EditorApp& editor, MouseModifiers modifiers,
                               std::span<const svg::SVGElement> selection) const;
@@ -407,9 +412,6 @@ private:
     Vector2d currentDocumentPoint;
     bool additive = false;
   };
-
-  /// Begin a locked-selection rejection flash on @p element.
-  void requestLockedRejectionFlash(const svg::SVGElement& element);
 
   /// Duration of the locked-selection rejection flash.
   static constexpr float kLockedRejectionFlashSeconds = 0.5f;

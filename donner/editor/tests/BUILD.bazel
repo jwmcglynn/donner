@@ -261,6 +261,7 @@ donner_cc_test(
         "//donner/editor:clipboard_interface",
         "//donner/editor:editor_shell",
         "//donner/editor:imgui_headers",
+        "//donner/editor:layers_panel",
         "//donner/editor/gui:editor_window",
         "//donner/editor/repro:repro_file",
         "//donner/svg/renderer",
@@ -1857,6 +1858,18 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "element_dependents_tests",
+    srcs = ["ElementDependents_tests.cc"],
+    deps = [
+        "//donner/base",
+        "//donner/editor:element_dependents",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "lock_state_tests",
     srcs = ["LockState_tests.cc"],
     deps = [
@@ -1879,7 +1892,7 @@ donner_cc_test(
         "//conditions:default": [],
     }),
     opens_gpu_device = True,
-    # 71 independent panel/golden cases. The geode variant runs them through
+    # 103 independent panel/golden cases. The geode variant runs them through
     # software Vulkan on GPU-less CI (~23 s single-shard); shard so the render
     # work runs as parallel RE actions.
     shard_count = 4,
@@ -1890,6 +1903,7 @@ donner_cc_test(
         "//donner/editor:command_queue",
         "//donner/editor:compositor_debug_panel",
         "//donner/editor:editor_app",
+        "//donner/editor:element_dependents",
         "//donner/editor:layer_tree_model",
         "//donner/editor:layers_panel",
         "//donner/editor:lock_state",

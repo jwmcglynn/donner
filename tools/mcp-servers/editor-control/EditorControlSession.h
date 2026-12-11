@@ -14,6 +14,7 @@
 #include "donner/base/ParseDiagnostic.h"
 #include "donner/editor/CompositedPresentation.h"
 #include "donner/editor/EditorApp.h"
+#include "donner/editor/ElementDependents.h"
 #include "donner/editor/PenTool.h"
 #include "donner/editor/RenderWorker.h"
 #include "donner/editor/SelectTool.h"
@@ -57,7 +58,7 @@ struct ToolCallResult {
 enum class ToolProfile : std::uint8_t {
   /// Compact 5-tool agent profile (`document`, `inspect`, `mutate`, `animate`, `render`).
   Agent,
-  /// Full 25-tool profile including granular editor and RNR replay diagnostics.
+  /// Full 26-tool profile including granular editor and RNR replay diagnostics.
   Full,
 };
 
@@ -161,6 +162,7 @@ private:
   ToolCallResult editSvgSource(const nlohmann::json& arguments);
   ToolCallResult selectBySelector(const nlohmann::json& arguments);
   ToolCallResult clickLayerButton(const nlohmann::json& arguments);
+  ToolCallResult layerCommand(const nlohmann::json& arguments);
   ToolCallResult historyAction(const nlohmann::json& arguments);
   ToolCallResult setActiveTool(const nlohmann::json& arguments);
   ToolCallResult setStyleProperty(const nlohmann::json& arguments);
@@ -247,6 +249,14 @@ private:
   bool applyHistoryAction(bool undo);
   void syncSourceTextFromDocumentIfChanged();
   [[nodiscard]] bool setActiveToolForReplay(std::string_view tool, std::string* error);
+  /// Finish an open pen draft as a tool switch does, flushing any change.
+  void endPenDraft();
+  /// Commit an open text session as a tool switch does, flushing any change.
+  void commitTextSession();
+  /// Whether a pen draft or a text session is open.
+  [[nodiscard]] bool toolSessionIsLive() const;
+  /// End any open pen draft and text session, as the editor does before a Layers delete.
+  void endLiveToolSession();
   [[nodiscard]] bool applyStylePropertyForReplay(std::string_view propertyName,
                                                  std::string_view propertyValue);
   [[nodiscard]] bool applyReproAction(const repro::ReproAction& action, std::string* error);
@@ -289,6 +299,8 @@ private:
   SidebarPresenter inspector_;
   /// Active canvas tool; always one with a \ref ToolDescriptor::replayName.
   ToolId activeReplayTool_ = ToolId::Select;
+  /// Work limits for `layer_command`'s reference scans (dependent counts and new ids).
+  DependentScanLimits layerScanLimits_;
   svg::Renderer renderer_;
   RenderWorker renderWorker_;
   CompositedPresentation displayPresentation_;

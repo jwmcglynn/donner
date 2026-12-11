@@ -4,6 +4,7 @@
 /// click/drag and scale/rotate transform gestures.
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -351,6 +352,160 @@ ToolCallResult EditorControlSession::clickLayerButton(const json& arguments) {
     }
   }
 
+  out.body["attached_image_count"] = out.images.size();
+  return out;
+}
+
+namespace {
+
+/// Parsed `layer_command` arguments.
+struct LayerCommandArguments {
+  std::string action;
+  std::string selector;
+  bool confirmDependents = false;
+  bool render = true;
+  EditorControlSession::CaptureOptions capture;
+};
+
+/// Read and validate `layer_command` arguments into @p out. Returns the error message on failure.
+std::optional<std::string> ReadLayerCommandArguments(const json& arguments,
+                                                     LayerCommandArguments* out) {
+  std::string error;
+  if (!ReadRequiredString(arguments, "action", &out->action, &error) ||
+      !ReadOptionalString(arguments, "selector", "", &out->selector, &error) ||
+      !ReadOptionalBool(arguments, "confirm_dependents", false, &out->confirmDependents, &error) ||
+      !ReadOptionalBool(arguments, "render", true, &out->render, &error) ||
+      !ReadCaptureOptions(arguments, false, &out->capture, &error)) {
+    return error;
+  }
+  constexpr std::array<std::string_view, 3> kActions = {"add_layer", "delete", "duplicate"};
+  if (std::ranges::find(kActions, out->action) == kActions.end()) {
+    return std::string("action must be 'add_layer', 'delete' or 'duplicate'");
+  }
+  if (out->selector.empty() && out->action != "add_layer") {
+    return "selector is required for action '" + out->action + "'";
+  }
+  return std::nullopt;
+}
+
+/// Run the Layers panel delete for the current selection, answering a dependent prompt only when
+/// @p confirmDependents is set. Records the prompt's count in @p dependentsJson. Returns the
+/// `status` string.
+std::string RunLayerDelete(EditorApp& app, LayersPanel& layersPanel, bool confirmDependents,
+                           json* dependentsJson) {
+  LayersPanel::DeleteRequestResult result = layersPanel.requestDeleteSelection(app);
+  // Nothing renders here, so a delete deferred for an open pen draft or text session finishes
+  // at once: the session ends first, as in the editor.
+  if (result == LayersPanel::DeleteRequestResult::DeferredUntilToolSessionEnds) {
+    result = layersPanel.finishDeferredDelete(app).value_or(
+        LayersPanel::DeleteRequestResult::NothingToDelete);
+  }
+  switch (result) {
+    case LayersPanel::DeleteRequestResult::Deleted: return "applied";
+    case LayersPanel::DeleteRequestResult::RefusedLocked: return "refused";
+    case LayersPanel::DeleteRequestResult::NothingToDelete:
+    case LayersPanel::DeleteRequestResult::DeferredUntilToolSessionEnds: return "nothing_to_delete";
+    case LayersPanel::DeleteRequestResult::NeedsConfirmation: break;
+  }
+  const LayersPanel::DeletePrompt& prompt = *layersPanel.pendingDeletePrompt();
+  *dependentsJson = json{{"count", prompt.dependents.count},
+                         {"complete", prompt.dependents.complete},
+                         {"message", prompt.message}};
+  if (!confirmDependents) {
+    layersPanel.cancelPendingDelete();
+    return "needs_confirmation";
+  }
+  return layersPanel.confirmPendingDelete(app) ? "applied" : "refused";
+}
+
+/// Run @p action through @p layersPanel's handlers. Returns the `status` string.
+std::string RunLayerAction(EditorApp& app, LayersPanel& layersPanel,
+                           const LayerCommandArguments& args, json* dependentsJson) {
+  if (args.action == "delete") {
+    return RunLayerDelete(app, layersPanel, args.confirmDependents, dependentsJson);
+  }
+  const bool applied = args.action == "add_layer" ? layersPanel.handleAddLayer(app)
+                                                  : layersPanel.handleDuplicateSelection(app);
+  return applied ? "applied" : "refused";
+}
+
+/// Ids of @p app's selected elements, in selection order.
+json SelectedIdsJson(const EditorApp& app) {
+  json ids = json::array();
+  for (const svg::SVGElement& element : app.selectedElements()) {
+    ids.push_back(std::string(element.id().str()));
+  }
+  return ids;
+}
+
+}  // namespace
+
+ToolCallResult EditorControlSession::layerCommand(const json& arguments) {
+  std::string error;
+  if (!ensureDocumentLoaded(&error)) {
+    return MakeErrorResult(error);
+  }
+  (void)drainPendingWritebacks();
+
+  LayerCommandArguments args;
+  if (const std::optional<std::string> argumentError =
+          ReadLayerCommandArguments(arguments, &args)) {
+    return MakeErrorResult(*argumentError);
+  }
+
+  // The panel acts on the selection, so select the target the way a row click would. Without a
+  // selector, add_layer keeps the current selection and lands above it, like the New Layer button.
+  if (!args.selector.empty()) {
+    const std::optional<svg::SVGElement> target = querySelector(args.selector);
+    if (!target.has_value()) {
+      return MakeErrorResult("selector did not match an element: " + args.selector);
+    }
+    app_.setSelection(*target);
+  }
+
+  LayersPanel layersPanel;
+  layersPanel.setToolSessionHooks(
+      {.isLive = [this] { return toolSessionIsLive(); }, .end = [this] { endLiveToolSession(); }});
+  layersPanel.setDependentScanLimits(layerScanLimits_);
+  layersPanel.refreshSnapshot(app_);
+  json dependentsJson = nullptr;
+  std::string status = RunLayerAction(app_, layersPanel, args, &dependentsJson);
+  const json reasonJson =
+      layersPanel.refusalNotice().empty() ? json(nullptr) : json(layersPanel.refusalNotice());
+  json lockedElementJson = nullptr;
+  layersPanel.forwardLockedRejectionRequest([&](const svg::SVGElement& locked) {
+    status = "refused_locked";
+    lockedElementJson = std::string(locked.id().str());
+  });
+
+  const bool mutationQueued = layersPanel.consumeQueuedMutation();
+  if (mutationQueued) {
+    app_.flushFrame();
+    syncSourceTextFromDocumentIfChanged();
+  }
+
+  ToolCallResult out;
+  out.body = json{
+      {"ok", true},
+      {"action", args.action},
+      {"selector", args.selector},
+      {"status", status},
+      {"mutation_queued", mutationQueued},
+      {"dependents", std::move(dependentsJson)},
+      {"locked_element_id", std::move(lockedElementJson)},
+      {"reason", reasonJson},
+      {"selected_ids", SelectedIdsJson(app_)},
+      {"source", sourceStateJson()},
+  };
+
+  if (args.render) {
+    std::vector<CapturedRenderResult> renderResults;
+    if (!renderCurrentFrame(&renderResults, &error)) {
+      return MakeErrorResult(error);
+    }
+    out.body["render_stages"] =
+        RenderResultsJson(renderResults, &out, args.capture, "layer_command");
+  }
   out.body["attached_image_count"] = out.images.size();
   return out;
 }

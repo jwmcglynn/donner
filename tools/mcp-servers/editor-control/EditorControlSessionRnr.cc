@@ -1365,16 +1365,37 @@ bool EditorControlSession::setActiveToolForReplay(std::string_view tool, std::st
     return false;
   }
   // Leaving the pen or text tool finishes its session, as a toolbar tool switch does.
-  if (*next != ToolId::Pen && activeReplayTool_ == ToolId::Pen && penTool_.finishDraft(app_)) {
-    (void)app_.flushFrame();
-    syncSourceTextFromDocumentIfChanged();
+  if (*next != ToolId::Pen && activeReplayTool_ == ToolId::Pen) {
+    endPenDraft();
   }
-  if (*next != ToolId::Text && activeReplayTool_ == ToolId::Text && textTool_.commit(app_)) {
-    (void)app_.flushFrame();
-    syncSourceTextFromDocumentIfChanged();
+  if (*next != ToolId::Text && activeReplayTool_ == ToolId::Text) {
+    commitTextSession();
   }
   activeReplayTool_ = *next;
   return true;
+}
+
+void EditorControlSession::endPenDraft() {
+  if (penTool_.finishDraft(app_)) {
+    (void)app_.flushFrame();
+    syncSourceTextFromDocumentIfChanged();
+  }
+}
+
+void EditorControlSession::commitTextSession() {
+  if (textTool_.commit(app_)) {
+    (void)app_.flushFrame();
+    syncSourceTextFromDocumentIfChanged();
+  }
+}
+
+bool EditorControlSession::toolSessionIsLive() const {
+  return penTool_.ownsKeyboard() || textTool_.ownsKeyboard();
+}
+
+void EditorControlSession::endLiveToolSession() {
+  endPenDraft();
+  commitTextSession();
 }
 
 bool EditorControlSession::applyStylePropertyForReplay(std::string_view propertyName,

@@ -4034,12 +4034,15 @@ test("Firefox renders every visible Splash layer thumbnail", async ({ browserNam
       width: 30,
       height: 26,
     },
+    // Sun is a nested Sunburst row two rows below it. The Layers panel's pinned footer (New Layer,
+    // Delete) sits at the bottom of this short panel, so at this viewport the rows below
+    // Background_sticker, including Blue_center_burst, are scrolled out of view.
     {
-      name: "Blue_center_burst",
-      x: bounds.width - kRightPaneWidth + 40,
-      y: 300,
-      width: 50,
-      height: 36,
+      name: "Sun",
+      x: bounds.width - kRightPaneWidth + 58,
+      y: 112 + animationModeDockHeight + 56,
+      width: 36,
+      height: 32,
     },
   ];
   // The published stats above prove the thumbnails rendered, not that the

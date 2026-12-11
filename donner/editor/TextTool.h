@@ -156,6 +156,9 @@ public:
 
   /// True while an in-canvas editing session (with caret) is active.
   [[nodiscard]] bool isEditing() const { return state_ == State::Editing; }
+
+  /// A text editing session owns the edit keys, which act on its text.
+  [[nodiscard]] bool ownsKeyboard() const override { return isEditing(); }
   /// True while a text-box drag is in progress.
   [[nodiscard]] bool isDraggingBox() const { return state_ == State::DraggingBox; }
   /// True while a frame handle gesture (frame resize or rotate) is active.

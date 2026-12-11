@@ -743,7 +743,7 @@ TEST_F(DocumentSyncControllerTest, UiDeleteUndoRestoresDeletedElementAndSourceTe
   ASSERT_TRUE(rect.has_value());
   app.setSelection(*rect);
 
-  ASSERT_TRUE(app.deleteSelectionWithUndo(textEditor.getText()));
+  ASSERT_TRUE(app.deleteSelectionWithUndo());
   ASSERT_TRUE(app.flushFrame());
   ASSERT_TRUE(app.canUndo());
   controller.applyPendingWritebacks(app, tool, textEditor);
@@ -792,7 +792,7 @@ TEST_F(DocumentSyncControllerTest, DeleteSelectionSkipsLockedElementsInSourceToo
   // Deleting a selection that is entirely locked is a no-op: no undo entry,
   // no removal writeback, and the element survives in both DOM and source.
   app.setSelection(*locked);
-  EXPECT_FALSE(app.deleteSelectionWithUndo(textEditor.getText()));
+  EXPECT_FALSE(app.deleteSelectionWithUndo());
   EXPECT_FALSE(app.canUndo());
   app.flushFrame();
   controller.applyPendingWritebacks(app, tool, textEditor);
@@ -806,7 +806,7 @@ TEST_F(DocumentSyncControllerTest, DeleteSelectionSkipsLockedElementsInSourceToo
   auto free = app.document().document().querySelector("#free");
   ASSERT_TRUE(free.has_value());
   app.setSelection(std::vector<svg::SVGElement>{*locked, *free});
-  ASSERT_TRUE(app.deleteSelectionWithUndo(textEditor.getText()));
+  ASSERT_TRUE(app.deleteSelectionWithUndo());
   ASSERT_TRUE(app.flushFrame());
   controller.applyPendingWritebacks(app, tool, textEditor);
 
@@ -844,7 +844,7 @@ TEST_F(DocumentSyncControllerTest, SelectAllDeleteRemovesTheGroupsItEmpties) {
 
   app.setSelection(app.selectableElements());
   ASSERT_THAT(app.selectedElements(), testing::SizeIs(4));
-  ASSERT_TRUE(app.deleteSelectionWithUndo(textEditor.getText()));
+  ASSERT_TRUE(app.deleteSelectionWithUndo());
   ASSERT_TRUE(app.flushFrame());
   EXPECT_FALSE(app.document().lastFlushResult().replacedDocument);
   controller.applyPendingWritebacks(app, tool, textEditor);
@@ -894,7 +894,7 @@ TEST_F(DocumentSyncControllerTest, DeleteKeepsGroupsWithRemainingOrLockedChildre
   ASSERT_THAT(locked, testing::Optional(testing::_));
   ASSERT_THAT(free, testing::Optional(testing::_));
   app.setSelection(std::vector<svg::SVGElement>{*a, *locked, *free});
-  ASSERT_TRUE(app.deleteSelectionWithUndo(textEditor.getText()));
+  ASSERT_TRUE(app.deleteSelectionWithUndo());
   ASSERT_TRUE(app.flushFrame());
   controller.applyPendingWritebacks(app, tool, textEditor);
 
@@ -936,7 +936,7 @@ TEST_F(DocumentSyncControllerTest, DeleteInsideAnEditedGroupKeepsTheGroup) {
   ASSERT_TRUE(app.enterGroupEdit(*scope));
   app.setSelection(app.selectableElements());
   ASSERT_THAT(app.selectedElements(), testing::SizeIs(2));
-  ASSERT_TRUE(app.deleteSelectionWithUndo(textEditor.getText()));
+  ASSERT_TRUE(app.deleteSelectionWithUndo());
   ASSERT_TRUE(app.flushFrame());
   controller.applyPendingWritebacks(app, tool, textEditor);
 
@@ -973,7 +973,7 @@ TEST_F(DocumentSyncControllerTest, DeletingAGroupWithItsOwnChildIsOneRemoval) {
   ASSERT_THAT(group, testing::Optional(testing::_));
   ASSERT_THAT(child, testing::Optional(testing::_));
   app.setSelection(std::vector<svg::SVGElement>{*group, *child});
-  ASSERT_TRUE(app.deleteSelectionWithUndo(textEditor.getText()));
+  ASSERT_TRUE(app.deleteSelectionWithUndo());
   ASSERT_TRUE(app.flushFrame());
   controller.applyPendingWritebacks(app, tool, textEditor);
 

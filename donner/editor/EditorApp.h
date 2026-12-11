@@ -32,6 +32,7 @@
 #include "donner/editor/AsyncSVGDocument.h"
 #include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorCommand.h"
+#include "donner/editor/ElementDependents.h"
 #include "donner/editor/LockState.h"
 #include "donner/editor/UndoTimeline.h"
 #include "donner/svg/DonnerController.h"
@@ -244,13 +245,14 @@ public:
   bool flushFrame();
 
   /**
-   * Delete the current selection and record a source-level undo entry.
+   * Delete the current selection and record one source-level undo entry. Undo restores the
+   * deleted elements and the selection they had; redo deletes them again.
    *
-   * @param currentSourceText The source-pane text that is in sync with the
-   *   current document.
-   * @return true if there was a selection to delete.
+   * Locked elements and the document root are kept and stay selected.
+   *
+   * @return true if there was a deletable element in the selection.
    */
-  bool deleteSelectionWithUndo(std::string_view currentSourceText);
+  bool deleteSelectionWithUndo();
 
   /// Paint-order ("z-order") move direction for \ref reorderSelectedElement.
   /// SVG paints in document order - later siblings paint on top - so
@@ -328,6 +330,51 @@ public:
 
   /// Lift the selected attribute-free group's children into its parent.
   bool ungroupSelection();
+
+  /**
+   * Count the elements that reference what \ref deleteSelectionWithUndo would delete: the
+   * deletable selection plus any group the delete would leave empty. References from inside the
+   * deleted subtrees do not count. See \ref CountElementDependents for what counts as a
+   * reference and how the scan is bounded.
+   *
+   * @param limits Work limits for the scan.
+   */
+  [[nodiscard]] ElementDependents deletionDependents(const DependentScanLimits& limits = {}) const;
+
+  /**
+   * Add an empty layer: a `<g id="layer-N">` child of the editing root (the root `<svg>`, or the
+   * group being edited in isolation). It goes directly above, in paint order, the editing-root
+   * child that holds the first selected element, or on top of every layer when nothing is
+   * selected. `N` starts one past the number of `<g>` children of the editing root and increases
+   * until no element defines the id and no reference or stylesheet selector names it. The new
+   * layer is selected once the edit applies; the edit is one undo step.
+   *
+   * @param referenceScanLimits Limits for the scan for ids that references name. Ids that
+   *   elements define and stylesheet selectors are always read in full; when the reference scan
+   *   stops at a limit, the layer is refused, since an unscanned reference could name its id.
+   * @param refusalReason When non-null, receives a user-facing reason for a refusal caused by an
+   *   incomplete reference scan.
+   * @return The new layer element, or \c std::nullopt when there is no source-backed document, the
+   *   editing root is locked, or the reference scan is incomplete.
+   */
+  std::optional<svg::SVGElement> addLayer(const DependentScanLimits& referenceScanLimits = {},
+                                          std::string* refusalReason = nullptr);
+
+  /**
+   * Duplicate each selected element directly above itself in paint order, as one undo step. Ids
+   * inside each copy are made unique with Paste's id repair (a `_copy` suffix); references inside
+   * a copy follow the copy, and references to elements outside it are kept. A selected element
+   * whose ancestor is also selected is copied only as part of that ancestor. The copies are
+   * selected once the edit applies.
+   *
+   * @param referenceScanLimits Limits for the scan for ids that references name; when it stops
+   *   at a limit, nothing is duplicated (see `CloneElementsWithUniqueIds`).
+   * @param refusalReason When non-null, receives a user-facing reason for that refusal.
+   * @return false, with nothing changed, when the selection is empty, holds the document root or
+   *   a locked element, the document is not source-backed, or the reference scan is incomplete.
+   */
+  bool duplicateSelection(const DependentScanLimits& referenceScanLimits = {},
+                          std::string* refusalReason = nullptr);
 
   /**
    * Rename the single selected element's `id` to @p newId, updating every

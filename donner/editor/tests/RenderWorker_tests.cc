@@ -7985,7 +7985,7 @@ TEST(RenderCoordinatorTest, DeletedSelectionSuppressesStaleCachedLayer) {
   coordinator.compositedPresentation().noteCachedTextures(targetEntity, /*version=*/1,
                                                           Vector2i(64, 64));
 
-  ASSERT_TRUE(app.deleteSelectionWithUndo(std::string(app.document().document().source())));
+  ASSERT_TRUE(app.deleteSelectionWithUndo());
   ASSERT_TRUE(app.flushFrame());
   EXPECT_FALSE(app.document().document().querySelector("#target").has_value());
   EXPECT_FALSE(app.selectedElement().has_value());
@@ -8060,7 +8060,7 @@ TEST(RenderCoordinatorTest, DeletedBackgroundKeepsPresentationUntilReplacementRe
                                                           Vector2i(64, 64));
   ASSERT_TRUE(coordinator.compositedPresentation().hasCachedTextures());
 
-  ASSERT_TRUE(app.deleteSelectionWithUndo(std::string(app.document().document().source())));
+  ASSERT_TRUE(app.deleteSelectionWithUndo());
   ASSERT_TRUE(app.flushFrame());
   ASSERT_FALSE(app.document().document().querySelector("#target").has_value());
   const std::uint64_t deletedVersion = app.document().currentFrameVersion();

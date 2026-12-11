@@ -4,6 +4,7 @@
 
 #include "donner/svg/components/style/SelectorDependencySummary.h"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -172,6 +173,19 @@ TEST(SelectorDependencySummary, RepeatedNamesCombineTheirRelations) {
   EXPECT_EQ(summary.classDependency("b"), kFollowing);
   EXPECT_EQ(summary.classDependency("c"), kSubject | kDescendants);
   EXPECT_EQ(summary.attributeDependency("x"), kSubject);
+}
+
+TEST(SelectorDependencySummary, EqualityIdAttributeSelectorsListTheirLiterals) {
+  using Value = SelectorDependencySummary::IdAttributeValue;
+  const SelectorDependencySummary summary =
+      Summarize("[id=\"b\"], rect[id=a], [id=\"b\"], [id=\"C\" i], [id^=p], [id|=d], [x=y]");
+  EXPECT_THAT(summary.idAttributeValues(),
+              ::testing::ElementsAre(Value{RcString("C"), true}, Value{RcString("a"), false},
+                                     Value{RcString("b"), false}));
+  // The literals are not ids for invalidation; an id write is covered by the attribute entry.
+  EXPECT_EQ(summary.idDependency("a"), 0u);
+  EXPECT_EQ(summary.idDependency("b"), 0u);
+  EXPECT_EQ(summary.attributeDependency("id"), kSubject);
 }
 
 TEST(SelectorDependencySummary, RetainedBytesGrowWithNames) {

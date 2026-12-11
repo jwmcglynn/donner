@@ -8,25 +8,31 @@ namespace {
 TEST(KeyboardShortcutPolicyTest, DeleteAllowedWhenCanvasOwnsShortcut) {
   EXPECT_TRUE(CanDeleteSelectedElementsFromShortcut(
       /*deleteKey=*/true, /*hasSelection=*/true, /*anyPopupOpen=*/false,
-      /*sourcePaneFocused=*/false));
+      /*sourcePaneFocused=*/false, /*layersPanelFocused=*/false));
 }
 
 TEST(KeyboardShortcutPolicyTest, DeleteBlockedBySourcePaneFocus) {
   EXPECT_FALSE(CanDeleteSelectedElementsFromShortcut(
       /*deleteKey=*/true, /*hasSelection=*/true, /*anyPopupOpen=*/false,
-      /*sourcePaneFocused=*/true));
+      /*sourcePaneFocused=*/true, /*layersPanelFocused=*/false));
+}
+
+TEST(KeyboardShortcutPolicyTest, DeleteBlockedByLayersPanelFocus) {
+  EXPECT_FALSE(CanDeleteSelectedElementsFromShortcut(
+      /*deleteKey=*/true, /*hasSelection=*/true, /*anyPopupOpen=*/false,
+      /*sourcePaneFocused=*/false, /*layersPanelFocused=*/true));
 }
 
 TEST(KeyboardShortcutPolicyTest, DeleteBlockedWithoutSelectionOrWithPopup) {
   EXPECT_FALSE(CanDeleteSelectedElementsFromShortcut(
       /*deleteKey=*/true, /*hasSelection=*/false, /*anyPopupOpen=*/false,
-      /*sourcePaneFocused=*/false));
+      /*sourcePaneFocused=*/false, /*layersPanelFocused=*/false));
   EXPECT_FALSE(CanDeleteSelectedElementsFromShortcut(
       /*deleteKey=*/true, /*hasSelection=*/true, /*anyPopupOpen=*/true,
-      /*sourcePaneFocused=*/false));
+      /*sourcePaneFocused=*/false, /*layersPanelFocused=*/false));
   EXPECT_FALSE(CanDeleteSelectedElementsFromShortcut(
       /*deleteKey=*/false, /*hasSelection=*/true, /*anyPopupOpen=*/false,
-      /*sourcePaneFocused=*/false));
+      /*sourcePaneFocused=*/false, /*layersPanelFocused=*/false));
 }
 
 TEST(KeyboardShortcutPolicyTest, SourceFocusToggleRequiresCommandEnterWithoutPopup) {

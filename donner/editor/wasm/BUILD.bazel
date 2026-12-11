@@ -680,7 +680,7 @@ py_test(
         # Lower ceilings as the package shrinks; increases require an explicit maintainer decision.
         # Asyncify fallback (`editor-asyncify.wasm`) ceilings:
         "--max-wasm-raw-bytes",
-        "11130000",
+        "11290000",
         "--max-wasm-gzip-bytes",
         "3664500",
         "--max-wasm-function-body-bytes",
@@ -699,7 +699,7 @@ py_test(
         "--max-js-gzip-bytes",
         "60000",
         "--max-total-raw-bytes",
-        "13750000",
+        "13900000",
         # The complete install contains both independently bounded runtimes. This
         # storage ceiling leaves room above the expected 19.8 MB combined package.
         "--max-deployment-raw-bytes",

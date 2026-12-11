@@ -1764,6 +1764,8 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   window_.clearLastFullyPresentedDocumentFrame();
 #endif
   configureClipboardCapability();
+  layersPanel_.setToolSessionHooks({.isLive = [this] { return toolSessionOwnsKeyboard(); },
+                                    .end = [this] { endLiveToolSession(); }});
   // One presenter owns where document pixels land for the whole session.
   documentPresenter_ =
       std::make_unique<DocumentPresenter>([this](std::shared_ptr<const FramePresentation> frame) {
@@ -4423,8 +4425,8 @@ void EditorShell::handleGlobalShortcuts() {
     return;
   }
   if (CanDeleteSelectedElementsFromShortcut(deleteKey, app_.hasSelection(), anyPopupOpen,
-                                            sourcePaneFocused)) {
-    std::ignore = app_.deleteSelectionWithUndo(textEditor_.getText());
+                                            sourcePaneFocused, layersPanel_.hasKeyboardFocus())) {
+    std::ignore = app_.deleteSelectionWithUndo();
   }
 }
 
@@ -4514,7 +4516,7 @@ void EditorShell::cutSelectedShapesToClipboard() {
   // `deleteSelectionWithUndo` records its own single source-level undo entry and
   // clears the selection, which is exactly the Cut contract (Copy + Delete as
   // one undoable step from the user's perspective).
-  std::ignore = app_.deleteSelectionWithUndo(textEditor_.getText());
+  std::ignore = app_.deleteSelectionWithUndo();
 }
 
 void EditorShell::pasteShapesFromClipboard(bool inFront) {
@@ -5158,6 +5160,22 @@ bool EditorShell::dispatchToolKey(ToolKey key) {
     flushQueuedMutationAndRefreshOverlay();
   }
   return result != ToolKeyResult::Ignored;
+}
+
+bool EditorShell::toolSessionOwnsKeyboard() const {
+  const Tool* const tool = toolObject(activeTool_);
+  return tool != nullptr && tool->ownsKeyboard();
+}
+
+bool EditorShell::toolSessionOwnedKeyboardThisFrame() const {
+  return toolSessionKeyboardFrame_ == ImGui::GetFrameCount() || toolSessionOwnsKeyboard();
+}
+
+void EditorShell::endLiveToolSession() {
+  if (penTool_.finishDraft(app_)) {
+    flushQueuedMutationAndRefreshOverlay();
+  }
+  commitTextToolIfNeeded();
 }
 
 void EditorShell::cancelToolGestures() {
@@ -9843,17 +9861,25 @@ void EditorShell::renderSidebars() {
     lastTreeSelection_ = app_.selectedElement();
     return;
   }
+  layersPanel_.setToolSessionOwnsKeyboard(toolSessionOwnedKeyboardThisFrame());
   layersPanel_.render(
       liveAppForClicks,
       compactSheet ? LayersPanel::ThumbnailTextureProvider{} : thumbnailTextureProvider,
       layerIconTextureProvider, compactSheet ? 44.0f : 0.0f,
       compactSheet ? LayersPanel::ThumbnailTextureSnapshotProvider{}
                    : thumbnailTextureSnapshotProvider);
+  // A footer or menu Delete during a live text edit or pen draft ends the session here, after the
+  // panel's rows are drawn, and then deletes.
+  std::ignore = layersPanel_.finishDeferredDelete(app_);
   // Feed the Layers-panel hover into the shared source-hover preview so the
   // canvas (and source pane) highlight the hovered element, the same way
   // hovering a source-pane token does.
   layersPanelHoverElement_ = layersPanel_.hoveredElement();
   updateSourceHoverPreview();
+  // A Layers edit refused because of a lock flashes the element the same way a locked canvas click
+  // does; the flash feeds back into the panel row next frame.
+  layersPanel_.forwardLockedRejectionRequest(
+      [this](const svg::SVGElement& element) { selectTool_.requestLockedRejectionFlash(element); });
   if (layersPanel_.consumeSelectionChanged()) {
     // Reuse the existing tree-origin selection-sync plumbing so a Layers-row
     // selection change is reflected in the canvas and source panes the same way
@@ -11023,7 +11049,7 @@ void EditorShell::renderRenderPaneContextMenu() {
     selectionChanged = true;
   }
   if (ImGui::MenuItem("Delete Selection", nullptr, false, app_.hasSelection())) {
-    selectionChanged = app_.deleteSelectionWithUndo(textEditor_.getText());
+    selectionChanged = app_.deleteSelectionWithUndo();
   }
   const GroupOperationAvailability groupAvailability =
       rendererBusy ? GroupOperationAvailability{.reason = "Renderer busy"}
@@ -11895,6 +11921,7 @@ float EditorShell::menuBarHeightForFrame(bool compactUi) const {
 }
 
 void EditorShell::handleFrameShortcuts([[maybe_unused]] bool compactUi) {
+  toolSessionKeyboardFrame_ = toolSessionOwnsKeyboard() ? ImGui::GetFrameCount() : -1;
   if (takeSessionEscape()) {
     return;
   }

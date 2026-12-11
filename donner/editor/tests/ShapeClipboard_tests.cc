@@ -4,17 +4,29 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <functional>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
+#include "donner/base/EcsRegistry.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/editor/ShapeClipboardCommands.h"
 #include "donner/editor/ShapeClipboardPayload.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGImageElement.h"
+#include "donner/svg/SVGLinearGradientElement.h"
+#include "donner/svg/SVGMarkerElement.h"
+#include "donner/svg/SVGPatternElement.h"
+#include "donner/svg/SVGPolygonElement.h"
+#include "donner/svg/SVGPolylineElement.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/SVGSymbolElement.h"
+#include "donner/svg/SVGTextElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/parser/SVGParser.h"
 
 namespace donner::editor {
@@ -313,6 +325,21 @@ TEST(ShapeClipboardCommands, PasteInsertsInsideRootAndOffsets) {
   svg::SVGDocument reparsed = Parse(source);
   EXPECT_TRUE(reparsed.querySelector("#a").has_value());
   EXPECT_TRUE(reparsed.querySelector("#a_pasted").has_value());
+}
+
+TEST(ShapeClipboardCommands, PasteSkipsIdsThatADanglingReferenceNames) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <rect id="a" width="10" height="10"/>
+  <use id="u" href="#a_pasted"/>
+</svg>)svg");
+  std::optional<ShapeClipboardPayload> payload =
+      copySelectionToPayload(document, Select(document, {"a"}));
+  ASSERT_TRUE(payload.has_value());
+
+  PasteShapesResult result = pasteShapes(document, *payload, PastePlacement::EndOfRootOffset);
+  ASSERT_TRUE(result.ok) << result.error;
+  EXPECT_THAT(result.pastedElementIds, ElementsAre("a_pasted2"))
+      << "the dangling <use> would otherwise start rendering the pasted copy";
 }
 
 TEST(ShapeClipboardCommands, PasteWithoutIdSelectsGeneratedWrapper) {
@@ -769,6 +796,214 @@ TEST(ShapeClipboardCommands, PasteSucceedsUnderConcurrentDomThreadingMode) {
   ASSERT_TRUE(result.ok) << result.error;
   EXPECT_THAT(result.pastedElementIds, ElementsAre("a_pasted"));
   EXPECT_TRUE(document.querySelector("#a_pasted").has_value());
+}
+
+TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsInsertsCopiesThatFollowTheirOwnReferences) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <defs><linearGradient id="outside"/></defs>
+  <g id="art"><linearGradient id="inside"/><rect id="r" fill="url(#inside)" stroke="url(#outside)"/></g>
+</svg>)svg");
+  const std::vector<svg::SVGElement> originals = Select(document, {"art"});
+  const std::vector<svg::SVGElement> copies = CloneElementsWithUniqueIds(document, originals);
+  ASSERT_EQ(copies.size(), 1u);
+  EXPECT_FALSE(copies.front().parentElement().has_value()) << "copies start detached";
+
+  const xml::ApplySourceEditResult inserted =
+      document.insertElement(document.svgElement(), copies.front());
+  ASSERT_TRUE(inserted.applied);
+
+  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<g id="art_copy">)"));
+  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<linearGradient id="inside_copy")"));
+  const std::optional<svg::SVGElement> copiedRect = document.querySelector("#r_copy");
+  ASSERT_TRUE(copiedRect.has_value());
+  EXPECT_EQ(copiedRect->type(), svg::ElementType::Rect);
+  EXPECT_EQ(copiedRect->getAttribute("fill"), RcString("url(#inside_copy)"))
+      << "a reference to an id inside the copy follows the copy";
+  EXPECT_EQ(copiedRect->getAttribute("stroke"), RcString("url(#outside)"))
+      << "a reference to an element outside the copy stays";
+}
+
+TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsRefusesWithoutLeavingAnyCopyBehind) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <rect id="r" width="10" height="10"/>
+  <filter id="f"><feFlood id="flood"/></filter>
+</svg>)svg");
+  const std::vector<svg::SVGElement> originals = Select(document, {"r", "flood"});
+  EXPECT_TRUE(CanCloneElement(originals[0]));
+  EXPECT_FALSE(CanCloneElement(originals[1])) << "a filter primitive has no standalone factory";
+
+  Registry& registry = *document.svgElement().entityHandle().registry();
+  const std::size_t entitiesBefore = registry.storage<Entity>().size();
+  EXPECT_THAT(CloneElementsWithUniqueIds(document, originals), ::testing::IsEmpty());
+  EXPECT_EQ(registry.storage<Entity>().size(), entitiesBefore)
+      << "the rect is not copied before the filter primitive is refused";
+}
+
+TEST(ShapeClipboardTest, CanCloneElementTakesItsOwnReadAccessOnAConcurrentDocument) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <rect id="r" width="10" height="10"/>
+  <filter id="f"><feFlood id="flood"/></filter>
+</svg>)svg");
+  const std::vector<svg::SVGElement> elements = Select(document, {"r", "flood"});
+  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  EXPECT_TRUE(CanCloneElement(elements[0])) << "callable without holding a document access guard";
+  EXPECT_FALSE(CanCloneElement(elements[1]));
+}
+
+TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsSkipsIdsThatReferencesOrSelectorsName) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <style>#r_copy2 { fill: red }</style>
+  <rect id="r" width="10" height="10"/>
+  <use id="u" href="#r_copy"/>
+</svg>)svg");
+  const std::vector<svg::SVGElement> copies =
+      CloneElementsWithUniqueIds(document, Select(document, {"r"}));
+  ASSERT_EQ(copies.size(), 1u);
+  ASSERT_TRUE(document.insertElement(document.svgElement(), copies.front()).applied);
+
+  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(id="r_copy3")"))
+      << "the dangling <use> and the #r_copy2 rule would otherwise capture the copy";
+}
+
+TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsRefusesWhenTheReferenceScanIsIncomplete) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <rect id="r" width="10" height="10"/>
+  <rect width="10" height="10"/>
+</svg>)svg");
+  const std::vector<svg::SVGElement> originals = Select(document, {"r"});
+  Registry& registry = *document.svgElement().entityHandle().registry();
+  const std::size_t entitiesBefore = registry.storage<Entity>().size();
+
+  std::string reason;
+  EXPECT_THAT(CloneElementsWithUniqueIds(document, originals, {.maxElements = 1}, &reason),
+              ::testing::IsEmpty());
+  EXPECT_THAT(reason, HasSubstr("too large"));
+  EXPECT_EQ(registry.storage<Entity>().size(), entitiesBefore) << "nothing is created";
+}
+
+TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsChargesSelectorIdsToTheReferenceScan) {
+  // Elements define r_copy ... r_copy150 and a stylesheet names #r_copy151 ... #r_copy300, beside
+  // 200 stylesheets that name nothing. Selector ids are read once and charged to the scan.
+  std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"/><style>)svg";
+  for (int i = 151; i <= 300; ++i) {
+    svg += "#r_copy" + std::to_string(i) + " { fill: red }\n";
+  }
+  svg += "</style><rect id=\"r_copy\"/>";
+  for (int i = 2; i <= 150; ++i) {
+    svg += "<rect id=\"r_copy" + std::to_string(i) + "\"/>";
+  }
+  for (int i = 0; i < 200; ++i) {
+    svg += "<style/>";
+  }
+  svg += "</svg>";
+
+  {
+    svg::SVGDocument document = Parse(svg);
+    std::string reason;
+    EXPECT_THAT(CloneElementsWithUniqueIds(document, Select(document, {"r"}),
+                                           {.maxCssComponents = 100}, &reason),
+                ::testing::IsEmpty());
+    EXPECT_THAT(reason, HasSubstr("too large"));
+  }
+  {
+    svg::SVGDocument document = Parse(svg);
+    const std::vector<svg::SVGElement> copies =
+        CloneElementsWithUniqueIds(document, Select(document, {"r"}));
+    ASSERT_EQ(copies.size(), 1u);
+    ASSERT_TRUE(document.insertElement(document.svgElement(), copies.front()).applied);
+    EXPECT_THAT(std::string(document.source()), HasSubstr(R"(id="r_copy301")"));
+  }
+}
+
+/// Render optional typed state readably for comparison.
+template <typename T>
+std::string Describe(const std::optional<T>& value) {
+  std::ostringstream out;
+  if (value.has_value()) {
+    out << *value;
+  } else {
+    out << "unset";
+  }
+  return out.str();
+}
+
+std::string DescribePoints(const std::vector<Vector2d>& points) {
+  std::ostringstream out;
+  out << points.size();
+  for (const Vector2d& point : points) {
+    out << " " << point;
+  }
+  return out.str();
+}
+
+TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsParsesTheCopiedRootLikeItsSource) {
+  // A copy's root gets the same type-specific attribute parsing as a parsed element, so state
+  // held outside generic attributes (an image's href, a polygon's points) follows the copy.
+  struct Case {
+    std::string markup;
+    std::function<std::string(const svg::SVGElement&)> state;
+  };
+  const std::vector<Case> cases = {
+      {R"(<image id="src" width="2" height="2" href="data:image/png;base64,iVBORw0KGgo="/>)",
+       [](const svg::SVGElement& e) { return std::string(e.cast<svg::SVGImageElement>().href()); }},
+      {R"(<use id="src" href="#target" x="3"/>)",
+       [](const svg::SVGElement& e) { return std::string(e.cast<svg::SVGUseElement>().href()); }},
+      {R"(<polygon id="src" points="0,0 10,0 10,10"/>)",
+       [](const svg::SVGElement& e) {
+         return DescribePoints(e.cast<svg::SVGPolygonElement>().points());
+       }},
+      {R"(<polyline id="src" points="0,0 5,5 10,0"/>)",
+       [](const svg::SVGElement& e) {
+         return DescribePoints(e.cast<svg::SVGPolylineElement>().points());
+       }},
+      {R"(<linearGradient id="src" x1="0.25" href="#target"/>)",
+       [](const svg::SVGElement& e) {
+         const auto gradient = e.cast<svg::SVGLinearGradientElement>();
+         return Describe(gradient.x1()) + " " + Describe(gradient.href());
+       }},
+      {R"(<pattern id="src" viewBox="0 0 4 4" width="4" height="4"/>)",
+       [](const svg::SVGElement& e) {
+         return Describe(e.cast<svg::SVGPatternElement>().viewBox());
+       }},
+      {R"(<marker id="src" viewBox="0 0 6 6"/>)",
+       [](const svg::SVGElement& e) {
+         return Describe(e.cast<svg::SVGMarkerElement>().viewBox());
+       }},
+      {R"(<symbol id="src" viewBox="0 0 8 8"/>)",
+       [](const svg::SVGElement& e) {
+         return Describe(e.cast<svg::SVGSymbolElement>().viewBox());
+       }},
+      {R"(<text id="src" x="7">label</text>)",
+       [](const svg::SVGElement& e) { return Describe(e.cast<svg::SVGTextElement>().x()); }},
+  };
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.markup);
+    svg::SVGDocument document = Parse(R"(<svg xmlns="http://www.w3.org/2000/svg">)" +
+                                      testCase.markup + R"(<rect id="target"/></svg>)");
+    const std::vector<svg::SVGElement> originals = Select(document, {"src"});
+    ASSERT_EQ(originals.size(), 1u);
+    const std::vector<svg::SVGElement> copies = CloneElementsWithUniqueIds(document, originals);
+    ASSERT_EQ(copies.size(), 1u);
+    ASSERT_TRUE(document.insertElement(document.svgElement(), copies.front()).applied);
+    EXPECT_EQ(testCase.state(copies.front()), testCase.state(originals.front()));
+  }
+}
+
+TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsNeverGivesTwoCopiesTheSameId) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <g id="first"><rect id="dup"/></g>
+  <g id="second"><rect id="dup"/></g>
+</svg>)svg");
+  const std::vector<svg::SVGElement> copies =
+      CloneElementsWithUniqueIds(document, Select(document, {"first", "second"}));
+  ASSERT_EQ(copies.size(), 2u);
+  for (const svg::SVGElement& copy : copies) {
+    ASSERT_TRUE(document.insertElement(document.svgElement(), copy).applied);
+  }
+
+  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<rect id="dup_copy"/>)"));
+  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<rect id="dup_copy2"/>)"))
+      << "copies made together share one set of taken ids";
 }
 
 }  // namespace donner::editor

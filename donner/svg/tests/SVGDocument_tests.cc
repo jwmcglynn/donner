@@ -3182,6 +3182,15 @@ TEST(SVGDocument, AnimationHistoryAllocationExhaustionDoesNotPublishEvents) {
   }
 }
 
+TEST(SVGDocument, AnimationTimingSourceIdsNamesSyncbaseEventAndRepeatSources) {
+  EXPECT_THAT(AnimationTimingSourceIds("a.end; 2s; b.click + 1s; c.repeat(2)"),
+              testing::ElementsAre("a", "b", "c"));
+  EXPECT_THAT(AnimationTimingSourceIds("0s; indefinite"), testing::IsEmpty());
+  EXPECT_THAT(AnimationTimingSourceIds("click"), testing::IsEmpty())
+      << "an event on the animation's own target names no id";
+  EXPECT_THAT(AnimationTimingSourceIds("a.end +"), testing::IsEmpty()) << "an invalid list";
+}
+
 TEST(SVGDocument, AnimationTargetQueryUsesAttachedIdentityAndNamespace) {
   auto document = ParseSVG(
       "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'/><circle id='r'/>"

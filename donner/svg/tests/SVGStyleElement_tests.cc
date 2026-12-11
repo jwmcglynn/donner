@@ -3,7 +3,12 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/SVGDocument.h"
@@ -31,6 +36,69 @@ TEST(SVGStyleElementTests, DefaultsToCssType) {
   SVGStyleElement style = SVGStyleElement::Create(document);
 
   EXPECT_TRUE(style.isCssType());
+}
+
+/// The ids @p style's selectors name, in visit order; a case-insensitive one ends in " i".
+std::vector<std::string> SelectorIds(const SVGStyleElement& style) {
+  std::vector<std::string> ids;
+  std::ignore = style.visitSelectorIds([&ids](const SVGStyleElement::SelectorId& selectorId) {
+    ids.emplace_back(std::string(selectorId.id) + (selectorId.caseInsensitive ? " i" : ""));
+    return true;
+  });
+  return ids;
+}
+
+TEST(SVGStyleElementTests, VisitSelectorIdsReadsParsedSelectorsOnly) {
+  SVGDocument document;
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  style.setContents(
+      "/* #comment */ #subject { fill: red; } g > #ancestor rect { stroke: url(#declared); }\n"
+      ":is(#inside) { fill: blue; } [title='#quoted'] { fill: green; }");
+
+  // Comments, declarations and attribute-selector strings name no id.
+  EXPECT_THAT(SelectorIds(style), ::testing::ElementsAre("ancestor", "inside", "subject"));
+
+  int visited = 0;
+  EXPECT_FALSE(style.visitSelectorIds(
+      [&visited](const SVGStyleElement::SelectorId&) { return ++visited < 2; }));
+  EXPECT_EQ(visited, 2) << "returning false stops the walk";
+
+  style.setType("text/plain");
+  style.setContents("#subject { fill: red; }");
+  EXPECT_THAT(SelectorIds(style), ::testing::IsEmpty()) << "a non-CSS stylesheet names nothing";
+}
+
+TEST(SVGStyleElementTests, VisitSelectorIdsIncludesEqualityIdAttributeSelectors) {
+  SVGDocument document;
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  style.setContents(
+      "#plain { fill: red } [id=\"quoted\"] { fill: red } rect[id=bare] { fill: red }\n"
+      "[id=\"Mixed\" i] { fill: red } [ID=\"upper\"] { fill: red }\n"
+      "[id^=\"prefix\"], [id$=suffix], [id*=sub], [id~=word], [id|=dash] { fill: red }\n"
+      "[class=\"notid\"] { fill: red }");
+
+  // `#id` selectors come first, then equality attribute literals; other operators are not ids.
+  EXPECT_THAT(SelectorIds(style),
+              ::testing::ElementsAre("plain", "Mixed i", "bare", "quoted", "upper"));
+}
+
+TEST(SVGStyleElementTests, VisitSelectorIdsIncludesLoadedImports) {
+  SVGDocument document;
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  style.setContents("@import 'theme.css'; #own { fill: red; }");
+  EXPECT_THAT(SelectorIds(style), ::testing::ElementsAre("own")) << "the import has not loaded";
+
+  // Install a loaded import the way the resource loader does, using a sheet parsed by another
+  // style element.
+  SVGStyleElement source = SVGStyleElement::Create(document);
+  source.setContents("#imported { fill: blue; }");
+  std::vector<css::Stylesheet> imported;
+  imported.push_back(
+      std::move(source.entityHandle().get<components::StylesheetComponent>().stylesheet));
+  style.entityHandle().get<components::StylesheetComponent>().setImportedStylesheets(
+      std::move(imported), /*generation=*/1, {{.importIndex = 0, .parentEntry = std::nullopt}});
+
+  EXPECT_THAT(SelectorIds(style), ::testing::ElementsAre("imported", "own"));
 }
 
 TEST(SVGStyleElementTests, SetTypeControlsCssParsing) {

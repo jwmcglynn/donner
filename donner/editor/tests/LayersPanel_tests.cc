@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <fstream>
 #include <limits>
 #include <memory>
@@ -21,10 +22,12 @@
 #include "donner/base/tests/Runfiles.h"
 #include "donner/editor/CompositorDebugPanel.h"
 #include "donner/editor/EditorApp.h"
+#include "donner/editor/ElementDependents.h"
 #include "donner/editor/ImGuiIncludes.h"
 #include "donner/editor/LayerTreeModel.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/core/Event.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
@@ -1538,7 +1541,17 @@ protected:
   struct FocusedFrameDiagnostics {
     int totalVertices = 0;
     bool popupOpen = false;
+    bool hadKeyboardFocus = false;
   };
+
+  // The panel draws its rows into a scrolling child region with its own draw list. Re-entering
+  // that child by id after `render` (inside the same window) returns the list the rows drew into.
+  static const ImDrawList* RowsDrawList() {
+    ImGui::BeginChild(LayersPanel::kRowsChildId);
+    const ImDrawList* drawList = ImGui::GetWindowDrawList();
+    ImGui::EndChild();
+    return drawList;
+  }
 
   void SetUp() override {
     IMGUI_CHECKVERSION();
@@ -1575,7 +1588,7 @@ protected:
 
   FocusedFrameDiagnostics RenderFocusedFrame(
       LayersPanel& panel, EditorApp* liveApp, const std::vector<ImGuiKey>& pressedKeys = {},
-      std::optional<std::uint64_t> popupStableId = std::nullopt) {
+      std::optional<std::uint64_t> popupStableId = std::nullopt, bool forceFocus = true) {
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(400, 300);
     io.AddMousePosEvent(-1.0f, -1.0f);
@@ -1587,22 +1600,21 @@ protected:
     ImGui::NewFrame();
     ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(300, 250), ImGuiCond_Always);
-    ImGui::SetNextWindowFocus();
+    if (forceFocus) {
+      ImGui::SetNextWindowFocus();
+    }
     ImGui::Begin("##layers_focused_frame_test", nullptr,
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
     if (popupStableId.has_value()) {
-      ImGui::PushID(static_cast<int>(static_cast<std::uint32_t>(*popupStableId)));
-      ImGui::OpenPopup("##layer_row_menu");
-      ImGui::PopID();
+      panel.openRowContextMenu(*popupStableId);
     }
     panel.render(liveApp);
     FocusedFrameDiagnostics diagnostics;
     if (popupStableId.has_value()) {
-      ImGui::PushID(static_cast<int>(static_cast<std::uint32_t>(*popupStableId)));
-      diagnostics.popupOpen = ImGui::IsPopupOpen("##layer_row_menu");
-      ImGui::PopID();
+      diagnostics.popupOpen = panel.contextMenuStableId() == popupStableId;
     }
+    diagnostics.hadKeyboardFocus = panel.hasKeyboardFocus();
     ImGui::End();
     ImGui::Render();
     if (const ImDrawData* drawData = ImGui::GetDrawData(); drawData != nullptr) {
@@ -1672,7 +1684,7 @@ protected:
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
     panel.render(&app);
-    const ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const ImDrawList* drawList = RowsDrawList();
     const ImU32 textColor = ImGui::GetColorU32(ImGuiCol_Text);
     const float affordanceTextMinX =
         ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x - 72.0f;
@@ -1738,7 +1750,7 @@ protected:
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
     panel.render(&app, {}, iconTextureProvider);
-    const ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const ImDrawList* drawList = RowsDrawList();
     for (int cmdIndex = 0; cmdIndex < drawList->CmdBuffer.Size; ++cmdIndex) {
       const ImDrawCmd& cmd = drawList->CmdBuffer[cmdIndex];
       if (cmd.GetTexID() == kIconTexture) {
@@ -1768,7 +1780,7 @@ protected:
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
     panel.render(&app);
-    const ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const ImDrawList* drawList = RowsDrawList();
     int count = 0;
     for (int i = 0; i < drawList->VtxBuffer.Size; ++i) {
       const ImU32 col = drawList->VtxBuffer[i].col;
@@ -1797,7 +1809,7 @@ protected:
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
     panel.render(&app);
-    const ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const ImDrawList* drawList = RowsDrawList();
 
     constexpr ImU32 kLightCheckerColor = IM_COL32(120, 120, 120, 255);
     CheckerboardDiagnostics diagnostics;
@@ -1847,7 +1859,7 @@ protected:
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
     panel.render(&app);
-    const ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const ImDrawList* drawList = RowsDrawList();
 
     struct RectBounds {
       ImVec2 min;
@@ -1965,7 +1977,7 @@ protected:
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
     panel.render(&app, textureProvider, LayersPanel::IconTextureProvider{},
                  /*minimumInteractionHeight=*/0.0f, textureSnapshotProvider);
-    const ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const ImDrawList* drawList = RowsDrawList();
     std::optional<ThumbnailImageDiagnostics> diagnostics;
     for (int cmdIndex = 0; cmdIndex < drawList->CmdBuffer.Size; ++cmdIndex) {
       const ImDrawCmd& cmd = drawList->CmdBuffer[cmdIndex];
@@ -2637,6 +2649,766 @@ TEST(LayersPanelSubtreePreviewTest, SubtreeThumbnailsViaPanelForNestedRows) {
   const int redInRight = CountThumbnailPixelsMatching(
       *rightBitmap, [](const std::array<uint8_t, 4>& px) { return px[0] > 150 && px[2] < 100; });
   EXPECT_EQ(redInRight, 0) << "right subgroup thumbnail contains left subgroup content";
+}
+
+// ---------------------------------------------------------------------------
+// Delete, New Layer, Duplicate, Group and Ungroup from the Layers panel.
+// ---------------------------------------------------------------------------
+
+using ::testing::ElementsAre;
+using ::testing::HasSubstr;
+
+/// Ids of the editor's selected elements, in selection order.
+std::vector<std::string> SelectedIds(const EditorApp& app) {
+  std::vector<std::string> ids;
+  for (const svg::SVGElement& element : app.selectedElements()) {
+    ids.emplace_back(element.id().str());
+  }
+  return ids;
+}
+
+/// Ids of the document root's element children, in document order.
+std::vector<std::string> RootChildIds(EditorApp& app) {
+  std::vector<std::string> ids;
+  for (std::optional<svg::SVGElement> child = app.document().document().svgElement().firstChild();
+       child.has_value(); child = child->nextSibling()) {
+    ids.emplace_back(child->id().str());
+  }
+  return ids;
+}
+
+/// Click the row named @p name with @p mods, asserting it exists.
+void ClickRow(LayersPanel& panel, EditorApp& app, std::string_view name,
+              LayersPanel::ClickModifiers mods = {}) {
+  const int index = RowIndex(panel, name);
+  ASSERT_GE(index, 0) << "missing row " << name;
+  panel.handleRowClick(app, static_cast<std::size_t>(index), mods);
+}
+
+/// Lock the row named @p name through the panel and apply it.
+void LockRow(LayersPanel& panel, EditorApp& app, std::string_view name) {
+  const int index = RowIndex(panel, name);
+  ASSERT_GE(index, 0) << "missing row " << name;
+  panel.handleLockClick(app, static_cast<std::size_t>(index));
+  ASSERT_TRUE(app.flushFrame());
+  ASSERT_TRUE(panel.consumeQueuedMutation());
+  panel.refreshSnapshot(app);
+}
+
+constexpr std::string_view kReferencedSvg = R"(<svg xmlns="http://www.w3.org/2000/svg">
+  <rect id="target" width="10" height="10" fill="red"/>
+  <use href="#target" x="20"/>
+  <use href="#target" x="40"/>
+  <circle id="free" cx="50" cy="50" r="5"/>
+</svg>)";
+
+TEST(LayersPanelEditTest, SelectionActionsFollowTheSelection) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+
+  LayersPanel::SelectionActions actions = LayersPanel::selectionActions(app);
+  EXPECT_FALSE(actions.canDelete);
+  EXPECT_FALSE(actions.duplicate.canApply);
+
+  const svg::SVGElement root = app.document().document().svgElement();
+  app.setSelection(root);
+  actions = LayersPanel::selectionActions(app);
+  EXPECT_FALSE(actions.canDelete) << "the document root is never deleted";
+  EXPECT_FALSE(actions.duplicate.canApply);
+
+  ClickRow(panel, app, "leaf");
+  actions = LayersPanel::selectionActions(app);
+  EXPECT_TRUE(actions.canDelete);
+  EXPECT_TRUE(actions.duplicate.canApply);
+}
+
+TEST(LayersPanelEditTest, NewLayerIsUnavailableWithAReasonWithoutAnEditableSource) {
+  EditorApp app;
+  EXPECT_FALSE(LayersPanel::addLayerAvailability(app).canApply);
+  EXPECT_THAT(LayersPanel::addLayerAvailability(app).reason, ::testing::HasSubstr("Open"));
+
+  app.document().setDocument(svg::SVGDocument());
+  ASSERT_TRUE(app.hasDocument());
+  ASSERT_FALSE(app.document().document().hasSourceStore());
+  const LayersPanel::ActionAvailability availability = LayersPanel::addLayerAvailability(app);
+  EXPECT_FALSE(availability.canApply);
+  EXPECT_THAT(availability.reason, ::testing::HasSubstr("no editable source"))
+      << "the footer button's tooltip explains why it is disabled";
+
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  EXPECT_TRUE(LayersPanel::addLayerAvailability(app).canApply);
+}
+
+TEST(LayersPanelEditTest, NewLayerRefusedForAnIncompleteReferenceScanShowsItsReason) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  panel.setDependentScanLimits({.maxElements = 1});
+
+  EXPECT_FALSE(panel.handleAddLayer(app));
+  EXPECT_THAT(panel.refusalNotice(), ::testing::HasSubstr("too large"))
+      << "the footer shows why nothing was added";
+  EXPECT_FALSE(panel.consumeQueuedMutation());
+
+  panel.setDependentScanLimits({});
+  EXPECT_TRUE(panel.handleAddLayer(app));
+  EXPECT_THAT(panel.refusalNotice(), ::testing::IsEmpty()) << "a successful edit clears it";
+}
+
+TEST(LayersPanelEditTest, RefusalNoticeClearsWhenTheDocumentOrSelectionChanges) {
+  const auto refuse = [](EditorApp& app, LayersPanel& panel) {
+    panel.refreshSnapshot(app);
+    panel.setDependentScanLimits({.maxElements = 1});
+    ASSERT_FALSE(panel.handleAddLayer(app));
+    ASSERT_THAT(panel.refusalNotice(), ::testing::Not(::testing::IsEmpty()));
+    panel.setDependentScanLimits({});
+    panel.refreshSnapshot(app);
+    ASSERT_THAT(panel.refusalNotice(), ::testing::Not(::testing::IsEmpty()))
+        << "an unchanged document keeps the notice";
+  };
+
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+
+  refuse(app, panel);
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  panel.refreshSnapshot(app);
+  EXPECT_THAT(panel.refusalNotice(), ::testing::IsEmpty()) << "a new document clears it";
+
+  ASSERT_TRUE(app.addLayer().has_value());
+  ASSERT_TRUE(app.flushFrame());
+  refuse(app, panel);
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  panel.refreshSnapshot(app);
+  EXPECT_THAT(panel.refusalNotice(), ::testing::IsEmpty()) << "an undo clears it";
+
+  refuse(app, panel);
+  const std::optional<svg::SVGElement> other = app.document().document().querySelector("g");
+  ASSERT_TRUE(other.has_value());
+  app.setSelection(*other);
+  panel.refreshSnapshot(app);
+  EXPECT_THAT(panel.refusalNotice(), ::testing::IsEmpty()) << "a selection change clears it";
+}
+
+TEST(LayersPanelEditTest, RefusalNoticeSurvivesFramesThatDoNotEditTheDocument) {
+  constexpr std::string_view kAnimated =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+  <g id="groupA"><rect id="rectTop" width="10" height="10" fill="red"/></g>
+  <circle id="leaf" cx="50" cy="50" r="5" fill="purple">
+    <animate attributeName="r" begin="leaf.mousedown" dur="1s" to="20"/>
+  </circle>
+</svg>)";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kAnimated));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  panel.setDependentScanLimits({.maxElements = 1});
+  ASSERT_FALSE(panel.handleAddLayer(app));
+  ASSERT_THAT(panel.refusalNotice(), ::testing::Not(::testing::IsEmpty()));
+  panel.setDependentScanLimits({});
+
+  // Playback and preview mouse events advance the frame version without editing the document.
+  const std::uint64_t frameVersion = app.document().currentFrameVersion();
+  ASSERT_TRUE(app.document().setAnimationTime(0.25));
+  const std::optional<svg::SVGElement> leaf = app.document().document().querySelector("#leaf");
+  ASSERT_TRUE(leaf.has_value());
+  EXPECT_TRUE(app.document().dispatchMouseEvent(svg::EventType::MouseDown, *leaf));
+  ASSERT_NE(app.document().currentFrameVersion(), frameVersion);
+  panel.refreshSnapshot(app);
+  EXPECT_THAT(panel.refusalNotice(), ::testing::HasSubstr("too large"))
+      << "a frame that edits nothing keeps the notice";
+
+  ASSERT_TRUE(app.addLayer().has_value());
+  ASSERT_TRUE(app.flushFrame());
+  panel.refreshSnapshot(app);
+  EXPECT_THAT(panel.refusalNotice(), ::testing::IsEmpty()) << "a real edit clears it";
+}
+
+TEST(LayersPanelEditTest, RefusalNoticeSurvivesARefreshAfterChangesItAlreadySaw) {
+  // The panel can skip refreshes while the renderer is busy. A refusal made after an edit or a
+  // selection change that no refresh saw describes the current state, so the next refresh keeps it.
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+
+  ASSERT_TRUE(app.addLayer().has_value());
+  ASSERT_TRUE(app.flushFrame());
+  panel.setDependentScanLimits({.maxElements = 1});
+  ASSERT_FALSE(panel.handleAddLayer(app));
+  panel.refreshSnapshot(app);
+  EXPECT_THAT(panel.refusalNotice(), ::testing::HasSubstr("too large"))
+      << "an edit made before the refusal";
+
+  const std::optional<svg::SVGElement> leaf = app.document().document().querySelector("#leaf");
+  ASSERT_TRUE(leaf.has_value());
+  app.setSelection(*leaf);
+  ASSERT_FALSE(panel.handleAddLayer(app));
+  panel.refreshSnapshot(app);
+  EXPECT_THAT(panel.refusalNotice(), ::testing::HasSubstr("too large"))
+      << "a selection change made before the refusal";
+}
+
+TEST(LayersPanelEditTest, NewLayerUnderALockedRootIsRefusedWithTheFlashRequest) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="root"
+      data-donner-locked="true"><rect id="a" width="10" height="10"/></svg>)svg"));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+
+  EXPECT_FALSE(panel.handleAddLayer(app));
+  const std::optional<svg::SVGElement> flashed = panel.consumeLockedRejectionRequest();
+  ASSERT_TRUE(flashed.has_value());
+  EXPECT_EQ(flashed->id(), "root");
+  EXPECT_FALSE(panel.consumeQueuedMutation());
+}
+
+TEST(LayersPanelEditTest, DuplicateIsRefusedWithAReasonForElementsWithoutAFactory) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <filter id="f"><feFlood id="flood"/></filter>
+      <rect id="r" width="10" height="10"/>
+    </svg>)svg"));
+  const std::optional<svg::SVGElement> flood = app.document().document().querySelector("#flood");
+  ASSERT_TRUE(flood.has_value());
+  app.setSelection(*flood);
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+
+  const LayersPanel::SelectionActions actions = LayersPanel::selectionActions(app);
+  EXPECT_FALSE(actions.duplicate.canApply);
+  EXPECT_THAT(actions.duplicate.reason, ::testing::HasSubstr("cannot be duplicated"))
+      << "the disabled menu item shows the reason as its tooltip";
+  EXPECT_FALSE(panel.handleDuplicateSelection(app));
+  EXPECT_FALSE(app.duplicateSelection());
+  EXPECT_FALSE(panel.consumeQueuedMutation()) << "nothing was queued";
+}
+
+TEST(LayersPanelEditTest, DeleteRemovesSelectedRowsAsOneUndoStepThatRestoresTheSelection) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  const std::string sourceBefore(app.document().document().source());
+  ClickRow(panel, app, "rectTop");
+  ClickRow(panel, app, "leaf", {.ctrl = true});
+  ASSERT_THAT(SelectedIds(app), ElementsAre("rectTop", "leaf"));
+
+  EXPECT_EQ(panel.requestDeleteSelection(app), LayersPanel::DeleteRequestResult::Deleted);
+  EXPECT_TRUE(panel.consumeQueuedMutation());
+  ASSERT_TRUE(app.flushFrame());
+  panel.refreshSnapshot(app);
+  EXPECT_EQ(RowIndex(panel, "rectTop"), -1);
+  EXPECT_EQ(RowIndex(panel, "leaf"), -1);
+  EXPECT_GE(RowIndex(panel, "rectBottom"), 0);
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_THAT(SelectedIds(app), ElementsAre("rectTop", "leaf"));
+
+  app.redo();
+  ASSERT_TRUE(app.flushFrame());
+  panel.refreshSnapshot(app);
+  EXPECT_EQ(RowIndex(panel, "rectTop"), -1);
+  EXPECT_EQ(RowIndex(panel, "leaf"), -1);
+}
+
+TEST(LayersPanelEditTest, DeleteRefusesWhenAnySelectedRowIsLockedAndRequestsTheFlash) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  LockRow(panel, app, "leaf");
+  const std::string sourceBefore(app.document().document().source());
+  ClickRow(panel, app, "rectTop");
+  ClickRow(panel, app, "leaf", {.ctrl = true});
+
+  EXPECT_EQ(panel.requestDeleteSelection(app), LayersPanel::DeleteRequestResult::RefusedLocked);
+  const std::optional<svg::SVGElement> flashed = panel.consumeLockedRejectionRequest();
+  ASSERT_TRUE(flashed.has_value());
+  EXPECT_EQ(flashed->id(), "leaf");
+  EXPECT_FALSE(panel.consumeLockedRejectionRequest().has_value()) << "the request is consumed";
+  EXPECT_FALSE(panel.consumeQueuedMutation());
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_THAT(SelectedIds(app), ElementsAre("rectTop", "leaf"));
+}
+
+TEST(LayersPanelEditTest, DeleteRefusesAChildOfALockedGroup) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  LockRow(panel, app, "groupA");
+  ClickRow(panel, app, "rectTop");
+
+  EXPECT_EQ(panel.requestDeleteSelection(app), LayersPanel::DeleteRequestResult::RefusedLocked);
+  const std::optional<svg::SVGElement> flashed = panel.consumeLockedRejectionRequest();
+  ASSERT_TRUE(flashed.has_value());
+  EXPECT_EQ(flashed->id(), "rectTop");
+  EXPECT_FALSE(app.flushFrame());
+}
+
+TEST(LayersPanelEditTest, DeleteOfAReferencedElementAsksFirstAndCancelKeepsEverything) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kReferencedSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  const std::string sourceBefore(app.document().document().source());
+  ClickRow(panel, app, "target");
+
+  EXPECT_EQ(panel.requestDeleteSelection(app), LayersPanel::DeleteRequestResult::NeedsConfirmation);
+  ASSERT_TRUE(panel.pendingDeletePrompt().has_value());
+  EXPECT_EQ(panel.pendingDeletePrompt()->dependents,
+            (ElementDependents{.count = 2, .complete = true}));
+  EXPECT_THAT(panel.pendingDeletePrompt()->message, HasSubstr("2 objects reference the selection"));
+  EXPECT_FALSE(panel.consumeQueuedMutation()) << "nothing is deleted until the prompt is answered";
+  EXPECT_FALSE(app.flushFrame());
+
+  panel.cancelPendingDelete();
+  EXPECT_FALSE(panel.pendingDeletePrompt().has_value());
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_EQ(app.document().document().source(), sourceBefore);
+}
+
+TEST(LayersPanelEditTest, ConfirmingTheDependentPromptDeletesAsOneUndoStep) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kReferencedSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  const std::string sourceBefore(app.document().document().source());
+  ClickRow(panel, app, "target");
+  ASSERT_EQ(panel.requestDeleteSelection(app), LayersPanel::DeleteRequestResult::NeedsConfirmation);
+
+  EXPECT_TRUE(panel.confirmPendingDelete(app));
+  EXPECT_FALSE(panel.pendingDeletePrompt().has_value());
+  EXPECT_TRUE(panel.consumeQueuedMutation());
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_FALSE(app.document().document().querySelector("#target").has_value());
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_THAT(SelectedIds(app), ElementsAre("target"));
+}
+
+TEST(LayersPanelEditTest, UnreferencedElementsDeleteWithoutAPrompt) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kReferencedSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  ClickRow(panel, app, "free");
+
+  EXPECT_EQ(panel.requestDeleteSelection(app), LayersPanel::DeleteRequestResult::Deleted);
+  EXPECT_FALSE(panel.pendingDeletePrompt().has_value());
+}
+
+TEST(LayersPanelEditTest, ConfirmDoesNothingWhenTheSelectionChangedSinceThePrompt) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kReferencedSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  const std::string sourceBefore(app.document().document().source());
+  ClickRow(panel, app, "target");
+  ASSERT_EQ(panel.requestDeleteSelection(app), LayersPanel::DeleteRequestResult::NeedsConfirmation);
+  ClickRow(panel, app, "free");
+
+  EXPECT_FALSE(panel.confirmPendingDelete(app));
+  EXPECT_FALSE(panel.pendingDeletePrompt().has_value());
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_EQ(app.document().document().source(), sourceBefore);
+}
+
+TEST(LayersPanelEditTest, DependentPromptSaysWhenTheCountCouldNotFinish) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kReferencedSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  panel.setDependentScanLimits(DependentScanLimits{.maxElements = 3});
+  ClickRow(panel, app, "free");
+
+  EXPECT_EQ(panel.requestDeleteSelection(app), LayersPanel::DeleteRequestResult::NeedsConfirmation)
+      << "an unfinished count asks even when it found nothing yet";
+  ASSERT_TRUE(panel.pendingDeletePrompt().has_value());
+  EXPECT_FALSE(panel.pendingDeletePrompt()->dependents.complete);
+  EXPECT_THAT(panel.pendingDeletePrompt()->message, HasSubstr("could not all be counted"));
+}
+
+TEST(LayersPanelEditTest, DeleteWithNothingDeletableIsANoOp) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+
+  EXPECT_EQ(panel.requestDeleteSelection(app), LayersPanel::DeleteRequestResult::NothingToDelete);
+  app.setSelection(app.document().document().svgElement());
+  EXPECT_EQ(panel.requestDeleteSelection(app), LayersPanel::DeleteRequestResult::NothingToDelete);
+  EXPECT_FALSE(app.flushFrame());
+}
+
+TEST(LayersPanelEditTest, NewLayerGoesAboveTheSelectedLayerIsSelectedAndStartsRename) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  const std::string sourceBefore(app.document().document().source());
+  ClickRow(panel, app, "rectTop");
+
+  ASSERT_TRUE(panel.handleAddLayer(app));
+  EXPECT_TRUE(panel.consumeQueuedMutation());
+  ASSERT_TRUE(app.flushFrame());
+  panel.refreshSnapshot(app);
+
+  EXPECT_THAT(RootChildIds(app), ElementsAre("groupA", "layer-2", "leaf"));
+  EXPECT_THAT(SelectedIds(app), ElementsAre("layer-2"));
+  const std::optional<LayerTreeRow> layerRow = FindRow(panel, "layer-2");
+  ASSERT_TRUE(layerRow.has_value()) << "an empty layer still gets a row";
+  EXPECT_TRUE(layerRow->isSelected);
+  EXPECT_EQ(panel.renamingStableId(), std::optional(layerRow->stableId))
+      << "inline rename starts on the new layer";
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_THAT(SelectedIds(app), ElementsAre("rectTop"));
+}
+
+TEST(LayersPanelEditTest, NewLayerGoesOnTopWithNothingSelected) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+
+  ASSERT_TRUE(panel.handleAddLayer(app));
+  ASSERT_TRUE(app.flushFrame());
+  panel.refreshSnapshot(app);
+
+  EXPECT_THAT(RootChildIds(app), ElementsAre("groupA", "leaf", "layer-2"));
+  ASSERT_FALSE(panel.rows().empty());
+  EXPECT_EQ(panel.rows().back().displayName, "layer-2") << "the top layer is the last row";
+}
+
+TEST(LayersPanelEditTest, DuplicateCopiesTheSelectedRowAboveItselfAsOneUndoStep) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  const std::string sourceBefore(app.document().document().source());
+  ClickRow(panel, app, "groupA");
+
+  ASSERT_TRUE(panel.handleDuplicateSelection(app));
+  EXPECT_TRUE(panel.consumeQueuedMutation());
+  ASSERT_TRUE(app.flushFrame());
+  panel.refreshSnapshot(app);
+
+  EXPECT_THAT(RootChildIds(app), ElementsAre("groupA", "groupA_copy", "leaf"));
+  EXPECT_THAT(SelectedIds(app), ElementsAre("groupA_copy"));
+  EXPECT_TRUE(app.document().document().querySelector("#rectTop_copy").has_value())
+      << "ids inside the copy are made unique";
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_THAT(SelectedIds(app), ElementsAre("groupA"));
+}
+
+TEST(LayersPanelEditTest, DuplicateRefusesALockedRowAndRequestsTheFlash) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  LockRow(panel, app, "leaf");
+  ClickRow(panel, app, "leaf");
+
+  EXPECT_FALSE(panel.handleDuplicateSelection(app));
+  const std::optional<svg::SVGElement> flashed = panel.consumeLockedRejectionRequest();
+  ASSERT_TRUE(flashed.has_value());
+  EXPECT_EQ(flashed->id(), "leaf");
+  EXPECT_FALSE(app.flushFrame());
+}
+
+TEST(LayersPanelEditTest, GroupAndUngroupRouteThroughTheEditorCommands) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"(<svg xmlns="http://www.w3.org/2000/svg">
+    <rect id="a" width="10" height="10"/>
+    <rect id="b" x="20" width="10" height="10"/>
+  </svg>)"));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  const std::string sourceBefore(app.document().document().source());
+
+  ClickRow(panel, app, "a");
+  EXPECT_FALSE(LayersPanel::selectionActions(app).group.canApply) << "one element is not groupable";
+  EXPECT_FALSE(panel.handleGroupSelection(app, /*ungroup=*/false));
+
+  ClickRow(panel, app, "b", {.ctrl = true});
+  ASSERT_TRUE(LayersPanel::selectionActions(app).group.canApply);
+  ASSERT_TRUE(panel.handleGroupSelection(app, /*ungroup=*/false));
+  EXPECT_TRUE(panel.consumeQueuedMutation());
+  ASSERT_TRUE(app.flushFrame());
+  ASSERT_EQ(app.selectedElements().size(), 1u);
+  EXPECT_EQ(app.selectedElements().front().type(), svg::ElementType::G);
+
+  ASSERT_TRUE(LayersPanel::selectionActions(app).ungroup.canApply);
+  ASSERT_TRUE(panel.handleGroupSelection(app, /*ungroup=*/true));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(RootChildIds(app), ElementsAre("a", "b"));
+  EXPECT_THAT(SelectedIds(app), ElementsAre("a", "b"));
+
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_EQ(app.document().document().source(), sourceBefore);
+}
+
+TEST_F(LayersPanelImGuiTest, DeleteAndBackspaceDeleteTheSelectionWhenThePanelHasFocus) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+
+  ClickRow(panel, app, "leaf");
+  EXPECT_TRUE(RenderFocusedFrame(panel, &app, {ImGuiKey_Delete}).hadKeyboardFocus);
+  EXPECT_TRUE(panel.consumeQueuedMutation());
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_FALSE(app.document().document().querySelector("#leaf").has_value());
+
+  panel.refreshSnapshot(app);
+  ClickRow(panel, app, "rectTop");
+  RenderFocusedFrame(panel, &app, {ImGuiKey_Backspace});
+  EXPECT_TRUE(panel.consumeQueuedMutation());
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_FALSE(app.document().document().querySelector("#rectTop").has_value());
+  EXPECT_EQ(app.undoTimeline().entryCount(), 2u);
+}
+
+TEST_F(LayersPanelImGuiTest, KeyboardFocusLapsesWhenThePanelIsNotDrawn) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+
+  ASSERT_TRUE(RenderFocusedFrame(panel, &app).hadKeyboardFocus);
+  EXPECT_TRUE(panel.hasKeyboardFocus());
+
+  // Two frames that do not draw the panel, as when another compact sheet replaces it.
+  for (int frame = 0; frame < 2; ++frame) {
+    ImGui::NewFrame();
+    ImGui::Render();
+  }
+  EXPECT_FALSE(panel.hasKeyboardFocus())
+      << "a panel that is not drawn must not hold back the canvas Delete shortcut";
+}
+
+TEST_F(LayersPanelImGuiTest, DeleteKeyRefusesLockedRowsWithTheFlashRequest) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  LockRow(panel, app, "leaf");
+  ClickRow(panel, app, "leaf");
+
+  RenderFocusedFrame(panel, &app, {ImGuiKey_Delete});
+  const std::optional<svg::SVGElement> flashed = panel.consumeLockedRejectionRequest();
+  ASSERT_TRUE(flashed.has_value());
+  EXPECT_EQ(flashed->id(), "leaf");
+  EXPECT_FALSE(app.flushFrame());
+}
+
+TEST_F(LayersPanelImGuiTest, BackspaceWhileRenamingEditsTheNameInsteadOfDeleting) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  ClickRow(panel, app, "leaf");
+  const std::optional<LayerTreeRow> row = FindRow(panel, "leaf");
+  ASSERT_TRUE(row.has_value());
+  panel.beginRename(row->stableId);
+
+  RenderFocusedFrame(panel, &app);
+  RenderFocusedFrame(panel, &app, {ImGuiKey_Backspace});
+  EXPECT_FALSE(panel.consumeQueuedMutation());
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_TRUE(app.document().document().querySelector("#leaf").has_value());
+}
+
+TEST_F(LayersPanelImGuiTest, DependentPromptRendersAsAModalAndEscapeCancels) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kReferencedSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  ClickRow(panel, app, "target");
+
+  // Once the prompt is up, frames leave focus where ImGui puts it (on the modal). ImGui applies
+  // one event per key per frame, so an empty frame separates each key's release from its next
+  // press.
+  const auto promptFrame = [&](const std::vector<ImGuiKey>& keys) {
+    RenderFocusedFrame(panel, &app, keys, std::nullopt, /*forceFocus=*/false);
+  };
+
+  RenderFocusedFrame(panel, &app, {ImGuiKey_Delete});
+  ASSERT_TRUE(panel.pendingDeletePrompt().has_value());
+  EXPECT_TRUE(panel.deletePromptShown()) << "the prompt opens in the same frame as the key";
+
+  promptFrame({});
+  EXPECT_TRUE(panel.deletePromptShown());
+  promptFrame({ImGuiKey_Delete});
+  promptFrame({});
+  EXPECT_TRUE(panel.pendingDeletePrompt().has_value())
+      << "Delete while the prompt is open does not answer it";
+  EXPECT_TRUE(panel.deletePromptShown());
+  EXPECT_FALSE(app.flushFrame());
+
+  promptFrame({ImGuiKey_Escape});
+  promptFrame({});
+  EXPECT_FALSE(panel.pendingDeletePrompt().has_value());
+  EXPECT_FALSE(panel.deletePromptShown());
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_TRUE(app.document().document().querySelector("#target").has_value());
+}
+
+TEST_F(LayersPanelImGuiTest, DependentPromptStaysPendingWhenFocusMovesAway) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kReferencedSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  ClickRow(panel, app, "target");
+
+  RenderFocusedFrame(panel, &app, {ImGuiKey_Delete});
+  ASSERT_TRUE(panel.pendingDeletePrompt().has_value());
+  // Forcing focus back to the panel window closes ImGui popups; the question is still unanswered.
+  for (int frame = 0; frame < 4; ++frame) {
+    RenderFocusedFrame(panel, &app);
+    EXPECT_TRUE(panel.pendingDeletePrompt().has_value()) << "frame " << frame;
+  }
+  EXPECT_FALSE(app.flushFrame());
+}
+
+TEST_F(LayersPanelImGuiTest, FooterButtonsSitOnTheSpacingGridAndShowDisabledState) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+
+  RenderFocusedFrame(panel, &app);
+  ASSERT_TRUE(panel.footerLayout().has_value());
+  LayersPanel::FooterLayout layout = *panel.footerLayout();
+  EXPECT_TRUE(layout.addLayerEnabled);
+  EXPECT_FALSE(layout.deleteEnabled) << "Delete is disabled with nothing selected";
+  for (const Box2d& button : {layout.addLayerButton, layout.deleteButton}) {
+    EXPECT_DOUBLE_EQ(button.width(), 24.0);
+    EXPECT_DOUBLE_EQ(button.height(), 24.0);
+    EXPECT_LE(button.bottomRight.y, 250.0) << "the footer stays inside the panel";
+  }
+  EXPECT_DOUBLE_EQ(layout.deleteButton.topLeft.x - layout.addLayerButton.bottomRight.x, 4.0)
+      << "buttons are one spacing unit apart";
+  EXPECT_DOUBLE_EQ(layout.deleteButton.topLeft.y, layout.addLayerButton.topLeft.y);
+
+  ClickRow(panel, app, "leaf");
+  RenderFocusedFrame(panel, &app);
+  EXPECT_TRUE(panel.footerLayout()->deleteEnabled);
+
+  // Compact touch layouts grow the buttons to the 44 px target, still on the 4 px grid.
+  ImGui::GetIO().AddMousePosEvent(-1.0f, -1.0f);
+  ImGui::NewFrame();
+  ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(300, 250), ImGuiCond_Always);
+  ImGui::Begin(
+      "##layers_compact_test", nullptr,
+      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings);
+  panel.render(&app, {}, {}, /*minimumInteractionHeight=*/44.0f);
+  ImGui::End();
+  ImGui::Render();
+  EXPECT_DOUBLE_EQ(panel.footerLayout()->deleteButton.width(), 44.0);
+}
+
+TEST_F(LayersPanelImGuiTest, FooterButtonsAddALayerAndDeleteTheSelectionOnClick) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  ClickRow(panel, app, "leaf");
+  Frame(panel, app, ImVec2(-1.0f, -1.0f), /*down=*/false);
+  ASSERT_TRUE(panel.footerLayout().has_value());
+
+  const auto clickAt = [&](const Box2d& bounds) {
+    const ImVec2 center(static_cast<float>((bounds.topLeft.x + bounds.bottomRight.x) * 0.5),
+                        static_cast<float>((bounds.topLeft.y + bounds.bottomRight.y) * 0.5));
+    Frame(panel, app, center, /*down=*/false);
+    Frame(panel, app, center, /*down=*/true);
+    Frame(panel, app, center, /*down=*/false);
+  };
+
+  clickAt(panel.footerLayout()->deleteButton);
+  EXPECT_TRUE(panel.consumeQueuedMutation());
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_FALSE(app.document().document().querySelector("#leaf").has_value());
+
+  panel.refreshSnapshot(app);
+  clickAt(panel.footerLayout()->addLayerButton);
+  EXPECT_TRUE(panel.consumeQueuedMutation());
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_TRUE(app.document().document().querySelector("#layer-2").has_value());
+}
+
+TEST_F(LayersPanelImGuiTest, RightClickOnAnUnselectedRowSelectsItAndOpensItsMenu) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  ClickRow(panel, app, "rectTop");
+  const std::optional<LayerTreeRow> leafRow = FindRow(panel, "leaf");
+  ASSERT_TRUE(leafRow.has_value());
+
+  // The leaf is the last of four rows (groupA, rectTop, rectBottom, leaf); each row is one
+  // preview cell tall, starting below the window padding.
+  const ImVec2 leafCenter(120.0f, 8.0f + 24.0f * 3.5f + ImGui::GetStyle().ItemSpacing.y * 3.0f);
+  ImGuiIO& io = ImGui::GetIO();
+  const auto rightClickFrame = [&](bool down) {
+    io.AddMousePosEvent(leafCenter.x, leafCenter.y);
+    io.AddMouseButtonEvent(1, down);
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(300, 250), ImGuiCond_Always);
+    ImGui::Begin("##layers_test", nullptr,
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
+    panel.render(&app);
+    ImGui::End();
+    ImGui::Render();
+  };
+  rightClickFrame(false);
+  rightClickFrame(true);
+  rightClickFrame(false);
+
+  EXPECT_THAT(SelectedIds(app), ElementsAre("leaf"));
+  EXPECT_EQ(panel.contextMenuStableId(), std::optional(leafRow->stableId));
+}
+
+TEST_F(LayersPanelImGuiTest, RowContextMenuStaysOpenWithTheEditingItems) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  LayersPanel panel;
+  panel.refreshSnapshot(app);
+  ClickRow(panel, app, "leaf");
+  const std::optional<LayerTreeRow> leafRow = FindRow(panel, "leaf");
+  ASSERT_TRUE(leafRow.has_value());
+
+  const FocusedFrameDiagnostics withMenu = RenderFocusedFrame(panel, &app, {}, leafRow->stableId);
+  EXPECT_TRUE(withMenu.popupOpen);
+  EXPECT_TRUE(withMenu.hadKeyboardFocus) << "an open panel menu counts as panel focus";
+  EXPECT_FALSE(panel.consumeQueuedMutation()) << "opening the menu edits nothing";
 }
 
 }  // namespace

@@ -264,6 +264,18 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "element_dependents",
+    srcs = ["ElementDependents.cc"],
+    hdrs = ["ElementDependents.h"],
+    deps = [
+        ":css_source_reference",
+        "//donner/base",
+        "//donner/css/parser",
+        "//donner/svg",
+    ],
+)
+
+donner_cc_library(
     name = "focus_view",
     srcs = ["FocusView.cc"],
     hdrs = ["FocusView.h"],
@@ -578,6 +590,7 @@ donner_cc_library(
     hdrs = ["ShapeClipboardCommands.h"],
     deps = [
         ":editor_parse_options",
+        ":element_dependents",
         ":shape_clipboard_payload",
         "//donner/base",
         "//donner/base/xml",
@@ -1546,9 +1559,11 @@ donner_cc_library(
         ":async_svg_document",
         ":attribute_writeback",
         ":command_queue",
+        ":element_dependents",
         ":lock_state",
         ":requires_text_true_and_text_full_true",
         ":selection_aabb",
+        ":shape_clipboard_commands",
         ":undo_timeline",
         "//donner/base",
         "//donner/base/parser",
@@ -2114,11 +2129,13 @@ donner_cc_library(
         ":disclosure_chevron",
         ":editor_app",
         ":editor_theme",
+        ":element_dependents",
         ":embedded_svg_icon",
         ":imgui_headers",
         ":layer_tree_model",
         ":lock_state",
         ":serial_renderer",
+        ":shape_clipboard_commands",
         "//donner/base",
         "//donner/svg",
         "//donner/svg/renderer",
