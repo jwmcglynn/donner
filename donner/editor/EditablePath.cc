@@ -197,10 +197,11 @@ bool IsPathDataWhitespace(char c) {
   return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
 }
 
-/// Appends \p data to \p out, separated by a space unless \p out is empty or already ends in
-/// whitespace.
-void AppendSeparated(std::string_view data, std::string& out) {
-  if (!out.empty() && !IsPathDataWhitespace(out.back())) {
+/// Appends one subpath's data to \p out. Every piece starts with a moveto letter, so no
+/// separator is needed; a space still sets a canonical piece apart from its neighbors, while
+/// consecutive authored pieces are joined exactly as they were written.
+void AppendSubpathPiece(std::string_view data, bool separate, std::string& out) {
+  if (separate && !out.empty() && !IsPathDataWhitespace(out.back())) {
     out += ' ';
   }
   out += data;
@@ -337,19 +338,19 @@ std::optional<EditablePath> EditablePath::Parse(std::string_view pathData) {
 std::string EditablePath::toPathData() const {
   std::string result;
   std::optional<Vector2d> previousEnd;
+  bool previousCanonical = false;
   for (const EditableSubpath& subpath : subpaths_) {
     if (subpath.anchors.empty()) {
       continue;
     }
     if (CanReuseSource(subpath, previousEnd)) {
-      AppendSeparated(subpath.source->text, result);
+      AppendSubpathPiece(subpath.source->text, previousCanonical, result);
+      previousCanonical = false;
     } else {
-      AppendSeparated(CanonicalSubpathData(subpath), result);
+      AppendSubpathPiece(CanonicalSubpathData(subpath), /*separate=*/true, result);
+      previousCanonical = true;
     }
     previousEnd = SubpathEndPoint(subpath);
-  }
-  while (!result.empty() && IsPathDataWhitespace(result.back())) {
-    result.pop_back();
   }
   return result;
 }

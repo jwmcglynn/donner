@@ -197,7 +197,8 @@ public:
   /// Serialize to SVG path data, using absolute `M`, `L`, `C` and `Z` commands separated by
   /// single spaces. A curved closing segment is written as an explicit `C` back to the first
   /// anchor before `Z`. A subpath that still matches its \ref EditableSubpath::source is written
-  /// as its original text instead.
+  /// as its original text instead, joined to a neighboring original piece with no added bytes; a
+  /// single space separates a canonical piece from its neighbors.
   [[nodiscard]] std::string toPathData() const;
 
   /// Whether the segment from \p from to \p to is a cubic rather than a straight line.
