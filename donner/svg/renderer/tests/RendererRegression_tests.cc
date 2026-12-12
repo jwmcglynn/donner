@@ -5854,6 +5854,32 @@ TEST_F(RendererRegressionTests, JoinedOutlineGlyphsPreserveSourceIndicesAcrossSp
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, DevanagariConjunctSplitAcrossTspansRendersIdenticallyToUnsplit) {
+  DONNER_SKIP_UNLESS_FULL_TEXT_BUILT_IN();
+  const RendererBitmap expected = RenderTextOpacityCase(R"svg(
+    <text font-family="Noto Sans Devanagari" font-size="32" x="20" y="100">&#x0928;&#x092E;&#x0938;&#x094D;&#x0924;&#x0947;</text>
+  )svg");
+  AssertVisibleFixture(expected, "devanagari_namaste_unsplit_visible");
+
+  const std::pair<const char*, const char*> kSplitCases[] = {
+      {"before_virama",
+       R"svg(<text font-family="Noto Sans Devanagari" font-size="32" x="20" y="100">&#x0928;&#x092E;&#x0938;<tspan>&#x094D;&#x0924;&#x0947;</tspan></text>)svg"},
+      {"after_virama",
+       R"svg(<text font-family="Noto Sans Devanagari" font-size="32" x="20" y="100">&#x0928;&#x092E;&#x0938;&#x094D;<tspan>&#x0924;&#x0947;</tspan></text>)svg"},
+      {"before_matra",
+       R"svg(<text font-family="Noto Sans Devanagari" font-size="32" x="20" y="100">&#x0928;&#x092E;&#x0938;&#x094D;&#x0924;<tspan>&#x0947;</tspan></text>)svg"},
+      {"every_codepoint",
+       R"svg(<text font-family="Noto Sans Devanagari" font-size="32" x="20" y="100">&#x0928;<tspan>&#x092E;</tspan><tspan>&#x0938;</tspan><tspan>&#x094D;</tspan><tspan>&#x0924;</tspan><tspan>&#x0947;</tspan></text>)svg"},
+  };
+
+  for (const auto& [label, markup] : kSplitCases) {
+    SCOPED_TRACE(label);
+    const RendererBitmap actual = RenderTextOpacityCase(markup);
+    editor::tests::CompareBitmapToBitmap(actual, expected, label,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST_F(RendererRegressionTests, EmptyTextSpansDoNotConsumeRelativePositioning) {
   const RendererBitmap actual = RenderTextOpacityCase(
       R"svg(<text font-family="Noto Sans" font-size="24" y="60" dx="5" dy="7"><tspan>A</tspan>B</text>)svg");

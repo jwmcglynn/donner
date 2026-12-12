@@ -3964,6 +3964,7 @@ std::optional<Box2d> BitmapGlyphExtent(
 struct ApiCharacterIndexMappings {
   std::vector<size_t> byteToFirstUnit;
   std::vector<size_t> firstUnitByUnit;
+  size_t leadingInheritedUnits = 0;
 };
 
 /// Associate UTF-16 units with the first unit of their shaped typographic character.
@@ -3979,6 +3980,7 @@ ApiCharacterIndexMappings BuildApiCharacterIndexMappings(std::string_view text,
   result.byteToFirstUnit.resize(text.size());
   result.firstUnitByUnit.reserve(text.size());
   size_t firstUnit = 0;
+  bool seenClusterStart = false;
   size_t position = 0;
   while (position < text.size()) {
     const size_t start = position;
@@ -3990,6 +3992,7 @@ ApiCharacterIndexMappings BuildApiCharacterIndexMappings(std::string_view text,
         std::find(shapedClusterStarts.begin() + start, shapedClusterStarts.begin() + position, 1) !=
         shapedClusterStarts.begin() + position;
     if (startsCluster && !isNonSpacing(codepoint)) {
+      seenClusterStart = true;
       firstUnit = result.firstUnitByUnit.size();
     }
     for (size_t byte = start; byte < position; ++byte) {
@@ -3999,14 +4002,24 @@ ApiCharacterIndexMappings BuildApiCharacterIndexMappings(std::string_view text,
     for (size_t unit = 0; unit < units; ++unit) {
       result.firstUnitByUnit.push_back(firstUnit);
     }
+    if (!seenClusterStart) {
+      result.leadingInheritedUnits = result.firstUnitByUnit.size();
+    }
   }
   return result;
 }
 
 void ExpandApiCharacterGeometryAliases(components::ComputedTextGeometryComponent& cache,
-                                       size_t baseIndex,
-                                       const ApiCharacterIndexMappings& mappings) {
+                                       size_t baseIndex, const ApiCharacterIndexMappings& mappings,
+                                       std::optional<size_t> inheritedClusterUnit) {
   for (size_t unit = 0; unit < mappings.firstUnitByUnit.size(); ++unit) {
+    if (inheritedClusterUnit && unit < mappings.leadingInheritedUnits) {
+      const Entity sourceEntity = cache.characters[baseIndex + unit].sourceEntity;
+      cache.characters[baseIndex + unit] = cache.characters[*inheritedClusterUnit];
+      cache.characters[baseIndex + unit].sourceEntity = sourceEntity;
+      cache.characters[baseIndex + unit].advance = 0.0;
+      continue;
+    }
     const size_t firstUnit = mappings.firstUnitByUnit[unit];
     if (unit != firstUnit) {
       cache.characters[baseIndex + unit] = cache.characters[baseIndex + firstUnit];
@@ -6819,6 +6832,8 @@ struct PreparedSpanChunk {
   std::vector<uint32_t> positioningClusters;
   /// Per-glyph fallback faces, null where the run's face draws the glyph; empty when it draws all.
   std::vector<FontHandle> faces;
+  /// True when this chunk was shaped together with the preceding span's trailing chunk.
+  bool shapedWithPreviousSpan = false;
 
   /// The fallback face of glyph \p index, or null when the run's face draws it.
   FontHandle face(size_t index) const { return faces.empty() ? FontHandle() : faces[index]; }
@@ -7881,7 +7896,8 @@ private:
     state.runPenStartY = state.penY;
     state.indexMappings = buildByteIndexMappings(state.text);
     const TextSpan& span = *state.span;
-    fallbackCoverage_.grant(state.text.size());
+    const size_t spanIndex = static_cast<size_t>(state.span - text_.spans.data());
+    std::optional<PreparedSpanChunk> cachedHead = takeCachedCrossSpanChunk(spanIndex, state.text);
     const ClusterFallback fallback{fontManager_,
                                    fallbackCoverage_,
                                    declaredFamilies_,
@@ -7895,10 +7911,10 @@ private:
                              span.fontVariant, span.fontSynthesisSmallCaps, state.fontKerning,
                              fallback,
                              normalBidi_.appliesToSpan(*state.span) ? &normalBidi_ : nullptr,
-                             state.span - text_.spans.data(), span.openTypeLanguageTags);
-    EmergencyWrapOptions* emergency = emergencyOptions(state);
-    state.shaping =
-        PrepareSpanShaping(shaper, state.text, state.chunkRanges, state.indexMappings, emergency);
+                             spanIndex, span.openTypeLanguageTags);
+    state.shaping = shapeSpanChunks(state, spanIndex, shaper, fallback, std::move(cachedHead));
+    state.run.shapedWithPreviousRun =
+        !state.shaping.chunks.empty() && state.shaping.chunks.front().shapedWithPreviousSpan;
     if (state.emergency.rejected || normalBidi_.budget.rejected || normalBidi_.work.rejected) {
       return rejectEmergencySpan();
     }
@@ -7992,7 +8008,8 @@ private:
   }
 
   KernAdjustment resolveCrossSpanKern(const SpanState& state) const {
-    if (StartsNewKerningChunk(*state.span, state.vertical) || previousSpanCodepoint_ == 0 ||
+    if (state.shaping.chunks.front().shapedWithPreviousSpan ||
+        StartsNewKerningChunk(*state.span, state.vertical) || previousSpanCodepoint_ == 0 ||
         state.shaping.chunks.front().shaped.glyphs.empty()) {
       return {};
     }
@@ -9144,6 +9161,401 @@ private:
     return true;
   }
 
+  struct CrossSpanSegment {
+    size_t spanIndex;
+    size_t localStart;
+    size_t localEnd;
+    size_t combinedStart;
+    size_t combinedEnd;
+    std::string_view text;
+  };
+
+  std::optional<PreparedSpanChunk> takeCachedCrossSpanChunk(size_t spanIndex,
+                                                            std::string_view spanText) {
+    if (const auto it = crossSpanShapedChunks_.find(spanIndex);
+        it != crossSpanShapedChunks_.end()) {
+      PreparedSpanChunk chunk = std::move(it->second);
+      crossSpanShapedChunks_.erase(it);
+      return chunk;
+    }
+    fallbackCoverage_.grant(spanText.size());
+    return std::nullopt;
+  }
+
+  PreparedSpanShaping shapeSpanChunks(SpanState& state, size_t spanIndex, const ChunkShaper& shaper,
+                                      const ClusterFallback& fallback,
+                                      std::optional<PreparedSpanChunk> cachedHead) {
+    EmergencyWrapOptions* emergency = emergencyOptions(state);
+    std::optional<PreparedSpanChunk> crossSpanTail;
+    if (!emergency && (!cachedHead || state.chunkRanges.size() > 1)) {
+      crossSpanTail = shapeCrossSpanTail(state, spanIndex, fallback);
+    }
+    if (cachedHead || crossSpanTail) {
+      return prepareSpanShapingWithCrossSpan(shaper, state.text, state.chunkRanges,
+                                             state.indexMappings, std::move(cachedHead),
+                                             std::move(crossSpanTail));
+    }
+    return PrepareSpanShaping(shaper, state.text, state.chunkRanges, state.indexMappings,
+                              emergency);
+  }
+
+  bool sameDeclaredFamilies(const TextSpan& a, const TextSpan& b) const {
+    const auto fa = a.fontFamilyList().empty() ? std::span<const RcString>(params_.fontFamilies)
+                                               : a.fontFamilyList();
+    const auto fb = b.fontFamilyList().empty() ? std::span<const RcString>(params_.fontFamilies)
+                                               : b.fontFamilyList();
+    return std::equal(fa.begin(), fa.end(), fb.begin(), fb.end());
+  }
+
+  bool hasCrossSpanContinuationText(const SpanState& state, const TextSpan& nextSpan,
+                                    std::string_view nextText) const {
+    if (nextSpan.hidden || nextSpan.textPathFailed || nextText.empty() ||
+        normalBidi_.appliesToSpan(nextSpan) || StartsNewKerningChunk(nextSpan, state.vertical)) {
+      return false;
+    }
+    const bool hasBreakingY = (!nextSpan.pathSpline || state.vertical) && nextSpan.hasExplicitY();
+    return !nextSpan.hasExplicitX() && !hasBreakingY &&
+           nextSpan.textTransform != TextTransform::FullWidth &&
+           nextText.find_first_of("\n\t") == std::string_view::npos;
+  }
+
+  bool matchesCrossSpanPathScope(const TextSpan& span, const TextSpan& nextSpan) const {
+    if (nextSpan.pathSpline.has_value() != span.pathSpline.has_value()) {
+      return false;
+    }
+    return !span.pathSpline.has_value() ||
+           (nextSpan.textPathSourceEntity == span.textPathSourceEntity &&
+            span.textPathSourceEntity != entt::null);
+  }
+
+  bool matchesCrossSpanStyleAndFont(const SpanState& state, const TextSpan& nextSpan,
+                                    std::string_view nextText) const {
+    const TextSpan& span = *state.span;
+    const TextOrientation nextOrientation =
+        !state.vertical || nextSpan.pathSpline ? TextOrientation::Mixed : nextSpan.textOrientation;
+    const bool nextKerning =
+        nextSpan.fontKerning.value_or(params_.fontKerning) != FontKerning::None;
+    const auto styleTuple = [](TextOrientation orientation, bool kerning, const TextSpan& s) {
+      return std::tie(orientation, kerning, s.fontVariant, s.fontSynthesisSmallCaps,
+                      s.fontSynthesisStyle, s.openTypeLanguageTags, s.fontWeight, s.fontStyle,
+                      s.fontStretch, s.visibility, s.effectOwner);
+    };
+    if (styleTuple(nextOrientation, nextKerning, nextSpan) !=
+            styleTuple(state.orientation, state.fontKerning, span) ||
+        !sameDeclaredFamilies(span, nextSpan)) {
+      return false;
+    }
+    FontHandle nextFont = ResolveSpanFace(fontManager_, nextSpan, params_.fontFamilies, baseFont_);
+    const double nextSpecifiedSize = ResolvedSpanFontSizePx(nextSpan, params_);
+    float nextFontSizePx = CheckedFontSizePx(nextSpecifiedSize);
+    nextFont = selectBackendSafeFont(backend_, fontManager_, nextFont);
+    const auto nextAdjust = nextSpan.fontSizeAdjust.value_or(params_.fontSizeAdjust);
+    nextFontSizePx = AdjustFontSize(backend_, nextFont, nextFontSizePx, nextAdjust);
+    return nextFont == state.font && nextFontSizePx == state.fontSizePx &&
+           HasAddressableSpanText(nextText, nextFontSizePx, nextSpecifiedSize, nextAdjust);
+  }
+
+  static bool matchesCrossSpanBaselineAndLength(const TextSpan& span, const TextSpan& nextSpan) {
+    if (span.textLength.has_value() || nextSpan.textLength.has_value()) {
+      return false;
+    }
+    if (std::tie(span.alignmentBaseline, span.baselineShift, span.baselineShiftKeyword) !=
+        std::tie(nextSpan.alignmentBaseline, nextSpan.baselineShift,
+                 nextSpan.baselineShiftKeyword)) {
+      return false;
+    }
+    return std::equal(span.ancestorBaselineShifts.begin(), span.ancestorBaselineShifts.end(),
+                      nextSpan.ancestorBaselineShifts.begin(),
+                      nextSpan.ancestorBaselineShifts.end(), [](const auto& a, const auto& b) {
+                        return std::tie(a.keyword, a.shift, a.fontMetrics) ==
+                               std::tie(b.keyword, b.shift, b.fontMetrics);
+                      });
+  }
+
+  static bool sameResolvedPaint(const components::ResolvedPaintServer& a,
+                                const components::ResolvedPaintServer& b) {
+    if (a.index() != b.index()) {
+      return false;
+    }
+    if (std::holds_alternative<PaintServer::None>(a)) {
+      return true;
+    }
+    if (const auto* solidA = std::get_if<PaintServer::Solid>(&a)) {
+      return *solidA == std::get<PaintServer::Solid>(b);
+    }
+    const auto& refA = std::get<components::PaintResolvedReference>(a);
+    const auto& refB = std::get<components::PaintResolvedReference>(b);
+    return refA.reference.handle.entity() == refB.reference.handle.entity() &&
+           refA.fallback == refB.fallback && !refA.contextRemap.has_value() &&
+           !refB.contextRemap.has_value();
+  }
+
+  static bool sameDecorationOrigin(const components::TextDecorationOrigin& a,
+                                   const components::TextDecorationOrigin& b) {
+    const auto originTuple = [](const components::TextDecorationOrigin& o) {
+      return std::tie(o.lines, o.fillOpacity, o.strokeOpacity, o.strokeWidth, o.paintOrder, o.style,
+                      o.thickness, o.fillPatternSlot, o.strokePatternSlot);
+    };
+    const bool sameFont =
+        a.font.has_value() == b.font.has_value() &&
+        (!a.font || (a.font->font == b.font->font && a.font->usedSizePx == b.font->usedSizePx));
+    return originTuple(a) == originTuple(b) && sameFont && sameResolvedPaint(a.fill, b.fill) &&
+           sameResolvedPaint(a.stroke, b.stroke);
+  }
+
+  static bool sameDecorations(const std::shared_ptr<const components::TextDecorationData>& a,
+                              const std::shared_ptr<const components::TextDecorationData>& b) {
+    if (a == b) {
+      return true;
+    }
+    if (!a || !b) {
+      return false;
+    }
+    const auto originsA = a->origins();
+    const auto originsB = b->origins();
+    return std::equal(originsA.begin(), originsA.end(), originsB.begin(), originsB.end(),
+                      sameDecorationOrigin);
+  }
+
+  static bool matchesCrossSpanPaintAndSpacing(const TextSpan& span, const TextSpan& nextSpan) {
+    const auto paintTuple = [](const TextSpan& s) {
+      return std::tie(s.hasComputedPaint, s.fillPatternSlot, s.strokePatternSlot, s.fillOpacity,
+                      s.strokeOpacity, s.strokeWidth, s.strokeLinecap, s.strokeLinejoin,
+                      s.strokeMiterLimit, s.strokeDashOffset, s.opacity, s.paintOrder,
+                      s.textDecoration, s.letterSpacingPx, s.wordSpacingPx);
+    };
+    const auto dashA = span.strokeDashLengths();
+    const auto dashB = nextSpan.strokeDashLengths();
+    return sameResolvedPaint(span.resolvedFill, nextSpan.resolvedFill) &&
+           sameResolvedPaint(span.resolvedStroke, nextSpan.resolvedStroke) &&
+           sameDecorations(span.decorations, nextSpan.decorations) &&
+           paintTuple(span) == paintTuple(nextSpan) &&
+           std::equal(dashA.begin(), dashA.end(), dashB.begin(), dashB.end());
+  }
+
+  static std::optional<double> constantSpanRotation(const SmallVector<double, 1>& rotateList) {
+    if (rotateList.empty()) {
+      return 0.0;
+    }
+    const double first = rotateList.front();
+    return std::all_of(rotateList.begin(), rotateList.end(),
+                       [first](double angle) { return angle == first; })
+               ? std::optional<double>(first)
+               : std::nullopt;
+  }
+
+  static bool matchesCrossSpanPositioningAndRotation(const TextSpan& span,
+                                                     const TextSpan& nextSpan) {
+    const bool nextHasDx = !nextSpan.dxList.empty() && nextSpan.dxList.front().has_value();
+    const bool nextHasDy = !nextSpan.dyList.empty() && nextSpan.dyList.front().has_value();
+    if (nextHasDx || nextHasDy) {
+      return false;
+    }
+    const std::optional<double> rotA = constantSpanRotation(span.rotateList);
+    return rotA.has_value() && rotA == constantSpanRotation(nextSpan.rotateList);
+  }
+
+  bool canExtendCrossSpanShaping(const SpanState& state, const TextSpan& nextSpan,
+                                 std::string_view nextText) const {
+    return hasCrossSpanContinuationText(state, nextSpan, nextText) &&
+           matchesCrossSpanPathScope(*state.span, nextSpan) &&
+           matchesCrossSpanBaselineAndLength(*state.span, nextSpan) &&
+           matchesCrossSpanPaintAndSpacing(*state.span, nextSpan) &&
+           matchesCrossSpanPositioningAndRotation(*state.span, nextSpan) &&
+           matchesCrossSpanStyleAndFont(state, nextSpan, nextText);
+  }
+
+  bool canStartCrossSpanShaping(const SpanState& state, size_t spanIndex) const {
+    if (!backend_.supportsComplexShaping() || params_.inlineSizePx > 0.0 ||
+        normalBidi_.appliesToSpan(*state.span) || prepareEmergency_ ||
+        state.span->textLength.has_value()) {
+      return false;
+    }
+    return !state.fullWidthText && state.controlShapingText.empty() && state.fontSizePx > 0.0f &&
+           !state.chunkRanges.empty() && spanIndex + 1 < text_.spans.size();
+  }
+
+  bool mergeCrossSpanScript(uint32_t& groupScript, std::string_view text) const {
+    const uint32_t nextScript = backend_.singleConcreteScript(text);
+    if (nextScript == TextBackend::kMixedScripts) {
+      return false;
+    }
+    if (nextScript == TextBackend::kNeutralScript) {
+      return true;
+    }
+    if (groupScript == TextBackend::kNeutralScript) {
+      groupScript = nextScript;
+      return true;
+    }
+    return groupScript == nextScript;
+  }
+
+  bool tryAppendCrossSpanSegment(const SpanState& state, size_t nextIndex, size_t maxBytes,
+                                 size_t& totalBytes, uint32_t& groupScript,
+                                 std::vector<CrossSpanSegment>& segments,
+                                 bool& moreChunksInSpan) const {
+    const TextSpan& nextSpan = text_.spans[nextIndex];
+    const std::string_view nextText(nextSpan.text.data() + nextSpan.start,
+                                    nextSpan.end - nextSpan.start);
+    if (!canExtendCrossSpanShaping(state, nextSpan, nextText)) {
+      return false;
+    }
+    const SmallVector<std::optional<Lengthd>, 1> emptyLengths;
+    const auto& nextYList =
+        (nextSpan.pathSpline && !state.vertical) ? emptyLengths : nextSpan.yList;
+    const auto nextRanges = FindSpanShapingRanges(nextSpan, nextText, nextSpan.xList, nextYList);
+    if (nextRanges.empty()) {
+      return false;
+    }
+    const ChunkRange& headRange = nextRanges.front();
+    const size_t headLength = headRange.byteEnd - headRange.byteStart;
+    const std::string_view headText = nextText.substr(headRange.byteStart, headLength);
+    if (headLength == 0 || headLength > maxBytes - totalBytes ||
+        !mergeCrossSpanScript(groupScript, headText)) {
+      return false;
+    }
+    segments.push_back({nextIndex, headRange.byteStart, headRange.byteEnd, totalBytes,
+                        totalBytes + headLength, headText});
+    totalBytes += headLength;
+    moreChunksInSpan = nextRanges.size() > 1;
+    return true;
+  }
+
+  std::vector<CrossSpanSegment> collectCrossSpanSegments(const SpanState& state,
+                                                         size_t spanIndex) const {
+    constexpr size_t kMaximumCombinedBytes = 64u * 1024u * 1024u;
+    const ChunkRange& tailRange = state.chunkRanges.back();
+    const size_t tailLength = tailRange.byteEnd - tailRange.byteStart;
+    if (tailLength == 0 || tailLength > kMaximumCombinedBytes) {
+      return {};
+    }
+
+    const std::string_view tailText = state.text.substr(tailRange.byteStart, tailLength);
+    uint32_t groupScript = TextBackend::kNeutralScript;
+    if (!mergeCrossSpanScript(groupScript, tailText)) {
+      return {};
+    }
+
+    std::vector<CrossSpanSegment> segments;
+    segments.push_back(
+        {spanIndex, tailRange.byteStart, tailRange.byteEnd, 0, tailLength, tailText});
+    size_t totalBytes = tailLength;
+    for (size_t nextIndex = spanIndex + 1; nextIndex < text_.spans.size(); ++nextIndex) {
+      bool moreChunksInSpan = false;
+      if (!tryAppendCrossSpanSegment(state, nextIndex, kMaximumCombinedBytes, totalBytes,
+                                     groupScript, segments, moreChunksInSpan) ||
+          moreChunksInSpan) {
+        break;
+      }
+    }
+    return segments;
+  }
+
+  static std::vector<PreparedSpanChunk> partitionCrossSpanShaped(
+      const std::vector<CrossSpanSegment>& segments, const TextBackend::ShapedRun& combinedShaped,
+      const std::vector<FontHandle>& combinedFaces) {
+    std::vector<PreparedSpanChunk> partitioned(segments.size());
+    for (size_t i = 0; i < segments.size(); ++i) {
+      partitioned[i].shaped.backward = combinedShaped.backward;
+      partitioned[i].shapedWithPreviousSpan = (i > 0);
+    }
+
+    for (size_t gi = 0; gi < combinedShaped.glyphs.size(); ++gi) {
+      TextBackend::ShapedGlyph glyph = combinedShaped.glyphs[gi];
+      const auto it = std::upper_bound(
+          segments.begin(), segments.end(), static_cast<size_t>(glyph.cluster),
+          [](size_t cluster, const CrossSpanSegment& seg) { return cluster < seg.combinedEnd; });
+      const size_t segIdx =
+          it != segments.end() ? static_cast<size_t>(it - segments.begin()) : segments.size() - 1;
+      const CrossSpanSegment& seg = segments[segIdx];
+      const size_t clampedCluster =
+          std::clamp(static_cast<size_t>(glyph.cluster), seg.combinedStart, seg.combinedEnd - 1);
+      glyph.cluster = static_cast<uint32_t>(seg.localStart + (clampedCluster - seg.combinedStart));
+      partitioned[segIdx].shaped.glyphs.push_back(glyph);
+      if (!combinedFaces.empty()) {
+        partitioned[segIdx].faces.push_back(combinedFaces[gi]);
+      }
+    }
+
+    for (auto& prepared : partitioned) {
+      if (!prepared.faces.empty() && std::all_of(prepared.faces.begin(), prepared.faces.end(),
+                                                 [](FontHandle face) { return !face; })) {
+        prepared.faces.clear();
+      }
+      prepared.fragments.push_back(
+          {0, prepared.shaped.glyphs.size(), BackwardShapedGroups(prepared.shaped)});
+    }
+    return partitioned;
+  }
+
+  /// Shapes a contiguous run of compatible spans in a single buffer so complex scripts
+  /// (e.g. Devanagari conjuncts) shape identically across `<tspan>` boundaries, then partitions
+  /// the resulting glyphs back to their owning spans by cluster offset.
+  std::optional<PreparedSpanChunk> shapeCrossSpanTail(const SpanState& state, size_t spanIndex,
+                                                      const ClusterFallback& fallback) {
+    if (!canStartCrossSpanShaping(state, spanIndex)) {
+      return std::nullopt;
+    }
+    const std::vector<CrossSpanSegment> segments = collectCrossSpanSegments(state, spanIndex);
+    if (segments.size() < 2) {
+      return std::nullopt;
+    }
+
+    std::string combinedText;
+    combinedText.reserve(segments.back().combinedEnd);
+    for (const CrossSpanSegment& seg : segments) {
+      combinedText.append(seg.text);
+    }
+    for (size_t i = 1; i < segments.size(); ++i) {
+      const TextSpan& futureSpan = text_.spans[segments[i].spanIndex];
+      fallbackCoverage_.grant(futureSpan.end - futureSpan.start);
+    }
+
+    const TextSpan& span = *state.span;
+    const ChunkShaper combinedShaper(backend_, state.run, combinedText, state.vertical,
+                                     state.orientation, span.fontVariant,
+                                     span.fontSynthesisSmallCaps, state.fontKerning, fallback,
+                                     nullptr, spanIndex, span.openTypeLanguageTags);
+    std::vector<FontHandle> combinedFaces;
+    const TextBackend::ShapedRun combinedShaped =
+        combinedShaper.shape({0, combinedText.size()}, combinedFaces);
+
+    std::vector<PreparedSpanChunk> partitioned =
+        partitionCrossSpanShaped(segments, combinedShaped, combinedFaces);
+    for (size_t i = 1; i < segments.size(); ++i) {
+      crossSpanShapedChunks_.insert_or_assign(segments[i].spanIndex, std::move(partitioned[i]));
+    }
+    return std::move(partitioned[0]);
+  }
+
+  static PreparedSpanShaping prepareSpanShapingWithCrossSpan(
+      const ChunkShaper& shaper, std::string_view text, const std::vector<ChunkRange>& ranges,
+      const ByteIndexMappings& mappings, std::optional<PreparedSpanChunk> cachedHead,
+      std::optional<PreparedSpanChunk> crossSpanTail) {
+    PreparedSpanShaping result;
+    result.chunks.reserve(ranges.size());
+    size_t codepointCount = 0;
+    for (size_t pos = 0; pos < text.size(); ++codepointCount) {
+      decodeUtf8(text, pos);
+    }
+    result.groupStarts.resize(codepointCount, false);
+    for (size_t i = 0; i < ranges.size(); ++i) {
+      PreparedSpanChunk prepared;
+      if (i == 0 && cachedHead) {
+        prepared = std::move(*cachedHead);
+      } else if (i + 1 == ranges.size() && crossSpanTail) {
+        prepared = std::move(*crossSpanTail);
+      } else {
+        prepared.shaped = shaper.shape(ranges[i], prepared.faces);
+        prepared.fragments.push_back(
+            {0, prepared.shaped.glyphs.size(), BackwardShapedGroups(prepared.shaped)});
+      }
+      PreparePositioningGroups(prepared, text, mappings, result.groupStarts);
+      result.chunks.push_back(std::move(prepared));
+    }
+    return result;
+  }
+
   bool firstFlatShaping_ = true;
   bool prepareEmergency_ = false;
   GraphemeBreaker graphemeUnits_;
@@ -9186,6 +9598,7 @@ private:
   DeclaredFaceFamilies declaredFamilies_{fontManager_};
   NormalBidiPlan normalBidi_;
   std::vector<BidiPlacement> bidiPlacements_;
+  std::unordered_map<size_t, PreparedSpanChunk> crossSpanShapedChunks_;
 };
 
 }  // namespace
@@ -9509,12 +9922,38 @@ private:
   bool chunkStartPending_ = false;
 };
 
+void AddInheritedClusterObjectBounds(components::ComputedTextGeometryComponent& cache,
+                                     Entity sourceEntity,
+                                     const ApiCharacterIndexMappings& apiMappings,
+                                     std::optional<size_t> inheritedClusterUnit) {
+  if (!inheritedClusterUnit || apiMappings.leadingInheritedUnits == 0) {
+    return;
+  }
+  const auto& inherited = cache.characters[*inheritedClusterUnit];
+  if (inherited.hasExtent) {
+    AddTextObjectBounds(cache, sourceEntity, inherited.extent);
+  }
+}
+
+void UpdatePreviousClusterUnit(std::optional<size_t>& previousClusterUnit, size_t charBaseIndex,
+                               size_t localCharCount, const ApiCharacterIndexMappings& apiMappings,
+                               bool shapedWithPreviousRun) {
+  if (localCharCount > apiMappings.leadingInheritedUnits) {
+    previousClusterUnit = charBaseIndex + apiMappings.firstUnitByUnit.back();
+  } else if (!shapedWithPreviousRun) {
+    previousClusterUnit = localCharCount > 0
+                              ? std::optional(charBaseIndex + apiMappings.firstUnitByUnit.back())
+                              : std::nullopt;
+  }
+}
+
 void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& fontManager,
                            Entity textRootEntity, std::size_t runIndex, const TextRun& run,
                            const components::ComputedTextComponent::TextSpan& span, bool vertical,
                            components::ComputedTextGeometryComponent& cache, bool& hasInkBounds,
                            bool& hasEmBoxBounds, std::size_t& objectBoundingBoxSpanVisits,
-                           std::size_t& stretchedCacheReservation, bool retainOutlines = true,
+                           std::size_t& stretchedCacheReservation,
+                           std::optional<size_t>& previousClusterUnit, bool retainOutlines = true,
                            bool persistReservation = true) {
   const std::string_view spanText(span.text.data() + span.start, span.end - span.start);
   if (spanText.empty()) {
@@ -9564,7 +10003,12 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
                         stretchedCacheReservation, retainOutlines, persistReservation);
     tagger.tagNewOutline(cache, outlinesBefore);
   }
-  ExpandApiCharacterGeometryAliases(cache, charBaseIndex, apiMappings);
+  const std::optional<size_t> inheritedClusterUnit =
+      run.shapedWithPreviousRun ? previousClusterUnit : std::nullopt;
+  ExpandApiCharacterGeometryAliases(cache, charBaseIndex, apiMappings, inheritedClusterUnit);
+  AddInheritedClusterObjectBounds(cache, span.sourceEntity, apiMappings, inheritedClusterUnit);
+  UpdatePreviousClusterUnit(previousClusterUnit, charBaseIndex, localCharCount, apiMappings,
+                            run.shapedWithPreviousRun);
 }
 
 namespace {
@@ -9943,12 +10387,14 @@ const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextG
   bool hasInkBounds = false;
   bool hasEmBoxBounds = false;
   std::size_t stretchedCacheReservation = 0u;
+  std::optional<size_t> previousClusterUnit;
   for (size_t runIndex = 0; runIndex < runs.size() && runIndex < styledText.spans.size();
        ++runIndex) {
     PopulateCachedTextRun(const_cast<TextEngine&>(*this), registry_, fontManager_, textRootEntity,
                           runIndex, runs[runIndex], styledText.spans[runIndex],
                           isVertical(params.writingMode), cache, hasInkBounds, hasEmBoxBounds,
-                          objectBoundingBoxSpanVisits_, stretchedCacheReservation);
+                          objectBoundingBoxSpanVisits_, stretchedCacheReservation,
+                          previousClusterUnit);
   }
 
   BuildTextObjectBoundsIndex(registry_, textRootEntity, cache);
@@ -10056,13 +10502,15 @@ components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
   bool hasEmBoxBounds = false;
   std::size_t objectBoundingBoxSpanVisits = 0;
   std::size_t stretchedCacheReservation = 0;
+  std::optional<size_t> previousClusterUnit;
   for (std::size_t runIndex = 0; runIndex < runs.size() && runIndex < styledText.spans.size();
        ++runIndex) {
     PopulateCachedTextRun(const_cast<TextEngine&>(*this), registry_, fontManager_, textRootEntity,
                           runIndex, runs[runIndex], styledText.spans[runIndex],
                           isVertical(params.writingMode), geometry, hasInkBounds, hasEmBoxBounds,
                           objectBoundingBoxSpanVisits, stretchedCacheReservation,
-                          /*retainOutlines=*/false, /*persistReservation=*/false);
+                          previousClusterUnit, /*retainOutlines=*/false,
+                          /*persistReservation=*/false);
   }
   PopulateOccurrenceLineMetrics(const_cast<TextEngine&>(*this), runs, geometry);
 

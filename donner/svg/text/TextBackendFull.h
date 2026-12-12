@@ -35,6 +35,8 @@ public:
   bool isBitmapOnly(FontHandle font) const override;
   bool isCursive(uint32_t codepoint) const override;
   bool hasSmallCapsFeature(FontHandle font) const override;
+  bool supportsComplexShaping() const override { return true; }
+  uint32_t singleConcreteScript(std::string_view text) const override;
   bool hasSmallCapsFeatureForRun(FontHandle font, std::string_view text, size_t offset,
                                  size_t length, bool vertical, TextOrientation orientation,
                                  const ShapingContext* context) const override;

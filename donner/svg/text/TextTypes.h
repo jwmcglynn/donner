@@ -132,6 +132,8 @@ struct TextRun {
   bool onPath = false;            ///< True if glyphs are positioned along a textPath.
   bool textLengthAppliedOnPath =
       false;  ///< True when path placement consumed this run's textLength.
+  bool shapedWithPreviousRun =
+      false;  ///< True when this run's first chunk was jointly shaped with the preceding run.
   std::shared_ptr<const StretchedTextPath> stretchedTextPath;  ///< Shared nonlinear path mapping.
   WritingMode writingMode = WritingMode::HorizontalTb;  ///< Layout frame for ordinary decorations.
 };
