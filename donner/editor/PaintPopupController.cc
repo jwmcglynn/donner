@@ -34,6 +34,12 @@ bool LocalCopyResolvesReadOnly(const TargetPaint& paint) {
   });
 }
 
+/// Whether the selection's fill or stroke is read-only.
+bool SelectionPaintReadOnly(EditorApp& app) {
+  return ClassifySelectionPaint(app, PaintProperty::Fill).kind == PaintKind::ReadOnly ||
+         ClassifySelectionPaint(app, PaintProperty::Stroke).kind == PaintKind::ReadOnly;
+}
+
 }  // namespace
 
 std::string_view PaintReadOnlyReasonText(PaintReadOnlyReason reason) {
@@ -325,11 +331,17 @@ bool PaintPopupController::editDefinition(EditorApp& app) {
   return instance.has_value() && app.enterUseEdit(*instance);
 }
 
-bool PaintPopupController::applyDefaultPaint(EditorApp& app, const std::function<void()>& flush) {
+PaintEditResult PaintPopupController::applyDefaultPaint(EditorApp& app,
+                                                       const std::function<void()>& flush) {
+  const bool editsSelection = app.hasSelection() && app.hasDocument();
+  // Queued edits are not applied yet, so the paint cannot be classified; the style is set directly.
+  if (editsSelection && !app.document().hasPendingMutations() && SelectionPaintReadOnly(app)) {
+    return PaintEditResult::ReadOnly;
+  }
   app.setActiveFill("#ffffff");
   app.setActiveStroke("#000000");
-  if (!app.hasSelection() || !app.hasDocument()) {
-    return false;
+  if (!editsSelection) {
+    return PaintEditResult::NoChange;
   }
   app.beginUndoGesture("Default fill and stroke");
   for (const PaintProperty property : {PaintProperty::Fill, PaintProperty::Stroke}) {
@@ -345,7 +357,7 @@ bool PaintPopupController::applyDefaultPaint(EditorApp& app, const std::function
     flush();
   }
   app.endUndoGesture();
-  return queued;
+  return queued ? PaintEditResult::Applied : PaintEditResult::NoChange;
 }
 
 }  // namespace donner::editor

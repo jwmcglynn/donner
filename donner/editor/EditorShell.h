@@ -788,7 +788,12 @@ private:
                                                                       bool authoringSuspended,
                                                                       bool* canEditPaint);
   void swapToolbarPaint(const internal::ToolbarPaintState& paintState, bool canEditPaint);
+  /// Set the active paint target to none for new elements and the selection; refused, with
+  /// nothing changed, when the selection's paint is read-only.
   void setActivePaintNone();
+  /// Set the selection's \p fill or stroke paint to none, removing gradients left unused.
+  /// @return False when the paint is read-only and nothing was changed.
+  bool clearSelectionPaint(bool fill);
   void revealToolbarPaintChipSource(const internal::ToolbarPaintSlotState& slot);
   void handleFillStrokeWidgetClick(internal::FillStrokeWidgetRegion region,
                                    const internal::ToolbarPaintState& paintState,
@@ -836,9 +841,9 @@ private:
   [[nodiscard]] bool paintPopupCanReadDocument() const;
   /// Apply the popup's queued edit and re-read its paint.
   void flushPaintPopupEdit();
-  /// Queue the ramp preview of @p gradient on the auxiliary preview lane unless it is current.
-  /// @return Key of the preview for @p gradient.
-  std::uint64_t requestGradientRampPreview(const GradientDescription& gradient);
+  /// Queue the ramp preview of @p gradient on the auxiliary preview lane unless it is current,
+  /// already queued, or failed before.
+  void requestGradientRampPreview(const GradientDescription& gradient);
   void handleGradientRampResult(SampleThumbnailRenderResult result, bool rendered);
   /// Handle X, Shift+X, D and `/`: switch the active paint target, swap fill and stroke, restore
   /// the default paint, and set the active paint to none.
@@ -1539,6 +1544,8 @@ private:
   std::optional<GradientRampPreview> gradientRampPreview_;
   /// Key of the ramp preview on the auxiliary lane.
   std::optional<std::uint64_t> gradientRampInFlight_;
+  /// Key of the last ramp preview that failed to render, which is not requested again.
+  std::optional<std::uint64_t> gradientRampFailedKey_;
   svg::SVGDocumentHandle toolbarPaintSnapshotDocument_;
   std::optional<Entity> toolbarPaintSnapshotSelection_;
   /// Number of live selection-identity reads performed by the paint toolbar. Test-only

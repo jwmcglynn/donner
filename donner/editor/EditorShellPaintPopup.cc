@@ -239,7 +239,7 @@ void EditorShell::renderSolidPaintPicker(PaintTarget target, const ToolbarPaintS
                       [this, target, color] { applyPaintColor(target, color, /*recordUndo=*/false); });
 }
 
-std::uint64_t EditorShell::requestGradientRampPreview(const GradientDescription& gradient) {
+void EditorShell::requestGradientRampPreview(const GradientDescription& gradient) {
   const double scale = window_.displayScale();
   const Vector2i dimensions(std::max(1, static_cast<int>(std::ceil(kGradientRampWidth * scale))),
                             std::max(1, static_cast<int>(std::ceil(kGradientRampHeight * scale))));
@@ -247,8 +247,8 @@ std::uint64_t EditorShell::requestGradientRampPreview(const GradientDescription&
       GradientRampPreviewSvg(gradient.stops, Vector2d(kGradientRampWidth, kGradientRampHeight));
   const std::uint64_t key = RampPreviewKey(source, dimensions);
   const bool current = gradientRampPreview_.has_value() && gradientRampPreview_->key == key;
-  if (current || gradientRampInFlight_.has_value()) {
-    return key;
+  if (current || gradientRampInFlight_.has_value() || gradientRampFailedKey_ == key) {
+    return;
   }
   auto& renderWorker = renderCoordinator_.renderWorker();
   SampleThumbnailRenderRequest request{
@@ -266,7 +266,6 @@ std::uint64_t EditorShell::requestGradientRampPreview(const GradientDescription&
   }
   // Wake until the preview lands, or to retry while the lane is occupied.
   window_.wakeEventLoop();
-  return key;
 }
 
 void EditorShell::handleGradientRampResult(SampleThumbnailRenderResult result, bool rendered) {
@@ -275,9 +274,11 @@ void EditorShell::handleGradientRampResult(SampleThumbnailRenderResult result, b
   }
   gradientRampInFlight_.reset();
   if (rendered) {
-    gradientRampTextures_.retainThumbnailsOnly({result.key});
     gradientRampPreview_ =
         GradientRampPreview{.key = result.key, .bitmap = std::move(result.bitmap)};
+  } else {
+    // The same source fails the same way, so it is not requested again.
+    gradientRampFailedKey_ = result.key;
   }
   window_.wakeEventLoop();
 }
@@ -285,7 +286,7 @@ void EditorShell::handleGradientRampResult(SampleThumbnailRenderResult result, b
 void EditorShell::renderGradientRamp() {
   const EditorTheme& theme = EditorTheme::Active();
   const GradientDescription& gradient = *paintPopup_.gradient();
-  const std::uint64_t previewKey = requestGradientRampPreview(gradient);
+  requestGradientRampPreview(gradient);
   const ImVec2 origin = ImGui::GetCursorScreenPos();
   const ImVec2 rampMax(origin.x + kGradientRampWidth, origin.y + kGradientRampHeight);
   const ImVec2 bandMax(rampMax.x, rampMax.y + kGradientStopBandHeight);
@@ -293,9 +294,13 @@ void EditorShell::renderGradientRamp() {
                          ImVec2(kGradientRampWidth, kGradientRampHeight + kGradientStopBandHeight));
   paintRampRect_ = Box2d(Vector2d(origin.x, origin.y), Vector2d(bandMax.x, bandMax.y));
   ImDrawList* drawList = ImGui::GetWindowDrawList();
-  if (gradientRampPreview_.has_value() && gradientRampPreview_->key == previewKey) {
+  if (gradientRampPreview_.has_value()) {
+    // Until the preview of the current stops lands, the last one stands in for it. Older textures
+    // are released here, before this frame draws, never after a draw list refers to them.
+    gradientRampTextures_.retainThumbnailsOnly({gradientRampPreview_->key});
     const GlTextureCache::ThumbnailTextureView uploaded =
-        gradientRampTextures_.uploadThumbnail(previewKey, gradientRampPreview_->bitmap);
+        gradientRampTextures_.uploadThumbnail(gradientRampPreview_->key,
+                                              gradientRampPreview_->bitmap);
     drawList->AddImage(uploaded.texture, origin, rampMax, ImVec2(0.0f, 0.0f),
                        ImVec2(static_cast<float>(uploaded.uvBottomRight.x),
                               static_cast<float>(uploaded.uvBottomRight.y)));
@@ -581,11 +586,17 @@ void EditorShell::handlePaintShortcuts() {
     setActivePaintNone();
     return;
   }
+  const PaintEditResult result =
+      paintPopup_.applyDefaultPaint(app_, [this] { flushQueuedMutationAndRefreshOverlay(); });
+  if (result == PaintEditResult::ReadOnly) {
+    window_.wakeEventLoop();
+    return;
+  }
   if (toolbarPaintSnapshot_ != nullptr) {
     toolbarPaintSnapshot_->fill = internal::ToolbarPaintSlotStateForActiveAttribute("#ffffff");
     toolbarPaintSnapshot_->stroke = internal::ToolbarPaintSlotStateForActiveAttribute("#000000");
   }
-  if (!paintPopup_.applyDefaultPaint(app_, [this] { flushQueuedMutationAndRefreshOverlay(); })) {
+  if (result != PaintEditResult::Applied) {
     window_.wakeEventLoop();
   }
   flushQueuedMutationAndRefreshOverlay();

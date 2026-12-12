@@ -5522,6 +5522,10 @@ void EditorShell::swapToolbarPaint(const ToolbarPaintState& paintState, bool can
 
 void EditorShell::setActivePaintNone() {
   const bool fillIsActive = activePaintTarget_ == PaintTarget::Fill;
+  if (app_.hasSelection() && !clearSelectionPaint(fillIsActive)) {
+    window_.wakeEventLoop();
+    return;
+  }
   if (fillIsActive) {
     app_.setActiveFill("none");
   } else {
@@ -5532,18 +5536,31 @@ void EditorShell::setActivePaintNone() {
         fillIsActive ? toolbarPaintSnapshot_->fill : toolbarPaintSnapshot_->stroke;
     slot = ToolbarPaintSlotStateForActiveAttribute("none");
   }
-  if (app_.hasSelection()) {
-    // Through the paint editing module, so a gradient that loses its last user is removed.
-    app_.beginUndoGesture(fillIsActive ? "Set fill to none" : "Set stroke to none");
-    const PaintEditResult result = SetPaintType(
-        app_, fillIsActive ? PaintProperty::Fill : PaintProperty::Stroke, PaintKind::None);
-    app_.endUndoGesture();
-    if (result == PaintEditResult::Applied) {
-      flushQueuedMutationAndRefreshOverlay();
-      return;
-    }
-  }
   window_.wakeEventLoop();
+}
+
+bool EditorShell::clearSelectionPaint(bool fill) {
+  std::string label = fill ? "Set fill to none" : "Set stroke to none";
+  if (app_.document().hasPendingMutations()) {
+    // Queued edits are not applied yet, so the paint cannot be classified; set the style directly.
+    std::string sourceBefore(app_.document().document().source());
+    if (app_.setStylePropertyOnSelection(fill ? "fill" : "stroke", "none")) {
+      app_.recordDocumentSourceUndoOnNextFlush(std::move(label), app_.selectedElements().front(),
+                                               std::move(sourceBefore),
+                                               /*preserveSelection=*/true);
+      flushQueuedMutationAndRefreshOverlay();
+    }
+    return true;
+  }
+  // Through the paint editing module, so a gradient that loses its last user is removed.
+  app_.beginUndoGesture(std::move(label));
+  const PaintEditResult result =
+      SetPaintType(app_, fill ? PaintProperty::Fill : PaintProperty::Stroke, PaintKind::None);
+  app_.endUndoGesture();
+  if (result == PaintEditResult::Applied) {
+    flushQueuedMutationAndRefreshOverlay();
+  }
+  return result == PaintEditResult::Applied || result == PaintEditResult::NoChange;
 }
 
 void EditorShell::revealToolbarPaintChipSource(const ToolbarPaintSlotState& slot) {
@@ -12128,6 +12145,7 @@ void EditorShell::runFrame() {
 #endif
   textures_.advancePresentationFrame();
   thumbnailTextures_.advancePresentationFrame();
+  gradientRampTextures_.advancePresentationFrame();
   compositorDebugPanel_.advancePresentationFrame();
   pollAuxiliaryPreviewResult();
 #ifndef __EMSCRIPTEN__

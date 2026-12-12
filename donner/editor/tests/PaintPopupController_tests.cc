@@ -498,7 +498,8 @@ TEST_F(PaintPopupControllerTest, DefaultPaintRestoresWhiteFillAndBlackStrokeInOn
   select({"a"});
   const std::string before = source();
 
-  EXPECT_TRUE(popup_.applyDefaultPaint(app_, [this] { (void)app_.flushFrame(); }));
+  EXPECT_EQ(popup_.applyDefaultPaint(app_, [this] { (void)app_.flushFrame(); }),
+            PaintEditResult::Applied);
   frame();
 
   EXPECT_EQ(undoCount(), 1u);

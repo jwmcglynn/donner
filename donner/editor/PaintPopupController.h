@@ -254,12 +254,13 @@ public:
   /**
    * Restore the default paint: white fill and black stroke for new elements and for the selection,
    * switching gradients to solid paint first so that unused gradients are removed. One undo step.
+   * Refused, with nothing changed, when the selection's fill or stroke is read-only.
    *
    * @param app Editor whose selection is edited.
    * @param flush Applies queued edits; called between the steps of the edit.
-   * @return True when the selection changed.
+   * @return Applied when the selection changed, ReadOnly when refused, else NoChange.
    */
-  bool applyDefaultPaint(EditorApp& app, const std::function<void()>& flush);
+  PaintEditResult applyDefaultPaint(EditorApp& app, const std::function<void()>& flush);
 
 private:
   /// The stop drag in progress.
